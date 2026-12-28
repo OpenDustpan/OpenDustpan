@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -22,7 +23,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
-	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // JobStore is the persistence of jobs and change freezes: job.Store and
@@ -71,11 +71,13 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 		}
 
 		q := r.s.queries.WithTx(tx)
-		if err := checkFenceForUpdate(ctx, q, fence); err != nil {
+
+		locked, err := auditlock.Fence(ctx, q, fence)
+		if err != nil {
 			return err
 		}
 
-		write = jobTx{tx: tx, q: q, attempt: attempt, starts: nil}
+		write = jobTx{tx: tx, q: q, locked: locked, attempt: attempt, starts: nil, logger: r.s.logger}
 		if err := fn(&write); err != nil {
 			return err
 		}
@@ -96,7 +98,16 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 // Read implements jobstore.Runner.
 func (r jobRunner) Read(ctx context.Context, fn func(jobstore.Tx) error) error {
 	err := pgx.BeginTxFunc(ctx, r.s.txs, r.s.snapshotOptions(), func(tx pgx.Tx) error {
-		return fn(&jobTx{tx: tx, q: r.s.queries.WithTx(tx), attempt: nil, starts: nil})
+		return fn(
+			&jobTx{
+				tx:      tx,
+				q:       r.s.queries.WithTx(tx),
+				locked:  auditlock.Tx{},
+				attempt: nil,
+				starts:  nil,
+				logger:  r.s.logger,
+			},
+		)
 	})
 	if err != nil {
 		return fmt.Errorf("snapshot transaction: %w", readConflict(err))
@@ -110,9 +121,15 @@ type jobTx struct {
 	starts []durable.Kind
 	tx     pgx.Tx
 	q      *db.Queries
+	// locked is the audit lock of a write transaction, and the zero value in a
+	// read transaction, which appends nothing.
+	locked auditlock.Tx
 	// attempt is the attempt deadline of a write transaction, and nil in a
 	// read transaction, which writes no item key record.
 	attempt *itemKeyAttempt
+	// logger is the logger of the store. A method whose error hides the cause
+	// of a failed read logs the cause here.
+	logger *slog.Logger
 }
 
 var _ jobstore.Tx = (*jobTx)(nil)
@@ -140,7 +157,7 @@ func (t *jobTx) SettingValue(ctx context.Context, key string) (string, bool, err
 // PrincipalKind implements jobstore.Tx. It reads the principal of the subject
 // in this transaction, and returns its stored kind as it is.
 func (t *jobTx) PrincipalKind(ctx context.Context, subject, expectedID string) (identity.Kind, bool, error) {
-	p, err := t.q.GetPrincipalBySubject(ctx, subject)
+	p, err := principalRowBySubject(ctx, t.q, subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -209,7 +226,7 @@ func (t *jobTx) InsertJob(ctx context.Context, r jobstore.Row) error {
 
 // UpdateJob implements jobstore.Tx.
 func (t *jobTx) UpdateJob(ctx context.Context, r jobstore.Row, prev int64) (bool, error) {
-	return updateJobRow(ctx, t.q, r, prev)
+	return updateJobRow(ctx, t.locked, r, prev)
 }
 
 // jobIndexError turns the unique violation of an index of the jobs table
@@ -265,7 +282,10 @@ func (t *jobTx) UnitNamespace(ctx context.Context, unitID string) (namespace.Nam
 	}
 
 	if err != nil {
-		// The text is fixed: it holds no driver text.
+		// The error has a fixed text, because it can reach the caller and the
+		// audit log. So the log of the server is the only place of the cause.
+		jobstore.LogUnitRead(ctx, t.logger, unitID, err)
+
 		return "", false, fmt.Errorf("select namespace of unit: %w: %w", job.ErrInvalid, job.ErrUnitOutsideFence)
 	}
 
@@ -610,6 +630,16 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 	return string(op.ID), nil
 }
 
+// RestartOperation implements jobstore.Tx.
+func (t *jobTx) RestartOperation(ctx context.Context, id durable.ID) error {
+	kind, restarted, err := restartDurable(ctx, t.q, id)
+	if restarted {
+		t.starts = append(t.starts, kind)
+	}
+
+	return err
+}
+
 // CancelOperation implements jobstore.Tx.
 func (t *jobTx) CancelOperation(ctx context.Context, id durable.ID) error {
 	return cancelDurable(ctx, t.q, id)
@@ -632,7 +662,16 @@ func (t *jobTx) EndOperation(ctx context.Context, end *job.OperationEnd) error {
 	case job.EndFail:
 		rule = failEnd(end.Failure)
 	case job.EndRelease:
-		rule = releaseEnd
+		rule = delayedReleaseEnd(end.Delay)
+
+		if end.Avoid != nil {
+			avoiding, err := avoidingReleaseEnd(*end.Avoid)
+			if err != nil {
+				return fmt.Errorf("release operation %s: %w", end.Claim.Operation, err)
+			}
+
+			rule = avoiding
+		}
 	default:
 		return fmt.Errorf("%w: unknown end %q", job.ErrInvalid, end.Kind)
 	}
@@ -648,7 +687,7 @@ func (t *jobTx) AppendNotice(ctx context.Context, ns namespace.Name, n notify.No
 // AppendAudit implements jobstore.Tx.
 func (t *jobTx) AppendAudit(ctx context.Context, entries []audit.Entry) error {
 	for i := range entries {
-		if _, err := appendAuditEntry(ctx, t.q, entries[i]); err != nil {
+		if _, err := appendAuditEntry(ctx, t.locked, entries[i]); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 	}
@@ -682,7 +721,7 @@ func (t *jobTx) UpdatePlan(ctx context.Context, ns namespace.Name, r jobstore.Pl
 // ItemKeys implements jobstore.Tx.
 //
 //nolint:ireturn // The method of jobstore.Tx returns the interface.
-func (t *jobTx) ItemKeys(fence namespace.Fence) secret.ItemKeyTx {
+func (t *jobTx) ItemKeys(fence namespace.Fence) jobstore.ItemKeyTx {
 	return itemKeyTx{q: t.q, fence: fence, attempt: t.attempt}
 }
 

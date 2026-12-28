@@ -33,6 +33,7 @@ func damagedCases() []suiteCase {
 		{"a damaged row is reported by List and can be canceled by its ID", testDamagedList},
 		{"GetDamaged reads the row and the namespace of a damaged job only", testGetDamaged},
 		{"CancelDamaged refuses a job that is not damaged", testDamagedCancelValid},
+		{"CancelDamaged refuses a wrong fence and an entry of another namespace", testDamagedCancelFence},
 		{"CancelDamaged leaves the durable operation of the job as it is", testDamagedCancelKeepsOperation},
 		{"a damaged row does not stop the reconcile from dispatching the good jobs", testDamagedDispatch},
 		{"a damaged row does not stop the reconcile from expiring the good jobs", testDamagedExpire},
@@ -91,8 +92,8 @@ func testDamagedList(t *testing.T, h Harness) {
 		t.Fatalf("CancelDamaged stored version %d, want %d", version, bad.Version+1)
 	}
 
-	// The row stays where it is, in canceled state.
-	checkPage(t, listPage(t, h, stateFilter(f.fence.Namespace, job.StateCanceled)), nil, bad.ID)
+	// The row stays where it is, in failed state: nobody can tell if a change began.
+	checkPage(t, listPage(t, h, stateFilter(f.fence.Namespace, job.StateFailed)), nil, bad.ID)
 
 	// The good job did not move, and the cancel wrote its audit entry.
 	assertState(t, h, good.ID, job.StateQueued)
@@ -178,6 +179,59 @@ func testDamagedCancelValid(t *testing.T, h Harness) {
 	after, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
 	if err != nil || len(after) != len(before) {
 		t.Fatalf("audit entries after a refused cancel = %d, %v; want %d", len(after), err, len(before))
+	}
+}
+
+// testDamagedCancelFence proves that the store checks the namespace and the fence of
+// the cancel by itself, and that a refusal changes neither the row nor the audit log.
+func testDamagedCancelFence(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	bad := create(t, h, f, newJob(f.unit, job.OperationPlan, ""), nil)
+
+	damage(t, h, bad.ID)
+
+	// The harness can raise the fence of each namespace, so the other one comes after.
+	fresh, err := h.Domain.BumpFence(t.Context(), f.fence)
+	if err != nil {
+		t.Fatalf("BumpFence = %v", err)
+	}
+
+	other, err := h.Domain.CreateNamespace(t.Context(), "globex")
+	if err != nil {
+		t.Fatalf("CreateNamespace = %v", err)
+	}
+
+	otherUnit, err := h.Domain.CreateUnit(t.Context(), other, "opentofu", "network")
+	if err != nil {
+		t.Fatalf("CreateUnit = %v", err)
+	}
+
+	mine, theirs := entry(f.unit, job.ActionJobCancel), entry(otherUnit, job.ActionJobCancel)
+
+	cases := map[string]*struct {
+		fence namespace.Fence
+		entry audit.Entry
+		want  error
+	}{
+		"the fence of another namespace": {other, theirs, job.ErrNotFound},
+		"a stale fence":                  {f.fence, mine, namespace.ErrFenced},
+		"an entry of another namespace":  {fresh, theirs, audit.ErrInvalidEntry},
+	}
+	for name, tc := range cases {
+		_, err = h.Jobs.CancelDamaged(t.Context(), bad.ID, tc.fence, []audit.Entry{tc.entry})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: CancelDamaged = %v, want %v", name, err, tc.want)
+		}
+	}
+
+	checkPage(t, listPage(t, h, stateFilter(f.fence.Namespace, job.StateQueued)), nil, bad.ID)
+
+	for _, in := range []*fixture{&f, {fence: other, unit: otherUnit}} {
+		if n := entryCount(t, h, *in, string(job.ActionJobCancel)); n != 0 {
+			t.Errorf("the refused cancels wrote %d audit entries in %s, want 0", n, in.fence.Namespace)
+		}
 	}
 }
 
@@ -397,6 +451,7 @@ func reconcileLogged(t *testing.T, h Harness, ahead, queueTimeout time.Duration)
 	var out bytes.Buffer
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: nil,
 		Store:   h.Jobs, Principal: HousekeepingPrincipal(t, "job-reconcile"), Authorizer: AllowAll{},
 		Namespaces: h.Namespaces, QueueTimeout: queueTimeout, DispatchTimeout: 0, StateTimeout: 0,

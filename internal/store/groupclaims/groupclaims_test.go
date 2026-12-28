@@ -34,6 +34,8 @@ type fakeStore struct {
 	live        []groupclaims.Pair
 	total       int
 	appendErr   error
+	fullSyncErr error
+	fullSync    bool
 	readCalls   int
 	added       []string
 	ended       []string
@@ -51,6 +53,8 @@ func newFakeStore() *fakeStore {
 		live:        nil,
 		total:       1,
 		appendErr:   nil,
+		fullSyncErr: nil,
+		fullSync:    false,
 		readCalls:   0,
 		added:       nil,
 		ended:       nil,
@@ -87,6 +91,8 @@ func (f *fakeStore) Group(_ context.Context, id string) (groupclaims.GroupInfo, 
 
 	return groupclaims.GroupInfo{Source: source, TrustedBy: "", ClosedToIdentityProvider: false}, true, nil
 }
+
+func (f *fakeStore) FullSync(context.Context) (bool, error) { return f.fullSync, f.fullSyncErr }
 
 func (f *fakeStore) Memberships(context.Context, string) ([]groupclaims.Membership, error) {
 	return f.current, nil
@@ -650,5 +656,35 @@ func checkEffect(t *testing.T, appended []audit.Entry, listed []string, changed 
 
 	if len(appended) != 1 || appended[0].Action != action || appended[0].Object != "group:g-own" {
 		t.Fatalf("entries = %+v, want one %s entry for g-own", appended, action)
+	}
+}
+
+// errFullSyncRead is the error of a failed read of the full sync setting.
+var errFullSyncRead = errors.New("full sync read failed")
+
+// TestApplierFailsClosedOnTheFullSyncRead proves that a failed read of the full
+// sync setting changes no membership, also when the read answers true.
+func TestApplierFailsClosedOnTheFullSyncRead(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeStore()
+	f.groupSource["g-new"] = string(principal.SourceLocal)
+	f.current = []groupclaims.Membership{{
+		GroupID: "g-old", Source: principal.MembershipSourceClaim, SourceID: testSourceID,
+		State: principal.MembershipStateActive, Pinned: false,
+	}}
+	f.fullSync, f.fullSyncErr = true, errFullSyncRead
+
+	mapper := fakeMapper{out: map[string][]string{"v": {"g-new"}}, err: nil}
+
+	_, err := groupclaims.NewApplier(f, mapper, nil, allowCover).ApplyGroupClaims(
+		t.Context(), testEntry(), testClaims("v"),
+	)
+	if !errors.Is(err, errFullSyncRead) {
+		t.Fatalf("err = %v, want the read error", err)
+	}
+
+	if len(f.added)+len(f.ended)+len(f.suspended) != 0 {
+		t.Fatalf("added %v, ended %v, suspended %v, want no change", f.added, f.ended, f.suspended)
 	}
 }

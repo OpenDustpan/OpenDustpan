@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/registry/registrytest"
 )
 
 const (
@@ -121,8 +122,8 @@ func refusedCases() []refusedCase {
 				e.store.beforeCommit = nil
 
 				other := storedRelease(t, sg, refusedName, refusedVersion)
-				err := e.store.Publish(
-					t.Context(), other, namespaceOf(acme, e.ids[acme], e.now).Fence(), storedEntry(),
+				err := registrytest.PublishHeld(
+					t.Context(), e.store, other, namespaceOf(acme, e.ids[acme], e.now).Fence(), storedEntry(),
 				)
 				if err != nil {
 					t.Fatalf("store the release of another publish: %v", err)
@@ -505,8 +506,8 @@ func moduleRefusedCases() []moduleRefusedCase {
 				e.store.beforeCommit = nil
 
 				other := storedModuleRelease(t, "vpc", "aws", refusedVersion)
-				err := e.store.Publish(
-					t.Context(), other, namespaceOf(acme, e.ids[acme], e.now).Fence(), storedEntry(),
+				err := registrytest.PublishHeld(
+					t.Context(), e.store, other, namespaceOf(acme, e.ids[acme], e.now).Fence(), storedEntry(),
 				)
 				if err != nil {
 					t.Fatalf("store the release of another publish: %v", err)
@@ -588,7 +589,8 @@ func runModuleRefusedCase(t *testing.T, tc moduleRefusedCase) {
 	}
 
 	_, err = e.svc.PublishModule(t.Context(), e.caller, service.ModulePublishRequest{
-		Namespace: acme, Name: "vpc", System: "aws", Version: refusedVersion, Upload: staged.Token,
+		NamespaceID: "",
+		Namespace:   acme, Name: "vpc", System: "aws", Version: refusedVersion, Upload: staged.Token,
 	})
 
 	if !errors.Is(err, tc.want) {
@@ -597,7 +599,7 @@ func runModuleRefusedCase(t *testing.T, tc moduleRefusedCase) {
 
 	assertDenied(t, e, err, refusedVersion, tc.reason)
 
-	_, getErr := e.svc.ModuleRelease(t.Context(), acme, "vpc", "aws", refusedVersion)
+	_, getErr := e.svc.ModuleRelease(t.Context(), moduleAt(acme, "aws"), refusedVersion, "")
 	if tc.prior {
 		if getErr != nil {
 			t.Errorf("stored module release: got error %v, want the first release", getErr)

@@ -83,7 +83,8 @@ func testManifest(t *testing.T, blobs []ManifestBlob, damaged []DamagedBlob) Man
 	}
 
 	return Manifest{
-		CreatedAt: time.Unix(1700000000, 0).UTC(), ID: preBackupID, Attempt: preAttempt, Dialect: DialectSQLite,
+		LeftOutJobs: nil,
+		CreatedAt:   time.Unix(1700000000, 0).UTC(), ID: preBackupID, Attempt: preAttempt, Dialect: DialectSQLite,
 		PrimaryInstallations: nil, WrapperIDs: nil, Blobs: blobs, Version: "test",
 		SQLSHA256: hex.EncodeToString(sha[:]),
 		Format:    FormatVersion, SchemaVersion: BaselineSchemaVersion, SQLSize: size, RowCounts: counts,
@@ -369,7 +370,7 @@ func TestCheckLiveFindings(t *testing.T) {
 			text:     []string{"found 11 of 1000 live blobs missing"},
 		},
 	} {
-		mustLiveFindings(t, tc.name, checkLiveFindings(tc.manifest, limit), tc.want, tc.text)
+		mustLiveFindings(t, tc.name, checkLiveFindings(tc.manifest, findingsOf(tc.manifest), limit), tc.want, tc.text)
 	}
 }
 
@@ -412,8 +413,10 @@ func TestLiveBlobsErrorQuotesHostileKeys(t *testing.T) {
 
 	for _, sentinel := range []error{ErrLiveBlobsDamaged, ErrLiveBlobsMissing} {
 		refused := &LiveBlobsError{
-			Sentinel: sentinel, Findings: BlobFindings{Named: 2, Missing: 2, Damaged: 2, Keys: nil},
-			Limit: EffectiveMissingBlobLimit(), Keys: []string{"a\r\nINFO forged", `b"c`},
+			Sentinel: sentinel,
+			Findings: BlobFindings{Named: 2, Missing: 2, Damaged: 2, DamagedHeld: 0, Keys: nil, Files: nil},
+			Limit:    EffectiveMissingBlobLimit(),
+			Keys:     []string{"a\r\nINFO forged", `b"c`},
 		}
 
 		text := stableRestoreText(refused)

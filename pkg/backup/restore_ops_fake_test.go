@@ -106,6 +106,13 @@ func (l *restoreServiceLive) RecordRestoreReport(
 	return l.registry.setDevReport(ctx, id, report)
 }
 
+// LeaveRestoreMaintenance implements backup.RestoreOperations.
+func (l *restoreServiceLive) LeaveRestoreMaintenance(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID,
+) error {
+	return l.SetRestoreMaintenance(ctx, f, id, maintenance.StateMaintenance, maintenance.StateNormal)
+}
+
 // SetRestoreMaintenance implements backup.RestoreOperations.
 func (l *restoreServiceLive) SetRestoreMaintenance(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, expected, next maintenance.State,
@@ -488,6 +495,29 @@ func (l *restoreServiceLive) DropStagedIssuerKeys(
 	return append([]backup.IssuerKeysDropped(nil), l.dropReport...), nil
 }
 
+// CheckKeptAccess implements backup.RestoreStaging. It counts the call and
+// answers the error of the test.
+func (l *restoreServiceLive) CheckKeptAccess(_ context.Context, a backup.StagingArea) error {
+	if _, err := backup.NewStagingArea(a.Restore, a.Token); err != nil {
+		return err
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.keptChecks++
+
+	return l.keptCheckErr
+}
+
+// keptCheckCount returns the count of the CheckKeptAccess calls.
+func (l *restoreServiceLive) keptCheckCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.keptChecks
+}
+
 // applyMode says how the fake swaps a staging area.
 type applyMode struct {
 	keepAccess bool
@@ -500,10 +530,10 @@ func (m applyMode) apply(ctx context.Context, l *restoreServiceLive) (backup.Kee
 	}
 
 	l.mu.Lock()
-	expired := l.dev.expiredLeases
+	expired, runners := l.dev.expiredLeases, l.dev.runners
 	l.mu.Unlock()
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired}, l.ApplyStaging(ctx)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Runners: runners}, l.ApplyStaging(ctx)
 }
 
 // ApplyRestoreArea implements backup.RestoreStaging over the applies of the
@@ -642,11 +672,11 @@ func (m *restoreServiceMaintenance) EnterWith(
 	m.mu.Unlock()
 
 	if enterErr != nil {
-		return maintenance.EnterResult{Canceled: nil}, enterErr
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, enterErr
 	}
 
 	if state == maintenance.StateMaintenance {
-		return maintenance.EnterResult{Canceled: nil}, nil
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: m.left}, nil
 	}
 
 	var canceled []string
@@ -656,15 +686,15 @@ func (m *restoreServiceMaintenance) EnterWith(
 
 		canceled, err = script.run(ctx, opts.Writer)
 		if err != nil {
-			return maintenance.EnterResult{Canceled: nil}, err
+			return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 		}
 	}
 
 	if err := opts.Writer.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance); err != nil {
-		return maintenance.EnterResult{Canceled: nil}, fmt.Errorf("enter: %w", err)
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("enter: %w", err)
 	}
 
-	return maintenance.EnterResult{Canceled: canceled}, nil
+	return maintenance.EnterResult{Entered: true, Canceled: canceled, Left: m.left}, nil
 }
 
 // RecheckWith implements backup.RestoreMaintenance: no work is active.
@@ -674,7 +704,7 @@ func (m *restoreServiceMaintenance) RecheckWith(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return maintenance.EnterResult{Canceled: nil}, m.enterErr
+	return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, m.enterErr
 }
 
 // LeaveWith implements backup.RestoreMaintenance.
@@ -692,7 +722,7 @@ func (m *restoreServiceMaintenance) LeaveWith(ctx context.Context, w maintenance
 		return nil
 	}
 
-	if err := w.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal); err != nil {
+	if err := w.LeaveMaintenance(ctx); err != nil {
 		return fmt.Errorf("leave: %w", err)
 	}
 

@@ -38,8 +38,10 @@ const adminTestToken = "test-token-0123456789abcdef0123456789"
 
 const (
 	// serveStartTimeout bounds how long a start test waits for the
-	// listening log line.
-	serveStartTimeout = 10 * time.Second
+	// listening log line. A start on PostgreSQL took more than 10 seconds on a
+	// machine that ran many test packages. A serve that ends before it listens
+	// fails the test at once, so a long limit does not hide a fault.
+	serveStartTimeout = 60 * time.Second
 	// serveStartPoll sets how often a start test looks for it.
 	serveStartPoll = 10 * time.Millisecond
 )
@@ -338,28 +340,39 @@ func startServerLogs(t *testing.T, args ...string) (string, error) {
 		done <- serve(ctx, args, &logs)
 	}()
 
+	waitForServe(t, &logs, done, hasListeningLine)
+	cancel()
+
+	err := <-done
+
+	return logs.String(), err
+}
+
+// waitForServe waits until ready accepts the logs of a serve that runs. It
+// fails the test at once when serve ends first: done then has its error.
+func waitForServe(t *testing.T, logs *lockedBuffer, done <-chan error, ready func(logs string) bool) {
+	t.Helper()
+
 	ticker := time.NewTicker(serveStartPoll)
 	defer ticker.Stop()
 
 	timeout := time.NewTimer(serveStartTimeout)
 	defer timeout.Stop()
 
-	for {
+	for !ready(logs.String()) {
 		select {
 		case <-ticker.C:
-			if strings.Contains(logs.String(), "listening") {
-				cancel()
-
-				err := <-done
-
-				return logs.String(), err
-			}
-		case runErr := <-done:
-			t.Fatalf("serve stopped before it listened: %v\n%s", runErr, logs.String())
+		case err := <-done:
+			t.Fatalf("serve stopped before it listened: %v\n%s", err, logs.String())
 		case <-timeout.C:
-			t.Fatalf("server did not start in time; logs:\n%s", logs.String())
+			t.Fatalf("server did not start in %s; logs:\n%s", serveStartTimeout, logs.String())
 		}
 	}
+}
+
+// hasListeningLine reports whether serve logged that it listens.
+func hasListeningLine(logs string) bool {
+	return strings.Contains(logs, "listening")
 }
 
 // lockedBuffer is a goroutine-safe log sink for the serve start tests: serve
@@ -1618,31 +1631,15 @@ func TestServeWithS3BlobStore(t *testing.T) {
 		}, &logs)
 	}()
 
-	ticker := time.NewTicker(serveStartPoll)
-	defer ticker.Stop()
+	waitForServe(t, &logs, done, hasListeningLine)
+	cancel()
 
-	timeout := time.NewTimer(serveStartTimeout)
-	defer timeout.Stop()
+	if err := <-done; err != nil {
+		t.Fatalf("serve with s3 blobs: %v", err)
+	}
 
-	for {
-		select {
-		case <-ticker.C:
-			if strings.Contains(logs.String(), "listening") {
-				cancel()
-
-				if err := <-done; err != nil {
-					t.Fatalf("serve with s3 blobs: %v", err)
-				}
-
-				if !strings.Contains(logs.String(), "plain HTTP") {
-					t.Fatalf("s3 logs lack the plain HTTP warning:\n%s", logs.String())
-				}
-
-				return
-			}
-		case <-timeout.C:
-			t.Fatal("server with s3 blobs did not start in time")
-		}
+	if !strings.Contains(logs.String(), "plain HTTP") {
+		t.Fatalf("s3 logs lack the plain HTTP warning:\n%s", logs.String())
 	}
 }
 

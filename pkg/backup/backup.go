@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
 
@@ -70,7 +71,7 @@ const (
 
 // The tables of the replay records of the Idempotency-Key header, the server
 // key of their fingerprints, the heartbeats of the workers, and the state
-// version of each unit. See EmptiedTables. TableBlobDeleteLeases stays in this
+// version of each unit. See EmptiedTables and DerivedTables. TableBlobDeleteLeases stays in this
 // block with the lease tables, but a restore keeps its live rows: see
 // ControlTables.
 const (
@@ -80,6 +81,10 @@ const (
 	// it: the code lives 10 minutes and names a person of the installation
 	// that made it. The marker table, TableFirstAdministrator, travels.
 	TableFirstAdministratorCodes = "first_administrator_codes"
+	// TableFollowsDeliveries stays empty until publication. Before the
+	// first writer ships, move it out of EmptiedTables and handle restore.
+	TableFollowsDeliveries = "follows_deliveries"
+
 	// TableGateBreakGlassPasses holds the break-glass passes of gates in
 	// error. A pass lives 15 minutes and is used once, so a backup leaves it
 	// out and a restore empties it: a restored pass that a write used after
@@ -99,7 +104,12 @@ const (
 	// restore empties it, so the next walk starts at the newest job.
 	TableJobArtifactSweepCursor = "job_artifact_sweep_cursor"
 	TableJobTokens              = "job_tokens"
-	TableLocalUserResets        = "local_user_resets"
+	// TableSourceSnapshotJobs names the jobs that use a source snapshot.
+	TableSourceSnapshotJobs = "source_snapshot_jobs"
+	// TableSourceSnapshots holds the source snapshots. Their blobs are not in
+	// a backup, so the rows are not in it.
+	TableSourceSnapshots = "source_snapshots"
+	TableLocalUserResets = "local_user_resets"
 	// TableMFAPendingSignIns holds the pending sign-ins that wait for a
 	// second factor. A row lives for minutes, so a backup leaves it out and a
 	// restore cancels each pending sign-in.
@@ -113,6 +123,11 @@ const (
 	// holds a result that is sealed with the data key of a profile and that
 	// ends within hours. A backup leaves it out and a restore empties it.
 	TableProfileOpenSessions = "profile_open_sessions"
+	// TableRegistryBlobHolds holds the holds of the publishes and of the
+	// registry sweep on content blobs. A hold names work that runs now, so a
+	// backup leaves it out. A restore empties it: a publish from before the
+	// restore then holds nothing, and the store refuses its release.
+	TableRegistryBlobHolds = "registry_blob_holds"
 	// TableSessionKeys holds the session key versions, wrapped by the
 	// key-encryption key. A backup leaves it out, and a restore empties it:
 	// the running server then makes a new ring, so each session and each
@@ -148,6 +163,14 @@ const (
 	// process. The rows describe the processes that run now, so a restore
 	// keeps the live rows.
 	TableInstanceVersions = "instance_versions"
+	// TableAuditSigningKeys, TableBootstrapTokens and
+	// TableBootstrapTokenHashing hold the record that each start of a server
+	// compares its audit signing key and its bootstrap admin tokens with. The
+	// keys and the tokens belong to the processes that run now, so a restore
+	// keeps the live rows, and no backup holds a verifier of a token.
+	TableAuditSigningKeys      = "audit_signing_keys"
+	TableBootstrapTokens       = "bootstrap_tokens"
+	TableBootstrapTokenHashing = "bootstrap_token_hashing"
 	// TableOutputSharingRules holds the sharing rules of the producers of a
 	// namespace.
 	TableOutputSharingRules = "output_sharing_rules"
@@ -182,9 +205,9 @@ const TableTOTPFactors = "mfa_totp_factors"
 //nolint:gochecknoglobals // The shared frozen table list: Go has no constant slices, and both adapters use this one source.
 var Tables = []string{
 	portTableNamespaces,
-	"stacks",
+	portTableStacks,
 	"stack_tags",
-	"updates",
+	portTableUpdates,
 	"checkpoints",
 	"checkpoint_supersedes",
 	"update_events",
@@ -209,7 +232,9 @@ var Tables = []string{
 	"gate_records",
 	"blob_purges",
 	"workspaces",
-	"state_versions",
+	portTableStateVersions,
+	"configuration_versions",
+	"remote_runs",
 	"audit_entries",
 	TablePrincipals,
 	TablePrincipalGroups,
@@ -249,10 +274,12 @@ var Tables = []string{
 	"job_log_chunks",
 	"profiles",
 	"profile_revisions",
+	"profile_revision_units",
 	"profile_references",
 	"profile_tags",
 	"profile_labels",
 	"profile_retractions",
+	"profile_attachments",
 	"issuer_keys",
 	"issuer_settings",
 	"manual_locks",
@@ -260,6 +287,7 @@ var Tables = []string{
 	TableForgeAccountLinks,
 	TableForgeLinkRequests,
 	TableFirstAdministrator,
+	TablePreviewExemptions,
 	TableLocalUsers,
 	TableSessionGenerations,
 	TablePasskeys,
@@ -270,6 +298,7 @@ var Tables = []string{
 	"change_order_units",
 	"unit_settings",
 	"unit_defaults",
+	"collection_defaults",
 	TableGitHostAppRegistrations,
 	TableGitHostInstallations,
 	"git_host_connections",
@@ -279,6 +308,7 @@ var Tables = []string{
 	"notification_sink_secrets",
 	"notification_sink_refs",
 	"agent_probe_usage",
+	TableAgentHMACKey,
 	"agent_secret_items",
 	"agent_connection_current",
 	"agent_secret_refs",
@@ -298,6 +328,8 @@ var Tables = []string{
 	"settings_state",
 	"self_service_blueprints",
 	"self_service_blueprint_versions",
+	"self_service_requests",
+	"self_service_revisions",
 	"quota_keys",
 	"quota_reservations",
 	"quota_reservation_keys",
@@ -423,7 +455,10 @@ type Summary struct {
 	// stored bytes (a row from an earlier version of the server). It is
 	// sorted and has no key twice. A backup never copies a blob that it cannot
 	// check.
-	Unverified    []string
+	Unverified []string
+	// LeftOutJobs names the ended jobs whose body the export left out,
+	// because the server cannot read it. A stage of a backup does not set it.
+	LeftOutJobs   LeftOutJobs
 	SchemaVersion int
 }
 
@@ -574,8 +609,13 @@ type Registry interface {
 	// durable.ErrCanceled after a cancel, and durable.ErrStepDone when the
 	// operation already recorded the step; then the attempt is already
 	// stored and nothing changes. It returns ErrNotFound if id does not
-	// exist, and ErrNotRunning if the row is not running.
-	RecordBackupAttempt(ctx context.Context, f durable.StepFence, id ID, attempt string) error
+	// exist, and ErrNotRunning if the row is not running. It appends entries
+	// to the audit log in the same transaction, so one attempt writes them
+	// one time. It returns audit.ErrInvalidEntry for an entry that is not
+	// valid or that has another scope than audit.ServerScope.
+	RecordBackupAttempt(
+		ctx context.Context, f durable.StepFence, id ID, attempt string, entries []audit.Entry,
+	) error
 	// FailEndedBackups marks failed each running row whose operation ended
 	// failed or canceled without a finish write, for example after too many
 	// holders stopped. The error text is the last error of the operation. It

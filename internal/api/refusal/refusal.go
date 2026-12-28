@@ -74,7 +74,14 @@ const (
 	// ReasonFailed is the reason when the Authorizer returned an error that is
 	// not a refusal. The entry never holds the text of that error.
 	ReasonFailed = "authorization failed"
+	// ReasonStoreLost is the reason when the server could not decide because
+	// the store did not answer. No rule refused the principal.
+	ReasonStoreLost = "the store did not answer"
 )
+
+// storeLostCode is the code of an outage in the key of the limiter. A refusal
+// and an outage in the same window then each write an entry.
+const storeLostCode = "store-lost"
 
 // MaxCodeBytes bounds the code of a KeyHint in the key of the limiter. Record cuts
 // a longer code to this length, so two codes that share their first MaxCodeBytes
@@ -246,13 +253,13 @@ func New(
 // Authorize returns, unless the limiter holds it back. The entry records the
 // principal, the action, the object, the route and the reason, never the
 // request body or a header value. An error of the Authorizer that is not a
-// refusal gets an entry too, with the reason "authorization failed". A failed
+// refusal gets an entry too, with the reason of FailureReason. A failed
 // append logs and counts the failure. It does not change the answer: the
 // error is still returned, and a refusal never turns into a success.
 func (r *Recorder) Authorize(
 	ctx context.Context, req *http.Request, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
-	err := r.authz.Authorize(ctx, p, action, obj)
+	err := r.Decide(ctx, p, action, obj)
 	if err == nil {
 		return nil
 	}
@@ -271,6 +278,13 @@ func (r *Recorder) Authorize(
 func (r *Recorder) Decide(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
+	// Defense in depth: the rule of job tokens in the Authorizer refuses an
+	// access change of a job too, and so do the services of these changes. This
+	// check stays so that each route of each adapter refuses it alone.
+	if err := identity.RefuseJobAction(&p, action, obj); err != nil {
+		return fmt.Errorf("refuse the job token: %w", err)
+	}
+
 	return r.authz.Authorize(ctx, p, action, obj)
 }
 
@@ -280,6 +294,17 @@ func (r *Recorder) Decide(
 func ReasonFor(err error) string {
 	if errors.Is(err, identity.ErrDenied) {
 		return ReasonPolicy
+	}
+
+	return FailureReason(err)
+}
+
+// FailureReason returns the reason of the entry for a request that the
+// Authorizer could not decide: ReasonStoreLost for a store that did not
+// answer, and ReasonFailed for any other error.
+func FailureReason(err error) string {
+	if errors.Is(err, namespace.ErrUnavailable) {
+		return ReasonStoreLost
 	}
 
 	return ReasonFailed
@@ -298,9 +323,16 @@ func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Pri
 // per key, so a caller whose refusals have several causes, or whose subject is
 // the same for every client, gives the hint that keeps one cause or one client
 // from using up the entry of another.
+// With no code in the hint, a denial with the reason ReasonStoreLost has its own
+// key in the limiter, so an outage never hides a refusal, and a refusal never
+// hides an outage.
 func (r *Recorder) RecordKeyed(
 	ctx context.Context, req *http.Request, p identity.Principal, d Denial, hint KeyHint,
 ) {
+	if hint.Code == "" && d.Reason == ReasonStoreLost {
+		hint.Code = storeLostCode
+	}
+
 	r.RecordVersion(ctx, req, p, d, VersionKey{Hint: hint, Version: ""})
 }
 
@@ -338,7 +370,7 @@ func (r *Recorder) RecordVersion(
 
 	var decision denylimit.Decision
 	if hint.ByClient {
-		decision = r.limiter.AllowClient(key, clientNetwork(clientip.String(req)), d.Window)
+		decision = r.limiter.AllowClient(key, ClientNetwork(clientip.String(req)), d.Window)
 	} else {
 		decision = r.limiter.AllowWindow(key, d.Window)
 	}
@@ -376,71 +408,32 @@ func (r *Recorder) RecordVersion(
 	return true
 }
 
-// ipv6KeyBits is the length of the prefix that the key of an IPv6 client holds.
-const ipv6KeyBits = 64
-
-// The length of the prefix of the network of a client. A client key that does
-// not fit in the room of the single clients goes into the aggregate key of its
-// network.
-const (
-	ipv4NetworkBits = 24
-	ipv6NetworkBits = 48
-)
-
 // unparsedNetwork is the network of a client address that does not parse. The
 // text of such an address is request text, so all of them count as one network.
 const unparsedNetwork = "@unparsed"
 
-// clientKey returns the text of the client of the key: an IPv4 address in full,
+// ClientKey returns the text of the client of the key: an IPv4 address in full,
 // an IPv6 address as its /64 prefix, and for an address that does not parse the
 // cleaned and bounded text. addr is the answer of clientip.String.
-func clientKey(addr string) string {
+func ClientKey(addr string) string {
 	parsed, err := netip.ParseAddr(addr)
 	if err != nil {
 		return Clean(addr, maxSubjectBytes)
 	}
 
-	// Defense in depth: clientip.Of already reads an IPv4-mapped address as its
-	// IPv4 address. This line stays so that an address from another source
-	// cannot reach the prefix step in mapped form: every mapped IPv4 client
-	// would then share the one key ::/64. It does not rely on clientip.Of.
-	parsed = parsed.Unmap()
-	if parsed.Is4() {
-		return parsed.String()
-	}
-
-	prefix, err := parsed.Prefix(ipv6KeyBits)
-	if err != nil {
-		return Clean(addr, maxSubjectBytes)
-	}
-
-	return prefix.String()
+	return clientip.Client(parsed)
 }
 
-// clientNetwork returns the network of the client for the aggregate key: an IPv4
+// ClientNetwork returns the network of the client for the aggregate key: an IPv4
 // /24 or an IPv6 /48. An address that does not parse gives unparsedNetwork. addr
 // is the answer of clientip.String.
-func clientNetwork(addr string) string {
+func ClientNetwork(addr string) string {
 	parsed, err := netip.ParseAddr(addr)
 	if err != nil {
 		return unparsedNetwork
 	}
 
-	// Defense in depth: see clientKey; a mapped address must not give the
-	// network ::/48. This does not rely on clientip.Of or on clientKey.
-	parsed = parsed.Unmap()
-
-	bits := ipv6NetworkBits
-	if parsed.Is4() {
-		bits = ipv4NetworkBits
-	}
-
-	prefix, err := parsed.Prefix(bits)
-	if err != nil {
-		return unparsedNetwork
-	}
-
-	return prefix.String()
+	return clientip.Network(parsed)
 }
 
 // Flush writes the counts that the limiter still holds, as entries of their
@@ -500,13 +493,16 @@ func (r *Recorder) holdsGrant(
 	return held
 }
 
+// jobOf returns the job of a job token as an audit entry names it.
+func jobOf(p identity.Principal) string { return Clean(p.JobID, audit.MaxJobIDLen) }
+
 // limiterKey returns the key of the limiter for one refusal.
 func (r *Recorder) limiterKey(
 	req *http.Request, p identity.Principal, d Denial, hint KeyHint, t target,
 ) denylimit.Key {
 	principal := Clean(p.Subject, maxSubjectBytes)
 	if hint.ByClient {
-		principal = clientKey(clientip.String(req))
+		principal = ClientKey(clientip.String(req))
 	}
 
 	kind := r.keyKind(d.Object)
@@ -521,7 +517,14 @@ func (r *Recorder) limiterKey(
 		kind += " in " + t.about.String()
 	}
 
-	return denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
+	key := denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
+
+	// A key by client has no verified principal, so it names no job either.
+	if hint.ByClient {
+		return key
+	}
+
+	return key.ForJob(jobOf(p))
 }
 
 // flushAfter writes the entries that carry the counts of pending, with a
@@ -557,7 +560,7 @@ func (r *Recorder) writeAll(ctx context.Context, pending []denylimit.Pending) {
 // target is the scope of one refusal: the key for the limiter, and the
 // namespace when the scope is one that exists.
 type target struct {
-	key string
+	key namespace.Name
 	// ns is set when the scope is a namespace that exists.
 	ns *namespace.Namespace
 	// unknown is true when the namespace does not exist.
@@ -571,7 +574,7 @@ type target struct {
 // not exist is one fixed value, so the names that a caller makes up do not make
 // keys.
 func (r *Recorder) resolve(ctx context.Context, scope namespace.Name) target {
-	t := target{key: scope.String(), ns: nil, unknown: false, about: ""}
+	t := target{key: scope, ns: nil, unknown: false, about: ""}
 
 	if scope == audit.ServerScope || r.namespaces == nil {
 		return t
@@ -587,7 +590,7 @@ func (r *Recorder) resolve(ctx context.Context, scope namespace.Name) target {
 	default:
 		// Another error: the append reads the namespace again and reports it.
 		// The raw scope is request text, so the key holds a cleaned, bounded copy.
-		t.key = Clean(scope.String(), maxSubjectBytes)
+		t.key = namespace.Name(Clean(scope.String(), maxSubjectBytes))
 	}
 
 	return t
@@ -814,22 +817,17 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 		return overflowEntry(pending.Suppressed)
 	}
 
-	scope := namespace.Name(pending.Key.Scope)
+	scope := pending.Key.Scope
 	if pending.Key.Scope == unknownScope || pending.Key.Scope == denylimit.AggregateMark {
 		scope = audit.ServerScope
 	}
 
 	e := baseEntry(scope, pending.Key.Principal, pending.Key.Action)
 	e.Object = pending.Key.Kind
-	e.Reason = fmt.Sprintf("%d further refusals in the last window were not recorded one by one", pending.Suppressed)
-
-	if pending.Network != "" {
-		network, first := Clean(pending.Network, maxSubjectBytes), Clean(pending.First, maxSubjectBytes)
-		e.Reason = fmt.Sprintf(
-			"%d further refusals of clients of network %s were not recorded one by one; first client %s",
-			pending.Suppressed, network, first,
-		)
-	}
+	e.JobID = pending.Key.Job()
+	pending.Network = Clean(pending.Network, maxSubjectBytes)
+	pending.First = Clean(pending.First, maxSubjectBytes)
+	e.Reason = pending.Reason()
 
 	return e
 }
@@ -839,7 +837,7 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 func overflowEntry(suppressed int) audit.Entry {
 	e := baseEntry(audit.ServerScope, suppressedSubject, "denials:suppressed")
 	e.Object = "denials of untracked principals"
-	e.Reason = fmt.Sprintf("%d refusals were not recorded one by one: too many principals in one window", suppressed)
+	e.Reason = denylimit.OverflowReason(suppressed)
 
 	return e
 }
@@ -919,7 +917,7 @@ func deniedEntry(
 		FenceVersion:  0,
 		Reason:        "",
 		PrincipalKind: principalKind(p.Kind),
-		JobID:         Clean(p.JobID, audit.MaxJobIDLen),
+		JobID:         jobOf(p),
 		Origin:        nil,
 	}
 }

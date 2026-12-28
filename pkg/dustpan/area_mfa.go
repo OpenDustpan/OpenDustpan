@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // passkeyWiring holds the service of the passkeys. The service is nil when
@@ -76,6 +77,15 @@ func newPasskeyService(
 		return none, nil
 	}
 
+	// The replay records of the sign-in with a passkey. Without them a response
+	// could give two sessions, so the passkeys stay off.
+	used, ok := store.(session.TicketStore)
+	if !ok {
+		log.Info("passkeys are off: the store keeps no used responses")
+
+		return none, nil
+	}
+
 	external := strings.TrimSpace(publicURL)
 	if external == "" {
 		log.Info("passkeys are off: the server has no public URL")
@@ -91,7 +101,7 @@ func newPasskeyService(
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: passkeys, RP: rp, Audit: checks.entries, Now: now, Log: log,
+		Store: passkeys, Used: used, RP: rp, Audit: checks.entries, Now: now, Log: log,
 		Authorizer: checks.authz, Reach: checks.reach, FreshWindow: checks.window,
 	})
 	if err != nil {

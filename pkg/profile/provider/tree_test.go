@@ -113,7 +113,7 @@ func TestRunRefusesAResultThatACopyWouldShare(t *testing.T) {
 			Use:     "secrets/test",
 			Inputs:  provider.Value{"path": {Value: "p", Secret: false}},
 			Login:   "",
-			Timeout: 0,
+			Timeout: 0, Origin: noOrigin(),
 		},
 	}, noCall())
 	if !errors.Is(err, provider.ErrAdapter) || out.Results != nil {

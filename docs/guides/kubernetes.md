@@ -199,6 +199,6 @@ The project has no down migration. To go back past a migration that cannot be un
 
 ## Check the chart
 
-`make chart-lint` runs `helm lint --strict` and `helm template` through `kubeconform`, for the oldest and the newest supported Kubernetes version. It needs `helm` and `kubeconform`, and it does not run in `make check`. The tests in `deploy/helm/charttest` compare the output of `helm template` with golden files, and they check that the [values reference](../reference/helm-values.md) names each key of `values.yaml`.
+`make chart-lint` runs `helm lint --strict` and `helm template` through `kubeconform`, for the oldest and the newest supported Kubernetes version. It needs `helm`, `kubeconform` and `python3`, and it does not run in `make check`. The Kubernetes schemas are files in `deploy/helm/schemas`, so it needs no network. If the chart renders a kind with no schema there, the target prints the command that adds it. The tests in `deploy/helm/charttest` compare the output of `helm template` with golden files, and they check that the [values reference](../reference/helm-values.md) names each key of `values.yaml`.
 
 `Chart.yaml` sets `kubeVersion` to `>=1.35.0-0`, the oldest minor version that the Kubernetes project supports. The values reference lists every key.

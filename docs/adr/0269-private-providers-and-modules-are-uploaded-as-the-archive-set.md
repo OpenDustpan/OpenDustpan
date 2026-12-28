@@ -5,6 +5,7 @@ Status: accepted · 2026-10-18 · decisions 1 to 3 by the project owner, decisio
 Changed by:
 
 - ADR 345 changes decision 11: the life cycle of a version has four states.
+- ADR 473 changes decision 4: allow the namespace ID for publishing and installs.
 
 ## Context
 

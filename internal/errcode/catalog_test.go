@@ -100,6 +100,7 @@ func TestExistingCodesKeepTheirText(t *testing.T) {
 		{errcode.GateLimited, "gate.limited"},
 		{errcode.GateRuleFailed, "gate.rule-failed"},
 		{errcode.SessionCSRF, "session.csrf"},
+		{errcode.SessionEndedByTime, "session.ended-by-time"},
 		{errcode.SessionOtherSite, "session.other-site"},
 		{errcode.ServerInternal, "server.internal"},
 	}

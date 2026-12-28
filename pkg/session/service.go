@@ -10,7 +10,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/notify"
-	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // Audit actions of a session. They are not authorization actions: a
@@ -29,6 +28,11 @@ const (
 	// of the limit of a break-glass session. The check of the session failed
 	// closed.
 	ActionBreakGlassLimitUnread = "session:break-glass-limit-unread"
+	// ActionBreakGlassRequest is the action of the entry of one request of a
+	// break-glass session. The outcome success says that the session
+	// authenticated the request, not that the request changed something. The
+	// outcome denied says that the session was refused.
+	ActionBreakGlassRequest = "session:break-glass-request"
 )
 
 // TouchEvery is how often a use of a session records its last use. The
@@ -39,6 +43,20 @@ const TouchEvery = time.Minute
 // authenticate: no session, a session that ended, is idle or expired, or a
 // session of a disabled principal.
 var ErrUnauthenticated = errors.New("session is not valid")
+
+// EndedByTimeError reports a session that ended only because of its idle limit
+// or its maximum length. It wraps ErrUnauthenticated. Subject is the subject of
+// the owner, so that a caller that refuses some owners can refuse them here too.
+type EndedByTimeError struct {
+	Subject string
+	Status  Status
+}
+
+// Error names the limit that ended the session, and never the owner.
+func (e EndedByTimeError) Error() string { return ErrUnauthenticated.Error() + ": " + string(e.Status) }
+
+// Unwrap returns ErrUnauthenticated.
+func (EndedByTimeError) Unwrap() error { return ErrUnauthenticated }
 
 // InactivityRule answers whether the user account of the owner o of a
 // session is past the inactivity period of p at now, by the rule that also
@@ -75,6 +93,14 @@ type Sessions struct {
 	breakGlass BreakGlassLimit
 	// breakGlassFailed records a failed read of breakGlass.
 	breakGlassFailed func(ctx context.Context, err error)
+	// recordRequest records a request of a break-glass session. Nil refuses
+	// each of them.
+	recordRequest func(ctx context.Context, e audit.Entry) error
+	// recordRefused records a refused request of a break-glass session.
+	recordRefused func(ctx context.Context, e audit.Entry)
+	// requestUnnamed logs a request of a break-glass session whose entry names no
+	// method or route.
+	requestUnnamed func(ctx context.Context)
 }
 
 // NewSessions returns a Sessions service. It returns ErrMissingDependency
@@ -91,7 +117,8 @@ func NewSessions(cfg SessionsConfig) (*Sessions, error) {
 
 	return &Sessions{
 		store: cfg.Store, providers: cfg.Providers, inactivity: cfg.Inactivity, now: now,
-		breakGlass: nil, breakGlassFailed: nil,
+		breakGlass: nil, breakGlassFailed: nil, recordRequest: nil, recordRefused: nil,
+		requestUnnamed: nil,
 	}, nil
 }
 
@@ -117,6 +144,10 @@ type Start struct {
 	UserAgent   string
 	Generation  uint64
 	Stored      bool
+	// Reason is the text that the person typed at the sign-in of a break-glass
+	// account. The stored session keeps it, and the audit entry of each request
+	// of the session holds it. It is empty for every other sign-in.
+	Reason string
 	// Alert is a notification that the store appends to the outbox of the
 	// installation in the same transaction as the session: both commit, or
 	// neither. Start sets its object, its object ID and its dedupe key from
@@ -156,17 +187,18 @@ func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session,
 	}
 
 	sess := Session{
-		CreatedAt:   at,
-		LastSeenAt:  at,
-		AuthTime:    authTime,
-		EndedAt:     time.Time{},
-		ID:          NewID(),
-		PrincipalID: in.PrincipalID,
-		Provider:    in.Provider,
-		EndReason:   "",
-		SourceIP:    in.SourceIP,
-		UserAgent:   in.UserAgent,
-		Generation:  in.Generation,
+		CreatedAt:    at,
+		LastSeenAt:   at,
+		AuthTime:     authTime,
+		EndedAt:      time.Time{},
+		ID:           NewID(),
+		PrincipalID:  in.PrincipalID,
+		Provider:     in.Provider,
+		EndReason:    "",
+		SignInReason: in.Reason,
+		SourceIP:     in.SourceIP,
+		UserAgent:    in.UserAgent,
+		Generation:   in.Generation,
 	}
 
 	if err := sess.Validate(); err != nil {
@@ -187,49 +219,26 @@ func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session,
 // who is not disabled and whose account is not past the inactivity period.
 // The policies come from the same read as the session. It records the use
 // at most once in TouchEvery. It returns ErrUnauthenticated otherwise, and
-// then records no use.
-func (s *Sessions) Authenticate(ctx context.Context, secret Secret) (Match, error) {
-	m, err := s.store.GetSessionByDigest(ctx, DigestOf(secret))
-	if errors.Is(err, ErrNotFound) {
-		return Match{}, ErrUnauthenticated
-	}
+// then records no use. The error is an EndedByTimeError when time is the only
+// cause: a session that ended for another cause too does not get it.
+//
+// e holds the facts of the request: the source address, the user agent, the
+// channel, the request ID, and the changes ChangeMethod and ChangeRoute, in
+// this order. For a session of a break-glass account, Authenticate writes the
+// audit entry of the request through SetRequestRecorder before it answers, and
+// it returns an error that wraps ErrRequestUnrecorded when that write fails. A
+// break-glass session with no stored reason returns ErrUnauthenticated. A
+// refused break-glass session leaves a denied entry.
+func (s *Sessions) Authenticate(ctx context.Context, secret Secret, e audit.Entry) (Match, error) {
+	return s.resolve(ctx, secret, &e, s.admitRequest)
+}
 
-	if err != nil {
-		return Match{}, fmt.Errorf("read session: %w", err)
-	}
-
-	now := s.Now()
-	limits, err := s.limitsFor(ctx, &m.Owner, m.Policy.Limits)
-	if err != nil {
-		return Match{}, fmt.Errorf("%w: %w", ErrUnauthenticated, err)
-	}
-
-	if status := m.Session.StatusAt(now, limits); status != StatusActive {
-		return Match{}, fmt.Errorf("%w: %s", ErrUnauthenticated, status)
-	}
-
-	if m.Owner.Kind != principal.KindPerson || !m.Owner.DisabledAt.IsZero() {
-		return Match{}, fmt.Errorf("%w: the principal cannot sign in", ErrUnauthenticated)
-	}
-
-	// A password write, a reset or another change of the credentials adds 1
-	// to the session generation of the person, so each session of the person
-	// that carries an older generation ends here. A generation of 0 is a
-	// session from before the generation existed: no principal has it, so it
-	// fails closed too.
-	if m.Session.Generation == 0 || m.Session.Generation != m.Generation {
-		return Match{}, fmt.Errorf("%w: %w", ErrUnauthenticated, ErrGenerationChanged)
-	}
-
-	if s.inactivity != nil && s.inactivity.AccountInactive(m.Owner, m.Accounts, now) {
-		return Match{}, fmt.Errorf("%w: the user account is inactive", ErrUnauthenticated)
-	}
-
-	if err := s.touch(ctx, m.Session, now, limits); err != nil {
-		return Match{}, err
-	}
-
-	return m, nil
+// AuthenticateSignOut is Authenticate for the request that ends the session,
+// and for no other request. It writes no entry of the request and needs no
+// stored reason, so that a person can end a session while the server cannot
+// write an entry. The end of the session writes its own entry.
+func (s *Sessions) AuthenticateSignOut(ctx context.Context, secret Secret, e audit.Entry) (Match, error) {
+	return s.resolve(ctx, secret, &e, admitSignOut)
 }
 
 // SignOut ends the session id with the reason ReasonSignOut. e is the
@@ -249,9 +258,12 @@ func (s *Sessions) SignOut(ctx context.Context, e audit.Entry, principalID, id s
 // authorization request and the binding cookie carry (NewSecret makes
 // one), the provider, the nonce and the PKCE verifier of the authorization
 // request, the return path, and the max_age of the authorization request
-// when HasMaxAge is true.
+// when HasMaxAge is true. Method is the kind of the sign-in method: a request of
+// MethodOIDC and of MethodOAuth has a nonce and a verifier, and one of MethodCAS
+// has neither. No other method starts a request.
 type Begin struct {
 	State      Secret
+	Method     MethodKind
 	Provider   string
 	Nonce      string
 	Verifier   string
@@ -260,10 +272,28 @@ type Begin struct {
 	HasMaxAge  bool
 }
 
+// proofFits reports whether in has exactly the nonce and the PKCE verifier that
+// its method needs. A plain OAuth 2.0 request sends no nonce, but it keeps a
+// random one, because the store refuses a verifier with no nonce.
+func (in Begin) proofFits() bool {
+	if in.Method == MethodCAS {
+		return in.Nonce == "" && in.Verifier == ""
+	}
+
+	hasClient := in.Method == MethodOIDC || in.Method == MethodOAuth
+
+	return hasClient && in.Nonce != "" && in.Verifier != ""
+}
+
 // BeginRequest stores a new sign-in request, keyed by the digest of its
 // state. The request expires after RequestLifetime. It returns ErrInvalid
 // when in fails validation, and ErrAlreadyExists when the state is taken.
 func (s *Sessions) BeginRequest(ctx context.Context, in Begin) error {
+	if !in.proofFits() {
+		return fmt.Errorf("begin sign-in: %w: the nonce and the PKCE verifier do not fit the method %q", ErrInvalid,
+			in.Method)
+	}
+
 	at := s.Now()
 	r := Request{
 		CreatedAt:  at,
@@ -382,4 +412,48 @@ func (s *Sessions) touch(ctx context.Context, sess Session, now time.Time, l Lim
 	}
 
 	return nil
+}
+
+// admission decides whether the request e of the session m may go on at now.
+type admission func(ctx context.Context, m *Match, e *audit.Entry, now time.Time) error
+
+// admitSignOut is the admission of a request that ends the session: it goes on
+// with no entry, because the end of the session writes its own.
+func admitSignOut(context.Context, *Match, *audit.Entry, time.Time) error { return nil }
+
+// resolve reads the session of secret and checks that it can authenticate the
+// request e. admit runs after the checks and before the write of the use.
+func (s *Sessions) resolve(ctx context.Context, secret Secret, e *audit.Entry, admit admission) (Match, error) {
+	m, err := s.store.GetSessionByDigest(ctx, DigestOf(secret))
+	if errors.Is(err, ErrNotFound) {
+		return Match{}, ErrUnauthenticated
+	}
+
+	if err != nil {
+		return Match{}, fmt.Errorf("read session: %w", err)
+	}
+
+	now := s.Now()
+	limits, err := s.limitsFor(ctx, &m.Owner, m.Policy.Limits)
+	if err != nil {
+		return Match{}, fmt.Errorf("%w: %w", ErrUnauthenticated, err)
+	}
+
+	if cause, refused := s.refusalOf(&m, now, limits); refused != nil {
+		s.refuseRequest(ctx, &m, e, now, cause)
+
+		return Match{}, refused
+	}
+
+	// The entry comes before the write of the use, so a request with no entry
+	// changes nothing.
+	if err := admit(ctx, &m, e, now); err != nil {
+		return Match{}, err
+	}
+
+	if err := s.touch(ctx, m.Session, now, limits); err != nil {
+		return Match{}, err
+	}
+
+	return m, nil
 }

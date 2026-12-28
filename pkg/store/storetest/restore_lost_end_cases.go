@@ -314,7 +314,7 @@ func (l *lateLive) ApplyRestoreArea(
 		return err
 	}
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: 0}, errLostAnswer
+	return backup.KeepAccessResult{}, errLostAnswer
 }
 
 // lateOps is a durable store that reads the operation first, and then lets the
@@ -497,12 +497,12 @@ func testGuideAfterSwap(t *testing.T, newStore RestoreFactory) {
 func (r *workerRig) mustCheckBoth(t *testing.T, row backup.RestoreRecord, changed blob.Key) {
 	t.Helper()
 
-	err := r.backups.Check(t.Context(), row.BackupID)
+	_, err := r.backups.Check(t.Context(), row.BackupID)
 	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(fmt.Sprint(err), changed.String()) {
 		t.Fatalf("check of the restored backup = %v, want the changed object", err)
 	}
 
-	if err = r.backups.Check(t.Context(), row.PreBackupID); err != nil {
+	if _, err = r.backups.Check(t.Context(), row.PreBackupID); err != nil {
 		t.Fatalf("check of the backup from before the restore: %v", err)
 	}
 }

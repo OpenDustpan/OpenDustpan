@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -160,7 +161,7 @@ func TestWithinCopiesSettingsPort(t *testing.T) {
 					Now: nil, profiles: nil,
 				},
 				now: nil, newID: nil, bootstrap: nil, settings: nil, limits: nil,
-				holder: nil,
+				holder: nil, trustFresh: freshstep.Guard{},
 			}
 			obj := identity.NamespaceObject("acme")
 			// within returns no error: it always returns a copy of the Service.

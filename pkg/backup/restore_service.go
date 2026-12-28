@@ -50,9 +50,10 @@ type RestoreMaintenance interface {
 	// Get returns the installation state.
 	Get(ctx context.Context) (maintenance.State, error)
 	// EnterWith moves the installation to maintenance mode through the
-	// writer of opts. While an update or a run is active it reports
-	// maintenance.ErrActiveWork naming each one, unless opts.Force cancels
-	// them first.
+	// writer of opts. While an update, a run or a job that changes resources
+	// is active it reports maintenance.ErrActiveWork naming each one.
+	// opts.Force cancels the updates and the runs first, and leaves the jobs,
+	// which the result names.
 	EnterWith(ctx context.Context, opts maintenance.EnterOptions) (maintenance.EnterResult, error)
 	// RecheckWith lists the active work again for a restore that entered
 	// maintenance mode and lost its claim before its confirm.
@@ -855,6 +856,8 @@ var storedRestoreSentinels = []error{
 	ErrSwapRollbackLimit,
 	ErrPreBackupForeign,
 	ErrPreBackupNotRun,
+	ErrLiveDatabaseWide,
+	ErrLiveDatabaseLinked,
 	ErrManifestKindInvalid,
 	ErrDevStripIncomplete,
 	ErrRestoreRunning,
@@ -915,6 +918,26 @@ type pinnedManifest struct {
 	digest string
 }
 
+// typedRestoreText returns the text of an error of err that carries its facts
+// and is safe to store in the restore row. The text of an AccessMismatchError
+// names namespaces and their IDs: only a caller with server:restore reads a
+// restore row.
+func typedRestoreText(err error) (string, bool) {
+	if notBacked, ok := errors.AsType[*BlobsNotBackedError](err); ok && notBacked != nil {
+		return notBacked.Error(), true
+	}
+
+	if mismatch, ok := errors.AsType[*AccessMismatchError](err); ok && mismatch != nil {
+		return mismatch.Error(), true
+	}
+
+	if live, ok := errors.AsType[*liveRegistryFileError](err); ok && live != nil {
+		return live.Error(), true
+	}
+
+	return "", false
+}
+
 // stableRestoreText maps a restore failure to the stable text stored in
 // the row and returned by GET and List. Stored text never holds driver detail,
 // a capability path, a token, a scope string, or a key fingerprint: only the
@@ -942,8 +965,8 @@ func stableRestoreText(err error) string {
 		return text
 	}
 
-	if notBacked, ok := errors.AsType[*BlobsNotBackedError](err); ok && notBacked != nil {
-		return notBacked.Error()
+	if text, ok := typedRestoreText(err); ok {
+		return text
 	}
 
 	if text, ok := liveBlobsRestoreMessage(err); ok {

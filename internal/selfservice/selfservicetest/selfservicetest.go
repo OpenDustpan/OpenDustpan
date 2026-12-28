@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -39,17 +40,34 @@ type Harness struct {
 // and reads what the stores write to other ports.
 type Domain interface {
 	BlueprintDomain
+	UnitDomain
 
-	// CreateUnit creates a unit of tool in the namespace of fence and
-	// returns its reference, with its stable unit ID set.
-	CreateUnit(ctx context.Context, fence namespace.Fence, tool, name string) (identity.Object, error)
 	// Operation returns the kind of the durable operation with the start
 	// key key, and false when none exists.
 	Operation(ctx context.Context, key string) (durable.Kind, bool, error)
+	// EndOperation ends the durable operation of kind whose start key is key.
+	// It creates the operation first when none exists, as a
+	// restore leaves one behind.
+	EndOperation(ctx context.Context, key string, kind durable.Kind) error
 	// QuotaUsage returns the usage of the key of each of checks at when, as
 	// quota.Counter.Usage gives it from the counter that shares the
 	// database of the stores.
 	QuotaUsage(ctx context.Context, checks []quota.Check, when time.Time) ([]quota.Usage, error)
+	// CreateCollection creates the collection name in the namespace of fence
+	// and returns its stable ID.
+	CreateCollection(ctx context.Context, fence namespace.Fence, name collection.Name) (string, error)
+}
+
+// UnitDomain makes and reads the units of the cases.
+type UnitDomain interface {
+	// CreateUnit creates a unit of tool in the namespace of fence, with its
+	// inventory entry, and returns its reference, with its stable unit ID set.
+	CreateUnit(ctx context.Context, fence namespace.Fence, tool, name string) (identity.Object, error)
+	// DeleteUnit deletes the unit u of the namespace of fence, as a person does.
+	// Its name is then free, and its unit ID stays with the deleted unit.
+	DeleteUnit(ctx context.Context, fence namespace.Fence, u identity.Object) error
+	// RestoreUnit brings the deleted unit u back under its name.
+	RestoreUnit(ctx context.Context, fence namespace.Fence, u identity.Object) error
 	// Unit returns the unit of tool with the tool's own name in the
 	// namespace ns, with its stable unit ID set, and false when none exists.
 	Unit(ctx context.Context, ns namespace.Name, tool, name string) (identity.Object, bool, error)
@@ -72,10 +90,16 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a first submit creates the request and an accepted revision", testSubmitCreates},
 		{"a submit starts the start operation and appends its audit entries", testSubmitStarts},
 		{"an unknown request or revision is ErrNotFound", testNotFound},
+		{"a read by ID needs the namespace of the request", testGetByID},
 		{"a submit while a revision is in flight is ErrInFlight", testInFlight},
 		{"a create of a request that exists is ErrConflict", testCreateExists},
 		{"a submit on a stale version is ErrConflict", testSubmitStale},
 		{"a change to applied sets the applied revision", testChangeApplied},
+		{"an applied revision says how it was applied", testApplied},
+		{"an apply that is not recorded has its cause", testUnrecorded},
+		{"only an apply has the entry of an apply", testAppliedEntryOfOthers},
+		{"the bootstrap administrator has its own kind", testBootstrapApplied},
+		{"an apply with no state write is the one of its own job", testAppliedNoWrite},
 		{"a terminal create starts the quota operation", testChangeQuota},
 		{"a terminal revision does not change", testChangeFinished},
 		{"a change on a stale version is ErrConflict", testChangeStale},
@@ -89,9 +113,34 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a revision from git supersedes a create and takes its unit and reservation", testSupersedeCreate},
 		{"a supersede of a change that is in git is ErrConflict", testSupersedeDelivered},
 		{"a create from git makes its unit in the submit", testSubmitProvisions},
+		{"a change makes the unit of a create one time", testChangeProvisions},
+		{"a change makes no second unit in place of a deleted one", testChangeDeletedUnit},
+		{"a submit of a new create makes a unit in place of a deleted one", testSubmitDeletedUnit},
+		{"a revision that took over a unit gets no other one", testTakenOverUnit},
+		{"an update does not move from a deleted unit to another one", testUpdateDeletedUnit},
+		{"a new create records a unit in place of a deleted one", testRecordDeletedUnit},
+		{"a new create keeps a unit that a person restored", testChangeRestoredUnit},
+		{"a refused change makes no unit", testChangeProvisionRefused},
 		{"a revision past its deadline with a running job keeps its unit and its reservation", testExpireRunning},
-		{"a state version applies the revision from git at its commit", testObserve},
 		{"list selects by blueprint and by state", testList},
+		{"a write never takes an operation that ended for its start", testEndedOperation},
+		{"a request counts in the keys that its create reserved", testQuotaKeys},
+		{"a change and an extension append their audit entries", testChangeAudit},
+		{"a write with no audit entry is ErrInvalidEntry", testNoAudit},
+		{"a create that no create supersedes starts its quota operation", testSupersedeByNone},
+		{"only a create holds a reservation", testReservationOfNoCreate},
+		{"a create that supersedes a create with no reservation can hold one", testSupersedeReserves},
+		{"a create that takes over a reservation holds no second one", testSupersedeHolds},
+		{"a submit counts in its window at the time of its reservation", testRecordTime},
+		{"a deadline moves only from the lead before it", testExtendEarly},
+		{"a submit that changes the home or the unit name is ErrInvalid", testFixedFields},
+		{"a denied revision is ErrInvalid", testDenied},
+		{"a submit that pins no blueprint version is ErrInvalid", testUnknownVersion},
+		{"a long reason does not keep a revision in flight", testLongReason},
+		{"no text of an end keeps a revision in flight", testHostileEnd},
+		{"a submit with no new reservation that changes the quota keys is ErrInvalid", testFixedKeys},
+		{"a list has pages of the default and of at most the maximum", testPages},
+		{"a request takes a unit that exists and keeps it", testUnits},
 	}
 
 	for _, tc := range cases {
@@ -175,15 +224,16 @@ func RunBlueprints(t *testing.T, newHarness BlueprintFactory) {
 				t.Fatalf("CreateNamespace() = %v", err)
 			}
 
-			tc.run(t, h, fixture{unit: identity.Object{}, fence: fence})
+			tc.run(t, h, fixture{unit: identity.Object{}, fence: fence, collection: ""})
 		})
 	}
 }
 
-// fixture is the namespace and the unit of one case.
+// fixture is the namespace, the unit and the ID of the collection of one case.
 type fixture struct {
-	unit  identity.Object
-	fence namespace.Fence
+	unit       identity.Object
+	fence      namespace.Fence
+	collection string
 }
 
 func setUp(t *testing.T, h Harness) fixture {
@@ -194,12 +244,24 @@ func setUp(t *testing.T, h Harness) fixture {
 		t.Fatalf("CreateNamespace() = %v", err)
 	}
 
-	u, err := h.Domain.CreateUnit(t.Context(), fence, "opentofu", "databases/orders-db")
+	u, err := h.Domain.CreateUnit(t.Context(), fence, "opentofu", "databases-orders-db")
 	if err != nil {
 		t.Fatalf("CreateUnit() = %v", err)
 	}
 
-	return fixture{unit: u, fence: fence}
+	id, err := h.Domain.CreateCollection(t.Context(), fence, unitCollection)
+	if err != nil {
+		t.Fatalf("CreateCollection() = %v", err)
+	}
+
+	f := fixture{unit: u, fence: fence, collection: id}
+
+	// Each document of the suite pins version 1 of this blueprint.
+	b := BlueprintHarness{Blueprints: h.Blueprints, Domain: h.Domain}
+	putDraft(t, b, f, blueprint("postgres", "PostgreSQL"), 0)
+	publish(t, b, f, "postgres", 1)
+
+	return f
 }
 
 func ref() selfservice.RequestRef {
@@ -252,7 +314,7 @@ func submission(f fixture, req selfservice.Request, op selfservice.Operation, si
 				Delivery:   "",
 			},
 			Ensure:    "",
-			UnitName:  "databases/orders-db",
+			UnitName:  "databases-orders-db",
 			QuotaKeys: nil,
 			Last:      0,
 			Applied:   0,
@@ -265,10 +327,10 @@ func submission(f fixture, req selfservice.Request, op selfservice.Operation, si
 		Revision: selfservice.Revision{
 			CreatedAt: time.Time{}, UpdatedAt: time.Time{}, BreakGlass: nil, Request: req.ID,
 			Origin: selfservice.OriginAPI, State: selfservice.StateAccepted, Operation: op, Job: "", JobVersion: 0,
-			Commit: "", Reason: "", SubmittedBy: "alice", Agent: "", Reservation: "",
+			Commit: "", Reason: "", SubmittedBy: "alice", Agent: "", Reservation: "", KeyID: "",
 			Document:  document(size),
 			Decision:  policy.Combined{Effect: policy.EffectAllow, Reasons: nil, Approvals: nil},
-			Decisions: nil, Failures: nil, Usage: nil, Number: 0, BlueprintVersion: 1,
+			Decisions: nil, Applied: nil, Failures: nil, Usage: nil, Number: 0, BlueprintVersion: 1,
 			Deadline: selfservice.RevisionDeadline(selfservice.OriginAPI, time.Now().UTC()),
 		},
 		Audit:      []audit.Entry{entry(selfservice.ActionSelfServiceRequest, "payments/postgres")},
@@ -291,10 +353,43 @@ func submit(t *testing.T, h Harness, s *selfservice.Submission, f fixture) (self
 
 // change returns a change of the first revision of req to to.
 func change(req *selfservice.Request, to selfservice.RevisionState) selfservice.RevisionChange {
-	return selfservice.RevisionChange{
-		Ref: req.Ref, To: to, Job: "", JobVersion: 0, Reason: "", Failures: nil, Unit: identity.Object{},
-		Number: 1, Version: req.Version,
+	c := selfservice.RevisionChange{
+		Ref: req.Ref, To: to, Job: "", JobVersion: 0, Reason: "", Failures: nil, Applied: nil, Unit: identity.Object{},
+		Provision: nil, Number: 1, Version: req.Version,
 	}
+
+	if to == selfservice.StateApplied {
+		c.Applied = applied(workstation())
+	}
+
+	return c
+}
+
+// workstation returns the facts of a state write of a person with an access
+// token.
+func workstation() selfservice.AppliedFacts {
+	return selfservice.AppliedFacts{
+		Version: "sv-1", Subject: "bob", PrincipalKind: identity.KindPerson,
+		Credential: identity.CredentialAccessToken, TokenID: "tok-1", Bootstrap: false, Job: "", NoWrite: false,
+	}
+}
+
+func applied(f selfservice.AppliedFacts) *selfservice.Applied {
+	a, err := selfservice.NewApplied(f)
+	if err != nil {
+		panic(err)
+	}
+
+	return a
+}
+
+// saying returns e with the changes of a, as the caller of Change writes them.
+func saying(e audit.Entry, a *selfservice.Applied) []audit.Entry {
+	if a != nil {
+		e.Changes = a.Changes()
+	}
+
+	return []audit.Entry{e}
 }
 
 // none is the zero request, for a first submit.

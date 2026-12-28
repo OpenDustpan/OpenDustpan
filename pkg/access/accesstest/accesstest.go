@@ -97,6 +97,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a deleted role frees its name and its grants give nothing", test: testDeletedRole},
 		{name: "get roles reads several custom roles", test: testGetRoles},
 		{name: "subjects of a caller are its principal and current groups", test: testSubjectsOf},
+		{name: "a disabled caller has no enabled subjects", test: testEnabledSubjectsOf},
 		{name: "a suspended membership gives no group", test: testSuspendedMembershipGivesNoRights},
 		{name: "an entry that the audit log refuses changes nothing", test: testRefusedEntry},
 		{name: "grants of a subject are its current grants on every object", test: testGrantsOf},
@@ -452,6 +453,7 @@ func testGrantRoundTrip(t *testing.T, s access.Store) {
 		identity.ServerObject(),
 		identity.NamespaceObject("acme"),
 		identity.CollectionObject("acme", "payments").WithCollectionID("col-payments"),
+		identity.CollectionObject("acme", "Core Team").WithCollectionID("col-core-team"),
 		unit(t, "acme", "web/prod"),
 	}
 
@@ -1018,6 +1020,58 @@ func testGetRoles(t *testing.T, s access.Store) {
 	if err != nil || len(none) != 0 {
 		t.Fatalf("get no roles = %v, %v; want none", none, err)
 	}
+}
+
+// testEnabledSubjectsOf checks the subjects of a caller for the last check
+// before a value leaves the server.
+func testEnabledSubjectsOf(t *testing.T, s access.Store) {
+	t.Helper()
+
+	_, isCallers := s.(access.Callers)
+	ps, isPrincipals := s.(principal.Store)
+
+	if !isCallers || !isPrincipals {
+		t.Skip("the store answers no subjects of a caller")
+	}
+
+	callers, ok := s.(interface {
+		EnabledSubjectsOf(ctx context.Context, subject string) ([]access.Subject, error)
+	})
+	if !ok {
+		t.Fatal("a store of callers must tell the subjects of an enabled caller")
+	}
+
+	seedCaller(t, ps)
+
+	want := func(when string, n int) {
+		t.Helper()
+
+		got, err := callers.EnabledSubjectsOf(t.Context(), "alice")
+		if err != nil || len(got) != n {
+			t.Fatalf("enabled subjects of alice %s = %v, %v, want %d", when, got, err, n)
+		}
+	}
+	want("at the start", 4)
+
+	if err := ps.DisablePrincipal(t.Context(), "prn-a", entry()); err != nil {
+		t.Fatalf("disable principal: %v", err)
+	}
+	want("after the disable", 0)
+
+	if err := ps.EnablePrincipal(t.Context(), "prn-a", entry()); err != nil {
+		t.Fatalf("enable principal: %v", err)
+	}
+	want("after the enable", 4)
+
+	if err := ps.RemoveMember(t.Context(), "grp-2", "prn-a", entry()); err != nil {
+		t.Fatalf("remove member: %v", err)
+	}
+	want("after a group leave", 3)
+
+	if err := ps.DeletePrincipal(t.Context(), "prn-a", entry()); err != nil {
+		t.Fatalf("delete principal: %v", err)
+	}
+	want("after the delete", 0)
 }
 
 func testSubjectsOf(t *testing.T, s access.Store) {

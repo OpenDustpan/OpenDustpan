@@ -75,3 +75,27 @@ func WriteDeliveryError(ctx context.Context, w http.ResponseWriter, err error) {
 func RedeliverableAtOf(d *notify.Delivery) bool {
 	return toDeliveryDocument(d).RedeliverableAt != nil
 }
+
+// SinkHostOf returns the sinkHost that the API answers for a delivery to s.
+func SinkHostOf(s *notify.Sink) string {
+	var h Handler
+
+	h.logger = slog.New(slog.DiscardHandler)
+
+	return h.sinkHost(s)
+}
+
+// RedeliveryAnswerOf returns the body that the API answers for result, which a store
+// gives for a redelivery.
+func RedeliveryAnswerOf(result any) (string, error) {
+	var h Handler
+
+	h.logger = slog.New(slog.DiscardHandler)
+
+	answer, err := h.redeliveredAnswer(nil)(result)
+
+	return string(answer.Body), err
+}
+
+// WaitsForHostOf reports whether the history shows the host of the destination for d.
+func WaitsForHostOf(d *notify.Delivery) bool { return showsHost(toDeliveryDocument(d)) }
