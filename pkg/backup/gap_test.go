@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/storefault"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -77,9 +78,9 @@ type lostRegistry struct {
 }
 
 func (r *lostRegistry) RecordBackupAttempt(
-	ctx context.Context, fence durable.StepFence, id backup.ID, attempt string,
+	ctx context.Context, fence durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
 ) error {
-	if err := r.fakeRegistry.RecordBackupAttempt(ctx, fence, id, attempt); err != nil {
+	if err := r.fakeRegistry.RecordBackupAttempt(ctx, fence, id, attempt, entries); err != nil {
 		return err
 	}
 

@@ -28,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // workerLease is the lease of a claim that a case takes by hand.
@@ -130,7 +131,7 @@ type restoreWorkerStore interface {
 	blobguard.Leases
 	maintenance.Store
 	secret.KeyStore
-	secret.ItemKeyStore
+	secrettest.ItemKeyStore
 	installation.KindStore
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 }
@@ -1519,13 +1520,16 @@ func testWorkerHeld(t *testing.T, newStore RestoreFactory) {
 }
 
 // forcedMaintenance enters maintenance mode as StateMaintenance does, and,
-// with force, answers that it canceled one unit.
+// with force, answers that it canceled one unit and left one job.
 type forcedMaintenance struct {
 	inner StateMaintenance
 }
 
 // canceledUnit is the unit that forcedMaintenance cancels.
 const canceledUnit = "stack acme/web update upd-1"
+
+// leftJob is the job that forcedMaintenance reports as still running.
+const leftJob = "job job-1 of opentofu:acme/network (phase apply)"
 
 // Get implements backup.RestoreMaintenance.
 func (f forcedMaintenance) Get(ctx context.Context) (maintenance.State, error) {
@@ -1544,10 +1548,17 @@ func (f forcedMaintenance) EnterWith(
 	// The domain service checks the claim of the writer just before each
 	// cancel, and the writer of the restore stores the cancel then.
 	if err := opts.Writer.Check(ctx, canceledUnit); err != nil {
-		return maintenance.EnterResult{Canceled: nil}, fmt.Errorf("check before the cancel: %w", err)
+		return maintenance.EnterResult{
+			Entered:  false,
+			Canceled: nil,
+			Left:     nil,
+		}, fmt.Errorf(
+			"check before the cancel: %w",
+			err,
+		)
 	}
 
-	return maintenance.EnterResult{Canceled: []string{canceledUnit}}, nil
+	return maintenance.EnterResult{Entered: false, Canceled: []string{canceledUnit}, Left: []string{leftJob}}, nil
 }
 
 // RecheckWith implements backup.RestoreMaintenance.
@@ -1595,5 +1606,11 @@ func testWorkerForceAudit(t *testing.T, newStore RestoreFactory) {
 		" attempted to cancel the active work: " + canceledUnit
 	if n := r.restoreEntries(t, want); n != 1 {
 		t.Fatalf("audit entries of the canceled work = %d, want 1 that names %q", n, want)
+	}
+
+	// The entry is in the log after the restore replaced the data.
+	left := "restore " + id.String() + " went on; the result and the state can be lost of: " + leftJob
+	if n := r.restoreEntries(t, left); n != 1 {
+		t.Fatalf("audit entries of the job that still ran = %d, want 1 that names %q", n, left)
 	}
 }

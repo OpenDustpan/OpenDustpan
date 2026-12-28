@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 
 	"opendustpan.org/opendustpan/internal/tofuplan"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -45,20 +46,23 @@ type Parts interface {
 // plan with the plan that the runner applies. An adapter of this port runs the
 // conformance suite claimplantest.Run.
 type Reader struct {
-	jobs  Jobs
-	parts Parts
+	jobs   Jobs
+	parts  Parts
+	logger *slog.Logger
 }
 
-// New returns a Reader. Both ports are required.
-func New(jobs Jobs, parts Parts) (*Reader, error) {
+// New returns a Reader. Both ports and the logger are required.
+func New(jobs Jobs, parts Parts, logger *slog.Logger) (*Reader, error) {
 	switch {
 	case jobs == nil:
 		return nil, fmt.Errorf("%w: jobs", ErrMissingDependency)
 	case parts == nil:
 		return nil, fmt.Errorf("%w: plan parts", ErrMissingDependency)
+	case logger == nil:
+		return nil, fmt.Errorf("%w: logger", ErrMissingDependency)
 	}
 
-	return &Reader{jobs: jobs, parts: parts}, nil
+	return &Reader{jobs: jobs, parts: parts, logger: logger}, nil
 }
 
 // ReadClaimPlan reads the newest stored plan of the job. It returns the ID of the
@@ -69,10 +73,28 @@ func New(jobs Jobs, parts Parts) (*Reader, error) {
 // It reports no data source only for a complete plan that holds managed
 // resources alone. It returns an error that matches ErrUnproven for a job or a
 // plan that is missing, belongs to another workspace or cannot be read
-// completely, and an error that matches the error of ctx when ctx ended. The
-// caller treats an error that is not the end of its context as a plan that
-// reads a data source. The text of an error holds no value of the plan.
+// completely, and an error that matches the error of ctx when ctx ended. With an
+// error, the ID is the one of the plan that it could not read, or empty when it
+// found no plan. An error of the job store itself matches
+// namespace.ErrUnavailable: it says nothing about the plan, so the caller tries
+// again. The caller treats every other error that is not the end of its context
+// as a plan that reads a data source. The text of an error holds no value of the
+// plan. The Reader logs why a plan proves nothing, so that an operator can tell
+// a store that does not answer from a plan that the server cannot read.
 func (r *Reader) ReadClaimPlan(
+	ctx context.Context, ns namespace.Name, ws workspace.ID, jobID string,
+) (string, bool, error) {
+	plan, readsData, err := r.read(ctx, ns, ws, jobID)
+	if err != nil {
+		r.logger.WarnContext(ctx, "the stored plan of a job proves nothing for its claim",
+			slog.String("job", jobID), slog.String("plan", plan), slog.String("error", err.Error()))
+	}
+
+	return plan, readsData, err
+}
+
+// read is ReadClaimPlan without the log.
+func (r *Reader) read(
 	ctx context.Context, ns namespace.Name, ws workspace.ID, jobID string,
 ) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -86,7 +108,7 @@ func (r *Reader) ReadClaimPlan(
 
 	rc, err := r.parts.OpenPlanPart(ctx, ns, plan, job.OutputPlanDisplay)
 	if err != nil {
-		return "", false, unproven(ctx, fmt.Errorf("open plan %s: %w", plan, err))
+		return plan, false, unproven(ctx, fmt.Errorf("open plan %s: %w", plan, err))
 	}
 
 	found, err := tofuplan.ReadsDataSource(rc, tofuplan.MaxPlanBytes)
@@ -94,7 +116,7 @@ func (r *Reader) ReadClaimPlan(
 	// The reader checks the hash of the part at its end, so an error of the
 	// close also leaves the plan unproven.
 	if err = errors.Join(withoutPlanText(err), rc.Close()); err != nil {
-		return "", false, unproven(ctx, fmt.Errorf("read plan %s: %w", plan, err))
+		return plan, false, unproven(ctx, fmt.Errorf("read plan %s: %w", plan, err))
 	}
 
 	return plan, found, nil
@@ -124,6 +146,10 @@ func (r *Reader) newestPlan(ctx context.Context, ns namespace.Name, ws workspace
 	}
 
 	j, err := r.jobs.Get(ctx, job.ID(jobID))
+	if err != nil && !errors.Is(err, job.ErrNotFound) && !errors.Is(err, job.ErrDamaged) {
+		return "", fmt.Errorf("read job %s: %w: %w", jobID, namespace.ErrUnavailable, err)
+	}
+
 	if err != nil {
 		return "", fmt.Errorf("read job %s: %w", jobID, err)
 	}
@@ -151,7 +177,7 @@ func unproven(ctx context.Context, err error) error {
 		return fmt.Errorf("%w: %w", ctxErr, err)
 	}
 
-	if errors.Is(err, ErrUnproven) {
+	if errors.Is(err, ErrUnproven) || errors.Is(err, namespace.ErrUnavailable) {
 		return err
 	}
 

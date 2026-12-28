@@ -972,7 +972,8 @@ func (c *auditChain) enterMaintenance(ctx context.Context) error {
 
 	_, err = c.maint.Enter(ctx, false)
 	if errors.Is(err, maintenance.ErrActiveWork) {
-		c.logger.WarnContext(ctx, "audit chain change found active work; maintenance mode starts at the approval")
+		c.logger.WarnContext(ctx, "audit chain change found active work; maintenance mode starts at the approval",
+			slog.Any("error", err))
 
 		return nil
 	}

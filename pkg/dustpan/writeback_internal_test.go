@@ -47,6 +47,8 @@ type abandonWorld struct {
 	fence namespace.Fence
 	unit  identity.Object
 	conn  string
+	// beforeRecord runs between the open of the review request and its record.
+	beforeRecord func()
 }
 
 // abandonEntry returns an audit entry of the test for object.
@@ -230,7 +232,7 @@ func (w *abandonWorld) connect(t *testing.T) {
 
 	_, err = forges.PutRegistration(ctx, e, forge.KindGitHub, forge.RegistrationInput{
 		AppID: w.fake.AppID(), BaseURL: w.fake.URL(), PrivateKey: []byte(w.fake.PrivateKeyPEM()),
-		EventSecret: []byte(strings.Repeat("0123456789abcdef", 2)),
+		EventSecret: []byte(eventSecret()),
 	}, 0)
 	if err != nil {
 		t.Fatalf("register the app: %v", err)
@@ -314,6 +316,10 @@ func (w *abandonWorld) deliver(t *testing.T) (job.ID, string) {
 		t.Fatalf("open the review request: %v", err)
 	}
 
+	if w.beforeRecord != nil {
+		w.beforeRecord()
+	}
+
 	err = records.Delivered(ctx, claim, job.DeliveryResult{
 		Delivery: job.DeliveryReviewRequest, Commit: commit.ID, Branch: branch, ReviewRequest: review.URL,
 		MergedAt: time.Time{}, DeliveredAt: commit.Time,
@@ -322,7 +328,8 @@ func (w *abandonWorld) deliver(t *testing.T) (job.ID, string) {
 		t.Fatalf("record the delivery: %v", err)
 	}
 
-	if err = w.cfg.jobClaimer(noGates{}).Finish(ctx, claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	success := job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil}
+	if err = w.cfg.jobClaimer(noGates{}).Finish(ctx, claim, success); err != nil {
 		t.Fatalf("finish the phase: %v", err)
 	}
 
@@ -372,6 +379,8 @@ type noGates struct{}
 func (noGates) Enforced(context.Context, identity.Object) ([]job.EnforcedGate, error) {
 	return nil, nil
 }
+
+func (noGates) MissingParts() error { return nil }
 
 // abandonAnswer is the part of a job answer that the test reads.
 type abandonAnswer struct {
@@ -568,3 +577,6 @@ func TestAbandonNeedsItsGrant(t *testing.T) {
 		t.Fatalf("the branch is gone: %v", err)
 	}
 }
+
+// eventSecret returns the event secret of the app.
+func eventSecret() string { return strings.Repeat("0123456789abcdef", 2) }

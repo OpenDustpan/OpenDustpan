@@ -167,6 +167,8 @@ type BackupManifest struct {
 	SQLSize int64 `json:"sqlSize"`
 	// RegistryFiles holds one section per namespace with release files.
 	RegistryFiles map[string]backup.RegistryFileSection `json:"registryFiles"`
+	// LeftOutJobs names the ended jobs whose body the backup left out.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs"`
 }
 
 // BackupStatusResponse answers one backup: its state and, when the backup
@@ -509,6 +511,26 @@ func backupRegistryFilesText(doc BackupStatusResponse) string {
 	return fmt.Sprintf("registry files: %d files, %d bytes", report.Count, report.TotalBytes)
 }
 
+// leftOutHead starts each line that names jobs whose record a backup left out.
+const leftOutHead = "warning: the backup left out the unreadable record of ended jobs: "
+
+// writeLeftOutJobs prints one line for each group of ended jobs whose record
+// the backup left out. The backup restores, and the job history keeps the ID,
+// the unit, the state and the times of each job.
+func writeLeftOutJobs(stdout io.Writer, left *backup.LeftOutJobs) error {
+	if left == nil {
+		return nil
+	}
+
+	for _, line := range left.Texts(leftOutHead) {
+		if _, err := fmt.Fprintln(stdout, line); err != nil {
+			return fmt.Errorf("write output: %w", err)
+		}
+	}
+
+	return nil
+}
+
 // backupExpiryLine leaves output unchanged for a server that omits a count.
 func backupExpiryLine(count, living *int64) string {
 	line := ""
@@ -551,5 +573,9 @@ func writeBackupReport(stdout io.Writer, doc BackupStatusResponse) error {
 		}
 	}
 
-	return nil
+	if doc.Manifest == nil {
+		return nil
+	}
+
+	return writeLeftOutJobs(stdout, doc.Manifest.LeftOutJobs)
 }

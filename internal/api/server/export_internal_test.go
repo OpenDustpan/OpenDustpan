@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/consolesignin"
@@ -283,7 +284,7 @@ func MarkAllTempAdminForTest(bodies ...any) []any {
 // PrincipalBodiesForTest returns one body of each type that holds a person.
 func PrincipalBodiesForTest() []any {
 	p := principalResponse{
-		ID: "p1", Subject: "", DisplayName: "", Kind: "person", Source: "", CreatedAt: "", UpdatedAt: "",
+		ID: "p1", Subject: "", Name: "", DisplayName: "", Kind: "person", Source: "", CreatedAt: "", UpdatedAt: "",
 		DisabledAt: nil, Namespace: "", GroupCount: 0, TemporaryAdministrator: false, TemporaryExpiresAt: nil,
 	}
 	m := memberResponse{AddedAt: "", Principal: p}
@@ -432,3 +433,21 @@ func OwnershipEntriesForTest(raw json.RawMessage) ([]gate.OwnershipEntry, error)
 // RefusalReasonForTest calls refusalReason, the reason of the failure entry
 // of a refused change.
 func RefusalReasonForTest(err error) string { return refusalReason(err) }
+
+// CompleteSignInForTest gives the Assertion a and the return path returnPath
+// directly to the end of a sign-in through the provider that a names. The start
+// and the callback of a sign-in, which check the path too, do not run.
+func CompleteSignInForTest(
+	h *Handler, w http.ResponseWriter, r *http.Request, a session.Assertion, returnPath string,
+) error {
+	provider, _, err := h.signIn.provider(r.Context(), a.ProviderID)
+	if err != nil {
+		return err
+	}
+
+	h.completeSignIn(w, r, &provider, &signInOutcome{
+		err: nil, returnPath: returnPath, peer: netip.Addr{}, assertion: a,
+	})
+
+	return nil
+}

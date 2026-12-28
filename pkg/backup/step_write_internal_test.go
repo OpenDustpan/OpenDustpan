@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -174,7 +175,7 @@ func newStepRegistry() *stepRegistry {
 }
 
 func (r *stepRegistry) RecordBackupAttempt(
-	_ context.Context, _ durable.StepFence, id ID, attempt string,
+	_ context.Context, _ durable.StepFence, id ID, attempt string, _ []audit.Entry,
 ) error {
 	if err := ValidAttempt(attempt); err != nil {
 		return err
@@ -277,6 +278,7 @@ func (stepExporter) ExportPortable(_ context.Context, sink PortableSink) (Summar
 	}
 
 	sum := Summary{
+		LeftOutJobs:          LeftOutJobs{Count: 0, Jobs: nil},
 		Dialect:              DialectSQLite,
 		PrimaryInstallations: []string{},
 		WrapperIDs:           []string{},

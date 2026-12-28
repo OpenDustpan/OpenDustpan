@@ -630,6 +630,8 @@ func tamperAuditColumn(field string) (string, bool) {
 		"value_path",
 		"value_count",
 		"object_id",
+		"subject_name",
+		"subject_namespace",
 		"idp_subject",
 		"token_id",
 		"version",

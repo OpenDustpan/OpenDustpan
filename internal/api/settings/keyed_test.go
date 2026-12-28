@@ -377,14 +377,19 @@ func TestKeyedBulkCallWithAnInvalidKeyIsRefused(t *testing.T) {
 func TestKeyOnAServerWithNoReplayRecordsIsRefused(t *testing.T) {
 	t.Parallel()
 
-	r := newRigFull(t, suggester{err: nil}, rigOptions{withoutReplayRecords: true, preMergeApply: false},
-		fullAccess()...)
+	r := newRigFull(
+		t,
+		suggester{err: nil},
+		rigOptions{withoutReplayRecords: true, preMergeApply: false, collection: nil, withoutCollections: false},
+		fullAccess()...,
+	)
 	header := keyedHeader("none-1", `"0"`)
 
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPut, settingsPath},
 		{http.MethodDelete, settingsPath},
 		{http.MethodPut, defaultsPath},
+		{http.MethodPut, collectionPath},
 		{http.MethodPost, bulkPath},
 	} {
 		wantStatus(t, r.call(t, tc.method, tc.path, validBody, header), http.StatusBadRequest,

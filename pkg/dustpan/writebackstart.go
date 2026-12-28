@@ -15,7 +15,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forgelink"
-	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -385,10 +384,8 @@ func newEditViewer(svc services, cfg *settings) (*writebacksvc.Viewer, bool, err
 	}
 
 	viewer, err := writebacksvc.NewViewer(writebacksvc.ViewerConfig{
-		Authorizer: unitLimits{
-			grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates),
-		},
-		Audit: log, Now: cfg.now,
+		Authorizer: newUnitLimits(cfg, svc.gates),
+		Audit:      log, Now: cfg.now,
 		OpenHost: func(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (writebacksvc.Reader, error) {
 			return svc.forgeSvc.Open(ctx, e, ns, id)
 		},

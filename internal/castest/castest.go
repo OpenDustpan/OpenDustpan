@@ -88,7 +88,15 @@ const (
 	AnswerTwoUsers
 	// AnswerInternalError is a failure answer with the code INTERNAL_ERROR.
 	AnswerInternalError
+	// AnswerUnknownCode is a failure answer with the code UnknownCode.
+	AnswerUnknownCode
+	// AnswerHangUp ends the connection with no answer.
+	AnswerHangUp
 )
+
+// UnknownCode is a failure code that the CAS protocol does not define. A hostile
+// server can put a ticket in such a code.
+const UnknownCode = "T_ST_1_THE_TICKET"
 
 // Person is a person at the CAS server.
 type Person struct {
@@ -137,8 +145,8 @@ type Server struct {
 }
 
 // New starts a Server over TLS. The test cleanup closes it.
-func New(t *testing.T, cfg Config) *Server {
-	t.Helper()
+func New(tb testing.TB, cfg Config) *Server {
+	tb.Helper()
 
 	now := cfg.Now
 	if now == nil {
@@ -170,7 +178,7 @@ func New(t *testing.T, cfg Config) *Server {
 	mux.HandleFunc("GET "+BasePath+"/p3/serviceValidate", s.serveValidate)
 
 	s.srv = httptest.NewTLSServer(mux)
-	t.Cleanup(s.Close)
+	tb.Cleanup(s.Close)
 
 	return s
 }
@@ -330,6 +338,8 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, tk ticket) {
 		}
 
 		write(w, s.successXML(tk))
+	case AnswerHangUp:
+		panic(http.ErrAbortHandler)
 	case AnswerRedirect:
 		w.Header().Set("Location", s.redirectTo)
 		w.WriteHeader(http.StatusFound)
@@ -339,6 +349,8 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, tk ticket) {
 		w.WriteHeader(http.StatusOK)
 	case AnswerInternalError:
 		writeFailure(w, "INTERNAL_ERROR")
+	case AnswerUnknownCode:
+		writeFailure(w, UnknownCode)
 	case AnswerSuccess, AnswerNoAuthenticationDate, AnswerNotFromNewLogin, AnswerDTD, AnswerEntityExpansion,
 		AnswerDeep, AnswerOversized, AnswerProxy, AnswerTwoUsers:
 		write(w, s.successXML(tk))
@@ -415,7 +427,8 @@ func userXML(tk ticket) userParts {
 	case AnswerTwoUsers:
 		return userParts{prolog: "", user: plain + "<cas:user>mallory</cas:user>"}
 	case AnswerSuccess, AnswerNoAuthenticationDate, AnswerNotFromNewLogin, AnswerDeep, AnswerOversized,
-		AnswerProxy, AnswerSlow, AnswerBroken, AnswerEmpty, AnswerRedirect, AnswerInternalError:
+		AnswerProxy, AnswerSlow, AnswerBroken, AnswerEmpty, AnswerRedirect, AnswerInternalError,
+		AnswerUnknownCode, AnswerHangUp:
 		return userParts{prolog: "", user: plain}
 	default:
 		return userParts{prolog: "", user: ""}

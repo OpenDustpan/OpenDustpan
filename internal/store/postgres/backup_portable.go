@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/jobcheck"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
@@ -31,11 +32,16 @@ func (s *Store) ExportPortable(
 	// The export reads every table in one snapshot, so it takes the swap lock
 	// before the snapshot like every other snapshot read.
 	err := s.inLongTx(ctx, s.exportBound, s.snapshotOptions(), func(tx pgx.Tx) error {
-		var counts map[string]int64
+		var left backup.LeftOutJobs
 
 		var err error
 
-		files, counts, err = backup.WritePortable(ctx, boundSink(sink, s.exportBound.idle), pgReader(tx))
+		files, left, err = backup.WritePortable(
+			ctx,
+			boundSink(sink, s.exportBound.idle),
+			pgReader(tx),
+			jobcheck.Checker{},
+		)
 		if err != nil {
 			return err
 		}
@@ -49,10 +55,11 @@ func (s *Store) ExportPortable(
 			Dialect:              backup.DialectPostgres,
 			PrimaryInstallations: attrs.installations,
 			WrapperIDs:           attrs.wrappers,
-			RowCounts:            counts,
+			RowCounts:            backup.PortableRowCounts(files),
 			Blobs:                attrs.blobs,
 			RegistryFiles:        attrs.registryFiles,
 			Unverified:           attrs.unverified,
+			LeftOutJobs:          left,
 			SchemaVersion:        attrs.version,
 		}
 

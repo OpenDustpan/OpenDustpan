@@ -92,10 +92,11 @@ maximum lifetime of the token policy when that is shorter.
 
 The command reads no token from a configuration file.
 It prints the secret once: store it in the secret store of the person.
-The person signs in with the console token scheme:
+The person signs in with the console token scheme. Set `SECRET` to the secret
+first:
 
 ```sh
-curl -H "Authorization: token <secret>" https://dustpan.acme.internal/api/user
+printf 'Authorization: token %s\n' "$SECRET" | curl -H @- https://dustpan.acme.internal/api/user
 ```
 
 The answer names the person with `temporaryAdministrator: true` and the
@@ -153,7 +154,7 @@ The expiry also ends the last site administrator. The server does not extend
 the time. Before the expiry, make another person a site administrator.
 
 From 30 minutes before the expiry, the server looks each 5 minutes for another
-site administrator. Each time that it finds none, it writes one warning to its
+site administrator who can sign in. Each time that it finds none, it writes one warning to its
 log and one audit entry in the scope `@server` with the action
 `temp-admin:expiry-warning`. A site administrator can read the entry in the
 audit log. The first time, the server also records one notification
@@ -161,8 +162,10 @@ audit log. The first time, the server also records one notification
 an installation has no notification destinations yet.
 
 A temporary administrator that ends at the same time or earlier does not count,
-and neither does a person whose grant ends by then. The check looks only at the
-time of the expiry, so a grant that ends a minute later still counts.
+and neither does a person whose grant ends by then or has a condition. The check
+looks only at the time of the expiry, so a grant that ends a minute later still
+counts. A person who cannot sign in does not count either, for example a person
+of a disabled identity provider, or a break-glass account with no passkey.
 A session limit below 5 minutes can end before the first check. The check can
 start later than 5 minutes after the last one when the instance runs a long job.
 A check that fails is not tried again before the next one. During maintenance the

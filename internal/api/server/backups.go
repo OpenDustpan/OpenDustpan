@@ -266,6 +266,9 @@ type checkBackupResponse struct {
 	Complete          bool              `json:"complete"`
 	Error             string            `json:"error,omitempty"`
 	NotHeld           *blobFindingsJSON `json:"notHeld,omitempty"`
+	// LeftOutJobs names the ended jobs whose body the backup left out, because
+	// the server could not read it. The backup restores without the body.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs,omitempty"`
 }
 
 // checkBackup checks the backup in the configured target and answers the
@@ -302,7 +305,7 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 	// A backup that runs or failed holds no live pointer. Say that, and do not
 	// report the backup as corrupt. The state is the state of the record that
 	// Status returned, so the check has one read.
-	if err := record.RequireSucceeded(); err != nil {
+	if err = record.RequireSucceeded(); err != nil {
 		if errors.Is(err, backup.ErrStillRunning) || errors.Is(err, backup.ErrEndedFailed) {
 			h.writeJSON(ctx, w, http.StatusOK, checkBackupResponse{
 				ExpiryCount:       int64(expiries.Expiries),
@@ -311,6 +314,7 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 				Complete:          false,
 				Error:             err.Error(),
 				NotHeld:           nil,
+				LeftOutJobs:       nil,
 			})
 
 			return
@@ -321,7 +325,8 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
-	if err := h.backups.Check(ctx, id); err != nil {
+	left, err := h.backups.Check(ctx, id)
+	if err != nil {
 		if errors.Is(err, backup.ErrCorrupt) {
 			h.writeJSON(ctx, w, http.StatusOK, checkBackupResponse{
 				ExpiryCount:       int64(expiries.Expiries),
@@ -330,6 +335,7 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 				Complete:          false,
 				Error:             err.Error(),
 				NotHeld:           nil,
+				LeftOutJobs:       nil,
 			})
 
 			return
@@ -340,15 +346,21 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
-	h.writeGoodCheck(ctx, w, id, expiries)
+	h.writeGoodCheck(ctx, w, &goodCheck{id: id, expiries: expiries, left: left})
 }
 
-// writeGoodCheck writes the check answer of backup id, whose objects are all
+// goodCheck is a backup whose objects are all good.
+type goodCheck struct {
+	id       backup.ID
+	expiries durable.ExpiryCounts
+	// left names the ended jobs whose body the backup left out.
+	left backup.LeftOutJobs
+}
+
+// writeGoodCheck writes the check answer of the backup c, whose objects are all
 // good. The backup is complete when it also holds each blob that its data names.
-func (h *Handler) writeGoodCheck(
-	ctx context.Context, w http.ResponseWriter, id backup.ID, expiries durable.ExpiryCounts,
-) {
-	_, notHeld, err := h.readHeld(ctx, id)
+func (h *Handler) writeGoodCheck(ctx context.Context, w http.ResponseWriter, c *goodCheck) {
+	_, notHeld, err := h.readHeld(ctx, c.id)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -356,12 +368,13 @@ func (h *Handler) writeGoodCheck(
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, checkBackupResponse{
-		ExpiryCount:       int64(expiries.Expiries),
-		LivingExpiryCount: int64(expiries.Living),
-		ID:                id.String(),
+		ExpiryCount:       int64(c.expiries.Expiries),
+		LivingExpiryCount: int64(c.expiries.Living),
+		ID:                c.id.String(),
 		Complete:          notHeld.Empty(),
 		Error:             "",
 		NotHeld:           findingsJSON(&notHeld),
+		LeftOutJobs:       c.left.Pointer(),
 	})
 }
 

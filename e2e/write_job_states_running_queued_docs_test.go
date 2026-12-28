@@ -26,7 +26,7 @@ func checkUnitStatesGuide(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}
 
 	command := strings.TrimSpace(commands[0].Text())
-	if command != `curl -H "Authorization: Bearer $TOKEN" "$SERVER`+unitsRoute+`?state=queued"` {
+	if command != `printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER`+unitsRoute+`?state=queued"` {
 		t.Fatalf("%s: want the inventory request with the queued filter", page)
 	}
 

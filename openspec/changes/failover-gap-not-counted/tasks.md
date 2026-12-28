@@ -53,5 +53,5 @@
 
 ## 10. Definition of done
 
-- [ ] 10.1 The e2e step is the failover step of ADR 298 decision 12. Check: `make e2e-ha` with `DUSTPAN_TEST_PG_BIN`.
+- [ ] 10.1 Implement step 9 of ADR 298 decision 12 in `e2e/ha_failover_test.go`. The HA suite still lacks this step. Set `DUSTPAN_TEST_PG_BIN` in the nightly HA job. Check: run `make e2e-ha` with that variable set and confirm that each failover case runs without a skip.
 - [ ] 10.2 `make check` with zero findings. Confirmed by: CI.

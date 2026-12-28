@@ -83,7 +83,7 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request, p identity
 				return idempotency.Answer{}, errWritten
 			}
 
-			view := cur.Updated(&out.Settings, out.Defaults)
+			view := cur.Updated(&out.Settings, &out.Levels)
 
 			return settingsAnswer(&view)
 		},
@@ -320,6 +320,33 @@ func (h *Handler) getDefaults(w http.ResponseWriter, r *http.Request, _ identity
 // request stores in place of the defaults at the version of If-Match. The
 // Idempotency-Key header makes a retry safe.
 func (h *Handler) putDefaults(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
+	h.putVersioned(w, r, p, versionedWrite{objectID: "", build: func(result any) (idempotency.Answer, error) {
+		stored, ok := result.(unitsettings.NamespaceDefaults)
+		if !ok {
+			return idempotency.Answer{}, errWritten
+		}
+
+		return defaultsAnswer(&stored)
+	}, store: func(w http.ResponseWriter, r *http.Request, expected int64) {
+		h.storeDefaults(w, r, p, t, expected)
+	}})
+}
+
+// versionedWrite is a write of defaults over the version of If-Match.
+type versionedWrite struct {
+	// build makes the stored answer from the result of the write.
+	build func(result any) (idempotency.Answer, error)
+	// store runs the write over the defaults at version expected.
+	store func(w http.ResponseWriter, r *http.Request, expected int64)
+	// objectID is the stable ID of an object that the path names, so a key never replays
+	// the answer of a deleted object with the same name. It is empty for a namespace,
+	// which nobody can delete.
+	objectID string
+}
+
+// putVersioned runs the write v for p. With the Idempotency-Key header it runs the write
+// one time for each key.
+func (h *Handler) putVersioned(w http.ResponseWriter, r *http.Request, p identity.Principal, v versionedWrite) {
 	ctx := r.Context()
 
 	expected, err := requireIfMatch(r)
@@ -330,7 +357,7 @@ func (h *Handler) putDefaults(w http.ResponseWriter, r *http.Request, p identity
 	}
 
 	if !idempotent.Present(r) {
-		h.storeDefaults(w, r, p, t, expected)
+		v.store(w, r, expected)
 
 		return
 	}
@@ -341,19 +368,9 @@ func (h *Handler) putDefaults(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
-	err = h.idem.Handle(w, r, idempotent.Call{
-		Principal: p.Subject,
-		Build: func(result any) (idempotency.Answer, error) {
-			stored, ok := result.(unitsettings.NamespaceDefaults)
-			if !ok {
-				return idempotency.Answer{}, errWritten
-			}
-
-			return defaultsAnswer(&stored)
-		},
-		SecretAnswer: nil,
-		Required:     false,
-		Serve:        func(w http.ResponseWriter, r *http.Request) { h.storeDefaults(w, r, p, t, expected) },
+	err = h.idem.HandleObject(w, r, v.objectID, idempotent.Call{
+		Principal: p.Subject, Build: v.build, SecretAnswer: nil, Required: false,
+		Serve: func(w http.ResponseWriter, r *http.Request) { v.store(w, r, expected) },
 	})
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -397,6 +414,80 @@ func defaultsOf(d *unitsettings.NamespaceDefaults) defaultsResponse {
 		ApplyTiming: defaultTimingBody{Value: string(d.ApplyTiming), AllowOverride: !d.ForbidTimingOverride},
 		Version:     d.Version, UpdatedAt: wireTime(d.UpdatedAt),
 	}
+}
+
+// getCollectionDefaults answers GET .../collections/{collection}/settings/unit-defaults
+// with the unit defaults of the collection.
+func (h *Handler) getCollectionDefaults(
+	w http.ResponseWriter, r *http.Request, _ identity.Principal, t *target,
+) {
+	ctx := r.Context()
+
+	levels, err := h.service.CollectionDefaults(ctx, t.obj)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	w.Header().Set("ETag", etag(levels.Collection.Version))
+	h.writeJSON(ctx, w, collectionOf(&levels))
+}
+
+// putCollectionDefaults answers PUT .../collections/{collection}/settings/unit-defaults
+// with the defaults that the request stores in place of the defaults at the version of
+// If-Match. The Idempotency-Key header makes a retry safe.
+func (h *Handler) putCollectionDefaults(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, t *target,
+) {
+	h.putVersioned(
+		w,
+		r,
+		p,
+		versionedWrite{objectID: t.obj.CollectionID(), build: func(result any) (idempotency.Answer, error) {
+			stored, ok := result.(unitsettings.Levels)
+			if !ok {
+				return idempotency.Answer{}, errWritten
+			}
+
+			return collectionAnswer(&stored)
+		}, store: func(w http.ResponseWriter, r *http.Request, expected int64) {
+			h.storeCollectionDefaults(w, r, p, t, expected)
+		}},
+	)
+}
+
+// storeCollectionDefaults stores the values of the body of r as the unit defaults of the
+// collection of t, over the defaults at version expected.
+func (h *Handler) storeCollectionDefaults(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, t *target, expected int64,
+) {
+	ctx := r.Context()
+
+	body := collectionBody{ApplyTiming: newTimingRequest()}
+	if err := decodeBody(w, r, &body); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	if err := body.check(); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	d := body.toDefaults(t.obj)
+
+	levels, err := h.service.SetCollectionDefaults(ctx, &d, expected, entryOf(r, p))
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	answer, err := collectionAnswer(&levels)
+	h.writeAnswer(ctx, w, &answer, err)
 }
 
 // bulkPut answers POST .../unit-settings/bulk-put. It stores one settings body

@@ -147,7 +147,7 @@ func testPutRootDirectory(t *testing.T, h Harness) {
 		Version:              0,
 		UpdatedAt:            time.Time{},
 	}
-	e := unitsettings.Resolve(&read, defaults,
+	e := unitsettings.Resolve(&read, &unitsettings.Levels{Namespace: defaults, Collection: noCollection()},
 		unitsettings.Context{DefaultConnection: "", HasJobPool: false, DefaultFiles: nil})
 	if e.Directory.Value != unitsettings.RootDirectory || e.Directory.Origin != unitsettings.OriginBuiltIn {
 		t.Fatalf("effective directory = %+v, want %q with the built-in origin", e.Directory,
@@ -336,21 +336,22 @@ func testPutDefaultsOfTheTransaction(t *testing.T, h Harness) {
 		t.Fatalf("stored pool = %q, want empty: a write copies no default into the record", out.Settings.Pool)
 	}
 
-	wantDefaultsOfTheWrite(t, out, next)
+	wantDefaultsOfTheWrite(t, &out, next)
 }
 
 // wantDefaultsOfTheWrite fails the test unless out holds the defaults pool at
 // version 2 and the effective pool of the record comes from them.
-func wantDefaultsOfTheWrite(t *testing.T, out unitsettings.PutResult, pool string) {
+func wantDefaultsOfTheWrite(t *testing.T, out *unitsettings.PutResult, pool string) {
 	t.Helper()
 
-	if out.Defaults.Pool != pool || out.Defaults.Version != 2 || !out.Defaults.UpdatedAt.Equal(writeTime()) {
-		t.Fatalf("Put defaults = %+v, want the pool %s at version 2 at %v", out.Defaults, pool, writeTime())
+	d := out.Levels.Namespace
+	if d.Pool != pool || d.Version != 2 || !d.UpdatedAt.Equal(writeTime()) {
+		t.Fatalf("Put defaults = %+v, want the pool %s at version 2 at %v", d, pool, writeTime())
 	}
 
 	c := unitsettings.Context{DefaultConnection: "", HasJobPool: false, DefaultFiles: nil}
 
-	eff := unitsettings.Resolve(&out.Settings, out.Defaults, c)
+	eff := unitsettings.Resolve(&out.Settings, &out.Levels, c)
 	if eff.Pool.Value != pool || eff.Pool.Origin != unitsettings.OriginNamespaceDefault {
 		t.Fatalf("effective pool = %+v, want %s from the namespace defaults", eff.Pool, pool)
 	}

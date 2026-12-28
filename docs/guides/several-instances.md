@@ -36,7 +36,7 @@ Give each instance the same key. The server makes no key, so an instance with a 
 
 The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks in sync (see [Clocks](#clocks)).
 
-A start with a different key stops with an error. The first start of an installation wraps a session key with the key-encryption key. So the server can compare the keys before the database holds a secret. The error names the ID of the key that the database needs. Start the instance with the key that wrapped the database. No command rewraps a database yet. For a new installation, start one instance first. Start the others when it is ready. Two first starts at the same time with different keys can each store a session key, and then neither key opens all of them.
+A start with a different key stops with an error. The first start of an installation wraps a session key with the key-encryption key. So the server can compare the keys before the database holds a secret. The error names the ID of the key that the database needs. Start the instance with the key that wrapped the database. No command rewraps a database yet. On a new installation, several instances can start at the same time. One of them stores the first session key, and an instance with a different key stops with this error.
 
 ## Bootstrap admin tokens
 
@@ -57,7 +57,7 @@ The record is empty on a new database and after you delete its rows. The next st
 A change to the list needs a restart of each instance. The API shows the record:
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" https://dustpan.example/api/dustpan/v1/bootstrap-tokens
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- https://dustpan.example/api/dustpan/v1/bootstrap-tokens
 ```
 
 ### Replace a token

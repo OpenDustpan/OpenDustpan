@@ -805,18 +805,6 @@ func (s *Store) FinishRestore(
 	return out, nil
 }
 
-// validServerEntries returns the error of the first entry that is not a valid
-// entry of the installation.
-func validServerEntries(entries []audit.Entry) error {
-	for i := range entries {
-		if err := validServerEntry(entries[i]); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
 // closeRestore ends the running restore end.ID in the transaction of q. With
 // end.LeaveMaintenance, and when row says that the restore entered
 // maintenance mode, it leaves maintenance mode first.

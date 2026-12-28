@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"testing"
 
@@ -134,6 +135,7 @@ func runUnitSettingsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	fx.refusesWhatItMust(ctx, t)
 	fx.setsNamespaceDefaults(ctx, t)
 	fx.forbidsAnApplyTiming(ctx, t)
+	fx.setsCollectionDefaults(ctx, t)
 	fx.linksManyUnits(ctx, t)
 	fx.repeatsAKeyedWrite(ctx, t)
 	fx.resetsAndAudits(ctx, t)
@@ -425,6 +427,57 @@ func (fx *unitSettingsFixture) forbidsAnApplyTiming(ctx context.Context, t *test
 	fx.run(ctx, t, fx.admin, readStep("allow another apply timing again", unitDefaultsPath, http.StatusOK,
 		inDoc(`"applyTiming":{"value":"","allowOverride":true}`, `"version":3`),
 	).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":"","allowOverride":true}}`, `"2"`))
+}
+
+// setsCollectionDefaults sets the apply timing of a collection, and moves the workspace db
+// into it and out of it. Each move shows the new origin and keeps the record of the unit.
+func (fx *unitSettingsFixture) setsCollectionDefaults(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	const base = "/api/dustpan/v1/namespaces/" + refusalNamespace + "/collections"
+
+	path := base + "/strict/settings/unit-defaults"
+	forbid := `{"applyTiming":{"value":"post-merge","allowOverride":false}}`
+	move := "/api/inventory/unit-collection?unit=" + url.QueryEscape("opentofu:"+refusalNamespace+"/db")
+
+	fx.run(ctx, t, fx.admin, readStep("refuse the defaults of a collection that does not exist", path,
+		http.StatusNotFound, inDoc("unit-settings.not-found")))
+
+	for _, name := range []string{"strict", "open"} {
+		fx.run(ctx, t, fx.admin, readStep("make the collection "+name, base, http.StatusCreated, nil).
+			sending(http.MethodPost, collectionBody(t, name), ""))
+	}
+
+	fx.run(ctx, t, fx.admin, readStep("forbid another apply timing in a collection", path, http.StatusOK,
+		inDoc(`"collection":"strict"`, `"origin":"collection-default"`, `"version":1`),
+	).sending(http.MethodPut, forbid, `"0"`))
+	fx.run(ctx, t, fx.viewer, readStep("read the defaults of a collection as a viewer", path, http.StatusOK,
+		inDoc(`"applyTiming":{"value":"post-merge","allowOverride":false}`)))
+	fx.run(ctx, t, fx.viewer, readStep("refuse a change of the collection by a viewer", path, http.StatusForbidden,
+		nil).sending(http.MethodPut, forbid, `"1"`))
+	fx.run(ctx, t, fx.outside, readStep("hide the collection from a person with no grant", path,
+		http.StatusNotFound, nil))
+	fx.run(ctx, t, fx.admin, readStep("refuse an apply before the merge in a collection", path,
+		http.StatusUnprocessableEntity, inDoc("unit-settings.apply-timing-unavailable"),
+	).sending(http.MethodPut, `{"applyTiming":{"value":"pre-merge","allowOverride":true}}`, `"1"`))
+
+	for _, to := range []struct{ collection, origin string }{
+		{"strict", "collection-default"}, {"open", "built-in-default"},
+	} {
+		fx.run(ctx, t, fx.admin, readStep("move the workspace db to "+to.collection, move, http.StatusOK, nil).
+			sending(http.MethodPut, moveBody(t, to.collection), ""))
+		fx.run(ctx, t, fx.admin, readStep("show the origin of the apply timing after the move",
+			fx.settings(fx.dbID), http.StatusOK, checkOrigins(0, map[string]string{"applyTiming": to.origin})))
+	}
+
+	fx.run(ctx, t, fx.admin, readStep("delete the collection", base+"/strict", http.StatusNoContent, nil).
+		sending(http.MethodDelete, "", ""))
+
+	// The new collection has a new stable ID, so it has no defaults.
+	fx.run(ctx, t, fx.admin, readStep("make the collection again", base, http.StatusCreated, nil).
+		sending(http.MethodPost, collectionBody(t, "strict"), ""))
+	fx.run(ctx, t, fx.admin, readStep("read the empty defaults of the new collection", path, http.StatusOK,
+		inDoc(`"applyTiming":{"value":"","allowOverride":true}`, `"version":0`)))
 }
 
 // bulkResultOf is one result of a bulk answer.

@@ -45,7 +45,7 @@ the new principal.
 | `displayName` | no | At most 255 bytes. Without a value, the subject is the name that people see. |
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"subject":"alex@example.com","kind":"person","displayName":"Alex"}' \
   https://dustpan.example.com/api/server/principals
@@ -56,6 +56,7 @@ The server refuses some subjects, and it answers `400` with the code
 
 - a subject that starts with `dev:`,
 - a subject that starts with `system:namespace-service:`,
+- a subject that starts with `namespace-principal:`, in any letter case,
 - the bootstrap administrator subject `admin`, and a subject that starts with
   `admin` followed by a character that is not a letter.
 
@@ -71,16 +72,46 @@ A namespace principal belongs to one namespace. It is always a `service`
 principal.
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"subject":"deploy-bot","displayName":"Deploy bot"}' \
   https://dustpan.example.com/api/server/namespaces/acme/principals
 ```
 
+In this request, `subject` is the short name of the principal: 1 to 128
+characters. The first character is a letter or a digit. The other characters are
+letters, digits, `.`, `_`, `@`, `+` or `-`. Without a `displayName`, the short
+name is the name that people see.
+
+The answer holds the short name in `name`. The server makes the `subject` from
+the ID:
+
+```json
+{
+  "id": "prn-4sc2fzaafdx7rwmffhyg",
+  "subject": "namespace-principal:prn-4sc2fzaafdx7rwmffhyg",
+  "name": "deploy-bot",
+  "namespace": "acme",
+  "kind": "service"
+}
+```
+
+A short name is unique in its namespace only. Another namespace can have a
+principal with the same name, and the create does not tell you about it. A name
+that a principal of the same namespace already uses gets `409` with the code
+`principal.already-exists`. To find that principal, send the list request with
+`prefix` and the name.
+
+A lock, an approval and an audit entry keep the `subject`, which holds the ID. So
+they never apply to another principal with the same name. This includes a
+principal that you delete and make again: give the new one its own grants. To name
+the principal in the `users` of an approval rule, use its `subject`.
+
 The caller needs `namespace:manage-principals` on the namespace. The other
 namespace routes for these principals are the list, the read, the change and
 the delete, with the same path under `/api/server/namespaces/{namespace}/principals`.
-The read routes need `namespace:read-access`. A principal of another namespace
+The read routes need `namespace:read-access`. The list is in the order of the
+names, and its `prefix` matches the start of the name. A principal of another namespace
 gets `404` on these paths.
 
 ## Read principals
@@ -109,7 +140,8 @@ A principal has these fields:
 | Field | Meaning |
 | --- | --- |
 | `id` | The ID, with the prefix `prn-`. |
-| `subject` | The subject. |
+| `subject` | The subject. For a service principal of a namespace, it is `namespace-principal:` and the ID. |
+| `name` | The short name of a service principal of a namespace. Empty for each other principal. |
 | `displayName` | The name that people see. |
 | `kind` | `person`, `service` or `workload`. |
 | `source` | Where the principal came from, for example `local`. The server makes the housekeeping principals with the source `builtin`. |
@@ -148,8 +180,8 @@ grant to a housekeeping principal of a role that its purpose does not hold gets
 Only the roles in this guide are roles of a purpose. To see them, send
 `GET /api/dustpan/v1/access-review?subject=principal:<id>`.
 
-The server creates 14 housekeeping principals at install time. It gives each
-of the following eight principals one grant on `@server`:
+The server creates 15 housekeeping principals at install time. It gives each
+of the following nine principals one grant on `@server`:
 
 - `housekeeping:agent-reaper`
 - `housekeeping:artifact-sweep`
@@ -157,6 +189,7 @@ of the following eight principals one grant on `@server`:
 - `housekeeping:checkpoint-sweep`
 - `housekeeping:grant-expiry`
 - `housekeeping:name-lock-prune`
+- `housekeeping:source-sweep`
 - `housekeeping:temp-admin-expiry`
 - `housekeeping:token-sweep`
 
@@ -193,7 +226,7 @@ again, grant its role to its principal again, for example the role
 
 The access review shows the install time and the creator of each grant.
 `@server` means the server itself. It appears as the creator in the access
-review and as the subject of each of the eight audit entries. The server
+review and as the subject of each of the nine audit entries. The server
 does not write these grants again. A revoked grant stays revoked after a restart.
 
 To read the installation audit log, send `GET /api/audit/entries` with
@@ -201,7 +234,7 @@ To read the installation audit log, send `GET /api/audit/entries` with
 Look for entries with the reason `housekeeping grants of the install`.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/audit/entries?organization=@server"
 ```
 
@@ -212,13 +245,14 @@ hold a `displayName`. An empty body gets `400`. The caller needs
 `server:manage-principals`.
 
 ```sh
-curl -s -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PATCH -H @- \
   -H "Content-Type: application/json" \
   -d '{"displayName":"Alex A."}' \
   https://dustpan.example.com/api/server/principals/prn-...
 ```
 
-An empty `displayName` in a change sets the name back to the subject.
+An empty `displayName` in a change sets the name back to the subject, or to the
+short name of a service principal of a namespace.
 
 ## Disable and enable
 
@@ -226,10 +260,10 @@ A disabled principal cannot sign in and cannot use its tokens. Its grants stay
 in place, but they do not work until the principal is enabled again.
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   https://dustpan.example.com/api/server/principals/prn-.../disable
 
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   https://dustpan.example.com/api/server/principals/prn-.../enable
 ```
 
@@ -278,7 +312,7 @@ A group has a `name` and an optional `description`.
 | `description` | Optional. At most 1000 bytes. |
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"name":"payments-operators","description":"Runs the payments stacks"}' \
   https://dustpan.example.com/api/server/groups
@@ -350,6 +384,7 @@ These actions are sensitive:
 
 | Action | Why it is sensitive |
 | --- | --- |
+| `installation:break-gate-error` | Gets a break-glass pass for a final gate of the installation in error. |
 | `installation:manage-gates` | Saves and deletes the gates, the access limits and the approval rules that act on every namespace. |
 | `installation:read-gates` | Reads the gates, the access limits, the approval rules and the decision records of every namespace. |
 | `installation:store-check` | Runs the deep check of the blob store, and writes throwaway objects in it. |
@@ -384,6 +419,7 @@ These actions are sensitive:
 | `server:sweep-artifacts` | Deletes the expired job artifacts of the installation. |
 | `server:sweep-blobs` | Deletes the expired blobs of the installation. |
 | `server:sweep-checkpoints` | Deletes the superseded checkpoints of the installation. |
+| `server:sweep-source` | Deletes the old code of runner jobs of the installation. |
 
 Each `server:read-*` action is not in the table:
 `server:read-principals`, `server:read-access`, `server:read-tokens`,
@@ -465,10 +501,11 @@ The server shows the `protected` flag on the group list and the group read.
 The membership function of the server refuses an add by the identity provider
 to a protected group. If it cannot check the group, it treats the group as
 protected. A sign-in applies the group claims of the identity provider with
-this function. A claim for a protected group adds no membership. The server
+this function. While full sync is off, a claim for a protected group that is
+not trusted adds no membership. The server
 writes an audit entry with the action `group-claim:refuse-member` for it. To
-let the identity provider add members to one protected group, see
-[Trust the identity provider for a group](group-trust-identity-provider.md).
+let the identity provider add members to one protected group, or to every
+group, see [Trust the identity provider for a group](group-trust-identity-provider.md).
 
 When the group claims of a person no longer name a protected group, the
 server suspends the membership in that group. It does not end it. The person
@@ -483,12 +520,14 @@ suspension counts for the [mass removal alert](#the-mass-removal-alert), as an
 ended membership does. The server keeps the last site administrator: when a
 suspension would leave no site administrator that can sign in, the membership stays active and
 the server writes `group-claim:refuse-member` with the reason
-`the removal would leave no site administrator`.
+`the removal would leave no site administrator`. While
+[full sync](group-trust-identity-provider.md#trust-the-identity-provider-for-every-group)
+is on, the server ends the membership and does not suspend it.
 
 A claim add also runs the cover check of a member add through the API. A group
 can hold `principal:manage-tokens` on a service principal of the installation.
 Such a group is protected, so a claim can add a member only when the group
-trusts the identity provider. The reach of the person that the claim adds must
+trusts the identity provider, or while full sync is on. The reach of the person that the claim adds must
 then cover the reach of that service principal. A disabled service principal
 counts as if it were enabled. If the reach does not cover it, the claim adds no
 membership, and the audit entry `group-claim:refuse-member` has the reason
@@ -526,10 +565,14 @@ the group is open. A `true` value marks the group as closed to the identity
 provider.
 
 A caller with `server:manage-groups` changes the switch with
-`PATCH /api/server/groups/{id}`. The body holds the switch as a JSON boolean:
+`PATCH /api/server/groups/{id}`. To open a closed group, the caller also needs a
+reach that covers the reach of the group, and `server:manage-sign-in` when the
+group is protected. When the setting `freshAuthEnabled` is on, a request with the
+value `false` needs a fresh sign-in, so make it in the console. To close a group needs none of these. The body holds the switch as
+a JSON boolean:
 
 ```sh
-curl -s -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PATCH -H @- \
   -H "Content-Type: application/json" \
   -d '{"closedToIdentityProvider":true}' \
   https://dustpan.example.com/api/server/groups/grp-...

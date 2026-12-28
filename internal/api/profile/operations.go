@@ -175,6 +175,7 @@ var (
 		apidesc.Named[loginBlock]("ProfileLoginBlock"),
 		apidesc.DescribeField[entryValue]("id", "The stable ID of the entry."),
 		apidesc.DescribeField[entryValue]("access", "Who can get the secret: read, write or read+write (default). "+
+			"An expression can also have none or unknown. "+
 			noJobYet),
 		apidesc.DescribeField[entryValue]("allowUntrustedPreviews", "The plan of an untrusted ref gets the secret. "+
 			noJobYet),

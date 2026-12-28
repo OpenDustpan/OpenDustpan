@@ -59,14 +59,19 @@ var (
 // the same restore command against the same server.
 const restoreRerunHelp = "run opendustpan restore --server %s --backup %s again"
 
-// restoreActiveWorkText is the start of the error text that the server
-// stores for a restore that active work stopped from entering maintenance
-// mode.
-const restoreActiveWorkText = "cannot enter maintenance mode while work is active"
+// restoreActiveJobText is in the error text of such a restore when a job that
+// changes resources is a part of the active work.
+const restoreActiveJobText = "wait until each job ends"
 
 // restoreForceHelp names the two ways past active work: end the work, or
 // run the same restore with --force, which cancels it.
 const restoreForceHelp = "end that work, or run opendustpan restore --server %s --backup %s --force to cancel it"
+
+// restoreJobsHelp names the ways past a job that changes resources. It does
+// not offer --force first: force does not stop the job, which can then lose its
+// result and its state.
+const restoreJobsHelp = "wait until each job ends, or cancel it, then run opendustpan restore --server %s --backup %s " +
+	"again. Use --force only when you accept that a job can lose its result and its state"
 
 // restoreCorruptHelp names the one command that helps after a restore of a
 // backup with corrupt data: the check of the backup, which names each missing
@@ -207,7 +212,9 @@ type RestoreStatusResponse struct {
 	Manifest    *RestoreManifest `json:"manifest"`
 	Warnings    []RestoreWarning `json:"warnings"`
 	DevData     *RestoreDevData  `json:"devData"`
-	Runners     *RestoredRunners `json:"runners"`
+	// LeftOutJobs names the ended jobs whose body the restored backup left out.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs"`
+	Runners     *RestoredRunners    `json:"runners"`
 	// PreBackupFound is what the backup before the restore found at the live
 	// files, and NotHeld is what the restored backup holds no copy of.
 	PreBackupFound *LiveFindings `json:"preBackupFound"`
@@ -646,19 +653,18 @@ func restoreFailureText(doc RestoreStatusResponse) string {
 
 // restoreFailureHelp answers the one command that helps after a failed
 // restore. A restore without --force that active work stopped gets the
-// --force command. A restore that damaged or missing live blobs stopped gets
-// the repair or the check of the blob store first. A restore of a backup with
+// --force command, or the help for a job when a job is active. A restore that
+// damaged or missing live blobs stopped gets the repair or the check of the
+// blob store first. A restore of a backup with
 // corrupt data gets the backup check command. A restore that would leave too
 // few working break-glass accounts, or with a break-glass account that has a
 // local password, gets the request to restore another backup. Every other failure gets the same restore command again.
 func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id string) string {
-	if !f.force && strings.HasPrefix(strings.TrimSpace(doc.Error), restoreActiveWorkText) {
-		return fmt.Sprintf(restoreForceHelp, server, id)
-	}
-
 	// The code of the refusal chooses the help, not the text: the text
 	// holds keys that the code does not depend on.
 	switch backup.RestoreErrorCode(doc.ErrorCode) {
+	case backup.CodeActiveWork:
+		return restoreActiveWorkHelp(doc, f, server, id)
 	case backup.CodeLiveBlobsDamaged:
 		return fmt.Sprintf(restoreDamagedHelp, server, id)
 	case backup.CodeLiveBlobsMissing:
@@ -692,6 +698,20 @@ func restoreFixedHelp(code backup.RestoreErrorCode) string {
 		backup.CodeDataNotChecked:      restoreDataNotCheckedHelp,
 		backup.CodeDataLive:            restoreDataLiveHelp,
 	}[code]
+}
+
+// restoreActiveWorkHelp answers the help for a restore that active work
+// stopped. A restore with --force stops only when work keeps starting, so its
+// help is the same command again.
+func restoreActiveWorkHelp(doc RestoreStatusResponse, f restoreFlags, server, id string) string {
+	switch {
+	case f.force:
+		return fmt.Sprintf(restoreRerunHelp, server, id)
+	case strings.Contains(doc.Error, restoreActiveJobText):
+		return fmt.Sprintf(restoreJobsHelp, server, id)
+	default:
+		return fmt.Sprintf(restoreForceHelp, server, id)
+	}
 }
 
 // writeRestoreReport prints the ID, the state, the backup taken before it
@@ -816,6 +836,10 @@ func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc Restor
 		if _, err := fmt.Fprintf(stdout, "warning: %s\n", w.Text); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
+	}
+
+	if err := writeLeftOutJobs(stdout, doc.LeftOutJobs); err != nil {
+		return err
 	}
 
 	preBackup := heldBy(doc.PreBackupID, "the backup before this restore")

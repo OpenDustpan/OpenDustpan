@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/migrate"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -137,6 +138,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyGateTables()...)
 	tables = append(tables, pgInventoryChangeTables()...)
 	tables = append(tables, pgCopyWorkspaceTables()...)
+	tables = append(tables, pgCopyRemoteRunTables()...)
 	tables = append(tables, pgCopyIdentityTables()...)
 	tables = append(tables, pgCopySessionTables()...)
 	tables = append(tables, pgCopyImportTables()...)
@@ -148,6 +150,28 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyPreferenceTables()...)
 	tables = append(tables, pgCopyForgeLinkTables()...)
 	tables = append(tables, pgCopyFirstAdministratorTables()...)
+	tables = append(
+		tables,
+		pgCopyTable{
+			table: backup.TablePreviewExemptions,
+			columns: []string{
+				"id",
+				"namespace_id",
+				pgColUnitID,
+				pgColRuleID,
+				pgColRevision,
+				"class_id",
+				pgColPrincipalID,
+				pgColCreatorID,
+				pgColReason,
+				pgColCreatedAtMs,
+				"expiry",
+				"end_ms",
+				pgColRevokedAtMs,
+			},
+			orderBy: []string{"id"},
+		},
+	)
 	tables = append(tables, pgCopyLocalUserTables()...)
 	tables = append(tables, pgCopyMFATables()...)
 	tables = append(tables, pgCopySavedViewTables()...)
@@ -373,7 +397,7 @@ func pgCopyCollectionTables() []pgCopyTable {
 		{
 			table: "placement_rules",
 			columns: []string{
-				"id", pgColNamespace, pgColPosition, pgColTool, pgColProject, "stack", "collection_id",
+				"id", pgColNamespace, pgColPosition, pgColTool, pgColProject, "stack", pgColCollectionID,
 				"created_by", pgColCreatedAtMs,
 			},
 			orderBy: []string{pgColNamespace, pgColPosition, "id"},
@@ -471,7 +495,8 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 				pgColObject, pgColVersion, "value_path", pgColAtMs, "source_ip", "user_agent",
 				"channel", "agent_run", "agent_session", "args_digest", "break_glass", "delegation_id",
 				"secret_stage", "tool", pgColKind, "outcome", pgColRequestID, "prev_hash", "hash", "value_count",
-				"changes", "object_id", "fence_version", "principal_kind", pgColJobID, pgColReason,
+				"changes", pgColObjectID, "fence_version", "principal_kind", pgColJobID, pgColReason,
+				"subject_name", "subject_namespace",
 			},
 			orderBy: []string{pgColNamespace, pgColSequence},
 		},
@@ -727,7 +752,7 @@ func pgBreakGlassPassTables() []pgCopyTable {
 			table: backup.TableGateBreakGlassPasses,
 			columns: []string{
 				"id", pgColNamespaceID, pgColHolder, pgColUnitID, "operation_kind", "record_id", pgColReason,
-				"issued_at_ms", pgColExpiresAtMs, "used_at_ms", "used_record_id",
+				"issued_at_ms", pgColExpiresAtMs, "used_at_ms", "used_record_id", "final_gates", "unanswered_gates",
 			},
 			orderBy: []string{"id"},
 		},
@@ -889,7 +914,7 @@ func pgCopyClaimTables() []pgCopyTable {
 			columns: []string{
 				"id", pgColWorkspaceID, pgColSeq, "base", "addresses", sinkColPrincipal, "job_id", "trigger_name",
 				pgColState, "started_at_ms", pgColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
-				"blocker_id", "overlap_address",
+				"blocker_id", "overlap_address", "strict_case", "refusal_case", "plan_id",
 			},
 			orderBy: []string{"id"},
 		},
@@ -931,7 +956,9 @@ func pgCopySessionTables() []pgCopyTable {
 			columns: []string{
 				pgColProviderID, "issuer", pgColDisplayName, "client_id", "client_secret", "scopes", "auto_create",
 				pgColEnabled, pgColCreatedAtMs, pgColUpdatedAtMs, "version", "mode", "authorization_url", "token_url",
-				"userinfo_url", "name_claim", "username_claim", "email_claim",
+				"userinfo_url", "name_claim", "username_claim", "email_claim", "cas_server_url",
+				"cas_subject_attribute", "header_preset", "header_name", "header_issuer", "header_audience",
+				"header_key_url", "header_signer_arn", "header_client_id", "header_trusted_proxies",
 			},
 			orderBy: []string{pgColProviderID},
 		},
@@ -945,7 +972,7 @@ func pgCopyPrincipalsTable() pgCopyTable {
 		columns: []string{
 			"id", pgColSubject, "display_name", pgColKind, pgColSource, pgColCreatedAtMs, pgColUpdatedAtMs,
 			pgColDeletedAtMs, "disabled_at_ms", "last_active_at_ms", "last_sign_in_at_ms", "namespace_id",
-			"break_glass",
+			"break_glass", pgColName,
 		},
 		orderBy: []string{"id"},
 	}
@@ -1651,6 +1678,7 @@ func summarizeStagingIn(
 	}
 
 	return backup.Summary{
+		LeftOutJobs:          backup.LeftOutJobs{Count: 0, Jobs: nil},
 		Dialect:              backup.DialectPostgres,
 		PrimaryInstallations: installations,
 		WrapperIDs:           wrappers,
@@ -2357,45 +2385,88 @@ func applyFinishBackup(
 }
 
 // RecordBackupAttempt implements backup.Registry: it checks the fence f,
-// records its step and stores attempt on the running backup id, in one
-// transaction. A fence that is not the live claim records nothing.
+// records its step, stores attempt on the running backup id and appends
+// entries, in one transaction. A fence that is not the live claim records nothing.
 func (s *Store) RecordBackupAttempt(
-	ctx context.Context, f durable.StepFence, id backup.ID, attempt string,
+	ctx context.Context, f durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
 ) error {
-	return s.inMinimumTx(ctx, func(q *db.Queries) error {
-		// The fence comes first: a stale claim changes nothing and learns
-		// nothing about the row.
-		if err := recordStep(ctx, q, f, nil); err != nil {
+	// Defense in depth: the service passes valid entries; this check stays so
+	// that no caller appends another entry with an attempt. It does not rely
+	// on the service.
+	if err := validServerEntries(entries); err != nil {
+		return err
+	}
+
+	// An attempt with no entry does not take the lock of the audit log, so it
+	// waits for no other writer.
+	if len(entries) == 0 {
+		return s.inMinimumTx(ctx, func(q *db.Queries) error { return recordAttempt(ctx, q, f, id, attempt) })
+	}
+
+	return runServerAuditTx(ctx, s.inMinimumTx, func(tx serverAuditTx) error {
+		q := tx.q
+
+		if err := recordAttempt(ctx, q, f, id, attempt); err != nil {
 			return err
 		}
 
-		// Defense in depth: the fence checked above is live, but it must
-		// belong to the operation of this backup. The service passes the
-		// right fence; this check stays so that no caller records a step of
-		// one backup under the claim of another operation.
-		if err := ownsBackup(ctx, q, f, id); err != nil {
-			return err
-		}
-
-		if err := backup.ValidAttempt(attempt); err != nil {
-			return err
-		}
-
-		if err := checkRecordRow(ctx, q, id, attempt); err != nil {
-			return err
-		}
-
-		n, err := q.RecordBackupAttempt(ctx, db.RecordBackupAttemptParams{Attempt: attempt, ID: id.String()})
-		if err != nil {
-			return fmt.Errorf("set the attempt of backup %s: %w", id, err)
-		}
-
-		if n == 0 {
-			return backup.ErrNotRunning
+		for i := range entries {
+			if _, err := appendServerEntry(ctx, tx, entries[i]); err != nil {
+				return err
+			}
 		}
 
 		return nil
 	})
+}
+
+// validServerEntries returns the error of the first entry that is not a valid
+// entry of the installation.
+func validServerEntries(entries []audit.Entry) error {
+	for i := range entries {
+		if err := validServerEntry(entries[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// recordAttempt checks the fence f, records its step and stores attempt on the
+// running backup id, on the transaction of q.
+func recordAttempt(ctx context.Context, q *db.Queries, f durable.StepFence, id backup.ID, attempt string) error {
+	// The fence comes first: a stale claim changes nothing and learns
+	// nothing about the row.
+	if err := recordStep(ctx, q, f, nil); err != nil {
+		return err
+	}
+
+	// Defense in depth: the fence checked above is live, but it must
+	// belong to the operation of this backup. The service passes the
+	// right fence; this check stays so that no caller records a step of
+	// one backup under the claim of another operation.
+	if err := ownsBackup(ctx, q, f, id); err != nil {
+		return err
+	}
+
+	if err := backup.ValidAttempt(attempt); err != nil {
+		return err
+	}
+
+	if err := checkRecordRow(ctx, q, id, attempt); err != nil {
+		return err
+	}
+
+	n, err := q.RecordBackupAttempt(ctx, db.RecordBackupAttemptParams{Attempt: attempt, ID: id.String()})
+	if err != nil {
+		return fmt.Errorf("set the attempt of backup %s: %w", id, err)
+	}
+
+	if n == 0 {
+		return backup.ErrNotRunning
+	}
+
+	return nil
 }
 
 // checkFinishRow reads the backup row id for a finish when state is
@@ -2742,6 +2813,29 @@ func checkStagedBreakGlassAndUnmanaged(ctx context.Context, pool pgQuerier, stag
 	return checkStagedUnmanaged(ctx, pool, staging)
 }
 
+// pgCopyRemoteRunTables lists the columns of the tables of the remote runs and their
+// configuration versions, in the order of backup.Tables.
+func pgCopyRemoteRunTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: "configuration_versions",
+			columns: []string{
+				"id", pgColWorkspaceID, pgColCreatedBy, pgColCreatedAtMs, "speculative", pgColState, "upload_digest",
+				"upload_expires_at_ms", "uploaded_at_ms", "body_mac", "file_set", pgColReason,
+			},
+			orderBy: []string{"id"},
+		},
+		{
+			table: "remote_runs",
+			columns: []string{
+				"id", pgColWorkspaceID, "configuration_version_id", pgColCreatedBy, pgColCreatedAtMs, "message",
+				"end_state", pgColReason, pgColEndedAtMs,
+			},
+			orderBy: []string{"id"},
+		},
+	}
+}
+
 func pgProbeUsage() pgCopyTable {
 	return pgCopyTable{
 		table: "agent_probe_usage",
@@ -2752,3 +2846,8 @@ func pgProbeUsage() pgCopyTable {
 		orderBy: []string{pgColProbeID, "check_name", pgColAttempt},
 	}
 }
+
+const (
+	pgColCreatorID = "creator_id"
+	pgColRuleID    = "rule_id"
+)

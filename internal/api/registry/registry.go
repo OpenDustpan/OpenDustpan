@@ -59,6 +59,9 @@ type Config struct {
 	// Namespaces reads the namespace of an entry that the shared denial limiter
 	// flushes for a key of another adapter.
 	Namespaces refusal.Namespaces
+	// NamespaceIDs resolves publish IDs. Servers without an issuer store
+	// keep name publication and refuse ID publication.
+	NamespaceIDs NamespaceIDs
 	// OnAuditFailure runs once for each refusal whose entry could not be written.
 	OnAuditFailure func()
 	// DenialLimiter bounds the audit entries of refused requests. Nil means a
@@ -75,16 +78,18 @@ type Config struct {
 
 // Handler serves the registry API.
 type Handler struct {
-	addresses route.AddressChecker
-	service   *service.Service
-	authn     identity.Authenticator
-	authz     identity.Authorizer
-	guard     *refusal.Recorder
-	sessions  *sessionauth.Checker
-	idem      *idempotent.Middleware
-	logger    *slog.Logger
-	mux       *route.Mux
-	routes    []Route
+	addresses    route.AddressChecker
+	service      *service.Service
+	authn        identity.Authenticator
+	authz        identity.Authorizer
+	namespaces   refusal.Namespaces
+	namespaceIDs NamespaceIDs
+	guard        *refusal.Recorder
+	sessions     *sessionauth.Checker
+	idem         *idempotent.Middleware
+	logger       *slog.Logger
+	mux          *route.Mux
+	routes       []Route
 }
 
 // NewHandler returns a Handler.
@@ -116,9 +121,10 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
-		service:   cfg.Service,
-		authn:     cfg.Authenticator,
-		authz:     cfg.Authorizer,
+		service:    cfg.Service,
+		authn:      cfg.Authenticator,
+		authz:      cfg.Authorizer,
+		namespaces: cfg.Namespaces, namespaceIDs: cfg.NamespaceIDs,
 		guard:     recorder.WithLimiter(cfg.DenialLimiter).WithSurface("registry").WithGrantScope(cfg.Grants),
 		addresses: cfg.AddressGate,
 		sessions:  cfg.Sessions,

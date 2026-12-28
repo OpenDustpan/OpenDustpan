@@ -191,6 +191,16 @@ func (r *phaseRun) freshStepWith(
 		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
 	}
 
+	if err := r.maskVariables(masker); err != nil {
+		return stepResult{exitCode: -1, reason: "the launcher cannot mask the run variables"}
+	}
+
+	// The mark comes before the call: the server can record the begin, and its
+	// answer can get lost.
+	if step.ChangesResources {
+		r.set(func() { r.beganChange = true })
+	}
+
 	if err := r.retry(ctx, func() error { return r.sess.BeginStep(ctx, step.Name) }); err != nil {
 		return r.beginFailed(err)
 	}
@@ -268,6 +278,13 @@ type stepFinish struct {
 // claim is lost.
 func (r *phaseRun) finishStep(ctx context.Context, step *protocol.Step, end *stepFinish) stepResult {
 	res := end.res
+
+	// The launcher kills a step whose claim is lost, so such an end is no
+	// failure that the step may have.
+	if r.isLost() && res.exitCode != 0 && res.reason == "" {
+		res.reason = claimLostReason
+	}
+
 	if end.logErr != nil && res.reason == "" {
 		res.reason = end.logErr.Error()
 	}
@@ -314,7 +331,7 @@ func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st Ste
 		ExitCode: st.ExitCode, StartedAt: parseTime(st.StartedAt), FinishedAt: parseTime(st.FinishedAt),
 		LogChunks: st.LogChunks, LogSHA256: st.LogSHA256,
 		CleanupMode: st.CleanupMode, SweepFailure: st.SweepFailure, RunAs: r.identity.runAs(),
-		HelperDenials: r.takeHelperDenials(),
+		HelperDenials: r.takeHelperDenials(), GitRefusals: r.takeGitRefusals(),
 	}
 
 	if err := r.retryReport(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
@@ -862,7 +879,8 @@ func (r *phaseRun) flushEvery() time.Duration {
 }
 
 // claimLostReason is the reason of a step whose claim is lost: the renewal
-// loop recorded the loss, and the launcher reports nothing more.
+// loop recorded the loss, and the launcher reports nothing more, except the
+// result of a phase that changes resources.
 const claimLostReason = "the claim is lost"
 
 // orphanUnknownReason is the reason of a running step whose process group the
@@ -966,15 +984,21 @@ func (r *phaseRun) endReason() string {
 	// Defense in depth: the wait loop interrupts a step that runs at a stop
 	// signal; this check stays so that a step after a stop never starts a
 	// process.
-	if stop := r.cfg.Stop; stop != nil {
-		select {
-		case <-stop:
-			return stopReason
-		default:
-		}
+	if r.isStopped() {
+		return stopReason
 	}
 
 	return ""
+}
+
+// isStopped reports whether the platform stops the launcher.
+func (r *phaseRun) isStopped() bool {
+	select {
+	case <-r.cfg.Stop:
+		return true
+	default:
+		return false
+	}
 }
 
 // execStep starts the process of the step and waits for its end, its
@@ -987,6 +1011,12 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	}
 
 	r.note(log, cleanupLine(r.sweep.mode))
+
+	for _, text := range r.codeNotes {
+		r.note(log, text)
+	}
+
+	r.codeNotes = nil
 
 	if res, refused := r.refuseStep(step, log); refused {
 		return res
@@ -1016,11 +1046,14 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	}
 
 	started := time.Now()
-	res = r.closeToolHelper(ctx, step, tool, r.execStarted(ctx, step, cmd, log, nil))
+	res = r.execStarted(ctx, step, cmd, log, nil)
 
-	// A program of an output is a part of this step, so it gets only the time
-	// that the step has left.
+	// A program that lists the resources or writes an output is a part of this step, so
+	// it gets only the time that the step has left. The list needs the credentials of
+	// the step, so it runs before the helper closes.
 	ended := *step
+	ended.Timeout = protocol.FromStd(stepTimeout(step) - time.Since(started))
+	res = r.closeToolHelper(ctx, step, tool, r.countAfter(ctx, &ended, cmd, log, res))
 	ended.Timeout = protocol.FromStd(stepTimeout(step) - time.Since(started))
 
 	return r.storePlan(ctx, &ended, log, res)
@@ -1582,6 +1615,9 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 	}
 }
 
+// timeoutReason starts the reason of a step that did not end in its time.
+const timeoutReason = "the step did not end in"
+
 // result returns the end of a step from the error of its wait.
 func result(err error, why stopKind, timeout time.Duration) stepResult {
 	code := 0
@@ -1600,7 +1636,7 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 
 	switch why {
 	case stopTimeout:
-		return stepResult{exitCode: code, reason: fmt.Sprintf("the step did not end in %v", timeout)}
+		return stepResult{exitCode: code, reason: fmt.Sprintf("%s %v", timeoutReason, timeout)}
 	case stopCanceled:
 		return stepResult{exitCode: code, reason: canceledReason}
 	case stopSignal:
@@ -1670,6 +1706,15 @@ func (r *phaseRun) takeSweepFailure() protocol.SweepFailure {
 	r.sweepFailure = protocol.SweepFailureNone
 
 	return f
+}
+
+// sweepFailed reports whether a sweep of the running step failed. It keeps the reason
+// for the step end.
+func (r *phaseRun) sweepFailed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.sweepFailure != protocol.SweepFailureNone
 }
 
 // noteSweepFailure keeps the reason of a failed sweep for the step end.
