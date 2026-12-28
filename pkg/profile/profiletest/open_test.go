@@ -1002,6 +1002,10 @@ func TestOpenFaults(t *testing.T) {
 			t.Fatalf("open error = %v, want the sealer fault", err)
 		}
 
+		if n := entriesWithOutcome(fx, audit.OutcomeFailure); n != 1 {
+			t.Errorf("failure entries = %d, want 1", n)
+		}
+
 		if strings.Contains(err.Error(), openSecret) {
 			t.Errorf("open error holds the secret: %v", err)
 		}
@@ -1030,6 +1034,60 @@ func TestOpenFaults(t *testing.T) {
 	})
 }
 
+// TestFaultOfTheSealWritesAnEntry opens a profile while the seal of the result fails.
+func TestFaultOfTheSealWritesAnEntry(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+
+	createOpenProfile(t, fx, "root", docWithSecret())
+
+	fx.svc = withSealer(t, fx, encryptFault{scopedSealer: scopedSealer{}, err: errSealFault})
+
+	_, err := openRoot(t, fx)
+	if !errors.Is(err, errSealFault) || !strings.Contains(err.Error(), "seal open") {
+		t.Fatalf("open error = %v, want the fault of the seal", err)
+	}
+
+	if n := entriesWithOutcome(fx, audit.OutcomeFailure); n != 1 {
+		t.Errorf("failure entries = %d, want 1", n)
+	}
+}
+
+// TestOpenAboveTheResultLimitWritesAnEntry opens a profile whose imports have more
+// than MaxResultBytes of values in total.
+func TestOpenAboveTheResultLimitWritesAnEntry(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+
+	const size = profile.MaxDocumentBytes - 1024
+
+	imports := make([]string, 0, profile.MaxResultBytes/size+1)
+
+	for i := range profile.MaxResultBytes/size + 1 {
+		name := fmt.Sprintf("part-%d", i)
+		createOpenProfile(
+			t,
+			fx,
+			name,
+			fmt.Sprintf("schemaVersion: 1\nvalues:\n  v%d: %s\n", i, strings.Repeat("a", size)),
+		)
+		imports = append(imports, name)
+	}
+
+	createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: ["+strings.Join(imports, ", ")+"]\n")
+
+	_, err := openRoot(t, fx)
+	if !errors.Is(err, profile.ErrLimit) || !strings.Contains(err.Error(), "bytes, the limit is") {
+		t.Fatalf("open error = %v, want the limit of the result", err)
+	}
+
+	if n := entriesWithOutcome(fx, audit.OutcomeFailure); n != 1 {
+		t.Errorf("failure entries = %d, want 1", n)
+	}
+}
+
 // errSealFault and errPutFault are the faults that the fakes answer.
 var (
 	errSealFault = errors.New("sealer is down")
@@ -1045,6 +1103,17 @@ func (f faultSealer) Encrypt(context.Context, secret.Scope, [][]byte) ([][]byte,
 }
 
 func (f faultSealer) Decrypt(context.Context, secret.Scope, [][]byte) ([][]byte, error) {
+	return nil, f.err
+}
+
+// encryptFault fails only Encrypt with err, so an open reads its secrets first.
+type encryptFault struct {
+	scopedSealer
+
+	err error
+}
+
+func (f encryptFault) Encrypt(context.Context, secret.Scope, [][]byte) ([][]byte, error) {
 	return nil, f.err
 }
 

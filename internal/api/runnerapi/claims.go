@@ -132,7 +132,16 @@ type claimResponse struct {
 	Blocker string `json:"blockerID,omitempty"`
 	// Overlap is the resource address that the blocker and this claim name,
 	// for a refused claim only.
-	Overlap   string     `json:"overlapAddress,omitempty"`
+	Overlap string `json:"overlapAddress,omitempty"`
+	// StrictCase is why this claim takes turns with every other claim of the
+	// workspace: data-source or data-source-unproven.
+	StrictCase string `json:"strictCase,omitempty"`
+	// RefusalCase is the case for which the blocker and this claim take turns,
+	// for a refused claim with no overlap address only.
+	RefusalCase string `json:"refusalCase,omitempty"`
+	// PlanID is the stored plan that the claim holds for. It is empty for a
+	// claim of the local wrapper and for a plan that the server could not read.
+	PlanID    string     `json:"planID,omitempty"`
 	StartedAt time.Time  `json:"startedAt"`
 	EndedAt   *time.Time `json:"endedAt,omitempty"`
 	// LeaseEndsAt is when the lease of a claim with no job ends. A claim of a
@@ -186,18 +195,18 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		return
 	}
 
-	wsID, unit, fence := target.id, target.unit, target.fence
-
 	if authErr := h.authorizeClaim(r, &caller, identity.ActionUnitClaimRegister, &target); authErr != nil {
 		h.writeError(ctx, w, authErr)
 
 		return
 	}
 
-	h.noteIgnored(ctx, slog.String("workspace", string(wsID)), ignored)
+	h.noteIgnored(ctx, slog.String("workspace", string(target.id)), ignored)
 
 	// The job comes after the action: a caller without the action learns
-	// nothing about the workspace from a refusal of its job.
+	// nothing about the workspace from a refusal of its job. The fence above is
+	// older than the read of the job, so a restore after it refuses the claim by
+	// the fence.
 	if jobErr := h.checkClaimJob(r, &caller, &target, req.JobID); jobErr != nil {
 		h.writeError(ctx, w, jobErr)
 
@@ -205,7 +214,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	}
 
 	claim, err := h.claims.Register(ctx, &workspace.RegisterClaimRequest{
-		WorkspaceID: wsID,
+		WorkspaceID: target.id,
 		Base:        workspace.StateVersionID(req.Base),
 		Addresses:   req.Addresses,
 		Replace:     req.Replace,
@@ -213,11 +222,11 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		JobID:       req.JobID,
 		Trigger:     req.Trigger,
 		ViaJobToken: caller.viaJobToken(),
-		Audit:       h.claimEntry(r, fence.Namespace, caller.principal, unit),
-	}, fence)
+		Audit:       h.claimEntry(r, target.fence.Namespace, caller.principal, target.unit),
+	}, target.fence)
 	if err != nil {
 		h.recordJobDenial(r, &caller, &target, err)
-		h.writeError(ctx, w, h.refusalAnswer(ctx, job.ID(req.JobID), err, fence))
+		h.writeError(ctx, w, h.refusalAnswer(ctx, job.ID(req.JobID), err, target.fence))
 
 		return
 	}
@@ -225,12 +234,43 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	h.writeJSON(ctx, w, http.StatusCreated, newClaimResponse(claim, caller.nameOf(ctx, &claim)))
 }
 
-// checkClaimJob refuses the register call of a job token that names another job, and
-// of one whose job has no apply phase. It writes the denied entry.
+// checkRestoredClaim refuses the claim of a job that a restore ended or
+// removed, and writes the denied entry. For an error of the job store it
+// returns the error and writes no entry.
+//
+// Defense in depth: a restore ends each job token and each operation of such
+// a job, so its token does not pass. This check stays so that a job that a
+// restore ended or removed gets no claim, whatever base it names, also with a
+// token that passed before the restore. It does not rely on the token or on
+// the operation.
+func (h *Handler) checkRestoredClaim(
+	r *http.Request, caller *claimCaller, target *claimTarget, jobID string,
+) error {
+	err := h.afterRestore(r.Context(), jobID)
+	if lateResult(err) {
+		why := lateReason(err)
+
+		h.refusals.RecordKeyed(r.Context(), r, caller.principal, refusal.Denial{
+			Action: identity.ActionUnitClaimRegister, Object: target.unit,
+			Reason: "claim refused: reason " + why + "; job " + caller.principal.JobID, ReasonWithin: nil, Window: 0,
+		}, refusal.KeyHint{Code: why, ByClient: false})
+	}
+
+	return err
+}
+
+// checkClaimJob refuses the register call of a job token that names another job, of a
+// job that a restore ended or removed, and of a job token whose job has no apply phase.
+// It writes the denied entry. The restore comes before the phase, so the answer to a job
+// that a restore removed says so.
 func (h *Handler) checkClaimJob(r *http.Request, caller *claimCaller, target *claimTarget, jobID string) error {
 	if err := caller.bindJob(jobID); err != nil {
 		h.recordClaimDenial(r, caller, identity.ActionUnitClaimRegister, target, reasonOtherJob)
 
+		return err
+	}
+
+	if err := h.checkRestoredClaim(r, caller, target, jobID); err != nil {
 		return err
 	}
 
@@ -831,6 +871,9 @@ func newClaimResponse(claim workspace.Claim, principal string) claimResponse {
 		State:       string(claim.State),
 		Blocker:     claim.BlockerID,
 		Overlap:     claim.OverlapAddress,
+		StrictCase:  string(claim.StrictCase),
+		RefusalCase: string(claim.RefusalCase),
+		PlanID:      claim.PlanID,
 		StartedAt:   claim.StartedAt,
 		EndedAt:     nil,
 		LeaseEndsAt: nil,
@@ -877,7 +920,7 @@ func (h *Handler) refusalAnswer(ctx context.Context, id job.ID, err error, fence
 }
 
 // blockJob moves the job of a refused claim to blocked, with the blocking
-// claim and the overlapping address. A claim of the local wrapper has no job,
+// claim and the overlapping address or the strict case. A claim of the local wrapper has no job,
 // so nothing is blocked. It fails closed: a handler with no job blocker and a
 // job read or write error return an error, and the job is not blocked.
 func (h *Handler) blockJob(
@@ -897,7 +940,13 @@ func (h *Handler) blockJob(
 		return fmt.Errorf("block job %s: %w", id, errNoJobBlocker)
 	}
 
-	err := h.jobBlocker.Block(ctx, id, overlap.Blocker, overlap.Address, fence)
+	var err error
+	if overlap.Address == "" {
+		err = h.jobBlocker.BlockForCase(ctx, id, overlap.Blocker, string(overlap.Case), fence)
+	} else {
+		err = h.jobBlocker.Block(ctx, id, overlap.Blocker, overlap.Address, fence)
+	}
+
 	if err != nil {
 		h.logger.WarnContext(ctx, "block the job of a refused claim",
 			slog.String("job", string(id)), slog.String("error", err.Error()))

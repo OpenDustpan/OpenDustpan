@@ -35,24 +35,19 @@ type redactedBaseTx struct {
 // that error and not with the fence error.
 type redactedKeyRefTx struct {
 	redactedBaseTx
-	redactedKeyProvider[secret.ItemKeyTx]
+	redactedKeyProvider[ItemKeyTx]
 }
 
 type redactedKeyRefKeys struct{}
 
-// CreateItemKey implements secret.ItemKeyTx.
-func (redactedKeyRefKeys) CreateItemKey(context.Context, secret.ItemKey) (secret.ItemKey, error) {
+// CreateItemKey implements ItemKeyTx.
+func (redactedKeyRefKeys) CreateItemKey(context.Context, secret.PreparedItemKey) (secret.ItemKey, error) {
 	return secret.ItemKey{}, errRedactedKeyRefRead
 }
 
-// GetItemKey implements secret.ItemKeyTx.
+// GetItemKey implements ItemKeyTx.
 func (redactedKeyRefKeys) GetItemKey(context.Context, secret.ItemRef) (secret.ItemKey, error) {
 	return secret.ItemKey{}, errRedactedKeyRefRead
-}
-
-// GetNamespace implements secret.ItemKeyTx.
-func (redactedKeyRefKeys) GetNamespace(context.Context, namespace.Name) (namespace.Namespace, error) {
-	return namespace.Namespace{}, namespace.ErrNotFound
 }
 
 // TestRedactedKeyRefRefusesAKeyOfAnotherNamespace calls the key scope check with
@@ -87,7 +82,7 @@ func TestRedactedKeyRefRefusesAKeyOfAnotherNamespace(t *testing.T) {
 
 	tx := redactedKeyRefTx{
 		redactedBaseTx{Tx: nil},
-		redactedKeyProvider[secret.ItemKeyTx]{keys: redactedKeyRefKeys{}},
+		redactedKeyProvider[ItemKeyTx]{keys: redactedKeyRefKeys{}},
 	}
 
 	_, err := redactedKeyRef(t.Context(), tx, in, &redactTarget{rule: nil, mark: nil, what: "log version", itemKey: ""})

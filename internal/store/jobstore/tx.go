@@ -258,7 +258,35 @@ type Tx interface {
 	// ItemKeys returns the item key part of this transaction, under fence, so
 	// that the record of the item key of a new plan or log version commits
 	// with its row.
-	ItemKeys(fence namespace.Fence) secret.ItemKeyTx
+	ItemKeys(fence namespace.Fence) ItemKeyTx
+}
+
+// ItemKeyTx is the item key part of one open transaction. Its writes commit or
+// roll back with every other write of that transaction, so a record never exists
+// without its item, and an item never exists without its record. The caller
+// prepares the key with secret.ItemSealer.PrepareItemKey before the transaction.
+// An ItemKeyTx is valid only inside the function that gets the transaction. It
+// reaches the database only.
+//
+// CreateItemKey checks the namespace of its record against the fence that the
+// caller gave to Tx.ItemKeys. The reads do not check the fence.
+type ItemKeyTx interface {
+	// CreateItemKey stores the record of p unless a record for p.Ref exists,
+	// and returns the stored record either way. The caller compares the ID of
+	// the returned record with the ID of p to learn which one is stored. It
+	// returns secret.ErrShredded with the stored record when the record for
+	// p.Ref is shredded, namespace.ErrFenced when the namespace of p is not the
+	// namespace of the fence, and secret.ErrItemKeyAttemptExpired when the
+	// deadline of p passed or the start of p is outside the attempt window by
+	// the clock of the database. The transaction must roll back on an error. From this call on, the deadline of p
+	// bounds the
+	// transaction: a commit after it fails with
+	// secret.ErrItemKeyAttemptExpired. For a p that is Stored, it writes
+	// nothing, and returns secret.ErrKeyNotFound when the record is gone.
+	CreateItemKey(ctx context.Context, p secret.PreparedItemKey) (secret.ItemKey, error)
+	// GetItemKey returns the record of ref, with the errors of
+	// secret.ItemKeyIndex.GetItemKey.
+	GetItemKey(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, error)
 }
 
 // CloseTx reads and writes the rows of one transaction, for the close of the
@@ -539,8 +567,12 @@ func checkLogVersionReserve(p *job.LogVersionReserve) error {
 		return fmt.Errorf("%w: the next version must replace a version", job.ErrInvalid)
 	case !strings.HasPrefix(p.ID, job.LogVersionIDPrefix) || p.ID == p.From:
 		return fmt.Errorf("%w: the next version has no ID of a log version", job.ErrInvalid)
-	case p.NewKey == nil:
-		return fmt.Errorf("%w: no item key function", job.ErrInvalid)
+	case p.Key.Ref().Kind != secret.ItemKindJobLog || p.Key.Ref().Item != p.ID:
+		// Defense in depth: the transaction compares the whole reference with
+		// the unit of the job. This check stays so that a request with no key
+		// opens no transaction.
+		return fmt.Errorf("%w: %w: the item key is not the key of the next version", job.ErrInvalid,
+			secret.ErrInvalidItemRef)
 	}
 
 	return nil
@@ -672,17 +704,7 @@ func reserveLogVersion(ctx context.Context, tx Tx, p *job.LogVersionReserve) (jo
 func storeReservation(
 	ctx context.Context, tx Tx, p *job.LogVersionReserve, j *job.Job, spot *logSpot,
 ) (job.LogRef, error) {
-	// Defense in depth: the service builds the reference from the same item, and
-	// the sealer checks the namespace against the fence. This check stays so that
-	// the key of the new version is always the key of an item of the unit of this
-	// job.
-	want, err := job.LogItem(jobHistoryUnit(j), p.ID).KeyRef()
-	if err != nil || want != p.Ref {
-		return job.LogRef{}, fmt.Errorf("%w: the item key reference does not name the new log version %s",
-			job.ErrInvalid, p.ID)
-	}
-
-	// The key function does not fail for a key that exists, so the row of the ID
+	// The write of the key does not fail for a key that exists, so the row of the ID
 	// is the check that a version is reserved or stored only once.
 	_, taken, err := tx.Log(ctx, p.Namespace, p.ID)
 	if err != nil {
@@ -693,9 +715,7 @@ func storeReservation(
 		return job.LogRef{}, fmt.Errorf("%w: log version %s exists already", job.ErrConflict, p.ID)
 	}
 
-	key, err := newItemKey(ctx, tx, p.Fence, &newItem{
-		ref: p.Ref, mk: p.NewKey, kind: secret.ItemKindJobLog, id: p.ID,
-	})
+	key, err := newItemKey(ctx, tx, p.Fence, job.LogItem(jobHistoryUnit(j), p.ID), p.Key)
 	if err != nil {
 		return job.LogRef{}, err
 	}

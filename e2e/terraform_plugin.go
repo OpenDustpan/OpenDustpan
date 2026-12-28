@@ -61,6 +61,20 @@ func (f *Fetcher) YAMLPlugin(ctx context.Context, cli Install) (string, error) {
 	})
 }
 
+// pluginFetcher returns the one Fetcher of f for plugins, so that all tests that
+// use f share its downloads. CI keeps the directory in a cache entry of its own.
+func (f *Fetcher) pluginFetcher() *Fetcher {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.plugins == nil {
+		f.plugins = newFetcher(f.Client, filepath.Join(f.CacheDir, "pulumi-plugins"))
+		f.plugins.pause = f.pause
+	}
+
+	return f.plugins
+}
+
 // pulumiPlugin returns the verified archive of the plugin name at version,
 // from the releases of repo. It refuses a platform with no sum in pinned.
 func (f *Fetcher) pulumiPlugin(
@@ -88,9 +102,17 @@ func (f *Fetcher) pulumiPlugin(
 		return "", fmt.Errorf("%w: %s", ErrNoChecksum, file)
 	}
 
-	if _, err := f.Install(ctx, tool, version); err != nil {
+	plugins := f.pluginFetcher()
+	if _, err := plugins.Install(ctx, tool, version); err != nil {
 		return "", fmt.Errorf("fetch %s: %w", file, err)
 	}
 
-	return filepath.Join(f.CacheDir, file), nil
+	// The CLI runs in the directory of its project, so --file needs an absolute
+	// path.
+	archive, err := filepath.Abs(filepath.Join(plugins.CacheDir, file))
+	if err != nil {
+		return "", fmt.Errorf("find %s: %w", file, err)
+	}
+
+	return archive, nil
 }

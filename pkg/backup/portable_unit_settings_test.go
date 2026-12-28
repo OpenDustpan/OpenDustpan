@@ -67,6 +67,10 @@ func TestPortableUnitSettingsRowsAreChecked(t *testing.T) {
 		return []any{nsID, "", value, false, int64(1), int64(1000)}
 	}
 
+	collections := func(timing any, version int64) []any {
+		return []any{"col-1", timing, false, version, int64(1000)}
+	}
+
 	cases := []struct {
 		name  string
 		table string
@@ -101,6 +105,10 @@ func TestPortableUnitSettingsRowsAreChecked(t *testing.T) {
 		{"no timing", "unit_defaults", timing(nil), true},
 		{"settings with a timing that is not known", "unit_settings", settings(`{"applyTiming":"later"}`, 1), true},
 		{"defaults at version below one", "unit_defaults", defaults("", 0), true},
+		{"collection defaults that pass", "collection_defaults", collections("pre-merge", 1), false},
+		{"collection timing that is not known", "collection_defaults", collections("later", 1), true},
+		{"no collection timing", "collection_defaults", collections(nil, 1), true},
+		{"collection defaults at version below one", "collection_defaults", collections("", 0), true},
 	}
 
 	for _, tc := range cases {

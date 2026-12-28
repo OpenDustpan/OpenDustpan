@@ -69,6 +69,10 @@ func housekeepingRoles() []housekeepingRoleCase {
 			actions: []identity.Action{identity.ActionViewDelete},
 		},
 		{
+			role:    access.RoleHousekeepingSourceSweep,
+			actions: []identity.Action{identity.ActionServerSweepSource},
+		},
+		{
 			role:    access.RoleHousekeepingTempAdminExpiry,
 			actions: []identity.Action{identity.ActionServerExpireTemporaryAdministrators},
 		},
@@ -181,6 +185,7 @@ func TestHousekeepingActionsInNoOtherRole(t *testing.T) {
 		identity.ActionServerSweepArtifacts,
 		identity.ActionServerSweepBlobs,
 		identity.ActionServerSweepCheckpoints,
+		identity.ActionServerSweepSource,
 		identity.ActionJobReconcile,
 		identity.ActionJobCleanUp,
 		identity.ActionServerPruneNameLocks,
@@ -253,6 +258,7 @@ func TestHousekeepingActionFamilies(t *testing.T) {
 		{action: identity.ActionServerSweepArtifacts, family: access.FamilyOperator},
 		{action: identity.ActionServerSweepBlobs, family: access.FamilyOperator},
 		{action: identity.ActionServerSweepCheckpoints, family: access.FamilyOperator},
+		{action: identity.ActionServerSweepSource, family: access.FamilyOperator},
 		{action: identity.ActionServerPruneNameLocks, family: access.FamilyOperator},
 		{action: identity.ActionServerExpireTemporaryAdministrators, family: access.FamilyOperator},
 		{action: identity.ActionServerSweepAgentReveals, family: access.FamilyOperator},

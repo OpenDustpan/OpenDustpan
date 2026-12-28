@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +42,8 @@ type proxyEnv struct {
 	*sessionEnv
 
 	audit *testAudit
+	// restored can end or remove the job, as a restore does.
+	restored *restoredJobs
 	// path is the database file of the server.
 	path string
 }
@@ -85,6 +88,8 @@ func newProxyEnv(t *testing.T) *proxyEnv {
 		raw *sqlite.Store
 		svc *proxysessionsvc.Service
 		log *testAudit
+		// restored reads the job of the handler.
+		restored *restoredJobs
 		// path is the database file.
 		path = filepath.Join(t.TempDir(), "dustpan.db")
 	)
@@ -115,6 +120,8 @@ func newProxyEnv(t *testing.T) *proxyEnv {
 	s := newSessionEnvWith(t, backend{name: "sqlite", open: open}, func(cfg *runnerapi.Config) {
 		svc = newProxyService(t, raw, cfg)
 		cfg.Proxies = svc
+		restored = &restoredJobs{JobReader: cfg.Jobs, mode: atomic.Pointer[string]{}}
+		cfg.Jobs = restored
 
 		var ok bool
 		if log, ok = cfg.Audit.(*testAudit); !ok {
@@ -142,7 +149,7 @@ func newProxyEnv(t *testing.T) *proxyEnv {
 		t.Fatalf("save proxy settings: %v", err)
 	}
 
-	return &proxyEnv{sessionEnv: s, audit: log, path: path}
+	return &proxyEnv{sessionEnv: s, audit: log, restored: restored, path: path}
 }
 
 // newProxyService builds the proxy session service over the raw store and the
@@ -213,6 +220,9 @@ func (p *proxyEnv) proxyExchange(x exchange) (int, []byte) {
 			runner.SessionChallenge(serverURL, x.token, runner.Key{Public: x.pub, CreatedAt: time.Time{}})),
 	}
 	raw := encodeBody(p.t, req)
+	if x.mutate != nil {
+		raw = x.mutate(raw)
+	}
 
 	return p.sendSigned(http.MethodPost, protocol.PathProxySession, raw, sum(raw), signing{
 		subject: sha256Hex(x.token), key: x.signer, at: x.at, nonce: x.nonce, release: x.release,

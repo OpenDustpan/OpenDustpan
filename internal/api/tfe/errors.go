@@ -78,14 +78,15 @@ type jsonAPIError struct {
 	Code   string `json:"code"`
 	Title  string `json:"title"`
 	Detail string `json:"detail"`
-	// Meta holds the arguments of the code, and the path that starts a new
+	// Meta holds the arguments of the code, the visible lock ID and the path that starts a new
 	// sign-in for the refusal of an old sign-in. It is omitted when it holds
-	// neither.
+	// none of these.
 	Meta *jsonAPIErrorMeta `json:"meta,omitempty"`
 }
 
 // jsonAPIErrorMeta is the meta member of an error.
 type jsonAPIErrorMeta struct {
+	LockID string `json:"lockID,omitempty"`
 	// Args are the arguments of the code: the values that the detail names.
 	Args map[string]any `json:"args,omitempty"`
 	// Reauthenticate is the path that starts a new sign-in.
@@ -203,7 +204,7 @@ func hiddenHolderText(ctx context.Context, err error) (string, bool) {
 		}
 	}
 
-	return text + ": held by " + holdername.Name(ctx, lock.Holder, lock.JobID), true
+	return text + ": held by " + lockHolderName(ctx, lock), true
 }
 
 // writeManualLock answers 409 for a request that a manual lock refuses, with
@@ -245,6 +246,17 @@ func (h *Handler) writeClassError(ctx context.Context, w http.ResponseWriter, cl
 // catalog refuses is a bug in this adapter: the answer is then 500 with
 // server.internal, and the log names the code.
 func (h *Handler) writeCoded(ctx context.Context, w http.ResponseWriter, class errorClass, reauthenticate string) {
+	var meta jsonAPIErrorMeta
+	meta.Reauthenticate = reauthenticate
+	h.writeCodedMeta(ctx, w, class, meta)
+}
+
+func (h *Handler) writeCodedMeta(
+	ctx context.Context,
+	w http.ResponseWriter,
+	class errorClass,
+	fields jsonAPIErrorMeta,
+) {
 	answer, err := errcode.New(class.code, class.args...)
 	if err != nil {
 		faultlog.LogInternal(ctx, h.logger, "error code failed", faultlog.Cause(err), class.code)
@@ -253,7 +265,7 @@ func (h *Handler) writeCoded(ctx context.Context, w http.ResponseWriter, class e
 		return
 	}
 
-	h.writeAnswer(ctx, w, class, answer, reauthenticate)
+	h.writeAnswerMeta(ctx, w, class, answer, fields)
 }
 
 // writeAnswer writes one JSON:API error document with the status, the title
@@ -262,9 +274,18 @@ func (h *Handler) writeCoded(ctx context.Context, w http.ResponseWriter, class e
 func (h *Handler) writeAnswer(
 	ctx context.Context, w http.ResponseWriter, class errorClass, answer errcode.Answer, reauthenticate string,
 ) {
+	var fields jsonAPIErrorMeta
+	fields.Reauthenticate = reauthenticate
+	h.writeAnswerMeta(ctx, w, class, answer, fields)
+}
+
+func (h *Handler) writeAnswerMeta(
+	ctx context.Context, w http.ResponseWriter, class errorClass, answer errcode.Answer, fields jsonAPIErrorMeta,
+) {
 	var meta *jsonAPIErrorMeta
-	if args := answer.Args(); args != nil || reauthenticate != "" {
-		meta = &jsonAPIErrorMeta{Args: args, Reauthenticate: reauthenticate}
+	fields.Args = answer.Args()
+	if fields.Args != nil || fields.Reauthenticate != "" || fields.LockID != "" {
+		meta = &fields
 	}
 
 	h.writeJSONAPIDocument(ctx, w, class.status, jsonAPIError{
@@ -761,10 +782,25 @@ func classifyMerge(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusLocked,
 			title:  "locked",
-			detail: "The workspace needs the whole-unit lock. Wait for the other apply to finish.",
+			detail: wholeUnitLockedText(err),
 			code:   errcode.StateVersionWholeUnitLocked,
 			args:   nil,
 		}, true
 	}
 	return unclassified(), false
+}
+
+// wholeUnitLockedText returns the detail of the answer to a write that the
+// whole-unit lock refuses. It names the claim that takes turns, its job and
+// its case, when a strict claim holds the workspace.
+func wholeUnitLockedText(err error) string {
+	const wait = "Wait for the other apply to finish."
+
+	held, ok := errors.AsType[*workspace.WholeUnitHeldError](err)
+	if !ok || held.Case == workspace.StrictNone {
+		return "The workspace needs the whole-unit lock. " + wait
+	}
+
+	return "The claim " + held.Claim + " of job " + held.Job + " holds the workspace, case " +
+		string(held.Case) + ". " + wait
 }

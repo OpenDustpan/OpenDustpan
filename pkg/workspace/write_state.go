@@ -158,6 +158,10 @@ func (s *Service) checkStreamAdmission(
 		return noAdmission(), fmt.Errorf("write state of %s: %w", w.Ref, jobErr)
 	}
 
+	if heldErr := s.refuseDuringStrictClaim(ctx, w.ID, JobFrom(ctx)); heldErr != nil {
+		return noAdmission(), fmt.Errorf("write state of %s: %w", w.Ref, heldErr)
+	}
+
 	unlocked, used, err := declareOverrides(
 		w,
 		in.Holder,
@@ -426,9 +430,12 @@ func (s *Service) refuseStream(ctx context.Context, sw *streamWrite, cause error
 
 // checkStreamLock refuses a streamed write whose lock ID does not name the
 // current lock. A write without a lock ID needs an unlocked unit, so a locked
-// unit refuses it with ErrLocked (ADR 49, decision 6).
+// unit refuses it with ErrLocked. No write passes under a lock that a restore
+// set, also not one that names its ID.
 func checkStreamLock(w Workspace, lockID string) error {
 	switch {
+	case w.Lock.SetByRestore():
+		return lockRefused(w.Lock, fmt.Errorf("%w: a restore set the lock, unit %s", ErrLocked, w.Ref))
 	case lockID != "" && lockID != w.Lock.ID:
 		return lockRefused(w.Lock, fmt.Errorf("%w: write names lock %q, unit %s", ErrLockMismatch, lockID, w.Ref))
 	case lockID == "" && w.Lock.Locked():

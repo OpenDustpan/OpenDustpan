@@ -62,17 +62,22 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	}
 
 	if len(refs) > 0 {
-		return s.refuseLifecycle(ctx, e, &InUseError{Profile: p.Name, Referrers: refs})
+		inUse := &InUseError{Profile: p.Name, Referrers: refs, Attached: nil, AttachedCount: 0}
+
+		return s.refuseLifecycle(ctx, e, s.hideNames(ctx, a, t.Namespace, p.ID, inUse))
 	}
 
 	d := Deletion{Namespace: t.Namespace, ID: p.ID, Latest: in.IfLatest, PurgeAfter: e.At.Add(s.retention)}
-	e.Changes = append(e.Changes, audit.Change{
+	success := e
+	success.Changes = append(success.Changes, audit.Change{
 		Key: "purgeAfter", Old: nil, New: d.PurgeAfter.UTC().Format(time.RFC3339), Layer: "", TakesEffect: "",
 	})
 
-	if err = s.store.Delete(ctx, d, fence, []audit.Entry{e}); err != nil {
+	if err = s.store.Delete(ctx, d, fence, []audit.Entry{success}); err != nil {
 		if errors.Is(err, ErrInUse) || errors.Is(err, ErrDeletionProtected) {
-			return s.refuseLifecycle(ctx, e, err)
+			err = s.hideNames(ctx, a, t.Namespace, p.ID, err)
+
+			return s.refuseLifecycle(ctx, e, s.readableAttached(ctx, a, t.Namespace, err))
 		}
 
 		return fmt.Errorf("delete profile %s: %w", p.Name, err)
@@ -88,27 +93,59 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	return nil
 }
 
+// readableAttached returns err with only the attached objects that a may read. A
+// check that cannot answer leaves the object out.
+func (s *Service) readableAttached(ctx context.Context, a *Actor, ns namespace.Name, err error) error {
+	inUse, ok := errors.AsType[*InUseError](err)
+	if !ok {
+		return err
+	}
+
+	shown := *inUse
+	shown.Attached = nil
+
+	for i := range inUse.Attached {
+		o := &inUse.Attached[i]
+		// Defense in depth: do not rely on the store to scope each object or supply its stable ID.
+		if _, _, keyErr := AttachmentObjectKey(*o); keyErr != nil || o.Namespace() != ns {
+			continue
+		}
+
+		var action identity.Action
+
+		switch {
+		case o.IsUnit():
+			action = identity.ActionUnitRead
+		case o.IsCollection():
+			action = identity.ActionCollectionRead
+		default:
+			action = identity.ActionNamespaceRead
+		}
+
+		if s.requireOn(ctx, a, *o, action) == nil {
+			shown.Attached = append(shown.Attached, *o)
+		}
+	}
+
+	return &shown
+}
+
 // Restore brings back the deleted profile id of the namespace ns within its
 // recovery window. It addresses the profile by its ID only: a live profile
 // can hold its name. ErrNotFound for a profile that is live, unknown, purged
 // or past its window. ErrConflict when a live profile holds the name, or when
 // the newest revision reads a profile that is not live: the error names that
 // profile. Each refusal of the store writes an audit entry with the outcome
-// failure.
+// failure. A profile whose newest revision has an execution block also needs
+// profile:open, and a refusal for it writes an audit entry with the outcome
+// denied.
 func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id ID, reason string) (Profile, error) {
 	if err := s.require(ctx, a, ns, identity.ActionProfileManage); err != nil {
 		return Profile{}, err
 	}
 
-	// Defense in depth: the handler parses the ID of the path too. This check
-	// stays so that a new caller cannot restore by a name, and it does not
-	// rely on the handler.
-	if _, err := ParseID(string(id)); err != nil {
-		return Profile{}, fmt.Errorf("%w: a restore names the profile by its ID", err)
-	}
-
-	if err := audit.ValidateReason(reason); err != nil {
-		return Profile{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	if err := validateRestore(id, reason); err != nil {
+		return Profile{}, err
 	}
 
 	fence, err := s.fence(ctx, ns)
@@ -122,9 +159,20 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 	deleted := "deleted"
 	e.Changes = []audit.Change{{Key: "state", Old: &deleted, New: "live", Layer: "", TakesEffect: ""}}
 
-	p, err := s.store.Restore(ctx, Anchor{Namespace: ns, ID: id, Latest: 0}, fence, []audit.Entry{e})
+	latest, err := s.checkRestoredBlock(ctx, a, ns, id, e.At)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalid) {
+			return Profile{}, s.refuseLifecycle(ctx, e, fmt.Errorf("restore profile %s: %w", id, err))
+		}
+
+		return Profile{}, err
+	}
+
+	p, err := s.store.Restore(ctx, Anchor{Namespace: ns, ID: id, Latest: latest}, fence, []audit.Entry{e})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) || errors.Is(err, ErrLimit) {
+			err = s.restoreConflict(ctx, a, ns, err)
+
 			return Profile{}, s.refuseLifecycle(ctx, e, fmt.Errorf("restore profile %s: %w", id, err))
 		}
 
@@ -136,6 +184,72 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 	})
 
 	return p, nil
+}
+
+// restoreConflict hides the names in a conflict from a caller who cannot
+// read profiles in the namespace. Other errors pass through unchanged.
+func (s *Service) restoreConflict(ctx context.Context, a *Actor, ns namespace.Name, err error) error {
+	if errors.Is(err, ErrConflict) && s.require(ctx, a, ns, identity.ActionProfileRead) != nil {
+		return fmt.Errorf("%w: a live profile holds the name, or the profile reads one that is not live: %s",
+			ErrConflict, namesLeftOut)
+	}
+
+	return err
+}
+
+// validateRestore checks the target and the audit reason before reading the deleted profile.
+func validateRestore(id ID, reason string) error {
+	// Defense in depth: the handler parses the ID of the path too. This check
+	// stays so that a new caller cannot restore by a name, and it does not
+	// rely on the handler.
+	if _, err := ParseID(string(id)); err != nil {
+		return fmt.Errorf("%w: a restore names the profile by its ID", err)
+	}
+
+	if err := audit.ValidateReason(reason); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	return nil
+}
+
+// checkRestoredBlock checks the right to bring back the execution block of the
+// deleted profile id, and returns the number of the revision that it read. The
+// restore puts the block in place as a rollback does, so it needs profile:open.
+// The store compares the number in the transaction of the restore, so another
+// block cannot come back with this check.
+func (s *Service) checkRestoredBlock(
+	ctx context.Context,
+	a *Actor,
+	ns namespace.Name,
+	id ID,
+	at time.Time,
+) (int, error) {
+	p, r, err := s.store.DeletedNewest(ctx, ns, id, at)
+	if err != nil {
+		return 0, fmt.Errorf("read the deleted profile %s: %w", id, err)
+	}
+
+	doc, err := ParseDocument(r.Document)
+	if err != nil {
+		// The caller may not have profile:read, so the answer names no part of the
+		// document.
+		return 0, fmt.Errorf("%w: the document of its newest revision %d is not valid", ErrInvalid, r.Number)
+	}
+
+	if mapGet(doc.root, topExecution) == nil {
+		return r.Number, nil
+	}
+
+	err = s.requireProfile(ctx, a, ns, id, identity.ActionProfileOpen)
+	if errors.Is(err, identity.ErrDenied) {
+		var change documentChange
+		change.p, change.rev, change.stored = p, r.Number, true
+		return 0, s.refuse(ctx, a, change, []identity.Action{identity.ActionProfileOpen},
+			&RoutingError{Changes: []string{topExecution}, MissingIDs: nil})
+	}
+
+	return r.Number, err
 }
 
 // ListDeleted reads one page of the deleted profiles of the namespace in q
@@ -196,9 +310,25 @@ func (s *Service) SetSettings(ctx context.Context, a *Actor, at Anchor, set Sett
 }
 
 // refuseLifecycle writes the audit entry e with the outcome failure for the
-// refusal err, and returns err.
+// refusal err, and returns err. The reason of the entry says why the server refused.
+// The reason that the caller gave moves to a change of the entry.
 func (s *Service) refuseLifecycle(ctx context.Context, e audit.Entry, err error) error {
-	e.Outcome = audit.OutcomeFailure
+	if given := e.Reason; given != "" {
+		// Defense in depth: the delete and the restore check the reason first. The audit
+		// store lets a change hold a longer text with line breaks, and refuses the whole
+		// entry for another hidden character. This check stays so that a new caller cannot
+		// store such a text or lose the entry. It does not rely on the callers or on the
+		// audit store.
+		if audit.ValidateReason(given) != nil {
+			given = givenReasonLeftOut
+		}
+
+		e.Changes = append(e.Changes, audit.Change{
+			Key: keyGivenReason, Old: nil, New: given, Layer: "", TakesEffect: "",
+		})
+	}
+
+	e.Outcome, e.Reason = audit.OutcomeFailure, refusalReason(err)
 
 	s.recordRefusal(ctx, e)
 

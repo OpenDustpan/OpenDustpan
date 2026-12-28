@@ -118,6 +118,12 @@ type tfeRepeatEnv struct {
 func newTFERepeatEnv(t *testing.T) tfeRepeatEnv {
 	t.Helper()
 
+	return newRepeatWithAuth(t, repeatAuthenticator{})
+}
+
+func newRepeatWithAuth(t *testing.T, auth identity.Authenticator) tfeRepeatEnv {
+	t.Helper()
+
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -133,7 +139,7 @@ func newTFERepeatEnv(t *testing.T) tfeRepeatEnv {
 	namespaces, workspaces, ws := newWorkspaceServices(t, store, clock)
 
 	handler, err := tfe.NewHandler(tfe.Config{
-		Registry: nil, Authenticator: repeatAuthenticator{}, Authorizer: allowAll(), AddressGate: nil,
+		Registry: nil, Authenticator: auth, Authorizer: allowAll(), AddressGate: nil,
 		Logger: slog.New(slog.DiscardHandler), Namespaces: namespaces, Workspaces: workspaces,
 		OutputChecker: newTestOutputChecker(t, allowAll(), workspaces), BaseURL: baseurl.Resolver{},
 		Audit: newTestAudit(), Gate: nil, MaxStateBytes: 0, OnAuditFailure: nil, DenialLimiter: nil,

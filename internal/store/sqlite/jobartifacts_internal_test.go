@@ -181,7 +181,7 @@ func TestCheckStagedJobArtifactsReadsAJobWithManyLogs(t *testing.T) {
 	}
 
 	body := `{"phases":[{"steps":[{"name":"plan","earlier":[` + strings.Join(earlier, ",") + `]}]}]}`
-	end := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	endMs := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
 
 	insertJob := `INSERT INTO jobs (id, namespace_id, unit_id, seq, state, wait, current_phase, current_changes,
 current_operation, idempotency_key, version, body, created_at_ms, updated_at_ms)
@@ -193,7 +193,7 @@ SELECT 'job-1', n.id, 'unit-1', 1, 'failed', '', 0, 0, '', '', 1, ?, 1, 1 FROM n
 	insertLogs := `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
 WITH RECURSIVE g (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM g WHERE i + 1 < ?2)
 SELECT printf('jlv-%05d', g.i), n.id, 'job-1', 0, 'plan', 1, 1, ?1 FROM namespaces AS n, g`
-	if _, err := s.conn.ExecContext(t.Context(), insertLogs, end, versions); err != nil {
+	if _, err := s.conn.ExecContext(t.Context(), insertLogs, endMs, versions); err != nil {
 		t.Fatalf("insert the log versions: %v", err)
 	}
 
@@ -268,7 +268,7 @@ SELECT 'jlv-1', n.id, 'job-1', 0, '%s', 1, 1, %d FROM namespaces AS n WHERE n.na
 SELECT 'pln-1', n.id, 'job-1', '%s', 1, %d FROM namespaces AS n WHERE n.name = '%s'`
 	)
 
-	end := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	endMs := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
 	plan := planBodyJSON("pln-1", `[{"kind":"plan-display","size":1,"sha256":"`+artifactHash+`","secret":false}]`)
 
 	for name, tc := range map[string]struct {
@@ -278,11 +278,11 @@ SELECT 'pln-1', n.id, 'job-1', '%s', 1, %d FROM namespaces AS n WHERE n.name = '
 		"a plan": {`{}`, func(ns string) string { return fmt.Sprintf(plans, plan, planBodyEnd(), ns) }},
 		"a step log": {
 			`{"phases":[{"steps":[{"name":"plan","log":` + ref + `}]}]}`,
-			func(ns string) string { return fmt.Sprintf(logs, "plan", end, ns) },
+			func(ns string) string { return fmt.Sprintf(logs, "plan", endMs, ns) },
 		},
 		"a proxy log": {
 			`{"phases":[{"proxyLogs":[{"log":` + ref + `}]}]}`,
-			func(ns string) string { return fmt.Sprintf(logs, job.ProxyLogStep, end, ns) },
+			func(ns string) string { return fmt.Sprintf(logs, job.ProxyLogStep, endMs, ns) },
 		},
 	} {
 		for ns, want := range map[string]error{"acme": nil, "other": backup.ErrCorrupt} {

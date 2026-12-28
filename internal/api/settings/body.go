@@ -161,17 +161,22 @@ type defaultsBody struct {
 // newDefaultsBody returns a body to decode into, with no required field found yet.
 func newDefaultsBody() defaultsBody {
 	return defaultsBody{
-		Pool: missingField,
-		ApplyTiming: timingRequest{
-			Value: missingField, AllowOverride: sentBool{sent: false, value: false},
-		},
+		Pool: missingField, ApplyTiming: newTimingRequest(),
 	}
 }
+
+// newTimingRequest returns a timing to decode into, with no field found yet.
+func newTimingRequest() timingRequest {
+	return timingRequest{Value: missingField, AllowOverride: sentBool{sent: false, value: false}}
+}
+
+// complete reports whether the body had each field of the timing.
+func (t *timingRequest) complete() bool { return t.Value != missingField && t.AllowOverride.sent }
 
 // check returns an error that wraps unitsettings.ErrInvalid when a required field is
 // missing or null.
 func (b *defaultsBody) check() error {
-	if b.Pool == missingField || b.ApplyTiming.Value == missingField || !b.ApplyTiming.AllowOverride.sent {
+	if b.Pool == missingField || !b.ApplyTiming.complete() {
 		return fmt.Errorf("%w: send pool, applyTiming.value and applyTiming.allowOverride", unitsettings.ErrInvalid)
 	}
 
@@ -196,6 +201,66 @@ type defaultsResponse struct {
 
 	Version   int64  `json:"version"`
 	UpdatedAt string `json:"updatedAt"`
+}
+
+// collectionBody is the unit defaults of a collection in a request. As for the
+// defaults of a namespace, a body without one of the fields is refused.
+type collectionBody struct {
+	ApplyTiming timingRequest `json:"applyTiming"`
+}
+
+// check returns an error that wraps unitsettings.ErrInvalid when a required field is
+// missing or null.
+func (b *collectionBody) check() error {
+	if !b.ApplyTiming.complete() {
+		return fmt.Errorf("%w: send applyTiming.value and applyTiming.allowOverride", unitsettings.ErrInvalid)
+	}
+
+	return nil
+}
+
+// toDefaults builds the unit defaults of c from the body. It checks no rule of the
+// defaults: Validate does.
+func (b *collectionBody) toDefaults(c identity.Object) unitsettings.CollectionDefaults {
+	return unitsettings.CollectionDefaults{
+		Collection: c, ApplyTiming: unitsettings.ApplyTiming(b.ApplyTiming.Value),
+		ForbidTimingOverride: !b.ApplyTiming.AllowOverride.value, Version: 0, UpdatedAt: time.Time{},
+	}
+}
+
+// collectionEffective is the effective value of each default for a unit of the
+// collection that sets none.
+type collectionEffective struct {
+	ApplyTiming stringField `json:"applyTiming"`
+}
+
+// collectionResponse is the unit defaults of a collection in an answer.
+type collectionResponse struct {
+	Namespace    string              `json:"namespace"`
+	CollectionID string              `json:"collectionID"`
+	Collection   string              `json:"collection"`
+	ApplyTiming  defaultTimingBody   `json:"applyTiming"`
+	Effective    collectionEffective `json:"effective"`
+	Version      int64               `json:"version"`
+	UpdatedAt    string              `json:"updatedAt"`
+}
+
+// collectionOf makes the answer from the levels of a collection.
+func collectionOf(l *unitsettings.Levels) collectionResponse {
+	var outside unitsettings.Context
+
+	d := &l.Collection
+	timing := unitsettings.Resolve(nil, l, outside).ApplyTiming
+
+	return collectionResponse{
+		Namespace: d.Collection.Namespace().String(), CollectionID: d.Collection.CollectionID(),
+		Collection:  d.Collection.CollectionName(),
+		ApplyTiming: defaultTimingBody{Value: string(d.ApplyTiming), AllowOverride: !d.ForbidTimingOverride},
+		Effective: collectionEffective{
+			ApplyTiming: stringField{Value: string(timing.Value), Origin: string(timing.Origin)},
+		},
+		Version: d.Version, UpdatedAt: wireTime(d.UpdatedAt),
+	}
 }
 
 // suggestionBody is a code location that the git details of an update name.
