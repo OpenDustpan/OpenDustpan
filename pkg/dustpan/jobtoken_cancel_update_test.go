@@ -87,12 +87,8 @@ func TestCancelingJobCannotCancelUpdate(t *testing.T) {
 		e.denied(t) != before+1 {
 		t.Fatalf("cancel during grace = %d %s, want 403 and one denial", status, body)
 	}
-	if status, body = e.send(
-		t,
-		adminToken,
-		stackReq(http.MethodGet, own, ""),
-	); status != http.StatusOK ||
-		!strings.Contains(body, "running") {
+	status, body = e.send(t, adminToken, stackReq(http.MethodGet, own, ""))
+	if status != http.StatusOK || !strings.Contains(body, "running") {
 		t.Fatalf("after refusal = %d %s, want running", status, body)
 	}
 }
