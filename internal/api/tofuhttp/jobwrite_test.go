@@ -352,6 +352,16 @@ func TestARefusedForceUnlockIsAudited(t *testing.T) {
 	checkForcedDenials(t, entries, 1)
 }
 
+// repeatedJobUnlock checks repeats against the same clock that dated the release.
+type repeatedJobUnlock struct {
+	*jobUnlocks
+	now time.Time
+}
+
+func (u *repeatedJobUnlock) RepeatsRelease(w workspace.Workspace, q workspace.ReleaseRepeat) bool {
+	return w.RepeatsRelease(u.now, q)
+}
+
 // TestServiceSeesEachJobMark locks, writes state and repeats an unlock as a
 // principal with only one mark of a job token, while the authorizer and the guard
 // allow it. The service gets a job that no job has, so it does not take the caller
@@ -369,16 +379,16 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 			t.Run(caller+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				units := newJobUnlocks(&passingUnits{
+				units := &repeatedJobUnlock{jobUnlocks: newJobUnlocks(&passingUnits{
 					fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil,
-				})
+				}), now: time.Unix(1, 0).UTC()}
 				units.ws.Lock = workspace.Lock{
 					LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: tc.holder, Reason: "", TokenID: "", JobID: "",
 				}
 
 				if tc.method == "UNLOCK" {
 					units.ws.LastRelease = workspace.Release{
-						At:     time.Now().UTC(),
+						At:     units.now,
 						LockID: lockOne,
 						Holder: "alice",
 						By:     "alice",
