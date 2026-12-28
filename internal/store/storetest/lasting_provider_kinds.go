@@ -9,9 +9,13 @@ import (
 )
 
 // corpOf returns the provider corp of the kind mode.
-func corpOf(mode session.ProviderMode, enabled bool) session.ProviderConfig {
+func corpOf(t *testing.T, mode session.ProviderMode, enabled bool) session.ProviderConfig {
+	t.Helper()
+
 	p := corpProvider(enabled)
 	switch mode {
+	case session.ModeOIDC:
+		return p
 	case session.ModeCAS:
 		setCASProvider(&p)
 	case session.ModeHeader:
@@ -22,7 +26,10 @@ func corpOf(mode session.ProviderMode, enabled bool) session.ProviderConfig {
 		p.OAuth.TokenURL = "https://corp.idp.example/token"
 		p.OAuth.UserinfoURL = "https://corp.idp.example/user"
 		p.OAuth.NameClaim, p.OAuth.UsernameClaim, p.OAuth.EmailClaim = "name", "login", "email"
+	case session.ModeSAML, session.ModeLDAP:
+		t.Fatalf("mode %q has no stored provider", mode)
 	default:
+		t.Fatalf("unknown provider mode %q", mode)
 	}
 
 	return p
@@ -40,7 +47,7 @@ func RunLastingAdministratorProviderKinds(
 	modes := []session.ProviderMode{session.ModeOIDC, session.ModeOAuth, session.ModeCAS, session.ModeHeader}
 
 	for _, mode := range modes {
-		next := corpOf(mode, false)
+		next := corpOf(t, mode, false)
 		next.Version++
 
 		for name, tc := range map[string]struct {
@@ -78,7 +85,7 @@ func RunLastingAdministratorProviderKinds(
 				seedPerson("corp:keeper")(t, h)
 
 				err := h.Providers.CreateProviderConfig(
-					t.Context(), corpOf(mode, true), operator().change("sign-in-provider:corp"), allowReach,
+					t.Context(), corpOf(t, mode, true), operator().change("sign-in-provider:corp"), allowReach,
 				)
 				if err != nil {
 					t.Fatalf("create the provider: %v", err)
@@ -88,7 +95,7 @@ func RunLastingAdministratorProviderKinds(
 					t.Fatalf("err = %v, want %v", err, tc.want)
 				}
 
-				wantCorp(corpOf(mode, true))(t, h)
+				wantCorp(corpOf(t, mode, true))(t, h)
 			})
 		}
 	}
