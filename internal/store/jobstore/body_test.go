@@ -141,7 +141,8 @@ func fullJob(t *testing.T) job.Job {
 			Refusals: []job.Refusal{
 				{Runner: "run-1", Reason: job.ReleaseImagePullFailed, At: at, OthersFirstUntil: at},
 			},
-			Waits: 0,
+			Waits:     0,
+			HeldToken: 0,
 		}},
 		Current:    1,
 		StartedBy:  "ada",
