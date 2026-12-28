@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobexpiry"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -336,6 +337,9 @@ type PlanRow struct {
 	Job       job.ID
 	Body      string
 	CreatedMs int64
+	// ExpiresMs is the end of the retention period, or 0 for a plan with no
+	// content: a reserve or a redacted plan.
+	ExpiresMs int64
 }
 
 // LogRow is one stored log version: the lookup row of job_logs. It names the
@@ -347,6 +351,9 @@ type LogRow struct {
 	Step      string
 	Token     int64
 	CreatedMs int64
+	// ExpiresMs is the end of the retention period, or 0 for a version that is
+	// reserved or redacted.
+	ExpiresMs int64
 }
 
 // ArtifactTx reads and writes the rows of plans, log versions and log chunks
@@ -354,7 +361,8 @@ type LogRow struct {
 type ArtifactTx interface {
 	// InsertPlan stores a plan row of the namespace ns.
 	InsertPlan(ctx context.Context, ns namespace.Name, r PlanRow) error
-	// UpdatePlan replaces the body of the plan row r.ID of the namespace ns.
+	// UpdatePlan replaces the body and the end of the retention period of the
+	// plan row r.ID of the namespace ns.
 	UpdatePlan(ctx context.Context, ns namespace.Name, r PlanRow) error
 	// Plan returns the plan row id of the namespace ns, and false when none
 	// exists.
@@ -364,7 +372,20 @@ type ArtifactTx interface {
 	// Log returns the log version row id of the namespace ns, and false when
 	// none exists.
 	Log(ctx context.Context, ns namespace.Name, id string) (LogRow, bool, error)
+	ExpiryTx
 	ChunkTx
+}
+
+// ExpiryTx reads and writes the end of the retention period of plans and log
+// versions in one transaction. The Tx of every adapter implements it.
+type ExpiryTx interface {
+	// SetLogExpiry sets the end of the retention period of the log version row
+	// id of the namespace ns. The value 0 takes the version out of Expired. It
+	// returns job.ErrNotFound when no row has the ID.
+	SetLogExpiry(ctx context.Context, ns namespace.Name, id string, expiresMs int64) error
+	// Expired returns the rows that q selects, as jobexpiry.Store.ListExpired
+	// defines.
+	Expired(ctx context.Context, q *jobexpiry.Query) ([]jobexpiry.Item, error)
 }
 
 // RedactionTx reads and writes the rows of a redaction in one transaction. The
@@ -706,7 +727,8 @@ func storeReservation(
 
 	row := LogRow{
 		ID: p.ID, Job: j.ID, Phase: spot.phase, Step: spot.step.Name, Token: spot.step.Token,
-		CreatedMs: now.UnixMilli(),
+		// A reserve has no content. The commit sets the end of the period.
+		CreatedMs: now.UnixMilli(), ExpiresMs: 0,
 	}
 	if insertErr := tx.InsertLog(ctx, p.Namespace, row); insertErr != nil {
 		return job.LogRef{}, insertErr
@@ -757,6 +779,10 @@ func commitLogVersion(ctx context.Context, tx Tx, c *job.LogVersionCommit) (job.
 	next := c.Next
 	if chunkErr := insertConfirmedChunks(ctx, tx, c); chunkErr != nil {
 		return job.LogRef{}, chunkErr
+	}
+
+	if expiryErr := tx.SetLogExpiry(ctx, c.Namespace, next.ID, next.ExpiresAt.UnixMilli()); expiryErr != nil {
+		return job.LogRef{}, expiryErr
 	}
 
 	spot.step.Earlier = append(spot.step.Earlier, *spot.step.Log)
@@ -876,6 +902,33 @@ func (s *Store) RedactItem(
 	}
 
 	return stored, nil
+}
+
+// ListExpired implements jobexpiry.Store.
+func (s *Store) ListExpired(ctx context.Context, q jobexpiry.Query) ([]jobexpiry.Item, error) {
+	if q.Kind != secret.ItemKindPlan && q.Kind != secret.ItemKindJobLog {
+		return nil, fmt.Errorf("%w: item kind %q has no retention period", job.ErrInvalid, q.Kind)
+	}
+
+	if q.Limit < 1 || q.Limit > jobexpiry.MaxLimit || q.Now.IsZero() {
+		return nil, fmt.Errorf("%w: a list of expired items needs a time and a limit from 1 to %d",
+			job.ErrInvalid, jobexpiry.MaxLimit)
+	}
+
+	var out []jobexpiry.Item
+
+	err := s.run.Read(ctx, func(tx Tx) error {
+		var readErr error
+
+		out, readErr = tx.Expired(ctx, &q)
+
+		return readErr
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
 }
 
 // checkRedactItem is the boundary check of RedactItem: the record, the names of
@@ -1033,9 +1086,13 @@ func logTargetOf(ctx context.Context, tx Tx, in *redactInput) (redactTarget, err
 
 	return redactTarget{
 		what: "log version", itemKey: spot.ref.ItemKey,
-		rule: func() error { return job.CheckLogRedaction(spot.ref, spot.current, r.Cause) },
+		rule: func() error { return job.CheckLogRedaction(spot.ref, j.State, spot.current, r.Cause) },
 		mark: func() error {
 			spot.ref.RedactedAt = r.At
+
+			if expiryErr := tx.SetLogExpiry(ctx, in.f.Namespace, spot.ref.ID, 0); expiryErr != nil {
+				return expiryErr
+			}
 
 			return save(ctx, tx, &j)
 		},
@@ -1119,7 +1176,7 @@ func markPlanRedacted(ctx context.Context, tx Tx, m *planMark) error {
 		return fmt.Errorf("encode plan %s: %w", m.row.ID, err)
 	}
 
-	updated := PlanRow{ID: m.row.ID, Job: m.row.Job, Body: string(raw), CreatedMs: m.row.CreatedMs}
+	updated := PlanRow{ID: m.row.ID, Job: m.row.Job, Body: string(raw), CreatedMs: m.row.CreatedMs, ExpiresMs: 0}
 	if updateErr := tx.UpdatePlan(ctx, m.ns, updated); updateErr != nil {
 		return updateErr
 	}

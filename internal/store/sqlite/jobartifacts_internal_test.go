@@ -48,12 +48,19 @@ func stagedPlanCases() []struct{ name, body string } {
 	}
 }
 
+// planBodyEnd is the end of the retention period that planBodyJSON gives.
+func planBodyEnd() int64 { return time.Date(2027, time.October, 21, 9, 0, 0, 0, time.UTC).UnixMilli() }
+
 // insertPlanRow inserts a row of a plan in the namespace acme.
-func insertPlanRow(t *testing.T, s *Store, body string) {
+func insertPlanRow(t *testing.T, s *Store, body string, expiresMs int64) {
 	t.Helper()
 
-	_, err := s.conn.ExecContext(t.Context(), `INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms)
-VALUES ('pln-1', (SELECT id FROM namespaces WHERE name = 'acme'), 'job-1', ?, 1)`, body)
+	_, err := s.conn.ExecContext(
+		t.Context(),
+		`INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
+VALUES ('pln-1', (SELECT id FROM namespaces WHERE name = 'acme'), 'job-1', ?, 1, ?)`,
+		body, expiresMs,
+	)
 	if err != nil {
 		t.Fatalf("insert plan row: %v", err)
 	}
@@ -72,7 +79,7 @@ func TestCheckStagedJobArtifacts(t *testing.T) {
 
 		s := openInternalTemplated(t)
 		seedItemKey(t, s)
-		insertPlanRow(t, s, good)
+		insertPlanRow(t, s, good, planBodyEnd())
 
 		if err := checkStagedJobArtifacts(t.Context(), s.conn); err != nil {
 			t.Fatalf("check = %v, want nil", err)
@@ -85,10 +92,47 @@ func TestCheckStagedJobArtifacts(t *testing.T) {
 
 			s := openInternalTemplated(t)
 			seedItemKey(t, s)
-			insertPlanRow(t, s, tc.body)
+			insertPlanRow(t, s, tc.body, planBodyEnd())
 
 			if err := checkStagedJobArtifacts(t.Context(), s.conn); !errors.Is(err, backup.ErrCorrupt) {
 				t.Fatalf("check = %v, want ErrCorrupt", err)
+			}
+		})
+	}
+}
+
+// TestCheckStagedJobArtifactsRefusesAWrongEnd proves that a row whose end of the
+// retention period differs from its record is corrupt. The server would keep such an item
+// for ever.
+func TestCheckStagedJobArtifactsRefusesAWrongEnd(t *testing.T) {
+	t.Parallel()
+
+	part := `[{"kind":"plan-display","size":1,"sha256":"` + artifactHash + `","secret":false}]`
+	good, reserved := planBodyJSON("pln-1", part), planBodyJSON("pln-1", `[]`)
+	redacted := strings.Replace(good, `"redactedAt":"0001`, `"redactedAt":"2026`, 1)
+
+	for name, tc := range map[string]struct {
+		body  string
+		endMs int64
+		want  error
+	}{
+		"no end":                      {good, 0, backup.ErrCorrupt},
+		"a late end":                  {good, planBodyEnd() + 1, backup.ErrCorrupt},
+		"an early end":                {good, planBodyEnd() - 1, backup.ErrCorrupt},
+		"a reserve with an end":       {reserved, planBodyEnd(), backup.ErrCorrupt},
+		"a redacted plan with an end": {redacted, planBodyEnd(), backup.ErrCorrupt},
+		"a reserve":                   {reserved, 0, nil},
+		"a redacted plan":             {redacted, 0, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openInternalTemplated(t)
+			seedItemKey(t, s)
+			insertPlanRow(t, s, tc.body, tc.endMs)
+
+			if err := checkStagedJobArtifacts(t.Context(), s.conn); !errors.Is(err, tc.want) {
+				t.Fatalf("check = %v, want %v", err, tc.want)
 			}
 		})
 	}
@@ -115,6 +159,146 @@ func execWithoutKeys(t *testing.T, s *Store, stmts ...string) {
 	}
 }
 
+// TestCheckStagedJobArtifactsReadsAJobWithManyLogs proves that the check of a healthy job
+// with thousands of log versions passes, and that it still finds the one wrong row. A
+// query that repeats the job body for each log version runs out of memory here.
+func TestCheckStagedJobArtifactsReadsAJobWithManyLogs(t *testing.T) {
+	t.Parallel()
+
+	const versions = 4000
+
+	s := openInternalTemplated(t)
+	seedItemKey(t, s)
+
+	earlier := make([]string, 0, versions)
+	for i := range versions {
+		earlier = append(earlier, fmt.Sprintf(
+			`{"id":"jlv-%05d","sha256":%q,"replacedBy":%q,"expiresAt":"2027-01-01T00:00:00Z","redactedAt":"0001-01-01T00:00:00Z"}`,
+			i,
+			artifactHash,
+			artifactHash,
+		))
+	}
+
+	body := `{"phases":[{"steps":[{"name":"plan","earlier":[` + strings.Join(earlier, ",") + `]}]}]}`
+	endMs := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+
+	insertJob := `INSERT INTO jobs (id, namespace_id, unit_id, seq, state, wait, current_phase, current_changes,
+current_operation, idempotency_key, version, body, created_at_ms, updated_at_ms)
+SELECT 'job-1', n.id, 'unit-1', 1, 'failed', '', 0, 0, '', '', 1, ?, 1, 1 FROM namespaces AS n`
+	if _, err := s.conn.ExecContext(t.Context(), insertJob, body); err != nil {
+		t.Fatalf("insert the job: %v", err)
+	}
+
+	insertLogs := `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+WITH RECURSIVE g (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM g WHERE i + 1 < ?2)
+SELECT printf('jlv-%05d', g.i), n.id, 'job-1', 0, 'plan', 1, 1, ?1 FROM namespaces AS n, g`
+	if _, err := s.conn.ExecContext(t.Context(), insertLogs, endMs, versions); err != nil {
+		t.Fatalf("insert the log versions: %v", err)
+	}
+
+	if err := checkStagedJobArtifacts(t.Context(), s.conn); err != nil {
+		t.Fatalf("check of a healthy job = %v, want nil", err)
+	}
+
+	wrong := `UPDATE job_logs SET expires_at_ms = 0 WHERE id = ?`
+	if _, err := s.conn.ExecContext(t.Context(), wrong, fmt.Sprintf("jlv-%05d", versions-1)); err != nil {
+		t.Fatalf("change the last log version: %v", err)
+	}
+
+	if err := checkStagedJobArtifacts(t.Context(), s.conn); !errors.Is(err, backup.ErrCorrupt) {
+		t.Fatalf("check with a wrong row = %v, want ErrCorrupt", err)
+	}
+}
+
+// TestCheckStagedJobArtifactsRefusesALogWithNoJobID proves that a log version with an
+// empty job ID is corrupt. The walk over the job IDs does not see such a row.
+func TestCheckStagedJobArtifactsRefusesALogWithNoJobID(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	seedItemKey(t, s)
+
+	insert := `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+SELECT 'jlv-1', n.id, '', 0, 'plan', 1, 1, 0 FROM namespaces AS n`
+	if _, err := s.conn.ExecContext(t.Context(), insert); err != nil {
+		t.Fatalf("insert the log version: %v", err)
+	}
+
+	if err := checkStagedJobArtifacts(t.Context(), s.conn); !errors.Is(err, backup.ErrCorrupt) {
+		t.Fatalf("check = %v, want ErrCorrupt", err)
+	}
+}
+
+// storeWithJobRow returns a store with the namespaces acme and other, the job job-1 of acme
+// with the body body, and the row of the statement insert.
+func storeWithJobRow(t *testing.T, body, insert string) *Store {
+	t.Helper()
+
+	s := openInternalTemplated(t)
+	seedItemKey(t, s)
+	createOtherNamespace(t, s)
+
+	for _, stmt := range []string{
+		`INSERT INTO jobs (id, namespace_id, unit_id, seq, state, wait, current_phase, current_changes,
+current_operation, idempotency_key, version, body, created_at_ms, updated_at_ms)
+SELECT 'job-1', n.id, 'unit-1', 1, 'failed', '', 0, 0, '', '', 1, '` + body + `', 1, 1
+FROM namespaces AS n WHERE n.name = 'acme'`,
+		insert,
+	} {
+		if _, err := s.conn.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatalf("prepare the rows: %v", err)
+		}
+	}
+
+	return s
+}
+
+// TestCheckStagedJobArtifactsRefusesAnotherNamespace proves that a plan, a step log and a
+// proxy log in another namespace than their job are corrupt, with an end that is right.
+// The same rows in the namespace of the job pass.
+func TestCheckStagedJobArtifactsRefusesAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	const (
+		ref  = `{"id":"jlv-1","expiresAt":"2027-01-01T00:00:00Z","redactedAt":"0001-01-01T00:00:00Z"}`
+		logs = `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+SELECT 'jlv-1', n.id, 'job-1', 0, '%s', 1, 1, %d FROM namespaces AS n WHERE n.name = '%s'`
+		plans = `INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
+SELECT 'pln-1', n.id, 'job-1', '%s', 1, %d FROM namespaces AS n WHERE n.name = '%s'`
+	)
+
+	endMs := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	plan := planBodyJSON("pln-1", `[{"kind":"plan-display","size":1,"sha256":"`+artifactHash+`","secret":false}]`)
+
+	for name, tc := range map[string]struct {
+		body   string
+		insert func(ns string) string
+	}{
+		"a plan": {`{}`, func(ns string) string { return fmt.Sprintf(plans, plan, planBodyEnd(), ns) }},
+		"a step log": {
+			`{"phases":[{"steps":[{"name":"plan","log":` + ref + `}]}]}`,
+			func(ns string) string { return fmt.Sprintf(logs, "plan", endMs, ns) },
+		},
+		"a proxy log": {
+			`{"phases":[{"proxyLogs":[{"log":` + ref + `}]}]}`,
+			func(ns string) string { return fmt.Sprintf(logs, job.ProxyLogStep, endMs, ns) },
+		},
+	} {
+		for ns, want := range map[string]error{"acme": nil, "other": backup.ErrCorrupt} {
+			t.Run(name+" in "+ns, func(t *testing.T) {
+				t.Parallel()
+
+				s := storeWithJobRow(t, tc.body, tc.insert(ns))
+
+				if err := checkStagedJobArtifacts(t.Context(), s.conn); !errors.Is(err, want) {
+					t.Fatalf("check = %v, want %v", err, want)
+				}
+			})
+		}
+	}
+}
+
 // TestCheckStagedJobArtifactsRefusesAMissingNamespace proves that a plan, a
 // log version or a chunk of a namespace that the backup does not hold is
 // corrupt. An inner join would skip such a row.
@@ -122,10 +306,10 @@ func TestCheckStagedJobArtifactsRefusesAMissingNamespace(t *testing.T) {
 	t.Parallel()
 
 	rows := map[string]string{
-		"a plan": `INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms)
-VALUES ('pln-1', 'ns-gone', 'job-1', '{}', 1)`,
-		"a log version": `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
-VALUES ('jlv-1', 'ns-gone', 'job-1', 0, 'plan', 1, 1)`,
+		"a plan": `INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
+VALUES ('pln-1', 'ns-gone', 'job-1', '{}', 1, 0)`,
+		"a log version": `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+VALUES ('jlv-1', 'ns-gone', 'job-1', 0, 'plan', 1, 1, 0)`,
 		"a chunk": `INSERT INTO job_log_chunks (log_id, seq, namespace_id, sha256, size, confirmed)
 VALUES ('jlv-1', 0, 'ns-gone', 'x', 1, 0)`,
 	}
@@ -223,8 +407,12 @@ VALUES ('%s', %d, (SELECT id FROM namespaces WHERE name = '%s'), '%s', %d, 1, '%
 			s := openInternalTemplated(t)
 			seedItemKey(t, s)
 			createOtherNamespace(t, s)
-			execWithoutKeys(t, s, `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
-VALUES ('jlv-1', (SELECT id FROM namespaces WHERE name = 'acme'), 'job-1', 0, 'plan', 1, 1)`)
+			execWithoutKeys(
+				t,
+				s,
+				`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+VALUES ('jlv-1', (SELECT id FROM namespaces WHERE name = 'acme'), 'job-1', 0, 'plan', 1, 1, 0)`,
+			)
 			execWithoutKeys(t, s, tc.insert)
 
 			err := checkStagedJobArtifacts(t.Context(), s.conn)

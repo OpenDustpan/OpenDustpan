@@ -205,9 +205,13 @@ audit entry with the outcome `denied`.
 request of the job and deletes its branch. When you revoke its grant, the review
 request and the branch stay. The job then says so in the field `cleanup`.
 
-`housekeeping:history-retention` holds a grant in each namespace, but the
-server does not run the retention of history yet. The end of a retention
-period does not redact a history item, and this principal makes no change.
+`housekeeping:history-retention` redacts the stored plans and the job logs whose
+retention period ended. It holds the role `housekeeping-history-retention` in each
+namespace, with the action `unit:redact`. When you revoke its grant, the plans and
+the logs of the namespace stay readable after their period. Each run that finds
+such an item then writes an audit entry with the outcome `denied` for each stack or
+workspace that refused it, at most 11 in each namespace. See
+[How long plans and logs stay](jobs.md#how-long-plans-and-logs-stay).
 
 The sweep of inactive tokens, the expiry of temporary administrators and the
 rotation of issuer keys each run as their own principal:

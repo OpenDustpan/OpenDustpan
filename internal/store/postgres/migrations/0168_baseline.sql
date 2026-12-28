@@ -922,6 +922,10 @@ CREATE TABLE job_logs (
     step text NOT NULL,
     token bigint NOT NULL,
     created_at_ms bigint NOT NULL,
+    -- The end of the retention period, or 0 for a version that is reserved or
+    -- redacted: the retention sweep has nothing to redact then.
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT job_logs_expires_at_ms_check CHECK ((expires_at_ms >= 0)),
     CONSTRAINT job_logs_phase_check CHECK ((phase >= 0))
 );
 
@@ -930,7 +934,11 @@ CREATE TABLE job_plans (
     namespace_id text NOT NULL,
     job_id text NOT NULL,
     body text NOT NULL,
-    created_at_ms bigint NOT NULL
+    created_at_ms bigint NOT NULL,
+    -- The end of the retention period, or 0 for a plan that is reserved or
+    -- redacted: the retention sweep has nothing to redact then.
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT job_plans_expires_at_ms_check CHECK ((expires_at_ms >= 0))
 );
 
 CREATE TABLE job_tokens (
@@ -3172,7 +3180,11 @@ CREATE INDEX job_freezes_namespace ON job_freezes USING btree (namespace_id, sta
 
 CREATE UNIQUE INDEX job_freezes_one_open ON job_freezes USING btree (namespace_id) WHERE (ends_at_ms = 0);
 
+CREATE INDEX job_logs_expiry ON job_logs USING btree (namespace_id, expires_at_ms, id) WHERE (expires_at_ms > 0);
+
 CREATE INDEX job_logs_job ON job_logs USING btree (job_id);
+
+CREATE INDEX job_plans_expiry ON job_plans USING btree (namespace_id, expires_at_ms, id) WHERE (expires_at_ms > 0);
 
 CREATE INDEX job_plans_job ON job_plans USING btree (job_id);
 

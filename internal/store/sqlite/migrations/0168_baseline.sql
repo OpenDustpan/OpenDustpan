@@ -1603,7 +1603,10 @@ CREATE TABLE job_plans (
     namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
     job_id        TEXT    NOT NULL,
     body          TEXT    NOT NULL,
-    created_at_ms INTEGER NOT NULL
+    created_at_ms INTEGER NOT NULL,
+    -- The end of the retention period, or 0 for a plan that is reserved or
+    -- redacted: the retention sweep has nothing to redact then.
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms >= 0)
 ) STRICT;
 
 CREATE TABLE job_logs (
@@ -1613,7 +1616,10 @@ CREATE TABLE job_logs (
     phase         INTEGER NOT NULL CHECK (phase >= 0),
     step          TEXT    NOT NULL,
     token         INTEGER NOT NULL,
-    created_at_ms INTEGER NOT NULL
+    created_at_ms INTEGER NOT NULL,
+    -- The end of the retention period, or 0 for a version that is reserved or
+    -- redacted: the retention sweep has nothing to redact then.
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms >= 0)
 ) STRICT;
 
 CREATE TABLE job_log_chunks (
@@ -2629,7 +2635,11 @@ CREATE INDEX item_keys_scope ON item_keys (namespace_id, scope_id, id);
 
 CREATE INDEX item_keys_wrapper ON item_keys (wrapper_id) WHERE shredded_at_ms = 0;
 
+CREATE INDEX job_plans_expiry ON job_plans (namespace_id, expires_at_ms, id) WHERE expires_at_ms > 0;
+
 CREATE INDEX job_plans_job ON job_plans (job_id);
+
+CREATE INDEX job_logs_expiry ON job_logs (namespace_id, expires_at_ms, id) WHERE expires_at_ms > 0;
 
 CREATE INDEX job_logs_job ON job_logs (job_id);
 

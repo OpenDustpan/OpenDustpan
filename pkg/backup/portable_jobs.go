@@ -57,6 +57,7 @@ func portableJobArtifactTables() []PortableTable {
 				{Name: portColJobID, Kind: KindText},
 				{Name: portColBody, Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
+				{Name: portColExpiresAtMs, Kind: KindTime},
 			},
 		},
 		{
@@ -70,6 +71,7 @@ func portableJobArtifactTables() []PortableTable {
 				{Name: "step", Kind: KindText},
 				{Name: "token", Kind: KindInteger},
 				{Name: portColCreatedAtMs, Kind: KindTime},
+				{Name: portColExpiresAtMs, Kind: KindTime},
 			},
 		},
 		{
