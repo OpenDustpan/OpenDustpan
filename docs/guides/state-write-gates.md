@@ -69,7 +69,7 @@ These steps use the namespace `dev` of `opendustpan dev` and a Pulumi stack
    takes the scheme `token`:
 
    ```sh
-   curl -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+   printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
      -d '{"stackName":"prod"}' http://127.0.0.1:8080/api/stacks/dev/web
    ```
 
@@ -94,14 +94,14 @@ These steps use the namespace `dev` of `opendustpan dev` and a Pulumi stack
    `gate.denied`, the rule and the ID of the decision record:
 
    ```sh
-   curl -X DELETE -H "Authorization: token $TOKEN" \
+   printf 'Authorization: token %s\n' "$TOKEN" | curl -X DELETE -H @- \
      http://127.0.0.1:8080/api/stacks/dev/web/prod
    ```
 
 5. List the gates with the token, to find the gate that refused the write:
 
    ```sh
-   curl -H "Authorization: Bearer $TOKEN" \
+   printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
      http://127.0.0.1:8080/api/dustpan/v1/namespaces/dev/gates
    ```
 
@@ -314,8 +314,14 @@ refuses it, also the lock of the plan. A job token cannot use a break-glass
 pass.
 
 The server cannot evaluate a gate for a job yet. So an enforced gate at
-`state.write` refuses the start of a job on its unit, and it also refuses each
-claim of a phase of a job that started before someone saved the gate. The refused
+`state.write` or `change.propose` refuses the start of a job on its unit. An enforced
+gate at `change.planned` or `change.apply` refuses only a job that changes resources.
+A start with `edits` makes a commit in Git and changes no resource. So a gate at
+`change.planned` or `change.apply` does not stop that commit. Use a gate at `change.propose` to stop it.
+The server starts no apply and no destroy yet, so a start of one gets 422
+`job.no-source` before the server reads the gates. The gates that refuse the start of
+a job also refuse each claim of a phase of that job, when someone saved the gate after
+the start. The refused
 claim fails the job, with a reason that names the gate, and writes a denied
 `runner:claim` audit entry. The job does not wait for the gate to go. To run
 the change, a person deletes the gate and starts a new run. A gate in evaluate
@@ -494,6 +500,53 @@ limit that names a group ID that no group has, with `422` and the code
 `gate.invalid`. A principal with no record, for example the bootstrap
 administrator, has no ID: its subject is the ID that a limit names.
 
+### A limit must leave a person who can delete it
+
+This version does not check access limits on the routes of the gate
+configuration. The save makes this check now, because a later version may check
+them.
+
+The save refuses a limit that leaves nobody who can manage the gates of its
+scope, with `422` and the code `gate.invalid`. The action is
+`installation:manage-gates` for a limit of the installation and
+`namespace:manage-gates` for a limit of a namespace. The server checks two
+things:
+
+- The limit alone does not refuse the action to every person with a sign-in of
+  the last 5 minutes. `forbid (principal, action, resource);` does, and a limit
+  on every session does too. The server tries a person in no group, in each
+  group that the limit names, in all of them, and in all but one.
+  `context.authAgeSeconds < 900` lets a person in for the 5 minutes, and
+  `context.authAgeSeconds < 60` does not, so the server refuses it.
+- One person who holds the action through a grant can still use it, with this
+  limit and the limits that are stored. A disabled person, a break-glass account
+  and a temporary administrator do not count. When no person holds the action,
+  the server checks the caller with its own credential, and refuses the limit of
+  a temporary administrator. An access token has no recent sign-in. So on a new
+  installation, give a person the role `site-administrator` before you save a
+  limit on `context.authAgeSeconds`. The server asks about at most 500 persons.
+
+To pass the check, name the actions that the limit forbids, or except a group
+that has an administrator:
+
+```text
+forbid (principal, action, resource)
+unless { principal in OpenDustpan::Group::"grp-..." };
+```
+
+A limit of a namespace, a collection or a unit cannot name
+`installation:manage-gates`, because it never holds for the installation.
+
+When another limit changes during the save, the save answers `409` with the code
+`gate.version-conflict` and stores nothing. Send it again.
+
+The server checks this at the save only. A later change can still leave nobody,
+for example when the last administrator leaves the group. The server also does
+not check that a person can sign in: a person with a role counts, also with no
+password and no identity provider. If no one can delete a limit, sign in with a
+[break-glass account](break-glass-accounts.md): its session is outside the access
+limits, so it can delete the limit.
+
 ## What a refusal looks like
 
 A refusal always answers 403 on the OpenTofu routes. So OpenTofu does not read
@@ -668,10 +721,10 @@ namespace. If one is missing, the start is refused with its own error. Set one
 protected branch, start two jobs and read the answer of each:
 
 ```sh
-curl -X PUT -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X PUT -H @- -H "Content-Type: application/json" \
   -d '{"submodules":[],"largeFiles":[],"failOnDenied":false,"protectedBranches":["main"]}' \
   http://127.0.0.1:8080/api/dustpan/v1/namespaces/$NAMESPACE/source-filter
-curl -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":"ci","location":{"repository":"acme/infra","ref":"main","directory":"net"},"reason":"check"}' \
   http://127.0.0.1:8080/api/dustpan/v1/namespaces/$NAMESPACE/jobs
 ```
@@ -695,6 +748,8 @@ answer shows `"refProtected":true`. The second answer shows
   `onError: skip`. The decision record then shows each of these gates with
   `error` and `skipped`. When the engine does answer about some of the gates,
   each of these answers decides as usual.
+- A person can get a [break-glass pass](gate-break-glass.md) for a write that the
+  server refused because the engine did not answer.
 - The server fails closed for each other fault, also when each gate has
   `onError: skip`: a store error, an unknown value, a policy engine whose answer
   is not valid, and a read of the state that fails. A state that the client
@@ -717,7 +772,7 @@ The capabilities document shows the effective value of the gates to a
 signed-in caller with the action `caller:read`:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" https://dustpan.example.com/api/dustpan/v1/capabilities
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- https://dustpan.example.com/api/dustpan/v1/capabilities
 ```
 
 ```json
@@ -808,7 +863,9 @@ still in the audit log. Retry the write after the server recovers.
 - A route reads one decision record by its ID (see
   [Read a decision record](decision-records.md)). The answer is `404` with the
   code `gate.not-found` for an ID that you cannot read.
-- A break-glass for a gate in error is not reachable yet. No route issues a
-  pass, so the write stays refused. Read the gate with
+- A person can pass a gate in error one time (see
+  [Pass a gate in error with a break-glass](gate-break-glass.md)). The `cloud`
+  block of OpenTofu and the Pulumi CLI cannot send the header of the pass. For
+  them, read the gate with
   `GET /api/dustpan/v1/namespaces/{namespace}/gates/{id}` and save it again.
 - An approval default does not apply at `state.write`.

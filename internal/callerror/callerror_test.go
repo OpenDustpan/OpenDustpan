@@ -16,11 +16,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/callerror"
@@ -129,6 +131,57 @@ func TestDoSizedRefusesARedirect(t *testing.T) {
 
 		if !errors.Is(err, callerror.ErrRedirect) {
 			t.Errorf("DoSized with %d = %v, want ErrRedirect", status, err)
+		}
+	}
+}
+
+// errFile is the error of a local file that quotes a secret.
+var errFile = errors.New("cannot read the file fake-secret")
+
+// refusesTheBody is a transport to a server that answers 400 to a broken body. It
+// always gives that answer. net/http gives either the answer or the error of the
+// body.
+type refusesTheBody struct{ t *testing.T }
+
+func (r refusesTheBody) RoundTrip(req *http.Request) (*http.Response, error) {
+	if _, err := io.Copy(io.Discard, io.LimitReader(req.Body, req.ContentLength)); err == nil {
+		r.t.Error("the read of the content gives no error")
+	}
+
+	var resp http.Response
+
+	resp.StatusCode, resp.Body, resp.Request = http.StatusBadRequest, http.NoBody, req
+
+	return &resp, nil
+}
+
+// TestABrokenContentWinsOverTheAnswer sends a content that breaks, and the server
+// answers. The error names the fault of this side.
+//
+// Guards under test: the check of the content in DoSized, and the size in Read.
+func TestABrokenContentWinsOverTheAnswer(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		content io.Reader
+		cause   error
+	}{
+		"first byte": {iotest.ErrReader(errFile), errFile},
+		"later byte": {io.MultiReader(strings.NewReader("a p"), iotest.ErrReader(errFile)), errFile},
+		"short file": {strings.NewReader("a p"), io.ErrUnexpectedEOF},
+	} {
+		resp, err := callerror.NewClient(refusesTheBody{t}, time.Minute).
+			DoSized(t.Context(), http.MethodPut, "https://dustpan.example.com", nil,
+				callerror.Content{Reader: tc.content, Size: 6})
+		if err == nil {
+			t.Errorf("%s: DoSized = %d, %v, want an error", name, resp.StatusCode, resp.Body.Close())
+
+			continue
+		}
+
+		if !errors.Is(err, callerror.ErrContent) || !errors.Is(err, tc.cause) ||
+			err.Error() != callerror.ErrContent.Error() {
+			t.Errorf("%s: DoSized = %v, want %q with its cause", name, err, callerror.ErrContent)
 		}
 	}
 }
@@ -330,6 +383,58 @@ func TestAReusedConnectionNamesTheServer(t *testing.T) {
 
 	if err = <-served; err != nil {
 		t.Error(err)
+	}
+}
+
+// dialed is a transport whose dial fails in the TLS handshake with handshake, and
+// whose call ends with err.
+type dialed struct{ handshake, err error }
+
+func (d dialed) RoundTrip(req *http.Request) (*http.Response, error) {
+	var state tls.ConnectionState
+
+	httptrace.ContextClientTrace(req.Context()).TLSHandshakeDone(state, d.handshake)
+
+	return nil, d.err
+}
+
+// TestHandshakeIsTheFailureOfTheCall checks that Handshake gives the error of a
+// handshake only when it ended the call. A dial that the call did not use can fail
+// too, for example after the call took the connection of another one.
+func TestHandshakeIsTheFailureOfTheCall(t *testing.T) {
+	t.Parallel()
+
+	failed := valueError{"tls: protocol version not supported"}
+
+	for name, tc := range map[string]struct {
+		transport dialed
+		want      error
+	}{
+		"the handshake ended the call": {dialed{failed, fmt.Errorf("dial: %w", failed)}, failed},
+		"a dial that the call left":    {dialed{failed, io.ErrUnexpectedEOF}, nil},
+		"a correct handshake":          {dialed{nil, io.ErrUnexpectedEOF}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			resp, err := callerror.NewClient(tc.transport, time.Minute).
+				Do(t.Context(), http.MethodGet, "https://dustpan.example.com", nil, http.NoBody)
+			if err == nil {
+				t.Fatal(resp.Body.Close())
+			}
+
+			if got := callerror.Handshake(err); !errors.Is(got, tc.want) || (got == nil) != (tc.want == nil) {
+				t.Errorf("Handshake = %v, want %v", got, tc.want)
+			}
+
+			if !errors.Is(err, tc.transport.err) || strings.Contains(err.Error(), failed.Error()) {
+				t.Errorf("Do = %v, want its cause and no text of the handshake", err)
+			}
+		})
+	}
+
+	if got := callerror.Handshake(nil); got != nil {
+		t.Errorf("Handshake(nil) = %v, want nil", got)
 	}
 }
 

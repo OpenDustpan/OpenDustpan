@@ -51,6 +51,13 @@ func TestLateProxyKeyLimits(t *testing.T) {
 		"a claim that does not exist": {func(_ *job.Job, c *job.PhaseClaim) { c.Claim.Token = 4 }, end, job.ErrClaimLost},
 		"a phase below":               {func(_ *job.Job, c *job.PhaseClaim) { c.Phase = -1 }, end, job.ErrClaimLost},
 		"a phase above":               {func(_ *job.Job, c *job.PhaseClaim) { c.Phase = 1 }, end, job.ErrClaimLost},
+		"a restore ended the job": {
+			func(j *job.Job, _ *job.PhaseClaim) {
+				j.State, j.Spec.Operation, j.Spec.Executor = job.StateFailed, job.OperationApply, job.ExecutorRunner
+				j.Restored = &job.RestoreMark{Restore: "rst-1", At: end, State: job.StateRunning}
+			},
+			end, job.ErrClaimLost,
+		},
 		"the log is open": {
 			func(j *job.Job, _ *job.PhaseClaim) { j.Phases[0].ProxyLogs[0].EndedAt = time.Time{} }, end, job.ErrClaimLost,
 		},

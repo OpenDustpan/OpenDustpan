@@ -85,6 +85,11 @@ type ReconcilerConfig struct {
 	// records auth none. Make it with NewFreshGuard. The zero value requires
 	// the step: fail closed.
 	FreshGuard freshstep.Guard
+	// Reviews reads the review request of a job that waits for it (Job.WaitsForReview)
+	// before it expires, and returns the change that it makes: ReviewMerged or
+	// ReviewRejected. It returns false for an open one. Each error means that the
+	// state is not known. Nil reads none.
+	Reviews func(ctx context.Context, j *Job) (Change, bool, error)
 	// Batch is the number of jobs that one query reads. Zero takes
 	// DefaultReconcileBatch.
 	Batch int
@@ -181,6 +186,9 @@ type ReconcileResult struct {
 	// Gated counts the queued jobs that the run moved to awaiting-approval,
 	// because the gate of their current phase is not open.
 	Gated int
+	// Opened counts the jobs in awaiting-approval that the run moved to queued,
+	// because every gate of their current phase is open.
+	Opened int
 	// Replanned counts the queued jobs that the run sent back to their plan
 	// phase, because their plan was stale.
 	Replanned int
@@ -196,15 +204,16 @@ type ReconcileResult struct {
 }
 
 // Reconcile runs the work once: first it ends the orphans, so that their units
-// are free, then it expires the jobs past a timeout, and last it dispatches
-// the queued jobs. It returns an error for a read of the expiry or the dispatch
-// that failed and for maintenance mode, which refuses every write. A failed
-// read of the orphans is logged and counted, and the run goes on. A job that it cannot change is
-// in the result and in the log, not in the error.
+// are free, then it expires the jobs past a timeout, then it moves the waiting
+// jobs with open gates to queued, and last it dispatches the queued jobs. It
+// returns an error for a read of the last three steps that failed and for
+// maintenance mode, which refuses every write. A failed read of the orphans is
+// logged and counted, and the run goes on. A job that it cannot change is in
+// the result and in the log, not in the error.
 func (r *Reconciler) Reconcile(ctx context.Context) (ReconcileResult, error) {
 	run := r.newRun()
 
-	steps := []func(context.Context) error{run.endOrphans, run.expire, run.dispatchQueued}
+	steps := []func(context.Context) error{run.endOrphans, run.expire, run.openWaiting, run.dispatchQueued}
 	for _, step := range steps {
 		if err := step(ctx); err != nil {
 			return run.res, err
@@ -222,9 +231,11 @@ func (r *Reconciler) newRun() *reconcileRun {
 		now:     r.cfg.Now().UTC(),
 		fences:  make(map[namespace.Name]namespace.Fence),
 		damaged: make(map[ID]struct{}),
+		reading: 0,
 		res: ReconcileResult{
 			Ended:      0,
 			Expired:    0,
+			Opened:     0,
 			Dispatched: 0,
 			Gated:      0,
 			Replanned:  0,
@@ -247,6 +258,8 @@ type reconcileRun struct {
 	// that one row is logged once in one run.
 	damaged map[ID]struct{}
 	res     ReconcileResult
+	// reading is the time that the run waited for review requests.
+	reading time.Duration
 }
 
 // fence returns the current fence of ns, read once for each run.
@@ -319,13 +332,11 @@ func (run *reconcileRun) endOrphan(ctx context.Context, o *Orphan) (bool, error)
 		return false, nil
 	}
 
-	why := fmt.Sprintf("job %s was %s and its phase operation %s: %s", j.ID, j.State, operationLoss(o), reason)
-
 	changed, err := run.apply(ctx, j, &Change{
 		Job: j.ID, Version: j.Version, Event: ev, Wait: WaitNone, Reason: reason, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: nil,
-	}, ActionJobCancel, why)
+	}, ActionJobCancel, orphanWhy(o, reason))
 	if err != nil {
 		return false, err
 	}
@@ -335,6 +346,18 @@ func (run *reconcileRun) endOrphan(ctx context.Context, o *Orphan) (bool, error)
 	}
 
 	return changed, nil
+}
+
+// orphanWhy returns the reason of the audit entry of the end of o, with the reason of the job
+// or empty when the job recorded its delivery. entry limits its length.
+func orphanWhy(o *Orphan, reason string) string {
+	if reason == "" {
+		reason = "the job recorded its delivery before the phase ended"
+	}
+
+	return fmt.Sprintf(
+		"job %s was %s and its phase operation %s: %s", o.Job.ID, o.Job.State, operationLoss(o), reason,
+	)
 }
 
 // operationLoss says how the operation of an orphan was lost.
@@ -380,7 +403,19 @@ func (run *reconcileRun) expire(ctx context.Context) error {
 // expireJob expires j, which has been in the state of lim for longer than its
 // timeout.
 func (run *reconcileRun) expireJob(ctx context.Context, j *Job, lim expiry) error {
-	reason := fmt.Sprintf("the job stayed %s for more than %s", lim.state, lim.timeout)
+	reason := j.withPush(fmt.Sprintf("the job stayed %s for more than %s", lim.state, lim.timeout))
+
+	if j.WaitsForReview() {
+		ended, err := run.expireReviewed(ctx, j)
+
+		switch {
+		case errors.Is(err, errReviewUnread):
+			reason += ", and " + errReviewUnread.Error()
+		case err != nil || ended:
+			return err
+		default:
+		}
+	}
 
 	changed, err := run.apply(ctx, j, &Change{
 		Job: j.ID, Version: j.Version, Event: EventExpire, Wait: WaitNone, Reason: reason, Dispatch: nil,
@@ -396,6 +431,103 @@ func (run *reconcileRun) expireJob(ctx context.Context, j *Job, lim expiry) erro
 	}
 
 	return nil
+}
+
+// openWaiting moves each job in awaiting-approval whose gates are all open to
+// queued. A verdict moves its job itself. This step is for a change with no
+// verdict: the installation setting freshAuthEnabled went off, or a default
+// shortened a window that the recorded steps still meet. No later verdict could
+// move such a job, because its gates accept none. The dispatch reads the
+// approval defaults and counts the gates again.
+func (run *reconcileRun) openWaiting(ctx context.Context) error {
+	return run.eachJob(ctx, stateFilter(StateAwaitingApproval, time.Time{}), func(j *Job) error {
+		return run.openJob(ctx, j)
+	})
+}
+
+// openJob applies EventApproved to the waiting job j when its phase has gates
+// and all of them are open.
+//
+// Defense in depth: the store counts the gates again in the transaction of the
+// change. This count stays, because only it applies the approver policy.
+func (run *reconcileRun) openJob(ctx context.Context, j *Job) error {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		run.fail(j, "open", fmt.Errorf("%w: job %s waits with no phase left", ErrInvalid, j.ID))
+
+		return nil
+	}
+
+	p := &j.Phases[j.Current]
+
+	status := GatesStatus(p.Gates, p.Approvals, j.StartedBy, run.r.cfg.Approvers, run.r.cfg.FreshGuard.Required(ctx))
+	if len(p.Gates) == 0 || status != GateOpen {
+		return nil
+	}
+
+	action, err := reconcileAction(j)
+	if err != nil {
+		run.fail(j, "open", err)
+
+		return nil
+	}
+
+	changed, err := run.apply(ctx, j, &Change{
+		Job: j.ID, Version: j.Version, Event: EventApproved, Wait: WaitNone, Reason: "", Dispatch: nil,
+		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
+		End: nil,
+	}, action, "the recorded approvals meet every requirement of phase "+string(p.Kind)+" under the current settings")
+	if err != nil {
+		return err
+	}
+
+	if changed {
+		run.res.Opened++
+	}
+
+	return nil
+}
+
+// expireReviewed applies what a person did with the review request of j, and reports
+// whether j needs no expiry now. It returns errReviewUnread when the server could not
+// read the review request. The authorizer decides before the read, so a revoked grant
+// stops the call to the Git host too.
+//
+// A slow Git host must not hold back the other work of the schedule. So a run starts
+// no read after its reads took reviewReadTime, and the job stays for the next run.
+// Each run reads at least one, so the jobs all get their turn.
+func (run *reconcileRun) expireReviewed(ctx context.Context, j *Job) (bool, error) {
+	if run.reading >= reviewReadTime {
+		return true, nil
+	}
+
+	ok, err := run.allowed(ctx, j)
+	if err != nil || !ok {
+		return true, err
+	}
+
+	start := run.r.cfg.Now()
+	seen := reviewFirst(ctx, run.r.cfg.Reviews, run.r.cfg.Log, j, run.r.cfg.Now)
+	run.reading += run.r.cfg.Now().Sub(start)
+
+	if run.reading >= reviewReadTime {
+		run.r.cfg.Log.WarnContext(ctx,
+			"the Git host is slow: this run reads no more review requests of expired jobs",
+			slog.Duration("reads", run.reading))
+	}
+
+	c := seen.change
+	if c == nil {
+		return false, seen.err
+	}
+
+	why := c.Reason
+	if c.Event == EventMerged {
+		why = "a person merged the review request"
+	}
+
+	_, err = run.apply(ctx, j, c, identity.ActionJobReconcile, why)
+
+	return true, err
 }
 
 // dispatchQueued tries each queued job once. A job whose gate is not open goes
@@ -473,16 +605,10 @@ func (run *reconcileRun) checkFreeze(ctx context.Context, j *Job) error {
 // more text than the limit of an audit reason. A failed write is logged and
 // counted for the job: the dispatch stays refused.
 //
-// The job shows the wait and the freeze. A freeze that the job does not show yet
-// is written with the denial entry, in one transaction. A job that shows the freeze
-// already has that entry, so the next passes write none. A job that cannot show the
-// freeze gets an entry at each pass. So does a freeze with an ID that is not valid,
-// after another freeze, and a refusal that is not ErrFrozen.
+// A changed wait and its denial commit together. If the job already shows
+// the wait or cannot show it, write only the denial for this pass.
 func (run *reconcileRun) denyFrozen(ctx context.Context, j *Job, refusal error) {
 	frozen := errors.Is(refusal, ErrFrozen)
-	if frozen && j.Hold() == holdOf(refusal) {
-		return
-	}
 
 	action, err := reconcileAction(j)
 	if err != nil {
@@ -978,7 +1104,8 @@ func (run *reconcileRun) fail(j *Job, what string, err error) {
 // entry returns the audit entry of an automatic change of j: the subject of
 // the principal of the reconcile, the action that the change is an effect of, the unit, the job and
 // the reason. When an approval caused the run and not the schedule, the entry has the
-// cause and names the approval.
+// cause and names the approval. It cuts a long reason: the audit log refuses it, and the
+// store would then refuse the change in each run.
 func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit.Entry {
 	unit := j.Spec.Unit
 
@@ -1016,7 +1143,7 @@ func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit
 		FenceVersion:  0,
 		PrincipalKind: audit.PrincipalKindService,
 		JobID:         string(j.ID),
-		Reason:        why,
+		Reason:        cutRunes(why, audit.MaxReasonLen),
 		Origin:        nil,
 	}
 }

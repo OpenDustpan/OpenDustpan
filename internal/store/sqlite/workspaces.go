@@ -180,36 +180,6 @@ func (s *Store) GetWorkspaceByID(ctx context.Context, id workspace.ID) (workspac
 	return w, nil
 }
 
-// GetWorkspacesByID implements workspace.Store.
-func (s *Store) GetWorkspacesByID(ctx context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
-	if len(ids) == 0 {
-		return []workspace.Workspace{}, nil
-	}
-
-	encoded, err := idsJSON(ids)
-	if err != nil {
-		return nil, err
-	}
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	rows, err := s.queries.ReadWorkspacesByID(ctx, encoded)
-	if err != nil {
-		return nil, fmt.Errorf("select workspaces: %w", err)
-	}
-
-	out := make([]workspace.Workspace, 0, len(rows))
-
-	for i := range rows {
-		w := workspaceFromRow(rows[i].Workspace, rows[i].NamespaceID)
-		w.InCollection = rows[i].InCollection
-		out = append(out, w)
-	}
-
-	return out, nil
-}
-
 // ListWorkspaces implements workspace.Store.
 func (s *Store) ListWorkspaces(ctx context.Context, ns namespace.Name) ([]workspace.Workspace, error) {
 	s.mu.RLock()
@@ -2182,6 +2152,9 @@ func lostWorkspaceSave(ctx context.Context, q *db.Queries, id string) error {
 func (s *Store) DiscardStateVersion(
 	ctx context.Context, id workspace.StateVersionID, fence namespace.Fence,
 ) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
 		if _, err := q.DeleteStateVersion(ctx, id.String()); err != nil {
 			return fmt.Errorf("discard pending state: %w", err)

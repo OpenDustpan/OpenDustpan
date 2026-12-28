@@ -492,8 +492,8 @@ const (
 	// failed. No step began. The launcher reported the failure.
 	ExitSource ExitCode = 68
 	// ExitClaimLost: the claim ended under the launcher: another claim
-	// replaced it, or it expired. The launcher stopped its step and
-	// reported nothing more.
+	// replaced it, or it expired. The launcher stopped its step. It
+	// reported at most the result of a phase that changes resources.
 	ExitClaimLost ExitCode = 69
 	// ExitUnreported: the launcher could not report the end of the phase
 	// to the server after its retries. The claim expires, and the rules
@@ -564,6 +564,10 @@ const (
 	// EnvOpenTofuConfig names the CLI configuration file that names the
 	// credentials helper.
 	EnvOpenTofuConfig = "TF_CLI_CONFIG_FILE"
+	// EnvOpenTofuLocal makes OpenTofu run in the process of the step when the
+	// code has a cloud block. Each step of an OpenTofu job gets it, hooks too.
+	// Without it, a plan step starts a second remote run and waits for it.
+	EnvOpenTofuLocal = "TF_FORCE_LOCAL_BACKEND"
 	// EnvPulumiHome names the Pulumi home directory with the credentials
 	// file.
 	EnvPulumiHome = "PULUMI_HOME"
@@ -603,9 +607,9 @@ type EnvInput struct {
 	Dustpan map[string]string
 	// Step are the variables of the step from the spec.
 	Step map[string]string
-	// Tool are the variables of the tool and of the credential files, for
-	// a step of the role tool. Each holds a path to the memory-backed
-	// volume or a URL. Empty for any other step.
+	// Tool are the variables of the tool and of the credential files. Each
+	// holds a path to the memory-backed volume, a URL or a fixed word. A step of
+	// another role than tool gets EnvOpenTofuLocal at most.
 	Tool map[string]string
 }
 

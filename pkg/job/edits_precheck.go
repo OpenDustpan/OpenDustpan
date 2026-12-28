@@ -60,7 +60,11 @@ func (s *service) checkEditsBeforePlan(ctx context.Context, a Actor, unit identi
 		return err
 	}
 
-	if err := s.checkGates(ctx, unit); err != nil {
+	var spec Spec
+
+	spec.Unit, spec.Operation, spec.Executor = unit, req.Operation, ExecutorWriteBack
+
+	if err := s.checkGates(ctx, unit, &spec); err != nil {
 		return &StartRefusalError{Action: ActionUnitWriteBack, Object: unit, Err: err}
 	}
 

@@ -27,13 +27,38 @@ exist. Ask an administrator of the namespace for a
 A new blueprint has no draft, so a read of its draft answers `404` with the
 code `self-service.blueprint-not-found`. Make the first draft with a write.
 The version of a blueprint that has no draft is `0`, so send `If-Match: "0"`.
+
+Each stack and workspace is in one collection. The field `collectionID` names
+the collection that gets the new units of the blueprint. It holds the stable ID
+of the collection, not its name. A collection that someone deletes and makes
+again with the same name has another ID, so the blueprint does not use it. List
+the collections of the namespace to find the `id`:
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/$NAMESPACE/collections"
+```
+
+The list needs `collection:read` on the namespace. If you can read only one
+collection, put its name in `$COLLECTION` and read it. The answer has the `id`
+too:
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/$NAMESPACE/collections/$COLLECTION"
+```
+
+If the namespace has no collection for these units, make one first. See
+[Collections and placement](collections-and-placement.md).
+
 Write the document to `database.json`, for example:
 
 ```json
 {
   "schemaVersion": 1, "name": "database", "title": "PostgreSQL", "tool": "opentofu",
+  "collectionID": "col-databases",
   "program": {"module": {"source": "registry.example.com/platform/database/aws", "version": "1.2.3"}},
-  "unitName": "'databases/' + request.name",
+  "unitName": "'databases-' + request.name",
   "inputs": [{"name": "size", "type": "integer", "maps": "size"}],
   "delivery": {"homes": ["opendustpan"], "default": "opendustpan"}
 }
@@ -42,7 +67,7 @@ Write the document to `database.json`, for example:
 Send the whole document as the body:
 
 ```sh
-curl -sS -X PUT -H "Authorization: Bearer $TOKEN" -H 'If-Match: "0"' \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X PUT -H @- -H 'If-Match: "0"' \
   -H 'Content-Type: application/json' --data-binary @database.json \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/draft"
 ```
@@ -65,7 +90,7 @@ not the current version answers `409`.
 To change a draft that exists, read it first. Then write it with its version.
 
 ```sh
-curl -sS -i -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -i -H @- \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/draft"
 ```
 
@@ -74,7 +99,7 @@ in the write. The `ETag` header holds the draft version, in quotes. Send that ve
 `If-Match` header of the write:
 
 ```sh
-curl -sS -X PUT -H "Authorization: Bearer $TOKEN" -H 'If-Match: "1"' \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X PUT -H @- -H 'If-Match: "1"' \
   -H 'Content-Type: application/json' --data-binary @database.json \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/draft"
 ```
@@ -87,7 +112,7 @@ you read it answers `409`. Read the draft again, then write it again.
 Send the draft version that you want to publish. In this example, it is `2`.
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   -H 'Content-Type: application/json' -d '{"draftVersion": 2}' \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/versions"
 ```
@@ -97,22 +122,32 @@ expression does not compile, the answer is `400` with the code
 `self-service.blueprint-invalid`, and nothing is stored. A draft version that
 is already published answers `409`: change the draft first.
 
+To publish, you also need `collection:read` on the collection that the draft
+names. If the namespace has no collection with the ID, or if you cannot read it,
+the answer is `400` with the code `self-service.blueprint-collection-not-found`.
+The audit log has the cause. Read the `id` of the collection again, and correct `collectionID` in the draft.
+
+You can publish a draft with no `collectionID`. The answer then has the warning
+`no-collection`: a request cannot make a unit from that version.
+
 ## 4. Check the version
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/versions/1"
 ```
 
 The answer shows the number, the draft version it came from, who published it,
-and the Expr version that compiled it.
+and the Expr version that compiled it. It also shows the ID of the collection in
+`collectionID` and its name in `collectionName`. If the name is missing, the
+collection does not exist, or you cannot read it.
 
 ## Retire a version
 
 A retired version stays in the history. A publish after a retire is allowed.
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/versions/1/retire"
 ```
 

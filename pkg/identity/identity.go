@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -33,6 +34,9 @@ var (
 	ErrDenied = errors.New("permission denied")
 	// ErrWeakToken reports a configured token that is too short to be safe.
 	ErrWeakToken = errors.New("token too short")
+	// ErrTooManyTokens reports a list of bootstrap tokens longer than
+	// MaxStaticTokens.
+	ErrTooManyTokens = errors.New("too many tokens")
 	// ErrInvalidObject reports a malformed namespace or unit reference.
 	ErrInvalidObject = errors.New("invalid object reference")
 )
@@ -231,6 +235,10 @@ const (
 	// the administrator holds it. The account administrator and the site
 	// administrator hold it as data actions.
 	ActionNamespaceManageGates Action = "namespace:manage-gates"
+	// ActionNamespaceBreakGateError allows asking for a break-glass pass for the
+	// gates in error of a change in a namespace, except a final gate of the
+	// installation. Its object is a namespace. No built-in role holds it.
+	ActionNamespaceBreakGateError Action = "namespace:break-gate-error"
 	// ActionNamespaceManageProxyRules allows saving the proxy rule set of a
 	// namespace. Its object is a namespace. A read of the set needs
 	// ActionNamespaceRead.
@@ -307,6 +315,10 @@ const (
 	// every namespace. Its object is ServerObject. The audit entry of a write
 	// has the action installation:set-<kind> or installation:delete-<kind>.
 	ActionInstallationManageGates Action = "installation:manage-gates"
+	// ActionInstallationBreakGateError allows asking for a break-glass pass
+	// that also passes a final gate of the installation in error. Its object
+	// is ServerObject. No built-in role holds it.
+	ActionInstallationBreakGateError Action = "installation:break-gate-error"
 	// ActionServerManageSettings allows changing the installation settings
 	// through the settings resource. Its object is ServerObject. The audit
 	// entries of the settings name it: the start entry and the entry of a
@@ -454,6 +466,10 @@ const (
 	// ActionCollectionUpdate allows putting a unit into a collection, or
 	// taking one out of it. Its object is the collection (ADR 51, decision 6).
 	ActionCollectionUpdate Action = "collection:update"
+	// ActionCollectionSetUnitDefaults allows setting the defaults that a
+	// collection gives its units, for example the apply timing. Its object is
+	// the collection. ActionCollectionUpdate does not include it.
+	ActionCollectionSetUnitDefaults Action = "collection:set-unit-defaults"
 	// ActionCollectionDelete allows deleting an empty collection. Its object is
 	// the collection.
 	ActionCollectionDelete Action = "collection:delete"
@@ -503,6 +519,9 @@ const (
 	// ActionServerSweepCheckpoints allows the sweep of superseded
 	// checkpoints. Its object is the installation.
 	ActionServerSweepCheckpoints Action = "server:sweep-checkpoints"
+	// ActionServerSweepSource allows the sweep of the old code of runner jobs.
+	// Its object is the installation.
+	ActionServerSweepSource Action = "server:sweep-source"
 	// ActionServerPruneNameLocks allows the prune of expired name locks. Its
 	// object is the installation.
 	ActionServerPruneNameLocks Action = "server:prune-name-locks"
@@ -786,12 +805,14 @@ func Actions() []Action {
 		ActionUnitRead, ActionUnitWrite, ActionUnitManage, ActionUnitEncrypt,
 		ActionUnitDecrypt, ActionUnitWriteForced, ActionUnitDeleteForced, ActionUnitWriteUnlocked,
 		ActionNamespaceSetOverrides, ActionNamespaceManageIPAllowlist,
-		ActionNamespaceReadGates, ActionNamespaceManageGates, ActionNamespaceManageProxyRules,
+		ActionNamespaceReadGates, ActionNamespaceManageGates, ActionNamespaceBreakGateError,
+		ActionNamespaceManageProxyRules,
 		ActionUnitManageProxyRules, ActionUnitSetOverrides, ActionUnitReadSecrets,
 		ActionUnitReadOutputs, ActionUnitManageSharing, ActionUnitClaimRegister, ActionCallerRead,
 		ActionServerBackup, ActionServerObserve, ActionServerReadInstances, ActionServerDeleteInstance,
 		ActionServerReadAudit, ActionServerMaintenance, ActionServerRestore, ActionServerReadSettings,
 		ActionInstallationStoreCheck, ActionInstallationReadGates, ActionInstallationManageGates,
+		ActionInstallationBreakGateError,
 		ActionServerManageSettings,
 		ActionNamespaceReadSettings, ActionNamespaceManageSettings,
 		ActionServerSetAuditChain, ActionServerDisableAuditChain,
@@ -809,6 +830,7 @@ func Actions() []Action {
 		ActionUnitMove, ActionServerManageAudit, ActionServerManageTokenPolicy,
 		ActionServerManageSignIn, ActionServerRestoreAccess,
 		ActionServerSweepArtifacts, ActionServerSweepBlobs, ActionServerSweepCheckpoints,
+		ActionServerSweepSource,
 		ActionServerPruneNameLocks, ActionServerExpireTemporaryAdministrators, ActionServerSweepAgentReveals,
 		ActionServerExpireGrants, ActionChangeOrderRead, ActionChangeOrderAuthor,
 		ActionUnitRunPlan,
@@ -821,7 +843,7 @@ func Actions() []Action {
 		ActionCallerManageAgentOptIns, ActionUnitObserve, ActionNamespaceReadRunners,
 		ActionRunnerJoin, ActionNamespaceReadUnmanaged, ActionNamespaceTriageUnmanaged,
 		ActionNamespaceManageSweeps, ActionNamespaceStartSweep, ActionServerLinkNamespaces,
-		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext,
+		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext, ActionCollectionSetUnitDefaults,
 		ActionBlueprintRead, ActionBlueprintPublish, ActionBlueprintRetire, ActionBlueprintSetContext, ActionUnitRedact,
 		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfilePurge,
 		ActionNamespaceManageNotifications, ActionViewCreate, ActionViewRead, ActionViewDelete,
@@ -1580,6 +1602,11 @@ func (s *StaticToken) AuthenticateToken(_ context.Context, token string) (Princi
 	return s.principal, nil
 }
 
+// MaxStaticTokens is the longest list that NewStaticTokens accepts. Each
+// start hashes every token of the list with a memory-hard hash, so the limit
+// bounds the time of a start.
+const MaxStaticTokens = 32
+
 // StaticTokens authenticates a fixed set of bootstrap tokens, one
 // administrator per token. It exists to bootstrap a fresh install; replace
 // it once real identity is configured. It stores only the SHA-256 of each
@@ -1591,14 +1618,29 @@ type StaticTokens struct {
 
 var _ Authenticator = (*StaticTokens)(nil)
 
+// StaticTokenSubject returns the subject of the bootstrap token at position in
+// the list, from 1: admin, then admin-2, admin-3 and so on.
+func StaticTokenSubject(position int) string {
+	if position <= 1 {
+		return "admin"
+	}
+
+	return fmt.Sprintf("admin-%d", position)
+}
+
 // NewStaticTokens returns an authenticator accepting each of tokens as a
 // distinct administrator. The first token signs in as admin, the next ones
 // as admin-2, admin-3, and so on. Each token must hold at least 32 bytes.
 // Empty and duplicate entries fail with ErrWeakToken, as does an empty
-// list. White space around an entry is ignored.
+// list. A list with more than MaxStaticTokens entries fails with
+// ErrTooManyTokens. White space around an entry is ignored.
 func NewStaticTokens(tokens ...string) (*StaticTokens, error) {
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("%w: need at least one token", ErrWeakToken)
+	}
+
+	if len(tokens) > MaxStaticTokens {
+		return nil, fmt.Errorf("%w: %d tokens, the limit is %d", ErrTooManyTokens, len(tokens), MaxStaticTokens)
 	}
 
 	principals := make([]Principal, 0, len(tokens))
@@ -1619,10 +1661,7 @@ func NewStaticTokens(tokens ...string) (*StaticTokens, error) {
 
 		seen[sum] = struct{}{}
 
-		subject := "admin"
-		if i > 0 {
-			subject = fmt.Sprintf("admin-%d", i+1)
-		}
+		subject := StaticTokenSubject(i + 1)
 
 		principals = append(
 			principals,
@@ -1655,6 +1694,26 @@ func (s *StaticTokens) AdminSubjects() []string {
 	}
 
 	return out
+}
+
+// Verifiers calls derive with the SHA-256 of each token, in hexadecimal
+// digits and in list order, and returns the results. A caller compares them
+// with the record of the tokens that each position had. The SHA-256 of a token
+// that a person chose can be guessed fast, so derive must not store or log it:
+// it returns a memory-hard hash of it.
+func (s *StaticTokens) Verifiers(derive func(digest string) (string, error)) ([]string, error) {
+	out := make([]string, 0, len(s.hashes))
+
+	for i := range s.hashes {
+		verifier, err := derive(hex.EncodeToString(s.hashes[i][:]))
+		if err != nil {
+			return nil, fmt.Errorf("token %d: %w", i+1, err)
+		}
+
+		out = append(out, verifier)
+	}
+
+	return out, nil
 }
 
 // AuthenticateToken compares the SHA-256 of token against every stored
@@ -1726,6 +1785,25 @@ func (c Chain) AdminSubjects() []string {
 	}
 
 	return out
+}
+
+// Verifiers returns the verifiers of the first authenticator of the chain
+// that keeps a list of bootstrap tokens, and nil when none does.
+func (c Chain) Verifiers(derive func(digest string) (string, error)) ([]string, error) {
+	for _, a := range c {
+		tokens, ok := a.(interface {
+			Verifiers(derive func(digest string) (string, error)) ([]string, error)
+		})
+		if !ok {
+			continue
+		}
+
+		if out, err := tokens.Verifiers(derive); err != nil || len(out) > 0 {
+			return out, err
+		}
+	}
+
+	return nil, nil
 }
 
 // SelfAllowed allows each of Actions on CallerObject to every authenticated

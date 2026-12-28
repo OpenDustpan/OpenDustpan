@@ -54,7 +54,12 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	default:
 	}
 
-	h.writeRefusal(ctx, w, refusedRequest{err: err, status: status, body: body, reason: ""})
+	reason := ""
+	if lateResult(err) {
+		reason = lateReason(err)
+	}
+
+	h.writeRefusal(ctx, w, refusedRequest{err: err, status: status, body: body, reason: reason})
 }
 
 // writeRefusal logs a refusal and answers it. It is the one place that answers a
@@ -256,12 +261,26 @@ func classifyProtocol(err error) (int, protocol.Error) {
 	case errors.Is(err, runner.ErrTokenExpired):
 		return mk(http.StatusUnauthorized, protocol.ErrorTokenExpired, runner.ErrTokenExpired)
 	case errors.Is(err, runner.ErrVersionUnsupported):
-		return mk(http.StatusUpgradeRequired, protocol.ErrorVersionUnsupported, runner.ErrVersionUnsupported)
+		return versionUnsupported(err, mk)
 	case errors.Is(err, runner.ErrVersionAhead):
 		return mk(http.StatusUpgradeRequired, protocol.ErrorVersionAhead, runner.ErrVersionAhead)
 	default:
 		return classifySource(err, mk)
 	}
+}
+
+// versionUnsupported returns the answer to a sender that is too old, with the
+// range of releases that this server accepts.
+func versionUnsupported(
+	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
+) (int, protocol.Error) {
+	status, body := mk(http.StatusUpgradeRequired, protocol.ErrorVersionUnsupported, runner.ErrVersionUnsupported)
+
+	if refused, ok := errors.AsType[*runner.VersionUnsupportedError](err); ok {
+		body.Supported = refused.Supported()
+	}
+
+	return status, body
 }
 
 // classifyProxy maps the errors of the paths of the job proxy, and passes any
@@ -447,7 +466,8 @@ func classifyProtocolRest(
 	switch {
 	case errors.Is(err, runner.ErrClaimLost), errors.Is(err, durable.ErrClaimLost), errors.Is(err, job.ErrClaimLost):
 		return mk(
-			http.StatusConflict, protocol.ErrorClaimLost, runner.ErrClaimLost, durable.ErrClaimLost, job.ErrClaimLost,
+			http.StatusConflict, protocol.ErrorClaimLost,
+			job.ErrRestored, errJobGone, runner.ErrClaimLost, durable.ErrClaimLost, job.ErrClaimLost,
 		)
 	case errors.Is(err, job.ErrCanceled), errors.Is(err, durable.ErrCanceled):
 		return mk(http.StatusConflict, protocol.ErrorCanceled, job.ErrCanceled, durable.ErrCanceled)
@@ -495,6 +515,11 @@ func classifyProtocolRest(
 		}
 	}
 }
+
+// errJobGone reports a claim whose job does not exist. A job stays while it
+// runs, so only a restore of a backup from before the job can remove it. It is
+// always wrapped together with runner.ErrClaimLost.
+var errJobGone = errors.New("a restore removed this job: stop the work and examine the resources of the unit")
 
 // errSweepNoFinish reports a finish request for a sweep session. A sweep has
 // no finish: the upload of its report ends it.

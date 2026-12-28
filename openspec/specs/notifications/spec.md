@@ -241,3 +241,87 @@ Before each send, the server SHALL check that the creator of the subscription ca
 #### Scenario: The creator cannot read jobs
 - **WHEN** a job of a workspace ends, and the creator of the subscription has `unit:read` and no `job:read` on the workspace
 - **THEN** the server sends nothing, and the audit log has a denied entry with the action `job:read`
+
+### Requirement: A person rotates the signing key of a webhook destination
+
+The server SHALL let a caller with `namespace:manage-notifications` add a second signing key to a webhook destination and delete one of two keys. The server SHALL make the key, answer its value once, in the answer of the add, and write one audit entry that names the key by its ID for each change. A read SHALL list the IDs of the keys and no value.
+
+#### Scenario: Add and delete
+- **WHEN** a person adds a second key and then deletes the first
+- **THEN** each request between the two changes has one signature of each key, and each later request has one signature of the new key
+
+#### Scenario: A third key
+- **WHEN** a person adds a key to a destination that has two
+- **THEN** the answer is `409 sink.signing-key-limit` and nothing changes
+
+#### Scenario: The only key
+- **WHEN** a person deletes the only key of a destination
+- **THEN** the answer is `409 sink.signing-key-last` and nothing changes
+
+#### Scenario: Not a key of the destination
+- **WHEN** a person deletes the ID of the URL item, or of a key of another destination
+- **THEN** the answer is `404 sink.signing-key-not-found` and nothing changes
+
+#### Scenario: A replay
+- **WHEN** a request repeats an add with the same `Idempotency-Key`
+- **THEN** the answer is 409 with the ID of the key and without its value, and no other key is made
+
+### Requirement: A rotation keeps each approved subscription
+
+A change of only the signing keys of a webhook destination SHALL suspend no subscription and SHALL skip no pending delivery. A new URL or a new host, and a new access token of a chat destination, SHALL suspend and skip as before.
+
+#### Scenario: Deliveries wait during a rotation
+- **WHEN** a destination has pending deliveries and a person adds or deletes a signing key
+- **THEN** the subscriptions stay active and the deliveries stay pending
+
+#### Scenario: A rotation during a send
+- **WHEN** the keys change after the access check of an attempt and before its send
+- **THEN** the send goes out with the new keys
+
+#### Scenario: A new URL during a send
+- **WHEN** the URL changes after the access check of an attempt and before the server reads the destination
+- **THEN** the server sends nothing to the old URL or to the new URL, and the delivery is skipped, also when the creator approves the new URL at once
+
+#### Scenario: A subscription that moved away and back
+- **WHEN** a delivery to a destination is pending, its subscription moves to another destination, the URL of the first destination changes, and the subscription moves back
+- **THEN** the delivery is skipped, and nothing goes to the new URL
+
+#### Scenario: A new URL while the server routes a notification
+- **WHEN** the server reads the subscriptions for a notification and the URL changes before the server stores the delivery
+- **THEN** the server stores no delivery from the old subscription and routes the notification again, also when the creator approves the new URL at once
+
+#### Scenario: A key and the URL change together
+- **WHEN** one write changes the URL and a signing key
+- **THEN** the subscriptions suspend and the pending deliveries skip
+
+#### Scenario: A deleted key
+- **WHEN** a delivery waits for its next attempt and a person deletes a key
+- **THEN** the next attempt has no signature of that key
+
+### Requirement: The administrators learn of each change of a signing key
+
+Each write that adds or deletes a signing key of a webhook destination SHALL append one `sink.signing-key-changed` for the administrators of the scope in the same transaction. The notification SHALL name the key by its ID and SHALL hold no value. The server SHALL send it only through a subscription whose creator can manage the notifications of the scope.
+
+#### Scenario: Add and delete
+- **WHEN** a person adds a key and deletes another
+- **THEN** the outbox holds one notification for each change, with the ID of the key and the person who made it
+
+### Requirement: A person sees the host before and after a redelivery
+
+The delivery history SHALL show the current host of the destination for each delivery that can be sent again. The answer of an accepted redelivery SHALL show the delivery and the same host. The server SHALL show only the host and never another part of the URL. A delivery to an address SHALL show no host.
+
+#### Scenario: The URL changed and the creator approved it
+- **WHEN** a delivery stopped, the URL of its webhook destination changed, and the creator resumed the subscription
+- **THEN** the history shows the new host for the delivery, and the answer of the redelivery shows the same host
+
+#### Scenario: A delivery that cannot be sent again
+- **WHEN** a delivery is pending or has no redeliveries left
+- **THEN** the history shows no host for it
+
+#### Scenario: An email destination
+- **WHEN** a stopped delivery went to an email destination
+- **THEN** the history shows no host and no address for it
+
+#### Scenario: A deleted destination
+- **WHEN** the destination of a stopped delivery was deleted
+- **THEN** the history shows the delivery with no host

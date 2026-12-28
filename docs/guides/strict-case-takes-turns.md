@@ -11,7 +11,7 @@ every other claim of the workspace.
 List the claims of the workspace:
 
 ```sh
-curl -s -H "Authorization: token $TOKEN" -H "Dustpan-Release: $RELEASE" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -H @- -H "Dustpan-Release: $RELEASE" \
   https://dustpan.example.com/runner/v1/workspaces/$WS/claims
 ```
 
@@ -82,6 +82,6 @@ Read the history of the workspace, as
 The item of the version has the case in `strictCase`:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/$NS/units?at=$TIME&history=$WS"
 ```

@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
+
+	"opendustpan.org/opendustpan/internal/ident"
 )
 
 // Keys of an entry (a map whose keys start with "$").
@@ -38,6 +40,7 @@ const (
 	topValues        = "values"
 	topExports       = "exports"
 	topChecks        = "checks"
+	topExecution     = "execution"
 )
 
 // YAML tags of the nodes that this package makes.
@@ -63,7 +66,7 @@ type Entry struct {
 	// none.
 	ID string
 	// Access says which jobs get a static secret. It is empty when the entry has
-	// no $access.
+	// no $access. In a View, it is also the access of a value of an expression.
 	Access string
 	// AllowUntrustedPreviews gives a read secret to the plan of an untrusted ref.
 	AllowUntrustedPreviews bool
@@ -155,7 +158,7 @@ func decodeHead(text []byte) (*yaml.Node, error) {
 			return nil, fmt.Errorf("%w: document is empty", ErrInvalid)
 		}
 
-		return nil, fmt.Errorf("%w: document is not valid YAML: %w", ErrInvalid, err)
+		return nil, fmt.Errorf("%w: document is not valid YAML: %s", ErrInvalid, ident.Brief(err))
 	}
 
 	var extra yaml.Node
@@ -202,7 +205,7 @@ func (d *Document) Secrets() ([]Secret, error) {
 
 		raw, err := decodeSealed(mapGet(node, keySealed))
 		if err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("%w: %s: %s is not base64", ErrInvalid, path, keySealed)
+			firstErr = fmt.Errorf("%w: %s: %s is not base64", ErrInvalid, pathText(path), keySealed)
 		}
 
 		out = append(out, Secret{Path: path, Plain: "", Sealed: raw})
@@ -290,7 +293,8 @@ func (d *Document) storedText() ([]byte, error) {
 
 // RoutingChanges returns what a change from before to after changes in where
 // a block sends secrets: a difference in a block of providers or rotators,
-// in imports, in exports, or in a path that a block reads. It works on the
+// in imports, in exports, in execution, or in a path that a block reads. A new
+// command can send the secrets of its job to another place. It works on the
 // syntax of the two documents. It errs on the side of reporting too much: a
 // computed index counts as a read of the whole subtree. A nil before is an
 // empty document. Each item names the block, the import or the path. The IDs of
@@ -315,7 +319,7 @@ func diffRouting(before, after *Document, arrived arrival, reads readsOf) routin
 
 	var out []string
 
-	for _, key := range []string{topImports, topExports} {
+	for _, key := range []string{topImports, topExports, topExecution} {
 		if sums.of(mapGet(b.root, key)) != sums.of(mapGet(a.root, key)) {
 			out = append(out, key)
 		}
@@ -466,10 +470,10 @@ func (d *Document) check() error {
 
 		switch key {
 		case topSchemaVersion, topDescription, topImports, topProviders, topRotators, topValues, topExports,
-			topChecks:
+			topChecks, topExecution:
 			seen[key] = d.root.Content[i+1]
 		default:
-			return fmt.Errorf("%w: unknown top-level key %q", ErrInvalid, key)
+			return fmt.Errorf("%w: unknown top-level key %s", ErrInvalid, ident.Echo(key))
 		}
 	}
 
@@ -483,6 +487,7 @@ func (d *Document) check() error {
 		func() error { return d.checkExports(seen[topExports]) },
 		func() error { return checkChecks(seen[topChecks]) },
 		func() error { return checkNoEntryKeys(seen) },
+		func() error { return checkExecution(seen[topExecution]) },
 		func() error { return d.collectLeaves(seen[topValues]) },
 		func() error { return d.collectBlocks(seen[topProviders]) },
 		d.checkUniqueIDs,
@@ -499,8 +504,8 @@ func (d *Document) check() error {
 }
 
 // checkNoEntryKeys fails for a key that starts with "$" in any map outside
-// values. Only values holds entries, so a $secret elsewhere would stay in
-// plain text.
+// values and execution. Only values holds entries, so a $secret elsewhere would
+// stay in plain text. The strict decode of an execution block has no such key.
 func checkNoEntryKeys(top map[string]*yaml.Node) error {
 	for _, key := range []string{topImports, topProviders, topRotators, topExports, topChecks} {
 		if n := top[key]; n != nil {
@@ -550,15 +555,38 @@ func entryKeyUnder(n *yaml.Node) ([]string, bool) {
 	for i := 0; i+1 < len(n.Content); i += pairSize {
 		k := n.Content[i].Value
 		if strings.HasPrefix(k, "$") {
-			return []string{"." + k}, true
+			return []string{"." + ident.Echo(k)}, true
 		}
 
 		if under, found := entryKeyUnder(n.Content[i+1]); found {
-			return append(under, "."+k), true
+			return append(under, "."+pathKey(k)), true
 		}
 	}
 
 	return nil, false
+}
+
+// pathKey returns the key k for a path in an error text: k when it is a plain
+// name, and quoted and cut otherwise, so that it cannot add a line to a log.
+func pathKey(k string) string {
+	if ident.Valid(k, ident.MaxEcho) {
+		return k
+	}
+
+	return ident.Echo(k)
+}
+
+// maxPathText is the largest length of a path that an error text shows as it is.
+const maxPathText = 500
+
+// pathText returns the path of a value for an error text: path when no key of it
+// has a hidden character and it is short, and quoted and cut otherwise.
+func pathText(path string) string {
+	if len(path) > maxPathText || strings.ContainsFunc(path, ident.IsHiddenRune) {
+		return ident.Echo(path)
+	}
+
+	return path
 }
 
 // encode writes the document from its tree. It refuses a text that does not read
@@ -816,6 +844,11 @@ func joinPath(parent, key string) string {
 	}
 
 	return parent + "." + escapeKey(key)
+}
+
+// joinPaths returns the path of an entry with these keys.
+func joinPaths(keys []string) string {
+	return strings.TrimPrefix(joinSegments(keys), ".")
 }
 
 func joinSegments(p []string) string {

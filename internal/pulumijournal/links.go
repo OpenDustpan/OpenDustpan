@@ -14,7 +14,7 @@
 //
 // This file is derived from pkg/backend/journal.go (rebuildDependencies and
 // undangleParentResources) of pulumi/pulumi at commit
-// 128d3f2ec94e147915a6a928fdf7449d561d560e (tag v3.268.0). OpenDustpan changed
+// 7642fa4892ea3fea59d47b1d54c40b87c85d41e2 (tag v3.283.0). OpenDustpan changed
 // the input: the rules work on linkFields, and the resources stay raw JSON.
 
 package pulumijournal
@@ -23,7 +23,7 @@ import "slices"
 
 // linkFields are the members of a resource state that the rebuild of the
 // dependencies reads and writes. The JSON names are the ones of the upstream
-// apitype.ResourceV3 (sdk/go/common/apitype/core.go, commit 128d3f2). The line
+// apitype.ResourceV3 (sdk/go/common/apitype/core.go, commit 7642fa4). The line
 // numbers below are lines of pkg/backend/journal.go at the same commit:
 //
 //   - urn: the rebuild records it as referenceable (line 385).
