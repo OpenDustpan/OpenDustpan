@@ -515,7 +515,14 @@ type approvalRefusal struct {
 func approvalRefusalReason(err error) (string, bool) {
 	for _, r := range approvalRefusals() {
 		if errors.Is(err, r.err) {
-			return r.reason, true
+			switch r.err {
+			case job.ErrAuthorizerFailed:
+				return refusal.FailureReason(err), true
+			case identity.ErrDenied:
+				return refusal.ReasonFor(err), true
+			default:
+				return r.reason, true
+			}
 		}
 	}
 

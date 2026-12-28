@@ -344,8 +344,8 @@ How-to guides:
   logs.
 - [Read the audit log](docs/guides/audit-log.md): the entries of a
   namespace and the check of their chain.
-- [Deleted units](docs/guides/deleted-units.md): list, restore and purge
-  the units that a delete keeps until its retention period ends.
+- [Deleted units](docs/guides/deleted-units.md): delete a unit that still has
+  resources, and list, restore and purge the units that a delete keeps until its retention period ends.
 - [Manual locks](docs/guides/manual-locks.md): stop OpenTofu locks and Pulumi updates on a
   stack, a workspace or a collection, with a reason, and end the lock.
 - [Long-held locks](docs/guides/long-held-locks.md): get one notification when a
@@ -408,6 +408,8 @@ How-to guides:
 - [Install with Helm](docs/guides/kubernetes.md): the Helm chart, its Secrets, storage, upgrade and rollback steps.
 - [Run several instances](docs/guides/several-instances.md): the settings
   that each instance shares.
+- [Choose a sign-in method](docs/guides/choose-sign-in.md): which method fits
+  which team, and how the methods differ.
 - [Console sign-in](docs/guides/console-sign-in.md) with an OpenID Connect
   provider.
 - [Sign-in with an LDAP directory](docs/guides/ldap-sign-in.md): the
@@ -416,6 +418,8 @@ How-to guides:
   let the identity provider add members to one protected group.
 - [CAS sign-in](docs/guides/cas-sign-in.md): the checks of a sign-in through
   a CAS server.
+- [Sign-in with a trusted header](docs/guides/trusted-header-sign-in.md): the
+  settings and the checks of a sign-in through an identity-aware proxy.
 
 Reference:
 
@@ -432,7 +436,7 @@ Reference:
 - [Placement rules API](docs/reference/placement-rules-api.md): the rules that
   choose the collection of a new stack, their patterns and their routes.
 - [Gate configuration API](docs/reference/gate-config-api.md): the routes that store,
-  read and delete gates and access limits.
+  read and delete gates, access limits, approval rules, path sets and ownership rules.
 - [Audit checkpoint layout](docs/reference/audit-checkpoint-layout.md): the
   keys and the bodies of the signed audit checkpoints in the blob store.
 - [Preferences API](docs/reference/preferences-api.md): the routes that read

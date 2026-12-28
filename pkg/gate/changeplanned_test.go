@@ -140,7 +140,8 @@ func (e plannedEnv) change(t *testing.T, units ...string) gate.Change {
 			Kind: gate.SourceForge, Ref: "refs/heads/main", Protected: true, Commit: "abc123", UpstreamUnit: "",
 		},
 		Author: "alice", Operation: gate.OperationApply, Units: objs, Holders: nil, PlanLock: false, BreakGlass: "",
-		Fence: e.fence, State: nil, PathSets: nil,
+		Caller: nil,
+		Fence:  e.fence, State: nil, PathSets: nil,
 	}
 }
 

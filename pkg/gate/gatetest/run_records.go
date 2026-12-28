@@ -58,23 +58,48 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 	scope := gate.NamespaceScope("acme")
 
 	return gate.Record{
-		ID: gate.NewRecordID(), Point: gate.PointChangePlanned, Change: change, Namespace: ns, At: at,
-		Subject: "alice", Schema: schema,
-		PathSets: []gate.PathSetVersion{{Scope: scope, ID: "network", Version: 3}},
+		SubjectID: "",
+		ID:        gate.NewRecordID(),
+		Point:     gate.PointChangePlanned,
+		Change:    change,
+		Namespace: ns,
+		At:        at,
+		Subject:   "alice",
+		Schema:    schema,
+		PathSets:  []gate.PathSetVersion{{Scope: scope, ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
+			UnitID: "",
 			Unit:   recordUnit(t),
 			Facts:  recordFacts(t, schema),
 			Digest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			Gates: []gate.PolicyResult{
 				{
-					Policy: gate.PolicyID{Scope: gate.InstallationScope(), ID: "builtin/plan-readable"}, Version: 1,
-					Mode: gate.ModeEnforce, Outcome: gate.OutcomeDeny, Matched: false, Error: false, Diagnostic: "",
-					Skipped: false, BrokenBy: "", Message: "",
+					Final:      false,
+					Policy:     gate.PolicyID{Scope: gate.InstallationScope(), ID: "builtin/plan-readable"},
+					Version:    1,
+					Mode:       gate.ModeEnforce,
+					Outcome:    gate.OutcomeDeny,
+					Matched:    false,
+					Error:      false,
+					Diagnostic: "",
+					Unanswered: false,
+					Skipped:    false,
+					BrokenBy:   "",
+					Message:    "",
 				},
 				{
-					Policy: gate.PolicyID{Scope: scope, ID: "cost-cap"}, Version: 2, Mode: gate.ModeEvaluate,
-					Outcome: gate.ApprovalOutcome("dba-review"), Matched: true, Error: false, Diagnostic: "",
-					Skipped: false, BrokenBy: "audit-7", Message: "cost goes up by 150",
+					Final:      false,
+					Policy:     gate.PolicyID{Scope: scope, ID: "cost-cap"},
+					Version:    2,
+					Mode:       gate.ModeEvaluate,
+					Outcome:    gate.ApprovalOutcome("dba-review"),
+					Matched:    true,
+					Error:      false,
+					Diagnostic: "",
+					Unanswered: false,
+					Skipped:    false,
+					BrokenBy:   "audit-7",
+					Message:    "cost goes up by 150",
 				},
 			},
 			Cause:  "",
@@ -102,9 +127,15 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 				Evaluate: false,
 			},
 		},
-		Warnings: []string{"budget at 82 percent"}, AutoApply: false,
-		Controls:   []gate.FixedControl{{Kind: gate.ControlFreeze, Passed: true, Detail: "freeze-1"}},
-		BreakGlass: "audit-9", Result: gate.ResultAwaitingApproval, Action: "", Count: 1, LastAt: at,
+		Warnings:       []string{"budget at 82 percent"},
+		AutoApply:      false,
+		Controls:       []gate.FixedControl{{Kind: gate.ControlFreeze, Passed: true, Detail: "freeze-1"}},
+		BreakGlass:     "audit-9",
+		Result:         gate.ResultAwaitingApproval,
+		OnlyGateErrors: true, Access: nil,
+		Action: "",
+		Count:  1,
+		LastAt: at,
 	}
 }
 
@@ -134,12 +165,38 @@ func accessRecord(t *testing.T, ns namespace.Name, subject string, limit gate.Po
 	r.Point = ""
 	r.Subject = subject
 	r.Action = "state.read"
-	r.Units[0].Gates = []gate.PolicyResult{{
-		Policy: limit, Version: 1, Mode: gate.ModeEnforce, Outcome: gate.OutcomeDeny, Matched: true, Error: false,
-		Diagnostic: "", Skipped: false, BrokenBy: "", Message: "",
-	}}
+	r.Units[0].Gates = []gate.PolicyResult{
+		{
+			Policy:     limit,
+			Version:    1,
+			Mode:       gate.ModeEnforce,
+			Outcome:    gate.OutcomeDeny,
+			Final:      false,
+			Matched:    true,
+			Error:      false,
+			Diagnostic: "",
+			Unanswered: false,
+			Skipped:    false,
+			BrokenBy:   "",
+			Message:    "",
+		},
+	}
 	r.Requirements = nil
 	r.Result = gate.ResultDeny
+
+	return r
+}
+
+// objectAccessRecord returns the record of an access limit that refused subject
+// on the installation.
+func objectAccessRecord(t *testing.T, subject string, limit gate.PolicyID, at time.Time) gate.Record {
+	t.Helper()
+
+	r := accessRecord(t, audit.ServerScope, subject, limit, at)
+	r.Access = &gate.AccessRefusal{
+		Object: "@server", Digest: r.Units[0].Digest, Limits: r.Units[0].Gates,
+	}
+	r.Units = nil
 
 	return r
 }
@@ -297,7 +354,7 @@ func caseRecordInstallation(t *testing.T, e *env) {
 	t.Helper()
 
 	limit := gate.PolicyID{Scope: e.fx.installation, ID: "no-agent-tokens"}
-	r := accessRecord(t, audit.ServerScope, "agent-1", limit, recordTime())
+	r := objectAccessRecord(t, "agent-1", limit, recordTime())
 	rs := e.h.Store.Records()
 
 	id, err := rs.NoteRefusal(t.Context(), r, gate.AccessRefusalWindow, zeroFence())
@@ -312,6 +369,21 @@ func caseRecordInstallation(t *testing.T, e *env) {
 
 	if got.Namespace != audit.ServerScope || got.Count != 1 {
 		t.Fatalf("Get(@server) = namespace %q count %d, want @server and 1", got.Namespace, got.Count)
+	}
+
+	if got.Access == nil || got.Access.Object != "@server" || len(got.Access.Limits) != 1 {
+		t.Fatalf("Get(@server) access = %+v, want the object and one limit", got.Access)
+	}
+
+	// The limits of an object that is not a unit are part of what joins two
+	// refusals, so another limit has a record of its own.
+	second := objectAccessRecord(t, "agent-1", gate.PolicyID{Scope: e.fx.installation, ID: "other"}, recordTime())
+
+	id, err = rs.NoteRefusal(t.Context(), second, gate.AccessRefusalWindow, zeroFence())
+	mustNil(t, "NoteRefusal(another limit)", err)
+
+	if id != second.ID {
+		t.Fatalf("NoteRefusal(another limit) = %s, want its own record %s", id, second.ID)
 	}
 
 	_, err = rs.Get(t.Context(), "acme", id)

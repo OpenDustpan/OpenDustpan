@@ -176,7 +176,7 @@ func touchAccessToken(t *testing.T, ts tokenStore, id string, minute int) {
 // tokenStore: the session writes.
 type sessionStore interface {
 	tokenStore
-	CreateSession(ctx context.Context, s session.Session, d session.Digest, e audit.Entry) error
+	CreateSession(ctx context.Context, s session.Session, d session.Digest, e audit.Entry) (session.Session, error)
 	TouchSession(ctx context.Context, id string, at time.Time, every time.Duration) error
 	EndSession(ctx context.Context, id string, reason session.EndReason, e audit.Entry) error
 }
@@ -244,14 +244,23 @@ func mustSession(t *testing.T, ss sessionStore, id, principalID string, minute i
 	t.Helper()
 
 	sess := session.Session{
-		CreatedAt: at(minute), LastSeenAt: at(minute), AuthTime: at(minute), EndedAt: time.Time{}, ID: id,
-		PrincipalID: principalID, Provider: "corp", EndReason: "", SourceIP: "192.0.2.1", UserAgent: "test",
-		Generation: 1,
+		CreatedAt:    at(minute),
+		LastSeenAt:   at(minute),
+		AuthTime:     at(minute),
+		EndedAt:      time.Time{},
+		ID:           id,
+		PrincipalID:  principalID,
+		Provider:     "corp",
+		EndReason:    "",
+		SignInReason: "",
+		SourceIP:     "192.0.2.1",
+		UserAgent:    "test",
+		Generation:   1,
 	}
 
 	digest := session.Digest(sha256.Sum256([]byte(id)))
 
-	if err := ss.CreateSession(t.Context(), sess, digest, sessionEntry(id, at(minute))); err != nil {
+	if _, err := ss.CreateSession(t.Context(), sess, digest, sessionEntry(id, at(minute))); err != nil {
 		t.Fatalf("create session %q: %v", id, err)
 	}
 }

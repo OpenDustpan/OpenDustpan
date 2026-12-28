@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -360,7 +361,7 @@ func (o *exportWriter) write(e audit.Entry) error {
 // recordExport writes the audit entry of the export in the scope that it
 // reads: kind audit-read, with the range in the object. It fails closed.
 func (h *Handler) recordExport(r *http.Request, p identity.Principal, ns namespace.Name, req exportRequest) error {
-	facts := requestfacts.Read(r, audit.NormalizeChannel(apidesc.Header(r, channelHeader)))
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
 
 	action := identity.ActionNamespaceReadAudit
 	if ns == audit.ServerScope {

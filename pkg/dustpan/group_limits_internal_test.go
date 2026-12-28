@@ -2,10 +2,10 @@ package dustpan
 
 import (
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -52,7 +52,7 @@ func newGroupLimitFixture(t *testing.T) groupLimitFixture {
 
 	ctx := t.Context()
 
-	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(ctx, sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

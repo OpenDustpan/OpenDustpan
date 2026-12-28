@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -109,8 +110,8 @@ func machineRows() []machineRow {
 			identity.CredentialJobToken,
 			named,
 			keep,
-			errcode.AccessDenied,
-			noApprover,
+			errcode.JobNotFound,
+			refusal.ReasonPolicy,
 		},
 		{
 			"a trust token",
@@ -174,8 +175,15 @@ func TestApproveChecksTheMachineAtTheHandler(t *testing.T) {
 func checkMachineRefusal(t *testing.T, r *approveRig, rec *httptest.ResponseRecorder, code, reason string) {
 	t.Helper()
 
-	if rec.Code != http.StatusForbidden || len(r.svc.called()) != 0 {
-		t.Fatalf("answer %d %s with %d service calls, want 403 and none", rec.Code, rec.Body, len(r.svc.called()))
+	want := http.StatusForbidden
+	if code == errcode.JobNotFound {
+		// A job token cannot read the namespace. The route hides the job
+		// before it asks whether the caller can approve it.
+		want = http.StatusNotFound
+	}
+
+	if rec.Code != want || len(r.svc.called()) != 0 {
+		t.Fatalf("answer %d %s with %d service calls, want %d and none", rec.Code, rec.Body, len(r.svc.called()), want)
 	}
 
 	errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, rec.Code, rec.Body.Bytes(),

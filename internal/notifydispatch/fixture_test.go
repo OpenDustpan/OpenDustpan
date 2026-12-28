@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/url"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/notifydispatch"
+	"opendustpan.org/opendustpan/internal/pgtest"
+	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
@@ -171,6 +175,7 @@ type rig struct {
 	sealer  notify.SinkSealer
 	senders map[notify.SinkKind]notify.Sender
 	now     time.Time
+	log     *slog.Logger
 }
 
 func newRig(t *testing.T) *rig {
@@ -184,6 +189,48 @@ func newRig(t *testing.T) *rig {
 			t.Errorf("Close: %v", err)
 		}
 	})
+
+	return rigOn(t, s, s.Notifications())
+}
+
+// newPostgresRig returns a rig on a new PostgreSQL database.
+func newPostgresRig(t *testing.T) *rig {
+	t.Helper()
+
+	base := os.Getenv("DUSTPAN_TEST_POSTGRES_URL")
+	if base == "" {
+		t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL case")
+	}
+
+	// This package has no migrated template: Open migrates an empty database.
+	u, err := url.Parse(pgtest.MigratedURLWithTimeout(t, base, "template0", time.Minute))
+	if err != nil {
+		t.Fatal("the URL of the clone does not parse")
+	}
+
+	q := u.Query()
+	q.Set("search_path", "public")
+	u.RawQuery = q.Encode()
+
+	s, err := postgres.Open(t.Context(), u.String())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	t.Cleanup(s.Close)
+
+	return rigOn(t, s, s.Notifications())
+}
+
+// namespaceMaker creates the namespace of a rig.
+type namespaceMaker interface {
+	CreateNamespace(ctx context.Context, ns namespace.Namespace) error
+}
+
+// rigOn returns a rig with a new namespace on the store st of the database s.
+func rigOn(t *testing.T, s namespaceMaker, st notifStore) *rig {
+	t.Helper()
+
 	ns := namespace.Namespace{
 		CreatedAt: testNow(), ID: "ns-shop", Name: "shop", PrimaryInstallation: "eu-west",
 		Overrides: namespace.Overrides{Forced: false, Unlocked: false}, FailoverVersion: 1,
@@ -193,9 +240,9 @@ func newRig(t *testing.T) *rig {
 	}
 
 	return &rig{
-		t: t, st: s.Notifications(), scope: notify.NewNamespaceScope(ns.ID, ns.Name), fence: ns.Fence(),
+		t: t, st: st, scope: notify.NewNamespaceScope(ns.ID, ns.Name), fence: ns.Fence(),
 		reader: allowAlice(), fencer: testFencer{fence: ns.Fence(), err: nil}, sealer: testSealer(),
-		senders: map[notify.SinkKind]notify.Sender{}, now: testNow(),
+		senders: map[notify.SinkKind]notify.Sender{}, now: testNow(), log: slog.New(slog.DiscardHandler),
 	}
 }
 
@@ -225,7 +272,7 @@ func (r *rig) dispatcher() *notifydispatch.Dispatcher {
 		Outbox: r.st, Subscriptions: r.st, Deliveries: r.st, Fetcher: r.st,
 		Reader: r.reader, Objects: r.st, Fencer: r.fencer, Sealer: r.sealer, Senders: r.senders,
 		Ports: egress.Ports{}, Actor: "@server", Now: func() time.Time { return now },
-		Logger: slog.New(slog.DiscardHandler),
+		Logger: r.log,
 	})
 	if err != nil {
 		r.t.Fatalf("New: %v", err)
@@ -259,10 +306,10 @@ func (r *rig) sink(id string) notify.Sink {
 	}
 }
 
-// putSink seals url for sink and stores both.
-func (r *rig) putSink(sink notify.Sink, url string) {
+// putSink seals the URL target for sink and stores both.
+func (r *rig) putSink(sink notify.Sink, target string) {
 	r.t.Helper()
-	secs := []notify.SinkSecret{{Ref: sink.SecretRefs[0], Value: []byte(url)}}
+	secs := []notify.SinkSecret{{Ref: sink.SecretRefs[0], Value: []byte(target)}}
 	if sink.Kind == notify.SinkWebhook {
 		secs = append(secs, notify.SinkSecret{Ref: sink.SecretRefs[1], Value: []byte("key")})
 	}
@@ -328,7 +375,13 @@ func (r *rig) delivery(id, sub, sink string) notify.Delivery {
 
 func (r *rig) enqueue(d notify.Delivery) {
 	r.t.Helper()
-	if err := r.st.Enqueue(r.t.Context(), r.fence, []notify.Delivery{d}); err != nil {
+
+	routed, err := r.st.Subscriptions(r.t.Context(), r.scope)
+	if err != nil {
+		r.t.Fatalf("Subscriptions: %v", err)
+	}
+
+	if err := r.st.Enqueue(r.t.Context(), r.fence, []notify.Delivery{d}, routed); err != nil {
 		r.t.Fatalf("Enqueue: %v", err)
 	}
 }

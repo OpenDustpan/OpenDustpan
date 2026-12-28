@@ -63,10 +63,10 @@ func readOutputs(
 ) (outputshare.Decision, error) {
 	t.Helper()
 
-	return h.Checker.CheckRead(t.Context(), outputshare.ReadRequest{
+	return h.Checker.CheckRead(t.Context(), &outputshare.ReadRequest{
 		Caller: readerPrincipal(), Producer: unit, Attachment: outputshare.AttachmentRef{
 			Attachment: "", Profile: "", Block: "", Revision: 0,
-		}, Latest: latest, Secrets: secrets,
+		}, Latest: latest, Secrets: secrets, Loaded: nil, Single: false,
 	})
 }
 
@@ -345,10 +345,10 @@ func testPrincipalJobToken(t *testing.T, h Harness) {
 		caller.Credential = identity.CredentialJobToken
 		caller.JobID = "job-1"
 
-		_, err := h.Checker.CheckRead(t.Context(), outputshare.ReadRequest{
+		_, err := h.Checker.CheckRead(t.Context(), &outputshare.ReadRequest{
 			Caller: caller, Producer: unit, Attachment: outputshare.AttachmentRef{
 				Attachment: "", Profile: "", Block: "", Revision: 0,
-			}, Latest: id, Secrets: false,
+			}, Latest: id, Secrets: false, Loaded: nil, Single: false,
 		})
 		wantDenied(t, err, outputshare.CheckCaller, identity.ErrDenied)
 	})

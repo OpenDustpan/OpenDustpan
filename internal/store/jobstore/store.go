@@ -404,8 +404,9 @@ func (s *Store) CancelDamaged(
 	return stored, nil
 }
 
-// cancelRow sets the row r to canceled at the version after its own, updates
-// it in the transaction tx and appends the audit entries e.
+// cancelRow ends the damaged row r as failed at the version after its own, updates
+// it in the transaction tx and appends the audit entries e. The state is not
+// canceled: nobody can read the steps of the row, so a change can have begun.
 func cancelRow(ctx context.Context, tx Tx, r *Row, e []audit.Entry) error {
 	now, err := tx.Now(ctx)
 	if err != nil {
@@ -413,7 +414,7 @@ func cancelRow(ctx context.Context, tx Tx, r *Row, e []audit.Entry) error {
 	}
 
 	prev := r.Version
-	r.State, r.Wait, r.Version = job.StateCanceled, job.WaitNone, prev+1
+	r.State, r.Wait, r.Version = job.StateFailed, job.WaitNone, prev+1
 	r.UpdatedMs, r.StateChangedMs = now.UnixMilli(), now.UnixMilli()
 
 	changed, err := tx.UpdateJob(ctx, *r, prev)
@@ -676,6 +677,18 @@ type createRequest struct {
 	entries  []audit.Entry
 }
 
+// unitReadError keeps the refusal of an ordinary job start. A delivery can
+// distinguish a failed read from a missing unit without the driver error.
+type unitReadError struct{}
+
+func (unitReadError) Error() string {
+	return "the unit of the job could not be checked: " + job.ErrInvalid.Error() + ": " + job.ErrUnitOutsideFence.Error()
+}
+
+func (unitReadError) Unwrap() []error { return []error{job.ErrInvalid, job.ErrUnitOutsideFence} }
+
+func (unitReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
+
 // checkUnitNamespace returns job.ErrInvalid and job.ErrUnitOutsideFence unless the unit ID of j names a
 // live unit of the namespace ns. An unknown unit ID and a failed read refuse
 // the job (fail closed).
@@ -689,8 +702,7 @@ func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Nam
 		// Fail closed: a failed read is a refusal, so that the service writes
 		// its denial entry. The text is fixed: it holds no driver text, so that
 		// no caller can read the cause of the failure from the error.
-		return fmt.Errorf("the unit of the job could not be checked: %w: %w",
-			job.ErrInvalid, job.ErrUnitOutsideFence)
+		return unitReadError{}
 	}
 
 	if !found || unitNS != ns {
@@ -918,19 +930,37 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 		return first, true, nil
 	}
 
-	same, err := sameSpec(&first.Spec, &j.Spec)
+	same, err := sameRequest(&first, j)
 	if err != nil {
 		return noJob(), false, err
 	}
 
-	// The request hash covers what the spec does not hold: the reason, and
-	// the pool and location as the caller named them. A job that has a hash
-	// and a retry with another one are two requests under one key.
-	if !same || first.RequestHash != j.RequestHash {
+	if !same {
 		return noJob(), false, job.ErrKeyConflict
 	}
 
 	return first, true, nil
+}
+
+// sameRequest reports whether a and b come from one request. The request hash
+// covers what the spec does not hold: the reason, and the pool and location as
+// the caller named them. A job that has a hash and a retry with another one are
+// two requests under one key. Two jobs with the same hash can have other steps
+// and another evidence of them, because the source of the execution settings can
+// change between two starts at the same time.
+func sameRequest(a, b *job.Job) (bool, error) {
+	if a.RequestHash != b.RequestHash {
+		return false, nil
+	}
+
+	x, y := a.Spec, b.Spec
+
+	if a.RequestHash != "" {
+		x, y = x.WithExecution(job.Execution{}), y.WithExecution(job.Execution{})
+		x.Steps, y.Steps = nil, nil
+	}
+
+	return sameSpec(&x, &y)
 }
 
 // expiredKey is the expired job that holds a key and the unit of the new
@@ -1194,33 +1224,41 @@ func rowOf(j *job.Job) (Row, error) {
 // names another namespace or another unit than the row.
 func jobOf(r *Row) (job.Job, error) {
 	j := job.Job{
-		ID:             r.ID,
-		NamespaceID:    r.NamespaceID,
-		Spec:           emptySpec(),
-		State:          r.State,
-		Wait:           r.Wait,
-		WaitsFor:       "",
-		Reason:         "",
-		Phases:         nil,
-		Current:        r.Phase,
-		StartedBy:      "",
-		Source:         "",
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: r.Key,
-		RequestHash:    "",
-		Version:        r.Version,
-		CreatedAt:      time.UnixMilli(r.CreatedMs).UTC(),
-		UpdatedAt:      time.UnixMilli(r.UpdatedMs).UTC(),
-		StateChangedAt: time.UnixMilli(r.StateChangedMs).UTC(),
-		StartedByID:    "",
+		ID:               r.ID,
+		NamespaceID:      r.NamespaceID,
+		Spec:             emptySpec(),
+		State:            r.State,
+		Wait:             r.Wait,
+		WaitsFor:         "",
+		Reason:           "",
+		Phases:           nil,
+		Current:          r.Phase,
+		StartedBy:        "",
+		Source:           "",
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   r.Key,
+		RequestHash:      "",
+		Version:          r.Version,
+		CreatedAt:        time.UnixMilli(r.CreatedMs).UTC(),
+		UpdatedAt:        time.UnixMilli(r.UpdatedMs).UTC(),
+		StateChangedAt:   time.UnixMilli(r.StateChangedMs).UTC(),
+		StartedByID:      "",
+		Restored:         nil,
+	}
+
+	// A backup left out the body of this job. The reason says so, and the row
+	// is a damaged row in every other way.
+	if r.Body == backup.LeftOutJobBody {
+		return job.Job{}, fmt.Errorf("%w: %w: job %s", ErrDamaged, errBodyLeftOut, r.ID)
 	}
 
 	if err := decodeBody(r.Body, &j); err != nil {
@@ -1280,10 +1318,26 @@ func clonePhases(in []job.Phase) []job.Phase {
 
 	for i := range out {
 		out[i].Steps = slices.Clone(out[i].Steps)
+		out[i].ProxyLogs = cloneProxyLogs(out[i].ProxyLogs)
 		out[i].Gates = job.CloneGates(out[i].Gates)
 		out[i].Approvals = slices.Clone(out[i].Approvals)
 		for k := range out[i].Approvals {
 			out[i].Approvals[k] = out[i].Approvals[k].Clone()
+		}
+	}
+
+	return out
+}
+
+// cloneProxyLogs copies the log versions too, because the end of a phase
+// changes them. No write changes an end mark in place.
+func cloneProxyLogs(in []job.ProxyLog) []job.ProxyLog {
+	out := slices.Clone(in)
+
+	for i := range out {
+		if out[i].Log != nil {
+			log := *out[i].Log
+			out[i].Log = &log
 		}
 	}
 
@@ -1317,27 +1371,29 @@ func noJob() job.Job {
 		Spec:        emptySpec(),
 		State:       "",
 		Wait:        "", WaitsFor: "",
-		Reason:         "",
-		Phases:         nil,
-		Current:        0,
-		StartedBy:      "",
-		Source:         "",
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		Reason:           "",
+		Phases:           nil,
+		Current:          0,
+		StartedBy:        "",
+		Source:           "",
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
+		Restored:         nil,
 	}
 }
 
@@ -1353,9 +1409,23 @@ func Decode(r *Row) (job.Job, error) {
 // CheckBackupRow is the one check of a job row of a backup. The restore calls
 // it on each staged row, and backup check calls it on each row of the backup
 // tables, so the two never disagree. It returns nil for a row that jobOf
-// reads, and a *backup.DamagedJobError with the job ID, the unit ID and the
-// reason for a row that it does not read.
+// reads, and for the row of an ended job whose body the backup left out: such
+// a job holds no unit and runs nothing. A job that did not end is refused
+// without its body, and so is a row whose job ID or unit ID is not valid. It
+// returns a *backup.DamagedJobError with the job ID, the unit ID and the reason
+// for a row that it does not read.
 func CheckBackupRow(r *Row) error {
+	if r.Body == backup.LeftOutJobBody && r.State.Terminal() {
+		// No body goes through the checks of jobOf here, so this branch checks
+		// the IDs itself: the server shows them and writes them to the audit log.
+		// An empty unit ID is allowed, as in a body.
+		if !job.ValidID(r.ID) || (r.UnitID != "" && !ident.ValidSlug(r.UnitID, maxUnitIDLength)) {
+			return backup.NewDamagedJobError(string(r.ID), r.UnitID, backup.ReasonLeftOutRowID)
+		}
+
+		return nil
+	}
+
 	if _, err := jobOf(r); err != nil {
 		return backup.NewDamagedJobError(string(r.ID), r.UnitID, DamageReason(err))
 	}

@@ -62,6 +62,9 @@ func (enforcedGates) Enforced(context.Context, identity.Object) ([]job.EnforcedG
 	return make([]job.EnforcedGate, 1), nil
 }
 
+// MissingParts implements job.GateGuard.
+func (enforcedGates) MissingParts() error { return nil }
+
 // noGates is a job.GateGuard with no gate.
 type noGates struct{}
 
@@ -69,6 +72,9 @@ type noGates struct{}
 func (noGates) Enforced(context.Context, identity.Object) ([]job.EnforcedGate, error) {
 	return nil, nil
 }
+
+// MissingParts implements job.GateGuard.
+func (noGates) MissingParts() error { return nil }
 
 // TestPollGoesOnAfterAFailedWrite proves that a claim that the server cannot
 // write does not end the poll: the poll tries the next operation, gives both

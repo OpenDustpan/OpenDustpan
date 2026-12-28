@@ -265,7 +265,7 @@ recent sign-in. The body is:
 An access token can read a rule:
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/approval-rules/platform-review"
 ```
 
@@ -336,8 +336,8 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -d '{"count":2,"approvers":{"groups":["platform"]}}' \
   "$SCOPE/approval-default"
 
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"
-curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/approval-rules"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -i -H @- "$SCOPE/approval-default"
 ```
 
 A `DELETE` of `$SCOPE/approval-default` resets the scope to no default. It answers
@@ -409,15 +409,16 @@ The rules:
   administrator can add the grant after they check the grant list:
 
   ```sh
-  curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+  printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
     "https://dustpan.example/api/server/namespaces/acme/grants"
   ```
 
   If the person holds `job:approve` but not `job:cancel`, the answer is 403 with
   the code `access.denied` and it names `job:cancel`.
 
-When the last approval arrives, the job goes to `queued`, and the server dispatches
-the apply phase when no freeze, lock or other change holds the unit. If the state of
+When the last approval or confirmation arrives, the job goes to `queued`, and the server dispatches
+the apply phase at once when no freeze, lock or other change holds the unit. If one of
+them holds the unit, the server tries again each minute. If the state of
 the unit changed after the plan, the dispatch refuses the approvals, and the job plans
 again.
 
@@ -428,7 +429,7 @@ the defaults, the job stays `queued` with the wait reason `approval-defaults`, a
 audit log gets a denied entry for each check. Read the job to see the wait reason:
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/jobs/$JOB_ID"
 ```
 
@@ -483,11 +484,11 @@ the value and its source with `GET /api/dustpan/v1/settings`. The entry
 The `ETag` already has its quotes, so send it as it is:
 
 ```sh
-ETAG=$(curl -sI -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/settings" \
+ETAG=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sI -H @- "$SERVER/api/dustpan/v1/settings" \
   | tr -d '\r' | awk 'tolower($1) == "etag:" {print $2}')
 
-curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
+  -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H "If-Match: $ETAG" \
   -H "Idempotency-Key: $(uuidgen)" \
@@ -572,8 +573,9 @@ account uses the same name. The audit entry of a successful step records `auth` 
 refuses all steps on these routes.
 
 The composed plan and apply path is not available yet. The server starts plan
-jobs only. It refuses runner apply and destroy starts, rather than omit a plan,
-approval, limit or gate check.
+jobs only. It refuses the start of an apply and of a destroy with 422 and the
+code `job.no-source`, because it cannot give the code of the job to a runner and
+cannot check the claim on the resources yet.
 
 ## Roles and actions
 

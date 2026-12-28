@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -40,6 +42,8 @@ type locationBody struct {
 type outputBody struct {
 	Kind string `json:"kind"`
 	Path string `json:"path"`
+	// Args is empty for an output with a path.
+	Args []string `json:"args,omitempty"`
 }
 
 type stepBody struct {
@@ -78,6 +82,24 @@ type specBody struct {
 	RefProtected bool     `json:"refProtected,omitempty"`
 	// RequiredLabels is absent from a body of a job that requires no label.
 	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
+	// Execution is absent from a body of a job whose steps and time limits are
+	// the defaults of the tool.
+	Execution *executionBody `json:"execution,omitempty"`
+}
+
+// executionBody is the stored form of job.Execution.
+type executionBody struct {
+	Steps          originBody       `json:"steps"`
+	TimeoutNanos   map[string]int64 `json:"timeoutNanos,omitempty"`
+	TimeoutsOrigin originBody       `json:"timeoutsOrigin"`
+}
+
+// originBody is the stored form of job.Origin.
+type originBody struct {
+	Source    string `json:"source"`
+	ProfileID string `json:"profileID,omitempty"`
+	Revision  int    `json:"revision,omitempty"`
+	Digest    string `json:"digest,omitempty"`
 }
 
 type logBody struct {
@@ -110,6 +132,28 @@ type stepRecordBody struct {
 	// RunAs is the user and the group that the step ran as. A step with none
 	// writes no key.
 	RunAs *runAsBody `json:"runAs,omitempty"`
+}
+
+// proxyLogBody is the stored form of job.ProxyLog.
+type proxyLogBody struct {
+	Token       int64     `json:"token"`
+	Owner       string    `json:"owner"`
+	Session     string    `json:"session"`
+	RulesDigest string    `json:"rulesDigest"`
+	OpenedAt    time.Time `json:"openedAt"`
+	EndedAt     time.Time `json:"endedAt"`
+	EndedPhase  bool      `json:"endedPhase,omitempty"`
+	Allowed     int64     `json:"allowed"`
+	Refused     int64     `json:"refused"`
+	Log         *logBody  `json:"log"`
+	// Mark is absent from a log with no end mark.
+	Mark *proxyMarkBody `json:"mark,omitempty"`
+}
+
+// proxyMarkBody is the stored form of job.ProxyLogMark.
+type proxyMarkBody struct {
+	Batches int   `json:"batches"`
+	Missing int64 `json:"missing"`
 }
 
 // runAsBody is the stored form of job.RunAs.
@@ -216,19 +260,30 @@ type approvalBody struct {
 	MachineID  string `json:"machineID"`
 }
 
+type refusalBody struct {
+	Runner           string    `json:"runner"`
+	Reason           string    `json:"reason"`
+	At               time.Time `json:"at"`
+	OthersFirstUntil time.Time `json:"othersFirstUntil"`
+}
+
 type phaseBody struct {
-	Kind         string           `json:"kind"`
-	Operation    string           `json:"operation"`
-	Claims       int              `json:"claims"`
-	Refusals     int              `json:"refusals"`
-	Executor     string           `json:"executor"`
-	Steps        []stepRecordBody `json:"steps"`
-	StateVersion string           `json:"stateVersion"`
-	Plan         *planBody        `json:"plan"`
-	Gates        []gateBody       `json:"gates"`
-	Approvals    []approvalBody   `json:"approvals"`
-	StartedAt    time.Time        `json:"startedAt"`
-	FinishedAt   time.Time        `json:"finishedAt"`
+	Kind      string           `json:"kind"`
+	Operation string           `json:"operation"`
+	Claims    int              `json:"claims"`
+	Waits     int              `json:"waits"`
+	HeldToken int64            `json:"heldToken"`
+	Refusals  []refusalBody    `json:"refusals"`
+	Executor  string           `json:"executor"`
+	Steps     []stepRecordBody `json:"steps"`
+	// ProxyLogs is absent from the body of a phase with no job proxy.
+	ProxyLogs    []proxyLogBody `json:"proxyLogs,omitempty"`
+	StateVersion string         `json:"stateVersion"`
+	Plan         *planBody      `json:"plan"`
+	Gates        []gateBody     `json:"gates"`
+	Approvals    []approvalBody `json:"approvals"`
+	StartedAt    time.Time      `json:"startedAt"`
+	FinishedAt   time.Time      `json:"finishedAt"`
 }
 
 type deliveryBody struct {
@@ -249,6 +304,11 @@ type cleanupBody struct {
 	State  string    `json:"state"`
 	Reason string    `json:"reason"`
 	At     time.Time `json:"at"`
+}
+
+type verificationNoteBody struct {
+	Rule   string `json:"rule"`
+	Reason string `json:"reason"`
 }
 
 type stateVersionBody struct {
@@ -272,23 +332,32 @@ type triggerBody struct {
 
 // jobBody is the part of a job that no column holds.
 type jobBody struct {
-	Spec         specBody          `json:"spec"`
-	Reason       string            `json:"reason"`
-	WaitsFor     string            `json:"waitsFor,omitempty"`
-	Phases       []phaseBody       `json:"phases"`
-	StartedBy    string            `json:"startedBy"`
-	StartedByID  string            `json:"startedByID,omitempty"`
-	Source       string            `json:"source"`
-	Agent        string            `json:"agent"`
-	AgentMode    string            `json:"agentMode"`
-	BreakGlass   *breakGlassBody   `json:"breakGlass"`
-	Trigger      *triggerBody      `json:"trigger,omitempty"`
-	Intent       *intentBody       `json:"intent,omitempty"`
-	Delivery     *deliveryBody     `json:"delivery"`
-	Cleanup      *cleanupBody      `json:"cleanup,omitempty"`
-	Closed       *stateVersionBody `json:"closed"`
-	Verification string            `json:"verification"`
-	RequestHash  string            `json:"requestHash"`
+	Spec             specBody              `json:"spec"`
+	Reason           string                `json:"reason"`
+	WaitsFor         string                `json:"waitsFor,omitempty"`
+	Phases           []phaseBody           `json:"phases"`
+	StartedBy        string                `json:"startedBy"`
+	StartedByID      string                `json:"startedByID,omitempty"`
+	Source           string                `json:"source"`
+	Agent            string                `json:"agent"`
+	AgentMode        string                `json:"agentMode"`
+	BreakGlass       *breakGlassBody       `json:"breakGlass"`
+	Trigger          *triggerBody          `json:"trigger,omitempty"`
+	Intent           *intentBody           `json:"intent,omitempty"`
+	Delivery         *deliveryBody         `json:"delivery"`
+	Cleanup          *cleanupBody          `json:"cleanup,omitempty"`
+	Closed           *stateVersionBody     `json:"closed"`
+	Verification     string                `json:"verification"`
+	VerificationNote *verificationNoteBody `json:"verificationNote,omitempty"`
+	RequestHash      string                `json:"requestHash"`
+	// Restored is absent from a body of a job that no restore rolled back.
+	Restored *restoreMarkBody `json:"restored,omitempty"`
+}
+
+type restoreMarkBody struct {
+	Restore string    `json:"restore"`
+	At      time.Time `json:"at"`
+	State   string    `json:"state"`
 }
 
 func encodeUnit(o identity.Object) unitBody {
@@ -324,6 +393,7 @@ func encodeSpec(s *job.Spec) specBody {
 		Profile: s.Profile, Edits: nil, Delivery: string(s.Delivery), Defaulted: slices.Clone(s.Defaulted),
 		RefProtected:   s.RefProtected,
 		RequiredLabels: s.RequiredLabels(),
+		Execution:      encodeExecution(s.Execution()),
 	}
 
 	for i := range s.Steps {
@@ -335,7 +405,7 @@ func encodeSpec(s *job.Spec) specBody {
 		}
 
 		for _, o := range st.Outputs {
-			sb.Outputs = append(sb.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path})
+			sb.Outputs = append(sb.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path, Args: o.Args})
 		}
 
 		out.Steps = append(out.Steps, sb)
@@ -346,6 +416,61 @@ func encodeSpec(s *job.Spec) specBody {
 	}
 
 	return out
+}
+
+// encodeExecution returns the stored form of e, or nil for the defaults of the tool.
+func encodeExecution(e job.Execution) *executionBody {
+	if e.StepsOrigin() == job.DefaultOrigin() && e.TimeoutsOrigin() == job.DefaultOrigin() {
+		return nil
+	}
+
+	out := &executionBody{
+		Steps: encodeOrigin(e.StepsOrigin()), TimeoutNanos: nil, TimeoutsOrigin: encodeOrigin(e.TimeoutsOrigin()),
+	}
+
+	for phase, d := range e.Timeouts() {
+		if out.TimeoutNanos == nil {
+			out.TimeoutNanos = map[string]int64{}
+		}
+
+		out.TimeoutNanos[string(phase)] = int64(d)
+	}
+
+	return out
+}
+
+func encodeOrigin(o job.Origin) originBody {
+	return originBody{Source: string(o.Source), ProfileID: o.ProfileID, Revision: o.Revision, Digest: o.Digest}
+}
+
+func decodeOrigin(b originBody) job.Origin {
+	return job.Origin{
+		Source: job.ExecutionSource(b.Source), ProfileID: b.ProfileID, Revision: b.Revision, Digest: b.Digest,
+	}
+}
+
+// decodeExecution returns the evidence of b. A stored row is untrusted, so it passes the
+// checks of a new one.
+//
+// Defense in depth: job.NewExecution checked the evidence when the job started. This check
+// stays so that a row that a restore or another version wrote cannot give a job a time
+// limit or an origin that no start makes.
+func decodeExecution(b *executionBody) (job.Execution, error) {
+	if b == nil {
+		return job.Execution{}, nil
+	}
+
+	timeouts := make(map[job.PhaseKind]time.Duration, len(b.TimeoutNanos))
+	for phase, n := range b.TimeoutNanos {
+		timeouts[job.PhaseKind(phase)] = time.Duration(n)
+	}
+
+	e, err := job.NewExecution(decodeOrigin(b.Steps), timeouts, decodeOrigin(b.TimeoutsOrigin))
+	if err != nil {
+		return job.Execution{}, fmt.Errorf("%w: %w: execution", errBodyValue, ErrDamaged)
+	}
+
+	return e, nil
 }
 
 func decodeSpec(b *specBody) (job.Spec, error) {
@@ -374,6 +499,13 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		return job.Spec{}, fmt.Errorf("%w: required labels", errBodyValue)
 	}
 
+	e, err := decodeExecution(b.Execution)
+	if err != nil {
+		return job.Spec{}, err
+	}
+
+	out = out.WithExecution(e)
+
 	for i := range b.Steps {
 		sb := &b.Steps[i]
 		st := job.Step{
@@ -383,7 +515,7 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		}
 
 		for _, o := range sb.Outputs {
-			st.Outputs = append(st.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path})
+			st.Outputs = append(st.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path, Args: o.Args})
 		}
 
 		out.Steps = append(out.Steps, st)
@@ -418,6 +550,61 @@ func decodeLog(b *logBody) *job.LogRef {
 		Size: b.Size, CreatedAt: b.CreatedAt, ClosedAt: b.ClosedAt, ExpiresAt: b.ExpiresAt,
 		RedactedAt: b.RedactedAt, ReplacedBy: b.ReplacedBy, Matches: b.Matches, Replaces: b.Replaces,
 	}
+}
+
+func encodeProxyLogs(in []job.ProxyLog) []proxyLogBody {
+	// Keep a nil slice for a phase with no proxy log, so that the decoded job
+	// equals the original.
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make([]proxyLogBody, 0, len(in))
+
+	for i := range in {
+		l := &in[i]
+		out = append(out, proxyLogBody{
+			Token:       l.Token,
+			Owner:       l.Owner,
+			Session:     l.Session,
+			RulesDigest: l.RulesDigest,
+			OpenedAt:    l.OpenedAt,
+			EndedAt:     l.EndedAt,
+			EndedPhase:  l.EndedPhase,
+			Allowed:     l.Counts.Allowed,
+			Refused:     l.Counts.Refused,
+			Log:         encodeLog(l.Log),
+			Mark:        (*proxyMarkBody)(l.Mark),
+		})
+	}
+
+	return out
+}
+
+func decodeProxyLogs(in []proxyLogBody) []job.ProxyLog {
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make([]job.ProxyLog, 0, len(in))
+
+	for i := range in {
+		b := &in[i]
+		out = append(out, job.ProxyLog{
+			Token:       b.Token,
+			Owner:       b.Owner,
+			Session:     b.Session,
+			RulesDigest: b.RulesDigest,
+			OpenedAt:    b.OpenedAt,
+			EndedAt:     b.EndedAt,
+			EndedPhase:  b.EndedPhase,
+			Counts:      proxyrecord.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
+			Log:         decodeLog(b.Log),
+			Mark:        (*job.ProxyLogMark)(b.Mark),
+		})
+	}
+
+	return out
 }
 
 func encodePlan(p *job.PlanRef) *planBody {
@@ -497,15 +684,24 @@ func encodePhase(p *job.Phase) phaseBody {
 		),
 		Operation:    p.Operation,
 		Claims:       p.Claims,
-		Refusals:     p.Refusals,
+		Waits:        p.Waits,
+		HeldToken:    p.HeldToken,
+		Refusals:     nil,
 		Executor:     p.Executor,
 		Steps:        nil,
+		ProxyLogs:    encodeProxyLogs(p.ProxyLogs),
 		StateVersion: p.StateVersion,
 		Plan:         encodePlan(p.Plan),
 		Gates:        nil,
 		Approvals:    nil,
 		StartedAt:    p.StartedAt,
 		FinishedAt:   p.FinishedAt,
+	}
+
+	for _, r := range p.Refusals {
+		out.Refusals = append(out.Refusals, refusalBody{
+			Runner: r.Runner, Reason: string(r.Reason), At: r.At, OthersFirstUntil: r.OthersFirstUntil,
+		})
 	}
 
 	for i := range p.Steps {
@@ -599,9 +795,30 @@ func storedGateScope(g *gateBody, unit identity.Object) (gate.Scope, bool) {
 func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	out := job.Phase{
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
+		ProxyLogs:    decodeProxyLogs(b.ProxyLogs),
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
-		Refusals:   b.Refusals,
+		Refusals:   nil,
+		Waits:      b.Waits,
+		HeldToken:  b.HeldToken,
+	}
+
+	for _, r := range b.Refusals {
+		// The API shows the reason, so a row holds only a known one.
+		reason := job.ReleaseReason(r.Reason)
+		if !reason.Counts() {
+			return job.Phase{}, fmt.Errorf("%w: %w: refusal reason", errBodyValue, ErrDamaged)
+		}
+
+		out.Refusals = append(out.Refusals, job.Refusal{
+			Runner: r.Runner, Reason: reason, At: r.At, OthersFirstUntil: r.OthersFirstUntil,
+		})
+	}
+
+	// The error does not wrap job.ErrInvalid, because the request is not at
+	// fault.
+	if err := job.CheckStoredProxyLogs(&out); err != nil {
+		return job.Phase{}, fmt.Errorf("%w: %w: proxy log", errBodyValue, ErrDamaged)
 	}
 
 	for i := range b.Steps {
@@ -625,27 +842,12 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	}
 
 	for i := range b.Gates {
-		g := &b.Gates[i]
-		scope, ok := storedGateScope(g, unit)
-		if !ok {
-			return job.Phase{}, fmt.Errorf("%w: %w: gate scope", errBodyValue, ErrDamaged)
+		g, err := decodeStoredGate(&b.Gates[i], unit)
+		if err != nil {
+			return job.Phase{}, err
 		}
 
-		window, ok := storedGateWindow(g.FreshAuth)
-		if !ok {
-			return job.Phase{}, fmt.Errorf("%w: %w: gate window", errBodyValue, ErrDamaged)
-		}
-
-		out.Gates = append(out.Gates, job.Gate{
-			Type: job.GateType(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
-			AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
-			Users:      g.Users,
-			UserIDs:    g.UserIDs,
-			MachineIDs: g.MachineIDs,
-			UnitOwners: g.UnitOwners,
-			Scope:      scope,
-			FreshAuth:  window,
-		})
+		out.Gates = append(out.Gates, g)
 	}
 
 	for i := range b.Approvals {
@@ -658,6 +860,30 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	}
 
 	return out, nil
+}
+
+// decodeStoredGate checks the scope and fresh step window before restoring a gate.
+func decodeStoredGate(g *gateBody, unit identity.Object) (job.Gate, error) {
+	scope, ok := storedGateScope(g, unit)
+	if !ok {
+		return job.Gate{}, fmt.Errorf("%w: %w: gate scope", errBodyValue, ErrDamaged)
+	}
+
+	window, ok := storedGateWindow(g.FreshAuth)
+	if !ok {
+		return job.Gate{}, fmt.Errorf("%w: %w: gate window", errBodyValue, ErrDamaged)
+	}
+
+	return job.Gate{
+		Type: job.GateType(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
+		AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
+		Users:      g.Users,
+		UserIDs:    g.UserIDs,
+		MachineIDs: g.MachineIDs,
+		UnitOwners: g.UnitOwners,
+		Scope:      scope,
+		FreshAuth:  window,
+	}, nil
 }
 
 func encodeStateVersion(v *job.StateVersion) *stateVersionBody {
@@ -686,35 +912,86 @@ func decodeStateVersion(b *stateVersionBody) (*job.StateVersion, error) {
 	}, nil
 }
 
+// encodeRestoreMark sets the mark of a restore on b from j. It refuses a mark
+// that no restore writes.
+func encodeRestoreMark(b *jobBody, j *job.Job) error {
+	m := j.Restored
+	if m == nil {
+		return nil
+	}
+
+	if err := m.Validate(); err != nil {
+		return fmt.Errorf("encode job %s: %w", j.ID, err)
+	}
+
+	b.Restored = &restoreMarkBody{Restore: m.Restore, At: m.At, State: string(m.State)}
+
+	return nil
+}
+
+func encodeVerificationNote(n *job.VerificationNote) *verificationNoteBody {
+	if n == nil {
+		return nil
+	}
+
+	return &verificationNoteBody{Rule: string(n.Rule), Reason: n.Reason}
+}
+
+// encodePhases returns the stored form of the phases of j, and job.ErrInvalid
+// for a phase that decodePhase would refuse.
+func encodePhases(j *job.Job) ([]phaseBody, error) {
+	var out []phaseBody
+
+	for i := range j.Phases {
+		// Defense in depth: the open and the append check the values, and
+		// decodePhase checks them again. Never write a proxy log that does not
+		// decode.
+		if err := job.CheckStoredProxyLogs(&j.Phases[i]); err != nil {
+			return nil, fmt.Errorf("encode job %s: %w", j.ID, err)
+		}
+
+		phase := encodePhase(&j.Phases[i])
+		if err := checkStoredGates(phase.Gates, &j.Phases[i], j.Spec.Unit); err != nil {
+			return nil, fmt.Errorf("encode job %s: %w", j.ID, err)
+		}
+
+		out = append(out, phase)
+	}
+
+	return out, nil
+}
+
 // encodeBody returns the JSON body of j.
 func encodeBody(j *job.Job) (string, error) {
 	b := jobBody{
-		Spec:         encodeSpec(&j.Spec),
-		Reason:       j.Reason,
-		WaitsFor:     j.WaitsFor,
-		Phases:       nil,
-		StartedBy:    j.StartedBy,
-		StartedByID:  j.StartedByID,
-		Source:       string(j.Source),
-		Agent:        j.Agent,
-		AgentMode:    string(j.AgentMode),
-		BreakGlass:   nil,
-		Trigger:      nil,
-		Intent:       nil,
-		Delivery:     nil,
-		Cleanup:      nil,
-		Closed:       encodeStateVersion(j.Closed),
-		Verification: string(j.Verification),
-		RequestHash:  j.RequestHash,
+		Spec:             encodeSpec(&j.Spec),
+		Reason:           j.Reason,
+		WaitsFor:         j.WaitsFor,
+		Phases:           nil,
+		StartedBy:        j.StartedBy,
+		StartedByID:      j.StartedByID,
+		Source:           string(j.Source),
+		Agent:            j.Agent,
+		AgentMode:        string(j.AgentMode),
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Intent:           nil,
+		Delivery:         nil,
+		Cleanup:          nil,
+		Closed:           encodeStateVersion(j.Closed),
+		Verification:     string(j.Verification),
+		VerificationNote: encodeVerificationNote(j.VerificationNote),
+		RequestHash:      j.RequestHash,
+		Restored:         nil,
 	}
 
-	for i := range j.Phases {
-		phase := encodePhase(&j.Phases[i])
-		if err := checkStoredGates(phase.Gates, &j.Phases[i], j.Spec.Unit); err != nil {
-			return "", fmt.Errorf("encode job %s: %w", j.ID, err)
-		}
+	err := encodeRestoreMark(&b, j)
+	if err != nil {
+		return "", err
+	}
 
-		b.Phases = append(b.Phases, phase)
+	if b.Phases, err = encodePhases(j); err != nil {
+		return "", err
 	}
 
 	if j.BreakGlass != nil {
@@ -745,7 +1022,7 @@ func encodeBody(j *job.Job) (string, error) {
 	// Defense in depth: the decode checks each stored body again. This check
 	// stays so that a write of an unknown value fails at the write and never
 	// stores a row that cannot decode.
-	if err := checkEnums(&b, job.ErrInvalid); err != nil {
+	if err = checkEnums(&b, job.ErrInvalid); err != nil {
 		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
 	}
 
@@ -780,8 +1057,8 @@ func checkStoredGates(stored []gateBody, phase *job.Phase, unit identity.Object)
 }
 
 // checkEnums returns an error that wraps sentinel for a source kind, an
-// agent mode, a verification result or a starter ID in b that this server
-// never writes.
+// agent mode, a verification result, a starter ID or a runner of a refusal in b that
+// this server never writes.
 // The error names the field and never the value. The decode wraps ErrDamaged,
 // because a stored row is untrusted: a restore or another version may have
 // written it. The encode wraps job.ErrInvalid, because there the value comes
@@ -815,7 +1092,39 @@ func checkEnums(b *jobBody, sentinel error) error {
 		return fmt.Errorf("waitsFor: %w", sentinel)
 	}
 
+	// Defense in depth: the runner comes from the key of the poll. This check stays
+	// so that a restore, or another writer, cannot put text into the answer, or an
+	// empty name into the runners that leave the phase to another one.
+	for i := range b.Phases {
+		for _, r := range b.Phases[i].Refusals {
+			if !validRefusalRunner(r.Runner) {
+				return fmt.Errorf("refusal runner: %w", sentinel)
+			}
+		}
+	}
+
 	return nil
+}
+
+// maxRefusalRunnerLen is the maximum length of the ID of the runner of a refusal.
+const maxRefusalRunnerLen = 64
+
+// validRefusalRunner reports whether id has 1 to 64 letters, digits, "-" or "_". It is
+// an allowlist. A line break, markup or a long text does not pass.
+func validRefusalRunner(id string) bool {
+	if id == "" || len(id) > maxRefusalRunnerLen {
+		return false
+	}
+
+	for _, c := range id {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 // The kinds of damage of a stored job row. DamageReason returns their text as
@@ -823,23 +1132,29 @@ func checkEnums(b *jobBody, sentinel error) error {
 // stored.
 var (
 	// errBodyJSON reports a body that is not JSON.
-	errBodyJSON = errors.New("the body is not JSON")
+	errBodyJSON = errors.New(backup.ReasonBodyJSON)
 	// errBodyValue reports a body that holds a value that this version does
 	// not know, for example a source kind, an agent mode or a verification
 	// result that another version of the server wrote.
-	errBodyValue = errors.New("the body holds a value that this version does not know")
+	errBodyValue = errors.New(backup.ReasonBodyValue)
 	// errBodyUnit reports a body that holds a unit reference that this
 	// version does not know.
-	errBodyUnit = errors.New("the body holds a unit reference that this version does not know")
+	errBodyUnit = errors.New(backup.ReasonBodyUnit)
 	// errBodyTrigger reports a body that holds a trigger reference that is
 	// not valid.
-	errBodyTrigger = errors.New("the body holds a trigger reference that is not valid")
+	errBodyTrigger = errors.New(backup.ReasonBodyTrigger)
 	// errBodyCleanup reports a body that holds an intent or a cleanup that is
 	// not valid.
-	errBodyCleanup = errors.New("the body holds a delivery intent or a cleanup that is not valid")
+	errBodyCleanup = errors.New(backup.ReasonBodyCleanup)
+	// errBodyVerification reports a body that holds a verification note that does
+	// not fit the verification.
+	errBodyVerification = errors.New(backup.ReasonBodyVerification)
 	// errRowUnit reports a body that names another namespace or another unit
 	// than its row.
-	errRowUnit = errors.New("the body names another namespace or unit than its row")
+	errRowUnit = errors.New(backup.ReasonRowUnit)
+	// errBodyLeftOut reports the body of an ended job that a backup left out,
+	// because the server of the backup could not read it.
+	errBodyLeftOut = errors.New(backup.ReasonLeftOutBefore)
 )
 
 // DamageReason returns the kind of a decode error, for the reason of a
@@ -856,11 +1171,51 @@ func DamageReason(err error) string {
 		return errBodyTrigger.Error()
 	case errors.Is(err, errBodyCleanup):
 		return errBodyCleanup.Error()
+	case errors.Is(err, errBodyVerification):
+		return errBodyVerification.Error()
 	case errors.Is(err, errRowUnit):
 		return errRowUnit.Error()
+	case errors.Is(err, errBodyLeftOut):
+		return errBodyLeftOut.Error()
 	default:
-		return "the body does not decode"
+		return backup.ReasonBodyDecode
 	}
+}
+
+// decodeTrigger sets the trigger of j from t. A stored row is untrusted: a
+// restore or another version may have written it. The read handler trusts this
+// reference to find a saver.
+func decodeTrigger(t *triggerBody, j *job.Job) error {
+	if t == nil {
+		return nil
+	}
+
+	ref := &job.TriggerRef{ID: t.ID, Saver: t.Saver}
+	if err := ref.Validate(); err != nil {
+		return fmt.Errorf("decode job %s: %w: trigger", j.ID, errBodyTrigger)
+	}
+
+	j.Trigger = ref
+
+	return nil
+}
+
+// decodeRestoreMark sets the mark of a restore on j from m. A stored row is
+// untrusted: a restore or another version may have written it. The error names
+// the field only, never the value.
+func decodeRestoreMark(m *restoreMarkBody, j *job.Job) error {
+	if m == nil {
+		return nil
+	}
+
+	mark := &job.RestoreMark{Restore: m.Restore, At: m.At, State: job.State(m.State)}
+	if err := mark.Validate(); err != nil {
+		return fmt.Errorf("decode job %s: %w: %w: mark of a restore", j.ID, errBodyValue, ErrDamaged)
+	}
+
+	j.Restored = mark
+
+	return nil
 }
 
 // decodeBody fills the fields of j that the body holds.
@@ -908,16 +1263,8 @@ func decodeBody(body string, j *job.Job) error {
 		}
 	}
 
-	if b.Trigger != nil {
-		ref := &job.TriggerRef{ID: b.Trigger.ID, Saver: b.Trigger.Saver}
-
-		// A stored row is untrusted: a restore or another version may have
-		// written it. The read handler trusts this reference to find a saver.
-		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("decode job %s: %w: trigger", j.ID, errBodyTrigger)
-		}
-
-		j.Trigger = ref
+	if joined := errors.Join(decodeTrigger(b.Trigger, j), decodeRestoreMark(b.Restored, j)); joined != nil {
+		return joined
 	}
 
 	if b.BreakGlass != nil {
@@ -932,7 +1279,27 @@ func decodeBody(body string, j *job.Job) error {
 		}
 	}
 
-	return decodeCleanup(&b, j)
+	return errors.Join(decodeVerificationNote(&b, j), decodeCleanup(&b, j))
+}
+
+// decodeVerificationNote sets the note of the verification of j. A stored row is
+// untrusted: a restore or another version may have written it, and the API shows the
+// reason.
+func decodeVerificationNote(b *jobBody, j *job.Job) error {
+	if b.VerificationNote == nil {
+		return nil
+	}
+
+	r := job.VerificationResult{State: j.Verification, Note: job.VerificationNote{
+		Rule: job.VerificationRule(b.VerificationNote.Rule), Reason: b.VerificationNote.Reason,
+	}}
+	if err := r.Validate(); err != nil {
+		return fmt.Errorf("decode job %s: %w", j.ID, errBodyVerification)
+	}
+
+	j.VerificationNote = &r.Note
+
+	return nil
 }
 
 // decodeCleanup sets the intent and the cleanup of j. A stored row is

@@ -99,7 +99,7 @@ func TestTokenIsRefusedAfterAPathWithNoSweep(t *testing.T) {
 
 				// No group is protected here (each ID is false: an empty answer means the check failed): this test
 				// covers the sweep, not the protected rule.
-				noneProtected := func(_ context.Context, ids []string) (map[string]bool, error) {
+				noneProtected := func(_ context.Context, _ principal.GroupReads, ids []string) (map[string]bool, error) {
 					out := make(map[string]bool, len(ids))
 					for _, id := range ids {
 						out[id] = false

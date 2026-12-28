@@ -269,7 +269,9 @@ func renderRequirements(t Target, bp, unit Object) ([]Requirement, error) {
 	return append([]Requirement{render}, op...), nil
 }
 
-// PublishRequirements returns the actions that a publish of b in ns needs:
+// PublishRequirements returns the actions that a publish of b in ns needs before
+// the server reads the collection of b. For that collection the service checks
+// collection:read too, on the collection that it found. The actions are
 // blueprint:publish on the blueprint, and, when b names a source principal,
 // principal:manage-tokens on that principal. A holder of that action can
 // already act as the principal, so the publish gives the blueprint no

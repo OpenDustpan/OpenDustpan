@@ -94,6 +94,8 @@ func newGroupService(t *testing.T, dir gate.ApproverDirectory) (*gate.ConfigServ
 		Users:       fakeUsers{},
 		Engine:      nil,
 		LimitGroups: allowReach,
+		Managers:    callerManages{},
+		Fresh:       nil,
 		Now:         configNow,
 	})
 	if err != nil {

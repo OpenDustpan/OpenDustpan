@@ -1,6 +1,7 @@
 package run
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -45,6 +48,105 @@ func TestWriteToKeepsTheErrorOfTheFile(t *testing.T) {
 
 	if err = writeTo(io.Discard, read); !errors.Is(err, session.ErrUnavailable) || errors.Is(err, ErrPlanFile) {
 		t.Fatalf("a server with no answer: %v, want ErrUnavailable only", err)
+	}
+}
+
+// TestReadFromKeepsTheErrorOfTheFile checks that an error of the file is not an
+// error of the server, also when the server answered. So the launcher does not
+// upload the plan again, and the reason does not blame the server.
+func TestReadFromKeepsTheErrorOfTheFile(t *testing.T) {
+	t.Parallel()
+
+	refused := &session.Error{Status: 400, Code: "", RetryAfter: 0, Supported: ""}
+
+	for name, tc := range map[string]struct {
+		file io.Reader
+		want []error
+		not  error
+	}{
+		"unreadable": {iotest.ErrReader(errFull), []error{errPlanRead, errFull}, refused},
+		"short":      {strings.NewReader("pl"), []error{errPlanRead, io.ErrUnexpectedEOF}, refused},
+		"complete":   {strings.NewReader("plan"), []error{refused}, errPlanRead},
+	} {
+		err := readFrom(tc.file, 4, func(body io.Reader) error {
+			// The server refuses the body and does not say why.
+			if _, err := io.Copy(io.Discard, body); err != nil && !errors.Is(err, errPlanRead) {
+				t.Errorf("%s: the body gives %v, want errPlanRead", name, err)
+			}
+
+			return refused
+		})
+
+		for _, want := range tc.want {
+			if !errors.Is(err, want) {
+				t.Errorf("%s: readFrom = %v, want %v", name, err, want)
+			}
+		}
+
+		if errors.Is(err, tc.not) {
+			t.Errorf("%s: readFrom = %v, want no %v", name, err, tc.not)
+		}
+	}
+
+	err := readFrom(strings.NewReader("plan"), 4, func(io.Reader) error { return nil })
+	if err != nil {
+		t.Errorf("readFrom with no error = %v, want nil", err)
+	}
+}
+
+// TestReadFromKeepsTheEndOfThePhase breaks the file of an upload that also ends for
+// another reason. The launcher must see that reason: with a lost claim it reports
+// nothing more.
+func TestReadFromKeepsTheEndOfThePhase(t *testing.T) {
+	t.Parallel()
+
+	for _, end := range []error{session.ErrClaimLost, session.ErrPlanStale, context.Canceled} {
+		err := readFrom(iotest.ErrReader(errFull), 4, func(body io.Reader) error {
+			if _, err := io.Copy(io.Discard, body); err == nil {
+				t.Error("the body gives no error")
+			}
+
+			return end
+		})
+		if !errors.Is(err, end) || errors.Is(err, errPlanRead) {
+			t.Errorf("readFrom = %v, want %v only", err, end)
+		}
+	}
+}
+
+// TestTheEndOfTheJobWinsOverAPlanFileFault gives a fault of the plan file to a phase
+// that already ended for another reason. The reason of the step is that end.
+func TestTheEndOfTheJobWinsOverAPlanFileFault(t *testing.T) {
+	t.Parallel()
+
+	for want, end := range map[string]func(r *phaseRun){
+		claimLostReason: (*phaseRun).markLost,
+		canceledReason:  func(r *phaseRun) { r.set(func() { r.canceled = true }) },
+	} {
+		r := guardRun(t, newGuardTransport(), assignmentOf("job-1", "plan"))
+		end(r)
+
+		if got := r.planFailed(t.Context(), storeWork, "plan", errPlanRead); got != want {
+			t.Errorf("planFailed = %q, want %q", got, want)
+		}
+	}
+}
+
+// brokenAt is a file whose read fails.
+type brokenAt struct{}
+
+func (brokenAt) ReadAt([]byte, int64) (int, error) { return 0, errFull }
+
+// TestHashPlanFileNamesTheRead checks the error of a file that the launcher cannot
+// read, or that is shorter than its size: the reason of the step then says that the
+// launcher could not read it.
+func TestHashPlanFileNamesTheRead(t *testing.T) {
+	t.Parallel()
+
+	for name, file := range map[string]io.ReaderAt{"short": strings.NewReader("pl"), "unreadable": brokenAt{}} {
+		if sum, err := hashPlanFile(file, 4); !errors.Is(err, errPlanRead) {
+			t.Errorf("%s: hashPlanFile = %q, %v, want errPlanRead", name, sum, err)
+		}
 	}
 }
 
@@ -172,7 +274,7 @@ func TestNoStartAfterTheLastCheck(t *testing.T) {
 
 			var log launcher.Masker
 
-			res := r.execStarted(t.Context(), &step, exec.CommandContext(t.Context(), "true"), log)
+			res := r.execStarted(t.Context(), &step, exec.CommandContext(t.Context(), "true"), log, nil)
 			if res.reason != tc.want {
 				t.Fatalf("execStarted = %+v, want %q", res, tc.want)
 			}

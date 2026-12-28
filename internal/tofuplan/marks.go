@@ -162,7 +162,7 @@ func (c *classifier) unknown(marks, unknown any) *planread.Node {
 // unknown, so that a mask never hides that the plan leaves something open.
 func hide(reason plansummary.MaskReason, value, unknown any) *planread.Node {
 	if open := countTrue(unknown); open > 0 {
-		return planread.SensitiveUnknown(open)
+		return planread.MaskedUnknown(reason, open, planread.HoldsKnown(value))
 	}
 
 	return planread.Masked(reason, value)

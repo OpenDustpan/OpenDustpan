@@ -32,7 +32,7 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	err := s.run.Write(ctx, fence, func(tx Tx) error {
 		// The setting is read in the transaction of the write, so that the
 		// approval decides with the value that the write commits with.
-		req := applyRequest{change: &c, ns: fence.Namespace, by: actorOf(e), readFresh: s.readFresh}
+		req := applyRequest{change: &c, fence: fence, by: actorOf(e), readFresh: s.readFresh}
 
 		next, err := applyIn(ctx, tx, req)
 		if err != nil {
@@ -51,23 +51,23 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	return out, err
 }
 
-// applyRequest is one change of a job of the namespace ns. by is the subject
+// applyRequest is one change of a job of the namespace of fence. by is the subject
 // that caused it, or empty for the server. readFresh tells whether the
 // installation requires a fresh step.
 type applyRequest struct {
 	change    *job.Change
-	ns        namespace.Name
+	fence     namespace.Fence
 	by        string
 	readFresh freshFunc
 }
 
 // applyIn makes the change of req in the transaction tx, and returns the job
-// after it. The job must belong to the namespace of req. applyIn calls
+// after it. The job must belong to the namespace of the fence of req. applyIn calls
 // readFresh only for a change whose rules use the answer (see rulesFor).
 func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 	c := req.change
 
-	cur, err := loadJob(ctx, tx, c.Job, req.ns)
+	cur, err := loadJob(ctx, tx, c.Job, req.fence.Namespace)
 	if err != nil {
 		return job.Job{}, err
 	}
@@ -100,24 +100,7 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 
 	settle(&next, to, c, cur.Version, updated)
 
-	if err := closeLate(ctx, tx, &next, c.Event); err != nil {
-		return job.Job{}, err
-	}
-
-	if err := endOperation(ctx, tx, &cur, c); err != nil {
-		return job.Job{}, err
-	}
-
-	if err := bindClaim(ctx, tx, &cur, c); err != nil {
-		return job.Job{}, err
-	}
-
-	// The key of the cleanup holds this time, so it comes before afterChange.
-	if next.State != cur.State {
-		next.StateChangedAt = rules.now
-	}
-
-	if err := afterChange(ctx, tx, &cur, &next, c.Event); err != nil {
+	if err := effects(ctx, tx, &applied{cur: &cur, next: &next, req: req}, rules.now); err != nil {
 		return job.Job{}, err
 	}
 
@@ -127,6 +110,122 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 	}
 
 	return next, nil
+}
+
+// startsTimeout reports whether the event ev, which moved cur to next, starts the
+// timeout of the state of next. A merge starts the timeout of the state version
+// again.
+func startsTimeout(cur, next *job.Job, ev job.Event) bool {
+	return next.State != cur.State || ev == job.EventMerged
+}
+
+// applied is a change of a job from cur to next.
+type applied struct {
+	cur, next *job.Job
+	req       applyRequest
+}
+
+// effects makes the writes that belong to the change a, besides the row of
+// the job, in the transaction tx.
+func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
+	cur, next, c := a.cur, a.next, a.req.change
+
+	return moveEffects(ctx, tx, move{cur: cur, next: next, event: c.Event, end: c.End, at: now}, func() error {
+		if err := closeLate(ctx, tx, next, c.Event, now); err != nil {
+			return err
+		}
+
+		if err := endOperation(ctx, tx, cur, c); err != nil {
+			return err
+		}
+
+		t := transition{from: cur.State, next: next, at: now, by: a.req.by}
+		if err := takePhase(ctx, tx, cur, t, a.req); err != nil {
+			return err
+		}
+
+		return cancelPhase(ctx, tx, cur, c.Event)
+	})
+}
+
+// moveTx is the part of a transaction that moveEffects needs.
+type moveTx interface {
+	CloseTx
+	// AppendAudit appends the entries to the audit chain of the namespace.
+	AppendAudit(ctx context.Context, e []audit.Entry) error
+}
+
+// move is a move of a job from cur to next at the time at. event is the event
+// that caused it, or empty for the end of a job by a restore. end is the end of the
+// operation of the phase, or nil.
+type move struct {
+	cur, next *job.Job
+	event     job.Event
+	end       *job.OperationEnd
+	at        time.Time
+}
+
+// moveEffects makes the writes that each move of a job needs, whatever caused
+// it, besides the row of the job. A change of the job and a restore that ends it
+// both use it, so a new step here applies to both. operations settles the
+// operations of the phases in the way of the caller, and can still change the
+// state of the job.
+func moveEffects(ctx context.Context, tx moveTx, m move, operations func() error) error {
+	if err := endProxyLogs(ctx, tx, &phaseEnd{cur: m.cur, next: m.next, op: m.end, now: m.at}); err != nil {
+		return err
+	}
+
+	if err := operations(); err != nil {
+		return err
+	}
+
+	// operations can end the job, so the time comes after it. The key of the
+	// cleanup holds this time, so it comes before the follow-up. The follow-up
+	// comes after operations, so a cancel there never ends the cleanup.
+	if startsTimeout(m.cur, m.next, m.event) {
+		m.next.StateChangedAt = m.at
+	}
+
+	if k, ok := followUpOf(m.next, m.event); ok {
+		return followUp(ctx, tx, m.next, k)
+	}
+
+	return nil
+}
+
+// phaseEnd is a change of a job from cur to next at the time now, with the end of its
+// operation, or nil.
+type phaseEnd struct {
+	cur, next *job.Job
+	op        *job.OperationEnd
+	now       time.Time
+}
+
+// endProxyLogs ends the proxy logs of the phase that the change e of a job
+// ends, and appends their audit entry in the transaction tx. A phase ends when
+// the job leaves it or when the job ends. A takeover or a release keeps the
+// phase, so its proxy logs stay open for the entry.
+func endProxyLogs(ctx context.Context, tx moveTx, e *phaseEnd) error {
+	cur, next := e.cur, e.next
+	if next.Current == cur.Current && !next.State.Terminal() {
+		return nil
+	}
+
+	entry := job.EndProxyLogs(next, cur.Current, e.op, e.now)
+	if entry == nil {
+		return nil
+	}
+
+	// Defense in depth: the decode of the job refuses a stored value that an
+	// audit entry cannot hold. This check stays so that no such value reaches
+	// the audit log. It does not rely on the decode.
+	// The error does not wrap job.ErrInvalid, because the request is not at
+	// fault.
+	if err := job.CheckStoredProxyLogs(&next.Phases[cur.Current]); err != nil {
+		return fmt.Errorf("%w: end the proxy logs of job %s", ErrDamaged, next.ID)
+	}
+
+	return tx.AppendAudit(ctx, []audit.Entry{*entry})
 }
 
 // updateAndNotify stores the job of t in place of its version read, and
@@ -280,16 +379,15 @@ func loadJob(ctx context.Context, tx Tx, id job.ID, ns namespace.Name) (job.Job,
 // the reason of next after the event of c moved the job from the version prev
 // to state to. updated is the update time of the write.
 func settle(next *job.Job, to job.State, c *job.Change, prev int64, updated time.Time) {
+	from := next.State
 	next.State, next.Version, next.UpdatedAt = to, prev+1, updated
 
 	next.Wait, next.WaitsFor = job.WaitNone, ""
-	if to == job.StateQueued {
+	if to == job.StateQueued || to == job.StateDispatched && c.Event == job.EventRelease {
 		next.Wait = c.Wait
 	}
 
-	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued.
-	if to.Terminal() || c.Event == job.EventReplan {
+	if job.SetsReason(from, to, c.Event) {
 		next.Reason = c.Reason
 	}
 }
@@ -409,7 +507,7 @@ func (c closeRun) closeRow(ctx context.Context, r *Row, v closeVersion, now time
 
 	from := j.State
 
-	if err := closeJob(ctx, c.tx, &j, closing); err != nil {
+	if err := closeJob(ctx, c.tx, &j, closing, now); err != nil {
 		return none, false, err
 	}
 
@@ -417,8 +515,8 @@ func (c closeRun) closeRow(ctx context.Context, r *Row, v closeVersion, now time
 
 	prev := j.Version
 	j.Version++
-	// The update time moves; the state change stays on the clock.
-	j.UpdatedAt, j.StateChangedAt = at, now
+	// The update time moves. closeJob set the state change to the time of the clock.
+	j.UpdatedAt = at
 
 	if err := updateAndNotify(ctx, c.tx, transition{from: from, next: &j, at: now, by: ""}, prev); err != nil {
 		return none, false, err
@@ -437,7 +535,7 @@ func (c closeRun) logger() *slog.Logger {
 }
 
 // SetVerification implements job.Store.
-func (s *Store) SetVerification(ctx context.Context, id job.ID, v job.Verification, fence namespace.Fence,
+func (s *Store) SetVerification(ctx context.Context, id job.ID, r job.VerificationResult, fence namespace.Fence,
 	e []audit.Entry,
 ) error {
 	if err := checkEntries(e, fence); err != nil {
@@ -445,7 +543,7 @@ func (s *Store) SetVerification(ctx context.Context, id job.ID, v job.Verificati
 	}
 
 	return s.run.Write(ctx, fence, func(tx Tx) error {
-		changed, err := setVerificationIn(ctx, tx, id, v, fence.Namespace)
+		changed, err := setVerificationIn(ctx, tx, id, r, fence.Namespace)
 		if err != nil || !changed {
 			return err
 		}
@@ -491,22 +589,19 @@ func (s *Store) SetCleanup(ctx context.Context, id job.ID, c job.Cleanup, fence 
 	})
 }
 
-// setVerificationIn records v as the verification of the closed job id, and
+// setVerificationIn records r as the verification of the closed job id, and
 // reports whether it changed the job.
 func setVerificationIn(
-	ctx context.Context, tx Tx, id job.ID, v job.Verification, ns namespace.Name,
+	ctx context.Context, tx Tx, id job.ID, r job.VerificationResult, ns namespace.Name,
 ) (bool, error) {
 	j, err := loadJob(ctx, tx, id, ns)
 	if err != nil {
 		return false, err
 	}
 
-	if j.Closed == nil || (v != job.VerificationVerified && v != job.VerificationUnverified) {
-		return false, fmt.Errorf("%w: verification %q of job %s", job.ErrInvalid, v, id)
-	}
-
-	if j.Verification == v {
-		return false, nil
+	changed, err := job.SetVerificationRecord(&j, r)
+	if err != nil || !changed {
+		return false, err
 	}
 
 	now, err := tx.Now(ctx)
@@ -517,7 +612,7 @@ func setVerificationIn(
 	now = nextUpdateAt(now, j.UpdatedAt)
 
 	prev := j.Version
-	j.Verification, j.Version, j.UpdatedAt = v, prev+1, now
+	j.Version, j.UpdatedAt = prev+1, now
 
 	return true, update(ctx, tx, &j, prev)
 }
@@ -548,8 +643,7 @@ func (s *Store) AppendStepRecord(ctx context.Context, pc job.PhaseClaim, r job.S
 		}
 
 		if !runsPhase(&j, pc) {
-			return fmt.Errorf("%w: %w: job %s is %s at phase %d", job.ErrClaimLost, durable.ErrClaimLost, j.ID, j.State,
-				j.Current)
+			return job.LostClaim(&j)
 		}
 
 		if claimErr := tx.CheckClaim(ctx, pc.Claim); claimErr != nil {

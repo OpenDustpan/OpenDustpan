@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -164,6 +165,7 @@ func followsServices(t *testing.T, st *BuiltinStore, cfg *settings, ns namespace
 	s.service = person
 	s.service.ID, s.service.Subject, s.service.DisplayName = "prn-ci", "ci-plan", "Plan service"
 	s.service.Kind, s.service.Namespace = principal.KindService, ns.Name
+	s.service = principaltest.AsNamespaceService(s.service)
 	entry := nsChange(ns.CreatedAt, ns.Name, principal.Ref(s.service.ID))
 	if err = st.CreateNamespacePrincipal(t.Context(), s.service, ns.Fence(), entry); err != nil {
 		t.Fatal(err)
@@ -225,6 +227,7 @@ func checkStoredFollows(t *testing.T, st *BuiltinStore) {
 		Kind:      trigger.KindFollows,
 		RunAsID:   "prn-ci",
 		Enabled:   true,
+		Paths:     trigger.StoredPaths(""),
 		Frequency: trigger.Frequency{Preset: "", Cron: ""},
 	})
 	if err != nil {
@@ -293,11 +296,12 @@ func (r *followsTrace) checkEvents(t *testing.T, st *BuiltinStore, ns namespace.
 
 func (r *followsTrace) check(t *testing.T, row trigger.Trigger, out []trigger.Outcome, want error) {
 	t.Helper()
+	subject := principal.NamespaceSubjectPrefix + "prn-ci"
 	checks := []string{
 		"followers " + row.Source.ID,
 		"service prn-ci",
-		"ci-plan " + string(trigger.StartAction) + " stk-app",
-		"ci-plan " + string(identity.ActionUnitRead) + " " + row.Source.ID,
+		subject + " " + string(trigger.StartAction) + " stk-app",
+		subject + " " + string(identity.ActionUnitRead) + " " + row.Source.ID,
 		"service prn-ci",
 	}
 	if !slices.Equal(r.calls, checks) {
@@ -313,7 +317,7 @@ func checkFollowsDenial(t *testing.T, row trigger.Trigger, current string, e *au
 	t.Helper()
 	if e.Namespace != row.Unit.Namespace || e.Action != string(trigger.StartAction) ||
 		e.Outcome != audit.OutcomeDenied ||
-		e.Subject != "ci-plan" {
+		e.Subject != principal.NamespaceSubjectPrefix+"prn-ci" {
 		t.Fatal("wrong denial scope")
 	}
 	if e.ObjectID != "stk-app" || e.Object != row.Unit.String() || e.JobID != "" ||
