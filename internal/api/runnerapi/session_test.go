@@ -61,7 +61,7 @@ func sessionRoutes() []sessionRoute {
 				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-					HelperDenials: nil,
+					HelperDenials: nil, GitRefusals: nil,
 				})
 			},
 		},
@@ -654,7 +654,7 @@ func TestStepWriteWithALostClaim(t *testing.T) {
 				l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-					HelperDenials: nil,
+					HelperDenials: nil, GitRefusals: nil,
 				}),
 				l.upload(logPath(0), []byte("late output")),
 				l.post(
@@ -714,7 +714,7 @@ func TestStepEndRefusalsAreAudited(t *testing.T) {
 		return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 			ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-			HelperDenials: nil,
+			HelperDenials: nil, GitRefusals: nil,
 		})
 	}
 
@@ -884,7 +884,7 @@ func runInvalidEndRefusals(t *testing.T, b backend, end func(l *launcher, code i
 				return l.post(stepPath(protocol.PathSessionStepEnd, "Not_Valid"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-					HelperDenials: nil,
+					HelperDenials: nil, GitRefusals: nil,
 				})
 			},
 			step: "(invalid)",
@@ -994,7 +994,7 @@ func helperDenialEnd(l *launcher, denials []protocol.HelperDenial) lcall {
 	return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-		HelperDenials: denials,
+		HelperDenials: denials, GitRefusals: nil,
 	})
 }
 
@@ -1233,7 +1233,7 @@ func TestRecorderErrorsAnswerTheirCodes(t *testing.T) {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		}},
 		{"log", "log", func(l *launcher) lcall { return l.upload(logPath(0), []byte("x")) }},
@@ -1311,7 +1311,7 @@ func checkStepEnd(t *testing.T, l *launcher, chunks [][]byte) {
 		CleanupMode:   protocol.CleanupProcessGroup,
 		SweepFailure:  protocol.SweepFailureNone,
 		RunAs:         nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 
 	badHash := end
@@ -1491,7 +1491,7 @@ func requestChecks() []requestCheck {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init%00"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"step name of a chunk with a CR", func(l *launcher) lcall {
@@ -1506,21 +1506,21 @@ func requestChecks() []requestCheck {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 256, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"negative number of chunks", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: -1, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"log hash that is not a hash", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 1, LogSHA256: "nope",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"step end with no field that the server knows", func(l *launcher) lcall {
@@ -1576,7 +1576,7 @@ func requestChecks() []requestCheck {
 			return overBodyCap(l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			}))
 		}, protocol.ErrorInvalid},
 	}
@@ -1883,7 +1883,7 @@ func lostEnd(l *launcher) lcall {
 	return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	})
 }
 
@@ -3242,7 +3242,7 @@ func sendRunAsEnd(t *testing.T, s *sessionEnv, tc *runAsRow) int {
 	end := protocol.StepEnd{
 		ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 		CleanupMode: protocol.CleanupPID1, SweepFailure: "", RunAs: nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 
 	if tc.runAs != "" {

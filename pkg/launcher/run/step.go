@@ -191,6 +191,10 @@ func (r *phaseRun) freshStepWith(
 		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
 	}
 
+	if err := r.maskVariables(masker); err != nil {
+		return stepResult{exitCode: -1, reason: "the launcher cannot mask the run variables"}
+	}
+
 	// The mark comes before the call: the server can record the begin, and its
 	// answer can get lost.
 	if step.ChangesResources {
@@ -327,7 +331,7 @@ func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st Ste
 		ExitCode: st.ExitCode, StartedAt: parseTime(st.StartedAt), FinishedAt: parseTime(st.FinishedAt),
 		LogChunks: st.LogChunks, LogSHA256: st.LogSHA256,
 		CleanupMode: st.CleanupMode, SweepFailure: st.SweepFailure, RunAs: r.identity.runAs(),
-		HelperDenials: r.takeHelperDenials(),
+		HelperDenials: r.takeHelperDenials(), GitRefusals: r.takeGitRefusals(),
 	}
 
 	if err := r.retryReport(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
@@ -1007,6 +1011,12 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	}
 
 	r.note(log, cleanupLine(r.sweep.mode))
+
+	for _, text := range r.codeNotes {
+		r.note(log, text)
+	}
+
+	r.codeNotes = nil
 
 	if res, refused := r.refuseStep(step, log); refused {
 		return res

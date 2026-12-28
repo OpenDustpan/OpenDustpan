@@ -23,7 +23,7 @@ func TestStoredTextOfALiveFileNamesTheRepair(t *testing.T) {
 	} {
 		cause := fmt.Errorf("swap: %w: %q", tc.err, path)
 
-		text := sanitizeRestoreError(cause)
+		text := stableRestoreText(cause)
 		if text != tc.err.Error() || !strings.Contains(text, tc.command) || strings.Contains(text, path) {
 			t.Errorf("stored text = %q, want the text of the error with %q and no path", text, tc.command)
 		}

@@ -2,7 +2,7 @@
 
 ### Requirement: plain-run-takes-whole-unit-lock
 
-When a TFE-compatible lock request has no associated claim record, the server SHALL grant the whole-unit lock at the lock call before plan or apply.
+When an authorized plain TFE-compatible lock request has no associated claim record and the workspace has no conflicting lock or claim, the server SHALL grant the whole-unit lock at the lock call before plan or apply.
 
 #### Scenario: Plain apply locks at lock call
 - **WHEN** developer runs plain tofu apply with no associated claim record and the workspace has no active claim or lock
@@ -13,7 +13,7 @@ When a TFE-compatible lock request has no associated claim record, the server SH
 - **THEN** server refuses with the lock-held error naming holder identity and lock ID and changes nothing
 
 #### Scenario: Claim run keeps claim path
-- **WHEN** run presents an associated claim record from the claim model
+- **WHEN** server verifies a current associated claim record from the claim model
 - **THEN** server treats the request on the claim path and never as a plain lock
 
 ### Requirement: runner-job-waits-for-plain-holder
@@ -22,7 +22,7 @@ While a plain local run holds the whole-unit lock, the server SHALL hold a runne
 
 #### Scenario: Job starts during plain apply
 - **WHEN** runner job starts while a plain run holds the whole-unit lock
-- **THEN** server holds the runner job in the FIFO whole-unit lock queue behind the plain holder and starts its apply only after release, expiry, or force-unlock
+- **THEN** server holds the runner job in the FIFO whole-unit lock queue behind the plain holder and automatically continues the oldest eligible waiter before claim acquisition after release, expiry, or force-unlock
 
 #### Scenario: Two jobs wait in order
 - **WHEN** two runner jobs wait behind the same plain holder
@@ -38,19 +38,19 @@ When a runner claim is active on a workspace, the server SHALL refuse a plain lo
 
 #### Scenario: Plain start during runner claim
 - **WHEN** developer runs plain tofu apply while a runner claim is active
-- **THEN** server refuses with the claim-conflict error naming the active claim and changes nothing
+- **THEN** server refuses with the claim-conflict error identifying the conflict within the visibility of the caller and changes nothing
 
 ### Requirement: plain-lock-release
 
-When a plain local run ends without unlock, the server SHALL release its whole-unit lock only by existing lock expiry or by operator force-unlock that requires unit:manage and writes a fence version and an audit entry.
+When a plain local run ends without unlock, the server SHALL release its whole-unit lock only by fenced lock expiry or by operator force-unlock that requires unit:write-forced and writes a fence version and an audit entry.
 
 #### Scenario: Plain run disconnects without unlock
 - **WHEN** plain run crashes, loses the network, or never uploads state
-- **THEN** lock ends only by existing lock expiry or by operator force-unlock with unit:manage, fence version, and audit entry, and a queued runner job starts
+- **THEN** lock ends only by fenced lock expiry or by operator force-unlock with unit:write-forced, fence version, and audit entry, and a queued runner job starts
 
 #### Scenario: Expired holder uploads late
 - **WHEN** plain holder lock expired or was fenced before the state upload
-- **THEN** server refuses the upload with the lineage error and the CLI reports the failed persist
+- **THEN** server refuses the upload with the applicable binding or lineage error and the CLI reports the failed persist
 
 ### Requirement: client-encrypted-force-unlock-needs-switch
 
@@ -94,23 +94,23 @@ When the server refuses a lock because a plain lock is held, the server SHALL na
 
 ### Requirement: lock-authorization
 
-When a caller requests a plain whole-unit lock, the server SHALL require unit run-plan or unit run-apply permission on the workspace object.
+When a caller requests a plain whole-unit lock, the server SHALL require unit:write permission on the workspace object.
 
 #### Scenario: No credential locks
 - **WHEN** caller requests a plain lock with no credential
 - **THEN** server answers unauthorized and creates no lock
 
-#### Scenario: Caller without run permission locks
-- **WHEN** caller without unit run-plan and without unit run-apply on the workspace requests a plain lock
+#### Scenario: Caller without write permission locks
+- **WHEN** caller without unit:write on the workspace requests a plain lock
 - **THEN** server answers forbidden and creates no lock
 
-#### Scenario: Plain state upload needs apply permission
-- **WHEN** plain holder without unit run-apply uploads state
+#### Scenario: Plain state upload needs write permission
+- **WHEN** plain holder without unit:write uploads state
 - **THEN** server refuses the upload and writes no version
 
 ### Requirement: upload-without-lock-refused
 
-When a state upload arrives with no held lock and no active claim, the server SHALL refuse the upload.
+When an ordinary plain state upload without an authorized override arrives with no held lock and no active claim, the server SHALL refuse the upload.
 
 #### Scenario: Plain upload with no lock
 - **WHEN** plain run skips the lock call and uploads state with no held lock and no active claim

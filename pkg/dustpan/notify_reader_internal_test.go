@@ -383,6 +383,7 @@ func newCaseReader(tc *readerCase, denials *stubDenials) *notifyReader {
 	denials.err = tc.denials.err
 
 	return &notifyReader{
+		units:      nil,
 		principals: tc.principals, namespaces: tc.namespaces, authz: tc.authz, denials: denials,
 	}
 }
@@ -704,6 +705,7 @@ func TestCanReadFollowsTheUnitOfTheEvent(t *testing.T) {
 
 			denials := &stubDenials{entries: nil, err: nil}
 			r := &notifyReader{
+				units:      nil,
 				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
 				authz: reusedNameAuthz{stubAuthz{
 					allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil,
@@ -773,6 +775,7 @@ func TestCanReadJobNotification(t *testing.T) {
 
 			denials := &stubDenials{entries: nil, err: nil}
 			r := &notifyReader{
+				units:      nil,
 				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
 				authz: stubAuthz{allow: allow, err: nil}, denials: denials,
 			}
@@ -852,6 +855,7 @@ func TestCanReadJobReadCheck(t *testing.T) {
 
 			denials := &stubDenials{entries: nil, err: nil}
 			r := &notifyReader{
+				units:      nil,
 				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
 				authz: tc.authz, denials: denials,
 			}
@@ -909,6 +913,7 @@ func TestScopeRefusalAsksForBothScopeActions(t *testing.T) {
 
 			denials := &stubDenials{entries: nil, err: nil}
 			r := &notifyReader{
+				units:      nil,
 				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
 				authz: stubAuthz{allow: tc.allow, err: nil}, denials: denials,
 			}
@@ -954,6 +959,7 @@ func TestReaderNamesTheAllowlist(t *testing.T) {
 	shop := notify.NewNamespaceScope("ns-shop-2", "shop")
 	denials := &stubDenials{entries: nil, err: nil}
 	r := &notifyReader{
+		units:      nil,
 		principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
 		authz: gate, denials: denials,
 	}

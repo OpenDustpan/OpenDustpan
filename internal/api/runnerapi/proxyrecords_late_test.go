@@ -1,8 +1,10 @@
 package runnerapi_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/job"
@@ -118,6 +120,55 @@ func TestProxyRecordsTooLate(t *testing.T) {
 	}
 
 	checkRefusedBatch(t, p, string(body), "late")
+}
+
+// TestProxyRecordsOfARestoredJob proves that the refusal of the records of a job that a
+// restore ended or removed has one audit entry, which names the restore, the claim and
+// the job, and no value of the batch. The recorder of the test takes each record, so
+// the handler refuses alone.
+//
+// Guards under test: afterRestore in latePhaseOf and in phaseOf, and
+// recordRestoredRecords.
+func TestProxyRecordsOfARestoredJob(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		mode, reason string
+		ended        bool
+	}{
+		"ended by a restore, live phase":   {restoreEnds, "restored", false},
+		"ended by a restore, ended phase":  {restoreEnds, "restored", true},
+		"removed by a restore, live phase": {restoreRemoves, "job-gone", false},
+		"removed by a restore, no phase":   {restoreRemoves, "job-gone", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p := newRecordsEnv(t)
+			proxy, _ := p.openProxy()
+			claim := p.opState().Claim
+
+			if tt.ended {
+				p.endPhase()
+			}
+
+			p.restored.restore(tt.mode)
+
+			status, body := proxy.do(recordsCall(proxy, "0", batchOf(goodRecord, marker)))
+			if status != http.StatusConflict || codeOf(t, body) != protocol.ErrorClaimLost {
+				t.Errorf("answer = %d %s, want 409 claim lost", status, body)
+			}
+
+			checkRefusedBatch(t, p, string(body), tt.reason)
+
+			e := p.audit.entriesOf(recordsRefusedAction)[0]
+			want := fmt.Sprintf("claim %s token %d; job %s", claim.Operation, claim.Token, e.JobID)
+
+			if e.Namespace != "acme" || !strings.HasPrefix(e.JobID, job.IDPrefix) || !strings.Contains(e.Reason, want) {
+				t.Errorf("entry = %+v, want the namespace, the job and %q", e, want)
+			}
+		})
+	}
 }
 
 // TestProxyRecordsHostileMarks sends end marks that are not valid.

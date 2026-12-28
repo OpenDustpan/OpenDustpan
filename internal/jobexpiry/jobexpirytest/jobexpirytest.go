@@ -2,7 +2,6 @@
 package jobexpirytest
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -193,9 +192,15 @@ func reserve(t *testing.T, f Fixture, fence namespace.Fence, next job.LogRef) {
 		t.Fatalf("key ref of %s: %v", next.ID, err)
 	}
 
-	k := secret.ItemKey{
-		CreatedAt: testTime(), ShreddedAt: time.Time{}, Ref: ref, ID: next.ItemKey, WrapperID: "builtin-1",
+	// The store checks the attempt deadline on its own clock.
+	at := time.Now().UTC().Truncate(time.Millisecond)
+
+	key, err := secret.NewPreparedItemKey(secret.ItemKey{
+		CreatedAt: at, ShreddedAt: time.Time{}, Ref: ref, ID: next.ItemKey, WrapperID: "builtin-1",
 		Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{2}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
+	}, at, at.Add(secret.ItemKeyAttemptDeadline))
+	if err != nil {
+		t.Fatalf("prepare item key of %s: %v", ref, err)
 	}
 
 	_, err = f.ReserveLogVersion(t.Context(), job.LogVersionReserve{
@@ -204,10 +209,7 @@ func reserve(t *testing.T, f Fixture, fence namespace.Fence, next job.LogRef) {
 		Job:       testJob,
 		From:      versionOne,
 		ID:        next.ID,
-		Ref:       ref,
-		NewKey: func(ctx context.Context, tx secret.ItemKeyTx, _ secret.ItemRef, _ namespace.Fence) (secret.ItemKey, error) {
-			return tx.CreateItemKey(ctx, k)
-		},
+		Key:       key,
 	})
 	if err != nil {
 		t.Fatalf("ReserveLogVersion of %s = %v", next.ID, err)

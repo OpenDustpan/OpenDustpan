@@ -28,7 +28,10 @@ func (s *Store) ApplyStagingKeepingAccess(ctx context.Context) (backup.KeepAcces
 		return backup.KeepAccessResult{}, backup.ErrCorrupt
 	}
 
-	plan := swapPlan{restore: "", staged: s.stagingPath, keepAccess: true, keepSettings: nil, before: nil, after: nil}
+	plan := swapPlan{
+		restore: "", staged: s.stagingPath, keepAccess: true, keepSettings: nil,
+		prepare: nil, before: nil, after: nil,
+	}
 
 	kept, err := s.swapStaged(ctx, plan)
 	if err != nil {
@@ -210,7 +213,9 @@ func keptAccessRead(conn queryRunner) keptaccess.Read {
 
 		query := "SELECT " + strings.Join(quoted, ", ") + // #nosec G202 // Constant names of the check.
 			` FROM "` + q.Table + `"`
-		if q.Unset != "" {
+		if q.Table == backup.TablePreviewExemptions {
+			query += " WHERE revoked_at_ms = 0"
+		} else if q.Unset != "" {
 			query += ` WHERE "` + q.Unset + `" IS NULL`
 		}
 
@@ -627,6 +632,8 @@ func openStagedAccess(ctx context.Context, path string) (*sql.DB, error) {
 	}
 
 	query := url.Values{}
+	// The staged file must exist: an open never makes a new file in its place.
+	query.Set("mode", "rw")
 	query.Set("_txlock", "immediate")
 	query.Add("_pragma", "busy_timeout(10000)")
 	query.Add("_pragma", "foreign_keys(on)")

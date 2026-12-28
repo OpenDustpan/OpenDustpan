@@ -125,11 +125,11 @@ func EffectivePaths(t *Trigger, s *unitsettings.Settings) ([]string, unitsetting
 
 	// The directory comes from the unit alone, so the levels above it are empty.
 	var (
-		defaults unitsettings.NamespaceDefaults
-		outside  unitsettings.Context
+		levels  unitsettings.Levels
+		outside unitsettings.Context
 	)
 
-	dir := unitsettings.Resolve(s, defaults, outside).Directory
+	dir := unitsettings.Resolve(s, &levels, outside).Directory
 
 	return []string{dir.Value}, dir.Origin
 }

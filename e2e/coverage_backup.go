@@ -25,7 +25,7 @@ func (coverageMaintenance) Get(_ context.Context) (maintenance.State, error) {
 }
 
 func (coverageMaintenance) Enter(_ context.Context, _ bool) (maintenance.EnterResult, error) {
-	return maintenance.EnterResult{Canceled: nil}, nil
+	return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, nil
 }
 
 func (coverageMaintenance) Leave(context.Context) error { return nil }

@@ -132,7 +132,7 @@ func checkCancel(t *testing.T, env *artifactEnv, unitID string) error {
 	p := adaPrincipal()
 	p.Kind = ""
 
-	limits := newDeletedUnitLimits(env.cfg, env.svc.gates.CheckAccess, env.store)
+	limits := newDeletedUnitLimits(env.cfg, env.svc.gates, env.store)
 
 	return limits.checkDeletedUnit(t.Context(), p, job.ActionJobCancel, env.ns.Name, unitID)
 }
@@ -289,6 +289,7 @@ func TestDeletedUnitLimitsFailClosed(t *testing.T) {
 				units:       jobUnits{facts: inventoryFacts{reader: gone, ids: nil, deleted: nil}},
 				collections: emptyCollections{err: nil},
 				check:       func(context.Context, gate.AccessCall) error { return nil },
+				known:       knowsAll,
 				snapshots:   noLimit{},
 			}
 			tc.mod(&l)
@@ -335,8 +336,8 @@ func TestJobServiceCancelsADamagedJobOfADeletedUnit(t *testing.T) {
 		a.Principal.Kind, a.Principal.Admin = "", true
 
 		got, err := canceler.Cancel(t.Context(), a, artifactRouteJob, "the row is damaged")
-		if text == "" && (err != nil || got.State != job.StateCanceled) {
-			t.Errorf("no limit: Cancel = %s, %v, want canceled", got.State, err)
+		if text == "" && (err != nil || got.State != job.StateFailed) {
+			t.Errorf("no limit: Cancel = %s, %v, want failed", got.State, err)
 		}
 
 		if text != "" && !errors.Is(err, job.ErrLimitsUnknown) {

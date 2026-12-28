@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
@@ -314,7 +313,7 @@ func heldLockOf(ws workspace.Workspace, p identity.Principal) string {
 // rely on the subject match of the lock, on the domain refusal of an unlocked
 // write, or on the access limit at the lock.
 func holdsLock(ws workspace.Workspace, p identity.Principal) bool {
-	if !ws.Lock.Locked() || ws.Lock.Holder != p.Subject {
+	if !ws.Lock.Locked() || ws.Lock.Holder != p.Subject || ws.Lock.SetByRestore() {
 		return false
 	}
 
@@ -384,7 +383,7 @@ func (h *Handler) refuseLockOfOtherToken(
 	}
 
 	h.recordLockBindingDenied(r, p, obj)
-	h.writeClassError(r.Context(), w, lockConflict(ws.ID, holdername.Name(r.Context(), ws.Lock.Holder, ws.Lock.JobID)))
+	h.writeClassError(r.Context(), w, lockConflict(ws.ID, lockHolderName(r.Context(), ws.Lock)))
 
 	return true
 }
@@ -416,6 +415,12 @@ func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
 	if !l.Locked() || l.Holder != p.Subject {
 		return false
+	}
+
+	// Defense in depth: no credential has the subject of this lock, and the
+	// workspace service refuses it too. This check does not rely on them.
+	if l.SetByRestore() {
+		return true
 	}
 
 	// A lock that is not bound is the lock of a person. A job writes only under the
@@ -610,7 +615,34 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		h.writeUploadLocked(ctx, w, id, cause)
 		return
 	}
+	if held, ok := errors.AsType[*workspace.WholeUnitHeldError](cause); ok && held != nil {
+		h.writeUploadHeld(ctx, w, id, held)
+		return
+	}
 	h.writeError(ctx, w, cause)
+}
+
+// uploadHeldText is the detail of an upload that the claim of another job stopped.
+// It is a fixed text: who sends an upload shows only the URL of the version, and
+// the URL gives no permission to read the claims of the workspace.
+const uploadHeldText = "Another job holds the workspace, and the server did not keep the state. " +
+	"Wait for the other apply to finish. A person with unit:read and job:read sees the claim in " +
+	"GET /runner/v1/workspaces/{id}/claims"
+
+// writeUploadHeld answers 423 for an upload that the claim of another job stopped.
+// The answer never holds the claim, its job or its case. The log line names them
+// for the operator.
+func (h *Handler) writeUploadHeld(
+	ctx context.Context, w http.ResponseWriter, id workspace.StateVersionID, held *workspace.WholeUnitHeldError,
+) {
+	h.logger.InfoContext(ctx, "a claim of another job stopped a state upload",
+		slog.String("version", id.String()), slog.String("claim", held.Claim),
+		slog.String("job", held.Job), slog.String("case", string(held.Case)))
+
+	h.writeClassError(ctx, w, errorClass{
+		status: http.StatusLocked, title: "locked", detail: uploadHeldText,
+		code: errcode.StateVersionWholeUnitLocked, args: nil,
+	})
 }
 
 // uploadLockedText is the detail of an upload that a manual lock stopped. It is
