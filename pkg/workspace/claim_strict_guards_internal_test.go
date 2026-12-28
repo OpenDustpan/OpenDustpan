@@ -151,3 +151,36 @@ func TestJobHoldsHostile(t *testing.T) {
 		}
 	}
 }
+
+// TestClaimHolderSerial checks the stored fields before the registry drops
+// them from the copy it uses to validate the original registration.
+func TestClaimHolderSerial(t *testing.T) {
+	t.Parallel()
+
+	var c Claim
+	c.ID, c.WorkspaceID, c.Base, c.Principal = "clm-1", "ws-1", "sv-1", "ada"
+	c.Addresses, c.State = []string{"aws_instance.a"}, ClaimAccepted
+	c.JobID, c.PlanID = "job-1", "pln-1"
+	serial := int64(0)
+	c.LastClientSerial = &serial
+
+	if err := checkClaimHolders([]Claim{c}, c.WorkspaceID); err != nil {
+		t.Fatalf("job with serial zero: %v", err)
+	}
+
+	serial = -1
+	if err := checkClaimHolders([]Claim{c}, c.WorkspaceID); !errors.Is(err, ErrClaimInvalid) {
+		t.Fatalf("negative serial = %v, want ErrClaimInvalid", err)
+	}
+
+	serial = 1
+	c.JobID, c.PlanID, c.LeaseEndsAt = "", "", time.Unix(100, 0)
+	if err := checkClaimHolders([]Claim{c}, c.WorkspaceID); !errors.Is(err, ErrClaimInvalid) {
+		t.Fatalf("wrapper with a serial = %v, want ErrClaimInvalid", err)
+	}
+
+	c.LastClientSerial = nil
+	if err := checkClaimHolders([]Claim{c}, c.WorkspaceID); err != nil {
+		t.Fatalf("wrapper without a serial: %v", err)
+	}
+}

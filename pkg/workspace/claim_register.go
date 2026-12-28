@@ -1080,9 +1080,15 @@ func checkClaimHolders(claims []Claim, ws ID) error {
 			continue
 		}
 
-		// A live lease can have been renewed. Validate the original claim
-		// fields on a copy without changing the stored renewal.
+		// A job can upload state after registration. A wrapper can renew
+		// its lease but cannot record a client serial. Check the stored
+		// serial before validating the original fields on a copy.
+		if c.LastClientSerial != nil && (c.JobID == "" || *c.LastClientSerial < 0) {
+			return ErrClaimInvalid
+		}
+
 		holder := *c
+		holder.LastClientSerial = nil
 		holder.RenewedAt = time.Time{}
 		if holder.WorkspaceID != ws || ValidateNewClaim(holder) != nil {
 			return ErrClaimInvalid
