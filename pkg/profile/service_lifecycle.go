@@ -144,15 +144,8 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 		return Profile{}, err
 	}
 
-	// Defense in depth: the handler parses the ID of the path too. This check
-	// stays so that a new caller cannot restore by a name, and it does not
-	// rely on the handler.
-	if _, err := ParseID(string(id)); err != nil {
-		return Profile{}, fmt.Errorf("%w: a restore names the profile by its ID", err)
-	}
-
-	if err := audit.ValidateReason(reason); err != nil {
-		return Profile{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	if err := validateRestore(id, reason); err != nil {
+		return Profile{}, err
 	}
 
 	fence, err := s.fence(ctx, ns)
@@ -196,6 +189,22 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 	})
 
 	return p, nil
+}
+
+// validateRestore checks the target and the audit reason before reading the deleted profile.
+func validateRestore(id ID, reason string) error {
+	// Defense in depth: the handler parses the ID of the path too. This check
+	// stays so that a new caller cannot restore by a name, and it does not
+	// rely on the handler.
+	if _, err := ParseID(string(id)); err != nil {
+		return fmt.Errorf("%w: a restore names the profile by its ID", err)
+	}
+
+	if err := audit.ValidateReason(reason); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	return nil
 }
 
 // checkRestoredBlock checks the right to bring back the execution block of the
