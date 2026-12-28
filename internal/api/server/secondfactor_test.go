@@ -70,6 +70,7 @@ func (f *fakeSecondFactor) Finish(
 	}
 
 	in.Secret, in.Factor, in.Method = secret, f.factor, mfa.FirstPassword
+	in.Session.Generation = 1
 	in.Session.ID, in.Session.PrincipalID, in.Session.Provider = "ses-1", "prn-1", session.LocalProviderID
 	in.Session.CreatedAt, in.Session.LastSeenAt, in.Session.AuthTime = f.now(), f.now(), f.now()
 
@@ -366,7 +367,7 @@ func TestSecondFactorSetsTheSession(t *testing.T) {
 func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecorder) bool {
 	t.Helper()
 
-	var signedIn, deleted, step bool
+	var signedIn, deleted, access, step bool
 
 	for _, c := range rec.Result().Cookies() {
 		switch c.Name {
@@ -378,10 +379,15 @@ func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecord
 				t.Fatalf("open the access cookie: %v", err)
 			}
 
+			access = claims.Generation == 1
 			step = !claims.FreshAt.IsZero()
 		default:
 			signedIn = signedIn || c.Value != ""
 		}
+	}
+
+	if !access {
+		t.Error("want an access cookie with the stored session generation")
 	}
 
 	if !signedIn || !deleted {

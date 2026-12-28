@@ -3,8 +3,8 @@
 // account of an identity provider. A rule makes the principal of each account
 // that it matches a service principal. It never gives a grant.
 //
-// The package has no store: its functions decide, and their caller keeps the
-// result.
+// The functions decide. The port Store keeps the rules and the principals, and
+// its adapters run a decision in the transaction that stores the result.
 package serviceclass
 
 import (
@@ -98,8 +98,6 @@ func (p Principal) Fields() Fields { return p.f }
 // a record that only the server makes, a local user, and a kind other than a
 // person and a service principal.
 func checkRecord(p principal.Principal) error {
-	provider, id, _ := strings.Cut(p.Subject, ":")
-
 	// Defense in depth: SignInPrincipal of the principal service refuses these
 	// records too. This check stays so that no rule ever changes the kind of a
 	// break-glass account, an agent, a local user or a record that only the
@@ -113,8 +111,7 @@ func checkRecord(p principal.Principal) error {
 		return invalid("a principal that the server makes is not an external principal")
 	case p.Kind != principal.KindPerson && p.Kind != principal.KindService:
 		return invalid("an external principal is a person or a service principal")
-	case !session.ValidProviderID(provider) || provider == session.LocalProviderID ||
-		provider == session.DevProviderID || id == "":
+	case !IsExternalSubject(p.Subject):
 		return invalid("the subject " + ident.Echo(p.Subject) + " is not of a sign-in provider")
 	}
 
@@ -123,6 +120,16 @@ func checkRecord(p principal.Principal) error {
 	}
 
 	return nil
+}
+
+// IsExternalSubject reports whether subject is of an account of a sign-in
+// provider: "<provider ID>:<stable ID>", with a provider that is not the one of
+// the local users or of the dev sign-in.
+func IsExternalSubject(subject string) bool {
+	provider, id, _ := strings.Cut(subject, ":")
+
+	return session.ValidProviderID(provider) && provider != session.LocalProviderID &&
+		provider != session.DevProviderID && id != ""
 }
 
 // checkUsername accepts each username that the check of a sign-in accepts. A

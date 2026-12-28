@@ -100,11 +100,11 @@ func restoreTerms() []tripTerm {
 		// before the staging load, and the row count of the staged table. The run saves no mark, so
 		// the table is empty.
 		{"checkpointSupersedes", 5 - 7},
-		// The change in the fixed part for the two tables of the apply claims (workspace_claims
-		// and workspace_claim_touches). A backup leaves them out and a restore leaves them empty,
+		// The change in the fixed part for the three apply claim tables (claims, touches
+		// and waits). A backup leaves them out and a restore leaves them empty,
 		// and reads each only for its column check, 1 round trip, so each costs 1 less than the 2
 		// that perOther gives.
-		{"claimTable", -2},
+		{"claimTable", -3},
 		// The number of round trips of the statement that records a touch of every address for
 		// the current state version of each workspace in the swap transaction. It is one
 		// statement for the restore, not one for each workspace, so the count does not grow with
@@ -388,6 +388,9 @@ func restoreTerms() []tripTerm {
 		// update in the swap transaction. It is one statement for the restore, not one for each
 		// stack or update, so the count does not grow with the units.
 		{"updateLeaseExpire", 1},
+		// The restore keeps used_assertions to prevent a second use. As for
+		// used_tickets, this costs one round trip more than perOther.
+		{"usedAssertionTable", 1},
 	}
 }
 
@@ -407,6 +410,8 @@ func swapRetryTerms() []tripTerm {
 		// The data of this test holds no break-glass account in a namespace, so the list adds no
 		// count of a namespace. The list after the swap does not run.
 		{"breakGlassScopeListRetry", 1},
+		// The dev strip counts external_principals once per attempt.
+		{"externalStripClass", 1},
 		{"forgeStripClass", forgeStripClassTrips},
 		{"keptFullSync", keptFullSyncTrips},
 		{"mfaFactorStep", mfaFactorStepTrips},

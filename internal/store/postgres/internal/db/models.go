@@ -417,6 +417,15 @@ type DurableStep struct {
 	DoneAtMs    int64
 }
 
+type ExternalPrincipal struct {
+	PrincipalID          string
+	Username             string
+	ClassificationRuleID string
+	ClassifiedAtMs       int64
+	ClassifiedBy         string
+	OwnerID              string
+}
+
 type FirstAdministrator struct {
 	ID          int32
 	PrincipalID string
@@ -1709,6 +1718,17 @@ type SelfServiceRevision struct {
 	UpdatedAtMs      int64
 }
 
+type ServiceClassificationRule struct {
+	ID                 string
+	Glob               string
+	ExistingPrincipals string
+	OwnerID            string
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	Revision           int64
+}
+
 type Session struct {
 	ID           string
 	PrincipalID  string
@@ -2072,6 +2092,12 @@ type UpdateJournalSequence struct {
 	Sha256   []byte
 }
 
+type UsedAssertion struct {
+	ProviderID      string
+	AssertionDigest string
+	UntilMs         int64
+}
+
 type UsedTicket struct {
 	ProviderID   string
 	TicketDigest string
@@ -2148,6 +2174,21 @@ type WorkspaceClaimTouch struct {
 	Addresses     string
 	FinalizedAtMs int64
 	AllAddresses  bool
+}
+
+type WorkspaceClaimWait struct {
+	WorkspaceID string
+	Seq         int64
+	NamespaceID string
+	JobID       string
+	ClaimID     string
+	PlanID      string
+	HolderID    string
+	Principal   string
+	TriggerName string
+	StrictCase  string
+	HolderCase  string
+	SuccessorID string
 }
 
 type WorkspaceResourceChange struct {

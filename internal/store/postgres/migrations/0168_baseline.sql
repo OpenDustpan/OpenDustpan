@@ -352,6 +352,17 @@ CREATE TABLE durable_steps (
     done_at_ms bigint NOT NULL
 );
 
+CREATE TABLE external_principals (
+    principal_id text NOT NULL,
+    username text NOT NULL,
+    classification_rule_id text NOT NULL,
+    classified_at_ms bigint NOT NULL,
+    classified_by text NOT NULL,
+    owner_id text NOT NULL,
+    CONSTRAINT external_principals_classification_check CHECK ((((classification_rule_id = ''::text) = (classified_at_ms = 0)) AND ((classification_rule_id = ''::text) = (classified_by = ''::text)))),
+    CONSTRAINT external_principals_username_check CHECK ((username <> ''::text))
+);
+
 CREATE TABLE first_administrator (
     id integer NOT NULL,
     principal_id text NOT NULL,
@@ -1929,6 +1940,20 @@ CREATE TABLE self_service_revisions (
     CONSTRAINT self_service_revisions_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'queued'::text, 'awaiting-approval'::text, 'running'::text, 'awaiting-merge'::text, 'awaiting-state'::text, 'applied'::text, 'failed'::text, 'rejected'::text, 'canceled'::text, 'expired'::text, 'superseded'::text])))
 );
 
+CREATE TABLE service_classification_rules (
+    id text NOT NULL,
+    glob text NOT NULL,
+    existing_principals text NOT NULL,
+    owner_id text NOT NULL,
+    created_by text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    revision bigint NOT NULL,
+    CONSTRAINT service_classification_rules_existing_principals_check CHECK ((existing_principals = ANY (ARRAY['refuse'::text, 'skip'::text]))),
+    CONSTRAINT service_classification_rules_id_check CHECK ((id ~ '^scr-[A-Za-z0-9_.-]{1,60}$'::text)),
+    CONSTRAINT service_classification_rules_revision_check CHECK ((revision >= 1))
+);
+
 CREATE TABLE session_keys (
     id text NOT NULL,
     wrapper_id text NOT NULL,
@@ -2316,6 +2341,15 @@ CREATE TABLE updates (
     cli_version text DEFAULT ''::text NOT NULL
 );
 
+CREATE TABLE used_assertions (
+    provider_id text NOT NULL,
+    assertion_digest text NOT NULL,
+    until_ms bigint NOT NULL,
+    CONSTRAINT used_assertions_provider_id_check CHECK (((length(provider_id) >= 1) AND (length(provider_id) <= 256))),
+    CONSTRAINT used_assertions_assertion_digest_check CHECK ((assertion_digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT used_assertions_until_ms_check CHECK ((until_ms > 0))
+);
+
 CREATE TABLE used_tickets (
     provider_id text NOT NULL,
     ticket_digest text NOT NULL,
@@ -2353,6 +2387,26 @@ CREATE TABLE workspace_claim_touches (
     CONSTRAINT workspace_claim_touches_seq_check CHECK ((seq >= 1)),
     CONSTRAINT workspace_claim_touches_version_id_check CHECK ((version_id <> ''::text))
 );
+
+CREATE TABLE workspace_claim_waits (
+    workspace_id text NOT NULL,
+    seq bigint NOT NULL CHECK (seq >= 1),
+    namespace_id text NOT NULL CHECK (namespace_id <> ''),
+    job_id text NOT NULL CHECK (job_id <> ''),
+    claim_id text NOT NULL,
+    plan_id text NOT NULL,
+    holder_id text NOT NULL,
+    principal text NOT NULL CHECK (principal <> ''),
+    trigger_name text NOT NULL,
+    strict_case text NOT NULL,
+    holder_case text NOT NULL,
+    successor_id text NOT NULL,
+    PRIMARY KEY (workspace_id, seq),
+    UNIQUE (workspace_id, job_id)
+);
+
+CREATE UNIQUE INDEX workspace_claim_waits_successor ON workspace_claim_waits (workspace_id, successor_id)
+    WHERE successor_id <> '';
 
 CREATE TABLE workspace_claims (
     id text NOT NULL,
@@ -2563,6 +2617,9 @@ ALTER TABLE ONLY durable_steps
 
 ALTER TABLE ONLY durable_steps
     ADD CONSTRAINT durable_steps_pkey PRIMARY KEY (operation_id, name);
+
+ALTER TABLE ONLY external_principals
+    ADD CONSTRAINT external_principals_pkey PRIMARY KEY (principal_id);
 
 ALTER TABLE ONLY first_administrator_codes
     ADD CONSTRAINT first_administrator_codes_pkey PRIMARY KEY (id);
@@ -2933,6 +2990,9 @@ ALTER TABLE ONLY self_service_requests
 ALTER TABLE ONLY self_service_revisions
     ADD CONSTRAINT self_service_revisions_pkey PRIMARY KEY (request_id, number);
 
+ALTER TABLE ONLY service_classification_rules
+    ADD CONSTRAINT service_classification_rules_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY session_keys
     ADD CONSTRAINT session_keys_pkey PRIMARY KEY (id);
 
@@ -3028,6 +3088,9 @@ ALTER TABLE ONLY update_journal_sequences
 
 ALTER TABLE ONLY updates
     ADD CONSTRAINT updates_pkey PRIMARY KEY (stack_id, id);
+
+ALTER TABLE ONLY used_assertions
+    ADD CONSTRAINT used_assertions_pkey PRIMARY KEY (provider_id, assertion_digest);
 
 ALTER TABLE ONLY used_tickets
     ADD CONSTRAINT used_tickets_pkey PRIMARY KEY (provider_id, ticket_digest);
@@ -3324,6 +3387,8 @@ CREATE INDEX updates_history ON updates USING btree (stack_id, version) WHERE ((
 
 CREATE UNIQUE INDEX updates_one_running ON updates USING btree (stack_id) WHERE ((status = 'running'::text) AND (NOT dry_run) AND (kind <> 'preview'::text));
 
+CREATE INDEX used_assertions_until ON used_assertions USING btree (until_ms);
+
 CREATE INDEX used_tickets_until ON used_tickets USING btree (until_ms);
 
 CREATE INDEX workspace_claims_job ON workspace_claims USING btree (job_id) WHERE (state = 'accepted'::text);
@@ -3396,6 +3461,9 @@ ALTER TABLE ONLY drift_results
 
 ALTER TABLE ONLY durable_steps
     ADD CONSTRAINT durable_steps_operation_id_fkey FOREIGN KEY (operation_id) REFERENCES durable_operations(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY external_principals
+    ADD CONSTRAINT external_principals_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
 
 ALTER TABLE ONLY forge_account_links
     ADD CONSTRAINT forge_account_links_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
@@ -3694,6 +3762,9 @@ ALTER TABLE ONLY workspace_blame_items
 
 ALTER TABLE ONLY workspace_claim_touches
     ADD CONSTRAINT workspace_claim_touches_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);
+
+ALTER TABLE ONLY workspace_claim_waits
+    ADD CONSTRAINT workspace_claim_waits_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);
 
 ALTER TABLE ONLY workspace_claims
     ADD CONSTRAINT workspace_claims_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);

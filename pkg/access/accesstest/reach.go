@@ -1275,6 +1275,7 @@ func dataActionProtects() map[identity.Action]bool {
 		identity.ActionNamespaceSetContext:               true,
 		identity.ActionNamespaceSetOverrides:             true,
 		identity.ActionNamespaceUseGitHostConnection:     true,
+		identity.ActionProfileAttach:                     true,
 		identity.ActionProfileManage:                     true,
 		identity.ActionProfileOpen:                       true,
 		identity.ActionProfilePurge:                      true,

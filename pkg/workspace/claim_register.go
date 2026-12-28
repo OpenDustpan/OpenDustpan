@@ -654,8 +654,6 @@ func (r *ClaimRegistry) phaseStart(ctx context.Context, w Workspace, jobID strin
 func (r *ClaimRegistry) registerIn(
 	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall,
 ) (Claim, error) {
-	req := call.req
-
 	if err := r.checkLocksIn(ctx, tx, call.phaseStart); err != nil {
 		return Claim{}, err
 	}
@@ -669,11 +667,35 @@ func (r *ClaimRegistry) registerIn(
 		return Claim{}, holderErr
 	}
 
-	if stored, ok := findClaimRetry(claims, call); ok {
+	waits, err := tx.Waits(ctx)
+	if err != nil {
+		return Claim{}, fmt.Errorf("read registration waits: %w", err)
+	}
+	stored, ok := findClaimRetry(claims, call)
+	var retry *Claim
+	if ok {
+		retry = &stored
+	}
+	if err := checkWaitRetry(waits, retry, call); err != nil {
+		return Claim{}, err
+	}
+	if ok {
 		return checkedClaimRetry(stored, w.ID)
 	}
 
-	claims, err = r.endSuperseded(ctx, tx, claims, call)
+	return r.registerFresh(ctx, tx, w, call, registrationQueue{claims: claims, next: int64(len(waits)) + 1})
+}
+
+type registrationQueue struct {
+	claims []Claim
+	next   int64
+}
+
+func (r *ClaimRegistry) registerFresh(
+	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, queue registrationQueue,
+) (Claim, error) {
+	req := call.req
+	claims, err := r.endSuperseded(ctx, tx, queue.claims, call)
 	if err != nil {
 		return Claim{}, err
 	}
@@ -688,7 +710,12 @@ func (r *ClaimRegistry) registerIn(
 		// The refusal commits: the claim of a job is stored as refused, so that
 		// the job stays blocked and a retry gets the same answer. A claim with no
 		// job has no row that the schema can hold, so it stores nothing.
-		return r.insertRefused(ctx, tx, w, call, claimConflict{overlap: overlap, cause: cause})
+		refused, err := r.insertRefused(ctx, tx, w, call, claimConflict{overlap: overlap, cause: cause})
+		if err != nil || cause == StrictNone {
+			return refused, err
+		}
+		queue.claims = claims
+		return queue.appendRefusalWait(ctx, tx, &w, &refused)
 	}
 
 	if disjointErr != nil {
@@ -1051,22 +1078,25 @@ func checkClaimHolders(claims []Claim, ws ID) error {
 			continue
 		}
 
-		// A job can upload state after registration. A wrapper can renew
-		// its lease but cannot record a client serial. Check the stored
-		// serial before validating the original fields on a copy.
-		if c.LastClientSerial != nil && (c.JobID == "" || *c.LastClientSerial < 0) {
-			return ErrClaimInvalid
-		}
-
-		holder := *c
-		holder.LastClientSerial = nil
-		holder.RenewedAt = time.Time{}
-		if holder.WorkspaceID != ws || ValidateNewClaim(holder) != nil {
+		if c.WorkspaceID != ws || !validStoredHolder(*c) {
 			return ErrClaimInvalid
 		}
 	}
 
 	return nil
+}
+
+// validStoredHolder checks a stored holder against the rules at registration.
+// A job can upload state after registration. A wrapper can renew its lease
+// but cannot record a client serial. Check the serial before clearing the
+// fields that can change on the copy.
+func validStoredHolder(holder Claim) bool {
+	if holder.LastClientSerial != nil && (holder.JobID == "" || *holder.LastClientSerial < 0) {
+		return false
+	}
+	holder.LastClientSerial = nil
+	holder.RenewedAt = time.Time{}
+	return ValidateNewClaim(holder) == nil
 }
 
 // checkClaimDisjoint refuses a claim that shares an address with an accepted

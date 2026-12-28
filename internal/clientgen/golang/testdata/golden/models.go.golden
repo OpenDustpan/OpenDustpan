@@ -392,6 +392,7 @@ const (
 	ErrorCodePrincipalRemovalAlertUnrecorded        ErrorCode = "principal.removal-alert-unrecorded"
 	ErrorCodePrincipalReservedSubject               ErrorCode = "principal.reserved-subject"
 	ErrorCodePrincipalUnsupported                   ErrorCode = "principal.unsupported"
+	ErrorCodeProfileAttachmentAuthority             ErrorCode = "profile.attachment-authority"
 	ErrorCodeProfileConflict                        ErrorCode = "profile.conflict"
 	ErrorCodeProfileDeletionProtected               ErrorCode = "profile.deletion-protected"
 	ErrorCodeProfileFinal                           ErrorCode = "profile.final"

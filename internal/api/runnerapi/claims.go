@@ -332,14 +332,19 @@ const (
 	reasonNoApply  = "the job has no apply phase"
 	reasonClaimJob = "the job of the token cannot register the claim"
 	// reasonOtherJob is also for an access token, because it has no job.
-	reasonOtherJob  = "the caller is not the job of the claim"
-	reasonOtherUnit = "the job token is for another workspace"
-	reasonJobRenew  = "a job token renews no claim"
+	reasonOtherJob    = "the caller is not the job of the claim"
+	reasonOtherUnit   = "the job token is for another workspace"
+	reasonJobRenew    = "a job token renews no claim"
+	reasonInvalidWait = "invalid-wait"
 )
 
-// recordJobDenial writes the denied entry when err refuses the claim because of the
-// job of the caller. An error that is no denial writes nothing.
+// recordJobDenial records a refusal caused by the caller's job or an invalid
+// registration wait. It takes the scope from the caller and target, never the wait.
 func (h *Handler) recordJobDenial(r *http.Request, caller *claimCaller, target *claimTarget, err error) {
+	if errors.Is(err, workspace.ErrInvalidWait) {
+		h.recordClaimDenial(r, caller, identity.ActionUnitClaimRegister, target, reasonInvalidWait)
+		return
+	}
 	if !errors.Is(err, identity.ErrDenied) {
 		return
 	}
@@ -914,6 +919,10 @@ func newClaimResponse(claim workspace.Claim, principal string) claimResponse {
 // error, not the refusal: the job token stays live, so the runner retries,
 // and the retry gets the stored refusal and blocks the job.
 func (h *Handler) refusalAnswer(ctx context.Context, id job.ID, err error, fence namespace.Fence) error {
+	if errors.Is(err, workspace.ErrInvalidWait) {
+		return workspace.ErrClaimInvalid
+	}
+
 	overlap, ok := errors.AsType[*workspace.OverlapError](err)
 	if !ok || overlap.Refused.State != workspace.ClaimRefused {
 		return err

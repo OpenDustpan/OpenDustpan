@@ -288,6 +288,12 @@ times, and the server writes a decision record for each. The decision `allow` in
 decision of the gate, not a proof that the update ran: a later check, for example
 of a manual lock, can still refuse the start.
 
+A job can cancel only its own Pulumi update. If a job tries to cancel the
+update of a person or of another job, the server answers `403` and writes a
+denied audit entry with the job ID. Use your own access token outside the job
+to cancel that update. A job that is itself being canceled cannot use
+`pulumi cancel`.
+
 The lease of a Pulumi update that a job token started ends with the phase of
 the job. The start stores the claim of that phase in the update. Each later
 request with the lease (a renewal, a checkpoint, a journal batch, events and
