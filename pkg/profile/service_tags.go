@@ -2,7 +2,6 @@ package profile
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -155,7 +154,7 @@ func (s *Service) currentTag(ctx context.Context, p Profile, name TagName) (Tag,
 // or clears. A from of 0 compares against an empty document. The revision to must
 // not be retracted: ErrInvalid.
 func (s *Service) checkMove(ctx context.Context, a *Actor, p Profile, from, to int) ([]flagChange, error) {
-	after, err := s.openable(ctx, p, to)
+	after, err := s.openable(ctx, a, p, to)
 	if err != nil {
 		return nil, err
 	}
@@ -163,20 +162,20 @@ func (s *Service) checkMove(ctx context.Context, a *Actor, p Profile, from, to i
 	var before *Document
 
 	if from > 0 {
-		if before, err = s.revisionDocument(ctx, p, from); err != nil {
+		if before, err = s.revisionDocument(ctx, a, p, from); err != nil {
 			return nil, err
 		}
 	}
 
 	return s.authorizeChange(ctx, a, documentChange{
-		p: p, before: before, after: after.doc, arrived: arrival{plain: nil, noID: nil},
+		p: p, before: before, after: after.doc, arrived: arrival{plain: nil, noID: nil}, stored: true, rev: to,
 	})
 }
 
 // openable reads and parses revision number of p, and refuses a
 // retracted revision with ErrInvalid: nobody opens, imports, tags or rolls
 // back to it.
-func (s *Service) openable(ctx context.Context, p Profile, number int) (base, error) {
+func (s *Service) openable(ctx context.Context, a *Actor, p Profile, number int) (base, error) {
 	r, err := s.store.Revision(ctx, p.Namespace, p.ID, At{Number: number, Tag: ""})
 	if err != nil {
 		return base{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
@@ -187,9 +186,9 @@ func (s *Service) openable(ctx context.Context, p Profile, number int) (base, er
 			ErrInvalid, number, p.Name)
 	}
 
-	doc, err := ParseDocument(r.Document)
+	doc, err := s.storedDocument(ctx, a, p, r)
 	if err != nil {
-		return base{}, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
+		return base{}, err
 	}
 
 	return base{doc: doc, reads: r.Reads, units: r.Units}, nil
@@ -197,31 +196,36 @@ func (s *Service) openable(ctx context.Context, p Profile, number int) (base, er
 
 // revisionDocument reads and parses revision number of p. A revision that
 // does not exist is ErrNotFound.
-func (s *Service) revisionDocument(ctx context.Context, p Profile, number int) (*Document, error) {
+func (s *Service) revisionDocument(ctx context.Context, a *Actor, p Profile, number int) (*Document, error) {
 	r, err := s.store.Revision(ctx, p.Namespace, p.ID, At{Number: number, Tag: ""})
 	if err != nil {
 		return nil, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
 	}
 
+	return s.storedDocument(ctx, a, p, r)
+}
+
+// storedDocument parses the text of the stored revision r of p for a write. The
+// error of a text that does not parse names a part of the text only for a caller
+// with profile:read, and the refusal writes an audit entry.
+func (s *Service) storedDocument(ctx context.Context, a *Actor, p Profile, r Revision) (*Document, error) {
 	doc, err := ParseDocument(r.Document)
 	if err != nil {
-		return nil, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
+		return nil, fmt.Errorf("stored revision %d of %s: %w", r.Number, p.Name,
+			s.refuseStored(ctx, a, p, r.Number, err))
 	}
 
 	return doc, nil
 }
 
-// refuse writes the audit entry of a change of p that action refused, with
-// the outcome denied, and answers err. If the entry cannot be written, the
-// answer holds both errors.
-func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, missing []identity.Action, err error) error {
-	fence, fenceErr := s.fence(ctx, p.Namespace)
-	if fenceErr != nil {
-		return errors.Join(err, fenceErr)
-	}
-
+// refuse writes the audit entry of the change c that the missing actions refused, with
+// the outcome denied, and answers err.
+func (s *Service) refuse(
+	ctx context.Context, a *Actor, c documentChange, missing []identity.Action, err error,
+) error {
 	e := s.entry(a, record{
-		ns: p.Namespace, action: missing[0], id: p.ID, name: p.Name, rev: 0, kind: audit.KindChange, reason: "",
+		ns: c.p.Namespace, action: missing[0], id: c.p.ID, name: c.p.Name, rev: c.rev, kind: audit.KindChange,
+		reason: refusalReason(err),
 	})
 	e.Outcome = audit.OutcomeDenied
 
@@ -230,9 +234,7 @@ func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, missing []ide
 			audit.Change{Key: "also needs", Old: nil, New: string(action), Layer: "", TakesEffect: ""})
 	}
 
-	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return errors.Join(err, fmt.Errorf("record refused change of %s: %w", p.Name, appendErr))
-	}
+	s.recordRefusal(ctx, e)
 
 	return err
 }

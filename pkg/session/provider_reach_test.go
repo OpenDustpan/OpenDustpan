@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"slices"
 	"testing"
@@ -119,7 +120,9 @@ func wantReachRefusals(t *testing.T, what string, write func(check reachCheck) e
 func guardedFields() []string {
 	return []string{
 		"AutoCreate", "ClientID", "Enabled", "ID", "Issuer", "Mode", "OAuth.AuthorizationURL", "OAuth.TokenURL",
-		"OAuth.UserinfoURL", "Scopes", "SealedSecret",
+		"OAuth.UserinfoURL", "Scopes", "SealedSecret", "CASServerURL", "CASSubjectAttribute",
+		"HeaderPreset", "HeaderName", "HeaderIssuer", "HeaderAudience", "HeaderKeyURL",
+		"HeaderSignerARN", "HeaderClientID", "HeaderTrustedProxies", "Unreadable",
 	}
 }
 
@@ -174,6 +177,8 @@ func changeValue(t *testing.T, name string, v reflect.Value) {
 		v.SetString("another value")
 	case []string:
 		v.Set(reflect.ValueOf([]string{"another scope"}))
+	case []netip.Prefix:
+		v.Set(reflect.ValueOf([]netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}))
 	case []byte:
 		v.SetBytes([]byte("another secret"))
 	case int64:
@@ -238,8 +243,9 @@ func TestNeedsReachOfANarrowerProvider(t *testing.T) {
 
 	empty := narrow
 	empty.Scopes = []string{}
+	empty.HeaderTrustedProxies = []netip.Prefix{}
 
 	if empty.NeedsReach(narrow) {
-		t.Error("an empty list of scopes instead of nil needs the reach, want that it does not")
+		t.Error("empty scopes and proxy lists instead of nil needs the reach, want that it does not")
 	}
 }

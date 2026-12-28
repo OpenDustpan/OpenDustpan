@@ -413,6 +413,21 @@ func TestPlainSubjectIsSubOnly(t *testing.T) {
 	})
 }
 
+// TestPlainFinishRefusesNoVerifier proves that a callback whose sign-in request
+// has no PKCE verifier exchanges no code.
+func TestPlainFinishRefusesNoVerifier(t *testing.T) {
+	t.Parallel()
+
+	s := newPlainSetup(t, fault(func(*oauthtest.Faults) {}), oauth.Claims{Name: "", Username: "", Email: ""})
+
+	_, err := s.client.Finish(t.Context(), "code", oauth.Pending{
+		State: "state", Nonce: "", Verifier: "", MaxAge: 0, HasMaxAge: false,
+	})
+	if !errors.Is(err, oauth.ErrState) {
+		t.Fatalf("finish with no verifier = %v, want ErrState", err)
+	}
+}
+
 // checkSubjectMissing fails unless a sign-in with the user-info answer body
 // and the display claims gives ErrSubjectMissing and no identity.
 func checkSubjectMissing(t *testing.T, body string, claims oauth.Claims) {

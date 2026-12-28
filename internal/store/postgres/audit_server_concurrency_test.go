@@ -170,7 +170,9 @@ func writeServerProviderConfig(ctx context.Context, s *postgres.Store, i int) er
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version:    1,
 		AutoCreate: true,
 		Enabled:    false,

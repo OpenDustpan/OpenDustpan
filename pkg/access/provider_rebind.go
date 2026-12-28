@@ -102,7 +102,7 @@ func (s *Service) coverHolders(ctx context.Context, caller identity.Principal, p
 	}
 
 	for _, id := range groups {
-		if err := s.coverGroup(ctx, caller, id, GroupTargetReachOf); err != nil {
+		if err := s.coverGroup(ctx, caller, id, groupTarget{reach: s.reach, read: GroupTargetReachOf}); err != nil {
 			return providerReachError{cause: err}
 		}
 	}

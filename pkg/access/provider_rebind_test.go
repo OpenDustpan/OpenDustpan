@@ -39,7 +39,9 @@ func rebindWith(
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "", EmailClaim: "",
 		},
-		Version: 1, AutoCreate: false, Enabled: true,
+		CASServerURL: "", CASSubjectAttribute: "", HeaderPreset: "", HeaderName: "",
+		HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "",
+		HeaderTrustedProxies: nil, Unreadable: nil, Version: 1, AutoCreate: false, Enabled: true,
 	}
 
 	return st.CreateProviderConfig(t.Context(), p, storetest.ServerChange(at, session.ProviderRef(p.ID)), check)

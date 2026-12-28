@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/pem"
 	"fmt"
 	"io/fs"
@@ -16,8 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/castest"
 	"opendustpan.org/opendustpan/internal/ldaptest"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
+	"opendustpan.org/opendustpan/internal/proxytest"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 )
 
@@ -51,6 +54,13 @@ const (
 // PlainSignInProvider is the ID of the plain OAuth 2.0 provider that a
 // test creates through the API.
 const PlainSignInProvider = "hub"
+
+// IDs of the CAS provider and of the trusted header provider that a test creates
+// through the API.
+const (
+	CASSignInProvider    = "campus"
+	HeaderSignInProvider = "proxy"
+)
 
 // TestClock is a clock that a test moves. The server and the test provider
 // of an env from NewEnvWithSignIn share it.
@@ -88,7 +98,11 @@ type signInSetup struct {
 	idp       *oauthtest.Provider
 	beta      *oauthtest.Provider
 	hub       *oauthtest.Provider
-	clock     *TestClock
+	// cas is the test CAS server, and proxy signs the tokens of the trusted
+	// header. A test creates their providers through the API.
+	cas   *castest.Server
+	proxy *proxytest.Proxy
+	clock *TestClock
 	// ldap is the test LDAP directory of the LDAP providers, or nil.
 	ldap *ldaptest.Server
 	// ldapGroups turns the group source memberOf on for the LDAP providers.
@@ -116,6 +130,7 @@ func (s *signInSetup) options() []dustpan.Option {
 			AutoCreate: true,
 		}),
 		dustpan.WithSignInHTTPClient(s.beta.Client()),
+		dustpan.WithSignInLoopbackForTests(s.loopbackRoots()),
 	}
 
 	if s.shared {
@@ -123,6 +138,15 @@ func (s *signInSetup) options() []dustpan.Option {
 	}
 
 	return append(opts, s.ldapOptions()...)
+}
+
+// loopbackRoots returns the certificates of the test CAS server and of the test
+// issuer of the trusted header.
+func (s *signInSetup) loopbackRoots() *x509.CertPool {
+	pool := s.cas.RootCAs()
+	pool.AddCert(s.proxy.Certificate())
+
+	return pool
 }
 
 // newSignInSetup starts a test provider for a server at publicURL. With a
@@ -175,6 +199,8 @@ func newSignInSetup(tb testing.TB, publicURL string, shared *TestClock) *signInS
 		idp:        idp,
 		beta:       beta,
 		hub:        hub,
+		cas:        castest.New(tb, castest.Config{Now: now, RedirectTo: "", SlowFor: 0}),
+		proxy:      proxytest.New(tb, now),
 		clock:      clock,
 		ldap:       nil,
 		ldapGroups: false,
@@ -419,6 +445,34 @@ func (e *Env) PlainIdentityProvider(tb testing.TB) *oauthtest.Provider {
 	return e.signIn.hub
 }
 
+// CASIdentityProvider returns the test CAS server of an env from
+// NewEnvWithSignIn, which a test creates through the API as the provider
+// CASSignInProvider. It fails the test for any other env. The server binary
+// refuses a CAS server on the loopback, so only the in-process server can use it.
+func (e *Env) CASIdentityProvider(tb testing.TB) *castest.Server {
+	tb.Helper()
+
+	if e.signIn == nil || e.signIn.cas == nil || UseBinaryServer() {
+		tb.Fatal("the env has no test CAS server: use NewEnvWithSignIn with the in-process server")
+	}
+
+	return e.signIn.cas
+}
+
+// HeaderIdentityProvider returns the test issuer of the trusted header of an env
+// from NewEnvWithSignIn, which a test creates through the API as the provider
+// HeaderSignInProvider. It fails the test for any other env. The server binary
+// refuses a key URL on the loopback, so only the in-process server can use it.
+func (e *Env) HeaderIdentityProvider(tb testing.TB) *proxytest.Proxy {
+	tb.Helper()
+
+	if e.signIn == nil || e.signIn.proxy == nil || UseBinaryServer() {
+		tb.Fatal("the env has no test issuer of the trusted header: use NewEnvWithSignIn with the in-process server")
+	}
+
+	return e.signIn.proxy
+}
+
 // StoredIdentityProvider returns the second test provider of an env from
 // NewEnvWithSignIn, which a test creates through the API as the provider
 // StoredSignInProvider. It fails the test for any other env.
@@ -477,11 +531,22 @@ func (e *Env) RunTofuWithToken(
 ) (Result, error) {
 	tb.Helper()
 
+	dir, env := e.TofuProjectWithToken(tb, Workspace, token)
+
+	return e.RunAs(ctx, tofu, dir, env, args...)
+}
+
+// TofuProjectWithToken makes a new OpenTofu project of workspace in Namespace.
+// It returns its directory and the NAME=value pairs that make the CLI use token
+// as the credential of the server, for RunAs.
+func (e *Env) TofuProjectWithToken(tb testing.TB, workspace, token string) (string, []string) {
+	tb.Helper()
+
 	dir := tb.TempDir()
 	rc := filepath.Join(dir, "tofurc")
 
-	e.write(tb, filepath.Join(dir, "main.tf"), fmt.Sprintf(tofuConfig, e.Host(), Namespace, Workspace))
+	e.write(tb, filepath.Join(dir, "main.tf"), fmt.Sprintf(tofuConfig, e.Host(), Namespace, workspace))
 	e.write(tb, rc, tofuRC(tb, e.Host(), token))
 
-	return e.RunAs(ctx, tofu, dir, []string{"TF_CLI_CONFIG_FILE=" + rc}, args...)
+	return dir, []string{"TF_CLI_CONFIG_FILE=" + rc}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -215,6 +216,7 @@ type phaseBody struct {
 	Kind      string           `json:"kind"`
 	Operation string           `json:"operation"`
 	Claims    int              `json:"claims"`
+	Waits     int              `json:"waits"`
 	Refusals  []refusalBody    `json:"refusals"`
 	Executor  string           `json:"executor"`
 	Steps     []stepRecordBody `json:"steps"`
@@ -248,6 +250,11 @@ type cleanupBody struct {
 	At     time.Time `json:"at"`
 }
 
+type verificationNoteBody struct {
+	Rule   string `json:"rule"`
+	Reason string `json:"reason"`
+}
+
 type stateVersionBody struct {
 	Unit      unitBody  `json:"unit"`
 	VersionID string    `json:"versionID"`
@@ -269,23 +276,24 @@ type triggerBody struct {
 
 // jobBody is the part of a job that no column holds.
 type jobBody struct {
-	Spec         specBody          `json:"spec"`
-	Reason       string            `json:"reason"`
-	WaitsFor     string            `json:"waitsFor,omitempty"`
-	Phases       []phaseBody       `json:"phases"`
-	StartedBy    string            `json:"startedBy"`
-	StartedByID  string            `json:"startedByID,omitempty"`
-	Source       string            `json:"source"`
-	Agent        string            `json:"agent"`
-	AgentMode    string            `json:"agentMode"`
-	BreakGlass   *breakGlassBody   `json:"breakGlass"`
-	Trigger      *triggerBody      `json:"trigger,omitempty"`
-	Intent       *intentBody       `json:"intent,omitempty"`
-	Delivery     *deliveryBody     `json:"delivery"`
-	Cleanup      *cleanupBody      `json:"cleanup,omitempty"`
-	Closed       *stateVersionBody `json:"closed"`
-	Verification string            `json:"verification"`
-	RequestHash  string            `json:"requestHash"`
+	Spec             specBody              `json:"spec"`
+	Reason           string                `json:"reason"`
+	WaitsFor         string                `json:"waitsFor,omitempty"`
+	Phases           []phaseBody           `json:"phases"`
+	StartedBy        string                `json:"startedBy"`
+	StartedByID      string                `json:"startedByID,omitempty"`
+	Source           string                `json:"source"`
+	Agent            string                `json:"agent"`
+	AgentMode        string                `json:"agentMode"`
+	BreakGlass       *breakGlassBody       `json:"breakGlass"`
+	Trigger          *triggerBody          `json:"trigger,omitempty"`
+	Intent           *intentBody           `json:"intent,omitempty"`
+	Delivery         *deliveryBody         `json:"delivery"`
+	Cleanup          *cleanupBody          `json:"cleanup,omitempty"`
+	Closed           *stateVersionBody     `json:"closed"`
+	Verification     string                `json:"verification"`
+	VerificationNote *verificationNoteBody `json:"verificationNote,omitempty"`
+	RequestHash      string                `json:"requestHash"`
 }
 
 func encodeUnit(o identity.Object) unitBody {
@@ -549,6 +557,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		),
 		Operation:    p.Operation,
 		Claims:       p.Claims,
+		Waits:        p.Waits,
 		Refusals:     nil,
 		Executor:     p.Executor,
 		Steps:        nil,
@@ -639,6 +648,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
 		Refusals:   nil,
+		Waits:      b.Waits,
 	}
 
 	for _, r := range b.Refusals {
@@ -734,6 +744,14 @@ func decodeStateVersion(b *stateVersionBody) (*job.StateVersion, error) {
 	}, nil
 }
 
+func encodeVerificationNote(n *job.VerificationNote) *verificationNoteBody {
+	if n == nil {
+		return nil
+	}
+
+	return &verificationNoteBody{Rule: string(n.Rule), Reason: n.Reason}
+}
+
 // encodePhases returns the stored form of the phases of j, and job.ErrInvalid
 // for a phase that decodePhase would refuse.
 func encodePhases(j *job.Job) ([]phaseBody, error) {
@@ -765,23 +783,24 @@ func encodePhases(j *job.Job) ([]phaseBody, error) {
 // encodeBody returns the JSON body of j.
 func encodeBody(j *job.Job) (string, error) {
 	b := jobBody{
-		Spec:         encodeSpec(&j.Spec),
-		Reason:       j.Reason,
-		WaitsFor:     j.WaitsFor,
-		Phases:       nil,
-		StartedBy:    j.StartedBy,
-		StartedByID:  j.StartedByID,
-		Source:       string(j.Source),
-		Agent:        j.Agent,
-		AgentMode:    string(j.AgentMode),
-		BreakGlass:   nil,
-		Trigger:      nil,
-		Intent:       nil,
-		Delivery:     nil,
-		Cleanup:      nil,
-		Closed:       encodeStateVersion(j.Closed),
-		Verification: string(j.Verification),
-		RequestHash:  j.RequestHash,
+		Spec:             encodeSpec(&j.Spec),
+		Reason:           j.Reason,
+		WaitsFor:         j.WaitsFor,
+		Phases:           nil,
+		StartedBy:        j.StartedBy,
+		StartedByID:      j.StartedByID,
+		Source:           string(j.Source),
+		Agent:            j.Agent,
+		AgentMode:        string(j.AgentMode),
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Intent:           nil,
+		Delivery:         nil,
+		Cleanup:          nil,
+		Closed:           encodeStateVersion(j.Closed),
+		Verification:     string(j.Verification),
+		VerificationNote: encodeVerificationNote(j.VerificationNote),
+		RequestHash:      j.RequestHash,
 	}
 
 	var err error
@@ -905,23 +924,29 @@ func validRefusalRunner(id string) bool {
 // stored.
 var (
 	// errBodyJSON reports a body that is not JSON.
-	errBodyJSON = errors.New("the body is not JSON")
+	errBodyJSON = errors.New(backup.ReasonBodyJSON)
 	// errBodyValue reports a body that holds a value that this version does
 	// not know, for example a source kind, an agent mode or a verification
 	// result that another version of the server wrote.
-	errBodyValue = errors.New("the body holds a value that this version does not know")
+	errBodyValue = errors.New(backup.ReasonBodyValue)
 	// errBodyUnit reports a body that holds a unit reference that this
 	// version does not know.
-	errBodyUnit = errors.New("the body holds a unit reference that this version does not know")
+	errBodyUnit = errors.New(backup.ReasonBodyUnit)
 	// errBodyTrigger reports a body that holds a trigger reference that is
 	// not valid.
-	errBodyTrigger = errors.New("the body holds a trigger reference that is not valid")
+	errBodyTrigger = errors.New(backup.ReasonBodyTrigger)
 	// errBodyCleanup reports a body that holds an intent or a cleanup that is
 	// not valid.
-	errBodyCleanup = errors.New("the body holds a delivery intent or a cleanup that is not valid")
+	errBodyCleanup = errors.New(backup.ReasonBodyCleanup)
+	// errBodyVerification reports a body that holds a verification note that does
+	// not fit the verification.
+	errBodyVerification = errors.New(backup.ReasonBodyVerification)
 	// errRowUnit reports a body that names another namespace or another unit
 	// than its row.
-	errRowUnit = errors.New("the body names another namespace or unit than its row")
+	errRowUnit = errors.New(backup.ReasonRowUnit)
+	// errBodyLeftOut reports the body of an ended job that a backup left out,
+	// because the server of the backup could not read it.
+	errBodyLeftOut = errors.New(backup.ReasonLeftOutBefore)
 )
 
 // DamageReason returns the kind of a decode error, for the reason of a
@@ -938,10 +963,14 @@ func DamageReason(err error) string {
 		return errBodyTrigger.Error()
 	case errors.Is(err, errBodyCleanup):
 		return errBodyCleanup.Error()
+	case errors.Is(err, errBodyVerification):
+		return errBodyVerification.Error()
 	case errors.Is(err, errRowUnit):
 		return errRowUnit.Error()
+	case errors.Is(err, errBodyLeftOut):
+		return errBodyLeftOut.Error()
 	default:
-		return "the body does not decode"
+		return backup.ReasonBodyDecode
 	}
 }
 
@@ -1014,7 +1043,27 @@ func decodeBody(body string, j *job.Job) error {
 		}
 	}
 
-	return decodeCleanup(&b, j)
+	return errors.Join(decodeVerificationNote(&b, j), decodeCleanup(&b, j))
+}
+
+// decodeVerificationNote sets the note of the verification of j. A stored row is
+// untrusted: a restore or another version may have written it, and the API shows the
+// reason.
+func decodeVerificationNote(b *jobBody, j *job.Job) error {
+	if b.VerificationNote == nil {
+		return nil
+	}
+
+	r := job.VerificationResult{State: j.Verification, Note: job.VerificationNote{
+		Rule: job.VerificationRule(b.VerificationNote.Rule), Reason: b.VerificationNote.Reason,
+	}}
+	if err := r.Validate(); err != nil {
+		return fmt.Errorf("decode job %s: %w", j.ID, errBodyVerification)
+	}
+
+	j.VerificationNote = &r.Note
+
+	return nil
 }
 
 // decodeCleanup sets the intent and the cleanup of j. A stored row is

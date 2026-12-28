@@ -28,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // workerLease is the lease of a claim that a case takes by hand.
@@ -128,7 +129,7 @@ type restoreWorkerStore interface {
 	blobguard.Leases
 	maintenance.Store
 	secret.KeyStore
-	secret.ItemKeyStore
+	secrettest.ItemKeyStore
 	installation.KindStore
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 }

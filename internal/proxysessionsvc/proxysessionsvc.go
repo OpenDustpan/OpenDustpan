@@ -549,11 +549,6 @@ func (s *Service) Credential(ctx context.Context, req *SessionRequest) (Credenti
 // Defense in depth: Assignment and Credential check the same. This check stays so
 // that such a runner never gets a token. It does not rely on them.
 func (s *Service) CheckHandoff(ctx context.Context, req *SessionRequest) error {
-	keeps, err := s.keepsRules(ctx, req.Session.Runner)
-	if err != nil || keeps {
-		return err
-	}
-
 	claim, err := s.check(ctx, req)
 	if err != nil {
 		return err
@@ -801,6 +796,13 @@ func (s *Service) placedRules(
 		s.refuse(ctx, req, claim.job.ID, ReasonIsolation)
 
 		return nil, fmt.Errorf("%w: %s", runner.ErrIsolation, claim.unit)
+	}
+
+	// No authorized, pinned profile documents are available for this claim yet.
+	if err := CheckProxyExports(rules.sets, nil); err != nil {
+		s.refuse(ctx, req, claim.job.ID, ReasonRulesNotRenderable)
+
+		return nil, fmt.Errorf("%w: %w", ErrRulesNotRenderable, err)
 	}
 
 	return rules, nil
@@ -1187,7 +1189,7 @@ func (s *Service) refuse(ctx context.Context, req *SessionRequest, jobID job.ID,
 		// The record holds the fixed reason, never the session ID or a value
 		// of the request.
 		s.logger.WarnContext(ctx, "audit entry of a proxy session refusal not written",
-			slog.String("reason", reason), slog.String("error", err.Error()))
+			slog.String("reason", reason))
 	}
 }
 

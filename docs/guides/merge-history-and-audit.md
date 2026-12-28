@@ -18,7 +18,10 @@ current just before the commit. The first version has no parent.
 
 For a merge, `base` is the version the plan used. The `claim` and `job`
 fields identify the apply claim and the runner job. For an ordinary write,
-`claim` is empty.
+`claim` is empty. The `strictCase` field is `data-source` or
+`data-source-unproven` when the apply took turns with the other applies. For
+every other version it is empty. See
+[Strict claims take turns](strict-case-takes-turns.md).
 
 For example, two jobs plan from version A. The first commits B and the
 second commits C. Both have base A. The parent of B is A and the parent

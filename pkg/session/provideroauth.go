@@ -22,14 +22,14 @@ const (
 	// ModeSAML is a SAML 2.0 identity provider. Validate refuses it until
 	// the SAML method and its settings exist.
 	ModeSAML ProviderMode = "saml"
-	// ModeCAS is a CAS 3.0 server. Validate refuses it until the CAS method
-	// and its settings exist.
+	// ModeCAS is a CAS 3.0 server: the server checks a service ticket with
+	// it, and an attribute of the answer identifies the person.
 	ModeCAS ProviderMode = "cas"
 	// ModeLDAP is an LDAP directory. Validate refuses it until the LDAP
 	// method and its settings exist.
 	ModeLDAP ProviderMode = "ldap"
-	// ModeHeader is the trusted header of a proxy. Validate refuses it until
-	// the trusted-header method and its settings exist.
+	// ModeHeader is the trusted header of a proxy: the proxy sends a signed
+	// token, and the sub claim of the token identifies the person.
 	ModeHeader ProviderMode = "header"
 )
 
@@ -52,6 +52,12 @@ func (m ProviderMode) MethodKind() (MethodKind, bool) {
 	default:
 		return "", false
 	}
+}
+
+// hasClient reports whether a provider in the mode m has a client ID and a
+// client secret at the identity provider.
+func (m ProviderMode) hasClient() bool {
+	return m == ModeOIDC || m == ModeOAuth
 }
 
 // Limits of the settings of a provider in ModeOAuth.
@@ -100,25 +106,26 @@ func (s OAuthSettings) isZero() bool {
 }
 
 // validate returns ErrInvalidProvider when an endpoint or a claim name of s
-// is not valid.
+// is not valid. The order of the checks is fixed, so the same settings always
+// give the same text: the server reports a damaged provider again when its text
+// changes.
 func (s OAuthSettings) validate() error {
-	for name, raw := range map[string]string{
-		"authorization URL": s.AuthorizationURL, "token URL": s.TokenURL, "user-info URL": s.UserinfoURL,
+	for _, f := range [][2]string{
+		{"authorization URL", s.AuthorizationURL}, {"token URL", s.TokenURL}, {"user-info URL", s.UserinfoURL},
 	} {
-		if !validEndpoint(raw) {
+		if !validEndpoint(f[1]) {
 			return fmt.Errorf("%w: the %s must be an absolute https URL, or http on a loopback host, "+
-				"with no user and no fragment, of at most %d bytes", ErrInvalidProvider, name, maxEndpoint)
+				"with no user and no fragment, of at most %d bytes", ErrInvalidProvider, f[0], maxEndpoint)
 		}
 	}
 
-	for name, claim := range map[string]string{
-		"name": s.NameClaim, "username": s.UsernameClaim, "email": s.EmailClaim,
-	} {
+	for _, f := range [][2]string{{"name", s.NameClaim}, {"username", s.UsernameClaim}, {"email", s.EmailClaim}} {
+		claim := f[1]
 		if claim == "" || len(claim) > maxClaim || strings.ContainsAny(claim, " ") || hasControl(claim) {
 			return fmt.Errorf(
 				"%w: the %s claim must have 1 to %d bytes and no space",
 				ErrInvalidProvider,
-				name,
+				f[0],
 				maxClaim,
 			)
 		}

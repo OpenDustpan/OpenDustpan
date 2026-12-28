@@ -94,6 +94,7 @@ func (m *memSettings) SetSetting(
 func (m *memSettings) harness() outputsharetest.Harness {
 	return outputsharetest.Harness{
 		Store:        nil,
+		Records:      nil,
 		Checker:      nil,
 		Attachments:  nil,
 		States:       nil,

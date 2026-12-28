@@ -267,7 +267,7 @@ func testProxyAppend(t *testing.T, h RecorderHarness) {
 
 	endSteps(t, h.Harness, a)
 
-	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
 	if err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
@@ -463,7 +463,11 @@ func testProxyEntry(t *testing.T, h RecorderHarness) {
 				endSteps(t, h.Harness, a)
 			}
 
-			return h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: ok, Message: stopMessage})
+			return h.Claimer.Finish(
+				t.Context(),
+				a.Claim,
+				job.Outcome{Succeeded: ok, Message: stopMessage, ResourcesLeft: nil},
+			)
 		}
 	}
 
@@ -567,7 +571,8 @@ func testProxyNoEntry(t *testing.T, h RecorderHarness) {
 
 	endSteps(t, h.Harness, a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	if err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 
@@ -599,7 +604,8 @@ func testProxyTakeover(t *testing.T, h RecorderHarness) {
 
 	endSteps(t, h.Harness, second)
 
-	if err = h.Claimer.Finish(t.Context(), second.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	err = h.Claimer.Finish(t.Context(), second.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	if err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 
@@ -623,7 +629,8 @@ func testProxyRedactionRule(t *testing.T, h RecorderHarness) {
 
 	endSteps(t, h.Harness, a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	if err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 

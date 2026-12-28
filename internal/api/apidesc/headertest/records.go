@@ -67,12 +67,14 @@ func emptyAnswers() []string {
 		"deleteInstallationOwnershipRule",
 		"deleteInstallationPathSet",
 		"deleteNotificationSink",
+		"deleteNotificationSinkSigningKey",
 		"deleteNotificationSubscription",
 		"deleteOwnToken",
 		"deleteOwnershipRule",
 		"deletePathSet",
 		"deleteProfile",
 		"deleteProfileTag",
+		"deleteRunnerPool",
 		"deleteUnitAccessLimit",
 		"deleteUnitApprovalDefault",
 		"deleteUnitApprovalRule",
@@ -81,10 +83,10 @@ func emptyAnswers() []string {
 		"deleteUnitPathSet",
 		"deleteView",
 		"drainRunner",
-		"redeliverNotification",
 		"removeRegistryKey",
 		"resetUnitSettings",
 		"retireRunner",
+		"revokeRunnerJoinToken",
 	}
 }
 
@@ -96,7 +98,8 @@ func emptyAnswers() []string {
 // example a label, a reason or the value of an environment variable of a
 // step. startJob and fireTrigger store no answer: the job holds the key, and
 // the replay reads the job. A write of the gate configuration answers the stored
-// object as the read of that object does: policy text, names and globs.
+// object as the read of that object does: policy text, names and globs. A change of
+// a sharing rule answers the names of outputs, also of secret ones, and never a value.
 func fullAnswers() []string {
 	return []string{
 		"addRegistryKey",
@@ -109,6 +112,7 @@ func fullAnswers() []string {
 		"createNotificationSubscription",
 		"createProfile",
 		"createProfileRevision",
+		"createRunnerPool",
 		"fireTrigger",
 		"installGatePack",
 		"makeGitHostConnectionDefault",
@@ -118,10 +122,15 @@ func fullAnswers() []string {
 		"putGitHostApp",
 		"putGitHostInstallation",
 		"putProfileTag",
+		"redeliverNotification",
+		"replaceCollectionSharingRule",
+		"replaceNamespaceSharingRule",
 		"replaceNotificationSink",
 		"replaceNotificationSubscription",
+		"replaceCollectionUnitDefaults",
 		"replaceUnitDefaults",
 		"replaceUnitSettings",
+		"replaceUnitSharingRule",
 		"restoreProfile",
 		"retractProfileRevision",
 		"rollbackProfile",
@@ -154,6 +163,7 @@ func fullAnswers() []string {
 		"updateNamespaceSettings",
 		"updateProfileLabels",
 		"updateProfileSettings",
+		"updateRunnerPool",
 		"updateSettings",
 	}
 }
@@ -164,9 +174,12 @@ func fullAnswers() []string {
 // value that names something private.
 func objectIDAnswers() []string {
 	return []string{
+		"addNotificationSinkSigningKey",
 		"createNotificationSink",
 		"createOwnToken",
+		"createRunnerJoinToken",
 		"createView",
+		"issueBreakGlassPass",
 		"openProfile",
 		"rotateOwnToken",
 	}

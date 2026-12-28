@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -156,7 +157,9 @@ func checkTamperedSink(t *testing.T, tc sinkTampering) {
 		t.Fatalf("Sinks of a bad row = %+v, %v; want none", got, err)
 	}
 
-	// The warning names the row, and shows no value of it.
+	logs.WriteString(claimedSinkRefusal(t, s))
+
+	// The warning and the error name the row, and show no value of it.
 	if !strings.Contains(logs.String(), "left out") || !strings.Contains(logs.String(), "acme") {
 		t.Errorf("log = %q, want a warning that names the namespace", logs.String())
 	}
@@ -166,6 +169,21 @@ func checkTamperedSink(t *testing.T, tc sinkTampering) {
 			t.Errorf("log = %q, must not show %q", logs.String(), value)
 		}
 	}
+}
+
+// claimedSinkRefusal checks that the read before a send does not serve the bad
+// row of the seeded sink, and returns the text of its error.
+func claimedSinkRefusal(t *testing.T, s *Store) string {
+	t.Helper()
+
+	sink, sealed, err := s.Notifications().claimedSink(
+		t.Context(), db.New(s.pool), notify.NewNamespaceScope("ns-acme", "acme"), "snk-aaaaaaaa",
+	)
+	if !errors.Is(err, notify.ErrPermanent) || sink.ID != "" || sealed != nil {
+		t.Fatalf("claimedSink of a bad row = %+v, %v; want nothing and ErrPermanent", sink, err)
+	}
+
+	return err.Error()
 }
 
 // legacyHostSinks lists the stored rows whose host was valid before the host
@@ -335,5 +353,26 @@ func TestCheckStagedSinksRefusesASecretOfAnotherScope(t *testing.T) {
 
 	if err := checkStagedSinks(t.Context(), s.pool, currentSchema(t, s)); !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("check = %v, want ErrCorrupt", err)
+	}
+}
+
+// TestStoredSinkComparesTheVersion calls storedSink without the checks before
+// and after it. Only the stored version gives the sink that a write replaces.
+func TestStoredSinkComparesTheVersion(t *testing.T) {
+	t.Parallel()
+
+	s := openForSavedViews(t)
+	seedSink(t, s)
+
+	for version, want := range map[int64]error{0: notify.ErrConflict, 1: nil, 2: notify.ErrConflict} {
+		var sink notify.Sink
+
+		sink.ID, sink.Version = "snk-aaaaaaaa", version
+		sink.Scope = notify.NewNamespaceScope("ns-acme", "acme")
+
+		before, err := storedSink(t.Context(), db.New(s.pool), sink)
+		if !errors.Is(err, want) || before.exists != (want == nil) {
+			t.Errorf("version %d: before = %+v, %v, want the error %v", version, before, err, want)
+		}
 	}
 }

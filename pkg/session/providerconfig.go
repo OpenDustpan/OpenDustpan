@@ -69,13 +69,13 @@ const LocalProviderID = "local"
 // subject of a person starts with the provider ID and a colon, and the server
 // uses these prefixes for its own subjects: the dev person, the housekeeping
 // principals, an identity provider and a SCIM token that remove members, the
-// local users, a sign-in with no person ("sign-in:<provider ID>"), the system
-// and a refused access token. A provider with such an ID could name one of them in
-// the audit log.
+// local users, the service principals of a namespace, a sign-in with no person
+// ("sign-in:<provider ID>"), the system and a refused access token. A provider
+// with such an ID could name one of them in the audit log.
 func ReservedProviderID(id string) bool {
 	switch id {
-	case DevProviderID, LocalProviderID, "housekeeping", "identity-provider", "scim-token", "sign-in",
-		"system", "token":
+	case DevProviderID, LocalProviderID, "housekeeping", "identity-provider", "namespace-principal",
+		"scim-token", "sign-in", "system", "token":
 		return true
 	default:
 		return false
@@ -93,35 +93,100 @@ func SubjectPrefix(id string) string {
 // never the secret itself. Version counts the changes of the provider. A
 // provider that is not Enabled refuses each sign-in. A provider in
 // ModeOIDC has an Issuer and empty OAuth settings; a provider in ModeOAuth
-// has OAuth settings and an empty Issuer.
+// has OAuth settings and an empty Issuer. A provider in ModeCAS has the
+// two CAS fields, and no client ID, no client secret and no scopes.
+// CASServerURL is the base URL of the CAS server, with https.
+// CASSubjectAttribute names the attribute of the answer of the CAS server that
+// identifies a person. The CAS user is never the subject, because a CAS server
+// can give a user name to another person, who would then sign in as the first
+// one. Both CAS fields are empty in each other mode.
+//
+// A provider in ModeHeader has the Header fields, and no client secret and no
+// scopes. A proxy sends a signed token in the header HeaderName, and only a
+// peer of HeaderTrustedProxies can send it. HeaderIssuer and HeaderAudience are
+// the claims that the token must have, and HeaderKeyURL gives the keys. For
+// the preset HeaderPresetAWSALB, HeaderSignerARN takes the place of the
+// audience, and HeaderClientID is optional. The Header fields are empty in each
+// other mode.
 type ProviderConfig struct {
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	ID           string
-	Mode         ProviderMode
-	Issuer       string
-	DisplayName  string
-	ClientID     string
-	SealedSecret []byte
-	Scopes       []string
-	OAuth        OAuthSettings
-	Version      int64
-	AutoCreate   bool
-	Enabled      bool
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	ID                   string
+	Mode                 ProviderMode
+	Issuer               string
+	DisplayName          string
+	ClientID             string
+	SealedSecret         []byte
+	Scopes               []string
+	OAuth                OAuthSettings
+	CASServerURL         string
+	CASSubjectAttribute  string
+	HeaderPreset         string
+	HeaderName           string
+	HeaderIssuer         string
+	HeaderAudience       string
+	HeaderKeyURL         string
+	HeaderSignerARN      string
+	HeaderClientID       string
+	HeaderTrustedProxies []netip.Prefix
+	// Unreadable names the lists of a stored provider that the store cannot
+	// decode, from SettingScopes and SettingTrustedProxies. Such a list is empty
+	// here. No store keeps this field. Validate refuses the provider, so it signs
+	// nobody in, until a change sets each of these lists.
+	Unreadable []string
+	Version    int64
+	AutoCreate bool
+	Enabled    bool
+}
+
+// Names of the lists in ProviderConfig.Unreadable. They are the names in the API.
+const (
+	SettingScopes         = "scopes"
+	SettingTrustedProxies = "header.trustedProxies"
+)
+
+// CanSignIn reports whether a person can start a sign-in through the stored
+// provider p: p is enabled and not damaged. A damaged provider is one that
+// Validate refuses. A change or a restore outside the API, or an older version,
+// can leave one.
+func (p ProviderConfig) CanSignIn() bool {
+	return p.Enabled && p.Validate() == nil
 }
 
 // Binding returns what identifies the people of p, for BindProviders.
 func (p ProviderConfig) Binding() Provider {
-	if p.Mode == ModeOAuth {
-		return Provider{
-			ID:           p.ID,
-			Issuer:       "",
-			UserinfoURL:  p.OAuth.UserinfoURL,
-			DirectoryURL: "",
-		}
+	out := Provider{
+		ID:                  p.ID,
+		Issuer:              "",
+		UserinfoURL:         "",
+		DirectoryURL:        "",
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		HeaderIssuer:        "",
+		HeaderKeySource:     "",
 	}
 
-	return Provider{ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", DirectoryURL: ""}
+	if p.Mode == ModeOAuth {
+		out.UserinfoURL = p.OAuth.UserinfoURL
+
+		return out
+	}
+
+	if p.Mode == ModeCAS {
+		out.CASServerURL, out.CASSubjectAttribute = p.CASServerURL, p.CASSubjectAttribute
+
+		return out
+	}
+
+	if p.Mode == ModeHeader {
+		out.HeaderIssuer, out.HeaderKeySource = p.HeaderIssuer, p.headerKeySource()
+
+		return out
+	}
+
+	out.Issuer = p.Issuer
+
+	return out
 }
 
 // NeedsReach reports whether the change of the provider from old to p can
@@ -138,13 +203,20 @@ func (p ProviderConfig) NeedsReach(old ProviderConfig) bool {
 // Validate returns ErrInvalidProvider for a provider that a store must
 // not keep.
 func (p ProviderConfig) Validate() error {
+	if len(p.Unreadable) > 0 {
+		return fmt.Errorf("%w: the server cannot read the stored value of %s: set it again, or delete the provider",
+			ErrInvalidProvider, strings.Join(p.Unreadable, ", "))
+	}
+
 	if err := p.validateNames(); err != nil {
 		return err
 	}
 
+	if err := p.validateClient(); err != nil {
+		return err
+	}
+
 	switch {
-	case len(p.SealedSecret) == 0 || len(p.SealedSecret) > maxSealedSecret:
-		return fmt.Errorf("%w: the sealed client secret must have 1 to %d bytes", ErrInvalidProvider, maxSealedSecret)
 	case p.Version < 1:
 		return fmt.Errorf("%w: the version must be 1 or more", ErrInvalidProvider)
 	case p.CreatedAt.IsZero() || p.UpdatedAt.Before(p.CreatedAt):
@@ -170,11 +242,39 @@ func (p ProviderConfig) guarded() ProviderConfig {
 		p.Scopes = nil
 	}
 
+	if len(p.HeaderTrustedProxies) == 0 {
+		p.HeaderTrustedProxies = nil
+	}
+
 	return p
 }
 
-// validateNames checks the ID, the mode with its issuer or OAuth
-// settings, the display name and the client ID of p.
+// validateClient checks the client ID and the sealed client secret of p. A
+// mode with no client at the identity provider must have neither, and no
+// scopes, so that no stored value looks as if it had an effect.
+func (p ProviderConfig) validateClient() error {
+	if !p.Mode.hasClient() {
+		if p.ClientID != "" || len(p.SealedSecret) > 0 || len(p.Scopes) > 0 {
+			return fmt.Errorf("%w: a provider in the mode %q has no client ID, no client secret and no scopes",
+				ErrInvalidProvider, p.Mode)
+		}
+
+		return nil
+	}
+
+	switch {
+	case p.ClientID == "" || len(p.ClientID) > maxClientID || hasControl(p.ClientID):
+		return fmt.Errorf("%w: the client ID must have 1 to %d bytes and no control character",
+			ErrInvalidProvider, maxClientID)
+	case len(p.SealedSecret) == 0 || len(p.SealedSecret) > maxSealedSecret:
+		return fmt.Errorf("%w: the sealed client secret must have 1 to %d bytes", ErrInvalidProvider, maxSealedSecret)
+	default:
+		return nil
+	}
+}
+
+// validateNames checks the ID, the mode with its settings, and the display
+// name of p.
 func (p ProviderConfig) validateNames() error {
 	if !ValidProviderID(p.ID) {
 		return fmt.Errorf("%w: the provider ID %q does not match %s", ErrInvalidProvider, p.ID, providerIDPattern)
@@ -188,46 +288,76 @@ func (p ProviderConfig) validateNames() error {
 		return err
 	}
 
-	switch {
-	case p.DisplayName == "" || len(p.DisplayName) > maxDisplayName || hasControl(p.DisplayName):
+	if p.DisplayName == "" || len(p.DisplayName) > maxDisplayName || hasControl(p.DisplayName) {
 		return fmt.Errorf("%w: the display name must have 1 to %d bytes and no control character",
 			ErrInvalidProvider, maxDisplayName)
-	case p.ClientID == "" || len(p.ClientID) > maxClientID || hasControl(p.ClientID):
-		return fmt.Errorf("%w: the client ID must have 1 to %d bytes and no control character",
-			ErrInvalidProvider, maxClientID)
-	default:
-		return nil
 	}
+
+	return nil
 }
 
-// validateMode checks the mode of p and the issuer or the OAuth settings
-// that the mode needs.
+// validateNoOtherMode refuses the CAS settings and the header settings of a
+// provider in another mode.
+func (p ProviderConfig) validateNoOtherMode() error {
+	if p.Mode != ModeCAS {
+		if err := p.validateNoCAS(); err != nil {
+			return err
+		}
+	}
+
+	if p.Mode != ModeHeader && p.hasHeader() {
+		return fmt.Errorf("%w: only a provider in the mode %q has header settings", ErrInvalidProvider, ModeHeader)
+	}
+
+	return nil
+}
+
+// validateOIDCMode checks the issuer of an OpenID Connect provider, and that it
+// has no OAuth endpoint or claim.
+func (p ProviderConfig) validateOIDCMode() error {
+	if !p.OAuth.isZero() {
+		return fmt.Errorf(
+			"%w: a provider in the mode %q has no OAuth endpoints or claims",
+			ErrInvalidProvider,
+			ModeOIDC,
+		)
+	}
+
+	if err := CheckIssuer(p.Issuer); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidProvider, err)
+	}
+
+	return nil
+}
+
+// validateMode checks the mode of p and the issuer, the OAuth settings, the CAS
+// settings or the header settings that the mode needs. It refuses the settings of another mode.
 func (p ProviderConfig) validateMode() error {
+	if err := p.validateNoOtherMode(); err != nil {
+		return err
+	}
+
 	switch p.Mode {
 	case ModeOIDC:
-		if !p.OAuth.isZero() {
-			return fmt.Errorf("%w: a provider in the mode %q has no OAuth endpoints or claims", ErrInvalidProvider,
-				ModeOIDC)
-		}
-
-		if err := CheckIssuer(p.Issuer); err != nil {
-			return fmt.Errorf("%w: %w", ErrInvalidProvider, err)
-		}
-
-		return nil
+		return p.validateOIDCMode()
 	case ModeOAuth:
 		if p.Issuer != "" {
 			return fmt.Errorf("%w: a provider in the mode %q has no issuer", ErrInvalidProvider, ModeOAuth)
 		}
 
 		return p.OAuth.validate()
-	case ModeSAML, ModeCAS, ModeLDAP, ModeHeader:
+	case ModeCAS:
+		return p.validateCASMode()
+	case ModeHeader:
+		return p.validateHeaderMode()
+	case ModeSAML, ModeLDAP:
 		// Fail closed: the mode has no settings and no method yet, so a
 		// stored provider of the mode could sign no person in.
-		return fmt.Errorf("%w: the mode %q has no sign-in method in this version; the mode must be %q or %q",
-			ErrInvalidProvider, p.Mode, ModeOIDC, ModeOAuth)
+		return fmt.Errorf("%w: the mode %q has no sign-in method in this version; the mode must be %q, %q, %q or %q",
+			ErrInvalidProvider, p.Mode, ModeOIDC, ModeOAuth, ModeCAS, ModeHeader)
 	default:
-		return fmt.Errorf("%w: the mode must be %q or %q", ErrInvalidProvider, ModeOIDC, ModeOAuth)
+		return fmt.Errorf("%w: the mode must be %q, %q, %q or %q", ErrInvalidProvider, ModeOIDC, ModeOAuth,
+			ModeCAS, ModeHeader)
 	}
 }
 
@@ -532,10 +662,14 @@ type ProviderConfigStore interface {
 		ctx context.Context, p ProviderConfig, e audit.Entry,
 		reach func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
 	) error
-	// GetProviderConfig returns the provider id, or ErrProviderNotFound.
+	// GetProviderConfig returns the provider id, or ErrProviderNotFound. A list
+	// of the provider that the store cannot decode is empty and is in
+	// Unreadable: it is no error, so that one damaged row does not stop the
+	// others and an administrator can repair or delete it.
 	GetProviderConfig(ctx context.Context, id string) (ProviderConfig, error)
 	// ListProviderConfigs returns every stored provider, ordered by ID. It
-	// returns an empty list when the store holds none.
+	// returns an empty list when the store holds none. It treats a list that it
+	// cannot decode as GetProviderConfig does.
 	ListProviderConfigs(ctx context.Context) ([]ProviderConfig, error)
 	// UpdateProviderConfig replaces the provider p.ID with p when its
 	// stored version is p.Version-1, and binds the ID as CreateProviderConfig
