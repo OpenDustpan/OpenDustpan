@@ -909,19 +909,8 @@ func sqliteUploadAttemptTables() []sqliteBackupTable {
 func sqliteEmptiedBaseTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
-			table: backup.TableIdempotencyRecords,
-			columns: []string{
-				sinkColPrincipal,
-				"method",
-				"path",
-				"idem_key",
-				"fingerprint",
-				"token",
-				"status",
-				"headers",
-				backupColBody,
-				backupColCreatedAtMs,
-			},
+			table:   backup.TableIdempotencyRecords,
+			columns: sqliteIdempotencyRecordColumns(),
 		},
 		{
 			table:   backup.TableIdempotencyServerKey,
@@ -1390,5 +1379,20 @@ func sqliteRemoteRunBackupTables() []sqliteBackupTable {
 				"message", "end_state", backupColReason, backupColEndedAtMs,
 			},
 		},
+	}
+}
+
+func sqliteIdempotencyRecordColumns() []string {
+	return []string{
+		sinkColPrincipal,
+		"method",
+		"path",
+		"idem_key",
+		"fingerprint",
+		"token",
+		"status",
+		"headers",
+		backupColBody,
+		backupColCreatedAtMs,
 	}
 }

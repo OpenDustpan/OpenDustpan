@@ -157,7 +157,7 @@ func pgCopyTables() []pgCopyTable {
 			table: backup.TablePreviewExemptions,
 			columns: []string{
 				"id",
-				"namespace_id",
+				pgColNamespaceID,
 				pgColUnitID,
 				pgColRuleID,
 				pgColRevision,
@@ -901,7 +901,7 @@ func pgCopyClaimTables() []pgCopyTable {
 			table:   backup.TableWorkspaceClaimWaits,
 			orderBy: []string{pgColWorkspaceID, pgColSeq},
 			columns: []string{
-				pgColWorkspaceID, pgColSeq, "namespace_id", "job_id", pgColClaimID, "plan_id",
+				pgColWorkspaceID, pgColSeq, pgColNamespaceID, "job_id", pgColClaimID, "plan_id",
 				"holder_id", sinkColPrincipal, "trigger_name", "strict_case", "holder_case", "successor_id",
 			},
 		},
@@ -967,7 +967,7 @@ func pgCopyPrincipalsTable() pgCopyTable {
 		table: backup.TablePrincipals,
 		columns: []string{
 			"id", pgColSubject, "display_name", pgColKind, pgColSource, pgColCreatedAtMs, pgColUpdatedAtMs,
-			pgColDeletedAtMs, "disabled_at_ms", "last_active_at_ms", "last_sign_in_at_ms", "namespace_id",
+			pgColDeletedAtMs, "disabled_at_ms", "last_active_at_ms", "last_sign_in_at_ms", pgColNamespaceID,
 			"break_glass", pgColName,
 		},
 		orderBy: []string{"id"},
