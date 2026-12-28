@@ -210,6 +210,12 @@ func (m workspaceMembership) Collection(ctx context.Context, unit identity.Objec
 // binding. The production decider reads the default saved through HTTP.
 func waitingRefresh(h *rtHarness) string {
 	h.t.Helper()
+
+	return waitingRefreshInPool(h, "ci")
+}
+
+func waitingRefreshInPool(h *rtHarness, pool string) string {
+	h.t.Helper()
 	t := h.t
 
 	st := h.cluster.Store(t, 0)
@@ -231,7 +237,7 @@ func waitingRefresh(h *rtHarness) string {
 	var j job.Job
 	j.ID = job.ID(ident.NewID(job.IDPrefix))
 	j.StartedBy, j.State, j.Source = "admin", job.StateAwaitingApproval, job.SourceAPI
-	j.Spec.Unit, j.Spec.Pool = unit.WithUnitID(id), createJobPool(h, "ci")
+	j.Spec.Unit, j.Spec.Pool = unit.WithUnitID(id), createJobPool(h, pool)
 	j.Spec.Executor, j.Spec.Operation = job.ExecutorRunner, job.OperationRefresh
 	j.Spec.LocationSource = job.LocationSourceRequest
 
