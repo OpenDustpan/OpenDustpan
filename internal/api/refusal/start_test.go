@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -35,7 +36,7 @@ func TestRecordStartKeepsOneEntryForEachCause(t *testing.T) {
 			&job.RefNotFoundError{Repository: "hunter2", Ref: "hunter2"},
 			&job.SourceUnavailableError{After: 0}, limited, identity.ErrDenied,
 		} {
-			rec.RecordStart(request(t, "/api/x"), person("bo"), unit.WithUnitID("unt-web"), refused)
+			recordStart(t, rec, unit, refused)
 		}
 	}
 
@@ -45,7 +46,7 @@ func TestRecordStartKeepsOneEntryForEachCause(t *testing.T) {
 
 	now = now.Add(time.Minute)
 
-	rec.RecordStart(request(t, "/api/x"), person("bo"), unit.WithUnitID("unt-web"), limited)
+	recordStart(t, rec, unit, limited)
 
 	counted := 0
 
@@ -59,4 +60,16 @@ func TestRecordStartKeepsOneEntryForEachCause(t *testing.T) {
 	if counted != 1 {
 		t.Errorf("the entries = %+v, want one limit entry with the count 4", store.entries)
 	}
+}
+
+// recordStart records the refusal err of a start of a plan, as a route does.
+func recordStart(t *testing.T, rec *refusal.Recorder, unit identity.Object, err error) {
+	t.Helper()
+
+	denial, ok := refusal.Start(err, identity.ActionUnitRunPlan, unit.WithUnitID("unt-web"), "")
+	if !ok {
+		t.Fatalf("Start(%v) gives no entry", err)
+	}
+
+	rec.RecordStart(request(t, "/api/x"), person("bo"), denial)
 }

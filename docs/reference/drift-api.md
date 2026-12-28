@@ -76,6 +76,7 @@ The `Location` header names the job.
 | 503 | `job.source-filter-unavailable` | The server cannot read the source filter of the namespace. The server makes no job. Start it again later. |
 | 429 | `job.source-limit` | Too many starts of the caller or of the namespace asked the Git host and [made no job](jobs-api.md#limit-of-the-starts-that-make-no-job). Start it again after the time in the header `Retry-After`. |
 | 429 | `job.limit` | The namespace has too many open jobs. |
+| 503 | `job.check-unavailable` | The server cannot read the workspace. The server made no job, and its log has the cause. Another failed read can give another code. Send the request again. |
 
 A start writes one audit entry in the same transaction as the job. Each refusal of
 a start by a caller who may read the workspace writes an entry of the refusal, also

@@ -113,8 +113,8 @@ func TestUnwrapKeyRefuses(t *testing.T) {
 	other := newRecordingWrapper(false)
 
 	_, err = unwrapKey(t.Context(), other, sealedKey{wrapperID: "kek-2", ciphertext: wrapped}, aad, "key")
-	if !errors.Is(err, ErrDecrypt) {
-		t.Fatalf("unwrapKey of a key of another wrapper = %v, want ErrDecrypt", err)
+	if !errors.Is(err, ErrDecrypt) || !errors.Is(err, ErrWrapperMismatch) {
+		t.Fatalf("unwrapKey of a key of another wrapper = %v, want ErrDecrypt and ErrWrapperMismatch", err)
 	}
 
 	if other.unwraps != 0 {

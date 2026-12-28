@@ -49,6 +49,7 @@ func linkedInternalPackages() []string {
 	return []string{
 		"opendustpan.org/opendustpan/internal/ctxread",
 		"opendustpan.org/opendustpan/internal/ident",
+		"opendustpan.org/opendustpan/internal/jobattempt",
 		"opendustpan.org/opendustpan/internal/scopeaudit",
 		"opendustpan.org/opendustpan/internal/token",
 		"opendustpan.org/opendustpan/pkg/audit",
@@ -63,6 +64,8 @@ func linkedInternalPackages() []string {
 		"opendustpan.org/opendustpan/pkg/identity",
 		"opendustpan.org/opendustpan/pkg/inventory",
 		"opendustpan.org/opendustpan/pkg/job",
+		"opendustpan.org/opendustpan/pkg/jobproxy",
+		"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord",
 		"opendustpan.org/opendustpan/pkg/launcher",
 		"opendustpan.org/opendustpan/pkg/launcher/internal/checkout",
 		"opendustpan.org/opendustpan/pkg/launcher/stepchild",

@@ -55,12 +55,19 @@ type codedStart struct {
 // startCoded fixes the commit of the start c and stores its job, or returns the
 // job of a retry.
 func (s *service) startCoded(ctx context.Context, a Actor, origin startOrigin, c *codedStart) (Job, bool, error) {
-	code, err := s.fixCommit(ctx, a, c.source, c.req, &c.spec)
+	code, err := s.fixCommit(ctx, a, c)
 	if err != nil {
 		return Job{}, false, err
 	}
 
 	if code.replayed {
+		// A retry writes nothing, so no other check follows. The job of the key can
+		// need other actions than the spec that the planner made now.
+		err = s.checkStartWrite(ctx, a, c.req, &code.replay, origin)
+		if err != nil {
+			return Job{}, false, err
+		}
+
 		return code.replay, false, nil
 	}
 
@@ -83,16 +90,15 @@ func (s *service) startCoded(ctx context.Context, a Actor, origin startOrigin, c
 	return stored, isNew, err
 }
 
-// fixCommit sets the commit of the location of spec, and returns the job of a
-// retry instead when the key of req names one. A ref of a connection, and a
+// fixCommit sets the commit of the location of the start c, and returns the job of a
+// retry instead when the key of c names one. A ref of a connection, and a
 // commit that the request names, go through the connection. The caller authorized
 // the start and the policy allows it, so nobody else learns from the answer which
 // refs exist. fixCommit runs before the transaction of the job, and never in it.
-func (s *service) fixCommit(
-	ctx context.Context, a Actor, kind SourceKind, req *StartRequest, spec *Spec,
-) (startCode, error) {
+func (s *service) fixCommit(ctx context.Context, a Actor, c *codedStart) (startCode, error) {
 	var none startCode
 
+	req, spec := c.req, &c.spec
 	loc := &spec.Location
 
 	fixRevisionSource(req, spec)
@@ -111,7 +117,7 @@ func (s *service) fixCommit(
 		return none, nil
 	}
 
-	first, found, err := s.replayOf(ctx, a, kind, req, spec)
+	first, found, err := s.replayOf(ctx, a, c)
 	if err != nil || found {
 		return startCode{replay: first, replayed: found, fetch: nil, giveBack: nil, changes: nil}, err
 	}
@@ -198,23 +204,22 @@ func fixRevisionSource(req *StartRequest, spec *Spec) {
 // errPlannedCommit stops a start whose planner lost the commit of the request.
 var errPlannedCommit = errors.New("the planner changed the commit that the request names")
 
-// replayOf returns the job that the idempotency key of req names, and false
+// replayOf returns the job that the idempotency key of the start c names, and false
 // when it names none. The ref can have another commit now, so a retry must find
-// its job before the server asks the Git host. The unit and the hash of the whole
-// request decide, as in the store: another request with the key is
-// ErrKeyConflict. The store looks the key up again in the transaction of the job,
-// for two starts at once.
-func (s *service) replayOf(
-	ctx context.Context, a Actor, kind SourceKind, req *StartRequest, spec *Spec,
-) (Job, bool, error) {
+// its job before the server asks the Git host. The unit, the ID of the starter and
+// the hash of the whole request decide: another request with the key, or a new
+// principal with the subject of the starter, is ErrKeyConflict. The store looks the
+// key up again in the transaction of the job, for two starts at once.
+func (s *service) replayOf(ctx context.Context, a Actor, c *codedStart) (Job, bool, error) {
 	var none Job
 
-	if req.IdempotencyKey == "" {
+	unit := c.spec.Unit
+	if c.req.IdempotencyKey == "" {
 		return none, false, nil
 	}
 
-	first, found, err := s.store.JobOfKey(ctx, spec.Unit.Namespace(),
-		scopedKey(a.Principal.Subject, req.IdempotencyKey))
+	first, found, err := s.store.JobOfKey(ctx, unit.Namespace(),
+		scopedKey(a.Principal.Subject, c.req.IdempotencyKey))
 	if err != nil {
 		return Job{}, false, fmt.Errorf("find the job of the idempotency key: %w", err)
 	}
@@ -223,7 +228,8 @@ func (s *service) replayOf(
 		return none, false, nil
 	}
 
-	if first.Spec.Unit.UnitID() != spec.Unit.UnitID() || first.RequestHash != requestHash(kind, req) {
+	if first.Spec.Unit.UnitID() != unit.UnitID() || first.StartedByID != c.starterID ||
+		first.RequestHash != requestHash(c.source, c.req, c.starterID) {
 		return Job{}, false, ErrKeyConflict
 	}
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -254,26 +255,44 @@ func (s *Store) SetRestoreMaintenance(
 	defer s.mu.RUnlock()
 
 	return s.setStateIfWithin(ctx, expected, next, func(q *db.Queries) error {
-		if _, _, err := fencedRestore(ctx, q, f, id); err != nil {
-			return err
-		}
-
-		if _, err := runningRestore(ctx, q, id); err != nil {
-			return err
-		}
-
-		flag := int64(0)
-		if next == maintenance.StateMaintenance {
-			flag = 1
-		}
-
-		params := db.SetRestoreMaintenanceEnteredParams{MaintenanceEntered: flag, ID: id.String()}
-		if _, err := q.SetRestoreMaintenanceEntered(ctx, params); err != nil {
-			return fmt.Errorf("store the maintenance flag of restore %s: %w", id, err)
-		}
-
-		return nil
+		return setMaintenanceEntered(ctx, q, f, id, next)
 	})
+}
+
+// LeaveRestoreMaintenance implements backup.RestoreOperations.
+func (s *Store) LeaveRestoreMaintenance(ctx context.Context, f durable.StepFence, id backup.RestoreID) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.leaveWithin(ctx, func(q *db.Queries) error {
+		return setMaintenanceEntered(ctx, q, f, id, maintenance.StateNormal)
+	})
+}
+
+// setMaintenanceEntered checks the fence f of the running restore id, and sets
+// its maintenance flag for the installation state next, in the transaction of q.
+func setMaintenanceEntered(
+	ctx context.Context, q *db.Queries, f durable.StepFence, id backup.RestoreID, next maintenance.State,
+) error {
+	if _, _, err := fencedRestore(ctx, q, f, id); err != nil {
+		return err
+	}
+
+	if _, err := runningRestore(ctx, q, id); err != nil {
+		return err
+	}
+
+	flag := int64(0)
+	if next == maintenance.StateMaintenance {
+		flag = 1
+	}
+
+	params := db.SetRestoreMaintenanceEnteredParams{MaintenanceEntered: flag, ID: id.String()}
+	if _, err := q.SetRestoreMaintenanceEntered(ctx, params); err != nil {
+		return fmt.Errorf("store the maintenance flag of restore %s: %w", id, err)
+	}
+
+	return nil
 }
 
 // ConfirmRestoreMaintenance implements backup.RestoreOperations.
@@ -748,12 +767,16 @@ func (s *Store) FinishRestore(
 			return err
 		}
 
+		if err := refuseSwappedEnd(ctx, q, f, end); err != nil {
+			return err
+		}
+
 		row, err := runningRestore(ctx, q, end.ID)
 		if err != nil {
 			return err
 		}
 
-		if endErr := closeRestore(ctx, q, end, row); endErr != nil {
+		if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
 			return endErr
 		}
 
@@ -773,12 +796,37 @@ func (s *Store) FinishRestore(
 	return out, nil
 }
 
+// refuseSwappedEnd refuses the end of a restore that says that the live data
+// did not change, when the operation of f has a record of the swap. The caller
+// checked f in the transaction of q, so it is a write transaction, and no swap
+// commits next to it.
+func refuseSwappedEnd(ctx context.Context, q *db.Queries, f durable.StepFence, end backup.RestoreEnd) error {
+	if !end.LiveUnchanged {
+		return nil
+	}
+
+	swapped, err := q.CountDurableStep(ctx, db.CountDurableStepParams{
+		OperationID: string(f.Operation), Name: backup.RestoreStepSwap,
+	})
+	if err != nil {
+		return fmt.Errorf("read the swap record of restore %s: %w", end.ID, err)
+	}
+
+	if swapped > 0 {
+		return backup.ErrRestoreLiveChanged
+	}
+
+	return nil
+}
+
 // closeRestore ends the running restore end.ID in the transaction of q. With
 // end.LeaveMaintenance, and when row says that the restore entered
 // maintenance mode, it leaves maintenance mode first.
-func closeRestore(ctx context.Context, q *db.Queries, end backup.RestoreEnd, row db.GetRestoreMaintenanceRow) error {
+func (s *Store) closeRestore(
+	ctx context.Context, q *db.Queries, end backup.RestoreEnd, row db.GetRestoreMaintenanceRow,
+) error {
 	if row.MaintenanceEntered != 0 && end.LeaveMaintenance {
-		if err := leaveAtRestoreEnd(ctx, q, end.ID); err != nil {
+		if err := s.leaveAtRestoreEnd(ctx, q, end.ID); err != nil {
 			return err
 		}
 	}
@@ -788,8 +836,21 @@ func closeRestore(ctx context.Context, q *db.Queries, end backup.RestoreEnd, row
 
 // leaveAtRestoreEnd moves the installation from maintenance to normal
 // operation at the end of restore id, in the transaction of q, with a
-// compare-and-set: a state that is already normal stays.
-func leaveAtRestoreEnd(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
+// compare-and-set: a state that is already normal stays. While a change of the
+// audit chain waits, the restore ends and maintenance mode stays: the log then
+// says why, and what ends the mode.
+func (s *Store) leaveAtRestoreEnd(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
+	switch err := checkNoChainWait(ctx, q); {
+	case errors.Is(err, maintenance.ErrHeld):
+		s.logger.WarnContext(ctx, "The installation stays in maintenance mode after the restore, because a change of "+
+			"the audit chain waits. When that change ends, an administrator must leave maintenance mode",
+			slog.String("restore_id", id.String()))
+
+		return nil
+	case err != nil:
+		return fmt.Errorf("leave maintenance mode at the end of restore %s: %w", id, err)
+	}
+
 	params := db.SetInstallationStateIfParams{
 		State: string(maintenance.StateNormal), State_2: string(maintenance.StateMaintenance),
 	}
@@ -860,22 +921,6 @@ func (s *Store) FailEndedRestores(ctx context.Context, endedAt time.Time, leave 
 	return failed, nil
 }
 
-// endedRestoreText returns the error text of a restore whose operation is in
-// state, and false while the operation has not ended canceled or failed.
-func endedRestoreText(id backup.RestoreID, state string) (string, bool, error) {
-	switch durable.State(state) {
-	case durable.StateCanceled:
-		return backup.RestoreCanceledText, true, nil
-	case durable.StateFailed:
-		return backup.RestoreStoppedText, true, nil
-	case durable.StatePending, durable.StateRunning, durable.StateSucceeded:
-		return "", false, nil
-	default:
-		return "", false, fmt.Errorf("durable operation of restore %s has the unknown state %q: %w", id, state,
-			errUnknownDurableState)
-	}
-}
-
 // failEndedRestore marks the running restore id failed when its operation
 // ended canceled or failed, in one transaction. It reports whether it did.
 func (s *Store) failEndedRestore(
@@ -894,9 +939,10 @@ func (s *Store) failEndedRestore(
 
 		end := backup.RestoreEnd{
 			ID: id, State: backup.RestoreFailed, Error: "", EndedAt: endedAt, DevReport: nil, LeaveMaintenance: leave,
+			LiveUnchanged: false,
 		}
 
-		out, ended, failErr = failEndedRestoreIn(ctx, q, end)
+		out, ended, failErr = s.failEndedRestoreIn(ctx, q, end)
 
 		return failErr
 	})
@@ -906,7 +952,9 @@ func (s *Store) failEndedRestore(
 
 // failEndedRestoreIn is failEndedRestore in the transaction of q, for the
 // end of the restore end.ID with the error text of its operation.
-func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEnd) (backup.RestoreRecord, bool, error) {
+func (s *Store) failEndedRestoreIn(
+	ctx context.Context, q *db.Queries, end backup.RestoreEnd,
+) (backup.RestoreRecord, bool, error) {
 	var none backup.RestoreRecord
 
 	id := end.ID
@@ -920,9 +968,18 @@ func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEn
 		return none, false, fmt.Errorf("select the operation of restore %s: %w", id, err)
 	}
 
-	text, ended, err := endedRestoreText(id, op.State)
-	if err != nil || !ended {
-		return none, false, err
+	loaded, err := loadDurable(ctx, q, op)
+	if err != nil {
+		return none, false, fmt.Errorf("read the operation of restore %s: %w", id, err)
+	}
+
+	text, ended, err := backup.EndedRestoreText(loaded)
+	if err != nil {
+		return none, false, fmt.Errorf("end restore %s: %w", id, err)
+	}
+
+	if !ended {
+		return none, false, nil
 	}
 
 	row, err := runningRestore(ctx, q, id)
@@ -936,7 +993,7 @@ func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEn
 
 	end.Error = text
 
-	if endErr := closeRestore(ctx, q, end, row); endErr != nil {
+	if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
 		return none, false, endErr
 	}
 
@@ -957,6 +1014,26 @@ func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEn
 func (s *Store) StageRestore(
 	ctx context.Context, a backup.StagingArea, in backup.RestoreStageInput,
 ) (backup.Summary, backup.DevStripReport, error) {
+	var (
+		sum    backup.Summary
+		report backup.DevStripReport
+	)
+
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		sum, report, err = s.stageArea(ctx, a, in)
+
+		return err
+	})
+
+	return sum, report, err
+}
+
+// stageArea is StageRestore inside the count of the calls that change files.
+func (s *Store) stageArea(
+	ctx context.Context, a backup.StagingArea, in backup.RestoreStageInput,
+) (backup.Summary, backup.DevStripReport, error) {
 	var none backup.DevStripReport
 
 	path, err := s.areaPath(a)
@@ -964,7 +1041,7 @@ func (s *Store) StageRestore(
 		return backup.Summary{}, none, err
 	}
 
-	index, err := s.portableStage(ctx, in.Want, in.Files, in.Options)
+	check, err := s.portableStage(ctx, in.Want, in.Files, in.Options)
 	if err != nil {
 		return backup.Summary{}, none, err
 	}
@@ -976,9 +1053,7 @@ func (s *Store) StageRestore(
 		return backup.Summary{}, none, removeErr
 	}
 
-	sum, err := s.buildCheckedStaging(ctx, path, in.Open, portableCheck{
-		index: index, want: in.Want, restoreAt: in.Options.RestoreAt,
-	})
+	sum, err := s.buildCheckedStaging(ctx, path, in.Open, check)
 	if err != nil {
 		return backup.Summary{}, none, err
 	}
@@ -1032,10 +1107,27 @@ func (s *Store) ApplyRestoreArea(
 	// Defense in depth: the service and the decoder of the swap record check
 	// the decision too; this check stays so that no caller of the store
 	// replaces the access tables without the live row of each kept setting.
-	if err := backup.ValidateSwapDecision(d); err != nil {
-		return backup.KeepAccessResult{}, err
+	if decisionErr := backup.ValidateSwapDecision(d); decisionErr != nil {
+		return backup.KeepAccessResult{}, decisionErr
 	}
 
+	var kept backup.KeepAccessResult
+
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		kept, err = s.applyArea(ctx, f, a, d)
+
+		return err
+	})
+
+	return kept, err
+}
+
+// applyArea is ApplyRestoreArea after the check of d.
+func (s *Store) applyArea(
+	ctx context.Context, f durable.StepFence, a backup.StagingArea, d backup.SwapDecision,
+) (backup.KeepAccessResult, error) {
 	path, err := s.areaPath(a)
 	if err != nil {
 		return backup.KeepAccessResult{}, err
@@ -1049,6 +1141,9 @@ func (s *Store) ApplyRestoreArea(
 	plan := swapPlan{
 		restore: a.Restore,
 		staged:  path, keepAccess: d.KeepAccessTables, keepSettings: d.KeepSettingKeys,
+		prepare: func(ctx context.Context, work string) error {
+			return s.prepareWorkCopy(ctx, f, a, path, work)
+		},
 		before: func(ctx context.Context) error {
 			// The fence comes first, before the first change, so a cancel
 			// before the swap and the swap have one winner.
@@ -1084,18 +1179,14 @@ func (s *Store) ApplyRestoreArea(
 		},
 	}
 
-	// The first pass and the swap run one after the other, so that a holder
-	// that lost its claim cannot write the staged file while another holder
-	// swaps it.
+	// The work copy, the first pass and the swap run one after the other, so
+	// that a holder that lost its claim cannot write the work copy while
+	// another holder swaps it.
 	s.areaSwapMu.Lock()
 	defer s.areaSwapMu.Unlock()
 
-	if passErr := s.copyDurableFirstPass(ctx, f, a, path); passErr != nil {
-		return backup.KeepAccessResult{}, passErr
-	}
-
-	if s.swapBeforeLockHook != nil {
-		s.swapBeforeLockHook(ctx)
+	if startErr := s.prepareSwap(ctx, f, a, path); startErr != nil {
+		return backup.KeepAccessResult{}, startErr
 	}
 
 	kept, err := s.swapStaged(ctx, plan)
@@ -1106,41 +1197,97 @@ func (s *Store) ApplyRestoreArea(
 	return kept, nil
 }
 
-// copyDurableFirstPass copies the durable operations and steps of the live
-// database into the staged file at path of the area a, before the store write
-// lock: the first pass of the copy of the control tables. A renewal of the
-// claim of the restore does not wait for it. The swap copies the changes of
-// the rows after this pass under the lock. It checks f and the state of the
-// swap first, so a holder that lost its claim writes nothing.
+// prepareSwap makes the checks before the restore copies the staged file at
+// path of the area a: it checks the files of the live database, and then f and
+// the state of the swap.
 //
-// Defense in depth: the swap checks f again under the store write lock, and
-// its second pass makes the rows equal to the live rows whatever rows this
-// pass left. This check stays so that a stale holder does not write the
-// staged file, and it does not rely on the check of the swap.
-func (s *Store) copyDurableFirstPass(
+// Each try of the swap makes these checks again.
+//
+// Defense in depth: the first pass and the swap check the fence and the state
+// again. This check stays so that a stale holder does not copy the staged file,
+// and it does not rely on the later checks. The private VFS checks the live
+// database file and its -wal file again when the first pass and the swap attach
+// the live database, because the copy of the staged file is between the two.
+func (s *Store) prepareSwap(ctx context.Context, f durable.StepFence, a backup.StagingArea, path string) error {
+	if err := s.checkLiveFiles(ctx); err != nil {
+		return err
+	}
+
+	return s.checkSwapStart(ctx, f, a, path)
+}
+
+// prepareWorkCopy runs the first pass into the work copy at work of the area a,
+// staged at path, before the store write lock.
+func (s *Store) prepareWorkCopy(
+	ctx context.Context, f durable.StepFence, a backup.StagingArea, path, work string,
+) error {
+	if err := s.copyDurableFirstPass(ctx, f, a, path, work); err != nil {
+		return err
+	}
+
+	if s.swapBeforeLockHook != nil {
+		s.swapBeforeLockHook(ctx)
+	}
+
+	return nil
+}
+
+// checkSwapStart checks f and the state of the swap of the area a, staged at
+// path, on the live database.
+func (s *Store) checkSwapStart(ctx context.Context, f durable.StepFence, a backup.StagingArea, path string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.checkSwapStartLocked(ctx, f, a, path)
+}
+
+// checkSwapStartLocked is checkSwapStart for a caller that holds the lock of
+// the store.
+func (s *Store) checkSwapStartLocked(
 	ctx context.Context, f durable.StepFence, a backup.StagingArea, path string,
 ) error {
-	err := s.runTx(ctx, func(q *db.Queries) error {
+	return s.runTx(ctx, func(q *db.Queries) error {
 		if _, _, fenceErr := fencedRestore(ctx, q, f, a.Restore); fenceErr != nil {
 			return fenceErr
 		}
 
 		return checkSwapState(ctx, q, a, path)
 	}, nil)
+}
+
+// copyDurableFirstPass copies the durable operations and steps of the live
+// database into the work copy at work of the area a, staged at path, before
+// the store write lock: the first pass of the copy of the control tables. A
+// renewal of the claim of the restore does not wait for it. The swap copies the
+// changes of the rows after this pass under the lock. It checks f and the state
+// of the swap first, so a holder that lost its claim during the copy of the
+// staged file writes nothing.
+//
+// Defense in depth: the swap checks f again under the store write lock, and
+// its second pass makes the rows equal to the live rows whatever rows this
+// pass left. This check stays so that a stale holder does not write the
+// work copy, and it does not rely on the check of the swap or on the check
+// before the copy.
+func (s *Store) copyDurableFirstPass(
+	ctx context.Context, f durable.StepFence, a backup.StagingArea, path, work string,
+) (err error) {
+	// The pass reads the live database, also through its path, so Close waits
+	// for it. The caller takes the lock again for the swap after this pass, so
+	// the lock must not stay held.
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if startErr := s.checkSwapStartLocked(ctx, f, a, path); startErr != nil {
+		return startErr
+	}
+
+	conn, err := openStagedFirstPass(work, s.widePolicy())
 	if err != nil {
 		return err
 	}
 
-	conn, err := openStagedFirstPass(path)
-	if err != nil {
-		return err
-	}
-
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			_ = closeErr
-		}
-	}()
+	// The connection has the live database attached.
+	defer func() { err = errors.Join(err, s.closer.close(conn)) }()
 
 	if attachErr := attachLiveDatabase(ctx, conn, s.path); attachErr != nil {
 		return attachErr
@@ -1237,6 +1384,23 @@ func checkSwapState(ctx context.Context, q *db.Queries, a backup.StagingArea, pa
 func (s *Store) CleanRestoreAreas(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, _ time.Duration,
 ) ([]backup.StagingArea, error) {
+	var dropped []backup.StagingArea
+
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		dropped, err = s.cleanAreas(ctx, f, id)
+
+		return err
+	})
+
+	return dropped, err
+}
+
+// cleanAreas is CleanRestoreAreas inside the count of the calls that change files.
+func (s *Store) cleanAreas(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID,
+) ([]backup.StagingArea, error) {
 	if _, err := backup.ParseRestoreID(id.String()); err != nil {
 		return nil, fmt.Errorf("clean restore areas: %w", err)
 	}
@@ -1291,6 +1455,12 @@ func (s *Store) removeEndedAreas(ctx context.Context, id backup.RestoreID) ([]ba
 		}
 	}
 
+	return s.removeAreasOf(ctx, ended)
+}
+
+// removeAreasOf removes the file of each staging area of a restore in ended,
+// and returns the areas that it removed.
+func (s *Store) removeAreasOf(ctx context.Context, ended map[backup.RestoreID]bool) ([]backup.StagingArea, error) {
 	areas, err := s.listAreas()
 	if err != nil {
 		return nil, err
@@ -1301,6 +1471,11 @@ func (s *Store) removeEndedAreas(ctx context.Context, id backup.RestoreID) ([]ba
 	for _, a := range areas {
 		if !ended[a.Restore] {
 			continue
+		}
+
+		// After Close, another store can stage an area of the same restore.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return dropped, fmt.Errorf("remove the staging areas: %w", ctxErr)
 		}
 
 		path, pathErr := s.areaPath(a)

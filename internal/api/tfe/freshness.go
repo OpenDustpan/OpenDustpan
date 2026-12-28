@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -69,7 +68,7 @@ func (h *Handler) checkFresh(r *http.Request) (string, error) {
 
 	in, _ := sessionauth.SignInFrom(ctx)
 
-	return sessionauth.SignInStartPrefix + url.PathEscape(in.Provider) + "?fresh=1", err
+	return in.FreshPath(ctx), err
 }
 
 // freshCheck is the check of the fresh guard. It returns nil when the request
@@ -120,10 +119,13 @@ func (h *Handler) freshReveal(serve RouteHandler) RouteHandler {
 
 		w.Header().Set("Cache-Control", noStoreValue)
 
-		h.appendRevealEntry(ctx, revealAuditEntry{
+		refused := revealAuditEntry{
 			request: r, principal: p, object: obj, version: r.PathValue("state_version_id"), path: "",
 			outcome: audit.OutcomeFailure,
-		})
+		}
+		if auditErr := h.appendRevealEntry(ctx, refused); auditErr != nil {
+			h.logger.WarnContext(ctx, "refused reveal has no audit entry")
+		}
 
 		switch {
 		case errors.Is(err, errFreshStepRequired):

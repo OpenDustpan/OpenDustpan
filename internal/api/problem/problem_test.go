@@ -81,6 +81,7 @@ func TestSharedClasses(t *testing.T) {
 	}{
 		{"rate limited", identity.ErrRateLimited, http.StatusTooManyRequests, errcode.AuthRateLimited},
 		{"unauthenticated", identity.ErrUnauthenticated, http.StatusUnauthorized, errcode.AuthUnauthenticated},
+		{"session ended by time", sessionauth.ErrEndedByTime, http.StatusUnauthorized, errcode.SessionEndedByTime},
 		{"csrf", sessionauth.ErrCSRF, http.StatusForbidden, errcode.SessionCSRF},
 		{"denied", identity.ErrDenied, http.StatusForbidden, errcode.AccessDenied},
 		{

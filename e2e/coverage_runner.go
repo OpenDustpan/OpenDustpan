@@ -44,6 +44,7 @@ func coverageRunnerRoutes(tb testing.TB, namespaces *namespace.Service) []RouteR
 		Sessions:       nil,
 		Logger:         slog.New(slog.DiscardHandler),
 		ServerURL:      "unused",
+		Idempotency:    nil,
 		Now:            func() time.Time { return time.Unix(0, 0) },
 		Proxies:        nil,
 	}

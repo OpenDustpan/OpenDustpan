@@ -8,53 +8,7 @@ import (
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/namespace"
 )
-
-// JobOfKey implements job.Store.
-func (s *Store) JobOfKey(ctx context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
-	if key == "" {
-		return noJob(), false, nil
-	}
-
-	var (
-		out   job.Job
-		found bool
-	)
-
-	err := s.run.Read(ctx, func(tx Tx) error {
-		now, err := tx.Now(ctx)
-		if err != nil {
-			return err
-		}
-
-		row, ok, err := tx.JobByKey(ctx, ns, key)
-		if err != nil || !ok {
-			return err
-		}
-
-		first, err := jobOf(&row)
-		if err != nil {
-			return err
-		}
-
-		expired, err := s.keep.Expired(first.CreatedAt, now)
-		if err != nil {
-			return fmt.Errorf("check the retention of the key of job %s: %w", first.ID, err)
-		}
-
-		if !expired {
-			out, found = first, true
-		}
-
-		return nil
-	})
-	if err != nil {
-		return noJob(), false, err
-	}
-
-	return out, found, nil
-}
 
 // CreateWithSource implements job.Store.
 func (s *Store) CreateWithSource(ctx context.Context, w *job.SourceWrite) (job.Job, bool, error) {

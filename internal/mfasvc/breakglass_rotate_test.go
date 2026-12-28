@@ -96,7 +96,15 @@ func countingService(t *testing.T, f *fixture, calls *atomic.Int32) *mfasvc.Serv
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: countingStore{Store: f.store, calls: calls}, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil,
+		Store: countingStore{
+			Store: f.store,
+			calls: calls,
+		},
+		Used:       f.store,
+		RP:         rp,
+		Audit:      f.store,
+		Now:        f.clock.now,
+		Log:        nil,
 		Authorizer: nil,
 		Reach: &access.ReachConfig{
 			Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,

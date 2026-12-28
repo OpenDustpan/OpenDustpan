@@ -47,8 +47,9 @@ simple mode use the machine's network when the operator asks for it."
   the machine, each host of its local network, and the metadata service of a
   cloud machine. The metadata service can give the credentials of the
   machine to the step.
-- The guide tells people on a cloud machine to give that machine no cloud
-  role, or to use gVisor.
+- The guide tells people on a cloud machine about this. gVisor alone does not
+  stop this. Block the address on the machine, or give the machine no cloud
+  role.
 - An egress limit of a pool cannot hold on `process`. The server has no such
   limit today. The change that adds it also refuses a pool that has the limit
   and lists `process`, and never gives a job of such a pool to a runner with

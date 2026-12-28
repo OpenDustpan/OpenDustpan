@@ -42,16 +42,25 @@ func startCases(unit identity.Object) []startCase {
 	use := job.ActionNamespaceUseGitHostConnection
 	gates := &job.GateError{Gates: []job.EnforcedGate{{Scope: "s", ID: "no-plans", Point: "p"}}}
 
-	return []startCase{
+	return append([]startCase{
 		{"a denied action", &job.DeniedError{Action: use, Object: ns, Err: nil}, refusal.ReasonPolicy, use, ns},
 		{
 			"a denied action on another namespace",
 			&job.DeniedError{Action: use, Object: identity.NamespaceObject("elsewhere"), Err: nil},
 			refusal.ReasonPolicy, plan, unit,
 		},
+		{
+			"an access limit", fmt.Errorf("%w: %w", identity.ErrDenied, &gate.RefusalError{
+				Err: gate.ErrLimited, Record: "gdr-1", Messages: []string{secret}, Job: nil,
+			}), refusal.ReasonPolicy + " with gate.limited, decision record gdr-1", plan, unit,
+		},
 		{"a denial with no action", identity.ErrDenied, refusal.ReasonPolicy, plan, unit},
 		{
 			"a denial that wraps a gate", fmt.Errorf("%w: %w", gates, identity.ErrDenied),
+			refusal.ReasonPolicy, plan, unit,
+		},
+		{
+			"a denial that wraps a missing part", fmt.Errorf("%w: %w", job.ErrNoSource, identity.ErrDenied),
 			refusal.ReasonPolicy, plan, unit,
 		},
 		{"a policy", job.ErrPolicyDenied, "policy denied the job", plan, unit},
@@ -62,11 +71,44 @@ func startCases(unit identity.Object) []startCase {
 		{"a gate that names no ID", job.ErrGateEnforced, "an enforced gate covers the unit", plan, unit},
 		{"no runner pool", runner.ErrPoolRequired, "runner.pool-required", plan, unit},
 		{"an unsupported job", job.ErrUnsupported, "the server cannot start this job", plan, unit},
+		{
+			"no code for the runner", job.ErrNoSource,
+			"the server cannot give the code of the job to a runner", plan, unit,
+		},
+		{
+			"no check of the resource claim", job.ErrNoResourceClaim,
+			"the server cannot check the claim on the resources of the job", plan, unit,
+		},
+		{
+			"two missing parts", fmt.Errorf("%w; %w", job.ErrNoSource, job.ErrNoResourceClaim),
+			"the server cannot give the code of the job to a runner; " +
+				"the server cannot check the claim on the resources of the job", plan, unit,
+		},
 		{"no freeze store", job.ErrNoFreezeStore, "the server cannot read the freezes", plan, unit},
 		{
 			"approval defaults that no job enforces", gate.ErrUnavailable,
 			"the approval defaults need more than a job enforces", plan, unit,
 		},
+		{
+			"a limit of an apply", &job.StartRefusalError{
+				Action: identity.ActionUnitRunApply, Object: unit, Err: job.ErrLimit,
+			}, "too many open jobs", identity.ActionUnitRunApply, unit,
+		},
+		{"a refusal that the service recorded", &job.DenialRecordedError{Err: job.ErrFrozen}, "", "", unit},
+		{
+			"a denial that the service recorded",
+			&job.DenialRecordedError{Err: &job.DeniedError{Action: use, Object: ns, Err: nil}}, "", "", unit,
+		},
+		{"a request that is not valid", job.ErrInvalid, "", "", unit},
+		{"a failure of the server", errServer, "", "", unit},
+	}, sourceStartCases(unit)...)
+}
+
+// sourceStartCases covers refusals while resolving the code of the job.
+func sourceStartCases(unit identity.Object) []startCase {
+	const plan = identity.ActionUnitRunPlan
+
+	return []startCase{
 		{
 			"a source filter that cannot be read", job.ErrSourceFilterUnavailable,
 			"the server cannot read the source filter", plan, unit,
@@ -87,18 +129,6 @@ func startCases(unit identity.Object) []startCase {
 			"too many starts with no job", &job.SourceLimitError{After: time.Minute},
 			"too many starts asked the Git host and made no job", plan, unit,
 		},
-		{
-			"a limit of an apply", &job.StartRefusalError{
-				Action: identity.ActionUnitRunApply, Object: unit, Err: job.ErrLimit,
-			}, "too many open jobs", identity.ActionUnitRunApply, unit,
-		},
-		{"a refusal that the service recorded", &job.DenialRecordedError{Err: job.ErrFrozen}, "", "", unit},
-		{
-			"a denial that the service recorded",
-			&job.DenialRecordedError{Err: &job.DeniedError{Action: use, Object: ns, Err: nil}}, "", "", unit,
-		},
-		{"a request that is not valid", job.ErrInvalid, "", "", unit},
-		{"a failure of the server", errServer, "", "", unit},
 	}
 }
 

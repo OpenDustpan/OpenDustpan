@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -276,6 +277,7 @@ func destroyApprovalService(t *testing.T, at time.Time) destroyApprovalRig {
 	st := &destroyApprovalStore{Store: nil, current: j, writes: 0}
 	ports := destroyApprovalPorts{UnitResolver: nil, Planner: nil, Decider: nil, GateGuard: nil}
 	var cfg job.ServiceConfig
+	cfg.FreshAccess = access.WithRequestCache
 	cfg.Store, cfg.Units, cfg.Planner, cfg.Decider, cfg.Gates = st, ports, ports, ports, ports
 	cfg.Executors = []job.Executor{destroyApprovalExecutor{Executor: nil}}
 	cfg.Authorizer, cfg.Fences = identity.AdminOnly{}, destroyApprovalFence{}

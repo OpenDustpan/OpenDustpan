@@ -332,7 +332,7 @@ func TestFetchRefusesAWrittenAddress(t *testing.T) {
 			h.wantDenials(t, gitfetch.ReasonAddressRefused)
 
 			if names := h.forge.tokenNames(); len(names) != 0 {
-				t.Errorf("RepoToken got the names %q, want no call", names)
+				t.Errorf("SharedRepoToken got the names %q, want no call", names)
 			}
 
 			if errors.Is(res.err, gitfetch.ErrConnection) {
@@ -410,6 +410,22 @@ func refusals() []refusal {
 
 				h := newHarness(t, strict(loopback))
 				h.forge.set(func(f *fakeForge) { f.base = "https://localhost:8443" })
+
+				return tuned(t, h, request(testRepository, scriptedCommit()), tune)
+			},
+		},
+		{
+			"the API address of the forge is refused for the token", gitfetch.ReasonAPIAddressRefused,
+			classFailed,
+			nil,
+			func(t *testing.T, tune func(h *harness, r *source.Request)) (*harness, source.Request, result) {
+				t.Helper()
+
+				h := newHarness(t, strict(loopback))
+				h.forge.set(func(f *fakeForge) {
+					f.base = "https://git.example.com"
+					f.tokenErr = fmt.Errorf("%w: %w", forge.ErrInvalid, forge.ErrAddressRefused)
+				})
 
 				return tuned(t, h, request(testRepository, scriptedCommit()), tune)
 			},
@@ -577,6 +593,30 @@ func TestRefusalAfterTheContextEndedWritesADenialEntry(t *testing.T) {
 	wantDenialEntry(t, h, r.Connection, gitfetch.ReasonAddressRefused)
 }
 
+// TestRefusedAPIAddressNamesTheRepositoryHost checks the host of the audit entry and
+// the log line of a fetch whose API address the rules refuse.
+func TestRefusedAPIAddressNamesTheRepositoryHost(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, strict(loopback))
+	h.forge.set(func(f *fakeForge) {
+		f.base = "https://git.example.com"
+		f.tokenErr = fmt.Errorf("%w: %w", forge.ErrInvalid, forge.ErrAddressRefused)
+	})
+
+	h.wantClass(t, h.fetch(t.Context(), request(testRepository, scriptedCommit())), classFailed)
+	h.wantDenials(t, gitfetch.ReasonAPIAddressRefused)
+
+	if got := h.audit.entries()[0].entry.Changes[0].New; got != "git.example.com" {
+		t.Errorf("the host of the entry is %v, want git.example.com", got)
+	}
+
+	log := h.logs.String()
+	if !strings.Contains(log, forge.ErrAddressRefused.Error()) || !strings.Contains(log, "host=git.example.com") {
+		t.Errorf("the log = %q, want the host and the refusal", log)
+	}
+}
+
 // redirectCase is one redirect of the Git host.
 type redirectCase struct {
 	status int
@@ -686,7 +726,7 @@ type tokenCase struct {
 	// forge changes the fake forge, whose git address is the first server.
 	forge      func(f *fakeForge, first *gitHost)
 	repository func(first, second *gitHost) string
-	// tokens lists the repository names that RepoToken must get.
+	// tokens lists the repository names that SharedRepoToken must get.
 	tokens []string
 	// want is the class of the error, or empty for a row that does not
 	// check it.
@@ -789,7 +829,7 @@ func runTokenCase(t *testing.T, r *repo, tt *tokenCase) {
 	}
 
 	if names := h.forge.tokenNames(); !slices.Equal(names, tt.tokens) {
-		t.Errorf("RepoToken got the names %q, want %q", names, tt.tokens)
+		t.Errorf("SharedRepoToken got the names %q, want %q", names, tt.tokens)
 	}
 
 	// Only a fetch that got a token and that the client sent carries it, on
@@ -902,6 +942,10 @@ const (
 	// tooLate is the time after which a fetch did not end at the short
 	// limit.
 	tooLate = 10 * time.Second
+	// sentLimit is the idle time of a stall test that needs a request with
+	// the token. The idle time starts before the request leaves. On a busy
+	// machine the short limit can end the fetch before that.
+	sentLimit = 2 * time.Second
 )
 
 // limitCase is one limit of the time of a fetch. cancel, when not zero, is
@@ -1123,7 +1167,7 @@ func TestNoErrorHoldsTheToken(t *testing.T) {
 
 				host := serveStalls(t, stall.afterAdvert, stall.headers, stall.part).givesToken()
 				s := local(host)
-				s.timeout, s.idle = otherLimit, shortLimit
+				s.timeout, s.idle = otherLimit, sentLimit
 				h := newHarness(t, s, host)
 
 				return h.fetched(t.Context(), request(testRepository, scriptedCommit()))

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +19,7 @@ import (
 func checkoutInput(dir string) stepchild.CheckoutInput {
 	return stepchild.CheckoutInput{
 		Commit: strings.Repeat("1", 40), Format: "sha1", PackSHA256: strings.Repeat("2", 64), PackSize: 4,
-		Limits: stepchild.DefaultCheckoutLimits(), Millis: 60_000, Directory: dir, Code: "",
+		Limits: stepchild.DefaultCheckoutLimits(), Millis: 60_000, Directory: dir, Code: "", Outputs: nil,
 	}
 }
 
@@ -82,6 +84,14 @@ func TestCheckoutInput(t *testing.T) {
 			"a time above the limit",
 			encode(func(in *stepchild.CheckoutInput) { in.Millis = stepchild.MaxCheckout.Milliseconds() + 1 }),
 			"the time is not",
+		},
+		{
+			"an output out of the code", encode(func(in *stepchild.CheckoutInput) { in.Outputs = []string{"plan", "../plan"} }),
+			"not a clean local path",
+		},
+		{
+			"an output that is not clean", encode(func(in *stepchild.CheckoutInput) { in.Outputs = []string{"a//plan"} }),
+			"not a clean local path",
 		},
 		{
 			"a relative directory", encode(func(in *stepchild.CheckoutInput) { in.Directory = "checkout" }),
@@ -154,15 +164,21 @@ func TestCheckoutAnswerForm(t *testing.T) {
 	t.Parallel()
 
 	long, err := json.Marshal(
-		stepchild.CheckoutAnswer{Result: "failed", Reason: "a\n\u202e\u0085\u2028" + strings.Repeat("é", 2000)},
+		stepchild.CheckoutAnswer{
+			Result: "failed",
+			Reason: "a\n\u202e\u0085\u2028" + strings.Repeat("é", 2000),
+			Notes:  slices.Repeat([]string{"b\n"}, 100),
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	got, err := stepchild.ReadCheckoutAnswer(long)
-	if err != nil || !strings.HasPrefix(got.Reason, "a????é") || len(got.Reason) > stepchild.MaxCheckoutReason ||
-		len(got.Reason) < stepchild.MaxCheckoutReason-1 || !utf8.ValidString(got.Reason) {
+	if err != nil || len(got.Notes) != 52 || got.Notes[51] != "b?" || !strings.HasPrefix(got.Reason, "a????é") ||
+		len(got.Reason) > stepchild.MaxCheckoutReason ||
+		len(got.Reason) < stepchild.MaxCheckoutReason-1 ||
+		!utf8.ValidString(got.Reason) {
 		t.Errorf(
 			"answer = %d bytes, %v; want one line of at most %d",
 			len(got.Reason),
@@ -198,5 +214,45 @@ func TestRunLimit(t *testing.T) {
 		if got := stepchild.RunLimit(tc.args); got != tc.want {
 			t.Errorf("RunLimit(%q) = %s, want %s", tc.args, got, tc.want)
 		}
+	}
+}
+
+// TestWriteCheckoutRefusesALink proves that the files never go to the target of a link.
+func TestWriteCheckoutRefusesALink(t *testing.T) {
+	t.Parallel()
+
+	link := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatalf("make the link: %v", err)
+	}
+
+	in, files := checkoutInput(link), packFiles(t)
+
+	_, err := stepchild.WriteCheckout(t.Context(), &in, files[3], files[4])
+	if err == nil || !strings.Contains(err.Error(), "open the directory") {
+		t.Errorf("checkout in a link = %v, want a refusal of the directory", err)
+	}
+}
+
+// TestCheckoutChildEndsItself proves that the child has a time limit of its own. The hash
+// of the pack, a file with a hole of 512 MiB, takes much longer than one millisecond.
+func TestCheckoutChildEndsItself(t *testing.T) {
+	t.Parallel()
+
+	in, files := checkoutInput(t.TempDir()), packFiles(t)
+	in.Millis, in.PackSize = 1, 512<<20
+
+	if err := files[3].Truncate(in.PackSize); err != nil {
+		t.Fatalf("make the pack: %v", err)
+	}
+
+	raw, err := stepchild.EncodeCheckout(&in)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+
+	f := &fake{hardened: 0, umasks: nil, kills: nil, killErr: nil, files: files}
+	if got := call(f, nil, string(raw), "checkout"); !strings.Contains(got.out, "context deadline exceeded") {
+		t.Errorf("answer = %q, want the end of the time", got.out)
 	}
 }

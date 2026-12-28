@@ -2,11 +2,58 @@ package session
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"strconv"
 
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
+
+// SourceFailedError is the refusal of a job whose code never comes. Its text has only
+// the status and the code of the answer, as the text of each other refusal, so a log can
+// hold it.
+type SourceFailedError struct {
+	refusal error
+	reason  string
+}
+
+// Error implements error.
+func (e *SourceFailedError) Error() string { return e.refusal.Error() }
+
+// Unwrap returns the refusal.
+func (e *SourceFailedError) Unwrap() error { return e.refusal }
+
+// Format implements fmt.Formatter, so that no verb writes the reason.
+func (e *SourceFailedError) Format(f fmt.State, verb rune) {
+	text := e.Error()
+	if verb == 'q' {
+		text = strconv.Quote(text)
+	}
+
+	if _, err := io.WriteString(f, text); err != nil {
+		// The package fmt keeps the error of the writer.
+		return
+	}
+}
+
+// Reason returns why the server has no code, in the words of the server. Do not write it
+// to a log. It is for the report of the phase, which goes back to the same server.
+func (e *SourceFailedError) Reason() string { return e.reason }
+
+// sourceRefusal returns err, the refusal in resp, with the reason of a failed source.
+func sourceRefusal(resp *Response, err error) error {
+	var body protocol.Error
+
+	answer, ok := errors.AsType[*Error](err)
+	if !ok || answer.Code != protocol.ErrorSourceFailed || json.Unmarshal(resp.Body, &body) != nil ||
+		body.Message == "" {
+		return err
+	}
+
+	return &SourceFailedError{refusal: err, reason: body.Message}
+}
 
 // Download is the answer to a streamed read.
 type Download struct {
@@ -24,7 +71,8 @@ type Downloader interface {
 	// Download sends req and writes the body of an answer 200 to w. It writes
 	// at most limit bytes, and one byte more only to report that the body is
 	// longer: Written is then limit+1. It returns an error when it got no
-	// complete answer or when w failed. The end of ctx is its only time limit.
+	// complete answer or when w failed. The error text of a call shows the text of a
+	// SafeError only. The end of ctx is its only time limit.
 	Download(ctx context.Context, req *Request, w io.Writer, limit int64) (*Download, error)
 }
 
@@ -64,7 +112,8 @@ func (s *sinkWriter) Write(p []byte) (int, error) {
 }
 
 // GetSource writes the pack of the source of the job to w. It returns an error
-// that wraps ErrSourceNotReady while the server gets the code, ErrInvalid when
+// that wraps ErrSourceNotReady while the server gets the code, a SourceFailedError
+// when the code never comes, ErrInvalid when
 // the pack has more than limit bytes or the transport cannot stream, ErrWrite when w
 // failed, and the
 // errors of the other calls. After an error, w can have a part of the pack.
@@ -76,11 +125,14 @@ func (s *Session) GetSource(ctx context.Context, w io.Writer, limit int64) (Sour
 		return none, fmt.Errorf("%w: the transport cannot stream a source", ErrInvalid)
 	}
 
-	req, err := s.client.sign(s.key, s.ID,
-		&Request{Method: methodGet, Path: protocol.PathSessionSource, Body: nil, Header: nil}, nil)
+	req := &Request{Method: methodGet, Path: protocol.PathSessionSource, Body: nil, Header: nil, NewConn: false}
+
+	header, err := s.client.signedHeader(s.key, s.ID, req, nil)
 	if err != nil {
 		return none, err
 	}
+
+	req.Header = header
 
 	sink := &sinkWriter{w: w, err: nil}
 
@@ -90,11 +142,11 @@ func (s *Session) GetSource(ctx context.Context, w io.Writer, limit int64) (Sour
 	}
 
 	if err != nil {
-		return none, fmt.Errorf("%w: get the source: %w", ErrUnavailable, err)
+		return none, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, failedCall(err))
 	}
 
 	if err = check(&got.Response, statusOK); err != nil {
-		return none, fmt.Errorf("get the source: %w", err)
+		return none, fmt.Errorf("get the source: %w", sourceRefusal(&got.Response, err))
 	}
 
 	if got.Written > limit {

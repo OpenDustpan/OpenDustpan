@@ -47,7 +47,12 @@ type response struct {
 // it signs a JWT, reads the installation, and asks for an installation
 // token to prove that the installation can make one. For a token it reads
 // the user of the token and the expiry that GitHub gives it.
+//
+// Check keeps the permissions of the installation for Capabilities. They are
+// the state of this one use, so the gitHub is stale from now on.
 func (f *gitHub) Check(ctx context.Context) (forge.Account, error) {
+	f.markStale()
+
 	if f.auth == forge.AuthApp {
 		return f.checkApp(ctx)
 	}
@@ -56,7 +61,8 @@ func (f *gitHub) Check(ctx context.Context) (forge.Account, error) {
 }
 
 // learn keeps the login of the account of the installation and whether the
-// installation can read and write the contents, for the reads and for Capabilities.
+// installation can read and write the contents, for Capabilities. Only Check
+// calls it.
 func (f *gitHub) learn(login string, permissions map[string]string) {
 	read, write := contentsMissing, contentsMissing
 	if level := permissions[permContents]; level == levelRead || level == levelWrite {
@@ -85,7 +91,8 @@ func (f *gitHub) learn(login string, permissions map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.owner, f.contents, f.writes, f.pulls, f.statuses, f.issues = login, read, write, pulls, statuses, issues
+	f.owner, f.ownerAt = login, f.o.now()
+	f.contents, f.writes, f.pulls, f.statuses, f.issues = read, write, pulls, statuses, issues
 }
 
 // The names of the permission and of its levels that the adapter reads.
@@ -382,6 +389,11 @@ func (f *gitHub) answer(c call, resp *http.Response) (response, error) {
 
 	out := response{status: resp.StatusCode, header: resp.Header, body: data}
 
+	// GitHub refused the credential itself: the key or the token was revoked.
+	if out.status == http.StatusUnauthorized {
+		f.markStale()
+	}
+
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		if c.status != nil {
 			return response{}, c.status(out)
@@ -394,12 +406,19 @@ func (f *gitHub) answer(c call, resp *http.Response) (response, error) {
 }
 
 // networkError maps an error of the HTTP client. An address that the rules
-// refuse is a bad connection, and any other error is a GitHub that does
+// refuse is a bad connection with forge.ErrAddressRefused, and any other error is a GitHub that does
 // not answer.
+//
+// The HTTP client refuses a redirect with egress.ErrRefused too. The Git host answered
+// then, and the rules did not refuse its address, so the redirect comes first.
 func networkError(err error) error {
+	var redirect *redirectError
+
 	switch {
+	case errors.As(err, &redirect):
+		return fmt.Errorf("%w: GitHub answered with a redirect", forge.ErrInvalid)
 	case errors.Is(err, egress.ErrRefused):
-		return fmt.Errorf("%w: the outbound rules refuse the GitHub address", forge.ErrInvalid)
+		return fmt.Errorf("%w: %w", forge.ErrInvalid, forge.ErrAddressRefused)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return forge.Unavailable(0, "the call to GitHub did not end in time")
 	default:

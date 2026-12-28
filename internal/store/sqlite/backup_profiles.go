@@ -37,6 +37,7 @@ func sqliteProfileBackupTables() []sqliteBackupTable {
 				backupColReason,
 			},
 		},
+		profileUnitsBackupTable(),
 		{
 			table:   "profile_references",
 			columns: []string{backupColNamespaceID, backupColProfileID, backupColNumber, "target_id"},
@@ -59,13 +60,14 @@ func sqliteProfileBackupTables() []sqliteBackupTable {
 				"retracted_by", "retracted_at_ms",
 			},
 		},
+		sqliteProfileAttachmentTable(),
 		{
 			table: "issuer_keys",
 			columns: []string{
 				backupColNamespaceID,
 				"id",
 				backupColState,
-				"public_key",
+				backupColPublicKey,
 				"sealed",
 				backupColCreatedAtMs,
 				"activated_at_ms",
@@ -79,6 +81,29 @@ func sqliteProfileBackupTables() []sqliteBackupTable {
 				backupColNamespaceID, "issuer_url", "subject_template", "allow_block_subjects", "include_actor_name",
 				backupColVersion, backupColUpdatedAtMs, backupColUpdatedBy, "copy_check",
 			},
+		},
+	}
+}
+
+// sqliteProfileAttachmentTable holds the backup columns of the profile attachments.
+func sqliteProfileAttachmentTable() sqliteBackupTable {
+	return sqliteBackupTable{
+		table: "profile_attachments",
+		columns: []string{
+			backupColNamespaceID, "id", backupColProfileID, "object_kind", backupColObjectID, "tag", backupColPosition,
+			"authority_id", backupColCreatedBy, backupColCreatedAtMs, backupColVersion,
+		},
+	}
+}
+
+// profileUnitsBackupTable holds the backup columns of the sources of the
+// revisions.
+func profileUnitsBackupTable() sqliteBackupTable {
+	return sqliteBackupTable{
+		table: "profile_revision_units",
+		columns: []string{
+			backupColNamespaceID, backupColProfileID, backupColNumber, "block", "unit_key", "tool", "unit_id",
+			"unit_name",
 		},
 	}
 }

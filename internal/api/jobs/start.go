@@ -63,7 +63,10 @@ type startBody struct {
 	// refuses a member that is null or is not an object of strings.
 	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
 	Location       *locationRequest  `json:"location"`
-	Reason         string            `json:"reason"`
+	// Edits makes the job a write-back: the server commits these changes of the
+	// config files of the unit to git.
+	Edits  []editRequest `json:"edits,omitempty"`
+	Reason string        `json:"reason"`
 	// BreakFreezeReason, when it is present, asks for a break-glass start through
 	// an active freeze. The reason must not be empty. An absent field is no
 	// break-glass.
@@ -134,10 +137,16 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 
 	j, created, err := h.starter.StartOnce(ctx, actor, req)
 	if err != nil {
+		err = markWriteBack(err, &req)
+
 		// Every refusal of the start writes an audit entry, not only the
 		// refusal of the Authorizer: a policy, an agent mode, a freeze, a
 		// limit and a gate refuse the person too.
-		h.guard.RecordStart(r, p, req.Unit, err)
+		// The Git host reason is the last one: each other refusal names itself.
+		hostReason, _ := gitHostReason(err)
+		if denial, ok := refusal.Start(err, requestedAction(&req), req.Unit, hostReason); ok {
+			h.guard.RecordStart(r, p, denial)
+		}
 
 		h.writeError(ctx, w, err)
 
@@ -161,7 +170,27 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 		w.Header().Set(replayedHeader, "true")
 	}
 
-	h.answerStartedJob(ctx, w, http.StatusCreated, &j)
+	h.answerStart(ctx, w, &j)
+}
+
+// requestedAction returns the action that starts req, which a refusal names when the
+// error names none: the write-back, the requested operation on a runner, or the start
+// of a plan for an operation that has none.
+func requestedAction(req *job.StartRequest) identity.Action {
+	if req.Executor == job.ExecutorWriteBack {
+		return identity.ActionUnitWriteBack
+	}
+
+	var spec job.Spec
+
+	spec.Unit, spec.Operation, spec.Executor = req.Unit, req.Operation, job.ExecutorRunner
+
+	needs, err := job.StartRequirements(spec, nil)
+	if err != nil || len(needs) == 0 {
+		return identity.ActionUnitRunPlan
+	}
+
+	return needs[0].Action
 }
 
 // Reasons of the audit entries of the refusals of a start. The entry never
@@ -224,11 +253,19 @@ func readStartBody(w http.ResponseWriter, r *http.Request) (*startBody, error) {
 			return nil, errRefProtectedField
 		}
 
+		if namesField(raw, "delivery") {
+			return nil, errDeliveryField
+		}
+
 		return nil, fmt.Errorf("%w: send one JSON object with a known field set", errBody)
 	}
 
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: send one JSON object only", errBody)
+	}
+
+	if err := checkEditBody(raw, &body); err != nil {
+		return nil, err
 	}
 
 	return &body, nil
@@ -238,16 +275,7 @@ func readStartBody(w http.ResponseWriter, r *http.Request) (*startBody, error) {
 // refProtected, which the server sets and a request cannot. It only picks the
 // text of a refused body: startBody has no such field, so the strict decode
 // refuses the body in any case.
-func namesRefProtected(raw []byte) bool {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return false
-	}
-
-	_, ok := fields["refProtected"]
-
-	return ok
-}
+func namesRefProtected(raw []byte) bool { return namesField(raw, "refProtected") }
 
 // errLabelsShape is the one text of a requiredLabels member that is not an
 // object of strings. It never repeats the member.
@@ -354,14 +382,14 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 		}
 	}
 
-	return job.StartRequest{
+	return withEdits(job.StartRequest{
 		Unit: unit, Operation: op, Purpose: "", Executor: "", Location: loc, Pool: b.Pool, RequiredLabels: labels,
 		Edits: nil, Delivery: "",
 		Source: job.SourceAPI, IdempotencyKey: key, Reason: b.Reason, BreakGlass: nil, Trigger: nil,
 		Channel:  facts.Channel(),
 		SourceIP: facts.SourceIP(), UserAgent: facts.UserAgent(),
 		RequestID: facts.RequestID(),
-	}, nil
+	}, b), nil
 }
 
 // refusalsOf runs the checks of the body whose refusal writes an audit
@@ -369,7 +397,7 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 func (h *Handler) refusalsOf(
 	r *http.Request, p identity.Principal, req job.StartRequest, b *startBody,
 ) (job.StartRequest, error) {
-	if err := h.guard.CheckRepository(r, p, req.Unit, req.Location.Repository); err != nil {
+	if err := h.guard.CheckRepository(r, p, requestedAction(&req), req.Unit, req.Location.Repository); err != nil {
 		return job.StartRequest{}, err
 	}
 
@@ -382,12 +410,16 @@ func (h *Handler) refusalsOf(
 	return req, err
 }
 
-// authorizeStart checks the runner operation before admission or a call to
+// authorizeStart checks the start action before admission or a call to
 // the starter. Defense in depth: the service checks the resolved unit and
 // the planned executor again. The recorder writes one entry on failure.
 func (h *Handler) authorizeStart(r *http.Request, p identity.Principal, req *job.StartRequest) error {
 	var spec job.Spec
 	spec.Unit, spec.Operation, spec.Executor = req.Unit, req.Operation, job.ExecutorRunner
+	if req.Executor != "" {
+		spec.Executor = req.Executor
+	}
+
 	needs, err := job.StartRequirements(spec, nil)
 	if err != nil {
 		return err
@@ -402,7 +434,7 @@ func (h *Handler) breakGlassOf(
 ) (job.StartRequest, error) {
 	out, err := withBreakGlass(req, b)
 	if err != nil {
-		action, object := refusal.StartTarget(err, req.Unit)
+		action, object := refusal.StartTarget(err, requestedAction(&req), req.Unit)
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
 			Action: action, Object: object, Reason: reasonBreakGlassReason, ReasonWithin: nil, Window: 0,
 		})

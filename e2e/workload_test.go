@@ -112,7 +112,7 @@ func workloadScenario(t *testing.T, env *e2e.Env, issuer *e2e.OIDCIssuerFake, to
 	trustSessionStep(ctx, t, env, &trustStep{
 		name: "create a discovery rule for the main branch", want: http.StatusCreated, check: captureID(&rule),
 		req: e2e.HeaderedSessionRequest{
-			Method: http.MethodPost, Path: trustRulesPath, IfMatch: "", UserAgent: workloadAgent,
+			Method: http.MethodPost, Path: trustRulesPath, IfMatch: "", IfNoneMatch: "", UserAgent: workloadAgent,
 			Body: `{"name":"main","issuer":"` + issuer.URL() + `","audience":"` + workloadAudience +
 				`","keySource":"discovery","principal":"` + worker.ID +
 				`","conditions":[{"claim":"sub","values":["` + workloadSubject + `"]}]}`,

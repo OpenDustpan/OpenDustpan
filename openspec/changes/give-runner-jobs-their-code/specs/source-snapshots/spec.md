@@ -52,6 +52,18 @@ The transaction of the start of a runner job SHALL store the full commit ID on t
 - **WHEN** a client sends a start again with the same `Idempotency-Key` after a push to the branch
 - **THEN** the answer is the first job with its commit, and no second fetch exists
 
+#### Scenario: A retry after a lost permission
+- **WHEN** a client sends a start again with the same `Idempotency-Key`, and the caller does not hold each permission of the first job
+- **THEN** the answer is a refusal with no job, and an automatic start of a trigger that is off gets no job either
+
+#### Scenario: A failure in an automatic start
+- **WHEN** the store, the planner, the policy or the Git host fails during an automatic start
+- **THEN** the caller gets the class of the refusal, or an outage, with a fixed text, and only the log has the text of the failure
+
+#### Scenario: A permission that goes away during the start
+- **WHEN** a caller loses the permission for the start while the Git host answers
+- **THEN** the start makes no job, for a direct start, a fired trigger, a drift check and an agent
+
 #### Scenario: A commit in the request
 - **WHEN** a request names a commit and a protected branch
 - **THEN** the job has that commit with the source `request`, `refProtected` is false, and a commit that the Git host does not find gives 422 `job.ref-not-found`
@@ -102,7 +114,7 @@ The server SHALL answer `source-failed` for a job that names a commit and has no
 
 ### Requirement: Old snapshots are deleted
 
-The server SHALL delete a snapshot and its blobs 7 days after the end of the last job that names it, with an audit entry. It SHALL not delete a snapshot of a job that is not at its end. It SHALL delete no blob while a backup or a restore runs. It SHALL also delete a blob that belongs to no snapshot and that is older than 7 days.
+The server SHALL delete a snapshot and its blobs 7 days after the end of the last job that names it, with an audit entry. It SHALL not delete a snapshot of a job that is not at its end. It SHALL delete no blob while a backup or a restore runs. It SHALL also delete a blob of an existing namespace that belongs to no snapshot and that is older than 7 days.
 
 #### Scenario: A job that waits for a long time
 - **WHEN** a job waits 10 days for an approval

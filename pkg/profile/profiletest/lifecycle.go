@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ func lifecycleCases() []struct {
 		test func(t *testing.T, s Store)
 	}{
 		{"a restore in the recovery window brings the profile back", testRestoreInWindow},
+		{"a restore names the newest revision of the deleted profile", testRestoreNewest},
 		{"a restore after the window or after a purge is not found", testRestoreAfterWindow},
 		{"a restore onto a name in use is a conflict that names the live profile", testRestoreNameTaken},
 		{"a restore of a live, unknown or foreign profile is not found", testRestoreNotDeleted},
@@ -55,9 +57,16 @@ func entriesAt(ns namespace.Name, action string, at time.Time) []audit.Entry {
 	return []audit.Entry{e}
 }
 
+// restore restores the profile id with the newest revision that the store
+// reads for it, or with revision 1 when the store finds no deleted profile.
 func restore(s Store, ns namespace.Namespace, id profile.ID, at time.Time) (profile.Profile, error) {
+	latest := 1
+	if _, r, err := s.Profiles.DeletedNewest(context.Background(), ns.Name, id, at); err == nil {
+		latest = r.Number
+	}
+
 	return s.Profiles.Restore(
-		context.Background(), anchor(ns.Name, id, 0), ns.Fence(), entriesAt(ns.Name, "profile:manage", at),
+		context.Background(), anchor(ns.Name, id, latest), ns.Fence(), entriesAt(ns.Name, "profile:manage", at),
 	)
 }
 
@@ -153,7 +162,10 @@ func testRestoreAfterWindow(t *testing.T, s Store) {
 	p := create(t, s, ns, "aws-prod")
 	remove(t, s, ns, p)
 
-	_, err := restore(s, ns, p.ID, purgeAfter())
+	_, _, err := s.Profiles.DeletedNewest(t.Context(), ns.Name, p.ID, purgeAfter())
+	wantErr(t, "read the newest revision at the end of the window", err, profile.ErrNotFound)
+
+	_, err = restore(s, ns, p.ID, purgeAfter())
 	wantErr(t, "restore at the end of the window", err, profile.ErrNotFound)
 
 	if left := listDeleted(t, s, ns.Name); len(left) != 1 {
@@ -222,6 +234,47 @@ func testRestoreNotDeleted(t *testing.T, s Store) {
 
 	err = purge(s, ns, gone.ID, purgeAfter())
 	wantErr(t, "purge of a profile of another namespace", err, profile.ErrNotFound)
+}
+
+// testRestoreNewest checks that a caller can read what a restore brings back,
+// and that a restore with another revision changes nothing.
+func testRestoreNewest(t *testing.T, s Store) {
+	t.Helper()
+
+	ns, other := newNamespace(t, s, "acme"), newNamespace(t, s, "other")
+	p := save(t, s, ns, create(t, s, ns, "aws-prod"), doc)
+
+	newest := func(ns namespace.Name, id profile.ID) error {
+		_, _, err := s.Profiles.DeletedNewest(t.Context(), ns, id, restoreTime())
+
+		return err
+	}
+
+	wantErr(t, "newest revision of a live profile", newest(ns.Name, p.ID), profile.ErrNotFound)
+	remove(t, s, ns, p)
+	wantErr(t, "newest revision in another namespace", newest(other.Name, p.ID), profile.ErrNotFound)
+	wantErr(t, "newest revision of an unknown profile", newest(ns.Name, profile.NewID()), profile.ErrNotFound)
+
+	got, r, err := s.Profiles.DeletedNewest(t.Context(), ns.Name, p.ID, restoreTime())
+	if err != nil || got.ID != p.ID || got.Name != p.Name || r.Number != 2 || string(r.Document) != doc {
+		t.Fatalf("DeletedNewest = %+v, %+v, %v, want revision 2 of %s", got, r, err, p.ID)
+	}
+
+	for latest, want := range map[int]error{0: profile.ErrInvalid, 1: profile.ErrConflict, 3: profile.ErrConflict} {
+		_, err = s.Profiles.Restore(t.Context(), anchor(ns.Name, p.ID, latest), ns.Fence(),
+			entriesAt(ns.Name, "profile:manage", restoreTime()))
+		wantErr(t, "restore with revision "+strconv.Itoa(latest), err, want)
+	}
+
+	if left := listDeleted(t, s, ns.Name); len(left) != 1 {
+		t.Fatalf("deleted profiles after refused restores = %+v, want 1", left)
+	}
+
+	if _, err = restore(s, ns, p.ID, restoreTime()); err != nil {
+		t.Errorf("restore with the newest revision: %v", err)
+	}
+
+	wantErr(t, "newest revision after the restore", newest(ns.Name, p.ID), profile.ErrNotFound)
 }
 
 func testRestoreReadsDeleted(t *testing.T, s Store) {
@@ -385,7 +438,7 @@ func testLifecycleFenced(t *testing.T, s Store) {
 		profile.Settings{DeletionProtection: true}, stale, entries(ns.Name, "profile:manage"))
 	wantErr(t, "settings with a stale fence", err, namespace.ErrFenced)
 
-	_, err = s.Profiles.Restore(t.Context(), anchor(ns.Name, gone.ID, 0), stale,
+	_, err = s.Profiles.Restore(t.Context(), anchor(ns.Name, gone.ID, 1), stale,
 		entriesAt(ns.Name, "profile:manage", restoreTime()))
 	wantErr(t, "restore with a stale fence", err, namespace.ErrFenced)
 

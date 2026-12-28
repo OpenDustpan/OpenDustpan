@@ -57,7 +57,7 @@ func TestNewHandlerRefusesNoNamespaces(t *testing.T) {
 		Grants:      nil,
 		AddressGate: nil,
 		Service:     &service.Service{}, Authenticator: testAuthn{}, Authorizer: testAuthz{deny: nil},
-		Audit: f.store, Namespaces: nil,
+		Audit: f.store, Namespaces: nil, NamespaceIDs: nil,
 		OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: nil,
 		Logger: slog.New(slog.DiscardHandler),
 	})

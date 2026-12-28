@@ -30,13 +30,29 @@ var operationLabels = map[string]apidesc.Label{
 	apidesc.Pattern(http.MethodGet, logPath): apidesc.Name("getJobLog", "jobs").On(apidesc.KindUnit).WithQuery(
 		apidesc.IntegerParam("after", "The seq of the last entry that the client has. The stream starts after it."),
 	).WithBodies(apidesc.NoBody, apidesc.Typed[logEntry]("JobLogEntry")),
+	apidesc.Pattern(http.MethodGet, proxyRecordsPath): apidesc.Name(
+		"listJobProxyRecords",
+		"jobs",
+	).On(apidesc.KindUnit).WithQuery(
+		apidesc.StringParam("phase", "The phase of the job: plan, apply or deliver."),
+		apidesc.IntegerParam("after", "The seq of the last record that the client has. The page starts after it."),
+		apidesc.IntegerParam("limit", "The largest number of records on the page."),
+	).WithBodies(apidesc.NoBody, apidesc.Typed[proxyRecordsResponse](
+		"JobProxyRecords",
+		apidesc.Named[proxyRecordResponse]("JobProxyRecord"),
+		apidesc.DeclareOpenEnum[recordEnd]("JobProxyRecordEnd", string(endRecorded), string(endNotRecorded),
+			string(endNotRead)),
+	)),
 	apidesc.Pattern(http.MethodGet, planSummaryPath): apidesc.Name(
 		"getJobPlanSummary",
 		"jobs",
-	).On(apidesc.KindUnit).WithQuery(
-		apidesc.IntegerParam("pageSize", "The largest number of changes on the page."),
-		apidesc.StringParam("pageToken", "The nextPageToken of the page before, for the same plan."),
-	).WithBodies(apidesc.NoBody, planSummarySchema()),
+	).On(apidesc.KindUnit).WithQuery(planPageParams()...).WithBodies(apidesc.NoBody, planSummarySchema()),
+	apidesc.Pattern(http.MethodPost, planRevealPath): apidesc.Name(
+		"revealJobPlan",
+		"jobs",
+	).On(apidesc.KindUnit).WithQuery(planPageParams()...).WithBodies(
+		apidesc.Typed[planRevealBody]("RevealJobPlanRequest"), planSummarySchema(),
+	),
 	apidesc.Pattern(http.MethodPost, "/api/dustpan/v1/namespaces/{namespace}/jobs"): apidesc.Name(
 		"startJob",
 		"jobs",
@@ -44,7 +60,12 @@ var operationLabels = map[string]apidesc.Label{
 		"StartJobRequest",
 		apidesc.Named[unitRequest]("JobUnitRequest"),
 		apidesc.Named[locationRequest]("JobLocationRequest"),
+		apidesc.Named[editRequest]("JobEdit"),
 	), jobSchema),
+	apidesc.Pattern(http.MethodGet, editsPath): apidesc.Name("getJobEdits", "jobs").On(apidesc.KindUnit).
+		WithBodies(apidesc.NoBody, apidesc.Typed[editsResponse](
+			"JobEdits", apidesc.Named[editValueResponse]("JobEditValue"),
+		)),
 	apidesc.Pattern(http.MethodPost, approvalsPath): apidesc.Name(
 		"approveJob",
 		"jobs",
@@ -94,6 +115,14 @@ var operationLabels = map[string]apidesc.Label{
 	).On(apidesc.KindNamespace).WithBodies(apidesc.NoBody, apidesc.Typed[freezeResponse]("Freeze")),
 }
 
+// planPageParams are the query parameters of the plan routes.
+func planPageParams() []apidesc.QueryParam {
+	return []apidesc.QueryParam{
+		apidesc.IntegerParam("pageSize", "The largest number of changes on the page."),
+		apidesc.StringParam("pageToken", "The nextPageToken of the page before, for the same plan."),
+	}
+}
+
 // planSummarySchema is the body that the plan routes answer with.
 func planSummarySchema() apidesc.Body {
 	return apidesc.Typed[planSummaryResponse](
@@ -116,6 +145,7 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[locationResponse]("JobLocation"),
 	apidesc.Named[stepResponse]("JobStep"),
 	apidesc.Named[phaseResponse]("JobPhase"),
+	apidesc.Named[refusalResponse]("JobRefusal"),
 	apidesc.Named[stepRecordResponse]("JobStepRecord"),
 	apidesc.Named[logRef]("JobLog"),
 	apidesc.Named[runAsResponse]("JobRunAs"),
@@ -126,8 +156,12 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[breakGlassBody]("JobBreakGlass"),
 	apidesc.Named[triggerResponse]("JobTrigger"),
 	apidesc.Named[deliveryResponse]("JobDelivery"),
+	apidesc.Named[writeBackResponse]("JobWriteBack"),
+	apidesc.Named[editFileResponse]("JobEditFile"),
 	apidesc.Named[cleanupResponse]("JobCleanup"),
 	apidesc.Named[closedResponse]("JobClosed"),
+	apidesc.Named[restoredResponse]("JobRestored"),
+	apidesc.Named[tokenLimitResponse]("JobTokenLimit"),
 }
 
 // jobSchema is the body that the routes answer with for a job.

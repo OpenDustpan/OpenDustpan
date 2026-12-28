@@ -30,9 +30,9 @@ review request that the write-back made. The capabilities `commit` and `review`
 need the permissions in the section "Permissions of the app".
 
 This release takes the deliveries of the webhook of the app and keeps a short
-record of each one that it accepts (see "Webhooks and a federation"). No
-feature reads that record yet. It does not compare commits or give tokens to
-runners. The answer of a check names, for each feature, the capabilities that
+record of each one that it accepts (see "Webhooks and a federation"). The end of a
+pull request updates the write-back job that waits for it. The server does not
+compare commits or give tokens to runners. The answer of a check names, for each feature, the capabilities that
 the feature needs and the connection does not have. GitLab is not supported
 yet.
 
@@ -201,8 +201,8 @@ The caller needs the action `namespace:manage-git-host-connections` on the
 namespace. The role admin has it.
 
 ```sh
-curl -X POST "$SERVER/api/dustpan/v1/namespaces/acme/git-host-connections" \
-  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST "$SERVER/api/dustpan/v1/namespaces/acme/git-host-connections" \
+  -H @- -H "Content-Type: application/json" \
   -d '{"kind":"github","auth":"app","installationID":"67890","push":false}'
 ```
 
@@ -232,11 +232,18 @@ is 409 for the default connection while the namespace has another connection.
 Make another connection the default first. You can delete the only connection
 of a namespace.
 
+The answer is also 409 while the settings of a stack or a workspace name the
+connection, or a job that has not ended names it. Change the code location in the
+[settings of the stack or workspace](../reference/unit-settings-api.md), or wait
+for the job. A [deleted stack or workspace](deleted-units.md) keeps its settings
+until you purge it or its recovery window ends. Settings that name no connection use the default connection, and they
+do not stop the delete.
+
 ## Step 4: check the connection
 
 ```sh
-curl -X POST "$SERVER/api/dustpan/v1/namespaces/acme/git-host-connections/$ID/check" \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST "$SERVER/api/dustpan/v1/namespaces/acme/git-host-connections/$ID/check" \
+  -H @-
 ```
 
 The server signs a short token with the key of the app, reads the installation
@@ -270,12 +277,68 @@ instance, below the GitHub limit of 5,000. All installations and all
 namespaces of the app share this budget. A call over the budget makes no call
 to GitHub, and the request answers 503 with `Retry-After`.
 
+The server keeps the installation tokens that it uses itself in memory, so most
+of its reads and writes sign no call. The read of the source for a job is one of
+them. The first use of a connection reads the installation. Then the server
+signs one call for each repository and permission. It uses such a token until 4
+minutes before the token expires, and at most 50 minutes after the first use of
+the connection. It never gives such a token to a job.
+
+Each step of a job that gets a token for its `git` commands gets a new one,
+and the server signs one call for it. These steps and the reads of the source
+use the same 80 calls. So about 80 such steps that start in one minute can use
+the whole budget. A later step asks up to 5 times in at most 2 minutes. It fails
+when it gets no token in that time. Then start fewer steps at one time, or start
+the job again.
+
+The server drops the tokens of a connection when GitHub refuses one, and when
+the connection, its installation or the key of the app changes. When another
+instance made the change, the server uses no older token. An old token stays in
+its memory for at most 51 minutes after the first use of the connection.
+
+A job that ends or is canceled does not end the token that its step got. The
+token works until it expires, at most one hour after the step got it.
+
 The budget lives in the memory of one instance: each instance keeps its own
 budget. With several instances, the app can sign 80 calls in a minute in each
 instance, and the sum can pass the GitHub limit of 5,000 in an hour. An
 operator who runs several instances and embeds the server sets a lower
 `PerApp` with `WithGitHostCheckLimits`, so that the sum of the instances
 stays below 5,000 in an hour. The server has no flag for these limits.
+
+A write-back uses this budget too:
+
+| Step | Signed calls at most, without a retry |
+| --- | --- |
+| The start of an edit | 2 |
+| The delivery as a direct push | 3 |
+| The delivery as a review request | 4 |
+| A read of the values of an edit | 2 |
+
+A step signs this number of calls when it is the first use of the connection. It
+signs fewer calls when the server still has the tokens of an earlier step.
+
+In each minute, one connection has 5 starts, 5 reads and 5 deliveries on each
+instance. Together they use at most 40 of the 80 calls when no call needs a retry.
+A retry and the cleanup of a job need more calls. A delivery that starts again
+after it began its commit first looks for that commit, which also needs more. So several busy namespaces
+together can still use up the budget.
+
+- A start or a read then answers 503 with the code `git-host.app-budget-spent`. The
+  message names the limit and gives a wait of at most 60 seconds. After the wait, a
+  start can need one more retry, because it can need two calls.
+- A delivery waits in the queue, also when its connection had 5 deliveries in the
+  last minute. The job is `dispatched` with the wait reason `git-host-budget`, and
+  the server log has a line with the job and the wait. The server takes the job
+  again without help. You can cancel the job while it waits. Until the job ends,
+  its stack or workspace accepts no other change.
+
+The wait for the budget uses no try of a delivery. When GitHub does not answer, a
+step of a delivery makes at most 5 tries. Then the job fails with the reason "the
+Git host did not answer after 5 tries". A direct push can end with the reason that
+its commit can be on the branch. Then search the branch for the trailer of the job
+before you send the edit again. A namespace cannot leave the shared budget in this
+release, because the installation has one app.
 
 When one namespace uses the budget, the other namespaces wait too. A refused
 check writes a warning to the server log with the namespace, the connection
@@ -330,6 +393,37 @@ under `/webhooks/`, gets the same answer for every hook ID. A body of more than
 2 MiB is not read further and counts as refused. During maintenance mode the
 server answers 503 with `Retry-After`, and writes nothing. GitHub does not send
 a failed delivery again on its own. A person sends it again.
+
+### What the server does with an event
+
+| Event | What the server does |
+| --- | --- |
+| `ping` | Nothing |
+| "Pull requests" with the action `closed` | It reads the pull request from GitHub for each write-back job of the namespace that waits for this pull request number. It records the merge or the close in the job. |
+| "Pull requests" with another action | It keeps a receipt and does nothing more |
+
+The event is only the reason to read. What GitHub answers decides, so an event
+cannot report a merge that did not happen. A read that fails is tried again.
+
+GitHub can still show an open pull request for a moment after it sends the event.
+The server then reads one time more.
+
+You can rename a repository while a job waits. So the server also reads the pull
+request when an event names a different repository and the number is the same. It
+does at most 5 such reads in one minute for a namespace, because each person who can
+close a pull request in one of your repositories can cause them. The server tries an
+event above this limit again later.
+
+An event can get lost, for example while the server is down or in maintenance mode.
+So each server also reads the pull requests of all waiting write-back jobs when it
+starts, after a maintenance, and after a time in which its store did not answer. It
+starts one read each 12 seconds, so that the other work keeps its share of the calls
+to GitHub. With 100 waiting jobs, this takes 20 minutes. The server looks at its state
+each 30 seconds, so it can miss a shorter maintenance. The server log has a warning when
+events can get lost.
+
+A connection with a token gets no events. A job of such a connection can show an old
+state until the server starts again, or until a person cancels the job.
 
 ### Find a lost delivery
 
@@ -393,9 +487,10 @@ under the signature.
 
 The check for a repeat covers 24 hours only. GitHub signs no timestamp. A person
 who holds a signed delivery, for example from a leaked log, can send it again
-and the server accepts it again after the receipt ends, 24 hours later. The
-receipt is a hint, so the effect is that a later feature reads the object from
-GitHub again. Keep the logs of your reverse proxy private and rotate the event
+and the server accepts it again after the receipt ends, 24 hours later. An event
+that started an operation starts no second one: the server refuses it with the reason
+`already-handled` as long as it keeps the operation. This is true also when the
+operation failed, so a redelivery does not try it again. Keep the logs of your reverse proxy private and rotate the event
 secret if a signed delivery leaks.
 
 ### Rotate the event secret
@@ -470,6 +565,14 @@ server refused to open. Its label `reason` is `installation-not-assigned`,
 `address-changed`, `no-registration`, `key-not-opened`, `address-refused`
 or `other`. Alert when it grows: the
 operator moved an installation, or the registration changed.
+
+The server checks the API address again at each call, because its name can
+resolve to another address later. This metric does not count such a refusal. When
+the server gets the code of a job, the refusal is an entry in the audit log of
+the namespace: the action is `source:fetch`, and the reason ends with
+`api-address-refused`. The `host` of the entry is the host of the repository, not
+the host of the API. Ask the operator to change the address or the allowed
+ranges.
 
 `dustpan_git_host_event_rejected_total` counts the deliveries of the webhook that
 the server refused. Its label `reason` is one of the reasons in the table of

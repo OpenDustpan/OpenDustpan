@@ -33,8 +33,13 @@ const (
 	GateLimitMembership = "gate.limit-membership"
 	// GateNotFound means that the gate configuration has no such object at the scope.
 	GateNotFound = "gate.not-found"
+	// GateNotInError means that no break-glass can pass the write of a decision record: no gate in error alone
+	// refused the write.
+	GateNotInError = "gate.not-in-error"
 	// GateUnavailable means that the gates could not decide the request, so the server refuses it.
 	GateUnavailable = "gate.unavailable"
+	// GateObjectExists means that a request to only make a gate configuration object found one.
+	GateObjectExists = "gate.object-exists"
 	// GateVersionConflict means that the stored version of a gate configuration object is not the version of the
 	// request.
 	GateVersionConflict = "gate.version-conflict"
@@ -43,7 +48,7 @@ const (
 // gateSpecs are the codes of a request that a gate or an access limit
 // refuses.
 func gateSpecs() []Spec {
-	return []Spec{
+	return append(accessLimitSpecs(), []Spec{
 		{
 			Code:    GateApproversCountAbove,
 			Meaning: "the approval count is above the number of people who can approve",
@@ -90,17 +95,40 @@ func gateSpecs() []Spec {
 				"named group or a set of named groups",
 			Args: nil,
 		},
-		{Code: GateNotFound, Meaning: "the gate configuration has no such object at the scope", Args: nil},
-		{Code: GateLimited, Meaning: "an access limit forbids the request", Args: nil},
 		{
-			Code:    GateRuleFailed,
-			Meaning: "a gate or an access limit refused the request because it failed to evaluate",
+			Code: GateNotInError,
+			Meaning: "no break-glass can pass the write of a decision record, because no gate in error alone " +
+				"refused it",
+			Args: nil,
+		},
+		{Code: GateNotFound, Meaning: "the gate configuration has no such object at the scope", Args: nil},
+		{Code: GateUnavailable, Meaning: "the gates could not decide the request, so the server refuses it", Args: nil},
+		{
+			Code:    GateObjectExists,
+			Meaning: "a request to only make a gate configuration object found one, so nothing changed",
 			Args:    nil,
 		},
-		{Code: GateUnavailable, Meaning: "the gates could not decide the request, so the server refuses it", Args: nil},
 		{
 			Code:    GateVersionConflict,
 			Meaning: "the stored version of a gate configuration object is not the version of the request",
+			Args:    nil,
+		},
+	}...)
+}
+
+// accessLimitSpecs are the codes of a request that an access limit refuses.
+func accessLimitSpecs() []Spec {
+	return []Spec{
+		{Code: GateLimited, Meaning: "an access limit forbids the request", Args: nil},
+		{
+			Code: GateLimitPrincipal,
+			Meaning: "an access limit covers the object, and the server cannot evaluate a limit for the kind of the " +
+				"principal",
+			Args: nil,
+		},
+		{
+			Code:    GateRuleFailed,
+			Meaning: "a gate or an access limit refused the request because it failed to evaluate",
 			Args:    nil,
 		},
 	}

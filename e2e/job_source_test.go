@@ -124,6 +124,7 @@ func newJobSourceWorld(t *testing.T, cli e2e.Install, store e2e.Store, bin strin
 	fake := e2e.NewGitHostFakeWithWorker(t)
 	env := e2e.NewEnvWithGitHostAndCLI(t.Context(), t, cli, store, fake)
 	poolID := realRunSetup(t, env)
+	createJobsWorkspace(t, env)
 
 	w := &jobSourceWorld{
 		env: env, fake: fake, repo: fake.Events().AddGitRepo(t, jobSourceRepo), connection: "", runner: nil,
@@ -326,7 +327,7 @@ func (w *jobSourceWorld) runsNoStepWithoutCode(t *testing.T) {
 
 	id := w.start(t)
 	w.wantCommit(t, id, gone)
-	realRunWaitFor(t, w.env, id, "failed")
+	realRunWaitState(t, w.env, id, "failed")
 	w.wantNoStep(t, id, gone)
 
 	// The runner sees the end of the launcher after the server has the report.
@@ -374,7 +375,7 @@ func (w *jobSourceWorld) runsNoStepAfterRestore(t *testing.T) {
 	w.config.Join.Name = "host-2"
 	w.runner = w.env.StartMachineRunner(ctx, t, w.config)
 
-	realRunWaitFor(t, w.env, waiting, "failed")
+	realRunWaitState(t, w.env, waiting, "failed")
 	w.wantNoStep(t, waiting, commit)
 
 	status, body, err := w.env.APIStatus(ctx, http.MethodGet, jobPath(e2e.Namespace, waiting), "")

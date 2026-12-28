@@ -57,15 +57,6 @@ func (fakeNamespaces) GetNamespace(_ context.Context, name namespace.Name) (name
 	}, nil
 }
 
-func (fakeNamespaces) SetOverrides(
-	_ context.Context,
-	_ namespace.Name,
-	_ namespace.Overrides,
-	_ namespace.Fence,
-) error {
-	return nil
-}
-
 func (fakeNamespaces) ListNamespaces(_ context.Context) ([]namespace.Namespace, error) {
 	return nil, nil
 }

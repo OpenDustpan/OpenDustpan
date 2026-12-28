@@ -7,6 +7,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -43,7 +44,9 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 
 			r := &phaseRun{
 				cfg:             &cfg,
+				variables:       nil,
 				log:             slog.New(slog.DiscardHandler),
+				mask:            nil,
 				sess:            nil,
 				profile:         "",
 				claim:           "",
@@ -67,18 +70,32 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				canceled:        false,
 				logStateStopped: false,
 				signalErr:       nil,
+				phaseEnd:        time.Time{},
 				events:          make(chan struct{}, 1),
+				changed:         nil,
 				checkout:        "",
 				home:            "",
 				tmp:             "",
 				codeDir:         "",
+				codeNotes:       nil,
+				inputFailure:    "",
 				identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
 				stepRoot:        "",
 				stepDirPath:     "",
 				helperDenials:   nil,
+				gitRefusals:     nil,
 				stepRootDir:     nil,
+				stepDirInfo:     nil,
 				procFS:          nil,
 				sandboxErr:      nil,
+				clock:           stillClock,
+				leaseEnds:       time.Hour,
+				lease:           time.Hour,
+				renewSent:       time.Time{},
+				endWork:         nil,
+				beganChange:     false,
+				taken:           false,
+				resourcesLeft:   nil,
 			}
 
 			if tt.lost {
@@ -210,11 +227,17 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 	var cfg Config
 
 	return &phaseRun{
+		clock:           stillClock,
+		leaseEnds:       time.Hour,
+		lease:           time.Hour,
 		cfg:             &cfg,
+		variables:       nil,
 		log:             slog.New(slog.DiscardHandler),
+		mask:            nil,
 		sess:            nil,
 		profile:         "",
 		claim:           "claim-1",
+		changed:         nil,
 		store:           nil,
 		audit:           audit,
 		processIdent:    nil,
@@ -235,17 +258,27 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
+		phaseEnd:        time.Time{},
+		renewSent:       time.Time{},
+		beganChange:     false,
+		taken:           false,
+		endWork:         nil,
 		events:          make(chan struct{}, 1),
 		checkout:        "",
 		home:            "",
 		tmp:             "",
 		codeDir:         "",
+		codeNotes:       nil,
+		inputFailure:    "",
 		identity:        id,
 		stepRoot:        "",
 		stepDirPath:     "",
 		helperDenials:   nil,
+		gitRefusals:     nil,
 		stepRootDir:     nil,
+		stepDirInfo:     nil,
 		procFS:          nil,
 		sandboxErr:      nil,
+		resourcesLeft:   nil,
 	}
 }

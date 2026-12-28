@@ -10,9 +10,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/checkout"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
@@ -41,33 +43,64 @@ var (
 	errCheckoutStuck = errors.New("the checkout did not end")
 )
 
-// runWork gets the source of the job and runs its steps. It returns the outcome of
+// noCodeNote is the line in the log of a job with no source.
+const noCodeNote = "the job has no code: the steps run in an empty directory"
+
+// runWork gets the source of the job, then its run variables, and runs its steps. It returns the outcome of
 // the phase and the exit code after the report.
 func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitCode) {
 	src := r.sess.Assignment.Source
 	if src == nil {
 		r.log.WarnContext(ctx, "the assignment has no source: the steps run in an empty checkout")
-	} else {
-		if err := r.getSource(ctx, src); err != nil {
-			r.log.WarnContext(ctx, "get the source", slog.Any("error", err))
-
-			return protocol.Finish{
-				Succeeded: false, Message: "source: " + stepchild.OneReason(err.Error()),
-			}, launcher.ExitSource
-		}
+		r.codeNotes = []string{noCodeNote}
+	} else if err := r.getSource(ctx, src); err != nil {
+		return r.sourceFailed(ctx, err), launcher.ExitSource
 	}
 
-	return r.runSteps(ctx), launcher.ExitOK
+	// The variables come last: the launcher holds no value while it reads the code.
+	return r.runWithVariables(ctx), launcher.ExitOK
+}
+
+// sourceFailed returns the outcome of a phase whose source failed with err. It keeps the
+// message for the result after a lost claim, when the claim was live at the failure.
+func (r *phaseRun) sourceFailed(ctx context.Context, err error) protocol.Finish {
+	r.log.WarnContext(ctx, "get the source", slog.Any("error", err))
+
+	message := "source: " + stepchild.OneReason(r.sourceReason(err))
+	if !r.isLost() {
+		r.inputFailure = message
+	}
+
+	return protocol.Finish{Succeeded: false, Message: message, ResourcesLeft: nil, LeaseLost: false}
+}
+
+// sourceReason returns the text of err for the report of the phase. For code that never
+// comes, it is the reason of the server: the person who reads the job needs it, for
+// example for a repository that does not exist. The log gets the text of err only.
+//
+// Defense in depth: the server makes the reason with no token; the mask stays so that a
+// server that quotes the request puts no token into the job.
+func (r *phaseRun) sourceReason(err error) string {
+	failed, ok := errors.AsType[*session.SourceFailedError](err)
+	if !ok {
+		return err.Error()
+	}
+
+	return r.mask.text(failed.Reason())
 }
 
 // getSource downloads the pack of src and writes the files of its commit to the
 // checkout. After an error, no step may start.
 func (r *phaseRun) getSource(ctx context.Context, src *protocol.Source) error {
-	work, stop := r.untilStopped(ctx)
+	work, stop := r.interruptible(ctx)
 
 	err := r.sourceFiles(work, src)
 
 	stop()
+
+	if errors.Is(err, session.ErrClaimLost) {
+		r.markLost()
+	}
 
 	return r.endSource(ctx, err)
 }
@@ -78,7 +111,7 @@ func (r *phaseRun) endSource(ctx context.Context, err error) error {
 	// The cause says more than the call that it ended: a cancel, a lost claim or a
 	// stop. This check also refuses a stop that came after the last read of the
 	// context.
-	if why := r.stopReason(); why != "" {
+	if why := r.endReason(); why != "" {
 		if err == nil {
 			// The stop came after the last file of the checkout.
 			r.removeCheckout(ctx, errSourceStopped)
@@ -98,51 +131,6 @@ func stuckOnly(err error) error {
 	}
 
 	return nil
-}
-
-// stopReason returns why the launcher starts no more work, or "".
-func (r *phaseRun) stopReason() string {
-	switch {
-	case r.isLost():
-		return claimLostReason
-	case r.isCanceled():
-		return canceledReason
-	}
-
-	select {
-	case <-r.cfg.Stop:
-		return stopSignalReason
-	default:
-		return ""
-	}
-}
-
-// untilStopped returns a context that ends when the claim is lost, when the job is
-// canceled or when the platform stops the launcher. The caller calls the function
-// that it returns when the work ended. After it, the changes of the state go to the
-// steps again.
-func (r *phaseRun) untilStopped(ctx context.Context) (context.Context, func()) {
-	work, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-
-	go func() {
-		defer close(done)
-		defer cancel()
-
-		for r.stopReason() == "" {
-			select {
-			case <-work.Done():
-				return
-			case <-r.cfg.Stop:
-			case <-r.events:
-			}
-		}
-	}()
-
-	return work, func() {
-		cancel()
-		<-done
-	}
 }
 
 // removeCheckout removes the files that a failed checkout left. No step starts after
@@ -233,10 +221,10 @@ func (r *phaseRun) writeSource(ctx context.Context, src *protocol.Source, times 
 
 	times.checkout = r.now()
 
-	err = r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
+	r.codeNotes, err = r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: src.Commit, Format: src.ObjectFormat, PackSHA256: got.PackSHA256, PackSize: got.Size,
 		Limits: stepchild.DefaultCheckoutLimits(), Millis: 0, Directory: r.checkout,
-		Code: src.Directory,
+		Code: src.Directory, Outputs: planPaths(&r.sess.Assignment),
 	}, pack.read, spool.write)
 	if err == nil {
 		err = r.enterCode(src.Directory)
@@ -282,6 +270,28 @@ func (r *phaseRun) enterCode(dir string) error {
 	}
 
 	return nil
+}
+
+// planPaths returns the paths of the outputs of a plan phase. The checkout refuses code
+// that has an entry there: the launcher stores the file at such a path as the plan of the
+// phase, so the commit could choose a plan that no step made. A path that is not valid
+// stays for checkOutputs, which refuses its step.
+func planPaths(a *protocol.Assignment) []string {
+	if a.Phase != string(job.PhasePlan) {
+		return nil
+	}
+
+	var paths []string
+
+	for i := range a.Steps {
+		for _, o := range a.Steps[i].Outputs {
+			if job.ValidOutputPath(o.Path) && !slices.Contains(paths, o.Path) {
+				paths = append(paths, o.Path)
+			}
+		}
+	}
+
+	return paths
 }
 
 // workFile is a file of the launcher that has no name: no step and no other process

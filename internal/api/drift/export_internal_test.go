@@ -56,7 +56,7 @@ var ErrBody = errBody
 func AuditReason(err error) (string, bool) {
 	var unit identity.Object
 
-	denial, ok := refusal.Start(err, unit)
+	denial, ok := refusal.Start(err, identity.ActionUnitRunPlan, unit, "")
 
 	return denial.Reason, ok
 }

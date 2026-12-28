@@ -124,13 +124,36 @@ func (w *startWorld) newJob(t *testing.T, commit, key string) *job.Job {
 	phases[0].Kind = job.PhasePlan
 
 	return &job.Job{
-		ID: job.ID(ident.NewID(job.IDPrefix)), NamespaceID: "", Spec: spec, State: job.StateQueued, Wait: job.WaitNone,
-		Reason:  "",
-		Phases:  phases,
-		Current: 0, StartedBy: "al", StartedByID: "", Source: job.SourceAPI, Agent: "", AgentMode: "",
-		BreakGlass: nil, Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone,
-		IdempotencyKey: key, RequestHash: "r1:one", Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
-		StateChangedAt: time.Time{}, Intent: nil, Cleanup: nil,
+		ID: job.ID(
+			ident.NewID(job.IDPrefix),
+		),
+		NamespaceID:      "",
+		Spec:             spec,
+		State:            job.StateQueued,
+		Wait:             job.WaitNone,
+		WaitsFor:         "",
+		Reason:           "",
+		Phases:           phases,
+		Current:          0,
+		StartedBy:        "al",
+		StartedByID:      "",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil, Restored: nil,
+		IdempotencyKey: key,
+		RequestHash:    "r1:one",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		Intent:         nil,
+		Cleanup:        nil,
 	}
 }
 

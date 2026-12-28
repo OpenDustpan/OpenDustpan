@@ -26,9 +26,11 @@ type notifyDenials struct {
 func (d notifyDenials) Deny(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object, reason string,
 ) error {
-	d.rec.Record(ctx, nil, p, refusal.Denial{
+	// Each reason is a constant of the reader. As a part of the key, it keeps a
+	// missing grant and an IP allowlist from sharing one entry of the limiter.
+	d.rec.RecordKeyed(ctx, nil, p, refusal.Denial{
 		Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
-	})
+	}, refusal.KeyHint{Code: reason, ByClient: false})
 
 	return nil
 }
@@ -68,6 +70,8 @@ func productionNotifyReader(
 	if err != nil {
 		return nil, false, err
 	}
+
+	reader.units = cfg.inventoryReader
 
 	return reader, true, nil
 }

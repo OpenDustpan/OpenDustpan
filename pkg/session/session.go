@@ -35,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -93,6 +94,9 @@ const (
 	ReasonSignOut EndReason = "sign-out"
 	// ReasonEnded is an end by an administrator.
 	ReasonEnded EndReason = "ended"
+	// ReasonRestore is an end by a restore of a backup. Only the swap of a
+	// restore writes it, so ValidEndReason refuses it.
+	ReasonRestore EndReason = "restore"
 )
 
 // Status names where a session is at one time.
@@ -116,23 +120,26 @@ const (
 // time of the authentication at the identity provider: it can be before
 // CreatedAt. LastSeenAt is the time of the last recorded use. EndedAt is
 // zero for a session that no sign-out and no administrator ended, and
-// EndReason is empty then. SourceIP and UserAgent describe the browser at
+// EndReason is empty then. SignInReason is the text that a person typed at the
+// sign-in of a break-glass account, and is empty for every other session: a
+// break-glass session with no valid one authenticates nothing. SourceIP and UserAgent describe the browser at
 // the sign-in, for a person who reviews the sessions. Generation is the
 // session generation of the principal that the sign-in read: the session
 // authenticates only while it is the stored generation. A new session with
 // the generation 0 takes the stored generation in the write that stores it.
 type Session struct {
-	CreatedAt   time.Time
-	LastSeenAt  time.Time
-	AuthTime    time.Time
-	EndedAt     time.Time
-	ID          string
-	PrincipalID string
-	Provider    string
-	EndReason   EndReason
-	SourceIP    string
-	UserAgent   string
-	Generation  uint64
+	CreatedAt    time.Time
+	LastSeenAt   time.Time
+	AuthTime     time.Time
+	EndedAt      time.Time
+	ID           string
+	PrincipalID  string
+	Provider     string
+	EndReason    EndReason
+	SignInReason string
+	SourceIP     string
+	UserAgent    string
+	Generation   uint64
 }
 
 // ActiveBounds are the times after which the last use and the creation of
@@ -197,13 +204,16 @@ type Owner struct {
 // time of the lookup. The policies come from the same read as the session,
 // so a change applies to the next lookup on every instance. Generation is
 // the stored session generation of the owner, from the same read.
+// RequestRecorded is true when Sessions.Authenticate wrote the audit entry of
+// the request; a store leaves it false.
 type Match struct {
-	Session    Session
-	Owner      Owner
-	Digest     Digest
-	Policy     Policy
-	Accounts   AccountPolicy
-	Generation uint64
+	Session         Session
+	Owner           Owner
+	Digest          Digest
+	Policy          Policy
+	Accounts        AccountPolicy
+	Generation      uint64
+	RequestRecorded bool
 }
 
 // AccountPolicy is the part of the access token policy that a console
@@ -216,7 +226,9 @@ type AccountPolicy struct {
 // Request is the state of one sign-in between its start and its callback.
 // Provider names the sign-in method. Nonce goes into the ID token, and
 // Verifier is the PKCE code verifier (RFC 7636): both are secret until the
-// callback. ReturnPath is where the browser goes after the sign-in: a path
+// callback. A request to a CAS server has neither, because the protocol has no
+// place for them: a CAS ticket is valid only for its service URL, which holds
+// the state. ReturnPath is where the browser goes after the sign-in: a path
 // of this server. MaxAge is the max_age that the start sent to the provider,
 // when HasMaxAge is true: the callback refuses an authentication older
 // than it. A request expires at ExpiresAt. A stored request works once. A
@@ -266,6 +278,13 @@ func (s Session) Validate() error {
 
 	if err := s.validateTimes(); err != nil {
 		return err
+	}
+
+	// Defense in depth: the sign-in checks the reason that the person typed.
+	// This check stays so that no caller can store a reason that the audit log
+	// refuses; it does not rely on the sign-in.
+	if err := audit.ValidateReason(s.SignInReason); err != nil {
+		return fmt.Errorf("%w: sign-in reason: %w", ErrInvalid, err)
 	}
 
 	return s.validateBrowser()
@@ -320,6 +339,8 @@ func ValidEndReason(r EndReason) error {
 	switch r {
 	case ReasonSignOut, ReasonEnded:
 		return nil
+	case ReasonRestore:
+		return fmt.Errorf("%w: only a restore gives the end reason %q", ErrInvalid, r)
 	default:
 		return fmt.Errorf("%w: end reason %q", ErrInvalid, r)
 	}
@@ -330,12 +351,23 @@ func (r Request) Validate() error {
 	switch {
 	case !ident.Valid(r.Provider, maxProviderLength):
 		return fmt.Errorf("%w: provider %q", ErrInvalid, r.Provider)
+	case r.Nonce == "" && r.Verifier == "":
+		// BeginRequest lets only a request to a CAS server have neither.
+		return r.validateReturn()
 	case !unreserved(r.Nonce, minNonceLength, maxNonceLength):
 		return fmt.Errorf("%w: the nonce is not %d to %d unreserved characters", ErrInvalid,
 			minNonceLength, maxNonceLength)
 	case !unreserved(r.Verifier, minVerifierLength, maxVerifierLength):
 		return fmt.Errorf("%w: the PKCE verifier is not %d to %d unreserved characters (RFC 7636)", ErrInvalid,
 			minVerifierLength, maxVerifierLength)
+	default:
+		return r.validateReturn()
+	}
+}
+
+// validateReturn checks the return path, the times and the max_age of r.
+func (r Request) validateReturn() error {
+	switch {
 	case !ValidReturnPath(r.ReturnPath):
 		return fmt.Errorf("%w: return path %q is not a path of this server", ErrInvalid, r.ReturnPath)
 	case r.CreatedAt.IsZero() || !r.ExpiresAt.After(r.CreatedAt):

@@ -49,10 +49,12 @@ func checkoutBy(ctx context.Context, t *testing.T, e childEnv, body string) erro
 
 	defer spool.close()
 
-	return e.id.writeCheckout(ctx, &stepchild.CheckoutInput{
+	_, err = e.id.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: "", Format: "", PackSHA256: "", PackSize: 0, Limits: stepchild.DefaultCheckoutLimits(), Millis: 0,
-		Directory: "/checkout", Code: "",
+		Directory: "/checkout", Code: "", Outputs: nil,
 	}, pack.read, spool.write)
+
+	return err
 }
 
 // pidPipe is the path of the pipe that gets the process ID of the child.
@@ -217,5 +219,25 @@ func TestCheckoutNeedsATimeLimit(t *testing.T) {
 	err := checkoutBy(context.WithoutCancel(t.Context()), t, newChildEnv(t), "exit 0")
 	if !errors.Is(err, errNoDeadline) {
 		t.Errorf("checkout = %v, want errNoDeadline", err)
+	}
+}
+
+// TestCheckoutNeedsAReadOnlyPack proves that no child gets a pack that it can change.
+func TestCheckoutNeedsAReadOnlyPack(t *testing.T) {
+	t.Parallel()
+
+	pack, err := newWorkFile(t.TempDir())
+	if err != nil {
+		t.Fatalf("make the pack: %v", err)
+	}
+
+	defer pack.close()
+
+	if err = checkReadOnly(pack.write); !errors.Is(err, errPackWritable) {
+		t.Errorf("a pack open for writing = %v, want errPackWritable", err)
+	}
+
+	if err = checkReadOnly(pack.read); err != nil {
+		t.Errorf("a pack open for reading = %v, want no error", err)
 	}
 }
