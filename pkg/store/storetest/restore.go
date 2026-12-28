@@ -117,6 +117,10 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			test: testRestoreStagingRefusesHostileTagValues,
 		},
 		{
+			name: "staging refuses a namespace name that no person could write",
+			test: testRestoreStagingRefusesHostileNamespaceNames,
+		},
+		{
 			name: "staging refuses a grant whose ID is not a grant ID",
 			test: testRestoreStagingRefusesGrantIDsThatAreNotGrantIDs,
 		},
@@ -293,6 +297,7 @@ func mustFinishRestore(t *testing.T, s RestoreStore, finish restoreFinish) backu
 	end := backup.RestoreEnd{
 		ID: finish.ID, State: finish.State, Error: finish.Error, EndedAt: finish.EndedAt, DevReport: nil,
 		LeaveMaintenance: false,
+		LiveUnchanged:    false,
 	}
 
 	got, err := restorePortsOf(t, s).ops.FinishRestore(t.Context(), claim.Step(backup.RestoreStepFinish), end)
@@ -388,6 +393,7 @@ func checkRestoreFinishPaths(t *testing.T, s RestoreStore, first backup.RestoreR
 	end := backup.RestoreEnd{
 		ID: first.ID, State: backup.RestoreSucceeded, Error: "", EndedAt: endedAt, DevReport: nil,
 		LeaveMaintenance: false,
+		LiveUnchanged:    false,
 	}
 
 	finished, err := restorePortsOf(t, s).ops.FinishRestore(ctx, claim.Step(backup.RestoreStepFinish), end)

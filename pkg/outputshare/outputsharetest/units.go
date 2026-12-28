@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // The tools that the unit hooks make units of.
@@ -30,13 +31,17 @@ const (
 // workspaces.
 type WorkspaceUnits interface {
 	CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
-	DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
+	workspace.Store
+	workspace.StateStore
 	PurgeWorkspace(ctx context.Context, id workspace.ID, fence namespace.Fence, dueBy time.Time, e audit.Entry) error
 }
 
-// StackUnits is the part of a SQL store that makes and renames stacks.
+// StackUnits is the part of a SQL store that makes, renames and deletes stacks.
 type StackUnits interface {
 	CreateStack(ctx context.Context, st stack.Stack, fence namespace.Fence) error
+	DeleteStack(
+		ctx context.Context, ref stack.Ref, fence namespace.Fence, guard stack.DeleteGuard, d inventory.Deletion,
+	) error
 	RenameStack(ctx context.Context, oldRef stack.Ref, newName stack.Name, fence namespace.Fence, e audit.Entry) error
 }
 
@@ -313,22 +318,31 @@ func (u unitHooks) remove(t *testing.T, p outputshare.Placement) {
 		Entry:      hookEntry(ns, p.Unit.String()),
 	}
 
-	var err error
-
-	if p.Unit.Tool() == ToolOpenTofu {
-		err = u.s.DeleteWorkspace(
-			t.Context(),
-			workspace.Ref{Namespace: ns, Name: workspace.Name(p.Unit.UnitName())},
-			fence,
-			d,
-		)
-	} else {
-		t.Fatalf("remove unit: the hook removes a workspace only, got %q", p.Unit.Tool())
-	}
-
-	if err != nil {
+	if err := u.deleteUnit(t, p.Unit, fence, d); err != nil {
 		t.Fatalf("delete %s: %v", p.Unit, err)
 	}
+}
+
+// deleteUnit deletes unit through the store of its tool.
+func (u unitHooks) deleteUnit(
+	t *testing.T, unit identity.Object, fence namespace.Fence, d inventory.Deletion,
+) error {
+	t.Helper()
+
+	if unit.Tool() == ToolOpenTofu {
+		ref := workspace.Ref{Namespace: unit.Namespace(), Name: workspace.Name(unit.UnitName())}
+
+		return workspacetest.ForceDelete(t.Context(), u.s, ref, fence, d)
+	}
+
+	project, name, _ := strings.Cut(unit.UnitName(), "/")
+
+	ref, err := stack.ParseRef(unit.Namespace().String(), project, name)
+	if err != nil {
+		t.Fatalf("stack reference of %s: %v", unit, err)
+	}
+
+	return u.s.DeleteStack(t.Context(), ref, fence, stack.EmptyGuard(), d)
 }
 
 func (u unitHooks) purge(t *testing.T, p outputshare.Placement) {

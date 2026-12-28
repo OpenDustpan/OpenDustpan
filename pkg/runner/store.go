@@ -28,6 +28,15 @@ import (
 // The stores keep the SHA-256 of each secret, never the secret.
 //
 // PoolStore holds pools and join tokens.
+//
+// When the context of a write of a PoolStore carries an
+// idempotency.Completion, the store finishes it as the last step of the
+// transaction of the write. The result is the Pool that CreatePool and
+// UpdatePool return, the JoinToken that CreateJoinToken returns, and nil for
+// DeletePool and RevokeJoinToken. A write that fails stores no answer. The
+// write returns idempotency.ErrLost, and changes nothing (no row and no audit
+// entry), when the pending record of the request is not in place. A revoke of
+// a revoked token changes nothing and still stores the answer.
 type PoolStore interface {
 	// CreatePool persists p and returns it. It returns ErrAlreadyExists
 	// for a name that the namespace has, ErrLimit when the namespace has
@@ -142,6 +151,18 @@ type MemberStore interface {
 	Retire(ctx context.Context, id string, now time.Time, fence namespace.Fence, e []audit.Entry) error
 }
 
+// EndedSession is what a store tells about a job session whose claim is not
+// live: who held it, with which key, and which claim it was.
+type EndedSession struct {
+	ID    string
+	Kind  SessionKind
+	Key   Key
+	Claim durable.Claim
+	// Job is the ID of the job of the claim. It is empty for a claim of a sweep
+	// and for a claim with no record.
+	Job string
+}
+
 // SessionReader is the part of SessionStore that reads a job session for a request.
 type SessionReader interface {
 	// Session returns the session id, or ErrNotFound. It returns
@@ -149,6 +170,12 @@ type SessionReader interface {
 	// launcher of a claim that another claim replaced writes nothing, and
 	// ErrRetired when an administrator retired the runner of the session.
 	Session(ctx context.Context, id string) (Session, error)
+	// EndedSession returns the facts of the session id whose claim is not live
+	// now, so that a caller can check who sent a late report. It returns
+	// ErrNotFound for an unknown session and for a session whose claim is live,
+	// and ErrRetired as Session does. Its result is no Session: nothing may
+	// write or read under it.
+	EndedSession(ctx context.Context, id string) (EndedSession, error)
 	// LateProxySession returns the session id of a job proxy whose claim ended its
 	// operation, with the job and the phase of the claim. It is only for the records
 	// that a job proxy sends after the end of its phase: the caller checks the time.

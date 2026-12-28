@@ -145,6 +145,7 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[locationResponse]("JobLocation"),
 	apidesc.Named[stepResponse]("JobStep"),
 	apidesc.Named[phaseResponse]("JobPhase"),
+	apidesc.Named[refusalResponse]("JobRefusal"),
 	apidesc.Named[stepRecordResponse]("JobStepRecord"),
 	apidesc.Named[logRef]("JobLog"),
 	apidesc.Named[runAsResponse]("JobRunAs"),
@@ -159,6 +160,7 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[editFileResponse]("JobEditFile"),
 	apidesc.Named[cleanupResponse]("JobCleanup"),
 	apidesc.Named[closedResponse]("JobClosed"),
+	apidesc.Named[restoredResponse]("JobRestored"),
 	apidesc.Named[tokenLimitResponse]("JobTokenLimit"),
 }
 

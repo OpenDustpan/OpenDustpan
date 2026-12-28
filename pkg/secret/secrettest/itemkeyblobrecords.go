@@ -1,6 +1,7 @@
 package secrettest
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -9,20 +10,30 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
+// itemKeyBlobStore adds the blob records and a rollback fixture to the key store.
+type itemKeyBlobStore interface {
+	ItemKeyStore
+	secret.ItemKeyBlobRecords
+	// RollBackItemKey returns cause from inside the transaction after the insert.
+	RollBackItemKey(ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence, cause error) error
+}
+
+var errRollbackBlobRecord = errors.New("roll back the inserted item key")
+
 // RunItemKeyBlobRecords runs the conformance suite for
 // secret.ItemKeyBlobRecords against the stores that newStore returns:
 //
 //	func TestItemKeyBlobRecords(t *testing.T) {
 //		t.Parallel()
-//		secrettest.RunItemKeyBlobRecords(t, func(t *testing.T) secrettest.ItemKeyStore {
+//		secrettest.RunItemKeyBlobRecords(t, func(t *testing.T) *myStore {
 //			return newMyStore(t)
 //		})
 //	}
-func RunItemKeyBlobRecords(t *testing.T, newStore ItemKeyFactory) {
+func RunItemKeyBlobRecords[S itemKeyBlobStore](t *testing.T, newStore func(t *testing.T) S) {
 	t.Helper()
 
 	cases := []struct {
-		test func(t *testing.T, s ItemKeyStore)
+		test func(t *testing.T, s itemKeyBlobStore)
 		name string
 	}{
 		{name: "a blob of a committed record is named, and any other is not", test: testBlobRecordsNamed},
@@ -45,7 +56,7 @@ func RunItemKeyBlobRecords(t *testing.T, newStore ItemKeyFactory) {
 const blobAttempt = "zzzzzzzzzz0123456789"
 
 // recordNamespaceID returns the ID of the namespace name.
-func recordNamespaceID(t *testing.T, s ItemKeyStore, name namespace.Name) namespace.ID {
+func recordNamespaceID(t *testing.T, s itemKeyBlobStore, name namespace.Name) namespace.ID {
 	t.Helper()
 
 	ns, err := s.GetNamespace(t.Context(), name)
@@ -63,7 +74,7 @@ func recordBlobOf(ns namespace.ID, k *secret.ItemKey) secret.ItemKeyBlob {
 
 // wantUnnamed checks the answer of the port for blobs.
 func wantUnnamed(
-	t *testing.T, s ItemKeyStore, ns namespace.ID, blobs, want []secret.ItemKeyBlob,
+	t *testing.T, s itemKeyBlobStore, ns namespace.ID, blobs, want []secret.ItemKeyBlob,
 ) {
 	t.Helper()
 
@@ -77,7 +88,7 @@ func wantUnnamed(
 	}
 }
 
-func testBlobRecordsNamed(t *testing.T, s ItemKeyStore) {
+func testBlobRecordsNamed(t *testing.T, s itemKeyBlobStore) {
 	t.Helper()
 
 	fence := itemKeyNamespace(t, s)
@@ -95,28 +106,22 @@ func testBlobRecordsNamed(t *testing.T, s ItemKeyStore) {
 	wantUnnamed(t, s, ns, nil, nil)
 }
 
-func testBlobRecordsRollback(t *testing.T, s ItemKeyStore) {
+func testBlobRecordsRollback(t *testing.T, s itemKeyBlobStore) {
 	t.Helper()
 
 	fence := itemKeyNamespace(t, s)
 	ns := recordNamespaceID(t, s, fence.Namespace)
-	k := newItemKey(itemRef(t, "ws-one", secret.ItemKindPlan, "pln-1"), "builtin-a")
+	p := PreparedKey(t, itemRef(t, "ws-one", secret.ItemKindPlan, "pln-1"))
+	k := p.Record()
 
-	err := s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		if _, err := tx.CreateItemKey(t.Context(), k); err != nil {
-			return err
-		}
-
-		return errRollback
-	})
-	if !errors.Is(err, errRollback) {
+	if err := s.RollBackItemKey(t.Context(), p, fence, errRollbackBlobRecord); !errors.Is(err, errRollbackBlobRecord) {
 		t.Fatalf("rolled-back create err = %v", err)
 	}
 
 	wantUnnamed(t, s, ns, []secret.ItemKeyBlob{recordBlobOf(ns, &k)}, []secret.ItemKeyBlob{recordBlobOf(ns, &k)})
 }
 
-func testBlobRecordsShredded(t *testing.T, s ItemKeyStore) {
+func testBlobRecordsShredded(t *testing.T, s itemKeyBlobStore) {
 	t.Helper()
 
 	fence := itemKeyNamespace(t, s)
@@ -131,7 +136,7 @@ func testBlobRecordsShredded(t *testing.T, s ItemKeyStore) {
 	wantUnnamed(t, s, ns, []secret.ItemKeyBlob{recordBlobOf(ns, &k)}, nil)
 }
 
-func testBlobRecordsOtherNamespace(t *testing.T, s ItemKeyStore) {
+func testBlobRecordsOtherNamespace(t *testing.T, s itemKeyBlobStore) {
 	t.Helper()
 
 	fence := itemKeyNamespace(t, s)
@@ -148,7 +153,7 @@ func testBlobRecordsOtherNamespace(t *testing.T, s ItemKeyStore) {
 	)
 }
 
-func testBlobRecordsHostile(t *testing.T, s ItemKeyStore) {
+func testBlobRecordsHostile(t *testing.T, s itemKeyBlobStore) {
 	t.Helper()
 
 	fence := itemKeyNamespace(t, s)
@@ -193,7 +198,7 @@ func testBlobRecordsHostile(t *testing.T, s ItemKeyStore) {
 	}
 }
 
-func testBlobRecordsFullPage(t *testing.T, s ItemKeyStore) {
+func testBlobRecordsFullPage(t *testing.T, s itemKeyBlobStore) {
 	t.Helper()
 
 	fence := itemKeyNamespace(t, s)

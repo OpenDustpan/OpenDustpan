@@ -36,10 +36,48 @@ type versionMetadata struct {
 	PublishedBy  string `json:"publishedBy"`
 	ExprVersion  string `json:"exprVersion"`
 	Retired      bool   `json:"retired"`
+	// CollectionID is the collection that gets each new unit of the version.
+	CollectionID string `json:"collectionID,omitempty"`
+	// CollectionName is only in the answers for one version, and only for a
+	// caller who can read the collection.
+	CollectionName string           `json:"collectionName,omitempty"`
+	Warnings       []versionWarning `json:"warnings"`
 }
 
-// metadata returns the description of v.
-func metadata(v selfservice.Version) versionMetadata {
+// versionWarning is a fact that stops the use of a version later.
+type versionWarning struct {
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+}
+
+// warningNoCollection is the kind of the warning of a version with no
+// collection.
+const warningNoCollection = "no-collection"
+
+// warningsOf returns the warnings of the blueprint b.
+func warningsOf(b *selfservice.Blueprint) []versionWarning {
+	if b.CollectionID != "" {
+		return []versionWarning{}
+	}
+
+	return []versionWarning{{
+		Kind: warningNoCollection,
+		Message: "The version names no collection, so a request cannot make a unit from it." +
+			" Set collectionID in the draft, then publish the draft.",
+	}}
+}
+
+// describe returns the description of one version, with the name of its
+// collection.
+func describe(v *selfservicesvc.VersionInfo) versionMetadata {
+	out := metadata(&v.Version)
+	out.CollectionName = v.Collection.String()
+
+	return out
+}
+
+// metadata returns the description of v without the name of its collection.
+func metadata(v *selfservice.Version) versionMetadata {
 	return versionMetadata{
 		Namespace:    v.Namespace.String(),
 		Blueprint:    v.Blueprint.Name,
@@ -49,6 +87,7 @@ func metadata(v selfservice.Version) versionMetadata {
 		PublishedBy:  v.PublishedBy,
 		ExprVersion:  string(v.Blueprint.ExprVersion),
 		Retired:      v.Retired,
+		CollectionID: v.Blueprint.CollectionID, CollectionName: "", Warnings: warningsOf(&v.Blueprint),
 	}
 }
 
@@ -84,7 +123,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, p identity.Princi
 
 	result := make([]versionMetadata, 0, len(versions))
 	for i := range versions {
-		result = append(result, metadata(versions[i]))
+		result = append(result, metadata(&versions[i]))
 	}
 
 	h.writeJSON(r.Context(), w, http.StatusOK, listResponse{Versions: result})
@@ -175,7 +214,7 @@ func (h *Handler) publish(w http.ResponseWriter, r *http.Request, p identity.Pri
 		return
 	}
 
-	h.writeJSON(r.Context(), w, http.StatusCreated, metadata(v))
+	h.writeJSON(r.Context(), w, http.StatusCreated, describe(&v))
 }
 
 // readVersion answers one published version.
@@ -187,7 +226,7 @@ func (h *Handler) readVersion(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
-	h.writeJSON(r.Context(), w, http.StatusOK, metadata(v))
+	h.writeJSON(r.Context(), w, http.StatusOK, describe(&v))
 }
 
 // retire retires one published version.
@@ -227,6 +266,9 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 // show. The shared module answers the rest.
 func classify(err error) (problem.Problem, bool) {
 	switch {
+	case errors.Is(err, selfservice.ErrBlueprintCollection):
+		return problem.New(http.StatusBadRequest, errcode.SelfServiceBlueprintCollection,
+			selfservice.ErrBlueprintCollection.Error()), true
 	case errors.Is(err, errIfMatch):
 		return problem.New(http.StatusPreconditionRequired, errcode.SelfServiceBlueprintStale, errIfMatch.Error()), true
 	case errors.Is(err, selfservice.ErrNotFound):

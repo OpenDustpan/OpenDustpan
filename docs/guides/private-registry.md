@@ -52,9 +52,9 @@ limits.
 
 The name of the provider uses lowercase letters, digits and single dashes. It
 does not start or end with a dash, and it has at most 64 characters. The
-name of a namespace follows the same rule. A namespace whose name is outside
-this rule cannot publish. The registry does not change the case of a name, so
-`Payments` and `payments` are two names, and only the second one can publish.
+namespace can use its name if it follows the same rule. For a name such
+as `Team_A`, use the [ID of the namespace](#use-an-address-that-never-changes) to publish and
+install. The server keeps case, so `Payments` and `payments` stay separate.
 
 ## Step 1: register the public signing key
 
@@ -62,7 +62,7 @@ The namespace trusts only the keys that you register. Export the public key
 of the signing key pair in ASCII armor, and send it:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d "{\"armoredPublicKey\": $(jq -Rs . < release-key.asc)}" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/keys
 ```
@@ -87,7 +87,7 @@ Upload each file. The answer holds a token and the SHA-256 and the size that
 the server measured:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/octet-stream" \
   --data-binary @terraform-provider-payments_1.0.0_linux_amd64.zip \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
@@ -101,7 +101,7 @@ Name the files and the plugin protocol versions of the provider. Send an
 `Idempotency-Key` header, so that a retry after a timeout is safe:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{
     "protocols": ["5.0"],
@@ -218,7 +218,7 @@ with the ID is the safer choice for a configuration that many teams keep.
 List the namespaces to read the `id`:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   https://dustpan.example.com/api/server/namespaces
 ```
 
@@ -240,10 +240,11 @@ treats the address with the name and the address with the ID as two providers,
 so use one of them in a configuration and in its state. The ID does not change
 who can read: the token needs `registry:read` on the namespace.
 
-The ID works only in the addresses of OpenTofu: the provider address, the
-module address and the provider mirror. The package lookup of the Pulumi CLI
-and the management API under `/api/dustpan/v1/namespaces/{namespace}/registry`
-accept only the name.
+To publish a provider or module, use the ID in place of the name in
+the PUT path for a version. For example, for `Team_A`, register the key
+and upload the files under `Team_A`. Then use the ID in the PUT path
+and in the source address. The token needs `registry:publish` on
+`Team_A`. Other management paths and the Pulumi CLI still use the name.
 
 A value of `ns-` and 20 lowercase letters and digits is always an ID here,
 never a name. An ID that no namespace has gets 404 with the code
@@ -300,7 +301,7 @@ A token with `registry:read` lists the providers of a namespace that have at
 least one release. The list is in the order of the provider name:
 
 ```sh
-curl -sS -H "Authorization: token <token>" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -sS -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/providers?pageSize=50"
 ```
 
@@ -318,8 +319,8 @@ an empty list. A `pageSize` or a `pageToken` that is not valid answers 400.
 Remove a key when it is no longer safe:
 
 ```sh
-curl -X DELETE -H "Authorization: token $DUSTPAN_TOKEN" \
-  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/keys/<fingerprint>
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X DELETE -H @- \
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/keys/<fingerprint>"
 ```
 
 The releases that the key signed stay in the record. The management list
@@ -367,7 +368,7 @@ file in the change `registry.corruptFile`.
 The management document shows the flag:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/providers/payments/versions/1.2.0
 ```
 
@@ -420,7 +421,7 @@ digits only. The name of a namespace follows the rule for a provider.
 First upload the archive. This is the same route as for a provider:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/octet-stream" \
   --data-binary @vpc.tar.gz \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
@@ -430,7 +431,7 @@ Then name the upload and the version. Send an `Idempotency-Key` header, so
 that a retry after a timeout is safe:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"upload": "<token>"}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/modules/vpc/aws/versions/1.0.0
@@ -493,9 +494,9 @@ a provider.
 List the modules of a namespace, and the versions of one module:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/modules
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/modules/vpc/aws/versions
 ```
 
@@ -566,7 +567,6 @@ A request has at most one manifest file. To find the cause, run
 | One module archive when unpacked | 1 GiB |
 | Entries in one module archive | 20,000 |
 | All files of one release | 2 GiB |
-| All files of one namespace, for a backup and a restore | 2 GiB |
 | Archives for one version | 64 |
 | Trusted keys for one namespace | 16 |
 | Validity of a signed file address | 300 seconds, and 60 more seconds for the difference between the clocks of two servers |
@@ -578,9 +578,9 @@ A request has at most one manifest file. To find the cause, run
 - The registry serves modules that you upload. It does not read modules from
   git tags yet.
 - A backup holds the records of the releases, the keys and the files of the
-  releases. The server refuses a backup when one file is larger than 512 MiB
-  or when the files of one namespace are together larger than 2 GiB, because a
-  restore refuses the same sizes. The refusal has the code
+  releases. The files of a namespace together have no limit there. The server
+  refuses a backup when one file is larger than 512 MiB, because a restore
+  refuses the same size. The refusal has the code
   `backup.registry-files-too-large`.
 - The registry does not copy a provider from a public registry. To use a
   provider that you do not build, keep using the public registry.

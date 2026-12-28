@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -124,19 +125,30 @@ type fixture struct {
 	clock  *testClock
 	// sessionReads counts the reads of the open session store.
 	sessionReads *atomic.Int64
+	// sessionsBroken makes each read of the open session store fail.
+	sessionsBroken *atomic.Bool
 }
 
-// countingSessions counts the reads of an open session store.
+// errSessionStore is the fault of countingSessions.
+var errSessionStore = errors.New("session store fault with hunter2")
+
+// countingSessions counts the reads of an open session store, and fails each read
+// while broken is true.
 type countingSessions struct {
 	profile.Sessions
 
-	reads *atomic.Int64
+	reads  *atomic.Int64
+	broken *atomic.Bool
 }
 
 func (c countingSessions) Get(
 	ctx context.Context, ns namespace.Name, id string, owner profile.SessionOwner, now time.Time,
 ) (profile.Session, error) {
 	c.reads.Add(1)
+
+	if c.broken.Load() {
+		return profile.Session{}, errSessionStore
+	}
 
 	return c.Sessions.Get(ctx, ns, id, owner, now)
 }
@@ -272,7 +284,9 @@ func newFixtureParts(t *testing.T) fixtureParts {
 		t.Fatalf("secret service: %v", err)
 	}
 
-	return fixtureParts{store: store, namespaces: namespaces, secrets: secrets, authz: nil, denied: nil}
+	return fixtureParts{
+		store: store, namespaces: namespaces, secrets: secrets, authz: nil, denied: nil, audit: store,
+	}
 }
 
 // fixtureParts holds what buildFixtureOn builds the service and the handler
@@ -284,6 +298,8 @@ type fixtureParts struct {
 	secrets    *secret.Service
 	authz      identity.Authorizer
 	denied     map[identity.Action]bool
+	// audit is the audit store of the service.
+	audit audit.Store
 }
 
 // buildFixtureOn builds the service and the handler over parts.
@@ -295,11 +311,11 @@ func buildFixtureOn(
 
 	store, namespaces, secrets, authz, denied := parts.store, parts.namespaces, parts.secrets, parts.authz, parts.denied
 
-	reads := &atomic.Int64{}
+	reads, broken := &atomic.Int64{}, &atomic.Bool{}
 
 	svc, err := profile.NewService(profile.Config{
-		Store: store.Profiles(), Namespaces: store, Sealer: secrets, Audit: store, Authorizer: authz,
-		Sessions:  countingSessions{Sessions: store.ProfileSessions(), reads: reads},
+		Store: store.Profiles(), Namespaces: store, Sealer: secrets, Audit: parts.audit, Authorizer: authz,
+		Sessions:  countingSessions{Sessions: store.ProfileSessions(), reads: reads, broken: broken},
 		Evaluator: testEvaluator(t), Notifier: nil, Now: nil, Retention: 0, Logger: nil,
 	})
 	if err != nil {
@@ -348,7 +364,7 @@ func buildFixtureOn(
 		denied:  denied,
 		clock:   clock,
 
-		sessionReads: reads,
+		sessionReads: reads, sessionsBroken: broken,
 	}
 }
 
@@ -1146,22 +1162,39 @@ type adminSessions struct {
 	age time.Duration
 }
 
-func (a adminSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
+func (a adminSessions) Authenticate(context.Context, session.Secret, audit.Entry) (session.Match, error) {
 	return session.Match{
 		Session: session.Session{
-			CreatedAt: time.Time{}, LastSeenAt: time.Time{}, AuthTime: time.Now().Add(-a.age), EndedAt: time.Time{},
-			ID: "ses-1", PrincipalID: "prn-1", Provider: "corp", EndReason: "", SourceIP: "", UserAgent: "",
-			Generation: 1,
+			CreatedAt:    time.Time{},
+			LastSeenAt:   time.Time{},
+			AuthTime:     time.Now().Add(-a.age),
+			EndedAt:      time.Time{},
+			ID:           "ses-1",
+			PrincipalID:  "prn-1",
+			Provider:     "corp",
+			EndReason:    "",
+			SignInReason: "",
+			SourceIP:     "",
+			UserAgent:    "",
+			Generation:   1,
 		},
 		Owner: session.Owner{
 			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "prn-1", Subject: "admin", DisplayName: "Admin",
 			Kind: principal.KindPerson, BreakGlass: false,
 		},
-		Digest:     session.Digest{},
-		Policy:     session.DefaultPolicy(),
-		Accounts:   session.AccountPolicy{Inactivity: 0, DisableAccounts: false},
-		Generation: 1,
+		Digest:          session.Digest{},
+		Policy:          session.DefaultPolicy(),
+		Accounts:        session.AccountPolicy{Inactivity: 0, DisableAccounts: false},
+		RequestRecorded: false, Generation: 1,
 	}, nil
+}
+
+func (a adminSessions) AuthenticateSignOut(
+	ctx context.Context,
+	k session.Secret,
+	e audit.Entry,
+) (session.Match, error) {
+	return a.Authenticate(ctx, k, e)
 }
 
 // newSessionFixture returns a handler that takes the console session cookie.

@@ -32,10 +32,15 @@ type SealerRig struct {
 	// Unkeyed has the same index and blobs as Sealer and no key-encryption
 	// key.
 	Unkeyed secret.ItemSealer
-	Index   secret.ItemKeyStore
+	Index   ItemKeyStore
 	// withIndex builds a sealer with the key-encryption key of Sealer, the
 	// blobs of the rig and the given index.
 	withIndex func(secret.ItemKeyIndex) secret.ItemSealer
+	// withClock is withIndex for a server whose own clock is now.
+	withClock func(idx secret.ItemKeyIndex, now func() time.Time) secret.ItemSealer
+	// withBlobs builds a sealer with the key-encryption key of Sealer, the index
+	// of the rig and the given blob store.
+	withBlobs func(blob.Store) secret.ItemSealer
 	Blobs     blob.Store
 	// ItemBlobs is the item key blob view of the sealers.
 	ItemBlobs *secret.ItemKeyBlobs
@@ -194,7 +199,9 @@ func NewSealerRig(t *testing.T, index ItemKeyStore, blobs blob.Store) *SealerRig
 	build := func(w secret.Wrapper) secret.ItemSealer {
 		s, buildErr := secret.NewItemKeySealer(secret.ItemSealerConfig{
 			Index: index, Blobs: itemBlobs, Wrapper: w, Namespaces: index,
-			Now: itemKeyTime,
+			// The store checks the attempt deadline on its own clock, so the
+			// sealer uses the real clock too.
+			Now: time.Now,
 		})
 		if buildErr != nil {
 			t.Fatalf("item key sealer: %v", buildErr)
@@ -205,9 +212,27 @@ func NewSealerRig(t *testing.T, index ItemKeyStore, blobs blob.Store) *SealerRig
 
 	wrapper := newTestWrapper(t)
 
-	rig.withIndex = func(idx secret.ItemKeyIndex) secret.ItemSealer {
+	rig.withIndex = func(idx secret.ItemKeyIndex) secret.ItemSealer { return rig.withClock(idx, time.Now) }
+
+	rig.withClock = func(idx secret.ItemKeyIndex, now func() time.Time) secret.ItemSealer {
 		s, buildErr := secret.NewItemKeySealer(secret.ItemSealerConfig{
-			Index: idx, Blobs: itemBlobs, Wrapper: wrapper, Namespaces: index, Now: itemKeyTime,
+			Index: idx, Blobs: itemBlobs, Wrapper: wrapper, Namespaces: index, Now: now,
+		})
+		if buildErr != nil {
+			t.Fatalf("item key sealer: %v", buildErr)
+		}
+
+		return s
+	}
+
+	rig.withBlobs = func(store blob.Store) secret.ItemSealer {
+		view, viewErr := secret.NewItemKeyBlobs(store, noRefusals{}, rig.Mismatches)
+		if viewErr != nil {
+			t.Fatalf("item key blobs: %v", viewErr)
+		}
+
+		s, buildErr := secret.NewItemKeySealer(secret.ItemSealerConfig{
+			Index: index, Blobs: view, Wrapper: wrapper, Namespaces: index, Now: time.Now,
 		})
 		if buildErr != nil {
 			t.Fatalf("item key sealer: %v", buildErr)
@@ -252,16 +277,29 @@ func RunItemSealer(t *testing.T, newRig SealerFactory) {
 		name string
 	}{
 		{name: "content seals and opens, also over many chunks and empty", test: testSealerRoundTrip},
-		{name: "a second NewItemKey returns the first record", test: testSealerNewKeyTwice},
+		{name: "a second prepare of an item returns the first record and writes no blob", test: testSealerNewKeyTwice},
 		{name: "writers of one item agree on one key and leave one blob", test: testSealerConcurrentNewKey},
 		{
 			name: "two writers of one item, many rounds: one record wins, the loser deletes only its own blob",
 			test: testSealerRaceRounds,
 		},
 		{name: "an item with no key does not seal or open", test: testSealerNoKey},
-		{name: "a stale fence writes no record and no blob", test: testSealerStaleFence},
-		{name: "a fence of another namespace writes no record and no blob", test: testSealerOtherNamespaceFence},
+		{name: "a stale fence writes no record", test: testSealerStaleFence},
+		{name: "another namespace writes no record and no blob", test: testSealerOtherNamespaceFence},
 		{name: "a rolled-back item transaction leaves no record", test: testSealerRollback},
+		{name: "a failed blob write gives no prepared key and no record", test: testSealerFailedPut},
+		{name: "a discard deletes only a blob that no record names", test: testSealerDiscard},
+		{
+			name: "a discard after a sure refusal keeps the blob of another writer of the item",
+			test: testSealerDiscardRival,
+		},
+		{
+			name: "a writer that sleeps past the cleanup writes no record, whatever its own clock says",
+			test: testSealerSleep,
+		},
+		{name: "a wrong clock of the writer does not stop a write in time", test: testSealerWrongClock},
+		{name: "a discard keeps a blob that a record names", test: testSealerDiscardCommitted},
+		{name: "a stored key of another namespace is ErrFenced", test: testSealerStoredOtherFence},
 		{name: "a record of another item does not open", test: testSealerOtherRecord},
 		{name: "the binding must match", test: testSealerBinding},
 		{name: "content of one item does not open as another item", test: testSealerOtherItem},
@@ -277,7 +315,10 @@ func RunItemSealer(t *testing.T, newRig SealerFactory) {
 		{name: "a record with no blob key is refused and recorded", test: testSealerRecordWithoutBlobKey},
 		{name: "a record that the index refuses is recorded", test: testSealerIndexRefusesRecord},
 		{name: "two item key writes never share a blob key", test: testSealerAttemptKeys},
-		{name: "the cleanup keeps a blob until its record commits", test: testSealerGarbageWaitsForTheCommit},
+		{
+			name: "a blob is garbage only when its transaction failed and the grace period ended",
+			test: testSealerGarbageWaitsForTheCommit,
+		},
 		{name: "another key-encryption key does not open", test: testSealerForeignWrapper},
 		{name: "no key-encryption key fails closed", test: testSealerUnkeyed},
 		{name: "a malformed reference is refused", test: testSealerBadRef},
@@ -306,22 +347,40 @@ func sealerRef(t *testing.T, scope string, kind secret.ItemKind, item string) se
 // sealerBinding returns the binding of the cases.
 func sealerBinding() []byte { return []byte("pln-1") }
 
-// newKeyVia makes the item key of ref with s in one fenced transaction of the
-// index, as a tool store does for a new item: the record commits when the
-// function returns nil and rolls back otherwise.
+// newKeyVia makes the item key of ref with s, as a service and its store do for
+// a new item: it prepares the key, and one fenced transaction of the index writes
+// the record. When another record won, it discards the prepared key.
 func newKeyVia(
 	ctx context.Context, r *SealerRig, s secret.ItemSealer, ref secret.ItemRef, fence namespace.Fence,
 ) (secret.ItemKey, error) {
-	var k secret.ItemKey
+	ns := r.Acme
+	if fence.Namespace == r.Other.Name {
+		ns = r.Other
+	}
 
-	err := r.Index.InItemKeyTx(ctx, fence, func(tx secret.ItemKeyTx) error {
-		got, err := s.NewItemKey(ctx, tx, ref, fence)
-		k = got
+	p, err := s.PrepareItemKey(ctx, ref, ns)
+	if err != nil {
+		return secret.ItemKey{}, err
+	}
 
-		return err
-	})
+	k, err := r.Index.SeedItemKey(ctx, p, fence)
+	if err == nil && k.ID != p.Record().ID {
+		s.DiscardItemKey(ctx, p)
+	}
 
 	return k, err
+}
+
+// mustPrepare prepares the item key of ref in the namespace "acme".
+func mustPrepare(t *testing.T, r *SealerRig, ref secret.ItemRef) secret.PreparedItemKey {
+	t.Helper()
+
+	p, err := r.Sealer.PrepareItemKey(t.Context(), ref, r.Acme)
+	if err != nil {
+		t.Fatalf("prepare item key %s: %v", ref, err)
+	}
+
+	return p
 }
 
 // mustNewKey makes the item key of ref.
@@ -486,7 +545,12 @@ func testSealerNewKeyTwice(t *testing.T, r *SealerRig) {
 
 	ref := sealerRef(t, "unit-one", secret.ItemKindJobLog, "jlv-1")
 	first := mustNewKey(t, r, ref)
+	puts := r.Counts.Puts()
 	second := mustNewKey(t, r, ref)
+
+	if n := r.Counts.Puts(); n != puts {
+		t.Errorf("a second prepare reached the blob store with %d puts", n-puts)
+	}
 
 	if !sameItemKey(first, second) {
 		t.Errorf("second record = %+v, want %+v", second, first)
@@ -577,10 +641,6 @@ func testSealerStaleFence(t *testing.T, r *SealerRig) {
 	if _, err := r.Index.GetItemKey(t.Context(), ref); !errors.Is(err, secret.ErrKeyNotFound) {
 		t.Errorf("a fenced create left a record: err = %v", err)
 	}
-
-	if n := len(keyBlobs(t, r, r.Acme.ID)); n != 0 {
-		t.Errorf("a fenced create left %d key blobs", n)
-	}
 }
 
 func testSealerOtherNamespaceFence(t *testing.T, r *SealerRig) {
@@ -597,39 +657,25 @@ func testSealerOtherNamespaceFence(t *testing.T, r *SealerRig) {
 		t.Errorf("a refused create left %d key blobs", n)
 	}
 
-	// The sealer checks the namespace of the fence before it writes a blob.
+	// The sealer checks the namespace before it writes a blob.
 	// A key blob that is written and deleted afterwards would leave no blob
 	// either, so only the count of puts shows that this check refused the call.
 	if n := r.Counts.Puts(); n != 0 {
-		t.Errorf("a create under the fence of another namespace reached the blob store with %d puts", n)
+		t.Errorf("a prepare in another namespace reached the blob store with %d puts", n)
 	}
 }
 
 // testSealerRollback shows that the record commits with the transaction of the
-// caller: when the caller rolls back after NewItemKey, no record stays, and the
+// caller: when the caller rolls back after the write, no record stays, and the
 // item gets a new key at the next try.
 func testSealerRollback(t *testing.T, r *SealerRig) {
 	t.Helper()
 
 	ref := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-rollback")
 
-	var first secret.ItemKey
+	first := refuseNewKey(t, r, ref)
 
-	err := r.Index.InItemKeyTx(t.Context(), r.fence(), func(tx secret.ItemKeyTx) error {
-		k, newErr := r.Sealer.NewItemKey(t.Context(), tx, ref, r.fence())
-		if newErr != nil {
-			return newErr
-		}
-
-		first = k
-
-		return errRollback
-	})
-	if !errors.Is(err, errRollback) {
-		t.Fatalf("rolled-back transaction err = %v, want the error of the caller", err)
-	}
-
-	if _, err = r.Index.GetItemKey(t.Context(), ref); !errors.Is(err, secret.ErrKeyNotFound) {
+	if _, err := r.Index.GetItemKey(t.Context(), ref); !errors.Is(err, secret.ErrKeyNotFound) {
 		t.Fatalf("a rolled-back transaction left a record: err = %v", err)
 	}
 
@@ -814,7 +860,7 @@ func testSealerShredded(t *testing.T, r *SealerRig) {
 		t.Errorf("seal after a shred err = %v, want ErrShredded", err)
 	}
 
-	// NewItemKey never brings a shredded key back.
+	// A prepare never brings a shredded key back.
 	got, err := newKeyVia(t.Context(), r, r.Sealer, ref, r.fence())
 	if !errors.Is(err, secret.ErrShredded) || got.ID != k.ID {
 		t.Errorf("new item key after a shred = %v, %v, want the shredded record and ErrShredded", got.ID, err)
@@ -1025,7 +1071,7 @@ func testSealerReplacedBlob(t *testing.T, r *SealerRig) {
 	// A first write of the item rolls back and leaves its blob. Its wrapped
 	// key has the associated data of the same item, so the unwrap alone
 	// would accept it in the place of the committed blob.
-	rollBackNewKey(t, r, ref)
+	refuseNewKey(t, r, ref)
 
 	orphans := keyBlobs(t, r, r.Acme.ID)
 	if len(orphans) != 1 {
@@ -1077,20 +1123,32 @@ func testSealerReplacedBlob(t *testing.T, r *SealerRig) {
 	}
 }
 
-// rollBackNewKey makes the item key of ref in a transaction that rolls back.
-// The wrapped key blob of the write stays in the store as an orphan.
-func rollBackNewKey(t *testing.T, r *SealerRig, ref secret.ItemRef) {
+// refuseNewKey makes the item key of ref, sends its record in a transaction that
+// the store refuses, and returns the record. The wrapped key blob stays in the
+// blob store as an orphan.
+func refuseNewKey(t *testing.T, r *SealerRig, ref secret.ItemRef) secret.ItemKey {
 	t.Helper()
 
-	err := r.Index.InItemKeyTx(t.Context(), r.fence(), func(tx secret.ItemKeyTx) error {
-		if _, err := r.Sealer.NewItemKey(t.Context(), tx, ref, r.fence()); err != nil {
-			return err
-		}
+	p := mustPrepare(t, r, ref)
+	refuseKey(t, r, p)
 
-		return errRollback
-	})
-	if !errors.Is(err, errRollback) {
-		t.Fatalf("rolled-back write of %s err = %v", ref, err)
+	return p.Record()
+}
+
+// refuseKey sends the record of p in a transaction that the store refuses, because
+// its fence is stale.
+func refuseKey(t *testing.T, r *SealerRig, p secret.PreparedItemKey) {
+	t.Helper()
+
+	stale := r.fence()
+	stale.FailoverVersion--
+
+	if _, err := r.Index.SeedItemKey(t.Context(), p, stale); !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("write of %s with a stale fence err = %v, want ErrFenced", p.Ref(), err)
+	}
+
+	if _, err := r.Index.GetItemKey(t.Context(), p.Ref()); !errors.Is(err, secret.ErrKeyNotFound) {
+		t.Fatalf("the refused write of %s left a record: err = %v", p.Ref(), err)
 	}
 }
 
@@ -1350,7 +1408,7 @@ func testSealerAttemptKeys(t *testing.T, r *SealerRig) {
 
 		// A rolled-back write first: its blob stays as an orphan, and the next
 		// write of the same item must not reuse its key.
-		rollBackNewKey(t, r, ref)
+		refuseNewKey(t, r, ref)
 
 		k := mustNewKey(t, r, ref)
 
@@ -1413,7 +1471,7 @@ func (r scopeRecords) UnnamedItemKeyBlobs(
 // testSealerGarbageWaitsForTheCommit shows the cleanup rule over a real store
 // and a real transaction. While the write has not committed, its blob is in
 // the grace period and is no candidate. After a commit the record names it.
-// After a rollback, it is garbage once the grace period ends.
+// After a refused write, it is garbage once the grace period ends.
 func testSealerGarbageWaitsForTheCommit(t *testing.T, r *SealerRig) {
 	t.Helper()
 
@@ -1421,45 +1479,48 @@ func testSealerGarbageWaitsForTheCommit(t *testing.T, r *SealerRig) {
 	rolledBack := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-rollback")
 	records := scopeRecords{index: r.Index, scope: committed.Scope}
 
-	var pending []blob.Key
+	// The prepare writes the blob before any transaction, and no record names it
+	// yet. The grace period keeps it out of the candidates.
+	p := mustPrepare(t, r, rolledBack)
 
-	err := r.Index.InItemKeyTx(t.Context(), r.fence(), func(tx secret.ItemKeyTx) error {
-		if _, err := r.Sealer.NewItemKey(t.Context(), tx, rolledBack, r.fence()); err != nil {
-			return err
-		}
+	orphan := keyBlobOf(t, r, p.Record())
 
-		// The blob exists and no committed record names it yet. The grace
-		// period keeps it out of the candidates, and the cleanup reads no
-		// record for it.
-		got, garbageErr := r.ItemBlobs.Garbage(t.Context(), r.Acme.ID, records, time.Now())
-		if garbageErr != nil {
-			return garbageErr
-		}
-
-		pending = got
-
-		return errRollback
-	})
-	if !errors.Is(err, errRollback) {
-		t.Fatalf("rolled-back write err = %v", err)
+	pending, err := r.ItemBlobs.Garbage(t.Context(), r.Acme.ID, records, time.Now())
+	if err != nil || len(pending) != 0 {
+		t.Errorf("garbage before the transaction = %v, %v, want none", pending, err)
 	}
 
-	if len(pending) != 0 {
-		t.Errorf("garbage before the commit = %v, want none", pending)
-	}
+	refuseKey(t, r, p)
 
-	k := mustNewKey(t, r, committed)
-
-	committedKey, err := r.ItemBlobs.Key(r.Acme.ID, k.ID, k.Blob.Version, k.Blob.Attempt)
-	if err != nil {
-		t.Fatalf("key: %v", err)
-	}
+	committedKey := keyBlobOf(t, r, mustNewKey(t, r, committed))
 
 	// Inside the grace period nothing is garbage.
 	if got, garbageErr := r.ItemBlobs.Garbage(t.Context(), r.Acme.ID, records, time.Now()); garbageErr != nil ||
 		len(got) != 0 {
 		t.Errorf("garbage in the grace period = %v, %v, want none", got, garbageErr)
 	}
+
+	checkGarbageDelete(t, r, records, orphan, committedKey)
+}
+
+// keyBlobOf returns the key of the blob that the record k in Acme names.
+func keyBlobOf(t *testing.T, r *SealerRig, k secret.ItemKey) blob.Key {
+	t.Helper()
+
+	key, err := r.ItemBlobs.Key(r.Acme.ID, k.ID, k.Blob.Version, k.Blob.Attempt)
+	if err != nil {
+		t.Fatalf("key: %v", err)
+	}
+
+	return key
+}
+
+// checkGarbageDelete finds the garbage after the grace period and deletes it, as
+// a cleanup does. Only orphan goes, and committed stays.
+func checkGarbageDelete(
+	t *testing.T, r *SealerRig, records secret.ItemKeyBlobRecords, orphan, committed blob.Key,
+) {
+	t.Helper()
 
 	// After the grace period, only the orphan of the rolled-back write is
 	// garbage. The committed blob stays. A view of the store makes the item
@@ -1478,8 +1539,260 @@ func testSealerGarbageWaitsForTheCommit(t *testing.T, r *SealerRig) {
 		t.Fatalf("garbage after the grace period: %v", err)
 	}
 
-	if len(got) != 1 || got[0] == committedKey {
-		t.Errorf("garbage after the grace period = %v, want the one orphan and not %s", got, committedKey)
+	if len(got) != 1 || got[0] != orphan {
+		t.Fatalf("garbage after the grace period = %v, want only the orphan %s", got, orphan)
+	}
+
+	// The caller of Garbage deletes the candidates. The committed blob stays.
+	if n, deleteErr := aged.DeleteGarbage(t.Context(), r.Acme.ID, records, got); deleteErr != nil || n != 1 {
+		t.Fatalf("delete the orphan: %d, %v, want one", n, deleteErr)
+	}
+
+	left := keyBlobs(t, r, r.Acme.ID)
+	if len(left) != 1 || left[0].Key != committed {
+		t.Errorf("item key blobs after the delete = %v, want only %s", left, committed)
+	}
+}
+
+// errPut is the error of failingPuts.
+var errPut = errors.New("the blob store refused the write")
+
+// failingPuts is a blob store whose writes fail.
+type failingPuts struct {
+	blob.Store
+}
+
+func (failingPuts) Put(context.Context, blob.Key, io.Reader) error { return errPut }
+
+// testSealerFailedPut shows that a record never exists without its blob: when
+// the blob write fails, the prepare returns no key that a store accepts, so no
+// transaction can write a record.
+func testSealerFailedPut(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	ref := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-no-blob")
+	broken := r.withBlobs(failingPuts{Store: r.Blobs})
+
+	p, err := broken.PrepareItemKey(t.Context(), ref, r.Acme)
+	if !errors.Is(err, errPut) {
+		t.Fatalf("prepare with a failed blob write err = %v, want the error of the store", err)
+	}
+
+	// A caller that ignores the error has the zero value, which no store
+	// accepts.
+	if _, err = r.Index.SeedItemKey(t.Context(), p, r.fence()); err == nil {
+		t.Error("a store accepted the key of a failed prepare")
+	}
+
+	if _, err = r.Index.GetItemKey(t.Context(), ref); !errors.Is(err, secret.ErrKeyNotFound) {
+		t.Errorf("a failed blob write left a record: err = %v", err)
+	}
+}
+
+// errIndex is the error of failingIndex.
+var errIndex = errors.New("the index does not answer")
+
+// failingIndex is an index whose reads of one record fail.
+type failingIndex struct {
+	secret.ItemKeyIndex
+}
+
+func (failingIndex) GetItemKey(context.Context, secret.ItemRef) (secret.ItemKey, error) {
+	return secret.ItemKey{}, errIndex
+}
+
+// testSealerDiscard sends each prepared key straight to the discard, as a
+// wrong caller does. Only a blob that no record names goes.
+func testSealerDiscard(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	used := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-used")
+	p := mustPrepare(t, r, used)
+
+	if _, err := r.Index.SeedItemKey(t.Context(), p, r.fence()); err != nil {
+		t.Fatalf("write the record: %v", err)
+	}
+
+	// The record names this blob.
+	r.Sealer.DiscardItemKey(t.Context(), p)
+	// The prepare found the record, so this key wrote no blob.
+	r.Sealer.DiscardItemKey(t.Context(), mustPrepare(t, r, used))
+	checkOneBlobOf(t, r, p.Record())
+
+	unused := mustPrepare(t, r, sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-unused"))
+
+	// The index does not answer, so the discard cannot know that no record
+	// names the blob.
+	r.withIndex(failingIndex{ItemKeyIndex: r.Index}).DiscardItemKey(t.Context(), unused)
+	checkOneBlobOf(t, r, unused.Record())
+
+	// The delete survives the end of the request.
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	r.Sealer.DiscardItemKey(ended, unused)
+
+	if n := len(keyBlobs(t, r, r.Acme.ID)); n != 1 {
+		t.Errorf("item key blobs after the discards = %d, want 1", n)
+	}
+}
+
+// pastIndex answers the read of the time as an earlier read did: the time was then
+// ago before now.
+type pastIndex struct {
+	secret.ItemKeyIndex
+
+	ago time.Duration
+}
+
+func (i pastIndex) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, now, err := i.ItemKeyIndex.GetItemKeyNow(ctx, ref)
+
+	return k, now.Add(-i.ago), err
+}
+
+// clockError is the error of a wrong clock of a writer, and the length of its sleep.
+const clockError = 25 * time.Hour
+
+// testSealerSleep writes the key blob and lets the writer sleep for 25 hours, while a
+// cleanup deletes the blob. The read of the prepare gives the time of 25 hours ago, as
+// it was before the sleep. For the first writer the own clock was 25 hours ahead at
+// that read, so it said the time that the database says now. For the second one it
+// was 25 hours behind. No writer may commit: its record would name no blob.
+func testSealerSleep(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	past := pastIndex{ItemKeyIndex: r.Index, ago: clockError}
+
+	for name, now := range map[string]func() time.Time{
+		"pln-ahead":  time.Now,
+		"pln-behind": func() time.Time { return time.Now().Add(-2 * clockError) },
+	} {
+		ref := sealerRef(t, "unit-one", secret.ItemKindPlan, name)
+
+		p, err := r.withClock(past, now).PrepareItemKey(t.Context(), ref, r.Acme)
+		if err != nil {
+			t.Fatalf("%s: prepare: %v", name, err)
+		}
+
+		// The cleanup finds a blob that no record names.
+		r.Sealer.DiscardItemKey(t.Context(), p)
+
+		if n := len(keyBlobs(t, r, r.Acme.ID)); n != 0 {
+			t.Fatalf("%s: item key blobs after the cleanup = %d, want 0", name, n)
+		}
+
+		if _, err = r.Index.SeedItemKey(t.Context(), p, r.fence()); !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
+			t.Errorf("%s: write after the sleep = %v, want ErrItemKeyAttemptExpired", name, err)
+		}
+
+		if _, err = r.Index.GetItemKey(t.Context(), ref); !errors.Is(err, secret.ErrKeyNotFound) {
+			t.Errorf("%s: the late write left a record that names no blob: err = %v", name, err)
+		}
+	}
+}
+
+// testSealerWrongClock writes with a clock that is 25 hours ahead and one that is 25
+// hours behind. The clock of the database gives the start, so both writes commit.
+func testSealerWrongClock(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	for name, wrong := range map[string]time.Duration{"pln-ahead": clockError, "pln-behind": -clockError} {
+		ref := sealerRef(t, "unit-one", secret.ItemKindPlan, name)
+		sealer := r.withClock(r.Index, func() time.Time { return time.Now().Add(wrong) })
+
+		if _, err := newKeyVia(t.Context(), r, sealer, ref, r.fence()); err != nil {
+			t.Errorf("%s: write in time: %v", name, err)
+		}
+	}
+}
+
+// staleIndex is an index that does not see a record, as a stale read does.
+type staleIndex struct {
+	secret.ItemKeyIndex
+}
+
+func (staleIndex) GetItemKey(context.Context, secret.ItemRef) (secret.ItemKey, error) {
+	return secret.ItemKey{}, secret.ErrKeyNotFound
+}
+
+// testSealerDiscardRival refuses the write of the attempt A for sure, and commits
+// the attempt B for the same item before the discard of A. The blob of B stays and
+// its content opens. This is so also when the read of the discard does not see the
+// record of B: only the name of the blob, which is unique to each attempt, then
+// keeps the blob of B.
+func testSealerDiscardRival(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	plain := []byte("content of the attempt B")
+
+	for name, sealer := range map[string]secret.ItemSealer{
+		"pln-seen": r.Sealer, "pln-unseen": r.withIndex(staleIndex{ItemKeyIndex: r.Index}),
+	} {
+		ref := sealerRef(t, "unit-one", secret.ItemKindPlan, name)
+		a, b := mustPrepare(t, r, ref), mustPrepare(t, r, ref)
+		refuseKey(t, r, a)
+
+		if _, err := r.Index.SeedItemKey(t.Context(), b, r.fence()); err != nil {
+			t.Fatalf("%s: write of the attempt B: %v", name, err)
+		}
+
+		sealed := sealItem(t, r, ref, sealerBinding(), plain)
+		before := len(keyBlobs(t, r, r.Acme.ID))
+		sealer.DiscardItemKey(t.Context(), a)
+		checkOneBlobOf(t, r, b.Record())
+
+		if n := len(keyBlobs(t, r, r.Acme.ID)); n != before-1 {
+			t.Errorf("%s: item key blobs after the discard = %d, want %d: only the blob of A goes", name, n, before-1)
+		}
+
+		got, err := openSealed(t.Context(), r.Sealer, ref, sealerBinding(), sealed)
+		if err != nil || !bytes.Equal(got, plain) {
+			t.Errorf("%s: content of the attempt B after the discard of A = %q, %v, want it to open", name, got, err)
+		}
+	}
+}
+
+// testSealerDiscardCommitted discards an attempt that did commit, as a caller does
+// that reads an error of the commit as a sure refusal. The record names the blob of
+// the attempt, so the blob stays and the content opens.
+func testSealerDiscardCommitted(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	ref := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-committed")
+	a := mustPrepare(t, r, ref)
+
+	if _, err := r.Index.SeedItemKey(t.Context(), a, r.fence()); err != nil {
+		t.Fatalf("write the record: %v", err)
+	}
+
+	plain := []byte("content of a commit that nobody saw")
+	sealed := sealItem(t, r, ref, sealerBinding(), plain)
+	r.Sealer.DiscardItemKey(t.Context(), a)
+	checkOneBlobOf(t, r, a.Record())
+
+	got, err := openSealed(t.Context(), r.Sealer, ref, sealerBinding(), sealed)
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Errorf("content after the discard = %q, %v, want it to open", got, err)
+	}
+}
+
+// testSealerStoredOtherFence sends the prepared key of an item that has a record
+// under the fence of another namespace. No writer of that namespace may get the
+// record.
+func testSealerStoredOtherFence(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	ref := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-stored")
+	StoreNewKey(t, r.Index, r.Sealer, ref, r.Acme)
+
+	p := mustPrepare(t, r, ref)
+	if !p.Stored() {
+		t.Fatal("the prepared key of an item with a record is not stored")
+	}
+
+	_, err := r.Index.SeedItemKey(t.Context(), p, r.Other.Fence())
+	if !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("a stored key under the fence of another namespace = %v, want ErrFenced", err)
 	}
 }
 

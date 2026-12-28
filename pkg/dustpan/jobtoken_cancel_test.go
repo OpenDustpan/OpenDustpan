@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -348,6 +349,126 @@ func TestCanceledJobStartsNoPulumiUpdate(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// setApplyStep gives the apply phase of job-1 one step that ended at the time
+// ended, or that runs when ended is the zero time.
+func (e gateEnv) setApplyStep(t *testing.T, ended time.Time) {
+	t.Helper()
+
+	e.jobs.update(t, "job-1", func(j *job.Job) {
+		var step job.StepRecord
+
+		step.Name, step.Token, step.StartedAt, step.FinishedAt = "apply", 1, e.now.Add(-time.Hour), ended
+
+		j.Phases[1].Steps = []job.StepRecord{step}
+	})
+}
+
+// encryptCase is one request of job-1 after its cancel.
+type encryptCase struct {
+	name    string
+	prepare func(t *testing.T, e gateEnv)
+	age     time.Duration
+	suffix  string
+	status  int
+}
+
+func encryptCases() []encryptCase {
+	running := func(t *testing.T, e gateEnv) {
+		t.Helper()
+		e.setApplyStep(t, time.Time{})
+	}
+
+	return []encryptCase{
+		{"a running step", running, 0, "prod/encrypt", http.StatusOK},
+		{"a batch of a running step", running, 0, "prod/batch-encrypt", http.StatusOK},
+		{"at the end of the grace", running, runner.SessionCancelBound, "prod/encrypt", http.StatusOK},
+		{
+			"after the grace", running, runner.SessionCancelBound + time.Second,
+			"prod/encrypt", http.StatusUnauthorized,
+		},
+		{"another stack", running, 0, "dev/encrypt", http.StatusForbidden},
+		{"decrypt", running, 0, "prod/decrypt", http.StatusForbidden},
+		{"a batch decrypt", running, 0, "prod/batch-decrypt", http.StatusForbidden},
+		{"a step that ended", func(t *testing.T, e gateEnv) {
+			t.Helper()
+			e.setApplyStep(t, e.now)
+		}, 0, "prod/encrypt", http.StatusForbidden},
+		{"no step", func(t *testing.T, _ gateEnv) { t.Helper() }, 0, "prod/encrypt", http.StatusForbidden},
+		{"a plan phase", func(t *testing.T, e gateEnv) {
+			t.Helper()
+			e.setApplyStep(t, time.Time{})
+			e.jobs.update(t, "job-1", func(j *job.Job) {
+				j.Phases[0].Steps, j.Phases[1].Steps, j.Current = j.Phases[1].Steps, nil, 0
+			})
+		}, 0, "prod/encrypt", http.StatusForbidden},
+	}
+}
+
+// TestCanceledApplyEncryptsForItsStack sends requests for secrets with the token of a
+// canceled job through the whole server. Only the encryption for the stack of the job
+// passes, while its apply step runs and the grace did not pass.
+func TestCanceledApplyEncryptsForItsStack(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range encryptCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := setupJobTokenStateGate(t)
+			e.bindJobToStack(t)
+			e.setApplyPhase(t, "job-1")
+			mustDo(t, e.f, call{
+				method: http.MethodPost, path: "/api/stacks/acme/web", body: `{"stackName":"dev"}`,
+			}, http.StatusOK)
+			tc.prepare(t, e)
+			e.cancelJob(t, tc.age)
+
+			before := e.denied(t)
+
+			status, body := e.send(t, e.token, encryptReq(tc.suffix))
+			if status != tc.status {
+				t.Fatalf("POST %s = %d %s, want %d", tc.suffix, status, body, tc.status)
+			}
+
+			if refused := status == http.StatusForbidden; refused != (e.denied(t) > before) {
+				t.Errorf("a denied entry = %v, want %v", !refused, refused)
+			}
+		})
+	}
+}
+
+// TestEndedJobEncryptsNothing proves that a confirmed end stops the encryption at once,
+// also when the record of the step has no end.
+func TestEndedJobEncryptsNothing(t *testing.T) {
+	t.Parallel()
+
+	e := setupJobTokenStateGate(t)
+	e.bindJobToStack(t)
+	e.setApplyPhase(t, "job-1")
+	e.setApplyStep(t, time.Time{})
+	e.cancelJob(t, 0)
+	e.jobs.update(t, "job-1", func(j *job.Job) { j.State = job.StateCanceled })
+
+	status, body := e.send(t, e.token, encryptReq("prod/encrypt"))
+	if status != http.StatusForbidden && status != http.StatusUnauthorized {
+		t.Fatalf("encrypt = %d %s, want a refusal", status, body)
+	}
+}
+
+// encryptReq returns a request to a secrets route of the project acme/web, with a body
+// that is valid for the route.
+func encryptReq(suffix string) gateReq {
+	_, route, _ := strings.Cut(suffix, "/")
+
+	return gateReq{
+		method: http.MethodPost, path: "/api/stacks/acme/web/" + suffix, scheme: schemeToken, user: "",
+		body: map[string]string{
+			"encrypt": `{"plaintext":"aGk="}`, "batch-encrypt": `{"plaintexts":["aGk="]}`,
+			"decrypt": `{"ciphertext":"aGk="}`, "batch-decrypt": `{"ciphertexts":["aGk="]}`,
+		}[route],
 	}
 }
 

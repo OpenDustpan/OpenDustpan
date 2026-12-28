@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -188,13 +189,15 @@ func (f *claimFixture) registry() *workspace.ClaimRegistry {
 	f.store = workspace.NewMemoryClaimStore(f.workspaces)
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.workspaces,
-		Versions:   f.versions,
-		Deleted:    f.deleted,
-		Manual:     nil,
-		Store:      f.store,
-		Now:        func() time.Time { return now },
-		Lease:      0,
+		Workspaces:    f.workspaces,
+		Versions:      f.versions,
+		Deleted:       f.deleted,
+		Manual:        nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         f.store,
+		Now:           func() time.Time { return now },
+		Lease:         0,
 	})
 	if err != nil {
 		panic(err)
@@ -844,14 +847,14 @@ func TestClaimRefusedNotInAcceptedSet(t *testing.T) {
 	first := f.register(t, r, "job-1", "aws_instance.a")
 	refused := f.refuse(t, r, "job-2", "aws_instance.a", "aws_instance.b").Refused
 
-	err := r.ApplyClaim(t.Context(), f.ws, "job-2")
+	err := r.ApplyClaim(t.Context(), f.ws, "job-2", claimplantest.ManagedID("job-2"))
 
 	overlap, _ := errors.AsType[*workspace.OverlapError](err)
 	if overlap == nil || overlap.Refused.ID != refused.ID {
 		t.Fatalf("apply claim of the refused job = %v, want the refusal %s", err, refused.ID)
 	}
 
-	if err := r.ApplyClaim(t.Context(), f.ws, "job-1"); err != nil {
+	if err := r.ApplyClaim(t.Context(), f.ws, "job-1", claimplantest.ManagedID("job-1")); err != nil {
 		t.Fatalf("apply claim of the accepted job = %v, want nil", err)
 	}
 
@@ -860,7 +863,7 @@ func TestClaimRefusedNotInAcceptedSet(t *testing.T) {
 		t.Fatalf("later claim = %+v, want a new accepted claim: the refused claim blocks nothing", later)
 	}
 
-	if err := r.ApplyClaim(t.Context(), f.ws, "job-3"); err != nil {
+	if err := r.ApplyClaim(t.Context(), f.ws, "job-3", claimplantest.ManagedID("job-3")); err != nil {
 		t.Fatalf("apply claim of the later job = %v, want nil", err)
 	}
 }
@@ -909,19 +912,21 @@ func TestApplyClaimDeniedAfterLeaseEnd(t *testing.T) {
 			f.register(t, f.registry(), "job-1", "aws_instance.a")
 
 			r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-				Workspaces: f.workspaces,
-				Versions:   f.versions,
-				Deleted:    f.deleted,
-				Manual:     nil,
-				Store:      &leasedClaimStore{MemoryClaimStore: f.store, lease: tc.lease},
-				Now:        func() time.Time { return now },
-				Lease:      0,
+				Workspaces:    f.workspaces,
+				Versions:      f.versions,
+				Deleted:       f.deleted,
+				Manual:        nil,
+				Plans:         claimplantest.Managed,
+				CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+				Store:         &leasedClaimStore{MemoryClaimStore: f.store, lease: tc.lease},
+				Now:           func() time.Time { return now },
+				Lease:         0,
 			})
 			if err != nil {
 				t.Fatalf("registry: %v", err)
 			}
 
-			got := r.ApplyClaim(t.Context(), f.ws, "job-1")
+			got := r.ApplyClaim(t.Context(), f.ws, "job-1", claimplantest.ManagedID("job-1"))
 			if !errors.Is(got, tc.want) || (tc.want == nil && got != nil) {
 				t.Fatalf("apply claim = %v, want %v", got, tc.want)
 			}
@@ -1121,7 +1126,8 @@ func TestApplyClaimEmptyJobIDRefused(t *testing.T) {
 
 	f.register(t, r, "", "aws_instance.a")
 
-	if err := r.ApplyClaim(t.Context(), f.ws, ""); !errors.Is(err, workspace.ErrClaimRequired) {
+	err := r.ApplyClaim(t.Context(), f.ws, "", claimplantest.ManagedID(""))
+	if !errors.Is(err, workspace.ErrClaimRequired) {
 		t.Fatalf("apply claim with no job ID = %v, want ErrClaimRequired", err)
 	}
 }
@@ -1269,5 +1275,28 @@ func TestNoteCommittedRefusesAVersionThatDidNotCommit(t *testing.T) {
 			// the address is accepted.
 			f.register(t, r, "job-1", "aws_instance.a")
 		})
+	}
+}
+
+// TestRegisterAfterClaimUpload checks that an upload does not invalidate the
+// holder when another job registers, and that registration keeps its serial.
+func TestRegisterAfterClaimUpload(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	registry := f.registry()
+	first := f.register(t, registry, "job-1", "aws_instance.a")
+	if err := f.store.RecordClientSerial(f.ws, first.ID, 7); err != nil {
+		t.Fatalf("record the client serial: %v", err)
+	}
+
+	f.register(t, registry, "job-2", "aws_instance.b")
+	retry := f.register(t, registry, "job-1", "aws_instance.a")
+	if retry.ID != first.ID || retry.LastClientSerial == nil || *retry.LastClientSerial != 7 {
+		t.Fatalf("retry = %+v, want the first claim with client serial 7", retry)
+	}
+
+	if err := workspace.ValidateNewClaim(retry); !errors.Is(err, workspace.ErrClaimInvalid) {
+		t.Fatalf("validate as a new claim = %v, want ErrClaimInvalid", err)
 	}
 }

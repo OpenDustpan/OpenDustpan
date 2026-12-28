@@ -34,13 +34,14 @@ each namespace is a grant that the server writes when it creates the namespace.
 | `housekeeping:blob-sweep` | Deletes expired and unreferenced state blobs of workspaces. | `housekeeping-blob-sweep` | none | When a state version is declared, and when a workspace is deleted. |
 | `housekeeping:checkpoint-sweep` | Deletes the checkpoints of stacks that a later checkpoint replaced. | `housekeeping-checkpoint-sweep` | none | Each 15 minutes. |
 | `housekeeping:grant-expiry` | Ends the grants whose expiry passed. | `housekeeping-grant-expiry` | none | Each minute. |
-| `housekeeping:history-retention` | Redacts history items after their retention period. | none | `housekeeping-history-retention` | Not scheduled in this version. |
+| `housekeeping:history-retention` | Redacts stored plans and job logs after their retention period. | none | `housekeeping-history-retention` | Each 10 minutes. |
 | `housekeeping:issuer-rotation` | Rotates the signing keys of the issuer of each namespace, and checks the copy of the keys. | none | `housekeeping-issuer-rotation` | Each 24 hours. |
 | `housekeeping:item-key-cleanup` | Deletes the item key blobs that no record names. | none | `housekeeping-item-key-cleanup` | Each 6 hours. |
-| `housekeeping:job-reconcile` | Ends the jobs that stopped with no result. | none | `housekeeping-job-reconcile` | Each minute. |
+| `housekeeping:job-reconcile` | Ends the jobs that stopped with no result. Reads the review request of a write-back job through the Git host connection of its namespace, and records its merge or its close. | none | `housekeeping-job-reconcile` | Each minute, after the delivery of a review request, after an event that says that a review request ended, and when a server starts. |
 | `housekeeping:name-lock-prune` | Deletes old counts of failed sign-ins by name. | `housekeeping-name-lock-prune` | none | Each hour. |
 | `housekeeping:profile-purge` | Purges the deleted profiles whose recovery window ended. | none | `housekeeping-profile-purge` | Each hour. |
 | `housekeeping:saved-view-cleanup` | Deletes the saved views of a deleted owner. | none | `housekeeping-saved-view-cleanup` | Not scheduled in this version. |
+| `housekeeping:source-sweep` | Deletes the code of runner jobs that no job used for 7 days. | `housekeeping-source-sweep` | none | Each hour. |
 | `housekeeping:temp-admin-expiry` | Ends the temporary administrators whose period ended. Warns before the last site administrator expires. | `housekeeping-temp-admin-expiry` | none | Each hour, and at the first use of an ended record. The warning: each 5 minutes. |
 | `housekeeping:token-sweep` | Disables inactive access tokens and accounts under the token policy. | `housekeeping-token-sweep` | none | Each hour. |
 | `housekeeping:write-back-cleanup` | Closes the review request and deletes the branch of a write-back job that ended without success. | none | `housekeeping-write-back-cleanup` | After the end of such a job. |

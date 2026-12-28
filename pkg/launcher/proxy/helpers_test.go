@@ -116,6 +116,8 @@ func newSink() *sink {
 
 func (*sink) End(int64) error { return nil }
 
+func (*sink) Stopped(error) error { return nil }
+
 func (s *sink) Write(recs []proxy.Record) error {
 	if s.fail.Load() {
 		return errSinkDown

@@ -24,6 +24,9 @@ func approveCases() []suiteCase {
 		},
 		{"approval: unit owners keep the scope of the default after a reload", testApprovalOwnerScope},
 		{"approval: named users and approval evidence survive a reload", testApprovalUserIDs},
+		{"approval: the window of each gate and the step of an approval survive a reload", testApprovalWindow},
+		{"approval: the store opens no gate that the stored approvals do not meet", testApprovedWithoutApprovals},
+		{"approval: the store dispatches no phase whose gates wait", testDispatchClosedGates},
 		{"approval: a rejection ends the job rejected", testApprovalRejected},
 		{
 			"approval: the event that records one approval is refused outside awaiting-approval",
@@ -87,6 +90,7 @@ func standardApprovalGates() []job.Gate {
 	return []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: needApprovals, Groups: nil, GroupIDs: nil, AllowSelf: false,
 		Timeout: 0, BindPlan: true,
+		FreshAuth:  gate.NoFreshAuth(),
 		Users:      nil,
 		UserIDs:    nil,
 		UnitOwners: false,
@@ -380,6 +384,7 @@ func severalGates() []job.Gate {
 			AllowSelf:  false,
 			Timeout:    0,
 			BindPlan:   true,
+			FreshAuth:  gate.NoFreshAuth(),
 			Users:      nil,
 			UserIDs:    nil,
 			UnitOwners: false,
@@ -388,6 +393,7 @@ func severalGates() []job.Gate {
 		{
 			Type: job.GateApproval, Name: "default", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false,
 			Timeout: 0, BindPlan: true,
+			FreshAuth:  gate.NoFreshAuth(),
 			Users:      nil,
 			UserIDs:    nil,
 			UnitOwners: false,
@@ -521,6 +527,40 @@ func testApprovalUserIDs(t *testing.T, h Harness) {
 		t.Fatalf("Get: %v", err)
 	}
 	check(&got)
+}
+
+// caseWindowSeconds is the fresh authentication window of testApprovalWindow.
+const caseWindowSeconds = 300
+
+// testApprovalWindow checks that each gate keeps its own window, and that an
+// approval keeps the step that met it.
+func testApprovalWindow(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	gates := severalGates()
+	gates[1].FreshAuth = gate.FreshAuth{Set: true, Seconds: caseWindowSeconds}
+	j := awaitingApprovalWith(t, h, f, approvalSpec{op: job.OperationApply, key: "", gates: gates})
+
+	c := verdictFor(&j, "cy", job.EventApprovalRecorded, gates[1].Name)
+	c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthSSO, c.Approval.At.Add(-time.Minute)
+	apply(t, h, f, c)
+
+	got, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	stored := got.Phases[1]
+	if len(stored.Gates) != len(gates) || stored.Gates[0].FreshAuth.Set ||
+		stored.Gates[1].FreshAuth != gates[1].FreshAuth {
+		t.Fatalf("stored gates = %+v, want the window on the second gate only", stored.Gates)
+	}
+
+	if len(stored.Approvals) != 1 || stored.Approvals[0].Auth != job.ConfirmAuthSSO ||
+		!stored.Approvals[0].AuthAt.Equal(c.Approval.AuthAt) {
+		t.Fatalf("stored approvals = %+v, want the step of the approval", stored.Approvals)
+	}
 }
 
 func testApprovalRejected(t *testing.T, h Harness) {
@@ -800,4 +840,57 @@ func testDisabledStarter(t *testing.T, h Harness) {
 
 	checkConfirmationRefused(t, h, f, confirmationOf(&j, j.StartedBy, job.VerdictApprove), job.ErrAuthStale)
 	checkConfirmationRefused(t, h, f, confirmationOf(&j, j.StartedBy, job.VerdictReject), job.ErrNotRequester)
+}
+
+// testApprovedWithoutApprovals sends the event that opens a phase with no
+// approval and with too few, as if the caller had counted nothing.
+func testApprovedWithoutApprovals(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := awaitingApproval(t, h, f)
+
+	open := verdict(&j, "cy", job.VerdictApprove, job.EventApproved)
+	if _, err := h.Jobs.Apply(t.Context(), open, f.fence, nil); !errors.Is(err, job.ErrTransition) {
+		t.Fatalf("one approval of two = %v, want ErrTransition", err)
+	}
+
+	open.Approval = nil
+	if _, err := h.Jobs.Apply(t.Context(), open, f.fence, nil); !errors.Is(err, job.ErrTransition) {
+		t.Fatalf("no approval = %v, want ErrTransition", err)
+	}
+
+	got, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil || got.Version != j.Version || len(got.Phases[1].Approvals) != 0 {
+		t.Fatalf("the refused events changed the job: %+v, %v", got, err)
+	}
+}
+
+// testDispatchClosedGates dispatches a queued phase whose gates wait, as if the
+// caller had counted nothing.
+func testDispatchClosedGates(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	waiting := newJob(f.unit, job.OperationRefresh, "")
+	waiting.Phases[0].Gates = []job.Gate{windowDefault(shortWindow)}
+	j := create(t, h, f, waiting, nil)
+
+	if _, err := h.Jobs.Apply(t.Context(), dispatch(&j), f.fence, nil); !errors.Is(err, job.ErrTransition) {
+		t.Fatalf("dispatch behind a waiting gate = %v, want ErrTransition", err)
+	}
+
+	assertState(t, h, j.ID, job.StateQueued)
+
+	direct := newJob(f.unit, job.OperationRefresh, "direct")
+	direct.Phases[0].Gates = []job.Gate{windowDefault(shortWindow)}
+
+	_, _, err := h.Jobs.Create(t.Context(), *direct, dispatchOf(direct), f.fence, nil)
+	if !errors.Is(err, job.ErrTransition) {
+		t.Fatalf("create and dispatch behind a waiting gate = %v, want ErrTransition", err)
+	}
+
+	if _, err := h.Jobs.Get(t.Context(), direct.ID); !errors.Is(err, job.ErrNotFound) {
+		t.Fatalf("read the refused job = %v, want ErrNotFound", err)
+	}
 }

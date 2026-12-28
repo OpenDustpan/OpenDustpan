@@ -342,7 +342,7 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errNotFound), errors.Is(err, namespace.ErrNotFound), errors.Is(err, job.ErrNotFound):
 		return problem.New(http.StatusNotFound, errcode.JobNotFound, errNotFound.Error()), true
 	case errors.Is(err, errDamaged):
-		return problem.New(http.StatusConflict, errcode.JobDamaged, damagedText), true
+		return withDamagedUnit(problem.New(http.StatusConflict, errcode.JobDamaged, damagedText), err), true
 	case errors.Is(err, errTooManyStreams):
 		return problem.New(http.StatusTooManyRequests, errcode.JobLimit, errTooManyStreams.Error()), true
 	case errors.Is(err, errLogNotAvailable):
@@ -381,7 +381,18 @@ func classifyStart(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.RequestIdempotencyKeyReused), true
 	case errors.Is(err, namespace.ErrFenced):
 		return problem.Refused(err, http.StatusConflict, errcode.NamespaceFenced), true
+	// Both are an ErrUnsupported, so they come before classifyJobRefusal. The
+	// text names each missing part. The code names the first one.
+	case errors.Is(err, job.ErrNoSource):
+		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobNoSource), true
+	case errors.Is(err, job.ErrNoResourceClaim):
+		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobNoResourceClaim), true
 	default:
+		// Before classifyJobRefusal: an UnmatchedError is a job.ErrInvalid too.
+		if p, ok := classifyRedaction(err); ok {
+			return p, true
+		}
+
 		return classifyJobRefusal(err)
 	}
 }

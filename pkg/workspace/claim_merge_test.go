@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
@@ -65,6 +66,8 @@ func mergeUpload(ctx context.Context, t *testing.T, f fixture, in mergeInput) (w
 	} else if !errors.Is(err, workspace.ErrNoState) {
 		return workspace.StateVersion{}, err
 	}
+	// OpenTofu declares the serial of the document that it uploads.
+	in.content = strings.Replace(in.content, `"serial":2`, fmt.Sprintf(`"serial":%d`, in.serial), 1)
 	pending, err := f.svc.BeginState(
 		asJob(ctx, t, f, in.job),
 		f.ws.ID,
@@ -136,13 +139,15 @@ func TestServeClaimBase_ReturnsNamedBase(t *testing.T) {
 	}
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store,
-		Versions:   f.store,
-		Deleted:    f.store,
-		Manual:     nil,
-		Store:      f.claims,
-		Now:        func() time.Time { return *f.now },
-		Lease:      0,
+		Workspaces:    f.store,
+		Versions:      f.store,
+		Deleted:       f.store,
+		Manual:        nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         f.claims,
+		Now:           func() time.Time { return *f.now },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -205,13 +210,15 @@ func TestReadWithoutClaim_ReturnsLatest(t *testing.T) {
 	}
 	// pruned/deleted base refusal
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store,
-		Versions:   f.store,
-		Deleted:    f.store,
-		Manual:     nil,
-		Store:      f.claims,
-		Now:        func() time.Time { return *f.now },
-		Lease:      0,
+		Workspaces:    f.store,
+		Versions:      f.store,
+		Deleted:       f.store,
+		Manual:        nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         f.claims,
+		Now:           func() time.Time { return *f.now },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -249,17 +256,40 @@ func TestReadWithoutClaim_ReturnsLatest(t *testing.T) {
 func registerClaim(t *testing.T, f fixture, job string, base workspace.StateVersionID, addrs ...string) {
 	t.Helper()
 
+	if err := tryRegister(t, f, plannedJob{plans: claimplantest.Managed, job: job}, base, addrs...); err != nil {
+		t.Fatalf("register claim %s: %v", job, err)
+	}
+}
+
+// plannedJob is a job and the reader of its stored plan.
+type plannedJob struct {
+	plans claimplantest.Plans
+	job   string
+}
+
+// tryRegister registers a claim of the job and returns the error. No address
+// means null_resource.a.
+func tryRegister(
+	t *testing.T, f fixture, planned plannedJob, base workspace.StateVersionID, addrs ...string,
+) error {
+	t.Helper()
+
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store,
-		Versions:   f.store,
-		Deleted:    f.store,
-		Manual:     nil,
-		Store:      f.claims,
-		Now:        func() time.Time { return *f.now },
-		Lease:      0,
+		Workspaces:    f.store,
+		Versions:      f.store,
+		Deleted:       f.store,
+		Manual:        nil,
+		Plans:         planned.plans,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         f.claims,
+		Now:           func() time.Time { return *f.now },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
+	}
+	if len(addrs) == 0 {
+		addrs = []string{"null_resource.a"}
 	}
 	_, err = reg.Register(t.Context(), &workspace.RegisterClaimRequest{
 		WorkspaceID: f.ws.ID,
@@ -267,20 +297,19 @@ func registerClaim(t *testing.T, f fixture, job string, base workspace.StateVers
 		Addresses:   addrs,
 		Replace:     false,
 		Principal:   "alice",
-		JobID:       job,
+		JobID:       planned.job,
 		Trigger:     "",
 		ViaJobToken: false,
 		Audit:       claimMergeAudit(f.ws.Ref.Namespace),
 	}, namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1})
-	if err != nil {
-		t.Fatalf("register claim %s: %v", job, err)
-	}
+	return err
 }
 
 // pushPairBase pushes baseContent as the state of f, then registers one apply
-// claim for each of null_resource.a and null_resource.b on that state. The
+// claim for each of null_resource.a and null_resource.b on that state. The claim
+// of null_resource.b also names moreOfB. The
 // workspace is left locked by alice, as an apply holds it. It returns the base.
-func pushPairBase(t *testing.T, f fixture, baseContent string) workspace.StateVersion {
+func pushPairBase(t *testing.T, f fixture, baseContent string, moreOfB ...string) workspace.StateVersion {
 	t.Helper()
 	ctx := t.Context()
 	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
@@ -297,7 +326,7 @@ func pushPairBase(t *testing.T, f fixture, baseContent string) workspace.StateVe
 		t.Fatalf("unlock: %v", err)
 	}
 	registerClaim(t, f, "job-a", base.ID, "null_resource.a")
-	registerClaim(t, f, "job-b", base.ID, "null_resource.b")
+	registerClaim(t, f, "job-b", base.ID, append([]string{"null_resource.b"}, moreOfB...)...)
 	if _, err = f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
 		t.Fatalf("lock again: %v", err)
 	}
@@ -317,10 +346,24 @@ func injectClaimB(t *testing.T, f fixture, base workspace.StateVersionID, addrs 
 	ctx := t.Context()
 	fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
 	claim := workspace.Claim{
-		ID: "clm-injected-" + job, WorkspaceID: f.ws.ID, Base: base,
-		Addresses: workspace.NormalizeClaimAddresses(addrs), Principal: "alice", JobID: job, Trigger: "",
-		State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "", StartedAt: *f.now,
-		EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{},
+		ID:               "clm-injected-" + job,
+		WorkspaceID:      f.ws.ID,
+		Base:             base,
+		Addresses:        workspace.NormalizeClaimAddresses(addrs),
+		Principal:        "alice",
+		JobID:            job,
+		Trigger:          "",
+		State:            workspace.ClaimAccepted,
+		BlockerID:        "",
+		OverlapAddress:   "",
+		StartedAt:        *f.now,
+		EndedAt:          time.Time{},
+		LeaseEndsAt:      time.Time{},
+		RenewedAt:        time.Time{},
+		LastClientSerial: nil,
+		StrictCase:       workspace.StrictNone,
+		RefusalCase:      workspace.StrictNone,
+		PlanID:           claimplantest.ManagedID(job),
 	}
 	err := f.claims.WithClaims(ctx, f.ws.ID, fence, func(tx workspace.ClaimTx) error {
 		return tx.Insert(ctx, claim, claimMergeAudit(f.ws.Ref.Namespace))
@@ -754,13 +797,15 @@ func checkExpiryRefused(t *testing.T, baseContent, up string) {
 		t.Fatalf("expiry begin: %v", err)
 	}
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: ef.store,
-		Versions:   ef.store,
-		Deleted:    ef.store,
-		Manual:     nil,
-		Store:      ef.claims,
-		Now:        func() time.Time { return *ef.now },
-		Lease:      0,
+		Workspaces:    ef.store,
+		Versions:      ef.store,
+		Deleted:       ef.store,
+		Manual:        nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         ef.claims,
+		Now:           func() time.Time { return *ef.now },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("expiry registry: %v", err)
@@ -873,13 +918,15 @@ func registerForeignClaim(
 	t.Helper()
 
 	regOther, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: ff.store,
-		Versions:   ff.store,
-		Deleted:    ff.store,
-		Manual:     nil,
-		Store:      ff.claims,
-		Now:        func() time.Time { return *ff.now },
-		Lease:      0,
+		Workspaces:    ff.store,
+		Versions:      ff.store,
+		Deleted:       ff.store,
+		Manual:        nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         ff.claims,
+		Now:           func() time.Time { return *ff.now },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("foreign registry: %v", err)
@@ -1143,13 +1190,15 @@ func registerWrapperClaim(lctx context.Context, t *testing.T, lf fixture, lbase 
 	t.Helper()
 
 	reg, regErr := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: lf.store,
-		Versions:   lf.store,
-		Deleted:    lf.store,
-		Manual:     nil,
-		Store:      lf.claims,
-		Now:        func() time.Time { return *lf.now },
-		Lease:      0,
+		Workspaces:    lf.store,
+		Versions:      lf.store,
+		Deleted:       lf.store,
+		Manual:        nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         lf.claims,
+		Now:           func() time.Time { return *lf.now },
+		Lease:         0,
 	})
 	if regErr != nil {
 		t.Fatalf("local registry: %v", regErr)
@@ -1818,7 +1867,7 @@ func checkFindClaimTableCase(t *testing.T, tc findClaimCase) {
 	claimedFixture(t, f)
 	ctx := t.Context()
 	if end {
-		endClaimOfJob(ctx, t, f, "job-a")
+		endClaimOfJobA(ctx, t, f)
 	}
 	declCtx := ctx
 	if job != "" {
@@ -1845,18 +1894,21 @@ func checkFindClaimTableCase(t *testing.T, tc findClaimCase) {
 	}
 }
 
-func endClaimOfJob(ctx context.Context, t *testing.T, f fixture, job string) {
+// endClaimOfJobA ends the claim of job-a, as the end of that job does.
+func endClaimOfJobA(ctx context.Context, t *testing.T, f fixture) {
 	t.Helper()
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil,
-		Store: f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
 	fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
-	if _, err = reg.ReleaseByJob(ctx, fence, job, workspace.ClaimEndedByJob, *f.now); err != nil {
+	if _, err = reg.ReleaseByJob(ctx, fence, "job-a", workspace.ClaimEndedByJob, *f.now); err != nil {
 		t.Fatalf("end claim: %v", err)
 	}
 }
@@ -1870,7 +1922,7 @@ func checkFindClaimNewest(t *testing.T) {
 	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 	base := claimedFixture(t, f)
 	ctx := t.Context()
-	endClaimOfJob(ctx, t, f, "job-a")
+	endClaimOfJobA(ctx, t, f)
 	if _, err := f.svc.Unlock(ctx, f.ws.ID, "alice"); err != nil {
 		t.Fatalf("unlock: %v", err)
 	}
@@ -2044,7 +2096,9 @@ func registerForeignUploadClaim(
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil,
-		Store: f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -2336,11 +2390,11 @@ func TestMergeStateUpload_SupersededBaseRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("current: %v", err)
 	}
+	pending := declareJobA(t, f, 3, mergeRequest)
 	f.store.mu.Lock()
 	delete(f.store.versions, base.ID)
 	f.store.mu.Unlock()
 
-	pending := declareJobA(t, f, 3, mergeRequest)
 	_, err = f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
 	if !errors.Is(err, workspace.ErrBaseSuperseded) {
 		t.Fatalf("pruned base: %v, want ErrBaseSuperseded", err)
@@ -2528,7 +2582,7 @@ func TestMergeStateUpload_ClaimEndsBeforeCommit(t *testing.T) {
 	pending := declareJobA(t, f, 2, mergeRequest)
 	before := listStateBlobs(t, f.blobs, f.ws.ID)
 	ctx := t.Context()
-	f.store.beforeFinalize = func(workspace.StateVersion) { endClaimOfJob(ctx, t, f, "job-a") }
+	f.store.beforeFinalize = func(workspace.StateVersion) { endClaimOfJobA(ctx, t, f) }
 
 	_, err := f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
 	if !errors.Is(err, workspace.ErrClaimEnded) {
@@ -2776,8 +2830,10 @@ func TestMergeStateUpload_BaseRowSerialMismatchRefused(t *testing.T) {
 		t.Fatalf("lock again: %v", err)
 	}
 
-	up := pairState(2, "a1", "b0")
-	pending := declareJobA(t, f, 2, up)
+	// The client serial is higher than the hostile serial, so the check of the
+	// client serial does not refuse the upload first.
+	up := pairState(8, "a1", "b0")
+	pending := declareJobA(t, f, 8, up)
 
 	f.store.mu.Lock()
 	hostile := f.store.versions[base.ID]
@@ -3094,7 +3150,7 @@ func TestAJobThatEndsDuringTheBodyMergesNoState(t *testing.T) {
 	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 	base := claimedFixture(t, f)
 	jobs := jobwritestest.Jobs[workspace.ID]{
-		{ID: claimJob, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false},
+		{ID: claimJob, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false, StepRuns: false},
 	}
 
 	cfg := configWithJobs(t, f, f.blobs, jobs)

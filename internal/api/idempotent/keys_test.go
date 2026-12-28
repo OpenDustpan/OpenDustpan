@@ -2,10 +2,14 @@ package idempotent_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -96,6 +100,62 @@ func TestSecretAnswerKeepsTheObjectID(t *testing.T) {
 				t.Errorf("the handler ran %d times, want 1", runs)
 			}
 		})
+	}
+}
+
+// recordStore is a Memory that shows the answers that it stores.
+type recordStore struct {
+	*idempotencytest.Memory
+
+	stored []idempotency.Answer
+}
+
+// Complete implements idempotency.Store.
+func (s *recordStore) Complete(ctx context.Context, ref idempotency.Ref, token string, a idempotency.Answer) error {
+	s.stored = append(s.stored, a)
+
+	if err := s.Memory.Complete(ctx, ref, token, a); err != nil {
+		return fmt.Errorf("complete: %w", err)
+	}
+
+	return nil
+}
+
+// TestSecretAnswerIsNotStored proves that the record of a route whose answer
+// holds a secret has no body and only the header with the ID of the object. The
+// answer holds the secret in its body and in a header that a record can keep.
+// The replay alone does not show this: it answers the ID whatever the record
+// holds.
+func TestSecretAnswerIsNotStored(t *testing.T) {
+	t.Parallel()
+
+	full := idempotency.Answer{
+		Status: http.StatusCreated, Headers: map[string]string{"Location": "/things/s3cret-value"},
+		Body: []byte(`{"id":"obj-7","token":"s3cret-value"}`),
+	}
+	store := &recordStore{Memory: idempotencytest.NewMemory(), stored: nil}
+	c := plainCall(builds(full), func(w http.ResponseWriter, r *http.Request) {
+		finish(t, store, r)
+		idempotent.Write(w, full)
+	})
+	c.SecretAnswer = func(any) string { return createdID }
+
+	rec, err := callWith(t, newMiddleware(t, store, 1<<20), c, nil)
+	if err != nil || !strings.Contains(rec.Body.String(), "s3cret-value") {
+		t.Fatalf("first: %d, %v, want the full answer", rec.Code, err)
+	}
+
+	if len(store.stored) != 1 {
+		t.Fatalf("stored answers = %d, want 1", len(store.stored))
+	}
+
+	got := store.stored[0]
+	if len(got.Body) != 0 {
+		t.Errorf("the record holds a body of %d bytes, want none", len(got.Body))
+	}
+
+	if want := map[string]string{"X-Dustpan-Replay-Object": createdID}; !maps.Equal(got.Headers, want) {
+		t.Errorf("the record holds %d headers, want only the ID of the object", len(got.Headers))
 	}
 }
 
@@ -208,6 +268,47 @@ func TestIfMatchIsPartOfTheRequest(t *testing.T) {
 	_, err = callWith(t, mw, c, nil)
 	if refusal, ok := errors.AsType[*idempotent.Error](err); !ok || refusal.Answer.Code() != idempotent.CodeReused {
 		t.Errorf("no If-Match: err = %v, want %s", err, idempotent.CodeReused)
+	}
+}
+
+// TestTheObjectIsPartOfTheRequest proves that a key that a request on one object used
+// never answers for another object behind the same path.
+func TestTheObjectIsPartOfTheRequest(t *testing.T) {
+	t.Parallel()
+
+	store := idempotencytest.NewMemory()
+	mw := newMiddleware(t, store, 1<<20)
+	answer := idempotency.Answer{Status: http.StatusOK, Headers: nil, Body: nil}
+	c := idempotent.Call{
+		Principal: caller, Build: builds(answer), SecretAnswer: nil, Required: false,
+		Serve: func(w http.ResponseWriter, r *http.Request) {
+			finish(t, store, r)
+			idempotent.Write(w, answer)
+		},
+	}
+	send := func(objectID string) (*httptest.ResponseRecorder, error) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/collections/payments", nil)
+		r.Header.Set(idempotent.Header, "key-1")
+
+		rec := httptest.NewRecorder()
+
+		return rec, mw.HandleObject(rec, r, objectID, c)
+	}
+
+	if _, err := send("col-1"); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+
+	again, err := send("col-1")
+	if err != nil || again.Header().Get(idempotent.ReplayedHeader) != "true" {
+		t.Errorf("same object: %v %v, want a replay", err, again.Header())
+	}
+
+	for _, id := range []string{"col-2", ""} {
+		_, err = send(id)
+		if refusal, ok := errors.AsType[*idempotent.Error](err); !ok || refusal.Answer.Code() != idempotent.CodeReused {
+			t.Errorf("object %q: err = %v, want %s", id, err, idempotent.CodeReused)
+		}
 	}
 }
 
@@ -387,6 +488,34 @@ func TestASuccessWithNothingToWriteIsStored(t *testing.T) {
 
 	if runs != 1 || out.Len() != 0 {
 		t.Errorf("runs = %d, log = %q, want 1 run and no log", runs, out.String())
+	}
+}
+
+// TestASecretWithNothingToWriteIsNotStored proves that a route whose answer
+// holds a secret keeps no answer when the request wrote nothing: that answer is
+// the full one, with the secret.
+func TestASecretWithNothingToWriteIsNotStored(t *testing.T) {
+	t.Parallel()
+
+	mw, out := logged(t, idempotencytest.NewMemory())
+	runs := 0
+	c := plainCall(noAnswer, func(w http.ResponseWriter, r *http.Request) {
+		runs++
+
+		idempotency.NothingToWrite(r.Context())
+		w.WriteHeader(http.StatusOK)
+	})
+	c.SecretAnswer = func(any) string { return createdID }
+
+	for i := range 2 {
+		got, err := callWith(t, mw, c, nil)
+		if err != nil || got.Header().Get("Idempotent-Replayed") != "" {
+			t.Errorf("call %d = %v, %v, want no replay", i+1, got, err)
+		}
+	}
+
+	if runs != 2 || !strings.Contains(out.String(), "level=ERROR") {
+		t.Errorf("runs = %d, log = %q, want 2 runs and an error", runs, out.String())
 	}
 }
 

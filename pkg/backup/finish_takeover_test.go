@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -46,9 +47,9 @@ type gateRegistry struct {
 // RecordBackupAttempt stores the attempt and then holds the holder, so the
 // test can expire its claim after the record committed.
 func (g *gateRegistry) RecordBackupAttempt(
-	ctx context.Context, fence durable.StepFence, id backup.ID, attempt string,
+	ctx context.Context, fence durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
 ) error {
-	err := g.fakeRegistry.RecordBackupAttempt(ctx, fence, id, attempt)
+	err := g.fakeRegistry.RecordBackupAttempt(ctx, fence, id, attempt, entries)
 
 	if err == nil && g.attemptEntered != nil {
 		close(g.attemptEntered)

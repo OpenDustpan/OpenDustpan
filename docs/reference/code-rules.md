@@ -172,7 +172,20 @@ suffix" for each reason that gets this text.
   in no namespace, and must hold the role through a current grant on the
   installation, directly or through an active membership of a group that
   exists. A grant on a namespace or a collection does not count, and a
-  service principal does not count. The server answers 409 with the code
+  service principal does not count.
+- The server also refuses a change that ends the last lasting site
+  administrator while a lasting one existed before the change. A lasting site
+  administrator holds the role with no end and no condition, is no temporary
+  administrator, and can sign in:
+  - A break-glass account needs a passkey that is not suspended.
+  - Another local user needs such a passkey, or a password while the password
+    sign-in is on and the installation has no identity provider. Beside an
+    identity provider, the server refuses each password sign-in. The demo user
+    never counts.
+  - The person of the dev sign-in of `opendustpan dev` never counts.
+  - Each other person needs the identity provider that the subject names: a
+    provider of the configuration, or an enabled stored provider.
+- In both cases, the server answers 409 with the code
   `access.last-site-administrator` and changes nothing. The store counts the
   administrators in the same transaction as the change. The store does not
   refuse a change when the count is already 0 before the change. The refusal
@@ -210,7 +223,7 @@ suffix" for each reason that gets this text.
     restore replays it with the same rule. It writes the audit entry in the
     same transaction.
   - The server warns before a temporary administrator expires as the last site
-    administrator. A job on a schedule looks for such an expiry each 5 minutes,
+    administrator who can sign in. A job on a schedule looks for such an expiry each 5 minutes,
     from 30 minutes before it. Each time, it writes one audit entry
     `temp-admin:expiry-warning`. The first time, it also records one
     notification `site-administrator.last-expiring`. The job runs as the
@@ -350,6 +363,14 @@ suffix" for each reason that gets this text.
   stops with the code `principal.break-glass-password` and changes nothing
   ([Other paths](../guides/break-glass-accounts.md#other-paths)). A response
   that carries this error answers 409 with the same code.
+<!-- code-rule: accesstoken.ErrBreakGlassToken -->
+- A break-glass account gets no access token, because a token lives longer than
+  the console session. The server refuses to make or rotate a token of the account with 403
+  and the code `break-glass.no-access-token`, and writes a failure entry
+  with this code as the reason. It
+  refuses each request with a token that the account already has with 401, and
+  the audit entry has the reason `break-glass account`
+  ([No access token](../guides/break-glass-accounts.md#no-access-token)).
 <!-- code-rule: breakglass.ErrSelfReview -->
 - A person who took part in a break-glass use cannot record the verdict of its
   review. The rule compares the reviewer, without case, with the subject of
@@ -384,7 +405,10 @@ A state upload needs the whole workspace lock if the local wrapper holds
 it, the lineage changed since the plan, the upload changes the lineage,
 or the state has data resources or an encrypted envelope. A change to a
 top-level field or provider also needs the lock. A local run without the
-wrapper cannot upload while a runner applies a change. The server answers
+wrapper cannot upload while a runner applies a change. A strict claim is the
+exception for data resources and top-level fields: no other claim is live, so
+its job uploads the whole state. While a strict claim is live, every state
+write of another caller needs the lock. The server answers
 423 `state-version.whole-unit-locked`, stores no new state version and
 records `unit:write` with outcome `denied` in the audit log.
 
@@ -439,12 +463,14 @@ records `unit:write` with outcome `denied` in the audit log.
   the outcome `denied`.
 <!-- code-rule: identity.ErrJobCanceling -->
 - After a user cancels a job, its job token can only write state under the lock
-  that the job took itself, and release this lock. A plan phase can only release
-  it. No grant of the person who started the job adds an action. The reads that a
+  that the job took itself, release this lock, and encrypt values for its own
+  stack while a step of its apply phase runs. A plan phase can only release the
+  lock. No grant of the person who started the job adds an action. The reads that a
   tool makes at its start are refused too. The token ends
   when the job ends, at the latest 12 minutes after the cancel. The reason: a
-  tool that stops must save what it already changed, and a canceled job must
-  start nothing new. The server answers 403 with the code `access.denied`, or
+  tool that stops must save what it already changed, the state of a stack holds
+  its secrets encrypted, and a canceled job must start nothing new. The server
+  answers 403 with the code `access.denied`, or
   `gate.denied` for a state write of a plan phase, and writes an audit entry with
   the outcome `denied`. A write under the lock of another caller gets 409 or 423.
 <!-- code-rule: job.ErrSelfApproval -->
@@ -479,6 +505,12 @@ records `unit:write` with outcome `denied` in the audit log.
   the code `access.denied` and writes an audit entry with the outcome
   `denied` and the reason `only the person who started the job can confirm
   it`, with the route suffix.
+<!-- code-rule: workspace.ErrClaimNoApply -->
+- Only a job with an apply phase registers an apply claim. A claim reserves
+  resources for an apply, so the claim of a job that only plans would block the
+  applies of other jobs. The server answers 403, stores no claim and writes a
+  denied audit entry. The rule does not apply to the local wrapper, which acts
+  for a person and names no job.
 <!-- code-rule: workspace.ErrClaimRequired -->
 - A write of an apply phase needs an accepted claim of the job on the
   workspace. The writes are: start a step, add a log chunk, end a step and
@@ -498,6 +530,13 @@ records `unit:write` with outcome `denied` in the audit log.
   because a store does not answer, it denies the write, and the audit entry has
   the code `claim-check-failed`. A denial stays a denial when the audit write
   fails.
+- The third refusal of a phase by a runner fails the phase. A refusal is a
+  release with a reason such as `image-pull-failed`. After the first and the
+  second refusal, the runners that refused the phase do not get it for 2
+  minutes, when another runner of the pool can take it. The reason: a host with
+  a fault must not use up the attempts of a phase while another host can do the
+  work. The job shows each refusal and the end of this time in the field
+  `refusals` of the phase.
 <!-- code-rule: workspace.ErrClaimTooLarge -->
 - An address of a claim has at most 256 characters, is valid UTF-8, and holds
   only printable characters. The server refuses a control, format,
@@ -507,6 +546,22 @@ records `unit:write` with outcome `denied` in the audit log.
   the reason of a blocked job and the audit log refuse such text, and a refusal
   must always end with the job blocked. The reason of a blocked job holds only
   printable ASCII of the address, cut at 64 characters.
+
+- A restore ends each open apply, destroy and write-back of the backup, except a
+  write-back that waits for its state version. No grant and no setting changes
+  this. The reason: a person can have canceled the job after the backup, and the
+  backup does not show it. Each ended job has one entry in the audit log
+  ([Restore](../guides/backup-restore-upgrade.md)).
+- Nobody holds the lock that a restore sets on a workspace. Its holder is
+  `housekeeping:restore`, a subject that no principal and no token can have. An
+  unlock, a state write and a restore of a state version under this lock get the
+  refusal of a locked workspace, also from a request that names the lock ID. Only
+  a force-unlock ends the lock. The reason: a job changed the
+  workspace and gave no result, so a person must examine the resources first
+  ([Restore](../guides/backup-restore-upgrade.md)).
+- A job cannot end the lock that a restore sets, also not with a force-unlock and
+  a grant of `unit:write-forced`. The server refuses the call as it refuses an unlock
+  by another holder. A person with that action ends the lock.
 
 ## IP allowlists
 

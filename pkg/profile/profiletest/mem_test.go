@@ -31,7 +31,7 @@ func TestMemoryStore(t *testing.T) {
 
 		m := newMem()
 
-		return profiletest.Store{
+		return withMemUnits(m, profiletest.Store{
 			Profiles:   m,
 			Namespaces: memNamespaces{m: m},
 			Audit:      memAudit{m: m},
@@ -39,15 +39,24 @@ func TestMemoryStore(t *testing.T) {
 			Sessions: memSessions{
 				m: m,
 			},
-			Keys:           memKeys{m: m},
-			Remnants:       m.remnants,
-			RenameTag:      nil,
-			SetStoredLabel: nil,
-			NewUnit:        m.newUnit,
-			DeleteUnit:     m.deleteUnit,
-			PurgeUnit:      m.purgeUnit,
-			Collation:      nil,
-		}
+			Attachments: memAttachments{
+				m: m,
+			},
+			PlaceUnit:            nil,
+			MoveUnit:             nil,
+			NewUnit:              nil,
+			DeleteUnit:           nil,
+			PurgeUnit:            nil,
+			RemakeCollection:     nil,
+			InsertAttachmentRow:  nil,
+			RunStatement:         nil,
+			DropAttachmentChecks: nil,
+			Keys:                 memKeys{m: m},
+			Remnants:             m.remnants,
+			RenameTag:            nil,
+			SetStoredLabel:       nil,
+			Collation:            nil,
+		})
 	})
 }
 
@@ -75,24 +84,25 @@ type mem struct {
 	records    idempotency.Store
 	sessions   map[namespace.Name]map[string]*profile.Session
 	keys       map[secret.Scope]secret.WrappedKey
-	// units holds each stack and workspace by its ID, the deleted ones too.
-	units map[string]identity.Object
-	// lastUnit is the number of the newest unit.
-	lastUnit int
+	// attachments, units and collections serve the port profile.Attachments.
+	attachments map[profile.AttachmentID]*profile.Attachment
+	units       map[string]*memUnit
+	collections map[string]identity.Object
 }
 
 func newMem() *mem {
 	return &mem{
-		mu:         sync.Mutex{},
-		namespaces: map[namespace.Name]namespace.Namespace{},
-		profiles:   map[profile.ID]*memProfile{},
-		entries:    map[namespace.Name][]audit.Entry{},
-		failAppend: false,
-		records:    idempotencytest.NewMemory(),
-		sessions:   map[namespace.Name]map[string]*profile.Session{},
-		keys:       map[secret.Scope]secret.WrappedKey{},
-		units:      map[string]identity.Object{},
-		lastUnit:   0,
+		mu:          sync.Mutex{},
+		namespaces:  map[namespace.Name]namespace.Namespace{},
+		profiles:    map[profile.ID]*memProfile{},
+		entries:     map[namespace.Name][]audit.Entry{},
+		failAppend:  false,
+		records:     idempotencytest.NewMemory(),
+		sessions:    map[namespace.Name]map[string]*profile.Session{},
+		keys:        map[secret.Scope]secret.WrappedKey{},
+		attachments: map[profile.AttachmentID]*profile.Attachment{},
+		units:       map[string]*memUnit{},
+		collections: map[string]identity.Object{},
 	}
 }
 
@@ -658,52 +668,12 @@ func (m *mem) checkUnits(ns namespace.Name, units []profile.UnitRead) error {
 
 	for i := range units {
 		unit, ok := m.units[units[i].Unit.UnitID()]
-		if ok && (unit.Namespace() != ns || unit.Tool() != units[i].Unit.Tool()) {
+		if ok && (unit.object.Namespace() != ns || unit.object.Tool() != units[i].Unit.Tool()) {
 			return profile.ErrInvalid
 		}
 	}
 
 	return nil
-}
-
-func (m *mem) newUnit(t *testing.T, ns, tool, name string) identity.Object {
-	t.Helper()
-
-	obj, err := identity.UnitObject(tool, namespace.Name(ns), name)
-	if err != nil {
-		t.Fatalf("unit reference: %v", err)
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.lastUnit++
-	obj = obj.WithUnitID(fmt.Sprintf("unt-%d", m.lastUnit))
-	m.units[obj.UnitID()] = obj
-
-	return obj
-}
-
-// deleteUnit keeps the unit in m.units, as a store keeps the row of a deleted
-// stack for a restore.
-func (m *mem) deleteUnit(t *testing.T, unit identity.Object) {
-	t.Helper()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if _, ok := m.units[unit.UnitID()]; !ok {
-		t.Fatalf("delete of the unknown unit %s", unit)
-	}
-}
-
-func (m *mem) purgeUnit(t *testing.T, unit identity.Object) {
-	t.Helper()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	delete(m.units, unit.UnitID())
 }
 
 // checkReads refuses reads that are not valid, or that name no live profile

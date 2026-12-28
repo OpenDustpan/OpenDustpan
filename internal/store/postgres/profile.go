@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -608,6 +609,15 @@ func (p *Profiles) inAuditedTx(
 func (s *Store) inAuditedWrite(
 	ctx context.Context, fence namespace.Fence, es []audit.Entry, result func() any, fn func(q *db.Queries) error,
 ) error {
+	return s.inLockedProfileWrite(ctx, fence, es, result, func(locked auditlock.Tx) error {
+		return fn(locked.Queries())
+	})
+}
+
+// inLockedProfileWrite also lets fn append audit entries under the same lock.
+func (s *Store) inLockedProfileWrite(
+	ctx context.Context, fence namespace.Fence, es []audit.Entry, result func() any, fn func(auditlock.Tx) error,
+) error {
 	if len(es) == 0 {
 		return fmt.Errorf("%w: a write needs at least one audit entry", profile.ErrInvalid)
 	}
@@ -626,17 +636,17 @@ func (s *Store) inAuditedWrite(
 	// The store appends the last entry after fn, so fn appends the others.
 	last := es[len(es)-1]
 
-	return s.inFencedAuditedTx(ctx, fence, &last, func(q *db.Queries) error {
-		if err := fn(q); err != nil {
+	return s.inFencedAuditedTxWith(ctx, fence, &last, func(locked auditlock.Tx) error {
+		if err := fn(locked); err != nil {
 			return err
 		}
 
 		for n := range len(es) - 1 {
-			if _, err := appendAuditEntry(ctx, q, es[n]); err != nil {
+			if _, err := appendAuditEntry(ctx, locked, es[n]); err != nil {
 				return fmt.Errorf("append audit entry: %w", err)
 			}
 		}
 
-		return finishCompletion(ctx, q, result())
+		return finishCompletion(ctx, locked.Queries(), result())
 	})
 }

@@ -59,7 +59,7 @@ func (m *Mem) Harness() Harness {
 // It changes nothing for an operation that is pending or runs. It returns
 // durable.ErrFinished for a failed or canceled operation, and
 // durable.ErrNotFound for an unknown one.
-func (m *Mem) Restart(id durable.ID) error {
+func (m *Mem) Restart(id durable.ID, last int64) error {
 	m.db.mu.Lock()
 	defer m.db.mu.Unlock()
 
@@ -68,6 +68,8 @@ func (m *Mem) Restart(id durable.ID) error {
 	switch {
 	case op == nil:
 		return durable.ErrNotFound
+	case last >= 0 && op.Attempt != 0 && int64(op.Attempt) != last:
+		return durable.ErrFinished
 	case op.State == durable.StatePending || op.State == durable.StateRunning:
 		return nil
 	case op.State != durable.StateSucceeded:
@@ -78,6 +80,7 @@ func (m *Mem) Restart(id durable.ID) error {
 	op.State, op.Steps, op.NotBefore, op.UpdatedAt = durable.StatePending, nil, now, now
 	op.Failures, op.Expiries, op.DeadlineReleases = 0, 0, 0
 	op.LastError, op.CancelRequested = "", false
+	delete(m.db.avoided, op)
 
 	return nil
 }
@@ -175,6 +178,9 @@ const (
 	breakExpiryCount = "expiry-count"
 	// breakMaxVersions ignores the version limits of a claim.
 	breakMaxVersions = "max-versions"
+	// breakAvoid lets an owner claim an operation that it must leave to
+	// another owner.
+	breakAvoid = "avoid"
 	// breakTickBacklog moves the next run of a schedule by one interval
 	// from the tick it claims, so missed ticks run one by one.
 	breakTickBacklog = "tick-backlog"
@@ -185,6 +191,12 @@ const (
 	breakSilentInterval = "silent-interval"
 )
 
+// memAvoid is the avoidance of one operation, with the time of its end.
+type memAvoid struct {
+	owners []string
+	until  time.Time
+}
+
 // memDB is a reference store in memory. Its lock makes each method one
 // transaction. A method that fails returns before it changes anything, which
 // is the rollback.
@@ -194,7 +206,10 @@ type memDB struct {
 	// labels holds the required labels of each operation. Its key is the
 	// operation itself, so that a rollback, which puts the old maps of ops
 	// back, cannot give the labels of a rolled-back operation to another one.
-	labels    map[*durable.Operation]map[string]string
+	labels map[*durable.Operation]map[string]string
+	// avoided holds the owners that must leave an operation to another owner,
+	// with the key of labels.
+	avoided   map[*durable.Operation]memAvoid
 	schedules map[string]*memSchedule
 	beats     map[string]memBeat
 	// entries holds the audit entries of the installation scope, oldest first.
@@ -214,6 +229,7 @@ func newMemDB(broken string) *memDB {
 		ops:       map[durable.ID]*durable.Operation{},
 		byKey:     map[string]durable.ID{},
 		labels:    map[*durable.Operation]map[string]string{},
+		avoided:   map[*durable.Operation]memAvoid{},
 		schedules: map[string]*memSchedule{},
 		beats:     map[string]memBeat{},
 		entries:   nil,
@@ -461,7 +477,8 @@ func (s memStore) CountClaimable(_ context.Context, req durable.ClaimRequest, li
 	var n int64
 	for _, op := range s.db.sorted() {
 		due := s.db.due(op, now)
-		if due != notDue && s.db.allows(req, op) && (due != dueTakeover || !op.CancelRequested || req.TakeCanceled) {
+		if due != notDue && s.db.allows(req, op) && !s.db.avoids(req, op, now) &&
+			(due != dueTakeover || !op.CancelRequested || req.TakeCanceled) {
 			n++
 		}
 		if n == int64(limit) {
@@ -482,7 +499,7 @@ func (s memStore) Claim(_ context.Context, req durable.ClaimRequest) (durable.Op
 	now := s.db.clock(s.skew)
 
 	for _, op := range s.db.sorted() {
-		if !s.db.allows(req, op) {
+		if !s.db.allows(req, op) || s.db.avoids(req, op, now) {
 			continue
 		}
 
@@ -540,6 +557,13 @@ func (m *memDB) allows(req durable.ClaimRequest, op *durable.Operation) bool {
 	}
 
 	return req.Allows(op.Kind, op.Version)
+}
+
+// avoids reports whether op waits for another owner than the one of req at now.
+func (m *memDB) avoids(req durable.ClaimRequest, op *durable.Operation, now time.Time) bool {
+	a, ok := m.avoided[op]
+
+	return ok && m.broken != breakAvoid && now.Before(a.until) && slices.Contains(a.owners, req.Owner)
 }
 
 // due reports whether a claim can take op at now.
@@ -638,6 +662,19 @@ func (s memStore) Release(_ context.Context, c durable.Claim) error {
 		op.State = durable.StatePending
 		op.NotBefore = now
 		op.DeadlineReleases = 0
+	})
+}
+
+func (s memStore) ReleaseAvoiding(_ context.Context, c durable.Claim, a durable.Avoidance) error {
+	if err := a.Validate(); err != nil {
+		return err
+	}
+
+	return s.end(c, endOnCancel, func(op *durable.Operation, now time.Time) {
+		op.State = durable.StatePending
+		op.NotBefore = now
+		op.DeadlineReleases = 0
+		s.db.avoided[op] = memAvoid{owners: slices.Clone(a.Owners), until: now.Add(a.For)}
 	})
 }
 

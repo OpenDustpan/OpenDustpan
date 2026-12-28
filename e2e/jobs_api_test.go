@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -161,6 +162,17 @@ func createJobsWorkspace(t *testing.T, env *e2e.Env) {
 
 func checkJobDenial(ctx context.Context, t *testing.T, env *e2e.Env, reasonPrefix string) {
 	t.Helper()
+
+	checkDenialOf(ctx, t, env, identity.ActionUnitRunPlan, reasonPrefix)
+}
+
+// checkDenialOf checks that the audit log of the namespace holds a denied entry of
+// the action whose reason starts with reasonPrefix.
+func checkDenialOf(
+	ctx context.Context, t *testing.T, env *e2e.Env, action identity.Action, reasonPrefix string,
+) {
+	t.Helper()
+
 	entries, auditErr := fetchAuditEntries(ctx, env, e2e.Namespace)
 	if auditErr != nil {
 		t.Fatalf("audit entries: %v", auditErr)
@@ -168,13 +180,13 @@ func checkJobDenial(ctx context.Context, t *testing.T, env *e2e.Env, reasonPrefi
 
 	for i := range entries {
 		e := &entries[i]
-		if e.Action == string(identity.ActionUnitRunPlan) && e.Outcome == string(audit.OutcomeDenied) &&
+		if e.Action == string(action) && e.Outcome == string(audit.OutcomeDenied) &&
 			strings.HasPrefix(e.Reason, reasonPrefix) {
 			return
 		}
 	}
 
-	t.Fatalf("no denied unit:run-plan entry with the reason %q among %d entries", reasonPrefix, len(entries))
+	t.Fatalf("no denied %s entry with the reason %q among %d entries", action, reasonPrefix, len(entries))
 }
 
 // TestJobsAPIWithoutPool needs its own denial window so that the gate
@@ -265,7 +277,7 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 	} {
 		env.APIStepA(ctx, t, e2e.APIStepSpec{
 			UserAgent: jobsAgent, Name: step.name, Method: step.method, Path: step.path, Body: step.body,
-			Want: http.StatusConflict, Scheme: "token", Check: codeCheck("job.damaged"),
+			Want: http.StatusConflict, Scheme: "token", Check: checkDamagedRefusal,
 		})
 	}
 
@@ -277,8 +289,49 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "cancel a damaged job", Method: http.MethodPost,
 		Path: jobPath(e2e.Namespace, started.ID) + "/cancel", Body: `{"reason":"damaged"}`,
-		Want: http.StatusOK, Scheme: "token", Check: nil,
+		Want: http.StatusOK, Scheme: "token", Check: checkDamagedCanceled,
 	})
+}
+
+// checkDamagedRefusal checks the 409 for a damaged job: it names the workspace
+// of the inventory and the state of the row, and not the name in the body.
+func checkDamagedRefusal(body string) error {
+	if err := codeCheck("job.damaged")(body); err != nil {
+		return err
+	}
+
+	var got struct {
+		ErrorArgs damagedRow `json:"errorArgs"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		return fmt.Errorf("decode the refusal of a damaged job: %w", err)
+	}
+
+	if got.ErrorArgs.Unit.Name != jobsUnit || got.ErrorArgs.State == "" || strings.Contains(body, e2e.DamagedUnitName) {
+		return fmt.Errorf("%w: the refusal %s, want the unit %s and a state", errJobDoc, body, jobsUnit)
+	}
+
+	return nil
+}
+
+// checkDamagedCanceled checks the answer of the cancel of a damaged job: it does not
+// say canceled, because the server cannot tell if a change began.
+func checkDamagedCanceled(body string) error {
+	var got struct {
+		State  string `json:"state"`
+		Reason string `json:"reason"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		return fmt.Errorf("decode the canceled job: %w", err)
+	}
+
+	if got.State != string(job.StateFailed) || got.Reason != job.ReasonDamagedCancel {
+		return fmt.Errorf("%w: the canceled job = %+v, want failed with the reason", errJobDoc, got)
+	}
+
+	return nil
 }
 
 // damagedPage is the part of a job list that checkDamagedListed reads.
@@ -297,6 +350,7 @@ type damagedRows struct {
 type damagedRow struct {
 	ID     string     `json:"id"`
 	Reason string     `json:"reason"`
+	State  string     `json:"state"`
 	Unit   jobDocUnit `json:"unit"`
 }
 
@@ -328,7 +382,7 @@ func checkDamagedListed(body, id string) error {
 func approvalsRoute(id string) string { return jobPath(e2e.Namespace, id) + "/approvals" }
 
 // approvalsRefuseWhatDoesNotWait proves the approvals route of the server for
-// the cases that this API can make today: the API starts plan jobs only, and a
+// a job that does not wait: a
 // plan job waits for no approval. So a verdict on the started job answers 409,
 // and a verdict that is not valid, or for a job that does not exist, or with a
 // key that the route does not take, is refused before it writes anything. The
@@ -675,7 +729,7 @@ func checkNoUnits(body string) error {
 // theUnitShowsTheQueuedJob reads the unit list while the job of the locked
 // workspace waits. The workspace shows queued next to locked, with a since
 // time, and the state filter finds it by queued. No job of the namespace waits
-// for an approval: the jobs API starts plan jobs only, and a plan phase has no
+// for an approval: the jobs of the scenario are plan jobs, and a plan phase has no
 // approval gate. So the filter by awaiting-approval answers no unit.
 func theUnitShowsTheQueuedJob(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
@@ -719,7 +773,9 @@ func refusesBadStarts(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}{
 		{"a start with an invalid pool name", startBody("a b", "plan"), http.StatusBadRequest, "job.invalid"},
 		{"a start in a pool that does not exist", startBody("nowhere", "plan"), http.StatusConflict, "runner.pool-required"},
-		{"a start of an apply", startBody(jobsPool, "apply"), http.StatusUnprocessableEntity, "job.unsupported"},
+		{"a start of an apply", startBody(jobsPool, "apply"), http.StatusUnprocessableEntity, "job.no-source"},
+		{"a start of a destroy", startBody(jobsPool, "destroy"), http.StatusUnprocessableEntity, "job.no-source"},
+		{"a start of a refresh", startBody(jobsPool, "refresh"), http.StatusUnprocessableEntity, "job.unsupported"},
 		{
 			"a start with an operation that does not exist", startBody(jobsPool, "reboot"), http.StatusBadRequest,
 			"job.invalid",
@@ -735,6 +791,12 @@ func refusesBadStarts(ctx context.Context, t *testing.T, env *e2e.Env) {
 			UserAgent: jobsAgent, Name: step.name, Method: http.MethodPost, Path: jobsRoute,
 			Body: step.body, Want: step.want, Scheme: "token", Check: withCode(step.code),
 		})
+	}
+
+	// Each refused start has a denied entry that names both missing parts.
+	for _, action := range []identity.Action{identity.ActionUnitRunApply, identity.ActionUnitRunDestroy} {
+		checkDenialOf(ctx, t, env, action, "the server cannot give the code of the job to a runner; "+
+			"the server cannot check the claim on the resources of the job")
 	}
 
 	// No runner runs the Pulumi CLI yet, so a plan of a live stack is refused

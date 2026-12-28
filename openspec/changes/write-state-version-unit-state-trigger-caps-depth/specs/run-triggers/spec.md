@@ -56,9 +56,29 @@ When a trigger save makes a follows cycle, the server SHALL refuse the save with
 - **WHEN** the only closing edge belongs to a disabled trigger
 - **THEN** the save succeeds
 
+### Requirement: Job origin depth
+
+The dispatcher SHALL record the verified parent depth plus one in each automatic follows job origin. A verified missing origin counts as zero. The dispatcher SHALL refuse a proposed job depth above 10 independently of the stored graph.
+
+#### Scenario: First automatic start
+- **WHEN** an authorized start has a verified root without an origin and a safe graph
+- **THEN** the plan job records depth 1
+
+#### Scenario: Last allowed start
+- **WHEN** the parent depth is 9 and the longest stored path including the new edge has length 10 with no cycle
+- **THEN** an otherwise valid start records depth 10
+
+#### Scenario: Shortened graph
+- **WHEN** the parent depth is 10 and only one enabled edge remains
+- **THEN** the dispatcher refuses depth 11 before starting a job
+
+#### Scenario: Untrusted parent
+- **WHEN** the expected parent cannot be read, has invalid depth or belongs to a different source or namespace
+- **THEN** the dispatcher refuses the start without recording success
+
 ### Requirement: Deep chain stops
 
-Before the dispatcher starts the followers of a source, it SHALL walk the chain of enabled follows triggers above the source in the stored rows. The depth of a follower is the number of follows triggers on the longest path that ends at it. The walk SHALL go level by level and visit each unit at most once in a level, so many triggers on each unit do not multiply its cost. A unit in level 11 means a cycle or a depth above 10. The server SHALL refuse the start of a follower when the path to it has a cycle or its depth is above 10. A save cannot store such a cycle, but a row of another version or of a restored backup can.
+Before an automatic start, the dispatcher SHALL refuse a cycle or a longest enabled follows path above 10 edges in the stored graph, including the proposed edge. It SHALL walk predecessors level by level and visit each unit at most once per level. Reaching level 11 proves the bound was exceeded but does not by itself prove a cycle.
 
 #### Scenario: Depth above 10
 - **WHEN** the depth of a follower is 11
@@ -77,12 +97,16 @@ Before the dispatcher starts the followers of a source, it SHALL walk the chain 
 - **THEN** the dispatcher starts nothing
 
 #### Scenario: Manual fire
-- **WHEN** a person fires a trigger by hand inside such a chain
-- **THEN** the start goes on, because one person starts one plan
+- **WHEN** an authorized person fires a trigger by hand inside such a chain
+- **THEN** one plan starts at depth zero with the caller and trigger ID, without walking the chain
 
 ### Requirement: Depth refusal fail-closed
 
-If the audit write for a refused trigger start fails, then the server SHALL keep the start refused.
+For each automatic attempt refused by one or both depth checks, the dispatcher SHALL write exactly one target-scoped denial audit entry and one log line. The refusal SHALL name a proven loop in order or give the depth and limit for an exceeded bound. Only authorized readers may see path identities. The dispatcher SHALL keep the start refused if the audit write fails.
+
+#### Scenario: Both checks refuse
+- **WHEN** the proposed job depth exceeds 10 and the stored graph contains a proven loop
+- **THEN** one refusal names the loop for authorized readers, with one audit entry, one log line and no job
 
 #### Scenario: Audit write fails
 - **WHEN** the audit write for a refused start fails

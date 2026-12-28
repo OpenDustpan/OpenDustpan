@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -32,7 +33,7 @@ var errStoreDown = errors.New("store down")
 func TestStripRemovesForgedHeadersOfAnUntrustedPeer(t *testing.T) {
 	t.Parallel()
 
-	m := newMethod(t, plainConfig(&atomic.Bool{}, groupsHeader))
+	rules := []headerauth.Rule{{ProviderID: providerID, Header: "X-Auth-Token", TrustedProxies: proxies()}}
 
 	tests := []struct {
 		header     http.Header
@@ -41,32 +42,32 @@ func TestStripRemovesForgedHeadersOfAnUntrustedPeer(t *testing.T) {
 		refused    bool
 	}{
 		{
-			name: "forged user from an untrusted peer", remoteAddr: "192.0.2.7:4000", refused: true,
-			header: http.Header{"X-Auth-User": {"admin"}, "X-Forwarded-For": {"10.0.0.5"}},
+			name: "a forged token from an untrusted peer", remoteAddr: "192.0.2.7:4000", refused: true,
+			header: http.Header{"X-Auth-Token": {"a.b.c"}, "X-Forwarded-For": {"10.0.0.5"}},
 		},
 		{
-			name: "forged groups and secret", remoteAddr: "192.0.2.7:4000", refused: true,
-			header: http.Header{"X-Auth-Groups": {"admins"}, "X-Proxy-Secret": {"guess"}},
+			name: "two values", remoteAddr: "192.0.2.7:4000", refused: true,
+			header: http.Header{"X-Auth-Token": {"a.b.c", "d.e.f"}},
 		},
 		{
 			name: "a name that is not canonical", remoteAddr: "192.0.2.7:4000", refused: true,
-			header: http.Header{"x-auth-user": {"admin"}, "X-AUTH-GROUPS": {"admins"}},
+			header: http.Header{"x-auth-token": {"a.b.c"}, "X-AUTH-TOKEN": {"a.b.c"}},
 		},
 		{
 			name: "an underscore for a hyphen", remoteAddr: "192.0.2.7:4000", refused: true,
-			header: http.Header{"X_Auth_User": {"admin"}, "x_proxy-secret": {"guess"}},
+			header: http.Header{"X_Auth_Token": {"a.b.c"}, "x_auth-token": {"a.b.c"}},
 		},
 		{
 			name: "a peer in the client address proxies only", remoteAddr: "10.1.0.9:4000", refused: true,
-			header: http.Header{"X-Auth-User": {"admin"}},
+			header: http.Header{"X-Auth-Token": {"admin"}},
 		},
 		{
 			name: "an IPv4-mapped trusted peer keeps its headers", remoteAddr: "[::ffff:10.0.0.5]:4000",
-			refused: false, header: http.Header{"X-Auth-User": {"carol"}},
+			refused: false, header: http.Header{"X-Auth-Token": {"carol"}},
 		},
 		{
 			name: "a trusted peer keeps its headers", remoteAddr: "10.0.0.5:4000", refused: false,
-			header: http.Header{"X-Auth-User": {"carol"}, "X-Auth-Groups": {"ops"}},
+			header: http.Header{"X-Auth-Token": {"carol"}},
 		},
 		{
 			name: "no header of the method", remoteAddr: "192.0.2.7:4000", refused: false,
@@ -74,7 +75,7 @@ func TestStripRemovesForgedHeadersOfAnUntrustedPeer(t *testing.T) {
 		},
 		{
 			name: "a remote address with no address", remoteAddr: "pipe", refused: true,
-			header: http.Header{"X-Auth-User": {"admin"}},
+			header: http.Header{"X-Auth-Token": {"admin"}},
 		},
 	}
 
@@ -86,8 +87,9 @@ func TestStripRemovesForgedHeadersOfAnUntrustedPeer(t *testing.T) {
 			r.RemoteAddr = tc.remoteAddr
 			r.Header = tc.header.Clone()
 
-			if got := m.Strip(r, headerauth.PeerOf(r)); got != tc.refused {
-				t.Fatalf("Strip() = %v, want %v", got, tc.refused)
+			got := headerauth.Strip(r, headerauth.PeerOf(r), rules)
+			if (len(got) == 1 && got[0] == providerID) != tc.refused || len(got) > 1 {
+				t.Fatalf("Strip() = %v, want a removal: %v", got, tc.refused)
 			}
 
 			if tc.refused {
@@ -99,176 +101,49 @@ func TestStripRemovesForgedHeadersOfAnUntrustedPeer(t *testing.T) {
 	}
 }
 
+// TestStripSharesAHeaderBetweenProviders proves that Strip keeps a header from
+// the proxy of one provider when another provider reads the same header, and
+// names each provider when it removes the header.
+func TestStripSharesAHeaderBetweenProviders(t *testing.T) {
+	t.Parallel()
+
+	rules := []headerauth.Rule{
+		{
+			ProviderID:     "one",
+			Header:         "X-Auth-Token",
+			TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32")},
+		},
+		{ProviderID: "other", Header: "X-Other", TrustedProxies: proxies()},
+		{
+			ProviderID:     "two",
+			Header:         "x-auth-token",
+			TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.9.0.0/16")},
+		},
+	}
+
+	for peer, want := range map[string][]string{
+		"10.0.0.5": nil, "10.9.0.1": nil, "192.0.2.7": {"one", "two"},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+		r.Header.Set("X-Auth-Token", "a.b.c")
+		r.Header.Set("Accept", "*/*")
+
+		got := headerauth.Strip(r, netip.MustParseAddr(peer), rules)
+		if !slices.Equal(got, want) || (r.Header.Get("X-Auth-Token") == "") != (want != nil) ||
+			r.Header.Get("Accept") == "" {
+			t.Errorf("%s: Strip = %v with the headers %v left, want %v", peer, got, r.Header, want)
+		}
+	}
+}
+
 // checkStripped fails when a header of the method stays in got after a
 // refusal.
 func checkStripped(t *testing.T, got http.Header) {
 	t.Helper()
 
 	for name := range got {
-		switch http.CanonicalHeaderKey(strings.ReplaceAll(name, "_", "-")) {
-		case "X-Auth-User", groupsHeader, "X-Proxy-Secret":
+		if strings.EqualFold(strings.ReplaceAll(name, "_", "-"), "X-Auth-Token") {
 			t.Fatalf("the header %q stays after Strip", name)
-		default:
-		}
-	}
-}
-
-// The wiring of the HTTP adapter: it reads the facts of the request, runs
-// the sign-in, and removes the headers that no handler may read before the
-// next handler runs. The next handler reads no secret of the proxy, after
-// a sign-in and after each refusal.
-func TestTheSecretHeaderNeverReachesTheHandler(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		header     http.Header
-		name       string
-		remoteAddr string
-		wantErr    error
-		off        bool
-	}{
-		{
-			name: "a sign-in of the proxy", remoteAddr: "10.0.0.5:4000", wantErr: nil, off: false,
-			header: http.Header{
-				"X-Auth-User": {"carol"}, "X-Auth-Groups": {"ops,dev"}, "X-Proxy-Secret": {sharedSecret},
-			},
-		},
-		{
-			name: "a wrong secret", remoteAddr: "10.0.0.5:4000", wantErr: session.ErrUntrustedSource, off: false,
-			header: http.Header{"X-Auth-User": {"carol"}, "X-Proxy-Secret": {"not-the-secret"}},
-		},
-		{
-			name: "no secret", remoteAddr: "10.0.0.5:4000", wantErr: session.ErrUntrustedSource, off: false,
-			header: http.Header{"X-Auth-User": {"carol"}},
-		},
-		{
-			name: "an untrusted peer with a forged secret", remoteAddr: "192.0.2.7:4000",
-			wantErr: session.ErrUntrustedSource, off: false,
-			header: http.Header{"X-Auth-User": {"admin"}, "X-Proxy-Secret": {sharedSecret}},
-		},
-		{
-			name: "a disabled provider", remoteAddr: "10.0.0.5:4000",
-			wantErr: session.ErrProviderDisabled, off: true,
-			header: http.Header{"X-Auth-User": {"carol"}, "X-Proxy-Secret": {sharedSecret}},
-		},
-		{
-			name: "a secret in two spellings", remoteAddr: "10.0.0.5:4000", wantErr: nil, off: false,
-			header: http.Header{
-				"X-Auth-User": {"carol"}, "X-Auth-Groups": {"ops"},
-				"X-Proxy-Secret": {sharedSecret}, "x_proxy_secret": {sharedSecret},
-			},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			off := &atomic.Bool{}
-			off.Store(tc.off)
-			m := newMethod(t, plainConfig(off, groupsHeader))
-
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
-			r.RemoteAddr = tc.remoteAddr
-			r.Header = tc.header.Clone()
-
-			// The HTTP adapter reads the facts of the request and runs the
-			// sign-in.
-			if _, err := m.FromRequest(t.Context(), requestFacts(r, m)); !errors.Is(err, tc.wantErr) {
-				t.Fatalf("FromRequest() = %v, want %v", err, tc.wantErr)
-			}
-
-			// Then it removes the headers that no handler may read: each
-			// header of the method for an untrusted peer, and the secret
-			// header that the sign-in consumed.
-			m.Strip(r, headerauth.PeerOf(r))
-			m.Consume(r)
-
-			var seen http.Header
-
-			next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen = r.Header.Clone() })
-			next.ServeHTTP(httptest.NewRecorder(), r)
-
-			if seen == nil {
-				t.Fatal("the next handler did not run")
-			}
-
-			checkNoSecret(t, seen)
-
-			if tc.wantErr == nil && seen.Get("X-Auth-User") != "carol" {
-				t.Fatalf("the next handler reads the user header %q, want %q", seen.Get("X-Auth-User"), "carol")
-			}
-		})
-	}
-}
-
-// Consume removes only the secret header of the plain mode. The jwt mode
-// has no secret header: Consume reports false and removes nothing.
-func TestConsumeRemovesOnlyTheSecretHeader(t *testing.T) {
-	t.Parallel()
-
-	jwtCfg := headerauth.Config{
-		HTTPClient: http.DefaultClient, Now: fixedNow, ProviderID: providerID, Mode: headerauth.ModeJWT,
-		TrustedProxies: proxies(), Enabled: nil, UserHeader: "X-Auth-Token", GroupsHeader: "", SecretHeader: "",
-		Secret: session.NewPassword(""), KeyTimeout: 0,
-		JWT: headerauth.JWTConfig{
-			Preset: headerauth.PresetCustom, Issuer: customIss, Audience: audience,
-			KeyURL: "https://issuer.example.com/jwks", Region: "", SignerARN: "", ClientID: "", GroupsClaim: "",
-		},
-	}
-
-	tests := []struct {
-		cfg         headerauth.Config
-		header      http.Header
-		want        http.Header
-		name        string
-		wantRemoved bool
-	}{
-		{
-			name: "the plain mode", cfg: plainConfig(&atomic.Bool{}, groupsHeader), wantRemoved: true,
-			header: http.Header{"X-Auth-User": {"carol"}, "X-Proxy-Secret": {sharedSecret}},
-			want:   http.Header{"X-Auth-User": {"carol"}},
-		},
-		{
-			name: "the jwt mode", cfg: jwtCfg, wantRemoved: false,
-			header: http.Header{"X-Auth-Token": {"a.b.c"}, "X-Proxy-Secret": {sharedSecret}},
-			want:   http.Header{"X-Auth-Token": {"a.b.c"}, "X-Proxy-Secret": {sharedSecret}},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			m := newMethod(t, tc.cfg)
-
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
-			r.Header = tc.header.Clone()
-
-			if got := m.Consume(r); got != tc.wantRemoved {
-				t.Fatalf("Consume() = %v, want %v", got, tc.wantRemoved)
-			}
-
-			if len(r.Header) != len(tc.want) {
-				t.Fatalf("Consume left the headers %v, want %v", r.Header, tc.want)
-			}
-
-			for name, values := range tc.want {
-				if !slices.Equal(r.Header[name], values) {
-					t.Fatalf("Consume left %s = %v, want %v", name, r.Header[name], values)
-				}
-			}
-		})
-	}
-}
-
-// checkNoSecret fails when a spelling of the secret header stays in got.
-func checkNoSecret(t *testing.T, got http.Header) {
-	t.Helper()
-
-	for name := range got {
-		if strings.EqualFold(strings.ReplaceAll(name, "_", "-"), "X-Proxy-Secret") {
-			t.Fatalf("the next handler reads the secret header %q", name)
 		}
 	}
 }
@@ -291,16 +166,44 @@ func requestFacts(r *http.Request, m *headerauth.Method) session.RequestFacts {
 	}
 }
 
+// TestStripIgnoresANameOutsideASCII proves that a rule whose name folds to the
+// name of another header neither removes that header nor makes a peer trusted.
+func TestStripIgnoresANameOutsideASCII(t *testing.T) {
+	t.Parallel()
+
+	peer := netip.MustParseAddr("203.0.113.9")
+	everyone := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+
+	for _, name := range []string{"\u017fecret-Key", "Secret-\u212aey"} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+		r.Header.Set("Secret-Key", "s")
+
+		folded := headerauth.Rule{Header: name, ProviderID: "folded", TrustedProxies: nil}
+		none := headerauth.Strip(r, peer, []headerauth.Rule{folded})
+		if none != nil || r.Header.Get("Secret-Key") != "s" {
+			t.Errorf("%q: removed for %v, headers = %v, want no change", name, none, r.Header)
+		}
+
+		folded.TrustedProxies = everyone
+		sound := headerauth.Rule{Header: "Secret-Key", ProviderID: "sound", TrustedProxies: nil}
+
+		got := headerauth.Strip(r, peer, []headerauth.Rule{sound, folded})
+		if !slices.Equal(got, []string{"sound"}) || r.Header.Get("Secret-Key") != "" {
+			t.Errorf("%q: removed for %v, headers = %v, want the header of sound removed", name, got, r.Header)
+		}
+	}
+}
+
 // Layer 5, fail closed: an empty proxy list turns the provider off and
 // strips the headers of every peer.
 func TestAnEmptyProxyListTurnsTheProviderOff(t *testing.T) {
 	t.Parallel()
 
-	cfg := plainConfig(&atomic.Bool{}, "")
+	cfg := offlineConfig()
 	cfg.TrustedProxies = nil
 	m := newMethod(t, cfg)
 
-	f := facts(map[string][]string{"X-Auth-User": {"carol"}, "X-Proxy-Secret": {sharedSecret}})
+	f := facts(map[string][]string{"X-Auth-Token": {"a.b.c"}})
 
 	if _, err := m.FromRequest(t.Context(), f); !errors.Is(err, session.ErrProviderDisabled) {
 		t.Fatalf("FromRequest() = %v, want %v", err, session.ErrProviderDisabled)
@@ -308,9 +211,10 @@ func TestAnEmptyProxyListTurnsTheProviderOff(t *testing.T) {
 
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	r.RemoteAddr = "10.0.0.5:4000"
-	r.Header.Set("X-Auth-User", "carol")
+	r.Header.Set("X-Auth-Token", "a.b.c")
 
-	if !m.Strip(r, headerauth.PeerOf(r)) || r.Header.Get("X-Auth-User") != "" {
+	rules := []headerauth.Rule{{ProviderID: providerID, Header: "X-Auth-Token", TrustedProxies: nil}}
+	if len(headerauth.Strip(r, headerauth.PeerOf(r), rules)) != 1 || r.Header.Get("X-Auth-Token") != "" {
 		t.Fatal("Strip kept the user header with an empty proxy list")
 	}
 }
@@ -320,11 +224,11 @@ func TestAnEmptyProxyListTurnsTheProviderOff(t *testing.T) {
 func TestAnUnreadableProviderStateIsErrMethodUnavailable(t *testing.T) {
 	t.Parallel()
 
-	cfg := plainConfig(&atomic.Bool{}, "")
+	cfg := offlineConfig()
 	cfg.Enabled = func(_ context.Context) (bool, error) { return true, errStoreDown }
 	m := newMethod(t, cfg)
 
-	f := facts(map[string][]string{"X-Auth-User": {"carol"}, "X-Proxy-Secret": {sharedSecret}})
+	f := facts(map[string][]string{"X-Auth-Token": {"a.b.c"}})
 
 	if _, err := m.FromRequest(t.Context(), f); !errors.Is(err, session.ErrMethodUnavailable) {
 		t.Fatalf("FromRequest() = %v, want %v", err, session.ErrMethodUnavailable)
@@ -336,51 +240,29 @@ func TestAnUnreadableProviderStateIsErrMethodUnavailable(t *testing.T) {
 func TestNewRefusesAConfigurationThatIsNotValid(t *testing.T) {
 	t.Parallel()
 
-	base := func() headerauth.Config { return plainConfig(&atomic.Bool{}, groupsHeader) }
-	jwtBase := func() headerauth.Config {
-		return headerauth.Config{
-			HTTPClient: http.DefaultClient, Now: fixedNow, ProviderID: providerID, Mode: headerauth.ModeJWT,
-			TrustedProxies: proxies(), Enabled: nil, UserHeader: "", GroupsHeader: "", SecretHeader: "",
-			Secret: session.NewPassword(""), KeyTimeout: 0,
-			JWT: headerauth.JWTConfig{
-				Preset: headerauth.PresetCustom, Issuer: customIss, Audience: audience,
-				KeyURL: "https://issuer.example.com/jwks", Region: "", SignerARN: "", ClientID: "", GroupsClaim: "",
-			},
-		}
-	}
-
 	tests := map[string]headerauth.Config{}
-	add := func(name string, base func() headerauth.Config, edit func(c *headerauth.Config)) {
-		c := base()
+	add := func(name string, edit func(c *headerauth.Config)) {
+		c := offlineConfig()
 		edit(&c)
 		tests[name] = c
 	}
 
-	add("no provider ID", base, func(c *headerauth.Config) { c.ProviderID = "" })
-	add("the local provider ID", base, func(c *headerauth.Config) { c.ProviderID = session.LocalProviderID })
-	add("a reserved provider ID", base, func(c *headerauth.Config) { c.ProviderID = "housekeeping" })
-	add("a /0 proxy range", base, func(c *headerauth.Config) {
+	add("no provider ID", func(c *headerauth.Config) { c.ProviderID = "" })
+	add("the local provider ID", func(c *headerauth.Config) { c.ProviderID = session.LocalProviderID })
+	add("a reserved provider ID", func(c *headerauth.Config) { c.ProviderID = "housekeeping" })
+	add("a /0 proxy range", func(c *headerauth.Config) {
 		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	})
-	add("a proxy range with host bits", base, func(c *headerauth.Config) {
+	add("a proxy range with host bits", func(c *headerauth.Config) {
 		c.TrustedProxies = []netip.Prefix{netip.PrefixFrom(netip.MustParseAddr("10.0.0.5"), 24)}
 	})
-	add("an unknown mode", base, func(c *headerauth.Config) { c.Mode = "trust-me" })
-	add("a short secret", base, func(c *headerauth.Config) { c.Secret = session.NewPassword("short") })
-	add("a secret with a control character", base, func(c *headerauth.Config) {
-		c.Secret = session.NewPassword(sharedSecret + "\n")
-	})
-	add("no secret header", base, func(c *headerauth.Config) { c.SecretHeader = "" })
-	add("the secret in the user header", base, func(c *headerauth.Config) { c.SecretHeader = "x-auth-user" })
-	add("a header name with a colon", base, func(c *headerauth.Config) { c.UserHeader = "X-User:" })
-	add("JWT settings in the plain mode", base, func(c *headerauth.Config) { c.JWT.Issuer = customIss })
-	add("jwt with no client", jwtBase, func(c *headerauth.Config) { c.HTTPClient = nil })
-	add("jwt with a groups header", jwtBase, func(c *headerauth.Config) { c.GroupsHeader = "X-Groups" })
-	add("jwt with a shared secret", jwtBase, func(c *headerauth.Config) { c.SecretHeader = "X-Secret" })
-	add("jwt with no audience", jwtBase, func(c *headerauth.Config) { c.JWT.Audience = "" })
-	add("jwt with no issuer", jwtBase, func(c *headerauth.Config) { c.JWT.Issuer = "" })
-	add("an http key URL", jwtBase, func(c *headerauth.Config) { c.JWT.KeyURL = "http://issuer.example.com/jwks" })
-	add("a key URL with a user", jwtBase, func(c *headerauth.Config) {
+	add("an unknown mode", func(c *headerauth.Config) { c.Mode = "trust-me" })
+	add("a header name with a colon", func(c *headerauth.Config) { c.UserHeader = "X-User:" })
+	add("no client", func(c *headerauth.Config) { c.HTTPClient = nil })
+	add("no audience", func(c *headerauth.Config) { c.JWT.Audience = "" })
+	add("no issuer", func(c *headerauth.Config) { c.JWT.Issuer = "" })
+	add("an http key URL", func(c *headerauth.Config) { c.JWT.KeyURL = "http://issuer.example.com/jwks" })
+	add("a key URL with a user", func(c *headerauth.Config) {
 		// The URL is built at run time, so that the file holds no literal
 		// credential URL.
 		u := url.URL{Scheme: "https", User: url.UserPassword("user", "pass"), Host: "issuer.example.com", Path: "/jwks"}
@@ -388,26 +270,25 @@ func TestNewRefusesAConfigurationThatIsNotValid(t *testing.T) {
 	})
 	add(
 		"a key URL with a query",
-		jwtBase,
 		func(c *headerauth.Config) { c.JWT.KeyURL = "https://issuer.example.com/?a=1" },
 	)
-	add("an unknown preset", jwtBase, func(c *headerauth.Config) { c.JWT.Preset = "okta" })
-	add("ALB with no ARN", jwtBase, func(c *headerauth.Config) {
+	add("an unknown preset", func(c *headerauth.Config) { c.JWT.Preset = "okta" })
+	add("ALB with no ARN", func(c *headerauth.Config) {
 		c.JWT.Preset, c.JWT.Audience, c.JWT.KeyURL, c.JWT.Region = headerauth.PresetAWSALB, "", "", "us-east-1"
 	})
-	add("ALB with a region that is a path", jwtBase, func(c *headerauth.Config) {
+	add("ALB with a region that is a path", func(c *headerauth.Config) {
 		c.JWT.Preset, c.JWT.Audience, c.JWT.KeyURL = headerauth.PresetAWSALB, "", ""
 		c.JWT.Region, c.JWT.SignerARN = "evil.example.com/x", albARN
 	})
-	add("Google IAP with a client ID", jwtBase, func(c *headerauth.Config) {
+	add("Google IAP with a client ID", func(c *headerauth.Config) {
 		c.JWT.Preset, c.JWT.KeyURL, c.JWT.ClientID = headerauth.PresetGoogleIAP, "", "app-client"
 	})
-	add("a custom issuer with a client ID", jwtBase, func(c *headerauth.Config) { c.JWT.ClientID = "app-client" })
-	add("ALB with a client ID that has a control character", jwtBase, func(c *headerauth.Config) {
+	add("a custom issuer with a client ID", func(c *headerauth.Config) { c.JWT.ClientID = "app-client" })
+	add("ALB with a client ID that has a control character", func(c *headerauth.Config) {
 		c.JWT.Preset, c.JWT.Audience, c.JWT.KeyURL = headerauth.PresetAWSALB, "", ""
 		c.JWT.Region, c.JWT.SignerARN, c.JWT.ClientID = "us-east-1", albARN, "app\nclient"
 	})
-	add("a groups claim with a space", jwtBase, func(c *headerauth.Config) { c.JWT.GroupsClaim = "my groups" })
+	add("a groups claim with a space", func(c *headerauth.Config) { c.JWT.GroupsClaim = "my groups" })
 
 	for name, cfg := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -563,22 +444,6 @@ func TestTheIssuedAtClaimIsRequiredWhereTheIssuerSendsIt(t *testing.T) {
 	}
 }
 
-// Layer 3: a secret header longer than the limit is refused before the
-// compare.
-func TestASecretHeaderOverTheLimitIsErrUntrustedSource(t *testing.T) {
-	t.Parallel()
-
-	m := newMethod(t, plainConfig(&atomic.Bool{}, ""))
-
-	for _, v := range []string{strings.Repeat(sharedSecret, 1<<12), sharedSecret + "\x00"} {
-		f := facts(map[string][]string{"X-Auth-User": {"carol"}, "X-Proxy-Secret": {v}})
-
-		if _, err := m.FromRequest(t.Context(), f); !errors.Is(err, session.ErrUntrustedSource) {
-			t.Fatalf("FromRequest() = %v, want %v", err, session.ErrUntrustedSource)
-		}
-	}
-}
-
 // Layer 3: the key cache reads the key URL once while its keys are fresh,
 // and a token with an unknown key ID reads it again at most once in
 // KeyRetryAfter.
@@ -648,5 +513,91 @@ func alice() sessiontest.TestPerson {
 	return sessiontest.TestPerson{
 		AuthTime: time.Time{}, Subject: "alice", UserName: "alice", Name: "Alice", Email: "alice@example.com",
 		Groups: nil, GroupsPresent: false, Disabled: false,
+	}
+}
+
+// Layer 1, the boundary of the configuration: the only mode is jwt. New
+// refuses the mode plain, in which a header with no signature names a person.
+func TestNewRefusesThePlainMode(t *testing.T) {
+	t.Parallel()
+
+	cfg := offlineConfig()
+	cfg.Mode = "plain"
+
+	if _, err := headerauth.New(cfg); !errors.Is(err, headerauth.ErrConfig) {
+		t.Fatalf("New() with the mode plain = %v, want %v", err, headerauth.ErrConfig)
+	}
+}
+
+// signedFacts returns a method whose proxy list is list, and the facts of a
+// request that carries a valid token of the issuer of the method.
+func signedFacts(t *testing.T, list ...netip.Prefix) (*headerauth.Method, session.RequestFacts) {
+	t.Helper()
+
+	good := newSigner(t, es256)
+
+	set, err := json.Marshal(map[string]any{"keys": []any{jwkOf(t, good.public, keyID, es256)}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	setup := jwtSetup{preset: headerauth.PresetCustom, alg: es256, claim: ""}
+	ks := newKeyServer(t, map[string][]byte{"/jwks": set})
+	cfg := jwtConfig(setup, ks, &atomic.Bool{})
+	cfg.HTTPClient, cfg.TrustedProxies = ks.client(t, loopback()), list
+
+	shape := jwtShapes(setup)
+	raw := encodeToken(t, good, shape.header(), shape.claims(alice()), base64.RawURLEncoding)
+
+	return newMethod(t, cfg), facts(map[string][]string{shape.user: {raw}})
+}
+
+// Layer 1, the peer: a range matches each address inside it, and no address
+// outside it.
+func TestAPeerInsideAnIPv6RangeIsTrusted(t *testing.T) {
+	t.Parallel()
+
+	m, f := signedFacts(t, netip.MustParsePrefix("2001:db8::/32"))
+
+	for peer, want := range map[string]error{
+		"2001:db8::1":           nil,
+		"2001:db8:ffff:1::9":    nil,
+		"2001:db9::1":           session.ErrUntrustedSource,
+		"2001:db7:ffff:ffff::1": session.ErrUntrustedSource,
+		"::1":                   session.ErrUntrustedSource,
+		"10.0.0.5":              session.ErrUntrustedSource,
+	} {
+		f.Peer = netip.MustParseAddr(peer)
+
+		if _, err := m.FromRequest(t.Context(), f); !errors.Is(err, want) {
+			t.Errorf("FromRequest() of the peer %s = %v, want %v", peer, err, want)
+		}
+	}
+}
+
+// Layer 1, the peer: a valid token from a peer outside the list is refused,
+// also when X-Forwarded-For names a listed address.
+func TestAForwardedForHeaderDoesNotMakeAPeerTrusted(t *testing.T) {
+	t.Parallel()
+
+	m, valid := signedFacts(t, proxies()...)
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+	r.RemoteAddr = "192.0.2.7:4000"
+	r.Header = http.Header{"X-Forwarded-For": {proxyPeer().String()}, "Forwarded": {"for=" + proxyPeer().String()}}
+
+	maps.Copy(r.Header, valid.Headers)
+
+	f := requestFacts(r, m)
+	f.Client = proxyPeer()
+
+	if _, err := m.FromRequest(t.Context(), f); !errors.Is(err, session.ErrUntrustedSource) {
+		t.Fatalf("FromRequest() = %v, want %v", err, session.ErrUntrustedSource)
+	}
+
+	f.Peer = proxyPeer()
+
+	if _, err := m.FromRequest(t.Context(), f); err != nil {
+		t.Fatalf("FromRequest() of the listed peer = %v, want no error", err)
 	}
 }

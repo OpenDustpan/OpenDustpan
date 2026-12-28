@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -87,7 +88,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 		return
 	}
 
-	allow, err := h.rules().Allowance(ctx, c.principal, ws, obj)
+	allow, err := h.allowance(ctx, c, ws, obj)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -114,6 +115,22 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// allowance returns the overrides that the caller may use on ws. When the store
+// does not answer the check of an override action, it writes the audit entry of
+// the outage and returns the error.
+func (h *Handler) allowance(
+	ctx context.Context, c call, ws workspace.Workspace, obj identity.Object,
+) (namespace.Overrides, error) {
+	allow, err := h.rules().Allowance(ctx, c.principal, ws, obj)
+	if err != nil {
+		h.rules().RecordOverrideRefusal(ctx, c.request, c.principal, obj, err)
+
+		return namespace.Overrides{}, err
+	}
+
+	return allow, nil
 }
 
 // refuseLate answers 503 for a body that arrived too slowly, or that found no memory
@@ -153,7 +170,7 @@ func (h *Handler) refuseWrite(
 	r, obj := c.request, target.obj
 
 	h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
-	h.recordLockBindingRefusal(r, c, obj, err)
+	h.recordWriteRefusal(r, c, obj, err)
 	h.writeStateRefusal(ctx, w, c, err)
 }
 
@@ -310,7 +327,8 @@ func readInTime(r *http.Request, b stateRead) ([]byte, error) {
 // lock ID that is empty, that names no lock, or that names the lock of
 // another holder meets the gates here all the same.
 func holdsNamedLock(ws workspace.Workspace, lockID, holder string) bool {
-	return lockID != "" && ws.Lock.Locked() && ws.Lock.ID == lockID && ws.Lock.Holder == holder
+	return lockID != "" && ws.Lock.Locked() && !ws.Lock.SetByRestore() && ws.Lock.ID == lockID &&
+		ws.Lock.Holder == holder
 }
 
 // lockTakenByOtherToken reports whether the subject of p holds the lock of
@@ -324,6 +342,12 @@ func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
 	if !l.Locked() || l.Holder != p.Subject {
 		return false
+	}
+
+	// Defense in depth: no credential has the subject of this lock, and the
+	// workspace service refuses it too. This check does not rely on them.
+	if l.SetByRestore() {
+		return true
 	}
 
 	// A lock that is not bound is the lock of a person. A job writes only under the
@@ -364,6 +388,13 @@ func (h *Handler) refuseLockOfOtherToken(
 	return true
 }
 
+// recordWriteRefusal writes the denied unit:write entry of a write that the
+// workspace service refused because of the binding of the lock or a live claim.
+func (h *Handler) recordWriteRefusal(r *http.Request, c call, obj identity.Object, err error) {
+	h.recordLockBindingRefusal(r, c, obj, err)
+	h.recordClaimRefusal(r, c, obj, err)
+}
+
 // recordLockBindingRefusal writes the denied unit:write entry of a write that
 // the workspace service refused because another token or job took the lock, or
 // because the job of the write may not write state. Each other error writes
@@ -379,6 +410,27 @@ func (h *Handler) recordLockBindingRefusal(r *http.Request, c call, obj identity
 			ReasonWithin: nil, Window: 0,
 		})
 	}
+}
+
+// recordClaimRefusal writes the denied unit:write entry of a write that a live
+// claim of a runner job refuses, or whose base is superseded. Each other error
+// writes nothing here. The entry names no claim: the answer does.
+func (h *Handler) recordClaimRefusal(r *http.Request, c call, obj identity.Object, err error) {
+	var reason string
+
+	switch {
+	case errors.Is(err, workspace.ErrWholeUnitLocked):
+		reason = "an apply holds the workspace"
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		reason = "another version became current after the base of the claim"
+	default:
+		return
+	}
+
+	h.guard.Record(r.Context(), r, c.principal, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: reason,
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // recordLockBindingDenied writes the denied unit:write entry of a state write
@@ -451,7 +503,8 @@ func (h *Handler) forceUnlockWorkspace(
 		return
 	}
 
-	// The guard writes the denied entry of a caller that may not force-unlock.
+	// The guard writes the audit entry of a refusal and of an outage. A denial
+	// answers 403, an outage 503 and any other error 500.
 	if err = h.guard.Authorize(ctx, r, c.principal, identity.ActionUnitWriteForced, obj); err != nil {
 		h.writeError(ctx, w, fmt.Errorf("force-unlock needs %s: %w", identity.ActionUnitWriteForced, err))
 
@@ -480,7 +533,7 @@ func (h *Handler) releaseForced(w http.ResponseWriter, r *http.Request, c call, 
 	ctx := r.Context()
 	obj, ws, expect := target.obj, target.ws, target.expect
 
-	allow, err := h.rules().Allowance(ctx, c.principal, ws, obj)
+	allow, err := h.allowance(ctx, c, ws, obj)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
