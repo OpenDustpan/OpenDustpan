@@ -1124,6 +1124,7 @@ func checkLockID(w Workspace, expect Lock) error {
 }
 
 // ForceUnlock releases the lock whoever holds it, as `tofu force-unlock` does.
+// A job cannot force a release, even of its own lock.
 // A workspace with a state gets a fence version with it: a new lineage, the
 // next serial and by as the principal that forced the unlock (ADR 44, decision
 // 1). A workspace without a state only releases its lock. by is the subject of
@@ -1183,6 +1184,17 @@ func (s *Service) ForceUnlockLock(
 		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", id, err)
 	}
 
+	// Defense in depth: the rule of job tokens gives no job the forced action. This
+	// check does not rely on that rule, on the state guard or on the phase of the
+	// job. It comes first, so a repeat on a free workspace is refused too.
+	if JobFrom(ctx) != "" {
+		return Workspace{}, false, fmt.Errorf(
+			"force-unlock %s: %w: no job forces the release of a lock",
+			id,
+			ErrJobWrite,
+		)
+	}
+
 	w, err := s.GetByID(ctx, id)
 	if err != nil {
 		return Workspace{}, false, err
@@ -1192,13 +1204,8 @@ func (s *Service) ForceUnlockLock(
 		return s.repeatedForceUnlock(ctx, w, expect, by)
 	}
 
-	if lockErr := checkForceUnlock(ctx, w, expect); lockErr != nil {
+	if lockErr := checkLockID(w, expect); lockErr != nil {
 		return Workspace{}, false, lockErr
-	}
-
-	// A force-unlock can write a state version, so a job meets the job model.
-	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
-		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", w.Ref, jobErr)
 	}
 
 	cur, err := s.states.CurrentStateVersion(ctx, id)
@@ -1231,26 +1238,6 @@ func (s *Service) ForceUnlockLock(
 	}
 
 	return released, false, err
-}
-
-// checkForceUnlock refuses a force-unlock of w that names another lock than
-// expect, and a force-unlock by a job of the lock of a restore.
-func checkForceUnlock(ctx context.Context, w Workspace, expect Lock) error {
-	if err := checkLockID(w, expect); err != nil {
-		return err
-	}
-
-	// Defense in depth: the restore ended the token of the job, and the lock
-	// stores no job. This check stays so that no job ends the lock of a restore,
-	// also with the action for a force-unlock: a person examines the resources
-	// first. It does not rely on the token, the action or the stored job.
-	if w.Lock.SetByRestore() && JobFrom(ctx) != "" {
-		return &LockRefusedError{
-			Lock: w.Lock, Err: fmt.Errorf("%w: a job does not end the lock of a restore", ErrLockedByOther),
-		}
-	}
-
-	return nil
 }
 
 // forceUnlockEntry returns the audit entry of a force-unlock of w by the
