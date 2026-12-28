@@ -3,15 +3,17 @@ package runnerapi
 import (
 	"context"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/logtext"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -37,59 +39,159 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	h.logFailure(ctx, status, err)
 
 	h.logFenced(ctx, err)
-	h.logRefused(ctx, err, status, body.Code, body.Message)
+
+	wait := gitWait(err)
 
 	switch {
+	case body.Code == protocol.ErrorSourceNotReady:
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 	case errors.Is(err, errRequestRate):
 		w.Header().Set("Retry-After", "1")
+	case wait > 0:
+		w.Header().Set("Retry-After", strconv.FormatInt(wholeSeconds(wait), 10))
 	case status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests:
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 	default:
 	}
 
-	h.writeJSON(ctx, w, status, body)
+	reason := ""
+	if lateResult(err) {
+		reason = lateReason(err)
+	}
+
+	h.writeRefusal(ctx, w, refusedRequest{err: err, status: status, body: body, reason: reason})
+}
+
+// writeRefusal logs a refusal and answers it. It is the one place that answers a
+// status of 400 or more, and a gate test checks that, so no refusal comes without
+// its log line.
+func (h *Handler) writeRefusal(ctx context.Context, w http.ResponseWriter, refused refusedRequest) {
+	h.logRefused(ctx, refused)
+	h.writeJSON(ctx, w, refused.status, refused.body)
+}
+
+// gitWaitMessage is the answer to a request for the credentials of a step
+// while the Git host takes no more calls.
+const gitWaitMessage = "the server must wait before it can ask the Git host for a token"
+
+// gitWait returns the wait of a failed git credential, or 0 when err is none or
+// the Git host gave no time.
+func gitWait(err error) time.Duration {
+	if failure, ok := errors.AsType[*gitFailureError](err); ok {
+		return failure.wait
+	}
+
+	return 0
+}
+
+// wholeSeconds returns d in seconds, rounded up, so that a caller that waits
+// for the answer never comes back early.
+func wholeSeconds(d time.Duration) int64 {
+	return int64((d + time.Second - 1) / time.Second)
 }
 
 // logFenced logs a fenced write with its wrap context, which the answer never
 // holds.
 func (h *Handler) logFenced(ctx context.Context, err error) {
 	if errors.Is(err, namespace.ErrFenced) {
-		h.logger.WarnContext(ctx, "write fenced", slog.String("error", err.Error()))
+		h.logger.WarnContext(ctx, "write fenced",
+			withRequestID(ctx, slog.String("error", refusalText(err)))...)
 	}
 }
 
-// logRefused logs a refusal whose answer does not hold its error text. A fence
-// has its own line, and an unknown error holds no text for the log: its answer
-// is "internal error" and logFailure records the status. A refusal that any
-// anonymous caller can cause logs at Debug without the text of its error, so
-// that a flood of forged requests does not fill the log and no wrapped secret
-// reaches it. Other refusals log the text at Warn.
-func (h *Handler) logRefused(ctx context.Context, err error, status int, code, sent string) {
-	if sent == err.Error() || sent == internalMessage || errors.Is(err, namespace.ErrFenced) {
-		return
-	}
-
-	if refusedLevel(err) == slog.LevelDebug {
-		// Defense in depth: a caller without credentials causes this line, and the
-		// wrap of its error can hold a session or proof detail. The line names the
-		// status and the code only, and this check stays so that a new caller
-		// cannot add the text of err.
-		h.logger.DebugContext(ctx, "runner request refused",
-			slog.Int("status", status), slog.String("code", code))
-
-		return
-	}
-
-	h.logger.WarnContext(ctx, "runner request refused",
-		slog.Int("status", status), slog.String("code", code), slog.String("error", err.Error()))
+// refusedRequest is one refusal: the error, and the status and the body of its
+// answer. reason is a fixed audit reason of the code, or "": it is never input data.
+type refusedRequest struct {
+	err    error
+	status int
+	body   protocol.Error
+	reason string
 }
 
-// refusedLevel returns the log level of a refusal. Debug is for the errors
-// that a caller without credentials can cause: no sign-in, a proof that does
-// not verify, an unknown runner. All other refusals are Warn.
-func refusedLevel(err error) slog.Level {
+// logRefused writes one line for each refusal, with the request ID that the
+// answer has in its header, so that an operator finds the line of an answer. A
+// fence has its own line, and logFailure writes the line of an answer of 500
+// or more: such a refusal gets a second line only when its error has a text
+// that the answer does not hold.
+//
+// A refusal before the server verified the caller logs at Debug without the text
+// of its error, so that a flood of forged requests does not fill the log and no
+// wrapped secret reaches it. Other refusals log at Warn, with the text when the
+// answer does not hold it. The message of an answer can name a value of the
+// request, so the line of a text that the answer holds has the code only.
+func (h *Handler) logRefused(ctx context.Context, refused refusedRequest) {
+	if errors.Is(refused.err, namespace.ErrFenced) {
+		return
+	}
+
+	hasText := refused.body.Message != refused.err.Error() && refused.body.Message != internalMessage
+	if refused.status >= http.StatusInternalServerError && !hasText {
+		return
+	}
+
+	attrs := withRequestID(ctx, slog.Int("status", refused.status), slog.String("code", refused.body.Code))
+	if refused.reason != "" {
+		attrs = append(attrs, slog.String("reason", refused.reason))
+	}
+
+	// Defense in depth: a caller without credentials causes a Debug line, and the
+	// wrap of its error can hold a session or proof detail. The line names no
+	// text of the error, and this check stays so that a new caller cannot add the
+	// text of err.
+	if refusedLevel(ctx, refused.err) == slog.LevelDebug {
+		h.logger.DebugContext(ctx, "runner request refused", attrs...)
+
+		return
+	}
+
+	if hasText {
+		attrs = append(attrs, slog.String("error", refusalText(refused.err)))
+	}
+
+	h.logger.WarnContext(ctx, "runner request refused", attrs...)
+}
+
+// withRequestID returns attrs with the request ID of ctx, when the ID is safe
+// for a log line.
+func withRequestID(ctx context.Context, attrs ...any) []any {
+	if id, ok := faultlog.RequestID(ctx); ok {
+		attrs = append(attrs, slog.String("request_id", id))
+	}
+
+	return attrs
+}
+
+// quotedText matches from the first quote of a text to its last quote, or to
+// its end when it has one quote only.
+var quotedText = regexp.MustCompile(`(?s)".*"|".*`)
+
+// refusalText returns the text of err for a log line, without a value of the
+// request: an error names such a value in quotes, and the address of a claim
+// that overlaps is left out. The text has no hidden rune and a limited length.
+//
+// Defense in depth: decodeBody and clientRelease make errors that hold no value
+// of the request. This function does not rely on them, so that an error of
+// another layer that quotes its input puts no token into the log.
+func refusalText(err error) string {
+	if overlap, _ := errors.AsType[*workspace.OverlapError](err); overlap != nil {
+		return logtext.Clean(fmt.Sprintf("%s: blocked by %s", workspace.ErrClaimOverlap, overlap.Blocker))
+	}
+
+	return logtext.Clean(quotedText.ReplaceAllLiteralString(err.Error(), "[removed]"))
+}
+
+// refusedLevel returns the log level of a refusal. It is Debug until a proof or a
+// token of the request verified, whatever the error is, so that a new refusal cannot
+// let a caller without credentials fill the log. After that, it is Debug for a
+// failed sign-in or proof, for an object that does not exist, and for a source that is
+// not ready, because a launcher asks for it again until it is. It is Warn for the others.
+func refusedLevel(ctx context.Context, err error) slog.Level {
+	if !callerVerified(ctx) {
+		return slog.LevelDebug
+	}
+
 	if errors.Is(err, identity.ErrUnauthenticated) || errors.Is(err, runner.ErrBadProof) ||
-		errors.Is(err, runner.ErrNotFound) {
+		errors.Is(err, runner.ErrNotFound) || errors.Is(err, errSourceNotReady) {
 		return slog.LevelDebug
 	}
 
@@ -160,12 +262,26 @@ func classifyProtocol(err error) (int, protocol.Error) {
 	case errors.Is(err, runner.ErrTokenExpired):
 		return mk(http.StatusUnauthorized, protocol.ErrorTokenExpired, runner.ErrTokenExpired)
 	case errors.Is(err, runner.ErrVersionUnsupported):
-		return mk(http.StatusUpgradeRequired, protocol.ErrorVersionUnsupported, runner.ErrVersionUnsupported)
+		return versionUnsupported(err, mk)
 	case errors.Is(err, runner.ErrVersionAhead):
 		return mk(http.StatusUpgradeRequired, protocol.ErrorVersionAhead, runner.ErrVersionAhead)
 	default:
-		return classifyProxy(err, mk)
+		return classifySource(err, mk)
 	}
+}
+
+// versionUnsupported returns the answer to a sender that is too old, with the
+// range of releases that this server accepts.
+func versionUnsupported(
+	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
+) (int, protocol.Error) {
+	status, body := mk(http.StatusUpgradeRequired, protocol.ErrorVersionUnsupported, runner.ErrVersionUnsupported)
+
+	if refused, ok := errors.AsType[*runner.VersionUnsupportedError](err); ok {
+		body.Supported = refused.Supported()
+	}
+
+	return status, body
 }
 
 // classifyProxy maps the errors of the paths of the job proxy, and passes any
@@ -178,6 +294,8 @@ func classifyProxy(
 	case errors.Is(err, errWrongSessionKind), errors.Is(err, proxysessionsvc.ErrWrongSessionKind):
 		return mk(http.StatusForbidden, protocol.ErrorWrongSessionKind,
 			errWrongSessionKind, proxysessionsvc.ErrWrongSessionKind)
+	case errors.Is(err, runner.ErrIsolation):
+		return mk(http.StatusForbidden, protocol.ErrorIsolationRefused, runner.ErrIsolation)
 	case errors.Is(err, proxysessionsvc.ErrRulesNotRenderable):
 		return mk(http.StatusUnprocessableEntity, protocol.ErrorRulesNotRenderable,
 			proxysessionsvc.ErrRulesNotRenderable)
@@ -239,10 +357,13 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 	}{
 		{
 			http.StatusForbidden, protocol.ErrorForbidden,
-			[]error{errClaimJobMismatch, identity.ErrDenied},
+			[]error{errClaimJobMismatch, workspace.ErrClaimNoApply, identity.ErrDenied},
 		},
 		{http.StatusConflict, protocol.ErrorClaimClosureUnproven, []error{workspace.ErrClaimReplace}},
 		{http.StatusConflict, protocol.ErrorClaimEnded, []error{workspace.ErrClaimEnded}},
+		// The runner sends the registration again, and the server reads the
+		// newest plan.
+		{http.StatusServiceUnavailable, protocol.ErrorUnavailable, []error{workspace.ErrClaimPlanChanged}},
 		{http.StatusUnprocessableEntity, protocol.ErrorClaimEmptySet, []error{workspace.ErrClaimEmptySet}},
 		{http.StatusUnprocessableEntity, protocol.ErrorClaimBadBase, []error{workspace.ErrClaimBadBase}},
 		{http.StatusUnprocessableEntity, protocol.ErrorClaimLocked, []error{workspace.ErrClaimLocked}},
@@ -327,6 +448,14 @@ func classifyProtocolOther(
 		return status, body
 	}
 
+	// The Git host or the budget of its app named a time to wait. The answer
+	// holds a fixed text and the time only.
+	if gitWait(err) > 0 {
+		return http.StatusServiceUnavailable, protocol.Error{
+			Code: protocol.ErrorUnavailable, Message: gitWaitMessage, Supported: "",
+		}
+	}
+
 	return classifyProtocolRest(err, mk)
 }
 
@@ -338,7 +467,8 @@ func classifyProtocolRest(
 	switch {
 	case errors.Is(err, runner.ErrClaimLost), errors.Is(err, durable.ErrClaimLost), errors.Is(err, job.ErrClaimLost):
 		return mk(
-			http.StatusConflict, protocol.ErrorClaimLost, runner.ErrClaimLost, durable.ErrClaimLost, job.ErrClaimLost,
+			http.StatusConflict, protocol.ErrorClaimLost,
+			job.ErrRestored, errJobGone, runner.ErrClaimLost, durable.ErrClaimLost, job.ErrClaimLost,
 		)
 	case errors.Is(err, job.ErrCanceled), errors.Is(err, durable.ErrCanceled):
 		return mk(http.StatusConflict, protocol.ErrorCanceled, job.ErrCanceled, durable.ErrCanceled)
@@ -387,6 +517,11 @@ func classifyProtocolRest(
 	}
 }
 
+// errJobGone reports a claim whose job does not exist. A job stays while it
+// runs, so only a restore of a backup from before the job can remove it. It is
+// always wrapped together with runner.ErrClaimLost.
+var errJobGone = errors.New("a restore removed this job: stop the work and examine the resources of the unit")
+
 // errSweepNoFinish reports a finish request for a sweep session. A sweep has
 // no finish: the upload of its report ends it.
 var errSweepNoFinish = errors.New("a sweep has no finish")
@@ -407,19 +542,4 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		h.logger.WarnContext(ctx, "write response failed", slog.String("error", err.Error()))
 	}
-}
-
-// decodeBody decodes the JSON object in body into v, strictly. It refuses an
-// unknown member, a member name that differs from its json tag only in
-// letter case, a member that occurs two times (also when one name uses an
-// escape), invalid UTF-8 and data after the object. So a second member can
-// never change a value that the first member set, and a misspelled setting
-// never passes quietly. The error wraps errBadBody; the answer to the client
-// holds only the text of errBadBody, never the text of the body.
-func decodeBody(body []byte, v any) error {
-	if err := jsonv2.Unmarshal(body, v, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("%w: %w", errBadBody, err)
-	}
-
-	return nil
 }

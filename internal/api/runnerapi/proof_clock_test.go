@@ -101,7 +101,7 @@ func wantProofRefusal(t *testing.T, status int, body []byte, cause error) {
 func wantProofDenial(t *testing.T, log *testAudit, runnerID string, tc proofPath, reason string) {
 	t.Helper()
 
-	action, subject := "runner.proof.refused", runnerID
+	action, subject := "runner.request.refused", runnerID
 	if tc.name == sessionExchange {
 		action, subject = sessionRefusedAction, "unverified-launcher"
 	}

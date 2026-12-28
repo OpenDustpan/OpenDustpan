@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -12,7 +13,7 @@ import (
 
 // OutputRead describes one read of the outputs of a source unit by a job that
 // a trigger started. The handler of the read builds it from the job, and asks
-// OutputReadCheck.Allow at each read.
+// for the current grants at each read.
 type OutputRead struct {
 	// Namespace is the namespace of the job and of the trigger.
 	Namespace namespace.Name
@@ -38,15 +39,14 @@ var (
 	errOtherUnit     = errors.New("the trigger does not start the unit of the job")
 )
 
-// ErrReadGrant reports a read that the authorizer refused: the last saver, or
-// the caller of a manual fire, does not hold a read action on the source now.
+// ErrReadGrant reports a read that the authorizer refused: one of the
+// principals of the read does not hold a read action on the source now.
 // An error of the authorizer that is not identity.ErrDenied does not wrap it.
 var ErrReadGrant = errors.New("a grant for the read of the outputs is missing")
 
 // OutputReadCheck decides check 2 of the read of an output for a job that a
-// trigger started. The grants of the last saver of the trigger decide, as
-// they are now. The decision fails closed: a trigger that is gone, a
-// saver that is missing, deleted or disabled, and any error of a port deny.
+// trigger started. Manual fires check the saver and caller. Automatic
+// follows reads check only the bound service.
 type OutputReadCheck struct {
 	store      Store
 	resolver   SaverResolver
@@ -62,6 +62,44 @@ func NewOutputReadCheck(store Store, resolver SaverResolver, authorizer identity
 	}
 
 	return &OutputReadCheck{store: store, resolver: resolver, authorizer: authorizer}, nil
+}
+
+// CheckFollowsGrants checks only the current binding and read grants of
+// an automatic follows starter. It does not prove how the job started,
+// that its claim is live, or that a sharing rule allows the read.
+func (c *OutputReadCheck) CheckFollowsGrants(
+	ctx context.Context, in OutputRead, records runAsRecords, starterID, subject string,
+) error {
+	if !in.validFollowsRead() || !validStarter(records, starterID, subject) {
+		return denyRead(in, ErrRunAs)
+	}
+	t, err := c.store.Get(ctx, in.Namespace, in.Trigger)
+	if err != nil {
+		return denyRead(in, err)
+	}
+	source := graph.Unit{Namespace: in.Namespace, Tool: in.Source.Tool(), ID: in.Source.UnitID()}
+	if in.validateTrigger(&t) != nil || !t.Enabled || t.Kind != KindFollows || t.Source != source ||
+		t.RunAsID != starterID {
+		return denyRead(in, ErrRunAs)
+	}
+	return c.checkServiceRead(ctx, in, records, starterID, subject)
+}
+
+// Defense in depth: serviceActor and the comparison of the subject refuse the
+// same inputs later. Reject an invalid starter ID or missing record store
+// before reading the trigger.
+func validStarter(records runAsRecords, id, subject string) bool {
+	_, err := identity.ParsePrincipalObject(id)
+	return err == nil && records != nil && subject != "" && !identity.IsNamespaceServiceSubject(subject)
+}
+
+// Defense in depth: validateTrigger compares the units with the trigger row
+// later. This check stays so that a read of a damaged unit reference reads no
+// trigger row, and so that no read with a caller uses the grants of a service.
+func (in *OutputRead) validFollowsRead() bool {
+	return in.Caller == nil && in.Trigger.Validate() == nil && in.Unit.Validate() == nil &&
+		in.Source.IsUnit() && in.Source.Namespace() == in.Namespace && in.Unit.Namespace == in.Namespace &&
+		in.Source.UnitID() != "" && in.Source.UnitID() != in.Unit.ID
 }
 
 // Allow returns nil when the read is allowed and an error that wraps
@@ -135,6 +173,34 @@ func (in *OutputRead) validateTrigger(t *Trigger) error {
 	// Defense in depth: reject a missing saver identity even if the store
 	// and the resolver both return the same empty field.
 	return t.Validate()
+}
+
+func (c *OutputReadCheck) checkServiceRead(
+	ctx context.Context, in OutputRead, records runAsRecords, id, subject string,
+) error {
+	actor, err := serviceActor(ctx, records, in.Namespace, id)
+	if err != nil {
+		return denyRead(in, err)
+	}
+	if actor.Subject != subject {
+		return denyRead(in, ErrRunAs)
+	}
+	if grantErr := c.authorize(access.WithoutRequestCache(ctx), actor, in); grantErr != nil {
+		return grantErr
+	}
+
+	// Defense in depth: grants use the subject. Check the service by ID
+	// again before the sharing rule lookup. These reads are separate. A
+	// change between reads or after the last check can still escape detection.
+	// The trigger is not read again, so a change of its service escapes too.
+	current, err := serviceActor(ctx, records, in.Namespace, id)
+	if err != nil {
+		return denyRead(in, err)
+	}
+	if current.Subject != subject {
+		return denyRead(in, ErrRunAs)
+	}
+	return nil
 }
 
 // authorize checks the read actions of in for p.

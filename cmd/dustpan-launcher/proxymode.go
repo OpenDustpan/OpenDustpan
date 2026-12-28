@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"crypto/ed25519"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -12,10 +12,12 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -28,9 +30,12 @@ const maxProxyHandoff = 1 << 20
 // binary.
 const proxyModeName = "proxy"
 
-// proxyListenFlag is the flag of the proxy mode: the address that the job
-// proxy of the claim listens on.
-const proxyListenFlag = "--listen"
+// The listener flags of the proxy mode: the address or the Unix socket that
+// the job proxy of the claim listens on. The mode takes exactly one of them.
+const (
+	proxyListenFlag       = "--listen"
+	proxyListenSocketFlag = "--listen-socket"
+)
 
 // refusalRoot is the message of the refusal of the user of the process. The
 // job proxy runs as a user of its own, with no capability: a user with every
@@ -48,15 +53,26 @@ type proxyUpstream struct {
 	Password string `json:"password"`
 }
 
+// proxySessionKey is the proxy session of the claim, as the coordinator hands it
+// to the proxy mode. The mode sends the records of the requests with it.
+type proxySessionKey struct {
+	// Server is the URL of the server.
+	Server string `json:"server"`
+	ID     string `json:"id"`
+	// Seed is the Ed25519 seed of the key of the session, in base64.
+	Seed []byte `json:"seed"`
+}
+
 // proxyHandoff is the document that the coordinator writes to the standard
 // input of the proxy mode: the assignment of the claim, the session
-// credential of the proxy, and the credential of the upstream proxy of the
-// pool. The document holds secrets, so the mode reads it once and never
+// credential of the proxy, the credential of the upstream proxy of the pool, and
+// the proxy session. The document holds secrets, so the mode reads it once and never
 // echoes a part of it.
 type proxyHandoff struct {
 	Assignment protocol.ProxyAssignment `json:"assignment"`
 	Credential string                   `json:"credential"`
 	Upstream   *proxyUpstream           `json:"upstream"`
+	Session    proxySessionKey          `json:"session"`
 }
 
 // proxyUIDRefused reports whether the proxy mode refuses to run with the
@@ -67,7 +83,7 @@ func proxyUIDRefused(euid int) bool {
 }
 
 // launchProxy parses the command line of the proxy mode and runs it. The
-// mode takes --listen and optional TLS flags, and reads the handoff of the coordinator from
+// mode takes one listener flag and optional TLS flags, and reads the handoff of the coordinator from
 // its standard input.
 func launchProxy(argv []string, stderr io.Writer, log *slog.Logger) launcher.ExitCode {
 	opts, err := parseProxyArgv(argv)
@@ -80,8 +96,11 @@ func launchProxy(argv []string, stderr io.Writer, log *slog.Logger) launcher.Exi
 	return proxyModeWith(opts, os.Stdin, stderr, log, nil)
 }
 
+// proxyOptions is the checked command line of the proxy mode. Exactly one of
+// listen and socket is set.
 type proxyOptions struct {
 	listen string
+	socket string
 	policy tlspolicy.Policy
 }
 
@@ -90,31 +109,38 @@ func parseProxyArgv(argv []string) (proxyOptions, error) {
 	if len(argv) < 2 || argv[1] != proxyModeName {
 		return proxyOptions{}, fmt.Errorf("%w: the mode is not %s", launcher.ErrUsage, proxyModeName)
 	}
-	addr, policy, err := launcher.ParseProxyFlags(argv[2:])
+	flags, err := launcher.ParseProxyFlags(argv[2:])
 	if err != nil {
-		return proxyOptions{}, err
+		return proxyOptions{}, fmt.Errorf("read the flags of the proxy mode: %w", err)
 	}
-	ap, err := netip.ParseAddrPort(addr)
+
+	if flags.Socket != "" {
+		if err = runnerproxysvc.CheckSocketPath(flags.Socket); err != nil {
+			return proxyOptions{}, fmt.Errorf("%w: %s: %w", launcher.ErrUsage, proxyListenSocketFlag, err)
+		}
+
+		return proxyOptions{listen: "", socket: flags.Socket, policy: flags.TLS}, nil
+	}
+
+	ap, err := netip.ParseAddrPort(flags.Listen)
 	if err != nil {
 		return proxyOptions{}, fmt.Errorf("%w: %s is not an address and a port", launcher.ErrUsage, proxyListenFlag)
 	}
 
-	// The plan of the claim names the address of the proxy; a proxy that
-	// listens on each interface of the host serves the claims of other
-	// runners too, so the address is never unspecified.
+	// A proxy that listens on each interface of the host serves the claims of
+	// other runners too, so the address is never unspecified.
 	if !ap.IsValid() || ap.Addr().IsUnspecified() {
-		return proxyOptions{}, fmt.Errorf("%w: %s needs the address of the host on the network of the sandbox",
+		return proxyOptions{}, fmt.Errorf("%w: %s needs one address, not each address of the host",
 			launcher.ErrUsage, proxyListenFlag)
 	}
 
-	return proxyOptions{listen: ap.String(), policy: policy}, nil
+	return proxyOptions{listen: ap.String(), socket: "", policy: flags.TLS}, nil
 }
 
-// proxyModeWith runs the job proxy of one claim on the address listen. The
+// proxyModeWith runs the job proxy of one claim on the listener of opts. The
 // coordinator starts this mode as a user of its own, outside the step
 // sandbox. The mode writes one line with its bound address to stderr, so
-// that the coordinator can name the address in the environment of the
-// sandbox, and serves until it gets SIGTERM or SIGINT. A test gives a stop
+// that the coordinator knows that the proxy is ready, and serves until it gets SIGTERM or SIGINT. A test gives a stop
 // channel; a nil stop channel ends the mode on the signals only.
 func proxyModeWith(
 	opts proxyOptions, stdin io.Reader, stderr io.Writer, log *slog.Logger, stop <-chan struct{},
@@ -136,7 +162,7 @@ func proxyModeWith(
 		}
 	}()
 
-	ln, err := listenProxy(opts.listen)
+	ln, err := listenProxy(opts)
 	if err != nil {
 		log.Error("listen for the job proxy", slog.Any("error", err))
 
@@ -184,8 +210,15 @@ func buildClaimProxy(
 		}
 	}
 
+	records, err := recordSender(&handoff, policy)
+	if err != nil {
+		log.Error("configure the connection for the records of the job proxy", slog.Any("error", err))
+
+		return nil, "", launcher.ExitHandoff
+	}
+
 	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
-		TLS: policy, Assignment: handoff.Assignment, Upstream: upstream, Log: stderr, Resolver: nil,
+		TLS: policy, Assignment: handoff.Assignment, Upstream: upstream, Records: records, Log: stderr, Resolver: nil,
 	})
 	if err != nil {
 		log.Error("build the job proxy of the claim", slog.Any("error", err))
@@ -196,12 +229,49 @@ func buildClaimProxy(
 	return srv, handoff.Credential, launcher.ExitOK
 }
 
-// listenProxy binds the listener of the proxy on the address of the command
-// line.
-func listenProxy(addr string) (net.Listener, error) {
+// recordSender returns the sender of the records with the proxy session of the
+// handoff. The server must be the one that the assignment names: a
+// connection to that host makes the job proxy send the records that wait.
+func recordSender(h *proxyHandoff, policy tlspolicy.Policy) (*runnerproxysvc.SessionSender, error) {
+	if h.Session.ID == "" || len(h.Session.Seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("%w: it holds no proxy session", errProxyHandoff)
+	}
+
+	tr, err := newTransport(h.Session.Server, policy)
+	if err != nil {
+		return nil, err
+	}
+
+	// The assignment has no port when it is 443.
+	want := h.Assignment.ServerHost
+	if !strings.Contains(want, ":") {
+		want = net.JoinHostPort(want, "443")
+	}
+
+	if !strings.EqualFold(want, serverAddress(tr.base)) {
+		return nil, fmt.Errorf("%w: the server of the session is not the server of the assignment", errProxyHandoff)
+	}
+
+	client := &session.Client{Server: h.Session.Server, Transport: tr, Release: release(), Now: nil, StepUser: nil}
+
+	return runnerproxysvc.NewSessionSender(client, h.Session.ID, ed25519.NewKeyFromSeed(h.Session.Seed)), nil
+}
+
+// listenProxy binds the listener of the proxy on the socket or the address of
+// the command line.
+func listenProxy(opts proxyOptions) (net.Listener, error) {
+	if opts.socket != "" {
+		ln, err := runnerproxysvc.ListenSocket(context.Background(), opts.socket)
+		if err != nil {
+			return nil, fmt.Errorf("listen for the job proxy: %w", err)
+		}
+
+		return ln, nil
+	}
+
 	var lc net.ListenConfig
 
-	ln, err := lc.Listen(context.Background(), "tcp", addr)
+	ln, err := lc.Listen(context.Background(), "tcp", opts.listen)
 	if err != nil {
 		return nil, fmt.Errorf("listen for the job proxy: %w", err)
 	}
@@ -266,10 +336,8 @@ func readProxyHandoff(stdin io.Reader) (proxyHandoff, error) {
 
 	var h proxyHandoff
 
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&h); err != nil {
+	// The decode also refuses a name that comes twice and data after the document.
+	if err := json.Unmarshal(data, &h, json.RejectUnknownMembers(true)); err != nil {
 		return none, fmt.Errorf("%w: it is not a handoff", errProxyHandoff)
 	}
 

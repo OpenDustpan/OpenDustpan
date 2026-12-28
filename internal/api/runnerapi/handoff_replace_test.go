@@ -48,35 +48,41 @@ func TestHandoffReplacementIsRecorded(t *testing.T) {
 			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				s, log := newAuditedSessionEnv(t, b, nil)
-				first := s.runner.handoff(s.work.Operation)
-
-				if got := handoffReplacements(log); len(got) != 0 {
-					t.Fatalf("entries of the first token = %+v, want none", got)
-				}
-
-				s.clock.advance(tc.advance)
-				second := s.runner.handoff(s.work.Operation)
-
-				got := handoffReplacements(log)
-				if len(got) != 1 || got[0].Subject != s.runner.id || got[0].Outcome != audit.OutcomeSuccess {
-					t.Fatalf("entries = %+v, want one entry of the runner %s", got, s.runner.id)
-				}
-
-				for key, want := range map[string]string{
-					"operation": s.work.Operation, "sessionKind": "launcher", "replacedState": string(tc.state),
-				} {
-					if v := changeOf(&got[0], key); v != want {
-						t.Errorf("change %s = %q, want %q", key, v, want)
-					}
-				}
-
-				for _, secret := range []string{first, second, sha256Hex(first), sha256Hex(second)} {
-					if strings.Contains(fmt.Sprintf("%+v", got[0]), secret) {
-						t.Error("the entry holds a token or its hash")
-					}
-				}
+				checkHandoffReplacement(t, b, tc.state, tc.advance)
 			})
+		}
+	}
+}
+
+func checkHandoffReplacement(t *testing.T, b backend, state runner.HandoffTokenState, advance time.Duration) {
+	t.Helper()
+
+	s, log := newAuditedSessionEnv(t, b, nil)
+	first := s.runner.handoff(s.work.Operation)
+
+	if got := handoffReplacements(log); len(got) != 0 {
+		t.Fatalf("entries of the first token = %+v, want none", got)
+	}
+
+	s.clock.advance(advance)
+	second := s.runner.handoff(s.work.Operation)
+
+	got := handoffReplacements(log)
+	if len(got) != 1 || got[0].Subject != s.runner.id || got[0].Outcome != audit.OutcomeSuccess {
+		t.Fatalf("entries = %+v, want one entry of the runner %s", got, s.runner.id)
+	}
+
+	for key, want := range map[string]string{
+		"operation": s.work.Operation, "sessionKind": "launcher", "replacedState": string(state),
+	} {
+		if v := changeOf(&got[0], key); v != want {
+			t.Errorf("change %s = %q, want %q", key, v, want)
+		}
+	}
+
+	for _, secret := range []string{first, second, sha256Hex(first), sha256Hex(second)} {
+		if strings.Contains(fmt.Sprintf("%+v", got[0]), secret) {
+			t.Error("the entry holds a token or its hash")
 		}
 	}
 }

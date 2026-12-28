@@ -4,6 +4,7 @@ Status: accepted · 2026-10-17. An open question superseded by ADR 125. Decision
 
 Changed by:
 
+- ADR 462 changes decision 20: a fixed list for the phase of the job limits the actions of a job token.
 - ADR 386 changes decision 20: the server makes the job token when the launcher asks for step credentials, not at the claim.
 - ADR 304 changes decision 2: a discovery job is a namespace-scoped job
   kind with no unit.
@@ -31,7 +32,14 @@ Changed by:
 - ADR 314 extends: what a job is for.
 - ADR 353 extends decision 4: a fifth phase kind, check.
 - ADR 428 changes decision 20: the job token may also make the two start-up organization reads of OpenTofu, for its own organization only.
-.
+- ADR 439 changes decision 7: a job of a changing command with no result ends with the outcome unknown.
+- ADR 439 changes decision 9: after a recorded changing start with no result, the outcome is unknown and not failed.
+- ADR 439 changes decision 14: `job.reconcile` gives the outcome unknown in the same case.
+- ADR 452 extends decision 4: a refresh that a CLI starts has the phases plan and apply.
+- ADR 464 changes decision 7: a phase that fails, or a last phase that succeeds, during a cancel ends the job `canceled` with no change.
+- ADR 464 changes decision 14: a canceled direct push whose commit began ends `failed`.
+- ADR 472 changes decision 15: the `job.verify` operation uses three rules in order, and records the rule that answered.
+
 ## Context
 
 The project owner decided that two executors come in parallel, on one job

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/groupclaims"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -199,7 +200,7 @@ func (r claimRunner) InTx(ctx context.Context, e audit.Entry, fn func(groupclaim
 	defer r.s.mu.RUnlock()
 
 	return r.s.inTx(ctx, func(q *db.Queries) error {
-		return fn(claimTx{claimReads{q: q}})
+		return fn(claimTx{q: q, facts: r.s.facts()})
 	})
 }
 
@@ -242,26 +243,27 @@ func (r claimReads) IsTempAdmin(ctx context.Context, id string) (bool, error) {
 // claimTx is the groupclaims.Tx of one transaction.
 type claimTx struct {
 	claimReads
+
+	// facts are the sign-in facts of the store (see SetSignInFacts).
+	facts signinpath.Facts
 }
 
-// Group implements groupclaims.Tx.
-func (t claimTx) Group(ctx context.Context, groupID string) (groupclaims.GroupInfo, bool, error) {
-	row, err := t.q.GetGroup(ctx, groupID)
+// FullSync implements groupclaims.Tx. No stored value means off. A change of the
+// setting and this transaction take the same lock first, so the value is the
+// last committed one.
+func (t claimTx) FullSync(ctx context.Context) (bool, error) {
+	value, err := t.q.GetSettingValue(ctx, db.GetSettingValueParams{
+		ScopeID: serverScopeID, Key: principal.SettingFullSync,
+	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return groupclaims.GroupInfo{Source: "", ClosedToIdentityProvider: false}, false, nil
+		return false, nil
 	}
 
 	if err != nil {
-		return groupclaims.GroupInfo{
-			Source:                   "",
-			ClosedToIdentityProvider: false,
-		}, false, fmt.Errorf(
-			"select group: %w",
-			err,
-		)
+		return false, fmt.Errorf("select the full sync setting: %w", err)
 	}
 
-	return groupclaims.GroupInfo{Source: row.Source, ClosedToIdentityProvider: row.ClosedToIdentityProvider}, true, nil
+	return principal.FullSyncOn(value), nil
 }
 
 // Memberships implements groupclaims.Tx.
@@ -335,7 +337,7 @@ func (t claimTx) SuspendMember(ctx context.Context, groupID, principalID string,
 
 	var suspended bool
 
-	err := guardSiteAdministrator(ctx, func(q *db.Queries) error {
+	err := guardSiteAdministrator(ctx, t.facts, func(q *db.Queries) error {
 		n, suspendErr := q.SuspendGroupMember(ctx, db.SuspendGroupMemberParams{
 			SuspendedAtMs: suspendedAt, GroupID: groupID, PrincipalID: principalID,
 		})
@@ -377,7 +379,7 @@ func (t claimTx) EndMember(ctx context.Context, groupID, principalID string, at 
 
 	var ended bool
 
-	err := guardSiteAdministrator(ctx, func(q *db.Queries) error {
+	err := guardSiteAdministrator(ctx, t.facts, func(q *db.Queries) error {
 		n, removeErr := q.RemoveGroupMember(ctx, db.RemoveGroupMemberParams{
 			RemovedAtMs: removedAt, GroupID: groupID, PrincipalID: principalID,
 		})

@@ -232,13 +232,15 @@ type HandoffReplacement struct {
 // ReplacedBy returns the replacement of t by a token that the server issued at
 // now.
 func (t *HandoffToken) ReplacedBy(now time.Time) HandoffReplacement {
-	state := HandoffTokenGood
+	var state HandoffTokenState
 
 	switch err := t.CheckUse(now); {
 	case errors.Is(err, ErrTokenUsed):
 		state = HandoffTokenUsed
 	case errors.Is(err, ErrTokenExpired):
 		state = HandoffTokenExpired
+	default:
+		state = HandoffTokenGood
 	}
 
 	return HandoffReplacement{State: state, ExpiresAt: t.ExpiresAt}

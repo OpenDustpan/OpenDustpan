@@ -176,8 +176,9 @@ func neverOpened(a netip.Addr) bool {
 }
 
 // metadataAddrs returns the cloud metadata addresses. Most of them are
-// outside the private ranges already. Defense in depth: fd00:ec2::254 is
-// inside the unique local range, which an allowed range may open.
+// outside the private ranges already. Defense in depth: the last three, of AWS,
+// Google Cloud and Oracle Cloud, are inside the unique local range, which an
+// allowed range may open.
 func metadataAddrs() []netip.Addr {
 	return []netip.Addr{
 		netip.MustParseAddr("169.254.169.254"),
@@ -186,6 +187,8 @@ func metadataAddrs() []netip.Addr {
 		netip.MustParseAddr("100.100.100.200"),
 		netip.MustParseAddr("192.0.0.192"),
 		netip.MustParseAddr("fd00:ec2::254"),
+		netip.MustParseAddr("fd20:ce::254"),
+		netip.MustParseAddr("fd00:c1::a9fe:a9fe"),
 	}
 }
 
@@ -478,6 +481,8 @@ func alwaysDeniedList() []netip.Prefix {
 		netip.MustParsePrefix("::/128"),
 		netip.MustParsePrefix("fe80::/10"),
 		netip.MustParsePrefix("fd00:ec2::254/128"),
+		netip.MustParsePrefix("fd20:ce::254/128"),
+		netip.MustParsePrefix("fd00:c1::a9fe:a9fe/128"),
 		netip.MustParsePrefix("ff00::/8"),
 		// Ranges that embed an IPv4 address, so that a rule for them cannot
 		// open the loopback or the metadata address.

@@ -25,6 +25,11 @@ func (e storedDigestEraser) EraseLogChunkDigests(ctx context.Context) error {
 	return e.erase(ctx, `UPDATE job_log_chunks SET stored_size = 0, stored_md5 = X''`)
 }
 
+// SetPlainLogChunkDigests implements storetest.StoredDigestEraser.
+func (e storedDigestEraser) SetPlainLogChunkDigests(ctx context.Context) error {
+	return e.erase(ctx, `UPDATE job_log_chunks SET stored_size = size, stored_md5 = zeroblob(16)`)
+}
+
 // EraseRegistryReleaseFiles implements storetest.StoredDigestEraser.
 func (e storedDigestEraser) EraseRegistryReleaseFiles(ctx context.Context) error {
 	return e.erase(ctx, `UPDATE registry_releases SET stored_files_json = ''`)
@@ -113,14 +118,16 @@ func newStoredBlobRig(t *testing.T, in storetest.StoredBlobBackupInput) *storete
 				WriteState: nil,
 				FailAudit:  nil,
 				AgeJob:     nil,
+				Outbox:     nil,
 			},
 			Records: jobs, ItemKeys: st.Store, Blobs: live, Wrapper: in.Key,
 		}),
-		Registry: st.Registry(),
-		Keys:     st.Store,
-		Backups:  backups,
-		Restores: restores,
-		Eraser:   storedDigestEraser{path: st.path},
+		Registry:   st.Registry(),
+		Redactions: jobs,
+		Keys:       st.Store,
+		Backups:    backups,
+		Restores:   restores,
+		Eraser:     storedDigestEraser{path: st.path},
 	}
 }
 
@@ -146,4 +153,19 @@ func TestStoredBlobBackupRegistryFiles(t *testing.T) {
 	t.Parallel()
 
 	storetest.RunStoredBlobBackupRegistryFiles(t, newStoredBlobRig)
+}
+
+func TestRestoreLostFiles(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunRestoreLostFiles(t, func(t *testing.T) storetest.BlobDeleteStore {
+		t.Helper()
+
+		st, ok := openBackup(t).(storetest.BlobDeleteStore)
+		if !ok {
+			t.Fatal("the backup store is not a storetest.BlobDeleteStore")
+		}
+
+		return st
+	}, newStoredBlobRig)
 }

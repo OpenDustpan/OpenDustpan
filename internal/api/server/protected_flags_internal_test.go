@@ -28,7 +28,10 @@ func TestGroupsWithFlagsRefusesAMissingFlag(t *testing.T) {
 		Items: []principal.Group{group("grp-a"), group("grp-b")}, NextCursor: "", Total: 2,
 	}
 
-	cause := &protectionCauseResponse{GrantID: "grt-a", Action: "server:backup", Object: "@server", ActAs: []string{}}
+	cause := &protectionCauseResponse{
+		GrantID: "grt-a", Action: "server:backup", Object: "@server", ActAs: []string{},
+		DisabledPrincipals: []string{},
+	}
 	yes := protection{protected: true, cause: cause, object: identity.ServerObject()}
 	no := protection{protected: false, cause: nil, object: identity.Object{}}
 
@@ -46,7 +49,7 @@ func TestGroupsWithFlagsRefusesAMissingFlag(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := groupsWithFlags(page, tc.flags)
+			got, err := groupsWithFlags(page, tc.flags, nil)
 			if !errors.Is(err, access.ErrInvalid) {
 				t.Fatalf("groups with %s = %v, want access.ErrInvalid", tc.name, err)
 			}
@@ -57,7 +60,7 @@ func TestGroupsWithFlagsRefusesAMissingFlag(t *testing.T) {
 		})
 	}
 
-	got, err := groupsWithFlags(page, map[string]protection{"grp-a": yes, "grp-b": no})
+	got, err := groupsWithFlags(page, map[string]protection{"grp-a": yes, "grp-b": no}, nil)
 	if err != nil {
 		t.Fatalf("groups with every flag: %v", err)
 	}
@@ -74,7 +77,10 @@ func TestGroupsWithFlagsRefusesAMissingFlag(t *testing.T) {
 func checkCauseOnTheWire(t *testing.T, got groupListResponse) {
 	t.Helper()
 
-	want := protectionCauseResponse{GrantID: "grt-a", Action: "server:backup", Object: "@server", ActAs: []string{}}
+	want := protectionCauseResponse{
+		GrantID: "grt-a", Action: "server:backup", Object: "@server", ActAs: []string{},
+		DisabledPrincipals: []string{},
+	}
 	if by := got.Groups[0].ProtectedBy; by == nil || by.GrantID != want.GrantID || by.Action != want.Action ||
 		by.Object != want.Object || by.ActAs == nil || len(by.ActAs) != 0 {
 		t.Fatalf("cause of grp-a = %+v, want %+v", by, want)

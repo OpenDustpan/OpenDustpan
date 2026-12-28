@@ -22,12 +22,14 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -385,7 +387,8 @@ func (h *Handler) getSettingsOf(
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", settingsETag(res.Revision))
-	h.writeJSON(ctx, w, http.StatusOK, group.of(h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res))))
+	readable := readableSettings(h.hiddenSettings(ctx, p, obj), res)
+	h.writeJSON(ctx, w, http.StatusOK, group.of(h.scopeSettings(obj, readable)))
 }
 
 // patchSettings serves PATCH /api/dustpan/v1/settings and the namespace form.
@@ -420,12 +423,17 @@ func (h *Handler) patchSettingsOf(
 		return
 	}
 
+	// The store calls build in the transaction of the change. The check of the
+	// permissions reads the store and can write an audit entry, so it runs
+	// before: inside, it would wait for the lock that the change holds.
+	target := h.settingsTargetFor(ctx, p, obj, group)
+
 	h.keyed(w, r, p, keyedCall{
 		build: func(result any) (idempotency.Answer, error) {
-			return h.settingsAnswer(ctx, p, settingsTarget{obj: obj, group: group}, result)
+			return h.settingsAnswer(target, result)
 		},
 		serve: func(w http.ResponseWriter, r *http.Request) {
-			h.writeSettingsPatch(w, r, p, settingsTarget{obj: obj, group: group})
+			h.writeSettingsPatch(w, r, p, target)
 		},
 		required: true,
 	})
@@ -436,18 +444,17 @@ func (h *Handler) patchSettingsOf(
 var errSettingsResult = errors.New("the settings change passed a result of another type")
 
 // settingsAnswer makes the stored answer of a change from its result. The
-// stored answer and the sent answer are one. It leaves out each setting that
-// p may not read.
-func (h *Handler) settingsAnswer(
-	ctx context.Context, p identity.Principal, target settingsTarget, result any,
-) (idempotency.Answer, error) {
+// stored answer and the sent answer are one. It leaves out each hidden setting
+// of target. The store calls it in the transaction of the change, so it must
+// not use the store.
+func (h *Handler) settingsAnswer(target settingsTarget, result any) (idempotency.Answer, error) {
 	res, ok := result.(setting.Result)
 	if !ok {
 		return idempotency.Answer{}, errSettingsResult
 	}
 
 	obj := target.obj
-	body := target.group.of(h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res.Resource)))
+	body := target.group.of(h.scopeSettings(obj, readableSettings(target.hidden, res.Resource)))
 
 	answer, err := jsonAnswer(http.StatusOK, 0, body, "")
 	if err != nil {
@@ -506,7 +513,7 @@ func (h *Handler) writeSettingsPatch(
 		return
 	}
 
-	answer, err := h.settingsAnswer(ctx, p, target, res)
+	answer, err := h.settingsAnswer(target, res)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -519,7 +526,9 @@ func (h *Handler) writeSettingsPatch(
 // settingExtraActions maps a setting of the level to the action that a change
 // of it needs besides the manage-settings action of the scope. The restore
 // access setting widens which restores replace the access tables, so only a
-// holder of the action that guards that replace may change it. The list of a
+// holder of the action that guards that replace may change it. Full sync gives
+// the identity provider the right to fill each group, so its change needs the
+// action that guards the sign-in. The list of a
 // namespace shows and sets the network reach of the namespace, so only a
 // holder of namespace:manage-ip-allowlist may change it.
 func settingExtraActions(level setting.Level) map[string]identity.Action {
@@ -531,33 +540,74 @@ func settingExtraActions(level setting.Level) map[string]identity.Action {
 
 	return map[string]identity.Action{
 		backup.SettingRestoreAccessTables: identity.ActionServerRestoreAccess,
+		principal.SettingFullSync:         identity.ActionServerManageSignIn,
 	}
 }
 
-// readableSettings returns res without each setting whose extra action
+// checkFullSyncCaller refuses a change of full sync by a caller that is not a
+// site administrator. Full sync lets the identity provider add a member to the
+// group of the site administrators, so a caller with less could raise itself.
+//
+// Defense in depth: this check does not rely on the extra action of the
+// setting, which a custom role can hold. The refusal of a job relies neither on
+// the authorizer nor on the recorder of the API.
+func (h *Handler) checkFullSyncCaller(ctx context.Context, p identity.Principal) error {
+	if err := identity.RefuseJobChange("", &p); err != nil {
+		return err
+	}
+
+	ok, err := access.IsSiteAdministrator(ctx, h.authz, p)
+	if err != nil {
+		return err
+	}
+
+	if !ok {
+		return fmt.Errorf("%w: only a site administrator can change this setting", identity.ErrDenied)
+	}
+
+	return nil
+}
+
+// settingsTargetFor returns the target of a call of p on the settings of obj.
+// It is the only constructor of a settingsTarget: a target with no hidden
+// settings shows each setting.
+func (h *Handler) settingsTargetFor(
+	ctx context.Context, p identity.Principal, obj identity.Object, group settingsGroup,
+) settingsTarget {
+	return settingsTarget{obj: obj, group: group, hidden: h.hiddenSettings(ctx, p, obj)}
+}
+
+// hiddenSettings returns the keys of the settings of obj whose extra action
 // (settingExtraActions) p does not hold on the object of the scope. The list
 // of a namespace shows the network layout of the operator, so only a holder of
 // namespace:manage-ip-allowlist reads it. Fail closed: with no authorizer, or
-// on any error of the check, the setting is left out.
-func (h *Handler) readableSettings(
-	ctx context.Context, p identity.Principal, obj identity.Object, res setting.Resource,
-) setting.Resource {
+// on any error of the check, the setting is hidden.
+func (h *Handler) hiddenSettings(ctx context.Context, p identity.Principal, obj identity.Object) map[string]bool {
 	scope := settingScope(obj)
 	if scope.IsInstallation() {
-		return res
+		return nil
 	}
 
-	extra := settingExtraActions(scope.Level())
 	target := identity.NamespaceObject(scope.Namespace)
+	hidden := make(map[string]bool)
+
+	for key, action := range settingExtraActions(scope.Level()) {
+		if h.authz == nil || identity.Probe(ctx, h.authz, p, action, target) != nil {
+			hidden[key] = true
+		}
+	}
+
+	return hidden
+}
+
+// readableSettings returns res without the settings of hidden.
+func readableSettings(hidden map[string]bool, res setting.Resource) setting.Resource {
 	items := make([]setting.Item, 0, len(res.Items))
 
 	for i := range res.Items {
-		action, ok := extra[res.Items[i].Key]
-		if ok && (h.authz == nil || h.authz.Authorize(ctx, p, action, target) != nil) {
-			continue
+		if !hidden[res.Items[i].Key] {
+			items = append(items, res.Items[i])
 		}
-
-		items = append(items, res.Items[i])
 	}
 
 	return setting.Resource{Items: items, Revision: res.Revision}
@@ -592,6 +642,14 @@ func (h *Handler) authorizeSettingEdits(
 		}
 
 		if err := h.authz.Authorize(ctx, p, action, target); err != nil {
+			return fmt.Errorf("change setting %s: %w", edit.Key, err)
+		}
+
+		if edit.Key != principal.SettingFullSync || !scope.IsInstallation() {
+			continue
+		}
+
+		if err := h.checkFullSyncCaller(ctx, p); err != nil {
 			return fmt.Errorf("change setting %s: %w", edit.Key, err)
 		}
 	}
@@ -653,7 +711,16 @@ func (h *Handler) runSettingsChange(
 	r *http.Request, p identity.Principal, obj identity.Object, patch setting.Patch, revision int64,
 ) (setting.Result, error) {
 	scope := settingScope(obj)
-	req := setting.PatchRequest{Entry: h.settingsEntry(r, p, obj), IfMatch: revision, Fresh: false}
+	req := setting.PatchRequest{Entry: h.settingsEntry(r, p, obj), IfMatch: revision, Fresh: setting.FreshStepMissing}
+
+	// Defense in depth: the settings service refuses the same change without
+	// setting.FreshStepPassed. This check runs before the service and does not
+	// rely on it, so that a fault of its rule cannot write the change.
+	if h.signIn == nil {
+		if err := h.checkFreshAuthOff(r.Context(), scope, patch); err != nil {
+			return setting.Result{Resource: setting.Resource{Items: nil, Revision: 0}, Changed: nil}, err
+		}
+	}
 
 	res, err := h.settings.Patch(r.Context(), scope, patch, req)
 	if !errors.Is(err, setting.ErrFreshStepRequired) {
@@ -669,11 +736,77 @@ func (h *Handler) runSettingsChange(
 	// cause, so a person can see why the change needed no step.
 	if h.signIn == nil {
 		req.Entry.Changes = append(req.Entry.Changes, freshStepSkipped(h.consoleSignIn))
+		req.Fresh = setting.FreshStepNotAsked
+
+		res, err = h.settings.Patch(r.Context(), scope, patch, req)
+		if errors.Is(err, setting.ErrFreshStepRequired) {
+			// The service refuses only the change that turns freshAuthEnabled
+			// off here, because it knows that no step was asked for.
+			return res, errFreshAuthOffNoSignIn
+		}
+
+		return res, err
 	}
 
-	req.Fresh = true
+	req.Fresh = setting.FreshStepPassed
 
 	return h.settings.Patch(r.Context(), scope, patch, req)
+}
+
+// checkFreshAuthOff refuses a patch that turns freshAuthEnabled of the
+// installation off while it is on, for an installation with no console
+// sign-in. It answers 403 with the option that turns the setting off. A delete
+// of a database value that a lock to on hides counts too: a later start
+// without the lock would turn the setting off.
+//
+// Fail closed: while the policy requires the step, or cannot be read, each
+// value other than on counts. A patch that sets a locked key goes on to the
+// service, which answers that the key is locked.
+func (h *Handler) checkFreshAuthOff(ctx context.Context, scope setting.Scope, patch setting.Patch) error {
+	if !scope.IsInstallation() {
+		return nil
+	}
+
+	// A patch holds each key once.
+	for _, edit := range patch {
+		on, err := strconv.ParseBool(edit.Value)
+		if edit.Key == setting.SettingFreshAuthEnabled && (edit.Delete || err != nil || !on) {
+			return h.checkFreshAuthOffEdit(ctx, scope, edit)
+		}
+	}
+
+	return nil
+}
+
+// checkFreshAuthOffEdit is checkFreshAuthOff for the edit that turns the
+// setting off or deletes its value.
+func (h *Handler) checkFreshAuthOffEdit(ctx context.Context, scope setting.Scope, edit setting.Edit) error {
+	if !h.freshRequired(ctx) {
+		return nil
+	}
+
+	item, err := h.settings.Effective(ctx, scope, setting.SettingFreshAuthEnabled)
+
+	switch {
+	case errors.Is(err, setting.ErrUnknownKey):
+		// The installation does not declare the setting. The service refuses
+		// the key.
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the setting %s: %w", setting.SettingFreshAuthEnabled, err)
+	case item.Locked && (!edit.Delete || !item.HasDatabaseValue || isOff(item.DatabaseValue)):
+		return nil
+	default:
+		return errFreshAuthOffNoSignIn
+	}
+}
+
+// isOff reports whether text is the value off of a bool setting. A text that
+// is not a bool is not off.
+func isOff(text string) bool {
+	on, err := strconv.ParseBool(text)
+
+	return err == nil && !on
 }
 
 // settingsChangeError maps an error of a settings change to its answer. The
@@ -686,6 +819,10 @@ func settingsChangeError(err error) error {
 		return errNoSignInPath
 	case errors.Is(err, localuser.ErrSignInPathUnavailable):
 		return errSignInPathUnknown
+	case errors.Is(err, setting.ErrFreshStepRequired):
+		// Defense in depth: runSettingsChange asks for the step before it sends
+		// the change again. A refusal of the service still answers 403.
+		return errFreshStepRequired
 	default:
 		return settingsError(err)
 	}
@@ -693,7 +830,8 @@ func settingsChangeError(err error) error {
 
 // requireFreshStep checks the fresh authentication of the request for a
 // change that reduces security. An installation with no console sign-in has
-// no authentication step to ask for, so the change needs none. Otherwise a
+// no authentication step to ask for, so the change needs none.
+// checkFreshAuthOff holds the one exception. Otherwise a
 // request with an access token answers 403 with mfa.fresh-step-required, and
 // a console session whose sign-in is too old answers the same 403 with the
 // path of a new sign-in. With the setting freshAuthEnabled off, the change
@@ -747,7 +885,7 @@ func (h *Handler) refuseSettings(
 			outcome = audit.OutcomeDenied
 		}
 
-		if isSettingsLockout(err) {
+		if isSettingsLockout(err) || errors.Is(err, errFreshAuthOffNoSignIn) {
 			// The server refused the change on a rule, so the entry says denied
 			// and names the rule by its error code.
 			outcome = audit.OutcomeDenied

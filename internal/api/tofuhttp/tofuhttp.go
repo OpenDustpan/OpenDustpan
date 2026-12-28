@@ -18,12 +18,16 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -97,9 +101,13 @@ type WorkspaceService interface {
 type Config struct {
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
-	Logger        *slog.Logger
-	Workspaces    WorkspaceService
-	Namespaces    NamespaceService
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate apiroute.AddressChecker
+	Logger      *slog.Logger
+	Workspaces  WorkspaceService
+	Namespaces  NamespaceService
 	// Audit receives the entry of each override a write uses. It is required.
 	Audit audit.Store
 	// Gate bounds concurrent large bodies by bytes held at once.
@@ -123,10 +131,12 @@ type Config struct {
 
 // Handler serves the http backend under /tofu/state/.
 type Handler struct {
-	authn  identity.Authenticator
-	authz  identity.Authorizer
-	logger *slog.Logger
-	ws     WorkspaceService
+	authn identity.Authenticator
+	authz identity.Authorizer
+	// addresses checks the client address before the authorization of the unit.
+	addresses apiroute.AddressChecker
+	logger    *slog.Logger
+	ws        WorkspaceService
 	// namespaces and audit serve the override allowance and its audit entries.
 	namespaces NamespaceService
 	audit      audit.Store
@@ -159,7 +169,11 @@ type Route struct {
 	Method  string
 	Path    string
 	Actions []identity.Action
-	Serve   func(w http.ResponseWriter, r *http.Request, c call)
+	// LastWrite marks a route that writes state under the lock of the caller, or
+	// that releases this lock. The job token of a canceling job may use these
+	// routes and no other, so that a tool that a cancel stops can save its state.
+	LastWrite bool
+	Serve     func(w http.ResponseWriter, r *http.Request, c call)
 }
 
 // NewHandler returns a Handler. Every Config field is required.
@@ -192,6 +206,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h := &Handler{
 		authn:      cfg.Authenticator,
 		authz:      cfg.Authorizer,
+		addresses:  cfg.AddressGate,
 		logger:     cfg.Logger,
 		ws:         cfg.Workspaces,
 		namespaces: cfg.Namespaces,
@@ -251,7 +266,8 @@ func (h *Handler) buildRoutes() []Route {
 // Patterns of the one address of each workspace.
 const statePath = "/tofu/state/{namespace}/{workspace}"
 
-// enforce wraps one route row. It authenticates the caller, parses the names
+// enforce wraps one route row. It authenticates the caller, checks the client
+// address against the IP allowlist of the namespace in the path, parses the names
 // of the path, authorizes every declared action on the unit they name, and
 // only then runs the handler. The unit is named by the path, so the check does
 // not read the database first.
@@ -261,6 +277,19 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 
 		p, err := h.authenticate(r)
 		if err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
+
+		ctx = holdername.WithCaller(ctx, p)
+		r = r.WithContext(ctx)
+
+		// Defense in depth: the authorizer checks the allowlist again on each
+		// action of the unit. This check asks no policy, so a caller with a
+		// grant on one collection or one workspace gets the refusal of its
+		// address for every workspace of the namespace.
+		if err = h.checkAddress(ctx, r, p); err != nil {
 			h.writeError(ctx, w, err)
 
 			return
@@ -280,6 +309,11 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 			return
 		}
 
+		if route.LastWrite {
+			ctx = jobcancel.WithLastWrite(ctx)
+			r = r.WithContext(ctx)
+		}
+
 		for _, action := range route.Actions {
 			if authErr := h.guard.Authorize(ctx, r, p, action, obj); authErr != nil {
 				h.writeError(ctx, w, fmt.Errorf("authorize %s: %w", action, authErr))
@@ -290,6 +324,14 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 
 		route.Serve(w, r, call{principal: p, ref: ref, request: r})
 	}
+}
+
+// checkAddress refuses a client address that is outside the IP allowlist of
+// the namespace in the path of r, with the check that the other APIs share.
+func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
+	g := apiroute.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
+
+	return g.CheckAddress(ctx, r, p)
 }
 
 // authenticate reads the token of the request. The OpenTofu backend sends
@@ -423,20 +465,20 @@ func classifyNamespace(err error) (int, string, bool) {
 	}
 }
 
-// classifyAccess maps the errors of the sign-in, the names and the lock to a
-// status. ok is false for any other error.
+// classifyAccess maps the errors of the sign-in, the names, the lock and
+// the claims to a status. ok is false for any other error.
 func classifyAccess(err error) (int, string, bool) {
 	switch {
 	case errors.Is(err, identity.ErrRateLimited):
 		return http.StatusTooManyRequests, "too many failed sign-ins from this address: try again later", true
 	case errors.Is(err, identity.ErrJobTokenEnded):
 		return http.StatusUnauthorized, identity.JobTokenEndedText, true
-	case errors.Is(err, identity.ErrJobTokenOtherUnit):
-		return http.StatusForbidden, identity.JobTokenOtherUnitText, true
+	case identity.JobTokenRefusalText(err) != "":
+		return http.StatusForbidden, identity.JobTokenRefusalText(err), true
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return http.StatusUnauthorized, "unauthenticated", true
 	case errors.Is(err, identity.ErrDenied):
-		return http.StatusForbidden, "permission denied", true
+		return http.StatusForbidden, errcode.ForbiddenText(err, "permission denied"), true
 	case errors.Is(err, workspace.ErrNotFound), errors.Is(err, workspace.ErrNoState),
 		errors.Is(err, namespace.ErrNotFound):
 		return http.StatusNotFound, "not found", true
@@ -447,6 +489,20 @@ func classifyAccess(err error) (int, string, bool) {
 		return http.StatusLocked, "workspace is locked", true
 	case errors.Is(err, workspace.ErrAlreadyExists):
 		return http.StatusConflict, "workspace already exists", true
+	default:
+		return classifyClaim(err)
+	}
+}
+
+// classifyClaim maps the errors of a write that a live claim of a runner job
+// refuses to a status. ok is false for any other error.
+func classifyClaim(err error) (int, string, bool) {
+	switch {
+	case errors.Is(err, workspace.ErrWholeUnitLocked):
+		return http.StatusLocked, wholeUnitLockedText(err), true
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		return http.StatusConflict, "another state version became current after the base of the claim: " +
+			"plan again in a new job", true
 	default:
 		return 0, "", false
 	}
@@ -485,6 +541,18 @@ func refusedWriteText(err error) string {
 	default:
 		return overrideText
 	}
+}
+
+// wholeUnitLockedText returns the text of a 423 for a write while the claim of
+// another apply holds the workspace. It names the claim, its job and its case.
+func wholeUnitLockedText(err error) string {
+	held, ok := errors.AsType[*workspace.WholeUnitHeldError](err)
+	if !ok || held.Case == workspace.StrictNone {
+		return "an apply holds the workspace: wait for it to finish"
+	}
+
+	return "claim " + held.Claim + " of job " + held.Job + " holds the workspace, case " +
+		string(held.Case) + ": wait for the apply to finish"
 }
 
 // classifyState maps the errors of a state write to a status. ok is false for

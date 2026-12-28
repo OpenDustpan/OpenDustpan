@@ -84,7 +84,7 @@ const authorizationHeader = "Authorization"
 
 // recordedHeaders returns the request headers that an Exchange keeps.
 func recordedHeaders() []string {
-	return []string{authorizationHeader, "Idempotency-Key", "If-Match", "Content-Type", "User-Agent"}
+	return []string{authorizationHeader, "Idempotency-Key", "If-Match", "If-None-Match", "Content-Type", "User-Agent"}
 }
 
 // ProxyOptions are the settings of NewProxy.

@@ -514,6 +514,13 @@ Then start without the option, or with `--ip-allowlists=true`.
 To stop the whole feature, restart with `--ip-allowlists=false`.
 The rules and the lists stay stored and do not apply.
 
+The setting `freshAuthEnabled` can also need a restart. A change from on to off needs a fresh authentication.
+A server with no console sign-in cannot ask for one, so it refuses the change with 403 `mfa.fresh-step-required`.
+To turn the setting off, restart the server with `--fresh-auth-enabled=false`.
+The option locks the setting off. A database value of `true` stays stored and does not apply.
+To delete it, send `{"freshAuthEnabled": null}` in `PATCH /api/dustpan/v1/settings` while the lock to off applies.
+Then start without the option.
+
 ## Logs
 
 The server writes one log line for each request: the method, the route
@@ -528,7 +535,7 @@ through each API and check that the log and the metrics do not hold them.
   limit of 32 MiB and OpenTofu states a limit of 32 MiB by default. The
   [configuration reference](../reference/configuration.md) lists each limit.
 - Large bodies of the Pulumi CLI and of OpenTofu share 128 MiB at the same time. Over that, the server
-  answers 503 with `Retry-After`. An upload with large outputs asks for more budget as the outputs grow. It answers 503 with a Retry-After of 1 to 3 seconds when the budget has no room. It answers 413 when the upload can never fit the budget. Raise `--max-body-bytes-in-flight` to fit such an upload.
+  answers 503 with `Retry-After`. One person gets at most one half, and a body that stops for 3 seconds loses its part. See [Large request bodies](../reference/code-rules.md#large-request-bodies). An upload with large outputs asks for more budget as the outputs grow. It answers 503 with a Retry-After of 1 to 3 seconds when the budget has no room. It answers 413 when the upload can never fit the budget. Raise `--max-body-bytes-in-flight` to fit such an upload.
 - The server waits at most 10 seconds for the request headers.
 - **Failed token lookups have a limit for each client address.** The server counts the failed lookups of secret-shaped token values for each client address. The address is the resolved client address. An IPv6 address counts by its /64 network. Behind a proxy that is not in `--trusted-proxies`, every client shares the address of the proxy. A request with an unknown address counts in one shared bucket named `unknown`.
 - **Sign-in requests have their own limit for each client address.** The server counts each start of a console sign-in and each failed sign-in step. The count has its own budget. Token lookups do not use it. Many successful sign-ins from one address slow only the next sign-ins from that address. An example is a team behind one proxy. They never slow a token lookup. The address rules are the same as for failed token lookups.

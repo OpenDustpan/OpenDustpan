@@ -32,8 +32,15 @@ func TestBumpEndsLiveSession(t *testing.T) {
 	}
 
 	start := session.Start{
-		AuthTime: sessions.Now(), PrincipalID: in.PrincipalID, Provider: localuser.ProviderID,
-		SourceIP: "192.0.2.1", UserAgent: "test", Generation: in.SessionGeneration, Stored: false, Alert: nil,
+		AuthTime:    sessions.Now(),
+		PrincipalID: in.PrincipalID,
+		Provider:    localuser.ProviderID,
+		SourceIP:    "192.0.2.1",
+		UserAgent:   "test",
+		Generation:  in.SessionGeneration,
+		Stored:      false,
+		Reason:      "",
+		Alert:       nil,
 	}
 
 	e := base(c.Principal.Subject)
@@ -44,7 +51,7 @@ func TestBumpEndsLiveSession(t *testing.T) {
 		t.Fatalf("start the session: %v", err)
 	}
 
-	if _, authErr := sessions.Authenticate(t.Context(), secret); authErr != nil {
+	if _, authErr := sessions.Authenticate(t.Context(), secret, base(c.Principal.Subject)); authErr != nil {
 		t.Fatalf("authenticate before the reset: %v", authErr)
 	}
 
@@ -55,7 +62,7 @@ func TestBumpEndsLiveSession(t *testing.T) {
 		t.Fatalf("reset: %v", err)
 	}
 
-	_, err = sessions.Authenticate(t.Context(), secret)
+	_, err = sessions.Authenticate(t.Context(), secret, base(c.Principal.Subject))
 	if !errors.Is(err, session.ErrUnauthenticated) || !errors.Is(err, session.ErrGenerationChanged) {
 		t.Fatalf("authenticate after the reset = %v, want ErrGenerationChanged", err)
 	}

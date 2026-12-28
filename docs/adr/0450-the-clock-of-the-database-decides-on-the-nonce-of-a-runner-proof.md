@@ -40,7 +40,7 @@ No audit entry told the operator that this happened.
    60 seconds from its own clock. This is a separate layer, and neither layer
    relies on the other.
 5. **A refused nonce writes a denied entry (lead).** A replay or a stale proof of a
-   verified runner writes the action `runner.proof.refused` with the reason
+   verified runner writes the action `runner.request.refused` with the reason
    `nonce-replay` or `proof-stale`. A session exchange writes
    `runner.session.refused`, as before, and has the new reason `proof-stale`.
 6. **A replaced handoff token writes an entry (lead).** The entry

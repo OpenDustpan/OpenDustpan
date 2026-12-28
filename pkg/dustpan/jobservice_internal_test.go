@@ -3,17 +3,26 @@ package dustpan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
@@ -216,6 +225,7 @@ func TestJobUnitsByID(t *testing.T) {
 				if !errors.Is(err, job.ErrNotFound) {
 					t.Fatalf("UnitByID = %v, %v; want job.ErrNotFound", got, err)
 				}
+
 			case tc.wantErr != nil:
 				// A failure of the reader is not "no such unit".
 				if !errors.Is(err, tc.wantErr) || errors.Is(err, job.ErrNotFound) {
@@ -226,6 +236,35 @@ func TestJobUnitsByID(t *testing.T) {
 			default:
 			}
 		})
+	}
+}
+
+// TestJobUnitsByIDSaysGone checks that only a valid ID that no live unit has is the
+// ID of a deleted unit.
+func TestJobUnitsByIDSaysGone(t *testing.T) {
+	t.Parallel()
+
+	other := inventoryEntry("web", "ws-1")
+	other.Namespace = "other"
+
+	for _, tc := range []struct {
+		reader inventory.Reader
+		unitID string
+		gone   bool
+	}{
+		{inventoryOf(inventoryEntry("web", "ws-1")), "ws-9", true},
+		{fakeInventory{entries: nil, err: inventory.ErrUnitNotFound}, "ws-1", true},
+		{inventoryOf(other), "ws-1", false},
+		{inventoryOf(other), "", false},
+		{inventoryOf(other), "ws-1/../x", false},
+		{fakeInventory{entries: nil, err: errReaderDown}, "ws-1", false},
+		{nil, "ws-1", false},
+	} {
+		u := jobUnits{facts: inventoryFacts{reader: tc.reader, ids: nil, deleted: nil}}
+
+		if _, err := u.UnitByID(t.Context(), "acme", tc.unitID); errors.Is(err, job.ErrUnitGone) != tc.gone {
+			t.Errorf("UnitByID(%q) = %v; job.ErrUnitGone must be %v", tc.unitID, err, tc.gone)
+		}
 	}
 }
 
@@ -476,15 +515,6 @@ func TestJobPlannerRequest(t *testing.T) {
 	pools := poolsOf(testPool("pool-1", "acme", "ci", runner.PurposeJobs))
 
 	runPlannerCases(t, []plannerCase{
-		{"apply", pools, nil, func(q *job.StartRequest) { q.Operation = job.OperationApply }, job.ErrUnsupported, ""},
-		{
-			"destroy",
-			pools,
-			nil,
-			func(q *job.StartRequest) { q.Operation = job.OperationDestroy },
-			job.ErrUnsupported,
-			"",
-		},
 		{
 			"a refresh that is no drift check",
 			pools,
@@ -501,7 +531,7 @@ func TestJobPlannerRequest(t *testing.T) {
 				q.Operation = job.OperationApply
 				q.Edits = []job.FileEdit{{Path: "main.tf", Keys: nil}}
 			},
-			job.ErrUnsupported,
+			job.ErrInvalid,
 			"",
 		},
 		{
@@ -512,7 +542,7 @@ func TestJobPlannerRequest(t *testing.T) {
 				q.Operation = job.OperationApply
 				q.Delivery = job.DeliveryDirectPush
 			},
-			job.ErrUnsupported,
+			job.ErrInvalid,
 			"",
 		},
 		{
@@ -546,27 +576,70 @@ func TestJobPlannerRequest(t *testing.T) {
 	})
 }
 
-// TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer proves that an apply and
-// a destroy get the answer "plans only" through the planner of the job service,
-// which is the layer under the service: no step list, pool or location
-// check can change it.
-func TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer(t *testing.T) {
+// TestJobPlannerStartsApplyAndDestroyOfOpenTofu proves that an apply and a
+// destroy of a workspace get a plan phase and an apply phase, that only a step
+// of the apply phase changes resources, and that a refresh and a stack are
+// refused with no step.
+func TestJobPlannerStartsApplyAndDestroyOfOpenTofu(t *testing.T) {
 	t.Parallel()
 
-	pools := poolsOf(testPool("pool-1", "acme", "ci", runner.PurposeJobs))
+	p := jobPlanner{pools: poolsOf(testPool("pool-1", "acme", "ci", runner.PurposeJobs)), connections: nil}
+	unit := jobTestUnit(t, "acme", "web").WithUnitID("ws-1")
 
 	for _, op := range []job.Operation{job.OperationApply, job.OperationDestroy} {
-		p := jobPlanner{pools: pools, connections: nil}
-		unit := jobTestUnit(t, "acme", "web").WithUnitID("ws-1")
 		req := plannerRequest(unit)
 		req.Operation = op
 
 		spec, err := p.Plan(t.Context(), unit, &req)
-
-		want := "this server starts plan jobs only, not " + string(op)
-		if !errors.Is(err, job.ErrUnsupported) || !strings.Contains(err.Error(), want) || len(spec.Steps) != 0 {
-			t.Errorf("Plan(%s) = %+v, %v; want ErrUnsupported with %q and no step", op, spec, err, want)
+		if err != nil || spec.Operation != op || spec.Executor != job.ExecutorRunner || spec.Pool != "pool-1" {
+			t.Fatalf("Plan(%s) = %+v, %v; want a runner job of the operation in pool-1", op, spec, err)
 		}
+
+		checkPhasesOfApply(t, spec.Steps)
+	}
+
+	stack := testUnit(t, pulumiTool, "app/prod").WithUnitID("stk-1")
+
+	for _, tc := range []struct {
+		op   job.Operation
+		unit identity.Object
+	}{
+		{job.OperationRefresh, unit},
+		{"applyy", unit},
+		{job.OperationApply, stack},
+		{job.OperationDestroy, stack},
+	} {
+		req := plannerRequest(tc.unit)
+		req.Operation = tc.op
+
+		spec, err := p.Plan(t.Context(), tc.unit, &req)
+		if !errors.Is(err, job.ErrUnsupported) || len(spec.Steps) != 0 {
+			t.Errorf("Plan(%s of %s) = %+v, %v; want ErrUnsupported and no step", tc.op, tc.unit, spec, err)
+		}
+	}
+}
+
+// checkPhasesOfApply checks that steps plan first, that a plan step changes no
+// resource, and that a step of the apply phase does.
+func checkPhasesOfApply(t *testing.T, steps []job.Step) {
+	t.Helper()
+
+	if len(steps) == 0 || steps[0].Phase != job.PhasePlan {
+		t.Fatalf("steps = %+v, want a plan phase first", steps)
+	}
+
+	changes := false
+
+	for i := range steps {
+		if steps[i].ChangesResources && steps[i].Phase != job.PhaseApply {
+			t.Errorf("the step %s of the phase %s changes resources", steps[i].Name, steps[i].Phase)
+		}
+
+		changes = changes || steps[i].ChangesResources
+	}
+
+	if !changes {
+		t.Error("no step of the apply phase changes resources")
 	}
 }
 
@@ -613,9 +686,13 @@ func checkStepNames(t *testing.T, steps []job.Step) {
 		t.Errorf("step names = %q, %q; want init, plan", steps[0].Name, steps[1].Name)
 	}
 
-	if len(steps[0].Outputs) != 0 || len(steps[1].Outputs) != 1 ||
-		steps[1].Outputs[0] != (job.Output{Kind: job.OutputPlanApply, Path: "tfplan"}) {
-		t.Errorf("outputs = %+v, %+v; want the apply plan on the plan step only", steps[0].Outputs, steps[1].Outputs)
+	want := []job.Output{
+		{Kind: job.OutputPlanApply, Path: "tfplan", Args: nil},
+		{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show", "-json", "tfplan"}},
+	}
+	if len(steps[0].Outputs) != 0 || !reflect.DeepEqual(steps[1].Outputs, want) {
+		t.Errorf("outputs = %+v, %+v; want both parts of the plan on the plan step only", steps[0].Outputs,
+			steps[1].Outputs)
 	}
 }
 
@@ -962,10 +1039,25 @@ func gateCases(t *testing.T) []gateCase {
 			nil,
 		},
 		{
-			"a gate at another decision point",
+			"gates after the plan",
 			snapshotsOf(
 				testGate(ns, "later", gate.PointChangeApply, gate.ModeEnforce),
 				testGate(ns, "planned", gate.PointChangePlanned, gate.ModeEnforce),
+			), live,
+			[]job.EnforcedGate{enforced(ns, "later", "change.apply"), enforced(ns, "planned", "change.planned")},
+			nil,
+		},
+		{
+			"a gate at a point that this code does not know",
+			snapshotsOf(testGate(ns, "new", "change.other", gate.ModeEnforce)), live,
+			[]job.EnforcedGate{enforced(ns, "new", "change.other")},
+			nil,
+		},
+		{
+			"the gates of a profile",
+			snapshotsOf(
+				testGate(ns, "save", gate.PointProfileSave, gate.ModeEnforce),
+				testGate(ns, "open", gate.PointProfileOpen, gate.ModeEnforce),
 			), live, nil, nil,
 		},
 		{
@@ -987,6 +1079,25 @@ func gateCases(t *testing.T) []gateCase {
 			namespaceInventory{fakeInventory{entries: nil, err: errReaderDown}},
 			nil, errReaderDown,
 		},
+	}
+}
+
+// TestMissingParts proves that the guard of the start and the guard of the claim
+// name both missing parts, also with the gates off.
+func TestMissingParts(t *testing.T) {
+	t.Parallel()
+
+	none := jobGates{snapshots: nil, members: inventoryFacts{reader: nil, ids: nil, deleted: nil}}
+
+	for name, guard := range map[string]job.GateGuard{
+		"start":                none,
+		"claim":                claimGuard{gates: none, offReason: ""},
+		"claim with gates off": claimGuard{gates: none, offReason: "off"},
+	} {
+		err := guard.MissingParts()
+		if !errors.Is(err, job.ErrNoSource) || !errors.Is(err, job.ErrNoResourceClaim) {
+			t.Errorf("%s: MissingParts = %v, want both parts", name, err)
+		}
 	}
 }
 
@@ -1094,7 +1205,7 @@ func TestUnitLimits(t *testing.T) {
 
 	grants := &recordAuthorizer{calls: nil, err: nil}
 	limited := &recordAuthorizer{calls: nil, err: identity.ErrDenied}
-	a := unitLimits{grants: grants, limited: limited}
+	a := unitLimits{grants: grants, limited: limited, known: knowsAll}
 
 	unit := jobTestUnit(t, "acme", "web")
 
@@ -1157,32 +1268,33 @@ func TestNewJobServiceNeedsTheDenialAuditor(t *testing.T) {
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	_, gates, err := newCollectionAndGateServices(cfg, namespaces)
+	gates, err := newStateWriteGates(cfg, namespaces, cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("gate service: %v, %v", gates.svc, err)
 	}
 
 	svc := services{
-		forgeSvc:     nil,
-		jobReads:     nil,
-		namespaces:   namespaces,
-		stacks:       nil,
-		updates:      nil,
-		secrets:      nil,
-		workspaces:   nil,
-		manualLocks:  nil,
-		tokens:       nil,
-		collections:  nil,
-		placements:   nil,
-		gates:        gates.svc,
-		stateWrite:   gates,
-		deleted:      nil,
-		claimSweeper: nil,
-		grantExpiry:  nil,
-		changeOrders: nil,
-		access:       nil,
-		tempAdmins:   nil,
-		issuer:       nil,
+		forgeSvc:      nil,
+		jobReads:      nil,
+		namespaces:    namespaces,
+		stacks:        nil,
+		updates:       nil,
+		secrets:       nil,
+		workspaces:    nil,
+		manualLocks:   nil,
+		tokens:        nil,
+		collections:   nil,
+		placements:    nil,
+		gates:         gates.svc,
+		stateWrite:    gates,
+		deleted:       nil,
+		claimSweeper:  nil,
+		grantExpiry:   nil,
+		historyExpiry: nil,
+		changeOrders:  nil,
+		access:        nil,
+		tempAdmins:    nil,
+		issuer:        nil,
 	}
 
 	starter, err := newJobService(svc, cfg)
@@ -1412,9 +1524,18 @@ type fakeSettings struct {
 
 func newFakeSettings(record *unitsettings.Settings, pool string) fakeSettings {
 	return fakeSettings{
-		Store: nil, record: record,
-		defaults: unitsettings.NamespaceDefaults{Namespace: "acme", Pool: pool, Version: 0, UpdatedAt: time.Time{}},
-		getErr:   nil, defaultsErr: nil,
+		Store:  nil,
+		record: record,
+		defaults: unitsettings.NamespaceDefaults{
+			Namespace:            "acme",
+			Pool:                 pool,
+			ApplyTiming:          "",
+			ForbidTimingOverride: false,
+			Version:              0,
+			UpdatedAt:            time.Time{},
+		},
+		getErr:      nil,
+		defaultsErr: nil,
 	}
 }
 
@@ -1505,8 +1626,8 @@ func unitRecord(pool string, loc job.Location) *unitsettings.Settings {
 			Connection: loc.Connection, Repository: loc.Repository, Ref: loc.Ref, Directory: loc.Directory,
 		},
 		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: false},
-		Steps:          nil, Version: 1, UpdatedAt: time.Time{},
+		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, ApplyTiming: "",
+		Steps: nil, Version: 1, UpdatedAt: time.Time{},
 	}
 }
 
@@ -1786,7 +1907,7 @@ func TestQueuedMembershipRefusesWrongUnit(t *testing.T) {
 		{"namespace", func(e *inventory.Entry) { e.Namespace = "other" }},
 		{"tool", func(e *inventory.Entry) { e.Tool = "pulumi" }},
 		{"ID", func(e *inventory.Entry) { e.UnitID = "unt-other" }},
-		{"name", func(e *inventory.Entry) { e.Name = "other" }},
+		{"ID of a new unit with the same name", func(e *inventory.Entry) { e.UnitID, e.Name = "unt-new", "web" }},
 		{"collection", func(e *inventory.Entry) { e.Collection = "bad\nname" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1871,4 +1992,249 @@ func TestSameJobNamespace(t *testing.T) {
 			t.Fatalf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
+}
+
+type startSettings struct {
+	unitsettings.Store
+
+	reads int
+}
+
+func (s *startSettings) Get(ctx context.Context, unit identity.Object) (unitsettings.Settings, error) {
+	s.reads++
+	return s.Store.Get(ctx, unit)
+}
+
+type startConnections struct {
+	forge.Store
+
+	reads int
+}
+
+func (s *startConnections) ListConnections(ctx context.Context, ns namespace.Name) ([]forge.ConnectionRecord, error) {
+	s.reads++
+	return s.Store.ListConnections(ctx, ns)
+}
+
+// TestStartResolvesFromSettings uses a planner who may run a plan but
+// cannot choose a pool or a code location. Two job pools rule out a
+// successful start by the single-pool fallback.
+func TestStartResolvesFromSettings(t *testing.T) {
+	t.Parallel()
+	const base = `{"unit":{"tool":"opentofu","name":"net"},"operation":"plan"`
+	for _, tc := range []struct {
+		name, extra string
+		status      int
+		action      string
+	}{
+		{"viewer", "", http.StatusForbidden, "unit:run-plan"},
+		{"stored", "", http.StatusCreated, "unit:run-plan"},
+		{"pool", `,"pool":"prod"`, http.StatusForbidden, "namespace:manage-runners"},
+		{"location", `,"location":{"repository":"acme/canary","ref":"main"}`, http.StatusForbidden, "unit:define-steps"},
+		{"missing", "", http.StatusUnprocessableEntity, "unit:run-plan"},
+		{"locked", "", http.StatusCreated, "unit:run-plan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := artifactWiring(t)
+			unit, pool := seedStartSettings(t, &env, tc.name)
+			settings := &startSettings{Store: env.store.UnitSettings(), reads: 0}
+			runners := &scheduleRunners{RunnerStores: env.cfg.runners, reads: 0}
+			connections := &startConnections{Store: env.store.GitHost(), reads: 0}
+			env.cfg.runners = runners
+			env.cfg.unitSettingsStore = settings
+			env.cfg.gitHost.store = connections
+			handler := settingsStartHandler(t, &env, unit, tc.name)
+			before := len(scheduleEntries(t, &env))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+				"/api/dustpan/v1/namespaces/acme/jobs", strings.NewReader(base+tc.extra+"}"))
+			req.Header.Set("Authorization", "token "+artifactRouteToken)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status %d, want %d", rec.Code, tc.status)
+			}
+			checkStartReads(t, tc.name, settings.reads, runners.reads, connections.reads)
+			checkStartRows(t, &env, unit, pool, tc.name)
+			if tc.status != http.StatusCreated {
+				checkStartRefusal(t, &env, before, rec, tc.action)
+			}
+		})
+	}
+}
+
+func checkStartReads(t *testing.T, scenario string, settings, pools, connections int) {
+	t.Helper()
+	if (scenario == "pool" || scenario == "location" || scenario == "viewer") &&
+		(settings != 0 || pools != 0 || connections != 0) {
+		t.Error("denied start reached a protected lookup")
+	}
+	if scenario == "stored" && (settings == 0 || pools == 0 || connections == 0) {
+		t.Error("stored start did not exercise all lookup counters")
+	}
+}
+
+func settingsStartHandler(t *testing.T, env *artifactEnv, unit identity.Object, scenario string) http.Handler {
+	t.Helper()
+	env.cfg.watch = newWorkerWatch(env.cfg)
+	env.cfg.settingsConfig = settingsConfig{
+		store:        env.store.SettingStore(),
+		declarations: access.SettingDeclarations(),
+		static:       nil,
+	}
+	grants := wireAccess(t, env.cfg)
+	if scenario == "viewer" {
+		createPrincipals(t, env.store, env.ns.CreatedAt, "alice")
+		env.cfg.authenticator = subjectAuthenticator{subject: "alice"}
+		in := access.GrantInput{
+			Object: identity.NamespaceObject(env.ns.Name), Role: access.RoleViewer, ExpiresAt: nil,
+			Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-alice"},
+		}
+		change := nsChange(env.ns.CreatedAt, env.ns.Name, "grant:viewer")
+		if _, err := grants.Grant(t.Context(), change, driftActor().Principal, in); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		grantApplyTestPlanner(t, env, grants, unit)
+	}
+	starter, err := newJobService(env.svc, env.cfg)
+	if err != nil || starter == nil {
+		t.Fatalf("service: %v", err)
+	}
+	h, err := newJobsHandler(env.svc, env.cfg, func() {}, starter)
+	if err != nil || h == nil {
+		t.Fatalf("handler: %v", err)
+	}
+	return h
+}
+
+func checkStartRefusal(t *testing.T, env *artifactEnv, before int, rec *httptest.ResponseRecorder, action string) {
+	t.Helper()
+	const route = " on POST /api/dustpan/v1/namespaces/{namespace}/jobs"
+	object, kind := "opentofu:acme/net", "unit"
+	if action == "namespace:manage-runners" {
+		object, kind = "acme", "namespace"
+	}
+	reason := "denied by policy"
+	want := fmt.Sprintf(`{"message":"forbidden: you need the action %s on this %s",`+
+		`"code":403,"errorCode":"access.denied","errorArgs":{"action":"%s","objectKind":"%s"}}`, action, kind, action, kind)
+	if rec.Code == http.StatusUnprocessableEntity {
+		reason = "the server cannot start this job"
+		want = `{"message":"the unit has no code location; name one in the request","code":422,"errorCode":"job.unsupported"}`
+	}
+	if strings.TrimSpace(rec.Body.String()) != want || rec.Header().Get("ETag") != "" ||
+		rec.Header().Get("Location") != "" {
+		t.Error("unexpected refusal body or success headers")
+	}
+	entries := scheduleEntries(t, env)
+	if len(entries) != before+1 {
+		t.Fatalf("got %d audit entries, want one", len(entries)-before)
+	}
+	e := entries[0]
+	if e.Namespace != env.ns.Name || e.Action != action || e.Object != object || e.Outcome != audit.OutcomeDenied ||
+		e.Reason != reason+route {
+		t.Error("wrong refusal audit scope or reason")
+	}
+}
+
+func checkStartRows(t *testing.T, env *artifactEnv, unit identity.Object, pool, scenario string) {
+	t.Helper()
+	var filter job.Filter
+	filter.Namespace = env.ns.Name
+	page, err := env.store.Jobs().List(t.Context(), filter)
+	if err != nil || len(page.Damaged) != 0 {
+		t.Fatal("cannot read jobs")
+	}
+	dispatch := startDispatch(t, env, scenario)
+	if scenario != "stored" && scenario != "locked" {
+		if len(page.Jobs) != 0 {
+			t.Fatal("refusal created a job")
+		}
+		return
+	}
+	if len(page.Jobs) != 1 {
+		t.Fatal("want one job")
+	}
+	j := page.Jobs[0]
+	if j.Spec.Unit != unit || j.Spec.Pool != pool ||
+		j.Spec.Location != plannerLocation("", "acme/project", "main", "net") ||
+		j.Spec.LocationSource != job.LocationSourceUnit ||
+		!slices.Equal(j.Spec.Defaulted, []string{job.DefaultedPool, job.DefaultedLocation}) {
+		t.Error("job did not preserve the unit, pool, location and their sources")
+	}
+	checkStartPhase(t, &j, scenario, dispatch)
+}
+
+func startDispatch(t *testing.T, env *artifactEnv, scenario string) string {
+	t.Helper()
+	ops, err := env.store.DurableOperations().List(t.Context(), durable.Filter{Kind: "", States: nil, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scenario != "stored" && len(ops) != 0 {
+		t.Fatal("unexpected dispatch")
+	}
+	if scenario != "stored" {
+		return ""
+	}
+	if len(ops) != 1 || ops[0].ID == "" {
+		t.Fatal("want one durable operation")
+	}
+	return string(ops[0].ID)
+}
+
+func checkStartPhase(t *testing.T, j *job.Job, scenario, dispatch string) {
+	t.Helper()
+	if len(j.Phases) == 0 {
+		t.Fatal("missing job phase")
+	}
+	if scenario == "locked" {
+		if j.State != job.StateQueued || j.Wait != job.WaitLocked || j.Phases[0].Operation != "" {
+			t.Error("want queued job waiting for unlock")
+		}
+	} else if j.State != job.StateDispatched || j.Phases[0].Operation != dispatch {
+		t.Error("want one dispatch for this job")
+	}
+}
+
+func seedStartSettings(t *testing.T, env *artifactEnv, scenario string) (identity.Object, string) {
+	t.Helper()
+	ctx, ns := t.Context(), env.ns
+	ref := seedUnit(t, env.store, ns, "opentofu", "net")
+	unit, err := (jobUnits{facts: newInventoryFacts(env.cfg)}).Unit(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createJobPool(t, env.cfg.runners, ns, ns.CreatedAt)
+	pools, err := env.cfg.runners.Pools(ctx, ns.Name)
+	if err != nil || len(pools) != 1 {
+		t.Fatal("want one pool")
+	}
+	other := pools[0]
+	other.ID, other.Name = "", "selected"
+	pool, err := env.cfg.runners.CreatePool(ctx, other, ns.Fence(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := plannerLocation("", "acme/project", "main", "net")
+	if scenario == "missing" {
+		loc = plannerLocation("", "", "", "")
+	}
+	record := unitRecord(pool.ID, loc)
+	record.Unit, record.UpdatedAt = unit, ns.CreatedAt
+	_, err = env.store.UnitSettings().Put(ctx, record, 0, ns.Fence(), nsChange(ns.CreatedAt, ns.Name, "settings"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scenario == "locked" {
+		target := manuallock.UnitTarget(
+			collection.UnitRef{Namespace: ns.Name, Tool: unit.Tool(), Name: unit.UnitName()},
+		)
+		lock := manuallock.Lock{Since: ns.CreatedAt, Target: target, Holder: "bob", Reason: "maintenance"}
+		if err := env.store.PutLock(ctx, lock, ns.Fence(), nsChange(ns.CreatedAt, ns.Name, "lock")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return unit, pool.ID
 }

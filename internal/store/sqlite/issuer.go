@@ -174,39 +174,7 @@ func (i *Issuer) GetIssuerSettings(ctx context.Context, ns namespace.Name) (prof
 	i.store.mu.RLock()
 	defer i.store.mu.RUnlock()
 
-	nsID, err := i.store.queries.GetNamespaceID(ctx, ns.String())
-	if errors.Is(err, sql.ErrNoRows) {
-		return profile.IssuerSettings{}, namespace.ErrNotFound
-	}
-
-	if err != nil {
-		return profile.IssuerSettings{}, fmt.Errorf("select namespace ID: %w", err)
-	}
-
-	row, err := i.store.queries.GetIssuerSettings(ctx, nsID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return profile.DefaultIssuerSettings(ns), nil
-	}
-
-	if err != nil {
-		return profile.IssuerSettings{}, fmt.Errorf("select issuer settings: %w", err)
-	}
-
-	template, err := codec.DecodeSubjectTemplate(row.SubjectTemplate)
-	if err != nil {
-		return profile.IssuerSettings{}, err
-	}
-
-	check, err := codec.DecodeCopyCheck(row.CopyCheck)
-	if err != nil {
-		return profile.IssuerSettings{}, err
-	}
-
-	return profile.IssuerSettings{
-		UpdatedAt: codec.FromIssuerMillis(row.UpdatedAtMs), CopyCheck: check, Namespace: ns, IssuerURL: row.IssuerUrl,
-		UpdatedBy: row.UpdatedBy, SubjectTemplate: template, Version: row.Version,
-		AllowBlockSubjects: row.AllowBlockSubjects == 1, IncludeActorName: row.IncludeActorName == 1,
-	}, nil
+	return i.issuerSettingsLocked(ctx, ns)
 }
 
 // IssuerURLs implements profile.IssuerSettingsStore.
@@ -282,7 +250,7 @@ func (i *Issuer) PutIssuerSettings(
 	s.Version = ifVersion + 1
 
 	// The copy check stays as stored: a read gives the caller its current form.
-	stored, err := i.GetIssuerSettings(ctx, s.Namespace)
+	stored, err := i.issuerSettingsLocked(ctx, s.Namespace)
 	if err != nil {
 		return profile.IssuerSettings{}, err
 	}
@@ -345,6 +313,44 @@ func (i *Issuer) RecordCopyCheck(
 
 		return nil
 	})
+}
+
+// issuerSettingsLocked reads the issuer settings of ns. The caller holds the
+// lock of the store.
+func (i *Issuer) issuerSettingsLocked(ctx context.Context, ns namespace.Name) (profile.IssuerSettings, error) {
+	nsID, err := i.store.queries.GetNamespaceID(ctx, ns.String())
+	if errors.Is(err, sql.ErrNoRows) {
+		return profile.IssuerSettings{}, namespace.ErrNotFound
+	}
+
+	if err != nil {
+		return profile.IssuerSettings{}, fmt.Errorf("select namespace ID: %w", err)
+	}
+
+	row, err := i.store.queries.GetIssuerSettings(ctx, nsID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return profile.DefaultIssuerSettings(ns), nil
+	}
+
+	if err != nil {
+		return profile.IssuerSettings{}, fmt.Errorf("select issuer settings: %w", err)
+	}
+
+	template, err := codec.DecodeSubjectTemplate(row.SubjectTemplate)
+	if err != nil {
+		return profile.IssuerSettings{}, err
+	}
+
+	check, err := codec.DecodeCopyCheck(row.CopyCheck)
+	if err != nil {
+		return profile.IssuerSettings{}, err
+	}
+
+	return profile.IssuerSettings{
+		UpdatedAt: codec.FromIssuerMillis(row.UpdatedAtMs), CopyCheck: check, Namespace: ns, IssuerURL: row.IssuerUrl,
+		UpdatedBy: row.UpdatedBy, SubjectTemplate: template, Version: row.Version,
+		AllowBlockSubjects: row.AllowBlockSubjects == 1, IncludeActorName: row.IncludeActorName == 1,
+	}, nil
 }
 
 // inAuditedTx runs fn and appends each entry of es in the same fenced

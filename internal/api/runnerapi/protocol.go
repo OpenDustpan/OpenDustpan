@@ -41,7 +41,9 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 
 	req, joining, hash := parsed.request, parsed.joining, parsed.hash
 
-	tok, pool, err := h.members.LookupJoin(ctx, hash)
+	now := h.now()
+
+	tok, pool, err := h.usableJoin(r, hash, now)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -49,35 +51,39 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	if req.Pool != pool.ID {
-		h.writeError(ctx, w, fmt.Errorf("%w: the join token is for another pool", runner.ErrInvalid))
+		h.writeError(ctx, w, h.refuseJoin(r, joinRefusedPool, tok.ID,
+			fmt.Errorf("%w: the join token is for another pool", runner.ErrInvalid)))
 
 		return
 	}
 
 	challenge := runner.JoinChallenge(h.serverURL, pool.ID, req.Name, req.Token)
 	if !ed25519.Verify(req.PublicKey, challenge, req.Proof) {
-		h.writeError(ctx, w,
-			fmt.Errorf("%w: the signature of the join challenge does not match the key", runner.ErrBadProof))
+		h.writeError(ctx, w, h.refuseJoin(r, joinRefusedChallenge, tok.ID,
+			fmt.Errorf("%w: the signature of the join challenge does not match the key", runner.ErrBadProof)))
 
 		return
 	}
 
 	ns, err := h.namespaces.WritableHere(ctx, pool.Namespace)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, h.refuseJoin(r, joinStoreReason(err), tok.ID, err))
 
 		return
 	}
 
-	now := h.now()
+	// Defense in depth: Join checks the use and the expiry of the token again, in the
+	// transaction that marks it used. That check does not rely on usableJoin, which
+	// two joins at the same time can both pass.
 	joined, err := h.members.Join(ctx, runner.Joining{TokenSHA256: hash, Request: joining, At: now}, ns.Fence(),
 		func(j *runner.Joined) []audit.Entry { return []audit.Entry{h.joinEntry(r, &tok, &pool, j, now)} })
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, h.refuseJoin(r, joinStoreReason(err), tok.ID, err))
 
 		return
 	}
 
+	h.noteRunner(ctx, joined.Runner.ID, parsed.ignored)
 	h.writeJSON(ctx, w, http.StatusOK, protocol.JoinResponse{
 		Runner: joined.Runner.ID, Pool: pool.ID, Namespace: pool.Namespace.String(),
 		KeyExpires:  joined.Runner.Key.CreatedAt.Add(runner.MaxKeyAge),
@@ -86,12 +92,37 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 	})
 }
 
+// usableJoin returns the join token with the hash and its pool, when the token can
+// register a runner at now, and marks the caller as verified. A used, revoked or
+// expired token proves nothing, so its refusal comes before the mark.
+func (h *Handler) usableJoin(r *http.Request, hash string, now time.Time) (runner.JoinToken, runner.Pool, error) {
+	var (
+		noToken runner.JoinToken
+		noPool  runner.Pool
+	)
+
+	tok, pool, err := h.members.LookupJoin(r.Context(), hash)
+	if err != nil {
+		return noToken, noPool, h.refuseJoin(r, joinStoreReason(err), "", err)
+	}
+
+	if err = tok.CheckUse(now); err != nil {
+		return noToken, noPool, h.refuseJoin(r, joinStoreReason(err), tok.ID, fmt.Errorf("check join token: %w", err))
+	}
+
+	markVerified(r.Context())
+
+	return tok, pool, nil
+}
+
 // parsedJoin is a checked join: the request, the request as the domain
 // checks it, and the hash of the join token.
 type parsedJoin struct {
 	request protocol.JoinRequest
 	joining runner.JoinRequest
 	hash    string
+	// ignored is the number of members of the body that the server does not know.
+	ignored int
 }
 
 // parseJoin decodes and checks the body of a join.
@@ -102,14 +133,18 @@ func (h *Handler) parseJoin(r *http.Request, body []byte) (parsedJoin, error) {
 		Token: "", Pool: "", Name: "", Kind: "", Isolation: "", Labels: nil, PublicKey: nil, Proof: nil,
 	}
 
-	if err := decodeBody(body, &req); err != nil {
-		h.refuseBody(r, "runner.join.refused", "")
+	ignored, err := decodeBody(body, &req)
+	if err != nil {
+		h.refuseBody(r, actionJoinRefused, "")
 		return none, err
 	}
 
-	rel, err := runner.ParseRelease(r.Header.Get(protocol.HeaderRelease))
+	// Defense in depth: checkProtocol parses the same header for each route;
+	// this check stays so that a caller that skips checkProtocol cannot store a
+	// runner with no release.
+	rel, err := h.clientRelease(protocol.HeaderRelease+" header", r.Header.Get(protocol.HeaderRelease))
 	if err != nil {
-		return none, fmt.Errorf("parse release: %w", err)
+		return none, h.refuseJoin(r, requestRefusedRelease, "", err)
 	}
 
 	joining := runner.JoinRequest{
@@ -118,10 +153,10 @@ func (h *Handler) parseJoin(r *http.Request, body []byte) (parsedJoin, error) {
 		Proof: req.Proof,
 	}
 	if err = joining.Validate(); err != nil {
-		return none, fmt.Errorf("check join request: %w", err)
+		return none, h.refuseJoin(r, joinRefusedRequest, "", fmt.Errorf("check join request: %w", err))
 	}
 
-	return parsedJoin{request: req, joining: joining, hash: sha256Hex(req.Token)}, nil
+	return parsedJoin{request: req, joining: joining, hash: sha256Hex(req.Token), ignored: ignored}, nil
 }
 
 // joinEntry returns the audit entry of a join. It holds IDs, names, the
@@ -188,25 +223,28 @@ func (h *Handler) rotate(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
 	var req protocol.RotateRequest
-	if err := decodeBody(c.body, &req); err != nil {
+	ignored, err := decodeBody(c.body, &req)
+	if err != nil {
 		h.refuseBody(r, "runner.rotate.refused", c.runner.ID)
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
+	h.noteRunner(ctx, c.runner.ID, ignored)
+
 	now := h.now()
 	next := runner.Key{Public: req.PublicKey, CreatedAt: now}
 
-	if err := next.Validate(); err != nil {
-		h.writeError(ctx, w, err)
+	if err = next.Validate(); err != nil {
+		h.writeError(ctx, w, h.refuseRotate(r, rotateRefusedKey, c.runner.ID, err))
 
 		return
 	}
 
 	if !ed25519.Verify(next.Public, runner.RotateChallenge(c.runner.ID, next), req.NextProof) {
-		h.writeError(ctx, w,
-			fmt.Errorf("%w: the signature of the rotation challenge does not match the new key", runner.ErrBadProof))
+		h.writeError(ctx, w, h.refuseRotate(r, rotateRefusedProof, c.runner.ID,
+			fmt.Errorf("%w: the signature of the rotation challenge does not match the new key", runner.ErrBadProof)))
 
 		return
 	}
@@ -244,12 +282,15 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
 	var req protocol.Heartbeat
-	if err := decodeBody(c.body, &req); err != nil {
+	ignored, err := decodeBody(c.body, &req)
+	if err != nil {
 		h.refuseBody(r, "runner.heartbeat.refused", c.runner.ID)
 		h.writeError(ctx, w, err)
 
 		return
 	}
+
+	h.noteRunner(ctx, c.runner.ID, ignored)
 
 	if len(req.Claims) > runner.MaxConcurrency {
 		h.writeError(ctx, w,
@@ -344,12 +385,15 @@ func (h *Handler) poll(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
 	var req protocol.PollRequest
-	if err := decodeBody(c.body, &req); err != nil {
+	ignored, err := decodeBody(c.body, &req)
+	if err != nil {
 		h.refuseBody(r, "runner.poll.refused", c.runner.ID)
 		h.writeError(ctx, w, err)
 
 		return
 	}
+
+	h.noteRunner(ctx, c.runner.ID, ignored)
 
 	if _, busy := h.polls.LoadOrStore(c.runner.ID, struct{}{}); busy {
 		h.writeError(ctx, w, fmt.Errorf("%w: a runner has one poll at a time", runner.ErrLimit))
@@ -393,7 +437,9 @@ func (h *Handler) waitForWork(
 
 	defer deadline.Stop()
 
-	for {
+	// A wake or a tick can come with the stop signal. A server that exits takes
+	// no new claim for a runner.
+	for !h.stopped() {
 		work, result, claimErr := h.pollOnce(r, rn, pool, req.AssignmentVersion)
 
 		switch {
@@ -414,6 +460,7 @@ func (h *Handler) waitForWork(
 		select {
 		case <-ctx.Done():
 			return
+		case <-h.stopping:
 		case <-deadline.C:
 			w.WriteHeader(http.StatusNoContent)
 
@@ -421,6 +468,18 @@ func (h *Handler) waitForWork(
 		case <-tick.C:
 		case <-wake:
 		}
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// stopped reports whether the HTTP server shuts down.
+func (h *Handler) stopped() bool {
+	select {
+	case <-h.stopping:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -672,12 +731,36 @@ func (h *Handler) handoff(w http.ResponseWriter, r *http.Request, c *call) {
 func (h *Handler) issueHandoff(w http.ResponseWriter, r *http.Request, c *call, kind runner.SessionKind) {
 	ctx := r.Context()
 
-	claim, _, err := h.liveClaim(r, &c.runner)
+	claim, op, err := h.liveClaim(r, &c.runner)
 	if err != nil {
 		h.recordHandoffClaimRefusal(ctx, r, err, &c.runner)
 		h.writeError(ctx, w, err)
 
 		return
+	}
+
+	// A canceled job gets no job proxy. Its launcher session can still open: the
+	// launcher reports the end of the phase, and it gets no step and no
+	// credential.
+	//
+	// Defense in depth: the proxy session service refuses the rules and the
+	// credential of a canceled job too. This check stays so that no token for
+	// them exists. It does not rely on that service.
+	if kind == runner.SessionKindProxy && op.CancelRequested {
+		h.recordHandoffRefusal(ctx, r, &runner.HandoffRefusal{
+			Reason: runner.HandoffCanceled, Runner: c.runner.ID, Verified: true,
+		}, c.runner.Namespace)
+		h.writeError(ctx, w, fmt.Errorf("%w: a canceled job gets no job proxy", job.ErrCanceled))
+
+		return
+	}
+
+	if kind == runner.SessionKindProxy {
+		if err = h.checkProxyHandoff(r, c, claim); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
 	}
 
 	secret, err := newSecret(runner.HandoffTokenPrefix)
@@ -728,7 +811,7 @@ func (h *Handler) renew(w http.ResponseWriter, r *http.Request, c *call) {
 
 	claim, op, err := h.liveClaim(r, &c.runner)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, h.refuseOtherClaim(r, actionRenewRefused, c.runner.ID, err))
 
 		return
 	}
@@ -762,13 +845,15 @@ func (h *Handler) renew(w http.ResponseWriter, r *http.Request, c *call) {
 		h.writeError(ctx, w, err)
 	case errors.Is(err, runner.ErrSessionOpen):
 		h.writeJSON(ctx, w, http.StatusOK, protocol.RenewResponse{
-			ExpiresAt: claim.ExpiresAt.UTC(), Canceled: op.CancelRequested, SessionOpen: true,
+			ExpiresAt: claim.ExpiresAt.UTC(), Lease: 0,
+			Canceled: op.CancelRequested, SessionOpen: true,
 		})
 	case err != nil:
 		h.writeError(ctx, w, err)
 	default:
 		h.writeJSON(ctx, w, http.StatusOK, protocol.RenewResponse{
-			ExpiresAt: renewed.ExpiresAt.UTC(), Canceled: op.CancelRequested, SessionOpen: false,
+			ExpiresAt: renewed.ExpiresAt.UTC(), Lease: protocol.FromStd(pool.EffectiveLease()),
+			Canceled: op.CancelRequested, SessionOpen: false,
 		})
 	}
 }
@@ -780,12 +865,15 @@ func (h *Handler) releaseClaim(w http.ResponseWriter, r *http.Request, c *call) 
 
 	var req protocol.ReleaseRequest
 	if len(c.body) > 0 {
-		if err := decodeBody(c.body, &req); err != nil {
+		ignored, err := decodeBody(c.body, &req)
+		if err != nil {
 			h.refuseBody(r, "runner.claim.release.refused", c.runner.ID)
 			h.writeError(ctx, w, err)
 
 			return
 		}
+
+		h.noteRunner(ctx, c.runner.ID, ignored)
 	}
 
 	kind, err := checkRelease(&req)
@@ -798,7 +886,7 @@ func (h *Handler) releaseClaim(w http.ResponseWriter, r *http.Request, c *call) 
 
 	claim, _, err := h.liveClaim(r, &c.runner)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, h.refuseOtherClaim(r, actionReleaseRefused, c.runner.ID, err))
 
 		return
 	}

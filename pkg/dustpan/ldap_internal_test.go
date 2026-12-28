@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+
+	"opendustpan.org/opendustpan/internal/ldapauth"
 )
 
 // TestLDAPConfigTakesTheAllowedRanges proves that the egress rules of the
@@ -35,7 +37,7 @@ func TestLDAPConfigTakesTheAllowedRanges(t *testing.T) {
 			cfg.ldapLoopback = tc.loopback
 			p.AllowedRanges = tc.ranges
 
-			got := ldapConfig(&cfg, &p, nil).Egress
+			got := ldapConfig(&cfg, &p, ldapauth.SubjectEntryUUID, nil).Egress
 			if !slices.Equal(got.Allow, tc.ranges) || got.LoopbackForTests != tc.loopback {
 				t.Fatalf("egress rules = %+v, want the ranges %v and loopback %t", got, tc.ranges, tc.loopback)
 			}

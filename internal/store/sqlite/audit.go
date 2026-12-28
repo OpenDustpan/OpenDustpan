@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/store/auditbatch"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 var (
@@ -31,6 +34,9 @@ var (
 // this append has no installation state check: maintenance mode must never
 // drop it. The change that an entry describes keeps its own check.
 func (s *Store) Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if err := e.Validate(); err != nil {
 		return audit.Entry{}, err
 	}
@@ -58,6 +64,9 @@ func (s *Store) Append(ctx context.Context, fence namespace.Fence, e audit.Entry
 
 // AppendAll holds the namespace fence for the entire batch.
 func (s *Store) AppendAll(ctx context.Context, fence namespace.Fence, entries []audit.Entry) ([]audit.Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if fence.Namespace == audit.ServerScope {
 		return nil, audit.ErrInvalidEntry
 	}
@@ -75,6 +84,9 @@ func (s *Store) AppendAll(ctx context.Context, fence namespace.Fence, entries []
 
 // AppendServerAll holds the server audit lock for the entire batch.
 func (s *Store) AppendServerAll(ctx context.Context, entries []audit.Entry) ([]audit.Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if err := auditbatch.Validate(audit.ServerScope, entries); err != nil {
 		return nil, err
 	}
@@ -97,6 +109,9 @@ func (s *Store) AppendServerAll(ctx context.Context, entries []audit.Entry) ([]a
 func (s *Store) AppendIfNewestDiffers(
 	ctx context.Context, fence namespace.Fence, e audit.Entry, differs func(newest audit.Entry, found bool) bool,
 ) (audit.Entry, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if err := checkFencedEntry(fence, e); err != nil {
 		return audit.Entry{}, false, err
 	}
@@ -131,6 +146,9 @@ func (s *Store) AppendIfNewestDiffers(
 // this append has no installation state check: maintenance mode must never
 // drop it. The change that an entry describes keeps its own check.
 func (s *Store) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if err := validServerEntry(e); err != nil {
 		return audit.Entry{}, err
 	}
@@ -163,6 +181,15 @@ func (s *Store) inAuditedTx(ctx context.Context, e audit.Entry, fn func(q *db.Qu
 // append, for example to add changes that only the transaction can read. It
 // checks the entry again after fn.
 func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(q *db.Queries) error) error {
+	return s.inAuditedTxThen(ctx, e, fn, noLastStep)
+}
+
+// noLastStep is the last step of a transaction that ends with its audit entry.
+func noLastStep(*db.Queries) error { return nil }
+
+// inAuditedTxThen is inAuditedTxOf with a last step. last runs after the append, as the last step
+// of the transaction, for example to store the answer of a keyed request.
+func (s *Store) inAuditedTxThen(ctx context.Context, e *audit.Entry, fn, last func(q *db.Queries) error) error {
 	if err := validServerEntry(*e); err != nil {
 		return err
 	}
@@ -180,7 +207,7 @@ func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(q *db
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
-		return nil
+		return last(q)
 	})
 }
 
@@ -200,6 +227,14 @@ func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(q *db
 func (s *Store) inFencedAuditedTx(
 	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(q *db.Queries) error,
 ) error {
+	return s.inFencedAuditedTxThen(ctx, fence, e, fn, noLastStep)
+}
+
+// inFencedAuditedTxThen is inFencedAuditedTx with a last step. last runs after the append, as the last step
+// of the transaction, for example to store the answer of a keyed request.
+func (s *Store) inFencedAuditedTxThen(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn, last func(q *db.Queries) error,
+) error {
 	if err := checkFencedEntry(fence, *e); err != nil {
 		return err
 	}
@@ -213,7 +248,7 @@ func (s *Store) inFencedAuditedTx(
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
-		return nil
+		return last(q)
 	})
 }
 
@@ -302,7 +337,7 @@ func appendConditionalAuditEntry(ctx context.Context, q *db.Queries, rec audit.C
 	case err != nil:
 		return zero, false, fmt.Errorf("read last audit entry of action: %w", err)
 	default:
-		newest, err = fromAuditRow(row)
+		newest, err = fromAuditRow(&row)
 		if err != nil {
 			return zero, false, err
 		}
@@ -386,7 +421,7 @@ func placeAuditEntry(ctx context.Context, q *db.Queries, e audit.Entry) (placedE
 			e.At = codec.FromMillis(row.AtMs)
 		}
 
-		stored, err := fromAuditRow(row)
+		stored, err := fromAuditRow(&row)
 		if err != nil {
 			return placedEntry{}, err
 		}
@@ -413,17 +448,8 @@ func insertAuditEntry(
 	return err
 }
 
-// insertPlacedEntry hashes placed as mode says and inserts it as the next
-// entry of its scope. placed already holds the sequence and the other fields
-// that the transaction knows, and prevHash is the hash of the entry before
-// it.
-func insertPlacedEntry(
-	ctx context.Context, q *db.Queries, e audit.Entry, prevHash string, mode hashMode,
-) (audit.Entry, error) {
-	if err := auditbatch.CheckInsert(e); err != nil {
-		return audit.Entry{}, err
-	}
-
+// chainEntry returns e with the hashes that mode says.
+func chainEntry(e audit.Entry, prevHash string, mode hashMode) audit.Entry {
 	e.PrevHash, e.Hash = "", ""
 
 	// With the chain off, the entry holds no hash. A start entry begins a
@@ -436,6 +462,34 @@ func insertPlacedEntry(
 	if mode == hashStart {
 		e.Hash = audit.ComputeHash(e, "")
 	}
+
+	return e
+}
+
+// insertPlacedEntry hashes placed as mode says and inserts it as the next
+// entry of its scope. placed already holds the sequence and the other fields
+// that the transaction knows, and prevHash is the hash of the entry before
+// it.
+func insertPlacedEntry(
+	ctx context.Context, q *db.Queries, e audit.Entry, prevHash string, mode hashMode,
+) (audit.Entry, error) {
+	if err := auditbatch.CheckInsert(e); err != nil {
+		return audit.Entry{}, err
+	}
+
+	e, err := nameAuditSubject(ctx, q, e)
+	if err != nil {
+		return audit.Entry{}, err
+	}
+
+	e, err = access.NameEntryPrincipal(e, func(id string) (string, namespace.Name, error) {
+		return auditServiceName(ctx, q, id)
+	})
+	if err != nil {
+		return audit.Entry{}, err
+	}
+
+	e = chainEntry(e, prevHash, mode)
 
 	// STRICT tables hold no boolean type, so the flag is an INTEGER 0 or 1.
 	// A nil origin writes the empty value in the seven columns.
@@ -480,12 +534,55 @@ func insertPlacedEntry(
 		PrincipalKind: e.PrincipalKind,
 		JobID:         e.JobID,
 		Reason:        e.Reason,
+
+		SubjectName:      e.SubjectName(),
+		SubjectNamespace: e.SubjectNamespace().String(),
 	})
 	if insertErr != nil {
 		return audit.Entry{}, fmt.Errorf("insert audit entry: %w", insertErr)
 	}
 
 	return e, nil
+}
+
+// nameAuditSubject returns e with the short name and the namespace of its
+// subject, as the principal row holds them in the transaction of the append.
+// The hash covers them. It replaces each value that the caller set, so no
+// caller chooses them. An entry of another subject, or of a subject with no
+// row, has none.
+func nameAuditSubject(ctx context.Context, q *db.Queries, e audit.Entry) (audit.Entry, error) {
+	e = e.WithSubjectName("", "")
+
+	id, ok := strings.CutPrefix(e.Subject, principal.NamespaceSubjectPrefix)
+	if !ok {
+		return e, nil
+	}
+
+	name, ns, err := auditServiceName(ctx, q, id)
+	if err != nil {
+		return audit.Entry{}, err
+	}
+
+	return e.WithSubjectName(name, ns), nil
+}
+
+// auditServiceName returns the short name and the namespace of the service
+// principal of a namespace with the ID id, as its row holds them in the
+// transaction of the append. A deleted principal keeps its name. Each other
+// principal, and an ID with no row, has none.
+func auditServiceName(ctx context.Context, q *db.Queries, id string) (string, namespace.Name, error) {
+	row, err := q.GetAuditSubjectName(ctx, db.GetAuditSubjectNameParams{
+		ID: id, Subject: principal.NamespaceSubjectPrefix + id,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+
+	if err != nil {
+		return "", "", fmt.Errorf("read the name of principal %q: %w", id, err)
+	}
+
+	return row.Name, namespace.Name(row.Namespace), nil
 }
 
 // auditFenceVersion answers the failover version of the namespace scope in
@@ -514,6 +611,9 @@ func auditFenceVersion(ctx context.Context, q *db.Queries, scope namespace.Name)
 // holds, so More is known with no second read. A namespace with no entries
 // reads as an empty listing.
 func (s *Store) List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	// Defense in depth: the HTTP handler checks the page too; this call
 	// stays so that no caller of the store can skip the check.
 	p, err := page.Normalized()
@@ -535,17 +635,63 @@ func (s *Store) List(ctx context.Context, ns namespace.Name, page audit.Page) (a
 		return audit.Listing{Entries: nil, More: false}, fmt.Errorf("select audit entries: %w", err)
 	}
 
+	return auditListing(rows, p.Size)
+}
+
+// ListObject implements audit.ObjectLister: one page of the entries of
+// objectID in ns below the sequence of the page, newest first. It reads one
+// more row than the page holds, as List does.
+func (s *Store) ListObject(
+	ctx context.Context, ns namespace.Name, objectID string, page audit.Page,
+) (audit.Listing, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	// Defense in depth: the HTTP handler checks the object ID too; this check
+	// stays so that a new caller of the port cannot skip it.
+	if err := audit.CheckObjectID(objectID); err != nil {
+		return audit.Listing{Entries: nil, More: false}, fmt.Errorf("list audit entries of an object: %w", err)
+	}
+
+	// Defense in depth: the HTTP handler checks the page too; this call
+	// stays so that no caller of the store can skip the check.
+	p, err := page.Normalized()
+	if err != nil {
+		return audit.Listing{Entries: nil, More: false}, fmt.Errorf("list audit entries of an object: %w", err)
+	}
+
+	before := p.Before
+	if before == 0 {
+		before = math.MaxInt64
+	}
+
+	rows, err := s.queries.ListAuditEntriesOfObjectBefore(ctx, db.ListAuditEntriesOfObjectBeforeParams{
+		Namespace: ns.String(),
+		ObjectID:  objectID,
+		Sequence:  before,
+		Limit:     int64(p.Size) + 1,
+	})
+	if err != nil {
+		return audit.Listing{Entries: nil, More: false}, fmt.Errorf("select audit entries of an object: %w", err)
+	}
+
+	return auditListing(rows, p.Size)
+}
+
+// auditListing makes the page of size entries from rows, which hold one more
+// row than the page when more entries exist.
+func auditListing(rows []db.AuditEntry, size int) (audit.Listing, error) {
 	// The extra row, if any, tells that more entries exist. It never
 	// reaches the caller.
-	more := len(rows) > p.Size
-	entries := make([]audit.Entry, 0, min(len(rows), p.Size))
+	more := len(rows) > size
+	entries := make([]audit.Entry, 0, min(len(rows), size))
 
 	for i := range rows {
-		if i == p.Size {
+		if i == size {
 			break
 		}
 
-		e, err := fromAuditRow(rows[i])
+		e, err := fromAuditRow(&rows[i])
 		if err != nil {
 			return audit.Listing{Entries: nil, More: false}, err
 		}
@@ -654,7 +800,7 @@ func checkScope(
 
 		checked++
 
-		entry, rowErr := fromAuditRow(row)
+		entry, rowErr := fromAuditRow(&row)
 		if rowErr != nil {
 			return rowErr
 		}
@@ -685,7 +831,7 @@ func checkScope(
 // All seven agent columns empty read as a nil Origin. A row with a partial
 // set is refused: the write path validates the origin, so such a row names
 // a database that another writer changed by hand.
-func fromAuditRow(row db.AuditEntry) (audit.Entry, error) {
+func fromAuditRow(row *db.AuditEntry) (audit.Entry, error) {
 	ns := namespace.Name(row.Namespace)
 
 	changes, err := audit.DecodeChanges(row.Changes.String)
@@ -733,7 +879,7 @@ func fromAuditRow(row db.AuditEntry) (audit.Entry, error) {
 		PrincipalKind: row.PrincipalKind,
 		JobID:         row.JobID,
 		Reason:        row.Reason,
-	}, nil
+	}.WithSubjectName(row.SubjectName, namespace.Name(row.SubjectNamespace)), nil
 }
 
 // toNullInt64 maps a nil count to NULL: only a decrypt call stores a count.

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -53,7 +54,7 @@ func TestRunShipsAuditEntriesToAFileSink(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := runServer(ctx, srv)
 
-	// A new store holds the eight install entries in the installation scope,
+	// A new store holds the install entries in the installation scope,
 	// and the start adds the entry of the first session key. The shipper
 	// sends them once, so the file holds them besides the two entries of the
 	// test.
@@ -155,7 +156,7 @@ func TestNewServerRefusesTwoSinksWithOneName(t *testing.T) {
 func openAuditStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

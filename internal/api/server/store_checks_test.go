@@ -70,6 +70,7 @@ func newStoreCheckFixtureWithTarget(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -112,6 +113,7 @@ func newStoreCheckFixtureWithTarget(
 		ConsoleSignIn:      consolesignin.NoPublicURL,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        svc,
 		Settings:           nil,
 		GitHostLinks:       nil,

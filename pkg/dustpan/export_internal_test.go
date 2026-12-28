@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -161,21 +164,32 @@ func NewRegistryServiceForTest(opts ...Option) error {
 		opt(cfg)
 	}
 
-	_, err := newRegistryService(cfg, nil, func() {})
+	_, err := newRegistryService(cfg, grantHolders{access: nil}, nil, func() {})
 
 	return err
 }
 
-// NewRegistryProtocolWithoutRingForTest builds the settings of the registry
-// protocol from opts as a server does, with the public URL publicURL and no
-// session key ring.
-func NewRegistryProtocolWithoutRingForTest(publicURL string, opts ...Option) error {
+// NewRegistryServiceWithRingForTest is NewRegistryServiceForTest with the
+// session key ring that signs the plugin download URLs. It returns the service.
+func NewRegistryServiceWithRingForTest(ring *sessionkeysvc.Ring, opts ...Option) (*service.Service, error) {
 	cfg := defaultSettings()
 	for _, opt := range opts {
 		opt(cfg)
 	}
 
-	_, err := newRegistryProtocol(cfg, publicURL, nil, func() {})
+	return newRegistryService(cfg, grantHolders{access: nil}, ring, func() {})
+}
+
+// NewRegistryProtocolForTest builds the settings of the registry protocol from
+// opts as a server does, with the public URL publicURL and the session key ring
+// ring. A nil ring is a server with no session key ring.
+func NewRegistryProtocolForTest(publicURL string, ring *sessionkeysvc.Ring, opts ...Option) error {
+	cfg := defaultSettings()
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	_, err := newRegistryProtocol(cfg, grantHolders{access: nil}, publicURL, ring, func() {})
 
 	return err
 }
@@ -397,4 +411,19 @@ func OpenBuiltinPostgresForTest(dsn string) error {
 	builtin.dsn = dsn
 
 	return openBuiltinPostgres(cfg, &builtin)
+}
+
+// FlushDenials writes the audit entries that wait in memory, as the end of Run
+// does, so that a black-box test can read them without a wait.
+func (s *Server) FlushDenials(ctx context.Context) { s.flushDenials(ctx) }
+
+// WithDenialClock gives the limit on repeated denials the clock now. A test with a
+// clock that stands still gets no entry with the count of an ended window, however
+// slow the machine is.
+func WithDenialClock(now func() time.Time) Option {
+	return func(c *settings) {
+		c.denialLimiter = denylimit.New(denylimit.Config{
+			Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: now,
+		})
+	}
 }

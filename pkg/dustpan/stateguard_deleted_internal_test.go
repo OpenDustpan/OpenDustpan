@@ -2,11 +2,11 @@ package dustpan
 
 import (
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 func deletedGuardEntry(action string) audit.Entry {
@@ -81,7 +82,7 @@ func seedDeletedWorkspace(t *testing.T, st *sqlite.Store, n namespace.Namespace)
 		t.Fatalf("move workspace: %v", err)
 	}
 
-	err = st.DeleteWorkspace(ctx, w.Ref, n.Fence(), inventory.Deletion{
+	err = workspacetest.ForceDelete(ctx, st, w.Ref, n.Fence(), inventory.Deletion{
 		Entry: deletedGuardEntry("unit:manage"), PurgeAfter: time.Now().Add(time.Hour),
 	})
 	if err != nil {
@@ -96,7 +97,7 @@ func newDeletedGuard(t *testing.T) deletedGuard {
 
 	ctx := t.Context()
 
-	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(ctx, sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -122,10 +123,11 @@ func newDeletedGuard(t *testing.T) deletedGuard {
 	w := seedDeletedWorkspace(t, st, n)
 
 	cfg := new(settings)
+	cfg.authorizer = allowAllAuthorizer{}
 	cfg.namespaceStore, cfg.inventoryReader, cfg.now = st, st, time.Now
 	cfg.installationKind = installation.KindProduction
 
-	gates, err := newStateWriteGates(cfg, nss)
+	gates, err := newStateWriteGates(cfg, nss, cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("newStateWriteGates() = %v, %v", gates.svc, err)
 	}

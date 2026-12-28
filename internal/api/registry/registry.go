@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
@@ -44,6 +45,10 @@ type Config struct {
 	Service       *service.Service
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// Grants tells whether a refused caller holds a grant that applies to the
+	// namespace, which decides the audit log of the refusal. Nil sends each
+	// refusal to the installation scope.
+	Grants refusal.GrantHolders
 	// AddressGate checks the client address against the IP allowlist of
 	// the namespace in the path, with no policy, before the lookup. Nil
 	// skips that check.
@@ -54,6 +59,9 @@ type Config struct {
 	// Namespaces reads the namespace of an entry that the shared denial limiter
 	// flushes for a key of another adapter.
 	Namespaces refusal.Namespaces
+	// NamespaceIDs resolves publish IDs. Servers without an issuer store
+	// keep name publication and refuse ID publication.
+	NamespaceIDs NamespaceIDs
 	// OnAuditFailure runs once for each refusal whose entry could not be written.
 	OnAuditFailure func()
 	// DenialLimiter bounds the audit entries of refused requests. Nil means a
@@ -70,16 +78,18 @@ type Config struct {
 
 // Handler serves the registry API.
 type Handler struct {
-	addresses route.AddressChecker
-	service   *service.Service
-	authn     identity.Authenticator
-	authz     identity.Authorizer
-	guard     *refusal.Recorder
-	sessions  *sessionauth.Checker
-	idem      *idempotent.Middleware
-	logger    *slog.Logger
-	mux       *route.Mux
-	routes    []Route
+	addresses    route.AddressChecker
+	service      *service.Service
+	authn        identity.Authenticator
+	authz        identity.Authorizer
+	namespaces   refusal.Namespaces
+	namespaceIDs NamespaceIDs
+	guard        *refusal.Recorder
+	sessions     *sessionauth.Checker
+	idem         *idempotent.Middleware
+	logger       *slog.Logger
+	mux          *route.Mux
+	routes       []Route
 }
 
 // NewHandler returns a Handler.
@@ -111,10 +121,11 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
-		service:   cfg.Service,
-		authn:     cfg.Authenticator,
-		authz:     cfg.Authorizer,
-		guard:     recorder.WithLimiter(cfg.DenialLimiter).WithSurface("registry"),
+		service:    cfg.Service,
+		authn:      cfg.Authenticator,
+		authz:      cfg.Authorizer,
+		namespaces: cfg.Namespaces, namespaceIDs: cfg.NamespaceIDs,
+		guard:     recorder.WithLimiter(cfg.DenialLimiter).WithSurface("registry").WithGrantScope(cfg.Grants),
 		addresses: cfg.AddressGate,
 		sessions:  cfg.Sessions,
 		idem:      cfg.Idempotency,
@@ -171,6 +182,8 @@ var registryProblems = []registryProblem{
 	{service.ErrNoKeys, errcode.RegistryNoKeys, http.StatusUnprocessableEntity},
 	{registry.ErrKeyLimit, errcode.RegistryKeyLimit, http.StatusUnprocessableEntity},
 	{registry.ErrBadKey, errcode.RegistryKeyInvalid, http.StatusBadRequest},
+	{registry.ErrBlobDeleting, errcode.RegistryPublishBusy, http.StatusServiceUnavailable},
+	{registry.ErrHoldEnded, errcode.RegistryPublishBusy, http.StatusServiceUnavailable},
 	{registry.ErrInvalid, errcode.RegistryInvalid, http.StatusBadRequest},
 	{service.ErrBadRequest, errcode.RegistryInvalid, http.StatusBadRequest},
 }
@@ -183,8 +196,22 @@ func classifyRegistry(err error) (problem.Problem, bool) {
 		return problem.Pass()
 	}
 
+	if rp.code == errcode.RegistryPublishBusy {
+		// The text is the text of the sentinel: the staged files stay, so the
+		// client sends the same request again after the wait.
+		p := problem.New(rp.status, rp.code, rp.err.Error(),
+			errcode.Quantity("retryAfterSeconds", problem.RetryAfterSeconds(publishRetryAfter)))
+		p.RetryAfter = publishRetryAfter
+
+		return p, true
+	}
+
 	return problem.New(rp.status, rp.code, err.Error()), true
 }
+
+// publishRetryAfter is the wait of the 503 of a publish whose content the
+// registry sweep deletes, or whose hold on its files ended.
+const publishRetryAfter = 5 * time.Second
 
 // registryProblemOf returns the element of registryProblems for err, or nil
 // for an error that the table does not hold.

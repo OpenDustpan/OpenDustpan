@@ -93,6 +93,8 @@ func newTestPrincipalStore(t *testing.T) (*principal.Service, *sqlite.Store) {
 		t.Fatalf("principal service: %v", err)
 	}
 
+	principals = principals.WithGroupTrust(allowAllReach{}, noFreshStepGuard(t))
+
 	principalSessions.Store(principals, newStoreSessions(t, st))
 
 	return principals, st
@@ -322,6 +324,7 @@ func (options principalHandlerOptions) withPolicy(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -366,6 +369,7 @@ func (options principalHandlerOptions) withPolicy(
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -630,12 +634,7 @@ func TestGroupIdentityProviderSwitch(t *testing.T) {
 		t.Fatalf("group page = %+v, want one closed group", page.Groups)
 	}
 
-	var open groupDoc
-	mustCall(t, h, apiCall{
-		http.MethodPatch, path, `{"closedToIdentityProvider":false}`, http.StatusOK,
-	}, &open)
-
-	if open.ClosedToIdentityProvider {
+	if open := openGroup(t, h, path); open.ClosedToIdentityProvider {
 		t.Fatalf("group after the clear = %+v, want it open", open)
 	}
 
@@ -653,6 +652,27 @@ func TestGroupIdentityProviderSwitch(t *testing.T) {
 	}
 }
 
+// openGroup opens the group at path in a console session with a sign-in now.
+func openGroup(t *testing.T, h testHandler, path string) groupDoc {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, path,
+		strings.NewReader(`{"closedToIdentityProvider":false}`))
+	startSession(t, h, req, 0)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("open the group = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+
+	var open groupDoc
+	decodeInto(t, rec.Body.String(), &open)
+
+	return open
+}
+
 // checkGroupSwitchEntries proves that each change of the switch wrote an
 // entry for the group that names the new permission of the identity
 // provider. The newest entry is the last change.
@@ -664,9 +684,11 @@ func checkGroupSwitchEntries(t *testing.T, st *sqlite.Store, groupID string) {
 		t.Fatalf("list server entries: %v", err)
 	}
 
-	entries := afterInstallEntries(t, listing.Entries)
+	entries := slices.DeleteFunc(afterInstallEntries(t, listing.Entries), func(e audit.Entry) bool {
+		return e.Action != string(identity.ActionServerManageGroups)
+	})
 	if len(entries) != 3 {
-		t.Fatalf("server entries = %d, want the create and the two changes: %+v", len(entries), entries)
+		t.Fatalf("group entries = %d, want the create and the two changes: %+v", len(entries), entries)
 	}
 
 	want := []string{
@@ -1678,6 +1700,7 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 	svc := newTestPrincipals(t)
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -1722,6 +1745,7 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 		Principals:         svc,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -1782,6 +1806,7 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 	records := []tempadmin.TempAdmin{}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -1826,6 +1851,7 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 		Principals:         newTestPrincipals(t),
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -1897,14 +1923,22 @@ func (allowAllReach) GroupReachCheck(_ context.Context, _ identity.Principal, _ 
 	return func(_ context.Context, _ principal.GroupReads) error { return nil }
 }
 
+func (allowAllReach) GroupOpenCheck(context.Context, identity.Principal, string) principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return nil }
+}
+
+func (allowAllReach) GroupTrustCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
+	return func(_ context.Context, _ principal.GroupReads) error { return nil }
+}
+
+func (allowAllReach) GroupTrustEndCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
+	return func(_ context.Context, _ principal.GroupReads) error { return nil }
+}
+
 // refuseInWriteReach is a principal.GroupReach whose check before the write
 // allows and whose check in the write transaction refuses: the reach changed
 // between the two checks.
-type refuseInWriteReach struct{}
-
-func (refuseInWriteReach) CheckGroupReach(context.Context, identity.Principal, string) error {
-	return nil
-}
+type refuseInWriteReach struct{ allowAllReach }
 
 func (refuseInWriteReach) GroupReachCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
 	return func(_ context.Context, _ principal.GroupReads) error {
@@ -1922,7 +1956,7 @@ func TestMemberAddRefusedInWriteWritesFailureEntry(t *testing.T) {
 	st := openServerTemplateStore(t, filepath.Join(t.TempDir(), "dustpan.db"))
 
 	svc, err := principal.NewService(principal.Config{
-		TempAdmins: nil, Store: st, Guard: allowAllGuard{}, GroupReach: refuseInWriteReach{},
+		TempAdmins: nil, Store: st, Guard: allowAllGuard{}, GroupReach: refuseInWriteReach{allowAllReach{}},
 		Namespaces: nil, Tokens: nil, Now: nil, NewID: nil,
 	})
 	if err != nil {
@@ -2291,5 +2325,63 @@ func TestNamespaceHousekeepingReservedSubject(t *testing.T) {
 	for _, body := range []string{`{"subject":"housekeeping:x"}`, `{"subject":"HOUSEKEEPING:token-sweep"}`} {
 		f.as(t, "bob", apiCall{http.MethodPost, path, body, http.StatusForbidden}, nil)
 		f.as(t, "alice", apiCall{http.MethodPost, path, body, http.StatusBadRequest}, nil)
+	}
+}
+
+// TestNamespacePrincipalNameIsChecked sends hostile names to the create of a
+// service principal of a namespace. Each one answers 400, makes no principal
+// and writes one failure entry in the audit log of the namespace.
+func TestNamespacePrincipalNameIsChecked(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+
+	const path = "/api/server/namespaces/acme/principals"
+
+	var before, after struct {
+		Total int64 `json:"total"`
+	}
+	f.as(t, "alice", apiCall{http.MethodGet, path, "", http.StatusOK}, &before)
+
+	var last int64
+
+	for _, body := range []string{
+		`{"subject":""}`,
+		`{"subject":"` + strings.Repeat("a", 129) + `"}`,
+		`{"subject":"ci deploy"}`,
+		`{"subject":"acme/ci-deploy"}`,
+		`{"subject":"ci:deploy"}`,
+		`{"subject":"-ci"}`,
+		`{"subject":"ci\u0000"}`,
+		`{"subject":"ci\u200bdeploy"}`,
+		`{"subject":"namespace-principal:prn-1"}`,
+		`{"subject":"Namespace-Principal:prn-1"}`,
+		`{"subject":"admin"}`,
+		`{"name":"ci-deploy"}`,
+		`{"subject":"ci-deploy","name":"ci-other"}`,
+		`{"subject":"ci-deploy","namespace":"beta"}`,
+		`{"subject":"ci-deploy","id":"prn-1"}`,
+	} {
+		f.as(t, "alice", apiCall{http.MethodPost, path, body, http.StatusBadRequest}, nil)
+
+		listing, err := f.store.List(t.Context(), "acme", audit.Page{Size: 1, Before: 0})
+		if err != nil || len(listing.Entries) != 1 {
+			t.Fatalf("list the entries of acme: %d, %v", len(listing.Entries), err)
+		}
+
+		e := &listing.Entries[0]
+		if e.Sequence <= last || e.Outcome == audit.OutcomeSuccess ||
+			e.Action != string(identity.ActionNamespaceManagePrincipals) {
+			t.Errorf("%s: entry %d %s %s, want a new entry of a refused %s",
+				body, e.Sequence, e.Action, e.Outcome, identity.ActionNamespaceManagePrincipals)
+		}
+
+		last = e.Sequence
+	}
+
+	f.as(t, "alice", apiCall{http.MethodGet, path, "", http.StatusOK}, &after)
+
+	if before.Total != after.Total {
+		t.Errorf("principals of acme = %d, want %d as before the refused calls", after.Total, before.Total)
 	}
 }

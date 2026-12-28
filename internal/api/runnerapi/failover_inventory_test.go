@@ -125,7 +125,7 @@ func runnerFailoverInventory(t *testing.T, b backend) {
 	}
 	check(since)
 
-	finish := protocol.Finish{Succeeded: true, Message: ""}
+	finish := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false}
 	stale.expect(
 		t,
 		"stale finish",
@@ -142,6 +142,11 @@ func runnerFailoverInventory(t *testing.T, b backend) {
 	unchangedPlan(t, two, &taken, live)
 	check(since)
 
+	// The step records of the replaced claim do not count, and there are none.
+	current.expect(t, "finish with no step", current.post(protocol.PathSessionFinish, finish), http.StatusBadRequest,
+		protocol.ErrorInvalid)
+	unchangedPlan(t, two, &taken, live)
+	endPlanStep(t, two, live.Claim)
 	current.expect(t, "finish", current.post(protocol.PathSessionFinish, finish), http.StatusNoContent, "")
 	requireFinishedPlan(t, two)
 	check()

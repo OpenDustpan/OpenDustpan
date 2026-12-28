@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-ldap/ldap/v3"
+
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/internal/ldapauth"
 	"opendustpan.org/opendustpan/internal/ldaptest"
@@ -92,15 +94,13 @@ func TestNewMethodRefusesASettingThatIsNotValid(t *testing.T) {
 		"a base DN that is broken": func(c *ldapauth.Config) { c.BaseDN = "dc=example,,=" },
 		"an empty base DN":         func(c *ldapauth.Config) { c.BaseDN = "" },
 		"a bad attribute type":     func(c *ldapauth.Config) { c.EmailAttribute = "mail)(x" },
-		"a subject attribute for a fixed kind": func(c *ldapauth.Config) {
-			c.Subject = ldapauth.Subject{Kind: ldapauth.SubjectEntryUUID, Attribute: "uid"}
-		},
-		"an unknown subject kind": func(c *ldapauth.Config) { c.Subject.Kind = "dn" },
+		"an unknown subject kind":  func(c *ldapauth.Config) { c.Subject = "dn" },
 		"a timeout over the limit": func(c *ldapauth.Config) {
 			c.OperationTimeout = ldapauth.MaxTimeout + 1
 		},
 		"a negative timeout":       func(c *ldapauth.Config) { c.ConnectTimeout = -1 },
 		"the local provider":       func(c *ldapauth.Config) { c.ProviderID = session.LocalProviderID },
+		"a reserved provider":      func(c *ldapauth.Config) { c.ProviderID = "housekeeping" },
 		"no switch":                func(c *ldapauth.Config) { c.Enabled = nil },
 		"no plain-transport check": func(c *ldapauth.Config) { c.AllowPlain = nil },
 		"a disabled rule with no attribute": func(c *ldapauth.Config) {
@@ -282,44 +282,54 @@ func TestTheDialGuardChecksTheResolvedAddress(t *testing.T) {
 	}
 }
 
+// hostileUUID is the UUID text of the hostile subject values.
+const hostileUUID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+
 // TestASubjectOfTheWrongFormIsErrMethodAnswer is layer 2 for the subject:
 // a value of the directory that is not a subject never leaves the method.
 func TestASubjectOfTheWrongFormIsErrMethodAnswer(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		subject ldapauth.Subject
+		subject ldapauth.SubjectKind
 		attrs   map[string][]string
 		name    string
 	}{
 		{
-			name:    "a binary value of a named attribute",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectAttribute, Attribute: "nsUniqueId"},
-			attrs:   map[string][]string{"nsUniqueId": {"\xff\xfe\x00\x01"}},
+			name:    "a binary value of the length of UUID text",
+			subject: ldapauth.SubjectEntryUUID,
+			attrs:   map[string][]string{"entryUUID": {strings.Repeat("\xff", 36)}},
 		},
 		{
-			name:    "a control character in a named attribute",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectAttribute, Attribute: "nsUniqueId"},
-			attrs:   map[string][]string{"nsUniqueId": {"42\n"}},
+			name:    "a control character after UUID text",
+			subject: ldapauth.SubjectEntryUUID,
+			attrs:   map[string][]string{"entryUUID": {hostileUUID + "\n"}},
 		},
 		{
-			name:    "two values of a named attribute",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectAttribute, Attribute: "nsUniqueId"},
-			attrs:   map[string][]string{"nsUniqueId": {"42", "43"}},
+			name:    "two values",
+			subject: ldapauth.SubjectEntryUUID,
+			attrs: map[string][]string{
+				"entryUUID": {hostileUUID, "6ba7b811-9dad-11d1-80b4-00c04fd430c8"},
+			},
 		},
 		{
 			name:    "no value",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectAttribute, Attribute: "nsUniqueId"},
+			subject: ldapauth.SubjectEntryUUID,
 			attrs:   map[string][]string{},
 		},
 		{
+			name:    "a value of another stable ID only",
+			subject: ldapauth.SubjectEntryUUID,
+			attrs:   map[string][]string{"nsUniqueId": {hostileUUID}},
+		},
+		{
 			name:    "an entryUUID that is not UUID text",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectEntryUUID, Attribute: ""},
+			subject: ldapauth.SubjectEntryUUID,
 			attrs:   map[string][]string{"entryUUID": {"not-a-uuid"}},
 		},
 		{
 			name:    "an objectGUID of 15 bytes",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectObjectGUID, Attribute: ""},
+			subject: ldapauth.SubjectObjectGUID,
 			attrs:   map[string][]string{"objectGUID": {strings.Repeat("\x01", 15)}},
 		},
 	}
@@ -327,6 +337,10 @@ func TestASubjectOfTheWrongFormIsErrMethodAnswer(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+
+			// The value says that the person is not disabled, so that the
+			// disabled rule does not refuse the entry.
+			tc.attrs["userAccountControl"] = []string{"512"}
 
 			s := newSetup(t)
 			s.dir.AddUser(ldaptest.User{Attributes: tc.attrs, UserName: "alice", Password: goodPassword})
@@ -341,24 +355,68 @@ func TestASubjectOfTheWrongFormIsErrMethodAnswer(t *testing.T) {
 	}
 }
 
-// TestANamedSubjectAttributeIsTheSubject checks the subject of an
-// attribute that the administrator names.
-func TestANamedSubjectAttributeIsTheSubject(t *testing.T) {
+// TestSubjectOfRefusesAHostileEntry sends each entry directly to the read of
+// the subject. The text of the error names the guard, so a later guard that
+// refuses the same entry does not make the test pass.
+func TestSubjectOfRefusesAHostileEntry(t *testing.T) {
 	t.Parallel()
 
+	const (
+		count   = "values of the subject attribute, not 1"
+		notUUID = "an entryUUID is not UUID text"
+		zeros   = "only zero"
+	)
+
+	one := func(name string, values ...string) *ldap.EntryAttribute { return ldap.NewEntryAttribute(name, values) }
+
+	cases := []struct {
+		name    string
+		subject ldapauth.SubjectKind
+		want    string
+		attrs   []*ldap.EntryAttribute
+	}{
+		{"no value", ldapauth.SubjectEntryUUID, count, nil},
+		{
+			"two values",
+			ldapauth.SubjectEntryUUID,
+			count,
+			[]*ldap.EntryAttribute{one("entryUUID", hostileUUID, hostileUUID)},
+		},
+		{
+			"the name two times with a different case", ldapauth.SubjectEntryUUID, count,
+			[]*ldap.EntryAttribute{one("entryUUID", hostileUUID), one("ENTRYUUID", hostileUUID)},
+		},
+		{"an option", ldapauth.SubjectEntryUUID, count, []*ldap.EntryAttribute{one("entryUUID;binary", hostileUUID)}},
+		{
+			"binary",
+			ldapauth.SubjectEntryUUID,
+			notUUID,
+			[]*ldap.EntryAttribute{one("entryUUID", strings.Repeat("\xff", 36))},
+		},
+		{"a line end", ldapauth.SubjectEntryUUID, notUUID, []*ldap.EntryAttribute{one("entryUUID", hostileUUID+"\n")}},
+		{
+			"a UUID of zeros", ldapauth.SubjectEntryUUID, zeros,
+			[]*ldap.EntryAttribute{one("entryUUID", "00000000-0000-0000-0000-000000000000")},
+		},
+		{
+			"a GUID of 15 bytes", ldapauth.SubjectObjectGUID, "an objectGUID has 15 bytes",
+			[]*ldap.EntryAttribute{one("objectGUID", strings.Repeat("a", 15))},
+		},
+		{
+			"a GUID of zeros", ldapauth.SubjectObjectGUID, zeros,
+			[]*ldap.EntryAttribute{one("objectGUID", strings.Repeat("\x00", 16))},
+		},
+	}
+
 	s := newSetup(t)
-	s.dir.AddUser(ldaptest.User{
-		Attributes: map[string][]string{"nsUniqueId": {"E-1042"}, "userAccountControl": {"512"}},
-		UserName:   "alice", Password: goodPassword,
-	})
 
-	m := newMethod(t, s.configWith(func(c *ldapauth.Config) {
-		c.Subject = ldapauth.Subject{Kind: ldapauth.SubjectAttribute, Attribute: "nsUniqueId"}
-	}))
+	for _, tc := range cases {
+		m := newMethod(t, s.configWith(func(c *ldapauth.Config) { c.Subject = tc.subject }))
 
-	a, err := m.Verify(t.Context(), credentials("alice", goodPassword), openGate{})
-	if err != nil || a.Subject != "E-1042" {
-		t.Fatalf("Verify() = %+v, %v, want the subject E-1042", a, err)
+		got, err := ldapauth.SubjectOfForTest(m, &ldap.Entry{DN: "uid=alice", Attributes: tc.attrs})
+		if got != "" || err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: subjectOf() = %q, %v, want an error with %q", tc.name, got, err, tc.want)
+		}
 	}
 }
 

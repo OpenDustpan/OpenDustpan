@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -27,7 +27,13 @@ type call struct {
 	// ScopeProxySessionKey, and handoff the checked request of a route of
 	// ScopeHandoffToken or ScopeProxyHandoffToken.
 	session runner.Session
+	// late is the session when its claim ended its operation. Only the route of the
+	// proxy records gets one.
+	late    *runner.LateSession
 	handoff protocol.SessionRequest
+	// handoffIgnored is the number of members of the handoff request that the
+	// server does not know.
+	handoffIgnored int
 	// contentSHA256 is the signed hash of the body of an upload. The handler
 	// compares it with the hash of the bytes that it got.
 	contentSHA256 []byte
@@ -42,7 +48,8 @@ type routeHandler func(w http.ResponseWriter, r *http.Request, c *call)
 // its scope, and only then runs the handler.
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+		ctx := withCaller(r.Context())
+		r = r.WithContext(ctx)
 		c := new(call)
 
 		// Defense in depth: the handler of a credential path sets no cache
@@ -96,7 +103,7 @@ const maxProtocolBody = protocol.MaxBody
 // checkProtocol checks the release of the sender and reads the body.
 func (h *Handler) checkProtocol(r *http.Request, c *call) error {
 	if err := h.checkRelease(r); err != nil {
-		return err
+		return h.refuseRequest(r, requestRefusedRelease, "", err)
 	}
 
 	var err error
@@ -117,16 +124,51 @@ func (h *Handler) checkRelease(r *http.Request) error {
 		return fmt.Errorf("%w: the request has no %s header", runner.ErrInvalid, protocol.HeaderRelease)
 	}
 
+	_, err := h.clientRelease(protocol.HeaderRelease+" header", raw)
+
+	return err
+}
+
+// clientRelease parses the release raw that a client sent as what, and checks
+// it against the skew that this server accepts. The error never holds the text
+// of raw: it names the three numbers of a release that is outside the skew, and
+// leaves out its pre-release tag, which is free text of the client.
+func (h *Handler) clientRelease(what, raw string) (runner.Release, error) {
 	rel, err := runner.ParseRelease(raw)
 	if err != nil {
-		return fmt.Errorf("parse %s: %w", protocol.HeaderRelease, err)
+		return runner.Release{}, fmt.Errorf("%w: the %s is not major.minor.patch", runner.ErrInvalid, what)
 	}
 
-	if err = runner.CheckSkew(h.release, rel); err != nil {
-		return fmt.Errorf("check release: %w", err)
+	base := runner.Release{Major: rel.Major, Minor: rel.Minor, Patch: rel.Patch, Pre: ""}
+	if err = runner.CheckSkew(h.release, base); err != nil {
+		return runner.Release{}, fmt.Errorf("check the %s: %w", what, err)
 	}
 
-	return nil
+	return rel, nil
+}
+
+// claimedRunner returns the runner that a proof names. No signature is checked
+// yet, so the caller chose the subject.
+func (h *Handler) claimedRunner(r *http.Request, subject string) (runner.Runner, error) {
+	var none runner.Runner
+
+	// A subject that no runner ID can have stops here with the answer of an
+	// unknown runner: PostgreSQL refuses a text that is not UTF-8, and the entry
+	// would report a fault of the store.
+	if !ident.Valid(subject, maxRunnerID) {
+		return none, h.refuseRequest(r, requestRefusedUnknown, "", errProofRefused)
+	}
+
+	rn, err := h.members.Runner(r.Context(), subject)
+	if errors.Is(err, runner.ErrNotFound) {
+		return none, h.refuseRequest(r, requestRefusedUnknown, "", errProofRefused)
+	}
+
+	if err != nil {
+		return none, h.refuseRequest(r, requestRefusedStore, "", fmt.Errorf("select runner: %w", err))
+	}
+
+	return rn, nil
 }
 
 // checkRunner checks the release, reads the body, and checks the proof of
@@ -142,16 +184,12 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 
 	proof, err := parseProof(r.Header.Get(protocol.HeaderProof))
 	if err != nil {
-		return err
+		return h.refuseRequest(r, requestRefusedProofHeader, "", err)
 	}
 
-	rn, err := h.members.Runner(ctx, proof.Subject)
-	if errors.Is(err, runner.ErrNotFound) {
-		return errProofRefused
-	}
-
+	rn, err := h.claimedRunner(r, proof.Subject)
 	if err != nil {
-		return fmt.Errorf("select runner: %w", err)
+		return err
 	}
 
 	// The signature comes first, so a caller without the key learns nothing
@@ -161,48 +199,33 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 
 	signer, err := verifyAny(signingKeys(&rn, rt.Path, now), proof, signed, now)
 	if err != nil {
-		return err
+		return h.refuseRequest(r, requestRefusedProofKey, "", err)
 	}
 
+	markVerified(ctx)
+
+	// The proof verified, so the entries from here name the runner.
 	switch {
 	case !rn.RetiredAt.IsZero():
-		return runner.ErrRetired
+		return h.refuseRequest(r, requestRefusedRetired, rn.ID, runner.ErrRetired)
 	case rn.Key.ExpiredAt(now):
-		return runner.ErrKeyExpired
+		return h.refuseRequest(r, requestRefusedKeyExpired, rn.ID, runner.ErrKeyExpired)
 	}
 
-	switch {
-	case rt.Path == protocol.PathPoll:
-		err = h.pollNonce(r, proof)
-	case protocol.NeedsNonce(rt.Path):
+	if rt.Path == protocol.PathPoll {
+		if err = h.pollNonce(r, proof); err != nil {
+			return h.refuseNonce(r, rn.ID, fmt.Errorf("poll nonce: %w", err))
+		}
+	} else if protocol.NeedsNonce(rt.Path) {
 		err = h.handoffs.UseNonce(ctx, proof.Subject, proof.Nonce, runner.NonceExpiry(proof))
-	}
-
-	if err != nil {
-		h.recordRefusedNonce(r, rn.ID, err)
-
-		return fmt.Errorf("keep nonce: %w", err)
+		if err != nil {
+			return h.refuseNonce(r, rn.ID, fmt.Errorf("keep nonce: %w", err))
+		}
 	}
 
 	c.runner, c.signer, c.proof = rn, signer, proof
 
 	return nil
-}
-
-// actionProofRefused is the action of the entry of a proof that a key of the
-// runner verified and that the server refused for its nonce.
-const actionProofRefused identity.Action = "runner.proof.refused"
-
-// recordRefusedNonce writes one denied entry when err is a replay or a stale
-// proof, with its reason code. The proof identifies the runner. The denial
-// limiter bounds repeated entries.
-func (h *Handler) recordRefusedNonce(r *http.Request, runnerID string, err error) {
-	switch {
-	case errors.Is(err, runner.ErrReplay):
-		h.recordRunnerDenial(r, runnerID, actionProofRefused, handoffRefusedNonce)
-	case errors.Is(err, runner.ErrProofStale):
-		h.recordRunnerDenial(r, runnerID, actionProofRefused, handoffRefusedStale)
-	}
 }
 
 // verifyAny returns the first key of keys that verifies the proof, or the
@@ -298,6 +321,10 @@ func parseProof(header string) (runner.Proof, error) {
 		Subject: values["sub"], At: time.UnixMilli(ms).UTC(), Nonce: values["n"], Signature: sig,
 	}, nil
 }
+
+// maxRunnerID bounds the subject of a proof of a runner key. A runner ID is
+// shorter.
+const maxRunnerID = 128
 
 // proofFields is the number of space-separated fields of the proof header.
 const proofFields = 5

@@ -216,6 +216,7 @@ func newExportHandler(
 		Namespaces:     namespaces,
 		Entries:        entries,
 		EntryReader:    reader,
+		ObjectLister:   nil,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     &recordingAuthorizer{calls: nil},
 		Sessions:       nil,

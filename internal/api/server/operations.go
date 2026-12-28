@@ -175,6 +175,7 @@ func joinLabels() map[string]apidesc.Label {
 	maps.Copy(labels, gitHostOperationLabels)
 	maps.Copy(labels, gateObjectLabels())
 	labels[apidesc.Pattern("GET", gatePacksPath)] = gatePackLabel()
+	labels[apidesc.Pattern("POST", gatePackInstallPath)] = gatePackInstallLabel()
 	maps.Copy(labels, storeCheckOperationLabels())
 	maps.Copy(labels, localUserOperationLabels())
 	maps.Copy(labels, passkeyOperationLabels())
@@ -190,6 +191,7 @@ func joinLabels() map[string]apidesc.Label {
 	maps.Copy(labels, proxyRuleOperationLabels())
 	maps.Copy(labels, agentOperationLabels())
 	maps.Copy(labels, sessionKeyOperationLabels())
+	maps.Copy(labels, agreementOperationLabels())
 
 	return labels
 }

@@ -167,11 +167,11 @@ When a principal publishes a provider or changes a signing key, the server SHALL
 
 #### Scenario: Denied publish
 - **WHEN** A principal without the publish grant attempts a publish or a key change.
-- **THEN** The server answers 403 and writes an audit entry.
+- **THEN** The server answers 403 and writes one audit entry: in the log of the namespace when the principal holds a grant that applies to it, and in the installation scope otherwise. The entry with the count of repeated refusals goes to the same log.
 
 #### Scenario: Denied publish at the service
 - **WHEN** The service gets a provider publish from a caller without the publish grant, with no route in front.
-- **THEN** The service refuses the publish, reads and removes no staged file, stores no release and writes one denied entry in the installation scope.
+- **THEN** The service refuses the publish, reads and removes no staged file, stores no release and writes one denied entry: in the log of the namespace when the caller holds a grant that applies to it, and in the installation scope otherwise.
 
 #### Scenario: Publish to a namespace that does not exist at the service
 - **WHEN** The service gets a provider publish for a namespace that does not exist, with no route in front.

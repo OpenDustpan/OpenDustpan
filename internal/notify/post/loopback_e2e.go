@@ -1,0 +1,65 @@
+//go:build e2e
+
+package post
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"net"
+	"net/http"
+
+	"opendustpan.org/opendustpan/internal/egress/egresshttp"
+	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
+)
+
+// LoopbackClient returns a client that sends every request to the TLS receiver
+// at addr, whatever host the URL names, and trusts roots with the name
+// serverName for that receiver. It keeps the URL check, the redirect policy
+// and the timeout of the production client, and replaces the dial guard and the
+// trust of the certificate only.
+//
+// This seam is for the end-to-end suite, which has a receiver on the machine
+// of the test. The file has the build tag e2e, so no production build holds
+// it, and no flag, no environment variable and no setting can reach it: only
+// code that is compiled with the tag can call it.
+func LoopbackClient(addr string, roots *x509.CertPool, serverName string) *http.Client {
+	c := egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly, tlspolicy.Policy{})
+	dialer := new(net.Dialer)
+
+	c.Transport = loopbackChecked{next: &http.Transport{
+		Proxy:               nil,
+		TLSClientConfig:     &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS13},
+		TLSHandshakeTimeout: egress.Timeout,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, addr)
+		},
+	}}
+
+	return c
+}
+
+// loopbackChecked runs egress.CheckURL on each request, as the production
+// transport does.
+type loopbackChecked struct{ next http.RoundTripper }
+
+func (l loopbackChecked) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := egress.CheckURL(req.URL.String(), egress.HTTPSOnly); err != nil {
+		return nil, fmt.Errorf("check the URL: %w", err)
+	}
+
+	res, err := l.next.RoundTrip(req)
+	if err != nil {
+		return nil, fmt.Errorf("send to the loopback receiver: %w", err)
+	}
+
+	return res, nil
+}
+
+func (l loopbackChecked) CloseIdleConnections() {
+	if ci, ok := l.next.(interface{ CloseIdleConnections() }); ok {
+		ci.CloseIdleConnections()
+	}
+}

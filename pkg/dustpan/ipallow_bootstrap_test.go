@@ -38,7 +38,7 @@ func TestIPAllowlistBootstrapToken(t *testing.T) {
 		reads:         reads.Load,
 		path:          "/api/dustpan/v1/namespaces/acme/settings",
 		authorization: "Bearer " + adminToken,
-		action:        "namespace:read-settings",
+		action:        "namespace:read",
 		reason:        "denied by policy on GET /api/dustpan/v1/namespaces/{namespace}/settings",
 		subject:       "admin",
 	})

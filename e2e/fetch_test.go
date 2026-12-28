@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/internal/testchild"
@@ -211,6 +212,26 @@ func status(code int) func(*testing.T, http.ResponseWriter, int32) {
 	return func(_ *testing.T, w http.ResponseWriter, _ int32) { w.WriteHeader(code) }
 }
 
+// noPause makes f try a download again at once, and returns the waits that f
+// asked for. Read them after the calls of f ended.
+func noPause(f *e2e.Fetcher) *[]time.Duration {
+	var (
+		mu    sync.Mutex
+		waits []time.Duration
+	)
+
+	e2e.SetPause(f, func(_ context.Context, d time.Duration) error {
+		mu.Lock()
+		defer mu.Unlock()
+
+		waits = append(waits, d)
+
+		return nil
+	})
+
+	return &waits
+}
+
 func TestFetchRetriesDownload(t *testing.T) {
 	t.Parallel()
 
@@ -240,6 +261,28 @@ func TestFetchRetriesDownload(t *testing.T) {
 			wantDownloads: 2,
 		},
 		{
+			name: "refused then success",
+			serve: failFirst(archive, func(_ *testing.T, w http.ResponseWriter) {
+				w.WriteHeader(http.StatusForbidden)
+			}),
+			wantErr:       nil,
+			wantDownloads: 2,
+		},
+		{
+			name: "too many requests then success",
+			serve: failFirst(archive, func(_ *testing.T, w http.ResponseWriter) {
+				w.WriteHeader(http.StatusTooManyRequests)
+			}),
+			wantErr:       nil,
+			wantDownloads: 2,
+		},
+		{
+			name:          "refused on every attempt",
+			serve:         status(http.StatusForbidden),
+			wantErr:       e2e.ErrUnexpectedStatus,
+			wantDownloads: 8,
+		},
+		{
 			name:          "not found is not retried",
 			serve:         status(http.StatusNotFound),
 			wantErr:       e2e.ErrUnexpectedStatus,
@@ -249,7 +292,7 @@ func TestFetchRetriesDownload(t *testing.T) {
 			name:          "server error on every attempt",
 			serve:         status(http.StatusBadGateway),
 			wantErr:       e2e.ErrUnexpectedStatus,
-			wantDownloads: 3,
+			wantDownloads: 8,
 		},
 	}
 
@@ -260,6 +303,7 @@ func TestFetchRetriesDownload(t *testing.T) {
 			fetcher, tool, downloads := releaseWith(t, archive, "", func(w http.ResponseWriter, n int32) {
 				tc.serve(t, w, n)
 			})
+			noPause(fetcher)
 
 			// errors.Is(err, nil) is true only when err is nil.
 			inst, err := fetcher.Install(t.Context(), tool, fakeVersion)

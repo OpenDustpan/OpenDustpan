@@ -161,7 +161,7 @@ trusted-user exceptions or emergency access. The temporary code is gone.
 
 Start with [settings](../../openspec/changes/operation-settings/proposal.md)
 and [preview decisions](../../openspec/changes/operation-preview/proposal.md).
-Develop the [Job](../../openspec/changes/operation-job/proposal.md) and
+Develop the [Job](../../openspec/changes/archive/2026-12-21-operation-job/proposal.md) and
 [lifecycle](../../openspec/changes/operation-lifecycle/proposal.md) together
 before enabling dispatch. Verify [native Terragrunt](../../openspec/changes/operation-terragrunt/proposal.md)
 against the real backend. Keep [sandbox previews](../../openspec/changes/operation-sandbox/proposal.md)
@@ -204,8 +204,8 @@ RFC as written. Each one is in the ADR that it belongs to.
 
 ## Open owner questions
 
-The owner answered question 1 on 2026-12-19. The owner did not decide
-questions 2 to 4. The rules of the earlier ADRs stay in force until the
+The owner answered questions 1 and 4 on 2026-12-19. The owner did not decide
+questions 2 and 3. The rules of the earlier ADRs stay in force until the
 owner decides.
 
 1. **The goal and the exit test of milestone 9.** ADR 416 ends the fan-out
@@ -234,7 +234,11 @@ owner decides.
    credentials](../research/rfc-145-credential-groups.md) gives the options
    and a recommendation for that point. It decides nothing.
 4. **The end of a preview exemption.** Whether an exemption of ADR 418
-   decision 4 has an expiry. Decides: the owner.
+   decision 4 has an expiry. Answered (owner, 2026-12-19): the
+   creator picks the expiry date of each exemption. An exemption with no expiry
+   is allowed, and the console and the API show it loudly. The server sends a
+   notice before an exemption ends. A reason is required. A separate change
+   builds the exemptions.
 
 On 2026-12-19 the owner sent questions 2 and 3 to research: "I don't
 think I can reasonably answer that. I think this needs research." The lead

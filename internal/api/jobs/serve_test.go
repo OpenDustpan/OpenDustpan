@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -70,6 +71,47 @@ func TestJobShowsNullRunAs(t *testing.T) {
 
 			j := runningJob(t, testJob)
 			j.Phases[0].Steps[0].RunAs = tt.runAs
+
+			handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tt.want) {
+				t.Fatalf("job document = %d %s, want %s", rec.Code, rec.Body.String(), tt.want)
+			}
+		})
+	}
+}
+
+// TestJobShowsNoResultOfAnOpenStep proves that a step with no end shows
+// "exitCode": null, also when its phase ended, and that a step that ended shows its
+// code.
+//
+// Removal test: return the stored code for each step, and the first two rows show
+// the code 0 of a success.
+func TestJobShowsNoResultOfAnOpenStep(t *testing.T) {
+	t.Parallel()
+
+	ended := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	for _, tt := range []struct {
+		name     string
+		finished time.Time
+		exit     int
+		phaseEnd time.Time
+		want     string
+	}{
+		{"a step that runs", time.Time{}, 0, time.Time{}, `"exitCode":null`},
+		{"a step with no end in a phase that ended", time.Time{}, 0, ended, `"exitCode":null`},
+		{"a success", ended, 0, ended, `"exitCode":0`},
+		{"a failure", ended, 2, ended, `"exitCode":2`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			j := runningJob(t, testJob)
+			phase := &j.Phases[0]
+			phase.FinishedAt = tt.phaseEnd
+			phase.Steps[0].FinishedAt, phase.Steps[0].ExitCode = tt.finished, tt.exit
 
 			handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
 			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})

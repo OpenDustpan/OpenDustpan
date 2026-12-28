@@ -127,6 +127,17 @@ remote system:
   `providertest.Remote`: it tells the suite if the remote system accepts a
   credential, and how many credentials it made.
 
+A provider whose outputs depend on the inputs of the block implements
+`provider.DynamicOutputs`. Its method `Outputs` declares each output of the block
+with its path and its secret mark, and calls no network. The result must then have
+each declared output, no other value, and exactly the declared marks. If not, the
+block fails and the profile gives no value.
+
+`Request.Origin` says for whom the open runs: a job with its attachment, or a
+principal. It also has the source units of the block. An adapter that needs it
+refuses the zero value with `profile.ErrMissingDependency`. Set `NeedsOrigin` in the
+harness of such an adapter.
+
 The rules that `RunRotator` checks:
 
 - `Rotate` writes the slot of the request only. The credentials of the other

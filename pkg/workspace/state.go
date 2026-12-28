@@ -271,16 +271,43 @@ func (n NewState) parse() ([md5.Size]byte, error) {
 // follows checks that a new state may follow current: same lineage and a
 // higher serial, unless forced.
 func (n NewState) follows(current StateVersion) error {
-	switch {
-	case n.Force:
-		return nil
-	case n.Lineage != current.Lineage:
-		return fmt.Errorf("%w: %q, current %q", ErrLineageMismatch, n.Lineage, current.Lineage)
-	case n.Serial <= current.Serial:
-		return fmt.Errorf("%w: %d, current %d", ErrStaleSerial, n.Serial, current.Serial)
-	default:
+	if n.Force {
 		return nil
 	}
+
+	if err := n.sameLineage(current); err != nil {
+		return err
+	}
+
+	if n.Serial <= current.Serial {
+		return fmt.Errorf("%w: %d, current %d", ErrStaleSerial, n.Serial, current.Serial)
+	}
+
+	return nil
+}
+
+// sameLineage checks that a new state has the lineage of current.
+func (n NewState) sameLineage(current StateVersion) error {
+	if n.Lineage != current.Lineage {
+		return fmt.Errorf("%w: %q, current %q", ErrLineageMismatch, n.Lineage, current.Lineage)
+	}
+
+	return nil
+}
+
+// repeats reports whether sv is the write that made current, sent again: the
+// same holder sent the same bytes under the same lock. The bytes hold the
+// serial and the lineage, and both are compared also on their own. The client
+// chooses the lock ID for each run, so another run has another ID. A write
+// under no lock never repeats: nothing ties it to the first one. No client sent
+// the bytes of a fence, a restore or an import, so such a version has no
+// receipt and nothing repeats it.
+func (sv StateVersion) repeats(current StateVersion) bool {
+	none := UploadReceipt{MD5: [md5.Size]byte{}, Size: 0}
+
+	return sv.LockID != "" && sv.LockID == current.LockID && sv.Holder == current.Holder &&
+		sv.Serial == current.Serial && sv.Lineage == current.Lineage &&
+		current.Received != none && sv.Received == current.Received
 }
 
 // retriedBy reports whether tok is the capability that already finalized sv:

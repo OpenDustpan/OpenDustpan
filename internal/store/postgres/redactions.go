@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -138,7 +139,7 @@ func (t *jobTx) ShredItemKey(ctx context.Context, ref secret.ItemRef, at time.Ti
 
 // AppendAuditEntry implements jobstore.RedactionTx.
 func (t *jobTx) AppendAuditEntry(ctx context.Context, e audit.Entry) (audit.Entry, error) {
-	return appendAuditEntry(ctx, t.q, e)
+	return appendAuditEntry(ctx, t.locked, e)
 }
 
 // GetRedaction implements history.RedactionLog.
@@ -319,7 +320,9 @@ func (s *Store) RequeueShreds(ctx context.Context, names []string, fence namespa
 		return fmt.Errorf("%w: a requeued shred target has no name", history.ErrInvalidRedaction)
 	}
 
-	return s.inControlFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return s.inControlFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		for _, name := range names {
 			params := db.RequeueRedactionTargetParams{Ref: name, Namespace: fence.Namespace.String()}
 			if _, err := q.RequeueRedactionTarget(ctx, params); err != nil {

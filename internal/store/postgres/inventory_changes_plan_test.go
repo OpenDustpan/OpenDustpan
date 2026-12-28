@@ -28,7 +28,7 @@ func boundsQuery(t *testing.T, name string) string {
 		t.Fatalf("read queries.sql: %v", err)
 	}
 
-	_, rest, found := strings.Cut(string(data), "-- name: "+name+" :many\n")
+	_, rest, found := strings.Cut(string(data), "-- name: "+name+"\n")
 	if !found {
 		t.Fatalf("query %s not found", name)
 	}
@@ -132,7 +132,7 @@ func TestInventoryChangeBoundsPlan(t *testing.T) {
 
 	middle := int64(1000 + planUnits*planChanges/2)
 
-	plan := explain(t, conn, boundsQuery(t, "ListInventoryChangeBounds"), "ns-plan", middle)
+	plan := explain(t, conn, boundsQuery(t, "ListInventoryChangeBounds :many"), "ns-plan", middle)
 	if strings.Contains(plan, "Seq Scan") || !strings.Contains(plan, "inventory_changes_unit") {
 		t.Fatalf("plan reads the change table without the index:\n%s", plan)
 	}

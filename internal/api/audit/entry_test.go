@@ -130,7 +130,7 @@ func TestReadOneServerEntry(t *testing.T) {
 func TestReadOneEntryWithoutReader(t *testing.T) {
 	t.Parallel()
 
-	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0}
+	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0, objectLists: 0}
 
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: &homedNamespaceStore{}, Now: nil, Installation: "test-region"},
@@ -145,6 +145,7 @@ func TestReadOneEntryWithoutReader(t *testing.T) {
 		Namespaces:     namespaces,
 		Entries:        entries,
 		EntryReader:    nil,
+		ObjectLister:   nil,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     &recordingAuthorizer{calls: nil},
 		Sessions:       nil,
@@ -208,7 +209,7 @@ func TestReadOneEntryOfAnUnknownNamespaceAnswers404(t *testing.T) {
 	t.Parallel()
 
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
-	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0}
+	entries := &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0, objectLists: 0}
 	seedEntry(t, entries, "ghost", "alice")
 
 	namespaces, err := namespace.NewService(
@@ -224,6 +225,7 @@ func TestReadOneEntryOfAnUnknownNamespaceAnswers404(t *testing.T) {
 		Namespaces:     namespaces,
 		Entries:        entries,
 		EntryReader:    entries,
+		ObjectLister:   nil,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     selectiveAuthorizer{deny: map[identity.Action]bool{}},
 		Sessions:       nil,
@@ -255,8 +257,9 @@ func newReaderHandler(t *testing.T, reader audit.EntryReader) http.Handler {
 		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
-		Entries:        &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0},
+		Entries:        &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0, objectLists: 0},
 		EntryReader:    reader,
+		ObjectLister:   nil,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     &recordingAuthorizer{calls: nil},
 		Sessions:       nil,
@@ -268,6 +271,47 @@ func newReaderHandler(t *testing.T, reader audit.EntryReader) http.Handler {
 	}
 
 	return handler
+}
+
+// TestSubjectNameOfAnEntry proves that GET /api/audit/entries answers the name
+// and the namespace of a service principal of a namespace, and that it omits
+// them for another subject.
+func TestSubjectNameOfAnEntry(t *testing.T) {
+	t.Parallel()
+
+	handler, store := newEnforcingHandler(t, &recordingAuthorizer{calls: nil})
+
+	plain := seedEntry(t, store, "acme", "alice")
+	named := plain.WithSubjectName("ci-deploy", "acme")
+	named.Subject = "namespace-principal:prn-1"
+
+	if _, err := store.Append(t.Context(), namespace.Fence{Namespace: "acme", FailoverVersion: 1}, named); err != nil {
+		t.Fatalf("seed entry: %v", err)
+	}
+
+	var list struct {
+		Entries []map[string]any `json:"entries"`
+	}
+
+	if status := getJSON(t, handler, "/api/audit/entries?organization=acme", &list); status != http.StatusOK {
+		t.Fatalf("list answers %d", status)
+	}
+
+	if len(list.Entries) != 2 {
+		t.Fatalf("entries = %v, want 2 entries", list.Entries)
+	}
+
+	if e := list.Entries[0]; e["subject"] != named.Subject || e["subjectName"] != "ci-deploy" ||
+		e["subjectNamespace"] != "acme" {
+		t.Errorf("entry = %v, want the subject, its name and its namespace", e)
+	}
+
+	_, hasName := list.Entries[1]["subjectName"]
+	_, hasNamespace := list.Entries[1]["subjectNamespace"]
+
+	if hasName || hasNamespace {
+		t.Errorf("entry = %v, want no name of a subject", list.Entries[1])
+	}
 }
 
 // TestToAuditEntryAgentBlock proves that GET /api/audit/entries answers the

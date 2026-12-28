@@ -41,8 +41,44 @@ The server SHALL report the summary check `opendustpan/plans` as passed only whe
 - **THEN** that unit counts as passed
 
 #### Scenario: Zero units
-- **WHEN** a push touches no unit
-- **THEN** the summary check passes and says no unit changed
+- **WHEN** the match of all the changes of the review request ends with no error and with no unit
+- **THEN** the summary check passes with the text "No stacks or workspaces affected"
+
+#### Scenario: Match fails
+- **WHEN** the server cannot match the review request to units, for example because the Git host does not answer
+- **THEN** the summary check stays pending, a retry runs later, and the text says why the check waits and names the command that tries again
+
+#### Scenario: Try again after a failed match
+- **WHEN** a person who can start plans in the namespace runs the command of the text, or a new push arrives
+- **THEN** the server matches the review request again, and the check shows the new result
+
+#### Scenario: Try again with no permission
+- **WHEN** a person who cannot start plans in the namespace runs the command
+- **THEN** the server answers 403, writes a denied audit entry and starts no match
+
+#### Scenario: Later push touches no unit
+- **WHEN** the first push breaks the plan of a unit, and a second push changes only a file that no unit watches
+- **THEN** the server plans that unit again for the new head, and the summary check does not pass with the text "No stacks or workspaces affected"
+
+#### Scenario: Refused push
+- **WHEN** the server refuses a push, for example a push from a fork
+- **THEN** the summary check does not pass
+
+### Requirement: Preview approval of an untrusted ref
+
+While a unit plan of an untrusted ref waits for a preview approval of the head commit, the server SHALL report the summary check as pending. The text of the check SHALL say that it waits for a preview approval and who can approve.
+
+#### Scenario: Approval is missing
+- **WHEN** a review request of an untrusted ref affects a unit whose plan needs a preview approval, and the head commit has none
+- **THEN** the summary check is pending, and its text names the preview approval and who can approve
+
+#### Scenario: New head
+- **WHEN** a new push arrives after the approval of an older head commit, and a plan of the new head needs a preview approval
+- **THEN** the summary check of the new head is pending until that head has an approval
+
+#### Scenario: No approval is needed
+- **WHEN** no plan of the untrusted ref needs a preview approval
+- **THEN** the summary check does not wait for one
 
 ### Requirement: Head binding
 

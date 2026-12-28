@@ -131,6 +131,10 @@ type Fixture interface { //nolint:interfacebloat // One fixture changes the repo
 	// person opens a review request from the branch of the fork into target
 	// of the repository, and the method returns its ID.
 	ForkReview(ctx context.Context, branch, target string) (string, error)
+	// PersonReview opens a review request into target from branch of the
+	// repository itself, as an account that is not the one of the connection,
+	// and returns its ID.
+	PersonReview(ctx context.Context, branch, target string) (string, error)
 	// SetMergeState makes the forge answer the merge state state, as a text of
 	// the forge, for the review request id. The text "unknown" is the state
 	// before the forge computes the merge.
@@ -155,6 +159,9 @@ type Fixture interface { //nolint:interfacebloat // One fixture changes the repo
 	// secret. The kind may be one that the port does not name, to test
 	// ErrUnsupported.
 	Event(ctx context.Context, kind forge.EventKind, secret []byte) (forge.EventRequest, error)
+	// EndedReviewEvent returns a request of the kind EventReview for a review
+	// request that closed, and that merged first when merged is true.
+	EndedReviewEvent(ctx context.Context, merged bool, secret []byte) (forge.EventRequest, error)
 	// RawEvent returns a request of kind as the forge sends it, with the body
 	// that the case gives, signed with secret. The body may be one that the
 	// forge never sends, for example text that is not JSON.
@@ -229,6 +236,7 @@ func cases() []testCase {
 			caseReadBadPath,
 		},
 		{"compare lists each changed file and the ancestry", forge.CapCompare, caseCompareFiles},
+		{"compare lists each file of a large change or fails", forge.CapCompare, caseCompareLarge},
 		{"compare of a rename has the old path", forge.CapCompare, caseCompareRename},
 		{"compare of a base that is not an ancestor says so", forge.CapCompare, caseCompareNotAncestor},
 		{"compare above the limit truncates the patch only", forge.CapCompare, caseCompareTruncates},
@@ -336,6 +344,18 @@ func cases() []testCase {
 			forge.CapReview,
 			caseReviewUnknownHasNoTestMerge,
 		},
+		{"find the review request of a branch in every state", forge.CapReview, caseFindReviewStates},
+		{"find review request prefers the target, then the merged one", forge.CapReview, caseFindReviewOrder},
+		{"find names the review request of a person, and close refuses it", forge.CapReview, caseFindReviewOfAPerson},
+		{"find review request prefers the open one, then the newest", forge.CapReview, caseFindReviewNewest},
+		{"find review request with none, or only one of a fork, is not found", forge.CapReview, caseFindReviewNone},
+		{
+			"find review request of a branch outside the write-back is invalid and makes no call",
+			forge.CapReview,
+			caseFindReviewInvalid,
+		},
+		{"find the commit of a review request, also with no branch", forge.CapReview, caseFindReviewCommit},
+		{"find the commit of a review request checks the delivery", forge.CapReview, caseFindReviewCommitChecks},
 		{"close review request twice is nil", forge.CapReview, caseReviewCloseTwice},
 		{"close a missing review request is not found", forge.CapReview, caseReviewCloseMissing},
 		{"close of a merged review request is a conflict", forge.CapReview, caseReviewCloseMerged},
@@ -352,6 +372,7 @@ func cases() []testCase {
 			caseDeleteBranchBaseOfOpenReview,
 		},
 		{"delete a missing branch is not found", forge.CapReview, caseDeleteBranchMissing},
+		{"delete a branch that moved is a conflict and keeps it", forge.CapReview, caseDeleteBranchMoved},
 		{
 			"delete a branch outside the write-back is invalid and makes no call",
 			forge.CapReview,
@@ -401,6 +422,9 @@ func cases() []testCase {
 		{"repo token of an app expires within one hour", forge.CapRepoToken, caseRepoTokenExpires},
 		// Skips when Connection.Auth is not AuthToken.
 		{"repo token of a token connection is not scoped", forge.CapGitAccess, caseRepoTokenOfAToken},
+		{"repo token of an app goes to one caller only", forge.CapRepoToken, caseRepoTokenHasOneHolder},
+		{"shared repo token reads its repository", forge.CapGitAccess, caseSharedRepoToken},
+		{"shared repo token of an app reads its repository only", forge.CapRepoToken, caseSharedRepoTokenIsNarrow},
 		{"a forge with repo-token also lists git-access", forge.CapRepoToken, caseRepoTokenImpliesGitAccess},
 		{"git address of a repository is an https address", forge.CapGitAccess, caseGitURL},
 		{"git address of an invalid repository name is invalid", forge.CapGitAccess, caseGitURLInvalid},
@@ -416,6 +440,7 @@ func cases() []testCase {
 		// Events.
 		{"parse ping event", forge.CapEvents, caseEventPing},
 		{"parse review event with a valid signature", forge.CapEvents, caseEventReview},
+		{"parse review event says whether the review request ended", forge.CapEvents, caseEventEnded},
 		{"parse event with no secret or an empty secret fails", forge.CapEvents, caseEventNoSecret},
 		{"parse event with a wrong signature fails", forge.CapEvents, caseEventWrongSignature},
 		{"parse event with a changed body is a signature error", forge.CapEvents, caseEventChangedBody},

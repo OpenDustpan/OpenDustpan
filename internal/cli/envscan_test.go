@@ -48,16 +48,18 @@ func envBulkNames() map[string][]string {
 // add it to cli.ExternalSecretEnvs so that the server clears it.
 func readsAnyEnvAllowed() map[string]string {
 	return map[string]string{
-		"PATH":                           "the search path of the operating system; it holds no secret",
-		"USER":                           "the operating system user name; it holds no secret",
-		"DUSTPAN_DEV":                    "the marker that dev sets for its own process; it holds no secret",
-		"DUSTPAN_TEST_POSTGRES_TEMPLATE": "the name of a test database template; test helper, it holds no secret",
-		"DUSTPAN_TEST_POSTGRES_URL":      "the address of a test database; test helper, never set for serve",
-		"DUSTPAN_HELPER_SOCKET":          "the path of the launcher socket; it holds no secret",
-		"SSL_CERT_FILE":                  "the path of a root certificate file; it holds no secret",
-		"SSL_CERT_DIR":                   "the paths of root certificate directories; they hold no secret",
-		"LocalAppData":                   "the base of the user data directory; it holds no secret",
-		"XDG_DATA_HOME":                  "the base of the user data directory; it holds no secret",
+		"PATH":                             "the search path of the operating system; it holds no secret",
+		"USER":                             "the operating system user name; it holds no secret",
+		"DUSTPAN_DEV":                      "the marker that dev sets for its own process; it holds no secret",
+		"DUSTPAN_TEST_POSTGRES_TEMPLATE":   "the name of a test database template; test helper, it holds no secret",
+		"DUSTPAN_TEST_POSTGRES_URL":        "the address of a test database; test helper, never set for serve",
+		"DUSTPAN_TEST_SQLITE_TEMPLATE_DIR": "the directory of a test database template; test helper, it holds no secret",
+		"DUSTPAN_HELPER_SOCKET":            "the path of the launcher socket; it holds no secret",
+		"DUSTPAN_LAUNCHER_RESTARTED":       "the marker that the launcher sets for its own second start; it holds no secret",
+		"SSL_CERT_FILE":                    "the path of a root certificate file; it holds no secret",
+		"SSL_CERT_DIR":                     "the paths of root certificate directories; they hold no secret",
+		"LocalAppData":                     "the base of the user data directory; it holds no secret",
+		"XDG_DATA_HOME":                    "the base of the user data directory; it holds no secret",
 	}
 }
 
@@ -90,6 +92,10 @@ func dynamicEnvReadsAllowed() map[string]siteAllowance {
 		"cmd/dustpan-launcher/probe.go#probeIsolation": {
 			"the isolation probe looks for a proxy variable in the environment of the launcher; it reads " +
 				"no variable by name, and the name check is on the list of the probe", 1,
+		},
+		"cmd/dustpan-launcher/capdrop_linux.go#dropCapabilities": {
+			"the launcher starts its own binary again in the same process and gives it its own environment; " +
+				"it reads no variable from it, and a step never gets the environment of the launcher", 1,
 		},
 		"cmd/dustpan-launcher/main.go#sweepHelperMode": {
 			"the sweep helper mode gives its own environment to the helper code, which refuses to run " +

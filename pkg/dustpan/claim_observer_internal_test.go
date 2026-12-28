@@ -3,7 +3,6 @@ package dustpan
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/metrics"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -28,7 +28,7 @@ const claimObserverBound = 64
 func TestClaimSkipsMoveTheMetric(t *testing.T) {
 	t.Parallel()
 
-	st, err := OpenStore(t.Context(), "sqlite:"+filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := OpenStore(t.Context(), "sqlite:"+sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
 	}

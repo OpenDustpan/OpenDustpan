@@ -9,18 +9,18 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/netip"
 	"net/url"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/runnerroute"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/runner/runneronly/sandboxroute"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -58,7 +58,7 @@ const (
 func openReasons() []string {
 	return []string{
 		protocol.ErrorRulesNotRenderable, protocol.ErrorClaimLost, protocol.ErrorBadProof,
-		protocol.ErrorWrongSessionKind,
+		protocol.ErrorWrongSessionKind, protocol.ErrorIsolationRefused,
 	}
 }
 
@@ -83,11 +83,13 @@ func (e *OpenError) reason() string {
 	return string(ReasonUnavailable)
 }
 
-// Opened is the answer of the proxy session open: the assignment of the claim
-// and the credential of the upstream proxy of the pool, or nil.
+// Opened is the answer of the proxy session open: the assignment of the claim,
+// the credential of the upstream proxy of the pool, or nil, and the sender of the
+// records of the session.
 type Opened struct {
 	Assignment protocol.ProxyAssignment
 	Upstream   *protocol.UpstreamCredentialResponse
+	Records    RecordSender
 }
 
 // Opener opens the proxy session of a claim over the runner protocol (the
@@ -105,7 +107,9 @@ type Opener interface {
 
 // Claim is one claimed phase that the coordinator starts.
 type Claim struct {
-	// Operation is the operation of the job: plan, apply, destroy or refresh.
+	// Operation is the ID of the operation of the job. For a claim with proxy
+	// rules on firecracker or gvisor it is a part of the path of the proxy
+	// socket, so it may hold only letters, digits, "-" and "_".
 	Operation string
 	// Spec is the sandbox spec of the claim. The coordinator never changes it
 	// for a unit with no proxy rules.
@@ -116,14 +120,16 @@ type Claim struct {
 	Log io.Writer
 }
 
-// Coordinator starts the job proxy of a claim, then the sandbox. It builds
-// on the runner.Sandbox port: it does not set a route, and it does not drop a
-// packet. The sandbox adapter does, from the Plan of the claim.
+// Coordinator starts the job proxy of a claim, then the sandbox. It builds on
+// the runner.Sandbox port. On firecracker and gvisor the job proxy listens on
+// a Unix socket of the claim, and SandboxSpec.ProxySocket gives its path to the
+// sandbox adapter. The adapter gives the sandbox no network and only that
+// socket, and starts the forwarder of the launcher in it.
 type Coordinator struct {
-	sandbox  runner.Sandbox
-	opener   Opener
-	hostAddr netip.Addr
-	resolver proxy.Resolver
+	sandbox   runner.Sandbox
+	opener    Opener
+	socketDir string
+	resolver  proxy.Resolver
 
 	// log gets the line of a release that failed. It is never nil.
 	log *slog.Logger
@@ -132,13 +138,15 @@ type Coordinator struct {
 	loopbackForTests bool
 }
 
-// NewCoordinator returns a Coordinator for the sandbox. hostAddr is the
-// address of the host on the network of the sandbox, for the isolation kinds
-// that run the job proxy on the host. A nil resolver means the system
-// resolver.
-func NewCoordinator(sb runner.Sandbox, op Opener, hostAddr netip.Addr, res proxy.Resolver) *Coordinator {
+// NewCoordinator returns a Coordinator for the sandbox. socketDir is the
+// directory of the proxy sockets, for the isolation kinds that run the job
+// proxy on the host. It must exist, and only its owner may write to it. The
+// coordinator makes one directory in it for each claim, and removes it when
+// the job proxy stops. A claim with proxy rules fails when socketDir is not
+// valid. A nil resolver means the system resolver.
+func NewCoordinator(sb runner.Sandbox, op Opener, socketDir string, res proxy.Resolver) *Coordinator {
 	return &Coordinator{
-		sandbox: sb, opener: op, hostAddr: hostAddr, resolver: res, log: slog.Default(), loopbackForTests: false,
+		sandbox: sb, opener: op, socketDir: socketDir, resolver: res, log: slog.Default(), loopbackForTests: false,
 	}
 }
 
@@ -166,17 +174,9 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 
 	log := &lockedWriter{mu: sync.Mutex{}, w: claim.Log}
 
-	// Defense in depth: the sandbox adapter and the launcher check the step
-	// user again; these checks stay so that no proxy session opens and no
-	// sandbox starts from a spec whose step user is not valid, or whose
-	// command line names another step user. They do not rely on the adapter.
 	iso := c.sandbox.Isolation()
-	if err := runner.CheckStepUser(iso, claim.Spec.StepUID, claim.Spec.StepGID); err != nil {
-		return nil, c.refuseStepUser(ctx, log, claim.Operation, err)
-	}
-
-	if err := launcher.CheckSandboxSpec(iso, &claim.Spec); err != nil {
-		return nil, c.refuseStepUser(ctx, log, claim.Operation, err)
+	if err := c.checkClaim(ctx, claim, iso, log); err != nil {
+		return nil, err
 	}
 
 	opened, err := c.opener.Open(ctx, claim.Operation)
@@ -185,20 +185,20 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 		return nil, failStart(log, openReason(err), err)
 	}
 
-	plan, err := PlanStart(&opened.Assignment, Isolation(c.sandbox.Isolation()), c.hostAddr)
+	plan, err := PlanStart(&opened.Assignment, Isolation(iso))
 	if err != nil {
 		return nil, failStart(log, ReasonStartFailed, err)
 	}
 
-	// A unit with proxy rules never runs on the process isolation: the drop
-	// of the other packets needs a kernel boundary that the process
-	// isolation has not.
+	// A unit with proxy rules never runs on the process isolation: a sandbox
+	// with no network needs a kernel boundary that the process isolation has
+	// not.
 	if plan.Proxy {
 		// Defense in depth: PlanStart gives the process isolation a plan
 		// today; this check stays so that a claim on that isolation never
 		// starts a job proxy or a sandbox, whatever a later change of the
 		// plan does. It does not rely on PlanStart or on the sandbox adapter.
-		if refuseErr := runnerroute.Refuse(c.sandbox.Isolation(), opened.Assignment.Unit); refuseErr != nil {
+		if refuseErr := sandboxroute.Refuse(iso, opened.Assignment.Unit); refuseErr != nil {
 			return nil, failStart(log, ReasonStartFailed, refuseErr)
 		}
 	}
@@ -213,7 +213,7 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 		return ph, nil
 	}
 
-	sp, err := c.startProxy(ctx, &opened, &plan, log)
+	sp, err := c.startProxy(ctx, &opened, &plan, claim.Operation, log)
 	if err != nil {
 		return nil, failStart(log, ReasonStartFailed, err)
 	}
@@ -226,17 +226,46 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 	ph.serve(sp.credential)
 
 	spec := claim.Spec
-	spec.Env = append(slices.Clone(spec.Env), proxyEnv(sp.ln.Addr().String(), sp.credential)...)
+	spec.Env = append(slices.Clone(spec.Env), proxyEnv(sp.stepAddr, sp.credential)...)
+	spec.ProxySocket = sp.socket
 
 	if err = c.startSandbox(ctx, claim, &spec, ph); err != nil {
-		return nil, errors.Join(err, ph.stopProxy())
+		return nil, errors.Join(err, ph.stopProxy(ctx))
 	}
 
 	return ph, nil
 }
 
+// checkClaim checks the spec of claim before the proxy session opens. It ends
+// the claim when it refuses the spec.
+func (c *Coordinator) checkClaim(ctx context.Context, claim *Claim, iso runner.Isolation, log io.Writer) error {
+	// Defense in depth: the sandbox adapter and the launcher check the step
+	// user again; these checks stay so that no proxy session opens and no
+	// sandbox starts from a spec whose step user is not valid, or whose
+	// command line names another step user. They do not rely on the adapter.
+	if err := runner.CheckStepUser(iso, claim.Spec.StepUID, claim.Spec.StepGID); err != nil {
+		return c.refuseStepUser(ctx, log, claim.Operation, err)
+	}
+
+	if err := launcher.CheckSandboxSpec(iso, &claim.Spec); err != nil {
+		return c.refuseStepUser(ctx, log, claim.Operation, err)
+	}
+
+	// Defense in depth: the field is for the coordinator only. This check stays
+	// so that a caller cannot make the sandbox adapter mount another socket of
+	// the host. It does not rely on the caller or on the adapter.
+	if claim.Spec.ProxySocket != "" {
+		return failStart(log, ReasonStartFailed, ErrSpecSocket)
+	}
+
+	return nil
+}
+
 // msgReleaseFailed is the log message of a release that failed.
 const msgReleaseFailed = "the release of the claim failed, and the claim ends when its lease expires"
+
+// msgRecordsLost is the log message of records that did not get to the server.
+const msgRecordsLost = "the records of the job proxy are not complete"
 
 // releaseTimeout bounds the release of a claim. The release does not stop when
 // the context of the caller ends, so a canceled caller does not leave a claim
@@ -299,18 +328,31 @@ type startedProxy struct {
 	srv        *Server
 	ln         net.Listener
 	credential string
+	// stepAddr is the address of the proxy for the steps: the address of the
+	// forwarder in the sandbox, or the address of the job proxy itself.
+	stepAddr string
+	// socket is the path of the socket of the claim on the host, or empty for
+	// a job proxy that runs in the place of the claim.
+	socket string
 }
 
-// startProxy builds the job proxy and binds its listener on the address of
-// the plan. It makes the session credential of the claim.
-func (c *Coordinator) startProxy(ctx context.Context, opened *Opened, plan *Plan, log io.Writer) (startedProxy, error) {
-	none := startedProxy{srv: nil, ln: nil, credential: ""}
+// startProxy builds the job proxy and binds its listener: a new socket of the
+// claim, or the loopback address of the plan. It makes the session credential
+// of the claim.
+func (c *Coordinator) startProxy(
+	ctx context.Context, opened *Opened, plan *Plan, operation string, log io.Writer,
+) (startedProxy, error) {
+	none := startedProxy{srv: nil, ln: nil, credential: "", stepAddr: "", socket: ""}
 	cfg := &Config{
 		// The coordinator takes no TLS setting, so its job proxy uses the
 		// zero policy: TLS 1.3 for each upstream, with no exception. A caller
 		// that needs TLS 1.2 runs the proxy process with its TLS flags.
-		TLS:        tlspolicy.Policy{},
-		Assignment: opened.Assignment, Upstream: opened.Upstream, Log: log, Resolver: c.resolver,
+		TLS:              tlspolicy.Policy{},
+		Assignment:       opened.Assignment,
+		Upstream:         opened.Upstream,
+		Records:          opened.Records,
+		Log:              log,
+		Resolver:         c.resolver,
 		loopbackForTests: c.loopbackForTests,
 	}
 
@@ -324,6 +366,17 @@ func (c *Coordinator) startProxy(ctx context.Context, opened *Opened, plan *Plan
 		return none, errors.Join(err, srv.Close())
 	}
 
+	if plan.OnHost {
+		sock, serr := listenForClaim(ctx, c.socketDir, operation)
+		if serr != nil {
+			return none, errors.Join(fmt.Errorf("listen for the job proxy: %w", serr), srv.Close())
+		}
+
+		return startedProxy{
+			srv: srv, ln: sock, credential: cred, stepAddr: sandboxroute.ForwarderAddr, socket: sock.path(),
+		}, nil
+	}
+
 	var lc net.ListenConfig
 
 	ln, err := lc.Listen(ctx, "tcp", plan.Listen.String())
@@ -331,7 +384,7 @@ func (c *Coordinator) startProxy(ctx context.Context, opened *Opened, plan *Plan
 		return none, errors.Join(fmt.Errorf("listen for the job proxy: %w", err), srv.Close())
 	}
 
-	return startedProxy{srv: srv, ln: ln, credential: cred}, nil
+	return startedProxy{srv: srv, ln: ln, credential: cred, stepAddr: ln.Addr().String(), socket: ""}, nil
 }
 
 // startSandbox starts the sandbox with spec and sets its handle in ph.
@@ -361,10 +414,16 @@ func writeReason(log io.Writer, reason proxy.Reason) error {
 		return err
 	}
 
-	return bl.Write(proxy.Record{
-		Job: "", Phase: "", Unit: "", Operation: "", Mode: "", Method: "", Host: "", Path: "",
-		RuleID: "", Allowed: false, Reason: reason, Status: 0, Bytes: 0, Time: time.Time{},
-	})
+	return bl.Write(coordinatorRecord(reason))
+}
+
+// coordinatorRecord returns a record that is of no request and has only the
+// reason.
+func coordinatorRecord(reason proxy.Reason) proxy.Record {
+	return proxy.Record{
+		ID: 0, Part: proxyrecord.PartRefused, Job: "", Phase: "", Unit: "", Operation: "", Mode: "", Method: "",
+		Host: "", Path: "", RuleID: "", Allowed: false, Reason: reason, Status: 0, Bytes: 0, Time: time.Time{},
+	}
 }
 
 // openReason returns the fixed reason for the error of the proxy session open.
@@ -388,7 +447,7 @@ func newCredential() (string, error) {
 }
 
 // proxyEnv returns the environment variables that give a step the address of
-// the job proxy and the session credential of its claim.
+// its proxy and the session credential of its claim.
 func proxyEnv(addr, credential string) []string {
 	u := url.URL{Scheme: "http", User: url.UserPassword(SessionUser, credential), Host: addr}
 	v := u.String()
@@ -497,7 +556,7 @@ func (p *Phase) Wait(ctx context.Context) (Outcome, error) {
 
 	select {
 	case r := <-exit:
-		stopErr := p.stopProxy()
+		stopErr := p.stopProxy(ctx)
 
 		if r.err != nil {
 			out := Outcome{ExitCode: -1, Failed: true, Reason: "", Released: false}
@@ -557,7 +616,9 @@ func (p *Phase) serve(credential string) {
 }
 
 // stopProxy stops the job proxy on purpose, after the sandbox ended.
-func (p *Phase) stopProxy() error {
+// The records show each request of the steps, so it logs the records that did not get to
+// the server, with their number.
+func (p *Phase) stopProxy(ctx context.Context) error {
 	if p.proxy == nil {
 		return nil
 	}
@@ -567,6 +628,12 @@ func (p *Phase) stopProxy() error {
 	err := closeProxy(p.proxy, p.listener)
 
 	<-p.done
+
+	if errors.Is(err, proxy.ErrRecordsLost) {
+		p.logger.ErrorContext(
+			ctx, msgRecordsLost, slog.String("operation", p.operation), slog.String("reason", err.Error()),
+		)
+	}
 
 	return err
 }
@@ -580,7 +647,7 @@ func (p *Phase) loseProxy(ctx context.Context, exit <-chan waitResult) (Outcome,
 
 	<-exit
 
-	stopErr := p.stopProxy()
+	stopErr := p.stopProxy(ctx)
 
 	out := Outcome{ExitCode: -1, Failed: true, Reason: ReasonProxyLost, Released: false}
 

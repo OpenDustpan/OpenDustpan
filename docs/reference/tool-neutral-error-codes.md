@@ -22,6 +22,8 @@ fields:
 - `errorArgs` holds the arguments of the code. An answer with the header
   `Retry-After` has the argument `retryAfterSeconds`, the same number of
   seconds.
+- `positions` holds the positions of the entries of a list in the request that
+  the server refuses. The first entry is 1.
 - `reauthenticate` holds the path that starts a new sign-in, for the refusal
   of a sign-in that is too old.
 
@@ -29,14 +31,24 @@ Each error answer has the header `Cache-Control: no-store`.
 
 ## Shared codes
 
+The server refuses each API request with a query that it cannot read, also when
+the token is not valid. Examples are a raw semicolon and a bad percent escape.
+Send a semicolon as `%3B` and a percent sign as `%25`, with `&` between the
+pairs.
+
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
+| 400 | `request.invalid-query` | The server cannot read a part of the query |
 | 400 | `namespace.invalid-name` | The name of the namespace is not valid |
 | 400 | `instance.invalid-id` | The instance ID of a `DELETE /api/server/instances/{id}` request has a character that is not allowed, or a wrong length |
+| 400 | `agreement.invalid-id` | The ID of a `DELETE /api/dustpan/v1/audit-signing-keys/{id}` or `DELETE /api/dustpan/v1/bootstrap-tokens/{id}` request does not have the form of such an ID |
 | 401 | `auth.unauthenticated` | The request has no valid token and no valid session |
+| 401 | `session.ended-by-time` | The console session ended because of its idle limit or its maximum length, and for no other cause |
 | 403 | `access.denied`, `access.ip-not-allowed`, `session.csrf`, `session.other-site` | See the error codes of a 403 answer |
 | 404 | `namespace.not-found` | No namespace with this name |
 | 404 | `instance.not-found` | No instance version row has this ID |
+| 404 | `agreement.not-found` | No recorded audit signing key or bootstrap admin token has this ID |
+| 409 | `agreement.key-in-use` | The server that answers signs its audit checkpoints with this key. Start each instance with `--audit-checkpoints=false` and without `--audit-signing-key-file` and `--audit-verify-keys-file`, then delete the key |
 | 400 | `storecheck.invalid-target` | The target of a store check is not `blobs` or `backup` |
 | 404 | `storecheck.not-found` | No store check has this ID, or the ID has a form that the server never makes |
 | 409 | `storecheck.running` | Another store check runs. One check runs at a time |
@@ -69,6 +81,7 @@ Each error answer has the header `Cache-Control: no-store`.
 | 400 | `audit.reason-invalid` | The reason is not valid |
 | 403 | `view.not-person` | The caller is not a person: sign in as a person to use saved views |
 | 403 | `gate.denied`, `gate.limited` | A gate or an access limit refused a state write |
+| 403 | `gate.limit-principal` | An access limit covers the object, and the server cannot evaluate a limit for this kind of principal yet |
 | 404 | `unit.not-found` | No unit, no unit that the caller may read, or the unit is not in the collection |
 | 404 | `unit.deleted-not-found` | No deleted unit with this name |
 | 404 | `collection.not-found` | No collection with this name |
@@ -78,6 +91,7 @@ Each error answer has the header `Cache-Control: no-store`.
 | 409 | `collection.already-exists` | A collection with this name exists |
 | 409 | `collection.not-empty` | The collection holds units |
 | 409 | `collection.changed` | The collection changed during the request |
+| 409 | `collection.gate-conflict` | The gate configuration of the unit conflicts with the target collection |
 | 409 | `unit.no-collection` | The unit is in no collection |
 | 409 | `collection.move-out-locked` | The unit cannot leave a locked collection |
 | 409 | `unit.name-taken` | A live unit holds the name: send a new name in the restore body |
@@ -108,7 +122,7 @@ Each error answer has the header `Cache-Control: no-store`.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
-| 400 | `request.invalid-query` | The `organization` query value is missing, or the request holds `page[number]` or `page[size]`, which the list no longer reads |
+| 400 | `request.invalid-query` | The `organization` query value is missing. Or the request holds `page[number]` or `page[size]`, which the list no longer reads. Or `objectID` is not valid or repeated. Or the server cannot read a part of the query |
 | 400 | `request.page-size-invalid` | `pageSize` is not a decimal number from 1 to 200, or the request sends it twice |
 | 400 | `request.page-token-invalid` | `pageToken` does not decode, is longer than 4096 bytes, the request sends it twice, or comes from another scope |
 | 400 | `request.invalid-path` | The sequence in the path is not a positive number |
@@ -116,6 +130,7 @@ Each error answer has the header `Cache-Control: no-store`.
 | 404 | `namespace.not-found` | No namespace with this name |
 | 404 | `audit.entry-not-found` | No entry at this sequence |
 | 501 | `audit.entry-read-unavailable` | The store cannot read one entry: list the entries |
+| 501 | `audit.object-list-unavailable` | The store cannot list the entries of one object: send the request without `objectID` |
 | 500 | `audit.export-not-recorded` | The server could not write the audit entry of the export, so it sent no entries |
 
 ## First administrator API

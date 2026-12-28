@@ -20,6 +20,7 @@ import (
 type e2ePrincipal struct {
 	ID          string `json:"id"`
 	Subject     string `json:"subject"`
+	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	Kind        string `json:"kind"`
 	Source      string `json:"source"`
@@ -624,6 +625,10 @@ var freshAuthRules = []freshAuthRule{
 		// an act-as edge.
 		regexp.MustCompile(`^/api/server/groups/[^/]+(?:/members(?:/[^/]+)?)?$`),
 		[]string{http.MethodPost, http.MethodDelete},
+	},
+	{
+		regexp.MustCompile(`^/api/server/groups/[^/]+/trust$`),
+		[]string{http.MethodPut, http.MethodDelete},
 	},
 	{
 		regexp.MustCompile(`^/api/dustpan/v1/git-host-(?:apps|installations)/[^/]+$`),

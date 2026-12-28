@@ -33,6 +33,7 @@ func forbiddenHandler(t *testing.T, err error) testHandler {
 	}
 
 	handler, newErr := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -77,6 +78,7 @@ func forbiddenHandler(t *testing.T, err error) testHandler {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,

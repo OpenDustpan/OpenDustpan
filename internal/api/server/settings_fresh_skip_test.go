@@ -41,7 +41,7 @@ func TestSettingsRecordTheSkippedFreshStep(t *testing.T) {
 		t.Fatalf("registry: %v", err)
 	}
 
-	e := newKeyedSettingsEnvNoSignIn(t, reg, allowAll{})
+	e := newKeyedSettingsEnvNoSignIn(t, reg)
 
 	// On to on: not a reduction, no step and no record.
 	wantSettingsStatus(
@@ -52,10 +52,13 @@ func TestSettingsRecordTheSkippedFreshStep(t *testing.T) {
 		t.Fatalf("records after a change that adds security = %+v, want none", got)
 	}
 
-	// On to off: a reduction. The server does not ask for the step and says
-	// why.
+	// On to off of another switch: a reduction. The server does not ask for the
+	// step and says why.
 	wantSettingsStatus(
-		t, e.patch(t, tokenPatch(settingsURL, `"1"`, "key-skip-off", `{"freshAuthEnabled":false}`)), http.StatusOK,
+		t, e.patch(t, tokenPatch(settingsURL, `"1"`, "key-switch-on", `{"test.enabled":true}`)), http.StatusOK,
+	)
+	wantSettingsStatus(
+		t, e.patch(t, tokenPatch(settingsURL, `"2"`, "key-skip-off", `{"test.enabled":false}`)), http.StatusOK,
 	)
 
 	got := freshStepChanges(t, e)

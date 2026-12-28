@@ -1,10 +1,13 @@
 package job_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +45,8 @@ type svcStore struct {
 	jobs     map[job.ID]job.Job
 	// keys holds the job of each idempotency key, as the store contract says.
 	keys map[string]job.Job
+	// keyErr fails JobOfKey.
+	keyErr error
 	// damaged holds the rows that Get reports as damaged: the row and the
 	// namespace of the row.
 	damaged map[job.ID]damagedRow
@@ -142,6 +147,7 @@ func newSvcStore() *svcStore {
 		applyErr:         nil,
 		jobs:             map[job.ID]job.Job{},
 		keys:             map[string]job.Job{},
+		keyErr:           nil,
 	}
 }
 
@@ -153,7 +159,8 @@ var errSvcUnitRead = errors.New("unit read failed")
 // f, as a store does.
 func checkSvcUnit(readErr error, liveUnits map[string]namespace.Name, j *job.Job, f namespace.Fence) error {
 	if readErr != nil {
-		return fmt.Errorf("read the unit: %w: %w: %w", job.ErrInvalid, job.ErrUnitOutsideFence, readErr)
+		return fmt.Errorf("read the unit: %w: %w: %w: %w",
+			job.ErrInvalid, job.ErrUnitOutsideFence, job.ErrCheckUnavailable, readErr)
 	}
 
 	if liveUnits == nil {
@@ -219,6 +226,15 @@ func (s *svcStore) Create(
 	return j, true, nil
 }
 
+func (s *svcStore) JobOfKey(_ context.Context, _ namespace.Name, key string) (job.Job, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, ok := s.keys[key]
+
+	return j, ok, s.keyErr
+}
+
 func (s *svcStore) Get(_ context.Context, id job.ID) (job.Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -261,8 +277,12 @@ func (*svcStore) List(context.Context, job.Filter) (job.Page, error) {
 	return job.Page{Jobs: nil, Damaged: nil, After: ""}, nil
 }
 
-func (*svcStore) SetVerification(context.Context, job.ID, job.Verification, namespace.Fence, []audit.Entry,
+func (*svcStore) SetVerification(context.Context, job.ID, job.VerificationResult, namespace.Fence, []audit.Entry,
 ) error {
+	return nil
+}
+
+func (*svcStore) SetCleanup(context.Context, job.ID, job.Cleanup, namespace.Fence, []audit.Entry) error {
 	return nil
 }
 
@@ -379,8 +399,6 @@ func (e svcExecutor) Phases(_ context.Context, spec job.Spec) ([]job.PhaseKind, 
 	return job.PhasesFor(e.kind, spec.Operation, spec.Purpose)
 }
 
-func (svcExecutor) Abandon(context.Context, job.Job) error { return nil }
-
 type svcDecider struct {
 	mu       sync.Mutex
 	decision job.Decision
@@ -437,8 +455,12 @@ type svcGates struct {
 	mu       sync.Mutex
 	enforced []job.EnforcedGate
 	err      error
-	asked    []string
+	// missing is the answer of MissingParts.
+	missing error
+	asked   []string
 }
+
+func (g *svcGates) MissingParts() error { return g.missing }
 
 func (g *svcGates) Enforced(_ context.Context, unit identity.Object) ([]job.EnforcedGate, error) {
 	g.mu.Lock()
@@ -559,22 +581,25 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		},
 		authz: &svcAuthorizer{
 			allow: map[string]bool{
-				string(job.ActionUnitRunPlan) + " " + unit.String():             true,
-				string(job.ActionJobRead) + " " + unit.String():                 true,
-				string(job.ActionNamespaceBreakFreeze) + " " + nsObj.String():   true,
-				string(job.ActionNamespaceManageRunners) + " " + nsObj.String(): true,
-				string(job.ActionUnitDefineSteps) + " " + unit.String():         true,
+				string(job.ActionUnitRunPlan) + " " + unit.String():                    true,
+				string(job.ActionJobRead) + " " + unit.String():                        true,
+				string(job.ActionNamespaceBreakFreeze) + " " + nsObj.String():          true,
+				string(job.ActionNamespaceManageRunners) + " " + nsObj.String():        true,
+				string(job.ActionNamespaceUseGitHostConnection) + " " + nsObj.String(): true,
+				string(job.ActionUnitDefineSteps) + " " + unit.String():                true,
 			},
 			fail: map[string]error{}, asked: nil, denied: "bob",
 		},
-		gates:   &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil},
+		gates:   &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, missing: nil, asked: nil},
 		denials: &svcDenials{mu: sync.Mutex{}, entries: nil, fences: nil, appendErr: nil},
 		unit:    unit,
 		now:     time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC),
 	}
 
 	cfg := job.ServiceConfig{
-		Store: r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
+		Reviews:       nil,
+		DeletedLimits: nil,
+		Store:         r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
 		RefProtected: r.refProtected,
 		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
 		Decider:      r.decider,
@@ -587,7 +612,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
-		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 	}
 
 	for _, o := range opts {
@@ -789,7 +814,6 @@ func TestStartSource(t *testing.T) {
 		{"default is api", "", "", job.SourceAPI},
 		{"agent default", "dusty", "", job.SourceAgent},
 		{"schedule", "", job.SourceSchedule, job.SourceSchedule},
-		{"trigger", "", job.SourceTrigger, job.SourceTrigger},
 		{"forge", "", job.SourceForge, job.SourceForge},
 		{"self-service", "", job.SourceSelfService, job.SourceSelfService},
 	}
@@ -1122,15 +1146,18 @@ func TestStartFailsClosedWhenTheDenialIsNotWritten(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name        string
-		readErr     error
-		createErr   error
-		wantOutside bool
+		name      string
+		readErr   error
+		createErr error
+		wantAlso  []error
 	}{
-		{name: "a failed read of the unit", readErr: errSvcUnitRead, createErr: nil, wantOutside: true},
+		{
+			name: "a failed read of the unit", readErr: errSvcUnitRead, createErr: nil,
+			wantAlso: []error{job.ErrUnitOutsideFence, job.ErrCheckUnavailable},
+		},
 		{
 			name: "a refusal of the job request", readErr: nil,
-			createErr: fmt.Errorf("%w: phase 0 has no gate", job.ErrInvalid), wantOutside: false,
+			createErr: fmt.Errorf("%w: phase 0 has no gate", job.ErrInvalid), wantAlso: nil,
 		},
 	}
 
@@ -1146,13 +1173,7 @@ func TestStartFailsClosedWhenTheDenialIsNotWritten(t *testing.T) {
 			r.denials.appendErr = errSvcDenialAppend
 
 			_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
-			if !errors.Is(err, job.ErrInvalid) {
-				t.Fatalf("Start = %v, want job.ErrInvalid", err)
-			}
-
-			if errors.Is(err, job.ErrUnitOutsideFence) != tc.wantOutside {
-				t.Fatalf("Start = %v, want job.ErrUnitOutsideFence %t", err, tc.wantOutside)
-			}
+			checkUnrecordedMatches(t, err, tc.wantAlso)
 
 			if len(r.store.jobs) != 0 {
 				t.Fatalf("the store holds %d jobs, want none", len(r.store.jobs))
@@ -1160,6 +1181,22 @@ func TestStartFailsClosedWhenTheDenialIsNotWritten(t *testing.T) {
 
 			checkUnrecordedRefusalText(t, err.Error())
 		})
+	}
+}
+
+// checkUnrecordedMatches fails t unless err matches job.ErrInvalid, and of
+// job.ErrUnitOutsideFence and job.ErrCheckUnavailable only those in also.
+func checkUnrecordedMatches(t *testing.T, err error, also []error) {
+	t.Helper()
+
+	if !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("Start = %v, want job.ErrInvalid", err)
+	}
+
+	for _, sentinel := range []error{job.ErrUnitOutsideFence, job.ErrCheckUnavailable} {
+		if want := slices.Contains(also, sentinel); errors.Is(err, sentinel) != want {
+			t.Fatalf("Start = %v, want a match of %q %t", err, sentinel, want)
+		}
 	}
 }
 
@@ -1210,20 +1247,24 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 	t.Helper()
 
 	cfg := job.ServiceConfig{
-		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
-		RefProtected: r.refProtected,
-		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:      r.decider,
-		Authorizer:   r.authz,
-		Gates:        r.gates,
-		Fences:       svcFences{err: nil},
-		Denials:      r.denials,
-		Freezes:      svcFreezes{list: nil, err: nil}, Switches: nil,
+		Reviews:       nil,
+		Store:         r.store,
+		Units:         svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},
+		Planner:       r.planner,
+		DeletedLimits: nil,
+		RefProtected:  r.refProtected,
+		Executors:     []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:       r.decider,
+		Authorizer:    r.authz,
+		Gates:         r.gates,
+		Fences:        svcFences{err: nil},
+		Denials:       r.denials,
+		Freezes:       svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
-		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 	}
 
 	change(&cfg)
@@ -1272,6 +1313,8 @@ type startRefusalCase struct {
 	// start action to every subject but its denied one, so the refusal does
 	// not come from a missing permission.
 	jobToken bool
+	// jobID gives the caller a job ID with another credential.
+	jobID bool
 	// wantErr is the sentinel of the refusal.
 	wantErr error
 	// notErr is the sentinel that the refusal must not wrap. A refusal that
@@ -1290,12 +1333,26 @@ func TestStartRefusalCodes(t *testing.T) {
 
 	tests := []startRefusalCase{
 		{
-			name: "a job token with the start grants", who: "ada", jobToken: true, wantErr: job.ErrPolicyDenied,
-			notErr: identity.ErrDenied, wantAsked: false,
+			name:      "a job token with the start grants",
+			who:       "ada",
+			jobToken:  true,
+			jobID:     false,
+			wantErr:   job.ErrPolicyDenied,
+			notErr:    identity.ErrDenied,
+			wantAsked: false,
 		},
 		{
-			name: "a principal without the start grant", who: "bob", jobToken: false, wantErr: identity.ErrDenied,
-			notErr: job.ErrPolicyDenied, wantAsked: true,
+			name: "only a job ID with the start grants", who: "ada", jobToken: false, jobID: true,
+			wantErr: job.ErrPolicyDenied, notErr: identity.ErrDenied, wantAsked: false,
+		},
+		{
+			name:      "a principal without the start grant",
+			who:       "bob",
+			jobToken:  false,
+			jobID:     false,
+			wantErr:   identity.ErrDenied,
+			notErr:    job.ErrPolicyDenied,
+			wantAsked: true,
 		},
 	}
 
@@ -1317,6 +1374,10 @@ func checkStartRefusal(t *testing.T, tt startRefusalCase) {
 
 	if tt.jobToken {
 		a.Principal.Credential = identity.CredentialJobToken
+	}
+
+	if tt.jobID {
+		a.Principal.JobID = "job-1"
 	}
 
 	_, err := r.svc.Start(t.Context(), a, r.plan(""))
@@ -1350,6 +1411,7 @@ func TestStartGateOnFirstPhase(t *testing.T) {
 					AllowSelf:  false,
 					Timeout:    0,
 					BindPlan:   false,
+					FreshAuth:  gate.NoFreshAuth(),
 					Users:      nil,
 					UserIDs:    nil,
 					UnitOwners: false,
@@ -1524,6 +1586,7 @@ func TestStartKeyConflictForAnotherRequest(t *testing.T) {
 			t.Parallel()
 
 			r := newRig(t)
+			r.authz.allow[string(job.ActionUnitWriteBack)+" "+r.unit.String()] = true
 
 			first := r.plan("same-key")
 			tt.first(&first)
@@ -1925,9 +1988,11 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 
 	full := func(r *rig) job.ServiceConfig {
 		return job.ServiceConfig{
-			Store:   r.store,
-			Units:   svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},
-			Planner: r.planner,
+			Reviews:       nil,
+			Store:         r.store,
+			Units:         svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},
+			Planner:       r.planner,
+			DeletedLimits: nil,
 			Executors: []job.Executor{
 				svcExecutor{kind: job.ExecutorRunner, err: nil},
 			},
@@ -1948,7 +2013,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Principals:   nil,
 			Owners:       nil, GroupNames: nil,
 			Artifacts:  nil,
-			FreshGuard: freshstep.Guard{},
+			FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 		}
 	}
 
@@ -2040,6 +2105,10 @@ func TestStartGateGuard(t *testing.T) {
 			r.gates.enforced, r.gates.err = tt.enforced, tt.guardErr
 
 			j, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+			if errors.Is(err, job.ErrCheckUnavailable) != (tt.guardErr != nil) {
+				t.Fatalf("Start = %v, want unavailable only for a failed read", err)
+			}
+
 			if tt.wantErr == nil {
 				if err != nil || j.ID == "" || len(r.store.creates) != 1 {
 					t.Fatalf("Start = %v, creates %d; want a job", err, len(r.store.creates))
@@ -2050,6 +2119,87 @@ func TestStartGateGuard(t *testing.T) {
 
 			checkGateRefusal(t, r, err, &tt)
 		})
+	}
+}
+
+// TestStartWithEditsAsksTheGateFirst proves that a gate refuses an edit before
+// the planner runs, because the planner calls the Git host.
+func TestStartWithEditsAsksTheGateFirst(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+	r.authz.allow[string(job.ActionUnitWriteBack)+" "+r.unit.String()] = true
+
+	req := r.plan("")
+	req.Operation, req.Executor, req.Pool = job.OperationApply, job.ExecutorWriteBack, ""
+	req.Location = emptyLocation()
+	req.Edits = []job.FileEdit{{Path: "a.tfvars.json", Keys: map[string][]byte{"b": []byte("1")}}}
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+	if !errors.Is(err, job.ErrGateEnforced) || r.planner.calls != 0 {
+		t.Fatalf("Start = %v after %d plans, want ErrGateEnforced and no plan", err, r.planner.calls)
+	}
+
+	refused, ok := errors.AsType[*job.StartRefusalError](err)
+	if !ok || refused.Action != job.ActionUnitWriteBack {
+		t.Fatalf("refusal = %+v, want the action %s", refused, job.ActionUnitWriteBack)
+	}
+}
+
+// TestStartWithEditsNeedsTheWriteBackActionFirst sends edits with no executor. A
+// caller with a different start action learns no gate and starts no plan.
+func TestStartWithEditsNeedsTheWriteBackActionFirst(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+	delete(r.authz.allow, string(job.ActionUnitWriteBack)+" "+r.unit.String())
+	r.authz.allow[string(job.ActionUnitRunApply)+" "+r.unit.String()] = true
+
+	req := r.edit("", "3")
+	req.Executor = ""
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+
+	denied, ok := errors.AsType[*job.DeniedError](err)
+	if !ok || denied.Action != job.ActionUnitWriteBack || r.planner.calls != 0 {
+		t.Fatalf("Start = %v after %d plans, want a denial of %s", err, r.planner.calls, job.ActionUnitWriteBack)
+	}
+}
+
+// TestStartWithEditsAsksTheGateAgain saves a gate while the planner runs.
+func TestStartWithEditsAsksTheGateAgain(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	plan := r.planner.spec
+	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+		r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+
+		return plan(u, req)
+	}
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.edit("", "3"))
+	if !errors.Is(err, job.ErrGateEnforced) || len(r.store.creates) != 0 {
+		t.Fatalf("Start = %v with %d jobs, want ErrGateEnforced and no job", err, len(r.store.creates))
+	}
+}
+
+// TestStartWithEditsNeedsNoPartOfAnApply proves that a write-back starts while the
+// server cannot run an apply, and with a gate that only an apply meets.
+func TestStartWithEditsNeedsNoPartOfAnApply(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	r.gates.missing = job.ErrNoSource
+	r.gates.enforced = []job.EnforcedGate{
+		{Scope: "installation", ID: "no-applies", Point: "change.apply"},
+		{Scope: "installation", ID: "no-plans", Point: "change.planned"},
+	}
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.edit("", "3")); err != nil || len(r.store.creates) != 1 {
+		t.Fatalf("Start = %v with %d jobs, want one job", err, len(r.store.creates))
 	}
 }
 
@@ -2074,6 +2224,56 @@ func checkGateRefusal(t *testing.T, r *rig, err error, tt *gateCase) {
 
 	if tt.guardErr != nil && strings.Contains(err.Error(), "driver") {
 		t.Errorf("error %q holds the detail of the guard", err)
+	}
+}
+
+func TestStartOnceGateReadFailure(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+
+	r := newRig(t, func(c *job.ServiceConfig, _ *rig) { c.Log = slog.New(slog.NewTextHandler(&logs, nil)) })
+	r.gates.enforced = []job.EnforcedGate{{Scope: "namespace/foreign", ID: "hidden-gate", Point: "state.write"}}
+	r.gates.err = fmt.Errorf("driver-canary: %w: %w", identity.ErrDenied, errDriver)
+
+	j, created, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.plan("client-key"))
+	checkGateReadError(t, r, err)
+
+	var empty job.Job
+
+	if created || !reflect.DeepEqual(j, empty) || len(r.store.creates) != 0 || len(r.store.applies) != 0 {
+		t.Fatal("a failed gate read returned or wrote a job")
+	}
+
+	if len(r.store.denials) != 0 || len(r.denials.entries) != 0 {
+		t.Fatal("the service recorded a denial that the caller must record")
+	}
+
+	// The client reads a fixed text, so the log is the only place of the cause.
+	line := logs.String()
+	if strings.Count(line, "\n") != 1 || !strings.Contains(line, "level=ERROR") ||
+		!strings.Contains(line, "driver-canary") {
+		t.Fatalf("log = %q, want one error record with the cause", line)
+	}
+}
+
+func checkGateReadError(t *testing.T, r *rig, err error) {
+	t.Helper()
+
+	if !errors.Is(err, job.ErrCheckUnavailable) || !errors.Is(err, job.ErrGateEnforced) {
+		t.Fatalf("StartOnce = %v, want both a failed check and the gate refusal", err)
+	}
+
+	const want = "an enforced gate covers the unit: the gates of the unit cannot be read, so the start is refused"
+
+	_, hasGates := errors.AsType[*job.GateError](err)
+	if err.Error() != want || errors.Is(err, identity.ErrDenied) || errors.Is(err, errDriver) || hasGates {
+		t.Fatalf("StartOnce exposed the cause or the partial result: %v", err)
+	}
+
+	refusal, ok := errors.AsType[*job.StartRefusalError](err)
+	if !ok || refusal.Action != identity.ActionUnitRunPlan || refusal.Object != r.unit {
+		t.Fatalf("StartOnce = %v, want the plan action on the requested unit", err)
 	}
 }
 
@@ -2113,6 +2313,7 @@ func TestStartIsAtomicAtTheFirstGate(t *testing.T) {
 					AllowSelf:  false,
 					Timeout:    0,
 					BindPlan:   false,
+					FreshAuth:  gate.NoFreshAuth(),
 					Users:      nil,
 					UserIDs:    nil,
 					UnitOwners: false,
@@ -2224,8 +2425,23 @@ func fieldCases() []fieldCase {
 	repo := job.Location{Connection: "", Repository: "acme/infra", Ref: "main", Directory: "", Revision: ""}
 	revisionOnly := job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: "abcdef0"}
 	none := emptyLocation()
+	connected := repo
+	connected.Connection = "gitconn-1"
+	connectionOnly := none
+	connectionOnly.Connection = "gitconn-1"
 
 	return []fieldCase{
+		{"a connection with both actions", "", connected, "", nil},
+		{
+			"a connection without namespace:use-git-host-connection", "", connected,
+			job.ActionNamespaceUseGitHostConnection, identity.ErrDenied,
+		},
+		{"a connection without unit:define-steps", "", connected, job.ActionUnitDefineSteps, identity.ErrDenied},
+		{
+			"only a connection without namespace:use-git-host-connection", "", connectionOnly,
+			job.ActionNamespaceUseGitHostConnection, identity.ErrDenied,
+		},
+		{"no connection without its action", "", repo, job.ActionNamespaceUseGitHostConnection, nil},
 		{"neither field", "", none, "", nil},
 		{"a pool with the action", "ci", none, "", nil},
 		{"a location with the action", "", repo, "", nil},
@@ -2243,8 +2459,9 @@ func fieldCases() []fieldCase {
 }
 
 // TestStartChecksTheActionsOfThePoolAndTheLocation proves a request that names
-// a pool needs namespace:manage-runners, and a request that names a code
-// location needs unit:define-steps. The planner never runs for a caller
+// a pool needs namespace:manage-runners, a request that names a code location
+// needs unit:define-steps, and a request that names a connection also needs
+// namespace:use-git-host-connection. The planner never runs for a caller
 // without them, and no job is stored.
 func TestStartChecksTheActionsOfThePoolAndTheLocation(t *testing.T) {
 	t.Parallel()
@@ -2324,5 +2541,34 @@ func TestStartRefusesWhenThePlannerRefuses(t *testing.T) {
 				t.Fatalf("creates %d, gate checks %d; want none", len(r.store.creates), len(r.gates.asked))
 			}
 		})
+	}
+}
+
+// TestCancelRefusesAJob proves that the service refuses a cancel by a principal with
+// each mark of a job token, although the rig grants the cancel, and that the job runs
+// on. The person with the same grants then cancels it.
+func TestCancelRefusesAJob(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.authz.allow[string(job.ActionJobCancel)+" "+r.unit.String()] = true
+
+	j, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	token, onlyID := actorOf("ada"), actorOf("ada")
+	token.Principal.Credential, token.Principal.JobID = identity.CredentialJobToken, string(j.ID)
+	onlyID.Principal.JobID = string(j.ID)
+
+	for name, a := range map[string]job.Actor{"job token": token, "job ID only": onlyID} {
+		if _, err := r.svc.Cancel(t.Context(), a, j.ID, "stop"); !errors.Is(err, job.ErrPolicyDenied) {
+			t.Errorf("cancel by a %s = %v, want ErrPolicyDenied", name, err)
+		}
+	}
+
+	if _, err := r.svc.Cancel(t.Context(), actorOf("ada"), j.ID, "stop"); err != nil {
+		t.Fatalf("cancel by the person = %v, want nil", err)
 	}
 }

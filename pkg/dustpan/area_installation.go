@@ -3,7 +3,6 @@ package dustpan
 import (
 	"fmt"
 	"log/slog"
-	"net/http"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/agentsvc"
@@ -40,6 +39,9 @@ import (
 type serverHandlerInputs struct {
 	authenticator identity.Authenticator
 	authorizer    identity.Authorizer
+	// addressGate checks the client address against the IP allowlist of the
+	// namespace in the path, with no policy.
+	addressGate adapterAddressGate
 	// store is the namespace store. The schema, journal, temporary
 	// administrator and preferences ports come from it when it keeps them.
 	lockStatic ipAllowlistLockStatic
@@ -88,6 +90,7 @@ type serverHandlerInputs struct {
 	shipper          *audit.Shipper
 	workers          *workerWatch
 	instances        installation.InstanceStore
+	agreement        *serverapi.Agreement
 	installationKind installation.Kind
 	denialLimiter    *denylimit.Limiter
 	version          string
@@ -102,7 +105,7 @@ type serverHandlerInputs struct {
 // that the metrics route writes, the server version, the schema store that
 // the upgrade check reads, and the principal service when the store keeps
 // principals.
-func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
+func newServerHandler(in *serverHandlerInputs) (*serverapi.Handler, error) {
 	warnNoBreakGlassNotice(in.logger, in.principals)
 	return buildServerHandler(in)
 }
@@ -117,7 +120,7 @@ func warnNoBreakGlassNotice(logger *slog.Logger, principals *principal.Service) 
 	}
 }
 
-func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
+func buildServerHandler(in *serverHandlerInputs) (*serverapi.Handler, error) {
 	firstAdminSvc, firstAdminMounted, err := newFirstAdministrator(in)
 	if err != nil {
 		return nil, err
@@ -131,6 +134,7 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 	}
 
 	handler, err := serverapi.NewHandler(withRecorders(withUnitLocks(&serverapi.Config{
+		AddressGate:        in.addressGate,
 		GitHost:            in.forgeService,
 		Idempotency:        in.idempotency,
 		Authenticator:      in.authenticator,
@@ -172,6 +176,7 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		InstallationKind:   in.installationKind,
 		StateWriteGates:    in.stateWrite,
 		Instances:          in.instances,
+		Agreement:          in.agreement,
 		StoreChecks:        in.checks,
 		Cursors:            in.cursors,
 		ProxyRules:         in.proxyRules,

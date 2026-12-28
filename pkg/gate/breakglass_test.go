@@ -3,6 +3,7 @@ package gate_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -42,9 +43,9 @@ type bgPasses struct {
 	skipCheck bool
 }
 
-func newBGPasses(inner gate.BreakGlassStore) *bgPasses {
+func newBGPasses() *bgPasses {
 	return &bgPasses{
-		inner: inner, mu: sync.Mutex{}, issued: 0, used: 0, calls: atomic.Int64{}, failWith: nil, lie: nil,
+		inner: nil, mu: sync.Mutex{}, issued: 0, used: 0, calls: atomic.Int64{}, failWith: nil, lie: nil,
 		skipCheck: false,
 	}
 }
@@ -131,9 +132,10 @@ func newBGEnvWith(t *testing.T, wrap func(*sqlite.Store) gate.Store, setup func(
 	t.Helper()
 
 	now := bgNow()
-	passes := newBGPasses(nil)
+	passes := newBGPasses()
 
 	e := newBreakGlassSWEnv(t, swSetup{
+		log: slog.New(slog.DiscardHandler),
 		units: swUnits{
 			collections: nil,
 			labels:      nil,
@@ -208,6 +210,7 @@ func (e bgEnv) change(t *testing.T) gate.Change {
 	c.Units = []identity.Object{bgUnit(t, "web", "ws-test-web")}
 	c.Operation = gate.OperationApply
 	c.BreakGlass = *e.last
+	c.Caller = callerOf("alice")
 
 	return c
 }
@@ -518,9 +521,10 @@ func TestBreakGlassDenyStillRefuses(t *testing.T) {
 func TestBreakGlassEngineFailureStillRefuses(t *testing.T) {
 	t.Parallel()
 
-	passes := newBGPasses(nil)
+	passes := newBGPasses()
 	now := bgNow()
 	e := newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.DiscardHandler),
 		units: swUnits{collections: nil, labels: nil}, engineErr: errEngineDown, checkErr: nil, wrap: nil,
 		kinds: fixedKind("production"), producers: nil,
 		breakGlass: func(st *sqlite.Store) gate.BreakGlassStore {
@@ -649,8 +653,9 @@ func TestBreakGlassStoreErrorRefuses(t *testing.T) {
 	e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
 	e.store.failWith = errDiskGone
 
-	if _, err := e.svc.Evaluate(t.Context(), e.change(t)); !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("Evaluate = %v, want ErrUnavailable", err)
+	_, err := e.svc.Evaluate(t.Context(), e.change(t))
+	if !errors.Is(err, gate.ErrUnavailable) || !errors.Is(err, gate.ErrPassRefused) {
+		t.Fatalf("Evaluate = %v, want ErrUnavailable and ErrPassRefused", err)
 	}
 }
 
@@ -802,8 +807,8 @@ func checkHostileStore(t *testing.T, h hostileStore) {
 	e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
 
 	_, err := e.svc.Evaluate(t.Context(), e.change(t))
-	if !errors.Is(err, gate.ErrUnavailable) {
-		t.Errorf("%s (skip check %v): Evaluate = %v, want ErrUnavailable", name, skip, err)
+	if !errors.Is(err, gate.ErrUnavailable) || !errors.Is(err, gate.ErrPassRefused) {
+		t.Errorf("%s (skip check %v): Evaluate = %v, want ErrUnavailable and ErrPassRefused", name, skip, err)
 	}
 
 	var refusal *gate.RefusalError
@@ -877,8 +882,8 @@ func TestBreakGlassBadPassIDRefuses(t *testing.T) {
 		c.BreakGlass = id
 
 		_, err := e.svc.Evaluate(t.Context(), c)
-		if !errors.Is(err, gate.ErrInvalid) {
-			t.Errorf("%s: Evaluate = %v, want ErrInvalid", name, err)
+		if !errors.Is(err, gate.ErrInvalid) || !errors.Is(err, gate.ErrPassRefused) {
+			t.Errorf("%s: Evaluate = %v, want ErrInvalid and ErrPassRefused", name, err)
 		}
 
 		var refusal *gate.RefusalError

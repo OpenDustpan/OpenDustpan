@@ -18,6 +18,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -712,7 +713,7 @@ func TestRouteActionsCheckFailsOnAMutation(t *testing.T) {
 func addRoute(f *routeFacts, adapter, pattern string, scope dustpan.RouteScope) {
 	f.sources = append(f.sources, dustpan.RouteSource{Name: adapter, Patterns: []string{pattern}})
 	f.declarations = append(f.declarations, dustpan.RouteDeclaration{
-		Adapter: adapter, Pattern: pattern, Scope: scope, EnforcedFields: nil,
+		Adapter: adapter, Pattern: pattern, Scope: scope, EnforcedFields: nil, Actions: nil,
 	})
 }
 
@@ -802,9 +803,10 @@ const (
 // discoveryServer opens a store with namespace acme, principals alice and bob,
 // collections team-a and team-b, one OpenTofu workspace in each collection,
 // and returns a server over it whose authorizer is the real access authorizer.
-// grantAlice, when not empty, is the role granted to alice on team-a.
+// grantAlice, when not empty, is the role granted to alice on team-a. Each
+// function of extra gives one more option of the server.
 func discoveryServer(
-	t *testing.T, grantAlice string,
+	t *testing.T, grantAlice string, extra ...func(*sqlite.Store) dustpan.Option,
 ) (*dustpan.Server, *sqlite.Store) {
 	t.Helper()
 
@@ -821,7 +823,12 @@ func discoveryServer(
 		grantDiscoveryAlice(t, st, at, teams[0], grantAlice)
 	}
 
-	srv := newDiscoveryServer(t, st, blobs, at)
+	opts := make([]dustpan.Option, 0, len(extra))
+	for _, option := range extra {
+		opts = append(opts, option(st))
+	}
+
+	srv := newDiscoveryServer(t, st, blobs, at, opts...)
 	registerServer(srv, st, at.UTC)
 
 	return srv, st
@@ -832,7 +839,7 @@ func discoveryServer(
 func openDiscoveryStore(t *testing.T) (*sqlite.Store, *fs.Store) {
 	t.Helper()
 
-	st, openErr := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, openErr := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if openErr != nil {
 		t.Fatalf("open store: %v", openErr)
 	}
@@ -1011,7 +1018,9 @@ func discoveryPrincipal(subject string) identity.Principal {
 
 // newDiscoveryServer returns a server over st and blobs with test principals
 // alice and bob.
-func newDiscoveryServer(t *testing.T, st *sqlite.Store, blobs *fs.Store, at time.Time) *dustpan.Server {
+func newDiscoveryServer(
+	t *testing.T, st *sqlite.Store, blobs *fs.Store, at time.Time, extra ...dustpan.Option,
+) *dustpan.Server {
 	t.Helper()
 
 	tokens := map[string]identity.Principal{
@@ -1024,7 +1033,7 @@ func newDiscoveryServer(t *testing.T, st *sqlite.Store, blobs *fs.Store, at time
 		t.Fatalf("key wrapper: %v", wrapperErr)
 	}
 
-	srv, serverErr := dustpan.NewServer(append(signInOptions(t, st),
+	srv, serverErr := dustpan.NewServer(append(append(signInOptions(t, st), extra...),
 		dustpan.WithInstallation(installationName),
 		dustpan.WithNamespaceStore(st),
 		dustpan.WithStackStore(st),

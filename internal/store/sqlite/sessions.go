@@ -111,15 +111,16 @@ func insertSession(ctx context.Context, q *db.Queries, ss session.Session, d ses
 	}
 
 	n, err := q.CreateSession(ctx, db.CreateSessionParams{
-		ID:          ss.ID,
-		Digest:      d.String(),
-		Provider:    ss.Provider,
-		CreatedAtMs: codec.Millis(ss.CreatedAt),
-		AuthTimeMs:  codec.Millis(ss.AuthTime),
-		SourceIp:    ss.SourceIP,
-		UserAgent:   ss.UserAgent,
-		PrincipalID: ss.PrincipalID,
-		Generation:  gen,
+		ID:           ss.ID,
+		Digest:       d.String(),
+		Provider:     ss.Provider,
+		CreatedAtMs:  codec.Millis(ss.CreatedAt),
+		AuthTimeMs:   codec.Millis(ss.AuthTime),
+		SignInReason: ss.SignInReason,
+		SourceIp:     ss.SourceIP,
+		UserAgent:    ss.UserAgent,
+		PrincipalID:  ss.PrincipalID,
+		Generation:   gen,
 	})
 	if err != nil {
 		return fmt.Errorf("insert session: %w", err)
@@ -183,17 +184,18 @@ func (s *Store) GetSession(ctx context.Context, id string) (session.Session, err
 // sessionOfRow maps the generated session row to the session.
 func sessionOfRow(row db.GetSessionRow) session.Session {
 	return session.Session{
-		CreatedAt:   codec.FromMillis(row.CreatedAtMs),
-		LastSeenAt:  codec.FromMillis(row.LastSeenAtMs),
-		AuthTime:    codec.FromMillis(row.AuthTimeMs),
-		EndedAt:     codec.FromOptionalMillis(row.EndedAtMs.Int64),
-		ID:          row.ID,
-		PrincipalID: row.PrincipalID,
-		Provider:    row.Provider,
-		EndReason:   session.EndReason(row.EndReason),
-		SourceIP:    row.SourceIp,
-		UserAgent:   row.UserAgent,
-		Generation:  generationstore.OfSession(row.Generation),
+		CreatedAt:    codec.FromMillis(row.CreatedAtMs),
+		LastSeenAt:   codec.FromMillis(row.LastSeenAtMs),
+		AuthTime:     codec.FromMillis(row.AuthTimeMs),
+		EndedAt:      codec.FromOptionalMillis(row.EndedAtMs.Int64),
+		ID:           row.ID,
+		PrincipalID:  row.PrincipalID,
+		Provider:     row.Provider,
+		EndReason:    session.EndReason(row.EndReason),
+		SignInReason: row.SignInReason,
+		SourceIP:     row.SourceIp,
+		UserAgent:    row.UserAgent,
+		Generation:   generationstore.OfSession(row.Generation),
 	}
 }
 
@@ -223,17 +225,18 @@ func (s *Store) GetSessionByDigest(ctx context.Context, d session.Digest) (sessi
 
 	return session.Match{
 		Session: session.Session{
-			CreatedAt:   codec.FromMillis(row.CreatedAtMs),
-			LastSeenAt:  codec.FromMillis(row.LastSeenAtMs),
-			AuthTime:    codec.FromMillis(row.AuthTimeMs),
-			EndedAt:     codec.FromOptionalMillis(row.EndedAtMs.Int64),
-			ID:          row.ID,
-			PrincipalID: row.PrincipalID,
-			Provider:    row.Provider,
-			EndReason:   session.EndReason(row.EndReason),
-			SourceIP:    row.SourceIp,
-			UserAgent:   row.UserAgent,
-			Generation:  generationstore.OfSession(row.Generation),
+			CreatedAt:    codec.FromMillis(row.CreatedAtMs),
+			LastSeenAt:   codec.FromMillis(row.LastSeenAtMs),
+			AuthTime:     codec.FromMillis(row.AuthTimeMs),
+			EndedAt:      codec.FromOptionalMillis(row.EndedAtMs.Int64),
+			ID:           row.ID,
+			PrincipalID:  row.PrincipalID,
+			Provider:     row.Provider,
+			EndReason:    session.EndReason(row.EndReason),
+			SignInReason: row.SignInReason,
+			SourceIP:     row.SourceIp,
+			UserAgent:    row.UserAgent,
+			Generation:   generationstore.OfSession(row.Generation),
 		},
 		Owner: session.Owner{
 			ActiveAt:    codec.FromMillis(row.PrincipalActiveAtMs),
@@ -251,6 +254,8 @@ func (s *Store) GetSessionByDigest(ctx context.Context, d session.Digest) (sessi
 		}),
 		Accounts:   codec.FromSessionAccountsRow(row.AccountsInactivityMs, row.AccountsDisable),
 		Generation: ownerGeneration,
+		// The session service sets it after it wrote the entry of the request.
+		RequestRecorded: false,
 	}, nil
 }
 
