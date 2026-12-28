@@ -75,6 +75,7 @@ import (
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/githostevent"
 	"opendustpan.org/opendustpan/internal/issuersvc"
+	"opendustpan.org/opendustpan/internal/itemkeycleanup"
 	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/jobclaim"
@@ -828,6 +829,9 @@ type Server struct {
 	// profilePurger purges the deleted profiles whose recovery window ended.
 	// Its zero value runs nothing: the server keeps no profiles.
 	profilePurger profilePurger
+	// itemKeyCleaner deletes the item key blobs that no record names. It is nil
+	// without the ports that it needs.
+	itemKeyCleaner *itemkeycleanup.Cleaner
 	// sourceFetches gets the code of the runner jobs.
 	sourceFetches sourceFetchRunners
 	// sourceSweeper deletes the old code of runner jobs: the schedule source.sweep.
@@ -1452,6 +1456,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger, sourceFetches: workers.fetches,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
 		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews, reviewEnded: workers.reviewEnded,
+		itemKeyCleaner:    workers.itemKeys,
 		supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
@@ -1485,7 +1490,9 @@ type assembleWorkersOut struct {
 	// sourceSweeper deletes the old code of the runner jobs.
 	sourceSweeper *sourcesvc.Sweeper
 	// purger purges the deleted profiles whose recovery window ended.
-	purger        profilePurger
+	purger profilePurger
+	// itemKeys deletes the item key blobs that no record names.
+	itemKeys      *itemkeycleanup.Cleaner
 	warnings      *tokenwarnsvc.Service
 	adminWarnings *tempadminwarnsvc.Service
 }
@@ -1510,6 +1517,11 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
+	itemKeys, _, err := newItemKeyCleaner(svc, cfg)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
 	fetches, err := newSourceFetchRunners(cfg, svc, observed)
 	if err != nil {
 		return assembleWorkersOut{}, err
@@ -1521,6 +1533,7 @@ func assembleWorkers(
 		reviewEnded:   nil,
 		executor:      nil,
 		purger:        purger,
+		itemKeys:      itemKeys,
 		warnings:      nil,
 		adminWarnings: nil,
 		flush:         flushDenials,

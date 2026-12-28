@@ -139,8 +139,14 @@ var errWorkDir = errors.New("the work directory is not valid")
 
 // Run runs one phase and returns the exit code of the launcher.
 func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
-	if code := checkConfig(ctx, cfg); code != launcher.ExitOK {
-		return code
+	// Defense in depth: cmd/dustpan-launcher makes both values and refuses
+	// to call Run without them; this check stays so that a new caller cannot
+	// run a step with no resume state or no audit record.
+	if cfg == nil || cfg.StepState == nil || cfg.Audit == nil || cfg.SecretsDir == "" ||
+		cfg.Capabilities == nil {
+		logger(cfg).WarnContext(ctx, "the launcher has no step state, audit, capability reader or memory volume")
+
+		return launcher.ExitSandbox
 	}
 
 	if code := checkStart(ctx, cfg); code != launcher.ExitOK {
@@ -212,21 +218,6 @@ func maskHandoff(ctx context.Context, cfg *Config, mask *LogMask) launcher.ExitC
 		logger(cfg).ErrorContext(ctx, "the handoff token is not valid", slog.Any("error", err))
 
 		return launcher.ExitHandoff
-	}
-
-	return launcher.ExitOK
-}
-
-// checkConfig refuses a configuration with a missing part (launcher.ExitSandbox).
-func checkConfig(ctx context.Context, cfg *Config) launcher.ExitCode {
-	// Defense in depth: cmd/dustpan-launcher makes both values and refuses
-	// to call Run without them; this check stays so that a new caller cannot
-	// run a step with no resume state or no audit record.
-	if cfg == nil || cfg.StepState == nil || cfg.Audit == nil || cfg.SecretsDir == "" ||
-		cfg.Capabilities == nil {
-		logger(cfg).WarnContext(ctx, "the launcher has no step state, audit, capability reader or memory volume")
-
-		return launcher.ExitSandbox
 	}
 
 	return launcher.ExitOK
