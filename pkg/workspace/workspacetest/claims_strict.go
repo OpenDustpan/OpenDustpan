@@ -633,7 +633,7 @@ func seedWaits(t *testing.T, w *claimWorld) workspace.ClaimWait {
 		len(w.entriesOf(t, first.ID)) != 1 {
 		t.Fatal("refusal replay changed identity or audit")
 	}
-	var before []workspace.ClaimWait
+	var before [2]workspace.ClaimWait
 	err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
 		rows, err := tx.Waits(t.Context())
 		if err != nil {
@@ -645,13 +645,13 @@ func seedWaits(t *testing.T, w *claimWorld) workspace.ClaimWait {
 			rows[1].Seq != 2 {
 			t.Fatal("wrong FIFO order")
 		}
-		before = slices.Clone(rows)
+		copy(before[:], rows)
 		return tx.InsertWait(t.Context(), rows[0])
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkWaitReplay(t, w, before)
+	checkWaitReplay(t, w, before[:])
 	return before[0]
 }
 
