@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // Store is every persistence port the suite exercises: namespaces and stacks
@@ -33,6 +34,7 @@ type Store interface {
 	namespace.Store
 	stack.Store
 	workspace.Store
+	workspace.StateStore
 	secret.KeyStore
 }
 
@@ -563,8 +565,8 @@ func testDeleteWorkspaceKeepsKey(t *testing.T, s Store) {
 	}
 
 	at := time.UnixMilli(1_760_000_000_000).UTC()
-	err = s.DeleteWorkspace(
-		t.Context(),
+	err = workspacetest.ForceDelete(
+		t.Context(), s,
 		w.Ref,
 		ns.Fence(),
 		inventory.Deletion{Entry: deleteEntry(ns.Name, at), PurgeAfter: at.Add(inventory.DeletedRetention)},

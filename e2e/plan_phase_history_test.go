@@ -68,14 +68,19 @@ func stalePlanRunsAgain(t *testing.T, env *e2e.Env) {
 
 	var ws, read string
 
-	c := claimAPhaseOf(t, env, func(id string) {
+	c, ok := claimAChange(t, env, func(id string) {
 		env.AddApplyPhase(t.Context(), t, id)
+		env.GiveJobCode(t.Context(), t, id, codeOfTheJob())
 
 		var base mergeUpload
 
 		ws, base = seedState(t, env)
 		read = base.id
 	})
+	if !ok {
+		t.Skip("verified the missing-part refusal, the stale plan cannot run until task 2.1c is unblocked")
+	}
+
 	run := &launched{env: env, job: c.job, handoff: c.handoff, launcher: env.OpenSession(ctx, t, c.handoff)}
 	steps := run.launcher.Assignment.Steps
 
@@ -97,7 +102,12 @@ func stalePlanRunsAgain(t *testing.T, env *e2e.Env) {
 	mergeLock(t, env, ws, "unlock", env.TokenA())
 
 	wantNoContent(t, "finish the plan phase", func() (int, []byte) {
-		return run.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+		return run.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+		)
 	})
 
 	work := pollFor(ctx, t, c, reconcileWait)

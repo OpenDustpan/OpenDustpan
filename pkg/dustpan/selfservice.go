@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"opendustpan.org/opendustpan/internal/expr"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/internal/selfservicesvc"
+	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // selfServiceSettings holds the store of the blueprints of the self-service API.
@@ -37,6 +40,34 @@ func (c funcClock) Now() time.Time {
 	return c.now()
 }
 
+// blueprintCollections finds the collection of a blueprint by its stable ID.
+type blueprintCollections struct {
+	collections *collection.Service
+}
+
+// CollectionName implements selfservicesvc.Collections. It reads the list of the
+// namespace, so a collection of another namespace is never found.
+func (c blueprintCollections) CollectionName(
+	ctx context.Context, ns namespace.Name, id string,
+) (collection.Name, error) {
+	if c.collections == nil {
+		return "", fmt.Errorf("collection %s: %w", id, collection.ErrNotFound)
+	}
+
+	all, err := c.collections.List(ctx, ns)
+	if err != nil {
+		return "", fmt.Errorf("list the collections of %s: %w", ns, err)
+	}
+
+	for i := range all {
+		if all[i].ID == id {
+			return all[i].Ref.Name, nil
+		}
+	}
+
+	return "", fmt.Errorf("collection %s: %w", id, collection.ErrNotFound)
+}
+
 // newSelfServiceHandler builds the blueprint API over the store of cfg. The
 // Expr engine takes its run slots from one limiter, which this server makes
 // for itself: it compiles each expression of a publish with it.
@@ -52,12 +83,13 @@ func newSelfServiceHandler(svc services, cfg *settings, onFailure func()) (http.
 	}
 
 	blueprints, err := selfservicesvc.New(selfservicesvc.Config{
-		Store:      cfg.selfService.store,
-		Authorizer: selfserviceapi.NewNamespaceAuthorizer(cfg.authorizer),
-		Evaluator:  evaluator,
-		Clock:      funcClock{now: cfg.now},
-		Audit:      neutralAudit,
-		Fences:     namespaceFences{namespaces: svc.namespaces},
+		Store:       cfg.selfService.store,
+		Authorizer:  selfserviceapi.NewNamespaceAuthorizer(cfg.authorizer),
+		Evaluator:   evaluator,
+		Clock:       funcClock{now: cfg.now},
+		Audit:       neutralAudit,
+		Fences:      namespaceFences{namespaces: svc.namespaces},
+		Collections: blueprintCollections{collections: svc.collections},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("self-service blueprint service: %w", err)

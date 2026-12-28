@@ -85,8 +85,16 @@ func TestWorkerOnlyStartBindsNoSignInProviders(t *testing.T) {
 			srv.components, srv.now = tc.set, time.Now
 			srv.signInProviders = providerBinding{
 				store: failingBindings{ProviderStore: nil},
+				binds: newProviderBinds(),
 				providers: []session.Provider{
-					{ID: "corp", Issuer: "", UserinfoURL: "", DirectoryURL: ""},
+					{
+						ID:                  "corp",
+						Issuer:              "",
+						UserinfoURL:         "",
+						DirectoryURL:        "",
+						CASServerURL:        "",
+						CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+					},
 				},
 			}
 

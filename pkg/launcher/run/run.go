@@ -16,11 +16,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -90,6 +92,9 @@ type Config struct {
 	// childExe is the program that starts as the step child. A test replaces it.
 	// Empty takes the launcher itself.
 	childExe string
+	// sourceLimit is the longest time for the download and the checkout together. A test sets it.
+	// Zero takes runner.SourceWait.
+	sourceLimit time.Duration
 	// stepRootRandom is the source of the name of the step root. A test
 	// replaces it. Nil takes crypto/rand.Reader.
 	stepRootRandom io.Reader
@@ -154,11 +159,11 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	}
 
 	r := &phaseRun{
-		cfg:             cfg,
-		log:             slog.New(&maskHandler{next: logger(cfg).Handler(), mask: mask}),
-		mask:            mask,
-		sess:            nil,
-		profile:         "",
+		cfg:     cfg,
+		log:     slog.New(&maskHandler{next: logger(cfg).Handler(), mask: mask}),
+		mask:    mask,
+		sess:    nil,
+		profile: "", variables: nil,
 		claim:           "",
 		store:           cfg.StepState,
 		audit:           &maskAudit{next: cfg.Audit, mask: mask},
@@ -169,18 +174,22 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		lost:            false,
 		canceled:        false,
 		logStateStopped: false,
-		signalErr:       nil,
-		renewSent:       time.Time{}, endWork: nil, events: make(chan struct{}, 1),
+		signalErr:       nil, resourcesLeft: nil,
+		renewSent: time.Time{}, beganChange: false, taken: false, endWork: nil, events: make(chan struct{}, 1),
 		changed:         nil,
 		checkout:        "",
 		home:            "",
 		tmp:             "",
+		codeDir:         "",
+		codeNotes:       nil,
+		inputFailure:    "",
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
 		stepDirInfo:     nil,
 		stepDirPath:     "",
 		helperDenials:   nil,
+		gitRefusals:     nil,
 		procFS:          os.DirFS("/proc"),
 		sandboxErr:      nil,
 		processIdent:    readProcessIdentity,
@@ -363,6 +372,8 @@ type phaseRun struct {
 	// profile is the profile of the assignment: the credentials that the
 	// tool steps need, or empty when they need none.
 	profile string
+	// variables are the run variables of the job, or nil when it has none.
+	variables *launcher.RunVariables
 	// claim is the key of the claim that the session runs.
 	claim string
 	// store keeps the durable local state of the steps.
@@ -419,6 +430,12 @@ type phaseRun struct {
 	signalErr error
 	// renewSent is the time of the last renewal. mu guards it too.
 	renewSent time.Time
+	// beganChange is true after the launcher asked the server to record the
+	// begin of a step that changes resources. mu guards it too.
+	beganChange bool
+	// taken is true after the server took the finish of the phase, or ended the
+	// phase itself. Only the goroutine of the phase uses it.
+	taken bool
 	// endWork ends the context of the steps and of the calls of the session. mu
 	// guards it too.
 	endWork context.CancelFunc
@@ -429,6 +446,15 @@ type phaseRun struct {
 	checkout string
 	home     string
 	tmp      string
+	// codeDir is the directory of the code location, relative to the checkout.
+	// Empty is the top. enterCode sets it before the first step.
+	codeDir string
+	// codeNotes are lines about missing code of the job. The log of the first step that
+	// starts gets them.
+	codeNotes []string
+	// inputFailure is the message of a phase whose source or run variables failed while
+	// the claim was live, or empty. Only the goroutine of the phase uses it.
+	inputFailure string
 	// identity is the checked user of the steps. It is the one field of the
 	// run that holds a user of a step.
 	identity stepIdentity
@@ -445,11 +471,17 @@ type phaseRun struct {
 	// just ended. The steps of a phase run one after the other, so one field
 	// holds them.
 	helperDenials []protocol.HelperDenial
+	// gitRefusals are the git requests that the helper socket of that step
+	// refused for their repository.
+	gitRefusals []protocol.GitRefusal
 	// procFS is /proc for the check of a started process. A test replaces it.
 	procFS fs.FS
 	// sandboxErr is the first failure that ends the launcher with
 	// launcher.ExitSandbox after the phase report.
 	sandboxErr error
+	// resourcesLeft is the count of the resources that a destroy left in the state,
+	// or nil when the launcher did not count them. Only the goroutine of the phase uses it.
+	resourcesLeft *protocol.ResourcesLeft
 }
 
 // runWithIdentity checks the step user, runs the phase and removes the step root.
@@ -546,6 +578,12 @@ func (r *phaseRun) prepareDirs() error {
 	for _, dir := range []string{r.checkout, r.home, r.tmp} {
 		if err := os.MkdirAll(dir, launcher.ModeDir); err != nil {
 			return fmt.Errorf("create %s: %w", filepath.Base(dir), err)
+		}
+
+		// A step of an earlier launcher on this work directory can leave a link, and
+		// the files would then go to its target.
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			return fmt.Errorf("%w: %s is not a directory: delete it", errWorkDir, filepath.Base(dir))
 		}
 
 		if err := os.Chmod(dir, launcher.ModeDir); err != nil {
@@ -655,12 +693,20 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	if reason, code := unsupported(r.sess.AssignmentVersion, a); reason != "" {
 		r.log.WarnContext(ctx, "the launcher cannot run the assignment", slog.String("reason", reason))
 
-		return r.finish(ctx, protocol.Finish{Succeeded: false, Message: reason}, code)
+		return r.finish(
+			ctx,
+			protocol.Finish{Succeeded: false, Message: reason, ResourcesLeft: nil, LeaseLost: false},
+			code,
+		)
 	}
 
 	r.endLeftSteps(ctx)
 
 	if code, ok := r.startLease(ctx); !ok {
+		if r.isLost() {
+			return r.endLost(ctx)
+		}
+
 		return code
 	}
 
@@ -679,22 +725,23 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	loops.Go(func() { r.renewLoop(renewCtx) })
 	loops.Go(func() { r.watchLease(renewCtx) })
 
-	outcome := r.runSteps(work)
+	outcome, failed := r.runWork(work)
 
 	// The renewal loop runs until the report ends, so that the retries of the
 	// report, which can wait up to a lease each, keep the claim.
 	code := launcher.ExitClaimLost
 	if !r.isLost() {
-		code = r.finish(work, outcome, launcher.ExitOK)
+		code = r.finishSteps(ctx, work, outcome, failed)
 	}
 
 	stopRenew()
 	loops.Wait()
 
-	if r.isLost() {
-		r.log.WarnContext(ctx, "the claim is lost: the launcher reports nothing more")
-
-		return launcher.ExitClaimLost
+	// A renewal that the server refuses because it already took the finish also
+	// marks the claim as lost. The server has the outcome then, and gets no
+	// second one.
+	if r.isLost() && !r.taken {
+		return r.endLost(ctx)
 	}
 
 	if code == launcher.ExitOK && r.sandboxFailed() {
@@ -711,12 +758,66 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 	case v > runner.AssignmentVersion:
 		return fmt.Sprintf("the assignment has the version %d, and this launcher release reads up to %d",
 			v, runner.AssignmentVersion), launcher.ExitOK
-	case a.Source != nil:
-		return "this launcher release cannot download a source snapshot", launcher.ExitSource
+	case !knownPhase(job.PhaseKind(a.Phase)):
+		// Defense in depth: the server knows the kind of each phase; this check stays so
+		// that a phase of another release, which could change resources, passes none of
+		// the checks below.
+		return "this launcher release does not know the kind of the phase", launcher.ExitOK
 	case len(a.Steps) == 0:
 		return "the assignment has no step", launcher.ExitOK
 	default:
+		return unsupportedInput(a)
+	}
+}
+
+// unsupportedInput is unsupported for the code, the files and the variables of a.
+func unsupportedInput(a *protocol.Assignment) (string, launcher.ExitCode) {
+	variables := unsupportedVariables(a)
+
+	switch {
+	case a.Source != nil && a.FileSet != nil:
+		return "the assignment has a source snapshot and a file set", launcher.ExitSource
+	case variables != "":
+		return variables, launcher.ExitOK
+	// Defense in depth: the claim does not give this release an assignment of
+	// the version that has this field, and unsupported refuses that version.
+	// This check stays so that no step runs without its files when the server
+	// sends the wrong version.
+	case a.FileSet != nil:
+		return "this launcher release cannot download a file set", launcher.ExitSource
+	case a.Source == nil && job.PhaseKind(a.Phase).Changes():
+		// Defense in depth: the server refuses such a job before a runner claims it; this
+		// check stays so that a server with a fault cannot start a change with no code.
+		return "the phase changes resources, and the assignment has no source", launcher.ExitSource
+	case a.Source != nil && len(a.Source.Submodules)+len(a.Source.LargeFiles) != 0:
+		return "this launcher release cannot download a submodule or a large file", launcher.ExitSource
+	default:
 		return "", launcher.ExitOK
+	}
+}
+
+// unsupportedVariables is unsupported for the run variables of a.
+func unsupportedVariables(a *protocol.Assignment) string {
+	switch {
+	case !a.Variables:
+		return ""
+	case a.Phase != string(job.PhasePlan):
+		return "the assignment has run variables outside a plan phase"
+	case !slices.ContainsFunc(a.Steps, func(s protocol.Step) bool { return takesVariables(a, &s) }):
+		// The values would have no effect, and nothing would say so.
+		return "the assignment has run variables and no step that runs tofu plan"
+	default:
+		return ""
+	}
+}
+
+// knownPhase reports whether this release knows the kind k.
+func knownPhase(k job.PhaseKind) bool {
+	switch k {
+	case job.PhasePlan, job.PhaseApply, job.PhaseDeliver:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -724,10 +825,34 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 // outcome, launcher.ExitClaimLost when the claim is lost, and
 // launcher.ExitUnreported when the report failed.
 func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.ExitCode) launcher.ExitCode {
-	err := r.retryReport(ctx, func() error { return r.sess.Finish(ctx, f) })
+	return r.finished(ctx, r.retryReport(ctx, func() error { return r.sess.Finish(ctx, f) }), code)
+}
 
+// finishSteps is finish for the outcome of the steps, while the renewal runs.
+// Without the result of a change, nobody knows if the change was complete. So
+// the launcher goes on while it holds the claim, for at most lateResultFor.
+//
+// waits ends with the claim, and ends only the waits. A call that is on its way
+// goes on until its answer or its time limit: the server can have taken it, and
+// must not get a second result. code is the exit code after the report.
+func (r *phaseRun) finishSteps(
+	ctx, waits context.Context, f protocol.Finish, code launcher.ExitCode,
+) launcher.ExitCode {
+	err := r.retryWithin(waits, func() error { return r.tryFinish(ctx, f) })
+	if lateRetry(err) && !r.isLost() && r.changeBegan() {
+		err = r.keepTrying(ctx, waits, f)
+	}
+
+	return r.finished(ctx, err, code)
+}
+
+// finished returns the exit code of a finish that ended with err, and code when
+// the server took it.
+func (r *phaseRun) finished(ctx context.Context, err error, code launcher.ExitCode) launcher.ExitCode {
 	switch {
 	case err == nil:
+		r.taken = true
+
 		return code
 	case errors.Is(err, session.ErrClaimLost):
 		r.log.WarnContext(ctx, "finish the phase: the claim is lost")
@@ -831,7 +956,8 @@ func (r *phaseRun) waitRetry(ctx context.Context, d time.Duration, stop <-chan s
 	return r.sleep(ctx, d)
 }
 
-// lostReason returns why the launcher reports nothing more, or "".
+// lostReason returns why the launcher reports nothing more, except the result
+// of a phase that changes resources, or "".
 func (r *phaseRun) lostReason() string {
 	if r.isLost() {
 		return claimLostReason
@@ -969,19 +1095,27 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 
 		switch {
 		case r.isLost():
-			return protocol.Finish{Succeeded: false, Message: "the claim is lost"}
+			return protocol.Finish{Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil, LeaseLost: false}
 		case res.reason != "":
-			return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", step.Name, res.reason)}
+			return protocol.Finish{
+				Succeeded:     false,
+				Message:       fmt.Sprintf("step %s: %s", step.Name, res.reason),
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+			}
 		case res.exitCode != 0 && !step.AllowFailure:
 			return protocol.Finish{
-				Succeeded: false, Message: fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
+				Succeeded:     false,
+				Message:       fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
+				ResourcesLeft: nil,
+				LeaseLost:     false,
 			}
 		default:
 			// The step succeeded, or its failure is allowed: the next step runs.
 		}
 	}
 
-	return protocol.Finish{Succeeded: true, Message: ""}
+	return protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft, LeaseLost: false}
 }
 
 // sandboxFinish fails the phase for a failure of the sandbox of a step: the
@@ -991,7 +1125,12 @@ func (r *phaseRun) sandboxFinish(ctx context.Context, step string, err error) pr
 	r.log.WarnContext(ctx, "the sandbox of a step failed", slog.String("step", step), slog.Any("error", err))
 	r.setSandboxErr(err)
 
-	return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", step, sandboxReason(err))}
+	return protocol.Finish{
+		Succeeded:     false,
+		Message:       fmt.Sprintf("step %s: %s", step, sandboxReason(err)),
+		ResourcesLeft: nil,
+		LeaseLost:     false,
+	}
 }
 
 // removeFailed fails the phase after the directory of the step with the index
@@ -1011,7 +1150,12 @@ func (r *phaseRun) removeFailed(ctx context.Context, i int, err error) protocol.
 		r.sandboxDetail(err, ErrStepDirRemove))
 	r.refuseUnstarted(ctx, next, reason)
 
-	return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err))}
+	return protocol.Finish{
+		Succeeded:     false,
+		Message:       fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err)),
+		ResourcesLeft: nil,
+		LeaseLost:     false,
+	}
 }
 
 // sandboxReason returns the text of a failure of the sandbox that the server

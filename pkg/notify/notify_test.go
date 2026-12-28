@@ -1057,6 +1057,14 @@ func TestScopeActions(t *testing.T) {
 			"a warning about a service token", withType(notify.ServiceTokenExpiryWarning, shopScope),
 			"[namespace:read namespace:manage-principal-tokens]",
 		},
+		{
+			"a change of a signing key", func() notify.Notification {
+				n := withObject(notify.NotificationsObject(shopScope), shopScope)
+				n.Type = notify.SigningKeyChanged
+
+				return n
+			}(), "[namespace:read namespace:manage-notifications]",
+		},
 		{"a notification of the server", withType(notify.SubscriptionSuspended, serverScope), "[server:observe]"},
 		{
 			"a notice about the notifications of a namespace",

@@ -8,7 +8,14 @@ To try the commands on your machine, see [Start a local server for these guides]
 A change freeze stops the jobs that change a unit on a namespace. While a freeze
 is active, the server refuses a start and a dispatch of a phase that applies,
 refreshes or destroys a unit. A plan still runs. A cancel of a job still
-succeeds. A phase that already runs when the freeze starts runs to its end. A
+succeeds. A phase that already runs when the freeze starts runs to its end. When
+no runner took the phase before the freeze starts, the phase waits: the job goes
+back to `queued` with the wait reason `frozen`, and the audit log records the
+refused claim. The phase dispatches again after the freeze ends. The approvals
+stay, but the server checks the age of the plan again. The same applies when the
+runner of a running phase stops before the first step that changes a unit, and
+another runner takes the phase. A
+write-back whose commit began goes on, so that the server can find the commit. A
 freeze does not stop state writes from a tool. Reads, lists and logs keep
 working.
 
@@ -27,7 +34,7 @@ namespace to create or end a freeze. The `admin` role holds it. The token needs
 has 1 to 500 characters.
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -d '{"reason": "release freeze"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/freezes"
 ```
@@ -43,20 +50,20 @@ namespace, in the order that they started. The active freeze has
 `"active":true`.
 
 ```sh
-curl -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/freezes"
 ```
 
 ## Start a job during a freeze
 
 A start of a phase that changes a unit answers `409` with the code `job.frozen`
-during a freeze. The start creates no job. The jobs route starts plan jobs
-only, and a plan is not a phase that changes a unit. So this route accepts a
-plan start during a freeze. A start of another operation answers `422` with
-`job.unsupported`.
+during a freeze. The start creates no job. A plan is not a phase that changes a unit. So the jobs route accepts a
+plan start during a freeze. A start of a refresh answers `422` with
+`job.unsupported`. A start of an apply or a destroy with no `edits`
+answers `422` with `job.no-source`.
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -d '{"unit":{"tool":"opentofu","name":"web"},"operation":"plan","pool":"jobs","location":{"repository":"acme/infra","ref":"main","directory":"net"},"reason":"nightly plan"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/jobs"
 ```
@@ -74,7 +81,7 @@ action. Use this command to grant the role. A caller that may manage access on
 the installation can run it:
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -d '{"subject":"principal:prn-release-lead","role":"freeze-breaker"}' \
   "https://dustpan.example/api/server/grants"
 ```
@@ -85,7 +92,7 @@ that names a runner pool needs the `admin` role on the namespace.
 Then the person starts the job with a `breakFreezeReason`:
 
 ```sh
-curl -X POST -H "Authorization: token $BREAK_TOKEN" \
+printf 'Authorization: token %s\n' "$BREAK_TOKEN" | curl -X POST -H @- \
   -d '{"unit":{"tool":"opentofu","name":"web"},"operation":"plan","pool":"jobs","location":{"repository":"acme/infra","ref":"main","directory":"net"},"reason":"incident fix","breakFreezeReason":"sev1 rollback"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/jobs"
 ```
@@ -105,7 +112,7 @@ active freeze. The server records the end time and the subject that ended it.
 The next job start is accepted.
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/freezes/current/end"
 ```
 

@@ -17,10 +17,13 @@ const ReasonCreatorAccess = "the creator lost access"
 // server sends notifications by itself, so the check has no client address.
 const ReasonCreatorAddress = "an IP allowlist refuses the server: the access check of the creator has no client address"
 
+// sinkAttribute names the attribute that holds the ID of a sink.
+const sinkAttribute = "sink"
+
 // subscriptionNoticeAttributes returns the attributes of a notice about the
 // subscription sub: the subscription, its sink and the reason.
 func subscriptionNoticeAttributes(sub Subscription, reason string) map[string]string {
-	return map[string]string{"subscription": sub.ID, "sink": sub.Sink, "reason": reason}
+	return map[string]string{"subscription": sub.ID, sinkAttribute: sub.Sink, "reason": reason}
 }
 
 // SubscriptionFailingNotice returns the notification subscription.suspended

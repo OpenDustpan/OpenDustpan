@@ -212,7 +212,7 @@ func TestCanceledJobEndsItsStep(t *testing.T) {
 				l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-					HelperDenials: nil,
+					HelperDenials: nil, GitRefusals: nil,
 				}), http.StatusNoContent, "")
 		})
 	}
@@ -223,6 +223,9 @@ type cancelFlag struct{ atomic.Bool }
 
 // Canceling implements jobcancel.Reader.
 func (c *cancelFlag) Canceling(context.Context, string) (bool, error) { return c.Load(), nil }
+
+// ApplyStepRuns implements jobcancel.Reader.
+func (c *cancelFlag) ApplyStepRuns(context.Context, string) (bool, error) { return c.Load(), nil }
 
 // deniedOf returns the denied entries of action.
 func deniedOf(log *testAudit, action identity.Action) []audit.Entry {

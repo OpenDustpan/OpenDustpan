@@ -67,7 +67,7 @@ func TestMemRestartEndsTheAvoidance(t *testing.T) {
 	}
 
 	done := claim("runner-2")
-	if err := errors.Join(store.Complete(t.Context(), done), mem.Restart(done.Operation)); err != nil {
+	if err := errors.Join(store.Complete(t.Context(), done), mem.Restart(done.Operation, done.Token)); err != nil {
 		t.Fatalf("complete and restart = %v", err)
 	}
 

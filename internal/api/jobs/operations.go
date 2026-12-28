@@ -161,6 +161,7 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[editFileResponse]("JobEditFile"),
 	apidesc.Named[cleanupResponse]("JobCleanup"),
 	apidesc.Named[closedResponse]("JobClosed"),
+	apidesc.Named[restoredResponse]("JobRestored"),
 	apidesc.Named[tokenLimitResponse]("JobTokenLimit"),
 }
 

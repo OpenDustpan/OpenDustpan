@@ -3,7 +3,9 @@ package storetest
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
+	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
 // LastingAdministratorHarness is what RunLastingAdministrator needs: a store,
@@ -56,7 +59,9 @@ type lastingCase struct {
 
 // lastingCases returns the states of the second site administrator.
 func lastingCases() []lastingCase {
-	return slices.Concat(lastingPersonCases(), lastingBreakGlassCases(), lastingGrantCases(), lastingLocalCases())
+	return slices.Concat(
+		lastingPersonCases(), lastingModeCases(), lastingBreakGlassCases(), lastingGrantCases(), lastingLocalCases(),
+	)
 }
 
 // lastingPersonCases are the cases of a person of an identity provider and of a
@@ -131,12 +136,39 @@ func lastingPersonCases() []lastingCase {
 	}
 }
 
+// lastingModeCases are the cases of a person of a stored provider that is not in
+// the OIDC mode.
+func lastingModeCases() []lastingCase {
+	return []lastingCase{
+		{
+			name: "a person of an enabled CAS server", refused: false,
+			seed: seeds(seedOther("corp:zoe", false), seedCASProvider(true)),
+		},
+		{
+			name: "a person of a disabled CAS server", refused: true,
+			seed: seeds(seedOther("corp:zoe", false), seedCASProvider(false)),
+		},
+		{
+			name: "a person of an enabled trusted header", refused: false,
+			seed: seeds(seedOther("corp:zoe", false), seedHeaderProvider(true)),
+		},
+		{
+			name: "a person of a disabled trusted header", refused: true,
+			seed: seeds(seedOther("corp:zoe", false), seedHeaderProvider(false)),
+		},
+	}
+}
+
 // lastingBreakGlassCases are the cases of a break-glass account.
 func lastingBreakGlassCases() []lastingCase {
 	return []lastingCase{
 		{
 			name: "a break-glass account with a password and no passkey", refused: true,
 			seed: seeds(seedOther("local:other", true), seedLocalUser("$argon2id$v=19$test")),
+		},
+		{
+			name: "a break-glass account with the subject of an enabled provider", refused: true,
+			seed: seeds(seedOther("corp:zoe", true), seedProvider(true)),
 		},
 		{name: "a break-glass account with no passkey", refused: true, seed: seedOther("local:other", true)},
 		{
@@ -295,6 +327,57 @@ func RunLastingAdministrator(t *testing.T, newHarness func(t *testing.T) Lasting
 			t.Fatalf("disable of the last holder = %v, want access.ErrLastSiteAdministrator", err)
 		}
 	})
+}
+
+// lastAdministratorRecords reads the records of the temporary administrators.
+type lastAdministratorRecords interface {
+	tempadmin.Store
+	tempadmin.LastAdministratorReader
+}
+
+// RunLastingAdministratorWarning proves that the warning before the last site
+// administrator expires uses the same rule as the refusal: for each state of
+// the second administrator, the record of a temporary administrator is listed
+// when the state does not count. The record ends after each end of the cases.
+func RunLastingAdministratorWarning(t *testing.T, newHarness func(t *testing.T) LastingAdministratorHarness) {
+	t.Helper()
+
+	for _, tc := range lastingCases() {
+		t.Run("warning: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+
+			reader, ok := h.Store.(lastAdministratorRecords)
+			if !ok {
+				t.Fatal("the store does not list the last site administrators that expire")
+			}
+
+			seedAdministrator(t, h, "prn-temp", "temp", false)
+			h.ExecForTest(
+				t,
+				`INSERT INTO temp_admins (principal_id, subject, expires_at_ms, created_at_ms, created_by, reason)
+				VALUES ('prn-temp', 'temp', 9100000000000, 1, 'host', 'recovery')`,
+			)
+			tc.seed(t, h)
+
+			record, err := reader.GetTempAdmin(t.Context(), "prn-temp")
+			if err != nil {
+				t.Fatalf("read the record: %v", err)
+			}
+
+			records, err := reader.ListLastSiteAdministratorExpiries(
+				t.Context(), record.ExpiresAt.Add(-time.Second), record.ExpiresAt,
+			)
+			if err != nil {
+				t.Fatalf("list the last site administrators that expire: %v", err)
+			}
+
+			if listed := len(records) == 1 && records[0].PrincipalID == "prn-temp"; listed != tc.refused {
+				t.Fatalf("records = %+v, want the temporary administrator listed %v", records, tc.refused)
+			}
+		})
+	}
 }
 
 // lastingWrite is one write that can take the last site administrator: the first
@@ -496,6 +579,49 @@ func RunLastingAdministratorWrites(t *testing.T, newHarness func(t *testing.T) L
 	runLastingBreakGlassWrites(t, newHarness)
 }
 
+// RunSignInFactsInParallel checks that a server can give the store its
+// configuration while another server uses the store. Each count then uses the
+// old or the new values. The race detector finds a value with no
+// synchronization.
+func RunSignInFactsInParallel(t *testing.T, newHarness func(t *testing.T) LastingAdministratorHarness) {
+	t.Helper()
+
+	const rounds = 20
+
+	h := newHarness(t)
+	seedKeeper(t, h)
+	seedOther("corp:zoe", false)(t, h)
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() {
+		for range rounds {
+			h.SetFacts(signinpath.NewFacts([]string{"corp"}, nil))
+			h.SetFacts(signinpath.NewFacts(nil, nil))
+		}
+	})
+
+	// The keeper is the last administrator only while the provider is not known.
+	for range rounds {
+		err := disableAdministrator(t, h, keeperID)
+		if err != nil && !errors.Is(err, access.ErrLastSiteAdministrator) {
+			t.Errorf("disable the keeper: %v, want nil or access.ErrLastSiteAdministrator", err)
+		}
+
+		if err == nil {
+			h.ExecForTest(t, `UPDATE principals SET disabled_at_ms = NULL WHERE id = 'prn-keeper'`)
+		}
+	}
+
+	wg.Wait()
+
+	h.SetFacts(signinpath.NewFacts([]string{"corp"}, nil))
+
+	if err := disableAdministrator(t, h, keeperID); err != nil {
+		t.Errorf("disable the keeper with the last values: %v, want nil", err)
+	}
+}
+
 // wantLastingWrite runs w two times: with no provider of the second
 // administrator, where the store refuses it, and with that provider in the
 // configuration, where it passes.
@@ -682,8 +808,36 @@ func seedPasswordSignIn(value string) func(*testing.T, LastingAdministratorHarne
 		VALUES ('@server', 'signIn.localPassword.enabled', '` + value + `', 1)`)
 }
 
-// seedProvider stores the identity provider corp.
+// seedProvider stores the identity provider corp in the OIDC mode.
 func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
+	return seedProviderIn(enabled, func(*session.ProviderConfig) {})
+}
+
+// seedCASProvider stores the identity provider corp in the CAS mode.
+func seedCASProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
+	return seedProviderIn(enabled, func(p *session.ProviderConfig) {
+		p.Mode, p.Issuer, p.ClientID, p.SealedSecret, p.Scopes = session.ModeCAS, "", "", nil, nil
+		p.CASServerURL, p.CASSubjectAttribute = "https://cas.example/cas", "employeeNumber"
+	})
+}
+
+// seedHeaderProvider stores the identity provider corp in the header mode.
+func seedHeaderProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
+	return seedProviderIn(enabled, func(p *session.ProviderConfig) {
+		p.Mode, p.Issuer, p.ClientID, p.SealedSecret, p.Scopes = session.ModeHeader, "", "", nil, nil
+		p.HeaderPreset, p.HeaderName = session.HeaderPresetAWSALB, "X-Amzn-Oidc-Data"
+		p.HeaderIssuer, p.HeaderClientID = "https://idp.example", "app"
+		p.HeaderKeyURL = "https://public-keys.auth.elb.eu-west-1.amazonaws.com/"
+		p.HeaderSignerARN = "arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/app/test/50dc6c495c0c9188"
+		p.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32")}
+	})
+}
+
+// seedProviderIn stores the identity provider corp with the settings of its
+// mode, which set makes.
+func seedProviderIn(
+	enabled bool, set func(p *session.ProviderConfig),
+) func(*testing.T, LastingAdministratorHarness) {
 	return func(t *testing.T, h LastingAdministratorHarness) {
 		t.Helper()
 
@@ -703,15 +857,24 @@ func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 				EmailClaim: "",
 			},
+			CASServerURL:        "",
+			CASSubjectAttribute: "",
+			HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "",
+			HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 			Version:    1,
 			AutoCreate: true,
 			Enabled:    enabled,
+		}
+		set(&p)
+
+		if err := p.Validate(); err != nil {
+			t.Fatalf("the provider %q: %v", id, err)
 		}
 
 		err := h.Providers.CreateProviderConfig(
 			t.Context(),
 			p,
-			storetest.ServerChange(caseTime(), "sign-in-provider:"+id),
+			storetest.ServerChange(caseTime(), "sign-in-provider:"+id), allowReach,
 		)
 		if err != nil {
 			t.Fatalf("create the provider %q: %v", id, err)

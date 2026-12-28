@@ -47,7 +47,9 @@ const (
 // RequestRow is one row of the table of requests. Namespace is the name of the
 // namespace of the row. UnitCurrentName is the name of the unit in the
 // inventory, or empty when the inventory has no such unit: it is no column of
-// the table.
+// the table. UnitRevision is the last revision that got the unit or took it over, or 0 for a
+// request with no unit. It tells a unit that someone deleted during a create from
+// a unit of the time before.
 type RequestRow struct {
 	Namespace       string
 	ID              string
@@ -59,6 +61,7 @@ type RequestRow struct {
 	UnitTool        string
 	UnitID          string
 	UnitCurrentName string
+	UnitRevision    int64
 	QuotaScopesJSON string
 	LastRevision    int64
 	AppliedRevision int64
@@ -240,8 +243,22 @@ func checkRequestColumns(r *RequestRow, ref selfservice.RequestRef) error {
 	case r.Version < 1:
 		return fmt.Errorf("%w: request version %d", selfservice.ErrInvalid, r.Version)
 	default:
-		return nil
+		return checkUnitRevision(r)
 	}
+}
+
+// checkUnitRevision checks that a request with a unit names the revision that got
+// it, and that a request with no unit names none.
+//
+// Defense in depth: the table has the same rule. This check does not rely on it,
+// so that a row of a backup never names a revision that cannot exist.
+func checkUnitRevision(r *RequestRow) error {
+	if (r.UnitID == "") != (r.UnitRevision == 0) || r.UnitRevision < 0 || r.UnitRevision > r.LastRevision {
+		return fmt.Errorf("%w: unit ID %q with the unit revision %d",
+			selfservice.ErrInvalid, r.UnitID, r.UnitRevision)
+	}
+
+	return nil
 }
 
 func checkRequestRef(ref selfservice.RequestRef) error {

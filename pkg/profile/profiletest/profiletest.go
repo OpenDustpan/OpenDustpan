@@ -33,6 +33,33 @@ type Store struct {
 	// Sessions is the store of open sessions. A store that leaves it nil skips
 	// the cases of the sessions.
 	Sessions profile.Sessions
+	// Attachments is the store of the profile attachments. A store that leaves
+	// it nil skips the cases of the attachments.
+	Attachments profile.Attachments
+	// PlaceUnit makes a live workspace of the namespace, in the collection when
+	// it is not empty, and returns the workspace and the collection with their
+	// stable IDs. It makes the collection when it does not exist. A store that
+	// sets Attachments sets this hook, the next two, NewUnit, DeleteUnit and
+	// PurgeUnit.
+	PlaceUnit func(t *testing.T, ns namespace.Name, name, collection string) (unit, coll identity.Object)
+	// MoveUnit moves the unit from the collection from into the collection to,
+	// and returns the collection to.
+	MoveUnit func(t *testing.T, unit, from identity.Object, to string) identity.Object
+	// RemakeCollection deletes the collection, which holds no unit, makes it
+	// again with the same name and returns the new one.
+	RemakeCollection func(t *testing.T, ns namespace.Name, name string) identity.Object
+	// InsertAttachmentRow writes a row of the attachment table in the
+	// namespace, with a raw write of the database and no check. The map holds
+	// each other column by name. The row stands for a hostile row of a
+	// restored backup. A store that leaves it nil skips the cases that use it.
+	InsertAttachmentRow func(t *testing.T, ns namespace.Name, columns map[string]any) error
+	// RunStatement runs one SQL statement that holds no argument, with no check
+	// of the store. A case uses it to make the damaged rows of a restored
+	// backup. A store that leaves it nil skips the cases that use it.
+	RunStatement func(t *testing.T, statement string) error
+	// DropAttachmentChecks turns off the CHECK constraints of the attachment
+	// table, so that a case reaches the check behind them.
+	DropAttachmentChecks func(t *testing.T)
 	// Keys is the store of the data keys. The purge deletes the data key of
 	// the profile in its transaction, and the cases of the purge read it
 	// here.
@@ -113,6 +140,9 @@ func Run(t *testing.T, newStore Factory) {
 	// The cases of the sessions run on a store that holds Sessions. A store
 	// with no Sessions skips them.
 	RunSessions(t, newStore)
+
+	// The cases of the attachments run on a store that holds Attachments.
+	RunAttachments(t, newStore)
 }
 
 // runCases runs each case as a parallel subtest on a fresh store.

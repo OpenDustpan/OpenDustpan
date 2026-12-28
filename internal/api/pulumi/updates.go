@@ -97,7 +97,7 @@ type completeUpdateRequest struct {
 type checkpointRequest struct {
 	IsInvalid  bool            `json:"isInvalid"`
 	Version    int             `json:"version"`
-	Features   []string        `json:"features,omitempty"`
+	Features   json.RawMessage `json:"features,omitempty"`
 	Deployment json.RawMessage `json:"deployment,omitempty"`
 }
 
@@ -215,7 +215,7 @@ func (h *Handler) storeCheckpointDelta(
 type importStackRequest struct {
 	Deployment json.RawMessage `json:"deployment,omitempty"`
 	Version    int             `json:"version,omitempty"`
-	Features   []string        `json:"features,omitempty"`
+	Features   json.RawMessage `json:"features,omitempty"`
 }
 
 // importStackResponse answers an import with the ID of the import update.
@@ -257,16 +257,23 @@ func (h *Handler) storeImport(w http.ResponseWriter, r *http.Request, call impor
 	ctx := r.Context()
 	p, obj, req := call.principal, call.object, call.req
 
+	if !h.guardStateWrite(w, r, p, obj, checkImport()) {
+		return
+	}
+
+	features, err := stack.ParseFeatures(req.Features)
+	if err != nil {
+		h.writeStateError(w, r, p, obj, err)
+
+		return
+	}
+
 	in := stack.CheckpointInput{
-		Features:      req.Features,
+		Features:      features,
 		Deployment:    req.Deployment,
 		SchemaVersion: req.Version,
 		Sequence:      0,
 		Invalid:       false,
-	}
-
-	if !h.guardStateWrite(w, r, p, obj, checkImport()) {
-		return
 	}
 
 	u, err := h.updates.Import(ctx, call.ref, p.Subject, in)
@@ -387,8 +394,10 @@ type historyResponse struct {
 }
 
 // exportedDeployment is the stack's state as the CLI expects it: the schema
-// version and the opaque deployment.
+// version, the features that a CLI must know to read it, and the opaque
+// deployment.
 type exportedDeployment struct {
+	Features   []string        `json:"features,omitempty"`
 	Deployment json.RawMessage `json:"deployment,omitempty"`
 	Version    int             `json:"version,omitempty"`
 }
@@ -429,9 +438,9 @@ func (h *Handler) createUpdateHandler(kind stack.UpdateKind) RouteHandler {
 }
 
 // createUpdate records a new update without locking the stack. The update
-// records the subject of the caller as its creator. A create with a job token
-// that is not a preview or a dry run meets the job model and the gates of
-// state.write before the update exists.
+// records the subject of the caller as its creator. A create that is not a
+// preview or a dry run meets the gates of state.write with the operation kind
+// apply, refresh or destroy before the update exists.
 func (h *Handler) createUpdate(
 	w http.ResponseWriter, r *http.Request, kind stack.UpdateKind, p identity.Principal, obj identity.Object,
 ) {
@@ -457,8 +466,8 @@ func (h *Handler) createUpdate(
 		}
 	}
 
-	// The guard and the store read the same plan, so a create that meets no
-	// check as a dry run is a dry run in the store too.
+	// The gates and the store read the same plan, so a create that meets no
+	// gate as a dry run is a dry run in the store too.
 	plan := stack.Plan{
 		Kind: kind, DryRun: req.Options.DryRun, CreatedBy: p.Subject, RestoredFrom: 0,
 		// The commit is what the tool reported. It is never an authenticated
@@ -467,7 +476,7 @@ func (h *Handler) createUpdate(
 		GitHead: acceptedGitHead(req.Metadata.Environment[gitHeadKey]),
 	}
 
-	if !h.guardJobCreate(w, r, p, obj, plan) {
+	if !h.guardUpdate(w, r, p, obj, plan) {
 		return
 	}
 
@@ -773,8 +782,15 @@ func (h *Handler) storeCheckpoint(
 ) {
 	ctx := r.Context()
 
+	features, err := stack.ParseFeatures(req.Features)
+	if err != nil {
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
+
+		return
+	}
+
 	in := stack.CheckpointInput{
-		Features:      req.Features,
+		Features:      features,
 		Deployment:    req.Deployment,
 		SchemaVersion: req.Version,
 		Sequence:      0,
@@ -875,6 +891,7 @@ func (h *Handler) exportStack(w http.ResponseWriter, r *http.Request, _ identity
 	if err != nil {
 		if errors.Is(err, stack.ErrNoState) {
 			h.writeJSON(ctx, w, http.StatusOK, exportedDeployment{
+				Features:   nil,
 				Deployment: json.RawMessage(nullDeployment),
 				Version:    emptyDeploymentVersion,
 			})
@@ -888,6 +905,7 @@ func (h *Handler) exportStack(w http.ResponseWriter, r *http.Request, _ identity
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, exportedDeployment{
+		Features:   cp.Features,
 		Deployment: rebindSecretsProvider(cp.Deployment, ref),
 		Version:    cp.SchemaVersion,
 	})
@@ -922,6 +940,7 @@ func (h *Handler) exportStackVersion(
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, exportedDeployment{
+		Features:   cp.Features,
 		Deployment: rebindSecretsProvider(cp.Deployment, ref),
 		Version:    cp.SchemaVersion,
 	})
