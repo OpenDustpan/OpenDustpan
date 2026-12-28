@@ -20,6 +20,7 @@ import (
 // planCases returns the cases of PutPlan that need no state write.
 func planCases() []recorderCase {
 	return []recorderCase{
+		{"plans: a plan phase needs the plan that its steps declare to succeed", testFinishNoPlan},
 		{
 			"plans: two plan phases get two plan IDs and two sets of part keys, and both plans read back",
 			testPlanTwoPhases,
@@ -68,6 +69,72 @@ func putPlan(t *testing.T, h RecorderHarness, a *job.Assignment) job.PlanRef {
 	return p
 }
 
+// testFinishNoPlan checks that a plan phase whose step declares the outputs of a
+// plan does not succeed before the store has that plan with each declared part.
+func testFinishNoPlan(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	both := []job.OutputKind{job.OutputPlanDisplay, job.OutputPlanApply}
+
+	for i, tc := range []struct {
+		name     string
+		declared []job.OutputKind
+		stored   []job.OutputKind
+		want     error
+	}{
+		{"no plan", both, nil, job.ErrUnprovenSuccess},
+		{"no part plan-apply", both, both[:1], job.ErrUnprovenSuccess},
+		{"no part plan-display", both, both[1:], job.ErrUnprovenSuccess},
+		{"each part", both, both, nil},
+		{"no output declared", nil, nil, nil},
+	} {
+		step := job.Step{
+			Name: stepPlan, Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{toolTofu, stepPlan}, Env: nil,
+			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
+		}
+		for _, k := range tc.declared {
+			step.Outputs = append(step.Outputs, job.Output{Kind: k, Path: string(k) + ".out", Args: nil})
+		}
+
+		j := dispatched(t, h.Harness, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: []job.Step{step}})
+		a := claimOf(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
+		record(t, h.Harness, a, ended(a, step.Name))
+
+		if len(tc.stored) != 0 {
+			putPlanKinds(t, h, a, tc.stored)
+		}
+
+		err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("Finish, %s = %v, want %v", tc.name, err, tc.want)
+		}
+
+		want := job.StateSucceeded
+		if tc.want != nil {
+			want = job.StateRunning
+		}
+
+		if got := jobOf(t, h.Harness, j.ID); got.State != want {
+			t.Fatalf("job, %s = %s, want %s", tc.name, got.State, want)
+		}
+	}
+}
+
+// putPlanKinds stores a plan with one part of each kind for the claim of a.
+func putPlanKinds(t *testing.T, h RecorderHarness, a *job.Assignment, kinds []job.OutputKind) {
+	t.Helper()
+
+	parts := make([]job.PlanUpload, 0, len(kinds))
+	for _, k := range kinds {
+		parts = append(parts, job.PlanUpload{Kind: k, Body: strings.NewReader("the " + string(k))})
+	}
+
+	if _, err := h.Recorder.PutPlan(t.Context(), a.Claim, parts); err != nil {
+		t.Fatalf("PutPlan(%v) = %v", kinds, err)
+	}
+}
+
 func testPlanPut(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
@@ -87,10 +154,18 @@ func testPlanPut(t *testing.T, h RecorderHarness) {
 
 	checkPlanParts(t, &p)
 	checkPlanRecord(t, h, a, &p)
+	h.stored(t, job.PlanItem(historyUnit(a), p.ID), p.ExpiresAt)
 
 	if n := len(blobsUnder(t, h, f.fence.Namespace)); n != planBlobs {
 		t.Fatalf("plan blobs = %d, want %d", n, planBlobs)
 	}
+}
+
+// historyUnit returns the history reference of the unit of the job of a.
+func historyUnit(a *job.Assignment) history.Unit {
+	u := a.Job.Spec.Unit
+
+	return history.Unit{Namespace: u.Namespace(), Tool: u.Tool(), ID: u.UnitID()}
 }
 
 // checkPlanRecord fails t unless the phase of the job of a holds the plan p
@@ -416,6 +491,7 @@ func testPlanCancel(t *testing.T, h RecorderHarness) {
 
 	f := setUp(t, h.Harness)
 	a := openPlan(t, h, f, "")
+	mustBegin(t, h, a, stepPlan)
 	cancelJob(t, h.Harness, f, a.Claim.Job)
 
 	p := putPlan(t, h, a)
@@ -424,6 +500,18 @@ func testPlanCancel(t *testing.T, h RecorderHarness) {
 		got.Phases[0].Plan.ID != p.ID {
 		t.Fatalf("job after a plan during a cancel = %s, plan %+v; want canceling with the plan", got.State,
 			got.Phases[0].Plan)
+	}
+
+	mustEnd(t, h, a, stepPlan, 0)
+
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
+		t.Fatalf("Finish during a cancel = %v", err)
+	}
+
+	got := jobOf(t, h.Harness, a.Claim.Job)
+	if got.State != job.StateCanceled || got.Phases[0].Plan == nil || got.Phases[0].Plan.ID != p.ID {
+		t.Fatalf("plan job that succeeded during a cancel = %s, plan %+v; want canceled with the plan",
+			got.State, got.Phases[0].Plan)
 	}
 }
 
@@ -1057,7 +1145,7 @@ func testPlanHostileRef(t *testing.T, h RecorderHarness) {
 
 	f := setUp(t, h.Harness)
 	a := openPlan(t, h, f, "")
-	np := newPlanFor(t, h, a, recordingKey(nil))
+	np := newPlanFor(t, h, a)
 
 	reserved, err := h.Records.ReservePlan(t.Context(), a.Claim, np)
 	if err != nil {

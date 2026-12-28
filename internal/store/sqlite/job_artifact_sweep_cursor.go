@@ -28,6 +28,9 @@ func (r jobRunner) SetArtifactSweepCursor(ctx context.Context, after job.ID) err
 // untrusted, as a restored row of another version or a damaged row can hold
 // any text.
 func (s *Store) ArtifactSweepCursor(ctx context.Context) (job.ID, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	after, err := s.queries.GetJobArtifactSweepCursor(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -50,6 +53,9 @@ func (s *Store) ArtifactSweepCursor(ctx context.Context) (job.ID, error) {
 // SetArtifactSweepCursor keeps the place of the walk of the job artifact sweep. It refuses a
 // value that is not empty and not a job ID, and stores nothing then.
 func (s *Store) SetArtifactSweepCursor(ctx context.Context, after job.ID) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if after != "" && !job.ValidID(after) {
 		return fmt.Errorf("%w: the place of the job artifact sweep is not a job ID", job.ErrInvalid)
 	}

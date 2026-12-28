@@ -126,24 +126,27 @@ func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.J
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			ProxyLogs: nil, Refusals: nil,
+			Waits: 0,
 		}},
-		Current:        0,
-		StartedBy:      "ada",
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		Current:          0,
+		StartedBy:        "ada",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
+		Restored:         nil,
 	}
 
 	if spec.operation != job.OperationPlan {
@@ -244,6 +247,9 @@ func (g *fixedGates) Enforced(context.Context, identity.Object) ([]job.EnforcedG
 
 	return g.enforced, g.err
 }
+
+// MissingParts implements job.GateGuard.
+func (*fixedGates) MissingParts() error { return nil }
 
 // fail makes err the next answer of the guard. A nil err ends the failure.
 func (g *fixedGates) fail(err error) {
@@ -400,9 +406,14 @@ func wantBlockedJob(t *testing.T, w *claimWorld, blocker string) {
 	t.Helper()
 
 	blocked := w.jobOf(t, "job-2")
-	if blocked.State != job.StateBlocked || blocked.Reason != job.BlockReason(blocker, "aws_instance.b") {
-		t.Fatalf("job job-2 = %s, reason %q; want blocked with reason %q",
-			blocked.State, blocked.Reason, job.BlockReason(blocker, "aws_instance.b"))
+	if blocked.State != job.StateBlocked ||
+		blocked.Reason != job.BlockReason(blocker, "aws_instance.b") {
+		t.Fatalf(
+			"job job-2 = %s, reason %q; want blocked with reason %q",
+			blocked.State,
+			blocked.Reason,
+			job.BlockReason(blocker, "aws_instance.b"),
+		)
 	}
 }
 

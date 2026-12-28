@@ -623,19 +623,22 @@ func testProxyRedactionRule(t *testing.T, h RecorderHarness) {
 	mustAppendProxy(t, h, a, 0, proxyBatch(t, proxyrecord.PartStart))
 
 	open := proxyLogsOf(t, h, a)[0].Log
-	if err := job.CheckLogRedaction(open, true, history.CauseRetention); !errors.Is(err, history.ErrInProgress) {
+	h.stored(t, job.LogItem(historyUnit(a), open.ID), open.ExpiresAt)
+
+	err := job.CheckLogRedaction(open, job.StateRunning, true, history.CauseRetention)
+	if !errors.Is(err, history.ErrInProgress) {
 		t.Fatalf("redaction of an open proxy log = %v; want ErrInProgress", err)
 	}
 
 	endSteps(t, h.Harness, a)
 
-	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	err = h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
 	if err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 
 	ended := proxyLogsOf(t, h, a)[0].Log
-	if err := job.CheckLogRedaction(ended, true, history.CauseRetention); err != nil {
+	if err = job.CheckLogRedaction(ended, job.StateSucceeded, true, history.CauseRetention); err != nil {
 		t.Fatalf("redaction at the end of the retention period = %v; want nil", err)
 	}
 }

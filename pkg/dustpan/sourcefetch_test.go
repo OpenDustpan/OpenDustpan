@@ -51,6 +51,7 @@ type fetchWorld struct {
 	fake       *githubfake.Fake
 	dir        string
 	blobs      *fs.Store
+	blobDir    string
 	opts       []dustpan.Option
 	connection string
 	repository string
@@ -66,7 +67,7 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 	}
 
 	w := &fetchWorld{
-		jobTokenServer: nil, dir: t.TempDir(), connection: "", job: "", blobs: nil, opts: nil,
+		jobTokenServer: nil, dir: t.TempDir(), connection: "", job: "", blobs: nil, blobDir: "", opts: nil,
 		repository: fetchRepo,
 		fake: githubfake.New(t, githubfake.Config{
 			AppID: "", InstallationID: "", AppSlug: "", Owner: githubfake.Account{ID: 0, Login: ""},
@@ -90,7 +91,9 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 
 	runGit(t, repo, exec.CommandContext(t.Context(), "git", "init", "--quiet", "--bare", "--initial-branch=main", "."))
 
-	blobs, err := fs.Open(filepath.Join(t.TempDir(), "blobs"))
+	w.blobDir = filepath.Join(t.TempDir(), "blobs")
+
+	blobs, err := fs.Open(w.blobDir)
 	if err != nil {
 		t.Fatalf("open blob store: %v", err)
 	}

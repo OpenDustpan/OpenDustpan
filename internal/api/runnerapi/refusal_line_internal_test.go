@@ -99,7 +99,7 @@ func refusals() []refusalRow {
 func overlapAt(address string) error {
 	var refused workspace.Claim
 
-	return &workspace.OverlapError{Blocker: "claim-1", Address: address, Refused: refused}
+	return &workspace.OverlapError{Blocker: "claim-1", Address: address, Refused: refused, Case: ""}
 }
 
 // TestEachRefusalWritesOneLine checks that each refusal writes one log line with
@@ -172,6 +172,28 @@ func refuse(ctx context.Context, t *testing.T, err error) (*httptest.ResponseRec
 	}
 
 	return rec, lines
+}
+
+// TestRefusalOfARestoredJobNamesItsReason checks that the line of a refusal for a job
+// that a restore ended or removed has the fixed reason of the audit entry.
+//
+// Guard under test: lateReason in writeError.
+func TestRefusalOfARestoredJobNamesItsReason(t *testing.T) {
+	t.Parallel()
+
+	for reason, cause := range map[string]error{lateRestored: job.ErrRestored, lateJobGone: errJobGone} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+
+			_, lines := refuse(requestid.WithContext(verifiedContext(t), lineRequestID), t,
+				fmt.Errorf("%w: %w", cause, runner.ErrClaimLost))
+
+			checkLine(t, lines, map[string]any{
+				"msg": refusedLine, "level": slog.LevelWarn.String(), "request_id": lineRequestID,
+				"status": float64(http.StatusConflict), "code": protocol.ErrorClaimLost, "reason": reason,
+			})
+		})
+	}
 }
 
 // TestEachCodeHasARefusal reads the codes from the source of the protocol, so a

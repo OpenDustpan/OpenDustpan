@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -67,7 +68,7 @@ func (r *phaseRun) checkOutputs(step *protocol.Step) error {
 		case len(o.Args) != 0 && !validOutputProgram(o):
 			return refusePlanf("the program of output %q is not valid", kind)
 		case len(o.Args) == 0 && !job.ValidOutputPath(o.Path):
-			return refusePlanf("the path of output %q is not inside the checkout", kind)
+			return refusePlanf("the path of output %q is not inside the directory of the code location", kind)
 		case r.countOutputs(o.Kind) != 1:
 			return refusePlanf("the phase declares output %q more than once", kind)
 		default:
@@ -181,7 +182,7 @@ func (r *phaseRun) uploadOutput(
 
 	var part protocol.PlanPart
 
-	f, size, err := r.identity.openPlanFile(r.checkout, o.Path)
+	f, size, err := r.identity.openPlanFile(r.checkout, r.codePath(o.Path))
 
 	switch {
 	case errors.Is(err, errPlanFileMissing):
@@ -210,7 +211,9 @@ func (r *phaseRun) uploadFile(ctx context.Context, kind string, f *os.File, size
 	part = protocol.PlanPart{Kind: kind, Size: size, SHA256: sum}
 
 	err = r.retry(ctx, func() error {
-		return r.sess.PutPlanPart(ctx, part, io.NewSectionReader(f, 0, size))
+		return readFrom(io.NewSectionReader(f, 0, size), size, func(body io.Reader) error {
+			return r.sess.PutPlanPart(ctx, part, body)
+		})
 	})
 	if err != nil {
 		return part, fmt.Errorf("upload output %s: %w", kind, err)
@@ -324,9 +327,21 @@ func planToApply(a *protocol.Assignment) (protocol.PlanPart, string, error) {
 	}
 }
 
-// checkPlanAt compares the file at path in the checkout with part.
+// codePath returns the path of an output from the checkout. path is relative to the
+// directory of the code location, where the steps start. A path that is not valid
+// stays as it is, so that the join cannot make it valid: planFile refuses it.
+func (r *phaseRun) codePath(path string) string {
+	if !job.ValidOutputPath(path) {
+		return path
+	}
+
+	return filepath.Join(r.codeDir, path)
+}
+
+// checkPlanAt compares the file at path in the directory of the code location with
+// part.
 func (r *phaseRun) checkPlanAt(path string, part protocol.PlanPart) error {
-	f, size, err := r.identity.openPlanFile(r.checkout, path)
+	f, size, err := r.identity.openPlanFile(r.checkout, r.codePath(path))
 	if errors.Is(err, errPlanTooLarge) {
 		return errOtherPlan(path)
 	}
@@ -358,7 +373,7 @@ func errOtherPlan(path string) error {
 // path. It compares the size and the hash of the bytes that it received, and
 // empties the file when they differ, so that no step finds another plan.
 func (r *phaseRun) downloadPlan(ctx context.Context, path string, part protocol.PlanPart) error {
-	f, err := r.identity.createPlanFile(r.checkout, path)
+	f, err := r.identity.createPlanFile(r.checkout, r.codePath(path))
 	if err != nil {
 		return fmt.Errorf("create the file of the plan in %q: %w", filepath.Dir(path), err)
 	}
@@ -424,6 +439,77 @@ func writeTo(w io.Writer, read func(io.Writer) error) error {
 	return err
 }
 
+// sourceError is a reader of a file that keeps the error of r.
+type sourceError struct {
+	r io.Reader
+	// left is the number of bytes that r still has to give.
+	left int64
+	// err is the error of r. An HTTP client can read a body on another goroutine,
+	// also after the answer came.
+	err atomic.Pointer[error]
+}
+
+// Read reads from the reader. A file that ends before its size is an error too.
+func (s *sourceError) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	s.left -= int64(n)
+
+	switch err {
+	case nil:
+		return n, nil
+	case io.EOF:
+		if s.left <= 0 {
+			return n, io.EOF
+		}
+
+		return n, s.keep(io.ErrUnexpectedEOF)
+	default:
+		return n, s.keep(err)
+	}
+}
+
+// keep returns err as an errPlanRead, and keeps it.
+func (s *sourceError) keep(err error) error {
+	err = fmt.Errorf("%w: %w", errPlanRead, err)
+	s.err.Store(&err)
+
+	return err
+}
+
+// readFrom calls send with the size bytes of r. An error of r is errPlanRead and
+// not an error of the server, so the caller does not try the upload again. An
+// answer that ends the phase, and a canceled call, stay the error.
+func readFrom(r io.Reader, size int64, send func(io.Reader) error) error {
+	source := &sourceError{r: r, left: size, err: atomic.Pointer[error]{}}
+
+	err := send(source)
+
+	failure := source.err.Load()
+	if failure == nil || errors.Is(err, session.ErrClaimLost) || errors.Is(err, session.ErrPlanStale) ||
+		errors.Is(err, context.Canceled) {
+		return err
+	}
+
+	return *failure
+}
+
+// planCause returns the cause of a failed call of a plan, for the reason of a step: a
+// fault of the plan file on this machine, a refusal by the server, or a failed call.
+func planCause(err error) string {
+	for _, fault := range []error{ErrPlanFile, errPlanRead, errPlanFileMissing} {
+		if errors.Is(err, fault) {
+			return fault.Error()
+		}
+	}
+
+	// An answer 429 or 5xx can come from a proxy, so it is no refusal by the server.
+	if _, ok := errors.AsType[*session.Error](err); ok && !errors.Is(err, session.ErrUnavailable) {
+		return "the server did not accept the call"
+	}
+
+	return "the call to the server failed"
+}
+
 // emptyFile removes the content of f.
 func emptyFile(f *os.File) error {
 	if err := f.Truncate(0); err != nil {
@@ -471,10 +557,8 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 	// try and not a canceled context.
 	case errors.Is(err, context.Canceled), r.isStopped() && errors.Is(err, session.ErrUnavailable):
 		return stopReason
-	case errors.Is(err, ErrPlanFile):
-		return "the launcher could not " + what + ": " + ErrPlanFile.Error()
 	default:
-		return "the launcher could not " + what + ": the server did not accept the call"
+		return "the launcher could not " + what + ": " + planCause(err)
 	}
 }
 

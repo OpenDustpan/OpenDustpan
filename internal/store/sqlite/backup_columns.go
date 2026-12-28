@@ -397,16 +397,24 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"hash",
 				"value_count",
 				"changes",
-				"object_id",
+				backupColObjectID,
 				"fence_version",
 				"principal_kind",
 				backupColJobID,
 				backupColReason,
+				"subject_name",
+				"subject_namespace",
 			},
 		},
 	}
 
-	return slices.Concat(base, sqliteWorkspaceBackupTables(), audit, sqliteLaterBackupTables())
+	return slices.Concat(
+		base,
+		sqliteWorkspaceBackupTables(),
+		sqliteRemoteRunBackupTables(),
+		audit,
+		sqliteLaterBackupTables(),
+	)
 }
 
 // sqliteWorkspaceBackupTables lists the column lists of the workspace tables,
@@ -489,6 +497,26 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqlitePreferenceBackupTables(),
 		sqliteForgeLinkBackupTables(),
 		sqliteFirstAdministratorBackupTables(),
+		[]sqliteBackupTable{
+			{
+				table: backup.TablePreviewExemptions,
+				columns: []string{
+					"id",
+					"namespace_id",
+					backupColUnitID,
+					"rule_id",
+					backupColRevision,
+					"class_id",
+					backupColPrincipalID,
+					backupColCreatorID,
+					backupColReason,
+					backupColCreatedAtMs,
+					"expiry",
+					"end_ms",
+					backupColRevokedAtMs,
+				},
+			},
+		},
 		sqliteLocalUserBackupTables(),
 		sqliteMFABackupTables(),
 		sqliteSavedViewBackupTables(),
@@ -828,8 +856,19 @@ func sqliteBreakGlassPassTables() []sqliteBackupTable {
 		{
 			table: backup.TableGateBreakGlassPasses,
 			columns: []string{
-				"id", backupColNamespaceID, backupColHolder, backupColUnitID, "operation_kind", "record_id",
-				backupColReason, "issued_at_ms", backupColExpiresAtMs, "used_at_ms", "used_record_id",
+				"id",
+				backupColNamespaceID,
+				backupColHolder,
+				backupColUnitID,
+				"operation_kind",
+				"record_id",
+				backupColReason,
+				"issued_at_ms",
+				backupColExpiresAtMs,
+				"used_at_ms",
+				"used_record_id",
+				"final_gates",
+				"unanswered_gates",
 			},
 		},
 	}
@@ -974,7 +1013,7 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 			columns: []string{
 				"id", backupColWorkspaceID, backupColSeq, "base", "addresses", "principal", "job_id", "trigger_name",
 				backupColState, "started_at_ms", backupColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
-				"blocker_id", "overlap_address",
+				"blocker_id", "overlap_address", "strict_case", "refusal_case", "plan_id",
 			},
 		},
 	}
@@ -1023,28 +1062,44 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 			table:   "installation_secret_keys",
 			columns: []string{backupColScopeID, backupColWrapperID, "ciphertext", backupColCreatedAtMs},
 		},
-		{
-			table: "sign_in_providers",
-			columns: []string{
-				backupColProviderID,
-				"issuer",
-				backupColDisplayName,
-				"client_id",
-				"client_secret",
-				"scopes",
-				"auto_create",
-				backupColEnabled,
-				backupColCreatedAtMs,
-				"updated_at_ms",
-				"version",
-				"mode",
-				"authorization_url",
-				"token_url",
-				"userinfo_url",
-				"name_claim",
-				"username_claim",
-				"email_claim",
-			},
+		sqliteProviderBackupTable(),
+	}
+}
+
+// sqliteProviderBackupTable returns the column list of the stored sign-in
+// providers.
+func sqliteProviderBackupTable() sqliteBackupTable {
+	return sqliteBackupTable{
+		table: "sign_in_providers",
+		columns: []string{
+			backupColProviderID,
+			"issuer",
+			backupColDisplayName,
+			"client_id",
+			"client_secret",
+			"scopes",
+			"auto_create",
+			backupColEnabled,
+			backupColCreatedAtMs,
+			"updated_at_ms",
+			"version",
+			"mode",
+			"authorization_url",
+			"token_url",
+			"userinfo_url",
+			"name_claim",
+			"username_claim",
+			"email_claim",
+			"cas_server_url",
+			"cas_subject_attribute",
+			"header_preset",
+			"header_name",
+			"header_issuer",
+			"header_audience",
+			"header_key_url",
+			"header_signer_arn",
+			"header_client_id",
+			"header_trusted_proxies",
 		},
 	}
 }
@@ -1073,6 +1128,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				"last_sign_in_at_ms",
 				backupColNamespaceID,
 				"break_glass",
+				backupColName,
 			},
 		},
 		{
@@ -1278,6 +1334,30 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 		{
 			table:   "agent_egress_allowlist_rules",
 			columns: []string{"id", "cidr", "port", "http"},
+		},
+	}
+}
+
+const backupColCreatorID = "creator_id"
+
+// sqliteRemoteRunBackupTables lists the columns of the tables of the remote runs and their
+// configuration versions, in the order of backup.Tables.
+func sqliteRemoteRunBackupTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: "configuration_versions",
+			columns: []string{
+				"id", backupColWorkspaceID, backupColCreatedBy, backupColCreatedAtMs, "speculative", backupColState,
+				"upload_digest", "upload_expires_at_ms", "uploaded_at_ms", "body_mac", "file_set",
+				backupColReason,
+			},
+		},
+		{
+			table: "remote_runs",
+			columns: []string{
+				"id", backupColWorkspaceID, "configuration_version_id", backupColCreatedBy, backupColCreatedAtMs,
+				"message", "end_state", backupColReason, backupColEndedAtMs,
+			},
 		},
 	}
 }

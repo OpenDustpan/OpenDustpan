@@ -83,7 +83,7 @@ func testRefusalOnOtherEvent(t *testing.T, h Harness) {
 
 	c := change(&before, job.EventLastPhaseDone)
 	c.End = &job.OperationEnd{
-		Claim: a.Claim.Claim, Kind: job.EndComplete, Refusal: job.ReleaseLauncherExit, Avoid: nil,
+		Claim: a.Claim.Claim, Kind: job.EndComplete, Refusal: job.ReleaseLauncherExit, Delay: 0, Avoid: nil,
 		Failure: durable.Failure{Message: "", Final: false, RetryAfter: 0},
 	}
 

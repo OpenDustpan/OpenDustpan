@@ -60,6 +60,9 @@ type artStore struct {
 	logAnswer *job.LogRef
 	// otherUnit makes a read answer a record of another unit of the namespace.
 	otherUnit bool
+	// reserveAnswer, when set, is the error that a reserve answers after it stored
+	// the version.
+	reserveAnswer error
 	// failRedact is the number of calls of RedactItem that fail.
 	failRedact int
 	calls      []string
@@ -202,7 +205,7 @@ func (s *artStore) step() *job.StepRecord {
 }
 
 // ReserveLogVersion implements job.RedactionStore with the retry rule.
-func (a artRedactions) ReserveLogVersion(ctx context.Context, p job.LogVersionReserve) (job.LogRef, error) {
+func (a artRedactions) ReserveLogVersion(_ context.Context, p job.LogVersionReserve) (job.LogRef, error) {
 	s := a.s
 	s.calls = append(s.calls, "reserve "+p.From)
 
@@ -210,12 +213,12 @@ func (a artRedactions) ReserveLogVersion(ctx context.Context, p job.LogVersionRe
 		return *cur, nil
 	}
 
-	key, err := p.NewKey(ctx, nil, p.Ref, p.Fence)
-	if err != nil {
-		return job.LogRef{}, fmt.Errorf("new item key: %w", err)
-	}
-
+	key := p.Key.Record()
 	s.reserved[p.ID] = key
+
+	if s.reserveAnswer != nil {
+		return job.LogRef{}, s.reserveAnswer
+	}
 
 	var out job.LogRef
 
@@ -302,6 +305,14 @@ func (a artNamespaces) GetNamespace(_ context.Context, name namespace.Name) (nam
 // blob read, and the real sealer accepts it.
 type artSealer struct {
 	*secrettest.MemorySealer
+
+	discarded *[]secret.ItemRef
+}
+
+// DiscardItemKey implements secret.ItemSealer and records the reference.
+func (a artSealer) DiscardItemKey(ctx context.Context, p secret.PreparedItemKey) {
+	*a.discarded = append(*a.discarded, p.Ref())
+	a.MemorySealer.DiscardItemKey(ctx, p)
 }
 
 // OpenContent implements secret.ItemSealer.
@@ -413,7 +424,7 @@ func newArtRig(t *testing.T, faults ...blobfault.Fault) *artRig {
 
 	object = object.WithUnitID("unt-art")
 
-	sealer := artSealer{MemorySealer: secrettest.NewMemorySealer()}
+	sealer := artSealer{MemorySealer: secrettest.NewMemorySealer(), discarded: new([]secret.ItemRef)}
 
 	var empty job.Job
 
@@ -421,7 +432,7 @@ func newArtRig(t *testing.T, faults ...blobfault.Fault) *artRig {
 		jobs: empty, plan: nil, rows: map[string][]job.ChunkRow{}, stored: map[string][]blob.Digest{},
 		reserved: map[string]secret.ItemKey{},
 		sealer:   sealer.MemorySealer, unit: object, foreign: false, jobID: artJob, planAnswer: nil, logAnswer: nil,
-		otherUnit: false, failRedact: 0, calls: nil, reads: 0, jobReads: 0, nsReads: 0,
+		otherUnit: false, reserveAnswer: nil, failRedact: 0, calls: nil, reads: 0, jobReads: 0, nsReads: 0,
 	}
 
 	r := &artRig{
@@ -457,10 +468,12 @@ func (r *artRig) seedLog(t *testing.T, text string, object identity.Object) {
 		t.Fatalf("key ref: %v", err)
 	}
 
-	key, err := r.sealer.NewItemKey(t.Context(), nil, ref, r.fence())
+	prepared, err := r.sealer.PrepareItemKey(t.Context(), ref, r.ns)
 	if err != nil {
-		t.Fatalf("new item key: %v", err)
+		t.Fatalf("prepare item key: %v", err)
 	}
+
+	key := prepared.Record()
 
 	blobKey, err := job.LogChunkAttemptKey(artJob, artOld, 0, "jla-seed")
 	if err != nil {
@@ -697,6 +710,10 @@ func TestArtifactStoreRetryRedactsTheOlderVersion(t *testing.T) {
 		t.Fatalf("older version = %q, want the text with the secret", text)
 	}
 
+	if n := len(*r.sealer.discarded); n != 0 {
+		t.Errorf("the first ReplaceLog discarded %d item keys, want 0", n)
+	}
+
 	puts := r.puts()
 
 	again, err := r.art.ReplaceLog(t.Context(), r.replacement(artOld, redacted))
@@ -724,6 +741,45 @@ func TestArtifactStoreRetryRedactsTheOlderVersion(t *testing.T) {
 	}
 }
 
+// TestArtifactStoreDiscardsTheKeyOfARefusedReserve proves that ReplaceLog discards the
+// prepared key after an answer that proves a rollback, and keeps it after an answer
+// that does not.
+func TestArtifactStoreDiscardsTheKeyOfARefusedReserve(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		answer error
+		want   int
+	}{
+		{namespace.ErrFenced, 1},
+		{namespace.ErrInMaintenance, 1},
+		{job.ErrConflict, 1},
+		{job.ErrInvalid, 1},
+		{history.ErrInProgress, 1},
+		{history.ErrRedacted, 1},
+		{secret.ErrShredded, 1},
+		{blob.ErrAttemptExpired, 1},
+		// The commit can come after the deadline, so this error proves nothing.
+		{secret.ErrItemKeyAttemptExpired, 0},
+		{errArtInjected, 0},
+		{context.Canceled, 0},
+		{context.DeadlineExceeded, 0},
+		{namespace.ErrUnavailable, 0},
+	} {
+		r := newArtRig(t)
+		r.store.reserveAnswer = tc.answer
+
+		_, err := r.art.ReplaceLog(t.Context(), r.replacement(artOld, "token=[redacted]"))
+		if !errors.Is(err, tc.answer) {
+			t.Errorf("ReplaceLog = %v, want %v", err, tc.answer)
+		}
+
+		if n := len(*r.sealer.discarded); n != tc.want {
+			t.Errorf("ReplaceLog with the answer %v discarded %d item keys, want %d", tc.answer, n, tc.want)
+		}
+	}
+}
+
 // assertRetryReusesVersion checks that the retry of ReplaceLog returned the
 // version id that exists, and wrote no blob and no second version.
 func assertRetryReusesVersion(t *testing.T, r *artRig, again job.LogRef, id string, puts int) {
@@ -732,6 +788,11 @@ func assertRetryReusesVersion(t *testing.T, r *artRig, again job.LogRef, id stri
 	if again.ID != id || r.puts() != puts || r.store.count("commit") != 1 || r.store.count("reserve") != 2 {
 		t.Errorf("retry = %+v, puts %d (was %d), calls %v, want version %s, no blob write and no second commit",
 			again, r.puts(), puts, r.store.calls, id)
+	}
+
+	// The retry prepared a key for a version that it did not create.
+	if d := *r.sealer.discarded; len(d) != 1 || d[0].Item == id {
+		t.Errorf("discarded item keys = %v, want the one key of the version that the retry did not create", d)
 	}
 }
 

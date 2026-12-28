@@ -171,20 +171,20 @@ the patterns, the collection ID and the position.
 ## Example
 
 ```text
-$ curl -s -H "Authorization: Bearer $TOKEN" \
+$ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments-prod
 {"id":"col-paymentsprod","namespace":"acme","name":"payments-prod","createdAt":1767225600}
 
-$ curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+$ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
     -d '{"tool":"pulumi","project":"payments","stack":"prod*","collectionID":"col-paymentsprod"}' \
     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/placement-rules
 {"id":"plr-...","namespace":"acme","position":1,"tool":"pulumi","project":"payments","stack":"prod*","collectionID":"col-paymentsprod","collection":"payments-prod","createdBy":"alex","createdAt":1767225600}
 
-$ curl -s -H "Authorization: Bearer $TOKEN" \
+$ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments
 {"id":"col-payments","namespace":"acme","name":"payments","createdAt":1767225600}
 
-$ curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+$ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
     -d '{"tool":"pulumi","project":"payments","stack":"*","collectionID":"col-payments"}' \
     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/placement-rules
 {"id":"plr-...","namespace":"acme","position":2,"tool":"pulumi","project":"payments","stack":"*","collectionID":"col-payments","collection":"payments","createdBy":"alex","createdAt":1767225601}

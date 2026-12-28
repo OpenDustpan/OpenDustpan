@@ -257,6 +257,10 @@ func (h *Handler) resolveRegistryNamespace(_ http.ResponseWriter, r *http.Reques
 			return identity.Object{}, err
 		}
 
+		if !registry.SafeNamespaceName(ns) {
+			return identity.Object{}, namespace.ErrInvalidName
+		}
+
 		return identity.NamespaceObject(ns), nil
 	}
 
@@ -268,7 +272,7 @@ func (h *Handler) resolveRegistryNamespace(_ http.ResponseWriter, r *http.Reques
 	// Defense in depth: the store reads by the ID. This check stays so that a
 	// store that answers with another row never opens another namespace. It does
 	// not rely on the store.
-	if rec.ID != namespace.ID(value) {
+	if _, nameErr := namespace.ParseName(rec.Name.String()); nameErr != nil || rec.ID != namespace.ID(value) {
 		return identity.Object{}, fmt.Errorf("find the namespace of a registry address: %w", namespace.ErrNotFound)
 	}
 
