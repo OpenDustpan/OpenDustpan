@@ -294,7 +294,7 @@ type ServiceConfig struct {
 	FreshGuard freshstep.Guard
 	// Execution gives the execution settings of each start on a runner. Nil
 	// means that each job has the default steps of its tool.
-	Execution ExecutionResolver
+	Execution executionResolver
 	// DispatchQueued dispatches a job at the approval that opens its last gate.
 	// The server gives it Reconciler.DispatchQueued with a context of its own, never
 	// the one of the request. Nil leaves the job to the
@@ -348,7 +348,7 @@ type service struct {
 	artifacts      ArtifactStore
 	reviews        func(ctx context.Context, j *Job) (Change, bool, error)
 	fresh          freshstep.Guard
-	execution      ExecutionResolver
+	execution      executionResolver
 	dispatchQueued func(id ID) error
 }
 

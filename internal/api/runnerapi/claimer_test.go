@@ -184,10 +184,10 @@ const (
 // testProfileID is the profile that gives the time limit.
 const testProfileID = "prf-default"
 
-// testRevisions is a job.RevisionCheck that knows only the revision of planExecution.
+// testRevisions is a revision check that knows only the revision of planExecution.
 type testRevisions struct{}
 
-// Usable implements job.RevisionCheck.
+// Usable checks the revision of the job.
 func (testRevisions) Usable(_ context.Context, ns namespace.Name, profileID string, revision int) error {
 	if ns.String() == "acme" && profileID == testProfileID && revision == 1 {
 		return nil

@@ -247,7 +247,7 @@ type giveBackCase struct {
 // errGiveBackRevisionRead is the failed read of a profile revision.
 var errGiveBackRevisionRead = errors.New("revision read failed")
 
-// failingRevisions is a job.RevisionCheck whose store does not answer.
+// failingRevisions is a revision check whose store does not answer.
 type failingRevisions struct{}
 
 func (failingRevisions) Usable(context.Context, namespace.Name, string, int) error {

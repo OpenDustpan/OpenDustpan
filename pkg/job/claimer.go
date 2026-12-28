@@ -132,7 +132,7 @@ type DurableClaimer struct {
 	applyGate  ApplyClaimGate
 	// revisions checks the profile revision that the execution settings of a
 	// job fixed. Nil refuses a job that fixed one.
-	revisions RevisionCheck
+	revisions revisionCheck
 	// denialAudit receives the audit entry of a denied apply.
 	denialAudit DenialAuditor
 	// remaining counts the resources that a destroy left.
@@ -172,7 +172,7 @@ func WithClaimerLogger(logger *slog.Logger) ClaimerOption {
 // WithRevisionCheck gives the claimer the check of the profile revision that
 // the execution settings of a job fixed. Without it, the claimer fails each
 // phase of such a job.
-func WithRevisionCheck(check RevisionCheck) ClaimerOption {
+func WithRevisionCheck(check revisionCheck) ClaimerOption {
 	return func(c *DurableClaimer) { c.revisions = check }
 }
 

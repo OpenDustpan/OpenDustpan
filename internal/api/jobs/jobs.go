@@ -403,7 +403,7 @@ func classifyStart(err error) (problem.Problem, bool) {
 func classifyExecution(err error) (problem.Problem, bool) {
 	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
 		return problem.RefusedText(refused.Detail, http.StatusConflict,
-			cmp.Or(errcode.ExecutionCode(string(refused.Reason)), errcode.ExecutionInvalid)), true
+			cmp.Or(errcode.ExecutionCode(refused.Reason), errcode.ExecutionInvalid)), true
 	}
 
 	return classifyJobRefusal(err)

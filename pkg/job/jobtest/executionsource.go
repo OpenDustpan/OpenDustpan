@@ -117,14 +117,14 @@ func testRetryWithNoHash(t *testing.T, h Harness) {
 	}
 }
 
-// switchRevisions is a job.RevisionCheck whose answer a case sets between its calls.
+// switchRevisions is a revision check whose answer a case sets between its calls.
 type switchRevisions struct {
 	mu    sync.Mutex
 	err   error
 	asked []string
 }
 
-// Usable implements job.RevisionCheck.
+// Usable checks the revision of the job.
 func (s *switchRevisions) Usable(_ context.Context, ns namespace.Name, id string, revision int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

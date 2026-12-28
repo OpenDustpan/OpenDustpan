@@ -1,6 +1,8 @@
-package jobtest
+// Package executiontest checks the execution settings of the job service.
+package executiontest
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -11,8 +13,12 @@ import (
 // ExecutionFixture is the fixture of RunExecutionPorts: both ports of the execution
 // settings over one store, with a unit and its profile.
 type ExecutionFixture struct {
-	Resolver job.ExecutionResolver
-	Check    job.RevisionCheck
+	Resolver interface {
+		Resolve(ctx context.Context, spec *job.Spec) ([]job.Step, job.Execution, error)
+	}
+	Check interface {
+		Usable(ctx context.Context, ns namespace.Name, profileID string, revision int) error
+	}
 	// Default is a start of a unit that selects no source.
 	Default *job.Spec
 	// Selected is a start of a unit that selects Profile. Its block has commands for the
@@ -34,8 +40,8 @@ type ExecutionFixture struct {
 	Fail func(t *testing.T)
 }
 
-// RunExecutionPorts runs the conformance suite of job.ExecutionResolver and
-// job.RevisionCheck. newFixture returns a new store for each case.
+// RunExecutionPorts runs the conformance suite of the job execution resolver and
+// the revision check. newFixture returns a new store for each case.
 func RunExecutionPorts(t *testing.T, newFixture func(t *testing.T) ExecutionFixture) {
 	t.Helper()
 
@@ -62,35 +68,35 @@ func RunExecutionPorts(t *testing.T, newFixture func(t *testing.T) ExecutionFixt
 func testResolveDefault(t *testing.T, f *ExecutionFixture) {
 	t.Helper()
 
-	got, err := f.Resolver.Resolve(t.Context(), f.Default)
-	if err != nil || got.Steps != nil || got.Execution.StepsOrigin() != job.DefaultOrigin() ||
-		got.Execution.TimeoutsOrigin() != job.DefaultOrigin() {
-		t.Fatalf("Resolve = %+v, %v; want no steps and the default origin", got, err)
+	steps, evidence, err := f.Resolver.Resolve(t.Context(), f.Default)
+	if err != nil || steps != nil || evidence.StepsOrigin() != job.DefaultOrigin() ||
+		evidence.TimeoutsOrigin() != job.DefaultOrigin() {
+		t.Fatalf("Resolve = %+v, %v; want no steps and the default origin", steps, err)
 	}
 }
 
 func testResolveProfile(t *testing.T, f *ExecutionFixture) {
 	t.Helper()
 
-	got, err := f.Resolver.Resolve(t.Context(), f.Selected)
+	steps, evidence, err := f.Resolver.Resolve(t.Context(), f.Selected)
 	if err != nil {
 		t.Fatalf("Resolve = %v", err)
 	}
 
-	o := got.Execution.StepsOrigin()
+	o := evidence.StepsOrigin()
 	if o.Source != job.SourceProfile || o.ProfileID != f.Profile || o.Revision != f.Live {
 		t.Fatalf("origin of the steps = %+v, want revision %d of %s", o, f.Live, f.Profile)
 	}
 
-	if err := job.ValidateSteps(got.Steps); err != nil || len(got.Steps) == 0 {
-		t.Fatalf("steps = %+v, %v; want valid steps", got.Steps, err)
+	if err := job.ValidateSteps(steps); err != nil || len(steps) == 0 {
+		t.Fatalf("steps = %+v, %v; want valid steps", steps, err)
 	}
 }
 
 func testResolveMissing(t *testing.T, f *ExecutionFixture) {
 	t.Helper()
 
-	got, err := f.Resolver.Resolve(t.Context(), f.Missing)
+	steps, _, err := f.Resolver.Resolve(t.Context(), f.Missing)
 
 	refused, ok := errors.AsType[*job.ExecutionRefusedError](err)
 	if !ok || !errors.Is(err, job.ErrExecutionRefused) || refused.Reason != job.ExecutionSourceMissing ||
@@ -98,8 +104,8 @@ func testResolveMissing(t *testing.T, f *ExecutionFixture) {
 		t.Fatalf("Resolve = %v, want the refusal of a missing profile", err)
 	}
 
-	if got.Steps != nil {
-		t.Fatalf("a refusal gave the steps %+v", got.Steps)
+	if steps != nil {
+		t.Fatalf("a refusal gave the steps %+v", steps)
 	}
 }
 
@@ -146,8 +152,8 @@ func testExecutionFault(t *testing.T, f *ExecutionFixture) {
 		t.Errorf("Usable = %v, want an error that is no refusal", err)
 	}
 
-	got, err := f.Resolver.Resolve(t.Context(), f.Selected)
-	if err == nil || errors.Is(err, job.ErrExecutionRefused) || got.Steps != nil {
-		t.Errorf("Resolve = %+v, %v; want an error that is no refusal and no steps", got, err)
+	steps, _, err := f.Resolver.Resolve(t.Context(), f.Selected)
+	if err == nil || errors.Is(err, job.ErrExecutionRefused) || steps != nil {
+		t.Errorf("Resolve = %+v, %v; want an error that is no refusal and no steps", steps, err)
 	}
 }

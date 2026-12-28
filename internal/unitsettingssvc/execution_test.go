@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/execution"
+	"opendustpan.org/opendustpan/internal/execution/executiontest"
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
@@ -78,10 +78,10 @@ func TestSettingsDefault(t *testing.T) {
 			spec := startOf(r.unit, job.OperationPlan)
 			spec.Location.Repository, spec.Location.Ref, spec.Pool = "acme/infra", "main", "pool-1"
 
-			got, err := r.execOf(t).Resolve(t.Context(), spec)
-			if err != nil || got.Steps != nil || got.Execution.StepsOrigin() != job.DefaultOrigin() ||
-				got.Execution.TimeoutsOrigin() != job.DefaultOrigin() {
-				t.Errorf("Resolve = %+v, %v, want the default", got, err)
+			steps, evidence, err := r.execOf(t).Resolve(t.Context(), spec)
+			if err != nil || steps != nil || evidence.StepsOrigin() != job.DefaultOrigin() ||
+				evidence.TimeoutsOrigin() != job.DefaultOrigin() {
+				t.Errorf("Resolve = %+v, %v, want the default", steps, err)
 			}
 
 			if len(r.profiles.reads) != 0 {
@@ -129,18 +129,18 @@ func TestSettingsNoCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := x.Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
+	steps, evidence, err := x.Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
 	if err != nil || profiles.opens != 0 || !slices.Equal(profiles.reads, []string{profileTwo}) {
 		t.Fatalf("Resolve = %v, reads = %v, opens = %d, want one read and no open", err, profiles.reads, profiles.opens)
 	}
 
-	o := got.Execution.StepsOrigin()
-	if len(got.Steps) != 1 || o.Source != job.SourceProfile || o.ProfileID != profileTwo || o.Revision != 1 ||
-		got.Execution.TimeoutsOrigin() != job.DefaultOrigin() {
+	o := evidence.StepsOrigin()
+	if len(steps) != 1 || o.Source != job.SourceProfile || o.ProfileID != profileTwo || o.Revision != 1 ||
+		evidence.TimeoutsOrigin() != job.DefaultOrigin() {
 		t.Fatalf(
 			"step origin = %+v, timeout origin = %+v, want the profile and the default",
 			o,
-			got.Execution.TimeoutsOrigin(),
+			evidence.TimeoutsOrigin(),
 		)
 	}
 }
@@ -156,22 +156,22 @@ func TestSettingsProfileSource(t *testing.T) {
 
 	x := r.execOf(t)
 
-	got, err := x.Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
+	steps, evidence, err := x.Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(got.Steps) != 1 || got.Steps[0].Name != "a" {
-		t.Errorf("steps = %+v, want the step of the block", got.Steps)
+	if len(steps) != 1 || steps[0].Name != "a" {
+		t.Errorf("steps = %+v, want the step of the block", steps)
 	}
 
-	o := got.Execution.StepsOrigin()
+	o := evidence.StepsOrigin()
 	if o.Source != job.SourceProfile || o.ProfileID != profileOne || o.Revision != 1 ||
-		!strings.HasPrefix(o.Digest, "sha256:") || got.Execution.TimeoutsOrigin() != o {
-		t.Errorf("origins = %+v and %+v", o, got.Execution.TimeoutsOrigin())
+		!strings.HasPrefix(o.Digest, "sha256:") || evidence.TimeoutsOrigin() != o {
+		t.Errorf("origins = %+v and %+v", o, evidence.TimeoutsOrigin())
 	}
 
-	if d := got.Execution.Timeout(job.PhasePlan); d != time.Hour {
+	if d := evidence.Timeout(job.PhasePlan); d != time.Hour {
 		t.Errorf("time limit of the plan = %v, want 1h", d)
 	}
 
@@ -188,9 +188,9 @@ func TestSettingsOfAnOperationWithNoCommands(t *testing.T) {
 	r := newRig(t, true)
 	r.selectProfile(profileOne)
 
-	other, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationRefresh))
-	if err != nil || other.Steps != nil || other.Execution.StepsOrigin() != job.DefaultOrigin() {
-		t.Errorf("refresh = %+v, %v, want the default steps", other, err)
+	steps, evidence, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationRefresh))
+	if err != nil || steps != nil || evidence.StepsOrigin() != job.DefaultOrigin() {
+		t.Errorf("refresh = %+v, %v, want the default steps", steps, err)
 	}
 }
 
@@ -202,16 +202,16 @@ func TestSettingsUseTheNewestRevision(t *testing.T) {
 	r.selectProfile(profileOne)
 	r.profiles.save(profileOne, strings.Replace(blockPlan, "name: a", "name: b", 1))
 
-	got, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
-	if err != nil || len(got.Steps) != 1 || got.Steps[0].Name != "b" || got.Execution.StepsOrigin().Revision != 2 {
-		t.Errorf("Resolve = %+v, %v, want revision 2", got, err)
+	steps, evidence, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
+	if err != nil || len(steps) != 1 || steps[0].Name != "b" || evidence.StepsOrigin().Revision != 2 {
+		t.Errorf("Resolve = %+v, %v, want revision 2", steps, err)
 	}
 }
 
 // refusedSource is a source that a start refuses.
 type refusedSource struct {
-	change  func(r *rig)
-	reason  job.ExecutionReason
+	change  func(t *testing.T, r *rig)
+	reason  string
 	version string
 	text    string
 }
@@ -221,25 +221,33 @@ func refusedSources() map[string]refusedSource {
 
 	return map[string]refusedSource{
 		"unknown profile": {
-			func(r *rig) { r.selectProfile(profileTwo) }, job.ExecutionSourceMissing, "", profileTwo + " of",
+			func(_ *testing.T, r *rig) { r.selectProfile(profileTwo) },
+			job.ExecutionSourceMissing,
+			"",
+			profileTwo + " of",
 		},
 		"no block": {
-			func(r *rig) { r.profiles.save(profileOne, "schemaVersion: 1\nvalues: { region: a }\n") },
+			func(_ *testing.T, r *rig) { r.profiles.save(profileOne, "schemaVersion: 1\nvalues: { region: a }\n") },
 			job.ExecutionSourceMissing, "2", "has no execution block",
 		},
 		"retracted newest revision": {
-			func(r *rig) { r.profiles.retract(profileOne) }, job.ExecutionSourceMissing, "1", "retracted",
+			func(t *testing.T, r *rig) { t.Helper(); r.profiles.retract(t, profileOne) },
+			job.ExecutionSourceMissing,
+			"1",
+			"retracted",
 		},
 		"image": {
-			func(r *rig) { r.profiles.save(profileOne, "schemaVersion: 1\n"+image) },
+			func(_ *testing.T, r *rig) { r.profiles.save(profileOne, "schemaVersion: 1\n"+image) },
 			job.ExecutionImageUnsupported, "2", "remove the image",
 		},
 		"damaged document": {
-			func(r *rig) { r.profiles.save(profileOne, "schemaVersion: 1\nexecution: { pool: SECRET }\n") },
+			func(_ *testing.T, r *rig) {
+				r.profiles.save(profileOne, "schemaVersion: 1\nexecution: { pool: SECRET }\n")
+			},
 			job.ExecutionInvalid, "2", "not a valid document",
 		},
 		"stored steps": {
-			func(r *rig) {
+			func(_ *testing.T, r *rig) {
 				s := r.store.records[r.unit.UnitID()]
 				s.Steps = customSteps()
 				r.store.records[r.unit.UnitID()] = s
@@ -247,7 +255,7 @@ func refusedSources() map[string]refusedSource {
 			job.ExecutionStoredSteps, "", r0Unit,
 		},
 		"unknown source": {
-			func(r *rig) {
+			func(_ *testing.T, r *rig) {
 				s := r.store.records[r.unit.UnitID()]
 				s.Execution.Source = "other"
 				r.store.records[r.unit.UnitID()] = s
@@ -279,9 +287,9 @@ func TestSettingsMissing(t *testing.T) {
 
 			r := newRig(t, true)
 			r.selectProfile(profileOne)
-			tc.change(r)
+			tc.change(t, r)
 
-			got, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
+			steps, _, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
 
 			refused := refusalOf(t, err)
 			if refused.Reason != tc.reason || refused.Version != tc.version ||
@@ -293,8 +301,8 @@ func TestSettingsMissing(t *testing.T) {
 				t.Errorf("the refusal repeats the document: %q", refused.Detail)
 			}
 
-			if got.Steps != nil {
-				t.Errorf("a refusal gave steps: %+v", got.Steps)
+			if steps != nil {
+				t.Errorf("a refusal gave steps: %+v", steps)
 			}
 		})
 	}
@@ -311,7 +319,7 @@ func TestSettingsStoreFault(t *testing.T) {
 
 	x := r.execOf(t)
 
-	if _, err := x.Resolve(t.Context(), startOf(r.unit, job.OperationPlan)); !errors.Is(err, errStore) ||
+	if _, _, err := x.Resolve(t.Context(), startOf(r.unit, job.OperationPlan)); !errors.Is(err, errStore) ||
 		errors.Is(err, job.ErrExecutionRefused) {
 		t.Errorf("Resolve = %v, want the error of the store", err)
 	}
@@ -334,7 +342,7 @@ func TestNoProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = x.Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
+	_, _, err = x.Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
 	if got := refusalOf(t, err); got.Reason != job.ExecutionSourceMissing {
 		t.Errorf("refusal = %+v", got)
 	}
@@ -378,7 +386,7 @@ func TestLimitOfTheBlock(t *testing.T) {
 	r.selectProfile(profileOne)
 	r.profiles.save(profileOne, strings.Replace(blockPlan, "tofu, plan", strings.Repeat("a", execution.MaxBytes), 1))
 
-	_, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
+	_, _, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
 	if got := refusalOf(t, err); got.Reason != job.ExecutionLimit {
 		t.Errorf("refusal = %+v", got)
 	}
@@ -534,14 +542,14 @@ func TestUnknownProfileOfTheSource(t *testing.T) {
 func TestExecutionPorts(t *testing.T) {
 	t.Parallel()
 
-	jobtest.RunExecutionPorts(t, func(t *testing.T) jobtest.ExecutionFixture {
+	executiontest.RunExecutionPorts(t, func(t *testing.T) executiontest.ExecutionFixture {
 		t.Helper()
 
 		const deleted = "prf-0000000000000000000000000000000c"
 
 		r := newRig(t, true)
 		r.selectProfile(profileOne)
-		r.profiles.retract(profileOne)
+		r.profiles.retract(t, profileOne)
 		r.profiles.save(profileOne, blockPlan)
 		r.profiles.save(deleted, blockPlan)
 		r.profiles.remove(deleted)
@@ -554,7 +562,7 @@ func TestExecutionPorts(t *testing.T) {
 
 		x := r.execOf(t)
 
-		return jobtest.ExecutionFixture{
+		return executiontest.ExecutionFixture{
 			Resolver: x, Check: x, Default: startOf(bare, job.OperationPlan),
 			Selected: startOf(r.unit, job.OperationPlan), Missing: startOf(lost, job.OperationPlan),
 			Namespace: "acme", Profile: profileOne, Live: 2, Retracted: 1, Deleted: deleted, Unknown: profileTwo,
@@ -607,7 +615,7 @@ func TestUsable(t *testing.T) {
 		t.Errorf("number zero with a live revision: refusal = %+v", got)
 	}
 
-	r.profiles.retract(profileOne)
+	r.profiles.retract(t, profileOne)
 
 	for name, tc := range map[string]struct {
 		ns, id   string

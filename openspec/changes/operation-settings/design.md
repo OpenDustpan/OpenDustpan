@@ -107,10 +107,10 @@ nothing else. No port and no public signature names a type of it, so it is not i
 | Package | Holds | Imports |
 | --- | --- | --- |
 | `pkg/forge` | `BranchState` and `Protection` | None of the packages below |
-| `pkg/job` | `Origin`, `ExecutionSource` and `Execution`, the evidence in the spec, `ExecutionRefusedError`, and the ports `ExecutionResolver` and `RevisionCheck`. `replay` finds the job of a key for each keyed start | `pkg/forge` |
+| `pkg/job` | `Origin`, `ExecutionSource` and `Execution`, the evidence in the spec, `ExecutionRefusedError`, and the ports `executionResolver` and `revisionCheck`. `replay` finds the job of a key for each keyed start | `pkg/forge` |
 | `internal/execution` | `Block`, `Parse`, `ParseNode` and the errors of a block | `pkg/job` |
 | `pkg/unitsettings` | The selector and its checks | `pkg/job` |
-| `internal/unitsettingssvc` | The implementation of `ExecutionResolver` and `RevisionCheck` | The packages above, `pkg/profile`, `pkg/forge` |
+| `internal/unitsettingssvc` | The implementation of `executionResolver` and `revisionCheck` | The packages above, `pkg/profile`, `pkg/forge` |
 
 ```yaml
 execution:
@@ -248,15 +248,19 @@ own and the actor of the call. Each check has a comment that says that it is a l
 
 ### The resolver
 
+The job service uses two private interfaces. The server supplies both from the same
+settings service. Neither is an adapter that an embedder supplies to the server.
+Their conformance suite lives in `internal/execution/executiontest` (ADR 272).
+
 ```go
 // Package job.
 
-// ExecutionResolver gives the execution settings of one start. It opens no profile and
+// executionResolver gives the execution settings of one start. It opens no profile and
 // delivers no credential.
-type ExecutionResolver interface {
+type executionResolver interface {
 	// Resolve returns the settings for a job with the unit and the operation of spec. It
 	// returns an *ExecutionRefusedError when the source cannot be used.
-	Resolve(ctx context.Context, spec *Spec) (ResolvedExecution, error)
+	Resolve(ctx context.Context, spec *Spec) ([]Step, Execution, error)
 }
 
 // Execution is the part of the spec that tells how the steps run. Each value has its own
@@ -337,8 +341,8 @@ stores it. `Steps` holds the resolved steps, as now.
   `pkg/job` cannot import `pkg/profile`:
 
   ```go
-  // RevisionCheck tells if a phase can still use the profile revision of its job.
-  type RevisionCheck interface {
+  // revisionCheck tells if a phase can still use the profile revision of its job.
+  type revisionCheck interface {
   	// Usable returns ErrPlanRevision for a retracted revision and for a deleted or
   	// unknown profile. Any other error means that the store did not answer.
   	Usable(ctx context.Context, ns namespace.Name, profileID string, revision int) error

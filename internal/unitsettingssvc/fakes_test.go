@@ -3,6 +3,7 @@ package unitsettingssvc_test
 import (
 	"context"
 	"sync"
+	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
@@ -217,11 +218,15 @@ func (m *memRevisions) remove(id string) {
 }
 
 // retract retracts the newest revision of id.
-func (m *memRevisions) retract(id string) {
+func (m *memRevisions) retract(t *testing.T, id string) {
+	t.Helper()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	all := m.documents[id]
+	if len(all) == 0 {
+		t.Fatalf("cannot retract profile %s without a revision", id)
+	}
 	all[len(all)-1].Retracted = &profile.Retraction{Replacement: 0, By: "ada", At: time.Unix(1, 0), Reason: "leak"}
 }
 

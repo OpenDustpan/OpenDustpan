@@ -15,17 +15,18 @@ var errSettingsDown = errors.New("settings: connection to 10.0.0.5 refused")
 
 const testProfileID = "prf-0000000000000000000000000000000a"
 
-// fixedExecution is a job.ExecutionResolver with one answer.
+// fixedExecution is a resolver with one answer.
 type fixedExecution struct {
-	answer job.ResolvedExecution
-	err    error
-	calls  int
+	steps    []job.Step
+	evidence job.Execution
+	err      error
+	calls    int
 }
 
-func (f *fixedExecution) Resolve(context.Context, *job.Spec) (job.ResolvedExecution, error) {
+func (f *fixedExecution) Resolve(context.Context, *job.Spec) ([]job.Step, job.Execution, error) {
 	f.calls++
 
-	return f.answer, f.err
+	return f.steps, f.evidence, f.err
 }
 
 func blockSteps() []job.Step {
@@ -45,7 +46,7 @@ func fromProfile(t *testing.T, steps []job.Step) *fixedExecution {
 		t.Fatal(err)
 	}
 
-	return &fixedExecution{answer: job.ResolvedExecution{Steps: steps, Execution: e}, err: nil, calls: 0}
+	return &fixedExecution{steps: steps, evidence: e, err: nil, calls: 0}
 }
 
 // failedExecution is a resolver whose answer is err.
@@ -65,7 +66,7 @@ func refusedExecution() *job.ExecutionRefusedError {
 }
 
 // executionRig is a rig whose service resolves with x.
-func executionRig(t *testing.T, x job.ExecutionResolver) *rig {
+func executionRig(t *testing.T, x *fixedExecution) *rig {
 	t.Helper()
 
 	r := newRig(t)
@@ -137,11 +138,11 @@ func TestStartChecksTheStepsOfTheResolver(t *testing.T) {
 func TestSettingsMissingDeniedAudit(t *testing.T) {
 	t.Parallel()
 
-	for _, reason := range []job.ExecutionReason{
+	for _, reason := range []string{
 		job.ExecutionSourceMissing, job.ExecutionStoredSteps, job.ExecutionInvalid, job.ExecutionLimit,
 		job.ExecutionImageUnsupported,
 	} {
-		t.Run(string(reason), func(t *testing.T) {
+		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
 
 			refused := refusedExecution()
@@ -158,7 +159,7 @@ func TestSettingsMissingDeniedAudit(t *testing.T) {
 				t.Errorf("Start = %v, want a DenialRecordedError", err)
 			}
 
-			checkDenial(t, r, "execution settings from profile: "+string(reason))
+			checkDenial(t, r, "execution settings from profile: "+reason)
 
 			if e := r.store.denials[0]; e.Version != "3" || e.Action != string(job.ActionUnitRunPlan) {
 				t.Errorf("entry = %+v, want the revision and the start action", e)
@@ -256,7 +257,7 @@ func TestSettingsRetryOfAnotherCaller(t *testing.T) {
 	}
 
 	if len(r.store.denials) != 1 || r.store.denials[0].Subject != "carol" ||
-		r.store.denials[0].Reason != "execution settings from profile: "+string(job.ExecutionSourceMissing) {
+		r.store.denials[0].Reason != "execution settings from profile: "+job.ExecutionSourceMissing {
 		t.Errorf("denied entries = %+v, want one of carol with the reason", r.store.denials)
 	}
 }

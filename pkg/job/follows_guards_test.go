@@ -220,7 +220,7 @@ func TestFollowsReplayOutageEachCheck(t *testing.T) {
 	}
 
 	for n := first + 1; n <= last; n++ {
-		if _, _, err := again(n); !errors.Is(err, job.ErrFollowsUnavailable) ||
+		if _, _, err := again(n); err == nil || !errors.Is(err, job.ErrFollowsUnavailable) ||
 			err.Error() != job.ErrFollowsUnavailable.Error() {
 			t.Errorf("call %d of %d: second start = %v", n-first, last-first, err)
 		}

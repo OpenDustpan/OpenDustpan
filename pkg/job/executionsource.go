@@ -13,26 +13,22 @@ import (
 // an *ExecutionRefusedError, which has the reason.
 var ErrExecutionRefused = errors.New("the execution settings are refused")
 
-// ExecutionReason says why the server cannot use the execution settings of a unit. It is
-// the last part of the audit reason and of the error code.
-type ExecutionReason string
-
 // The reasons.
 const (
 	// ExecutionSourceMissing means that the selected source does not exist or has no
 	// execution block.
-	ExecutionSourceMissing ExecutionReason = "source-missing"
+	ExecutionSourceMissing = "source-missing"
 	// ExecutionStoredSteps means that the unit stores custom steps and selects a source.
-	ExecutionStoredSteps ExecutionReason = "stored-steps"
+	ExecutionStoredSteps = "stored-steps"
 	// ExecutionInvalid means that the block of the source is not valid.
-	ExecutionInvalid ExecutionReason = "invalid"
+	ExecutionInvalid = "invalid"
 	// ExecutionLimit means that the block of the source is above the limit.
-	ExecutionLimit ExecutionReason = "limit"
+	ExecutionLimit = "limit"
 	// ExecutionImageUnsupported means that the block names an image, and no runner of this
 	// version starts a container for a phase.
-	ExecutionImageUnsupported ExecutionReason = "image-unsupported"
+	ExecutionImageUnsupported = "image-unsupported"
 	// ExecutionPlanRevision means that the revision that a job fixed cannot be used any more.
-	ExecutionPlanRevision ExecutionReason = "plan-revision"
+	ExecutionPlanRevision = "plan-revision"
 )
 
 // ReasonPlanRevision is the reason of a job that ended because the revision of its
@@ -43,7 +39,7 @@ const ReasonPlanRevision = "the profile revision of the execution settings of th
 // ExecutionRefusedError is the refusal of execution settings. It wraps
 // ErrExecutionRefused.
 type ExecutionRefusedError struct {
-	Reason ExecutionReason
+	Reason string
 	// Source is the source that the unit selects.
 	Source ExecutionSource
 	// Version is the revision that the server read, or empty when it read none.
@@ -59,27 +55,19 @@ func (e *ExecutionRefusedError) Error() string { return e.Detail }
 // Unwrap returns ErrExecutionRefused.
 func (e *ExecutionRefusedError) Unwrap() error { return ErrExecutionRefused }
 
-// ResolvedExecution is the answer of an ExecutionResolver.
-type ResolvedExecution struct {
-	// Steps replace the default steps of the tool. Nil keeps the default steps.
-	Steps []Step
-	// Execution is the evidence: where the steps and the time limits came from.
-	Execution Execution
-}
-
-// ExecutionResolver gives the execution settings of one start. The service calls it for
+// executionResolver gives the execution settings of one start. The service calls it for
 // each start on a runner but a drift check, after it checked the actions of the caller. It
 // opens no profile and delivers no credential.
-type ExecutionResolver interface {
+type executionResolver interface {
 	// Resolve returns the settings for a job with the unit and the operation of spec. It
 	// returns an *ExecutionRefusedError when the source that the unit selects is missing
 	// or cannot be used, and never the default of the tool in its place. Any other error
 	// means that a store did not answer.
-	Resolve(ctx context.Context, spec *Spec) (ResolvedExecution, error)
+	Resolve(ctx context.Context, spec *Spec) ([]Step, Execution, error)
 }
 
-// RevisionCheck tells if a phase can still use the profile revision that its job fixed.
-type RevisionCheck interface {
+// revisionCheck tells if a phase can still use the profile revision that its job fixed.
+type revisionCheck interface {
 	// Usable returns an *ExecutionRefusedError with ExecutionPlanRevision for a retracted
 	// revision, and for a profile or a revision that is deleted or unknown. Any other error
 	// means that the store did not answer.
@@ -94,23 +82,23 @@ func (s *service) resolveExecution(ctx context.Context, spec *Spec) error {
 		return nil
 	}
 
-	got, err := s.execution.Resolve(ctx, spec)
+	steps, evidence, err := s.execution.Resolve(ctx, spec)
 	if err != nil {
 		return fmt.Errorf("execution settings: %w", err)
 	}
 
-	if len(got.Steps) > 0 {
+	if len(steps) > 0 {
 		// Defense in depth: the resolver takes the steps from a checked block. This check stays
 		// so that a new resolver cannot start steps that no rule saw. It relies on neither the
 		// block nor the check of the runner.
-		if err := ValidateSteps(got.Steps); err != nil {
+		if err := ValidateSteps(steps); err != nil {
 			return fmt.Errorf("steps of the execution settings: %w", err)
 		}
 
-		spec.Steps = got.Steps
+		spec.Steps = steps
 	}
 
-	*spec = spec.WithExecution(got.Execution)
+	*spec = spec.WithExecution(evidence)
 
 	return nil
 }
@@ -159,12 +147,12 @@ func (s *service) refuseExecution(
 // AuditReason returns the reason of the audit entry of the refusal: the source and the
 // reason. It holds no text of a document.
 func (e *ExecutionRefusedError) AuditReason() string {
-	return "execution settings from " + string(e.Source) + ": " + string(e.Reason)
+	return "execution settings from " + string(e.Source) + ": " + e.Reason
 }
 
 // checkRevisions returns the refusal of check for the profile revisions that the execution
 // settings of j fixed. A nil check refuses a job that fixed one.
-func checkRevisions(ctx context.Context, check RevisionCheck, j *Job) error {
+func checkRevisions(ctx context.Context, check revisionCheck, j *Job) error {
 	x := j.Spec.Execution()
 
 	for _, o := range []Origin{x.StepsOrigin(), x.TimeoutsOrigin()} {

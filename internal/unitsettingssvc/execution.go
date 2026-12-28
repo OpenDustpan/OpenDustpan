@@ -33,16 +33,11 @@ type SettingsReader interface {
 }
 
 // Execution gives the execution settings of the jobs of a unit. It implements
-// job.ExecutionResolver and job.RevisionCheck.
+// the job execution resolver and the job revision check.
 type Execution struct {
 	settings  SettingsReader
 	revisions Revisions
 }
-
-var (
-	_ job.ExecutionResolver = (*Execution)(nil)
-	_ job.RevisionCheck     = (*Execution)(nil)
-)
 
 // NewExecution returns the resolver over the settings of the units and the revisions of
 // the profiles. Nil revisions means that the server keeps no profiles, so a unit that
@@ -108,17 +103,17 @@ func (x *Execution) Read(ctx context.Context, unit identity.Object) (Source, err
 	return x.readProfile(ctx, unit.Namespace(), out)
 }
 
-// Resolve implements job.ExecutionResolver.
-func (x *Execution) Resolve(ctx context.Context, spec *job.Spec) (job.ResolvedExecution, error) {
-	none := job.ResolvedExecution{Steps: nil, Execution: job.Execution{}}
+// Resolve implements the job execution resolver.
+func (x *Execution) Resolve(ctx context.Context, spec *job.Spec) ([]job.Step, job.Execution, error) {
+	var none job.Execution
 
 	src, err := x.Read(ctx, spec.Unit)
 	if err != nil {
-		return none, err
+		return nil, none, err
 	}
 
 	if src.Source == job.SourceDefault {
-		return none, nil
+		return nil, none, nil
 	}
 
 	origin := job.ProfileOrigin(src.Profile, src.Revision, src.Digest)
@@ -131,7 +126,7 @@ func (x *Execution) Resolve(ctx context.Context, spec *job.Spec) (job.ResolvedEx
 
 	timeouts, err := timeoutsOf(&src.Block, spec.Operation)
 	if err != nil {
-		return none, err
+		return nil, none, err
 	}
 
 	if len(timeouts) > 0 {
@@ -140,10 +135,10 @@ func (x *Execution) Resolve(ctx context.Context, spec *job.Spec) (job.ResolvedEx
 
 	e, err := job.NewExecution(stepsOrigin, timeouts, timeoutsOrigin)
 	if err != nil {
-		return none, fmt.Errorf("evidence of the execution settings: %w", err)
+		return nil, none, fmt.Errorf("evidence of the execution settings: %w", err)
 	}
 
-	return job.ResolvedExecution{Steps: steps, Execution: e}, nil
+	return steps, e, nil
 }
 
 // timeoutsOf returns the time limits of b for the phases of op.
@@ -164,7 +159,7 @@ func timeoutsOf(b *execution.Block, op job.Operation) (map[job.PhaseKind]time.Du
 	return out, nil
 }
 
-// Usable implements job.RevisionCheck.
+// Usable implements the job revision check.
 func (x *Execution) Usable(ctx context.Context, ns namespace.Name, profileID string, revision int) error {
 	gone := &job.ExecutionRefusedError{
 		Reason: job.ExecutionPlanRevision, Source: job.SourceProfile, Version: strconv.Itoa(revision),
@@ -266,7 +261,7 @@ func readBlock(out Source, text []byte) (Source, error) {
 }
 
 // refuse returns the refusal of source at revision, which is zero when the server read none.
-func refuse(source job.ExecutionSource, revision int, reason job.ExecutionReason, detail string) error {
+func refuse(source job.ExecutionSource, revision int, reason, detail string) error {
 	version := ""
 	if revision > 0 {
 		version = strconv.Itoa(revision)

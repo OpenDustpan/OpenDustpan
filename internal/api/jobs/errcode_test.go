@@ -107,7 +107,7 @@ func TestEveryErrorAnswerHasACode(t *testing.T) {
 	}
 }
 
-func refusedExecution(reason job.ExecutionReason) error {
+func refusedExecution(reason string) error {
 	return &job.ExecutionRefusedError{
 		Reason: reason, Source: job.SourceProfile, Version: "", Detail: "the execution settings are refused",
 	}
