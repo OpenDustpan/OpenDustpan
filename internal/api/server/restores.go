@@ -170,6 +170,9 @@ type getRestoreResponse struct {
 	// Jobs is set when the restore ended a job of the backup or keeps a
 	// workspace locked.
 	Jobs *restoredJobsJSON `json:"jobs,omitempty"`
+	// LeftOutJobs is set when the restored backup left out the body of ended
+	// jobs, because the server of the backup could not read it.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs,omitempty"`
 	// Runners is set when the restore changed a runner or a join token of the
 	// backup, or brought back active ones into an empty installation.
 	Runners *restoredRunnersJSON `json:"runners,omitempty"`
@@ -476,11 +479,36 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 		return
 	}
 
-	cleanup, err := cleanupOf(record)
+	doc, err := restoreAnswerOf(record)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
+	}
+
+	if record.State != backup.RestoreSucceeded {
+		h.writeJSON(ctx, w, http.StatusOK, doc)
+
+		return
+	}
+
+	manifest, err := h.restores.ReadManifest(ctx, record.BackupID)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	doc.Manifest = &manifest
+
+	h.writeJSON(ctx, w, http.StatusOK, doc)
+}
+
+// restoreAnswerOf renders one restore row with no manifest.
+func restoreAnswerOf(record backup.RestoreRecord) (getRestoreResponse, error) {
+	cleanup, err := cleanupOf(record)
+	if err != nil {
+		return getRestoreResponse{}, err
 	}
 
 	doc := getRestoreResponse{
@@ -500,6 +528,7 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 		PreBackupFound:   preBackupFoundOf(record),
 		NotHeld:          notHeldOf(record),
 		Jobs:             restoredJobsOf(record),
+		LeftOutJobs:      leftOutJobsOf(record),
 		Runners:          restoredRunnersOf(record),
 		MissingBlobLimit: missingBlobLimit(),
 		Cleanup:          cleanup,
@@ -513,22 +542,7 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 		doc.EndedAt = formatBackupTime(record.EndedAt)
 	}
 
-	if record.State != backup.RestoreSucceeded {
-		h.writeJSON(ctx, w, http.StatusOK, doc)
-
-		return
-	}
-
-	manifest, err := h.restores.ReadManifest(ctx, record.BackupID)
-	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	doc.Manifest = &manifest
-
-	h.writeJSON(ctx, w, http.StatusOK, doc)
+	return doc, nil
 }
 
 // summarizeRestore renders one restore row for the list.
@@ -664,6 +678,16 @@ func restoredJobsOf(record backup.RestoreRecord) *restoredJobsJSON {
 	out := restoredJobsJSON(*record.DevReport.Jobs)
 
 	return &out
+}
+
+// leftOutJobsOf returns the ended jobs whose body the restored backup of record
+// left out, or nil when it left out none.
+func leftOutJobsOf(record backup.RestoreRecord) *backup.LeftOutJobs {
+	if record.DevReport == nil || record.DevReport.LeftOutJobs == nil {
+		return nil
+	}
+
+	return record.DevReport.LeftOutJobs.Pointer()
 }
 
 // restoredRunnersOf renders what the restore of record did with the runners and

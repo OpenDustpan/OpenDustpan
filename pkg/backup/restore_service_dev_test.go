@@ -42,6 +42,7 @@ func setManifestKind(t *testing.T, setup *restoreServiceSetup, kind installation
 // the classes of a typical dev backup.
 func dirtyReport() backup.DevStripReport {
 	return backup.DevStripReport{
+		LeftOutJobs: nil,
 		Principals: []backup.DevRemoval{{
 			Subject: "dev:admin", SubjectCut: false,
 			Counts: map[backup.DevRemovalClass]int64{backup.RemovedGrants: 1, backup.RemovedSessions: 2},
@@ -536,6 +537,7 @@ func auditObjects(entries []audit.Entry) string {
 // characters.
 func boundedRemovalReport() backup.DevStripReport {
 	report := backup.DevStripReport{
+		LeftOutJobs:     nil,
 		Principals:      nil,
 		OtherPrincipals: 150,
 		OtherCounts:     map[backup.DevRemovalClass]int64{backup.RemovedSessions: 300},

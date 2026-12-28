@@ -266,7 +266,12 @@ func TestARefusalOfALateReportIsWarn(t *testing.T) {
 				return l.do(l.post(stepPath(protocol.PathSessionStepEnd, "init"), lateStepEnd()))
 			})
 			checkLevel(t, s.logs, "finish", "WARN", func() (int, []byte) {
-				return l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}))
+				return l.do(
+					l.post(
+						protocol.PathSessionFinish,
+						protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
+					),
+				)
 			})
 		})
 	}

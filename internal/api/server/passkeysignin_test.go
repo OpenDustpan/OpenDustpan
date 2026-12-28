@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,11 +16,12 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/webauthntest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
-	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -49,6 +48,11 @@ type passkeySignInEnv struct {
 	// remote is the peer address of the next requests. Empty keeps the
 	// address of the test request.
 	remote string
+	// ring is the session key ring of the handler.
+	ring *sessionkeysvc.Ring
+	// cookie is the challenge cookie of the last begin, which the browser sends
+	// with the next finish. Nil sends none.
+	cookie *http.Cookie
 }
 
 // newPasskeyLimiter returns a budget that refuses nothing and counts.
@@ -61,9 +65,18 @@ func newPasskeyLimiter() *fakeLimiter {
 func newPasskeySignInEnv(t *testing.T) *passkeySignInEnv {
 	t.Helper()
 
+	return newPasskeySignInEnvWith(t, func(*apiserver.SignIn, *sqlite.Store) {})
+}
+
+// newPasskeySignInEnvWith is newPasskeySignInEnv with the change tweak of the
+// sign-in.
+func newPasskeySignInEnvWith(t *testing.T, tweak func(in *apiserver.SignIn, st *sqlite.Store)) *passkeySignInEnv {
+	t.Helper()
+
 	e := new(passkeySignInEnv)
 	e.begins, e.failures = newPasskeyLimiter(), newPasskeyLimiter()
 	e.auth = webauthntest.New(relyingID, relyingOrigin)
+	e.ring = testRing()
 
 	e.f = newAccessFixtureSignIn(t, func(st *sqlite.Store) auditStore { return st }, nil,
 		func(in *apiserver.SignIn, st *sqlite.Store) {
@@ -71,6 +84,8 @@ func newPasskeySignInEnv(t *testing.T) *passkeySignInEnv {
 			e.svc.WatchBreakGlass(st, st)
 			in.Passkeys, in.PasskeySignIn = e.svc, e.svc
 			in.PasskeyBeginLimiter, in.PasskeyLimiter = e.begins, e.failures
+			in.Sealer, in.ChallengeSealer = e.ring.Sealer(), e.ring.StateSealer()
+			tweak(in, st)
 		},
 	)
 
@@ -159,6 +174,10 @@ func (e *passkeySignInEnv) post(t *testing.T, target, body string, header http.H
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader(body))
 	if target == signInFinishTarget {
 		req.Header.Set("Content-Type", "application/json")
+
+		if e.cookie != nil {
+			req.AddCookie(e.cookie)
+		}
 	}
 
 	maps.Copy(req.Header, header)
@@ -173,7 +192,7 @@ func (e *passkeySignInEnv) post(t *testing.T, target, body string, header http.H
 	return rec
 }
 
-// begin starts a sign-in ceremony and returns its challenge.
+// begin starts a sign-in ceremony, keeps its cookie and returns its challenge.
 func (e *passkeySignInEnv) begin(t *testing.T) []byte {
 	t.Helper()
 
@@ -185,6 +204,8 @@ func (e *passkeySignInEnv) begin(t *testing.T) []byte {
 	if strings.Contains(rec.Body.String(), "allowCredentials\":[{") {
 		t.Fatalf("begin: the options name a credential: %s", rec.Body)
 	}
+
+	e.cookie = challengeCookieOf(t, rec)
 
 	var doc struct {
 		PublicKey json.RawMessage `json:"publicKey"`
@@ -200,6 +221,26 @@ func (e *passkeySignInEnv) begin(t *testing.T) []byte {
 	}
 
 	return challenge
+}
+
+// challengeCookieOf returns the challenge cookie that rec sets, and fails the
+// test unless it sets exactly one.
+func challengeCookieOf(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+
+	var found []*http.Cookie
+
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == signinchallenge.Cookie {
+			found = append(found, c)
+		}
+	}
+
+	if len(found) != 1 {
+		t.Fatalf("challenge cookies of the answer = %d, want 1: %v", len(found), rec.Result().Header)
+	}
+
+	return found[0]
 }
 
 // finishBody returns the body of the end of a sign-in with the response and
@@ -541,8 +582,8 @@ func TestPasskeySignInHeaderOriginIsNotTrusted(t *testing.T) {
 	signedIn(t, "sign-in with a Referer of another origin", rec)
 }
 
-// TestPasskeySignInReplay checks that a response works once: the challenge is
-// gone after the first use, and the replay fails and counts.
+// TestPasskeySignInReplay checks that a response works once: a copy of the
+// cookie and of the response fails and counts after the first use.
 func TestPasskeySignInReplay(t *testing.T) {
 	t.Parallel()
 
@@ -632,6 +673,7 @@ func TestPasskeySignInBodies(t *testing.T) {
 			t.Parallel()
 
 			e := newPasskeySignInEnv(t)
+			e.begin(t)
 			before := len(serverEntries(t, e.f.store))
 
 			rec := e.post(t, signInFinishTarget, tc.body, nil)
@@ -661,7 +703,7 @@ func TestPasskeySignInLimits(t *testing.T) {
 	e.begin(t)
 
 	if e.begins.count() != 2 {
-		t.Fatalf("begins counted = %d, want 2: each begin writes a challenge row", e.begins.count())
+		t.Fatalf("begins counted = %d, want 2: each begin spends one unit", e.begins.count())
 	}
 
 	e.begins.refuse = true
@@ -669,7 +711,7 @@ func TestPasskeySignInLimits(t *testing.T) {
 	want(t, "begin over the budget", e.post(t, signInBeginTarget, "", nil), http.StatusTooManyRequests, "")
 
 	if e.begins.count() != 2 {
-		t.Errorf("begins counted = %d, want 2: a refused begin stores no challenge", e.begins.count())
+		t.Errorf("begins counted = %d, want 2: a refused begin spends nothing", e.begins.count())
 	}
 
 	e.begins.refuse, e.failures.refuse = false, true
@@ -685,87 +727,6 @@ func TestPasskeySignInLimits(t *testing.T) {
 	rec := e.post(t, signInFinishTarget, signInFinishBody(t, response, ""), nil)
 	want(t, "finish from a source with too many failures", rec, http.StatusTooManyRequests, "")
 	noSession(t, "finish from a source with too many failures", rec)
-}
-
-// TestPasskeySignInChallengeCap fills the installation with the most open
-// sign-in challenges, as many sources would. A begin over the cap answers 503
-// and stores no row: after one open challenge ends, exactly one begin works.
-func TestPasskeySignInChallengeCap(t *testing.T) {
-	t.Parallel()
-
-	e := new(passkeySignInEnv)
-	capped := new(cappedChallenges)
-
-	e.begins, e.failures = newPasskeyLimiter(), newPasskeyLimiter()
-	e.f = newAccessFixtureSignIn(t, func(st *sqlite.Store) auditStore { return st }, nil,
-		func(in *apiserver.SignIn, st *sqlite.Store) {
-			capped.PasskeyStore = st
-
-			rp, err := gowebauthn.New(relyingOrigin)
-			if err != nil {
-				t.Fatalf("relying party: %v", err)
-			}
-
-			svc, err := mfasvc.New(mfasvc.Config{
-				Store: capped, RP: rp, Audit: st, Now: nil, Log: slog.New(slog.DiscardHandler),
-				Authorizer: nil, Reach: nil, FreshWindow: nil,
-			})
-			if err != nil {
-				t.Fatalf("passkey service: %v", err)
-			}
-
-			in.Passkeys, in.PasskeySignIn = svc, svc
-			in.PasskeyBeginLimiter, in.PasskeyLimiter = e.begins, e.failures
-		},
-	)
-
-	capped.open.Store(mfa.MaxOpenSignInChallenges)
-
-	before := len(serverEntries(t, e.f.store))
-	over := e.post(t, signInBeginTarget, "", nil)
-	want(t, "begin over the cap", over, http.StatusServiceUnavailable, errcode.MFAUnavailable)
-
-	if len(serverEntries(t, e.f.store)) <= before {
-		t.Error("the refused begin wrote no audit entry")
-	}
-
-	if capped.stored.Load() != 0 {
-		t.Errorf("the refused begin stored %d rows, want 0", capped.stored.Load())
-	}
-
-	capped.open.Store(mfa.MaxOpenSignInChallenges - 1)
-
-	want(t, "begin under the cap", e.post(t, signInBeginTarget, "", nil), http.StatusOK, "")
-
-	if capped.stored.Load() != 1 {
-		t.Errorf("the begin under the cap stored %d rows, want 1", capped.stored.Load())
-	}
-}
-
-// cappedChallenges is a passkey store whose count of open sign-in challenges
-// a test sets. It applies the cap as the stores do: a sign-in challenge at the
-// cap stores no row and returns mfa.ErrChallengeLimit. The stores run the same
-// rule in the transaction of the write, and the conformance suite checks it
-// against each of them with the real count.
-type cappedChallenges struct {
-	mfa.PasskeyStore
-
-	open   atomic.Int64
-	stored atomic.Int64
-}
-
-func (c *cappedChallenges) CreateChallenge(ctx context.Context, ch mfa.Challenge, d mfa.Digest) error {
-	if ch.Kind == mfa.CeremonySignIn && c.open.Load() >= mfa.MaxOpenSignInChallenges {
-		return mfa.ErrChallengeLimit
-	}
-
-	c.stored.Add(1)
-
-	if err := c.PasskeyStore.CreateChallenge(ctx, ch, d); err != nil {
-		return fmt.Errorf("create the challenge: %w", err)
-	}
-
-	return nil
 }
 
 // badSignature alters the signature of a response.
@@ -1113,18 +1074,21 @@ func TestPasskeySignInLocalUserRaisesNoAlert(t *testing.T) {
 	}
 }
 
-// TestPasskeySignInNeedsTheBudgets checks that a handler with no budget
-// mounts no passkey sign-in route.
-func TestPasskeySignInNeedsTheBudgets(t *testing.T) {
+// TestPasskeySignInNeedsEachPart checks that a handler with no budget, no
+// service or no sealer of the challenge cookie mounts no passkey sign-in route.
+func TestPasskeySignInNeedsEachPart(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
 		name  string
 		tweak func(in *apiserver.SignIn)
+		want  int
 	}{
-		{"no begin budget", func(in *apiserver.SignIn) { in.PasskeyBeginLimiter = nil }},
-		{"no failure budget", func(in *apiserver.SignIn) { in.PasskeyLimiter = nil }},
-		{"no passkey sign-in service", func(in *apiserver.SignIn) { in.PasskeySignIn = nil }},
+		{"every part", func(*apiserver.SignIn) {}, http.StatusOK},
+		{"no begin budget", func(in *apiserver.SignIn) { in.PasskeyBeginLimiter = nil }, http.StatusNotFound},
+		{"no failure budget", func(in *apiserver.SignIn) { in.PasskeyLimiter = nil }, http.StatusNotFound},
+		{"no passkey sign-in service", func(in *apiserver.SignIn) { in.PasskeySignIn = nil }, http.StatusNotFound},
+		{"no sealer of the challenge", func(in *apiserver.SignIn) { in.ChallengeSealer = nil }, http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1134,6 +1098,7 @@ func TestPasskeySignInNeedsTheBudgets(t *testing.T) {
 					svc := newRoutePasskeys(t, st)
 					in.Passkeys, in.PasskeySignIn = svc, svc
 					in.PasskeyBeginLimiter, in.PasskeyLimiter = newPasskeyLimiter(), newPasskeyLimiter()
+					in.ChallengeSealer = testRing().StateSealer()
 					tc.tweak(in)
 				},
 			)
@@ -1142,8 +1107,8 @@ func TestPasskeySignInNeedsTheBudgets(t *testing.T) {
 			rec := httptest.NewRecorder()
 			f.handler.ServeHTTP(rec, req)
 
-			if rec.Code == http.StatusOK {
-				t.Errorf("begin answered 200 with %s", tc.name)
+			if rec.Code != tc.want {
+				t.Errorf("begin with %s = %d, want %d", tc.name, rec.Code, tc.want)
 			}
 		})
 	}

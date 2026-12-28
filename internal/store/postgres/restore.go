@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -584,14 +585,15 @@ func deriveClaimTouches(ctx context.Context, tx pgx.Tx, live string) error {
 // and one for the stacks, through the one writer of unit_state.
 func deriveUnitState(ctx context.Context, tx pgx.Tx, live string, logger *slog.Logger) error {
 	return publishUnitState(ctx, db.New(tx), unitStateWrite{
-		kind: unitStateWriteRestore, nsName: "", unitID: "", version: "", final: false,
+		locked: auditlock.Tx{}, kind: unitStateWriteRestore, nsName: "", unitID: "", version: "", final: false,
 		origin: identity.StateOrigin{Job: "", Commit: ""}, atMs: 0, exec: tx, schema: live, logger: logger,
 	})
 }
 
 // fenceRestored increments the failover version of every namespace of the
-// restored schema live, releases the workspace locks, expires the lease of
-// every running update and resets the audit sink cursors and leases, in tx. It
+// restored schema live, releases the workspace locks, ends the upload
+// capability of every configuration version, expires the lease of every running
+// update and resets the audit sink cursors and leases, in tx. It
 // sets kept.ExpiredUpdateLeases to the count of the expired leases. The
 // control tables stay across the swap, so the running restore row of this
 // installation stays readable during the swap and no restored running row
@@ -621,6 +623,16 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 
 	if _, err := statementOf(clearInventory).exec(ctx, tx, inventoryToolOpenTofu); err != nil {
 		return fmt.Errorf("clear workspace inventory locks after restore: %w", err)
+	}
+
+	// A configuration version that waits in the backup can have taken a content
+	// after the backup. With its old end, the capability would take a second
+	// content.
+	endUploads := "UPDATE " + pgIdent(live) + ".configuration_versions " +
+		"SET upload_expires_at_ms = 0 WHERE upload_expires_at_ms <> 0"
+
+	if _, err := statementOf(endUploads).exec(ctx, tx); err != nil {
+		return fmt.Errorf("end configuration uploads after restore: %w", err)
 	}
 
 	// The backup holds the lease columns of an update that ran when the backup
@@ -1103,6 +1115,9 @@ var controlSchemaTables = []string{
 	backup.TableInstallation,
 	backup.TableMaintenanceRevocations,
 	backup.TableInstanceVersions,
+	backup.TableAuditSigningKeys,
+	backup.TableBootstrapTokens,
+	backup.TableBootstrapTokenHashing,
 	backup.TableStoreChecks,
 }
 

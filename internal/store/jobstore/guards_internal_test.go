@@ -1,7 +1,6 @@
 package jobstore
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -12,13 +11,19 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
-// reserveNewKey is a key function that the reserve check needs to see as set.
-func reserveNewKey(context.Context, secret.ItemKeyTx, secret.ItemRef, namespace.Fence) (secret.ItemKey, error) {
-	var key secret.ItemKey
+// reserveKey returns the prepared item key of the log version id in acme.
+func reserveKey(t *testing.T, id string) secret.PreparedItemKey {
+	t.Helper()
 
-	return key, nil
+	ref, err := job.LogItem(history.Unit{Namespace: "acme", Tool: "opentofu", ID: "unt-1"}, id).KeyRef()
+	if err != nil {
+		t.Fatalf("key ref: %v", err)
+	}
+
+	return secrettest.PreparedKey(t, ref)
 }
 
 // fenceOf returns a fence for the namespace ns.
@@ -30,12 +35,35 @@ func fenceOf(ns namespace.Name) namespace.Fence {
 }
 
 // validReserve returns a request that checkLogVersionReserve accepts.
-func validReserve() job.LogVersionReserve {
+func validReserve(t *testing.T) job.LogVersionReserve {
+	t.Helper()
+
 	var p job.LogVersionReserve
 	p.Namespace, p.Fence = "acme", fenceOf("acme")
-	p.Job, p.From, p.ID, p.NewKey = "job-1", "jlv-old", "jlv-new", reserveNewKey
+	p.Job, p.From, p.ID, p.Key = "job-1", "jlv-old", "jlv-new", reserveKey(t, "jlv-new")
 
 	return p
+}
+
+// TestCountWaitCountsOnlyARelease sends a delay on each end directly to the count.
+func TestCountWaitCountsOnlyARelease(t *testing.T) {
+	t.Parallel()
+
+	for ev, want := range map[job.Event]int{job.EventRelease: 1, job.EventPhaseFailed: 0, job.EventDelivered: 0} {
+		var (
+			next job.Job
+			c    job.Change
+			end  job.OperationEnd
+		)
+
+		next.Phases = make([]job.Phase, 1)
+		end.Delay, c.Event, c.End = time.Second, ev, &end
+		countWait(&next, &c)
+
+		if got := next.Phases[0].Waits; got != want {
+			t.Errorf("%s with a delay counts %d waits, want %d", ev, got, want)
+		}
+	}
 }
 
 // TestCheckTargetNameRefusesHostileNames sends each hostile name directly to the
@@ -187,14 +215,19 @@ func TestCheckLogVersionReserveRefusesHostileRequests(t *testing.T) {
 		{"no version to replace", func(p *job.LogVersionReserve) { p.From = "" }, job.ErrInvalid},
 		{"ID without the prefix", func(p *job.LogVersionReserve) { p.ID = "x-new" }, job.ErrInvalid},
 		{"ID of the replaced version", func(p *job.LogVersionReserve) { p.ID = p.From }, job.ErrInvalid},
-		{"no key function", func(p *job.LogVersionReserve) { p.NewKey = nil }, job.ErrInvalid},
+		{"no key", func(p *job.LogVersionReserve) { p.Key = secret.PreparedItemKey{} }, job.ErrInvalid},
+		{
+			"the key of another version",
+			func(p *job.LogVersionReserve) { p.Key = reserveKey(t, "jlv-other") },
+			secret.ErrInvalidItemRef,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			p := validReserve()
+			p := validReserve(t)
 			tt.change(&p)
 
 			err := checkLogVersionReserve(&p)

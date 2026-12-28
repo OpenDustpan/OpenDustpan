@@ -615,7 +615,34 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		h.writeUploadLocked(ctx, w, id, cause)
 		return
 	}
+	if held, ok := errors.AsType[*workspace.WholeUnitHeldError](cause); ok && held != nil {
+		h.writeUploadHeld(ctx, w, id, held)
+		return
+	}
 	h.writeError(ctx, w, cause)
+}
+
+// uploadHeldText is the detail of an upload that the claim of another job stopped.
+// It is a fixed text: who sends an upload shows only the URL of the version, and
+// the URL gives no permission to read the claims of the workspace.
+const uploadHeldText = "Another job holds the workspace, and the server did not keep the state. " +
+	"Wait for the other apply to finish. A person with unit:read and job:read sees the claim in " +
+	"GET /runner/v1/workspaces/{id}/claims"
+
+// writeUploadHeld answers 423 for an upload that the claim of another job stopped.
+// The answer never holds the claim, its job or its case. The log line names them
+// for the operator.
+func (h *Handler) writeUploadHeld(
+	ctx context.Context, w http.ResponseWriter, id workspace.StateVersionID, held *workspace.WholeUnitHeldError,
+) {
+	h.logger.InfoContext(ctx, "a claim of another job stopped a state upload",
+		slog.String("version", id.String()), slog.String("claim", held.Claim),
+		slog.String("job", held.Job), slog.String("case", string(held.Case)))
+
+	h.writeClassError(ctx, w, errorClass{
+		status: http.StatusLocked, title: "locked", detail: uploadHeldText,
+		code: errcode.StateVersionWholeUnitLocked, args: nil,
+	})
 }
 
 // uploadLockedText is the detail of an upload that a manual lock stopped. It is

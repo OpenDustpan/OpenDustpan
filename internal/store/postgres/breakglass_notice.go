@@ -34,7 +34,7 @@ func (s *Store) DisableBreakGlassWithNotice(
 		return err
 	}
 	rev := revocation{kind: maintenance.RevokedPrincipal, target: id, endReason: ""}
-	return s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
+	return s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 		if err := checkDisableActor(ctx, q, e, n); err != nil {
 			return err
 		}
@@ -53,7 +53,7 @@ func (s *Store) DisableBreakGlassWithNotice(
 }
 
 func checkDisableActor(ctx context.Context, q *db.Queries, e audit.Entry, n notify.Notification) error {
-	row, err := q.GetPrincipalBySubject(ctx, e.Subject)
+	row, err := principalRowBySubject(ctx, q, e.Subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return notifystore.CheckActor(e, n, nil)
 	}
@@ -85,7 +85,7 @@ func checkExpiryOwner(ctx context.Context, q *db.Queries, id, object string) err
 	if err != nil {
 		return fmt.Errorf("%w: read expiry: %w", principal.ErrBreakGlassNoticeFailed, err)
 	}
-	owner, err := q.GetPrincipalBySubject(ctx, rec.Subject)
+	owner, err := principalRowBySubject(ctx, q, rec.Subject)
 	if err != nil {
 		return fmt.Errorf("%w: read expiry owner: %w", principal.ErrBreakGlassNoticeFailed, err)
 	}

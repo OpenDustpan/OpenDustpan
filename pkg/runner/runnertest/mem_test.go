@@ -264,7 +264,7 @@ func (m *mem) AuditEntries(_ context.Context, ns namespace.Name) ([]audit.Entry,
 // PoolStore.
 
 func (m *mem) CreatePool(
-	_ context.Context,
+	ctx context.Context,
 	p runner.Pool,
 	fence namespace.Fence,
 	e []audit.Entry,
@@ -304,6 +304,11 @@ func (m *mem) CreatePool(
 	}
 
 	p.ID = nextID(m, runner.PoolIDPrefix)
+
+	if err := finish(ctx, m, p); err != nil {
+		return runner.Pool{}, err
+	}
+
 	m.pools[p.ID] = p
 	appendAudit(m, fence, e)
 
@@ -311,7 +316,7 @@ func (m *mem) CreatePool(
 }
 
 func (m *mem) UpdatePool(
-	_ context.Context,
+	ctx context.Context,
 	p runner.Pool,
 	fence namespace.Fence,
 	e []audit.Entry,
@@ -332,13 +337,17 @@ func (m *mem) UpdatePool(
 		return runner.Pool{}, err
 	}
 
+	if err := finish(ctx, m, p); err != nil {
+		return runner.Pool{}, err
+	}
+
 	m.pools[p.ID] = p
 	appendAudit(m, fence, e)
 
 	return p, nil
 }
 
-func (m *mem) DeletePool(_ context.Context, id string, fence namespace.Fence, e []audit.Entry) error {
+func (m *mem) DeletePool(ctx context.Context, id string, fence namespace.Fence, e []audit.Entry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -353,6 +362,10 @@ func (m *mem) DeletePool(_ context.Context, id string, fence namespace.Fence, e 
 
 	if m.inUse[id] {
 		return runner.ErrPoolInUse
+	}
+
+	if err := finish(ctx, m, nil); err != nil {
+		return err
 	}
 
 	delete(m.pools, id)
@@ -405,7 +418,7 @@ func (m *mem) Pools(_ context.Context, ns namespace.Name) ([]runner.Pool, error)
 }
 
 func (m *mem) CreateJoinToken(
-	_ context.Context, t runner.JoinToken, fence namespace.Fence, e []audit.Entry,
+	ctx context.Context, t runner.JoinToken, fence namespace.Fence, e []audit.Entry,
 ) (runner.JoinToken, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -436,13 +449,18 @@ func (m *mem) CreateJoinToken(
 	}
 
 	t.ID = nextID(m, runner.JoinTokenIDPrefix)
+
+	if err := finish(ctx, m, t); err != nil {
+		return runner.JoinToken{}, err
+	}
+
 	m.tokens[t.ID] = t
 	appendAudit(m, fence, e)
 
 	return t, nil
 }
 
-func (m *mem) RevokeJoinToken(_ context.Context, id string, fence namespace.Fence, e []audit.Entry) error {
+func (m *mem) RevokeJoinToken(ctx context.Context, id string, fence namespace.Fence, e []audit.Entry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -460,11 +478,12 @@ func (m *mem) RevokeJoinToken(_ context.Context, id string, fence namespace.Fenc
 		return runner.ErrNotFound
 	}
 
-	switch {
-	case !t.UsedAt.IsZero():
+	if !t.UsedAt.IsZero() {
 		return runner.ErrTokenUsed
-	case !t.RevokedAt.IsZero():
-		return nil
+	}
+
+	if err := finish(ctx, m, nil); err != nil || !t.RevokedAt.IsZero() {
+		return err
 	}
 
 	t.RevokedAt = t.CreatedAt
@@ -697,13 +716,13 @@ func (m *mem) RotateKey(
 
 // finish stores the answer of the request in ctx, when it carries one. It runs
 // before the write is applied, so an error leaves the write undone.
-func finish(ctx context.Context, m *mem) error {
+func finish(ctx context.Context, m *mem, result any) error {
 	c, ok := idempotency.CompletionFrom(ctx)
 	if !ok {
 		return nil
 	}
 
-	err := c.Finish(nil, func(token string, a idempotency.Answer) error {
+	err := c.Finish(result, func(token string, a idempotency.Answer) error {
 		return m.records.Complete(ctx, c.Ref, token, a)
 	})
 	if err != nil {
@@ -730,7 +749,7 @@ func (m *mem) SetDraining(ctx context.Context, id string, draining bool, fence n
 		return runner.ErrRetired
 	}
 
-	if err := finish(ctx, m); err != nil {
+	if err := finish(ctx, m, nil); err != nil {
 		return err
 	}
 
@@ -756,7 +775,7 @@ func (m *mem) Retire(ctx context.Context, id string, now time.Time, fence namesp
 		return runner.ErrNotFound
 	}
 
-	if err := finish(ctx, m); err != nil || !r.RetiredAt.IsZero() {
+	if err := finish(ctx, m, nil); err != nil || !r.RetiredAt.IsZero() {
 		return err
 	}
 

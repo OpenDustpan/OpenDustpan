@@ -359,10 +359,11 @@ func (w Workspace) RepeatsRelease(now time.Time, q ReleaseRepeat) bool {
 // backend chose the ID, so a match is the same request. A repeat changes nothing.
 //
 // A job does not repeat the lock of the person who started it, or of another job of that
-// person: it cannot write under that lock. Nobody repeats the lock of a restore.
+// person: it cannot write under that lock. A lock bound to an access token
+// was not taken through the HTTP backend, so it cannot be a repeat. Nobody repeats the lock of a restore.
 func (w Workspace) RepeatsLock(holder, jobID, lockID string) bool {
-	return w.Lock.Locked() && !w.Lock.SetByRestore() && lockID != "" && w.Lock.ID == lockID &&
-		w.Lock.Holder == holder && w.Lock.JobID == jobID
+	return w.Lock.Locked() && !w.Lock.SetByRestore() && lockID != "" && w.Lock.ID == lockID && w.Lock.Holder == holder &&
+		w.Lock.JobID == jobID && w.Lock.TokenID == ""
 }
 
 // lock takes the lock for holder under a new lock ID.

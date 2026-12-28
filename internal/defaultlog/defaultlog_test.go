@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -123,6 +126,59 @@ func TestWriterNamesTheCaller(t *testing.T) {
 			want := write(t, l)
 			checkRecord(t, out.String(), want)
 		})
+	}
+}
+
+// TestWriterTellsTheCausesOfAServerApart causes two lines of net/http that go
+// through the same log helper, and checks that their records name different lines.
+//
+// Guard under test: isLogHelper.
+func TestWriterTellsTheCausesOfAServerApart(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+
+		if r.URL.Path == "/panic" {
+			panic(peerBytes)
+		}
+
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.Config.ErrorLog = log.New(defaultlog.NewWriter(slog.New(slog.NewTextHandler(&out, nil)), time.Now), "", 0)
+	srv.Start()
+
+	for _, path := range []string{"/twice", "/panic"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// The panic ends the connection, so an error is a correct result.
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			continue
+		}
+
+		if err = resp.Body.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+
+	// Close waits for the handlers, so the log is complete.
+	srv.Close()
+
+	// The client sends a request again when a connection that it used before ends,
+	// so a cause can have two records.
+	lines := map[string]bool{}
+	for _, m := range regexp.MustCompile(`library_line=(server\.go:\d+) `).FindAllStringSubmatch(out.String(), -1) {
+		lines[m[1]] = true
+	}
+
+	if len(lines) != 2 || strings.Contains(out.String(), peerBytes) {
+		t.Errorf("the records are %q, want two different lines of server.go and no text", out.String())
 	}
 }
 

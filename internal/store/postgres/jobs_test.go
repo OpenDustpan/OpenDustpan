@@ -29,12 +29,14 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // jobDomain makes the rows that the job stores need, on the real
@@ -227,7 +229,7 @@ func (d *jobDomain) RemoveUnit(ctx context.Context, fence namespace.Fence, unit 
 			return fmt.Errorf("workspace name: %w", err)
 		}
 		ref := workspace.Ref{Namespace: unit.Namespace(), Name: name}
-		if err = d.s.DeleteWorkspace(ctx, ref, fence, deletion); err != nil {
+		if err = workspacetest.ForceDelete(ctx, d.s, ref, fence, deletion); err != nil {
 			return fmt.Errorf("delete workspace: %w", err)
 		}
 
@@ -628,6 +630,41 @@ FOR EACH ROW EXECUTE FUNCTION fail_audit()`,
 				}
 			},
 		}
+	})
+}
+
+// TestJobMaintenanceRace runs the race of a claim and the start of maintenance
+// mode with two instances on one PostgreSQL database.
+func TestJobMaintenanceRace(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL maintenance race", envURL)
+	}
+
+	jobtest.RunMaintenanceRace(t, func(t *testing.T) (jobtest.Harness, job.Store, maintenance.Store) {
+		t.Helper()
+
+		schemaURL := isolatedURL(t, base)
+		s, other := openURL(t, schemaURL), openURL(t, schemaURL)
+
+		j := s.Jobs()
+		setFreshSettingOff(t, j)
+
+		ops := s.DurableOperationsPort()
+		d := &jobDomain{s: s}
+
+		h := jobtest.Harness{
+			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+			Claimer: allowApplyClaimer(t, j, ops, s),
+			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
+			FailAudit: nil, AgeJob: nil,
+		}
+
+		entering := other.Jobs()
+
+		return h, entering, other
 	})
 }
 

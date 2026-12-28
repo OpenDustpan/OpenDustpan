@@ -118,6 +118,7 @@ const (
 	ErrorCodeAccessIpNotAllowed                    ErrorCode = "access.ip-not-allowed"
 	ErrorCodeAccessLastSiteAdministrator           ErrorCode = "access.last-site-administrator"
 	ErrorCodeAccessNoAction                        ErrorCode = "access.no-action"
+	ErrorCodeAccessTrustDecisionRequired           ErrorCode = "access.trust-decision-required"
 	ErrorCodeAgentConnectionAllowlistInvalid       ErrorCode = "agent-connection.allowlist-invalid"
 	ErrorCodeAgentConnectionNotConnected           ErrorCode = "agent-connection.not-connected"
 	ErrorCodeAgentConnectionSecretInUse            ErrorCode = "agent-connection.secret-in-use"
@@ -125,6 +126,9 @@ const (
 	ErrorCodeAgentConnectionSecretNotFound         ErrorCode = "agent-connection.secret-not-found"
 	ErrorCodeAgentSponsorInvalid                   ErrorCode = "agent.sponsor-invalid"
 	ErrorCodeAgentSubjectReserved                  ErrorCode = "agent.subject-reserved"
+	ErrorCodeAgreementInvalidId                    ErrorCode = "agreement.invalid-id"
+	ErrorCodeAgreementKeyInUse                     ErrorCode = "agreement.key-in-use"
+	ErrorCodeAgreementNotFound                     ErrorCode = "agreement.not-found"
 	ErrorCodeAuditChainChanged                     ErrorCode = "audit-chain.changed"
 	ErrorCodeAuditEntryNotFound                    ErrorCode = "audit.entry-not-found"
 	ErrorCodeAuditEntryReadUnavailable             ErrorCode = "audit.entry-read-unavailable"
@@ -140,7 +144,9 @@ const (
 	ErrorCodeBackupStillRunning                    ErrorCode = "backup.still-running"
 	ErrorCodeBackupTooManyUnverified               ErrorCode = "backup.too-many-unverified"
 	ErrorCodeBreakGlassLimitUnavailable            ErrorCode = "break-glass.limit-unavailable"
+	ErrorCodeBreakGlassNoAccessToken               ErrorCode = "break-glass.no-access-token"
 	ErrorCodeBreakGlassNotFound                    ErrorCode = "break-glass.not-found"
+	ErrorCodeBreakGlassRequestUnrecorded           ErrorCode = "break-glass.request-unrecorded"
 	ErrorCodeBreakGlassSelfReview                  ErrorCode = "break-glass.self-review"
 	ErrorCodeChangeorderAgentDenied                ErrorCode = "changeorder.agent-denied"
 	ErrorCodeChangeorderApplying                   ErrorCode = "changeorder.applying"
@@ -188,6 +194,7 @@ const (
 	ErrorCodeGateLimitMembership                   ErrorCode = "gate.limit-membership"
 	ErrorCodeGateLimited                           ErrorCode = "gate.limited"
 	ErrorCodeGateNotFound                          ErrorCode = "gate.not-found"
+	ErrorCodeGateNotInError                        ErrorCode = "gate.not-in-error"
 	ErrorCodeGateObjectExists                      ErrorCode = "gate.object-exists"
 	ErrorCodeGateRuleFailed                        ErrorCode = "gate.rule-failed"
 	ErrorCodeGateUnavailable                       ErrorCode = "gate.unavailable"
@@ -239,6 +246,8 @@ const (
 	ErrorCodeJobLogNotAvailable                    ErrorCode = "job.log-not-available"
 	ErrorCodeJobLogOtherRedaction                  ErrorCode = "job.log-other-redaction"
 	ErrorCodeJobNoRequirement                      ErrorCode = "job.no-requirement"
+	ErrorCodeJobNoResourceClaim                    ErrorCode = "job.no-resource-claim"
+	ErrorCodeJobNoSource                           ErrorCode = "job.no-source"
 	ErrorCodeJobNotAwaitingApproval                ErrorCode = "job.not-awaiting-approval"
 	ErrorCodeJobNotFound                           ErrorCode = "job.not-found"
 	ErrorCodeJobPlanChanged                        ErrorCode = "job.plan-changed"
@@ -310,7 +319,6 @@ const (
 	ErrorCodeMfaRateLimited                        ErrorCode = "mfa.rate-limited"
 	ErrorCodeMfaSessionRequired                    ErrorCode = "mfa.session-required"
 	ErrorCodeMfaSignInFailed                       ErrorCode = "mfa.sign-in-failed"
-	ErrorCodeMfaSignInSourceLimit                  ErrorCode = "mfa.sign-in-source-limit"
 	ErrorCodeMfaUnavailable                        ErrorCode = "mfa.unavailable"
 	ErrorCodeMtlsAmbiguousRule                     ErrorCode = "mtls.ambiguous-rule"
 	ErrorCodeMtlsBundleDisabled                    ErrorCode = "mtls.bundle-disabled"
@@ -463,6 +471,9 @@ const (
 	ErrorCodeSelfServiceBlueprintNotFound          ErrorCode = "self-service.blueprint-not-found"
 	ErrorCodeSelfServiceBlueprintStale             ErrorCode = "self-service.blueprint-stale"
 	ErrorCodeSelfServiceBlueprintTooLarge          ErrorCode = "self-service.blueprint-too-large"
+	ErrorCodeSelfServiceCheckFailed                ErrorCode = "self-service.check-failed"
+	ErrorCodeSelfServiceRequestInFlight            ErrorCode = "self-service.request-in-flight"
+	ErrorCodeSelfServiceRequestNotFound            ErrorCode = "self-service.request-not-found"
 	ErrorCodeServerComponentNotFound               ErrorCode = "server.component-not-found"
 	ErrorCodeServerInternal                        ErrorCode = "server.internal"
 	ErrorCodeServerMethodNotAllowed                ErrorCode = "server.method-not-allowed"
@@ -480,10 +491,13 @@ const (
 	ErrorCodeSettingsUnavailable                   ErrorCode = "settings.unavailable"
 	ErrorCodeSettingsValueInvalid                  ErrorCode = "settings.value-invalid"
 	ErrorCodeSignInFailed                          ErrorCode = "sign-in.failed"
+	ErrorCodeSignInFreshUnsupported                ErrorCode = "sign-in.fresh-unsupported"
 	ErrorCodeSignInOtherSite                       ErrorCode = "sign-in.other-site"
+	ErrorCodeSignInProvidersUnavailable            ErrorCode = "sign-in.providers-unavailable"
 	ErrorCodeSignInRefused                         ErrorCode = "sign-in.refused"
 	ErrorCodeSignInSubjectMissing                  ErrorCode = "sign-in.subject-missing"
 	ErrorCodeSignInUnavailable                     ErrorCode = "sign-in.unavailable"
+	ErrorCodeSignInUntrustedProxy                  ErrorCode = "sign-in.untrusted-proxy"
 	ErrorCodeSinkAccessToken                       ErrorCode = "sink.access-token"
 	ErrorCodeSinkConflict                          ErrorCode = "sink.conflict"
 	ErrorCodeSinkDeliveryNotFound                  ErrorCode = "sink.delivery-not-found"
@@ -492,9 +506,13 @@ const (
 	ErrorCodeSinkDeliveryTooSoon                   ErrorCode = "sink.delivery-too-soon"
 	ErrorCodeSinkInvalid                           ErrorCode = "sink.invalid"
 	ErrorCodeSinkNoSender                          ErrorCode = "sink.no-sender"
+	ErrorCodeSinkNoSigningKeys                     ErrorCode = "sink.no-signing-keys"
 	ErrorCodeSinkNoUrl                             ErrorCode = "sink.no-url"
 	ErrorCodeSinkNotFound                          ErrorCode = "sink.not-found"
 	ErrorCodeSinkPlatformHost                      ErrorCode = "sink.platform-host"
+	ErrorCodeSinkSigningKeyLast                    ErrorCode = "sink.signing-key-last"
+	ErrorCodeSinkSigningKeyLimit                   ErrorCode = "sink.signing-key-limit"
+	ErrorCodeSinkSigningKeyNotFound                ErrorCode = "sink.signing-key-not-found"
 	ErrorCodeSinkSubscriptionConflict              ErrorCode = "sink.subscription-conflict"
 	ErrorCodeSinkSubscriptionInvalid               ErrorCode = "sink.subscription-invalid"
 	ErrorCodeSinkSubscriptionNotFound              ErrorCode = "sink.subscription-not-found"
@@ -572,6 +590,8 @@ const (
 	ErrorCodeTrustRulePrincipalRefused             ErrorCode = "trust-rule.principal-refused"
 	ErrorCodeTrustRuleSignInRequired               ErrorCode = "trust-rule.sign-in-required"
 	ErrorCodeTrustRuleSpiffeWildcard               ErrorCode = "trust-rule.spiffe-wildcard"
+	ErrorCodeUnitSettingsApplyTimingForbidden      ErrorCode = "unit-settings.apply-timing-forbidden"
+	ErrorCodeUnitSettingsApplyTimingUnavailable    ErrorCode = "unit-settings.apply-timing-unavailable"
 	ErrorCodeUnitSettingsBulkSize                  ErrorCode = "unit-settings.bulk-size"
 	ErrorCodeUnitSettingsConnectionLacksCapability ErrorCode = "unit-settings.connection-lacks-capability"
 	ErrorCodeUnitSettingsConnectionUnknown         ErrorCode = "unit-settings.connection-unknown"
@@ -615,6 +635,7 @@ const (
 	ErrorCodeWorkspaceAlreadyExists                ErrorCode = "workspace.already-exists"
 	ErrorCodeWorkspaceChangedConcurrently          ErrorCode = "workspace.changed-concurrently"
 	ErrorCodeWorkspaceClientEncrypted              ErrorCode = "workspace.client-encrypted"
+	ErrorCodeWorkspaceDeleteOverride               ErrorCode = "workspace.delete-override"
 	ErrorCodeWorkspaceInvalidName                  ErrorCode = "workspace.invalid-name"
 	ErrorCodeWorkspaceLockMismatch                 ErrorCode = "workspace.lock-mismatch"
 	ErrorCodeWorkspaceLocked                       ErrorCode = "workspace.locked"
@@ -624,6 +645,7 @@ const (
 	ErrorCodeWorkspaceNotLocked                    ErrorCode = "workspace.not-locked"
 	ErrorCodeWorkspaceOverrideRefused              ErrorCode = "workspace.override-refused"
 	ErrorCodeWorkspacePendingStateVersion          ErrorCode = "workspace.pending-state-version"
+	ErrorCodeWorkspaceStateChanged                 ErrorCode = "workspace.state-changed"
 	ErrorCodeWorkspaceTooManyPending               ErrorCode = "workspace.too-many-pending"
 )
 
@@ -631,7 +653,7 @@ const (
 type ErrorResponse struct {
 	// The HTTP status.
 	Code int64 `json:"code"`
-	// The arguments of the text of the error.
+	// The arguments of the text of the error. The code job.damaged can have unit (id, tool, name, and deleted for a deleted one) and state, for a caller who may read the job.
 	ErrorArgs map[string]json.RawMessage `json:"errorArgs,omitempty"`
 	ErrorCode *ErrorCode                 `json:"errorCode,omitempty"`
 	// A text for a person.
@@ -710,16 +732,17 @@ func (v *ListNotificationSinksResponse) UnmarshalJSON(data []byte) error {
 
 // NotificationSink is a schema of the API description.
 type NotificationSink struct {
-	CreatedBy       string  `json:"createdBy"`
-	HostNeedsUpdate *bool   `json:"hostNeedsUpdate,omitempty"`
-	Id              string  `json:"id"`
-	Kind            string  `json:"kind"`
-	Name            string  `json:"name"`
-	Namespace       string  `json:"namespace"`
-	Platform        *string `json:"platform,omitempty"`
-	Target          string  `json:"target"`
-	UrlSet          bool    `json:"urlSet"`
-	Version         int64   `json:"version"`
+	CreatedBy       string                       `json:"createdBy"`
+	HostNeedsUpdate *bool                        `json:"hostNeedsUpdate,omitempty"`
+	Id              string                       `json:"id"`
+	Kind            string                       `json:"kind"`
+	Name            string                       `json:"name"`
+	Namespace       string                       `json:"namespace"`
+	Platform        *string                      `json:"platform,omitempty"`
+	SigningKeys     []NotificationSinkSigningKey `json:"signingKeys,omitempty"`
+	Target          string                       `json:"target"`
+	UrlSet          bool                         `json:"urlSet"`
+	Version         int64                        `json:"version"`
 }
 
 // UnmarshalJSON checks that the required members are there.
@@ -729,6 +752,22 @@ func (v *NotificationSink) UnmarshalJSON(data []byte) error {
 	}
 
 	type plain NotificationSink
+
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// NotificationSinkSigningKey is a schema of the API description.
+type NotificationSinkSigningKey struct {
+	Id string `json:"id"`
+}
+
+// UnmarshalJSON checks that the required members are there.
+func (v *NotificationSinkSigningKey) UnmarshalJSON(data []byte) error {
+	if err := requireFields(data, []string{"id"}, []string{"id"}); err != nil {
+		return fmt.Errorf("NotificationSinkSigningKey: %w", err)
+	}
+
+	type plain NotificationSinkSigningKey
 
 	return json.Unmarshal(data, (*plain)(v))
 }
@@ -790,7 +829,7 @@ func (v *Profile) UnmarshalJSON(data []byte) error {
 
 // ProfileEntry is a schema of the API description.
 type ProfileEntry struct {
-	// Who can get the secret: read, write or read+write (default). No job opens a profile yet, so today this is a record only and protects nothing.
+	// Who can get the secret: read, write or read+write (default). An expression can also have none or unknown. No job opens a profile yet, so today this is a record only and protects nothing.
 	Access *string `json:"access,omitempty"`
 	// The applies of a review unit get the secret. No job opens a profile yet, so today this is a record only and protects nothing.
 	AllowReviewUnitApplies bool `json:"allowReviewUnitApplies"`

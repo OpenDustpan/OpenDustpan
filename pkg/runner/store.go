@@ -28,6 +28,15 @@ import (
 // The stores keep the SHA-256 of each secret, never the secret.
 //
 // PoolStore holds pools and join tokens.
+//
+// When the context of a write of a PoolStore carries an
+// idempotency.Completion, the store finishes it as the last step of the
+// transaction of the write. The result is the Pool that CreatePool and
+// UpdatePool return, the JoinToken that CreateJoinToken returns, and nil for
+// DeletePool and RevokeJoinToken. A write that fails stores no answer. The
+// write returns idempotency.ErrLost, and changes nothing (no row and no audit
+// entry), when the pending record of the request is not in place. A revoke of
+// a revoked token changes nothing and still stores the answer.
 type PoolStore interface {
 	// CreatePool persists p and returns it. It returns ErrAlreadyExists
 	// for a name that the namespace has, ErrLimit when the namespace has
