@@ -398,7 +398,7 @@ func sortedInstances(inst instanceObjects) []any {
 func hasDataResource(doc map[string]any) bool {
 	entries, _ := tofuStateResources(doc)
 	for _, e := range entries {
-		if tofuField(e.obj, modeFieldName) == dataModeName {
+		if tofuField(e.obj, "mode") == modeData {
 			return true
 		}
 	}
@@ -1370,6 +1370,11 @@ func (s *Service) mergeClaimUpload(
 	data, uploadDoc, readErr := s.readMergeUpload(ctx, sv, content)
 	if readErr != nil {
 		return StateVersion{}, readErr
+	}
+	// The upload URL names no job token, and the body can take longer than the job
+	// may write. So the job that declared the version is read after the body.
+	if jobErr := s.checkUploadJob(WithJob(ctx, sv.Origin.Job), w, &sv); jobErr != nil {
+		return StateVersion{}, fmt.Errorf("upload state %s: %w", sv.ID, jobErr)
 	}
 	cur, curErr := s.mergeCurrent(ctx, sv)
 	if curErr != nil {

@@ -19,10 +19,22 @@ func strictDataBody(e claimMergeEnv) string {
 			`"instances":[{"attributes":{"id":"d"}}]},`, 1)
 }
 
+// wantHidden fails the test for each text of hidden that the answer holds.
+func wantHidden(t *testing.T, answer string, hidden ...string) {
+	t.Helper()
+
+	for _, text := range hidden {
+		if strings.Contains(answer, text) {
+			t.Errorf("answer %s holds %q", answer, text)
+		}
+	}
+}
+
 // TestDirectWriteDuringStrictClaim sends each write that the live strict claim
 // of job-a does not permit straight to the routes. Each writes one denial and
-// no state version. A write that is not under the claim gets the claim, its job
-// and its case in the answer.
+// no state version. The upload URL is the only credential of an upload, so the
+// answer never holds the claim, its job or its case. The answer to a write that is
+// not under the claim says that another job holds the workspace.
 func TestDirectWriteDuringStrictClaim(t *testing.T) {
 	t.Parallel()
 
@@ -33,7 +45,7 @@ func TestDirectWriteDuringStrictClaim(t *testing.T) {
 		content func(e claimMergeEnv) string
 		status  int
 		code    string
-		names   bool
+		held    bool
 	}{
 		"no job":              {"token-a", strictDataBody, http.StatusLocked, locked, true},
 		"a job with no claim": {"token-job", strictDataBody, http.StatusLocked, locked, true},
@@ -56,11 +68,11 @@ func TestDirectWriteDuringStrictClaim(t *testing.T) {
 				t.Fatalf("answer = %d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
 			}
 
-			got := strings.Contains(rec.Body.String(), "of job job-a holds the workspace, case data-source")
-			if got != tc.names {
-				t.Fatalf("answer %s names the claim: %t, want %t", rec.Body, got, tc.names)
+			if got := strings.Contains(rec.Body.String(), "Another job holds the workspace"); got != tc.held {
+				t.Fatalf("answer %s says that another job holds the workspace: %t, want %t", rec.Body, got, tc.held)
 			}
 
+			wantHidden(t, rec.Body.String(), "clm-", "job-a", "data-source")
 			checkCaseDenials(t, deniedSince(e.entries, denials), "tester")
 
 			if got := e.current(t); got != before {

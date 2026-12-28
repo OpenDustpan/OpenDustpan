@@ -2,6 +2,7 @@ package servertest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -45,6 +46,15 @@ func (s *connSet) remove(conn net.Conn) {
 	defer s.mu.Unlock()
 
 	delete(s.conns, conn)
+}
+
+// isClosed reports whether closeAll started. While closeAll closes the
+// connections, isClosed waits for its end.
+func (s *connSet) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.closed
 }
 
 // reopen lets add hold connections again after closeAll.
@@ -153,6 +163,9 @@ type connProxy struct {
 	cancel context.CancelFunc
 	ln     net.Listener
 	conns  *connSet
+	// lost holds the client address of each connection that loses its next
+	// answer.
+	lost   *sync.Map
 	target string
 	url    string
 	wg     sync.WaitGroup
@@ -195,6 +208,7 @@ func startProxy(t *testing.T, dbURL string) *connProxy {
 		cancel: cancel,
 		ln:     ln,
 		conns:  newConnSet(),
+		lost:   &sync.Map{},
 		target: target,
 		url:    u.String(),
 		wg:     sync.WaitGroup{},
@@ -249,9 +263,70 @@ func (p *connProxy) forward(conn net.Conn) {
 
 	var copies sync.WaitGroup
 
-	copies.Go(func() { copyThenClose(upstream, conn) })
-	copies.Go(func() { copyThenClose(conn, upstream) })
+	copies.Go(func() { copyThenClose(requestWriter{Conn: upstream, conns: p.conns}, conn) })
+	copies.Go(func() { copyThenClose(answerWriter{Conn: conn, lost: p.lost}, upstream) })
 	copies.Wait()
+}
+
+// errCut ends the copy of a connection that the proxy cuts.
+var errCut = errors.New("the proxy cut the connection")
+
+// requestWriter is the database side of a forwarded connection. It forwards
+// nothing after a cut starts. A cut closes the connections one after the
+// other. So without this check, a server that sees its first closed connection
+// can still send a statement on another one. A crashed process cannot do that.
+type requestWriter struct {
+	net.Conn
+
+	conns *connSet
+}
+
+// Write implements net.Conn.
+func (w requestWriter) Write(b []byte) (int, error) {
+	if w.conns.isClosed() {
+		return 0, errCut
+	}
+
+	n, err := w.Conn.Write(b)
+	if err != nil {
+		return n, fmt.Errorf("write to the database: %w", err)
+	}
+
+	return n, nil
+}
+
+// loseAnswer makes the connection of the client address lose its next answer:
+// the database sends the answer, the client never gets it, and the connection
+// closes.
+func (p *connProxy) loseAnswer(client string) {
+	p.lost.Store(client, struct{}{})
+}
+
+// errAnswerLost ends the copy of a connection that loses its answer.
+var errAnswerLost = errors.New("the proxy dropped the answer")
+
+// answerWriter is the client side of a forwarded connection. It drops an
+// answer that loseAnswer marked.
+type answerWriter struct {
+	net.Conn
+
+	lost *sync.Map
+}
+
+// Write implements net.Conn. The bytes of a marked answer do not reach the
+// client: Write returns an error, and the copy then closes both sides. The
+// database sent the answer, so it already ran the statement.
+func (w answerWriter) Write(b []byte) (int, error) {
+	if _, marked := w.lost.LoadAndDelete(w.RemoteAddr().String()); marked {
+		return 0, errAnswerLost
+	}
+
+	n, err := w.Conn.Write(b)
+	if err != nil {
+		return n, fmt.Errorf("write to the client: %w", err)
+	}
+
+	return n, nil
 }
 
 // copyThenClose copies src to dst, then closes both, so the other copy of
@@ -279,10 +354,11 @@ func (p *connProxy) resume() {
 // waits for the copies to end. A second close does nothing.
 func (p *connProxy) close() {
 	p.once.Do(func() {
+		// First, so that the server sends nothing after it sees a failed connect.
+		p.conns.closeAll()
 		p.cancel()
 		_ = p.ln.Close() //nolint:errcheck // A kill drops the listener.
 
-		p.conns.closeAll()
 		p.wg.Wait()
 	})
 }

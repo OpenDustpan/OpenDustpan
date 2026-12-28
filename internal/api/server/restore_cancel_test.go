@@ -263,9 +263,66 @@ func TestRestoreCancelRefusedAfterRightRevoked(t *testing.T) {
 		t.Fatalf("successful cancellations = %d, want none", got)
 	}
 
+	checkOneDenial(t, fix.audit)
+
 	delete(deny, identity.ActionServerRestore)
 	release()
 	waitRestoreState(t, fix.handler, doc.ID, "succeeded")
+}
+
+// TestRestoreStartRefusedAfterRightRevoked proves that a start reads the right
+// at each request: the same caller starts one restore, loses the right, and
+// the next start answers 403, stores no row and writes one denied entry.
+func TestRestoreStartRefusedAfterRightRevoked(t *testing.T) {
+	t.Parallel()
+
+	const request = `{"backupID":"bkp-missing000000000001"}`
+
+	stores := openBackupDeps(t)
+	deny := map[identity.Action]bool{}
+	fix := newRestoreFixtureWorkers(t, stores, stores.target, nil, restoreFixtureOptions{
+		workers: nil, authz: selectiveAuthorizer{deny: deny},
+	})
+
+	first := startRestore(t, fix.handler, request)
+	waitRestoreState(t, fix.handler, first.ID, "failed")
+
+	deny[identity.ActionServerRestore] = true
+
+	status, body := serveRestore(t, fix.handler, http.MethodPost, "/api/dustpan/v1/restores", request)
+	if status != http.StatusForbidden {
+		t.Fatalf("start after revocation = %d, want 403 (%s)", status, body)
+	}
+
+	errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, status, []byte(body), errcodetest.Want{
+		Code: errcode.AccessDenied, Args: nil, RequestBody: nil,
+	})
+
+	rows, err := fix.restores.List(t.Context())
+	if err != nil || len(rows) != 1 || rows[0].ID.String() != first.ID {
+		t.Fatalf("restores after the refused start = %+v, err %v, want only %s", rows, err, first.ID)
+	}
+
+	checkOneDenial(t, fix.audit)
+}
+
+// checkOneDenial proves that a holds one denied entry of the restore action on
+// the installation.
+func checkOneDenial(t *testing.T, a *testAudit) {
+	t.Helper()
+
+	var denied []audit.Entry
+
+	refusals := restoreRefusals(a)
+	for i := range refusals {
+		if refusals[i].Outcome == audit.OutcomeDenied {
+			denied = append(denied, refusals[i])
+		}
+	}
+
+	if len(denied) != 1 || denied[0].Namespace != audit.ServerScope || denied[0].Subject == "" {
+		t.Fatalf("denied restore entries = %+v, want one that names the caller", denied)
+	}
 }
 
 func waitForRestoreRead(t *testing.T, target *gatedRestoreTarget) {

@@ -94,6 +94,7 @@ func (m *memSettings) SetSetting(
 func (m *memSettings) harness() outputsharetest.Harness {
 	return outputsharetest.Harness{
 		Store:        nil,
+		Records:      nil,
 		Checker:      nil,
 		Attachments:  nil,
 		States:       nil,
@@ -132,9 +133,10 @@ func (m *memSettings) harness() outputsharetest.Harness {
 
 			return append([]string(nil), m.spaces[namespace.Name(ns)].audited...)
 		},
-		Calls:        nil,
-		StoreRaw:     nil,
-		AuditEntries: nil,
+		Calls:          nil,
+		StoreRaw:       nil,
+		StoreRawOutput: nil,
+		AuditEntries:   nil,
 		SettingRaw: func(t *testing.T, ns namespace.Name, value string) {
 			t.Helper()
 

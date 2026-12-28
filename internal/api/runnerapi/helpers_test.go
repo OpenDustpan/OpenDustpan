@@ -25,11 +25,14 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/api/runnerpools"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -133,6 +136,10 @@ func (c *opsClaimer) Release(ctx context.Context, p job.PhaseClaim, reason job.R
 	return nil
 }
 
+func (*opsClaimer) Postpone(context.Context, job.PhaseClaim, time.Duration, job.WaitReason) error {
+	return errUnused
+}
+
 func (*opsClaimer) Finish(context.Context, job.PhaseClaim, job.Outcome) error { return errUnused }
 
 // releaseReasons returns the reasons of the calls of Release so far.
@@ -167,6 +174,7 @@ type runnerStores interface {
 
 // stores are the ports of one SQL store that the tests use.
 type stores struct {
+	records    idempotency.Store
 	namespaces namespace.Store
 	operations durable.Store
 	jobs       job.Store
@@ -231,6 +239,7 @@ func openSQLite(t *testing.T) stores {
 	})
 
 	return stores{
+		records:    s.Idempotency(idempotencytest.TestWrapper(t, 1)),
 		namespaces: s, operations: s.DurableOperations(), jobs: s.Jobs(), jobtokens: s.JobTokens(), units: s,
 		runners: s.Runners(), audit: s, ageCancel: ageCancelSQLite(path),
 		expireClaim: func(c durable.Claim) { expireLease(t, "sqlite3", "file:"+path, c) },
@@ -436,7 +445,15 @@ func serve(t *testing.T, s stores, opts serveOptions) (*runnerapi.Handler, *http
 	// The management API of the pools lives in its own adapter. The server
 	// mounts both, so a test that makes a pool or a join token uses the same
 	// mux.
+	idem, idemErr := idempotent.New(
+		idempotent.Config{Store: s.records, Logger: loggerOf(opts), Now: opts.now, MaxBodyBytes: 1 << 20},
+	)
+	if idemErr != nil {
+		t.Fatal(idemErr)
+	}
+
 	pools, err := runnerpools.NewHandler(runnerpools.Config{
+		Idempotency: idem,
 		AddressGate: nil,
 		Namespaces:  cfg.Namespaces, Pools: cfg.Pools, Members: cfg.Members,
 		Authenticator: cfg.Authenticator, Authorizer: cfg.Authorizer,
@@ -459,11 +476,34 @@ func serve(t *testing.T, s stores, opts serveOptions) (*runnerapi.Handler, *http
 			r.RemoteAddr = addr
 		}
 
-		mux.ServeHTTP(w, r)
+		// A fake of a store can end the request while the handler runs, as a
+		// client that closes the connection does.
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(ctx, endRequestKey{}, cancel)))
 	}))
 	t.Cleanup(srv.Close)
 
 	return h, srv, claimer
+}
+
+// endRequestKey is the key of the context value that ends the request.
+type endRequestKey struct{}
+
+// endRequest cancels the context of the request that ctx comes from, also when
+// ctx has no cancel of its own.
+func endRequest(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	cancel, ok := ctx.Value(endRequestKey{}).(context.CancelFunc)
+	if !ok {
+		t.Error("the context comes from no request of the test server")
+
+		return
+	}
+
+	cancel()
 }
 
 // configFor returns the configuration of the handler that serve builds, with
@@ -513,6 +553,7 @@ func configFor(t *testing.T, s stores, opts serveOptions) (runnerapi.Config, *op
 		DenialLimiter:              nil,
 		Plans:                      nil,
 		Artifacts:                  nil,
+		Sources:                    nil,
 		OnHandoffRefusalSuppressed: nil,
 		Proxies:                    nil,
 		Claims:                     nil,

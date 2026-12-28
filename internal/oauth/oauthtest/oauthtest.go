@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -112,6 +113,31 @@ type Faults struct {
 	AuthTime time.Time
 	// NoAuthTime leaves the auth_time claim out of an ID token.
 	NoAuthTime bool
+	// AuthMethods are the client authentication methods that the discovery
+	// document names and that the token endpoint accepts. Empty means
+	// client_secret_basic and client_secret_post.
+	AuthMethods []string
+	// NoAuthMethods leaves the methods out of the discovery document. The token
+	// endpoint accepts client_secret_basic only, the default of the protocol.
+	NoAuthMethods bool
+}
+
+// Client authentication methods of the token endpoint.
+const (
+	methodBasic = "client_secret_basic"
+	methodPost  = "client_secret_post"
+)
+
+// authMethods returns the methods that the token endpoint accepts.
+func (f Faults) authMethods() []string {
+	switch {
+	case f.NoAuthMethods:
+		return []string{methodBasic}
+	case len(f.AuthMethods) > 0:
+		return f.AuthMethods
+	default:
+		return []string{methodBasic, methodPost}
+	}
 }
 
 // User is the person whom the provider signs in.
@@ -175,6 +201,9 @@ func (u User) claims() map[string]any {
 // provider are valid.
 const tokenLifetime = 5 * time.Minute
 
+// clientTimeout is the timeout of each request of Client.
+const clientTimeout = time.Hour
+
 // codeLifetime is how long an authorization code is valid.
 const codeLifetime = time.Minute
 
@@ -199,14 +228,16 @@ type Provider struct {
 	// foreign is the key of the UnknownKey fault, a key that the JWKS does
 	// not hold. Most tests never use the fault, so the provider makes the
 	// key only at its first use: an RSA key takes most of the time of New.
-	foreign   func() (crypto.Signer, error)
-	keyID     string
-	mu        sync.Mutex
-	codes     map[string]grant
-	tokens    map[string]User
-	authTime  time.Time
-	signIns   int
-	lastQuery url.Values
+	foreign  func() (crypto.Signer, error)
+	keyID    string
+	mu       sync.Mutex
+	codes    map[string]grant
+	tokens   map[string]User
+	authTime time.Time
+	signIns  int
+	// tokenRequests counts the requests of the token endpoint.
+	tokenRequests int
+	lastQuery     url.Values
 }
 
 // New starts a provider and stops it when the test ends.
@@ -227,17 +258,18 @@ func New(tb testing.TB, cfg Config) *Provider {
 	}
 
 	p := &Provider{
-		server:    nil,
-		cfg:       cfg,
-		signer:    signer,
-		foreign:   sync.OnceValues(func() (crypto.Signer, error) { return newKey(cfg.Algorithm) }),
-		keyID:     "key-" + randomText(),
-		mu:        sync.Mutex{},
-		codes:     map[string]grant{},
-		tokens:    map[string]User{},
-		authTime:  time.Time{},
-		signIns:   0,
-		lastQuery: nil,
+		server:        nil,
+		cfg:           cfg,
+		signer:        signer,
+		foreign:       sync.OnceValues(func() (crypto.Signer, error) { return newKey(cfg.Algorithm) }),
+		keyID:         "key-" + randomText(),
+		mu:            sync.Mutex{},
+		codes:         map[string]grant{},
+		tokens:        map[string]User{},
+		authTime:      time.Time{},
+		signIns:       0,
+		tokenRequests: 0,
+		lastQuery:     nil,
 	}
 
 	mux := http.NewServeMux()
@@ -254,6 +286,10 @@ func New(tb testing.TB, cfg Config) *Provider {
 	}
 
 	tb.Cleanup(p.server.Close)
+
+	// A slow test machine must not reach the timeout that a client sets when
+	// its HTTP client has none. The timeout of the test run stops a hang.
+	p.server.Client().Timeout = clientTimeout
 
 	return p
 }
@@ -350,6 +386,15 @@ func (p *Provider) SignIns() int {
 	return p.signIns
 }
 
+// TokenRequests returns how many requests the token endpoint got, with the
+// refused ones.
+func (p *Provider) TokenRequests() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.tokenRequests
+}
+
 // LastAuthorizationQuery returns the query of the last authorization
 // request, so a test can check what a client sent.
 func (p *Provider) LastAuthorizationQuery() url.Values {
@@ -368,7 +413,11 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	p.mu.Lock()
+	faults := p.cfg.Faults
+	p.mu.Unlock()
+
+	doc := map[string]any{
 		"issuer":                                p.Issuer(),
 		"authorization_endpoint":                p.AuthorizationEndpoint(),
 		"token_endpoint":                        p.TokenEndpoint(),
@@ -378,12 +427,16 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{p.cfg.Algorithm},
 		"code_challenge_methods_supported":      []string{"S256"},
-		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post"},
 		"scopes_supported":                      []string{"openid", "profile", "email"},
 		"claims_supported": []string{
 			claimSubject, claimName, claimPreferredUsername, claimEmail, claimAuthTime,
 		},
-	})
+	}
+	if !faults.NoAuthMethods {
+		doc["token_endpoint_auth_methods_supported"] = faults.authMethods()
+	}
+
+	writeJSON(w, http.StatusOK, doc)
 }
 
 // jwks answers the public key of the provider.
@@ -559,6 +612,10 @@ func hasScope(scopes, want string) bool {
 // token exchanges an authorization code for an access token and, in the
 // OIDC mode, an ID token.
 func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	p.tokenRequests++
+	p.mu.Unlock()
+
 	if p.redirectToken(w, r) {
 		return
 	}
@@ -647,6 +704,20 @@ func (p *Provider) redirectToken(w http.ResponseWriter, r *http.Request) bool {
 // with client_secret_basic or client_secret_post.
 func (p *Provider) clientAuthenticated(r *http.Request) bool {
 	id, secret, ok := r.BasicAuth()
+
+	p.mu.Lock()
+	methods := p.cfg.Faults.authMethods()
+	p.mu.Unlock()
+
+	used := methodPost
+	if ok {
+		used = methodBasic
+	}
+
+	if !slices.Contains(methods, used) {
+		return false
+	}
+
 	if ok {
 		// RFC 6749 section 2.3.1: the basic credentials are form-encoded.
 		var idErr, secretErr error

@@ -41,6 +41,7 @@ const (
 	keyErrorCode    = "errorCode"
 	keyErrorArgs    = "errorArgs"
 	ifMatchName     = "IfMatch"
+	ifNoneMatchName = "IfNoneMatch"
 	ifMatchReqName  = "IfMatchRequired"
 	etagName        = "ETag"
 	actionsKey      = "x-dustpan-actions"
@@ -251,16 +252,23 @@ func componentsObject(bodies object, codes []string, variants []ErrorVariant) ob
 			),
 			ifMatchName: headerParameter(
 				"If-Match",
-				"The ETag of the version that the request replaces. A version that does not match answers 412.",
+				"The ETag of the version that the request replaces. A route can answer 428 to a replace without it. A version that does not match answers 409 or 412, as the reference page of the route says.",
 				object{keyType: typeString},
 				false,
 			),
 			ifMatchReqName: headerParameter(
 				"If-Match",
 				"The ETag of the version that the request replaces. The request needs it: without it the answer is 428. "+
-					"A version that does not match answers 412.",
+					"A version that does not match answers 409 or 412, as the reference page of the route says.",
 				object{keyType: typeString},
 				true,
+			),
+			ifNoneMatchName: headerParameter(
+				"If-None-Match",
+				"The value * makes the object only when it does not exist. When it exists, the answer is 412 and "+
+					"nothing changes. A request with If-Match and If-None-Match answers 400.",
+				object{keyType: typeString},
+				false,
 			),
 		},
 		"headers": object{
@@ -323,8 +331,9 @@ func errorSchemaObject(codes []string) object {
 			keyMessage:   object{keyType: typeString, keyDescription: "A text for a person."},
 			keyErrorCode: errorCode,
 			keyErrorArgs: object{
-				keyType:                typeObject,
-				keyDescription:         "The arguments of the text of the error.",
+				keyType: typeObject,
+				keyDescription: "The arguments of the text of the error. The code job.damaged can have unit " +
+					"(id, tool, name, and deleted for a deleted one) and state, for a caller who may read the job.",
 				"additionalProperties": true,
 			},
 		},
@@ -372,9 +381,9 @@ func failureSchema(variants []ErrorVariant) string {
 	return errorSchema
 }
 
-// operationObject returns the operation object of one operation. failure is
-// the name of the schema of its default answer.
-func operationObject(op Operation, failure string) object {
+// operationParameters returns the parameters of one operation: the path, the
+// query and the headers.
+func operationParameters(op Operation) []any {
 	params := pathParameters(op.Path)
 
 	for _, p := range sortedQuery(op.Query) {
@@ -392,6 +401,18 @@ func operationObject(op Operation, failure string) object {
 	if op.IfMatchRequired {
 		params = append(params, object{keyRef: refParameters + ifMatchReqName})
 	}
+
+	if op.CreateOnly {
+		params = append(params, object{keyRef: refParameters + ifNoneMatchName})
+	}
+
+	return params
+}
+
+// operationObject returns the operation object of one operation. failure is
+// the name of the schema of its default answer.
+func operationObject(op Operation, failure string) object {
+	params := operationParameters(op)
 
 	success := object{keyDescription: "The request succeeded."}
 	if response := op.bodies().Response; response.kind == bodyTyped {
@@ -420,6 +441,10 @@ func operationObject(op Operation, failure string) object {
 		"responses":   responses,
 	}
 
+	if op.Description != "" {
+		out[keyDescription] = op.Description
+	}
+
 	if len(params) > 0 {
 		out["parameters"] = params
 	}
@@ -440,6 +465,11 @@ func operationObject(op Operation, failure string) object {
 // nil when the route says that it has none. A PATCH sends a merge patch.
 func requestBody(op Operation) object {
 	request := op.bodies().Request
+	if request.kind == bodyBinary {
+		// In OpenAPI 3.1 the media type alone describes raw bytes.
+		return object{keyRequired: true, keyContent: object{"application/octet-stream": object{}}}
+	}
+
 	if request.kind != bodyTyped {
 		return nil
 	}

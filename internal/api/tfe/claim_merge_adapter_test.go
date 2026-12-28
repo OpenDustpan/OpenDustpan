@@ -268,14 +268,15 @@ func newClaimEnv(t *testing.T, plans claimplantest.Plans, names ...string) claim
 	}
 	registry, err := workspace.NewClaimRegistry(
 		workspace.ClaimRegistryConfig{
-			Workspaces: store,
-			Versions:   store,
-			Deleted:    nil,
-			Manual:     nil,
-			Plans:      plans,
-			Store:      store,
-			Now:        nil,
-			Lease:      0,
+			Workspaces:    store,
+			Versions:      store,
+			Deleted:       nil,
+			Manual:        nil,
+			Plans:         plans,
+			CheckApplyJob: anyApplyJob,
+			Store:         store,
+			Now:           nil,
+			Lease:         0,
 		},
 	)
 	if err != nil {
@@ -335,6 +336,7 @@ func (e claimMergeEnv) body(name string) string {
 // of serial 6, and serial 5 for all other content.
 func (e claimMergeEnv) createAs(t *testing.T, bearer, content string) *httptest.ResponseRecorder {
 	t.Helper()
+	e.lockFor(t, map[string]string{"token-job": "job-b", "token-job-a": "job-a"}[bearer])
 	serial := `"serial":5`
 	if strings.Contains(content, `"serial":6`) {
 		serial = `"serial":6`
@@ -348,11 +350,55 @@ func (e claimMergeEnv) createAs(t *testing.T, bearer, content string) *httptest.
 	return rec
 }
 
-// create creates a state version with content and the bearer token.
+// lockFor gives the lock of the workspace to the job jobID, or to the person for an
+// empty ID. A job writes only under the lock that it took.
+func (e claimMergeEnv) lockFor(t *testing.T, jobID string) {
+	t.Helper()
+
+	w, err := e.store.GetWorkspaceByID(t.Context(), e.ws)
+	if err != nil {
+		t.Fatalf("read the workspace: %v", err)
+	}
+
+	w.Revision++
+	w.Lock.JobID = jobID
+
+	if err = e.store.SaveWorkspace(t.Context(), w, e.fence); err != nil {
+		t.Fatalf("give the lock to the job %q: %v", jobID, err)
+	}
+}
+
+// create creates a state version with content and the job token bearer, under the
+// lock of its job. Then it gives the lock back to the person, so that a second job
+// can declare too and the merge is the only check of the upload.
 func (e claimMergeEnv) create(t *testing.T, bearer, content string) createTestResource {
 	t.Helper()
 
-	return decodeCreateDoc(t, e.createAs(t, bearer, content)).Data
+	job := map[string]string{"token-job-a": "job-a", "token-job": "job-b"}[bearer]
+
+	e.relock(t, "", job)
+	created := decodeCreateDoc(t, e.createAs(t, bearer, content)).Data
+	e.relock(t, job, "")
+
+	return created
+}
+
+// relock releases the lock of the job from, and takes it for the job to. An empty
+// job is the person tester.
+func (e claimMergeEnv) relock(t *testing.T, from, to string) {
+	t.Helper()
+
+	if _, err := e.svc.Unlock(workspace.WithJob(t.Context(), from), e.ws, "tester"); err != nil {
+		t.Fatalf("release the lock of %q: %v", from, err)
+	}
+
+	// An upload must run under the lock of its declare, so each lock has the same ID.
+	request := workspace.LockRequest{
+		Holder: "tester", Reason: "apply", LockID: "5a1f2c3d-0000-4000-8000-000000000001", JobID: to,
+	}
+	if _, err := e.svc.LockWithIDForJob(t.Context(), e.ws, request); err != nil {
+		t.Fatalf("lock for %q: %v", to, err)
+	}
 }
 
 // put sends content to the upload path target with no Authorization header,
@@ -620,8 +666,12 @@ type checkDeniedWorkspaces struct{ stubWorkspaces }
 // CheckUpload refuses the capability.
 func (checkDeniedWorkspaces) CheckUpload(
 	_ context.Context, id workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "", fmt.Errorf("%w: wrong capability for state version %s", workspace.ErrUploadDenied, id)
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{}, fmt.Errorf(
+		"%w: wrong capability for state version %s",
+		workspace.ErrUploadDenied,
+		id,
+	)
 }
 
 // newCheckDeniedHandler returns a handler whose service refuses every upload
@@ -806,3 +856,6 @@ func checkEndedClaim(t *testing.T, svc *workspace.Service, id workspace.ID, rele
 		t.Fatal("ended claim changed state")
 	}
 }
+
+// anyApplyJob lets each job register a claim.
+func anyApplyJob(context.Context, string, workspace.ID) error { return nil }

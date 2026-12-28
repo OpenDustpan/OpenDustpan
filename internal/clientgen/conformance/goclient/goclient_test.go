@@ -108,18 +108,7 @@ func TestBuildTypeListClient(t *testing.T) {
 		t.Fatalf("build: %v", err)
 	}
 
-	check := filepath.Join(dir, "cmd", "typelist-check", "main.go")
-	if err = os.MkdirAll(filepath.Dir(check), 0o750); err != nil {
-		t.Fatalf("make the directory of the check: %v", err)
-	}
-
-	if err = os.WriteFile(check, []byte(typeListCheck), 0o600); err != nil {
-		t.Fatalf("write the check: %v", err)
-	}
-
-	if _, err = goclient.Run(t.Context(), dir, "run", "./cmd/typelist-check"); err != nil {
-		t.Fatalf("run the check: %v", err)
-	}
+	runProgram(t, dir, typeListCheck)
 
 	if built.ClientVersion != "0.1.0" || built.DescriptionVersion != "0.1.0" {
 		t.Errorf("versions: %+v", built)
@@ -187,6 +176,114 @@ func main() {
 		if err := json.Unmarshal([]byte(in), &v); err == nil {
 			fail("unmarshal " + in + ": want an error")
 		}
+	}
+}
+
+func fail(text string) {
+	fmt.Fprintln(os.Stderr, text)
+	os.Exit(1)
+}
+`
+
+// TestCreateOnlyOption runs a program against the client of the published
+// description. The option sends If-None-Match: *, and the client refuses it, and
+// sends nothing, for an operation that does not take it and beside If-Match.
+func TestCreateOnlyOption(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(descriptionPath)
+	if err != nil {
+		t.Fatalf("read the description: %v", err)
+	}
+
+	dir := t.TempDir()
+
+	opts := goclient.Options{
+		Description: raw, Operations: []string{"getCapabilities", "setGate"}, ServerRelease: "test", Dir: dir,
+	}
+	if _, err = goclient.Build(t.Context(), opts); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+
+	runProgram(t, dir, createOnlyCheck)
+}
+
+// runProgram runs the source of a main package in the module of the client in
+// dir, and fails the test when the program fails.
+func runProgram(t *testing.T, dir, source string) {
+	t.Helper()
+
+	check := filepath.Join(dir, "cmd", "check", "main.go")
+	if err := os.MkdirAll(filepath.Dir(check), 0o750); err != nil {
+		t.Fatalf("make the directory of the check: %v", err)
+	}
+
+	if err := os.WriteFile(check, []byte(source), 0o600); err != nil {
+		t.Fatalf("write the check: %v", err)
+	}
+
+	if _, err := goclient.Run(t.Context(), dir, "run", "./cmd/check"); err != nil {
+		t.Fatalf("run the check: %v", err)
+	}
+}
+
+// createOnlyCheck is the program of TestCreateOnlyOption. Its server counts
+// the requests, keeps the last value of If-None-Match and answers 412.
+const createOnlyCheck = `package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+
+	client "opendustpan.org/client"
+)
+
+func main() {
+	calls, sent := 0, ""
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		sent = r.Header.Get("If-None-Match")
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPreconditionFailed)
+		fmt.Fprint(w, "{\"code\":412,\"message\":\"exists\",\"errorCode\":\"gate.object-exists\"}")
+	}))
+	defer srv.Close()
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		fail("new client: " + err.Error())
+	}
+
+	ctx := context.Background()
+
+	var answer *client.Error
+
+	_, _, err = c.SetGate(ctx, "acme", "once", &client.Gate{}, client.WithCreateOnly())
+	if !errors.As(err, &answer) || answer.Status != http.StatusPreconditionFailed {
+		fail(fmt.Sprintf("create-only call: %v, want the answer 412", err))
+	}
+
+	if calls != 1 || sent != "*" {
+		fail(fmt.Sprintf("%d requests with If-None-Match %q, want 1 with *", calls, sent))
+	}
+
+	_, _, err = c.SetGate(ctx, "acme", "once", &client.Gate{}, client.WithCreateOnly(), client.WithIfMatch("\"1\""))
+	if !errors.Is(err, client.ErrOption) {
+		fail(fmt.Sprintf("both options: %v, want ErrOption", err))
+	}
+
+	if _, _, err = c.GetCapabilities(ctx, client.WithCreateOnly()); !errors.Is(err, client.ErrOption) {
+		fail(fmt.Sprintf("operation without the header: %v, want ErrOption", err))
+	}
+
+	if calls != 1 {
+		fail(fmt.Sprintf("%d requests after the refused calls, want 1", calls))
 	}
 }
 

@@ -215,7 +215,9 @@ type ClaimTx interface {
 	// Insert stores the accepted claim c and appends the audit entry in the
 	// same transaction, so no claim goes without its entry. An entry that
 	// fails validation or names another namespace than the fence changes
-	// nothing and returns audit.ErrInvalidEntry.
+	// nothing and returns audit.ErrInvalidEntry. It does not check that the job
+	// of c has an apply phase: ClaimRegistry.Register is the last layer that
+	// does, so each caller stores a claim through the registry.
 	Insert(ctx context.Context, c Claim, entry audit.Entry) error
 	// EndSuperseded ends the accepted claim claimID of the workspace at the time
 	// at, for the cause ClaimEndedByNewPlan, and appends its ClaimEndEntry in the

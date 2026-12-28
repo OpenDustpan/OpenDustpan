@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	apiroute "opendustpan.org/opendustpan/internal/api/route"
@@ -26,6 +27,7 @@ import (
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/jobattempt"
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -167,7 +169,11 @@ type Route struct {
 	Method  string
 	Path    string
 	Actions []identity.Action
-	Serve   func(w http.ResponseWriter, r *http.Request, c call)
+	// LastWrite marks a route that writes state under the lock of the caller, or
+	// that releases this lock. The job token of a canceling job may use these
+	// routes and no other, so that a tool that a cancel stops can save its state.
+	LastWrite bool
+	Serve     func(w http.ResponseWriter, r *http.Request, c call)
 }
 
 // NewHandler returns a Handler. Every Config field is required.
@@ -267,9 +273,8 @@ const statePath = "/tofu/state/{namespace}/{workspace}"
 // not read the database first.
 func (h *Handler) enforce(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-
-		r = r.WithContext(jobattempt.WithRequest(r.Context()))
+		ctx := jobattempt.WithRequest(r.Context())
+		r = r.WithContext(ctx)
 
 		p, err := h.authenticate(r)
 		if err != nil {
@@ -277,6 +282,9 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 
 			return
 		}
+
+		ctx = holdername.WithCaller(ctx, p)
+		r = r.WithContext(ctx)
 
 		// Defense in depth: the authorizer checks the allowlist again on each
 		// action of the unit. This check asks no policy, so a caller with a
@@ -300,6 +308,11 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 			h.writeError(ctx, w, err)
 
 			return
+		}
+
+		if route.LastWrite {
+			ctx = jobcancel.WithLastWrite(ctx)
+			r = r.WithContext(ctx)
 		}
 
 		for _, action := range route.Actions {
@@ -461,8 +474,8 @@ func classifyAccess(err error) (int, string, bool) {
 		return http.StatusTooManyRequests, "too many failed sign-ins from this address: try again later", true
 	case errors.Is(err, identity.ErrJobTokenEnded):
 		return http.StatusUnauthorized, identity.JobTokenEndedText, true
-	case errors.Is(err, identity.ErrJobTokenOtherUnit):
-		return http.StatusForbidden, identity.JobTokenOtherUnitText, true
+	case identity.JobTokenRefusalText(err) != "":
+		return http.StatusForbidden, identity.JobTokenRefusalText(err), true
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return http.StatusUnauthorized, "unauthenticated", true
 	case errors.Is(err, identity.ErrDenied):

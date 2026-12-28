@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/manuallock"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -78,6 +79,10 @@ func TestUpdateErrorsCarryACode(t *testing.T) {
 		},
 		{
 			"write attempt past its deadline", fmt.Errorf("save checkpoint: %w", blob.ErrAttemptExpired),
+			http.StatusServiceUnavailable, errcode.UpdateAttemptExpired, nil,
+		},
+		{
+			"item key past its deadline", fmt.Errorf("create update: %w", secret.ErrItemKeyAttemptExpired),
 			http.StatusServiceUnavailable, errcode.UpdateAttemptExpired, nil,
 		},
 		{

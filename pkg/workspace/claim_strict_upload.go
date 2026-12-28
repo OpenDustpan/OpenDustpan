@@ -229,7 +229,7 @@ func splitResources(doc map[string]any) (resourceSplit, error) {
 		switch tofuField(e.obj, modeFieldName) {
 		case "managed":
 			set = out.managed
-		case dataModeName:
+		case modeData:
 			set = out.data
 		default:
 			return out, fmt.Errorf("%w: a resource has an unknown mode", errBadState)

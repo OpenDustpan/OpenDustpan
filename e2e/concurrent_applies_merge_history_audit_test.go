@@ -126,6 +126,9 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	b, credB := secondJobToken(ctx, t, env)
 	storeClaimPlan(ctx, t, b, claimPlanManaged)
 	run := mergeRun{env: env, ws: ws, base: base.id}
+	// Only a job that applies registers a claim.
+	env.AddApplyPhaseToJob(ctx, t, a.job)
+	env.AddApplyPhaseToJob(ctx, t, b.job)
 	claimA := run.register(t, a.job, credA.Token, "aws_instance.a")
 	claimB := run.register(t, b.job, credB.Token, "aws_instance.b")
 	// Only a job that passed the apply decision writes state.
@@ -156,9 +159,20 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	// Job A ends, so its claim ends and frees aws_instance.a for the claims of
 	// the stale-base step.
 	env.ReturnToPlanOfJob(ctx, t, a.job)
+	a.writesTheStep(ctx, t, a.launcher.Assignment.Steps[0].Name, []byte("merged\n"))
+	a.endsTheOtherSteps(ctx, t)
 	wantNoContent(t, "finish the phase of job A", func() (int, []byte) {
-		return a.launcher.Post(ctx, t, protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "the merge of job A committed"})
+		return a.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{
+				Succeeded:     true,
+				Message:       "the merge of job A committed",
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+			},
+		)
 	})
 	run.checkStaleBase(t, second.id, "aws_instance.a")
 }
@@ -411,6 +425,9 @@ func checkOverlappingApplies(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	storeClaimPlan(ctx, t, b, claimPlanManaged)
 	run := mergeRun{env: env, ws: ws, base: base.id}
 	baseSerial := run.currentSerial(t, base.id)
+	// Only a job that applies registers a claim.
+	env.AddApplyPhaseToJob(ctx, t, a.job)
+	env.AddApplyPhaseToJob(ctx, t, b.job)
 	claimA := run.register(t, a.job, credA.Token, "terraform_data.a")
 	claimB := run.register(t, b.job, credB.Token, "terraform_data.b")
 	// Only a job that passed the apply decision writes state.

@@ -23,7 +23,7 @@ the custom roles ordered by name. Every signed-in principal can read the list.
 The answer is not paged.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   https://dustpan.example.com/api/server/roles
 ```
 
@@ -39,23 +39,27 @@ server does not store them, and an operator cannot change them.
 
 | Role | What it holds |
 | --- | --- |
-| `viewer` | Read the namespace, the collections, the units, the outputs (the action `unit:read-outputs`), the profiles and the gates. Read the runner pools, the runners and the source filter (`namespace:read-runners`). Read jobs (`job:read`). Read change orders (`changeorder:read`). Manage its own saved views. |
+| `viewer` | Read the namespace, the collections, the units, the outputs (the action `unit:read-outputs`), the profiles and the gates. Read the runner pools, the runners and the source filter (`namespace:read-runners`). Read jobs (`job:read`). Read blueprints (`blueprint:read`). Read change orders (`changeorder:read`). Manage its own saved views. |
 | `auditor` | Everything in `viewer`, plus the audit log and the access of each object. |
 | `secret-viewer` | Everything in `viewer`, plus read the secrets of a unit. |
 | `planner` | Everything in `viewer`, plus start jobs that only plan (`unit:run-plan`), and read their masked plans (`job:read-plans`) and their logs (`job:read-logs`). Create and close change orders (`changeorder:author`). |
 | `writer` | Everything in `planner`, plus write, encrypt and decrypt state, read secrets and set the context of a unit. |
-| `maintainer` | Everything in `writer`, plus manage, move, restore and lock units. It also manages collections and their units. It reads and uses the git host connections and the placement rules. It manages runner pools and runners (`namespace:manage-runners`), and defines custom steps (`unit:define-steps`). |
-| `admin` | Every action of the data family. This includes the management of access on the namespace, and the start of jobs that apply, destroy or write back (`unit:run-apply`, `unit:run-destroy`, `unit:write-back`). |
-| `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze`. This includes the change of the audit checkpoints (`server:manage-audit`). |
+| `maintainer` | Everything in `writer`, plus manage, move, restore and lock units. It cannot delete a unit that still has resources (`unit:delete-forced`). It also manages collections and their units. It reads and uses the git host connections and the placement rules. It manages runner pools and runners (`namespace:manage-runners`), and defines custom steps (`unit:define-steps`). |
+| `admin` | Every action of the data family, except `namespace:break-gate-error`. This includes the management of access on the namespace, and the start of jobs that apply, destroy or write back (`unit:run-apply`, `unit:run-destroy`, `unit:write-back`). It also includes the publish and the retire of blueprints (`blueprint:publish`, `blueprint:retire`). |
+| `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze` and `installation:break-gate-error`. This includes the change of the audit checkpoints (`server:manage-audit`), and the model connection and its keys (`server:manage-agent`). |
 | `freeze-breaker` | The action `namespace:break-freeze`, granted on the installation. It lets the holder start a job through an active freeze with a `breakFreezeReason`. It holds no other action. Grant it with `POST /api/server/grants` and the body `{"subject":"principal:<id>","role":"freeze-breaker"}`. See the [freeze guide](freeze.md). |
 | `account-administrator` | The administration family, except the sign-in management and the access restore, plus the data family and the delegation family. It makes the tokens of each service principal whose reach is inside its own reach. |
-| `site-administrator` | The operator, administration, data and delegation families. It holds each action of these families, except the actions of the caller's own access and the housekeeping actions. No built-in role holds an action that no family lists. `runner:join` and `runner:claim` are in no family on purpose: only a join token, a runner key or a job session holds them. |
+| `site-administrator` | The operator, administration, data and delegation families. It holds each action of these families, except the actions of the caller's own access and the housekeeping actions. It also does not hold the two break-glass actions for a gate in error. No built-in role holds an action that no family lists. `runner:join` and `runner:claim` are in no family on purpose: only a join token, a runner key or a job session holds them. |
 | `token-manager` | The action `principal:manage-tokens`, which issues service tokens. |
 
 The `planner` role cannot apply, destroy, approve, cancel or read secrets. The [planner role guide](planner-role.md) describes the role in detail.
 
 The server has no role named `namespace-admin`. `GET /api/server/roles/namespace-admin`
 and a grant create with this role answer `404`. Use the role `admin`.
+
+No built-in role holds `namespace:break-gate-error` or
+`installation:break-gate-error`. Give them with a custom role. See
+[Pass a gate in error with a break-glass](gate-break-glass.md).
 
 ## Make a custom role
 
@@ -96,6 +100,13 @@ with a fresh sign-in.
 - A role that a grant holds on an object other than the installation can keep
   only the data actions. Otherwise the answer is `409` with the message
   `role in use`.
+
+A built-in role can get a new action in a new version of the server. A custom
+role does not change. The holder of a custom role gives and takes away a
+built-in role only while their grants together hold each action of it. So after an
+upgrade, a grant or a revoke of `viewer` can answer `403`. The answer names the
+first missing action, and the audit entry names all of them. Add
+each missing action to the custom role, for example `blueprint:read`.
 
 ## Delete a custom role
 
@@ -164,15 +175,69 @@ Some rules apply to a create:
   delegation roles.
 - A grant of a delegation role, such as `token-manager`, on a service principal
   needs a caller that holds the reach of that principal. Otherwise the answer is
-  `403`. See [Access tokens](access-tokens.md) for the reach.
+  `403`. Each disabled service principal counts as if it were enabled, also one that
+  the principal acts as through others. The refusal names the disabled
+  principals that you can read. A disabled principal gives the caller nothing.
+  See [Access tokens](access-tokens.md) for the reach.
 - The caller must hold every action of the role on that object. Otherwise the
   answer is `403`.
 - A current grant with the same subject, role and object gets `409`.
+- A grant that makes a group protected can need a decision on the trust of the
+  group. See [Give a sensitive role to a group](#give-a-sensitive-role-to-a-group).
 
 A create on the installation, on a namespace, on a collection or on a service
 principal needs a fresh sign-in. A stored access token gets `403` for these creates.
 A create on a unit, on a profile or on a profile folder does not need a fresh
 sign-in.
+
+## Give a sensitive role to a group
+
+A group is protected when it holds a sensitive action on the installation. A
+data role there protects the group too, for example `writer`. The roles `viewer`
+and `auditor` do not. See
+[Groups](principals-and-groups.md#groups) for the exact rule. A grant on the
+installation or on a service principal can make a group protected. The identity
+provider can then hand out the new rights, so the server asks you to decide the
+trust of the group in the same request.
+
+The server asks for the decision when the group is protected after the grant and
+one of these two cases applies:
+
+- The group was not protected before, and it has a member that an identity
+  provider manages. A suspended member counts too.
+- The group is already trusted from the identity provider. A person made that
+  decision for the old rights of the group.
+
+Without the decision the answer is `400` with `access.trust-decision-required`.
+The server stores nothing. Put the decision in `trustIdentityProvider`:
+
+```json
+{"subject":"group:grp-...#member","role":"installation-operator","trustIdentityProvider":false}
+```
+
+| Value | Effect |
+| --- | --- |
+| `true` | The identity provider can add members to the group. |
+| `false` | The group is not trusted. The identity provider cannot add members while the group is protected, unless the setting for full sync is on. |
+
+The current members of the group stay with both values, and they get the new role.
+Read the members with `GET /api/server/groups/{id}/members` before you decide.
+
+`true`, and `false` for a group that is trusted now, change the trust. They need
+`server:manage-sign-in` and a reach that covers the group with the new grant. See
+[Trust the identity provider for a group](group-trust-identity-provider.md).
+Each decision needs a fresh sign-in when the setting `freshAuthEnabled` is on.
+The server writes the grant and the decision together, with one audit entry for
+each.
+
+A decision on a grant to a principal, or on a grant inside a namespace, answers
+`400`.
+
+The server asks only when you make a grant to the group on the installation or on
+a principal of the installation. A change of a custom role, a
+grant to a service principal that the group can act as, and a grant to the group
+in a namespace can also give a group more rights. Read `protected` and `identityProviderTrust` of the group after such
+a change.
 
 ## Give a grant an expiry
 
@@ -230,13 +295,15 @@ still holds, read an [access review](access-review.md) of an object with the
 `GET /api/dustpan/v1/namespaces/{namespace}/access-review?subject=principal:<id>`.
 
 ```sh
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X DELETE -H @- \
   https://dustpan.example.com/api/server/grants/grt-...
 ```
 
 The revoke of the last site administrator is refused with `409` and the code
 `access.last-site-administrator`. The refusal writes an audit entry with the
-outcome `failure` and the reason `access.last-site-administrator`.
+outcome `failure` and the reason `access.last-site-administrator`. The rule
+counts only an administrator that can sign in and whose role has no end. See
+[Site administrators](../reference/code-rules.md#site-administrators).
 
 A revoked housekeeping grant (`housekeeping:<purpose>`) stays revoked. The
 server writes these grants only at the install and when it creates a
@@ -245,9 +312,9 @@ review with the `subject` filter of the principal, then revoke each grant by
 its ID:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/access-review?subject=principal:<id>"
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X DELETE -H @- \
   https://dustpan.example.com/api/server/grants/grt-...
 ```
 
@@ -259,7 +326,7 @@ and nothing changes. When a command is refused, read the access review of the
 collection to find the missing grant:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments/access-review?limit=100"
 ```
 
@@ -272,6 +339,11 @@ discovery on the next request. An answer that a grant allowed carries the
 response header `X-Dustpan-Grant-Id`, with the stable ID of the grant, never
 a name. An answer that no grant allowed, for example an administrator's,
 carries no such header.
+
+A job token discovers only the namespace of its job, and only through the
+start-up reads of its tool: the entitlement set, `GET /api/user` and
+`GET /api/user/organizations/default`. The answer names the grant of the person who started the job,
+also when it is a grant on the namespace or on the installation. See [Jobs and agents](../reference/code-rules.md#jobs-and-agents).
 
 ## Grants on the installation and namespaces
 
@@ -297,7 +369,7 @@ on `@server`, gets `403`. The body names the action and the kind of the object, 
 the grant on `@server`, read the access review of the installation:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   https://dustpan.example.com/api/dustpan/v1/access-review
 ```
 
@@ -316,7 +388,7 @@ answer by type. Give `type` as `namespace`, `collection`, `unit` or `principal`,
 with an optional `action`.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/me/access/objects?type=namespace&action=unit:write"
 ```
 
@@ -339,8 +411,9 @@ grants here. For the grants of other principals, use the access review in
 
 ## Errors
 
-Role and grant refusals carry a message and no `errorCode`. Read the status
-code and the message.
+Most role and grant refusals carry a message and no `errorCode`. Read the status
+code and the message. A grant that needs a decision on the trust of a group
+answers `400` with the `errorCode` `access.trust-decision-required`.
 
 | Status | Case |
 | --- | --- |

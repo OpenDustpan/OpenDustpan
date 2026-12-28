@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
@@ -53,9 +54,11 @@ func testClaim() durable.Claim {
 // testPhase returns a phase of kind k with the operation op.
 func testPhase(kind job.PhaseKind, op string) job.Phase {
 	return job.Phase{
-		Kind: kind, Operation: op, Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
+		Kind: kind, Operation: op, Claims: 0, Executor: "", Steps: nil, ProxyLogs: nil, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		Refusals:  nil,
+		Waits:     0,
+		HeldToken: 0,
 	}
 }
 
@@ -63,7 +66,8 @@ func testPhase(kind job.PhaseKind, op string) job.Phase {
 // changes the fields of its path only.
 func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 	return job.Job{
-		ID: "job-1", NamespaceID: "",
+		ID:          "job-1",
+		NamespaceID: "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
@@ -75,13 +79,32 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 			Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
-		State: job.StateQueued, Wait: job.WaitNone, Reason: "",
-		Phases:  []job.Phase{testPhase(job.PhaseApply, "")},
-		Current: 0, StartedBy: "ada", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
-		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
-		RequestHash: "", Version: 1, CreatedAt: updatedAt.Add(-time.Hour), UpdatedAt: updatedAt,
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		State:            job.StateQueued,
+		Wait:             job.WaitNone,
+		WaitsFor:         "",
+		Reason:           "",
+		Phases:           []job.Phase{testPhase(job.PhaseApply, "")},
+		Current:          0,
+		StartedBy:        "ada",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          1,
+		CreatedAt:        updatedAt.Add(-time.Hour),
+		UpdatedAt:        updatedAt,
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
+		Restored:         nil,
 	}
 }
 
@@ -192,19 +215,16 @@ func writeAwait(t *testing.T, tx jobstore.CloseTx, id job.ID, unit identity.Obje
 }
 
 // writeVerification performs one write of the job id through the
-// setVerificationIn path, with the other verdict on the second write.
+// setVerificationIn path.
 func writeVerification(t *testing.T, s *jobstore.Store, _ *fakeTx, id job.ID) {
 	t.Helper()
 
-	cur := readJob(t, s, id)
-
-	v := job.VerificationVerified
-	if cur.Verification == v {
-		v = job.VerificationUnverified
+	v := job.VerificationResult{
+		State: job.VerificationVerified, Note: job.VerificationNote{Rule: job.RuleContent, Reason: ""},
 	}
 
 	if err := s.SetVerification(t.Context(), id, v, testFence(), nil); err != nil {
-		t.Fatalf("set verification %s: %v", v, err)
+		t.Fatalf("set verification %+v: %v", v, err)
 	}
 }
 
@@ -325,6 +345,11 @@ func checkPhaseFinishedAt(t *testing.T, got *job.Job, want time.Time) {
 type fakeTx struct {
 	jobstore.Tx
 
+	// restarted holds the operations of the calls of RestartOperation.
+	restarted []durable.ID
+	// last is the last claim of the last call of RestartOperation.
+	last int64
+
 	now   time.Time
 	rows  map[job.ID]jobstore.Row
 	order []job.ID
@@ -350,7 +375,7 @@ func (f *fakeTx) AppendNotice(context.Context, namespace.Name, notify.Notificati
 func newFakeTx(now time.Time) *fakeTx {
 	return &fakeTx{
 		Tx: nil, now: now, rows: map[job.ID]jobstore.Row{}, order: nil, keyRead: nil, audits: nil, auditErr: nil,
-		noticeErr: nil,
+		noticeErr: nil, restarted: nil, last: 0,
 	}
 }
 
@@ -472,6 +497,29 @@ func (f *fakeTx) Awaiting(_ context.Context, ns namespace.Name, unitID string) (
 // StartOperation implements jobstore.Tx.
 func (f *fakeTx) StartOperation(_ context.Context, req *durable.StartRequest) (string, error) {
 	return "op-" + string(req.Kind), nil
+}
+
+// CoveringLocks implements jobstore.Tx. No lock covers a unit.
+func (*fakeTx) CoveringLocks(context.Context, namespace.Name, string) ([]manuallock.Lock, error) {
+	return nil, nil
+}
+
+// HolderOf implements jobstore.Tx. No job holds a unit.
+func (*fakeTx) HolderOf(context.Context, namespace.Name, string, job.ID) (job.ID, bool, error) {
+	return "", false, nil
+}
+
+// ActiveFreeze implements jobstore.Tx. No freeze is active.
+func (*fakeTx) ActiveFreeze(context.Context, namespace.Name, time.Time) (string, bool, error) {
+	return "", false, nil
+}
+
+// RestartOperation implements jobstore.Tx.
+func (f *fakeTx) RestartOperation(_ context.Context, id durable.ID, last int64) error {
+	f.last = last
+	f.restarted = append(f.restarted, id)
+
+	return nil
 }
 
 // CheckClaim implements jobstore.Tx.
@@ -609,8 +657,14 @@ func TestUpdateTimeMovesOnEachWritePath(t *testing.T) {
 			first: func() job.Job {
 				return closedJob(unit, clock)
 			},
-			write:  writeVerification,
-			second: nil,
+			// A job has one result, so the second write is for a second job.
+			write: writeVerification,
+			second: func(first job.Job) job.Job {
+				next := closedJob(unit, first.UpdatedAt)
+				next.ID = "job-verify-2"
+
+				return next
+			},
 		},
 		"AppendStepRecord": {
 			first: func() job.Job {
@@ -732,5 +786,26 @@ func TestWritePathsKeepTheClockTime(t *testing.T) {
 			got := readJob(t, s, j.ID)
 			tc.check(t, &got, clock)
 		})
+	}
+}
+
+// TestCloseDropsAnEarlierNote closes a job whose row has a result before its close, for
+// example from a backup that a person changed. The row must still decode.
+func TestCloseDropsAnEarlierNote(t *testing.T) {
+	t.Parallel()
+
+	clock := time.UnixMilli(testClockMs).UTC()
+	unit := testUnit(t)
+	tx := newFakeTx(clock)
+
+	j := awaitJob("job-note", unit, clock)
+	j.Verification = job.VerificationVerified
+	j.VerificationNote = &job.VerificationNote{Rule: job.RuleContent, Reason: ""}
+	tx.put(t, &j)
+	writeAwait(t, tx, j.ID, unit, clock)
+
+	got := readJob(t, jobstore.New(fakeRunner{tx: tx}, idempotency.JobStartRetention()), j.ID)
+	if got.Verification != job.VerificationPending || got.VerificationNote != nil {
+		t.Fatalf("verification = %q, %+v; want pending with no note", got.Verification, got.VerificationNote)
 	}
 }

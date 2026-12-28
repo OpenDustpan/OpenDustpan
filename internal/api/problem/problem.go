@@ -47,6 +47,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Problem is the answer to an error: a status, a code of the catalog with
@@ -59,22 +60,32 @@ type Problem struct {
 	Values []errcode.Value
 	// denialArgs are the arguments of the answer of a denial that the catalog
 	// does not declare: the action that the caller lacks and the kind of the
-	// object. denied sets them for a denial that names the two, and the writer
+	// object. Denied sets them for a denial that names the two, and the writer
 	// adds them to the body of a code that declares no argument.
 	denialArgs map[string]any
 	Message    string
+	// About is the unit that the answer is about, or nil. The refusal of a
+	// damaged job sets it for a caller who may read the unit. The writer adds
+	// it to errorArgs of a code that declares no argument.
+	About *AboutUnit
 	// RetryAfter is the wait that the answer names in the Retry-After header,
 	// or 0 for none. The code names the same wait in its own argument.
 	RetryAfter time.Duration
 	// Reauthenticate is the path that starts a new sign-in, for the refusal
 	// of an old sign-in, or "".
 	Reauthenticate string
+	// NoSignIn says that no new sign-in helps, for the refusal of a missing
+	// fresh step. The writer then adds no path to Reauthenticate.
+	NoSignIn bool
 	// Units are the units that the answer names, in order, or nil. A refusal
 	// that lists the units of a loop sets them.
 	Units []Unit
 	// HeldLocks are the locks that the answer names, in order, or nil. The
 	// refusal of a gate save while locks are held sets them.
 	HeldLocks []HeldLock
+	// Positions are the positions of the entries of a list of the request that
+	// the answer refuses, in order and from 1, or nil.
+	Positions []int
 	// answer is the finished code and arguments of an error that already
 	// holds them, or the zero Answer.
 	answer errcode.Answer
@@ -89,6 +100,38 @@ type Unit struct {
 	ID   string `json:"id"`
 	Tool string `json:"tool"`
 	Name string `json:"name"`
+}
+
+// AboutUnit is the unit that an answer is about, and the state of the object
+// that the request named. An empty state is not in the answer.
+type AboutUnit struct {
+	Unit  Unit
+	State string
+	// Deleted is true when the unit is deleted. The answer then has its ID only: the tool
+	// and the name of Unit are empty.
+	Deleted bool
+}
+
+// aboutUnitArg is the shape of the unit in the arguments of the answer.
+type aboutUnitArg struct {
+	Unit
+
+	Deleted bool `json:"deleted,omitempty"`
+}
+
+// args returns the arguments of the answer.
+func (a *AboutUnit) args() map[string]any {
+	unit := a.Unit
+	if a.Deleted {
+		unit = Unit{ID: a.Unit.ID, Tool: "", Name: ""}
+	}
+
+	out := map[string]any{"unit": aboutUnitArg{Unit: unit, Deleted: a.Deleted}}
+	if a.State != "" {
+		out["state"] = a.State
+	}
+
+	return out
 }
 
 // HeldLock is a lock that an answer names: the unit, the subject of the
@@ -112,6 +155,7 @@ type Body struct {
 	Reauthenticate string         `json:"reauthenticate,omitempty"`
 	Units          []Unit         `json:"units,omitempty"`
 	HeldLocks      []HeldLock     `json:"heldLocks,omitempty"`
+	Positions      []int          `json:"positions,omitempty"`
 }
 
 // Error is an error with a fixed answer.
@@ -252,6 +296,15 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 		codeErr error
 	)
 
+	// Each refusal of a missing fresh step names the sign-in of the session
+	// here, so a route cannot forget it. A request with an access token has no
+	// sign-in, and a new sign-in does not help it.
+	if p.Code == errcode.MFAFreshStepRequired && p.Reauthenticate == "" && !p.NoSignIn {
+		if in, ok := sessionauth.SignInFrom(ctx); ok {
+			p.Reauthenticate = in.FreshPath(ctx)
+		}
+	}
+
 	made, codeErr = p.made()
 	if codeErr != nil {
 		// A code or a value that the catalog refuses is a bug of the adapter.
@@ -272,20 +325,25 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 		w.Header().Set("Retry-After", strconv.FormatInt(RetryAfterSeconds(p.RetryAfter), 10))
 	}
 
-	args := made.Args()
-	if p.denialArgs != nil {
+	args, extra := made.Args(), p.denialArgs
+	if p.About != nil {
+		extra = p.About.args()
+	}
+
+	if extra != nil {
 		// Defense in depth: the catalog declares the arguments of a code, and
 		// it gives every declared argument to every answer of the code. The
-		// arguments of a denial belong to a code that declares none, so a code
-		// that declares arguments keeps the arguments of the catalog only.
+		// arguments of a denial and of a unit belong to a code that declares
+		// none, so a code that declares arguments keeps the arguments of the
+		// catalog only.
 		if spec, known := errcode.Lookup(made.Code()); known && len(spec.Args) == 0 {
-			args = p.denialArgs
+			args = extra
 		}
 	}
 
 	WriteJSON(ctx, wr.Logger, w, p.Status, Body{
 		Message: p.Message, Code: p.Status, ErrorCode: made.Code(), ErrorArgs: args,
-		Reauthenticate: p.Reauthenticate, Units: p.Units, HeldLocks: p.HeldLocks,
+		Reauthenticate: p.Reauthenticate, Units: p.Units, HeldLocks: p.HeldLocks, Positions: p.Positions,
 	})
 }
 
@@ -363,6 +421,24 @@ func (wr Writer) denied(err error) Problem {
 		}
 	}
 
+	if p, ok := Denied(err, ""); ok {
+		return p
+	}
+
+	message := "forbidden"
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		message += ": " + text
+	}
+
+	return answer(http.StatusForbidden, errcode.Forbidden(err), message)
+}
+
+// Denied returns the answer 403 access.denied to a denial that names the
+// missing action, with the action and the kind of the object as its arguments. An
+// empty message gives the standard text, and a job token always gets the text for a
+// job. It returns false for a refusal with a code of its own, and for a denial that
+// names no action.
+func Denied(err error, message string) (Problem, bool) {
 	// A denial of the typed error names the missing action and the kind of
 	// the object. It never names the object itself: the caller may not see
 	// it. The arguments stay out of the catalog, because a denial that does
@@ -374,15 +450,49 @@ func (wr Writer) denied(err error) Problem {
 		// turn the denial into a 500 or into a body with an invalid
 		// argument. The standard answer below stays a 403.
 		if args, argErr := errcode.DeniedArgs(string(denial.Action), denial.ObjectKind()); argErr == nil {
-			p := answer(http.StatusForbidden, errcode.AccessDenied,
-				"forbidden: you need the action "+string(denial.Action)+" on this "+denial.ObjectKind())
+			// The text of a caller of this function asks for a grant, which does not
+			// help a job token. So a job token gets the text for a job.
+			if message == "" || identity.JobTokenRefusalText(err) != "" {
+				message = "forbidden: " + denialText(err, denial)
+			}
+
+			p := answer(http.StatusForbidden, errcode.AccessDenied, message)
 			p.denialArgs = args
 
-			return p
+			return p, true
 		}
 	}
 
-	return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden")
+	return Pass()
+}
+
+// denialText returns the reason of a denial for the caller. The person who
+// started a job can hold the action that its job token does not have, so the
+// text for a job token does not ask for a grant.
+func denialText(err error, denial *identity.DeniedError) string {
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		return text
+	}
+
+	return "you need the action " + string(denial.Action) + " on this " + denial.ObjectKind()
+}
+
+// ErrAuditLost reports that a route could not write the audit entry of its
+// answer, so it sends no content. No class of an API knows it: the answer is a
+// 500 with no detail, unless the cause is an outage. See AuditLost.
+var ErrAuditLost = errors.New("audit entry failed")
+
+// AuditLost returns the error that a route answers when the audit entry of its
+// answer cannot be written. An outage keeps namespace.ErrUnavailable, so the
+// answer is 503 and the client sends the request again. The result names no
+// other cause: a class of the API could turn that cause into another answer,
+// for example a 404, and its text may hold driver detail.
+func AuditLost(cause error) error {
+	if errors.Is(cause, namespace.ErrUnavailable) {
+		return fmt.Errorf("%w: %w", ErrAuditLost, namespace.ErrUnavailable)
+	}
+
+	return ErrAuditLost
 }
 
 // StoreRetryAfter is the wait that every API names in Retry-After when the
@@ -394,6 +504,21 @@ const StoreRetryAfter = 5 * time.Second
 func StoreUnavailable() Problem {
 	p := answer(http.StatusServiceUnavailable, errcode.NamespaceUnavailable,
 		namespace.ErrUnavailable.Error()+": try again after the Retry-After time")
+	p.RetryAfter = StoreRetryAfter
+
+	return p
+}
+
+// RequestUnrecordedMessage is the text of the answer to a request of a
+// break-glass session whose audit entry the server could not write.
+const RequestUnrecordedMessage = "The server could not write the audit entry of this request of the " +
+	"break-glass session, so it did no work. Send the request again."
+
+// RequestUnrecorded returns the answer to a request of a break-glass session
+// whose audit entry the server could not write: 503 with the wait
+// StoreRetryAfter.
+func RequestUnrecorded() Problem {
+	p := answer(http.StatusServiceUnavailable, errcode.BreakGlassRequestUnrecorded, RequestUnrecordedMessage)
 	p.RetryAfter = StoreRetryAfter
 
 	return p
@@ -468,11 +593,13 @@ func Auth(err error) (Problem, bool) {
 // credential returns the answer to a refusal of the credential of a request.
 func credential(err error) (Problem, bool) {
 	switch {
+	case errors.Is(err, session.ErrRequestUnrecorded):
+		return RequestUnrecorded(), true
 	case errors.Is(err, identity.ErrRateLimited):
 		return answer(http.StatusTooManyRequests, errcode.AuthRateLimited,
 			"too many failed sign-ins from this address: try again later"), true
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return answer(http.StatusUnauthorized, errcode.AuthUnauthenticated, "unauthenticated"), true
+		return answer(http.StatusUnauthorized, errcode.Unauthenticated(err), "unauthenticated"), true
 	// The answer is the text of the sentinel that matched. The wrap text names
 	// the operation, and the log holds it.
 	case errors.Is(err, sessionauth.ErrCSRF):
@@ -558,8 +685,20 @@ func Built(status int, message, code string, a errcode.Answer, err error) Proble
 // answer returns a Problem whose code takes no argument.
 func answer(status int, code, message string) Problem {
 	return Problem{
-		Status: status, Code: code, Values: nil, denialArgs: nil, Message: message, RetryAfter: 0,
-		Reauthenticate: "", Units: nil, HeldLocks: nil, answer: errcode.Answer{}, cause: "",
+		Status:         status,
+		Code:           code,
+		Values:         nil,
+		denialArgs:     nil,
+		Message:        message,
+		About:          nil,
+		RetryAfter:     0,
+		Reauthenticate: "",
+		NoSignIn:       false,
+		Units:          nil,
+		HeldLocks:      nil,
+		Positions:      nil,
+		answer:         errcode.Answer{},
+		cause:          "",
 	}
 }
 

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -34,6 +34,8 @@ type Config struct {
 	// Upstream is the credential of the upstream proxy of the pool. It is nil
 	// when the pool has no upstream proxy, or when that proxy needs none.
 	Upstream *protocol.UpstreamCredentialResponse
+	// Records sends the records of the requests to the server. It is required.
+	Records RecordSender
 	// Log is the job log. The job proxy writes the blocked line of each refused
 	// request to it. It is required.
 	Log io.Writer
@@ -78,27 +80,150 @@ func sessionValue(credential string) []byte {
 	return []byte(base64.StdEncoding.EncodeToString([]byte(SessionUser + ":" + credential)))
 }
 
-// sessionListener wraps each accepted connection with the session check.
+// maxSessionConns is the most open connections of the steps to one job proxy,
+// the connections that did not send a credential yet included. The core has at most
+// 320 tunnels, TLS ends and requests outside of them at one time. So a request that the
+// core refuses for that limit still gets its answer, and at the limit at least 192
+// connections have no request: a new connection is never the oldest of them.
+//
+// Defense in depth: the core limits its tunnels and TLS ends, and a forwarder
+// in a sandbox limits its connections. This limit stays because a step can
+// connect with no forwarder and send no request, and the job proxies of one
+// runner share its file descriptors. It relies on neither. The limit is for one
+// job proxy: the connections of all claims of a runner add up.
+const maxSessionConns = 512
+
+// sessionIdle is the longest time that a connection of a step stays open with
+// no byte in either direction. It is above the idle limit of the core, so the
+// core ends the connections that it watches first.
+const sessionIdle = 150 * time.Second
+
+// sessionListener wraps each accepted connection with the session check, and
+// limits the open connections. When a new connection comes at the limit, it closes the
+// connection that has no request for the longest time, so a step that opens connections
+// and sends nothing does not stop the calls of the launcher. When each connection has a
+// request, the new one waits, and the ones after it wait in the queue of the kernel.
 type sessionListener struct {
 	net.Listener
 
 	want    []byte
 	blocked *BlockedLog
+	slots   chan struct{}
+	idle    time.Duration
+	closing chan struct{}
+	once    sync.Once
+	quiet   *quietConns
+}
+
+// newSessionListener returns a listener on l with at most limit connections.
+func newSessionListener(
+	l net.Listener, want []byte, blocked *BlockedLog, limit int, idle time.Duration,
+) *sessionListener {
+	return &sessionListener{
+		Listener: l, want: want, blocked: blocked,
+		slots: make(chan struct{}, limit), idle: idle, closing: make(chan struct{}), once: sync.Once{},
+		quiet: newQuietConns(),
+	}
 }
 
 // Accept returns the next connection, wrapped. The check runs at the first
 // read, so that a slow client holds no accept loop.
+//
+// The connection comes before its slot, so an open connection closes only for a new one,
+// and never for one that can come later.
 func (l *sessionListener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
 	if err != nil {
-		return nil, fmt.Errorf("accept: %w", err)
+		return nil, keepErr(err)
 	}
 
-	return &sessionConn{
-		Conn: c, br: bufio.NewReaderSize(c, maxSessionHead), want: l.want, blocked: l.blocked,
-		once: sync.Once{}, err: nil,
-	}, nil
+	if !l.slot() {
+		closeIdle(c)
+
+		return nil, net.ErrClosed
+	}
+
+	sc := &sessionConn{
+		Conn:    c,
+		br:      bufio.NewReaderSize(c, maxSessionHead),
+		want:    l.want,
+		blocked: l.blocked,
+		once:    sync.Once{},
+		err:     nil,
+		release: nil,
+		quiet:   l.quiet,
+		gone:    false,
+		idle:    l.idle,
+		// The close wakes each read and write of the connection. Its owner then
+		// calls Close, which frees the slot.
+		watch: time.AfterFunc(l.idle, func() { closeIdle(c) }),
+	}
+	sc.release = sync.OnceFunc(func() {
+		l.quiet.end(sc)
+		<-l.slots
+	})
+
+	l.quiet.add(sc)
+
+	return sc, nil
 }
+
+// closeIdle closes c. Its owner can close it at the same time, and a second close
+// has no effect, so an error has no use.
+func closeIdle(c net.Conn) {
+	if err := c.Close(); err != nil {
+		return
+	}
+}
+
+// Close closes the listener, and ends an Accept that waits for the limit.
+func (l *sessionListener) Close() error {
+	l.once.Do(func() { close(l.closing) })
+
+	return keepErr(l.Listener.Close())
+}
+
+// slot takes a slot, and closes a connection with no request when none is free. It
+// returns false when the listener is closed.
+func (l *sessionListener) slot() bool {
+	for {
+		// A select with more than one ready case takes any of them.
+		select {
+		case <-l.closing:
+			return false
+		default:
+		}
+
+		select {
+		case l.slots <- struct{}{}:
+			return true
+		default:
+		}
+
+		// The slot is free as soon as the connection closed: its owner can need more time
+		// to see that. So one new connection closes one other at most.
+		if c := l.quiet.oldest(); c != nil {
+			closeIdle(c.Conn)
+			c.release()
+
+			continue
+		}
+
+		select {
+		case l.slots <- struct{}{}:
+			return true
+		case <-l.quiet.added:
+		case <-l.closing:
+			return false
+		}
+	}
+}
+
+// keepErr returns err unchanged. The server of the job proxy tries again after
+// a temporary error of Accept, for example when no file descriptor is free. It
+// looks at the type of the error itself, so a wrapped error would end the job
+// proxy.
+func keepErr(err error) error { return err }
 
 // sessionConn checks the session credential in the first request head, then
 // passes every byte to the core of the proxy. Each read goes through br, so
@@ -116,6 +241,51 @@ type sessionConn struct {
 	blocked *BlockedLog
 	once    sync.Once
 	err     error
+	// release gives the slot of the connection back, one time.
+	release func()
+	// watch closes the connection after idle with no byte in either direction.
+	// The core has no such limit for the body of a plain request.
+	watch *time.Timer
+	idle  time.Duration
+	// quiet holds the connection while it has no request.
+	quiet *quietConns
+	// gone is true after the close. The mutex of quiet guards it.
+	gone bool
+}
+
+var _ proxy.StateConn = (*sessionConn)(nil)
+
+// RequestBegan implements proxy.StateConn.
+func (c *sessionConn) RequestBegan() { c.quiet.remove(c) }
+
+// RequestAnswered implements proxy.StateConn.
+func (c *sessionConn) RequestAnswered() { c.quiet.add(c) }
+
+// Close closes the connection and gives its slot back.
+func (c *sessionConn) Close() error {
+	defer c.release()
+
+	c.watch.Stop()
+
+	return keepErr(c.Conn.Close())
+}
+
+// Write implements net.Conn.
+func (c *sessionConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.moved(n)
+
+	return keepRead(n, err)
+}
+
+// CloseWrite ends the write side when the connection can, so that a tunnel
+// whose host ended still carries the bytes of the step. The slot stays taken.
+func (c *sessionConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return keepErr(cw.CloseWrite())
+	}
+
+	return c.Close()
 }
 
 // Read checks the credential at the first call, then reads from br.
@@ -126,7 +296,18 @@ func (c *sessionConn) Read(p []byte) (int, error) {
 		return 0, c.err
 	}
 
-	return keepRead(c.br.Read(p))
+	n, err := c.br.Read(p)
+	c.moved(n)
+
+	return keepRead(n, err)
+}
+
+// moved starts the idle limit again after n bytes.
+func (c *sessionConn) moved(n int) {
+	// Stop is false after the limit or the close: the timer must not run again.
+	if n > 0 && c.watch.Stop() {
+		c.watch.Reset(c.idle)
+	}
 }
 
 // keepRead returns its arguments. The errors of a connection keep their
@@ -234,9 +415,22 @@ func (c *sessionConn) refuse(method, host string) error {
 	}
 
 	err := c.blocked.Write(proxy.Record{
-		Job: "", Phase: "", Unit: "", Operation: "", Mode: "", Method: method, Host: host, Path: "",
-		RuleID: "", Allowed: false, Reason: ReasonSessionRefused, Status: statusProxyAuthRequired,
-		Bytes: 0, Time: time.Time{},
+		ID:        0,
+		Part:      proxyrecord.PartRefused,
+		Job:       "",
+		Phase:     "",
+		Unit:      "",
+		Operation: "",
+		Mode:      "",
+		Method:    method,
+		Host:      host,
+		Path:      "",
+		RuleID:    "",
+		Allowed:   false,
+		Reason:    ReasonSessionRefused,
+		Status:    statusProxyAuthRequired,
+		Bytes:     0,
+		Time:      time.Time{},
 	})
 	if err != nil {
 		errs = append(errs, err)
@@ -272,87 +466,6 @@ const statusProxyAuthRequired = 407
 const refusalAnswer = "HTTP/1.1 407 Proxy Authentication Required\r\n" +
 	"Proxy-Authenticate: Basic realm=\"job proxy\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 
-// RenderedConfig is the configuration of a job proxy from the parts that a
-// coordinator rendered and checked: the rendered rules, the ranges of the
-// pool and the credential of its upstream proxy. The proxy mode of the
-// launcher binary builds its server with it.
-type RenderedConfig struct {
-	// TLS controls the minimum versions of the job proxy.
-	TLS tlspolicy.Policy
-	// Rendered holds the rendered proxy rules of the claim, with the built-in
-	// tunnel rule to the server. It must hold at least one rule.
-	Rendered jobproxy.Rendered
-	// Operation is the operation of the job. It must be valid.
-	Operation jobproxy.Operation
-	// Unit names the unit of the claim in each record. It may be empty.
-	Unit string
-	// AllowedRanges are the private ranges of the pool that the proxy may
-	// open, for example "10.20.0.0/16".
-	AllowedRanges []string
-	// UpstreamURL is the upstream proxy of the pool, or empty for none.
-	UpstreamURL string
-	// UpstreamCredential is the credential of the upstream proxy of the
-	// pool. It is nil when the pool has no upstream proxy, or when that
-	// proxy needs none.
-	UpstreamCredential *protocol.UpstreamCredentialResponse
-	// Log is the job log. It is required.
-	Log io.Writer
-	// Resolver resolves host names. Nil means the resolver of the system.
-	Resolver proxy.Resolver
-
-	// loopbackForTests lets the loopback addresses pass the outbound guard.
-	// Only the tests set it.
-	loopbackForTests bool
-}
-
-// NewRendered builds the job proxy of one claim from the parts that a
-// coordinator rendered and checked. It returns ErrNoRules when the rendered
-// rules hold no rule, an error that wraps ErrAssignment for parts that it
-// cannot apply, and ErrNoLog when Log is nil.
-func NewRendered(cfg *RenderedConfig) (*Server, error) {
-	if len(cfg.Rendered.Rules()) == 0 {
-		return nil, ErrNoRules
-	}
-
-	guard, err := NewGuard(cfg.AllowedRanges)
-	if err != nil {
-		return nil, err
-	}
-
-	if cfg.loopbackForTests {
-		guard.rules.LoopbackForTests = true
-	}
-
-	blocked, err := NewBlockedLog(cfg.Log)
-	if err != nil {
-		return nil, err
-	}
-
-	pc := proxy.Config{
-		TLS:      cfg.TLS,
-		Rendered: cfg.Rendered, Operation: cfg.Operation, Job: "", Phase: "", Unit: cfg.Unit,
-		Egress: guard.rules, Credentials: nil, Trust: nil, SystemRoots: nil,
-		Records: blocked, RecordBuffer: 0, RecordRetry: 0, Resolver: cfg.Resolver,
-		CALifetime: claimCALifetime, Now: nil,
-		Limits: proxy.Limits{
-			HeaderTimeout: 0, HandshakeTimeout: 0, DialTimeout: 0, ResponseHeaderTimeout: 0,
-			IdleTimeout: 0, MaxHeaderBytes: 0, MaxRequestBody: 0, MaxConnections: 0,
-		},
-	}
-
-	up, set, err := upstreamOf(cfg.UpstreamURL, cfg.UpstreamCredential)
-	if err != nil {
-		return nil, err
-	}
-
-	var upstream *proxy.UpstreamProxy
-	if set {
-		upstream = &up
-	}
-
-	return newProxyServer(guard, &pc, blocked, upstream)
-}
-
 // New builds the job proxy of one claim from its assignment. It returns
 // ErrNoRules when the assignment has no proxy rules: a unit with no proxy
 // rules runs with no job proxy. It returns an error that wraps ErrAssignment
@@ -370,6 +483,11 @@ func New(cfg *Config) (*Server, error) {
 
 	if cfg.loopbackForTests {
 		guard.rules.LoopbackForTests = true
+	}
+
+	// Fail closed: no request passes without a record on the server.
+	if cfg.Records == nil {
+		return nil, ErrNoRecords
 	}
 
 	pc, blocked, err := coreConfig(cfg, guard)
@@ -404,14 +522,24 @@ func coreConfig(cfg *Config, guard Guard) (proxy.Config, *BlockedLog, error) {
 		return none, nil, err
 	}
 
+	host, port, err := serverTarget(cfg.Assignment.ServerHost)
+	if err != nil {
+		return none, nil, err
+	}
+
 	pc := proxy.Config{
 		TLS:      cfg.TLS,
 		Rendered: rendered, Operation: op, Job: "", Phase: "", Unit: cfg.Assignment.Unit,
 		Egress: guard.rules, Credentials: nil, Trust: nil, SystemRoots: nil,
-		Records: blocked, RecordBuffer: 0, RecordRetry: 0,
+		Records: []proxy.Records{
+			&logSink{blocked: blocked, logged: 0}, &serverSink{blocked: blocked, sender: cfg.Records, seq: 0},
+		},
+		RecordBuffer: 0, RecordRetry: 0, RecordInterval: 0,
+		Server:   proxy.Server{Host: host, Port: port},
 		Resolver: cfg.Resolver, CALifetime: claimCALifetime, Now: nil, Limits: proxy.Limits{
 			HeaderTimeout: 0, HandshakeTimeout: 0, DialTimeout: 0, ResponseHeaderTimeout: 0,
 			IdleTimeout: 0, MaxHeaderBytes: 0, MaxRequestBody: 0, MaxConnections: 0,
+			MaxServerConnections: 0, HalfClosedTimeout: 0,
 		},
 	}
 
@@ -440,7 +568,6 @@ func newProxyServer(
 	}
 
 	pc.Egress = guard.rules
-	pc.Records = blocked
 
 	var (
 		core *proxy.Proxy
@@ -474,9 +601,7 @@ func (s *Server) Serve(l net.Listener, credential string) error {
 		return ErrNoCredential
 	}
 
-	sl := &sessionListener{
-		Listener: l, want: sessionValue(credential), blocked: s.blocked,
-	}
+	sl := newSessionListener(l, sessionValue(credential), s.blocked, maxSessionConns, sessionIdle)
 
 	if err := s.core.Serve(sl); err != nil {
 		return fmt.Errorf("serve the job proxy: %w", err)

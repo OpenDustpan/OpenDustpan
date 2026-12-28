@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -120,7 +121,8 @@ func wantAutomaticRefusal(t *testing.T, env *artifactEnv) {
 
 		refused++
 
-		if e.Outcome != audit.OutcomeDenied || e.Subject != "ci-plan" || e.ObjectID != "stk-app" ||
+		if e.Outcome != audit.OutcomeDenied || e.Subject != principal.NamespaceSubjectPrefix+"prn-ci" ||
+			e.ObjectID != "stk-app" ||
 			e.Reason != "trigger.run-as-denied" {
 			t.Errorf("wrong entry of the refusal: %+v", *e)
 		}
@@ -155,11 +157,11 @@ func newAutomaticStart(t *testing.T) *automaticStart {
 	target := seedStack(t, st, ns, "app/prod", "stk-app")
 	source := seedStack(t, st, ns, "src/prod", "stk-src")
 
-	service := principal.Principal{
+	service := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: ns.CreatedAt, UpdatedAt: ns.CreatedAt, DisabledAt: time.Time{}, ID: "prn-ci", Subject: "ci-plan",
 		DisplayName: "Plan service", Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: ns.Name, GroupCount: 0, BreakGlass: false,
-	}
+	})
 	entry := nsChange(ns.CreatedAt, ns.Name, principal.Ref(service.ID))
 	if err := st.CreateNamespacePrincipal(t.Context(), service, ns.Fence(), entry); err != nil {
 		t.Fatalf("create the service: %v", err)
@@ -178,7 +180,7 @@ func newAutomaticStart(t *testing.T) *automaticStart {
 		ID: "f1", Kind: trigger.KindFollows, Source: s.source, Enabled: true,
 		Unit:      graph.Unit{Namespace: ns.Name, Tool: target.Tool(), ID: target.UnitID()},
 		Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		LastSaver: "alice", LastSaverID: "prn-alice", RunAsID: service.ID,
+		LastSaver: "alice", LastSaverID: "prn-alice", RunAsID: service.ID, Paths: trigger.StoredPaths(""),
 	}}
 
 	return s

@@ -36,8 +36,8 @@ func TestMissingObjectTextRefusesKeysThatAreNotBackupObjects(t *testing.T) {
 			t.Parallel()
 
 			err := fmt.Errorf("stage: driver detail: %w", &MissingObjectError{Key: tc.key})
-			if got := sanitizeRestoreError(err); got != tc.want {
-				t.Fatalf("sanitizeRestoreError = %q, want %q", got, tc.want)
+			if got := stableRestoreText(err); got != tc.want {
+				t.Fatalf("stableRestoreText = %q, want %q", got, tc.want)
 			}
 		})
 	}

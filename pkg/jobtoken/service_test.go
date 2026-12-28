@@ -155,6 +155,14 @@ func malformedCase(name string) serviceCase {
 	return serviceCase{name: name, mutate: nil, storeErr: nil, noStore: true, refusal: true, failClosed: false}
 }
 
+// cancelingSince makes the job of a match canceling since age before now.
+func cancelingSince(age time.Duration) func(*jobtoken.Match) {
+	return func(m *jobtoken.Match) {
+		m.Claim.JobState = job.StateCanceling
+		m.Claim.JobStateChangedAt = testNow().Add(-age)
+	}
+}
+
 func serviceCases() []serviceCase {
 	return []serviceCase{
 		allowCase("a live token", nil),
@@ -182,8 +190,13 @@ func serviceCases() []serviceCase {
 		allowCase("the job is dispatched", func(m *jobtoken.Match) {
 			m.Claim.JobState = job.StateDispatched
 		}),
-		allowCase("the job is canceling", func(m *jobtoken.Match) {
+		allowCase("the job is canceling since now", cancelingSince(0)),
+		allowCase("the job is canceling at the bound", cancelingSince(runner.SessionCancelBound)),
+		denyCase("the job is canceling after the bound", cancelingSince(runner.SessionCancelBound+time.Millisecond)),
+		denyCase("the cancel is far in the future", cancelingSince(-runner.SessionCancelSkew-time.Millisecond)),
+		denyCase("the cancel has no time", func(m *jobtoken.Match) {
 			m.Claim.JobState = job.StateCanceling
+			m.Claim.JobStateChangedAt = time.Time{}
 		}),
 		denyCase("the job is queued", func(m *jobtoken.Match) {
 			m.Claim.JobState = job.StateQueued
@@ -760,6 +773,40 @@ func TestIssueRefusesBeforeTheStore(t *testing.T) {
 	}
 }
 
+// TestIssueNeedsARunningJob checks that only a dispatched or a running job gets a
+// token.
+//
+// Guard under test: the check of the job state in Issue.
+func TestIssueNeedsARunningJob(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range append(job.States(), "", "unknown-state") {
+		var store fakeStore
+
+		req := issueRequest(t, testNow().Add(time.Hour))
+		req.Job.State = state
+
+		secret, err := jobtoken.NewService(&store, testNow).Issue(t.Context(), req)
+
+		if state == job.StateDispatched || state == job.StateRunning {
+			if err != nil || store.issues != 1 {
+				t.Errorf("Issue for a job that is %q = %v with %d writes, want one write", state, err, store.issues)
+			}
+
+			continue
+		}
+
+		if !errors.Is(err, jobtoken.ErrNotLive) || store.issues != 0 || secret.Reveal() != "" {
+			t.Errorf(
+				"Issue for a job that is %q = %v with %d writes, want ErrNotLive and none",
+				state,
+				err,
+				store.issues,
+			)
+		}
+	}
+}
+
 func TestIssueStoreFailureReturnsNoSecret(t *testing.T) {
 	t.Parallel()
 
@@ -789,6 +836,7 @@ func issueRequest(t *testing.T, expiry time.Time) *jobtoken.IssueRequest {
 	var j job.Job
 
 	j.ID = "job-1"
+	j.State = job.StateRunning
 	j.Spec.Unit = unit
 	j.Spec.Steps = []job.Step{{
 		Name: "apply", Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{"tofu", "apply"},
@@ -798,7 +846,8 @@ func issueRequest(t *testing.T, expiry time.Time) *jobtoken.IssueRequest {
 	j.Phases = []job.Phase{{
 		Kind: job.PhaseKind(""), Operation: "op-1", Claims: 0, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		ProxyLogs: nil, Refusals: nil, Waits: 0,
+		HeldToken: 0,
 	}}
 	j.Current = 0
 

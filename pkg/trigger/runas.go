@@ -94,7 +94,7 @@ func (m *Manager) CheckBinding(ctx context.Context, caller identity.Principal, i
 	if in.RunAsID == "" {
 		return nil
 	}
-	if in.Kind != KindFollows || !m.MayBind(ctx, caller, in.RunAsID) || m.tokens == nil {
+	if !in.Kind.allowsBinding() || !m.MayBind(ctx, caller, in.RunAsID) || m.tokens == nil {
 		return ErrRunAs
 	}
 	if _, err := serviceActor(ctx, m.records, in.Namespace, in.RunAsID); err != nil {
@@ -109,7 +109,7 @@ func (m *Manager) CheckBinding(ctx context.Context, caller identity.Principal, i
 func (m *Manager) put(ctx context.Context, c *saveCall, t Trigger, f namespace.Fence, obj identity.Object) error {
 	e := m.entry(c.caller, c.info, &t, obj, c.reason)
 	if t.RunAsID == "" {
-		return m.store.Put(ctx, t, f, e)
+		return m.store.PutWithPool(ctx, t, f, e)
 	}
 	// Defense in depth: repeat the save actions after the limit and fence
 	// reads. The transaction checks the actor and act-as grants again.

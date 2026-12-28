@@ -13,6 +13,11 @@ func sessionSpecs() []Spec {
 			Meaning: "the request has the session cookie and a missing or wrong CSRF header",
 			Args:    nil,
 		},
+		{
+			Code:    SessionEndedByTime,
+			Meaning: "the console session ended because of its idle limit or its maximum length",
+			Args:    nil,
+		},
 		{Code: SessionOtherSite, Meaning: "the request has the session cookie and comes from another site", Args: nil},
 		{
 			Code:    SessionReasonRequired,

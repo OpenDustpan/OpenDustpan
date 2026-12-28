@@ -262,6 +262,7 @@ func (s *Service) refuseAction(
 ) error {
 	e := connectEntry(s.now().UTC().Truncate(time.Millisecond), actor.Subject, audit.ServerScope,
 		step.action, step.object.String())
+	e.Channel = audit.ChannelFrom(ctx)
 	e.Outcome = audit.OutcomeDenied
 	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
@@ -279,6 +280,7 @@ func (s *Service) refuseAction(
 func (s *Service) recordNoOp(ctx context.Context, actor identity.Principal, cause string) error {
 	e := connectEntry(s.now().UTC().Truncate(time.Millisecond), actor.Subject, audit.ServerScope,
 		ActionServerManageAgent, identity.ServerObject().String())
+	e.Channel = audit.ChannelFrom(ctx)
 	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
 	if _, err := s.audit.AppendServer(ctx, e); err != nil {
@@ -432,6 +434,10 @@ func (s *Service) connectWrite(
 	entries := make([]audit.Entry, 0, len(principalEntries)+len(nsEntries))
 	entries = append(entries, principalEntries...)
 	entries = append(entries, nsEntries...)
+
+	for i := range entries {
+		entries[i].Channel = audit.ChannelFrom(ctx)
+	}
 
 	return NewConnectWrite(p, []string{sponsor.ID}, grants, entries)
 }

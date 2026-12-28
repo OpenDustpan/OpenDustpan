@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -58,12 +59,21 @@ type operation struct {
 	op        selfservice.Op
 	ref       selfservice.BlueprintRef
 	version   string
+	// collectionID and collection are the collection of the published draft. The
+	// name is empty when the server did not find the collection.
+	collectionID string
+	collection   collection.Name
+	// reason replaces the name of the operation in the audit entry.
+	reason string
 }
 
 func (s *Blueprints) operation(
 	p identity.Principal, op selfservice.Op, ref selfservice.BlueprintRef, version string,
 ) operation {
-	return operation{service: s, principal: p, op: op, ref: ref, version: version}
+	return operation{
+		service: s, principal: p, op: op, ref: ref, version: version,
+		collectionID: "", collection: "", reason: string(op),
+	}
 }
 
 func (c *operation) authorize(ctx context.Context) error {
@@ -151,15 +161,20 @@ func (s *Blueprints) compileInputs(inputs []selfservice.Input) error {
 }
 
 func (s *Blueprints) fence(ctx context.Context, ns namespace.Name) (namespace.Fence, error) {
-	fence, err := s.cfg.Fences.Fence(ctx, ns)
+	return fenceOf(ctx, s.cfg.Fences, ns)
+}
+
+// fenceOf reads the fence of ns.
+func fenceOf(ctx context.Context, fences Fences, ns namespace.Name) (namespace.Fence, error) {
+	fence, err := fences.Fence(ctx, ns)
 	if err != nil {
-		return namespace.Fence{}, fmt.Errorf("read blueprint namespace fence: %w", err)
+		return namespace.Fence{}, fmt.Errorf("read self-service namespace fence: %w", err)
 	}
 
 	// Defense in depth: the store checks the fence too; this check stays so
 	// that a new caller cannot skip the namespace of the authorized object.
 	if fence.Namespace != ns {
-		return namespace.Fence{}, fmt.Errorf("blueprint namespace fence: %w", namespace.ErrFenced)
+		return namespace.Fence{}, fmt.Errorf("self-service namespace fence: %w", namespace.ErrFenced)
 	}
 
 	return fence, nil
@@ -175,6 +190,12 @@ func (c *operation) fail(ctx context.Context, err error) error {
 		if c.op == selfservice.OpListBlueprints || c.op == selfservice.OpReadBlueprint {
 			err = fmt.Errorf("read blueprint: %w", selfservice.ErrNotFound)
 		}
+
+		// The answer must not tell that the collection exists. Only the audit entry
+		// keeps the denial.
+		if errors.Is(err, selfservice.ErrBlueprintCollection) {
+			err = fmt.Errorf("publish blueprint: %w", selfservice.ErrBlueprintCollection)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureAuditTimeout)
@@ -182,7 +203,7 @@ func (c *operation) fail(ctx context.Context, err error) error {
 
 	fence, auditErr := c.service.fence(ctx, c.ref.Namespace)
 	if auditErr == nil {
-		_, auditErr = c.service.cfg.Audit.Append(ctx, fence, c.entry(outcome))
+		_, auditErr = c.service.cfg.Audit.Append(ctx, fence, c.entry(ctx, outcome))
 	}
 
 	if auditErr != nil {
@@ -192,7 +213,22 @@ func (c *operation) fail(ctx context.Context, err error) error {
 	return err
 }
 
-func (c *operation) entry(outcome audit.Outcome) audit.Entry {
+// changes names the collection of a publish, so that the audit log tells which
+// collection a refusal is about. The answer to the author does not tell it.
+func (c *operation) changes() []audit.Change {
+	if c.collectionID == "" {
+		return nil
+	}
+
+	out := []audit.Change{textChange("collection-id", c.collectionID)}
+	if c.collection != "" {
+		out = append(out, textChange("collection", c.collection.String()))
+	}
+
+	return out
+}
+
+func (c *operation) entry(ctx context.Context, outcome audit.Outcome) audit.Entry {
 	action := selfservice.ActionBlueprintPublish
 	kind := audit.KindChange
 	if c.op == selfservice.OpListBlueprints || c.op == selfservice.OpReadBlueprint {
@@ -219,10 +255,10 @@ func (c *operation) entry(outcome audit.Outcome) audit.Entry {
 		Version:       c.version,
 		ValuePath:     "",
 		ValueCount:    nil,
-		Changes:       nil,
+		Changes:       c.changes(),
 		SourceIP:      "",
 		UserAgent:     "",
-		Channel:       audit.ChannelAPI,
+		Channel:       audit.ChannelFrom(ctx),
 		Kind:          kind,
 		Outcome:       outcome,
 		RequestID:     "",
@@ -233,7 +269,7 @@ func (c *operation) entry(outcome audit.Outcome) audit.Entry {
 		FenceVersion:  0,
 		PrincipalKind: string(p.Kind),
 		JobID:         p.JobID,
-		Reason:        string(c.op),
+		Reason:        c.reason,
 		Origin:        nil,
 	}
 }

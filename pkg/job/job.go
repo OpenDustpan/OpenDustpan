@@ -31,6 +31,7 @@ package job
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -69,6 +70,17 @@ var (
 	// ErrUnsupported reports an operation that the executor of the job
 	// cannot do, for example a destroy through write-back.
 	ErrUnsupported = errors.New("executor does not support this operation")
+	// ErrNoSource reports a job that can change resources on a server that
+	// cannot give the code of the job to its runner. A step in an empty
+	// checkout plans to destroy everything or nothing. It is an
+	// ErrUnsupported.
+	ErrNoSource error = missingPartError("this server cannot give the code of the job to a runner yet")
+	// ErrNoResourceClaim reports a job that can change resources on a server
+	// that does not check the resource claim when a runner takes the apply
+	// phase. It is an ErrUnsupported.
+	ErrNoResourceClaim error = missingPartError(
+		"this server cannot check the claim on the resources when a runner takes the apply phase yet",
+	)
 	// ErrUnitBusy reports a dispatch of a phase that changes resources while
 	// another job holds the unit for a change.
 	ErrUnitBusy = errors.New("another job holds the unit for a change")
@@ -84,9 +96,13 @@ var (
 	// the lock (manuallock.LockedError), which names the holder and the
 	// reason. A phase that runs already is not affected.
 	ErrLocked = errors.New("a manual lock covers the unit")
+	// ErrUnprovenSuccess reports a success of a phase that the step records or the
+	// stored plan of the phase do not support. An error that wraps it wraps ErrInvalid too.
+	ErrUnprovenSuccess = errors.New("the records of the phase do not support its success")
 	// ErrUnitGone reports a dispatch of a job whose unit is not in the
 	// inventory: no manual lock of the unit can be read, so the dispatch
-	// fails closed. The job stays queued.
+	// fails closed. The reconcile ends such a job with ReasonUnitGone.
+	// UnitResolver.UnitByID returns it with ErrNotFound for a deleted unit.
 	ErrUnitGone = errors.New("the unit of the job is not in the inventory")
 	// ErrUnitOutsideFence reports a start whose unit ID names no live unit of
 	// the namespace of the fence, or whose unit the store could not read.
@@ -95,10 +111,15 @@ var (
 	ErrUnitOutsideFence = errors.New("the unit ID names no live unit of the namespace of the fence")
 	// ErrPolicyDenied reports a start that the policy decision denied.
 	ErrPolicyDenied = errors.New("policy denied the job")
-	// ErrGateEnforced reports a start on a unit that an enforced gate at
-	// change.propose or state.write covers. The server cannot evaluate such
+	// ErrGateEnforced reports a start on a unit that an enforced gate covers, at
+	// a decision point that the job meets. The server cannot evaluate such
 	// a gate for a job yet, so it refuses the start and never skips the gate.
 	ErrGateEnforced = errors.New("an enforced gate covers the unit")
+	// ErrCheckUnavailable reports that a start check could not run. Check it
+	// before each refusal, because the error also matches the refusal: a failed
+	// gate read matches ErrGateEnforced, and a failed read of the unit matches
+	// ErrInvalid and ErrUnitOutsideFence.
+	ErrCheckUnavailable = errors.New("a start check is unavailable")
 	// ErrFinished reports a cancel or an approval of a job that already
 	// ended.
 	ErrFinished = errors.New("job already ended")
@@ -146,6 +167,10 @@ var (
 	// ErrAuthStale reports a confirmation with no fresh authentication
 	// (ConfirmAuth) inside ConfirmFreshness.
 	ErrAuthStale = errors.New("the confirmation needs a fresh authentication")
+	// ErrStepWindow reports an approval whose fresh step does not meet the
+	// window of any requirement that holds the approver. An error with
+	// ErrStepWindow also wraps ErrAuthStale.
+	ErrStepWindow = errors.New("the fresh step does not meet the window of a requirement")
 	// ErrLimit reports a start above a limit of open jobs.
 	ErrLimit = errors.New("too many open jobs")
 	// ErrClaimLost reports a write by an executor whose claim on the phase is
@@ -402,6 +427,13 @@ func (s *Spec) Changes() bool {
 	return s.Executor == ExecutorWriteBack || s.Operation != OperationPlan
 }
 
+// ChangesResources reports whether a job of s can change real resources or state. A
+// write-back changes only the code in git, so it needs no part of the server that an
+// apply needs.
+func (s *Spec) ChangesResources() bool {
+	return s.Changes() && s.Executor != ExecutorWriteBack
+}
+
 // AgentRef names the agent that acts for the principal of a request: the
 // run ID of a call of the built-in agent, or the MCP session ID of a call
 // of an outside agent. The empty value names no agent: the principal acts
@@ -459,13 +491,20 @@ type Job struct {
 	NamespaceID namespace.ID
 	Spec        Spec
 	State       State
-	// Wait tells why a queued job does not dispatch now. It is empty when
-	// the job is not queued, or when nothing holds it.
+	// Wait tells why a queued job does not dispatch now, or why a dispatched
+	// write-back job waits. It is empty in every other state, and when nothing
+	// holds the job.
 	Wait WaitReason
+	// WaitsFor names what holds a queued job: the ID of the other job or of the
+	// change freeze, or the kind of the object with the manual lock (unit,
+	// collection or namespace), because a lock has no ID. It is empty when Wait is
+	// empty, and when the server does not know the holder.
+	WaitsFor string
 	// Reason tells why a terminal job ended, for example the reason of a
 	// failure. A job that stays queued keeps the reason of its last replan,
 	// which names the state versions that made its plan stale. A recheck
-	// that adds an approval wait records ReasonApprovalDefault.
+	// that adds an approval wait records ReasonApprovalDefault. A dispatch
+	// clears the reason.
 	Reason string
 	// Phases are the phases of the job, in order. Executor.Phases fixes
 	// them at start.
@@ -497,14 +536,28 @@ type Job struct {
 	// A read of the output of another unit, by a job that a trigger started,
 	// finds the last saver of the trigger by this record.
 	Trigger *TriggerRef
+	// Intent is what the deliver phase of a write-back job was about to write.
+	// It is set before the commit, and nil when no commit started.
+	Intent *DeliveryIntent
 	// Delivery is the result of the deliver phase of a write-back job.
 	Delivery *DeliveryResult
+	// Restored is the mark of the restore that rolled the job back, or nil for
+	// a job that no restore rolled back. The restore writes it on each job that
+	// had not ended in the backup, also when the operation of the job still
+	// exists.
+	Restored *RestoreMark
+	// Cleanup is what happened to the branch of a write-back job that ended
+	// without success, or nil.
+	Cleanup *Cleanup
 	// Closed is the state version that ended a write-back job.
 	Closed *StateVersion
 	// Verification tells whether the closing state version came from the
 	// delivered commit. A durable operation of KindVerify sets it after the
 	// state write, through the forge.
 	Verification Verification
+	// VerificationNote says how the server came to Verification. It is nil before the
+	// result.
+	VerificationNote *VerificationNote
 	// IdempotencyKey is the key of the start. Two starts with one key give
 	// one job.
 	IdempotencyKey string
@@ -518,11 +571,48 @@ type Job struct {
 	Version   int64
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	// StateChangedAt is the time of the last change of State. UpdatedAt also
+	// StateChangedAt is the time of the last change of State, or of the record of a
+	// merge, which starts the wait for the state version again. UpdatedAt also
 	// moves for a write that keeps the state, so only this time tells how long
 	// the job has been in its state. The reconcile schedule reads it for the
 	// queue, dispatch and state timeouts.
 	StateChangedAt time.Time
+}
+
+// Changes reports whether j can change resources, state or the code in git: its
+// spec says so, or one of its phases is no plan phase. A phase of a kind that
+// this server does not know counts as a change. The phases count on their own,
+// because a restore or a server of another version can store phases that do not
+// match the spec, and a runner gets a phase and not a spec.
+func (j *Job) Changes() bool {
+	return j.Spec.Changes() || slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind != PhasePlan })
+}
+
+// ChangesResources reports whether j can change real resources or state. Only two
+// jobs cannot: a job that only plans, by its spec and by its phases, and a job of the
+// write-back executor whose phases all deliver to git. Each other mix of a spec and
+// phases counts as a change, for the reason of Changes.
+func (j *Job) ChangesResources() bool {
+	if !j.Changes() {
+		return false
+	}
+
+	other := slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind != PhaseDeliver })
+
+	return j.Spec.Executor != ExecutorWriteBack || other
+}
+
+// Refusal is one claim of a phase that a runner refused. It names the runner,
+// so that a person can find a host with a fault.
+type Refusal struct {
+	// Runner is the owner of the refused claim.
+	Runner string
+	Reason ReleaseReason
+	At     time.Time
+	// OthersFirstUntil is the time until which each runner that refused the
+	// phase leaves it to another runner. It is zero when no other runner could
+	// take the phase: then every runner can take it at once.
+	OthersFirstUntil time.Time
 }
 
 // Phase is one phase of a job and its record.
@@ -535,8 +625,15 @@ type Phase struct {
 	// Claims counts the claims of the operation, as a record. The first
 	// claim sets 1, and each takeover adds 1.
 	Claims int
-	// Refusals counts the claims that a runner refused for this phase.
-	Refusals int
+	// Waits counts the claims that Claimer.Postpone gave back.
+	Waits int
+	// Refusals are the claims that a runner refused for this phase, the
+	// oldest first. The refusal number MaxRefusals fails the phase.
+	Refusals []Refusal
+	// HeldToken is the token of the claim that a freeze or a manual lock
+	// stopped, while the phase waits for its next dispatch, and 0 in each
+	// other case. Only the operation that this claim ended may run again.
+	HeldToken int64
 	// Executor names the runner or the instance that holds or held the
 	// last claim.
 	Executor string
@@ -544,6 +641,9 @@ type Phase struct {
 	// the phase runs again from its first step, and the records of the
 	// earlier claims stay.
 	Steps []StepRecord
+	// ProxyLogs are the logs of the job proxies of the phase, one for each
+	// claim that opened a proxy session, in order.
+	ProxyLogs []ProxyLog
 	// StateVersion is the current state version of the unit at the last
 	// claim of a plan phase. The store sets it in the transaction of the
 	// claim. PutPlan copies it to the stored plan, and fails the phase when
@@ -718,20 +818,22 @@ const (
 	// VerificationPending: the job closed, and the verify operation has not
 	// asked the forge yet.
 	VerificationPending Verification = "pending"
-	// VerificationVerified: the commit of the state version contains the
-	// delivered commit.
+	// VerificationVerified: the commit of the state version holds the change of the job.
+	// VerificationNote names the rule that showed it.
 	VerificationVerified Verification = "verified"
 	// VerificationUnverified: the state version reported no commit, or a
-	// commit that does not contain the delivered commit. The console shows
+	// commit that does not hold the change of the job. The console shows
 	// it.
 	VerificationUnverified Verification = "unverified"
+	// VerificationUnknown: the Git host gave no answer, so the server does not know.
+	VerificationUnknown Verification = "unknown"
 )
 
 // Valid reports whether v is one of the verification results of this
 // package. VerificationNone, the empty result, is one of them.
 func (v Verification) Valid() bool {
 	switch v {
-	case VerificationNone, VerificationPending, VerificationVerified, VerificationUnverified:
+	case VerificationNone, VerificationPending, VerificationVerified, VerificationUnverified, VerificationUnknown:
 		return true
 	default:
 		return false
@@ -788,6 +890,16 @@ func (d *DeliveryResult) validateReview() error {
 	}
 }
 
+// missingPartError is the type of ErrNoSource and ErrNoResourceClaim: the text
+// says which part of the server is missing.
+type missingPartError string
+
+// Error implements error.
+func (e missingPartError) Error() string { return string(e) }
+
+// Unwrap makes a missing part an ErrUnsupported.
+func (missingPartError) Unwrap() error { return ErrUnsupported }
+
 // logDiffersError is the type of ErrLogDiffers.
 type logDiffersError struct{}
 
@@ -796,3 +908,9 @@ func (logDiffersError) Error() string { return "the log differs from the stored 
 
 // Is makes ErrLogDiffers an ErrConflict.
 func (logDiffersError) Is(target error) bool { return target == ErrConflict }
+
+// Hold returns what keeps the queued job j from its dispatch. Its reason is
+// WaitNone when nothing does.
+func (j *Job) Hold() WaitHold {
+	return WaitHold{Reason: j.Wait, For: j.WaitsFor}
+}

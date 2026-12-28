@@ -598,8 +598,3 @@ func checkAuthorizedRouteObject(t *testing.T, rt apiinventory.Route) {
 func containsCall(calls []recordedCall, want recordedCall) bool {
 	return slices.Contains(calls, want)
 }
-
-// SetOverrides is not used by this fake.
-func (homedNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}

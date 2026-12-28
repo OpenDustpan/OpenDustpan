@@ -20,10 +20,10 @@ const (
 	// publishing it as a version. A publish that names a source principal
 	// also needs principal:manage-tokens on that principal. Its object is a
 	// blueprint, or the namespace for a new one.
-	ActionBlueprintPublish identity.Action = "blueprint:publish"
+	ActionBlueprintPublish = identity.ActionBlueprintPublish
 	// ActionBlueprintRetire allows retiring a version. Its object is a
 	// blueprint.
-	ActionBlueprintRetire identity.Action = "blueprint:retire"
+	ActionBlueprintRetire = identity.ActionBlueprintRetire
 	// ActionSelfServiceRequest allows submitting a create from a blueprint,
 	// and, for a create, reading the options of its choices, checking a
 	// document with no submit and rendering a document from git. Its object
@@ -269,7 +269,9 @@ func renderRequirements(t Target, bp, unit Object) ([]Requirement, error) {
 	return append([]Requirement{render}, op...), nil
 }
 
-// PublishRequirements returns the actions that a publish of b in ns needs:
+// PublishRequirements returns the actions that a publish of b in ns needs before
+// the server reads the collection of b. For that collection the service checks
+// collection:read too, on the collection that it found. The actions are
 // blueprint:publish on the blueprint, and, when b names a source principal,
 // principal:manage-tokens on that principal. A holder of that action can
 // already act as the principal, so the publish gives the blueprint no

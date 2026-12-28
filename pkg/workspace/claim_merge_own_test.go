@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -64,6 +65,7 @@ func uploadSnapshot(ctx context.Context, f fixture, s *snapshot) (workspace.Stat
 		return workspace.StateVersion{}, err
 	}
 
+	setJobLock(f, s.job)
 	jctx := asAttempt(ctx, s.job, s.attempt)
 
 	pending, err := f.svc.BeginState(
@@ -394,38 +396,51 @@ func TestMergeStateUpload_LastVersionOfAWrongStore(t *testing.T) {
 	}
 }
 
-// TestMergeStateUpload_UnknownAttemptsAreNotOneApply proves that two versions with no
-// attempt, as rows that lost it, never count as uploads of one apply. The service
-// refuses to declare such a version, so the test takes the attempt out of the store.
+// TestMergeStateUpload_UnknownAttemptsAreNotOneApply checks that a stored
+// snapshot without an attempt never counts as the caller's own write. A pending
+// upload that has also lost its attempt fails the job check before merging.
 func TestMergeStateUpload_UnknownAttemptsAreNotOneApply(t *testing.T) {
 	t.Parallel()
+	for name, tc := range map[string]struct {
+		losePending bool
+		want        error
+	}{
+		"unknown earlier attempt": {false, workspace.ErrInstanceConflict},
+		"both attempts unknown":   {true, jobattempt.ErrNotBound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+			b0 := instanceObject("b0", "")
+			attempt := identity.NewJobAttempt("op-a", 1)
 
-	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
-	b0 := instanceObject("b0", "")
-	attempt := identity.NewJobAttempt("op-a", 1)
+			pushPairBase(t, f, firstOf(abc(instanceObject("a0", ""), b0, "")))
+			checkSnapshots(t, f, []snapshot{{"job-a", attempt, abc(instanceObject("a1", ""), b0, ""), nil}},
+				[]string{"a//a1", "b//b0"})
 
-	pushPairBase(t, f, firstOf(abc(instanceObject("a0", ""), b0, "")))
-	checkSnapshots(t, f, []snapshot{{"job-a", attempt, abc(instanceObject("a1", ""), b0, ""), nil}},
-		[]string{"a//a1", "b//b0"})
+			content := abc(instanceObject("a2", ""), b0, "")
 
-	content := abc(instanceObject("a2", ""), b0, "")
+			pending, err := f.svc.BeginState(
+				asAttempt(t.Context(), "job-a", attempt), f.ws.ID, "alice", newState("l1", 3, content),
+				authority(forcedOnly(), nil),
+			)
+			if err != nil {
+				t.Fatalf("declare: %v", err)
+			}
 
-	pending, err := f.svc.BeginState(
-		asAttempt(t.Context(), "job-a", attempt), f.ws.ID, "alice", newState("l1", 3, content),
-		authority(forcedOnly(), nil),
-	)
-	if err != nil {
-		t.Fatalf("declare: %v", err)
-	}
+			f.store.mu.Lock()
+			for id := range f.store.versions {
+				if !tc.losePending && id == pending.Version.ID {
+					continue
+				}
+				f.store.versions[id] = f.store.versions[id].WithAttempt(identity.StoredJobAttempt(""))
+			}
+			f.store.mu.Unlock()
 
-	f.store.mu.Lock()
-	for id, sv := range f.store.versions {
-		f.store.versions[id] = sv.WithAttempt(identity.StoredJobAttempt(""))
-	}
-	f.store.mu.Unlock()
-
-	_, err = f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(content))
-	if !errors.Is(err, workspace.ErrInstanceConflict) {
-		t.Fatalf("upload with no attempt = %v, want ErrInstanceConflict", err)
+			_, err = f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(content))
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("upload with no attempt = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
