@@ -63,6 +63,16 @@ type settingsBody struct {
 	ReviewRequests reviewRequestsBody `json:"reviewRequests"`
 	ApplyTiming    string             `json:"applyTiming"`
 	Steps          []stepBody         `json:"steps"`
+	// Execution selects what gives the commands and the time limits of the jobs
+	// of the unit. A request for a unit that has a source must send it.
+	Execution *executionBody `json:"execution"`
+}
+
+// executionBody is the source of the execution settings: default, or profile with
+// the ID of the profile.
+type executionBody struct {
+	Source  string `json:"source"`
+	Profile string `json:"profile"`
 }
 
 // stringField is the effective value of a text field and its origin.
@@ -103,6 +113,10 @@ type effectiveBody struct {
 	ReviewRequests boolField   `json:"reviewRequests"`
 	ApplyTiming    stringField `json:"applyTiming"`
 	Steps          stepsField  `json:"steps"`
+	// ExecutionSource is default or profile. ExecutionProfile is the ID of the
+	// profile. GET .../settings/execution tells the revision.
+	ExecutionSource  stringField `json:"executionSource"`
+	ExecutionProfile stringField `json:"executionProfile"`
 }
 
 // settingsResponse is the answer to a read and to a write. Version is 0 and
@@ -331,6 +345,11 @@ func (b *settingsBody) toSettings(unit identity.Object) (unitsettings.Settings, 
 		return unitsettings.Settings{}, err
 	}
 
+	execution, err := b.Execution.toSettings()
+	if err != nil {
+		return unitsettings.Settings{}, err
+	}
+
 	return unitsettings.Settings{
 		Unit:     unit,
 		Executor: job.ExecutorKind(b.Executor),
@@ -342,10 +361,27 @@ func (b *settingsBody) toSettings(unit identity.Object) (unitsettings.Settings, 
 		WriteBack:      unitsettings.WriteBack{Delivery: job.Delivery(b.WriteBack.Delivery), Files: b.WriteBack.Files},
 		ReviewRequests: unitsettings.ReviewRequests{Enabled: b.ReviewRequests.Enabled},
 		ApplyTiming:    unitsettings.ApplyTiming(b.ApplyTiming),
+		Execution:      execution,
 		Steps:          steps,
 		Version:        0,
 		UpdatedAt:      time.Time{},
 	}, nil
+}
+
+// toSettings returns the source of b. Only a body with no execution field gives an empty
+// source. The field with no source is an error, so that it never means the default in
+// silence.
+func (b *executionBody) toSettings() (unitsettings.Execution, error) {
+	if b == nil {
+		return unitsettings.Execution{Source: "", Profile: ""}, nil
+	}
+
+	if b.Source == "" {
+		return unitsettings.Execution{}, fmt.Errorf("%w: execution.source must be %q or %q", unitsettings.ErrInvalid,
+			job.SourceDefault, job.SourceProfile)
+	}
+
+	return unitsettings.Execution{Source: job.ExecutionSource(b.Source), Profile: b.Profile}, nil
 }
 
 func stepsOf(in []stepBody) ([]job.Step, error) {
@@ -442,6 +478,7 @@ func settingsOf(v *unitsettingssvc.View) settingsResponse {
 			ReviewRequests: reviewRequestsBody{Enabled: s.ReviewRequests.Enabled},
 			ApplyTiming:    string(s.ApplyTiming),
 			Steps:          stepBodies(s.Steps),
+			Execution:      &executionBody{Source: string(e.ExecutionSource.Value), Profile: s.Execution.Profile},
 		},
 		Effective: effectiveBody{
 			Executor:       stringField{Value: string(e.Executor.Value), Origin: string(e.Executor.Origin)},
@@ -455,6 +492,10 @@ func settingsOf(v *unitsettingssvc.View) settingsResponse {
 			ReviewRequests: boolField{Value: e.ReviewRequests.Value, Origin: string(e.ReviewRequests.Origin)},
 			ApplyTiming:    stringField{Value: string(e.ApplyTiming.Value), Origin: string(e.ApplyTiming.Origin)},
 			Steps:          stepsField{Value: stepBodies(e.Steps.Value), Origin: string(e.Steps.Origin)},
+			ExecutionSource: stringField{
+				Value: string(e.ExecutionSource.Value), Origin: string(e.ExecutionSource.Origin),
+			},
+			ExecutionProfile: str(e.ExecutionProfile),
 		},
 	}
 }

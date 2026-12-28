@@ -1193,6 +1193,12 @@ const pkg/job.EventRejected pkg/job.Event = "rejected"
 const pkg/job.EventRelease pkg/job.Event = "release"
 const pkg/job.EventReplan pkg/job.Event = "replan"
 const pkg/job.EventStateObserved pkg/job.Event = "state-observed"
+const pkg/job.ExecutionImageUnsupported untyped string = "image-unsupported"
+const pkg/job.ExecutionInvalid untyped string = "invalid"
+const pkg/job.ExecutionLimit untyped string = "limit"
+const pkg/job.ExecutionPlanRevision untyped string = "plan-revision"
+const pkg/job.ExecutionSourceMissing untyped string = "source-missing"
+const pkg/job.ExecutionStoredSteps untyped string = "stored-steps"
 const pkg/job.ExecutorRunner pkg/job.ExecutorKind = "runner"
 const pkg/job.ExecutorWriteBack pkg/job.ExecutorKind = "write-back"
 const pkg/job.GateApproval pkg/job.GateType = "approval"
@@ -1204,6 +1210,7 @@ const pkg/job.GiveBackFenceUnread untyped string = "fence-unread"
 const pkg/job.GiveBackGatesUnread untyped string = "gates-unread"
 const pkg/job.GiveBackJobUnread untyped string = "job-unread"
 const pkg/job.GiveBackJobUnwritten untyped string = "job-unwritten"
+const pkg/job.GiveBackRevisionUnread untyped string = "revision-unread"
 const pkg/job.IDPrefix untyped string = "job-"
 const pkg/job.KindAbandon pkg/durable.Kind = "job.abandon"
 const pkg/job.KindArtifactSweep pkg/durable.Kind = "job.artifact-sweep"
@@ -1276,6 +1283,7 @@ const pkg/job.ReasonDamagedCancel untyped string = "the job was canceled, but th
 const pkg/job.ReasonDestroyNotConfirmed untyped string = "the server cannot confirm the destroy: it cannot count the resources in the state"
 const pkg/job.ReasonNamespaceMissing untyped string = "the namespace of the job does not exist, so its phase cannot run"
 const pkg/job.ReasonNoPlan untyped string = "the plan phase stored no plan, so the next phase cannot run: read the log of the plan phase and start a new job"
+const pkg/job.ReasonPlanRevision untyped string = "the profile revision of the execution settings of this job cannot be used any more: start a new job"
 const pkg/job.ReasonRefused untyped string = "the runner refused this phase 3 times."
 const pkg/job.ReasonRestored untyped string = "a restore ended this job: it can have run after the backup, so examine its stack or workspace, and for a write-back its branch in git, then start a new job"
 const pkg/job.ReasonReviewClosed untyped string = "a person closed the review request with no merge"
@@ -3276,6 +3284,9 @@ func (*pkg/job.Execution).StepsOrigin() pkg/job.Origin
 func (*pkg/job.Execution).Timeout(phase pkg/job.PhaseKind) time.Duration
 func (*pkg/job.Execution).Timeouts() map[pkg/job.PhaseKind]time.Duration
 func (*pkg/job.Execution).TimeoutsOrigin() pkg/job.Origin
+func (*pkg/job.ExecutionRefusedError).AuditReason() string
+func (*pkg/job.ExecutionRefusedError).Error() string
+func (*pkg/job.ExecutionRefusedError).Unwrap() error
 func (*pkg/job.FrozenError).Error() string
 func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
@@ -3538,6 +3549,7 @@ func (*pkg/profile.CopyCheck).AddStep(name string, detail string, ok bool)
 func (*pkg/profile.CopyCheck).Holds(issuerURL string, id pkg/profile.KeyID) bool
 func (*pkg/profile.Discovery).UnmarshalJSON(raw []byte) error
 func (*pkg/profile.Document).Entries() []pkg/profile.Entry
+func (*pkg/profile.Document).ExecutionText() ([]byte, bool, error)
 func (*pkg/profile.Document).LoginBlocks() []pkg/profile.Entry
 func (*pkg/profile.Document).Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, error)
 func (*pkg/profile.Document).Secrets() ([]pkg/profile.Secret, error)
@@ -5562,6 +5574,7 @@ func pkg/job.WithClaimerLogger(logger *log/slog.Logger) pkg/job.ClaimerOption
 func pkg/job.WithConfirmations(kinds []pkg/job.PhaseKind, gates [][]pkg/job.Gate) [][]pkg/job.Gate
 func pkg/job.WithGiveBackAudit(auditor pkg/audit.ServerStore, count func(code string, job string, emit func(code string, job string, count int) bool), drain func(emit func(code string, job string, count int) bool)) pkg/job.ClaimerOption
 func pkg/job.WithPollSkipCounter(add func(int64)) pkg/job.ClaimerOption
+func pkg/job.WithRevisionCheck(check pkg/job.revisionCheck) pkg/job.ClaimerOption
 func pkg/job/jobtest.HousekeepingPrincipal(tb testing.TB, name string) pkg/identity.Principal
 func pkg/job/jobtest.LogExpiry(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.LogTimes
 func pkg/job/jobtest.LogText(t *testing.T, h pkg/job/jobtest.RecorderHarness, ns pkg/namespace.Name, version string) string
@@ -7491,6 +7504,7 @@ type pkg/job.EndKind string
 type pkg/job.EnforcedGate struct{Scope string; ID string; Point string}
 type pkg/job.Event string
 type pkg/job.Execution struct{}
+type pkg/job.ExecutionRefusedError struct{Reason string; Source pkg/job.ExecutionSource; Version string; Detail string}
 type pkg/job.ExecutionSource string
 type pkg/job.Executor interface{Kind() pkg/job.ExecutorKind; Phases(ctx context.Context, spec pkg/job.Spec) ([]pkg/job.PhaseKind, error)}
 type pkg/job.ExecutorKind string
@@ -7576,7 +7590,7 @@ type pkg/job.RestoreMark struct{Restore string; At time.Time; State pkg/job.Stat
 type pkg/job.ResultStore interface{SetCleanup(ctx context.Context, id pkg/job.ID, c pkg/job.Cleanup, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; SetVerification(ctx context.Context, id pkg/job.ID, r pkg/job.VerificationResult, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
 type pkg/job.RunAs struct{UID uint32; GID uint32}
 type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding, comment string) (pkg/job.Job, error); Cancel(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, reason string) (pkg/job.Job, error); Confirm(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding) (pkg/job.Job, error); Get(ctx context.Context, a pkg/job.Actor, id pkg/job.ID) (pkg/job.Job, error); RedactLog(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, req pkg/job.RedactRequest) (pkg/job.LogRef, error); Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
-type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; DeletedLimits func(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, ns pkg/namespace.Name, unitID string) error; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; Reviews func(ctx context.Context, j *pkg/job.Job) (pkg/job.Change, bool, error); MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard; DispatchQueued func(id pkg/job.ID) error}
+type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; DeletedLimits func(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, ns pkg/namespace.Name, unitID string) error; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; Reviews func(ctx context.Context, j *pkg/job.Job) (pkg/job.Change, bool, error); MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard; Execution pkg/job.executionResolver; DispatchQueued func(id pkg/job.ID) error}
 type pkg/job.SourceFilterError struct{Namespace pkg/namespace.Name; Err error}
 type pkg/job.SourceKind string
 type pkg/job.Spec struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; LocationSource pkg/job.LocationSource; Steps []pkg/job.Step; Pool string; Profile string; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Defaulted []string; RefProtected bool}
@@ -8978,7 +8992,8 @@ type pkg/unitsettings.ApplyTiming string
 type pkg/unitsettings.CodeLocation struct{Connection string "json:\"connection,omitempty\""; Repository string "json:\"repository,omitempty\""; Ref string "json:\"ref,omitempty\""; Directory string "json:\"directory,omitempty\""}
 type pkg/unitsettings.CollectionDefaults struct{Collection pkg/identity.Object; ApplyTiming pkg/unitsettings.ApplyTiming; ForbidTimingOverride bool; Version int64; UpdatedAt time.Time}
 type pkg/unitsettings.Context struct{DefaultConnection string; HasJobPool bool; DefaultFiles []string}
-type pkg/unitsettings.Effective struct{Executor pkg/unitsettings.Field[pkg/job.ExecutorKind]; Pool pkg/unitsettings.Field[string]; Connection pkg/unitsettings.Field[string]; Repository pkg/unitsettings.Field[string]; Ref pkg/unitsettings.Field[string]; Directory pkg/unitsettings.Field[string]; Delivery pkg/unitsettings.Field[pkg/job.Delivery]; Files pkg/unitsettings.Field[[]string]; ReviewRequests pkg/unitsettings.Field[bool]; ApplyTiming pkg/unitsettings.Field[pkg/unitsettings.ApplyTiming]; Steps pkg/unitsettings.Field[[]pkg/job.Step]}
+type pkg/unitsettings.Effective struct{Executor pkg/unitsettings.Field[pkg/job.ExecutorKind]; Pool pkg/unitsettings.Field[string]; Connection pkg/unitsettings.Field[string]; Repository pkg/unitsettings.Field[string]; Ref pkg/unitsettings.Field[string]; Directory pkg/unitsettings.Field[string]; Delivery pkg/unitsettings.Field[pkg/job.Delivery]; Files pkg/unitsettings.Field[[]string]; ReviewRequests pkg/unitsettings.Field[bool]; ApplyTiming pkg/unitsettings.Field[pkg/unitsettings.ApplyTiming]; Steps pkg/unitsettings.Field[[]pkg/job.Step]; ExecutionSource pkg/unitsettings.Field[pkg/job.ExecutionSource]; ExecutionProfile pkg/unitsettings.Field[string]}
+type pkg/unitsettings.Execution struct{Source pkg/job.ExecutionSource "json:\"source,omitempty\""; Profile string "json:\"profile,omitempty\""}
 type pkg/unitsettings.Field[T any] struct{Value T; Origin pkg/unitsettings.Origin}
 type pkg/unitsettings.Levels struct{Namespace pkg/unitsettings.NamespaceDefaults; Collection pkg/unitsettings.CollectionDefaults}
 type pkg/unitsettings.NamespaceDefaults struct{Namespace pkg/namespace.Name; Pool string; ApplyTiming pkg/unitsettings.ApplyTiming; ForbidTimingOverride bool; Version int64; UpdatedAt time.Time}
@@ -8986,7 +9001,7 @@ type pkg/unitsettings.Origin string
 type pkg/unitsettings.OverrideError struct{Level pkg/unitsettings.Origin; Timing pkg/unitsettings.ApplyTiming}
 type pkg/unitsettings.PutResult struct{Settings pkg/unitsettings.Settings; Levels pkg/unitsettings.Levels}
 type pkg/unitsettings.ReviewRequests struct{Enabled bool "json:\"enabled,omitempty\""}
-type pkg/unitsettings.Settings struct{Unit pkg/identity.Object "json:\"-\""; Executor pkg/job.ExecutorKind "json:\"executor,omitempty\""; Pool string "json:\"pool,omitempty\""; CodeLocation pkg/unitsettings.CodeLocation "json:\"codeLocation\""; WriteBack pkg/unitsettings.WriteBack "json:\"writeBack\""; ReviewRequests pkg/unitsettings.ReviewRequests "json:\"reviewRequests\""; ApplyTiming pkg/unitsettings.ApplyTiming "json:\"applyTiming,omitempty\""; Steps []pkg/job.Step "json:\"-\""; Version int64 "json:\"-\""; UpdatedAt time.Time "json:\"-\""}
+type pkg/unitsettings.Settings struct{Unit pkg/identity.Object "json:\"-\""; Executor pkg/job.ExecutorKind "json:\"executor,omitempty\""; Pool string "json:\"pool,omitempty\""; CodeLocation pkg/unitsettings.CodeLocation "json:\"codeLocation\""; WriteBack pkg/unitsettings.WriteBack "json:\"writeBack\""; ReviewRequests pkg/unitsettings.ReviewRequests "json:\"reviewRequests\""; ApplyTiming pkg/unitsettings.ApplyTiming "json:\"applyTiming,omitempty\""; Execution pkg/unitsettings.Execution "json:\"execution,omitzero\""; Steps []pkg/job.Step "json:\"-\""; Version int64 "json:\"-\""; UpdatedAt time.Time "json:\"-\""}
 type pkg/unitsettings.Store interface{CollectionLevels(ctx context.Context, c pkg/identity.Object) (pkg/unitsettings.Levels, error); Defaults(ctx context.Context, ns pkg/namespace.Name) (pkg/unitsettings.NamespaceDefaults, error); Delete(ctx context.Context, unit pkg/identity.Object, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Get(ctx context.Context, unit pkg/identity.Object) (pkg/unitsettings.Settings, error); Levels(ctx context.Context, unit pkg/identity.Object) (pkg/unitsettings.Levels, error); Put(ctx context.Context, s *pkg/unitsettings.Settings, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/unitsettings.PutResult, error); SetCollectionDefaults(ctx context.Context, d *pkg/unitsettings.CollectionDefaults, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/unitsettings.Levels, error); SetDefaults(ctx context.Context, d pkg/unitsettings.NamespaceDefaults, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/unitsettings.NamespaceDefaults, error)}
 type pkg/unitsettings.WriteBack struct{Delivery pkg/job.Delivery "json:\"delivery,omitempty\""; Files []string "json:\"files,omitempty\""}
 type pkg/unitsettings/unitsettingstest.Factory func(t *testing.T) pkg/unitsettings/unitsettingstest.Harness
@@ -9484,6 +9499,7 @@ var pkg/job.ErrConflict error
 var pkg/job.ErrCreateNotFinished error
 var pkg/job.ErrDamaged error
 var pkg/job.ErrDelivered error
+var pkg/job.ErrExecutionRefused error
 var pkg/job.ErrFinished error
 var pkg/job.ErrFreezeActive error
 var pkg/job.ErrFreezeDamaged error

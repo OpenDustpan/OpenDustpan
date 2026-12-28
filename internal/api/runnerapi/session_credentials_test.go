@@ -138,7 +138,13 @@ func newTokenEnvWith(t *testing.T, o tokenEnvOptions, changes ...func(cfg *runne
 	lost := &atomic.Bool{}
 
 	e := newEnvServing(t, open, func(s stores, o *serveOptions) {
-		o.claimer = job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{})
+		o.claimer = job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			jobtest.NoGates{},
+			job.WithRevisionCheck(testRevisions{}),
+		)
 		o.jobs = s.jobs
 		o.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		o.authz = starterGrants{subject: "ada", lost: lost}

@@ -1452,13 +1452,11 @@ func requestFlows() []requestFlow {
 		// The detail took 27 other trips. It calls GetTrigger twice,
 		// once to resolve the route and once in the manager.
 		{"trigger detail", 60 + settingReadTrips + authorizedRequestTrips, (*rtHarness).readTriggerDetail},
-		// On warm PostgreSQL both POSTs took 118 trips through GetJobByKey.
-		// A new job took 4 more checks, 3 operation and job writes,
-		// 3 audit trips and a commit. A replay only had to commit.
-		// The last three reads of each are the groups of the saver and the setting
-		// of installation grants, which the saver check reads again.
-		{"trigger fire", 118 + 4 + 3 + 3 + 1 + 3, (*rtHarness).measureTriggerFire},
-		{"trigger fire replay", 118 + 1 + 3, (*rtHarness).measureTriggerReplay},
+		// A keyed start looks up the job before reading the execution source.
+		// A replay ends there. A new job also reads the workspace ID and
+		// the unit settings and writes the job, operation and audit entries.
+		{"trigger fire", 137, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 96, (*rtHarness).measureTriggerReplay},
 		{"lock", 34 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()

@@ -1621,7 +1621,8 @@ func plannerLocation(conn, repo, ref, dir string) job.Location {
 
 func unitRecord(pool string, loc job.Location) *unitsettings.Settings {
 	return &unitsettings.Settings{
-		Unit: identity.Object{}, Executor: "", Pool: pool,
+		Execution: unitsettings.Execution{Source: "", Profile: ""},
+		Unit:      identity.Object{}, Executor: "", Pool: pool,
 		CodeLocation: unitsettings.CodeLocation{
 			Connection: loc.Connection, Repository: loc.Repository, Ref: loc.Ref, Directory: loc.Directory,
 		},

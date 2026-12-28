@@ -116,7 +116,13 @@ func TestCollectionDefaultsRefusals(t *testing.T) {
 func TestCollectionTimingAgainstTheOtherLevels(t *testing.T) {
 	t.Parallel()
 
-	able := rigOptions{withoutReplayRecords: false, preMergeApply: true, collection: nil, withoutCollections: false}
+	able := rigOptions{
+		withoutReplayRecords: false,
+		serviceAuthorizer:    nil,
+		preMergeApply:        true,
+		collection:           nil,
+		withoutCollections:   false,
+	}
 
 	r := newRigFull(t, suggester{err: nil}, able, fullAccess()...)
 	wantStatus(t, r.putCollection(t, timingBody("post-merge", false), `"0"`), http.StatusOK, "")
@@ -147,7 +153,13 @@ func TestCollectionPathFailsClosed(t *testing.T) {
 
 	const base = "/api/dustpan/v1/namespaces/"
 
-	same := rigOptions{withoutReplayRecords: false, preMergeApply: false, collection: nil, withoutCollections: false}
+	same := rigOptions{
+		withoutReplayRecords: false,
+		serviceAuthorizer:    nil,
+		preMergeApply:        false,
+		collection:           nil,
+		withoutCollections:   false,
+	}
 	none := same
 	none.withoutCollections = true
 
@@ -228,7 +240,11 @@ func TestKeyedCollectionDefaultsOfANewCollection(t *testing.T) {
 
 	row := storedCollection("acme", "payments", "col-1")
 	r := newRigFull(t, suggester{err: nil}, rigOptions{
-		withoutReplayRecords: false, preMergeApply: false, collection: row, withoutCollections: false,
+		withoutReplayRecords: false,
+		serviceAuthorizer:    nil,
+		preMergeApply:        false,
+		collection:           row,
+		withoutCollections:   false,
 	}, fullAccess()...)
 	header := keyedHeader("again-1", `"0"`)
 	body := timingBody("post-merge", false)

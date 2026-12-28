@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/idempotent"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
@@ -157,13 +158,17 @@ func (h *Handler) replace(
 		return unitsettingssvc.View{}, unitsettings.ErrConflict
 	}
 
+	if missingErr := unitsettingssvc.CheckExecution(&cur, &in); missingErr != nil {
+		return unitsettingssvc.View{}, missingErr
+	}
+
 	if authErr := h.authorizeExtra(r, p, t, unitsettingssvc.NeedsOf(&cur, &in)); authErr != nil {
 		return unitsettingssvc.View{}, authErr
 	}
 
-	view, err := h.service.Put(ctx, &in, expected, entryOf(r, p))
+	view, err := h.service.Put(ctx, &unitsettingssvc.Actor{Principal: p, Entry: entryOf(r, p)}, &in, expected)
 	if err != nil {
-		return unitsettingssvc.View{}, err
+		return unitsettingssvc.View{}, h.recordDenied(r, p, err)
 	}
 
 	return view, nil
@@ -174,29 +179,40 @@ func (h *Handler) replace(
 //
 // Defense in depth: the wrapper checked unit:manage already, and the store
 // checks the fence and the version. This check stays so that a write that
-// names a connection or changes the steps never relies on unit:manage alone.
+// names a connection or changes what a job runs never relies on unit:manage
+// alone. The service checks the same actions again, and this check does not rely
+// on it.
 func (h *Handler) authorizeExtra(
 	r *http.Request, p identity.Principal, t *target, needs unitsettingssvc.Needs,
 ) error {
 	ctx := r.Context()
 
-	if needs.Connection != "" {
-		action := identity.ActionNamespaceUseGitHostConnection
-
-		if err := h.guard.Authorize(ctx, r, p, action, identity.NamespaceObject(t.ns.Name)); err != nil {
-			return fmt.Errorf("authorize %s: %w", action, err)
-		}
+	required, err := needs.Requirements(t.obj)
+	if err != nil {
+		return err
 	}
 
-	if needs.Steps {
-		action := identity.ActionUnitDefineSteps
-
-		if err := h.guard.Authorize(ctx, r, p, action, t.obj); err != nil {
-			return fmt.Errorf("authorize %s: %w", action, err)
+	for i := range required {
+		req := &required[i]
+		if err := h.guard.Authorize(ctx, r, p, req.Action, req.Object); err != nil {
+			return fmt.Errorf("authorize %s: %w", req.Action, err)
 		}
 	}
 
 	return nil
+}
+
+// recordDenied writes the denied entry of a write that the service refused and
+// returns err. The guard recorded a refusal of authorizeExtra already, and such a
+// write never reaches the service.
+func (h *Handler) recordDenied(r *http.Request, p identity.Principal, err error) error {
+	if denied, ok := errors.AsType[*unitsettingssvc.DeniedError](err); ok {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: denied.Action, Object: denied.Object, Reason: refusal.ReasonPolicy, ReasonWithin: nil, Window: 0,
+		})
+	}
+
+	return err
 }
 
 // deleteSettings answers DELETE .../units/{unit_id}/settings with 204. The
@@ -265,8 +281,15 @@ func (h *Handler) resetSettings(
 		return
 	}
 
-	if err := h.service.Reset(ctx, t.obj, expected, entryOf(r, p)); err != nil {
-		h.writeError(ctx, w, err)
+	if authErr := h.authorizeExtra(r, p, t, unitsettingssvc.NeedsReset(&cur)); authErr != nil {
+		h.writeError(ctx, w, authErr)
+
+		return
+	}
+
+	actor := &unitsettingssvc.Actor{Principal: p, Entry: entryOf(r, p)}
+	if err := h.service.Reset(ctx, actor, t.obj, expected); err != nil {
+		h.writeError(ctx, w, h.recordDenied(r, p, err))
 
 		return
 	}
