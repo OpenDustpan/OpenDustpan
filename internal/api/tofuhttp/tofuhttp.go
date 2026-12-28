@@ -27,6 +27,7 @@ import (
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -273,7 +274,8 @@ const statePath = "/tofu/state/{namespace}/{workspace}"
 // not read the database first.
 func (h *Handler) enforce(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+		ctx := jobattempt.WithRequest(r.Context())
+		r = r.WithContext(ctx)
 
 		p, err := h.authenticate(r)
 		if err != nil {

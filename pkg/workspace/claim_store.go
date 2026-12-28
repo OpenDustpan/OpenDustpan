@@ -157,6 +157,36 @@ type ClaimFinalize struct {
 	ClaimID string
 	// Now is the time of the check on the clock of the caller.
 	Now time.Time
+	// Addresses are the resource instances that the merge changed. The store
+	// records them as a touch of the version in the transaction of the commit, so
+	// no version commits without its touch. It is empty for an upload that holds
+	// what the claim already stored: the touch of that version names the addresses.
+	Addresses []string
+	// AllAddresses records a touch of every address. Addresses is empty then.
+	AllAddresses bool
+}
+
+// Touch returns the touch of the version id that committed at the time at, and
+// whether there is one. It returns ErrClaimInvalid for a touch that
+// ValidateClaimTouch refuses.
+func (c *ClaimFinalize) Touch(id StateVersionID, at time.Time) (ClaimTouch, bool, error) {
+	touch := ClaimTouch{
+		Version: id, FinalizedAt: at, Addresses: NormalizeClaimAddresses(c.Addresses), All: c.AllAddresses,
+	}
+
+	if len(c.Addresses) == 0 && !c.AllAddresses {
+		return touch, false, nil
+	}
+
+	if touch.Addresses == nil {
+		touch.Addresses = []string{}
+	}
+
+	if err := ValidateClaimTouch(&touch); err != nil {
+		return touch, false, err
+	}
+
+	return touch, true, nil
 }
 
 // ClaimTx is the view of one workspace inside WithClaims.

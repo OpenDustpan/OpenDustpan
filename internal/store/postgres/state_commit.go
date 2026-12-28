@@ -75,6 +75,9 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 		if writeErr := writeFinalize(ctx, tx.unitStateTx, wrow, row); writeErr != nil {
 			return writeErr
 		}
+		if touchErr := touchOfFinalize(ctx, q, wrow.ID, row.ID, claim); touchErr != nil {
+			return touchErr
+		}
 		return recordMerge(
 			ctx,
 			locked,
