@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -15,9 +16,11 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -134,7 +137,7 @@ func decodeStateOutputs(raw *string) ([]byte, error) {
 
 // readCreateBody reads a state version create body, bounded by
 // maxStateCreateBytes. An oversized body answers 413, an unreadable one 422.
-func (h *Handler) readCreateBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+func (h *Handler) readCreateBody(w http.ResponseWriter, r *http.Request, lease *bodygate.Lease) ([]byte, bool) {
 	body, err := io.ReadAll(
 		io.LimitReader(http.MaxBytesReader(w, r.Body, maxStateCreateBytes), maxStateCreateBytes+1),
 	)
@@ -145,7 +148,7 @@ func (h *Handler) readCreateBody(w http.ResponseWriter, r *http.Request) ([]byte
 				w,
 				fmt.Errorf("%w: body over %d bytes", workspace.ErrTooLarge, maxStateCreateBytes),
 			)
-		} else {
+		} else if !h.refuseLate(w, r, lease) {
 			h.writeError(r.Context(), w, errInvalidBody)
 		}
 
@@ -174,14 +177,14 @@ func (h *Handler) createStateVersion(
 ) {
 	ctx := r.Context()
 
-	release, ok := h.hold(w, r, bodygate.Reservation(r, maxStateCreateBytes))
+	lease, ok := h.hold(w, r, p.Subject, bodygate.Reservation(r, maxStateCreateBytes))
 	if !ok {
 		return
 	}
 
-	defer release()
+	defer lease.Release()
 
-	body, ok := h.readCreateBody(w, r)
+	body, ok := h.readCreateBody(w, r, lease)
 	if !ok {
 		return
 	}
@@ -209,6 +212,7 @@ func (h *Handler) createStateVersion(
 
 	allow, ws, err := h.allowance(ctx, p, id, obj)
 	if err != nil {
+		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -244,17 +248,57 @@ func (h *Handler) createStateVersion(
 	// lock again.
 	pending, err := h.workspaces.BeginStateInCollection(lockCallerContext(ctx, p), id, p.Subject, in, auth)
 	if err != nil {
-		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
-		h.recordServiceNoCollection(r, p, obj, err)
-		h.recordLostLock(r, p, obj, heldLockID, err)
-		h.recordLockBindingRefusal(r, p, obj, err)
-
-		h.writeError(ctx, w, h.lineageLockedDetail(ctx, id, p.Subject, err))
+		if h.recordCreateRefusal(r, p, obj, heldLockID, err) {
+			h.writeError(ctx, w, h.lineageLockedDetail(ctx, id, p.Subject, err))
+		} else {
+			h.writeInternal(ctx, w)
+		}
 
 		return
 	}
 
 	h.writeStateVersionCreate(ctx, w, r, pending)
+}
+
+// recordCreateRefusal writes the denied audit entries of a declare that the
+// service refused with err. It returns false when an entry that the answer
+// needs is lost.
+func (h *Handler) recordCreateRefusal(
+	r *http.Request, p identity.Principal, obj identity.Object, heldLockID string, err error,
+) bool {
+	h.rules().RecordOverrideRefusal(r.Context(), r, p, obj, err)
+	h.recordServiceNoCollection(r, p, obj, err)
+	h.recordLostLock(r, p, obj, heldLockID, err)
+	h.recordLockBindingRefusal(r, p, obj, err)
+
+	return h.recordClaimSerialRefusal(r, p, obj, err)
+}
+
+// recordClaimSerialRefusal writes the denied audit entry of a declare whose
+// client serial does not follow the apply claim of the job, or whose claim has
+// no base to compare with. It returns false when the entry is lost: the caller
+// then answers 500, as writeUploadError does. The limiter key names the create,
+// so a refused upload in the same window does not hide a refused create. Any
+// other error writes no entry here.
+func (h *Handler) recordClaimSerialRefusal(
+	r *http.Request, p identity.Principal, obj identity.Object, err error,
+) bool {
+	var code, reason string
+
+	switch {
+	case staleClientSerial(err):
+		code, reason = errcode.StateVersionStaleSerial, err.Error()
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		code, reason = errcode.StateVersionBaseSuperseded, errcode.StateVersionBaseSuperseded
+	default:
+		return true
+	}
+
+	return h.guard.RecordVersion(
+		r.Context(), r, p,
+		refusal.Denial{Action: identity.ActionUnitWrite, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
+		refusal.VersionKey{Hint: refusal.KeyHint{Code: code + ".create", ByClient: false}, Version: ""},
+	)
 }
 
 // recordLostLock writes the denied audit entry of a declare that skipped the
@@ -310,7 +354,7 @@ func heldLockOf(ws workspace.Workspace, p identity.Principal) string {
 // rely on the subject match of the lock, on the domain refusal of an unlocked
 // write, or on the access limit at the lock.
 func holdsLock(ws workspace.Workspace, p identity.Principal) bool {
-	if !ws.Lock.Locked() || ws.Lock.Holder != p.Subject {
+	if !ws.Lock.Locked() || ws.Lock.Holder != p.Subject || ws.Lock.SetByRestore() {
 		return false
 	}
 
@@ -331,7 +375,7 @@ func holdsLock(ws workspace.Workspace, p identity.Principal) bool {
 func (h *Handler) declareGates(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, ws workspace.Workspace,
 ) (string, bool) {
-	if h.refuseLockOfOtherToken(w, r, p, obj, ws) {
+	if h.refuseUnboundJob(w, r, p, obj) || h.refuseLockOfOtherToken(w, r, p, obj, ws) {
 		return "", false
 	}
 
@@ -361,7 +405,32 @@ func (h *Handler) declareGates(
 // lockCallerContext returns ctx with the job and the stored token of p, so
 // that the workspace service checks the binding of the lock again.
 func lockCallerContext(ctx context.Context, p identity.Principal) context.Context {
-	return workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID)
+	return workspace.WithLockToken(workspace.WithJob(ctx, p.JobMark()), p.TokenID)
+}
+
+// refuseUnboundJob answers 403 and writes the denied unit:write entry when a job
+// token authenticated the caller and the request has no attempt of that job. It
+// reports whether it answered. Such a write is never the write of a person.
+//
+// Defense in depth: the authentication binds the attempt, and the workspace service
+// refuses a job with no attempt too. This check does not rely on either of them.
+func (h *Handler) refuseUnboundJob(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	if p.JobTokenID() == "" {
+		return false
+	}
+
+	_, err := jobattempt.Of(r.Context(), p.JobTokenID())
+	if err == nil {
+		return false
+	}
+
+	err = fmt.Errorf("%w: %w", workspace.ErrJobWrite, err)
+	h.recordLockBindingRefusal(r, p, obj, err)
+	h.writeError(r.Context(), w, err)
+
+	return true
 }
 
 // refuseLockOfOtherToken answers 409 with the lock conflict, and writes the
@@ -380,7 +449,7 @@ func (h *Handler) refuseLockOfOtherToken(
 	}
 
 	h.recordLockBindingDenied(r, p, obj)
-	h.writeClassError(r.Context(), w, lockConflict(ws.ID, ws.Lock.Holder))
+	h.writeClassError(r.Context(), w, lockConflict(ws.ID, lockHolderName(r.Context(), ws.Lock)))
 
 	return true
 }
@@ -407,11 +476,23 @@ func (h *Handler) recordLockBindingRefusal(r *http.Request, p identity.Principal
 // token nor that job. A state write of p under such a lock is refused. A
 // caller with no token ID and no job ID matches no stored ID, so it is
 // refused too. A free workspace, a lock of another subject and a lock that
-// stores no token and no job give false: the subject rule applies to them.
+// stores no token and no job, for a caller with no job, give false: the subject rule applies to them.
 func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
-	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
+	if !l.Locked() || l.Holder != p.Subject {
 		return false
+	}
+
+	// Defense in depth: no credential has the subject of this lock, and the
+	// workspace service refuses it too. This check does not rely on them.
+	if l.SetByRestore() {
+		return true
+	}
+
+	// A lock that is not bound is the lock of a person. A job writes only under the
+	// lock that it took.
+	if !l.Bound() {
+		return p.ClaimsJob()
 	}
 
 	if l.TokenID != "" && p.TokenID == l.TokenID {
@@ -494,7 +575,7 @@ func (h *Handler) uploadState(
 
 	id := workspace.StateVersionID(r.PathValue("id"))
 
-	ns, checkErr := h.workspaces.CheckUpload(ctx, id, tok)
+	owner, checkErr := h.workspaces.CheckUpload(ctx, id, tok)
 	if checkErr != nil {
 		if errors.Is(checkErr, workspace.ErrUploadDenied) {
 			h.writeCapabilityDenial(w, r, "upload capability check failed", checkErr)
@@ -507,23 +588,27 @@ func (h *Handler) uploadState(
 	}
 
 	if h.addressGate != nil {
-		if gateErr := h.addressGate.CheckAddress(ctx, ns); gateErr != nil {
+		if gateErr := h.addressGate.CheckAddress(ctx, owner.Namespace); gateErr != nil {
 			h.writeError(ctx, w, gateErr)
 
 			return
 		}
 	}
 
-	release, ok := h.holdLease(w, r, bodygate.StreamReservation(r))
+	lease, ok := h.hold(w, r, owner.Holder, bodygate.StreamReservation(r))
 	if !ok {
 		return
 	}
 
-	defer release.Release()
+	defer lease.Release()
 
-	ctx = workspace.WithBudget(ctx, release)
+	ctx = workspace.WithBudget(ctx, lease)
 
 	if _, err := h.workspaces.MergeStateUpload(ctx, id, tok, r.Body); err != nil {
+		if h.refuseLate(w, r, lease) {
+			return
+		}
+
 		h.writeUploadError(w, r, id, err)
 
 		return
@@ -562,36 +647,147 @@ func (h *Handler) writeCapabilityDenial(w http.ResponseWriter, r *http.Request, 
 	h.writeError(r.Context(), w, cause)
 }
 
-// A verified refusal whose audit entry is lost answers 500.
+// writeUploadError answers a failed upload. A verified refusal whose audit entry is lost
+// answers 500.
 func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id workspace.StateVersionID, cause error) {
 	ctx := r.Context()
-	code, reason := errcode.StateVersionUploadDenied, cause.Error()
-	switch c, ok := classifyMerge(cause); {
-	case ok:
-		code, reason = c.code, c.code
-	case errors.Is(cause, workspace.ErrOutsideClaim):
-		// The job wrote an instance that its claim does not hold: a denial
-		// of the verified holder, not only a bad document.
-		code, reason = errcode.StateVersionInvalid, cause.Error()
-	case errors.Is(cause, workspace.ErrUploadDenied):
-		// A verified capability refusal: code and reason keep their values.
-	default:
+
+	denial, denied := uploadDenialOf(cause)
+	if !denied {
 		h.writeError(ctx, w, cause)
+
 		return
 	}
-	if err := h.appendUploadDenial(r, id, reason, code); err != nil {
+
+	if err := h.appendUploadDenial(r, id, denial); err != nil {
 		if !errors.Is(err, errUploadAudit) {
 			h.failAudit(ctx)
 		}
+
 		h.writeInternal(ctx, w)
+
 		return
 	}
+
+	if errors.Is(cause, manuallock.ErrLocked) {
+		h.writeUploadLocked(ctx, w, id, cause)
+
+		return
+	}
+
+	if held, ok := errors.AsType[*workspace.WholeUnitHeldError](cause); ok && held != nil {
+		h.writeUploadHeld(ctx, w, id, held)
+
+		return
+	}
+
 	h.writeError(ctx, w, cause)
+}
+
+// uploadDenialOf returns the denied audit entry of the failed upload cause. It reports
+// false for a failure that is no verified refusal, which leaves no entry.
+func uploadDenialOf(cause error) (uploadDenial, bool) {
+	d := uploadDenial{
+		action: identity.ActionUnitWrite, reason: cause.Error(), code: errcode.StateVersionUploadDenied,
+	}
+
+	switch c, ok := classifyMerge(cause); {
+	case ok:
+		d.code, d.reason = c.code, c.code
+	case errors.Is(cause, workspace.ErrOutsideClaim):
+		// The job wrote an instance that its claim does not hold: a denial
+		// of the verified holder, not only a bad document.
+		d.code = errcode.StateVersionInvalid
+	case errors.Is(cause, workspace.ErrSerialMismatch):
+		// The job declared another serial than the one of its document. The
+		// limiter key has its own code, so an upload outside the claim in the
+		// same window does not hide this refusal.
+		d.code = errcode.StateVersionInvalid + ".serial"
+	case staleClientSerial(cause):
+		// A replay or an older upload of the job under its claim.
+		d.code = errcode.StateVersionStaleSerial
+	case errors.Is(cause, manuallock.ErrLocked):
+		// A manual lock that came after an unlocked declare stops its upload.
+		d.code, d.reason = errcode.StateVersionUploadLocked, tofuunit.ReasonManualLock
+		d.action = identity.ActionUnitWriteUnlocked
+	case errors.Is(cause, workspace.ErrUploadDenied), errors.Is(cause, workspace.ErrJobWrite):
+		// A verified capability refusal, or a job that ended or was canceled after
+		// it declared the version: code and reason keep their values.
+	default:
+		return d, false
+	}
+
+	return d, true
+}
+
+// staleClientSerial reports whether err refuses the client serial of an upload
+// under an apply claim.
+func staleClientSerial(err error) bool {
+	_, ok := errors.AsType[*workspace.StaleClientSerialError](err)
+
+	return ok
+}
+
+// uploadHeldText is the detail of an upload that the claim of another job stopped.
+// It is a fixed text: who sends an upload shows only the URL of the version, and
+// the URL gives no permission to read the claims of the workspace.
+const uploadHeldText = "Another job holds the workspace, and the server did not keep the state. " +
+	"Wait for the other apply to finish. A person with unit:read and job:read sees the claim in " +
+	"GET /runner/v1/workspaces/{id}/claims"
+
+// writeUploadHeld answers 423 for an upload that the claim of another job stopped.
+// The answer never holds the claim, its job or its case. The log line names them
+// for the operator.
+func (h *Handler) writeUploadHeld(
+	ctx context.Context, w http.ResponseWriter, id workspace.StateVersionID, held *workspace.WholeUnitHeldError,
+) {
+	h.logger.InfoContext(ctx, "a claim of another job stopped a state upload",
+		slog.String("version", id.String()), slog.String("claim", held.Claim),
+		slog.String("job", held.Job), slog.String("case", string(held.Case)))
+
+	h.writeClassError(ctx, w, errorClass{
+		status: http.StatusLocked, title: "locked", detail: uploadHeldText,
+		code: errcode.StateVersionWholeUnitLocked, args: nil,
+	})
+}
+
+// uploadLockedText is the detail of an upload that a manual lock stopped. It is
+// a fixed text: who sends an upload shows only the URL of the version, and the
+// URL gives no permission to read the lock.
+const uploadLockedText = "a manual lock stopped the upload, and the server did not keep the state. " +
+	"A person with unit:read sees the lock in the field manualLock of the workspace in " +
+	"GET /api/dustpan/v1/namespaces/{namespace}/units"
+
+// writeUploadLocked answers 409 for an upload that a manual lock stopped. The
+// answer never holds the holder, the object or the reason of the lock. The log
+// line names the holder for the operator.
+func (h *Handler) writeUploadLocked(
+	ctx context.Context, w http.ResponseWriter, id workspace.StateVersionID, cause error,
+) {
+	holder := ""
+	if manual, ok := errors.AsType[*manuallock.LockedError](cause); ok && manual != nil {
+		holder = manuallock.SafeText(manual.Lock.Holder)
+	}
+
+	h.logger.InfoContext(ctx, "a manual lock stopped a state upload",
+		slog.String("version", id.String()), slog.String("holder", holder))
+
+	h.writeClassError(ctx, w, errorClass{
+		status: http.StatusConflict, title: titleConflict, detail: uploadLockedText,
+		code: errcode.StateVersionUploadLocked, args: nil,
+	})
+}
+
+// uploadDenial is what the audit entry of a refused upload says.
+type uploadDenial struct {
+	action identity.Action
+	reason string
+	code   string
 }
 
 // appendUploadDenial attributes a verified capability to its stored holder.
 // The version can still be pending when the merge fails.
-func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionID, reason, code string) error {
+func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionID, d uploadDenial) error {
 	ctx := r.Context()
 
 	actor, err := h.workspaces.UploadActor(ctx, id)
@@ -622,8 +818,8 @@ func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionI
 		ctx,
 		r,
 		holder,
-		refusal.Denial{Action: identity.ActionUnitWrite, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
-		refusal.VersionKey{Hint: refusal.KeyHint{Code: code, ByClient: false}, Version: id.String()},
+		refusal.Denial{Action: d.action, Object: obj, Reason: d.reason, ReasonWithin: nil, Window: 0},
+		refusal.VersionKey{Hint: refusal.KeyHint{Code: d.code, ByClient: false}, Version: id.String()},
 	) {
 		return errUploadAudit
 	}
@@ -651,7 +847,7 @@ func (h *Handler) uploadJSONState(
 
 	id := workspace.StateVersionID(r.PathValue("id"))
 
-	ns, checkErr := h.workspaces.CheckJSONRenderingUpload(ctx, id, tok)
+	owner, checkErr := h.workspaces.CheckJSONRenderingUpload(ctx, id, tok)
 	if checkErr != nil {
 		h.writeError(ctx, w, checkErr)
 
@@ -659,22 +855,26 @@ func (h *Handler) uploadJSONState(
 	}
 
 	if h.addressGate != nil {
-		if gateErr := h.addressGate.CheckAddress(ctx, ns); gateErr != nil {
+		if gateErr := h.addressGate.CheckAddress(ctx, owner.Namespace); gateErr != nil {
 			h.writeError(ctx, w, gateErr)
 
 			return
 		}
 	}
 
-	release, ok := h.hold(w, r, bodygate.Reservation(r, h.maxState))
+	lease, ok := h.hold(w, r, owner.Holder, bodygate.Reservation(r, h.maxState))
 	if !ok {
 		return
 	}
 
-	defer release()
+	defer lease.Release()
 
 	discardErr := h.workspaces.DiscardJSONRendering(ctx, id, tok, r.Body)
 	if discardErr != nil {
+		if h.refuseLate(w, r, lease) {
+			return
+		}
+
 		h.writeError(ctx, w, discardErr)
 
 		return

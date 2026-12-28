@@ -28,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // workerLease is the lease of a claim that a case takes by hand.
@@ -84,6 +85,8 @@ func restoreWorkerCases() []restoreCase {
 	cases = append(cases, restoreEndAuditCases()...)
 	cases = append(cases, restoreDamagedCases()...)
 	cases = append(cases, restoreMFARefusalCases()...)
+	cases = append(cases, restorePinCases()...)
+	cases = append(cases, restoreLostEndCases()...)
 
 	return append(cases, []restoreCase{
 		{name: "a holder stopped in the swap transaction cannot swap after a takeover", test: testWorkerSwapKill},
@@ -128,7 +131,7 @@ type restoreWorkerStore interface {
 	blobguard.Leases
 	maintenance.Store
 	secret.KeyStore
-	secret.ItemKeyStore
+	secrettest.ItemKeyStore
 	installation.KindStore
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 }
@@ -498,19 +501,12 @@ func (r *workerRig) areasOf(t *testing.T, id backup.RestoreID) []backup.StagingA
 	return out
 }
 
-// restoredCheck says which parts of a succeeded restore a case checks.
-type restoredCheck struct {
-	// areas checks that no staging area of the restore stays. A stale holder
-	// of the stage step can stage its own area after the end: the next
-	// restore drops it.
-	areas bool
-}
-
 // mustRestoredOnce proves that restore id ended succeeded once: its row and
 // its operation succeeded, the audit log holds its entry once, the live data
 // is the data of the backup with the blob that it names, maintenance mode
-// is off, and the restore deleted no live blob.
-func (r *workerRig) mustRestoredOnce(t *testing.T, id backup.RestoreID, check restoredCheck) backup.RestoreRecord {
+// is off, no staging area of the restore stays, and the restore deleted no live
+// blob.
+func (r *workerRig) mustRestoredOnce(t *testing.T, id backup.RestoreID) backup.RestoreRecord {
 	t.Helper()
 
 	row, err := r.st.GetRestore(t.Context(), id)
@@ -544,10 +540,8 @@ func (r *workerRig) mustRestoredOnce(t *testing.T, id backup.RestoreID, check re
 
 	mustState(t, r.st, maintenance.StateNormal)
 
-	if check.areas {
-		if areas := r.areasOf(t, id); len(areas) != 0 {
-			t.Fatalf("staging areas of restore %s = %v after the end, want none", id, areas)
-		}
+	if areas := r.areasOf(t, id); len(areas) != 0 {
+		t.Fatalf("staging areas of restore %s = %v after the end, want none", id, areas)
 	}
 
 	r.live.mustNoLiveDelete(t)
@@ -928,12 +922,13 @@ func testWorkerTakeover(t *testing.T, newStore RestoreFactory, step string) {
 	r.waitReached(t, gate, aDone)
 
 	r.driveToEnd(t, b, id)
-	r.mustRestoredOnce(t, id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, id)
 }
 
 // testWorkerStaleHolder pauses the holder of instance a before step and lets
 // its claim run out. Instance b takes the restore over and ends it. Then a
-// continues step with its stale claim: no fenced write of it lands.
+// continues step with its stale claim: no fenced write of it lands, it stages
+// no area, and it deletes no temporary key of another holder.
 func testWorkerStaleHolder(t *testing.T, newStore RestoreFactory, step string) {
 	t.Helper()
 
@@ -953,12 +948,30 @@ func testWorkerStaleHolder(t *testing.T, newStore RestoreFactory, step string) {
 	r.waitReached(t, gate, aDone)
 
 	r.driveToEnd(t, b, id)
-	ended := r.mustRestoredOnce(t, id, restoredCheck{areas: true})
+	ended := r.mustRestoredOnce(t, id)
+
+	// A temporary key of another token of the restore: the stale holder must
+	// not delete it, because the fence does not guard the blob store.
+	other, err := blob.ParseKey("restore-tmp/" + id.String() + "/999/other")
+	if err != nil {
+		t.Fatalf("temporary key: %v", err)
+	}
+
+	putBlob(t, r.live, other, []byte("temporary bytes of another holder"))
 
 	gate.open()
 	<-aDone
 
-	again := r.mustRestoredOnce(t, id, restoredCheck{areas: step != backup.RestoreStepStage})
+	reader, err := r.live.Get(t.Context(), other)
+	if err != nil {
+		t.Fatalf("temporary key of another holder after the stale holder: %v, want it kept", err)
+	}
+
+	if closeErr := reader.Close(); closeErr != nil {
+		t.Fatalf("close the temporary key: %v", closeErr)
+	}
+
+	again := r.mustRestoredOnce(t, id)
 	if !again.EndedAt.Equal(ended.EndedAt) || again.State != ended.State {
 		t.Fatalf("restore %s after the stale holder = %+v, want the end %+v", id, again, ended)
 	}
@@ -1019,7 +1032,7 @@ func testWorkerOtherStart(t *testing.T, newStore RestoreFactory, step string) {
 	gate.open()
 	<-aDone
 
-	r.mustRestoredOnce(t, id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, id)
 }
 
 // swapKiller stops the holder in the swap transaction: it cancels the
@@ -1045,7 +1058,7 @@ func (k swapKiller) ApplyRestoreArea(
 
 	k.gate.crash(ctx)
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: 0}, errors.Join(durable.ErrClaimLost, err)
+	return noChanges(), errors.Join(durable.ErrClaimLost, err)
 }
 
 func testWorkerSwapKill(t *testing.T, newStore RestoreFactory) {
@@ -1079,7 +1092,7 @@ func testWorkerSwapKill(t *testing.T, newStore RestoreFactory) {
 	// The swap either committed with its step record or changed nothing.
 	// Either way the restore ends once, with one swap.
 	r.driveToEnd(t, b, id)
-	r.mustRestoredOnce(t, id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, id)
 }
 
 // cancelSpec says where cancelBefore cancels a restore: before step, of a
@@ -1187,7 +1200,7 @@ func testWorkerCancelAfterSwap(t *testing.T, newStore RestoreFactory) {
 	gate.open()
 	<-aDone
 
-	r.mustRestoredOnce(t, id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, id)
 }
 
 func testWorkerNextCleanup(t *testing.T, newStore RestoreFactory) {
@@ -1208,7 +1221,7 @@ func testWorkerNextCleanup(t *testing.T, newStore RestoreFactory) {
 
 	second := r.start(t, c, false, false)
 	r.driveToEnd(t, c, second)
-	r.mustRestoredOnce(t, second, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, second)
 
 	if areas := r.areasOf(t, first); len(areas) != 0 {
 		t.Fatalf("staging areas of the ended restore %s = %v after the next restore, want none", first, areas)
@@ -1252,8 +1265,9 @@ func testWorkerOverwritingBlobs(t *testing.T, newStore RestoreFactory) {
 	<-aDone
 
 	row := r.driveToEnd(t, a, id)
-	if row.State != backup.RestoreFailed || !strings.Contains(row.Error, "corrupt") {
-		t.Fatalf("restore over a live key that differs = %q %q, want failed as corrupt", row.State, row.Error)
+	if row.State != backup.RestoreFailed || !strings.Contains(row.Error, strconv.Quote(r.seed.liveBlob.String())) ||
+		strings.Contains(row.Error, "corrupt") {
+		t.Fatalf("restore over a live key that differs = %q %q, want failed with the live key", row.State, row.Error)
 	}
 
 	if got := r.liveBlobBytes(t); !bytes.Equal(got, differing) {
@@ -1314,7 +1328,7 @@ func testWorkerDeleterInFlight(t *testing.T, newStore RestoreFactory) {
 	gate.open()
 	<-aDone
 
-	r.mustRestoredOnce(t, id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, id)
 }
 
 // testWorkerKeepsBlobDeleteLease proves that a restore waits for a blob
@@ -1365,7 +1379,7 @@ func testWorkerKeepsBlobDeleteLease(t *testing.T, newStore RestoreFactory) {
 	}
 
 	r.driveToEnd(t, a, id)
-	r.mustRestoredOnce(t, id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, id)
 }
 
 // runUntilDeferred runs the restore worker until its operation defers on a
@@ -1459,7 +1473,7 @@ func testWorkerCleanupBusy(t *testing.T, newStore RestoreFactory) {
 
 	id := r.start(t, a, false, false)
 	r.driveToEnd(t, a, id)
-	r.mustRestoredOnce(t, id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, id)
 
 	if n := calls.Load(); n < 2 {
 		t.Fatalf("cleanup calls = %d, want a retry after the busy drop", n)
@@ -1507,13 +1521,16 @@ func testWorkerHeld(t *testing.T, newStore RestoreFactory) {
 }
 
 // forcedMaintenance enters maintenance mode as StateMaintenance does, and,
-// with force, answers that it canceled one unit.
+// with force, answers that it canceled one unit and left one job.
 type forcedMaintenance struct {
 	inner StateMaintenance
 }
 
 // canceledUnit is the unit that forcedMaintenance cancels.
 const canceledUnit = "stack acme/web update upd-1"
+
+// leftJob is the job that forcedMaintenance reports as still running.
+const leftJob = "job job-1 of opentofu:acme/network (phase apply)"
 
 // Get implements backup.RestoreMaintenance.
 func (f forcedMaintenance) Get(ctx context.Context) (maintenance.State, error) {
@@ -1532,10 +1549,17 @@ func (f forcedMaintenance) EnterWith(
 	// The domain service checks the claim of the writer just before each
 	// cancel, and the writer of the restore stores the cancel then.
 	if err := opts.Writer.Check(ctx, canceledUnit); err != nil {
-		return maintenance.EnterResult{Canceled: nil}, fmt.Errorf("check before the cancel: %w", err)
+		return maintenance.EnterResult{
+			Entered:  false,
+			Canceled: nil,
+			Left:     nil,
+		}, fmt.Errorf(
+			"check before the cancel: %w",
+			err,
+		)
 	}
 
-	return maintenance.EnterResult{Canceled: []string{canceledUnit}}, nil
+	return maintenance.EnterResult{Entered: false, Canceled: []string{canceledUnit}, Left: []string{leftJob}}, nil
 }
 
 // RecheckWith implements backup.RestoreMaintenance.
@@ -1567,7 +1591,7 @@ func testWorkerForceAudit(t *testing.T, newStore RestoreFactory) {
 
 	id := r.start(t, a, false, true)
 	r.driveToEnd(t, a, id)
-	r.mustRestoredOnce(t, id, restoredCheck{areas: true})
+	r.mustRestoredOnce(t, id)
 
 	rec, ok := r.opOf(t, id).Step(backup.RestoreStepEnterMaintenance)
 	if !ok {
@@ -1583,5 +1607,11 @@ func testWorkerForceAudit(t *testing.T, newStore RestoreFactory) {
 		" attempted to cancel the active work: " + canceledUnit
 	if n := r.restoreEntries(t, want); n != 1 {
 		t.Fatalf("audit entries of the canceled work = %d, want 1 that names %q", n, want)
+	}
+
+	// The entry is in the log after the restore replaced the data.
+	left := "restore " + id.String() + " went on; the result and the state can be lost of: " + leftJob
+	if n := r.restoreEntries(t, left); n != 1 {
+		t.Fatalf("audit entries of the job that still ran = %d, want 1 that names %q", n, left)
 	}
 }

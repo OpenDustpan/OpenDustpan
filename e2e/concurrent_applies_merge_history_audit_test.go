@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -126,6 +125,9 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	b, credB := secondJobToken(ctx, t, env)
 	storeClaimPlan(ctx, t, b, claimPlanManaged)
 	run := mergeRun{env: env, ws: ws, base: base.id}
+	// Only a job that applies registers a claim.
+	env.AddApplyPhaseToJob(ctx, t, a.job)
+	env.AddApplyPhaseToJob(ctx, t, b.job)
 	claimA := run.register(t, a.job, credA.Token, "aws_instance.a")
 	claimB := run.register(t, b.job, credB.Token, "aws_instance.b")
 	// Only a job that passed the apply decision writes state.
@@ -156,9 +158,20 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	// Job A ends, so its claim ends and frees aws_instance.a for the claims of
 	// the stale-base step.
 	env.ReturnToPlanOfJob(ctx, t, a.job)
+	a.writesTheStep(ctx, t, a.launcher.Assignment.Steps[0].Name, []byte("merged\n"))
+	a.endsTheOtherSteps(ctx, t)
 	wantNoContent(t, "finish the phase of job A", func() (int, []byte) {
-		return a.launcher.Post(ctx, t, protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "the merge of job A committed"})
+		return a.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{
+				Succeeded:     true,
+				Message:       "the merge of job A committed",
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+			},
+		)
 	})
 	run.checkStaleBase(t, second.id, "aws_instance.a")
 }
@@ -342,9 +355,13 @@ func mergeLock(t *testing.T, env *e2e.Env, ws, action, credential string) {
 	}
 }
 
-func (m mergeRun) register(t *testing.T, job, token, address string) string {
+func (m mergeRun) register(t *testing.T, job, token string, addresses ...string) string {
 	t.Helper()
 	env, ws, base := m.env, m.ws, m.base
+	list, err := json.Marshal(addresses)
+	if err != nil {
+		t.Fatalf("encode the addresses: %v", err)
+	}
 	var claim disjointClaimDoc
 	env.APIStepWithHeadersAs(
 		t.Context(),
@@ -352,10 +369,10 @@ func (m mergeRun) register(t *testing.T, job, token, address string) string {
 		token,
 		e2e.APIStepSpec{
 			UserAgent: claimsAgent,
-			Name:      "register " + address,
+			Name:      "register " + strings.Join(addresses, ", "),
 			Method:    http.MethodPost,
 			Path:      "/runner/v1/workspaces/" + ws + "/claims",
-			Body:      fmt.Sprintf(`{"base":%q,"jobID":%q,"addresses":[%q]}`, base, job, address),
+			Body:      fmt.Sprintf(`{"base":%q,"jobID":%q,"addresses":%s}`, base, job, list),
 			Want:      http.StatusCreated,
 			Scheme:    "",
 			Check:     func(body string) error { return json.Unmarshal([]byte(body), &claim) },
@@ -363,7 +380,7 @@ func (m mergeRun) register(t *testing.T, job, token, address string) string {
 		map[string]string{"Dustpan-Release": claimsRelease, "Content-Type": "application/json"},
 	)
 	if claim.ID == "" || claim.State != "accepted" || claim.Base != base ||
-		!slices.Equal(claim.Addresses, []string{address}) {
+		!slices.Equal(claim.Addresses, addresses) {
 		t.Fatal("incorrect apply claim")
 	}
 	return claim.ID
@@ -407,6 +424,9 @@ func checkOverlappingApplies(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	storeClaimPlan(ctx, t, b, claimPlanManaged)
 	run := mergeRun{env: env, ws: ws, base: base.id}
 	baseSerial := run.currentSerial(t, base.id)
+	// Only a job that applies registers a claim.
+	env.AddApplyPhaseToJob(ctx, t, a.job)
+	env.AddApplyPhaseToJob(ctx, t, b.job)
 	claimA := run.register(t, a.job, credA.Token, "terraform_data.a")
 	claimB := run.register(t, b.job, credB.Token, "terraform_data.b")
 	// Only a job that passed the apply decision writes state.
@@ -419,13 +439,16 @@ func checkOverlappingApplies(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	first := publishMerge(t, env, ws, credA.Token, left)
 	checkClaimView(t, env, ws, credB.Token, base.id)
 	checkClaimView(t, env, ws, env.TokenA(), first.id)
-	// Both local applies start at the same serial. The declaration must
-	// advance the current serial before the server can merge the second upload.
 	serial := run.currentSerial(t, first.id)
 	if serial != baseSerial+1 {
 		t.Fatal("first merge did not advance the base serial by one")
 	}
-	second := publishMerge(t, env, ws, credB.Token, nextMergeSerial(t, right, serial+1))
+	// Both applies start from the base, so OpenTofu writes a serial that the
+	// first merge already reached. The upload keeps that serial unchanged.
+	if got := localSerial(t, right); got <= baseSerial || got > serial {
+		t.Fatalf("serial of the second apply = %d, want one after %d and not after %d", got, baseSerial, serial)
+	}
+	second := publishMerge(t, env, ws, credB.Token, right)
 	checkClaimView(t, env, ws, env.TokenA(), second.id)
 	if run.currentSerial(t, second.id) != serial+1 {
 		t.Fatal("second merge did not advance the first serial by one")
@@ -465,18 +488,15 @@ func mergeStateFile(t *testing.T, dir string) string {
 	return string(data)
 }
 
-func nextMergeSerial(t *testing.T, body string, serial int64) string {
+func localSerial(t *testing.T, body string) int64 {
 	t.Helper()
-	var doc map[string]json.RawMessage
+	var doc struct {
+		Serial int64 `json:"serial"`
+	}
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
 		t.Fatal(err)
 	}
-	doc["serial"] = json.RawMessage(strconv.FormatInt(serial, 10))
-	data, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
+	return doc.Serial
 }
 
 func publishMerge(t *testing.T, env *e2e.Env, ws, token, body string) mergeUpload {

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -66,7 +67,7 @@ func withoutScanStore(*sqlite.Store) []dustpan.Option {
 func buildSweepFlowServer(t *testing.T, extra func(st *sqlite.Store) []dustpan.Option) *sweepFlowServer {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -607,6 +608,9 @@ func TestSweepClaimRefusesARefusalReason(t *testing.T) {
 	for _, req := range []protocol.ReleaseRequest{
 		{Reason: protocol.ReleaseReasonStepUserRefused, ExitCode: nil, Refusal: ""},
 		{Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &exit, Refusal: ""},
+		{Reason: protocol.ReleaseReasonImagePullFailed, ExitCode: nil, Refusal: ""},
+		{Reason: protocol.ReleaseReasonSandboxStartFailed, ExitCode: nil, Refusal: ""},
+		{Reason: protocol.ReleaseReasonWorkRefused, ExitCode: nil, Refusal: ""},
 	} {
 		if status, body := runnerClient.releaseWith(work.Operation, req); status != http.StatusBadRequest {
 			t.Fatalf("release with %s = %d %s, want 400", req.Reason, status, body)

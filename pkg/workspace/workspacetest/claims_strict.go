@@ -77,7 +77,8 @@ func (w *claimWorld) useStrictPlans(t *testing.T) {
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: w.backend, Versions: w.backend, Deleted: w.backend, Manual: nil, Plans: strictPlans{},
-		Store: w.backend, Now: w.now, Lease: 0,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         w.backend, Now: w.now, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -445,7 +446,8 @@ func (w *claimWorld) readPlan(t *testing.T, n readPlans) {
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: w.backend, Versions: w.backend, Deleted: w.backend, Manual: nil, Plans: n,
-		Store: w.backend, Now: w.now, Lease: 0,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         w.backend, Now: w.now, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

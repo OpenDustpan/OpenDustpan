@@ -32,8 +32,17 @@ func planAnswer(id string, data bool, err error) planFunc {
 }
 
 // registryWith returns a registry over the store of the fixture that reads
-// plans. The current state version is the base of the fixture.
+// plans, for jobs that apply. The current state version is the base of the fixture.
 func (f *claimFixture) registryWith(t *testing.T, plans claimplantest.Plans) *workspace.ClaimRegistry {
+	t.Helper()
+
+	return f.registryFor(t, plans, answerApplyJob(nil))
+}
+
+// registryFor is registryWith with the check checkApplyJob of a job.
+func (f *claimFixture) registryFor(
+	t *testing.T, plans claimplantest.Plans, checkApplyJob func(context.Context, string, workspace.ID) error,
+) *workspace.ClaimRegistry {
 	t.Helper()
 
 	if f.store == nil {
@@ -43,7 +52,8 @@ func (f *claimFixture) registryWith(t *testing.T, plans claimplantest.Plans) *wo
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: f.workspaces, Versions: f.versions, Deleted: f.deleted, Manual: nil, Plans: plans, Store: f.store,
-		Now: func() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }, Lease: 0,
+		CheckApplyJob: checkApplyJob,
+		Now:           func() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -195,6 +205,38 @@ func TestRegisterAfterAnotherPlan(t *testing.T) {
 	}
 }
 
+// TestRefusedJobKeepsItsStrictClaim proves that the check of the job comes before a
+// new plan ends the old claim: a job with no apply phase changes no claim, although
+// its new plan would end its strict claim, and its plan is not read.
+func TestRefusedJobKeepsItsStrictClaim(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	first := f.register(t, f.registryWith(t, planAnswer("pln-1", true, nil)), "job-1", "aws_instance.a")
+
+	f.store.SetNewestPlans(func(namespace.Name, string) string { return "pln-2" })
+
+	r := f.registryFor(t, planFunc(func(context.Context) (string, bool, error) {
+		t.Error("the registry read the plan of a job with no apply phase")
+
+		return "pln-2", true, nil
+	}), answerApplyJob(workspace.ErrClaimNoApply))
+
+	_, err := r.Register(t.Context(), &workspace.RegisterClaimRequest{
+		ViaJobToken: true, Audit: claimAudit(), WorkspaceID: f.ws, Base: f.base,
+		Addresses: []string{"aws_instance.a"}, Principal: "ada", JobID: "job-1", Replace: false, Trigger: "",
+	}, f.fence)
+	if !errors.Is(err, workspace.ErrClaimNoApply) {
+		t.Fatalf("register = %v, want ErrClaimNoApply", err)
+	}
+
+	list := f.list(t, r)
+	if len(list) != 1 || list[0].ID != first.ID || list[0].State != workspace.ClaimAccepted ||
+		list[0].StrictCase != workspace.StrictDataSource {
+		t.Fatalf("claims = %+v, want the first strict claim alone", list)
+	}
+}
+
 // laxStore is a claim store that ends an old claim without its own checks.
 type laxStore struct{ workspace.ClaimStore }
 
@@ -221,7 +263,8 @@ func TestRegisterWithNoPlanDoesNotRelyOnTheStore(t *testing.T) {
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: f.workspaces, Versions: f.versions, Deleted: f.deleted, Manual: nil,
 		Plans: planAnswer("", false, claimplan.ErrUnproven), Store: laxStore{f.store},
-		Now: func() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }, Lease: 0,
+		CheckApplyJob: answerApplyJob(nil),
+		Now:           func() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

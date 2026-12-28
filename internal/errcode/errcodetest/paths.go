@@ -104,7 +104,7 @@ func UncodedPaths(a Adapter, coded []string) ([]string, error) {
 }
 
 // CodedNames returns the names in the errcode package that give an error
-// path a code: New, Forbidden, and each constant of the source in dir whose
+// path a code: New, Forbidden, Unauthenticated, and each constant of the source in dir whose
 // value is a code of the catalog. Any other name of the package, for example
 // Valid or KindIdentifier, gives no code.
 func CodedNames(dir string) ([]string, error) {
@@ -113,7 +113,7 @@ func CodedNames(dir string) ([]string, error) {
 		return nil, err
 	}
 
-	names := []string{"New", "Forbidden"}
+	names := []string{"New", "Forbidden", "Unauthenticated"}
 
 	for _, f := range files {
 		for _, decl := range f.Decls {

@@ -74,8 +74,17 @@ func (s *failingGrantsStore) GrantsOn(
 func serviceWithLimits(tb testing.TB, f *fixture, limits access.LimitGroups) *access.Service {
 	tb.Helper()
 
+	return serviceWithLimitsOver(tb, f, f.store, limits)
+}
+
+// serviceWithLimitsOver is serviceWithLimits with store for the grants.
+func serviceWithLimitsOver(
+	tb testing.TB, f *fixture, store access.Store, limits access.LimitGroups,
+) *access.Service {
+	tb.Helper()
+
 	svc, err := access.NewService(access.ServiceConfig{
-		Store: f.store, Directory: f.store, Namespaces: f.store, Authorizer: f.authz,
+		Store: store, Directory: f.store, Namespaces: f.store, Authorizer: f.authz,
 		Now: func() time.Time { return time.UnixMilli(1_760_000_000_000) }, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: limits,
 		Reach: access.ReachConfig{

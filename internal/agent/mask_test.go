@@ -24,6 +24,8 @@ func TestMaskText(t *testing.T) {
 		{"every copy", "hunter2 and hunter2", []string{"hunter2"}, "[secret value] and [secret value]"},
 		{"longest first", "key abc123xyz", []string{"abc", "abc123xyz"}, "key [secret value]"},
 		{"empty value masks nothing", "text", []string{""}, "text"},
+		{"the end of one is the start of the next", "abcdef", []string{"abcd", "cdef"}, "[secret value]"},
+		{"a value that is in the marker", "hunter2", []string{"hunter2", "secret"}, "[secret value]"},
 	}
 
 	for _, tt := range tests {

@@ -94,11 +94,25 @@ func liveClaimOf(t *testing.T, h Harness, f fixture) workspace.Claim {
 func wrapperClaim(f fixture) (workspace.Claim, audit.Entry) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	c := workspace.Claim{
-		ID: "clm-wrapper", WorkspaceID: workspace.ID(f.unit.UnitID()), Base: claimBase, NoState: false,
-		Addresses: []string{"null_resource.other"}, Principal: takeWrapper, JobID: "", Trigger: "",
-		State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "", StrictCase: workspace.StrictNone,
-		RefusalCase: workspace.StrictNone, PlanID: "", StartedAt: now, EndedAt: time.Time{},
-		LeaseEndsAt: now.Add(time.Hour), RenewedAt: time.Time{},
+		LastClientSerial: nil,
+		ID:               "clm-wrapper",
+		WorkspaceID:      workspace.ID(f.unit.UnitID()),
+		Base:             claimBase,
+		NoState:          false,
+		Addresses:        []string{"null_resource.other"},
+		Principal:        takeWrapper,
+		JobID:            "",
+		Trigger:          "",
+		State:            workspace.ClaimAccepted,
+		BlockerID:        "",
+		OverlapAddress:   "",
+		StrictCase:       workspace.StrictNone,
+		RefusalCase:      workspace.StrictNone,
+		PlanID:           "",
+		StartedAt:        now,
+		EndedAt:          time.Time{},
+		LeaseEndsAt:      now.Add(time.Hour),
+		RenewedAt:        time.Time{},
 	}
 
 	e := entry(f.unit, identity.ActionUnitClaimRegister)
@@ -401,7 +415,7 @@ func testTakeDeleted(t *testing.T, h Harness) {
 		end  func(a *job.Assignment)
 	}{
 		{"the runner ends the phase", func(a *job.Assignment) {
-			if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "no"}); err != nil {
+			if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "no", ResourcesLeft: nil}); err != nil {
 				t.Fatalf("Finish = %v", err)
 			}
 		}},

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -35,11 +36,27 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 		return err
 	}
 
+	if err := checkWindowProof(next, c.Approval, rules); err != nil {
+		return err
+	}
+
 	if c.Approval != nil && next.Current < len(next.Phases) {
 		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
 	}
 
-	if err := countRefusal(next, c); err != nil {
+	if err := checkGates(next, c.Event, rules); err != nil {
+		return err
+	}
+
+	return changeEvent(ctx, tx, next, c, now)
+}
+
+// changeEvent counts a refusal and makes the fields that the event of c writes
+// on next.
+func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Time) error {
+	countWait(next, c)
+
+	if err := countRefusal(next, c, now); err != nil {
 		return err
 	}
 
@@ -56,22 +73,57 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	case job.EventPhaseDone, job.EventLastPhaseDone, job.EventDelivered:
 		return finish(next, c, now)
 	case job.EventMerged:
-		return merge(next, c)
+		return merge(next, c, now)
 	default:
 		// Every other event changes the state only.
 		return nil
 	}
 }
 
-// countRefusal adds 1 to Phase.Refusals of the current phase when the end of
+// checkGates refuses an event that moves the job past gates that are not open.
+// It counts the stored approvals of the locked row, with the setting
+// freshAuthEnabled of the transaction. It has no approver policy, so it counts
+// each subject: the service and the reconcile also apply the policy.
+//
+// Defense in depth: the service and the reconcile count the gates before they
+// send the event. This check stays so that no caller of the store can queue or
+// dispatch a phase that nobody approved. It relies on neither.
+func checkGates(j *job.Job, ev job.Event, rules writeRules) error {
+	if !passesGates(j, ev) {
+		return nil
+	}
+
+	p := &j.Phases[j.Current]
+	policy := gate.ApproverPolicy{Production: false, IsDev: nil}
+
+	status := job.GatesStatus(p.Gates, p.Approvals, j.StartedBy, policy, rules.freshRequired)
+	if status != job.GateOpen {
+		return fmt.Errorf("%w: %s on a phase whose gates are %s", job.ErrTransition, ev, status)
+	}
+
+	return nil
+}
+
+// countWait adds 1 to Phase.Waits of the current phase when the end of the
+// change has a delay. Only a release can have one.
+//
+// Defense in depth: the check of the change refuses a delay on another event.
+// This check stays so that a new caller cannot hide a claim that worked.
+func countWait(next *job.Job, c *job.Change) {
+	if c.End != nil && c.Event == job.EventRelease && c.End.Delay > 0 && next.Current < len(next.Phases) {
+		next.Phases[next.Current].Waits++
+	}
+}
+
+// countRefusal adds the refusal to Phase.Refusals of the current phase when the end of
 // the change asks for it. Only a release or a failed phase of a claimed phase
 // counts a refusal.
 //
 // Defense in depth: the claimer chooses the event, and the handler checks the
 // reason. This check stays so that a new caller of the store cannot count a
 // refusal on another event.
-func countRefusal(next *job.Job, c *job.Change) error {
-	if c.End == nil || !c.End.Refusal {
+func countRefusal(next *job.Job, c *job.Change, now time.Time) error {
+	if c.End == nil || c.End.Refusal == "" {
 		return nil
 	}
 
@@ -83,7 +135,8 @@ func countRefusal(next *job.Job, c *job.Change) error {
 		return fmt.Errorf("%w: job %s has no phase to refuse", job.ErrInvalid, next.ID)
 	}
 
-	next.Phases[next.Current].Refusals++
+	p := &next.Phases[next.Current]
+	p.Refusals = c.End.Refuse(p.Refusals, now)
 
 	return nil
 }
@@ -120,6 +173,37 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, rules writeRules) error {
 	}
 
 	return checkSignature(j, ap, rules)
+}
+
+// checkWindowProof refuses an approval that names a gate with a fresh
+// authentication window when its step does not meet the window on the database
+// clock, or when the approver is not a person. While the installation requires
+// no fresh step, no window applies.
+//
+// Defense in depth: the HTTP handler and the service check the step against the
+// window too. This check stays so that a new caller of the store cannot name a
+// gate in For whose window the step does not meet. It relies on neither.
+func checkWindowProof(j *job.Job, ap *job.Approval, rules writeRules) error {
+	if !rules.freshRequired || !fillsWindow(j, ap) {
+		return nil
+	}
+
+	if ap.Agent != "" || !rules.approverFound || rules.approverKind != identity.KindPerson {
+		return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+	}
+
+	if err := checkProofAge(ap, rules.now); err != nil {
+		return fmt.Errorf("%w: %w", err, job.ErrStepWindow)
+	}
+
+	for i := range j.Phases[j.Current].Gates {
+		g := &j.Phases[j.Current].Gates[i]
+		if namesWindow(g, ap) && !g.AcceptsStep(ap.Auth, ap.AuthAt, rules.now) {
+			return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+		}
+	}
+
+	return nil
 }
 
 func checkRejection(j *job.Job, ap *job.Approval, rules writeRules) error {
@@ -214,8 +298,11 @@ func dispatch(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time
 }
 
 // claim records a claim or a takeover of the current phase. The claim of a
-// plan phase also records the current state version of the unit. The claim of a
-// phase that changes meets the manual lock and the freeze again.
+// plan phase also records the current state version of the unit. It drops the plan of
+// an earlier claim of the phase: the new claim plans again, and a phase never shows a plan
+// that its last claim did not make. The row and the parts of that plan stay until their
+// retention ends, as after a replan.
+// The claim of a phase that changes meets the manual lock and the freeze again.
 //
 // Defense in depth: the dispatch checks both too. A freeze or a lock can start
 // after the dispatch and before a runner takes the phase, so this check does not
@@ -234,11 +321,12 @@ func claim(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Ti
 		}
 
 		p.StateVersion = v
+		p.Plan = nil
 	}
 
 	// A deliver phase that began its commit goes on: the next executor must find
 	// that commit, also during a freeze or a lock.
-	if p.Kind.Changes() && (p.Kind != job.PhaseDeliver || !next.ChangeBegan()) {
+	if p.Kind.Changes() && (p.Kind != job.PhaseDeliver || !next.CurrentPhaseChangeBegan()) {
 		if err := checkManualLock(ctx, tx, next); err != nil {
 			return err
 		}
@@ -299,7 +387,7 @@ func replan(next *job.Job) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
-	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].Refusals = nil
 	next.Phases[next.Current].StartedAt = time.Time{}
 	next.Phases[next.Current].FinishedAt = time.Time{}
 
@@ -324,9 +412,15 @@ func finish(next *job.Job, c *job.Change, now time.Time) error {
 }
 
 // merge records the merge of the review request.
-func merge(next *job.Job, c *job.Change) error {
-	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest || c.MergedAt.IsZero() {
-		return fmt.Errorf("%w: a merge needs a review request and a time", job.ErrInvalid)
+func merge(next *job.Job, c *job.Change, now time.Time) error {
+	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest {
+		return fmt.Errorf("%w: a merge needs a review request", job.ErrInvalid)
+	}
+
+	// Defense in depth: the reader of the review request checks the time too. This
+	// check stays so that no other caller can store a time that never happened.
+	if err := next.Delivery.CheckMergeTime(c.MergedAt, now); err != nil {
+		return fmt.Errorf("record the merge: %w", err)
 	}
 
 	next.Delivery.MergedAt = c.MergedAt
@@ -334,9 +428,9 @@ func merge(next *job.Job, c *job.Change) error {
 	return nil
 }
 
-// afterChange starts or cancels the operations that the change of cur to
-// next needs.
-func afterChange(ctx context.Context, tx Tx, cur, next *job.Job, ev job.Event) error {
+// cancelPhase cancels the operation of the current phase of cur when the event
+// ev ends the job from outside.
+func cancelPhase(ctx context.Context, tx Tx, cur *job.Job, ev job.Event) error {
 	// A refused claim (EventBlocked) ends the operation of the phase as a
 	// cancel does, so no operation stays open and no executor runs the phase.
 	if (ev == job.EventCancel || ev == job.EventBlocked) && cur.State.HoldsUnit() && cur.Current < len(cur.Phases) {
@@ -350,16 +444,22 @@ func afterChange(ctx context.Context, tx Tx, cur, next *job.Job, ev job.Event) e
 		}
 	}
 
-	if k, ok := followUpOf(next, ev); ok {
-		return followUp(ctx, tx, next.ID, k)
-	}
-
 	return nil
 }
 
-// followUp starts the follow-up operation of kind k of the job id.
-func followUp(ctx context.Context, tx CloseTx, id job.ID, k durable.Kind) error {
-	req := durable.StartRequest{Key: job.FollowUpKey(id, k), Kind: k, Version: 1, Input: nil}
+// followUp starts the follow-up operation of kind k of the job j.
+func followUp(ctx context.Context, tx CloseTx, j *job.Job, k durable.Kind) error {
+	key := job.FollowUpKey(j.ID, k)
+
+	switch k {
+	case job.KindAbandon:
+		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	case job.KindVerify:
+		key = job.VerifyKey(j.ID, j.StateChangedAt)
+	default:
+	}
+
+	req := durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil}
 
 	if _, err := tx.StartOperation(ctx, &req); err != nil {
 		return fmt.Errorf("start %s: %w", k, err)
@@ -369,15 +469,14 @@ func followUp(ctx context.Context, tx CloseTx, id job.ID, k durable.Kind) error 
 }
 
 // followUpOf returns the kind of the follow-up operation that the event ev
-// to next starts, and false when it starts none.
+// to next starts, and false when it starts none. ev is empty for the end of a job
+// by a restore.
 func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 	switch {
-	case next.Delivery == nil:
-		return "", false
-	case ev == job.EventDelivered && next.Delivery.Delivery == job.DeliveryReviewRequest &&
-		next.State == job.StateAwaitingState:
+	case ev == job.EventDelivered && next.Delivery != nil &&
+		next.Delivery.Delivery == job.DeliveryReviewRequest && next.State == job.StateAwaitingState:
 		return job.KindReviewWatch, true
-	case ev == job.EventCancel || ev == job.EventRejected || ev == job.EventExpire:
+	case next.NeedsAbandon():
 		return job.KindAbandon, true
 	default:
 		return "", false
@@ -385,26 +484,27 @@ func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 }
 
 // closeJob applies EventStateObserved with the closing version v to next,
-// sets its verification to pending and starts its verify operation.
-func closeJob(ctx context.Context, tx CloseTx, next *job.Job, v job.StateVersion) error {
+// sets its verification to pending and starts its verify operation. The state changes at
+// now, and the key of the operation holds this time.
+func closeJob(ctx context.Context, tx CloseTx, next *job.Job, v job.StateVersion, now time.Time) error {
 	to, err := job.Next(next.State, job.EventStateObserved)
 	if err != nil {
 		return err
 	}
 
-	if err := followUp(ctx, tx, next.ID, job.KindVerify); err != nil {
-		return err
-	}
-
 	closing := v
 	next.State, next.Closed, next.Verification = to, &closing, job.VerificationPending
+	next.StateChangedAt = now
+	// A restored row can have a note before its close. A pending job with a note does not
+	// decode.
+	next.VerificationNote = nil
 
-	return nil
+	return followUp(ctx, tx, next, job.KindVerify)
 }
 
 // closeLate closes next on the last final state version of its unit, after
 // EventMerged or EventDelivered, when that version closes it.
-func closeLate(ctx context.Context, tx Tx, next *job.Job, ev job.Event) error {
+func closeLate(ctx context.Context, tx Tx, next *job.Job, ev job.Event, now time.Time) error {
 	if ev != job.EventMerged && ev != job.EventDelivered {
 		return nil
 	}
@@ -421,5 +521,5 @@ func closeLate(ctx context.Context, tx Tx, next *job.Job, ev job.Event) error {
 		return nil
 	}
 
-	return closeJob(ctx, tx, next, v)
+	return closeJob(ctx, tx, next, v, now)
 }

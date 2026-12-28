@@ -154,7 +154,7 @@ func strictDocument(cm claimMerge, docs mergeDocs, upload map[string]any) (map[s
 
 	v := mergeViews{
 		base: base.managed, cur: base.managed, upload: up.managed,
-		allowed: claimAddresses(cm.claim), changed: map[string]struct{}{}, merged: merged,
+		allowed: claimAddresses(cm.claim), changed: map[string]struct{}{}, merged: merged, again: false,
 	}
 
 	for _, set := range []map[string]map[string]any{base.managed, up.managed} {
@@ -229,7 +229,7 @@ func splitResources(doc map[string]any) (resourceSplit, error) {
 		switch tofuField(e.obj, modeFieldName) {
 		case "managed":
 			set = out.managed
-		case dataModeName:
+		case modeData:
 			set = out.data
 		default:
 			return out, fmt.Errorf("%w: a resource has an unknown mode", errBadState)

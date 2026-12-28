@@ -117,7 +117,11 @@ func TestWholeClaimNeedsThePlan(t *testing.T) {
 		j := takeJob(t)
 		mod(j)
 
-		_, err := wholeClaimOf(t.Context(), noClaimTx{}, transition{from: "", next: j, at: time.Time{}, by: ""})
+		_, err := wholeClaimOf(
+			t.Context(),
+			noClaimTx{ClaimTx: nil},
+			transition{from: "", next: j, at: time.Time{}, by: ""},
+		)
 		if !errors.Is(err, job.ErrPlanStale) || !errors.Is(err, job.ErrNoPlan) {
 			t.Errorf("%s: wholeClaimOf = %v, want ErrPlanStale and ErrNoPlan", name, err)
 		}

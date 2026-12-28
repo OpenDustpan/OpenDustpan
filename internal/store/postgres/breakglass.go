@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/calendar"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/breakglass"
@@ -410,10 +411,11 @@ func (g BreakGlassStore) Due(ctx context.Context, now time.Time, limit int) ([]b
 
 // breakGlassTx is the transaction of a break-glass write: the queries q, and
 // srv, the locked transaction that appends an entry of the scope @server, or
-// nil for a write in a namespace.
+// nil for a write in a namespace, whose entry locked appends.
 type breakGlassTx struct {
-	q   *db.Queries
-	srv *serverAuditTx
+	q      *db.Queries
+	locked auditlock.Tx
+	srv    *serverAuditTx
 }
 
 // inBreakGlassTx runs fn in a transaction that checks fence: the failover
@@ -428,15 +430,17 @@ func (g BreakGlassStore) inBreakGlassTx(
 ) error {
 	if fence.Namespace == "" {
 		return runServerAuditTx(ctx, g.s.inTx, func(srv serverAuditTx) error {
-			return fn(breakGlassTx{q: srv.q, srv: &srv})
+			return fn(breakGlassTx{q: srv.q, locked: auditlock.Tx{}, srv: &srv})
 		})
 	}
 
 	// Open and Record append an audit entry in this transaction, so the fence
 	// holds the namespace row FOR UPDATE: two appends in one namespace must
 	// not read the same last entry.
-	return g.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		return fn(breakGlassTx{q: q, srv: nil})
+	return g.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
+		return fn(breakGlassTx{q: q, locked: locked, srv: nil})
 	})
 }
 
@@ -785,7 +789,7 @@ func breakGlassMillis(t time.Time) int64 {
 // transaction tx: an entry of the scope @server goes through the locked
 // transaction of tx, and any other entry keeps the row lock of its caller.
 func appendBreakGlassEntry(ctx context.Context, tx breakGlassTx, e audit.Entry) error {
-	if _, err := appendAnyEntry(ctx, tx.q, tx.srv, e); err != nil {
+	if _, err := appendAnyEntry(ctx, tx.locked, tx.srv, e); err != nil {
 		return fmt.Errorf("append audit entry: %w", err)
 	}
 

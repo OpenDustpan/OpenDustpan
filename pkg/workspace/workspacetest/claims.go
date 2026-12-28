@@ -61,7 +61,7 @@ type claimSeeder interface {
 	// SaveWorkspace stores w, for the case that locks a workspace.
 	SaveWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
 	// DeleteWorkspace soft-deletes the workspace of ref.
-	DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
+	deleteStore
 	// PutLock puts a manual lock, as the lock store does.
 	PutLock(ctx context.Context, l manuallock.Lock, fence namespace.Fence, e audit.Entry) error
 }
@@ -205,14 +205,15 @@ func newClaimWorld(t *testing.T, b ClaimBackend) *claimWorld {
 	w.wsAcme2 = w.wsAcme + "-2"
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: b,
-		Versions:   b,
-		Deleted:    b,
-		Manual:     nil,
-		Plans:      claimplantest.Managed,
-		Store:      b,
-		Now:        w.now,
-		Lease:      0,
+		Workspaces:    b,
+		Versions:      b,
+		Deleted:       b,
+		Manual:        nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         b,
+		Now:           w.now,
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -476,24 +477,11 @@ func (w *claimWorld) wantCount(t *testing.T, ws workspace.ID, n int) {
 // straight into the store.
 func (w *claimWorld) claimRecord(id string) workspace.Claim {
 	return workspace.Claim{
-		ID:             id,
-		WorkspaceID:    w.wsAcme,
-		Base:           w.baseAcme,
-		NoState:        false,
-		Addresses:      []string{"a"},
-		Principal:      claimPrincipal,
-		JobID:          claimJob1,
-		Trigger:        "",
-		State:          workspace.ClaimAccepted,
-		StartedAt:      claimNow(),
-		EndedAt:        time.Time{},
-		LeaseEndsAt:    time.Time{},
-		RenewedAt:      time.Time{},
-		BlockerID:      "",
-		OverlapAddress: "",
-		StrictCase:     workspace.StrictNone,
-		RefusalCase:    workspace.StrictNone,
-		PlanID:         claimplantest.ManagedID(claimJob1),
+		ID: id, WorkspaceID: w.wsAcme, Base: w.baseAcme, Addresses: []string{"a"}, Principal: claimPrincipal,
+		JobID: claimJob1, Trigger: "", State: workspace.ClaimAccepted, StartedAt: claimNow(), EndedAt: time.Time{},
+		LeaseEndsAt: time.Time{}, RenewedAt: time.Time{}, LastClientSerial: nil, BlockerID: "", OverlapAddress: "",
+		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: claimplantest.ManagedID(claimJob1),
+		NoState: false,
 	}
 }
 
@@ -1019,6 +1007,11 @@ func (w *claimWorld) hostileRecordCases() []recordCase {
 			},
 			workspace.ErrClaimInvalid,
 		},
+		{
+			"client serial at insert",
+			func(c *workspace.Claim) { c.LastClientSerial = new(int64) },
+			workspace.ErrClaimInvalid,
+		},
 		{"ended at insert", func(c *workspace.Claim) { c.State = workspace.ClaimEnded }, workspace.ErrClaimInvalid},
 		{"end time at insert", func(c *workspace.Claim) { c.EndedAt = claimNow() }, workspace.ErrClaimInvalid},
 		{"empty set", func(c *workspace.Claim) { c.Addresses = nil }, workspace.ErrClaimEmptySet},
@@ -1436,12 +1429,21 @@ func (w *claimWorld) storedClaim(t *testing.T, id string) workspace.Claim {
 	return none
 }
 
+// claimPerson returns the principal of a person with the subject subject.
+func claimPerson(subject string) *identity.Principal {
+	return &identity.Principal{
+		Subject: subject, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.KindPerson,
+		Credential: identity.CredentialAccessToken, JobID: "",
+	}
+}
+
 // renew renews claim id of workspace ws for the principal and returns the
 // error of the registry.
 func (w *claimWorld) renew(t *testing.T, ws workspace.ID, id, principal string) error {
 	t.Helper()
 
-	_, err := w.registry.Renew(t.Context(), ws, id, principal, w.acme)
+	_, err := w.registry.Renew(t.Context(), ws, id, claimPerson(principal), w.acme)
 
 	return err
 }
@@ -1466,7 +1468,7 @@ func claimRenew(t *testing.T, w *claimWorld) {
 	// A renewal 60 seconds in extends the lease to 90 seconds from then.
 	w.advance(claimRenewAfter)
 
-	renewed, err := w.registry.Renew(t.Context(), w.wsAcme, claim.ID, claimPrincipal, w.acme)
+	renewed, err := w.registry.Renew(t.Context(), w.wsAcme, claim.ID, claimPerson(claimPrincipal), w.acme)
 	if err != nil {
 		t.Fatalf("renew: %v", err)
 	}
@@ -1925,14 +1927,15 @@ func (w *claimWorld) registryOver(
 	t.Helper()
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: w.backend,
-		Versions:   w.backend,
-		Deleted:    w.backend,
-		Manual:     manual,
-		Plans:      claimplantest.Managed,
-		Store:      st,
-		Now:        w.now,
-		Lease:      0,
+		Workspaces:    w.backend,
+		Versions:      w.backend,
+		Deleted:       w.backend,
+		Manual:        manual,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         st,
+		Now:           w.now,
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -2082,7 +2085,7 @@ func claimDeletedWorkspace(t *testing.T, w *claimWorld) {
 
 	d := inventory.Deletion{Entry: claimEntry(w.acme), PurgeAfter: claimNow().Add(time.Hour)}
 
-	if err := w.backend.DeleteWorkspace(t.Context(), gone.Ref, w.acme, d); err != nil {
+	if err := ForceDelete(t.Context(), w.backend, gone.Ref, w.acme, d); err != nil {
 		t.Fatalf("delete the workspace: %v", err)
 	}
 

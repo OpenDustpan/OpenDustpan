@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
@@ -63,6 +65,7 @@ const (
 	reasonNoRequirement   = "no requirement of the phase holds the approver"
 	reasonSelfApproval    = "the person who started the job cannot approve it"
 	reasonAuthStale       = "the approval of a destroy needs a fresh MFA step"
+	reasonStepWindow      = "the fresh step of the approver does not meet the window of a requirement"
 	reasonAlreadyApproved = "the approver approved this phase already"
 	reasonPlanChanged     = "the plan of the approval is not the stored plan"
 	reasonPlanStale       = "the stored plan is too old or was redacted"
@@ -86,7 +89,11 @@ func classifyApproval(err error) (problem.Problem, bool) {
 	case errors.Is(err, job.ErrSelfApproval):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobSelfApproval), true
 	case errors.Is(err, job.ErrAuthStale):
-		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, destroyFreshMessage), true
+		stale := staleStepOf(err)
+		p := problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, stale.message)
+		p.Reauthenticate = stale.path
+
+		return p, true
 	case errors.Is(err, job.ErrAlreadyApproved):
 		return problem.Refused(err, http.StatusConflict, errcode.JobAlreadyApproved), true
 	case errors.Is(err, job.ErrFinished):
@@ -154,9 +161,13 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 	step := stepRequirement(freshRequired)
 	actor := h.verdictActor(ctx, p, t, verdict, step)
 	err = h.checkDestroyFresh(actor, t, verdict, step)
+	if err == nil {
+		err = checkWindowFresh(actor, t, verdict, step, h.clock())
+	}
+
 	if err != nil {
 		h.recordApprovalRefusal(r, p, t, err)
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, approvalStepError(ctx, err, t))
 
 		return
 	}
@@ -168,7 +179,7 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 	j, err := h.starter.Approve(ctx, actor, t.job.ID, verdict, bound, body.Comment)
 	if err != nil {
 		h.recordApprovalRefusal(r, p, t, err)
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, approvalStepError(ctx, err, t))
 
 		return
 	}
@@ -228,6 +239,65 @@ func (h *Handler) checkDestroyFresh(a job.Actor, t *target, v job.Verdict, step 
 	}
 }
 
+// checkWindowFresh refuses an approval whose step meets the window of no
+// approval gate that waits. It never refuses another verdict, or a job that
+// does not wait for approval: the service answers those. A gate with no window
+// accepts each step, so the check then passes. With the setting freshAuthEnabled
+// off, no window applies.
+//
+// Defense in depth: the service and the job store check the step against the
+// window of each gate that the approval fills. This check stays so that a
+// request with no step never reaches a service that skips it.
+func checkWindowFresh(a job.Actor, t *target, v job.Verdict, step stepRequirement, now time.Time) error {
+	j := &t.job
+	if !step || v != job.VerdictApprove || j.State != job.StateAwaitingApproval || j.Current < 0 ||
+		j.Current >= len(j.Phases) {
+		return nil
+	}
+
+	// The service answers a self-approval and a repeat. A new step does not help
+	// the caller there, so the refusal must not ask for one.
+	if refusedAnyway(a.Principal.Subject, j) {
+		return nil
+	}
+
+	windows := 0
+
+	for i := range j.Phases[j.Current].Gates {
+		g := &j.Phases[j.Current].Gates[i]
+		if g.Type == job.GateConfirmation {
+			continue
+		}
+
+		if g.AcceptsStep(a.ConfirmAuth, a.AuthAt, now) {
+			return nil
+		}
+
+		windows++
+	}
+
+	if windows == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+}
+
+// refusedAnyway reports whether the service refuses the approval of subject for
+// j whatever its step is: subject started j and no gate allows that, or subject
+// approved the phase already. The caller checked the phase of j.
+func refusedAnyway(subject string, j *job.Job) bool {
+	p := &j.Phases[j.Current]
+
+	if subject == j.StartedBy && !slices.ContainsFunc(p.Gates, func(g job.Gate) bool { return g.AllowSelf }) {
+		return true
+	}
+
+	return slices.ContainsFunc(p.Approvals, func(ap job.Approval) bool {
+		return ap.Subject == subject && ap.Verdict == job.VerdictApprove && ap.Gate != job.GateConfirmation
+	})
+}
+
 // newDestroyFreshGuard returns the guard of the approval of a destroy. It
 // supplies the requirement. The handler checks the actor of each request.
 // A nil policy always requires the step.
@@ -281,11 +351,6 @@ func (h *Handler) authorizeReject(
 
 	return false
 }
-
-// The refusal names the sign-in path and the ways to enroll a first factor.
-// It contains no request data or authentication detail.
-const destroyFreshMessage = "Destroy approval needs a fresh step. Sign in at /api/server/sign-in/{provider}?fresh=1. " +
-	"With no factor, open the factor enrollment page. Use an email code, a Git host key, or an administrator code."
 
 // checkApproveBody is the check of the body at the boundary. It uses an
 // allowlist for the verdict, the rules of the audit reason for the comment,
@@ -358,13 +423,16 @@ func approvalRefusalReason(err error) (string, bool) {
 	case errors.Is(err, job.ErrAuthorizerFailed):
 		// Before identity.ErrDenied: the error wraps both. A failed authorizer
 		// is not a refusal of policy.
-		return refusal.ReasonFailed, true
+		return refusal.FailureReason(err), true
 	case errors.Is(err, identity.ErrDenied):
-		return refusal.ReasonPolicy, true
+		return refusal.ReasonFor(err), true
 	case errors.Is(err, job.ErrAgentDenied):
 		return reasonAgentDenied, true
 	case errors.Is(err, job.ErrSelfApproval):
 		return reasonSelfApproval, true
+	case errors.Is(err, job.ErrStepWindow):
+		// Before job.ErrAuthStale: the error wraps both.
+		return reasonStepWindow, true
 	case errors.Is(err, job.ErrAuthStale):
 		return reasonAuthStale, true
 	case errors.Is(err, job.ErrAlreadyApproved):

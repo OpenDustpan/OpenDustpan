@@ -1,0 +1,1 @@
+{"deployment":{"manifest":{"time":"2026-12-27T04:04:40.877417336Z","magic":"28bab3bc13b1a09eb64d2d17885d0381d02975559bf1739098feb573e4776c85","version":"v3.283.0"},"secrets_providers":{"type":"service","state":{"url":"https://dustpan.example","owner":"acme","project":"corpus","stack":"dev"}},"metadata":{}},"version":3}

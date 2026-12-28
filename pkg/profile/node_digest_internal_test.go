@@ -1,7 +1,9 @@
 package profile
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -12,12 +14,12 @@ func TestDigestTellsNodesApart(t *testing.T) {
 	t.Parallel()
 
 	sum := func(source string) digest {
-		root, err := decodeRoot([]byte(source))
+		head, err := decodeHead([]byte(source))
 		if err != nil {
-			t.Fatalf("decodeRoot(%q): %v", source, err)
+			t.Fatalf("decodeHead(%q): %v", source, err)
 		}
 
-		return nodeDigests{}.of(root)
+		return newDigests(false).of(head.Content[0])
 	}
 
 	for _, pair := range [][2]string{
@@ -47,9 +49,101 @@ func TestDigestTellsNodesApart(t *testing.T) {
 		}
 	}
 
-	if sum("a: 1\n") == (nodeDigests{}).of(nil) {
+	if sum("a: 1\n") == newDigests(false).of(nil) {
 		t.Error("a node has the digest of no node")
 	}
+}
+
+// keyForms are texts of keys. Some of them give one key for a reader.
+func keyForms() []string {
+	return []string{
+		"null",
+		"Null",
+		"NULL",
+		"~",
+		"'null'",
+		"'~'",
+		"1",
+		"0x1",
+		"01",
+		"1.0",
+		"0.0",
+		"-0.0",
+		"010",
+		"8",
+		"1.1",
+		"1.10",
+		"'1'",
+		"true",
+		"True",
+		"TRUE",
+		"'true'",
+		"yes",
+		"a",
+		"'a'",
+		"A",
+		"!!str a",
+		"!!str 1", "!!null x",
+	}
+}
+
+// TestKeysOfValuesKeepTheirText writes keys that are one number into a map of values,
+// where each key is a path.
+func TestKeysOfValuesKeepTheirText(t *testing.T) {
+	t.Parallel()
+
+	entries := parsed(t, "values:\n  a: { 1.1: x, 1.10: x, 1: x, 1.0: x, 010: x, 8: x }\n").Entries()
+	if len(entries) != 6 {
+		t.Errorf("%d entries, want 6: %+v", len(entries), entries)
+	}
+}
+
+// TestNoKeyReplacesAnother puts each pair of key forms into a map at each place that an
+// open reads as one value. The parser refuses the pair, or the value holds both keys.
+func TestNoKeyReplacesAnother(t *testing.T) {
+	t.Parallel()
+
+	refused := 0
+
+	for _, a := range keyForms() {
+		for _, b := range keyForms() {
+			for _, place := range []string{"{ $value: { %s: 1, %s: 2 } }", "[ { %s: 1, %s: 2 } ]"} {
+				switch n := keysIn(t, fmt.Sprintf(place, a, b)); n {
+				case 0:
+					refused++
+				case pairSize:
+				default:
+					t.Errorf("the keys %s and %s give %d keys, want 2 or a refusal", a, b, n)
+				}
+			}
+		}
+	}
+
+	if all := 2 * len(keyForms()) * len(keyForms()); refused == 0 || refused == all {
+		t.Errorf("the parser refused %d of %d maps", refused, all)
+	}
+}
+
+// keysIn returns the number of keys that an open sees in the map of text, or 0 when the
+// parser refuses it.
+func keysIn(t *testing.T, text string) int {
+	t.Helper()
+
+	d, err := ParseDocument([]byte("schemaVersion: 1\nvalues:\n  m: " + text + "\n"))
+	if errors.Is(err, ErrInvalid) {
+		return 0
+	}
+
+	if err != nil {
+		t.Fatalf("%s: %v", text, err)
+	}
+
+	value := d.Entries()[0].Value
+	if list, ok := value.([]any); ok {
+		value = list[0]
+	}
+
+	return reflect.ValueOf(value).Len()
 }
 
 // TestDigestTellsKeysApartAsTheReaderDoes compares each pair of forms of a key. Two
@@ -57,10 +151,7 @@ func TestDigestTellsNodesApart(t *testing.T) {
 func TestDigestTellsKeysApartAsTheReaderDoes(t *testing.T) {
 	t.Parallel()
 
-	keys := []string{
-		"null", "Null", "NULL", "~", "'null'", "'~'", "1", "0x1", "01", "1.0", "'1'", "true", "True", "TRUE",
-		"'true'", "yes", "a", "'a'", "A", "!!str a", "!!str 1", "!!null x",
-	}
+	keys := keyForms()
 	path := func(key string) string {
 		entries := parsed(t, "values:\n  "+key+": x\n").Entries()
 		if len(entries) != 1 {
@@ -74,7 +165,7 @@ func TestDigestTellsKeysApartAsTheReaderDoes(t *testing.T) {
 		for _, b := range keys {
 			one, two := parsed(t, "values:\n  "+a+": x\n"), parsed(t, "values:\n  "+b+": x\n")
 
-			same := nodeDigests{}.of(one.root) == nodeDigests{}.of(two.root)
+			same := newDigests(false).of(one.root) == newDigests(false).of(two.root)
 			if same && path(a) != path(b) {
 				t.Errorf("the keys %s and %s have one digest and the paths %q and %q", a, b, path(a), path(b))
 			}
@@ -88,7 +179,7 @@ func TestDigestIsComputedOnce(t *testing.T) {
 	t.Parallel()
 
 	doc := parsed(t, "values:\n  a: x\n")
-	sums, child := nodeDigests{}, doc.nodeAt([]string{"a"})
+	sums, child := newDigests(false), doc.nodeAt([]string{"a"})
 
 	if child == nil {
 		t.Fatal("the document has no node at a")
@@ -96,11 +187,34 @@ func TestDigestIsComputedOnce(t *testing.T) {
 
 	sums.of(doc.root)
 
-	want := nodeDigests{}.of(child)
+	want := newDigests(false).of(child)
 	child.Value = "y"
 
 	if sums.of(child) != want {
 		t.Error("the digest of a child is computed again")
+	}
+}
+
+// TestPathHasALimit writes paths of the longest length and of one byte more, with one key
+// and with keys in each other.
+func TestPathHasALimit(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("k", MaxPathBytes)
+	half := long[:MaxPathBytes/2]
+
+	for text, want := range map[string]error{
+		long + ": 1": nil, long + "k: 1": ErrLimit,
+		half + ": { " + half[1:] + ": 1 }": nil, half + ": { " + half + ": 1 }": ErrLimit,
+	} {
+		_, err := ParseDocument([]byte("schemaVersion: 1\nvalues:\n  " + text + "\n"))
+		if !errors.Is(err, want) {
+			t.Errorf("a line of %d bytes: %v, want %v", len(text), err, want)
+		}
+
+		if err != nil && (!strings.Contains(err.Error(), `"`+long[:40]+`"`) || strings.Contains(err.Error(), half)) {
+			t.Errorf("error %v, want the first 40 characters of the path", err)
+		}
 	}
 }
 

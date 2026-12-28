@@ -20,6 +20,9 @@ var (
 	// ErrPlanFile reports a plan file that the launcher cannot open, or that is
 	// not a regular file of the user of the steps.
 	ErrPlanFile = errors.New("the plan file is not usable")
+	// errPlanRead reports a plan file whose content the launcher cannot read, or that
+	// changed during the read.
+	errPlanRead = errors.New("the plan file could not be read")
 	// errPlanFileMissing reports a plan file that does not exist.
 	errPlanFileMissing = errors.New("the plan file does not exist")
 	// errPlanTooLarge reports a plan file above job.MaxPlanPart.
@@ -105,7 +108,7 @@ func (s stepIdentity) planFile(checkout, path, operation string) (*os.File, erro
 
 // planFileInProcess is planFile for steps that run as the user of the launcher.
 func planFileInProcess(checkout, path, operation string) (*os.File, error) {
-	root, err := os.OpenRoot(checkout)
+	root, err := stepchild.OpenCheckout(checkout, os.Geteuid())
 	if err != nil {
 		return nil, fmt.Errorf("%w: open the checkout: %w", ErrPlanFile, err)
 	}
@@ -163,11 +166,11 @@ func hashPlanFile(f io.ReaderAt, size int64) (string, error) {
 
 	n, err := io.Copy(h, io.NewSectionReader(f, 0, size))
 	if err != nil {
-		return "", fmt.Errorf("%w: read: %w", ErrPlanFile, err)
+		return "", fmt.Errorf("%w: %w", errPlanRead, err)
 	}
 
 	if n != size {
-		return "", fmt.Errorf("%w: it changed during the read", ErrPlanFile)
+		return "", fmt.Errorf("%w: it changed during the read", errPlanRead)
 	}
 
 	return hex.EncodeToString(h.Sum(nil)), nil

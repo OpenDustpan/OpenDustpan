@@ -157,6 +157,36 @@ type ClaimFinalize struct {
 	ClaimID string
 	// Now is the time of the check on the clock of the caller.
 	Now time.Time
+	// Addresses are the resource instances that the merge changed. The store
+	// records them as a touch of the version in the transaction of the commit, so
+	// no version commits without its touch. It is empty for an upload that holds
+	// what the claim already stored: the touch of that version names the addresses.
+	Addresses []string
+	// AllAddresses records a touch of every address. Addresses is empty then.
+	AllAddresses bool
+}
+
+// Touch returns the touch of the version id that committed at the time at, and
+// whether there is one. It returns ErrClaimInvalid for a touch that
+// ValidateClaimTouch refuses.
+func (c *ClaimFinalize) Touch(id StateVersionID, at time.Time) (ClaimTouch, bool, error) {
+	touch := ClaimTouch{
+		Version: id, FinalizedAt: at, Addresses: NormalizeClaimAddresses(c.Addresses), All: c.AllAddresses,
+	}
+
+	if len(c.Addresses) == 0 && !c.AllAddresses {
+		return touch, false, nil
+	}
+
+	if touch.Addresses == nil {
+		touch.Addresses = []string{}
+	}
+
+	if err := ValidateClaimTouch(&touch); err != nil {
+		return touch, false, err
+	}
+
+	return touch, true, nil
 }
 
 // ClaimTx is the view of one workspace inside WithClaims.
@@ -185,7 +215,9 @@ type ClaimTx interface {
 	// Insert stores the accepted claim c and appends the audit entry in the
 	// same transaction, so no claim goes without its entry. An entry that
 	// fails validation or names another namespace than the fence changes
-	// nothing and returns audit.ErrInvalidEntry.
+	// nothing and returns audit.ErrInvalidEntry. It does not check that the job
+	// of c has an apply phase: ClaimRegistry.Register is the last layer that
+	// does, so each caller stores a claim through the registry.
 	Insert(ctx context.Context, c Claim, entry audit.Entry) error
 	// EndSuperseded ends the accepted claim claimID of the workspace at the time
 	// at, for the cause of SupersededCause, and appends its ClaimEndEntry in the
@@ -450,6 +482,25 @@ func (m *MemoryClaimStore) RenewClaim(
 	}
 
 	return Claim{}, fmt.Errorf("%w: claim %s", ErrClaimNotFound, r.ClaimID)
+}
+
+// RecordClientSerial records serial as the last client serial of the accepted
+// claim claimID of the workspace ws, as the commit of a merge does in a SQL
+// store. It returns ErrClaimEnded, and records nothing, for any other claim.
+func (m *MemoryClaimStore) RecordClientSerial(ws ID, claimID string, serial int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	list := m.claims[ws]
+	for i := range list {
+		if list[i].ID == claimID && list[i].State == ClaimAccepted {
+			list[i].LastClientSerial = &serial
+
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: claim %s", ErrClaimEnded, claimID)
 }
 
 // CheckRenewed checks a claim that a renewal returned, against the renewal
@@ -829,12 +880,12 @@ func checkClaimAddress(a string) error {
 // ValidateNewClaim checks a claim that a store is about to insert. It
 // returns ErrClaimTooLarge for a set over the bounds, and ErrClaimInvalid
 // for an empty ID, workspace, base or principal, a state other than
-// accepted or refused, an unknown strict case, a plan that ValidClaimPlan
-// refuses, a refused claim with no job, no blocker or a lease, a refused claim
-// that has not exactly one of an overlap address of its set and a refusal
-// case, or an address set that is empty or is not normalized (trimmed, sorted
-// and without duplicates). Each store calls it before the insert, as
-// the last layer under the registry.
+// accepted or refused, a renewal time, a client serial, an unknown strict
+// case, a plan that ValidClaimPlan refuses, a refused claim with no job, no
+// blocker or a lease, a refused claim that has not exactly one of an overlap
+// address of its set and a refusal case, or an address set that is empty or is
+// not normalized (trimmed, sorted and without duplicates). Each store calls it
+// before the insert, as the last layer under the registry.
 func ValidateNewClaim(c Claim) error {
 	switch {
 	case c.ID == "" || c.WorkspaceID == "" || c.Principal == "" || !ValidClaimBase(&c):
@@ -876,11 +927,14 @@ func validateNewClaimSet(c *Claim) error {
 	return nil
 }
 
-// validateNewClaimState checks the fields that depend on the state of a new
-// claim. An accepted claim has no blocker, and has a lease exactly when it has
-// no job. A refused claim has a job, a blocker and an address of its own set,
-// and no lease.
+// validateNewClaimState checks the client serial, which a new claim does not
+// have, and the fields that depend on the state of the claim. An accepted claim
+// has no blocker, and has a lease exactly when it has no job. A refused claim
+// has a job, a blocker and an address of its own set, and no lease.
 func validateNewClaimState(c *Claim) error {
+	if c.LastClientSerial != nil {
+		return fmt.Errorf("%w: a new claim has no client serial", ErrClaimInvalid)
+	}
 	if err := checkNewClaimCase(c); err != nil {
 		return err
 	}

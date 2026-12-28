@@ -38,10 +38,10 @@ When a principal without the manage action on the unit saves a trigger, the serv
 
 ### Requirement: Refuse a trigger without a runner pool
 
-When a principal saves, enables or fires a trigger of a unit in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL store no trigger change and start no job.
+When a principal saves a trigger that is on, enables or fires a trigger of a unit in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL store no trigger change and start no job. A save that leaves the trigger off SHALL need no runner pool.
 
 #### Scenario: No runner pool refused
-- **WHEN** a principal saves or fires a trigger in a namespace with no runner pool for jobs
+- **WHEN** a principal saves a trigger that is on, or fires a trigger, in a namespace with no runner pool for jobs
 - **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `run-triggers`, and stores no trigger change and starts no job.
 
 ### Requirement: Trigger start without a runner pool

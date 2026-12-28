@@ -32,7 +32,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
 // Limits of the upload. The values are proposals of the design, and a setting
@@ -131,6 +133,44 @@ type Config struct {
 	// CLI with a purpose key of the session key ring. Nil means no signer:
 	// the lookup and the signed download answer ErrNoSigner.
 	PluginURLs *pluginurl.Signer
+	// GrantNames names the stored grants that give a principal the read action, for
+	// the audit entries of the signed plugin URLs. Nil means that the server
+	// keeps no grants: the entries then say so.
+	GrantNames GrantNamer
+	// Principals reads the principal record of the issuer of a signed URL. New
+	// refuses a config with PluginURLs and no Principals: a URL is bound to the
+	// ID of the record.
+	Principals PrincipalReader
+	// TempAdmins reads the end of a temporary administrator, so that its URL
+	// ends with it. Nil means that the server keeps no temporary administrators.
+	TempAdmins TempAdminReader
+}
+
+// TempAdminReader reads the record of a temporary administrator, or gives
+// tempadmin.ErrNotFound. tempadmin.Store satisfies it.
+type TempAdminReader interface {
+	GetTempAdmin(ctx context.Context, principalID string) (tempadmin.TempAdmin, error)
+}
+
+// PrincipalReader reads a principal record. principal.Store satisfies it.
+type PrincipalReader interface {
+	// GetPrincipal returns the principal with the ID id, or an error wrapping
+	// principal.ErrNotFound for one that does not exist or was deleted.
+	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
+	// GetPrincipalBySubject returns the principal that exists with the subject
+	// subject, or an error wrapping principal.ErrNotFound.
+	GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error)
+}
+
+// GrantNamer names the stored grants behind an allowed action.
+// access.Authorizer satisfies it. It decides nothing: Authorizer decides.
+type GrantNamer interface {
+	// GrantIDsFor returns the IDs of the grants that give action to p on obj,
+	// and none for an administrator, who needs no grant. It returns the store
+	// errors of the adapter.
+	GrantIDsFor(
+		ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+	) ([]string, error)
 }
 
 // DefaultMaxPluginSpoolsPerPrincipal is the default bound of the plugin downloads
@@ -202,8 +242,18 @@ type Service struct {
 	// production, which means the temporary directory of the system. A test of
 	// the package sets it to check that no spool file keeps a name.
 	spoolDir string
+	// publishWait bounds the wait of a publish for a delete of the same content.
+	// New sets it to the constant; a test of the package makes it shorter.
+	publishWait time.Duration
 	// pluginURLs signs the plugin download URLs, or is nil.
 	pluginURLs *pluginurl.Signer
+	// grantNames names the grants in the entries of the signed URLs, or is nil.
+	grantNames GrantNamer
+	// principals reads the record of the issuer of a signed URL. It is set
+	// whenever pluginURLs is.
+	principals PrincipalReader
+	// tempAdmins reads the end of a temporary administrator, or is nil.
+	tempAdmins TempAdminReader
 }
 
 // checkConfig returns ErrMissingDependency for the first port of cfg that is nil.
@@ -223,6 +273,7 @@ func checkConfig(cfg Config) error {
 		{"server audit", cfg.ServerAudit != nil},
 		{"logger", cfg.Logger != nil},
 		{"audit failure hook", cfg.OnAuditFailure != nil},
+		{"principals of the plugin URLs", cfg.PluginURLs == nil || cfg.Principals != nil},
 	}
 
 	for _, p := range ports {
@@ -273,7 +324,12 @@ func New(cfg Config) (*Service, error) {
 		spoolBlob:  nil,
 		spools:     newSpoolGate(cfg.MaxPluginSpools, cfg.MaxPluginSpoolsPerPrincipal),
 		pluginURLs: cfg.PluginURLs,
+		principals: cfg.Principals,
+		tempAdmins: cfg.TempAdmins,
+		grantNames: cfg.GrantNames,
 		spoolDir:   "",
+
+		publishWait: publishWait,
 	}
 
 	s.spoolBlob = s.checkedSpool
@@ -305,6 +361,9 @@ func New(cfg Config) (*Service, error) {
 type Caller struct {
 	Principal identity.Principal
 	By        audit.Entry
+	// urlFacts names the signed plugin URL that the caller downloads with. Each
+	// entry of the download holds it. It never holds the token.
+	urlFacts []audit.Change
 }
 
 // check refuses a caller that has no subject, because every release and every

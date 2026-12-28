@@ -32,8 +32,9 @@ type UnitReadFailure struct {
 }
 
 // RunUnitReadFailure proves that a start whose store cannot read the unit of
-// the job fails closed: the job service answers job.ErrInvalid, the store holds
-// no job, the error holds no text of the cause of the read, and the namespace of the fence
+// the job fails closed: the job service answers job.ErrInvalid and
+// job.ErrCheckUnavailable, the store holds no job, the error holds no text of the cause of the read, and the namespace
+// of the fence
 // holds one denial entry for the start.
 func RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) UnitReadFailure) {
 	t.Helper()
@@ -60,6 +61,7 @@ func RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) UnitReadFail
 	started, err := readFailStart(t, fx, unit, fence)
 
 	wantError(t, "Start with a failed read of the unit", err, job.ErrInvalid)
+	wantError(t, "Start with a failed read of the unit", err, job.ErrCheckUnavailable)
 
 	if started.ID != "" {
 		t.Fatalf("Start returned job %s, want no job", started.ID)
@@ -84,7 +86,9 @@ func readFailStart(
 	t.Helper()
 
 	svc, err := job.NewService(job.ServiceConfig{
-		Store: fx.Harness.Jobs, Units: readFailUnits{unit: unit}, Planner: readFailPlanner{},
+		Reviews:       nil,
+		DeletedLimits: nil,
+		Store:         fx.Harness.Jobs, Units: readFailUnits{unit: unit}, Planner: readFailPlanner{},
 		Executors:    []job.Executor{readFailExecutor{}},
 		Decider:      readFailDecider{},
 		Authorizer:   identity.AdminOnly{},
@@ -95,7 +99,7 @@ func readFailStart(
 		Freezes:      fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
-		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService = %v", err)
@@ -191,8 +195,6 @@ func (readFailExecutor) Kind() job.ExecutorKind { return job.ExecutorRunner }
 func (readFailExecutor) Phases(_ context.Context, s job.Spec) ([]job.PhaseKind, error) {
 	return job.PhasesFor(job.ExecutorRunner, s.Operation, s.Purpose)
 }
-
-func (readFailExecutor) Abandon(context.Context, job.Job) error { return nil }
 
 // readFailDecider allows each start.
 type readFailDecider struct{}

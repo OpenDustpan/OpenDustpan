@@ -93,6 +93,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "duplicate ID or digest is ErrAlreadyExists", test: testDuplicate},
 		{name: "missing token is ErrNotFound", test: testMissingToken},
 		{name: "lookup by digest answers the token, its owner and the digest", test: testByDigest},
+		{name: "lookup by digest answers the flag of a break-glass account", test: testByDigestBreakGlass},
 		{name: "a deleted owner hides its tokens from the lookup", test: testDeletedOwner},
 		{name: "revoke sets the revoke time once", test: testRevoke},
 		{name: "rotation ends the old token and issues the new one", test: testRotate},
@@ -420,6 +421,24 @@ func testByDigest(t *testing.T, s Store) {
 	}
 }
 
+// testByDigestBreakGlass proves that the owner of a token carries the flag of a
+// break-glass account: the token service refuses the token because of it.
+func testByDigestBreakGlass(t *testing.T, s Store) {
+	t.Helper()
+
+	mustBreakGlassAt(t, s, "prn-glass", at(0))
+	mustToken(t, s, newToken("tok-glass", "prn-glass", 1), digest(1))
+
+	m, err := s.GetTokenByDigest(t.Context(), digest(1))
+	if err != nil {
+		t.Fatalf("get by digest: %v", err)
+	}
+
+	if m.Owner.ID != "prn-glass" || !m.Owner.BreakGlass {
+		t.Fatalf("owner = %+v, want the break-glass account with its flag", m.Owner)
+	}
+}
+
 func testDeletedOwner(t *testing.T, s Store) {
 	t.Helper()
 
@@ -432,8 +451,14 @@ func testDeletedOwner(t *testing.T, s Store) {
 		t.Fatalf("delete principal: %v", err)
 	}
 
-	_, err := s.GetTokenByDigest(ctx, digest(1))
-	wantErr(t, "lookup of a token of a deleted principal", err, accesstoken.ErrNotFound)
+	// The match comes with the error, so that the refusal can name the token.
+	m, err := s.GetTokenByDigest(ctx, digest(1))
+	wantErr(t, "lookup of a token of a deleted principal", err, accesstoken.ErrOwnerDeleted)
+	wantErr(t, "lookup by a caller that knows no deleted owner", err, accesstoken.ErrNotFound)
+
+	if m.Token.ID != "tok-1" || m.Owner.ID != "prn-1" || !m.Digest.Equal(digest(1)) {
+		t.Fatalf("match of a token of a deleted principal = %+v, want tok-1 of prn-1", m)
+	}
 
 	// The record stays for the history.
 	mustGet(t, s, "tok-1")

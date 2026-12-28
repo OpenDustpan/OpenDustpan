@@ -99,12 +99,20 @@ func housekeepingPurposeList() []HousekeepingPurpose {
 			installationRole: "", namespaceRole: "housekeeping-saved-view-cleanup",
 		},
 		{
+			name: "source-sweep", subject: "housekeeping:source-sweep",
+			installationRole: "housekeeping-source-sweep", namespaceRole: "",
+		},
+		{
 			name: "temp-admin-expiry", subject: "housekeeping:temp-admin-expiry",
 			installationRole: "housekeeping-temp-admin-expiry", namespaceRole: "",
 		},
 		{
 			name: "token-sweep", subject: "housekeeping:token-sweep",
 			installationRole: "housekeeping-token-sweep", namespaceRole: "",
+		},
+		{
+			name: "write-back-cleanup", subject: "housekeeping:write-back-cleanup",
+			installationRole: "", namespaceRole: "housekeeping-write-back-cleanup",
 		},
 	}
 }

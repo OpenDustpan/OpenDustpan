@@ -43,14 +43,15 @@ func parseFile(args []string) (op, error) {
 // The operation open opens an existing file to read it. The operation create
 // makes a new file with mode 0600 to write it, and refuses an entry that exists.
 // Both resolve the path in an os.Root of the checkout, so no link leads out of
-// it. O_EXCL refuses a link at the name of a new file.
+// it. The checkout itself is no link. O_EXCL refuses a link at the name of a new
+// file.
 func doFile(o *op, in *IO) error {
 	conn, ok := in.Stdout.(syscall.Conn)
 	if !ok {
 		return ErrNoChannel
 	}
 
-	root, err := openRoot(o.dir)
+	root, err := OpenCheckout(o.dir, in.Sys.Euid())
 	if err != nil {
 		return err
 	}
@@ -80,8 +81,18 @@ func doFile(o *op, in *IO) error {
 	return closeRoot(root, joinClose(err, f.Close))
 }
 
+// OpenCheckout opens the checkout dir as an os.Root. It refuses a link at dir and
+// a directory of a user other than uid: a step can move the checkout and leave a
+// link to a directory with credentials in its place.
+func OpenCheckout(dir string, uid int) (*os.Root, error) {
+	return openOwned(dir, uid)
+}
+
 // checkFile checks the open file through its descriptor: a regular file with
 // the user of the child as owner.
+//
+// Defense in depth: the child opens files only in a checkout of its user; this
+// check stays so that a file of another user in it is not sent.
 func checkFile(f *os.File, in *IO) error {
 	info, err := f.Stat()
 	if err != nil {

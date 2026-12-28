@@ -34,7 +34,7 @@ func renewRow() db.RenewWorkspaceClaimRow {
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a"]`, Principal: "ada", JobID: "",
 		TriggerName: "", State: "accepted", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
 		LeaseEndsAtMs: 1_700_000_090_000, RenewedAtMs: 1_700_000_000_000,
-		BlockerID: "", OverlapAddress: "", StrictCase: "", RefusalCase: "", PlanID: "",
+		BlockerID: "", OverlapAddress: "", LastClientSerial: -1, StrictCase: "", RefusalCase: "", PlanID: "",
 		NoState: 0,
 	}
 }
@@ -83,14 +83,10 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 	fence, ws := workspacetest.SeedClaimWorkspace(t, s)
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s,
-		Versions:   s,
-		Deleted:    s,
-		Manual:     nil,
-		Plans:      claimplantest.Managed,
-		Store:      s,
-		Now:        nil,
-		Lease:      0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

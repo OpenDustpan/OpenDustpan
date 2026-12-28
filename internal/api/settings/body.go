@@ -1,12 +1,14 @@
 package settings
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
@@ -59,6 +61,7 @@ type settingsBody struct {
 	CodeLocation   codeLocationBody   `json:"codeLocation"`
 	WriteBack      writeBackBody      `json:"writeBack"`
 	ReviewRequests reviewRequestsBody `json:"reviewRequests"`
+	ApplyTiming    string             `json:"applyTiming"`
 	Steps          []stepBody         `json:"steps"`
 }
 
@@ -98,6 +101,7 @@ type effectiveBody struct {
 	Delivery       stringField `json:"delivery"`
 	Files          listField   `json:"files"`
 	ReviewRequests boolField   `json:"reviewRequests"`
+	ApplyTiming    stringField `json:"applyTiming"`
 	Steps          stepsField  `json:"steps"`
 }
 
@@ -112,18 +116,151 @@ type settingsResponse struct {
 	Effective effectiveBody `json:"effective"`
 }
 
-// defaultsBody is the unit defaults of a namespace in a request. Only the pool
-// has a default.
+// sentBool is a JSON boolean of a request that knows if the body has it.
+type sentBool struct {
+	sent  bool
+	value bool
+}
+
+// UnmarshalJSON implements json.Unmarshaler. A null counts as not sent.
+func (b *sentBool) UnmarshalJSON(data []byte) error {
+	var v *bool
+	if err := json.Unmarshal(data, &v); err != nil {
+		return fmt.Errorf("read a boolean: %w", err)
+	}
+
+	*b = sentBool{sent: v != nil, value: v != nil && *v}
+
+	return nil
+}
+
+// timingRequest is the default apply timing in a request.
+type timingRequest struct {
+	Value         string   `json:"value"`
+	AllowOverride sentBool `json:"allowOverride"`
+}
+
+// defaultTimingBody is the default apply timing in an answer.
+type defaultTimingBody struct {
+	Value         string `json:"value"`
+	AllowOverride bool   `json:"allowOverride"`
+}
+
+// missingField is the value of a required field that the body does not have. The decoder
+// changes only the fields that it finds. No pool and no apply timing has this value.
+const missingField = "\x00missing"
+
+// defaultsBody is the unit defaults of a namespace in a request. A write replaces each
+// default, so a body without one of them is refused: else it would clear that default
+// without notice.
 type defaultsBody struct {
-	Pool string `json:"pool"`
+	Pool        string        `json:"pool"`
+	ApplyTiming timingRequest `json:"applyTiming"`
+}
+
+// newDefaultsBody returns a body to decode into, with no required field found yet.
+func newDefaultsBody() defaultsBody {
+	return defaultsBody{
+		Pool: missingField, ApplyTiming: newTimingRequest(),
+	}
+}
+
+// newTimingRequest returns a timing to decode into, with no field found yet.
+func newTimingRequest() timingRequest {
+	return timingRequest{Value: missingField, AllowOverride: sentBool{sent: false, value: false}}
+}
+
+// complete reports whether the body had each field of the timing.
+func (t *timingRequest) complete() bool { return t.Value != missingField && t.AllowOverride.sent }
+
+// check returns an error that wraps unitsettings.ErrInvalid when a required field is
+// missing or null.
+func (b *defaultsBody) check() error {
+	if b.Pool == missingField || !b.ApplyTiming.complete() {
+		return fmt.Errorf("%w: send pool, applyTiming.value and applyTiming.allowOverride", unitsettings.ErrInvalid)
+	}
+
+	return nil
+}
+
+// toDefaults builds the unit defaults of ns from the body. It checks no rule of the
+// defaults: Validate does.
+func (b *defaultsBody) toDefaults(ns namespace.Name) unitsettings.NamespaceDefaults {
+	return unitsettings.NamespaceDefaults{
+		Namespace: ns, Pool: b.Pool, ApplyTiming: unitsettings.ApplyTiming(b.ApplyTiming.Value),
+		ForbidTimingOverride: !b.ApplyTiming.AllowOverride.value, Version: 0, UpdatedAt: time.Time{},
+	}
 }
 
 // defaultsResponse is the unit defaults of a namespace in an answer.
 type defaultsResponse struct {
 	Namespace string `json:"namespace"`
 	Pool      string `json:"pool"`
+
+	ApplyTiming defaultTimingBody `json:"applyTiming"`
+
 	Version   int64  `json:"version"`
 	UpdatedAt string `json:"updatedAt"`
+}
+
+// collectionBody is the unit defaults of a collection in a request. As for the
+// defaults of a namespace, a body without one of the fields is refused.
+type collectionBody struct {
+	ApplyTiming timingRequest `json:"applyTiming"`
+}
+
+// check returns an error that wraps unitsettings.ErrInvalid when a required field is
+// missing or null.
+func (b *collectionBody) check() error {
+	if !b.ApplyTiming.complete() {
+		return fmt.Errorf("%w: send applyTiming.value and applyTiming.allowOverride", unitsettings.ErrInvalid)
+	}
+
+	return nil
+}
+
+// toDefaults builds the unit defaults of c from the body. It checks no rule of the
+// defaults: Validate does.
+func (b *collectionBody) toDefaults(c identity.Object) unitsettings.CollectionDefaults {
+	return unitsettings.CollectionDefaults{
+		Collection: c, ApplyTiming: unitsettings.ApplyTiming(b.ApplyTiming.Value),
+		ForbidTimingOverride: !b.ApplyTiming.AllowOverride.value, Version: 0, UpdatedAt: time.Time{},
+	}
+}
+
+// collectionEffective is the effective value of each default for a unit of the
+// collection that sets none.
+type collectionEffective struct {
+	ApplyTiming stringField `json:"applyTiming"`
+}
+
+// collectionResponse is the unit defaults of a collection in an answer.
+type collectionResponse struct {
+	Namespace    string              `json:"namespace"`
+	CollectionID string              `json:"collectionID"`
+	Collection   string              `json:"collection"`
+	ApplyTiming  defaultTimingBody   `json:"applyTiming"`
+	Effective    collectionEffective `json:"effective"`
+	Version      int64               `json:"version"`
+	UpdatedAt    string              `json:"updatedAt"`
+}
+
+// collectionOf makes the answer from the levels of a collection.
+func collectionOf(l *unitsettings.Levels) collectionResponse {
+	var outside unitsettings.Context
+
+	d := &l.Collection
+	timing := unitsettings.Resolve(nil, l, outside).ApplyTiming
+
+	return collectionResponse{
+		Namespace: d.Collection.Namespace().String(), CollectionID: d.Collection.CollectionID(),
+		Collection:  d.Collection.CollectionName(),
+		ApplyTiming: defaultTimingBody{Value: string(d.ApplyTiming), AllowOverride: !d.ForbidTimingOverride},
+		Effective: collectionEffective{
+			ApplyTiming: stringField{Value: string(timing.Value), Origin: string(timing.Origin)},
+		},
+		Version: d.Version, UpdatedAt: wireTime(d.UpdatedAt),
+	}
 }
 
 // suggestionBody is a code location that the git details of an update name.
@@ -204,6 +341,7 @@ func (b *settingsBody) toSettings(unit identity.Object) (unitsettings.Settings, 
 		},
 		WriteBack:      unitsettings.WriteBack{Delivery: job.Delivery(b.WriteBack.Delivery), Files: b.WriteBack.Files},
 		ReviewRequests: unitsettings.ReviewRequests{Enabled: b.ReviewRequests.Enabled},
+		ApplyTiming:    unitsettings.ApplyTiming(b.ApplyTiming),
 		Steps:          steps,
 		Version:        0,
 		UpdatedAt:      time.Time{},
@@ -231,7 +369,7 @@ func stepsOf(in []stepBody) ([]job.Step, error) {
 		}
 
 		for _, o := range s.Outputs {
-			step.Outputs = append(step.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path})
+			step.Outputs = append(step.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path, Args: nil})
 		}
 
 		out = append(out, step)
@@ -302,6 +440,7 @@ func settingsOf(v *unitsettingssvc.View) settingsResponse {
 			},
 			WriteBack:      writeBackBody{Delivery: string(s.WriteBack.Delivery), Files: nonNil(s.WriteBack.Files)},
 			ReviewRequests: reviewRequestsBody{Enabled: s.ReviewRequests.Enabled},
+			ApplyTiming:    string(s.ApplyTiming),
 			Steps:          stepBodies(s.Steps),
 		},
 		Effective: effectiveBody{
@@ -314,6 +453,7 @@ func settingsOf(v *unitsettingssvc.View) settingsResponse {
 			Delivery:       stringField{Value: string(e.Delivery.Value), Origin: string(e.Delivery.Origin)},
 			Files:          listField{Value: nonNil(e.Files.Value), Origin: string(e.Files.Origin)},
 			ReviewRequests: boolField{Value: e.ReviewRequests.Value, Origin: string(e.ReviewRequests.Origin)},
+			ApplyTiming:    stringField{Value: string(e.ApplyTiming.Value), Origin: string(e.ApplyTiming.Origin)},
 			Steps:          stepsField{Value: stepBodies(e.Steps.Value), Origin: string(e.Steps.Origin)},
 		},
 	}

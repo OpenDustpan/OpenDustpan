@@ -44,7 +44,7 @@ func testNamespaceOverridesRoundTrip(t *testing.T, s WorkspaceStore) {
 	ns := newWorkspaceNamespace(t, s, "acme")
 	want := namespace.Overrides{Forced: true, Unlocked: false}
 
-	if err := s.SetOverrides(t.Context(), ns.Name, want, ns.Fence()); err != nil {
+	if err := setOverrides(t, s, ns.Name, want, ns.Fence()); err != nil {
 		t.Fatalf("set namespace overrides: %v", err)
 	}
 
@@ -57,8 +57,8 @@ func testNamespaceOverridesRoundTrip(t *testing.T, s WorkspaceStore) {
 		t.Fatalf("namespace overrides = %+v, want %+v", got.Overrides, want)
 	}
 
-	err = s.SetOverrides(
-		t.Context(),
+	err = setOverrides(
+		t, s,
 		namespace.Name("missing"),
 		want,
 		namespace.Fence{Namespace: namespace.Name("missing"), FailoverVersion: 1},
@@ -190,7 +190,7 @@ func testUnlockedDeclareNeedsSwitches(t *testing.T, s WorkspaceStore) {
 		t.Fatalf("unlocked refusal: RefusedOverride = %v, %v, want OverrideUnlocked", override, ok)
 	}
 
-	setErr := s.SetOverrides(t.Context(), ns.Name, namespace.Overrides{Forced: false, Unlocked: true}, ns.Fence())
+	setErr := setOverrides(t, s, ns.Name, namespace.Overrides{Forced: false, Unlocked: true}, ns.Fence())
 	if setErr != nil {
 		t.Fatalf("turn on the namespace switch: %v", setErr)
 	}
@@ -214,8 +214,8 @@ func testUnlockedFinalizeNeedsSwitches(t *testing.T, s WorkspaceStore) {
 	in.UnlockedWrite = true
 	pending := createPendingVersion(t, s, ns, in)
 
-	err := s.SetOverrides(
-		t.Context(),
+	err := setOverrides(
+		t, s,
 		ns.Name,
 		namespace.Overrides{Forced: false, Unlocked: false},
 		ns.Fence(),
@@ -251,7 +251,7 @@ func turnOnSwitches(
 ) workspace.Workspace {
 	t.Helper()
 
-	if err := s.SetOverrides(t.Context(), ns.Name, ov, ns.Fence()); err != nil {
+	if err := setOverrides(t, s, ns.Name, ov, ns.Fence()); err != nil {
 		t.Fatalf("set the namespace switches: %v", err)
 	}
 
@@ -362,8 +362,8 @@ func testForcedFinalizeNeedsSwitches(t *testing.T, s WorkspaceStore) {
 		t, locked, locked.Lock.ID, forcedInput("l1", "v2", 2),
 	))
 
-	setErr := s.SetOverrides(
-		t.Context(),
+	setErr := setOverrides(
+		t, s,
 		ns.Name,
 		namespace.Overrides{Forced: false, Unlocked: false},
 		ns.Fence(),
@@ -464,7 +464,7 @@ func testNamespaceOverridesStaleFence(t *testing.T, s WorkspaceStore) {
 	ns := newWorkspaceNamespace(t, s, "acme")
 	stale := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion + 1}
 
-	err := s.SetOverrides(t.Context(), ns.Name, namespace.Overrides{Forced: true, Unlocked: true}, stale)
+	err := setOverrides(t, s, ns.Name, namespace.Overrides{Forced: true, Unlocked: true}, stale)
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("set overrides with a stale fence: err = %v, want namespace.ErrFenced", err)
 	}
