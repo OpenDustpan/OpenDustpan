@@ -2009,6 +2009,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 
 	full := func(r *rig) job.ServiceConfig {
 		return job.ServiceConfig{
+			Execution:     nil,
 			Reviews:       nil,
 			Store:         r.store,
 			Units:         svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},

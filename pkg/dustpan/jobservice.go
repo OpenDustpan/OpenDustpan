@@ -96,7 +96,8 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		SourceLimit: cfg.sourceLimit, RefProtected: nil,
 		ResolveCommit: nil, SourceFilter: nil,
 		Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
-		Reviews: nil, Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
+		Reviews: nil, Log: log, Approvers: &approvers, MaxPlanAge: 0,
+		Groups: readers.Groups, Principals: readers.Principals,
 		Owners: owners.Owners, GroupNames: owners.GroupNames,
 		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,

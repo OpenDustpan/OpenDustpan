@@ -42,7 +42,7 @@ func startCases(unit identity.Object) []startCase {
 	use := job.ActionNamespaceUseGitHostConnection
 	gates := &job.GateError{Gates: []job.EnforcedGate{{Scope: "s", ID: "no-plans", Point: "p"}}}
 
-	return []startCase{
+	return append([]startCase{
 		{"a denied action", &job.DeniedError{Action: use, Object: ns, Err: nil}, refusal.ReasonPolicy, use, ns},
 		{
 			"a denied action on another namespace",
@@ -90,6 +90,26 @@ func startCases(unit identity.Object) []startCase {
 			"the approval defaults need more than a job enforces", plan, unit,
 		},
 		{
+			"a limit of an apply", &job.StartRefusalError{
+				Action: identity.ActionUnitRunApply, Object: unit, Err: job.ErrLimit,
+			}, "too many open jobs", identity.ActionUnitRunApply, unit,
+		},
+		{"a refusal that the service recorded", &job.DenialRecordedError{Err: job.ErrFrozen}, "", "", unit},
+		{
+			"a denial that the service recorded",
+			&job.DenialRecordedError{Err: &job.DeniedError{Action: use, Object: ns, Err: nil}}, "", "", unit,
+		},
+		{"a request that is not valid", job.ErrInvalid, "", "", unit},
+		{"a failure of the server", errServer, "", "", unit},
+	}, sourceStartCases(unit)...)
+}
+
+// sourceStartCases covers refusals while resolving the code of the job.
+func sourceStartCases(unit identity.Object) []startCase {
+	const plan = identity.ActionUnitRunPlan
+
+	return []startCase{
+		{
 			"a source filter that cannot be read", job.ErrSourceFilterUnavailable,
 			"the server cannot read the source filter", plan, unit,
 		},
@@ -109,18 +129,6 @@ func startCases(unit identity.Object) []startCase {
 			"too many starts with no job", &job.SourceLimitError{After: time.Minute},
 			"too many starts asked the Git host and made no job", plan, unit,
 		},
-		{
-			"a limit of an apply", &job.StartRefusalError{
-				Action: identity.ActionUnitRunApply, Object: unit, Err: job.ErrLimit,
-			}, "too many open jobs", identity.ActionUnitRunApply, unit,
-		},
-		{"a refusal that the service recorded", &job.DenialRecordedError{Err: job.ErrFrozen}, "", "", unit},
-		{
-			"a denial that the service recorded",
-			&job.DenialRecordedError{Err: &job.DeniedError{Action: use, Object: ns, Err: nil}}, "", "", unit,
-		},
-		{"a request that is not valid", job.ErrInvalid, "", "", unit},
-		{"a failure of the server", errServer, "", "", unit},
 	}
 }
 
