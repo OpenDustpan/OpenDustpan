@@ -205,7 +205,7 @@ func signedInRequest(t *testing.T, sessions *session.Sessions, sealer session.Se
 
 	sess, secret, err := sessions.Start(t.Context(), e, session.Start{
 		AuthTime: now, PrincipalID: "prn-1", Provider: "corp", SourceIP: "192.0.2.1", UserAgent: "test",
-		Generation: 0, Stored: false, Alert: nil,
+		Generation: 0, Stored: false, Alert: nil, Reason: "",
 	})
 	if err != nil {
 		t.Fatalf("start the session: %v", err)
