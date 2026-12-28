@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/execution"
-	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -75,11 +74,11 @@ func (h *Handler) getExecution(w http.ResponseWriter, r *http.Request, p identit
 	}
 
 	if isRefusal {
-		out.Refusal = &executionRefusalBody{Reason: string(refused.Reason), Message: refused.Detail}
+		out.Refusal = &executionRefusalBody{Reason: refused.Reason, Message: refused.Detail}
 	}
 
 	if src.Digest != "" {
-		canRead, readErr := h.canReadProfile(r, p, t, &src)
+		canRead, readErr := h.canReadProfile(r, p, t, src.Profile)
 		if readErr != nil {
 			h.writeError(ctx, w, readErr)
 
@@ -95,12 +94,12 @@ func (h *Handler) getExecution(w http.ResponseWriter, r *http.Request, p identit
 	h.writeJSON(ctx, w, out)
 }
 
-// canReadProfile tells if p has profile:read on the profile of src. A caller without it
+// canReadProfile tells if p has profile:read on the selected profile. A caller without it
 // gets the rest of the answer, so this is no refusal and has no audit entry.
 func (h *Handler) canReadProfile(
-	r *http.Request, p identity.Principal, t *target, src *unitsettingssvc.Source,
+	r *http.Request, p identity.Principal, t *target, profileID string,
 ) (bool, error) {
-	obj, err := identity.ProfileObject(t.ns.Name, src.Profile)
+	obj, err := identity.ProfileObject(t.ns.Name, profileID)
 	if err != nil {
 		return false, fmt.Errorf("profile of the execution settings: %w", err)
 	}
