@@ -433,8 +433,8 @@ cover: ## Fast coverage pass for the packages of test-ci-other, without -race: w
 # with a Go file that names a path under docs/ must be in DOCS_TEST_PKGS, and
 # each name in DOCS_TEST_RUN must be a test of one of these packages
 # (TestDocsReadersRunInTestDocs in cmd/opendustpan checks both).
-DOCS_TEST_PKGS := ./cmd/opendustpan/ ./deploy/helm/charttest/ ./internal/adrnumbers/ ./internal/agent/ ./internal/api/runnerapi/ ./internal/api/tfe/ ./internal/cli/ ./internal/coderules/ ./internal/releaserecord/ ./pkg/access/ ./pkg/accesstoken/ ./pkg/gate/ ./pkg/profile/profiletest/ ./pkg/profile/
-DOCS_TEST_RUN := ^(TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree|TestRunnerAPIDocStatesTheCancelBound|TestEndpointListMatchesRoutes|TestConfigurationReference|TestCatalogMatchesCode|TestInstallGuideArchiveSectionPromisesNoDownload|TestInstallGuideReleaseSection|TestEveryReasonHasATextInTheGuide|TestModelFormatsGuide_ExamplesParse|TestGuideListsEachSensitiveAction|TestGuideHasTheRepairStatements|TestPathSetGlobSamples|TestOpenAcceptsEachDocument|TestRefusalReasonsAreInTheGuide)$$
+DOCS_TEST_PKGS := ./cmd/opendustpan/ ./deploy/helm/charttest/ ./internal/adrnumbers/ ./internal/agent/ ./internal/api/runnerapi/ ./internal/api/tfe/ ./internal/cli/ ./internal/coderules/ ./internal/releaserecord/ ./pkg/access/ ./pkg/accesstoken/ ./pkg/gate/ ./pkg/dustpan/ ./pkg/profile/profiletest/ ./pkg/profile/
+DOCS_TEST_RUN := ^(TestJobTokenGuideListsTheRoutes|TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree|TestRunnerAPIDocStatesTheCancelBound|TestEndpointListMatchesRoutes|TestConfigurationReference|TestCatalogMatchesCode|TestInstallGuideArchiveSectionPromisesNoDownload|TestInstallGuideReleaseSection|TestEveryReasonHasATextInTheGuide|TestModelFormatsGuide_ExamplesParse|TestGuideListsEachSensitiveAction|TestGuideHasTheRepairStatements|TestPathSetGlobSamples|TestOpenAcceptsEachDocument|TestRefusalReasonsAreInTheGuide)$$
 
 test-docs: ## The Go tests that compare code with the docs; the lint job of CI runs it on each event.
 	go test -run '$(DOCS_TEST_RUN)' $(DOCS_TEST_PKGS)
@@ -612,7 +612,7 @@ CONSOLE_REF ?= b56450ef862edfbe90af91e62117e22bea3ff0c5
 DEMO_PORT ?= 8080
 
 soak: ## Run concurrent real Pulumi CLI and OpenTofu processes against one server binary for SOAK_DURATION (default 30m; SOAK_DURATION=60s for a smoke check), with SOAK_PULUMI and SOAK_TOFU workers each (default 4) writing CSV and Markdown reports to SOAK_REPORT_DIR (SQLite default; PostgreSQL with DUSTPAN_TEST_POSTGRES_URL). Not part of check; see docs/guides/soak.md.
-	SOAK_DURATION=$(SOAK_DURATION) SOAK_PULUMI=$(SOAK_PULUMI) SOAK_TOFU=$(SOAK_TOFU) SOAK_REPORT_DIR=$(SOAK_REPORT_DIR) E2E_SERVER=binary go test -tags "e2e soak" $(RACE_TEST_FLAGS) -count=1 -v -timeout 60m ./e2e/ -run TestSoak
+	SOAK_DURATION=$(SOAK_DURATION) SOAK_PULUMI=$(SOAK_PULUMI) SOAK_TOFU=$(SOAK_TOFU) SOAK_REPORT_DIR="$(SOAK_REPORT_DIR)" E2E_SERVER=binary go test -tags "e2e soak" $(RACE_TEST_FLAGS) -count=1 -v -timeout 60m ./e2e/ -run TestSoak
 
 BASELINE_REF ?= origin/main
 
