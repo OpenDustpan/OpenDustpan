@@ -112,6 +112,11 @@ Where the nightly workflow runs, the nightly job SHALL run the load, soak and To
 - **WHEN** the schedule fires or a person runs `gh workflow run nightly-perf.yml`
 - **THEN** the load, soak and fault jobs start on service containers
 
+#### Scenario: shared storage for load
+- **WHEN** the nightly load job starts
+- **THEN** both server instances use the same PostgreSQL database and the same bucket on the S3 service
+- **AND** a failure to create the bucket stops the job before the harness runs or any issue changes
+
 #### Scenario: not on a pull request
 - **WHEN** a pull request runs checks
 - **THEN** the nightly-perf workflow does not run

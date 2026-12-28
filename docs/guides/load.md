@@ -343,9 +343,11 @@ The workflow `nightly-perf.yml` runs three suites each night at 00:11 UTC: this 
 A person can also start it by hand.
 It never runs on a pull request.
 Each suite runs on PostgreSQL and writes a file `measurements.json`.
+Both instances of the load harness use one bucket on a RustFS service.
+The job creates the bucket before the run.
 The workflow then compares the measurements with the budgets in `perf/budgets.json`.
 
-Run the suites and the comparison on your machine:
+For a short local check, run the load harness with a directory for blobs, then run the soak test and the comparison.
 
 ```sh
 export DUSTPAN_TEST_POSTGRES_URL=postgres://user:pass@localhost:5432/dustpan?sslmode=disable
@@ -355,6 +357,10 @@ go build -o /var/tmp/perfcompare ./cmd/perfcompare
 echo '{}' > /var/tmp/budgets.json
 /var/tmp/perfcompare check -budgets /var/tmp/budgets.json -run-id local perf-out/load/measurements.json perf-out/soak/measurements.json
 ```
+
+To use the same storage as the nightly load job, create an empty test bucket and set the four `DUSTPAN_TEST_S3_*` variables listed above.
+Run `PERF_LOAD_UNITS=50 perf/run-load.sh --s3` in place of the load command.
+It runs the same flows and checks that the store honors conditional writes.
 
 The example uses an empty budget file, because each budget needs its measurement.
 With the measurements of all three suites, leave out `-budgets` to use `perf/budgets.json`.

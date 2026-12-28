@@ -9,6 +9,11 @@ case "$1 $2" in
 	exec "$FAKE_BINARY" "$@"
 	;;
 "run ./load")
+	if [ "$FAKE_REPORT" = s3 ]; then
+		[ "$3 $4 $5 $6 $7" = "-blobs s3 -units 50 -out" ] || exit 9
+	else
+		[ "$3" != -blobs ] || exit 9
+	fi
 	while [ "$1" != -out ]; do shift; done
 	case "$FAKE_REPORT" in
 	exit) exit 1 ;;

@@ -33,7 +33,7 @@ Everything below is a new file, except the guides and one check in `e2e/soak_tes
 
 - NEW `perf/compare/`: a Go package with three adapters (load report, soak CSV, fault test events) that write the common measurements file, the budget comparison and the issue sync. NEW `cmd/perfcompare/main.go` is its command line. A prior branch holds a first version of both (see the design, "Reuse of prior work").
 - NEW `perf/run-load.sh`, `perf/run-soak.sh`, `perf/run-toxiproxy.sh`: thin wrappers around `go run ./load`, `make soak` and `make faults`, on PostgreSQL.
-- NEW `.github/workflows/nightly-perf.yml`, delivered as a workflow patch in the pull request body (a cloud session cannot push workflow files).
+- NEW `.github/workflows/nightly-perf.yml`, with an S3 service for the load harness.
 - The two existing guides get the section "The nightly run", and lose the bullets of "What this guide does not cover" that this change answers.
 
 Out of scope:
@@ -88,7 +88,7 @@ Each quote is copied from `docs/adr/0040-load-fault-and-crash-testing.md`. The "
 - Quote 6: "The load harness, the soak run and the Toxiproxy tests run in a nightly job, not on each pull request."
 - Quote 7: "Budgets. The nightly job compares each measurement with a budget kept in the repository. A regression above the budget fails the job and opens an issue."
 - Consequence: "The budgets need a first run to set them. The first nightly run records values, and a person accepts them."
-- Effect: the change implements decisions 6 and 7 with the existing suites. Decision 5 names an S3-compatible server in the path of the Toxiproxy tests. No test in `e2e/faults` has an S3 consumer on main (see "What main already does"), so the nightly job starts no S3 container. A fault test with an S3 path is a later change with its own test.
+- Effect: the change implements decisions 6 and 7 with the existing suites. Decision 5 names an S3-compatible server in the path of the Toxiproxy tests. The load harness uses the S3 service. No test in `e2e/faults` uses that service on main. A fault test with an S3 path is a later change with its own test.
 - Conflict: none. The `faults` job of `.github/workflows/ci.yml` runs on pull requests, which decision 6 does not describe. This change leaves it as it is; the nightly workflow itself never runs on a pull request.
 
 Other ADRs found with `rg -n -i "nightly|soak|toxiproxy" docs/adr docs/rfc`: ADR 43 (the nightly run with the newest Pulumi CLI), ADR 298 and ADR 141 name other nightly jobs or freeze schedules. They do not decide anything about this job. No RFC decides it.
@@ -102,9 +102,8 @@ Questions considered and answered:
 - Where do load, soak and fault tests run and what happens on regression? ADR 40 decisions 6 and 7: a nightly job runs them, compares with repository budgets, fails and opens an issue.
 - Which entry points does the job use? The three on main: `go run ./load`, `make soak` and `make faults`. No new harness.
 - Does the load report give p95? No. Most fields are one median (`p50Ms`) or one timing. The measurements file has optional `p50`, `p95` and `max`, and each adapter fills only what its source has (design, decision 2).
-- Is an S3 service container needed? No. Load runs the default `fs` blob store, soak and faults have no S3 consumer. See the ADR check.
+- Is an S3 service container needed? Yes. Issue #295 asks for one. The load harness opens the selected blob store for the default flows too (load/main.go, `harnessFlags.execute`). The job uses RustFS 1.x pinned by digest (ADR 376 decision 2).
 - How does the soak growth rule map to a budget? The adapter recomputes the slopes from the CSV with `soak.Assess` and emits each slope as a measurement. The budget bounds the slope. The built-in verdict stays. See design, decision 3.
 - Do nightly measurements feed the sizing guide? No. ADR 40 decision 8: sizing tables come from a load run on each release.
-- Where does the workflow come from? A cloud session cannot push `.github/workflows`. The pull request body holds the patch under "Workflow patch (apply locally)", and a person applies it.
 
 Drafted by the spec factory of the spec compiler, then rewritten against main. Every path and line was checked on main.

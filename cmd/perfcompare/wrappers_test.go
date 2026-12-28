@@ -99,6 +99,35 @@ func TestWrappers(t *testing.T) {
 	}
 }
 
+// TestWrapperLoadS3 checks the arguments of the nightly run and refuses
+// arbitrary arguments before the load harness starts.
+func TestWrapperLoadS3(t *testing.T) {
+	t.Parallel()
+
+	c := newCommand(t)
+	const script = "../../perf/run-load.sh"
+
+	out := "PERF_OUT=" + t.TempDir()
+	database := "DUSTPAN_TEST_POSTGRES_URL=x"
+	cmd := exec.CommandContext(t.Context(), script, "--s3")
+	got := c.exec(t, "", cmd, database, out, "PERF_LOAD_UNITS=50", "FAKE_REPORT=s3",
+		"DUSTPAN_TEST_S3_ENDPOINT=x", "DUSTPAN_TEST_S3_BUCKET=x",
+		"DUSTPAN_TEST_S3_ACCESS_KEY=x", "DUSTPAN_TEST_S3_SECRET_KEY=x")
+	if got.status != 0 {
+		t.Errorf("load on S3: exit %d: %s", got.status, got.stderr)
+	}
+
+	got = c.exec(t, "", exec.CommandContext(t.Context(), script, "--s3"), database, out)
+	if got.status == 0 || !strings.Contains(got.stderr, "set DUSTPAN_TEST_S3_ENDPOINT") {
+		t.Errorf("missing S3 settings: exit %d: %s", got.status, got.stderr)
+	}
+
+	got = c.exec(t, "", exec.CommandContext(t.Context(), script, "--s3", "-s3-probe=false"), database, out)
+	if got.status == 0 || !strings.Contains(got.stderr, "usage:") {
+		t.Errorf("extra flag: exit %d: %s", got.status, got.stderr)
+	}
+}
+
 // seedReports writes valid reports of an earlier run. A wrapper that keeps them
 // gives old figures when its suite writes none.
 func seedReports(t *testing.T, out string) {

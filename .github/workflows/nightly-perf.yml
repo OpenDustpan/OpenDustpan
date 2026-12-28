@@ -53,6 +53,18 @@ jobs:
           --shm-size=1g
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 10
+      # Same digest and disposable test account as the S3 suite in ci.yml.
+      rustfs:
+        image: ghcr.io/rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+        env:
+          RUSTFS_ACCESS_KEY: dustpan-test
+          RUSTFS_SECRET_KEY: dustpan-test-secret
+        ports: [ "9000:9000" ]
+        # The image has curl. The steps start only after /health/ready
+        # answers 200.
+        options: >-
+          --health-cmd "curl -fsS http://localhost:9000/health/ready"
+          --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,7 +83,17 @@ jobs:
       - name: Load harness
         env:
           DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
-        run: perf/run-load.sh
+          DUSTPAN_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          DUSTPAN_TEST_S3_BUCKET: dustpan-nightly-load
+          DUSTPAN_TEST_S3_ACCESS_KEY: dustpan-test
+          DUSTPAN_TEST_S3_SECRET_KEY: dustpan-test-secret
+        shell: bash
+        run: |
+          set -euo pipefail
+          AWS_ACCESS_KEY_ID="$DUSTPAN_TEST_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$DUSTPAN_TEST_S3_SECRET_KEY" \
+            aws s3api create-bucket --endpoint-url "$DUSTPAN_TEST_S3_ENDPOINT" --region us-east-1 \
+            --bucket "$DUSTPAN_TEST_S3_BUCKET" --cli-connect-timeout 2 --cli-read-timeout 10
+          perf/run-load.sh --s3
       - name: Keep the report and the measurements
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
