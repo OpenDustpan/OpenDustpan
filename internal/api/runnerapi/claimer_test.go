@@ -86,12 +86,27 @@ func dispatchPlan(t *testing.T, e *env, pool string, unit identity.Object) job.J
 func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Object) job.Job {
 	t.Helper()
 
+	return dispatchOperation(t, e, id, dispatchSpec{pool: pool, unit: unit, operation: job.OperationPlan})
+}
+
+// dispatchSpec is what a dispatched job is for.
+type dispatchSpec struct {
+	pool      string
+	unit      identity.Object
+	operation job.Operation
+}
+
+// dispatchOperation is dispatchJob for a job of any operation. A job that applies has
+// an apply phase after its plan phase.
+func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.Job {
+	t.Helper()
+
 	j := job.Job{
 		Intent: nil, Cleanup: nil,
 		ID:          id,
 		NamespaceID: "",
 		Spec: job.Spec{
-			Unit: unit, Operation: job.OperationPlan, Purpose: "", Executor: job.ExecutorRunner,
+			Unit: spec.unit, Operation: spec.operation, Purpose: "", Executor: job.ExecutorRunner,
 			Location: job.Location{
 				Connection: "github", Repository: "acme/infra", Ref: "main", Directory: "network", Revision: "abc123",
 			},
@@ -100,7 +115,7 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
-			Pool: pool, Profile: "prf-default", Edits: nil, Delivery: "",
+			Pool: spec.pool, Profile: "prf-default", Edits: nil, Delivery: "",
 			Defaulted:    nil,
 			RefProtected: false,
 		},
@@ -110,28 +125,37 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Refusals: 0,
+			ProxyLogs: nil, Refusals: nil,
+			Waits: 0,
 		}},
-		Current:        0,
-		StartedBy:      "ada",
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		Current:          0,
+		StartedBy:        "ada",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
+		Restored:         nil,
 	}
 
-	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(pool), Version: 1, Input: nil}
+	if spec.operation != job.OperationPlan {
+		apply := j.Phases[0]
+		apply.Kind = job.PhaseApply
+		j.Phases = append(j.Phases, apply)
+	}
+
+	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(spec.pool), Version: 1, Input: nil}
 
 	stored, created, err := e.store.jobs.Create(t.Context(), j, start, e.fence, nil)
 	if err != nil || !created {
@@ -223,6 +247,9 @@ func (g *fixedGates) Enforced(context.Context, identity.Object) ([]job.EnforcedG
 
 	return g.enforced, g.err
 }
+
+// MissingParts implements job.GateGuard.
+func (*fixedGates) MissingParts() error { return nil }
 
 // fail makes err the next answer of the guard. A nil err ends the failure.
 func (g *fixedGates) fail(err error) {
@@ -379,9 +406,14 @@ func wantBlockedJob(t *testing.T, w *claimWorld, blocker string) {
 	t.Helper()
 
 	blocked := w.jobOf(t, "job-2")
-	if blocked.State != job.StateBlocked || blocked.Reason != job.BlockReason(blocker, "aws_instance.b") {
-		t.Fatalf("job job-2 = %s, reason %q; want blocked with reason %q",
-			blocked.State, blocked.Reason, job.BlockReason(blocker, "aws_instance.b"))
+	if blocked.State != job.StateBlocked ||
+		blocked.Reason != job.BlockReason(blocker, "aws_instance.b") {
+		t.Fatalf(
+			"job job-2 = %s, reason %q; want blocked with reason %q",
+			blocked.State,
+			blocked.Reason,
+			job.BlockReason(blocker, "aws_instance.b"),
+		)
 	}
 }
 

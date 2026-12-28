@@ -223,6 +223,13 @@ type Opener interface {
 	// call to the forge. It returns ErrInvalid for a connection of another
 	// kind, an auth kind that the adapter does not support, a missing
 	// parameter, or a secret that it cannot parse.
+	//
+	// A Forge that also has the method Stale() bool allows the server to give
+	// it to several callers of the same connection, also at the same time. It
+	// must be safe for concurrent use, and one caller must not see the state
+	// of another. Stale reports that no more callers may get it, for example
+	// after the forge refused its credential. A Forge without the method
+	// serves one caller.
 	Open(ctx context.Context, c Connection, cred Credential) (Forge, error)
 	// ParseEvent checks an event of the kind. It has the contract of
 	// Events.ParseEvent. It needs no connection and makes no call to the
@@ -264,14 +271,18 @@ type Files interface {
 	// commit ID. It returns ErrNotFound for a missing repository, commit or
 	// file, and ErrTooLarge for a file above limit bytes.
 	ReadFile(ctx context.Context, repo, commit, filePath string, limit int64) (File, error)
-	// Compare returns the files that changed from base to head, the patch
-	// up to limit bytes, and whether base is an ancestor of head. Base and
-	// head are full commit IDs. A patch above limit answers its first part
+	// Compare returns the files that head changed, the patch up to limit
+	// bytes, and whether base is an ancestor of head. Base and head are full
+	// commit IDs. The changes start at the merge base of the two commits, as
+	// in a review request. So with BaseIsAncestor false, Files does not hold
+	// what only base changed, and it is empty for a head that is older than
+	// base. A caller that asks what a push changed must not use Files then. A patch above limit answers its first part
 	// with Truncated set, and Files still lists every changed file. It
 	// returns ErrInvalid for a commit ID that fails ValidateCommitID or a
 	// limit that is not above zero, before any call, ErrNotFound for a
-	// missing repository or commit, and ErrTooLarge when the changes have
-	// more files than the adapter lists.
+	// missing repository or commit, and ErrTooLarge when the Git host
+	// may not have listed each changed file. The changed files are then not
+	// known, and Files is never a part of the list with no error.
 	Compare(ctx context.Context, repo, base, head string, limit int64) (Comparison, error)
 	// Tree lists the direct children of the directory dir at commit, which
 	// is a full commit ID, sorted by name. dir is empty for the root of the
@@ -465,8 +476,9 @@ type Comments interface {
 	React(ctx context.Context, repo, commentID string, r Reaction) error
 }
 
-// Tokens gives a token for the git protocol. The source fetch of the server
-// and the git credential helper of a runner step use it. A runner never gets
+// Tokens gives a token for the git protocol. The git credential helper of a
+// runner step uses RepoToken, and the source fetch of the server uses
+// SharedRepoToken. A runner never gets
 // a token for the source of its job: it gets the source only as the pack
 // that the server fetched. The git credential helper serves other git
 // fetches of a step, for example a private Git module source.
@@ -478,12 +490,30 @@ type Tokens interface {
 	// kind has no token for the git protocol, and ErrNotFound for a
 	// missing repository. A token with Scoped not set
 	// stays in the server: a caller that gives a token to a runner refuses
-	// it.
+	// it. Each call of an app connection answers a new token that no other
+	// caller got or gets, because the holder of a token can revoke it. This is
+	// the method for each caller that does not know which one it needs.
 	RepoToken(ctx context.Context, repo string) (Token, error)
+	// SharedRepoToken returns a token that reads repo over HTTPS, and that
+	// other parts of the server can use at the same time. A caller must never
+	// give it to a runner, to a step or to any other process: the forge lets
+	// each holder of a token revoke it, and that would stop the reads of the
+	// server. Scoped is never set, so a caller that gives tokens to runners
+	// refuses it. An app connection answers a token that it can have kept from
+	// before and that reads only repo. Kept is set for such a token, so that a
+	// caller that the Git host refuses can try once more with a new one. A
+	// token connection answers its own token with Kept not set. It returns the
+	// errors of RepoToken.
+	SharedRepoToken(ctx context.Context, repo string) (Token, error)
+	// DropSharedToken tells the connection that the Git host refused t, the
+	// answer of SharedRepoToken for repo, so that the next call asks for a new
+	// token. It makes no call to the forge. It changes nothing when the
+	// connection has a newer token for repo already.
+	DropSharedToken(repo string, t Token)
 	// GitURL returns the https address of repo for the git protocol, for
 	// example https://github.com/acme/infra.git. It makes no call to the
-	// forge. The source fetch of the server sends the token of RepoToken
-	// only to the host of this address. It returns ErrInvalid for a
+	// forge. The source fetch of the server sends the token of
+	// SharedRepoToken only to the host of this address. It returns ErrInvalid for a
 	// repository name that fails the check of the other methods.
 	GitURL(repo string) (string, error)
 }
@@ -909,9 +939,10 @@ const (
 	FileRenamed  FileStatus = "renamed"
 )
 
-// Comparison is the answer of Compare. Files lists every changed file,
-// also when Patch is truncated. BaseIsAncestor is true when base is an
-// ancestor of head, or equal to it.
+// Comparison is the answer of Compare. Files lists every file that changed
+// from the merge base to head, also when Patch is truncated. BaseIsAncestor is
+// true when base is an ancestor of head, or equal to it. When it is false, Files
+// may not be the full difference between base and head.
 type Comparison struct {
 	Files          []ChangedFile
 	Patch          []byte
@@ -1365,12 +1396,16 @@ func (r Review) FromFork() bool {
 // Token is a token for the git protocol over HTTPS. Username is the user
 // name that the forge expects with the token. Scoped is true when the token
 // reads only the repository that RepoToken got, and expires in at most one
-// hour. ExpiresAt is zero when the token does not expire.
+// hour. A token with Scoped not set stays in the server. ExpiresAt is zero when
+// the token does not expire, and for each token of SharedRepoToken. Kept is true
+// when SharedRepoToken did not ask the forge for a new token in this call, and
+// the next call after DropSharedToken gets another one.
 type Token struct {
 	Username  string
 	Value     []byte
 	ExpiresAt time.Time
 	Scoped    bool
+	Kept      bool
 }
 
 // EventRequest is an event as the HTTP adapter received it: the header and
@@ -1404,6 +1439,9 @@ const (
 // name, which a person can change. InstallationID is set
 // when the forge sends the events of many installations of one app to one
 // address, for example a GitHub App. The server maps it to the connection.
+// Ended is true when the event says that the review request merged or closed. It is
+// a hint, as the whole event is: a consumer reads the review request to know its
+// state, and can skip an event that has Ended not set.
 type Event struct {
 	DeliveryID     string
 	Kind           EventKind
@@ -1411,6 +1449,7 @@ type Event struct {
 	RepoID         string
 	ReviewID       string
 	InstallationID string
+	Ended          bool
 	Sender         Account
 }
 

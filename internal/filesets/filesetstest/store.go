@@ -1,8 +1,6 @@
 package filesetstest
 
 import (
-	"context"
-	"errors"
 	"reflect"
 	"strings"
 	"sync"
@@ -14,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 const (
@@ -22,8 +21,6 @@ const (
 
 	writers = 8
 )
-
-var errNoKey = errors.New("no key")
 
 // RunStore runs the conformance suite of filesets.Store. The hostile cases send
 // their input straight to the store, as if no caller did a check.
@@ -59,23 +56,28 @@ func run(t *testing.T, newFixture Factory, cases map[string]func(*testing.T, *wo
 	}
 }
 
-// newKey makes an item key record with no key blob, for the tests of the store.
-func newKey(
-	ctx context.Context, tx secret.ItemKeyTx, ref secret.ItemRef, _ namespace.Fence,
-) (secret.ItemKey, error) {
-	return tx.CreateItemKey(ctx, secret.ItemKey{
-		CreatedAt: now(), ShreddedAt: time.Time{}, Ref: ref, ID: secret.NewItemKeyID(), WrapperID: "builtin-a",
-		Blob: secret.ItemKeyBlobInfo{Version: 1, Size: 60, MD5: [16]byte{1}, Attempt: "abcdefghij0123456789"},
-	})
-}
-
 func (w *world) ref(unit, hash string) filesets.Ref {
 	return filesets.Ref{Unit: w.unit(unit), Digest: "sha256:" + hash}
 }
 
-func (w *world) reserve() filesets.Reserve {
+func preparedKey(t *testing.T, ref filesets.Ref) secret.PreparedItemKey {
+	t.Helper()
+
+	item, err := ref.Item().KeyRef()
+	if err != nil {
+		t.Fatalf("item of file set: %v", err)
+	}
+
+	return secrettest.PreparedKeyWrapped(t, item, "builtin-a")
+}
+
+func (w *world) reserve(t *testing.T) filesets.Reserve {
+	t.Helper()
+
+	ref := w.ref(unitOne, hashA)
+
 	return filesets.Reserve{
-		CreatedAt: now(), NewKey: newKey, Ref: w.ref(unitOne, hashA), CreatedBy: uploader,
+		CreatedAt: now(), Key: preparedKey(t, ref), Ref: ref, CreatedBy: uploader,
 		TarSize: 3, Manifest: []byte("sealed manifest"),
 	}
 }
@@ -87,7 +89,7 @@ func storedAs(attempt string) filesets.Stored {
 func (w *world) mustReserve(t *testing.T) filesets.Record {
 	t.Helper()
 
-	rec, err := w.Reserve(t.Context(), w.reserve(), w.acme.Fence())
+	rec, err := w.Reserve(t.Context(), w.reserve(t), w.acme.Fence())
 	if err != nil {
 		t.Fatalf("reserve: %v", err)
 	}
@@ -109,7 +111,7 @@ func (w *world) mustCommit(t *testing.T, attempt string) filesets.Record {
 func storeRoundTrip(t *testing.T, w *world) {
 	t.Helper()
 
-	r := w.reserve()
+	r := w.reserve(t)
 	rec := w.mustReserve(t)
 
 	want := filesets.Record{
@@ -166,9 +168,9 @@ func storeHostileReserve(t *testing.T, w *world) {
 		"tar, negative size":  func(r *filesets.Reserve) { r.TarSize = -1 },
 		"no manifest":         func(r *filesets.Reserve) { r.Manifest = nil },
 		"manifest, too large": func(r *filesets.Reserve) { r.Manifest = make([]byte, filesets.MaxSealedManifest+1) },
-		"no key function":     func(r *filesets.Reserve) { r.NewKey = nil },
+		"no prepared key":     func(r *filesets.Reserve) { r.Key = secret.PreparedItemKey{} },
 	} {
-		r := w.reserve()
+		r := w.reserve(t)
 		change(&r)
 
 		_, err := w.Reserve(t.Context(), r, w.acme.Fence())
@@ -208,7 +210,7 @@ func storeSecondReserve(t *testing.T, w *world) {
 
 	first := w.mustReserve(t)
 
-	r := w.reserve()
+	r := w.reserve(t)
 	r.Manifest, r.CreatedBy = []byte("another"), "bob"
 
 	again, err := w.Reserve(t.Context(), r, w.acme.Fence())
@@ -258,24 +260,19 @@ func storeParallelCommits(t *testing.T, w *world) {
 func storeFailedKey(t *testing.T, w *world) {
 	t.Helper()
 
-	r := w.reserve()
-	r.NewKey = func(
-		ctx context.Context, tx secret.ItemKeyTx, ref secret.ItemRef, fence namespace.Fence,
-	) (secret.ItemKey, error) {
-		if _, err := newKey(ctx, tx, ref, fence); err != nil {
-			return secret.ItemKey{}, err
-		}
-
-		return secret.ItemKey{}, errNoKey
-	}
-
-	_, err := w.Reserve(t.Context(), r, w.acme.Fence())
-	wantErr(t, "reserve with a failed key", err, errNoKey)
-
+	r := w.reserve(t)
 	keyRef, err := r.Ref.Item().KeyRef()
 	if err != nil {
 		t.Fatalf("key ref: %v", err)
 	}
+
+	r.Key = secrettest.PreparedKeyFor(t, keyRef, -time.Second)
+	_, err = w.Reserve(t.Context(), r, w.acme.Fence())
+	wantErr(t, "reserve with an expired key", err, secret.ErrItemKeyAttemptExpired)
+
+	r.Key = preparedKey(t, w.ref(unitOne, hashB))
+	_, err = w.Reserve(t.Context(), r, w.acme.Fence())
+	wantErr(t, "reserve with another item's key", err, filesets.ErrInvalid)
 
 	_, err = w.b.GetItemKey(t.Context(), keyRef)
 	wantErr(t, "item key after the failure", err, secret.ErrKeyNotFound)
@@ -293,7 +290,7 @@ func storeNoUnit(t *testing.T, w *world) {
 		"another tool":       func(u *history.Unit) { u.Tool = "pulumi" },
 		"tool that is not a": func(u *history.Unit) { u.Tool = "nothing" },
 	} {
-		r := w.reserve()
+		r := w.reserve(t)
 		change(&r.Ref.Unit)
 
 		_, err := w.Reserve(t.Context(), r, w.acme.Fence())
@@ -308,7 +305,7 @@ func storeStaleFence(t *testing.T, w *world) {
 	stale := w.acme.Fence()
 	stale.FailoverVersion++
 
-	_, err := w.Reserve(t.Context(), w.reserve(), stale)
+	_, err := w.Reserve(t.Context(), w.reserve(t), stale)
 	wantErr(t, "reserve", err, namespace.ErrFenced)
 
 	rec := w.mustReserve(t)
@@ -323,7 +320,7 @@ func storeStaleFence(t *testing.T, w *world) {
 func storeOtherFence(t *testing.T, w *world) {
 	t.Helper()
 
-	_, err := w.Reserve(t.Context(), w.reserve(), w.other.Fence())
+	_, err := w.Reserve(t.Context(), w.reserve(t), w.other.Fence())
 	wantErr(t, "reserve", err, namespace.ErrFenced)
 
 	rec := w.mustReserve(t)
@@ -419,10 +416,24 @@ func storeRedacted(t *testing.T, w *world) {
 	_, err = w.Commit(t.Context(), rec.Ref, storedAs("tar-b"), w.acme.Fence())
 	wantErr(t, "commit", err, history.ErrRedacted)
 
-	got, err = w.Reserve(t.Context(), w.reserve(), w.acme.Fence())
+	got, err = w.Reserve(t.Context(), w.reserve(t), w.acme.Fence())
 	wantErr(t, "reserve", err, history.ErrRedacted)
 
 	if got.Ref != rec.Ref || got.RedactedAt.IsZero() {
 		t.Errorf("reserve of a redacted file set answers %+v, want its record", got)
 	}
+}
+
+// CheckReserveRollback checks that a refused file set insert rolls back its
+// key too. The fixture suppresses inserts into file_sets.
+func CheckReserveRollback(t *testing.T, f Fixture, want error) {
+	t.Helper()
+
+	w := newWorld(t, f)
+	r := w.reserve(t)
+	_, err := w.Reserve(t.Context(), r, w.acme.Fence())
+	wantErr(t, "reserve without an insert", err, want)
+
+	_, err = w.b.GetItemKey(t.Context(), r.Key.Ref())
+	wantErr(t, "key after a refused insert", err, secret.ErrKeyNotFound)
 }

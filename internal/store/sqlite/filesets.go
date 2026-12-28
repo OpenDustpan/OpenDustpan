@@ -84,13 +84,17 @@ func (t *jobTx) FileSet(ctx context.Context, item history.ItemRef) (filesetstore
 
 // InsertFileSet implements filesetstore.Tx.
 func (t *jobTx) InsertFileSet(ctx context.Context, r *filesetstore.Row) error {
-	err := t.q.InsertFileSet(ctx, db.InsertFileSetParams{
+	n, err := t.q.InsertFileSet(ctx, db.InsertFileSetParams{
 		Namespace: r.Namespace, Tool: r.Tool, UnitID: r.UnitID, Item: r.Item, Manifest: r.Manifest,
 		TarSize: r.TarSize, ItemKeyID: r.ItemKeyID, CreatedBy: r.CreatedBy,
 		CreatedAtMs: r.CreatedAtMs,
 	})
 	if err != nil {
 		return fmt.Errorf("insert file set: %w", err)
+	}
+
+	if n != 1 {
+		return fmt.Errorf("%w: inserted %d file sets, want one", filesetstore.ErrCorrupt, n)
 	}
 
 	return nil

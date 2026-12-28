@@ -58,6 +58,7 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		name string
 	}{
 		{name: "update round trip", test: testUpdateRoundTrip},
+		{name: "a read of an update gives the clock of the database", test: testUpdateReadAt},
 		{name: "the state writes of a stack in no collection are refused", test: testNoCollectionRefusesStateWrites},
 		{name: "an ended update keeps its identity and its end", test: testUpdateCompletion},
 		{name: "update keeps the access token that started it", test: testUpdateTokenIDRoundTrip},
@@ -321,11 +322,44 @@ func (f fixture) create(t *testing.T, ref stack.Ref, id string, plan stack.Plan)
 
 	u := newUpdate(ref, id, plan, plan.CreatedBy, plan.RestoredFrom)
 
-	if err := f.s.CreateUpdate(t.Context(), u, UnrecordedKey(), f.fence); err != nil {
+	if err := f.s.CreateUpdate(t.Context(), u, UpdateKey(t, f.s, u), f.fence); err != nil {
 		t.Fatalf("create update %s: %v", id, err)
 	}
 
 	return u
+}
+
+// testUpdateReadAt checks that GetUpdate gives the clock of the database, and
+// not a time of the caller or of the row: it lies between two reads of that
+// clock.
+func testUpdateReadAt(t *testing.T, f fixture) {
+	t.Helper()
+
+	clock, ok := f.s.(blob.DatabaseClock)
+	if !ok {
+		t.Fatalf("store %T does not read the clock of the database", f.s)
+	}
+
+	u := f.run(t, f.ref, "u1", mutating())
+
+	before, err := clock.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("clock before the read: %v", err)
+	}
+
+	got, err := f.s.GetUpdate(t.Context(), f.ref, u.ID)
+	if err != nil {
+		t.Fatalf("get update: %v", err)
+	}
+
+	after, err := clock.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("clock after the read: %v", err)
+	}
+
+	if got.ReadAt.Before(before) || got.ReadAt.After(after) {
+		t.Fatalf("ReadAt = %v, want a time from %v to %v", got.ReadAt, before, after)
+	}
 }
 
 // newUpdate returns a new, not-started update of ref with the given creator
@@ -337,6 +371,7 @@ func newUpdate(ref stack.Ref, id string, plan stack.Plan, createdBy string, rest
 		CreatedAt:       now(),
 		StartedAt:       time.Time{},
 		EndedAt:         time.Time{},
+		ReadAt:          time.Time{},
 		Lease:           stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:              stack.UpdateID(id),
 		Kind:            plan.Kind,
@@ -469,7 +504,7 @@ func (f historyFixture) create(
 
 	u := newUpdate(f.ref, id, plan, createdBy, restoredFrom)
 
-	if err := f.s.CreateUpdate(t.Context(), u, UnrecordedKey(), f.fence); err != nil {
+	if err := f.s.CreateUpdate(t.Context(), u, UpdateKey(t, f.s, u), f.fence); err != nil {
 		t.Fatalf("create update %s: %v", id, err)
 	}
 
@@ -967,7 +1002,7 @@ func testUpdateMissingStack(t *testing.T, f fixture) {
 	ghost := stack.Ref{Namespace: f.ref.Namespace, Project: f.ref.Project, Stack: "ghost"}
 	u := newUpdate(ghost, "u1", mutating(), "", 0)
 
-	if err := f.s.CreateUpdate(t.Context(), u, UnrecordedKey(), f.fence); !errors.Is(
+	if err := f.s.CreateUpdate(t.Context(), u, UpdateKey(t, f.s, u), f.fence); !errors.Is(
 		err, stack.ErrNotFound,
 	) {
 		t.Fatalf("create update of missing stack: err = %v, want stack.ErrNotFound", err)
@@ -986,7 +1021,7 @@ func testUpdateWritesFenced(t *testing.T, f fixture) {
 			u := waiting
 			u.ID = "fenced"
 
-			return f.s.CreateUpdate(t.Context(), u, UnrecordedKey(), stale)
+			return f.s.CreateUpdate(t.Context(), u, UpdateKey(t, f.s, u), stale)
 		},
 		"StartUpdate": func() error {
 			_, err := f.s.StartUpdate(t.Context(), started(t, waiting), stale)
@@ -1525,7 +1560,7 @@ func testHistoryCreateFenced(t *testing.T, f historyFixture) {
 	stale := namespace.Fence{Namespace: f.fence.Namespace, FailoverVersion: f.fence.FailoverVersion + 1}
 	u := newUpdate(f.ref, "fenced", mutating(), "alice@example.com", 0)
 
-	if err := f.s.CreateUpdate(t.Context(), u, UnrecordedKey(), stale); !errors.Is(
+	if err := f.s.CreateUpdate(t.Context(), u, UpdateKey(t, f.s, u), stale); !errors.Is(
 		err, namespace.ErrFenced,
 	) {
 		t.Fatalf("create update with stale fence: err = %v, want ErrFenced", err)
@@ -3206,7 +3241,7 @@ func runResourcedUpdate(t *testing.T, f fixture) error {
 	t.Helper()
 
 	u := newUpdate(f.ref, "racer", mutating(), "", 0)
-	if err := f.s.CreateUpdate(t.Context(), u, UnrecordedKey(), f.fence); err != nil {
+	if err := f.s.CreateUpdate(t.Context(), u, UpdateKey(t, f.s, u), f.fence); err != nil {
 		return err
 	}
 

@@ -52,6 +52,7 @@ func SettingDeclarations() []setting.Declaration {
 	held = append(held, plainconn.SettingDeclarations()...)
 	held = append(held, providernet.SettingDeclarations()...)
 	held = append(held, principal.RemovalAlertSettingDeclarations()...)
+	held = append(held, principal.FullSyncSettingDeclarations()...)
 	held = append(held, principal.BreakGlassTestSettingDeclarations()...)
 	held = append(held, tempadmin.SessionLimitSettingDeclarations()...)
 	held = append(held, backup.RestoreAccessSettingDeclarations()...)

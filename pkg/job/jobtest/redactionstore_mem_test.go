@@ -114,11 +114,14 @@ func (m *memRedactionStore) PlanRecord(t *testing.T, _ namespace.Name, id string
 // redactKeyTx is the item key transaction of the reference adapter. The caller
 // holds the lock, so its methods do not lock.
 type redactKeyTx struct {
-	m *memArtifacts
+	m   *memArtifacts
+	now func() time.Time
 }
 
-// CreateItemKey implements secret.ItemKeyTx.
-func (tx redactKeyTx) CreateItemKey(_ context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+// CreateItemKey stores the record of p unless a record for its item exists.
+func (tx redactKeyTx) CreateItemKey(_ context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
+	k := p.Record()
+
 	if stored, ok := tx.m.keys[k.Ref]; ok {
 		if stored.Shredded() {
 			return stored, secret.ErrShredded
@@ -127,12 +130,20 @@ func (tx redactKeyTx) CreateItemKey(_ context.Context, k secret.ItemKey) (secret
 		return stored, fmt.Errorf("%w: item key of %s exists", job.ErrConflict, k.Ref.Item)
 	}
 
+	if err := secret.CheckAttemptDeadline(p.Deadline(), tx.now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	if err := secret.CheckAttemptStarted(p.Started(), tx.now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
 	tx.m.keys[k.Ref] = k
 
 	return k, nil
 }
 
-// GetItemKey implements secret.ItemKeyTx.
+// GetItemKey reads the record of ref.
 func (tx redactKeyTx) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
 	k, ok := tx.m.keys[ref]
 
@@ -144,16 +155,6 @@ func (tx redactKeyTx) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.
 	default:
 		return k, nil
 	}
-}
-
-// GetNamespace implements secret.ItemKeyTx.
-func (tx redactKeyTx) GetNamespace(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
-	ns, ok := tx.m.namespaces[name]
-	if !ok {
-		return namespace.Namespace{}, namespace.ErrNotFound
-	}
-
-	return ns, nil
 }
 
 // SeedJob implements jobtest.RedactionStoreFixture. It stores the job id with
@@ -200,6 +201,26 @@ func (m *memRedactionStore) SeedJob(t *testing.T, ns namespace.Name, id job.ID, 
 
 	m.jobs[id] = j
 	m.jobNS[id] = ns
+}
+
+// SeedProxyLog implements jobtest.RedactionStoreFixture.
+func (m *memRedactionStore) SeedProxyLog(t *testing.T, ns namespace.Name, id job.ID, version job.LogRef) {
+	t.Helper()
+
+	m.SeedJob(t, ns, id, []job.LogRef{version})
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	j := m.jobs[id]
+	j.Phases[0].Steps = nil
+	j.Phases[0].ProxyLogs = []job.ProxyLog{jobtest.SeededProxyLog(version)}
+	m.jobs[id] = j
+}
+
+// isProxyLog reports whether the log version id is a proxy log of j.
+func isProxyLog(j *job.Job, id string) bool {
+	return stepOf(j) == nil && job.LogVersionOf(j, id) != nil
 }
 
 // Job implements jobtest.RedactionStoreFixture.
@@ -249,7 +270,7 @@ func (m *memRedactionStore) ReserveLogVersion(ctx context.Context, p job.LogVers
 		return job.LogRef{}, fmt.Errorf("%w: log version %s is stored", job.ErrConflict, p.ID)
 	}
 
-	k, err := p.NewKey(ctx, redactKeyTx{m: m.memArtifacts}, p.Ref, p.Fence)
+	k, err := redactKeyTx{m: m.memArtifacts, now: time.Now}.CreateItemKey(ctx, p.Key)
 	if err != nil {
 		return job.LogRef{}, fmt.Errorf("item key of %s: %w", p.ID, err)
 	}
@@ -264,7 +285,7 @@ func (m *memRedactionStore) ReserveLogVersion(ctx context.Context, p job.LogVers
 }
 
 // checkReserveRequest returns ErrInvalid when the next ID of p is p.From or has
-// no prefix of a log version, or when p.Ref is not the reference of that ID.
+// no prefix of a log version, or when p.Key is not the key of that ID.
 func checkReserveRequest(p *job.LogVersionReserve) error {
 	if p.ID == p.From || !strings.HasPrefix(p.ID, job.LogVersionIDPrefix) {
 		return fmt.Errorf("%w: next version %q", job.ErrInvalid, p.ID)
@@ -273,8 +294,12 @@ func checkReserveRequest(p *job.LogVersionReserve) error {
 	unit := history.Unit{Namespace: p.Namespace, Tool: "opentofu", ID: "unt-store"}
 
 	wantRef, err := job.LogItem(unit, p.ID).KeyRef()
-	if err != nil || p.Ref != wantRef {
-		return fmt.Errorf("%w: item key reference %+v is not the reference of %s", job.ErrInvalid, p.Ref, p.ID)
+	if err != nil {
+		return fmt.Errorf("%w: %w", job.ErrInvalid, err)
+	}
+
+	if err = p.Key.CheckItem(wantRef); err != nil {
+		return fmt.Errorf("%w: %w", job.ErrInvalid, err)
 	}
 
 	return nil
@@ -296,6 +321,10 @@ func stepOf(j *job.Job) *job.StepRecord {
 // replaceable, and false with no error when from is current and replaceable.
 func replaceableCurrent(j *job.Job, from string) (job.LogRef, bool, error) {
 	var none job.LogRef
+
+	if isProxyLog(j, from) {
+		return none, false, fmt.Errorf("%w: log version %s is a proxy log", job.ErrInvalid, from)
+	}
 
 	step := stepOf(j)
 	if step == nil {
@@ -340,6 +369,10 @@ func checkCommitShape(c *job.LogVersionCommit) error {
 	for i := range c.Chunks {
 		if !c.Chunks[i].Confirmed || !strings.HasPrefix(c.Chunks[i].BlobKey, prefix) {
 			return fmt.Errorf("%w: chunk %d", job.ErrInvalid, i)
+		}
+
+		if len(c.Stored) != len(c.Chunks) || c.Stored[i].Size <= 0 || c.Stored[i].MD5 == [16]byte{} {
+			return fmt.Errorf("%w: stored bytes of chunk %d", job.ErrInvalid, i)
 		}
 	}
 
@@ -396,6 +429,10 @@ func (m *memRedactionStore) CommitLogVersion(_ context.Context, c job.LogVersion
 	if c.Next.Replaces != c.From || !strings.HasPrefix(c.Next.ID, job.LogVersionIDPrefix) {
 		return job.LogRef{}, fmt.Errorf("%w: next version %q replaces %q, not %q", job.ErrInvalid, c.Next.ID,
 			c.Next.Replaces, c.From)
+	}
+
+	if isProxyLog(&j, c.From) {
+		return job.LogRef{}, fmt.Errorf("%w: log version %s is a proxy log", job.ErrInvalid, c.From)
 	}
 
 	step := stepOf(&j)

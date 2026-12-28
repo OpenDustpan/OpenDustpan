@@ -429,7 +429,7 @@ func testWorkerForgedDamagedList(t *testing.T, newStore RestoreFactory) {
 
 	putBlob(t, r.target, key, forged)
 
-	if err := r.backups.Check(t.Context(), r.backupID); !errors.Is(err, backup.ErrDamagedListForeign) {
+	if _, err := r.backups.Check(t.Context(), r.backupID); !errors.Is(err, backup.ErrDamagedListForeign) {
 		t.Fatalf("backup check of the forged backup = %v, want ErrDamagedListForeign", err)
 	}
 

@@ -30,7 +30,7 @@ The examples use a token in `$TOKEN` and the host `dustpan.example.com`.
 `server:create-namespace`. The answer is `201`.
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"name":"acme"}' \
   https://dustpan.example.com/api/server/namespaces
@@ -44,7 +44,7 @@ collection and one for each rule in the same transaction as the namespace.
 To skip the default, set `defaultPlacement` to `false`:
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"name":"acme-strict","defaultPlacement":false}' \
   https://dustpan.example.com/api/server/namespaces
@@ -60,7 +60,7 @@ before this default existed keep their data and get no backfill.
 The caller needs `collection:create` on the namespace. The answer is `201`.
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"name":"payments"}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections
@@ -106,6 +106,8 @@ Use this ID in placement rules. A name is a label only.
 
 A collection that still holds a live unit cannot be deleted. The answer is `409`
 with the code `collection.not-empty`. Move the units first, as described below.
+The server also deletes the
+[unit defaults of the collection](../reference/unit-settings-api.md#unit-defaults-of-a-collection).
 The server deletes the memberships of the soft-deleted units in the same
 transaction.
 
@@ -119,7 +121,7 @@ Move a unit with `PUT /api/inventory/unit-collection`. The route takes the unit
 as a query value, and the new collection in the body:
 
 ```sh
-curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PUT -H @- \
   -H "Content-Type: application/json" \
   -d '{"collection":"payments"}' \
   "https://dustpan.example.com/api/inventory/unit-collection?unit=pulumi:acme/payments/api-prod"
@@ -163,6 +165,7 @@ in these cases:
 - The unit and the target collection both have an approval rule, or both have a
   path set, with the same ID. A gate names a rule or a path set by its ID, so the
   server cannot tell which of the two holds.
+- The unit and the target collection both have an ownership rule with the same ID.
 - The unit has a gate with the ID of a `final` gate of the target collection.
 
 The audit log gets a denied entry of `unit:move` for the refused move. The
@@ -228,7 +231,7 @@ When the project names an existing collection, the workspace goes there with
 no rule needed:
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"data":{"type":"workspaces","attributes":{"name":"payments-web","project":"payments"}}}' \
   https://dustpan.example.com/api/v2/organizations/acme/workspaces
@@ -256,10 +259,10 @@ This example uses a collection named `platform` for rule placement. Create it fi
 Read its ID, then write the rule. These commands use `jq` to read the JSON:
 
 ```sh
-PLATFORM_COLLECTION_ID=$(curl -s -H "Authorization: Bearer $TOKEN" \
+PLATFORM_COLLECTION_ID=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/platform | jq -r '.id')
 
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d "{\"tool\":\"opentofu\",\"project\":\"*\",\"stack\":\"*\",\"collectionID\":\"$PLATFORM_COLLECTION_ID\"}" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/placement-rules
@@ -316,10 +319,10 @@ rule goes to that place, and the rules from that place move down by one.
 This example uses a collection named `payments-prod`. Create it first.
 
 ```sh
-PAYMENTS_PROD_COLLECTION_ID=$(curl -s -H "Authorization: Bearer $TOKEN" \
+PAYMENTS_PROD_COLLECTION_ID=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments-prod | jq -r '.id')
 
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d "{\"tool\":\"pulumi\",\"project\":\"payments\",\"stack\":\"prod*\",\"collectionID\":\"$PAYMENTS_PROD_COLLECTION_ID\"}" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/placement-rules

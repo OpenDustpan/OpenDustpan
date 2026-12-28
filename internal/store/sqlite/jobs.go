@@ -19,7 +19,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
-	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // JobStore is the persistence of jobs and change freezes: job.Store and
@@ -88,7 +87,7 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 			return namespace.ErrFenced
 		}
 
-		write = jobTx{tx: tx, q: q, attempt: attempt, starts: nil}
+		write = jobTx{tx: tx, q: q, attempt: attempt, starts: nil, logger: r.s.logger}
 		if err := fn(&write); err != nil {
 			return err
 		}
@@ -111,7 +110,7 @@ func (r jobRunner) Read(ctx context.Context, fn func(jobstore.Tx) error) error {
 	defer r.s.mu.RUnlock()
 
 	return r.s.jobTx(ctx, true, func(tx *sql.Tx, q *db.Queries) error {
-		return fn(&jobTx{tx: tx, q: q, attempt: nil, starts: nil})
+		return fn(&jobTx{tx: tx, q: q, attempt: nil, starts: nil, logger: r.s.logger})
 	})
 }
 
@@ -145,6 +144,9 @@ type jobTx struct {
 	// attempt is the attempt deadline of a write transaction, and nil in a
 	// read transaction, which writes no item key record.
 	attempt *itemKeyAttempt
+	// logger is the logger of the store. A method whose error hides the cause
+	// of a failed read logs the cause here.
+	logger *slog.Logger
 }
 
 var _ jobstore.Tx = (*jobTx)(nil)
@@ -172,7 +174,7 @@ func (t *jobTx) SettingValue(ctx context.Context, key string) (string, bool, err
 // PrincipalKind implements jobstore.Tx. It reads the principal of the subject
 // in this transaction, and returns its stored kind as it is.
 func (t *jobTx) PrincipalKind(ctx context.Context, subject, expectedID string) (identity.Kind, bool, error) {
-	p, err := t.q.GetPrincipalBySubject(ctx, subject)
+	p, err := principalRowBySubject(ctx, t.q, subject)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -287,7 +289,10 @@ func (t *jobTx) UnitNamespace(ctx context.Context, unitID string) (namespace.Nam
 	}
 
 	if err != nil {
-		// The text is fixed: it holds no driver text.
+		// The error has a fixed text, because it can reach the caller and the
+		// audit log. So the log of the server is the only place of the cause.
+		jobstore.LogUnitRead(ctx, t.logger, unitID, err)
+
 		return "", false, fmt.Errorf("select namespace of unit: %w: %w", job.ErrInvalid, job.ErrUnitOutsideFence)
 	}
 
@@ -642,7 +647,16 @@ func (t *jobTx) EndOperation(ctx context.Context, end *job.OperationEnd) error {
 	case job.EndFail:
 		rule = failEnd(end.Failure)
 	case job.EndRelease:
-		rule = releaseEnd
+		rule = delayedReleaseEnd(end.Delay)
+
+		if end.Avoid != nil {
+			avoiding, err := avoidingReleaseEnd(*end.Avoid)
+			if err != nil {
+				return fmt.Errorf("release operation %s: %w", end.Claim.Operation, err)
+			}
+
+			rule = avoiding
+		}
 	default:
 		return fmt.Errorf("%w: unknown end %q", job.ErrInvalid, end.Kind)
 	}
@@ -713,7 +727,7 @@ func (t *jobTx) UpdatePlan(ctx context.Context, ns namespace.Name, r jobstore.Pl
 // ItemKeys implements jobstore.Tx.
 //
 //nolint:ireturn // The method of jobstore.Tx returns the interface.
-func (t *jobTx) ItemKeys(fence namespace.Fence) secret.ItemKeyTx {
+func (t *jobTx) ItemKeys(fence namespace.Fence) jobstore.ItemKeyTx {
 	return itemKeyTx{q: t.q, fence: fence, attempt: t.attempt}
 }
 

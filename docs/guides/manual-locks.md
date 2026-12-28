@@ -66,6 +66,9 @@ A manual lock stops the jobs of the stacks and workspaces that it covers:
   lock, when the phase started before the lock. A job whose phase started after
   the lock, and a job of another unit, meet the lock. When the server cannot
   read the start of the phase, the request meets the lock.
+- The log of such a job has the time and the reason of the lock, and
+  `another-principal` in place of the holder. A person who reads the lock sees the
+  holder.
 - Break-glass does not pass a manual lock. `namespace:break-freeze` lets a job
   start in a change freeze. It gives no way past a manual lock. The way out is the
   force-unlock.
@@ -171,7 +174,7 @@ refuses such a body with 400 and does not change the text.
 For a stack or workspace, `PUT /api/inventory/unit-lock?unit=<unit reference>`:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
   -d '{"reason": "change window closed"}' \
   "https://dustpan.example/api/inventory/unit-lock?unit=pulumi:acme/web/prod"
 ```
@@ -179,7 +182,7 @@ curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
 For a collection, `PUT /api/dustpan/v1/namespaces/<namespace>/collections/<collection>/lock`:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
   -d '{"reason": "change window closed"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/collections/payments/lock"
 ```
@@ -187,7 +190,7 @@ curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
 For a whole namespace, `PUT /api/dustpan/v1/namespaces/<namespace>/lock`:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
   -d '{"reason": "release freeze"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/lock"
 ```
@@ -230,7 +233,7 @@ references. Read the IDs from the field `unitID` of
 Lock the stacks and workspaces, with one reason for all of them:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"reason":"change window closed","units":[{"id":"stk-1"},{"id":"wsp-2"},{"id":"stk-3"}]}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/unit-locks/bulk-lock"
 ```
@@ -238,7 +241,7 @@ curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
 Remove your own locks from them:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"units":[{"id":"stk-1"},{"id":"wsp-2"},{"id":"stk-3"}]}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/unit-locks/bulk-unlock"
 ```
@@ -357,13 +360,13 @@ A person with `unit:manage` on the stack, workspace, collection or namespace rem
 lock of another person with a force-unlock. The answer is 204:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   "https://dustpan.example/api/inventory/unit-lock/force-unlock?unit=pulumi:acme/web/prod"
 
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/collections/payments/lock/force-unlock"
 
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/lock/force-unlock"
 ```
 

@@ -1,9 +1,11 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -27,12 +29,14 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // jobDomain makes the rows that the job stores need, on the real
@@ -225,7 +229,7 @@ func (d *jobDomain) RemoveUnit(ctx context.Context, fence namespace.Fence, unit 
 			return fmt.Errorf("workspace name: %w", err)
 		}
 		ref := workspace.Ref{Namespace: unit.Namespace(), Name: name}
-		if err = d.s.DeleteWorkspace(ctx, ref, fence, deletion); err != nil {
+		if err = workspacetest.ForceDelete(ctx, d.s, ref, fence, deletion); err != nil {
 			return fmt.Errorf("delete workspace: %w", err)
 		}
 
@@ -629,6 +633,41 @@ FOR EACH ROW EXECUTE FUNCTION fail_audit()`,
 	})
 }
 
+// TestJobMaintenanceRace runs the race of a claim and the start of maintenance
+// mode with two instances on one PostgreSQL database.
+func TestJobMaintenanceRace(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL maintenance race", envURL)
+	}
+
+	jobtest.RunMaintenanceRace(t, func(t *testing.T) (jobtest.Harness, job.Store, maintenance.Store) {
+		t.Helper()
+
+		schemaURL := isolatedURL(t, base)
+		s, other := openURL(t, schemaURL), openURL(t, schemaURL)
+
+		j := s.Jobs()
+		setFreshSettingOff(t, j)
+
+		ops := s.DurableOperationsPort()
+		d := &jobDomain{s: s}
+
+		h := jobtest.Harness{
+			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+			Claimer: allowApplyClaimer(t, j, ops, s),
+			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
+			FailAudit: nil, AgeJob: nil,
+		}
+
+		entering := other.Jobs()
+
+		return h, entering, other
+	})
+}
+
 // TestJobStartFailsClosedOnUnitReadFailure proves that a start fails closed when
 // the read of the namespace of the unit fails in the PostgreSQL store.
 func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
@@ -639,10 +678,12 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL job tests", envURL)
 	}
 
+	var logs bytes.Buffer
+
 	jobtest.RunUnitReadFailure(t, func(t *testing.T) jobtest.UnitReadFailure {
 		t.Helper()
 
-		s := open(t, base)
+		s, _ := openUnitStateStoreWithLogger(t, slog.New(slog.NewTextHandler(&logs, nil)))
 		j := s.Jobs()
 		setFreshSettingOff(t, j)
 
@@ -675,6 +716,23 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 			},
 		}
 	})
+
+	checkUnitReadLog(t, logs.String())
+}
+
+// checkUnitReadLog fails t unless logs holds the cause of the failed read of
+// the unit one time, at error level, with the text of the driver.
+func checkUnitReadLog(t *testing.T, logs string) {
+	t.Helper()
+
+	const line = `level=ERROR msg="read the namespace of the unit of a job"`
+	if n := strings.Count(logs, line); n != 1 {
+		t.Fatalf("log lines of the failed read = %d, want 1: %s", n, logs)
+	}
+
+	if !strings.Contains(logs, "SQLSTATE 42703") {
+		t.Fatalf("log = %s, want the text of the driver", logs)
+	}
 }
 
 // TestUnitNamespaceReturnsTheReadError proves that UnitNamespace returns an
@@ -889,6 +947,30 @@ func TestJobRestoreIsReconciled(t *testing.T) {
 
 		return storetest.JobBackup{Store: src, Jobs: src.Jobs(), Domain: &jobDomain{s: src}, Namespaces: src},
 			storetest.JobBackup{Store: dst, Jobs: dst.Jobs(), Domain: &jobDomain{s: dst}, Namespaces: dst}
+	})
+}
+
+// TestJobRestoreEnds proves that no job of a backup changes real resources
+// after a restore without a new act of a person.
+func TestJobRestoreEnds(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL test of the restored jobs", envURL)
+	}
+
+	storetest.RunJobRestoreEnd(t, func(t *testing.T) storetest.JobBackup {
+		t.Helper()
+
+		s := open(t, base)
+
+		return storetest.JobBackup{
+			Store:      &backupStore{Store: s, url: "", t: t},
+			Jobs:       s.Jobs(),
+			Domain:     &jobDomain{s: s},
+			Namespaces: s,
+		}
 	})
 }
 

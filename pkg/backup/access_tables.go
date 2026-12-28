@@ -40,6 +40,12 @@ const (
 	// the client secret of a provider is sealed under an installation key.
 	TableSignInProviders        = "sign_in_providers"
 	TableInstallationSecretKeys = "installation_secret_keys"
+	// TableAgentHMACKey holds the agent HMAC key of the installation. It is
+	// sealed under an installation key, so the table moves with
+	// TableInstallationSecretKeys: a restore that kept the keys and took the
+	// row of the backup would hold a row that no key opens, and the next start
+	// would stop.
+	TableAgentHMACKey = "agent_hmac_key"
 	// TableGitHostAppRegistrations holds the GitHub App of the installation.
 	// Its private key and its event secret are sealed under an installation
 	// key, so the table moves with TableInstallationSecretKeys: a restore that
@@ -63,6 +69,9 @@ const (
 	// principals by a foreign key, so they move with the principals table.
 	TableForgeAccountLinks = "forge_account_links"
 	TableForgeLinkRequests = "forge_link_requests"
+	// TablePreviewExemptions holds protected preview policy exceptions.
+	TablePreviewExemptions = "preview_exemptions"
+
 	// TableFirstAdministrator holds the marker "first administrator made".
 	// The marker is a fact about the grants, so it moves with them: a restore
 	// that took the grants of a backup and kept a marker of this installation,
@@ -134,12 +143,14 @@ var AccessTables = []string{ //nolint:gochecknoglobals // Shared frozen list, li
 	TableOIDCProviders,
 	TableSignInProviders,
 	TableInstallationSecretKeys,
+	TableAgentHMACKey,
 	TableGitHostAppRegistrations,
 	TableGitHostInstallations,
 	TablePersonPreferences,
 	TableForgeAccountLinks,
 	TableForgeLinkRequests,
 	TableFirstAdministrator,
+	TablePreviewExemptions,
 	TableLocalUsers,
 	TableSessionGenerations,
 	TablePasskeys,

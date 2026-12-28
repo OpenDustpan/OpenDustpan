@@ -14,13 +14,20 @@ import (
 // longReason is a length that no audit entry accepts for a reason.
 const longReason = 1 << 16
 
+// someChanges is the hash of the changes of an intent.
+const someChanges = "sha256:c0ffee"
+
 // cleanupCases returns the cases of BeginCommit and SetCleanup.
 func cleanupCases() []recorderCase {
 	return []recorderCase{
 		{"commit: the begin stores the intent and the step together", testBeginCommit},
+		{"commit: a gate during a wait does not hide a push", testPostponeGate},
+		{"commit: many gates end a job, and the next job runs", testManyGates},
 		{"commit: an intent that is not valid, or a phase of a runner, is ErrInvalid", testBeginCommitInvalid},
 		{"commit: a lost claim, a stale fence and a cancel store no intent", testBeginCommitRefused},
 		{"commit: a cancel of a direct push that began says that the commit can exist", testCanceledPush},
+		{"commit: the expiry of a direct push that began says that the commit can exist", testExpiredPush},
+		{"commit: the reconcile ends a canceled push whose operation is lost", testReconcileLostPush},
 		{"cleanup: the result is stored with its audit entries, one time", testSetCleanup},
 		{"cleanup: a job with nothing to clean up is ErrInvalid", testSetCleanupInvalid},
 		{"cleanup: a stale fence and an entry of another namespace change nothing", testSetCleanupFenced},
@@ -29,7 +36,7 @@ func cleanupCases() []recorderCase {
 
 // intentOf returns a valid intent for the job of a.
 func intentOf(a *job.Assignment) job.DeliveryIntent {
-	return job.DeliveryIntent{Branch: "dustpan/" + string(a.Claim.Job), Changes: "sha256:c0ffee"}
+	return job.DeliveryIntent{Branch: "dustpan/" + string(a.Claim.Job), Changes: someChanges}
 }
 
 // wantIntent fails t when the job of a does not have the intent want, or has
@@ -188,37 +195,124 @@ func testBeginCommitRefused(t *testing.T, h RecorderHarness) {
 }
 
 // testCanceledPush cancels write-back jobs whose deliver phase ends with no
-// record of a delivery. Only a direct push that began has the reason with the
-// trailer.
+// record of a delivery. Only a direct push that began ends failed, and has the
+// reason with the trailer. The commit of a review request is only on the
+// branch of the job, and the server starts its cleanup, so that job ends canceled.
 func testCanceledPush(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
 	f := setUp(t, h.Harness)
 
 	for _, tc := range []canceledPush{
-		{"push-given-back", job.DeliveryDirectPush, true, false, true},
-		{"push-lost", job.DeliveryDirectPush, true, true, true},
-		{"push-not-begun", job.DeliveryDirectPush, false, false, false},
-		{"review-request", job.DeliveryReviewRequest, true, false, false},
+		{"push-given-back", job.DeliveryDirectPush, true, pushGivenBack, true},
+		{"push-postponed", job.DeliveryDirectPush, true, pushPostponed, true},
+		{"push-lost", job.DeliveryDirectPush, true, pushLost, true},
+		{"push-failed", job.DeliveryDirectPush, true, pushFailed, true},
+		{"push-not-begun", job.DeliveryDirectPush, false, pushGivenBack, false},
+		{"review-request", job.DeliveryReviewRequest, true, pushGivenBack, false},
 	} {
 		j := tc.cancel(t, h, f)
 
 		got := strings.Contains(j.Reason, job.TrailerJob+": "+string(j.ID))
-		if j.State != job.StateCanceled || got != tc.want {
-			t.Fatalf("%s: job = %s with the reason %q, want canceled and the trailer: %t", tc.name, j.State, j.Reason,
-				tc.want)
+
+		state := job.StateCanceled
+		if tc.want {
+			state = job.StateFailed
+		}
+
+		if tc.end == pushFailed && !strings.Contains(j.Reason, "stopped") {
+			t.Fatalf("%s: reason = %q, want also the message of the executor", tc.name, j.Reason)
+		}
+
+		if j.State != state || got != tc.want {
+			t.Fatalf("%s: job = %s with the reason %q, want %s and the trailer: %t", tc.name, j.State, j.Reason,
+				state, tc.want)
 		}
 	}
 }
 
+// testExpiredPush lets the deliver phase of a direct push that began wait until
+// the job expires. The reason tells of the push.
+func testExpiredPush(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	writeBack(t, h.Harness, f, f.unit, job.DeliveryDirectPush)
+	a := claimOf(t, h.Harness, runnerOne, longRenew, job.KindWriteBack)
+
+	if err := h.Recorder.BeginCommit(t.Context(), a.Claim, intentOf(a)); err != nil {
+		t.Fatalf("BeginCommit = %v", err)
+	}
+
+	if err := h.Claimer.Postpone(t.Context(), a.Claim, longWait, job.WaitGitHostBudget); err != nil {
+		t.Fatalf("Postpone = %v", err)
+	}
+
+	runReconcile(t, h.Harness, job.DefaultDispatchTimeout+time.Hour)
+
+	j := jobOf(t, h.Harness, a.Claim.Job)
+	if j.State != job.StateExpired || !strings.Contains(j.Reason, job.TrailerJob+": "+string(j.ID)) {
+		t.Fatalf("job = %s with the reason %q, want expired and the trailer", j.State, j.Reason)
+	}
+}
+
 // canceledPush is one job of testCanceledPush. begin tells whether its commit
-// began, and lost whether the claim expired and was not given back.
+// began, and end how the executor ended the phase.
 type canceledPush struct {
 	name     string
 	delivery job.Delivery
 	begin    bool
-	lost     bool
+	end      pushEnd
 	want     bool
+}
+
+// pushEnd is how the executor of a canceledPush ends its phase.
+type pushEnd string
+
+const (
+	pushGivenBack pushEnd = "given back"
+	pushPostponed pushEnd = "postponed"
+	pushLost      pushEnd = "lost"
+	pushFailed    pushEnd = "failed"
+	pushDone      pushEnd = "succeeded"
+	pushRefused   pushEnd = "refused"
+)
+
+// endPush ends the deliver phase of a, whose job is canceling, with end. The claim of a
+// lost push must be short already.
+func endPush(t *testing.T, h RecorderHarness, a *job.Assignment, end pushEnd) {
+	t.Helper()
+
+	var err error
+
+	switch end {
+	case pushLost:
+		expired(t, a.Claim)
+
+		// One claim ends the canceled phase. A poll until a deadline can return
+		// the error of the deadline.
+		noWork(t, h.Harness, runnerTwo, job.KindWriteBack, "of a lost push after the cancel")
+	case pushGivenBack:
+		err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack)
+	case pushPostponed:
+		err = h.Claimer.Postpone(t.Context(), a.Claim, longWait, job.WaitGitHostBudget)
+	case pushRefused:
+		err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseStepUserRefused)
+	case pushFailed:
+		err = h.Claimer.Finish(
+			t.Context(),
+			a.Claim,
+			job.Outcome{Succeeded: false, Message: "stopped", ResourcesLeft: nil},
+		)
+	case pushDone:
+		err = h.Claimer.Finish(t.Context(), a.Claim, succeeded())
+	default:
+		t.Fatalf("the end %q of a push is not known", end)
+	}
+
+	if err != nil {
+		t.Fatalf("end of a push that is %s = %v", end, err)
+	}
 }
 
 // cancel runs the job until its cancel ended the phase, and returns it.
@@ -239,23 +333,82 @@ func (tc *canceledPush) cancel(t *testing.T, h RecorderHarness, f fixture) job.J
 		}
 	}
 
-	if tc.lost {
+	if tc.end == pushLost {
 		shorten(t, h.Harness, a)
 	}
 
 	cancelJob(t, h.Harness, f, a.Claim.Job)
 
-	if tc.lost {
-		expired(t, a.Claim)
-
-		// One claim ends the canceled phase. A poll until a deadline can return
-		// the error of the deadline.
-		noWork(t, h.Harness, runnerTwo, job.KindWriteBack, "of "+tc.name+" after the cancel")
-	} else if err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
-		t.Fatalf("%s: Release = %v", tc.name, err)
-	}
+	endPush(t, h, a, tc.end)
 
 	return jobOf(t, h.Harness, a.Claim.Job)
+}
+
+// longestBranch is the number of bytes of the longest branch name that a job takes.
+const longestBranch = 255
+
+// testReconcileLostPush checks the end of a canceling write-back job whose operation ended
+// with no change of the job. The branch has the longest name that a job takes, so the reason
+// is longer than the audit log takes, and the reconcile must cut it.
+func testReconcileLostPush(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+
+	for _, tc := range []struct {
+		name string
+		// last is what the executor did last.
+		last func(a *job.Assignment) error
+		want job.State
+	}{
+		{"lost-review", func(a *job.Assignment) error {
+			return h.Recorder.BeginStep(t.Context(), a.Claim, job.WriteBackStepReview)
+		}, job.StateFailed},
+		{"lost-delivery", func(a *job.Assignment) error {
+			return h.Recorder.Delivered(t.Context(), a.Claim, delivered(commitDef, job.DeliveryReviewRequest))
+		}, job.StateAwaitingState},
+	} {
+		id := lostPush(t, h, f, reviewClaim(t, h, f, tc.name), tc.last)
+
+		if res := runReconcile(t, h.Harness, 0); res.Ended != 1 || res.Failed != 0 {
+			t.Fatalf("%s: reconcile = %+v, want one ended job", tc.name, res)
+		}
+
+		got := jobOf(t, h.Harness, id)
+		if got.State != tc.want || (got.Reason == "") != (tc.want == job.StateAwaitingState) {
+			t.Fatalf("%s: job = %s, %q, want %s", tc.name, got.State, got.Reason, tc.want)
+		}
+
+		if n := reconcileEntries(t, h.Harness, f, id); n != 1 {
+			t.Fatalf("%s: %d audit entries of the reconcile, want 1", tc.name, n)
+		}
+	}
+}
+
+// lostPush begins the commit of the write-back job of a, and runs last. It then cancels the
+// job and ends its operation alone.
+func lostPush(
+	t *testing.T, h RecorderHarness, f fixture, a *job.Assignment, last func(a *job.Assignment) error,
+) job.ID {
+	t.Helper()
+
+	intent := job.DeliveryIntent{Branch: strings.Repeat("a", longestBranch), Changes: someChanges}
+
+	if err := h.Recorder.BeginCommit(t.Context(), a.Claim, intent); err != nil {
+		t.Fatalf("BeginCommit = %v", err)
+	}
+
+	if err := last(a); err != nil {
+		t.Fatalf("the last act of the executor = %v", err)
+	}
+
+	cancelWithReason(t, h.Harness, f, a.Claim.Job)
+
+	if err := h.Durable.Release(t.Context(), a.Claim.Claim); err != nil {
+		t.Fatalf("Release of the operation = %v", err)
+	}
+
+	return a.Claim.Job
 }
 
 // failedCommit returns a write-back job that failed after the begin of its
@@ -332,12 +485,7 @@ func testSetCleanup(t *testing.T, h RecorderHarness) {
 func countEntries(t *testing.T, h RecorderHarness, f fixture) int {
 	t.Helper()
 
-	entries, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
-	if err != nil {
-		t.Fatalf("AuditEntries = %v", err)
-	}
-
-	return len(entries)
+	return auditCount(t, h.Harness, f)
 }
 
 func testSetCleanupInvalid(t *testing.T, h RecorderHarness) {

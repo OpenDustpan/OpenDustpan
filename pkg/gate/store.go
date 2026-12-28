@@ -107,8 +107,8 @@ type Objects[T Object] interface {
 	// Get returns the object id of scope. It returns ErrNotFound when
 	// scope holds no such object.
 	Get(ctx context.Context, scope Scope, id ID) (T, error)
-	// List returns the objects stored at scope, ordered by ID. It returns
-	// none of a wider scope.
+	// List returns the objects stored at scope, in the byte order of the ID.
+	// It returns none of a wider scope.
 	List(ctx context.Context, scope Scope) ([]T, error)
 	// ListEveryScope returns every object of this kind of the installation,
 	// of every scope, with the objects of one scope ordered by ID. The
@@ -119,12 +119,39 @@ type Objects[T Object] interface {
 	// 0, the object must be new: Put returns ErrConflict when it exists.
 	// With prev above 0, it replaces the stored object of version prev and
 	// returns ErrConflict for another version, and ErrNotFound when no
-	// object exists. The version of obj is ignored.
+	// object exists. The version of obj is ignored. When ctx carries an
+	// idempotency.Completion, Put calls its Finish with the stored object and
+	// its new version as the last step of the transaction.
 	Put(ctx context.Context, obj T, prev int64, fence namespace.Fence, e audit.Entry) (int64, error)
 	// Delete removes the object ref.ID of ref.Scope when its version is
 	// ref.Version. It returns ErrNotFound when no such object exists, and
-	// ErrConflict for another version.
+	// ErrConflict for another version. When ctx carries an
+	// idempotency.Completion, Delete calls its Finish with ref as the last
+	// step of the transaction.
 	Delete(ctx context.Context, ref ObjectRef, fence namespace.Fence, e audit.Entry) error
+}
+
+// CheckedWrite says what a caller read before a PutChecked.
+type CheckedWrite struct {
+	// Prev is the version that the write replaces, as for Put.
+	Prev int64
+	// Others holds the scope, the ID and the version of each other object of
+	// the installation and of the scope of the write.
+	Others []ObjectRef
+}
+
+// CheckedObjects is the persistence port of a kind whose write depends on the
+// other objects of the kind. The access limits have it.
+type CheckedObjects[T Object] interface {
+	Objects[T]
+
+	// PutChecked is Put for a caller that decided about obj next to other
+	// objects. It returns ErrConflict, and stores nothing, when the store
+	// holds another set than read.Others now. It compares in the transaction
+	// of the write, and it orders the writes of the installation and of one
+	// namespace. So of two writes that did not see each other, one fails. A
+	// caller outside a test saves an access limit only with PutChecked.
+	PutChecked(ctx context.Context, obj T, read CheckedWrite, fence namespace.Fence, e audit.Entry) (int64, error)
 }
 
 // Settings is the persistence port of the settings that a scope holds
@@ -137,7 +164,9 @@ type Settings interface {
 	// PutApprovalDefault stores d at its scope, with the version rules of
 	// Objects.Put. It returns ErrInvalid for a scope with no
 	// HoldsApprovalDefault, and when a path set in d.Reads does not
-	// resolve.
+	// resolve. When ctx carries an idempotency.Completion, it calls Finish
+	// with the stored default and its new version as the last step of the
+	// transaction.
 	PutApprovalDefault(
 		ctx context.Context,
 		d ApprovalDefault,
@@ -149,7 +178,9 @@ type Settings interface {
 	// version is prev. It returns ErrNotFound when scope sets none,
 	// ErrConflict for another version, and ErrInvalid for a scope with no
 	// HoldsApprovalDefault. The service asks for a fresh authentication
-	// before it calls DeleteApprovalDefault.
+	// before it calls DeleteApprovalDefault. When ctx carries an
+	// idempotency.Completion, it calls Finish with scope as the last step of
+	// the transaction.
 	DeleteApprovalDefault(ctx context.Context, scope Scope, prev int64, fence namespace.Fence, e audit.Entry) error
 	// ListApprovalDefaultsEveryScope returns the approval default of each
 	// scope of the installation that sets one. The order of the scopes is
@@ -164,7 +195,9 @@ type Settings interface {
 	// Objects.Put. It returns ErrInvalid for CarryOverOn at the
 	// installation. A put of CarryOverOff deletes the stored setting and
 	// returns version 0, so a PUT of off is the delete of the setting, and
-	// the next put takes prev 0.
+	// the next put takes prev 0. When ctx carries an idempotency.Completion,
+	// it calls Finish with the setting and its new version as the last step
+	// of the transaction.
 	PutCarryOver(
 		ctx context.Context,
 		s CarryOverSetting,
@@ -241,14 +274,27 @@ type Records interface {
 	) ([]RecordID, error)
 }
 
+// ReplaceObjects persists one kind of object whose replace depends on the whole
+// stored object, and not only on its version.
+type ReplaceObjects[T Object] interface {
+	Objects[T]
+	// Replace stores next over stored, which Get returned to the caller, and
+	// returns the new version. It follows the rules of Put for the version of
+	// stored, and returns ErrInvalid when stored has another scope or ID than
+	// next, or no version. It also returns ErrConflict when the object of that
+	// version is not the same as stored: a delete and a new create give the
+	// version 1 again, and the caller decided on stored.
+	Replace(ctx context.Context, next, stored T, fence namespace.Fence, e audit.Entry) (int64, error)
+}
+
 // Store bundles the persistence ports of the package. Each SQL adapter
 // serves them from one database, so a check that reads several kinds runs
 // in one transaction.
 type Store interface {
 	Gates() Objects[Gate]
-	AccessLimits() Objects[AccessLimit]
+	AccessLimits() CheckedObjects[AccessLimit]
 	ApprovalRules() Objects[ApprovalRule]
-	OwnershipRules() Objects[OwnershipRule]
+	OwnershipRules() ReplaceObjects[OwnershipRule]
 	PathSets() Objects[PathSet]
 	Settings() Settings
 	Records() Records

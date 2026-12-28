@@ -59,14 +59,19 @@ var (
 // the same restore command against the same server.
 const restoreRerunHelp = "run opendustpan restore --server %s --backup %s again"
 
-// restoreActiveWorkText is the start of the error text that the server
-// stores for a restore that active work stopped from entering maintenance
-// mode.
-const restoreActiveWorkText = "cannot enter maintenance mode while work is active"
+// restoreActiveJobText is in the error text of such a restore when a job that
+// changes resources is a part of the active work.
+const restoreActiveJobText = "wait until each job ends"
 
 // restoreForceHelp names the two ways past active work: end the work, or
 // run the same restore with --force, which cancels it.
 const restoreForceHelp = "end that work, or run opendustpan restore --server %s --backup %s --force to cancel it"
+
+// restoreJobsHelp names the ways past a job that changes resources. It does
+// not offer --force first: force does not stop the job, which can then lose its
+// result and its state.
+const restoreJobsHelp = "wait until each job ends, or cancel it, then run opendustpan restore --server %s --backup %s " +
+	"again. Use --force only when you accept that a job can lose its result and its state"
 
 // restoreCorruptHelp names the one command that helps after a restore of a
 // backup with corrupt data: the check of the backup, which names each missing
@@ -167,6 +172,25 @@ type RestoreDevData struct {
 	Classes    map[string]int64 `json:"classes"`
 }
 
+// RestoredJobs counts what a restore did with the jobs of the backup that had
+// not ended.
+type RestoredJobs struct {
+	Canceled         int64 `json:"canceled"`
+	Failed           int64 `json:"failed"`
+	LockedWorkspaces int64 `json:"lockedWorkspaces"`
+}
+
+// RestoredRunners counts what a restore did with the runners and the join
+// tokens of the backup.
+type RestoredRunners struct {
+	RetiredRunners  int64 `json:"retiredRunners"`
+	KeptRunnerKeys  int64 `json:"keptRunnerKeys"`
+	DrainingRunners int64 `json:"drainingRunners"`
+	EndedJoinTokens int64 `json:"endedJoinTokens"`
+	ActiveRunners   int64 `json:"activeRunners"`
+	OpenJoinTokens  int64 `json:"openJoinTokens"`
+}
+
 // RestoreManifest holds the manifest fields the command prints: the SQL
 // size of the restored backup.
 type RestoreManifest struct {
@@ -185,6 +209,10 @@ type RestoreStatusResponse struct {
 	Manifest    *RestoreManifest `json:"manifest"`
 	Warnings    []RestoreWarning `json:"warnings"`
 	DevData     *RestoreDevData  `json:"devData"`
+	Jobs        *RestoredJobs    `json:"jobs"`
+	// LeftOutJobs names the ended jobs whose body the restored backup left out.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs"`
+	Runners     *RestoredRunners    `json:"runners"`
 	// PreBackupFound is what the backup before the restore found at the live
 	// files, and NotHeld is what the restored backup holds no copy of.
 	PreBackupFound *LiveFindings `json:"preBackupFound"`
@@ -623,19 +651,18 @@ func restoreFailureText(doc RestoreStatusResponse) string {
 
 // restoreFailureHelp answers the one command that helps after a failed
 // restore. A restore without --force that active work stopped gets the
-// --force command. A restore that damaged or missing live blobs stopped gets
-// the repair or the check of the blob store first. A restore of a backup with
+// --force command, or the help for a job when a job is active. A restore that
+// damaged or missing live blobs stopped gets the repair or the check of the
+// blob store first. A restore of a backup with
 // corrupt data gets the backup check command. A restore that would leave too
 // few working break-glass accounts, or with a break-glass account that has a
 // local password, gets the request to restore another backup. Every other failure gets the same restore command again.
 func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id string) string {
-	if !f.force && strings.HasPrefix(strings.TrimSpace(doc.Error), restoreActiveWorkText) {
-		return fmt.Sprintf(restoreForceHelp, server, id)
-	}
-
 	// The code of the refusal chooses the help, not the text: the text
 	// holds keys that the code does not depend on.
 	switch backup.RestoreErrorCode(doc.ErrorCode) {
+	case backup.CodeActiveWork:
+		return restoreActiveWorkHelp(doc, f, server, id)
 	case backup.CodeLiveBlobsDamaged:
 		return fmt.Sprintf(restoreDamagedHelp, server, id)
 	case backup.CodeLiveBlobsMissing:
@@ -659,6 +686,20 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 	}
 
 	return fmt.Sprintf(restoreRerunHelp, server, id)
+}
+
+// restoreActiveWorkHelp answers the help for a restore that active work
+// stopped. A restore with --force stops only when work keeps starting, so its
+// help is the same command again.
+func restoreActiveWorkHelp(doc RestoreStatusResponse, f restoreFlags, server, id string) string {
+	switch {
+	case f.force:
+		return fmt.Sprintf(restoreRerunHelp, server, id)
+	case strings.Contains(doc.Error, restoreActiveJobText):
+		return fmt.Sprintf(restoreJobsHelp, server, id)
+	default:
+		return fmt.Sprintf(restoreForceHelp, server, id)
+	}
 }
 
 // writeRestoreReport prints the ID, the state, the backup taken before it
@@ -688,6 +729,35 @@ func writeRestoreReport(stdout io.Writer, doc RestoreStatusResponse, checkOnly b
 		if _, err := fmt.Fprintln(stdout, "check only: no data changed"); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
+	}
+
+	return writeRestoredRunners(stdout, doc.Runners)
+}
+
+// writeRestoredRunners prints what the restore did with the runners and the
+// join tokens of the backup, and the next step. It prints nothing for a
+// restore that did nothing with them.
+func writeRestoredRunners(stdout io.Writer, runners *RestoredRunners) error {
+	if runners == nil {
+		return nil
+	}
+
+	text := fmt.Sprintf(
+		"not brought back from the backup: %d runners (retired), %d runner keys (the key from before stays), "+
+			"%d runners (still drained), %d join tokens (used or revoked)\n",
+		runners.RetiredRunners, runners.KeptRunnerKeys, runners.DrainingRunners, runners.EndedJoinTokens,
+	)
+
+	if runners.ActiveRunners > 0 || runners.OpenJoinTokens > 0 {
+		text = fmt.Sprintf(
+			"active again from the backup: %d runners, %d open join tokens\n"+
+				"Retire the runners and revoke the join tokens that ended after the backup now.\n",
+			runners.ActiveRunners, runners.OpenJoinTokens,
+		)
+	}
+
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return fmt.Errorf("write output: %w", err)
 	}
 
 	return nil
@@ -739,6 +809,29 @@ func warnDevBackup(ctx context.Context, params restoreReadParams, stderr io.Writ
 	}
 }
 
+// writeRestoredJobs prints what the restore did with the jobs of the backup,
+// and the next step. It prints nothing for a restore that did nothing with
+// them.
+func writeRestoredJobs(stdout io.Writer, jobs *RestoredJobs) error {
+	if jobs == nil {
+		return nil
+	}
+
+	text := fmt.Sprintf("jobs that the restore ended: %d as canceled, %d as failed\n",
+		jobs.Canceled, jobs.Failed)
+
+	if jobs.LockedWorkspaces > 0 {
+		text += fmt.Sprintf("workspaces locked by a restore: %d. Examine the resources of each one, "+
+			"then force-unlock it.\n", jobs.LockedWorkspaces)
+	}
+
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+
+	return nil
+}
+
 // writeRestoreWarnings prints the warnings that the server answered, once
 // each, and the dev data that the restore removed or would remove.
 func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc RestoreStatusResponse) error {
@@ -756,12 +849,20 @@ func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc Restor
 		}
 	}
 
+	if err := writeLeftOutJobs(stdout, doc.LeftOutJobs); err != nil {
+		return err
+	}
+
 	preBackup := heldBy(doc.PreBackupID, "the backup before this restore")
 	if err := writeLiveFindings(stdout, preBackup, doc.PreBackupFound); err != nil {
 		return err
 	}
 
 	if err := writeLiveFindings(stdout, heldBy(doc.BackupID, "the restored backup"), doc.NotHeld); err != nil {
+		return err
+	}
+
+	if err := writeRestoredJobs(stdout, doc.Jobs); err != nil {
 		return err
 	}
 

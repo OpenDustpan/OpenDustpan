@@ -119,7 +119,11 @@ func reserve(ctx context.Context, tx Tx, r *filesets.Reserve, fence namespace.Fe
 		return filesets.Record{}, fmt.Errorf("item key of file set: %w", err)
 	}
 
-	key, err := r.NewKey(ctx, tx.ItemKeys(fence), ref, fence)
+	if err = r.Key.CheckItem(ref); err != nil {
+		return filesets.Record{}, fmt.Errorf("%w: item key of file set: %w", filesets.ErrInvalid, err)
+	}
+
+	key, err := tx.ItemKeys(fence).CreateItemKey(ctx, r.Key)
 	if err != nil {
 		return filesets.Record{}, fmt.Errorf("make item key of file set: %w", err)
 	}

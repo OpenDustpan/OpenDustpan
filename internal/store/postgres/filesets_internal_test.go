@@ -155,3 +155,20 @@ func TestFileSetCommitThatChangesNoRowFails(t *testing.T) {
 		t.Errorf("commit that changes no row = %v, want ErrCorrupt", err)
 	}
 }
+
+// Layer: the insert count guards the key in the same transaction.
+func TestFileSetReserveRollsBackItsKey(t *testing.T) {
+	t.Parallel()
+
+	s := openForSavedViews(t)
+	for _, statement := range []string{
+		`CREATE FUNCTION lose_insert() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`,
+		`CREATE TRIGGER lose_insert BEFORE INSERT ON file_sets FOR EACH ROW EXECUTE FUNCTION lose_insert()`,
+	} {
+		if _, err := s.pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("make the trigger: %v", err)
+		}
+	}
+
+	filesetstest.CheckReserveRollback(t, filesetstest.Fixture{Backend: s, Store: s.FileSets()}, filesetstore.ErrCorrupt)
+}

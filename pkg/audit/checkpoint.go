@@ -467,6 +467,17 @@ func (s *Signer) PublicKey() ed25519.PublicKey {
 	return s.pub
 }
 
+// PublicKeys returns every public key that the signer checks with: its own
+// key and the verify keys, in the order of their key IDs.
+func (s *Signer) PublicKeys() []ed25519.PublicKey {
+	out := make([]ed25519.PublicKey, 0, len(s.verify))
+	for _, id := range slices.Sorted(maps.Keys(s.verify)) {
+		out = append(out, s.verify[id])
+	}
+
+	return out
+}
+
 // Sign returns c with the key ID and the signature of the signer. The time
 // keeps millisecond precision, as the message holds it.
 func (s *Signer) Sign(c Checkpoint) Checkpoint {

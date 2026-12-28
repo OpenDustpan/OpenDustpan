@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -423,8 +424,12 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 		return copyJob(first), false, nil
 	}
 
-	if m.open(ns, j.Spec.Unit.UnitID()) >= job.MaxOpenPerUnit || m.open(ns, "") >= job.MaxOpenPerNamespace {
-		return job.Job{}, false, job.ErrLimit
+	if err := job.CheckUnitOpen(j.Spec.Unit.UnitID(), m.open(ns, j.Spec.Unit.UnitID())); err != nil {
+		return job.Job{}, false, err
+	}
+
+	if err := job.CheckNamespaceOpen(ns, m.open(ns, "")); err != nil {
+		return job.Job{}, false, err
 	}
 
 	now := time.Now().UTC()
@@ -438,17 +443,9 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	}
 
 	if d != nil {
-		if err := m.checkDispatch(&stored, time.Time{}, now); err != nil {
+		if err := m.dispatchNew(ctx, &stored, d, now); err != nil {
 			return job.Job{}, false, err
 		}
-
-		op, err := m.startPhaseOp(ctx, &stored, d)
-		if err != nil {
-			return job.Job{}, false, err
-		}
-
-		stored.State = job.StateDispatched
-		stored.Phases[stored.Current].Operation = op
 	}
 
 	m.jobs[stored.ID] = &stored
@@ -746,7 +743,7 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 
 	next := copyJob(cur)
 	now := time.Now().UTC()
-	next.State, next.Wait, next.WaitsFor, next.Version = job.StateCanceled, job.WaitNone, "", cur.Version+1
+	next.State, next.Wait, next.WaitsFor, next.Version = job.StateFailed, job.WaitNone, "", cur.Version+1
 	next.UpdatedAt, next.StateChangedAt = now, now
 
 	m.jobs[id] = &next
@@ -758,22 +755,21 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 // settle sets the state, the version, the wait reason and the reason of next
 // after the event of c moved the job from the version prev to state to.
 func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Time) {
+	from := next.State
 	next.State, next.Version, next.UpdatedAt = to, prev+1, now
 
 	next.Wait, next.WaitsFor = job.WaitNone, ""
-	if to == job.StateQueued {
+	if to == job.StateQueued || to == job.StateDispatched && c.Event == job.EventRelease {
 		next.Wait = c.Wait
 	}
 
-	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued.
-	if to.Terminal() || c.Event == job.EventReplan {
+	if job.SetsReason(from, to, c.Event) {
 		next.Reason = c.Reason
 	}
 }
 
 // SetVerification implements job.Store.
-func (m *memDB) SetVerification(_ context.Context, id job.ID, v job.Verification, fence namespace.Fence,
+func (m *memDB) SetVerification(_ context.Context, id job.ID, r job.VerificationResult, fence namespace.Fence,
 	e []audit.Entry,
 ) error {
 	m.mu.Lock()
@@ -788,16 +784,17 @@ func (m *memDB) SetVerification(_ context.Context, id job.ID, v job.Verification
 		return job.ErrNotFound
 	}
 
-	if j.Closed == nil || (v != job.VerificationVerified && v != job.VerificationUnverified) {
-		return fmt.Errorf("%w: verification %q of job %s", job.ErrInvalid, v, id)
+	next := copyJob(j)
+
+	changed, err := job.SetVerificationRecord(&next, r)
+	if err != nil {
+		return fmt.Errorf("set verification: %w", err)
 	}
 
-	if j.Verification == v {
+	if !changed {
 		return nil
 	}
 
-	next := copyJob(j)
-	next.Verification = v
 	next.Version++
 	m.jobs[id] = &next
 	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
@@ -1360,8 +1357,13 @@ func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.Start
 // followUp starts the follow-up operation of kind k of the job j.
 func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error {
 	key := job.FollowUpKey(j.ID, k)
-	if k == job.KindAbandon {
+
+	switch k {
+	case job.KindAbandon:
 		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	case job.KindVerify:
+		key = job.VerifyKey(j.ID, j.StateChangedAt)
+	default:
 	}
 
 	_, err := m.startOp(ctx, &durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil})
@@ -1369,12 +1371,20 @@ func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error 
 	return err
 }
 
+// countWait adds 1 to Phase.Waits when the end of c has a delay, as the store
+// does.
+func countWait(next *job.Job, c *job.Change) {
+	if c.End != nil && c.Event == job.EventRelease && c.End.Delay > 0 {
+		next.Phases[next.Current].Waits++
+	}
+}
+
 // change makes the fields of c on next, and checks the rules of its event.
 // It keeps nothing on an error.
-// countRefusal adds 1 to Phase.Refusals when the end of c asks for it, as the
+// countRefusal adds the refusal to Phase.Refusals when the end of c asks for it, as the
 // SQL adapters do. Only a release or a failed phase takes it.
-func countRefusal(next *job.Job, c *job.Change) error {
-	if c.End == nil || !c.End.Refusal {
+func countRefusal(next *job.Job, c *job.Change, now time.Time) error {
+	if c.End == nil || c.End.Refusal == "" {
 		return nil
 	}
 
@@ -1382,11 +1392,53 @@ func countRefusal(next *job.Job, c *job.Change) error {
 		return fmt.Errorf("%w: event %s cannot count a refusal", job.ErrInvalid, c.Event)
 	}
 
-	next.Phases[next.Current].Refusals++
+	p := &next.Phases[next.Current]
+	p.Refusals = c.End.Refuse(p.Refusals, now)
 
 	return nil
 }
 
+// dispatchNew dispatches the first phase of a new job, with the checks of the
+// event of a dispatch.
+func (m *memDB) dispatchNew(ctx context.Context, j *job.Job, d *durable.StartRequest, now time.Time) error {
+	if err := checkGates(j, job.EventDispatch); err != nil {
+		return err
+	}
+
+	if err := m.checkDispatch(j, time.Time{}, now); err != nil {
+		return err
+	}
+
+	op, err := m.startPhaseOp(ctx, j, d)
+	if err != nil {
+		return err
+	}
+
+	j.State = job.StateDispatched
+	j.Phases[j.Current].Operation = op
+
+	return nil
+}
+
+// checkGates refuses an event that passes gates that are not open, as the real
+// store does. The fake reads no setting, so it counts with freshAuthEnabled off.
+func checkGates(j *job.Job, ev job.Event) error {
+	if ev != job.EventApproved && ev != job.EventDispatch || j.Current >= len(j.Phases) {
+		return nil
+	}
+
+	p := &j.Phases[j.Current]
+	policy := gate.ApproverPolicy{Production: false, IsDev: nil}
+	s := job.GatesStatus(p.Gates, p.Approvals, j.StartedBy, policy, false)
+	if s != job.GateOpen {
+		return fmt.Errorf("%w: the gates are %s", job.ErrTransition, s)
+	}
+
+	return nil
+}
+
+// change makes the fields of c on next, and checks the rules of its event.
+// It keeps nothing on an error.
 func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now time.Time) error {
 	// The kind of the approver comes from its principal row. A missing row gives
 	// the zero kind, which is no kind of a principal, so the check refuses it.
@@ -1399,12 +1451,18 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return err
 	}
 
-	if err := countRefusal(next, c); err != nil {
+	countWait(next, c)
+
+	if err := countRefusal(next, c, now); err != nil {
 		return err
 	}
 
 	if c.Approval != nil && next.Current < len(next.Phases) {
 		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
+	}
+
+	if err := checkGates(next, c.Event); err != nil {
+		return err
 	}
 
 	if c.Event == job.EventDispatch {
@@ -1413,6 +1471,7 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 
 	if c.Event == job.EventClaim && next.Current < len(next.Phases) && next.Phases[next.Current].Kind == job.PhasePlan {
 		next.Phases[next.Current].StateVersion = ""
+		next.Phases[next.Current].Plan = nil
 	}
 
 	if f, ok := changes[c.Event]; ok {
@@ -1603,7 +1662,7 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
-	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].Refusals = nil
 	next.Phases[next.Current].StartedAt = time.Time{}
 	next.Phases[next.Current].FinishedAt = time.Time{}
 
@@ -1625,9 +1684,15 @@ func finishChange(next *job.Job, c *job.Change, now time.Time) error {
 }
 
 // mergeChange records the merge of the review request.
-func mergeChange(next *job.Job, c *job.Change, _ time.Time) error {
-	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest || c.MergedAt.IsZero() {
-		return fmt.Errorf("%w: a merge needs a review request and a time", job.ErrInvalid)
+func mergeChange(next *job.Job, c *job.Change, now time.Time) error {
+	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest {
+		return fmt.Errorf("%w: a merge needs a review request", job.ErrInvalid)
+	}
+
+	// Defense in depth: the reader of the review request checks the time too. This
+	// check stays so that no other caller can store a time that never happened.
+	if err := next.Delivery.CheckMergeTime(c.MergedAt, now); err != nil {
+		return fmt.Errorf("record the merge: %w", err)
 	}
 
 	next.Delivery.MergedAt = c.MergedAt
@@ -1648,6 +1713,15 @@ func copyJob(j *job.Job) job.Job {
 			if l := out.Phases[i].Steps[k].Log; l != nil {
 				c := *l
 				out.Phases[i].Steps[k].Log = &c
+			}
+		}
+
+		out.Phases[i].ProxyLogs = slices.Clone(out.Phases[i].ProxyLogs)
+
+		for k := range out.Phases[i].ProxyLogs {
+			if l := out.Phases[i].ProxyLogs[k].Log; l != nil {
+				c := *l
+				out.Phases[i].ProxyLogs[k].Log = &c
 			}
 		}
 
@@ -1762,7 +1836,7 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	case job.EndFail:
 		err = m.durable.Fail(ctx, c.End.Claim, c.End.Failure)
 	case job.EndRelease:
-		err = m.durable.Release(ctx, c.End.Claim)
+		err = m.releaseOperation(ctx, c.End)
 	default:
 		err = fmt.Errorf("%w: unknown end %q", job.ErrInvalid, c.End.Kind)
 	}
@@ -1776,6 +1850,20 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	}
 
 	return nil
+}
+
+// releaseOperation gives the operation of end back, with its delay or its owners to avoid.
+func (m *memDB) releaseOperation(ctx context.Context, end *job.OperationEnd) error {
+	switch {
+	case end.Avoid != nil:
+		return m.durable.ReleaseAvoiding(ctx, end.Claim, *end.Avoid)
+	case end.Delay > 0:
+		// The port has no release with a delay. A failed attempt that can run
+		// again has the same wait.
+		return m.durable.Fail(ctx, end.Claim, durable.Failure{Message: "", Final: false, RetryAfter: end.Delay})
+	default:
+		return m.durable.Release(ctx, end.Claim)
+	}
 }
 
 // applyIn makes the change c of cur on next, with the rules of its event, then
@@ -1800,11 +1888,23 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		return err
 	}
 
-	if next.State != cur.State {
+	if next.State != cur.State || c.Event == job.EventMerged {
 		next.StateChangedAt = now
 	}
 
-	return m.afterChange(ctx, cur, next, c.Event)
+	if err := m.afterChange(ctx, cur, next, c.Event); err != nil {
+		return err
+	}
+
+	if next.Current == cur.Current && !next.State.Terminal() {
+		return nil
+	}
+
+	if e := job.EndProxyLogs(next, cur.Current, c.End, now); e != nil {
+		m.audit[e.Namespace] = append(m.audit[e.Namespace], *e)
+	}
+
+	return nil
 }
 
 // checkEntries refuses entries of another namespace. It also gives the forced
