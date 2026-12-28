@@ -207,6 +207,8 @@ const pkg/backup.ActionKeptRunnerDraining untyped string = "restore:keep-runner-
 const pkg/backup.ActionKeptRunnerKey untyped string = "restore:keep-runner-key"
 const pkg/backup.ActionKeptRunnerRetired untyped string = "restore:keep-runner-retired"
 const pkg/backup.ActionKeptRunnersActive untyped string = "restore:keep-runners-active"
+const pkg/backup.AfterSwapCommand untyped string = "run opendustpan restore --backup "
+const pkg/backup.AfterSwapText untyped string = "the database is restored, and blobs that it names can be missing"
 const pkg/backup.BaselineSchemaVersion untyped int = 168
 const pkg/backup.BlobsNotBackedText untyped string = "backup is incomplete: the data names "
 const pkg/backup.CodeActiveWork pkg/backup.RestoreErrorCode = "maintenance.active-work"
@@ -235,6 +237,7 @@ const pkg/backup.KindJSON pkg/backup.Kind = 6
 const pkg/backup.KindText pkg/backup.Kind = 1
 const pkg/backup.KindTime pkg/backup.Kind = 4
 const pkg/backup.LeftOutJobBody untyped string = "{\"leftOut\":true}"
+const pkg/backup.LiveBlobDiffersText untyped string = "the restore does not overwrite it"
 const pkg/backup.LiveFileCheckpoint pkg/backup.LiveFileKind = "checkpoint"
 const pkg/backup.LiveFileItemKey pkg/backup.LiveFileKind = "item-key"
 const pkg/backup.LiveFileJobLog pkg/backup.LiveFileKind = "job-log"
@@ -410,6 +413,7 @@ const pkg/backup.TableUnitState untyped string = "unit_state"
 const pkg/backup.TableUsedTickets untyped string = "used_tickets"
 const pkg/backup.TableWorkspaceClaimTouches untyped string = "workspace_claim_touches"
 const pkg/backup.TableWorkspaceClaims untyped string = "workspace_claims"
+const pkg/backup.UnknownSwapText untyped string = "the server could not read whether the database is restored"
 const pkg/backup.WarnAuditAppendFailed pkg/backup.RestoreWarningCode = "audit-append-failed"
 const pkg/backup.WarnBlobsNotHeld pkg/backup.RestoreWarningCode = "blobs-not-held"
 const pkg/backup.WarnDevBackupIntoProduction pkg/backup.RestoreWarningCode = "dev-backup-into-production"
@@ -2932,6 +2936,8 @@ func (*pkg/backup.DamagedJobError).JobID() string
 func (*pkg/backup.DamagedJobError).Reason() string
 func (*pkg/backup.DamagedJobError).UnitID() string
 func (*pkg/backup.DamagedJobError).Unwrap() error
+func (*pkg/backup.LiveBlobDiffersError).Error() string
+func (*pkg/backup.LiveBlobDiffersError).Is(target error) bool
 func (*pkg/backup.LiveBlobsError).Error() string
 func (*pkg/backup.LiveBlobsError).Is(target error) bool
 func (*pkg/backup.Manifest).UnmarshalJSON(data []byte) error
@@ -4866,6 +4872,7 @@ func pkg/audit/audittest.RunFeed(t *testing.T, newStore pkg/audit/audittest.Feed
 func pkg/audit/audittest.RunFeedInMaintenance(t *testing.T, newStore func(t *testing.T) pkg/audit/audittest.FeedMaintenanceStore)
 func pkg/audit/audittest.StoreRecord(ctx context.Context, s pkg/audit.ChainStore, rec pkg/audit.ChainRecord) error
 func pkg/backup.AddRestoreEvent(stored string, object string) (string, bool, error)
+func pkg/backup.AfterSwapErrorText(restored pkg/backup.ID, before pkg/backup.ID, cause error) string
 func pkg/backup.AlwaysKeptSettingKeys() []string
 func pkg/backup.AttemptOf(token int64) string
 func pkg/backup.Check(ctx context.Context, target pkg/blob.Store, id pkg/backup.ID) error
@@ -4886,6 +4893,7 @@ func pkg/backup.EffectiveMissingBlobLimit() pkg/backup.MissingBlobLimit
 func pkg/backup.EffectiveRestoreAccessSettingText(text string) string
 func pkg/backup.EncodeRestoreMaintenance(r pkg/backup.RestoreMaintenanceResult) ([]byte, error)
 func pkg/backup.EncodeRestoreSwap(kept pkg/backup.KeepAccessResult, d pkg/backup.SwapDecision) []byte
+func pkg/backup.EndedRestoreText(op pkg/durable.Operation) (string, bool, error)
 func pkg/backup.EndedSessionsEntry(restore pkg/backup.RestoreID, sessions int64, pending int64, at time.Time) pkg/audit.Entry
 func pkg/backup.IndexPortableFiles(files []pkg/backup.PortableFile, rows map[string]int64) (map[string]pkg/backup.PortableFile, error)
 func pkg/backup.IsAccessTable(table string) bool
@@ -6730,6 +6738,7 @@ type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
 type pkg/backup.LeftOutJob struct{ID string "json:\"id\""; Namespace string "json:\"namespace\""; UnitID string "json:\"unitID\""; State string "json:\"state\""; Reason string "json:\"reason\""; CreatedAt time.Time "json:\"createdAt,omitzero\""; EndedAt time.Time "json:\"endedAt,omitzero\""}
 type pkg/backup.LeftOutJobs struct{Count int "json:\"count\""; Jobs []pkg/backup.LeftOutJob "json:\"jobs\""}
+type pkg/backup.LiveBlobDiffersError struct{Key string; Backup pkg/backup.ID}
 type pkg/backup.LiveBlobsError struct{Sentinel error; Findings pkg/backup.BlobFindings; Limit pkg/backup.MissingBlobLimit; Keys []string}
 type pkg/backup.LiveFile struct{Kind pkg/backup.LiveFileKind "json:\"kind\""; State pkg/backup.DamageState "json:\"state\""; Reason pkg/backup.DamageReason "json:\"reason\""; Key string "json:\"key\""; RestoredBackup pkg/backup.CopyState "json:\"restoredBackup,omitempty\""; Text string "json:\"text\""; NamespaceID string "json:\"-\""; Namespace string "json:\"namespace,omitempty\""; UnitID string "json:\"unitID,omitempty\""; Unit string "json:\"unit,omitempty\""; Release string "json:\"release,omitempty\""; Version string "json:\"version,omitempty\""; Number int64 "json:\"number,omitempty\""; ItemID string "json:\"-\""; Releases []pkg/backup.FileRelease "json:\"releases,omitempty\""; OtherReleases int "json:\"otherReleases,omitempty\""; ManifestDiffers bool "json:\"manifestDiffers,omitempty\""; NamesUnread bool "json:\"namesUnread,omitempty\""}
 type pkg/backup.LiveFileKind string
@@ -6755,7 +6764,7 @@ type pkg/backup.RegistryFileSection struct{Version int "json:\"version\""; Files
 type pkg/backup.RegistryFilesTooLargeError struct{Release string; Version string; Size int64; Max int64}
 type pkg/backup.RegistryReader interface{GetBackup(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, error); GetBackupStatus(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, int64, error); ListBackups(ctx context.Context) ([]pkg/backup.Record, error)}
 type pkg/backup.RestoreConfig struct{Live pkg/backup.RestoreLive; Operations pkg/durable.Store; Backups *pkg/backup.Service; Maintenance pkg/backup.RestoreMaintenance; Blobs pkg/blob.Store; Leases pkg/backup/blobguard.Leases; Target pkg/blob.Store; Key pkg/secret.Wrapper; Installation string; AfterApply func(ctx context.Context) error; Admit func(ctx context.Context) error; AllowDevBackups bool; AllowDevHint string; Owner string; Lease time.Duration; CleanupLockWait time.Duration; RetryBase time.Duration; Now func() time.Time; Logger *log/slog.Logger; AccessSetting func(ctx context.Context) (string, error); AccessSettingStatic func(ctx context.Context) (bool, error); Guard pkg/setting.Guard}
-type pkg/backup.RestoreEnd struct{ID pkg/backup.RestoreID; State pkg/backup.RestoreState; Error string; EndedAt time.Time; DevReport *pkg/backup.DevStripReport; LeaveMaintenance bool}
+type pkg/backup.RestoreEnd struct{ID pkg/backup.RestoreID; State pkg/backup.RestoreState; Error string; EndedAt time.Time; DevReport *pkg/backup.DevStripReport; LeaveMaintenance bool; LiveUnchanged bool}
 type pkg/backup.RestoreErrorCode string
 type pkg/backup.RestoreID string
 type pkg/backup.RestoreLive interface{pkg/installation.MinimumChecker; pkg/backup.PortableExporter; pkg/backup.KeyPeeker; pkg/backup.KindReader; pkg/backup.Fencer; pkg/backup.RestoreOperations; pkg/backup.RestoreStaging}
@@ -9137,6 +9146,7 @@ var pkg/backup.ErrRestoreBusy error
 var pkg/backup.ErrRestoreDeferralInvalid error
 var pkg/backup.ErrRestoreEventInvalid error
 var pkg/backup.ErrRestoreExists error
+var pkg/backup.ErrRestoreLiveChanged error
 var pkg/backup.ErrRestoreNotFound error
 var pkg/backup.ErrRestoreNotRunning error
 var pkg/backup.ErrRestoreRunning error

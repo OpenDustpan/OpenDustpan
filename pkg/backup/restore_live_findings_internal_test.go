@@ -419,7 +419,7 @@ func TestLiveBlobsErrorQuotesHostileKeys(t *testing.T) {
 			Keys:     []string{"a\r\nINFO forged", `b"c`},
 		}
 
-		text := sanitizeRestoreError(refused)
+		text := stableRestoreText(refused)
 		if strings.ContainsAny(text, "\r\n") || !strings.Contains(text, `"a\r\nINFO forged"`) {
 			t.Errorf("text of %v = %q, want the keys quoted", sentinel, text)
 		}
