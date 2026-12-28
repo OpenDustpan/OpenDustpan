@@ -697,6 +697,10 @@ runs each tick. The schedule does these steps in this order:
    many entries. For a busy workspace or a manual lock, the server writes an
    entry only when the reason or the holder changes. Dispatch clears both fields.
 
+When a runner claims a phase that changes a unit, the server checks the change
+freeze and the manual lock again. While one of them stops the phase, the job goes
+back to `queued` with the `wait` value `frozen` or `locked`.
+
 Each change that the schedule makes writes an audit entry. The subject of the
 entry is `housekeeping:job-reconcile`, the principal kind is `service`, and the entry holds the
 job ID. The reason starts with `job.reconcile:` and says why the schedule made

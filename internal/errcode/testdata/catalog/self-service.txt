@@ -1,4 +1,5 @@
 self-service.blueprint-already-published
+self-service.blueprint-collection-not-found
 self-service.blueprint-invalid
 self-service.blueprint-limit
 self-service.blueprint-not-found

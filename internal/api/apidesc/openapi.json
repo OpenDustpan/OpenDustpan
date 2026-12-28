@@ -4126,6 +4126,7 @@
           "secret.not-decrypted",
           "secret.too-large",
           "self-service.blueprint-already-published",
+          "self-service.blueprint-collection-not-found",
           "self-service.blueprint-invalid",
           "self-service.blueprint-limit",
           "self-service.blueprint-not-found",
@@ -11296,6 +11297,9 @@
       },
       "SelfServiceBlueprint": {
         "properties": {
+          "collectionID": {
+            "type": "string"
+          },
           "delivery": {
             "$ref": "#/components/schemas/SelfServiceDelivery"
           },
@@ -11810,6 +11814,12 @@
           "blueprint": {
             "type": "string"
           },
+          "collectionID": {
+            "type": "string"
+          },
+          "collectionName": {
+            "type": "string"
+          },
           "draftVersion": {
             "format": "int64",
             "type": "integer"
@@ -11832,6 +11842,12 @@
           },
           "retired": {
             "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/SelfServiceVersionWarning"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -11842,7 +11858,8 @@
           "number",
           "publishedAt",
           "publishedBy",
-          "retired"
+          "retired",
+          "warnings"
         ],
         "type": "object"
       },
@@ -11857,6 +11874,21 @@
         },
         "required": [
           "versions"
+        ],
+        "type": "object"
+      },
+      "SelfServiceVersionWarning": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "message"
         ],
         "type": "object"
       },
