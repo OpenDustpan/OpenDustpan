@@ -511,7 +511,7 @@ func (t *jobTx) WithUnitClaims(
 		return err
 	}
 
-	return fn(&workspaceClaimTx{locked: t.locked, q: t.q, ws: ws, fence: fence})
+	return fn(&workspaceClaimTx{locked: t.locked, q: t.q, ws: ws, fence: fence, pending: ""})
 }
 
 // StateVersion implements jobstore.Tx.

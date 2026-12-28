@@ -189,12 +189,29 @@ func (c *ClaimFinalize) Touch(id StateVersionID, at time.Time) (ClaimTouch, bool
 	return touch, true, nil
 }
 
-// ClaimTx is the view of one workspace inside WithClaims.
-type ClaimTx interface {
+// ClaimWaitTx reads and appends waits under the workspace claim lock.
+type ClaimWaitTx interface {
+	// Waits returns all positions in workspace FIFO order under the claim lock.
+	Waits(ctx context.Context) ([]ClaimWait, error)
+	// InsertWait records the latest refusal or replays an identical position.
+	InsertWait(ctx context.Context, row ClaimWait) error
+}
+
+// ClaimReader reads the workspace and its claims under the same lock.
+// A wait reader only needs these two records to check the queue.
+type ClaimReader interface {
 	// Workspace reads the workspace as the transaction sees it, under the
 	// claim lock: its lock columns are the ones that a claim must respect. It
 	// returns ErrNotFound for a workspace that is gone.
 	Workspace(ctx context.Context) (Workspace, error)
+	// Claims returns every claim of the workspace in accept order.
+	Claims(ctx context.Context) ([]Claim, error)
+}
+
+// ClaimTx is the view of one workspace inside WithClaims.
+type ClaimTx interface {
+	ClaimWaitTx
+	ClaimReader
 	// ManualLocks returns every manual lock that covers the workspace, as the
 	// transaction reads the locks, and nil when none does. A workspace that the
 	// inventory does not hold is an error, so the check fails closed. It does
@@ -204,8 +221,6 @@ type ClaimTx interface {
 	// its own: such a call under the claim lock can wait for a lock that this
 	// transaction holds.
 	ManualLocks(ctx context.Context) ([]manuallock.Lock, error)
-	// Claims returns every claim of the workspace in accept order.
-	Claims(ctx context.Context) ([]Claim, error)
 	// CurrentVersion returns the ID of the current state version of the
 	// workspace, or empty for a workspace with none, as the transaction reads it
 	// under the claim lock. It returns ErrNotFound for a workspace that is gone.
@@ -238,6 +253,7 @@ type ClaimTx interface {
 // forgets them, so a server never uses it: it serves tests and the
 // conformance suite. Its zero value is not usable; call NewMemoryClaimStore.
 type MemoryClaimStore struct {
+	waits   map[ID][]ClaimWait
 	mu      sync.Mutex
 	claims  map[ID][]Claim
 	touches map[ID][]ClaimTouch
@@ -264,6 +280,7 @@ func NewMemoryClaimStore(workspaces ClaimWorkspaces) *MemoryClaimStore {
 	return &MemoryClaimStore{
 		mu:          sync.Mutex{},
 		claims:      make(map[ID][]Claim),
+		waits:       make(map[ID][]ClaimWait),
 		touches:     make(map[ID][]ClaimTouch),
 		entries:     nil,
 		fences:      make(map[namespace.Name]int64),
@@ -353,7 +370,15 @@ func (m *MemoryClaimStore) WithClaims(
 		return fmt.Errorf("%w: workspace %s is not in namespace %q", ErrNotFound, ws, fence.Namespace)
 	}
 
-	tx := &memoryClaimTx{store: m, ws: ws, fence: fence, pending: nil, entry: nil, ended: map[string]time.Time{}}
+	tx := &memoryClaimTx{
+		waits:   slices.Clone(m.waits[ws]),
+		store:   m,
+		ws:      ws,
+		fence:   fence,
+		pending: nil,
+		entry:   nil,
+		ended:   map[string]time.Time{},
+	}
 
 	if err := fn(tx); err != nil {
 		return err
@@ -361,6 +386,7 @@ func (m *MemoryClaimStore) WithClaims(
 
 	// The transaction commits only when fn returns nil.
 	m.claims[ws] = tx.view()
+	m.waits[ws] = tx.waits
 
 	for i := range tx.entry {
 		m.entries = append(m.entries, *tx.entry[i])
@@ -647,6 +673,7 @@ func (m *MemoryClaimStore) checkFence(fence namespace.Fence) error {
 // memoryClaimTx is the transaction of a MemoryClaimStore: its writes stay
 // pending until fn returns nil.
 type memoryClaimTx struct {
+	waits   []ClaimWait
 	store   *MemoryClaimStore
 	ws      ID
 	fence   namespace.Fence

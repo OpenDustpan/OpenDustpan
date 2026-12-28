@@ -6494,6 +6494,15 @@ func (q *Queries) DeleteWorkspaceClaimTouches(ctx context.Context, workspaceID s
 	return err
 }
 
+const deleteWorkspaceClaimWaits = `-- name: DeleteWorkspaceClaimWaits :exec
+DELETE FROM workspace_claim_waits WHERE workspace_id = ?
+`
+
+func (q *Queries) DeleteWorkspaceClaimWaits(ctx context.Context, workspaceID string) error {
+	_, err := q.db.ExecContext(ctx, deleteWorkspaceClaimWaits, workspaceID)
+	return err
+}
+
 const deleteWorkspaceClaims = `-- name: DeleteWorkspaceClaims :exec
 DELETE FROM workspace_claims WHERE workspace_id = ?
 `
@@ -19659,6 +19668,49 @@ func (q *Queries) InsertWorkspaceClaimTouch(ctx context.Context, arg InsertWorks
 	return err
 }
 
+const insertWorkspaceClaimWait = `-- name: InsertWorkspaceClaimWait :execrows
+INSERT INTO workspace_claim_waits (
+    workspace_id, seq, namespace_id, job_id, claim_id, plan_id, holder_id,
+    principal, trigger_name, strict_case, holder_case, successor_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertWorkspaceClaimWaitParams struct {
+	WorkspaceID string
+	Seq         int64
+	NamespaceID string
+	JobID       string
+	ClaimID     string
+	PlanID      string
+	HolderID    string
+	Principal   string
+	TriggerName string
+	StrictCase  string
+	HolderCase  string
+	SuccessorID string
+}
+
+func (q *Queries) InsertWorkspaceClaimWait(ctx context.Context, arg InsertWorkspaceClaimWaitParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertWorkspaceClaimWait,
+		arg.WorkspaceID,
+		arg.Seq,
+		arg.NamespaceID,
+		arg.JobID,
+		arg.ClaimID,
+		arg.PlanID,
+		arg.HolderID,
+		arg.Principal,
+		arg.TriggerName,
+		arg.StrictCase,
+		arg.HolderCase,
+		arg.SuccessorID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const insertWorkspaceResourceChange = `-- name: InsertWorkspaceResourceChange :exec
 INSERT INTO workspace_resource_changes (
     workspace_id, state_version_id, address, ordinal, kind, at_ms, by_subject, by_token_id, by_job_id,
@@ -30167,6 +30219,48 @@ func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID str
 			&i.Addresses,
 			&i.FinalizedAtMs,
 			&i.AllAddresses,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWorkspaceClaimWaits = `-- name: ListWorkspaceClaimWaits :many
+SELECT workspace_id, seq, namespace_id, job_id, claim_id, plan_id, holder_id,
+    principal, trigger_name, strict_case, holder_case, successor_id
+FROM workspace_claim_waits WHERE workspace_id = ? ORDER BY seq
+`
+
+func (q *Queries) ListWorkspaceClaimWaits(ctx context.Context, workspaceID string) ([]WorkspaceClaimWait, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspaceClaimWaits, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkspaceClaimWait
+	for rows.Next() {
+		var i WorkspaceClaimWait
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.Seq,
+			&i.NamespaceID,
+			&i.JobID,
+			&i.ClaimID,
+			&i.PlanID,
+			&i.HolderID,
+			&i.Principal,
+			&i.TriggerName,
+			&i.StrictCase,
+			&i.HolderCase,
+			&i.SuccessorID,
 		); err != nil {
 			return nil, err
 		}
