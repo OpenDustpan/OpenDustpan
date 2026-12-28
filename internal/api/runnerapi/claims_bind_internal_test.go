@@ -30,11 +30,16 @@ func TestClaimCallerBinding(t *testing.T) {
 
 	jobToken := func(job, unitID string) claimCaller {
 		p := person
-		p.JobID = job
+		p.JobID, p.Credential = job, identity.CredentialJobToken
 
-		return claimCaller{principal: p, viaJobToken: true, tokenUnit: unit.WithUnitID(unitID)}
+		return claimCaller{principal: p, tokenUnit: unit.WithUnitID(unitID)}
 	}
-	accessToken := claimCaller{principal: person, viaJobToken: false, tokenUnit: identity.Object{}}
+	accessToken := claimCaller{principal: person, tokenUnit: identity.Object{}}
+
+	// A principal with a mark of a job token and no unit, as if a form of the
+	// credential lost the unit.
+	lost := accessToken
+	lost.principal.JobID = "job-1"
 
 	cases := []struct {
 		name     string
@@ -57,6 +62,8 @@ func TestClaimCallerBinding(t *testing.T) {
 		},
 		{"job token of another workspace, list", jobToken("job-1", "ws-2"), "", false, workspace.ErrClaimNotFound},
 		{"job token with no unit ID", jobToken("job-1", ""), "job-1", true, workspace.ErrClaimNotFound},
+		{"job token that lost its unit, register", lost, "", true, workspace.ErrClaimNotFound},
+		{"job token that lost its unit, list", lost, "", false, workspace.ErrClaimNotFound},
 		{"access token, no job", accessToken, "", true, nil},
 		{"access token that names a job", accessToken, "job-1", true, errClaimJobMismatch},
 	}
@@ -73,8 +80,34 @@ func TestClaimCallerBinding(t *testing.T) {
 	}
 }
 
-// TestClaimNameOf proves that the kind of the credential and the mark of the
-// principal each hide the name of a person alone, as if the other had failed.
+// TestApplyJobNeedsAReader calls the check of the handler with no job reader, as
+// if the check of the configuration failed.
+func TestApplyJobNeedsAReader(t *testing.T) {
+	t.Parallel()
+
+	var h Handler
+
+	if err := h.applyJobError(t.Context(), "job-1"); !errors.Is(err, identity.ErrDenied) {
+		t.Errorf("applyJobError with no reader = %v, want a denial", err)
+	}
+}
+
+// TestApplyJobRefusesAMissingJob calls the check of the handler for a job that does not
+// exist, as if the check for a restored job failed.
+func TestApplyJobRefusesAMissingJob(t *testing.T) {
+	t.Parallel()
+
+	var h Handler
+
+	h.jobs = restoredJobs{removed: true}
+
+	if err := h.applyJobError(t.Context(), "job-1"); !errors.Is(err, identity.ErrDenied) {
+		t.Errorf("applyJobError of a missing job = %v, want a denial", err)
+	}
+}
+
+// TestClaimNameOf proves that each mark of a job token hides the name of a person
+// alone, as if the other mark were missing.
 func TestClaimNameOf(t *testing.T) {
 	t.Parallel()
 
@@ -82,8 +115,12 @@ func TestClaimNameOf(t *testing.T) {
 
 	person.Subject = "ada"
 
-	marked := person
-	marked.JobID, marked.Credential = "job-1", identity.CredentialJobToken
+	jobID, credential := person, person
+	jobID.JobID = "job-1"
+	credential.Credential = identity.CredentialJobToken
+
+	both := jobID
+	both.Credential = identity.CredentialJobToken
 
 	var claim workspace.Claim
 
@@ -91,14 +128,16 @@ func TestClaimNameOf(t *testing.T) {
 
 	for _, tc := range []struct {
 		name   string
-		caller claimCaller
+		caller identity.Principal
 		want   string
 	}{
-		{"the credential only", claimCaller{principal: person, viaJobToken: true, tokenUnit: identity.Object{}}, "job-2"},
-		{"the mark only", claimCaller{principal: marked, viaJobToken: false, tokenUnit: identity.Object{}}, "job-2"},
-		{"a person", claimCaller{principal: person, viaJobToken: false, tokenUnit: identity.Object{}}, "bob"},
+		{"the credential only", credential, "job-2"},
+		{"the job ID only", jobID, "job-2"},
+		{"both marks", both, "job-2"},
+		{"a person", person, "bob"},
 	} {
-		if got := tc.caller.nameOf(t.Context(), &claim); got != tc.want {
+		caller := claimCaller{principal: tc.caller, tokenUnit: identity.Object{}}
+		if got := caller.nameOf(t.Context(), &claim); got != tc.want {
 			t.Errorf("%s: name = %q, want %q", tc.name, got, tc.want)
 		}
 	}

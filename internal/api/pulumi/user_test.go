@@ -527,8 +527,3 @@ func TestMissingSubjectNamespaceNamesTheFix(t *testing.T) {
 		t.Fatalf("create body = %s, want no set-default fix", body)
 	}
 }
-
-// SetOverrides is not used by this fake.
-func (*memNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}

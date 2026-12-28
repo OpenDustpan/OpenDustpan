@@ -20,7 +20,7 @@ func reserveBindingCases() []recorderCase {
 func reservePlan(t *testing.T, h RecorderHarness, a *job.Assignment) job.PlanRef {
 	t.Helper()
 
-	p, err := h.Records.ReservePlan(t.Context(), a.Claim, newPlanFor(t, h, a, recordingKey(nil)))
+	p, err := h.Records.ReservePlan(t.Context(), a.Claim, newPlanFor(t, h, a))
 	if err != nil {
 		t.Fatalf("ReservePlan = %v", err)
 	}

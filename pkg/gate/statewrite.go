@@ -119,11 +119,11 @@ func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
 		return fmt.Errorf("%w: the principal has a job and no job token", identity.ErrDenied)
 	}
 
-	denied := jobTokenWrite(Change{
+	denied := s.jobTokenWrite(ctx, Change{
 		Point: PointStateWrite, Namespace: w.Unit.Namespace(), Ref: ChangeRef{Kind: ChangeStateWrite, ID: ""},
 		Subject: subject, Source: SourceFacts{Kind: w.Source, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
 		Author: subject.ID, Operation: w.Operation,
-		Units: []identity.Object{w.Unit}, Holders: nil, PlanLock: false, BreakGlass: "",
+		Units: []identity.Object{w.Unit}, Holders: nil, PlanLock: false, BreakGlass: "", Caller: nil,
 		Fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, State: nil, PathSets: nil,
 	})
 	if denied != nil {
@@ -170,7 +170,7 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 	if !subject.BreakGlassAccount {
 		call := AccessCall{Principal: w.Principal, Action: w.Action, Object: w.Unit}
 
-		if limitErr := s.checkLimits(ctx, subject, call); limitErr != nil {
+		if limitErr := s.checkLimits(ctx, subject, call, recordRefusal); limitErr != nil {
 			return Decision{}, limitErr
 		}
 	}
@@ -194,6 +194,7 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 		Holders:    nil,
 		PlanLock:   w.PlanLock,
 		BreakGlass: w.BreakGlass,
+		Caller:     &w.Principal,
 		Fence:      fence,
 		State:      w.State,
 		PathSets:   nil,
@@ -203,6 +204,9 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 // unitEval holds what the evaluation of one unit needs.
 type unitEval struct {
 	unit identity.Object
+	// id is the stable ID of the unit, or empty when neither the reference nor
+	// the source has one.
+	id string
 	// scopes holds the scopes whose configuration holds for the unit: its
 	// chain and the holders of the change.
 	scopes []Scope
@@ -247,6 +251,12 @@ type unitEffect struct {
 	blocked bool
 }
 
+// onlyErrs reports whether gates in error are the only effect that stops the
+// change.
+func (e *unitEffect) onlyErrs() bool {
+	return len(e.denies) == 0 && len(e.approvals) == 0 && !e.blocked && len(e.errs) > 0
+}
+
 // result returns the result of the unit: the strictest effect.
 func (e *unitEffect) result() Result {
 	switch {
@@ -270,15 +280,18 @@ func (s *Service) evaluateWrite(ctx context.Context, c Change, policy ApproverPo
 		// The job model decides first. A write that it refuses runs no gate and
 		// writes no record. A write that it allows meets the gates of
 		// state.write as the write of a person does.
-		if denied := jobTokenWrite(c); denied != nil {
+		if denied := s.jobTokenWrite(ctx, c); denied != nil {
 			return Decision{}, denied
 		}
 
-		// A job token has no break-glass pass. Defense in depth: GuardStateWrite
-		// always passes an empty pass; this check stays so that a new caller of
-		// Evaluate cannot give a job token a pass.
+		// A job token has no break-glass pass. GuardStateWrite gives the pass of
+		// the request as it is, so this check refuses a job that sends one.
+		// Defense in depth: a pass is of a person, and the check of the holder
+		// refuses a job too. This check does not rely on it.
 		if c.BreakGlass != "" {
-			return Decision{}, fmt.Errorf("%w: a job token sets no break-glass pass", identity.ErrDenied)
+			return Decision{}, fmt.Errorf(
+				"%w: a job token sets no break-glass pass: %w", identity.ErrDenied, ErrPassRefused,
+			)
 		}
 	}
 
@@ -289,7 +302,7 @@ func (s *Service) evaluateWrite(ctx context.Context, c Change, policy ApproverPo
 // and writes the decision record. policy is the approver policy of the
 // installation, read once for the call.
 func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy ApproverPolicy) (Decision, error) {
-	passKey, setsPass, err := s.breakGlassKey(c)
+	setsPass, err := s.checkBreakGlass(c)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -314,6 +327,14 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 		return Decision{}, err
 	}
 
+	var passKey BreakGlassKey
+
+	if setsPass {
+		if passKey, err = run.breakGlassKey(); err != nil {
+			return Decision{}, err
+		}
+	}
+
 	rec := run.record()
 
 	// A used pass stores the record in the transaction of the use, so a pass
@@ -321,7 +342,7 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 	stored := setsPass && run.applyBreakGlass(ctx, &rec, passKey)
 
 	if !stored {
-		if err := run.store(ctx, rec); err != nil {
+		if err := run.storeRefused(ctx, rec); err != nil {
 			return Decision{}, err
 		}
 	}
@@ -342,11 +363,18 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 }
 
 // store writes the decision record of the run in a transaction of its own. An
-// error is a *RefusalError: a change whose record is lost does not go on.
+// error is a *RefusalError: a change whose record is lost does not go on. When
+// the gates refused the change, its chain has an *UnrecordedRefusalError.
 func (r *gateRun) store(ctx context.Context, rec Record) error {
 	err := r.svc.store.Records().Put(ctx, rec, r.change.Fence)
 	if err == nil {
 		return nil
+	}
+
+	// The refusal of the gates stays in the error: a lost record must not hide
+	// that they refused the change.
+	if r.refusal != nil {
+		err = &UnrecordedRefusalError{Refusal: r.refusal, Err: err}
 	}
 
 	// The record ID is known, but the record is not stored. The refusal names
@@ -357,6 +385,20 @@ func (r *gateRun) store(ctx context.Context, rec Record) error {
 		Messages: []string{"The decision record could not be written, so the " + r.noun() + " is refused."},
 		Job:      nil,
 	}
+}
+
+// storeRefused is store, and its error also has the mark ErrPassRefused when the
+// run refused the break-glass pass of the change. So the audit entry names the
+// pass also when the record is lost.
+func (r *gateRun) storeRefused(ctx context.Context, rec Record) error {
+	err := r.store(ctx, rec)
+
+	refused, ok := errors.AsType[*RefusalError](err)
+	if ok && refused != nil && r.refusal != nil && errors.Is(r.refusal, ErrPassRefused) {
+		refused.Err = fmt.Errorf("%w: %w", refused.Err, ErrPassRefused)
+	}
+
+	return err
 }
 
 // newStateWriteRun reads the configuration and asks the engine.
@@ -411,24 +453,26 @@ func (s *Service) newRecord(c Change) Record {
 	}
 
 	return Record{
-		ID:           id,
-		Point:        c.Point,
-		Change:       ref,
-		Namespace:    c.Namespace,
-		At:           at,
-		Subject:      c.Subject.ID,
-		Schema:       schemaOf(c.Point),
-		PathSets:     nil,
-		Units:        make([]UnitResult, 0, len(c.Units)),
-		Requirements: nil,
-		Warnings:     nil,
-		AutoApply:    false,
-		Controls:     nil,
-		BreakGlass:   "",
-		Result:       ResultAllow,
-		Action:       "",
-		Count:        1,
-		LastAt:       at,
+		ID:             id,
+		Point:          c.Point,
+		Change:         ref,
+		Namespace:      c.Namespace,
+		At:             at,
+		Subject:        c.Subject.ID,
+		SubjectID:      c.Subject.PrincipalID,
+		Schema:         schemaOf(c.Point),
+		PathSets:       nil,
+		Units:          make([]UnitResult, 0, len(c.Units)),
+		Requirements:   nil,
+		Warnings:       nil,
+		AutoApply:      false,
+		Controls:       nil,
+		BreakGlass:     "",
+		OnlyGateErrors: false, Access: nil,
+		Action: "",
+		Count:  1,
+		LastAt: at,
+		Result: ResultAllow,
 	}
 }
 
@@ -467,11 +511,21 @@ func (r *gateRun) record() Record {
 }
 
 // decide sets the result of the record and the refusal of the run. stop is the
-// error of the engine that stops the change, or nil.
+// error of the engine that stops the change, or nil. An engine that did not
+// answer leaves each unanswered gate in error, as a gate with a broken text. A
+// fault of the engine is another case: its answer is not trusted, so no pass
+// covers the write, also when the fault stops no gate in enforce mode.
 func (r *gateRun) decide(rec *Record, total *unitEffect, stop error) {
 	rec.Result = total.result()
-	r.onlyErrors = len(total.denies) == 0 && stop == nil && len(total.approvals) == 0 && !total.blocked &&
-		len(total.errs) > 0
+
+	message := ""
+	if stop != nil {
+		message = stop.Error()
+	}
+
+	stop = r.stopKind(stop)
+	r.onlyErrors = total.onlyErrs() && r.engine.fault == nil && (stop == nil || errors.Is(stop, ErrNoAnswer))
+	rec.OnlyGateErrors = r.onlyErrors
 
 	switch {
 	case len(total.denies) > 0:
@@ -479,7 +533,7 @@ func (r *gateRun) decide(rec *Record, total *unitEffect, stop error) {
 	case stop != nil:
 		rec.Result = ResultError
 		r.refusal = &RefusalError{
-			Err: ErrUnavailable, Record: "", Messages: []string{cleanText(stop.Error())}, Job: nil,
+			Err: stop, Record: "", Messages: []string{cleanText(message)}, Job: nil,
 		}
 	case len(total.errs) > 0:
 		r.refusal = &RefusalError{Err: ErrRuleFailed, Record: "", Messages: total.errs, Job: nil}
@@ -489,6 +543,24 @@ func (r *gateRun) decide(rec *Record, total *unitEffect, stop error) {
 		// A CLI cannot wait for people, so an approval outcome refuses.
 		r.refusal = &RefusalError{Err: ErrDenied, Record: "", Messages: total.approvals, Job: nil}
 	default:
+	}
+}
+
+// stopKind returns the kind of the refusal for the error stop of the engine, or
+// nil for no error: ErrNoAnswer for an engine that did not answer, and
+// ErrUnavailable for each other error.
+//
+// Defense in depth: engineStop returns a fault before a missing answer. The
+// check of the fault stays so that a pass never covers an answer that is not
+// trusted, and it does not rely on engineStop.
+func (r *gateRun) stopKind(stop error) error {
+	switch {
+	case stop == nil:
+		return nil
+	case r.engine.fault == nil && errors.Is(stop, ErrNoAnswer):
+		return ErrNoAnswer
+	default:
+		return ErrUnavailable
 	}
 }
 
@@ -520,22 +592,34 @@ func (s *Service) stateWriteUnits(ctx context.Context, c Change) ([]unitEval, []
 			return nil, nil, err
 		}
 
+		id, err := s.stableIDOf(ctx, u)
+		if err != nil {
+			return nil, nil, err
+		}
+
 		facts, doc, err := stateWriteFacts(c, u, coll, labels)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		held := slices.Concat(chain, c.Holders)
-		for _, sc := range held {
-			if !slices.Contains(scopes, sc) {
-				scopes = append(scopes, sc)
-			}
-		}
+		scopes = addScopes(scopes, held)
 
-		units = append(units, unitEval{unit: u, scopes: held, facts: facts, doc: doc, pathSets: nil})
+		units = append(units, unitEval{unit: u, id: id, scopes: held, facts: facts, doc: doc, pathSets: nil})
 	}
 
 	return units, scopes, nil
+}
+
+// addScopes returns scopes with each scope of held that it lacks.
+func addScopes(scopes, held []Scope) []Scope {
+	for _, sc := range held {
+		if !slices.Contains(scopes, sc) {
+			scopes = append(scopes, sc)
+		}
+	}
+
+	return scopes
 }
 
 // checkStateChange checks the state change of c. A change is valid for a
@@ -747,7 +831,7 @@ func (r *gateRun) unitResult(i int) (UnitResult, *unitEffect) {
 	}
 
 	res := UnitResult{
-		Unit: UnitRef{Object: u.unit}, Facts: u.facts, Digest: digest, Gates: []PolicyResult{}, Cause: "",
+		Unit: UnitRef{Object: u.unit}, UnitID: u.id, Facts: u.facts, Digest: digest, Gates: []PolicyResult{}, Cause: "",
 		Result: ResultAllow,
 	}
 	eff := &unitEffect{denies: nil, errs: nil, approvals: nil, warns: nil, blocked: false}
@@ -820,6 +904,7 @@ func (r *gateRun) gateResult(pr *PolicyResult, g *Gate, u *unitEval, answer *Ans
 		pr.Diagnostic = firstNonEmpty(r.invalid[pr.Policy], "the gate failed its last check and is not valid")
 	case engineErr != nil:
 		pr.Error, pr.Diagnostic = true, cleanText(engineErr.Error())
+		pr.Unanswered = errors.Is(engineErr, ErrNoAnswer)
 	case answer != nil:
 		r.readAnswer(pr, answer)
 	default:
@@ -841,11 +926,27 @@ func (r *gateRun) gateResult(pr *PolicyResult, g *Gate, u *unitEval, answer *Ans
 	return false
 }
 
+// finalInstallationGate is true for a final gate of the installation, which
+// only a pass with FinalGates lets a write through.
+func finalInstallationGate(g *Gate) bool {
+	return g.Final && g.Scope.Level() == LevelInstallation
+}
+
 // newPolicyResult returns the empty result of gate g.
 func newPolicyResult(g *Gate) PolicyResult {
 	return PolicyResult{
-		Policy: g.PolicyID(), Version: g.Version, Mode: g.Mode, Outcome: g.Outcome, Matched: false,
-		Error: false, Diagnostic: "", Skipped: false, BrokenBy: "", Message: "",
+		Policy:     g.PolicyID(),
+		Version:    g.Version,
+		Mode:       g.Mode,
+		Outcome:    g.Outcome,
+		Final:      finalInstallationGate(g),
+		Matched:    false,
+		Error:      false,
+		Unanswered: false,
+		Diagnostic: "",
+		Skipped:    false,
+		BrokenBy:   "",
+		Message:    "",
 	}
 }
 
@@ -1115,15 +1216,15 @@ func factText(v any) string {
 	}
 }
 
-// breakGlassKey checks the break-glass of c and returns the key of its pass
-// and true, or false when c sets no break-glass. A pass ID that is not valid,
-// a change of more than one unit and a holder that is not the stable ID of a
-// person are a *RefusalError of the kind ErrInvalid: the input of the client
-// is bad. It returns ErrUnavailable when no store is wired, so that nothing
+// checkBreakGlass checks the break-glass of c before any read of the
+// configuration. It returns true when c sets one, and false when it does not.
+// A pass ID that is not valid, a change of more than one unit and a holder that
+// is not the stable ID of a person are a *RefusalError of the kind ErrInvalid:
+// the input of the client is bad. It returns ErrUnavailable when no store is wired, so that nothing
 // reads the configuration and no pass is used.
-func (s *Service) breakGlassKey(c Change) (BreakGlassKey, bool, error) {
+func (s *Service) checkBreakGlass(c Change) (bool, error) {
 	if c.BreakGlass == "" {
-		return noBreakGlassKey(), false, nil
+		return false, nil
 	}
 
 	// Boundary check of the pass ID, by allowlist. The ID goes into the
@@ -1132,17 +1233,18 @@ func (s *Service) breakGlassKey(c Change) (BreakGlassKey, bool, error) {
 	// header as it is and the store reads the ID by a placeholder; this check
 	// does not rely on either.
 	if err := CheckPassID(c.BreakGlass); err != nil {
-		return noBreakGlassKey(), false, breakGlassRefusal(err)
+		return false, breakGlassRefusal(err)
 	}
 
 	if _, ok := s.breakGlass.(unwiredBreakGlassStore); ok {
-		return noBreakGlassKey(), false, fmt.Errorf(
-			"%w: a break-glass for a gate in error needs a pass store, and none is wired", ErrUnavailable,
+		return false, fmt.Errorf(
+			"%w: a break-glass for a gate in error needs a pass store, and none is wired: %w",
+			ErrUnavailable, ErrPassRefused,
 		)
 	}
 
 	if len(c.Units) != 1 {
-		return noBreakGlassKey(), false, breakGlassRefusal(fmt.Errorf(
+		return false, breakGlassRefusal(fmt.Errorf(
 			"%w: a break-glass names exactly one unit, not %d", ErrInvalid, len(c.Units),
 		))
 	}
@@ -1153,24 +1255,33 @@ func (s *Service) breakGlassKey(c Change) (BreakGlassKey, bool, error) {
 	// so that a service, an agent or a principal with no record never
 	// reaches the store with a pass.
 	if c.Subject.Kind != PrincipalPerson || c.Subject.PrincipalID == "" {
-		return noBreakGlassKey(), false, breakGlassRefusal(fmt.Errorf(
+		return false, breakGlassRefusal(fmt.Errorf(
 			"%w: only a person with a principal record can use a break-glass pass", ErrInvalid,
 		))
 	}
 
-	key, err := NewBreakGlassKey(c.Subject.PrincipalID, c.Units[0], c.Operation)
+	return true, nil
+}
+
+// breakGlassKey returns the key of the pass of the run: the holder, the
+// stable ID of the unit that the evaluation read, and the operation kind. A
+// unit with no stable ID is a *RefusalError of the kind ErrInvalid.
+func (r *gateRun) breakGlassKey() (BreakGlassKey, error) {
+	u := &r.units[0]
+
+	key, err := NewBreakGlassKey(r.change.Subject.PrincipalID, u.unit.WithUnitID(u.id), r.change.Operation)
 	if err != nil {
-		return noBreakGlassKey(), false, breakGlassRefusal(err)
+		return noBreakGlassKey(), breakGlassRefusal(err)
 	}
 
-	return key, true, nil
+	return key, nil
 }
 
 // breakGlassRefusal returns the refusal of a bad break-glass input. It has no
 // record: the input is refused before any evaluation.
 func breakGlassRefusal(err error) error {
 	return &RefusalError{
-		Err: err, Record: "",
+		Err: fmt.Errorf("%w: %w", err, ErrPassRefused), Record: "",
 		Messages: []string{"The break-glass pass of the request is not valid, so the write is refused."},
 		Job:      nil,
 	}
@@ -1179,9 +1290,9 @@ func breakGlassRefusal(err error) error {
 // applyBreakGlass passes the gates in error of the run when the change sets
 // a break-glass and the pass of the change is valid for key. It uses the pass
 // last, after each other check, and only when a gate in error is the sole
-// reason of the refusal. A deny, an approval and an engine failure that stops
-// the change never
-// pass. It returns true when the store used the pass: the store then stored
+// reason of the refusal. A gate that the engine did not answer for is in error
+// too, and needs a pass for unanswered gates. A deny, an approval and an answer
+// that the server does not trust never pass. It returns true when the store used the pass: the store then stored
 // rec, which names the pass, in the transaction of the use. It returns false
 // when no pass was used: the caller stores rec. The refusal of the run says
 // whether the write passes.
@@ -1191,16 +1302,22 @@ func breakGlassRefusal(err error) error {
 // transaction of the use. It does not rely on the decision above it or on the
 // store, because a store that skips a check must not pass a deny or a pass of
 // another holder, unit or operation. The error kind check stays so that a new
-// caller cannot pass an engine failure or a deny.
+// caller cannot pass an untrusted answer of the engine or a deny.
 func (r *gateRun) applyBreakGlass(ctx context.Context, rec *Record, key BreakGlassKey) bool {
-	if r.refusal == nil || !r.onlyErrors || !errors.Is(r.refusal.Err, ErrRuleFailed) {
+	if r.refusal == nil || !r.onlyErrors || !passableKind(r.refusal.Err) {
+		return false
+	}
+
+	if err := r.allowBreakGlass(ctx, rec); err != nil {
+		r.refuseBreakGlass(err)
+
 		return false
 	}
 
 	passed := passedRecord(*rec, r.change.BreakGlass)
 	// The time of the use is the time of the record: the store checks the
 	// window of the pass at rec.At.
-	check := passCheck(r.change.BreakGlass, key, rec.Namespace, rec.At)
+	check := passCheck(r.change.BreakGlass, key, rec)
 
 	pass, err := r.svc.breakGlass.UseBreakGlassPass(ctx, key, passed, r.change.Fence, check)
 	if err != nil {
@@ -1228,13 +1345,81 @@ func (r *gateRun) applyBreakGlass(ctx context.Context, rec *Record, key BreakGla
 	return true
 }
 
-// passCheck returns the check of a pass that a store found for the pass id,
-// key and namespace ns, at the time at of the use.
-func passCheck(id string, key BreakGlassKey, ns namespace.Name, at time.Time) func(BreakGlassPass) error {
+// passableKind reports whether a pass can let a write through that err refused:
+// a gate in error, or an engine that did not answer.
+func passableKind(err error) bool {
+	return errors.Is(err, ErrRuleFailed) || errors.Is(err, ErrNoAnswer)
+}
+
+// allowBreakGlass returns nil when the caller holds the break-glass action now:
+// namespace:break-gate-error, and installation:break-gate-error for a final
+// gate of the installation in error.
+//
+// Defense in depth: the issue of the pass checked the same actions. This check
+// stays so that an administrator who removes the grant also stops the open
+// passes of the person. It does not rely on the pass or on the issue.
+func (r *gateRun) allowBreakGlass(ctx context.Context, rec *Record) error {
+	caller := r.change.Caller
+	if r.svc.authz == nil || caller == nil {
+		return fmt.Errorf("%w: nothing checks the grant of a break-glass pass", ErrUnavailable)
+	}
+
+	err := r.svc.authz.Authorize(
+		ctx, *caller, identity.ActionNamespaceBreakGateError, identity.NamespaceObject(rec.Namespace),
+	)
+	if err != nil || !hasFinalGate(rec) {
+		return err
+	}
+
+	return r.svc.authz.Authorize(ctx, *caller, identity.ActionInstallationBreakGateError, identity.ServerObject())
+}
+
+// hasFinalGate reports whether a final gate of the installation is in error.
+func hasFinalGate(rec *Record) bool {
+	return slices.ContainsFunc(rec.GatesInError(), func(g PolicyResult) bool { return g.Final })
+}
+
+// ErrPassRefused marks the refusal of a write whose break-glass pass was not
+// valid: malformed, missing, used, expired, of another write, of a person who no
+// longer holds the action, or sent by a caller that is not a person. It also
+// marks a pass that the server could not check. The refusal keeps its own kind.
+// The audit entry of the refusal names the pass as a cause.
+var ErrPassRefused = errors.New("the break-glass pass was refused")
+
+// errPassNotFinal means that a pass that its holder got without
+// installation:break-gate-error meets a final gate of the installation in
+// error.
+var errPassNotFinal = errors.New("the break-glass pass does not pass a final gate of the installation")
+
+// errPassNotUnanswered means that a pass that its holder got for a write that
+// the engine answered for meets a gate that nobody evaluated.
+var errPassNotUnanswered = errors.New("the break-glass pass does not pass a gate that nobody evaluated")
+
+// passCheck returns the check of a pass that a store found for the pass id and
+// the key, for the write of rec at the time of rec.
+func passCheck(id string, key BreakGlassKey, rec *Record) func(BreakGlassPass) error {
+	ns, at := rec.Namespace, rec.At
+	final, unanswered := hasFinalGate(rec), len(rec.UnansweredGates()) > 0
+
 	return func(p BreakGlassPass) error {
 		if p.ID() != id || p.Key() != key || p.Key().Namespace != ns || !p.ValidAt(at) {
 			return fmt.Errorf("%w: the store found a pass that is not for this change or is not valid",
 				ErrUnavailable)
+		}
+
+		// Defense in depth: the issue checked the final gates of the refused
+		// write. This check stays because the gates in error of this write can
+		// be other gates. It reads the gates of this evaluation, and it does
+		// not rely on the issue.
+		if final && !p.FinalGates() {
+			return errPassNotFinal
+		}
+
+		// The person who got the pass knew the gates in error of the refused
+		// write. When the engine stops after that, any gate can be in error, so
+		// the write needs a new pass.
+		if unanswered && !p.UnansweredGates() {
+			return errPassNotUnanswered
 		}
 
 		return nil
@@ -1245,6 +1430,31 @@ func passCheck(id string, key BreakGlassKey, ns namespace.Name, at time.Time) fu
 // with a message, and replaces it with a refusal of the kind ErrUnavailable
 // for any other error of the pass.
 func (r *gateRun) refuseBreakGlass(err error) {
+	r.refusal.Err = fmt.Errorf("%w: %w", r.refusal.Err, ErrPassRefused)
+
+	if errors.Is(err, identity.ErrDenied) {
+		r.refusal.Messages = append(r.refusal.Messages,
+			"The caller does not hold the action of a break-glass now, so the pass is not used.")
+
+		return
+	}
+
+	if errors.Is(err, errPassNotFinal) {
+		r.refusal.Messages = append(r.refusal.Messages,
+			"The break-glass pass does not pass a final gate of the installation. "+
+				"A pass for it needs "+string(identity.ActionInstallationBreakGateError)+".")
+
+		return
+	}
+
+	if errors.Is(err, errPassNotUnanswered) {
+		r.refusal.Messages = append(r.refusal.Messages,
+			"The policy engine stopped after the issue of the break-glass pass. "+
+				"Ask for a new pass with the decision record of this refusal.")
+
+		return
+	}
+
 	if errors.Is(err, ErrNotFound) {
 		r.refusal.Messages = append(r.refusal.Messages, "No valid break-glass pass: it is missing, used or expired.")
 
@@ -1252,7 +1462,7 @@ func (r *gateRun) refuseBreakGlass(err error) {
 	}
 
 	r.refusal = &RefusalError{
-		Err: fmt.Errorf("%w: break-glass pass: %w", ErrUnavailable, err), Record: "",
+		Err: fmt.Errorf("%w: %w: %w", ErrUnavailable, ErrPassRefused, err), Record: "",
 		Messages: []string{"The break-glass pass could not be checked, so the write is refused."},
 		Job:      nil,
 	}
@@ -1270,8 +1480,9 @@ func passedRecord(rec Record, id string) Record {
 		u := rec.Units[i]
 		u.Gates = slices.Clone(u.Gates)
 		for j := range u.Gates {
-			if u.Gates[j].Error && !u.Gates[j].Skipped {
-				u.Gates[j].BrokenBy = id
+			// A gate in evaluate mode stopped nothing, so the pass broke nothing.
+			if g := &u.Gates[j]; g.Error && !g.Skipped && g.Mode == ModeEnforce {
+				g.BrokenBy = id
 			}
 		}
 
@@ -1281,6 +1492,11 @@ func passedRecord(rec Record, id string) Record {
 	out.BreakGlass = id
 	out.Result = ResultWarn
 	out.Warnings = append(slices.Clone(rec.Warnings), "a break-glass pass let the write through a gate in error")
+
+	if gates := rec.UnansweredGates(); len(gates) > 0 {
+		out.Warnings = append(out.Warnings, "the engine did not answer, so nobody evaluated these gates: "+
+			strings.ReplaceAll(gateList(gates), "\n", ", "))
+	}
 
 	return out
 }

@@ -46,7 +46,7 @@ func TestReachConfinesNamespacePrincipalRows(t *testing.T) {
 	f.grant(t, team, access.RoleViewer, identity.NamespaceObject("beta"))
 
 	cfg := f.reach()
-	cfg.Callers = groupCallers{Callers: f.store, subject: "ci-acme", group: team.ID}
+	cfg.Callers = groupCallers{Callers: f.store, subject: ciAcmeSubject, group: team.ID}
 
 	reach, err := access.ReachOf(t.Context(), cfg, "prn-ci-acme")
 	if err != nil {

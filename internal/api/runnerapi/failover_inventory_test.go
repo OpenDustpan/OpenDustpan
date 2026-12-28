@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,14 +59,16 @@ func TestRunnerFailoverInventory(t *testing.T) {
 func runnerFailoverInventory(t *testing.T, b backend) {
 	t.Helper()
 	log := newTestAudit()
-	clock := newFakeClock()
+	// The store compares the time of each proof with its own clock, so the clock
+	// of the test starts at the time of the machine.
+	clock := &fakeClock{mu: sync.Mutex{}, at: fresh(t).at.UTC().Truncate(time.Millisecond)}
 	e := newEnvServing(t, b.open, func(s stores, o *serveOptions) {
 		o.now = clock.Now
 		o.claimer = job.NewClaimer(
 			s.jobs,
 			s.operations,
 			s.namespaces,
-			jobtest.NoGates{},
+			jobtest.NoGates{}, job.WithRevisionCheck(testRevisions{}),
 			job.WithClaimerClock(clock.Now),
 		)
 		o.jobs = s.jobs
@@ -122,7 +125,7 @@ func runnerFailoverInventory(t *testing.T, b backend) {
 	}
 	check(since)
 
-	finish := protocol.Finish{Succeeded: true, Message: ""}
+	finish := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false}
 	stale.expect(
 		t,
 		"stale finish",
@@ -139,6 +142,11 @@ func runnerFailoverInventory(t *testing.T, b backend) {
 	unchangedPlan(t, two, &taken, live)
 	check(since)
 
+	// The step records of the replaced claim do not count, and there are none.
+	current.expect(t, "finish with no step", current.post(protocol.PathSessionFinish, finish), http.StatusBadRequest,
+		protocol.ErrorInvalid)
+	unchangedPlan(t, two, &taken, live)
+	endPlanStep(t, two, live.Claim)
 	current.expect(t, "finish", current.post(protocol.PathSessionFinish, finish), http.StatusNoContent, "")
 	requireFinishedPlan(t, two)
 	check()

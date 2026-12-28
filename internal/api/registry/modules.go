@@ -85,7 +85,8 @@ func (h *Handler) publishModule(w http.ResponseWriter, r *http.Request, p identi
 	}
 
 	rel, err := h.service.PublishModule(ctx, callerOf(r, p), service.ModulePublishRequest{
-		Namespace: obj.Namespace(), Name: r.PathValue("name"), System: r.PathValue("system"),
+		NamespaceID: publishID(r),
+		Namespace:   obj.Namespace(), Name: r.PathValue("name"), System: r.PathValue("system"),
 		Version: r.PathValue("version"), Upload: body.Upload,
 	})
 	if err != nil {
@@ -265,7 +266,14 @@ func (h *Handler) getModuleRelease(
 	ctx := r.Context()
 
 	rel, err := h.service.ModuleRelease(
-		ctx, obj.Namespace(), r.PathValue("name"), r.PathValue("system"), r.PathValue("version"),
+		ctx,
+		registry.Address{
+			Namespace: obj.Namespace(),
+			Kind:      registry.KindModule,
+			Name:      r.PathValue("name"),
+			System:    r.PathValue("system"),
+		},
+		r.PathValue("version"), "",
 	)
 	if err != nil {
 		h.writeError(ctx, w, err)

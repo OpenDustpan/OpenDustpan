@@ -46,16 +46,18 @@ type lockInfo struct {
 func (h *Handler) lockRoutes() []Route {
 	return []Route{
 		{
-			Method:  "LOCK",
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitWrite},
-			Serve:   h.lockWorkspace,
+			Method:    "LOCK",
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitWrite},
+			LastWrite: false,
+			Serve:     h.lockWorkspace,
 		},
 		{
-			Method:  "UNLOCK",
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitWrite},
-			Serve:   h.unlockWorkspace,
+			Method:    "UNLOCK",
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitWrite},
+			LastWrite: true,
+			Serve:     h.unlockWorkspace,
 		},
 	}
 }
@@ -150,7 +152,7 @@ func (h *Handler) lockWorkspace(w http.ResponseWriter, r *http.Request, c call) 
 	}
 
 	req := workspace.LockRequest{
-		Holder: c.principal.Subject, Reason: info.Info, LockID: info.ID, JobID: c.principal.JobTokenID(),
+		Holder: c.principal.Subject, Reason: info.Info, LockID: info.ID, JobID: c.principal.JobMark(),
 	}
 
 	ws, err := h.workspaceOf(ctx, c, func(ctx context.Context) error {
@@ -364,7 +366,17 @@ func (h *Handler) createWorkspace(
 		return workspace.Workspace{}, err
 	}
 
-	return h.ws.Create(workspace.WithJob(ctx, c.principal.JobTokenID()), c.ref, placement)
+	return h.createPlaced(ctx, &c, placement)
+}
+
+// createPlaced makes the workspace of c.
+//
+// Defense in depth: the guard and the placer refuse each create by a job. The service
+// gets each mark of a job token too, and does not rely on them.
+func (h *Handler) createPlaced(
+	ctx context.Context, c *call, placement workspace.Placement,
+) (workspace.Workspace, error) {
+	return h.ws.Create(workspace.WithJob(ctx, c.principal.JobMark()), c.ref, placement)
 }
 
 // unlockWorkspace serves UNLOCK. The lock ID of the body must be the current

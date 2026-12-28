@@ -36,7 +36,9 @@ const (
 	// resourceFieldNames name the identity fields of a streamed resource
 	// that the instance address is built from. They repeat the wire names,
 	// so the lookup and the read agree.
-	modeFieldName   = "mode"
+	modeFieldName = "mode"
+	// modeData is the mode of a data source.
+	modeData        = "data"
 	typeFieldName   = "type"
 	nameFieldName   = "name"
 	moduleFieldName = "module"

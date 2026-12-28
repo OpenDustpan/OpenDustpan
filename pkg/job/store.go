@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -47,7 +48,7 @@ type Change struct {
 	MergedAt time.Time
 	// Approval is set when the change records an approval.
 	Approval *Approval
-	// End is set on EventRelease, EventPhaseFailed, EventPhaseDone,
+	// End is set on EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone,
 	// EventLastPhaseDone and EventDelivered of a claimed phase: the store
 	// ends the durable operation of the claim in the transaction of the
 	// change, and so the end and the event commit together or not at all.
@@ -66,7 +67,8 @@ const (
 	// it ends the operation canceled, as EndRelease does. So for the last
 	// phase of a job during a cancel, the event (EventLastPhaseDone) ends the
 	// job succeeded, because the change happened, and the durable record of
-	// the operation says canceled.
+	// the operation says canceled. With no change the event is EventPhaseDone, and
+	// the job ends canceled too.
 	EndComplete EndKind = "complete"
 	// EndFail ends the attempt with OperationEnd.Failure, as
 	// durable.Store.Fail does.
@@ -86,14 +88,27 @@ type OperationEnd struct {
 	Kind  EndKind
 	// Failure is the failure of EndFail, and empty for the other kinds.
 	Failure durable.Failure
-	// Refusal adds 1 to Phase.Refusals of the current phase in the
-	// transaction of the end. Only EventRelease and EventPhaseFailed accept
+	// Refusal is the reason of a claim that the runner refused, or empty. The
+	// store appends a Refusal with it to Phase.Refusals of the current phase in
+	// the transaction of the end. Only EventRelease and EventPhaseFailed accept
 	// it.
-	Refusal bool
+	Refusal ReleaseReason
+	// Delay is the time of EndRelease before the next claim, on the clock of
+	// the store. A delay above zero adds 1 to Phase.Waits. It is zero for the
+	// other kinds, and at most MaxPostpone.
+	Delay time.Duration
+	// Avoid keeps the released operation from some runners for a time. It
+	// replaces an earlier one, and an empty one ends it. Nil is for an end
+	// after which no runner claims the operation again, and for a release that is no
+	// refusal, which keeps an earlier one. Only EndRelease with a
+	// Refusal accepts it.
+	Avoid *durable.Avoidance
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or
-// no token, or a kind that is unknown.
+// no token, or a kind that is unknown, for a delay that its kind cannot have, for a
+// Refusal that does not count as a refusal, and for an Avoid on another end than a
+// refused release.
 func (e *OperationEnd) Validate() error {
 	switch {
 	case e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0:
@@ -101,9 +116,63 @@ func (e *OperationEnd) Validate() error {
 			ErrInvalid)
 	case e.Kind != EndComplete && e.Kind != EndFail && e.Kind != EndRelease:
 		return fmt.Errorf("%w: unknown end %q of operation %s", ErrInvalid, e.Kind, e.Claim.Operation)
+	case e.Refusal != "" && !e.Refusal.Counts():
+		return fmt.Errorf("%w: the reason %q is no refusal", ErrInvalid, string(e.Refusal))
+	case e.Delay != 0:
+		return e.validateDelay()
+	case e.Avoid != nil:
+		return e.validateAvoid()
 	default:
 		return nil
 	}
+}
+
+// Refuse returns refusals with the refusal of e at the end, at the time now of the
+// store. The Avoid of e replaces the one of an earlier refusal, and an end that fails
+// the phase leaves nothing to claim. So the time of each earlier refusal ends at now at
+// the latest.
+func (e *OperationEnd) Refuse(refusals []Refusal, now time.Time) []Refusal {
+	out := slices.Clone(refusals)
+	last := Refusal{Runner: e.Claim.Owner, Reason: e.Refusal, At: now, OthersFirstUntil: time.Time{}}
+
+	for i := range out {
+		if out[i].OthersFirstUntil.After(now) {
+			out[i].OthersFirstUntil = now
+		}
+	}
+
+	if e.Avoid != nil && e.Avoid.For > 0 {
+		last.OthersFirstUntil = now.Add(e.Avoid.For)
+	}
+
+	return append(out, last)
+}
+
+// validateDelay returns ErrInvalid for a delay that is out of its bounds, or that the end
+// cannot have. The store applies one rule to the operation: of a delay and an Avoid, one
+// would get lost.
+func (e *OperationEnd) validateDelay() error {
+	if e.Delay < 0 || e.Delay > MaxPostpone || e.Kind != EndRelease || e.Refusal != "" || e.Avoid != nil {
+		return fmt.Errorf("%w: the end %q of operation %s cannot have a delay of %s", ErrInvalid, e.Kind,
+			e.Claim.Operation, e.Delay)
+	}
+
+	return nil
+}
+
+// validateAvoid returns ErrInvalid for an Avoid that is not valid, or that is on
+// another end than a refused release.
+func (e *OperationEnd) validateAvoid() error {
+	if e.Kind != EndRelease || e.Refusal == "" {
+		return fmt.Errorf("%w: only a refused release can leave operation %s to another runner", ErrInvalid,
+			e.Claim.Operation)
+	}
+
+	if err := e.Avoid.Validate(); err != nil {
+		return fmt.Errorf("%w: the runners that operation %s avoids: %w", ErrInvalid, e.Claim.Operation, err)
+	}
+
+	return nil
 }
 
 // ValidateClaim returns ErrInvalid for a change that carries a claim on
@@ -126,7 +195,7 @@ func (c *Change) ValidateClaim() error {
 // give back a claimed phase.
 func AllowsEnd(ev Event) bool {
 	switch ev { //nolint:exhaustive // Every other event ends no claim.
-	case EventRelease, EventPhaseFailed, EventPhaseDone, EventLastPhaseDone, EventDelivered:
+	case EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone, EventLastPhaseDone, EventDelivered:
 		return true
 	default:
 		return false
@@ -219,12 +288,13 @@ type defaultStore interface {
 	// It returns ErrConflict for a stale job, ErrNotFound outside the fence
 	// and ErrInvalid for an incompatible gate or no increase.
 	RequireDefaults(ctx context.Context, expected *Job, defaults []Gate, fence namespace.Fence, e audit.Entry) error
-	// HoldDefaults keeps the queued job at WaitApprovalDefaults and appends
-	// e, the denied entry of the recheck, in one transaction. It changes no
-	// gate and no approval. It returns ErrConflict for a stale job or a job
-	// that is not queued, ErrNotFound outside the fence, and ErrInvalid for
-	// an entry that is not a denied entry of the job.
-	HoldDefaults(ctx context.Context, expected *Job, fence namespace.Fence, e audit.Entry) error
+	// Hold keeps the queued job at the wait h and appends e, the denied entry of
+	// the refused dispatch, in one transaction. It changes no gate and no
+	// approval. It returns ErrConflict for a stale job or a job that is not
+	// queued, ErrNotFound outside the fence, and ErrInvalid for a wait that is
+	// not valid (WaitHold.Validate) or an entry that is not a denied entry of
+	// the job.
+	Hold(ctx context.Context, expected *Job, h WaitHold, fence namespace.Fence, e audit.Entry) error
 }
 
 // Store is the persistence port for jobs. Each SQL store adapter implements
@@ -248,28 +318,32 @@ type defaultStore interface {
 // and changes nothing on an error: its audit entries roll back with it.
 type Store interface {
 	ResultStore
+	Lookup
 
 	// Create persists j as queued with its wait reason j.Wait, with e, and
 	// returns it. When dispatch is not nil, the job starts dispatched and
 	// the store starts the durable operation in the same transaction, with
 	// the checks of a dispatch in Apply: ErrLocked, ErrUnitGone, ErrUnitBusy
-	// and ErrFrozen. Such an error stores nothing. Service.Start then calls
+	// and ErrFrozen, and ErrTransition for a gate that is not open. Such an error
+	// stores nothing. Service.Start then calls
 	// Create again with no dispatch and j.Wait set to WaitLocked for
 	// ErrLocked or WaitUnitBusy for ErrUnitBusy, and the reconcile schedule
 	// dispatches the job when the unit is free. A create with no dispatch
 	// stores the job whatever manual lock covers the unit: the lock stops
 	// the dispatch, not the queue. A second create with the
 	// key of j returns the first job and created false, when the spec is
-	// equal. A key names its job for 24 hours from the creation of that job:
+	// equal, or for a job with edits when SameEditStart is true. A key names its job for 24 hours from the creation of
+	// that job:
 	// a later create with the same key stores a new job. It returns
 	// ErrKeyConflict when the key names a live job with another spec, and
-	// ErrLimit when the unit has MaxOpenPerUnit jobs that
-	// are not terminal, or the namespace MaxOpenPerNamespace.
+	// a *LimitError, which wraps ErrLimit, when the unit has MaxOpenPerUnit
+	// jobs that are not terminal, or the namespace MaxOpenPerNamespace. When
+	// both are full, it names the unit. It returns
+	// ErrInvalid with ErrUnitOutsideFence when the unit ID names no live unit
+	// of the namespace of fence. When the store cannot read the unit, the error
+	// also matches ErrCheckUnavailable and holds no text of the driver.
 	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
 		e []audit.Entry) (stored Job, created bool, err error)
-	// Get returns the job id, or ErrNotFound. It returns an error that wraps
-	// ErrDamaged for a row whose body does not decode.
-	Get(ctx context.Context, id ID) (Job, error)
 	// List returns the jobs that f selects, newest first, in a Page. A row
 	// that does not decode is in Page.Damaged, with its job ID, its unit ID
 	// and the kind of the damage, and is not in Page.Jobs: one damaged row
@@ -277,8 +351,9 @@ type Store interface {
 	// batch reader skips a damaged row: the server never dispatches, expires
 	// or closes it.
 	List(ctx context.Context, f Filter) (Page, error)
-	// CancelDamaged sets the state of the job id to canceled, with e, and
-	// reads no body: a row that a reader cannot decode can still be
+	// CancelDamaged ends the job id as failed, with e, and
+	// reads no body. The state is not canceled, because that state says that
+	// nothing changed: a row that a reader cannot decode can still be
 	// canceled by its ID, and a damaged row is not dispatched, expired or
 	// closed by any reader. It returns ErrNotFound for an unknown job and
 	// for a job of another namespace, ErrInvalid for a row that is not
@@ -323,8 +398,12 @@ type Store interface {
 	//     the database finds no conflict. An adapter needs a test that
 	//     dispatches and locks in parallel. The job
 	//     stays queued and keeps its queue timeout: EventExpire still
-	//     ends it. No other event is refused for a lock, so a phase that
+	//     ends it. Only a dispatch and a claim are refused for a lock, so a phase that
 	//     runs when the lock arrives claims, writes and ends as before.
+	//   - EventApproved and EventDispatch of a phase with gates: ErrTransition
+	//     when the stored approvals, with the one of c, do not open every
+	//     gate. The store reads the setting freshAuthEnabled in the same
+	//     transaction. It applies no approver policy: the caller does.
 	//   - EventDispatch of a phase that changes resources: ErrUnitBusy when
 	//     another job holds the unit, and ErrFrozen when a freeze of the
 	//     namespace is active and the job has no break-glass.
@@ -335,14 +414,37 @@ type Store interface {
 	//     ErrPlanStale too. ErrPlanStale leaves the job queued, and the
 	//     caller applies EventReplan.
 	//   - EventClaim of a plan phase: it sets Phase.StateVersion to the
-	//     current state version of the unit, at each claim.
+	//     current state version of the unit, at each claim. It also clears
+	//     the plan of an earlier claim of the phase, which a takeover or a
+	//     release left. That plan stays as after EventReplan.
+	//   - EventClaim of a phase that changes resources: ErrLocked, ErrUnitGone
+	//     and ErrFrozen, with the rules of its EventDispatch. A freeze or a
+	//     lock can start between the dispatch and the claim. The caller then
+	//     applies EventHold, or EventPhaseFailed after ErrUnitGone. The claim
+	//     of a plan phase meets none of them, and so does the claim of a
+	//     deliver phase that began its commit.
+	//   - EventClaim of an apply phase of an OpenTofu workspace: the store claims
+	//     the whole workspace for the job in the same transaction, for the plan
+	//     of the plan phase before it and the state version that the plan read.
+	//     It is a UnitHeldError while another holder has a live claim or the lock
+	//     of the workspace, and ErrPlanStale, as in EventDispatch, for another
+	//     current state version. The caller applies EventBlocked after the first
+	//     and EventHold after the second. A takeover keeps the claim.
+	//   - EventHold of a phase that changes resources, with c.End of the kind
+	//     EndComplete: it counts the claim, keeps its token in
+	//     Phase.HeldToken and clears the operation of the phase, so that the
+	//     phase dispatches again. The approvals stay. It is ErrInvalid for
+	//     another phase, with no end, and when a claim of the phase began a
+	//     change.
 	//   - EventReplan: Current moves back to the plan phase before it, and
-	//     the plan of that phase and the approvals of the next phase are
-	//     cleared. The old plan stays as a history item until its
+	//     the plan and the refusals of that phase and the approvals of the
+	//     next phase are cleared. The old plan stays as a history item until its
 	//     retention ends. The next EventDispatch of the plan phase starts
 	//     its ended operation again, and the claim token goes on, so no
 	//     claim of the run before is live and no step record is replaced.
-	//     The dispatch of another phase that had a claim is ErrInvalid.
+	//     The dispatch of another phase that had a claim is ErrInvalid,
+	//     unless EventHold stopped its last claim. Its operation then runs
+	//     again only when no later claim took it.
 	//   - c.End: it ends the durable operation of c.End.Claim in the same
 	//     transaction, with the rules of durable.Store.Complete, Fail or
 	//     Release, and checks the token of the claim and its expiry on the
@@ -460,9 +562,8 @@ type StartRequest struct {
 	BreakGlass *BreakGlass
 	// Trigger names the run trigger that starts the job. Only a feature of the
 	// server sets it: the REST API of jobs never does. The job keeps it.
-	// Source tells how the trigger started the job: a manual fire keeps the
-	// source of the caller, and any other start by a trigger is the start of
-	// the namespace service principal.
+	// The generic start methods accept only a manual fire. The reference
+	// alone cannot authorize an automatic start or select its service.
 	Trigger *TriggerRef
 	// Channel is where the request came from, for the audit entry.
 	Channel audit.Channel
@@ -589,9 +690,10 @@ type RedactRequest struct {
 type ResultStore interface {
 	// SetVerification records the result of the verify operation of the
 	// closed job id, with e. It returns ErrNotFound for an unknown job,
-	// ErrInvalid for a job with no closing state version or for v pending,
-	// and changes nothing when the job has v already.
-	SetVerification(ctx context.Context, id ID, v Verification, fence namespace.Fence, e []audit.Entry) error
+	// ErrInvalid for a job with no closing state version or for a result that
+	// VerificationResult.Validate refuses, and ErrConflict for a job with a different
+	// result. It changes nothing when the job has r already.
+	SetVerification(ctx context.Context, id ID, r VerificationResult, fence namespace.Fence, e []audit.Entry) error
 	// SetCleanup records c as the result of the abandon operation of the job
 	// id, with e and the time of the store. It returns ErrNotFound for an
 	// unknown job, and ErrInvalid for a cleanup that fails Validate, for a job
@@ -599,4 +701,15 @@ type ResultStore interface {
 	// changes nothing, and stores no entry, when the job has this result
 	// already.
 	SetCleanup(ctx context.Context, id ID, c Cleanup, fence namespace.Fence, e []audit.Entry) error
+}
+
+// Lookup reads one job.
+type Lookup interface {
+	// Get returns the job id, or ErrNotFound. It returns an error that wraps
+	// ErrDamaged for a row whose body does not decode.
+	Get(ctx context.Context, id ID) (Job, error)
+	// JobOfKey returns the job of the namespace ns that the stored key names
+	// (Job.IdempotencyKey), and false when the key is empty, names no job, or
+	// names a job that is older than the retention of keys. It changes nothing.
+	JobOfKey(ctx context.Context, ns namespace.Name, key string) (Job, bool, error)
 }

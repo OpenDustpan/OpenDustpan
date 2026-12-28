@@ -58,9 +58,14 @@ A manual lock stops the jobs of the stacks and workspaces that it covers:
 - A queued phase of a covered unit does not dispatch. A job that waits for the
   next phase, for example the apply phase after an approved plan, stays queued
   with the reason `locked`.
+- A dispatched phase that changes a unit, and that no runner took before the lock,
+  goes back to `queued` with the reason `locked`. The audit log records the
+  refused claim. The same applies when the runner of a phase stops before the first
+  step that changes the unit, and another runner takes the phase. A dispatched plan
+  phase still runs.
 - A queued job keeps its queue timeout. It expires after the same time as a job
-  that waits for another reason. A job that waits behind a lock does not wait for
-  ever.
+  that waits for another reason. The time starts when the job enters `queued`. A
+  job that waits behind a lock does not wait for ever.
 - A phase that already runs, runs to its end. The lock request of OpenTofu and
   the start of a Pulumi update that this phase makes with its job token pass the
   lock, when the phase started before the lock. A job whose phase started after
@@ -174,7 +179,7 @@ refuses such a body with 400 and does not change the text.
 For a stack or workspace, `PUT /api/inventory/unit-lock?unit=<unit reference>`:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
   -d '{"reason": "change window closed"}' \
   "https://dustpan.example/api/inventory/unit-lock?unit=pulumi:acme/web/prod"
 ```
@@ -182,7 +187,7 @@ curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
 For a collection, `PUT /api/dustpan/v1/namespaces/<namespace>/collections/<collection>/lock`:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
   -d '{"reason": "change window closed"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/collections/payments/lock"
 ```
@@ -190,7 +195,7 @@ curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
 For a whole namespace, `PUT /api/dustpan/v1/namespaces/<namespace>/lock`:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
   -d '{"reason": "release freeze"}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/lock"
 ```
@@ -233,7 +238,7 @@ references. Read the IDs from the field `unitID` of
 Lock the stacks and workspaces, with one reason for all of them:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"reason":"change window closed","units":[{"id":"stk-1"},{"id":"wsp-2"},{"id":"stk-3"}]}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/unit-locks/bulk-lock"
 ```
@@ -241,7 +246,7 @@ curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
 Remove your own locks from them:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"units":[{"id":"stk-1"},{"id":"wsp-2"},{"id":"stk-3"}]}' \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/unit-locks/bulk-unlock"
 ```
@@ -360,13 +365,13 @@ A person with `unit:manage` on the stack, workspace, collection or namespace rem
 lock of another person with a force-unlock. The answer is 204:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   "https://dustpan.example/api/inventory/unit-lock/force-unlock?unit=pulumi:acme/web/prod"
 
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/collections/payments/lock/force-unlock"
 
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/lock/force-unlock"
 ```
 
@@ -383,6 +388,12 @@ during the write, the audit log can thus hold that entry and the denied entry
 for one write. The denied entry says that the server did not keep the state.
 Repeated refusals of one person in one namespace within one minute give one
 denied entry, which names the first workspace.
+
+When a lock arrives after OpenTofu got its upload URL, the upload gets 409 with
+the code `state-version.upload-locked`. The answer does not name the holder or
+the reason, because the URL gives no permission to read the lock. A person with
+`unit:read` sees the lock in the field `manualLock` of the inventory list. The
+server log names the version and the holder.
 
 Each lock and each removal writes an audit entry in the same transaction as the
 change. The entry names the person, the action, the object and the reason. A

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/holdername"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -423,8 +424,8 @@ func (h *Handler) readStateVersion(
 // content. The CLI sends its token, so this is a normal authorized route,
 // not a capability. It writes one audit entry before it sends a byte, of the
 // kind reveal for a person and tool-operation for any other caller. A failed
-// append answers 500 with no content, so a download without its entry never
-// reaches the CLI.
+// append answers no content, so a download without its entry never reaches the
+// CLI. The status is 503 when the store did not answer, else 500.
 func (h *Handler) downloadState(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -452,7 +453,7 @@ func (h *Handler) downloadState(
 
 	if err := h.appendDownloadAudit(r, p, obj, sv.ID.String()); err != nil {
 		h.failAudit(ctx)
-		h.writeInternal(ctx, w)
+		h.writeError(ctx, w, problem.AuditLost(err))
 
 		return
 	}
@@ -482,6 +483,10 @@ func (h *Handler) restoreStateVersion(
 	ctx := r.Context()
 	from := workspace.StateVersionID(r.PathValue("state_version_id"))
 
+	if h.refuseJobRestore(w, r, p, obj) {
+		return
+	}
+
 	src, err := h.workspaces.ReadState(ctx, from)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -508,14 +513,9 @@ func (h *Handler) restoreStateVersion(
 	if err != nil {
 		h.recordChangedRestore(r, p, obj, want.Current, err)
 		h.recordLockBindingRefusal(r, p, obj, err)
+		h.recordClaimRefusal(r, p, obj, err)
 
-		if errors.Is(err, workspace.ErrLockedByOther) {
-			h.writeHeldRestore(ctx, w, src.Workspace, err)
-
-			return
-		}
-
-		h.writeError(ctx, w, err)
+		h.writeRestoreError(ctx, w, src.Workspace, err)
 
 		return
 	}
@@ -540,6 +540,38 @@ func (h *Handler) restoreStateVersion(
 		Data: doc,
 		Meta: restoreMeta{Message: restoreMessage},
 	})
+}
+
+// writeRestoreError answers the error of a restore of the workspace id. A lock of
+// another caller answers 409, with the holder as the caller of ctx may see it.
+func (h *Handler) writeRestoreError(ctx context.Context, w http.ResponseWriter, id workspace.ID, err error) {
+	if errors.Is(err, workspace.ErrLockedByOther) {
+		h.writeHeldRestore(ctx, w, id, err)
+
+		return
+	}
+
+	h.writeError(ctx, w, err)
+}
+
+// refuseJobRestore answers 403 and writes the denied entry when p has any mark of a
+// job token. It reports whether it answered. A job writes the state that its own run
+// made, so no job makes an older version current, in any phase.
+//
+// Defense in depth: the workspace service refuses a job too. This check does not
+// rely on it, or on the rule of job tokens.
+func (h *Handler) refuseJobRestore(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	if !p.ClaimsJob() {
+		return false
+	}
+
+	err := fmt.Errorf("%w: a job restores no older state version", workspace.ErrJobWrite)
+	h.recordLockBindingRefusal(r, p, obj, err)
+	h.writeError(r.Context(), w, err)
+
+	return true
 }
 
 // refuseRestoreLockOfOtherToken reads the workspace id and answers as
@@ -578,14 +610,48 @@ func (h *Handler) readCurrentOutputs(
 	// unit:read-secrets. The check runs after the load of the state version
 	// and its outputs, so a sharing rule removed during the load refuses the
 	// read before any value leaves the server. Keep this order.
-	read := outputRead{obj: obj, workspace: sv.Workspace, version: sv.ID, secrets: false}
-	if err := h.authorizeOutputRead(ctx, r, p, read); err != nil {
+	outputs, loadErr := stateOutputs(sv)
+
+	read := outputRead{
+		obj:       obj,
+		workspace: sv.Workspace,
+		version:   sv.ID,
+		loaded:    outputNames(outputs),
+		secrets:   false,
+		single:    false,
+		otherUnit: false,
+	}
+
+	decision, err := h.authorizeOutputRead(ctx, r, p, read)
+	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	h.writeStateOutputs(ctx, w, sv)
+	// The error of the load comes after the check, so a caller who may not read
+	// the outputs learns nothing about them.
+	if loadErr != nil {
+		h.writeError(ctx, w, loadErr)
+
+		return
+	}
+
+	// An output that no rule shares with the job is not in the answer, not even
+	// its name.
+	outputs = slices.DeleteFunc(outputs, func(o stateVersionOutputResource) bool {
+		return !decision.Shares(o.Attributes.Name)
+	})
+
+	// A rule shares the name and the mark of a secret output. The type of an
+	// object names its keys, so the job does not get the type.
+	for i := range outputs {
+		if decision.Limited() && outputs[i].Attributes.Sensitive {
+			outputs[i].Attributes.Type, outputs[i].Attributes.DetailedType = "", nil
+		}
+	}
+
+	h.writeStateOutputs(ctx, w, outputs)
 }
 
 // readStateOutput serves GET /api/v2/state-version-outputs/{output_id}. An
@@ -594,8 +660,8 @@ func (h *Handler) readCurrentOutputs(
 // unit:read-secrets for a sensitive output. The read of an older state version
 // needs unit:read, and unit:read-secrets for a sensitive output. A sensitive output writes one audit entry of
 // the kind tool-operation with the value path of the output before it
-// answers: a failed append answers 500 with no value (ADR 41 decision 5). A
-// non-sensitive output writes no entry.
+// answers: a failed append answers no value, with 503 when the store did not
+// answer, else 500. A non-sensitive output writes no entry.
 func (h *Handler) readStateOutput(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -631,38 +697,61 @@ func (h *Handler) readStateOutput(
 		return
 	}
 
-	for _, output := range outputs {
-		if output.Attributes.Name != name {
-			continue
-		}
-
-		// The check runs after the load of the state version, so a sharing
-		// rule removed during the load refuses the read before any value
-		// leaves the server. Keep this order.
-		read := outputRead{obj: obj, workspace: sv.Workspace, version: sv.ID, secrets: output.Attributes.Sensitive}
-		if err := h.authorizeOutputRead(ctx, r, p, read); err != nil {
-			h.writeError(ctx, w, err)
-
-			return
-		}
-
-		if output.Attributes.Sensitive {
-			if err := h.appendToolOperationAudit(r, p, obj, sv.ID.String(), "/outputs/"+name); err != nil {
-				h.failAudit(ctx)
-				h.writeInternal(ctx, w)
-
-				return
-			}
-
-			w.Header().Set("Cache-Control", noStoreValue)
-		}
-
-		h.writeJSON(ctx, w, http.StatusOK, stateVersionOutputDocument{Data: output})
+	i := slices.IndexFunc(outputs, func(o stateVersionOutputResource) bool { return o.Attributes.Name == name })
+	if i < 0 {
+		h.missingOutput(w, r, p, obj, sv)
 
 		return
 	}
 
-	h.missingOutput(w, r, p, obj, sv)
+	h.writeStateOutput(w, r, p, &foundOutput{obj: obj, version: sv, output: outputs[i]})
+}
+
+// foundOutput is an output that the state version holds.
+type foundOutput struct {
+	obj     identity.Object
+	version workspace.StateVersion
+	output  stateVersionOutputResource
+}
+
+// writeStateOutput checks the read of one output and answers it. The check runs
+// after the load of the state version, so a sharing rule removed during the load
+// refuses the read before any value leaves the server. Keep this order.
+func (h *Handler) writeStateOutput(w http.ResponseWriter, r *http.Request, p identity.Principal, f *foundOutput) {
+	ctx, attributes := r.Context(), &f.output.Attributes
+
+	decision, err := h.authorizeOutputRead(ctx, r, p, outputRead{
+		obj: f.obj, workspace: f.version.Workspace, version: f.version.ID,
+		loaded:  outputNames([]stateVersionOutputResource{f.output}),
+		secrets: attributes.Sensitive, single: true, otherUnit: false,
+	})
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// A job gets one answer for an output that no rule shares and for an output
+	// that does not exist.
+	if !decision.Shares(attributes.Name) {
+		h.writeUnknownOutput(w, r)
+
+		return
+	}
+
+	if attributes.Sensitive {
+		err = h.appendToolOperationAudit(r, p, f.obj, f.version.ID.String(), "/outputs/"+attributes.Name)
+		if err != nil {
+			h.failAudit(ctx)
+			h.writeError(ctx, w, problem.AuditLost(err))
+
+			return
+		}
+
+		w.Header().Set("Cache-Control", noStoreValue)
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, stateVersionOutputDocument{Data: f.output})
 }
 
 func (h *Handler) missingOutput(
@@ -676,14 +765,27 @@ func (h *Handler) missingOutput(
 	// A missing name must not bypass the sharing rule or reveal which
 	// output names exist to a job without a rule.
 	if p.JobTokenID() != "" {
-		read := outputRead{obj: obj, workspace: sv.Workspace, version: sv.ID, secrets: false}
-		if err := h.authorizeOutputRead(ctx, r, p, read); err != nil {
+		read := outputRead{
+			obj:       obj,
+			workspace: sv.Workspace,
+			version:   sv.ID,
+			loaded:    nil,
+			secrets:   false,
+			single:    true,
+			otherUnit: false,
+		}
+		if _, err := h.authorizeOutputRead(ctx, r, p, read); err != nil {
 			h.writeError(ctx, w, err)
 			return
 		}
 	}
 
-	h.writeError(ctx, w, fmt.Errorf("%w: %q", workspace.ErrStateVersionNotFound, r.PathValue("output_id")))
+	h.writeUnknownOutput(w, r)
+}
+
+// writeUnknownOutput answers the 404 of an output that does not exist.
+func (h *Handler) writeUnknownOutput(w http.ResponseWriter, r *http.Request) {
+	h.writeError(r.Context(), w, fmt.Errorf("%w: %q", workspace.ErrStateVersionNotFound, r.PathValue("output_id")))
 }
 
 // writeStateVersion writes one state version document.
@@ -700,18 +802,13 @@ func (h *Handler) writeStateVersion(
 	h.writeJSON(ctx, w, http.StatusOK, stateVersionDocument{Data: doc})
 }
 
-// writeStateOutputs writes the outputs of sv as one page holding the whole
+// writeStateOutputs writes outputs as one page holding the whole
 // list, with the meta.pagination object the client reads. A sensitive output
 // reports null as its value in the list; the CLI reads the value from the
 // single output route.
-func (h *Handler) writeStateOutputs(ctx context.Context, w http.ResponseWriter, sv workspace.StateVersion) {
-	outputs, err := stateOutputs(sv)
-	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
+func (h *Handler) writeStateOutputs(
+	ctx context.Context, w http.ResponseWriter, outputs []stateVersionOutputResource,
+) {
 	for i := range outputs {
 		if outputs[i].Attributes.Sensitive {
 			outputs[i].Attributes.Value = nil
@@ -998,6 +1095,19 @@ func (h *Handler) guardRestore(
 	record, ok := h.admitStateWrite(w, r, p, obj, check)
 
 	return expect, record, ok
+}
+
+// recordClaimRefusal writes the denied unit:write entry of a restore that a live
+// claim of a runner job refuses. Each other error writes nothing here.
+func (h *Handler) recordClaimRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	if !errors.Is(err, workspace.ErrWholeUnitLocked) {
+		return
+	}
+
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "an apply holds the workspace",
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // recordChangedRestore writes the denied audit entry of a restore that found

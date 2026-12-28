@@ -3,6 +3,7 @@ package jobtest
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -11,10 +12,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// holdStore is the write of the approval default wait that the suite requires
+// holdStore is the write of a wait that the suite requires
 // from each adapter.
 type holdStore interface {
-	HoldDefaults(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error
+	Hold(ctx context.Context, expected *job.Job, h job.WaitHold, fence namespace.Fence, e audit.Entry) error
 }
 
 // holdCases returns the cases of the approval default wait.
@@ -62,14 +63,19 @@ func holdFixture(t *testing.T, h Harness) holdRig {
 	return holdRig{f: f, store: store, q: q, e: e}
 }
 
+// defaultsHold returns the wait of a job whose approval defaults cannot be read.
+func defaultsHold() job.WaitHold {
+	return job.WaitHold{Reason: job.WaitApprovalDefaults, For: ""}
+}
+
 func testHoldDefaults(t *testing.T, h Harness) {
 	t.Helper()
 
 	x := holdFixture(t, h)
 	f, store, q, e := x.f, x.store, x.q, x.e
 
-	if err := store.HoldDefaults(t.Context(), &q, f.fence, e); err != nil {
-		t.Fatalf("HoldDefaults = %v", err)
+	if err := store.Hold(t.Context(), &q, defaultsHold(), f.fence, e); err != nil {
+		t.Fatalf("Hold = %v", err)
 	}
 
 	got, err := h.Jobs.Get(t.Context(), q.ID)
@@ -83,7 +89,7 @@ func testHoldDefaults(t *testing.T, h Harness) {
 	checkHoldDenials(t, h, f, q.ID, 1)
 
 	// The same copy is stale now: the second hold changes nothing.
-	if err = store.HoldDefaults(t.Context(), &q, f.fence, e); !errors.Is(err, job.ErrConflict) {
+	if err = store.Hold(t.Context(), &q, defaultsHold(), f.fence, e); !errors.Is(err, job.ErrConflict) {
 		t.Fatalf("replay = %v, want ErrConflict", err)
 	}
 
@@ -114,7 +120,8 @@ func testHoldConflicts(t *testing.T, h Harness) {
 		y := e
 		y.JobID = string(x.ID)
 
-		if err := store.HoldDefaults(t.Context(), &x, f.fence, y); !errors.Is(err, tc.want) {
+		err := store.Hold(t.Context(), &x, defaultsHold(), f.fence, y)
+		if !errors.Is(err, tc.want) {
 			t.Fatalf("%s: got %v, want %v", tc.name, err, tc.want)
 		}
 	}
@@ -122,7 +129,8 @@ func testHoldConflicts(t *testing.T, h Harness) {
 	// A job that left the queue is not held.
 	moved := apply(t, h, f, change(&q, job.EventNeedApproval))
 
-	if err := store.HoldDefaults(t.Context(), &moved, f.fence, e); !errors.Is(err, job.ErrConflict) {
+	err := store.Hold(t.Context(), &moved, defaultsHold(), f.fence, e)
+	if !errors.Is(err, job.ErrConflict) {
 		t.Fatalf("awaiting approval: got %v, want ErrConflict", err)
 	}
 
@@ -155,12 +163,14 @@ func testHoldEntries(t *testing.T, h Harness) {
 		x := e
 		tc.edit(&x)
 
-		if err := store.HoldDefaults(t.Context(), &q, f.fence, x); !errors.Is(err, job.ErrInvalid) {
+		err := store.Hold(t.Context(), &q, defaultsHold(), f.fence, x)
+		if !errors.Is(err, job.ErrInvalid) {
 			t.Fatalf("entry %s: got %v, want ErrInvalid", tc.name, err)
 		}
 	}
 
-	if err := store.HoldDefaults(t.Context(), nil, f.fence, e); !errors.Is(err, job.ErrInvalid) {
+	err := store.Hold(t.Context(), nil, defaultsHold(), f.fence, e)
+	if !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("no job: got %v, want ErrInvalid", err)
 	}
 
@@ -169,7 +179,8 @@ func testHoldEntries(t *testing.T, h Harness) {
 	other := e
 	other.Namespace = f.fence.Namespace + "-other"
 
-	if err := store.HoldDefaults(t.Context(), &q, f.fence, other); !errors.Is(err, audit.ErrInvalidEntry) {
+	err = store.Hold(t.Context(), &q, defaultsHold(), f.fence, other)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("entry of another namespace: got %v, want ErrInvalidEntry", err)
 	}
 
@@ -187,7 +198,8 @@ func testHoldFence(t *testing.T, h Harness) {
 		t.Fatal(err)
 	}
 
-	if err := store.HoldDefaults(t.Context(), &q, f.fence, e); !errors.Is(err, namespace.ErrFenced) {
+	err := store.Hold(t.Context(), &q, defaultsHold(), f.fence, e)
+	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("stale fence: got %v, want ErrFenced", err)
 	}
 
@@ -206,8 +218,9 @@ func testHoldAuditFailure(t *testing.T, h Harness) {
 
 	h.FailAudit(t)
 
-	if err := store.HoldDefaults(t.Context(), &q, f.fence, e); err == nil {
-		t.Fatal("HoldDefaults with a failed audit = nil, want an error")
+	err := store.Hold(t.Context(), &q, defaultsHold(), f.fence, e)
+	if err == nil {
+		t.Fatal("Hold with a failed audit = nil, want an error")
 	}
 
 	checkHoldUnchanged(t, h, &q)
@@ -244,4 +257,34 @@ func checkHoldDenials(t *testing.T, h Harness, f fixture, id job.ID, want int) {
 	if n != want {
 		t.Fatalf("denied entries = %d, want %d", n, want)
 	}
+}
+
+// testHoldHostile checks that the store refuses a wait that is not one of the wait
+// reasons, and a holder that is text.
+func testHoldHostile(t *testing.T, h Harness) {
+	t.Helper()
+
+	const tooLong = 129
+
+	x := holdFixture(t, h)
+
+	for name, w := range map[string]job.WaitHold{
+		"no wait":                    {Reason: job.WaitNone, For: ""},
+		"unknown reason":             {Reason: "coffee", For: ""},
+		"a wait of a dispatched job": {Reason: job.WaitGitHostBudget, For: ""},
+		"a line break":               {Reason: job.WaitUnitBusy, For: "job-1\nlevel=error"},
+		"markup":                     {Reason: job.WaitUnitBusy, For: "<b>job-1</b>"},
+		"a long holder":              {Reason: job.WaitUnitBusy, For: strings.Repeat("a", tooLong)},
+	} {
+		if err := x.store.Hold(t.Context(), &x.q, w, x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
+			t.Fatalf("Hold with %s = %v, want ErrInvalid", name, err)
+		}
+	}
+
+	if got := jobOf(t, h, x.q.ID); got.Version != x.q.Version || got.Wait != x.q.Wait || got.WaitsFor != "" {
+		t.Fatalf("job after refused holds = version %d, waits at %q for %q; want it unchanged", got.Version, got.Wait,
+			got.WaitsFor)
+	}
+
+	checkHoldDenials(t, h, x.f, x.q.ID, 0)
 }

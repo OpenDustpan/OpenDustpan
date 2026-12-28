@@ -42,6 +42,9 @@ import (
 var (
 	// ErrNotFound reports a token that does not exist.
 	ErrNotFound = errors.New("access token not found")
+	// ErrOwnerDeleted reports a token whose principal was deleted. It wraps
+	// ErrNotFound, so a caller that does not know it refuses the token.
+	ErrOwnerDeleted = fmt.Errorf("%w: its principal was deleted", ErrNotFound)
 	// ErrAlreadyExists reports a token ID or a digest that exists.
 	ErrAlreadyExists = errors.New("access token already exists")
 	// ErrInvalid reports a token, a lifetime or a page that fails
@@ -56,6 +59,13 @@ var (
 	// ErrNoTokenForKind reports a principal of a kind that gets no access
 	// token: a workload proves its identity in another way (ADR 54).
 	ErrNoTokenForKind = errors.New("principal kind gets no access token")
+	// ErrBreakGlassToken reports a token that a break-glass account asks for.
+	// A token has neither the time limit nor the typed reason of its console
+	// session.
+	//
+	// Code rule: docs/reference/code-rules.md lists it.
+	ErrBreakGlassToken = errors.New("a break-glass account gets no access token: " +
+		"for a CLI, make a short-lived token of a service principal")
 	// ErrUnknownKind reports a stored token of a kind that this version does
 	// not know. No code acts on such a token.
 	ErrUnknownKind = errors.New("unknown access token kind")
@@ -155,18 +165,20 @@ const (
 // same subject is not the maker of the old token.
 type Token struct {
 	ipAllowlist ipallow.List
-	CreatedAt   time.Time
-	ExpiresAt   time.Time
-	LastUsedAt  time.Time
-	RevokedAt   time.Time
-	DisabledAt  time.Time
-	ID          string
-	PrincipalID string
-	Name        string
-	Kind        Kind
-	ReplacedBy  string
-	CreatedBy   string
-	MakerID     string
+	// unreadableIPAllowlist is true when the stored list does not decode.
+	unreadableIPAllowlist bool
+	CreatedAt             time.Time
+	ExpiresAt             time.Time
+	LastUsedAt            time.Time
+	RevokedAt             time.Time
+	DisabledAt            time.Time
+	ID                    string
+	PrincipalID           string
+	Name                  string
+	Kind                  Kind
+	ReplacedBy            string
+	CreatedBy             string
+	MakerID               string
 }
 
 // StatusAt returns the status of t at the time now.

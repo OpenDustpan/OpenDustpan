@@ -46,12 +46,14 @@ type exportLine struct {
 	Reason        string         `json:"reason"`
 	PrincipalKind string         `json:"principalKind"`
 	JobID         string         `json:"jobID"`
+	SubjectName   string         `json:"subjectName"`
+	SubjectHome   string         `json:"subjectNamespace"`
 }
 
 // entry returns the audit entry that the line holds, so the test computes
 // the hash again with the public function of the audit package.
 func (l exportLine) entry() audit.Entry {
-	return audit.Entry{
+	e := audit.Entry{
 		At:            time.UnixMilli(l.AtMs).UTC(),
 		Namespace:     namespace.Name(l.Namespace),
 		Subject:       l.Subject,
@@ -79,6 +81,8 @@ func (l exportLine) entry() audit.Entry {
 		Reason:        l.Reason,
 		Origin:        nil,
 	}
+
+	return e.WithSubjectName(l.SubjectName, namespace.Name(l.SubjectHome))
 }
 
 // checkAuditExport proves that GET /api/audit/export streams the entries of

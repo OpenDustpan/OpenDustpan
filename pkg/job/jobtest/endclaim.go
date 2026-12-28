@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -105,13 +106,13 @@ func endCalls() []endCall {
 	return []endCall{
 		{
 			"finish", func(ctx context.Context, c job.Claimer, pc job.PhaseClaim) error {
-				return c.Finish(ctx, pc, job.Outcome{Succeeded: true, Message: ""})
+				return c.Finish(ctx, pc, succeeded())
 			},
 			job.StateSucceeded, durable.StateSucceeded,
 		},
 		{
 			"finish with a failure", func(ctx context.Context, c job.Claimer, pc job.PhaseClaim) error {
-				return c.Finish(ctx, pc, job.Outcome{Succeeded: false, Message: "exit code 1"})
+				return c.Finish(ctx, pc, job.Outcome{Succeeded: false, Message: "exit code 1", ResourcesLeft: nil})
 			},
 			job.StateFailed, durable.StateFailed,
 		},
@@ -185,9 +186,11 @@ func endAfterTakeover(t *testing.T, h Harness, f fixture, tc *endCall, unit stri
 		t.Fatalf("Renew by the new holder after %s = %v", tc.name, err)
 	}
 
-	record(t, h, &b, beginApply(&b))
+	record(t, h, &b, endApply(&b))
 
-	if err := h.Claimer.Finish(t.Context(), b.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	endSteps(t, h, &b)
+
+	if err := h.Claimer.Finish(t.Context(), b.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish by the new holder after %s = %v", tc.name, err)
 	}
 
@@ -208,6 +211,8 @@ func testEndFenceChanges(t *testing.T, h Harness) {
 		tc := &calls[i]
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		endSteps(t, h, &a)
+
 		before := jobOf(t, h, j.ID)
 		fence := f.fence
 
@@ -264,6 +269,7 @@ func testEndCancelBetween(t *testing.T, h Harness) {
 		tc := &calls[i]
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		endSteps(t, h, &a)
 
 		// A cancel changes the job between the read and the end: the claimer reads
 		// the job again, and ends the operation and the job in one write.
@@ -313,7 +319,9 @@ func endOf(c job.PhaseClaim, kind job.EndKind) *job.OperationEnd {
 	return &job.OperationEnd{
 		Claim:   c.Claim,
 		Kind:    kind,
-		Refusal: false,
+		Refusal: "",
+		Delay:   0,
+		Avoid:   nil,
 		Failure: durable.Failure{Message: "late", Final: true, RetryAfter: 0},
 	}
 }
@@ -443,11 +451,31 @@ func refusedEnds(cur *job.Job, a *job.Assignment) map[string]*refusedChange {
 	noToken.End = endOf(a.Claim, job.EndComplete)
 	noToken.End.Claim.Token = 0
 
+	endDelay := change(cur, job.EventLastPhaseDone)
+	endDelay.End = endOf(a.Claim, job.EndComplete)
+	endDelay.End.Delay = time.Second
+
+	negative := change(cur, job.EventRelease)
+	negative.End = endOf(a.Claim, job.EndRelease)
+	negative.End.Delay = -time.Second
+
+	long := change(cur, job.EventRelease)
+	long.End = endOf(a.Claim, job.EndRelease)
+	long.End.Delay = job.MaxPostpone + 1
+
+	refusedDelay := change(cur, job.EventRelease)
+	refusedDelay.End = endOf(a.Claim, job.EndRelease)
+	refusedDelay.End.Delay, refusedDelay.End.Refusal = time.Second, job.ReleaseImagePullFailed
+
 	return map[string]*refusedChange{
 		"a stale version":                  {change: stale, want: job.ErrConflict},
 		"an event that cannot end a claim": {change: badEvent, want: job.ErrInvalid},
 		"an unknown kind of end":           {change: noKind, want: job.ErrInvalid},
 		"a claim with no token":            {change: noToken, want: job.ErrInvalid},
+		"a delay of an end that completes": {change: endDelay, want: job.ErrInvalid},
+		"a negative delay":                 {change: negative, want: job.ErrInvalid},
+		"a delay above the limit":          {change: long, want: job.ErrInvalid},
+		"a delay of a refused claim":       {change: refusedDelay, want: job.ErrInvalid},
 	}
 }
 
@@ -461,6 +489,7 @@ func testEndSurvivesRequest(t *testing.T, h Harness) {
 		tc := &calls[i]
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		endSteps(t, h, &a)
 
 		// The runner dropped its connection: the context of the request ended.
 		ctx, cancel := context.WithCancel(t.Context())
@@ -513,7 +542,9 @@ func testClaimAudit(t *testing.T, h Harness) {
 		t.Fatalf("entries after the claim of a plan phase = %d, want 0", len(got))
 	}
 
-	if err := h.Claimer.Finish(t.Context(), p.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	endSteps(t, h, &p)
+
+	if err := h.Claimer.Finish(t.Context(), p.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish of the plan phase = %v", err)
 	}
 
@@ -529,12 +560,18 @@ func testClaimAudit(t *testing.T, h Harness) {
 
 	checkClaimEntry(t, &got[0], &apply)
 
-	// Renew, release and finish write no entry.
-	before := len(allEntries(t, h, f))
+	// Renew, release and finish write no entry of the job. The end of the job also
+	// ends its claim on the workspace, which has an entry of its own.
+	jobEntries := func() int {
+		return len(slices.DeleteFunc(allEntries(t, h, f), func(e audit.Entry) bool {
+			return e.Action == string(identity.ActionUnitClaimRegister)
+		}))
+	}
+	before := jobEntries()
 	wroteNone := func(call string) {
 		t.Helper()
 
-		if after := len(allEntries(t, h, f)); after != before {
+		if after := jobEntries(); after != before {
 			t.Fatalf("%s wrote %d entries, want 0", call, after-before)
 		}
 	}
@@ -557,9 +594,11 @@ func testClaimAudit(t *testing.T, h Harness) {
 		t.Fatalf("entries after the second claim = %d; want 2, the second for runner-2", len(got))
 	}
 
-	before = len(allEntries(t, h, f))
+	endSteps(t, h, &b)
 
-	if err := h.Claimer.Finish(t.Context(), b.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	before = jobEntries()
+
+	if err := h.Claimer.Finish(t.Context(), b.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 

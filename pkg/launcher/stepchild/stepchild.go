@@ -1,6 +1,7 @@
 // Package stepchild is the short-lived child of the launcher that does each
 // action as the step user: it makes and removes the directories of a step,
-// writes a file, reads the step directory and signals a process group. The
+// writes, checks and opens a file, links the plugins, binds the helper socket,
+// reads the step directory and signals a process group. The
 // launcher keeps only CAP_SETUID and CAP_SETGID, so it cannot do these
 // actions for a file or a process of another user. It starts this child with
 // the credential of the step user, and the child does one action.
@@ -43,15 +44,18 @@ const (
 
 // The operations of the child.
 const (
-	opMkdir  = "mkdir"
-	opWrite  = "write"
-	opRemove = "remove"
-	opRead   = "read"
-	opGroup  = "group"
-	opBind   = "bind"
-	opLink   = "link"
-	opCheck  = "check"
-	opCache  = "plugins"
+	opMkdir    = "mkdir"
+	opWrite    = "write"
+	opRemove   = "remove"
+	opRead     = "read"
+	opGroup    = "group"
+	opBind     = "bind"
+	opOpen     = "open"
+	opCreate   = "create"
+	opLink     = "link"
+	opCheckout = "checkout"
+	opCheck    = "check"
+	opCache    = "plugins"
 )
 
 // The names that a directory operation accepts.
@@ -66,9 +70,12 @@ const (
 	namePulumiHome = "pulumi-home"
 )
 
-// fileOpenTofuConfig is the only file that a write makes in the directory of
-// the step itself: the OpenTofu CLI configuration.
+// fileOpenTofuConfig is the OpenTofu CLI configuration. A write makes only this
+// file and fileRunVariables in the directory of the step itself.
 const fileOpenTofuConfig = "tofu.tfrc"
+
+// fileRunVariables is the file of the run variables of a plan step.
+const fileRunVariables = "run.tfvars"
 
 // filePulumiCredentials is the only file that a write makes in the Pulumi home
 // directory of a step.
@@ -103,6 +110,8 @@ type System struct {
 	Kill func(pid int, sig syscall.Signal) error
 	// Euid returns the effective user ID.
 	Euid func() int
+	// File returns the open file of an inherited descriptor.
+	File func(fd uintptr, name string) *os.File
 }
 
 // IO holds the standard streams and the environment of the child.
@@ -183,16 +192,32 @@ func run(args []string, in *IO) error {
 		return fmt.Errorf("%w: %w", ErrHarden, err)
 	}
 
-	return operations()[o.kind](&o, in)
+	return operations()[o.kind].do(&o, in)
 }
 
-// operations returns the action of each kind of operation. parse makes only
-// these kinds.
-func operations() map[string]func(o *op, in *IO) error {
-	return map[string]func(o *op, in *IO) error{
-		opMkdir: doMkdir, opWrite: doWrite, opRead: doRead, opGroup: doGroup, opBind: doBind,
-		opLink: doLink, opCheck: doCheck, opCache: doPluginCache,
-		opRemove: func(o *op, _ *IO) error { return doRemove(o) },
+// operation is one kind of operation of the child.
+type operation struct {
+	// parse checks the arguments. The op that it returns has the kind args[0].
+	parse func(args []string) (op, error)
+	do    func(o *op, in *IO) error
+}
+
+// operations returns each kind of operation. parse and run both read this table,
+// so no accepted kind is without an action.
+func operations() map[string]operation {
+	return map[string]operation{
+		opMkdir:    {parse: parseMkdir, do: doMkdir},
+		opWrite:    {parse: parseWrite, do: doWrite},
+		opRemove:   {parse: parseRemove, do: func(o *op, _ *IO) error { return doRemove(o) }},
+		opRead:     {parse: parseRead, do: doRead},
+		opGroup:    {parse: parseGroup, do: doGroup},
+		opBind:     {parse: parseBind, do: doBind},
+		opOpen:     {parse: parseFile, do: doFile},
+		opCreate:   {parse: parseFile, do: doFile},
+		opLink:     {parse: parseLink, do: doLink},
+		opCheck:    {parse: parseCheck, do: doCheck},
+		opCache:    {parse: parsePluginCache, do: doPluginCache},
+		opCheckout: {parse: parseCheckout, do: func(_ *op, in *IO) error { return doCheckout(in) }},
 	}
 }
 
@@ -208,28 +233,12 @@ func parse(args []string) (op, error) {
 		return op{}, fmt.Errorf("%w: no operation", ErrArgs)
 	}
 
-	switch args[0] {
-	case opMkdir:
-		return parseMkdir(args)
-	case opWrite:
-		return parseWrite(args)
-	case opRemove:
-		return parseRemove(args)
-	case opRead:
-		return parseRead(args)
-	case opGroup:
-		return parseGroup(args)
-	case opBind:
-		return parseBind(args)
-	case opLink:
-		return parseLink(args)
-	case opCheck:
-		return parseCheck(args)
-	case opCache:
-		return parsePluginCache(args)
-	default:
+	known, ok := operations()[args[0]]
+	if !ok {
 		return op{}, fmt.Errorf("%w: unknown operation", ErrArgs)
 	}
+
+	return known.parse(args)
 }
 
 // cleanAbs reports whether p is an absolute clean path.
@@ -285,8 +294,14 @@ func parseWrite(args []string) (op, error) {
 
 	if len(args) != argc || !cleanAbs(args[1]) || !stepDirIndex(filepath.Base(args[1])) ||
 		!writeTarget(args[2], args[3]) {
-		return op{}, fmt.Errorf("%w: write takes a step directory, profile and a file name, . and %s, or %s and %s",
-			ErrArgs, fileOpenTofuConfig, namePulumiHome, filePulumiCredentials)
+		return op{}, fmt.Errorf(
+			"%w: write takes a step directory, profile and a file name, . and %s or %s, or %s and %s",
+			ErrArgs,
+			fileOpenTofuConfig,
+			fileRunVariables,
+			namePulumiHome,
+			filePulumiCredentials,
+		)
 	}
 
 	o := newOp(opWrite, args[1], args[2])
@@ -296,15 +311,15 @@ func parseWrite(args []string) (op, error) {
 }
 
 // writeTarget reports whether a write accepts the file name in the directory
-// dir of a step: a file name of the allowlist in profile, and only the
-// OpenTofu configuration in the directory of the step itself, and only the
-// credentials file in the Pulumi home directory.
+// dir of a step: a file name of the allowlist in profile, only the OpenTofu
+// configuration and the run variables in the directory of the step itself, and
+// only the credentials file in the Pulumi home directory.
 func writeTarget(dir, name string) bool {
 	switch dir {
 	case nameProfile:
 		return fileNameRe.MatchString(name) && !strings.Contains(name, "..")
 	case nameStepDir:
-		return name == fileOpenTofuConfig
+		return name == fileOpenTofuConfig || name == fileRunVariables
 	case namePulumiHome:
 		return name == filePulumiCredentials
 	default:

@@ -44,6 +44,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -52,10 +53,12 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/clientip"
+	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/egress/providernet"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/logguard"
+	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
@@ -213,16 +216,56 @@ type exitCoder interface {
 }
 
 func main() {
+	redirectDefaultLog()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
-	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	code := execute(ctx, os.Args[1:], os.Stdout, os.Stderr, run)
 
 	stop()
 
-	if err != nil {
-		writeErrorLine(os.Stderr, "opendustpan", err)
-		os.Exit(exitCodeOf(err))
+	if code != 0 {
+		os.Exit(code)
 	}
+}
+
+// execute runs the command of args with command, prints its error and returns the
+// exit code. It removes the admin tokens from what a client command prints, and
+// from each error. It knows the tokens of the variable from the start. The
+// function that loads the tokens for a command adds those of the token file: the
+// file can be a pipe that gives its text one time, so execute does not read it.
+//
+// Defense in depth: the transport of the client commands removes the
+// credentials of a request from its answer. This layer does not rely on it.
+//
+// The commands serve, dev and host get the writers as they are: they print no
+// text of a server that got an admin token, dev and host print a new token for
+// the person who starts them, and all three check for a terminal.
+func execute(
+	ctx context.Context, args []string, stdout, stderr io.Writer,
+	command func(ctx context.Context, args []string, stdout, stderr io.Writer) error,
+) int {
+	tokens := strings.Split(os.Getenv(adminTokenEnvVar), ",")
+	out := servertext.NewWriter(stdout, servertext.New(tokens...))
+	errOut := servertext.NewWriter(stderr, servertext.New(tokens...))
+
+	var err error
+
+	if len(args) > 0 && slices.Contains([]string{"serve", "dev", "host"}, args[0]) {
+		err = command(ctx, args, stdout, stderr)
+	} else {
+		err = command(servertext.WithWriters(ctx, out, errOut), args, out, errOut)
+	}
+
+	if flushErr := errors.Join(out.Flush(), errOut.Flush()); err == nil {
+		err = flushErr
+	}
+
+	if err != nil {
+		writeErrorLine(errOut, "opendustpan", err)
+	}
+
+	return exitCodeOf(err)
 }
 
 // exitCodeOf returns the exit code of an error: the code of an error that
@@ -249,6 +292,13 @@ type common struct {
 func (c *common) register(fs *flag.FlagSet) {
 	cli.ByFlag("database").String(fs, &c.database)
 	cli.ByFlag("installation").String(fs, &c.installation)
+}
+
+// redirectDefaultLog sends the default logger of the standard library to standard
+// error, with no text of a line. net/http writes the bytes of an answer that it
+// did not expect to that logger, and they can hold a token or a password.
+func redirectDefaultLog() {
+	defaultlog.Redirect(slog.New(logguard.New(slog.NewTextHandler(os.Stderr, nil))))
 }
 
 // serveCommand runs the serve subcommand of the binary, with the fixed drain
@@ -281,7 +331,9 @@ func serveWith(ctx context.Context, args []string, stderr io.Writer, terminal bo
 	}
 
 	if fs.NArg() > 0 {
-		return fmt.Errorf("%w: %q", errServeArgument, fs.Arg(0))
+		// The argument can be a database URL after "--database=" and a space, so
+		// the error does not show it.
+		return errServeArgument
 	}
 
 	if err := refuseDevEnvironment(os.LookupEnv); err != nil {
@@ -388,6 +440,7 @@ type serveFlags struct {
 	ipAllowlists              bool
 	freshAuthEnabled          bool
 	gitHostAllowedRanges      string
+	casAllowedRanges          string
 	allowPlainConnections     bool
 	egressPublicOnly          bool
 	profileProviderNetworks   string
@@ -713,6 +766,7 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) error {
 	allowlistsErr := cli.ByFlag("ip-allowlists").Bool(fs, &f.ipAllowlists)
 	freshAuthErr := cli.ByFlag("fresh-auth-enabled").Bool(fs, &f.freshAuthEnabled)
 	cli.ByFlag("git-host-allowed-ranges").String(fs, &f.gitHostAllowedRanges)
+	cli.ByFlag("cas-allowed-ranges").String(fs, &f.casAllowedRanges)
 	plainConnErr := cli.ByFlag("allow-plain-connections").Bool(fs, &f.allowPlainConnections)
 	egressErr := cli.ByFlag("egress-public-only").Bool(fs, &f.egressPublicOnly)
 	cli.ByFlag("profile-provider-networks").String(fs, &f.profileProviderNetworks)
@@ -766,7 +820,12 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 	f.app = app
 	logger := app.logger
 
+	// The lines of the default logger go to the sinks of the server while it
+	// runs. The defer comes back before the sinks close.
+	defaultlog.Redirect(logger)
+
 	defer closeAppLog(ctx, &app, stderr)
+	defer redirectDefaultLog()
 
 	cli.LogResolved(ctx, logger, f.resolved)
 
@@ -781,7 +840,7 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 
 	warnInsecureDatabase(ctx, logger, cli.DatabaseSettings{URL: f.database, AllowInsecure: f.allowInsecureDatabase})
 
-	authn, authErr := adminAuthenticator(cli.LayeredLookup(os.LookupEnv, f.file))
+	authn, authErr := adminAuthenticator(ctx, cli.LayeredLookup(os.LookupEnv, f.file))
 	if authErr != nil {
 		return authErr
 	}
@@ -1505,7 +1564,19 @@ func (f *serveFlags) gitHostOptions() ([]dustpan.Option, error) {
 	return []dustpan.Option{dustpan.WithGitHostAllowedRanges(ranges...)}, nil
 }
 
-// storeOptions returns the options of the components, the Git host ranges,
+// casOptions returns the option of the address ranges that a connection to a CAS
+// server may reach. checkEgressFlags refused a bad value, so the parse fails only
+// on a bug.
+func (f *serveFlags) casOptions() ([]dustpan.Option, error) {
+	ranges, err := egress.ParseAllowedRanges(splitList(f.casAllowedRanges))
+	if err != nil {
+		return nil, fmt.Errorf("invalid --cas-allowed-ranges %q: %w", f.casAllowedRanges, err)
+	}
+
+	return []dustpan.Option{dustpan.WithCASAllowedRanges(ranges...)}, nil
+}
+
+// storeOptions returns the options of the components, the Git host and CAS ranges,
 // the settings resource, the sink ports and the installation kind.
 func (f *serveFlags) storeOptions(st store) ([]dustpan.Option, error) {
 	set, err := dustpan.ParseComponents(f.components)
@@ -1518,7 +1589,13 @@ func (f *serveFlags) storeOptions(st store) ([]dustpan.Option, error) {
 		return nil, err
 	}
 
+	casOpts, err := f.casOptions()
+	if err != nil {
+		return nil, err
+	}
+
 	opts := append([]dustpan.Option{dustpan.WithComponents(set)}, gitHostOpts...)
+	opts = append(opts, casOpts...)
 
 	wiring, wireErr := f.settingsWiring(st)
 	if wireErr != nil {
@@ -2343,11 +2420,15 @@ func blobStoreKind(v string) string {
 	}
 }
 
-// checkEgressFlags stops the start for a range of a Git host or a value of
+// checkEgressFlags stops the start for a range of a Git host or of a CAS server, or a value of
 // the profile provider settings that does not parse.
 func (f *serveFlags) checkEgressFlags() error {
 	if _, err := egress.ParseAllowedRanges(splitList(f.gitHostAllowedRanges)); err != nil {
 		return fmt.Errorf("invalid --git-host-allowed-ranges: %w", err)
+	}
+
+	if _, err := egress.ParseAllowedRanges(splitList(f.casAllowedRanges)); err != nil {
+		return fmt.Errorf("invalid --cas-allowed-ranges: %w", err)
 	}
 
 	return checkProviderSettings(f.profileProviderNetworks, f.profileCACertificates)
