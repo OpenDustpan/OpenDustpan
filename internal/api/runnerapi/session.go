@@ -103,18 +103,25 @@ func (h *Handler) checkHandoff(r *http.Request, rt Route, c *call) error {
 
 	markVerified(r.Context())
 
-	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof), now); err != nil {
-		reason = sessionRefusedStore
-		if errors.Is(err, runner.ErrReplay) {
-			reason = handoffRefusedNonce
-		}
-
-		return h.refuseSession(r, reason, fmt.Errorf("keep nonce: %w", err))
+	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof)); err != nil {
+		return h.refuseSession(r, handoffNonceReason(err), fmt.Errorf("keep nonce: %w", err))
 	}
 
 	c.handoff = req
 
 	return nil
+}
+
+// handoffNonceReason names the reason for a denied session exchange.
+func handoffNonceReason(err error) string {
+	switch {
+	case errors.Is(err, runner.ErrReplay):
+		return handoffRefusedNonce
+	case errors.Is(err, runner.ErrProofStale):
+		return handoffRefusedStale
+	default:
+		return sessionRefusedStore
+	}
 }
 
 // checkHandoffToken checks that the handoff token with the hash subject may
@@ -429,6 +436,7 @@ const (
 	handoffRefusedLauncherRelease = "launcher-release"
 	handoffRefusedChallenge       = "challenge"
 	handoffRefusedNonce           = "nonce-replay"
+	handoffRefusedStale           = "proof-stale"
 )
 
 // sessionStoreReason returns the reason of a refusal that the session store
@@ -904,6 +912,7 @@ func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol
 			FileSet:        nil,
 			Variables:      false,
 			Steps:          nil,
+			TimeLimit:      0,
 			Plan:           nil,
 			GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			GitHelper:      sp.pool.GitCredentials.Helper,
@@ -959,6 +968,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: code, FileSet: nil, Variables: false,
 			Steps: countAfterDestroy(stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase), j.Spec.Operation, kind),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
+			TimeLimit: protocol.FromStd(phaseTimeLimit(&j, sp.claim.Phase)),
 			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
 		},
 	}

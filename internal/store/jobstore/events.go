@@ -66,6 +66,8 @@ func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now t
 		return dispatch(ctx, tx, next, c, now)
 	case job.EventClaim:
 		return claim(ctx, tx, next, c, now)
+	case job.EventHold:
+		return hold(next, c)
 	case job.EventReplan:
 		return replan(next)
 	case job.EventPhaseDone, job.EventLastPhaseDone, job.EventDelivered:
@@ -300,6 +302,11 @@ func dispatch(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time
 // an earlier claim of the phase: the new claim plans again, and a phase never shows a plan
 // that its last claim did not make. The row and the parts of that plan stay until their
 // retention ends, as after a replan.
+// The claim of a phase that changes meets the manual lock and the freeze again.
+//
+// Defense in depth: the dispatch checks both too. A freeze or a lock can start
+// after the dispatch and before a runner takes the phase, so this check does not
+// rely on the dispatch.
 func claim(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Time) error {
 	if next.Current >= len(next.Phases) {
 		return fmt.Errorf("%w: job %s has no phase to claim", job.ErrInvalid, next.ID)
@@ -317,12 +324,54 @@ func claim(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Ti
 		p.Plan = nil
 	}
 
+	// A deliver phase that began its commit goes on: the next executor must find
+	// that commit, also during a freeze or a lock.
+	if p.Kind.Changes() && (p.Kind != job.PhaseDeliver || !next.CurrentPhaseChangeBegan()) {
+		if err := checkManualLock(ctx, tx, next); err != nil {
+			return err
+		}
+
+		if err := checkFreeze(ctx, tx, next, now); err != nil {
+			return err
+		}
+	}
+
 	p.Claims++
 	p.Executor = c.Executor
 
 	if p.StartedAt.IsZero() {
 		p.StartedAt = now
 	}
+
+	return nil
+}
+
+// hold sends the phase that changes back to its dispatch, after a freeze or a
+// manual lock stopped its claim. It counts the claim and keeps its token, so
+// that the next dispatch runs the ended operation again only when no later claim
+// took it.
+//
+// Defense in depth: the claimer fails a phase that began a change and never
+// holds it. This check stays so that a new caller of the store cannot repeat a
+// change, and it does not rely on the claimer.
+func hold(next *job.Job, c *job.Change) error {
+	if next.Current >= len(next.Phases) || !next.Phases[next.Current].Kind.Changes() {
+		return fmt.Errorf("%w: job %s has no phase that changes to hold", job.ErrInvalid, next.ID)
+	}
+
+	if c.End == nil || c.End.Kind != job.EndComplete {
+		return fmt.Errorf("%w: a hold needs the end of its claim", job.ErrInvalid)
+	}
+
+	p := &next.Phases[next.Current]
+	p.HeldToken = c.End.Claim.Token
+
+	if !next.CanRunHeldAgain() {
+		return fmt.Errorf("%w: a claim of phase %d began a change", job.ErrInvalid, next.Current)
+	}
+
+	p.Claims++
+	p.Operation, p.Executor, p.StartedAt = "", "", time.Time{}
 
 	return nil
 }

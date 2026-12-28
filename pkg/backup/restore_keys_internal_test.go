@@ -136,7 +136,7 @@ func TestCopyManifestBlobsChecksTheWholeManifestFirst(t *testing.T) {
 		ManifestBlob{Key: "audit-checkpoints/epochs/0001/6163/abc", Size: 1, MD5: "", Sealed: false},
 	)
 
-	err := s.copyManifestBlobs(t.Context(), noFence(), keyInput(), manifest)
+	err := s.copyManifestBlobs(t.Context(), noFence(), keyInput(), checkedManifest{Manifest: manifest})
 	if !errors.Is(err, ErrProtectedKey) {
 		t.Fatalf("copyManifestBlobs: err = %v, want ErrProtectedKey", err)
 	}
@@ -173,7 +173,7 @@ func TestManifestDigestCoversTheBlobList(t *testing.T) {
 	}
 
 	pinned := pinnedManifest{
-		sqlSize: 0, sqlSHA: "", schema: 0, dialect: "", kind: "", wrappers: nil, digest: a,
+		sqlSize: 0, sqlSHA: "", schema: 0, dialect: "", kind: "", digest: a,
 	}
 	if err := checkPinnedManifest(manifestWith(), "bkp-1", pinned); err == nil {
 		t.Fatal("checkPinnedManifest accepted a manifest that is not the pinned one")

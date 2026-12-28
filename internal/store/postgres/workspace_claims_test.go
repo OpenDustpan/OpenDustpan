@@ -519,3 +519,93 @@ func (b claimBackend) CreatePlannedJob(ctx context.Context, j *job.Job, fence na
 
 	return err
 }
+
+func TestStrictWaitStore(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(1_800_000_000, 0).UTC()
+	s, path := openClaimsStoreAt(t, at)
+	ws, fence, head := workspacetest.SeedClaimWait(t, claimBackend{Store: s})
+	s.Close()
+	reopened := openURLAt(t, path, at)
+	read := func() ([]workspace.ClaimWait, error) {
+		var rows []workspace.ClaimWait
+		err := reopened.WithClaims(t.Context(), ws, fence, func(tx workspace.ClaimTx) error {
+			var err error
+			rows, err = tx.Waits(t.Context())
+			return err
+		})
+		return rows, err
+	}
+	rows, err := read()
+	if err != nil || len(rows) != 2 || rows[0] != head {
+		t.Fatalf("reopened FIFO: %v", err)
+	}
+	execRawSQL(t, path, "UPDATE workspace_claim_waits SET principal = 'canary' WHERE seq = 2")
+	if rows, err = read(); !errors.Is(err, workspace.ErrInvalidWait) || len(rows) != 0 {
+		t.Fatal("corrupt tail exposed queue")
+	}
+}
+
+func TestStrictWaitSuppressedInsert(t *testing.T) {
+	t.Parallel()
+
+	s, path := openClaimsStoreAt(t, time.Unix(1_800_000_000, 0).UTC())
+	execRawSQL(t, path, `CREATE FUNCTION skip_wait() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`)
+	execRawSQL(t, path, `CREATE TRIGGER skip_wait BEFORE INSERT ON workspace_claim_waits
+		FOR EACH ROW EXECUTE FUNCTION skip_wait()`)
+	workspacetest.CheckWaitInsertRollback(t, claimBackend{Store: s})
+}
+
+// TestClaimTableRefusesADamagedWholeClaim sends claims of the whole workspace whose
+// addresses, base and mark for no state do not agree straight to the database. A
+// good row of each kind goes in.
+func TestClaimTableRefusesADamagedWholeClaim(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	schemaURL := isolatedURL(t, base)
+	s := openURL(t, schemaURL)
+	_, ws := workspacetest.SeedClaimWorkspace(t, s)
+
+	conn, err := pgx.Connect(t.Context(), schemaURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := conn.Close(context.Background()); closeErr != nil {
+			t.Errorf("close the connection: %v", closeErr)
+		}
+	})
+
+	const insert = `INSERT INTO workspace_claims
+(id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, plan_id,
+ strict_case, no_state)
+VALUES ($1, $2, $3, $4, $5, '@server', 'job-1', '', 'accepted', 1, 'pln-1', $6, $7)`
+
+	const whole = "whole-workspace"
+
+	for i, c := range []struct {
+		name, base, addresses, strict string
+		noState, ok                   bool
+	}{
+		{"whole claim", "sv-acme", "[]", whole, false, true},
+		{"whole claim with no state", "", "[]", whole, true, true},
+		{"whole claim with an address", "sv-acme", `["a"]`, whole, false, false},
+		{"whole claim with no base and no mark", "", "[]", whole, false, false},
+		{"whole claim with a base and the mark", "sv-acme", "[]", whole, true, false},
+		{"claim with addresses and the mark", "", `["a"]`, "", true, false},
+		{"claim with no address and no case", "sv-acme", "[]", "", false, false},
+	} {
+		_, execErr := conn.Exec(
+			t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.base, c.addresses, c.strict, c.noState,
+		)
+		if (execErr == nil) != c.ok {
+			t.Errorf("%s: insert = %v, want ok %v", c.name, execErr, c.ok)
+		}
+	}
+}

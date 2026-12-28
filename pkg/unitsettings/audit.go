@@ -140,6 +140,8 @@ func auditFields(a, b *Settings) []audit.Change {
 		strconv.FormatBool(b.ReviewRequests.Enabled),
 	)
 	add("applyTiming", string(a.ApplyTiming), string(b.ApplyTiming))
+	add("execution.source", string(a.Execution.Source), string(b.Execution.Source))
+	add("execution.profile", a.Execution.Profile, b.Execution.Profile)
 	add("steps", stepsDigest(a.Steps), stepsDigest(b.Steps))
 
 	return out

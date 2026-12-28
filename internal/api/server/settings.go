@@ -592,7 +592,7 @@ func (h *Handler) hiddenSettings(ctx context.Context, p identity.Principal, obj 
 	hidden := make(map[string]bool)
 
 	for key, action := range settingExtraActions(scope.Level()) {
-		if h.authz == nil || h.authz.Authorize(ctx, p, action, target) != nil {
+		if h.authz == nil || identity.Probe(ctx, h.authz, p, action, target) != nil {
 			hidden[key] = true
 		}
 	}
@@ -817,6 +817,8 @@ func settingsChangeError(err error) error {
 	switch {
 	case errors.Is(err, localuser.ErrNoSignInPath):
 		return errNoSignInPath
+	case errors.Is(err, access.ErrLastSiteAdministrator):
+		return errLastAdministratorSignIn
 	case errors.Is(err, localuser.ErrSignInPathUnavailable):
 		return errSignInPathUnknown
 	case errors.Is(err, setting.ErrFreshStepRequired):

@@ -14,6 +14,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"opendustpan.org/opendustpan/internal/execution"
 	"opendustpan.org/opendustpan/internal/ident"
 )
 
@@ -279,6 +280,23 @@ func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, er
 	}
 
 	return d.encode()
+}
+
+// ExecutionText returns the execution block of the document as YAML text without the key
+// execution, and false for a document with none. It is the text that the size limit of the block
+// counts.
+func (d *Document) ExecutionText() ([]byte, bool, error) {
+	n := mapGet(d.root, topExecution)
+	if n == nil {
+		return nil, false, nil
+	}
+
+	text, err := execution.Encode(n)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: the execution block cannot be encoded", ErrInvalid)
+	}
+
+	return text, true, nil
 }
 
 // storedText returns the text as written, or the text of the tree when the tree

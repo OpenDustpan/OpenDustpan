@@ -78,17 +78,23 @@ func loadSettings(ctx context.Context, q *db.Queries, scope setting.Scope) (sett
 		return setting.Stored{Values: nil, Revision: 0, Digest: ""}, err
 	}
 
-	rows, err := q.ListSettings(ctx, id)
+	rows, err := q.ListSettingsWithState(ctx, id)
 	if err != nil {
 		return setting.Stored{Values: nil, Revision: 0, Digest: ""}, fmt.Errorf("select settings: %w", err)
 	}
 
-	values := make(map[string]string, len(rows))
+	stored := setting.Stored{Values: make(map[string]string, len(rows)), Revision: 0, Digest: ""}
+
 	for _, row := range rows {
-		values[row.Key] = row.Value
+		// A scope that never changed has no state: its revision is 0.
+		stored.Revision, stored.Digest = row.Revision.Int64, row.StaticDigest.String
+
+		if row.Key.Valid {
+			stored.Values[row.Key.String] = row.Value.String
+		}
 	}
 
-	return settingsState(ctx, q, id, values)
+	return stored, nil
 }
 
 func settingsState(ctx context.Context, q *db.Queries, id string, values map[string]string) (setting.Stored, error) {
@@ -260,7 +266,11 @@ func (st SettingStore) Update(
 	// takes the scope lock after a namespace row, so two writes cannot
 	// deadlock.
 	if entryScope == audit.ServerScope {
-		err = runServerAuditTx(ctx, st.s.inTx, func(tx serverAuditTx) error {
+		// Defense in depth: the guard of a sign-in path refuses "false" with no
+		// identity provider, and beside a provider no password counts. This check
+		// stays so that a caller with no guard cannot take the last site
+		// administrator, and it does not rely on that guard.
+		err = st.s.inGuardedServerAuditTx(ctx, func(tx serverAuditTx) error {
 			return change(tx.q, &tx)
 		})
 	} else {

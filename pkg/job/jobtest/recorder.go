@@ -59,6 +59,10 @@ type RecorderHarness struct {
 	// Sealer is the item sealer under the recorder. The cases of the chunk keys
 	// prepare the key of a log version with it.
 	Sealer secret.ItemSealer
+	// OnStored checks what the adapter keeps about a stored plan or log version beside
+	// its record: the end of its retention period. The suite calls it after the real
+	// write. A nil OnStored checks nothing.
+	OnStored func(t *testing.T, item history.ItemRef, expiresAt time.Time)
 }
 
 // RecorderParts are the stores of one database that NewRecorderHarness builds
@@ -207,7 +211,16 @@ func NewRecorderHarnessWithRetention(
 	return RecorderHarness{
 		Harness: parts.Harness, Recorder: rec, Proxy: rec, Reader: reader, Records: parts.Records, Blobs: parts.Blobs,
 		ItemKeys:  parts.ItemKeys,
-		Retention: retention, Sealer: sealer,
+		Retention: retention, Sealer: sealer, OnStored: nil,
+	}
+}
+
+// stored gives a stored item to h.OnStored.
+func (h *RecorderHarness) stored(t *testing.T, item history.ItemRef, expiresAt time.Time) {
+	t.Helper()
+
+	if h.OnStored != nil {
+		h.OnStored(t, item, expiresAt)
 	}
 }
 

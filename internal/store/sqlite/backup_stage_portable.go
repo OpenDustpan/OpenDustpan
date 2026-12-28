@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/installation"
 )
 
 // portableBatchRows is the number of rows that one INSERT and one transaction
@@ -48,7 +49,7 @@ func (s *Store) stageFile(
 	files []backup.PortableFile,
 	opts backup.StageOptions,
 ) (backup.Summary, error) {
-	index, err := s.portableStage(ctx, want, files, opts)
+	check, err := s.portableStage(ctx, want, files, opts)
 	if err != nil {
 		return backup.Summary{}, err
 	}
@@ -58,9 +59,7 @@ func (s *Store) stageFile(
 		return backup.Summary{}, err
 	}
 
-	sum, err := s.buildCheckedStaging(ctx, temp, open, portableCheck{
-		index: index, want: want, restoreAt: opts.RestoreAt,
-	})
+	sum, err := s.buildCheckedStaging(ctx, temp, open, check)
 	if err != nil {
 		return backup.Summary{}, err
 	}
@@ -75,15 +74,18 @@ func (s *Store) stageFile(
 }
 
 // portableStage checks a stage of a portable backup before any row loads,
-// and returns the index of its table files.
+// and returns what buildCheckedStaging needs.
 func (s *Store) portableStage(
 	ctx context.Context, want backup.Summary, files []backup.PortableFile, opts backup.StageOptions,
-) (map[string]backup.PortableFile, error) {
+) (portableCheck, error) {
+	var none portableCheck
+
 	// Layer 1: compare the kind of the backup with the kind that this
 	// database holds, before any row loads. The service checks too; this
 	// check stays so that a caller of the port cannot skip it.
-	if kindErr := s.checkStageKind(ctx, opts); kindErr != nil {
-		return nil, kindErr
+	live, kindErr := s.checkStageKind(ctx, opts)
+	if kindErr != nil {
+		return none, kindErr
 	}
 
 	version, err := func() (int64, error) {
@@ -93,19 +95,19 @@ func (s *Store) portableStage(
 		return schemaVersion(ctx, s.conn)
 	}()
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 
 	if schemaErr := backup.CheckStageSchema(want.SchemaVersion, int(version)); schemaErr != nil {
-		return nil, fmt.Errorf("stage portable backup: %w", schemaErr)
+		return none, fmt.Errorf("stage portable backup: %w", schemaErr)
 	}
 
 	index, err := backup.IndexPortableFiles(files, want.RowCounts)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 
-	return index, nil
+	return portableCheck{index: index, want: want, restoreAt: opts.RestoreAt, live: live}, nil
 }
 
 // portableCheck holds what buildCheckedStaging loads, compares and checks
@@ -114,6 +116,8 @@ type portableCheck struct {
 	index     map[string]backup.PortableFile
 	want      backup.Summary
 	restoreAt time.Time
+	// live is the kind of the live installation.
+	live installation.Kind
 }
 
 // buildCheckedStaging builds the staging file at path, loads the table files
@@ -134,7 +138,7 @@ func (s *Store) buildCheckedStaging(
 		}
 	}()
 
-	sum, err := checkRestoreFile(ctx, path, check.want, check.restoreAt)
+	sum, err := checkRestoreFile(ctx, path, check)
 	if err != nil {
 		return backup.Summary{}, err
 	}

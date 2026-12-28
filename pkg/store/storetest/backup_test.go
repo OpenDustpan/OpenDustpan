@@ -1982,6 +1982,14 @@ func (s *fakeBackupStore) FinalizeRestore(
 	return backupFinalize(s, sv, fence, expect)
 }
 
+// LatestStateVersionOfClaim implements workspace.StateStore. The fake keeps no
+// claims.
+func (*fakeBackupStore) LatestStateVersionOfClaim(
+	context.Context, workspace.ID, string,
+) (workspace.StateVersion, error) {
+	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
+}
+
 // FinalizeStateVersionForClaim implements workspace.StateStore. The fake keeps
 // no claims, so no claim is live and each call is ErrClaimEnded.
 func (s *fakeBackupStore) FinalizeStateVersionForClaim(
@@ -2984,10 +2992,14 @@ func (s *fakeBackupStore) BumpFailoverVersions(_ context.Context) (int64, error)
 	return n, nil
 }
 
-// SchemaTables implements backup.Inspector. It reports the tables the fake
-// implements, derived from the same table set the exporter covers, so both
-// drift directions can fail: extraSchemaTable adds a table the backup list
-// does not cover, and omitSchemaTable removes one it does cover.
+// VisitPortableItemKeys implements backup.KeyPeeker over a backup with no item
+// key.
+func (*fakeBackupStore) VisitPortableItemKeys(
+	context.Context, backup.PortableOpener, []backup.PortableFile, string, func(namespace.ID, secret.ItemKey),
+) error {
+	return nil
+}
+
 // PeekPortableKey is not used by the fake: the portable suite runs on the real
 // stores only.
 func (s *fakeBackupStore) PeekPortableKey(
@@ -3000,6 +3012,10 @@ func (s *fakeBackupStore) CheckCoverage(_ context.Context) error {
 	return nil
 }
 
+// SchemaTables implements backup.Inspector. It reports the tables the fake
+// implements, derived from the same table set the exporter covers, so both
+// drift directions can fail: extraSchemaTable adds a table the backup list
+// does not cover, and omitSchemaTable removes one it does cover.
 func (s *fakeBackupStore) SchemaTables(_ context.Context) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

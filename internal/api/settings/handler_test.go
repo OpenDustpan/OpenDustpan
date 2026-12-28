@@ -543,7 +543,13 @@ func TestApplyTiming(t *testing.T) {
 	r := newRigFull(
 		t,
 		suggester{err: nil},
-		rigOptions{withoutReplayRecords: false, preMergeApply: true, collection: nil, withoutCollections: false},
+		rigOptions{
+			withoutReplayRecords: false,
+			serviceAuthorizer:    nil,
+			preMergeApply:        true,
+			collection:           nil,
+			withoutCollections:   false,
+		},
 		fullAccess()...,
 	)
 

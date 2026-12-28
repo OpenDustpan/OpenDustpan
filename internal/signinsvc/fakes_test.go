@@ -161,6 +161,9 @@ func (w *world) BumpGeneration(
 	return 2, nil
 }
 
+// storedGeneration is the session generation that the store holds for the person.
+const storedGeneration = 6
+
 func (w *world) Start(ctx context.Context, e audit.Entry, in session.Start) (session.Session, session.Secret, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -182,10 +185,16 @@ func (w *world) Start(ctx context.Context, e audit.Entry, in session.Start) (ses
 		return session.Session{}, session.Secret{}, err
 	}
 
+	// As a store does: a start with no generation gets the stored one.
+	generation := in.Generation
+	if generation == 0 {
+		generation = storedGeneration
+	}
+
 	return session.Session{
 		CreatedAt: testNow(), LastSeenAt: testNow(), AuthTime: in.AuthTime, EndedAt: time.Time{}, ID: "ses-1",
 		PrincipalID: in.PrincipalID, Provider: in.Provider, EndReason: "", SignInReason: "", SourceIP: in.SourceIP,
-		UserAgent: in.UserAgent, Generation: in.Generation,
+		UserAgent: in.UserAgent, Generation: generation,
 	}, secret, nil
 }
 

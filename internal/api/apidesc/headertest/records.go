@@ -82,6 +82,7 @@ func emptyAnswers() []string {
 		"deleteUnitOwnershipRule",
 		"deleteUnitPathSet",
 		"deleteView",
+		"detachProfile",
 		"drainRunner",
 		"removeRegistryKey",
 		"resetUnitSettings",
@@ -103,6 +104,7 @@ func emptyAnswers() []string {
 func fullAnswers() []string {
 	return []string{
 		"addRegistryKey",
+		"attachProfile",
 		"bulkLockUnits",
 		"bulkReplaceUnitSettings",
 		"bulkUnlockUnits",
@@ -122,6 +124,7 @@ func fullAnswers() []string {
 		"putGitHostApp",
 		"putGitHostInstallation",
 		"putProfileTag",
+		"reauthorizeProfileAttachment",
 		"redeliverNotification",
 		"replaceCollectionSharingRule",
 		"replaceNamespaceSharingRule",

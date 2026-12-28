@@ -34,6 +34,10 @@ func TestNobodyHoldsTheLockOfARestore(t *testing.T) {
 		ws.Lock.JobID = jobID
 		p.Subject, p.JobID, p.Credential = workspace.RestoreLockHolder, jobID, identity.CredentialJobToken
 
+		if ownsJobLock(p, ws.Lock) {
+			t.Errorf("job %q: a job cannot release a restore lock", jobID)
+		}
+
 		if holdsNamedLock(ws, ws.Lock.ID, p.Subject) {
 			t.Errorf("job %q: the caller holds the lock of a restore, want that nobody holds it", jobID)
 		}

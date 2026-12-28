@@ -352,6 +352,17 @@ CREATE TABLE durable_steps (
     done_at_ms bigint NOT NULL
 );
 
+CREATE TABLE external_principals (
+    principal_id text NOT NULL,
+    username text NOT NULL,
+    classification_rule_id text NOT NULL,
+    classified_at_ms bigint NOT NULL,
+    classified_by text NOT NULL,
+    owner_id text NOT NULL,
+    CONSTRAINT external_principals_classification_check CHECK ((((classification_rule_id = ''::text) = (classified_at_ms = 0)) AND ((classification_rule_id = ''::text) = (classified_by = ''::text)))),
+    CONSTRAINT external_principals_username_check CHECK ((username <> ''::text))
+);
+
 CREATE TABLE file_sets (
     namespace_id text NOT NULL,
     tool text NOT NULL,
@@ -948,6 +959,10 @@ CREATE TABLE job_logs (
     step text NOT NULL,
     token bigint NOT NULL,
     created_at_ms bigint NOT NULL,
+    -- The end of the retention period, or 0 for a version that is reserved or
+    -- redacted: the retention sweep has nothing to redact then.
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT job_logs_expires_at_ms_check CHECK ((expires_at_ms >= 0)),
     CONSTRAINT job_logs_phase_check CHECK ((phase >= 0))
 );
 
@@ -956,7 +971,11 @@ CREATE TABLE job_plans (
     namespace_id text NOT NULL,
     job_id text NOT NULL,
     body text NOT NULL,
-    created_at_ms bigint NOT NULL
+    created_at_ms bigint NOT NULL,
+    -- The end of the retention period, or 0 for a plan that is reserved or
+    -- redacted: the retention sweep has nothing to redact then.
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT job_plans_expires_at_ms_check CHECK ((expires_at_ms >= 0))
 );
 
 CREATE TABLE job_tokens (
@@ -1947,6 +1966,20 @@ CREATE TABLE self_service_revisions (
     CONSTRAINT self_service_revisions_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'queued'::text, 'awaiting-approval'::text, 'running'::text, 'awaiting-merge'::text, 'awaiting-state'::text, 'applied'::text, 'failed'::text, 'rejected'::text, 'canceled'::text, 'expired'::text, 'superseded'::text])))
 );
 
+CREATE TABLE service_classification_rules (
+    id text NOT NULL,
+    glob text NOT NULL,
+    existing_principals text NOT NULL,
+    owner_id text NOT NULL,
+    created_by text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    revision bigint NOT NULL,
+    CONSTRAINT service_classification_rules_existing_principals_check CHECK ((existing_principals = ANY (ARRAY['refuse'::text, 'skip'::text]))),
+    CONSTRAINT service_classification_rules_id_check CHECK ((id ~ '^scr-[A-Za-z0-9_.-]{1,60}$'::text)),
+    CONSTRAINT service_classification_rules_revision_check CHECK ((revision >= 1))
+);
+
 CREATE TABLE session_keys (
     id text NOT NULL,
     wrapper_id text NOT NULL,
@@ -2127,6 +2160,7 @@ CREATE TABLE state_versions (
     parent_version_id TEXT NOT NULL DEFAULT '',
     base_version_id TEXT NOT NULL DEFAULT '',
     claim_id TEXT NOT NULL DEFAULT '',
+    origin_attempt text NOT NULL DEFAULT '',
     CONSTRAINT state_versions_received_size_check CHECK ((received_size >= 0))
 );
 
@@ -2333,6 +2367,15 @@ CREATE TABLE updates (
     cli_version text DEFAULT ''::text NOT NULL
 );
 
+CREATE TABLE used_assertions (
+    provider_id text NOT NULL,
+    assertion_digest text NOT NULL,
+    until_ms bigint NOT NULL,
+    CONSTRAINT used_assertions_provider_id_check CHECK (((length(provider_id) >= 1) AND (length(provider_id) <= 256))),
+    CONSTRAINT used_assertions_assertion_digest_check CHECK ((assertion_digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT used_assertions_until_ms_check CHECK ((until_ms > 0))
+);
+
 CREATE TABLE used_tickets (
     provider_id text NOT NULL,
     ticket_digest text NOT NULL,
@@ -2371,6 +2414,26 @@ CREATE TABLE workspace_claim_touches (
     CONSTRAINT workspace_claim_touches_version_id_check CHECK ((version_id <> ''::text))
 );
 
+CREATE TABLE workspace_claim_waits (
+    workspace_id text NOT NULL,
+    seq bigint NOT NULL CHECK (seq >= 1),
+    namespace_id text NOT NULL CHECK (namespace_id <> ''),
+    job_id text NOT NULL CHECK (job_id <> ''),
+    claim_id text NOT NULL,
+    plan_id text NOT NULL,
+    holder_id text NOT NULL,
+    principal text NOT NULL CHECK (principal <> ''),
+    trigger_name text NOT NULL,
+    strict_case text NOT NULL,
+    holder_case text NOT NULL,
+    successor_id text NOT NULL,
+    PRIMARY KEY (workspace_id, seq),
+    UNIQUE (workspace_id, job_id)
+);
+
+CREATE UNIQUE INDEX workspace_claim_waits_successor ON workspace_claim_waits (workspace_id, successor_id)
+    WHERE successor_id <> '';
+
 CREATE TABLE workspace_claims (
     id text NOT NULL,
     workspace_id text NOT NULL,
@@ -2387,24 +2450,29 @@ CREATE TABLE workspace_claims (
     renewed_at_ms bigint DEFAULT 0 NOT NULL,
     blocker_id text DEFAULT ''::text NOT NULL,
     overlap_address text DEFAULT ''::text NOT NULL,
+    last_client_serial bigint DEFAULT '-1'::integer NOT NULL,
     strict_case text DEFAULT ''::text NOT NULL,
     refusal_case text DEFAULT ''::text NOT NULL,
     plan_id text DEFAULT ''::text NOT NULL,
-    CONSTRAINT workspace_claims_base_check CHECK ((base <> ''::text)),
+    no_state boolean DEFAULT false NOT NULL,
+    CONSTRAINT workspace_claims_addresses_check CHECK (((addresses = '[]'::text) = (strict_case = 'whole-workspace'::text))),
+    CONSTRAINT workspace_claims_base_check CHECK (((base = ''::text) = no_state)),
     CONSTRAINT workspace_claims_blocker_check CHECK (((state = 'refused'::text) = (blocker_id <> ''::text))),
     CONSTRAINT workspace_claims_id_check CHECK ((id <> ''::text)),
+    CONSTRAINT workspace_claims_last_client_serial_check CHECK ((last_client_serial >= '-1'::integer)),
     CONSTRAINT workspace_claims_lease_ends_at_ms_check CHECK ((lease_ends_at_ms >= 0)),
     CONSTRAINT workspace_claims_lease_job_check CHECK (((job_id = ''::text) = (lease_ends_at_ms > 0))),
+    CONSTRAINT workspace_claims_no_state_check CHECK (((NOT no_state) OR (strict_case = 'whole-workspace'::text))),
     CONSTRAINT workspace_claims_one_refusal_check CHECK (((overlap_address = ''::text) OR (refusal_case = ''::text))),
     CONSTRAINT workspace_claims_overlap_check CHECK (((blocker_id = ''::text) = ((overlap_address = ''::text) AND (refusal_case = ''::text)))),
-    CONSTRAINT workspace_claims_plan_check CHECK (((job_id = ''::text) OR (plan_id <> ''::text) OR (strict_case = 'data-source-unproven'::text))),
+    CONSTRAINT workspace_claims_plan_check CHECK (((job_id = ''::text) OR (plan_id <> ''::text) OR (strict_case = ANY (ARRAY['data-source-unproven'::text, 'whole-workspace'::text])))),
     CONSTRAINT workspace_claims_principal_check CHECK ((principal <> ''::text)),
-    CONSTRAINT workspace_claims_refusal_case_check CHECK ((refusal_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text]))),
+    CONSTRAINT workspace_claims_refusal_case_check CHECK ((refusal_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text, 'whole-workspace'::text]))),
     CONSTRAINT workspace_claims_refused_job_check CHECK (((state <> 'refused'::text) OR (job_id <> ''::text))),
     CONSTRAINT workspace_claims_renewed_at_ms_check CHECK ((renewed_at_ms >= 0)),
     CONSTRAINT workspace_claims_seq_check CHECK ((seq >= 1)),
     CONSTRAINT workspace_claims_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'ended'::text, 'refused'::text]))),
-    CONSTRAINT workspace_claims_strict_case_check CHECK ((strict_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text]))),
+    CONSTRAINT workspace_claims_strict_case_check CHECK ((strict_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text, 'whole-workspace'::text]))),
     CONSTRAINT workspace_claims_strict_job_check CHECK (((job_id <> ''::text) OR ((strict_case = ''::text) AND (plan_id = ''::text))))
 );
 
@@ -2473,6 +2541,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-grant-expiry', 'housekeeping:grant-expiry', 'housekeeping:grant-expiry', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-history-retention', 'housekeeping:history-retention', 'housekeeping:history-retention', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-issuer-rotation', 'housekeeping:issuer-rotation', 'housekeeping:issuer-rotation', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-item-key-cleanup', 'housekeeping:item-key-cleanup', 'housekeeping:item-key-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
@@ -2574,6 +2643,9 @@ ALTER TABLE ONLY durable_steps
 
 ALTER TABLE ONLY durable_steps
     ADD CONSTRAINT durable_steps_pkey PRIMARY KEY (operation_id, name);
+
+ALTER TABLE ONLY external_principals
+    ADD CONSTRAINT external_principals_pkey PRIMARY KEY (principal_id);
 
 ALTER TABLE ONLY file_sets
     ADD CONSTRAINT file_sets_pkey PRIMARY KEY (namespace_id, tool, unit_id, item);
@@ -2947,6 +3019,9 @@ ALTER TABLE ONLY self_service_requests
 ALTER TABLE ONLY self_service_revisions
     ADD CONSTRAINT self_service_revisions_pkey PRIMARY KEY (request_id, number);
 
+ALTER TABLE ONLY service_classification_rules
+    ADD CONSTRAINT service_classification_rules_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY session_keys
     ADD CONSTRAINT session_keys_pkey PRIMARY KEY (id);
 
@@ -3042,6 +3117,9 @@ ALTER TABLE ONLY update_journal_sequences
 
 ALTER TABLE ONLY updates
     ADD CONSTRAINT updates_pkey PRIMARY KEY (stack_id, id);
+
+ALTER TABLE ONLY used_assertions
+    ADD CONSTRAINT used_assertions_pkey PRIMARY KEY (provider_id, assertion_digest);
 
 ALTER TABLE ONLY used_tickets
     ADD CONSTRAINT used_tickets_pkey PRIMARY KEY (provider_id, ticket_digest);
@@ -3201,7 +3279,11 @@ CREATE INDEX job_freezes_namespace ON job_freezes USING btree (namespace_id, sta
 
 CREATE UNIQUE INDEX job_freezes_one_open ON job_freezes USING btree (namespace_id) WHERE (ends_at_ms = 0);
 
+CREATE INDEX job_logs_expiry ON job_logs USING btree (namespace_id, expires_at_ms, id) WHERE (expires_at_ms > 0);
+
 CREATE INDEX job_logs_job ON job_logs USING btree (job_id);
+
+CREATE INDEX job_plans_expiry ON job_plans USING btree (namespace_id, expires_at_ms, id) WHERE (expires_at_ms > 0);
 
 CREATE INDEX job_plans_job ON job_plans USING btree (job_id);
 
@@ -3334,6 +3416,8 @@ CREATE INDEX updates_history ON updates USING btree (stack_id, version) WHERE ((
 
 CREATE UNIQUE INDEX updates_one_running ON updates USING btree (stack_id) WHERE ((status = 'running'::text) AND (NOT dry_run) AND (kind <> 'preview'::text));
 
+CREATE INDEX used_assertions_until ON used_assertions USING btree (until_ms);
+
 CREATE INDEX used_tickets_until ON used_tickets USING btree (until_ms);
 
 CREATE INDEX workspace_claims_job ON workspace_claims USING btree (job_id) WHERE (state = 'accepted'::text);
@@ -3406,6 +3490,9 @@ ALTER TABLE ONLY drift_results
 
 ALTER TABLE ONLY durable_steps
     ADD CONSTRAINT durable_steps_operation_id_fkey FOREIGN KEY (operation_id) REFERENCES durable_operations(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY external_principals
+    ADD CONSTRAINT external_principals_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
 
 ALTER TABLE ONLY file_sets
     ADD CONSTRAINT file_sets_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
@@ -3707,6 +3794,9 @@ ALTER TABLE ONLY workspace_blame_items
 
 ALTER TABLE ONLY workspace_claim_touches
     ADD CONSTRAINT workspace_claim_touches_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);
+
+ALTER TABLE ONLY workspace_claim_waits
+    ADD CONSTRAINT workspace_claim_waits_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);
 
 ALTER TABLE ONLY workspace_claims
     ADD CONSTRAINT workspace_claims_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);

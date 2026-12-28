@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
@@ -143,11 +144,12 @@ func Enforce[T any](g Guard, write ErrorWriter, s Steps[T]) http.HandlerFunc {
 // authorized returns the handler of an authorized route.
 func authorized[T any](g Guard, write ErrorWriter, s Steps[T]) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, release := jobclaim.Capture(r.Context(), s.Actions)
+		ctx, release := jobclaim.Capture(jobattempt.WithRequest(r.Context()), s.Actions)
 		if release != nil {
 			defer release()
-			r = r.WithContext(ctx)
 		}
+
+		r = r.WithContext(ctx)
 
 		p, caller, err := g.Authenticate(r)
 		if err != nil {

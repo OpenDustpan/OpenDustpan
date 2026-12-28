@@ -26,6 +26,8 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -272,7 +274,8 @@ const statePath = "/tofu/state/{namespace}/{workspace}"
 // not read the database first.
 func (h *Handler) enforce(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+		ctx := jobattempt.WithRequest(r.Context())
+		r = r.WithContext(ctx)
 
 		p, err := h.authenticate(r)
 		if err != nil {
@@ -477,7 +480,7 @@ func classifyAccess(err error) (int, string, bool) {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return http.StatusUnauthorized, "unauthenticated", true
 	case errors.Is(err, identity.ErrDenied):
-		return http.StatusForbidden, "permission denied", true
+		return http.StatusForbidden, errcode.ForbiddenText(err, "permission denied"), true
 	case errors.Is(err, workspace.ErrNotFound), errors.Is(err, workspace.ErrNoState),
 		errors.Is(err, namespace.ErrNotFound):
 		return http.StatusNotFound, "not found", true

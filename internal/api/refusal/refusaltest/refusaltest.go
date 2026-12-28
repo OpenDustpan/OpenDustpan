@@ -48,6 +48,11 @@ func startCases(unit identity.Object) []startCase {
 			&job.DeniedError{Action: use, Object: identity.NamespaceObject("elsewhere"), Err: nil},
 			refusal.ReasonPolicy, plan, unit,
 		},
+		{
+			"an access limit", fmt.Errorf("%w: %w", identity.ErrDenied, &gate.RefusalError{
+				Err: gate.ErrLimited, Record: "gdr-1", Messages: []string{secret}, Job: nil,
+			}), refusal.ReasonPolicy + " with gate.limited, decision record gdr-1", plan, unit,
+		},
 		{"a denial with no action", identity.ErrDenied, refusal.ReasonPolicy, plan, unit},
 		{
 			"a denial that wraps a gate", fmt.Errorf("%w: %w", gates, identity.ErrDenied),

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobexpiry"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -27,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // ErrHolderIndex is what a Tx returns from InsertJob or UpdateJob when the
@@ -140,6 +142,17 @@ type Query struct {
 	StateChangedAfterMs int64
 }
 
+// AnyClaim is the last claim of Tx.RestartOperation for a phase that changes
+// nothing, which may run again after each of its claims.
+const AnyClaim int64 = -1
+
+// KnowsClaim reports whether an operation may run again for a caller that knows
+// the claim last. token is the token of the last claim of the operation. An
+// operation with no claim has the token 0 and passes.
+func KnowsClaim(token, last int64) bool {
+	return last == AnyClaim || token == 0 || token == last
+}
+
 // Tx reads and writes the rows of one transaction. An adapter implements it
 // over its queries. Every method runs in the transaction that Runner.Write or
 // Runner.Read opened, after the check of the installation state and the
@@ -200,6 +213,13 @@ type Tx interface {
 	// covers the unit, and ErrUnitNotInInventory when the inventory holds no
 	// such unit.
 	CoveringLocks(ctx context.Context, ns namespace.Name, unitID string) ([]manuallock.Lock, error)
+	// WithUnitClaims locks the claims of the live workspace with the stable ID
+	// unitID for this transaction, checks fence, and calls fn with them. It
+	// returns the error of fn, and workspace.ErrNotFound for a workspace that is
+	// gone.
+	WithUnitClaims(
+		ctx context.Context, fence namespace.Fence, unitID string, fn func(tx workspace.ClaimTx) error,
+	) error
 	// StateVersion returns the current state version of the unit of the
 	// namespace ns, or empty.
 	StateVersion(ctx context.Context, ns namespace.Name, unitID string) (string, error)
@@ -229,8 +249,12 @@ type Tx interface {
 	// steps of the operation, so that the next run skips none. It changes
 	// nothing for an operation that is pending or runs. It returns
 	// durable.ErrFinished for a failed or canceled operation, and
-	// durable.ErrNotFound for an unknown one.
-	RestartOperation(ctx context.Context, id durable.ID) error
+	// durable.ErrNotFound for an unknown one. last is the
+	// token of the last claim that the caller knows, or 0 when it knows none.
+	// When another claim took the operation, the store returns
+	// durable.ErrFinished in every state of the operation. An operation that
+	// had no claim passes. AnyClaim turns this check off.
+	RestartOperation(ctx context.Context, id durable.ID, last int64) error
 	// AppendNotice appends n as CloseTx.AppendNotice does.
 	AppendNotice(ctx context.Context, ns namespace.Name, n notify.Notification) error
 	// CancelOperation applies the rules of durable.Store.Cancel to the
@@ -337,6 +361,9 @@ type PlanRow struct {
 	Job       job.ID
 	Body      string
 	CreatedMs int64
+	// ExpiresMs is the end of the retention period, or 0 for a plan with no
+	// content: a reserve or a redacted plan.
+	ExpiresMs int64
 }
 
 // LogRow is one stored log version: the lookup row of job_logs. It names the
@@ -348,6 +375,9 @@ type LogRow struct {
 	Step      string
 	Token     int64
 	CreatedMs int64
+	// ExpiresMs is the end of the retention period, or 0 for a version that is
+	// reserved or redacted.
+	ExpiresMs int64
 }
 
 // ArtifactTx reads and writes the rows of plans, log versions and log chunks
@@ -355,7 +385,8 @@ type LogRow struct {
 type ArtifactTx interface {
 	// InsertPlan stores a plan row of the namespace ns.
 	InsertPlan(ctx context.Context, ns namespace.Name, r PlanRow) error
-	// UpdatePlan replaces the body of the plan row r.ID of the namespace ns.
+	// UpdatePlan replaces the body and the end of the retention period of the
+	// plan row r.ID of the namespace ns.
 	UpdatePlan(ctx context.Context, ns namespace.Name, r PlanRow) error
 	// Plan returns the plan row id of the namespace ns, and false when none
 	// exists.
@@ -365,7 +396,20 @@ type ArtifactTx interface {
 	// Log returns the log version row id of the namespace ns, and false when
 	// none exists.
 	Log(ctx context.Context, ns namespace.Name, id string) (LogRow, bool, error)
+	ExpiryTx
 	ChunkTx
+}
+
+// ExpiryTx reads and writes the end of the retention period of plans and log
+// versions in one transaction. The Tx of every adapter implements it.
+type ExpiryTx interface {
+	// SetLogExpiry sets the end of the retention period of the log version row
+	// id of the namespace ns. The value 0 takes the version out of Expired. It
+	// returns job.ErrNotFound when no row has the ID.
+	SetLogExpiry(ctx context.Context, ns namespace.Name, id string, expiresMs int64) error
+	// Expired returns the rows that q selects, as jobexpiry.Store.ListExpired
+	// defines.
+	Expired(ctx context.Context, q *jobexpiry.Query) ([]jobexpiry.Item, error)
 }
 
 // RedactionTx reads and writes the rows of a redaction in one transaction. The
@@ -707,7 +751,8 @@ func storeReservation(
 
 	row := LogRow{
 		ID: p.ID, Job: j.ID, Phase: spot.phase, Step: spot.step.Name, Token: spot.step.Token,
-		CreatedMs: now.UnixMilli(),
+		// A reserve has no content. The commit sets the end of the period.
+		CreatedMs: now.UnixMilli(), ExpiresMs: 0,
 	}
 	if insertErr := tx.InsertLog(ctx, p.Namespace, row); insertErr != nil {
 		return job.LogRef{}, insertErr
@@ -758,6 +803,10 @@ func commitLogVersion(ctx context.Context, tx Tx, c *job.LogVersionCommit) (job.
 	next := c.Next
 	if chunkErr := insertConfirmedChunks(ctx, tx, c); chunkErr != nil {
 		return job.LogRef{}, chunkErr
+	}
+
+	if expiryErr := tx.SetLogExpiry(ctx, c.Namespace, next.ID, next.ExpiresAt.UnixMilli()); expiryErr != nil {
+		return job.LogRef{}, expiryErr
 	}
 
 	spot.step.Earlier = append(spot.step.Earlier, *spot.step.Log)
@@ -880,6 +929,33 @@ func (s *Store) RedactItem(
 	}
 
 	return stored, nil
+}
+
+// ListExpired implements jobexpiry.Store.
+func (s *Store) ListExpired(ctx context.Context, q jobexpiry.Query) ([]jobexpiry.Item, error) {
+	if q.Kind != secret.ItemKindPlan && q.Kind != secret.ItemKindJobLog {
+		return nil, fmt.Errorf("%w: item kind %q has no retention period", job.ErrInvalid, q.Kind)
+	}
+
+	if q.Limit < 1 || q.Limit > jobexpiry.MaxLimit || q.Now.IsZero() {
+		return nil, fmt.Errorf("%w: a list of expired items needs a time and a limit from 1 to %d",
+			job.ErrInvalid, jobexpiry.MaxLimit)
+	}
+
+	var out []jobexpiry.Item
+
+	err := s.run.Read(ctx, func(tx Tx) error {
+		var readErr error
+
+		out, readErr = tx.Expired(ctx, &q)
+
+		return readErr
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
 }
 
 // Check is the boundary check of a redaction: the record, the names of its
@@ -1055,9 +1131,13 @@ func logTargetOf(ctx context.Context, tx Tx, in *RedactInput) (RedactTarget, err
 
 	return RedactTarget{
 		What: "log version", ItemKey: spot.ref.ItemKey,
-		Rule: func() error { return job.CheckLogRedaction(spot.ref, spot.current, r.Cause) },
+		Rule: func() error { return job.CheckLogRedaction(spot.ref, j.State, spot.current, r.Cause) },
 		Mark: func() error {
 			spot.ref.RedactedAt = r.At
+
+			if expiryErr := tx.SetLogExpiry(ctx, in.Fence.Namespace, spot.ref.ID, 0); expiryErr != nil {
+				return expiryErr
+			}
 
 			return save(ctx, tx, &j)
 		},
@@ -1141,7 +1221,7 @@ func markPlanRedacted(ctx context.Context, tx Tx, m *planMark) error {
 		return fmt.Errorf("encode plan %s: %w", m.row.ID, err)
 	}
 
-	updated := PlanRow{ID: m.row.ID, Job: m.row.Job, Body: string(raw), CreatedMs: m.row.CreatedMs}
+	updated := PlanRow{ID: m.row.ID, Job: m.row.Job, Body: string(raw), CreatedMs: m.row.CreatedMs, ExpiresMs: 0}
 	if updateErr := tx.UpdatePlan(ctx, m.ns, updated); updateErr != nil {
 		return updateErr
 	}

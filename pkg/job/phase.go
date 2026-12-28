@@ -238,6 +238,39 @@ func AfterLostClaim(steps []Step, records []StepRecord, ev Event) (Event, string
 	return ev, ""
 }
 
+// CurrentPhaseChangeBegan reports whether a claim of the current phase of j began a change:
+// a step that changes resources, or the commit of a deliver phase. The steps of
+// a deliver phase are not in the spec, so it reads their records by name.
+func (j *Job) CurrentPhaseChangeBegan() bool {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return false
+	}
+
+	p := &j.Phases[j.Current]
+	if p.Kind == PhaseDeliver && (j.Delivery != nil || slices.ContainsFunc(p.Steps, func(r StepRecord) bool {
+		return r.Name == WriteBackStepCommit
+	})) {
+		return true
+	}
+
+	ev, _ := AfterLostClaim(j.Spec.Steps, p.Steps, EventClaim)
+
+	return ev != EventClaim
+}
+
+// CanRunHeldAgain reports whether the current phase of j waits after a claim that
+// a freeze or a manual lock stopped, and no claim of it began a change. Only such
+// a phase that changes may dispatch after a claim.
+func (j *Job) CanRunHeldAgain() bool {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return false
+	}
+
+	p := &j.Phases[j.Current]
+
+	return p.HeldToken > 0 && p.FinishedAt.IsZero() && !j.CurrentPhaseChangeBegan()
+}
+
 // ChangeBegan reports whether a phase of j up to the current one can have changed
 // something. It reads only the step records of the server, and never what an executor says
 // about its end. It fails closed: beside a recorded change, a phase other than a plan

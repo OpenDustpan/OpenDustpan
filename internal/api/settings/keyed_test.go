@@ -380,7 +380,13 @@ func TestKeyOnAServerWithNoReplayRecordsIsRefused(t *testing.T) {
 	r := newRigFull(
 		t,
 		suggester{err: nil},
-		rigOptions{withoutReplayRecords: true, preMergeApply: false, collection: nil, withoutCollections: false},
+		rigOptions{
+			withoutReplayRecords: true,
+			serviceAuthorizer:    nil,
+			preMergeApply:        false,
+			collection:           nil,
+			withoutCollections:   false,
+		},
 		fullAccess()...,
 	)
 	header := keyedHeader("none-1", `"0"`)

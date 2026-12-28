@@ -20,10 +20,15 @@ func coverageSettingsRoutes(tb testing.TB, namespaces *namespace.Service) []Rout
 	service, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: struct{ unitsettings.Store }{nil}, Fences: struct{ unitsettingssvc.Fences }{nil},
 		Connections: struct{ unitsettingssvc.Connections }{nil}, Pools: coverageNoPools{},
-		PreMergeApply: false, Now: nil,
+		PreMergeApply: false, Authorizer: coverageAuthorizer{}, Profiles: nil, Now: nil,
 	})
 	if err != nil {
 		tb.Fatalf("unit settings service: %v", err)
+	}
+
+	execution, err := unitsettingssvc.NewExecution(struct{ unitsettings.Store }{nil}, nil)
+	if err != nil {
+		tb.Fatalf("execution settings: %v", err)
 	}
 
 	handler, err := settingsapi.NewHandler(settingsapi.Config{
@@ -33,6 +38,7 @@ func coverageSettingsRoutes(tb testing.TB, namespaces *namespace.Service) []Rout
 		Service:        service,
 		Collections:    nil,
 		Suggestions:    nil,
+		Execution:      execution,
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
 		Audit:          coverageAuditStore{},
@@ -75,6 +81,7 @@ func unitSettingsAllowEntries() []AllowEntry {
 		RouteRef{Method: http.MethodPut, Path: unit},
 		RouteRef{Method: http.MethodDelete, Path: unit},
 		RouteRef{Method: http.MethodGet, Path: unit + "/suggestions"},
+		RouteRef{Method: http.MethodGet, Path: unit + "/execution"},
 		RouteRef{Method: http.MethodGet, Path: base + "/settings/unit-defaults"},
 		RouteRef{Method: http.MethodPut, Path: base + "/settings/unit-defaults"},
 		RouteRef{Method: http.MethodGet, Path: base + "/collections/{collection}/settings/unit-defaults"},

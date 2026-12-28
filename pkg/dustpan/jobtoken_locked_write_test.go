@@ -1,6 +1,8 @@
 package dustpan_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -268,7 +270,7 @@ func TestAnotherJobNeverEndsAJobLock(t *testing.T) {
 	}{
 		{name: "repeated LOCK", action: identity.ActionUnitLock, req: tofuReq("LOCK", "web", held), want: http.StatusLocked, denied: 0},
 		{name: "UNLOCK", action: identity.ActionUnitWriteForced, req: tofuReq("UNLOCK", "web", held), want: http.StatusForbidden, denied: 1},
-		{name: "tfe unlock", action: identity.ActionUnitWrite, req: e.lockAction("unlock"), want: http.StatusConflict, denied: 1},
+		{name: "tfe unlock", action: identity.ActionUnitWrite, req: e.lockAction("unlock"), want: http.StatusForbidden, denied: 1},
 		{name: "tfe force-unlock", action: identity.ActionUnitWriteForced, req: e.lockAction("force-unlock"), want: http.StatusForbidden, denied: 1},
 	} {
 		before := e.deniedEntries(t, tc.action)
@@ -308,4 +310,86 @@ func TestAPersonEndsAJobLockByItsID(t *testing.T) {
 	if status, body := tofuDoPath(t, e.f, "UNLOCK", "/tofu/state/acme/web", held); status != http.StatusOK {
 		t.Fatalf("unlock by a person = %d %s, want 200", status, body)
 	}
+}
+
+// TestAJobNeverEndsTheLockOfAnotherPerson sends each release of a job for a
+// lock that the administrator holds and that names no job. The grant of the job
+// has unit:write-forced and both switches are on. In the plan phase and in the
+// apply phase each release gets 403 and one denied entry. An ordinary unlock
+// names the same safe holder as a refused LOCK. The lock stays, and the administrator
+// ends it. It fails when a release lets a job end a lock that names no job.
+func TestAJobNeverEndsTheLockOfAnotherPerson(t *testing.T) {
+	t.Parallel()
+
+	for _, apply := range []bool{false, true} {
+		t.Run(fmt.Sprintf("apply phase %t", apply), func(t *testing.T) {
+			t.Parallel()
+
+			e := setupJobTokenStateGate(t)
+			if apply {
+				e.setApplyPhase(t, "job-1")
+			}
+
+			e.adminLock(t)
+
+			holder := e.lockHolderShownToAJob(t)
+
+			for _, r := range []gateReq{
+				tofuReq("UNLOCK", "web", `{"ID":"admin-lock"}`), e.lockAction("unlock"), e.lockAction("force-unlock"),
+			} {
+				e.checkJobReleaseRefused(t, r, holder)
+			}
+
+			if after := e.lockHolderShownToAJob(t); after != holder {
+				t.Errorf("holder = %s, want %s", after, holder)
+			}
+
+			status, body := tofuDoPath(t, e.f, "UNLOCK", "/tofu/state/acme/web", `{"ID":"admin-lock"}`)
+			if status != http.StatusOK {
+				t.Fatalf("unlock by the administrator = %d %s, want 200", status, body)
+			}
+		})
+	}
+}
+
+// checkJobReleaseRefused sends the release r with the token of the job. It
+// checks the 403 with the safe holder or the phase rule, and the one denied entry.
+func (e gateEnv) checkJobReleaseRefused(t *testing.T, r gateReq, holder string) {
+	t.Helper()
+
+	action := identity.ActionUnitWriteForced
+	want := identity.JobTokenPhaseText
+	if strings.HasSuffix(r.path, "/actions/unlock") {
+		action = identity.ActionUnitWrite
+		want = holder
+	}
+	before := e.deniedEntries(t, action)
+	status, body := e.send(t, e.token, r)
+	if status != http.StatusForbidden || !strings.Contains(body, want) {
+		t.Errorf("%s %s = %d %s, want 403 with %q", r.method, r.path, status, body, want)
+	}
+	if got := e.deniedEntries(t, action) - before; got != 1 {
+		t.Errorf("%s %s writes %d denied entries, want 1", r.method, r.path, got)
+	}
+}
+
+// lockHolderShownToAJob sends a LOCK of the job for the workspace that the
+// administrator locked, and returns the holder that the 423 names.
+func (e gateEnv) lockHolderShownToAJob(t *testing.T) string {
+	t.Helper()
+
+	status, body := e.send(t, e.token, tofuReq("LOCK", "web", `{"ID":"job-lock"}`))
+
+	var info map[string]any
+
+	if err := json.Unmarshal([]byte(body), &info); err != nil {
+		t.Fatalf("lock info %s: %v", body, err)
+	}
+
+	who, ok := info["Who"].(string)
+	if status != http.StatusLocked || info["ID"] != "admin-lock" || !ok || who != "another-principal" {
+		t.Fatalf("lock of the job = %d %s, want 423 with the lock and its holder", status, body)
+	}
+
+	return who
 }

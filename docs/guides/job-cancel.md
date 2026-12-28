@@ -75,6 +75,9 @@ credential. The job token that a step already has can do three things only:
 - Encrypt values for the stack of the job, while a step of the apply phase runs.
   The state of a Pulumi stack needs this.
 
+An [access limit](state-write-gates.md) can refuse both. The state then misses the
+resources of the last step, and the lock stays.
+
 The server refuses each other request with the job token, for example a read, a
 new lock or a request for another unit. A request that the job token does not
 allow gets 403 or 404 and a denied audit entry. Some requests that conflict with

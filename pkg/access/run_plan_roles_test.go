@@ -37,6 +37,7 @@ func TestUnitRunPlanBuiltInRoles(t *testing.T) {
 		{role: access.RoleHousekeepingGrantExpiry, want: false},
 		{role: access.RoleHousekeepingHistoryRetention, want: false},
 		{role: access.RoleHousekeepingIssuerRotation, want: false},
+		{role: access.RoleHousekeepingItemKeyCleanup, want: false},
 		{role: access.RoleHousekeepingJobReconcile, want: false},
 		{role: access.RoleHousekeepingNameLockPrune, want: false},
 		{role: access.RoleHousekeepingProfilePurge, want: false},

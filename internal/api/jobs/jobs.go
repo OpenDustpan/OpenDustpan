@@ -5,6 +5,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -393,8 +394,19 @@ func classifyStart(err error) (problem.Problem, bool) {
 			return p, true
 		}
 
-		return classifyJobRefusal(err)
+		return classifyExecution(err)
 	}
+}
+
+// classifyExecution maps a refusal of the execution settings of the unit. Any other error
+// goes on to classifyJobRefusal.
+func classifyExecution(err error) (problem.Problem, bool) {
+	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
+		return problem.RefusedText(refused.Detail, http.StatusConflict,
+			cmp.Or(errcode.ExecutionCode(refused.Reason), errcode.ExecutionInvalid)), true
+	}
+
+	return classifyJobRefusal(err)
 }
 
 // classifyJobRefusal maps the refusals that the rules of a job give. An error

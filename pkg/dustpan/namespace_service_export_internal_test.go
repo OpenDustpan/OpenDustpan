@@ -21,6 +21,8 @@ func AuthorizeWired(
 	cfg := defaultSettings()
 	cfg.authorizer = authz
 
+	cfg.installation = "local"
+
 	ports, err := newAuthPorts(cfg, nil)
 	if err != nil {
 		return err
@@ -47,6 +49,8 @@ func AuthorizeWiredAllowlisted(
 		store: fixedAllowlists{namespace.Name("acme"): list},
 		lock:  func() *bool { v := true; return &v }(),
 	}
+
+	cfg.installation = "local"
 
 	ports, err := newAuthPorts(cfg, nil)
 	if err != nil {

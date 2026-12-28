@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -243,6 +244,28 @@ type giveBackCase struct {
 	build func(unit identity.Object, held namespace.Namespace) (job.Store, job.NamespaceReader, job.GateGuard)
 }
 
+// errGiveBackRevisionRead is the failed read of a profile revision.
+var errGiveBackRevisionRead = errors.New("revision read failed")
+
+// failingRevisions is a revision check whose store does not answer.
+type failingRevisions struct{}
+
+func (failingRevisions) Usable(context.Context, namespace.Name, string, int) error {
+	return errGiveBackRevisionRead
+}
+
+// profileExecution is the evidence of a job that fixed revision 3 of a profile.
+func profileExecution() job.Execution {
+	origin := job.ProfileOrigin(testProfileID, 3, "sha256:"+strings.Repeat("ab", 32))
+
+	e, err := job.NewExecution(origin, nil, job.DefaultOrigin())
+	if err != nil {
+		panic(err)
+	}
+
+	return e
+}
+
 // matches reports whether err is the error that the claimer returns for the case.
 func (tc giveBackCase) matches(err error) bool {
 	if tc.text != "" {
@@ -289,6 +312,19 @@ func giveBackCases() []giveBackCase {
 					failingNamespaces{ns: held, err: nil}, failingGates{err: errGiveBackGateRead}
 			},
 		},
+		{
+			name:  "revision read",
+			code:  job.GiveBackRevisionUnread,
+			cause: errGiveBackRevisionRead,
+			text:  "the server cannot read the profile revision of the job",
+			build: func(unit identity.Object, held namespace.Namespace) (job.Store, job.NamespaceReader, job.GateGuard) {
+				j := runnable(unit, held)
+				j.Spec = j.Spec.WithExecution(profileExecution())
+
+				return &failingJobs{Store: nil, j: j, err: nil},
+					failingNamespaces{ns: held, err: nil}, jobtest.NoGates{}
+			},
+		},
 	}
 }
 
@@ -305,7 +341,7 @@ func newGiveBackClaimer(
 
 	ctr := claimdenial.New(clock.now)
 
-	return job.NewClaimer(jobs, ops, namespaces, gates,
+	return job.NewClaimer(jobs, ops, namespaces, gates, job.WithRevisionCheck(failingRevisions{}),
 		job.WithClaimerClock(clock.now), job.WithGiveBackAudit(a, ctr.Count, ctr.Drain)), ops
 }
 
@@ -454,7 +490,8 @@ func TestGiveBackWithoutAuditorStillGivesBack(t *testing.T) {
 			unit, held := claimerUnit(t)
 			jobs, namespaces, gates := tc.build(unit, held)
 			ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, held: false, next: ""}
-			c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(nil, nil, nil))
+			c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithRevisionCheck(failingRevisions{}),
+				job.WithGiveBackAudit(nil, nil, nil))
 
 			if err := pollOnce(t, c); !tc.matches(err) || ops.given() != 1 {
 				t.Fatalf("Claim = %v after %d give-backs, want %v after 1", err, ops.given(), tc.cause)
@@ -578,7 +615,8 @@ func TestGiveBackComesBeforeTheAudit(t *testing.T) {
 			ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, held: false, next: ""}
 			a := &orderAudit{ops: ops, mu: sync.Mutex{}, given: nil, left: nil}
 			ctr := claimdenial.New(nil)
-			c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(a, ctr.Count, ctr.Drain))
+			c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithRevisionCheck(failingRevisions{}),
+				job.WithGiveBackAudit(a, ctr.Count, ctr.Drain))
 
 			if err := pollOnce(t, c); !tc.matches(err) {
 				t.Fatalf("Claim = %v, want %v", err, tc.cause)

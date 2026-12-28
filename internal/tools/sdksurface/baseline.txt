@@ -843,8 +843,6 @@ pkg/secret: ContentPart is not reachable
 pkg/secret: InstallationConfig is not reachable
 pkg/secret: InstallationKeyStore is not reachable
 pkg/secret: InstallationSecrets is not reachable
-pkg/secret: ItemKeyBlob is not reachable
-pkg/secret: ItemKeyBlobNamer is not reachable
 pkg/secret: ItemKeyBlobs is not reachable
 pkg/secret: ItemKeyFamily names internal/scopeaudit.Family
 pkg/secret: ItemKeyIndex is not reachable

@@ -1,3 +1,4 @@
+profile.attachment-authority
 profile.deletion-protected
 profile.final
 profile.flag-change-needs-manage

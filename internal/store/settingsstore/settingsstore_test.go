@@ -138,6 +138,7 @@ func storedRow(unitID, ns, body string, version int64) *settingsstore.Row {
 
 func settingsOf(unit identity.Object) unitsettings.Settings {
 	return unitsettings.Settings{
+		Execution:    unitsettings.Execution{Source: "", Profile: ""},
 		Unit:         unit,
 		Executor:     "",
 		Pool:         "",

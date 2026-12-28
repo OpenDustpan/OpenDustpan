@@ -122,3 +122,48 @@ func TestJobShowsNoResultOfAnOpenStep(t *testing.T) {
 		})
 	}
 }
+
+// TestJobAnswerShowsTheExecution checks that the job answer names where the steps and the
+// time limits came from, each on its own, and that a write-back job shows none.
+func TestJobAnswerShowsTheExecution(t *testing.T) {
+	t.Parallel()
+
+	digest := "sha256:" + strings.Repeat("0a", 32)
+
+	fromProfile, err := job.NewExecution(job.DefaultOrigin(),
+		map[job.PhaseKind]time.Duration{job.PhasePlan: 90 * time.Minute}, job.ProfileOrigin("prf-1", 4, digest))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var none job.Execution
+
+	for name, tt := range map[string]struct {
+		executor  job.ExecutorKind
+		execution job.Execution
+		want      string
+	}{
+		"defaults": {
+			job.ExecutorRunner, none,
+			`"execution":{"stepsOrigin":{"source":"default"},"timeouts":{},"timeoutsOrigin":{"source":"default"}}`,
+		},
+		"profile": {
+			job.ExecutorRunner, fromProfile,
+			`"execution":{"stepsOrigin":{"source":"default"},"timeouts":{"plan":"1h30m0s"},` +
+				`"timeoutsOrigin":{"source":"profile","profile":"prf-1","revision":4,"digest":"` + digest + `"}}`,
+		},
+		"write-back": {job.ExecutorWriteBack, none, ""},
+	} {
+		j := runningJob(t, testJob)
+		j.Spec.Executor = tt.executor
+		j.Spec = j.Spec.WithExecution(tt.execution)
+
+		handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+		body := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken}).
+			Body.String()
+
+		if tt.want == "" && strings.Contains(body, `"execution"`) || !strings.Contains(body, tt.want) {
+			t.Errorf("%s: job document %s, want %q", name, body, tt.want)
+		}
+	}
+}
