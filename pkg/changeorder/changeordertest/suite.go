@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -24,6 +25,12 @@ func RunStore(t *testing.T, newStore func(t *testing.T) changeorder.Store) {
 		test func(t *testing.T, fx fixture)
 	}{
 		{"create and get", testCreateGet},
+		{
+			"create refuses a later state",
+			testCreateNoninitial(func(r *changeorder.Record) { r.State = changeorder.StateInReview }),
+		},
+		{"create refuses a later revision", testCreateNoninitial(func(r *changeorder.Record) { r.Revision = 2 })},
+		{"create refuses a later version", testCreateNoninitial(func(r *changeorder.Record) { r.Version = 2 })},
 		{"get of an unknown ID", testGetUnknown},
 		{"list with each filter", testListFilters},
 		{"list in two pages", testListPages},
@@ -62,6 +69,54 @@ func RunStore(t *testing.T, newStore func(t *testing.T) changeorder.Store) {
 
 			tc.test(t, fx)
 		})
+	}
+}
+
+func testCreateNoninitial(change func(*changeorder.Record)) func(*testing.T, fixture) {
+	return func(t *testing.T, fx fixture) {
+		t.Helper()
+
+		f := fx.MakeNamespace(t, acme)
+		unit := fx.AddUnit(t, acme, toolPulumi, "net")
+		w := changeorder.Fenced{Fence: f, Entries: []audit.Entry{entry(acme, actionCreate)}}
+		initial := newOrder(t, acme, "Rotate keys", alice(), unit)
+		r := initial.Record()
+		change(&r)
+
+		o, err := changeorder.Restore(r)
+		if err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+
+		before := observe(t, fx, acme)
+		got, err := fx.CreateChangeOrder(t.Context(), o, w)
+		wantErr(t, "Create", err, changeorder.ErrInvalid)
+		if got.ID() != "" {
+			t.Fatal("Create returned an ID on failure")
+		}
+
+		unchanged(t, fx, acme, before)
+
+		const statusOK = 200
+
+		ref := idempotency.Ref{Principal: "prn-alice", Method: "POST", Path: "/co", Key: "key-create"}
+		c := idempotency.NewCompletion(ref, "pending", func(any) (idempotency.Answer, error) {
+			t.Error("Create built an answer on failure")
+			return idempotency.Answer{Status: statusOK, Headers: nil, Body: []byte("planning")}, nil
+		})
+
+		_, err = fx.CreateChangeOrder(idempotency.WithCompletion(t.Context(), c), o, w)
+		wantErr(t, "keyed Create", err, changeorder.ErrInvalid)
+		if c.Stored() {
+			t.Fatal("Create stored an answer on failure")
+		}
+
+		_, err = fx.GetChangeOrder(t.Context(), o.ID())
+		wantErr(t, "Get", err, changeorder.ErrNotFound)
+		unchanged(t, fx, acme, before)
+
+		// The same ID and units still work with the initial order.
+		create(t, fx, initial, f)
 	}
 }
 

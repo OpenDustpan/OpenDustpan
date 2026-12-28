@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -35,6 +37,7 @@ type denialWriter interface {
 // The display name is a label for people and the object of a grant, never the
 // stored key of a notification.
 type notifyReader struct {
+	units      inventory.Reader
 	principals principalGetter
 	namespaces namespaceGetter
 	authz      identity.Authorizer
@@ -49,13 +52,21 @@ const (
 	reasonNamespaceGone     = "the notification names a namespace that is gone"
 	reasonScopeIDMismatch   = "the scope ID is not the ID of the live namespace"
 	reasonNoGrant           = "the principal holds no grant for the action"
+	reasonAddress           = "an IP allowlist refuses the check, because the server has no client address"
 	reasonUnitScope         = "the unit of the notification is not in its namespace"
+	reasonUnitNoID          = "the notification has no ID of its unit"
+	reasonLockObject        = "the notification of a lock names no object"
+	reasonCollectionScope   = "the collection of the notification is not in its namespace"
+	reasonCollectionNoID    = "the notification has no ID of its collection"
+	reasonJobNoUnit         = "the notification of a job names no unit"
 	reasonAuthorizer        = "the authorizer cannot decide"
 )
 
 var (
 	// errRefused tells CanRead that check wrote the denial entry and refused.
 	errRefused = errors.New("the reader refused the notification")
+	// errRefusedAddress is errRefused for a refusal of an IP allowlist.
+	errRefusedAddress = fmt.Errorf("%w: an IP allowlist refused the server", errRefused)
 	// errNilPrincipalService reports the nil service that newNotifyReader
 	// refuses.
 	errNilPrincipalService = errors.New("notify reader: the principal service is nil")
@@ -94,6 +105,7 @@ func newNotifyReader(
 	}
 
 	return &notifyReader{
+		units:      nil,
 		principals: principals, namespaces: namespaces, authz: authz, denials: denials,
 	}, nil
 }
@@ -102,35 +114,86 @@ func newNotifyReader(
 // An unknown or a disabled principal gives false and no error. A namespace
 // scope is read by its name before any authorizer call, and a scope whose ID
 // differs from the live ID is refused. For each action of notify.ScopeActions
-// it checks the object of the scope, and for a unit notification the read
-// action of the unit. An authorizer answer that wraps identity.ErrDenied gives
+// it checks the object of the scope, for a unit notification each action of
+// notify.UnitActions on the unit, and for a notification about a collection
+// the read action on the collection. An authorizer answer that wraps identity.ErrDenied gives
 // false and no error; any other error, and any error of the namespace getter
 // or of the denial writer, gives false and the error, so the caller sends
 // nothing. Each refusal writes one denial entry.
 func (r *notifyReader) CanRead(ctx context.Context, id string, n notify.Notification) (bool, error) {
-	who, refused, err := r.readerPrincipal(ctx, id, n)
+	if n.Type == "trigger.delivery-delayed" {
+		return r.canReadDelayed(ctx, id, n)
+	}
+
+	who, live, err := r.readScope(ctx, id, n)
+	if errors.Is(err, errRefused) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	refused, err := r.checkUnit(ctx, n, who, live.Name)
 	if err != nil || refused {
 		return false, err
+	}
+
+	err = r.checkCollection(ctx, n, who, live.Name)
+	if errors.Is(err, errRefused) {
+		return false, nil
+	}
+
+	return err == nil, err
+}
+
+// ScopeRefusal implements notify.Reader. It makes the checks of CanRead for a
+// notification about the subscriptions of the scope, which needs the read
+// action and the action to manage notifications (notify.ScopeActions).
+func (r *notifyReader) ScopeRefusal(ctx context.Context, id string, scope notify.Scope) (string, error) {
+	_, _, err := r.readScope(ctx, id, notify.Notification{
+		ID: "", Type: notify.SubscriptionSuspended, Scope: scope, Object: notify.NotificationsObject(scope),
+		ObjectID: "", Subject: "", Agent: "", Severity: notify.SeverityWarning, Summary: "", Links: nil,
+		Attributes: nil, Recipients: nil, DedupeKey: "", At: time.Time{}, Sequence: 0,
+	})
+
+	switch {
+	case err == nil:
+		return "", nil
+	case errors.Is(err, errRefusedAddress):
+		return notify.ReasonCreatorAddress, nil
+	case errors.Is(err, errRefused):
+		return notify.ReasonCreatorAccess, nil
+	default:
+		return "", err
+	}
+}
+
+// readScope makes the checks of n that need no unit: the principal, the live
+// namespace and each action on the scope. It returns errRefused after a refusal
+// that wrote its denial entry.
+func (r *notifyReader) readScope(
+	ctx context.Context, id string, n notify.Notification,
+) (identity.Principal, namespace.Namespace, error) {
+	who, refused, err := r.readerPrincipal(ctx, id, n)
+	if err == nil && refused {
+		err = errRefused
+	}
+
+	if err != nil {
+		return who, noNamespace(), err
 	}
 
 	live, refused, err := r.liveNamespace(ctx, who, n)
-	if err != nil || refused {
-		return false, err
+	if err == nil && refused {
+		err = errRefused
 	}
 
-	object := scopeObject(n, live)
-
-	refused, err = r.checkScope(ctx, n, who, object)
-	if err != nil || refused {
-		return false, err
+	if err != nil {
+		return who, noNamespace(), err
 	}
 
-	refused, err = r.checkUnit(ctx, n, who, live.Name)
-	if err != nil || refused {
-		return false, err
-	}
-
-	return true, nil
+	return who, live, r.checkScope(ctx, n, who, scopeObject(n, live))
 }
 
 // readerPrincipal reads the principal of id. It returns refused true after
@@ -200,31 +263,31 @@ func (r *notifyReader) liveNamespace(
 	}
 }
 
-// checkScope authorizes every action of the scope of n.
+// checkScope authorizes every action of the scope of n. It returns the error of
+// the first action that check does not allow.
 func (r *notifyReader) checkScope(
 	ctx context.Context, n notify.Notification, who identity.Principal, object identity.Object,
-) (bool, error) {
+) error {
 	for _, action := range notify.ScopeActions(n) {
-		err := r.check(ctx, who, n, identity.Action(action), object)
-
-		switch {
-		case errors.Is(err, errRefused):
-			return true, nil
-		case err != nil:
-			return false, err
-		default:
-			// The action is allowed.
+		if err := r.check(ctx, who, n, identity.Action(action), object); err != nil {
+			return err
 		}
 	}
 
-	return false, nil
+	return nil
 }
 
-// checkUnit authorizes the read action of a unit notification.
+// checkUnit authorizes each action of notify.UnitActions on the unit of a unit
+// notification. It refuses the notification of a job that names no unit: nothing
+// then says whose jobs the principal must be able to read.
 func (r *notifyReader) checkUnit(
 	ctx context.Context, n notify.Notification, who identity.Principal, ns namespace.Name,
 ) (bool, error) {
 	unit, isUnit := parseUnit(n.Object)
+	if !isUnit && n.AboutJob() {
+		return true, r.deny(ctx, who, n, identity.ActionJobRead, reasonJobNoUnit)
+	}
+
 	if !isUnit {
 		return false, nil
 	}
@@ -238,12 +301,73 @@ func (r *notifyReader) checkUnit(
 		return true, nil
 	}
 
-	checkErr := r.check(ctx, who, n, identity.ActionUnitRead, unit)
-	if errors.Is(checkErr, errRefused) {
-		return true, nil
+	// The name in the notification is the name at the time of the event. A new
+	// unit can have that name today, and its grants say nothing about the unit
+	// of the event. So the check uses the stable ID, and it refuses a
+	// notification that has none.
+	if n.ObjectID == "" {
+		return true, r.deny(ctx, who, n, identity.ActionUnitRead, reasonUnitNoID)
 	}
 
-	return false, checkErr
+	for _, action := range notify.UnitActions(n) {
+		err := r.check(ctx, who, n, identity.Action(action), unit.WithUnitID(n.ObjectID))
+		if errors.Is(err, errRefused) {
+			return true, nil
+		}
+
+		if err != nil {
+			return false, err
+		}
+	}
+
+	return false, nil
+}
+
+// checkCollection authorizes the read action on the collection of a notification
+// about a collection. It refuses the notification of a lock whose object is not
+// a reference. It returns nil for any other notification, and errRefused after a
+// refusal that wrote its denial entry.
+func (r *notifyReader) checkCollection(
+	ctx context.Context, n notify.Notification, who identity.Principal, ns namespace.Name,
+) error {
+	object, ok := parseObject(n.Object)
+
+	var reason string
+
+	switch {
+	case !ok && n.Type == notify.LockHeldTooLong:
+		// Defense in depth: the lock check refuses such an object too. This check
+		// stays, because nothing then says what the principal must be able to read.
+		reason = reasonLockObject
+	case !object.IsCollection():
+		return nil
+	case object.Namespace() != ns:
+		// Defense in depth: the lock check writes no notification about an object
+		// of another namespace. This check stays, because the reader decides for
+		// each stored notification.
+		reason = reasonCollectionScope
+	case n.ObjectID == "":
+		// A new collection can have the name of a deleted one, and its grants say
+		// nothing about the collection of the event. So the check uses the stable
+		// ID, as for a unit.
+		reason = reasonCollectionNoID
+	default:
+		return r.check(ctx, who, n, identity.ActionCollectionRead, object.WithCollectionID(n.ObjectID))
+	}
+
+	if err := r.deny(ctx, who, n, identity.ActionCollectionRead, reason); err != nil {
+		return err
+	}
+
+	return errRefused
+}
+
+// parseObject returns the object of the reference s, and false when s is not the
+// reference of an object, for example "notifications:acme".
+func parseObject(s string) (identity.Object, bool) {
+	object, err := identity.ParseObject(s)
+
+	return object, err == nil
 }
 
 // parseUnit returns the unit object of object, and false when object is not
@@ -268,6 +392,15 @@ func (r *notifyReader) check(
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, ipallow.ErrAddressNotAllowed):
+		// This error also matches identity.ErrDenied, so this case is first. The
+		// principal can hold the grant, so the entry names the allowlist.
+		d := denial{action: action, object: object, reason: reasonAddress}
+		if denyErr := r.writeDenial(ctx, who, n, d); denyErr != nil {
+			return denyErr
+		}
+
+		return errRefusedAddress
 	case errors.Is(err, identity.ErrDenied):
 		d := denial{action: action, object: object, reason: reasonNoGrant}
 		if denyErr := r.writeDenial(ctx, who, n, d); denyErr != nil {

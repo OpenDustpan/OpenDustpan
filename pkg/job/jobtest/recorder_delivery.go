@@ -13,6 +13,7 @@ func deliveryCases() []recorderCase {
 	return []recorderCase{
 		{"delivery: Delivered keeps the result and writes the audit entry in one write", testDeliveredRecords},
 		{"delivery: Finish after Delivered moves the job to awaiting-state with the delivery", testDeliveredFinish},
+		{"delivery: Finish during a cancel moves the job to awaiting-state", testDeliveredFinishCancel},
 		{"delivery: the same result twice changes nothing, another result is ErrConflict", testDeliveredTwice},
 		{"delivery: a phase that is not a deliver phase is ErrInvalid", testDeliveredWrongPhase},
 		{"delivery: a result that is not valid is ErrInvalid and changes nothing", testDeliveredInvalid},
@@ -86,7 +87,7 @@ func testDeliveredFinish(t *testing.T, h RecorderHarness) {
 		t.Fatalf("Delivered = %v", err)
 	}
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish after Delivered = %v", err)
 	}
 

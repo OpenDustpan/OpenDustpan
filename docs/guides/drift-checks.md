@@ -66,7 +66,8 @@ than one, select a pool by name. Include the code location in the request.
 
 The fields of the body are the same as for a plan job. A request that names a
 pool also needs `namespace:manage-runners`. A request that names a location also
-needs `unit:define-steps`. A field that is not in this list fails the request
+needs `unit:define-steps`. A location with a `connection` also needs
+`namespace:use-git-host-connection`. A field that is not in this list fails the request
 with 400. A client cannot set the operation, the steps, the source kind or the
 purpose of the job. The server sets them.
 

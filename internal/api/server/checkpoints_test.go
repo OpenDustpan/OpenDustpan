@@ -54,6 +54,7 @@ func newEpochHandler(t *testing.T, epochs apiserver.CheckpointEpochs, st *sqlite
 	t.Helper()
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -98,6 +99,7 @@ func newEpochHandler(t *testing.T, epochs apiserver.CheckpointEpochs, st *sqlite
 		ConsoleSignIn:      consolesignin.NoPublicURL,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,

@@ -66,6 +66,28 @@ The server SHALL let a machine approval fill only the gates that store no fresh 
 - **WHEN** the machine approves a `destroy`
 - **THEN** the server refuses with `mfa.fresh-step-required`
 
+#### Scenario: A save with a machine and a window
+- **WHEN** an administrator saves a requirement that holds both `machineIds` and `freshAuthSeconds`
+- **THEN** the save fails with 422, and the error names the requirement and says to remove the window or to give the machine its own requirement
+
+### Requirement: Humans only
+
+When a requirement has "humans only" on, the server SHALL let no machine approval fill it, whatever the requirement lists.
+
+#### Scenario: A named machine on a humans-only requirement
+- **GIVEN** a requirement that names `prn-bot` in `machineIds` and has "humans only" on
+- **WHEN** the machine approves
+- **THEN** the server refuses with 403 and writes an audit entry of the outcome `denied`
+
+### Requirement: A reader sees which machines can approve
+
+The server SHALL show for each requirement which machines may fill it and why another one may not, and SHALL mark a rule that machines alone can satisfy.
+
+#### Scenario: A rule that machines alone can satisfy
+- **GIVEN** a rule with a count of 1 that names only `prn-bot`
+- **WHEN** a person reads the rule
+- **THEN** the answer says that machines alone can satisfy it
+
 ### Requirement: A machine approval is marked
 
 The server SHALL mark each machine approval in the audit entry, in the stored approval and in the decision record, and SHALL set the marks itself.
@@ -73,6 +95,11 @@ The server SHALL mark each machine approval in the audit entry, in the stored ap
 #### Scenario: The audit entry
 - **WHEN** a named machine approves
 - **THEN** the audit entry has the change `machine` with the value `true`, the change `credential`, and the token ID
+
+#### Scenario: The starter created the token
+- **GIVEN** a person who started a job and created the access token of a named service principal
+- **WHEN** the service principal approves with that token
+- **THEN** the server accepts the approval, and the audit entry and the decision record say that the starter of the job created the approving token
 
 #### Scenario: A client sets the mark
 - **WHEN** a client sends `machine: false` in the body of an approval

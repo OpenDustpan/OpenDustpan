@@ -18,7 +18,7 @@ Give each instance the same values for these settings.
 | `--backup-target` (`DUSTPAN_BACKUP_TARGET`) | One S3-compatible bucket, `s3://<bucket>[/<prefix>]`. |
 | `--public-url` (`DUSTPAN_PUBLIC_URL`) | The URL of the load balancer. |
 | `--oidc-*` settings and `DUSTPAN_OIDC_CLIENT_SECRET` | One set of sign-in providers. |
-| `--audit-chain`, `--audit-signing-key-file`, `--audit-verify-keys-file` | One audit chain setting and one signing key. |
+| `--audit-chain`, `--audit-signing-key-file`, `--audit-verify-keys-file` | One audit chain setting and one signing key. To change the key, see [The audit signing key](#the-audit-signing-key). |
 
 The [configuration reference](../reference/configuration.md) gives each setting.
 
@@ -34,21 +34,165 @@ Set the value in `DUSTPAN_KEY_ENCRYPTION_KEY`, or in a file that `DUSTPAN_KEY_EN
 
 Give each instance the same key. The server makes no key, so an instance with a different key file cannot read a secret that another instance encrypts.
 
-The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks of the hosts within 60 seconds of each other, for example with NTP.
+The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks in sync (see [Clocks](#clocks)).
 
-When the database holds secrets, a start with a different key stops with an error. The error names the wrapper IDs of the database and of the server. Start the instance with the key that wrapped the database. No command rewraps a database yet. When the database holds no secrets yet, the start cannot compare the keys. Two keys then stay in use without an error.
+A start with a different key stops with an error. The first start of an installation wraps a session key with the key-encryption key. So the server can compare the keys before the database holds a secret. The error names the ID of the key that the database needs. Start the instance with the key that wrapped the database. No command rewraps a database yet. On a new installation, several instances can start at the same time. One of them stores the first session key, and an instance with a different key stops with this error.
 
 ## Bootstrap admin tokens
 
 Give each instance the same tokens in the same order. The server gives the subject `admin` to the first token, `admin-2` to the second token, and so on. The server checks the holder of an OpenTofu lock by subject. With another order, one token gets another subject on each instance. A lock that one instance gave can then fail on another instance.
 
-A change to the list needs a restart of each instance.
+So the database keeps a record of the tokens that each position had. Each start compares its list with the record, before it answers a request:
+
+- A token that is recorded for the same position passes.
+- A new token at a position is a replacement. The start records it and writes an audit entry.
+- A token that is recorded for another position stops the start. The error gives both positions and the ID of the record. It never holds the token.
+
+A listed token that is not the newest one of its position also passes. The start then writes a warning with the position and the ID of the record. During a change of the token this is normal. After the change, the warning shows an instance that still has the old token.
+
+The record holds an Argon2id hash of each token with a random salt of the installation, never the token. No API answer, log line, audit entry or OpenDustpan backup holds the hash or the salt. A dump of the database, for example with `pg_dump`, and a copy of the SQLite file hold both. Protect them like the database. A position keeps its last 8 tokens. A list can have at most 32 tokens.
+
+The record is empty on a new database and after you delete its rows. The next start then writes it with its own list. A restore of a backup keeps the record of the live database.
+
+A change to the list needs a restart of each instance. The API shows the record:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- https://dustpan.example/api/dustpan/v1/bootstrap-tokens
+```
+
+### Replace a token
+
+Change the token at its position on one instance and restart it. Then do the same on the next instance. The old token and the new one sign in as the same subject, so an OpenTofu lock stays valid. Until the last instance has the new token, an instance can get a request with a token that it does not know. That request answers 401. The request did nothing, so send it again.
+
+### Delete a token
+
+Delete the last token of the list, or replace a token in the middle with a new token that you do not keep. When you delete a token in the middle, each later token moves one position, and the start refuses the list.
+
+### Change the order
+
+A new order gives the tokens new subjects. An OpenTofu lock of an old subject then needs a forced unlock.
+
+1. Stop each instance except one.
+2. Delete the record of each token that moves with `DELETE /api/dustpan/v1/bootstrap-tokens/{id}` on the last instance. The request needs the action `server:manage-settings` and writes an audit entry. With an `Idempotency-Key` header, a retry after a timeout is safe. In maintenance mode, send the request without this header, or the server answers 503 and deletes nothing. While the setting [`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, it also needs a console session with a recent sign-in, and an access token answers 403.
+3. Stop the last instance.
+4. Change the list, and start each instance.
+
+An instance that restarts with the old order between these steps records the old order again.
+
+## The audit signing key
+
+With `--audit-checkpoints` on, an instance that finds a checkpoint of a key that it does not know reports a changed audit log. The other instances then stop signing too, until a new [epoch](audit-log.md#clear-the-alarm) starts.
+
+So the database keeps a record of each public key that signed. Each start must know every recorded key, as its signing key or as a key of `--audit-verify-keys-file`. Else the start stops before it answers a request, and it marks nothing as changed. This applies also to a single server. A start compares two times. The first comparison comes before the start changes the database. So an instance with a wrong key or a wrong list of tokens changes nothing for the other instances. The second comparison is the last step of the start and records the new key. A start that a step refuses, also for the admin tokens, leaves no new key in the record.
+
+The record is empty on a new database, until the first start with `--audit-checkpoints` on, and after you delete its rows. The next start then records its own key and compares it with nothing.
+
+Change the key in this order:
+
+1. Make the new key and get its public key. The [audit log guide](audit-log.md#change-the-signing-key) gives the commands.
+2. On each instance, add the new public key to the file that `--audit-verify-keys-file` names, and restart the instance. Finish this step on every instance before you continue.
+3. On each instance, add the old public key to that file, change the signing key, and restart the instance.
+4. Keep the old public key in the file. The old checkpoints need it.
+
+The record cannot show an instance that already runs. If you leave out step 2 on one instance, that instance reports a changed audit log when another instance signs with the new key.
+
+A start in the wrong order gives this error:
+
+```text
+--audit-verify-keys-file (DUSTPAN_AUDIT_VERIFY_KEYS_FILE): a recorded audit signing key is not known: 21fe31dfa154a261 (recorded by server-a): compare each key ID with the line "audit checkpoints are on" in the start log of the named instance before you trust the key, then add each public key at the end of this text as a line of that file, and start again: 11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=
+```
+
+Before you add the key, compare its key ID with the line `audit checkpoints are on` in the start log of the named instance. A person who can write to the database can add a key to the record, with any instance name. The server therefore never takes a key from the record by itself. If no start log has the key ID, do not add the key: find out who wrote the row. The error shows at most 4 keys and the count of the others.
+
+`GET /api/dustpan/v1/audit-signing-keys` lists the recorded keys. A return to an earlier key needs no other step: each instance knows both keys.
+
+### Forget a signing key
+
+If you must not know a recorded key again, do these steps:
+
+1. Start each instance with `--audit-checkpoints=false` and without `--audit-signing-key-file` and `--audit-verify-keys-file`. With checkpoints off, `serve` does not start while one of the two is set.
+2. Delete the record with `DELETE /api/dustpan/v1/audit-signing-keys/{id}`. The request needs the action `server:manage-audit` and writes an audit entry. With an `Idempotency-Key` header, a retry after a timeout is safe. In maintenance mode, send the request without this header, or the server answers 503 and deletes nothing. While the setting [`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, it also needs a console session with a recent sign-in, and an access token answers 403.
+3. Start each instance with checkpoints on. Set `--audit-signing-key-file` again, and `--audit-verify-keys-file` if you had it, without the deleted key in each of them.
+4. [Start a new epoch](audit-log.md#clear-the-alarm), because the checkpoints of the deleted key do not pass the check. If the deleted key started an epoch before, that epoch does not pass the check either, and the request fails. The answer is then 500 and does not name the cause. The server log has the line `audit checkpoint does not match` with the first epoch object that fails. In that case, write down the highest epoch number under `audit-checkpoints/epochs/` in the blob store. Then delete each epoch object of the deleted key. An epoch object is a JSON file, and its field `keyID` names the key. Send the request again until its answer has a higher number.
+
+The server that answers the request refuses the key that it signs with itself: 409 with the code `agreement.key-in-use`. It cannot know the keys of the other running instances. If you leave out step 1 on another instance, that instance continues to sign with the deleted key. An instance that does not know the key then starts, and it reports a changed audit log.
+
+## Repair the record
+
+A start stops when it cannot use a row of the record. The error names the table and the ID of the row. A start also stops when the recorded tokens have no salt, or have another salt or cost than the stored one. The server then cannot compare the tokens. No server repairs this by itself.
+
+Find out first who changed the row. The statements below write no audit entry, so write down what you deleted and why. On PostgreSQL, the tables are in the schema with the suffix `_control`: `public_control` when the database uses the schema `public`. Stop each server first. An instance that a supervisor starts again and again counts as running, so stop it in the supervisor, on PostgreSQL too. Run the statements in the given order. A start between the two statements for the salt and the tokens then refuses and records nothing.
+
+Delete one damaged row. Use the table and the ID of the error.
+
+PostgreSQL:
+
+```sql
+DELETE FROM public_control.bootstrap_tokens WHERE id = 'bat-0123456789abcdef';
+DELETE FROM public_control.audit_signing_keys WHERE key_id = '0123456789abcdef';
+```
+
+SQLite:
+
+```sql
+DELETE FROM bootstrap_tokens WHERE id = 'bat-0123456789abcdef';
+DELETE FROM audit_signing_keys WHERE key_id = '0123456789abcdef';
+```
+
+When the salt is lost, different or damaged, delete all recorded tokens and the salt. Do the same when the error says that the ID of a token row is not allowed. First make sure that each instance has the same tokens in the same order, because the next start compares its list with nothing.
+
+PostgreSQL:
+
+```sql
+DELETE FROM public_control.bootstrap_token_hashing;
+DELETE FROM public_control.bootstrap_tokens;
+```
+
+SQLite:
+
+```sql
+DELETE FROM bootstrap_token_hashing;
+DELETE FROM bootstrap_tokens;
+```
+
+When the error says that the ID of a signing key row is not allowed, delete all recorded signing keys. First make sure that each instance knows the public key of each other instance.
+
+PostgreSQL:
+
+```sql
+DELETE FROM public_control.audit_signing_keys;
+```
+
+SQLite:
+
+```sql
+DELETE FROM audit_signing_keys;
+```
+
+Then start the instances again. The first start records its own signing key and its own tokens.
 
 ## Sign-in sessions
 
 Console sessions live in the database. Each instance accepts a session that another instance made. No session setting exists.
 
 Give each instance the same sign-in providers and client secrets. The browser returns from the identity provider to the URL in `--public-url`. The load balancer can send that request to any instance.
+
+## Clocks
+
+Keep the clocks of all instances and of the database in sync, for example with NTP. Keep the difference between two of these clocks below 30 seconds. If you give a runner pool a lease shorter than 90 seconds, keep the difference below one third of that lease.
+
+The lease of a Pulumi update uses the clock of the database only. A wrong clock on one instance does not end the lease early and does not keep it.
+
+These decisions still use the clock of the instance that serves the request:
+
+| Decision | What a difference between the clocks does |
+| --- | --- |
+| Lease of the claim of an OpenTofu apply that no job runs | The client renews the lease of 90 seconds each 30 seconds. An instance that is 60 seconds ahead ends the claim of an apply that runs. After one missed renewal, 30 seconds are enough. Another apply can then get the claim. |
+| Job token | An instance that is 60 seconds ahead refuses the token of a job that runs. This is the value for a lease of 90 seconds. After one missed renewal, 30 seconds are enough. An instance that is behind accepts the token for longer. |
+| Proof of a runner | An instance refuses a proof with a time more than 60 seconds from its clock. With a difference of more than 60 seconds, two instances can accept the same proof. |
+| File address of the registry | One instance makes the address, and another one can serve the file. If the first one is more than 60 seconds ahead, the second one refuses the address. If the first one is behind, the address ends earlier. |
+| Access token, console session, code of a sign-in or a password reset, join token of a runner | The end moves by the difference. |
+| Grant with an expiry, break-glass pass, quota reservation, freeze window | The end moves by the difference. |
 
 ## The public URL
 
@@ -120,10 +264,10 @@ When an instance gets SIGTERM, it does these steps in this order:
 
 1. `/health/ready` and `/health/ready/{component}` answer 503 at once. The body names the failed check `draining`. The answer holds a `Retry-After` header with the drain period in whole seconds, from 1 to 15. `/health/live` still answers 204.
 2. The `worker` component gives back the claim of each durable operation that it runs, and it stops the work. With no wait for the end of the lease, another `worker` process then claims the operation at its next poll. The give-back checks the claim token in the database. It never gives back a claim that another instance took.
-3. The instance keeps serving all requests that do not start a durable operation for a drain of 10 seconds. A load balancer with a health check on `/health/ready` takes the instance out of its pool in this time. The drain has a fixed length and no flag.
+3. The instance keeps serving all requests that do not start a durable operation for a drain of 10 seconds. A load balancer with a health check on `/health/ready` takes the instance out of its pool in this time. The length of the drain is constant, and no flag changes it.
 4. The instance closes the listener and waits at most 30 seconds for the requests in flight. A request that began before the signal gets its answer.
 
-During the drain, a request that starts a backup, a restore, a job, a drift check or a trigger answers 503. The answer holds the error code `instance.draining` and a `Retry-After` header. The client retries on another instance.
+During the drain, a request that starts a durable operation answers 503. These requests start a backup, a restore, a store check, a job or a drift check, fire a trigger or approve an audit chain change. The answer holds the error code `instance.draining` and a `Retry-After` header. The client retries on another instance.
 
 The drain and the wait together are at most 40 seconds. The Helm chart waits 15 seconds in `preStop` before the signal, and it gives the pod 60 seconds. If you run the instance in another way, give it at least 50 seconds between SIGTERM and SIGKILL. The drain and the wait take 40 seconds, and 10 seconds are margin.
 
@@ -136,7 +280,7 @@ With `api` processes only, nobody runs the background work. Four signs show that
 - The metric `dustpan_oldest_unclaimed_operation_age_seconds` shows how long the oldest unclaimed operation or due schedule waits. It is 0 when none waits. It does not decide the refusal below. A long job, or a schedule that an older worker does not know, leaves work unclaimed while the workers run.
 - `GET /api/dustpan/v1/worker` of the installation API shows `silentSeconds` and lists each due schedule and each operation that no worker claimed for more than 2 lease periods. It needs the action `server:observe`.
 
-Each worker records a heartbeat in the store when it claims work or renews a claim. The heartbeat holds the lease period of the worker. The `api` process reads the time of the store, not its own clock. It also reads the lease period of the worker, not its own lease period. Suppose no worker claimed or renewed a claim for 2 lease periods of the worker. Then the `api` process refuses each request that inserts a durable operation. It answers 503 with the error code `worker.absent`. These requests start a backup, start a restore, start a job, start a drift check, fire a trigger or approve an audit chain change. The error says: `start a worker with opendustpan serve --components worker`. Other requests stay as they are. A process that runs `all` or `worker` never refuses a start for this reason. An `api` process counts the 2 lease periods from the time it began to watch. So it never refuses a start right after it began. A start of a process never fails a restore that another instance runs. A start that sends an existing Idempotency-Key also needs a worker. When no worker runs, the server answers 503 with `worker.absent` and does not replay the first answer.
+Each worker records a heartbeat in the store when it claims work or renews a claim. The heartbeat holds the lease period of the worker. The `api` process reads the time of the store, not its own clock. It also reads the lease period of the worker, not its own lease period. Suppose no worker claimed or renewed a claim for 2 lease periods of the worker. Then the `api` process refuses each request that inserts a durable operation. It answers 503 with the error code `worker.absent`. These requests start a backup, a restore, a store check, a job or a drift check, fire a trigger or approve an audit chain change. The error says: `start a worker with opendustpan serve --components worker`. Other requests stay as they are. A process that runs `all` or `worker` never refuses a start for this reason. An `api` process counts the 2 lease periods from the time it began to watch. So it never refuses a start right after it began. A start of a process never fails a restore that another instance runs. A start that sends an existing Idempotency-Key also needs a worker. When no worker runs, the server answers 503 with `worker.absent` and does not replay the first answer.
 
 `GET /api/dustpan/v1/components` lists the components of the process that answers.
 
@@ -155,6 +299,20 @@ Then the same instance deletes the other attempt directories of the same backup.
 You can replace the instances of one installation one at a time. A release can set a minimum binary version in the schema. An instance with a binary below the minimum must stop writing, because the schema no longer holds what that binary needs.
 
 Each instance writes one row at start-up: its instance ID, the version of its binary and its start time. A clean stop deletes the row. The row is not a lease. Nothing renews it, and nothing reads it to decide that an instance is live. An instance that dies without a clean stop leaves its row.
+
+### A changed interval of a schedule
+
+A release can run a background job more or less often than the release before it. The interval is one value for the installation: the last start sets it for all instances. When a start changes the interval, the server logs this warning:
+
+```text
+level=WARN msg="this start changed the interval of a schedule for all instances" schedule=inactivity-disable old_interval=7h0m0s new_interval=1h0m0s instance_id=ins-...
+```
+
+The worker can write this line up to 1 minute after its start. The server also writes an entry to the installation log. See [Schedule interval entries](audit-log.md#schedule-interval-entries).
+
+One warning for each schedule after an update needs no action. If the warning comes back with the two intervals swapped, an instance of the other version started again. Finish the update, so that all instances have one version.
+
+A version without this warning changes the interval too, but its log has no line about it. So the same warning can come back, with the same two intervals, each time that an instance of this version starts after such an instance.
 
 ### Give each instance a stable name
 
@@ -188,7 +346,7 @@ These checks use the minimum:
 - **Background work.** An instance with a binary below the minimum does not claim or run background work. These calls fail with the same error:
   - the start, the claim, the renewal, the steps and the end of a durable operation.
   - the schedules and their ticks, and the heartbeat.
-  - the start and the end of a backup.
+  - the start and the end of a backup or a store check, and the end of one whose operation failed.
   - the change of the installation state.
   - the audit chain and the shipping of an audit sink.
   - the registration of the instance.
@@ -246,7 +404,7 @@ A database failover that is longer than these times makes running CLI commands f
 
 Run the same command again after the database answers. The next `pulumi preview` and `tofu plan` show no changes.
 
-### A lost answer to an OpenTofu lock request
+### A lost answer to an OpenTofu request
 
 A write can commit while its answer does not get to the CLI. OpenTofu then sends the same request again. The server keeps a record of the last released lock of each workspace. The record holds the lock ID, the holder and the principal that released the lock. It also holds the time of the release and the kind of release: normal or forced. The server uses the record for 24 hours after the release.
 
@@ -259,11 +417,16 @@ These repeated requests succeed and change nothing:
 - An unlock through the TFE-compatible API (`actions/unlock`) from the holder of the record, after a normal release.
 - A force-unlock from the principal that forced the release of the record. For the HTTP backend, this is an `UNLOCK` with the lock ID of the record. For the TFE-compatible API, this is `actions/force-unlock`.
 
+A state write of the HTTP backend that OpenTofu sends again also succeeds and changes nothing. The server compares it with the current state, not with the record, so it has no time limit. The write must have the same bytes, and come from the same holder under the same lock. The state must still be the current one. If the server cannot read the current state, because the database does not answer, the request gets 503.
+
 A repeated request writes no audit entry, because nothing changes.
 
 After a forced release, an unlock from the original holder gets 409. The holder and the CLI see that another principal released the lock.
 
-One case stays 409. A lock through the TFE-compatible API (`actions/lock`) that OpenTofu sends again gets 409, because the workspace has a lock. That protocol sends no lock ID, so the server cannot tell a repeat from a second run. OpenTofu waits for the time of `-lock-timeout`, and then the command fails. The lock stays. The workspace shows the holder and the time of the lock. Make sure that no other run uses the workspace, and then run `tofu force-unlock <lock id>`.
+Two cases stay 409:
+
+- A state write with no lock (`-lock=false`) that OpenTofu sends again. The write names no lock, so the server cannot tell a repeat from the write of a second run. The first write is stored. Run `tofu plan` to see that the state is current.
+- A lock through the TFE-compatible API (`actions/lock`) that OpenTofu sends again gets 409, because the workspace has a lock. That protocol sends no lock ID, so the server cannot tell a repeat from a second run. OpenTofu waits for the time of `-lock-timeout`, and then the command fails. The lock stays. The workspace shows the holder and the time of the lock. Make sure that no other run uses the workspace, and then run `tofu force-unlock <lock id>`.
 
 ## Database settings for a failover
 
@@ -370,7 +533,7 @@ During the failover, the instances answer 503 on the readiness probe. They also 
 Some targets write to the disk of the host that runs the instance. Each instance then holds a part of the data.
 
 - A `dir:` backup target. Each instance writes its backups to its own disk. A restore on another instance does not find them. Use an S3-compatible backup target.
-- A `file:` audit sink. Each instance writes only its own audit entries. Use a `blob:`, `syslog+tls://` or `webhook:` sink.
+- A `file:` audit sink. One `worker` process at a time ships a sink, and it writes the entries of all instances to its own disk. When another process takes the sink, the next entries go to the disk of that host. The entries are then in several files, and one entry can be in two files. The server does not write the entries of a lost disk again. Use a `blob:`, `syslog+tls://` or `webhook:` sink.
 - A `file:` log sink. Each instance writes only its own log lines. Collect the files from each host, or use a `syslog+tls://` sink.
 
 ## Behind a load balancer
@@ -383,6 +546,8 @@ Set the proxy timeouts to more than the drain timeout and the shutdown wait: at 
 
 Send health checks to the readiness probe. The [observe guide](observe.md) gives the probe paths.
 
+A page cursor of a state read is valid only on the instance that made it. Another instance answers 400. Use session affinity, or read again from the first page.
+
 ## Limits that count in each instance
 
 These limits count in the memory of one instance. The limit of the installation is the limit of one instance times the number of instances.
@@ -392,8 +557,23 @@ These limits count in the memory of one instance. The limit of the installation 
 | `--max-body-bytes-in-flight` | The memory that large request bodies hold at one time. | Each instance keeps its own budget. This is the intended effect: the limit protects the memory of one process. |
 | Audit entries of refused requests | One audit entry for each refused action, object kind and scope in each minute, with a count of the others. | Each instance writes its own first entry for a key in a minute. The entries of the same denial can be as many as the instances. |
 | Checks of a Git host connection, and calls that the key of the app signs | One check of a connection in 10 seconds. 30 checks of an installation of the Git host in 1 minute. 80 signed calls of the app in 1 minute, for all its installations. | Each instance applies the limits. The checks that the Git host receives can be as many as the instances times the limit. The sum of the signed calls of the app can pass the GitHub limit of 5,000 in an hour. |
+| Memory of password hashes, `--password-hash-memory-budget-kib` | The memory that password hashes use at one time. | Each instance keeps its own budget. This is the intended effect: the limit protects the memory of one process. |
+| Requests that wait after too many failed sign-ins | 4 waiting requests at one time for each source address (the /64 for IPv6) and each kind of sign-in. A passkey sign-in over its budget gets a refusal at once and does not wait. | Each instance counts its own waiting requests. The failures of all instances count in the database. An instance applies a spent budget after the next failed sign-in that it gets from that address. When an instance cannot write the count, only its own budget applies. |
+| Start of a passkey registration | 10 in 5 minutes for each person. | Each instance counts the requests that it gets. |
+| Exchange of a client certificate | 30 in 1 minute for each client address, and 600 in 1 minute for all addresses. Refused requests count too. | Each instance counts the requests that it gets. |
+| Requests of runners | 10 polls in 1 second for each runner, and 50 calls in 1 second for each job session of a launcher. One open poll for each runner. | Each instance counts the requests that it gets. A phase still goes to one runner only, because the claim is in the database. |
+| Open log streams of jobs | 8 for each principal, and 256 for all principals. | Each instance counts its own streams. |
+| Plugin and provider downloads that use a temporary file, `--max-plugin-spools` and `--max-plugin-spools-per-principal` | By default, 8 at one time in total, and 2 plugin downloads for each principal. A provider download counts against the total only. | Each instance counts its own downloads. This is the intended effect: the limit protects the disk of one host. |
+| Denied reads of outputs with a job token | One denied read in 1 minute gets the full answer. The next ones answer 429. | Each instance counts the denials that it gets. |
+| `--blob-cache-bytes` | The memory of the blob cache. | Each instance keeps its own cache. |
 
-Three limits count in the database, so they hold for all instances. They are the sign-in failure budget, the limit of pending state versions of a workspace, and the limits of the test of a notification destination.
+These limits count in the database, so they hold for all instances:
+
+- The sign-in failure budget, as the table says.
+- The lockouts by user name.
+- The limits of open jobs of a stack or workspace, and of a namespace.
+- The limit of pending state versions of a workspace.
+- The limits of the test of a notification destination.
 
 ## Limits
 

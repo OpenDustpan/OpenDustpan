@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -66,6 +67,10 @@ type Harness struct {
 	// database keeps no claims leaves it nil, and the cases of the claims of a
 	// job do not run.
 	Claims workspace.ClaimStore
+	// Outbox is the outbox of the same database. A harness whose database keeps
+	// no notifications leaves it nil, and the cases of the notifications of a
+	// job do not run.
+	Outbox notify.Outbox
 }
 
 // StateWriter writes the state of a unit through the store of its tool. The
@@ -144,6 +149,11 @@ type Domain interface {
 	// The SQL adapters run a direct update of the unit_id column; the suite
 	// uses it to put a job row of one namespace on a unit of another.
 	SetJobUnitID(ctx context.Context, id job.ID, unitID string) error
+	// SetJobStates replaces the state of each stored job of the namespace ns
+	// with state and checks nothing. The SQL adapters run a direct update of
+	// the state column; the suite uses it to put jobs in each state of
+	// job.States with no path of events to that state.
+	SetJobStates(ctx context.Context, ns namespace.Name, state job.State) error
 	// SetJobOperation replaces the current operation of the stored row of
 	// the job id with op and checks nothing, as a restore or another version
 	// of the server can leave a row. The SQL adapters run a direct update of
@@ -192,6 +202,7 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
 		BindPlan:   false,
+		FreshAuth:  gate.NoFreshAuth(),
 		Users:      nil,
 		UserIDs:    nil,
 		UnitOwners: false,
@@ -219,6 +230,20 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 	}
 }
 
+// namespaceCases returns the cases about the namespace of a job and the unit in it.
+func namespaceCases() []suiteCase {
+	return []suiteCase{
+		{"a fence of another namespace reaches no job", testForeignNamespace},
+		{"a job whose unit ID belongs to another namespace is refused", testUnitIDOfOtherNamespace},
+		{"parallel creates with one key give one job", testParallelCreatesOneKey},
+		{"a dispatch of a renamed unit still obeys the lock of its namespace", testRenamedUnitLocked},
+		{"a dispatch of a renamed unit still obeys the lock of the unit", testRenamedUnitOwnLock},
+		{"a dispatch of a unit that left the inventory is refused", testUnitGone},
+		{"parallel creates in several namespaces, then paging returns every job", testParallelNamespaces},
+		{"parallel creates in one namespace, then paging returns every job", testParallelCreatesOneNamespace},
+	}
+}
+
 // Run executes the conformance suite against harnesses from newHarness.
 func Run(t *testing.T, newHarness Factory) {
 	t.Helper()
@@ -240,6 +265,8 @@ func Run(t *testing.T, newHarness Factory) {
 		{"create with a dispatch obeys a freeze", testCreateFrozen},
 		{"create with a dispatch obeys a manual lock, and the job waits locked", testCreateLocked},
 		{"create above the open jobs of a unit is ErrLimit", testCreateLimit},
+		{"a job in an end state does not count for the limit of a unit", testUnitLimitStates},
+		{"a job in an end state does not count for the limit of a namespace", testNamespaceLimitStates},
 		{"a write on an older version is ErrConflict", testApplyConflict},
 		{"an event that the state does not allow changes nothing", testApplyTransition},
 		{"a second change dispatch on one unit is ErrUnitBusy", testUnitBusy},
@@ -266,17 +293,10 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a running job whose operation fails ends failed at the reconcile", testRunningOperationFails},
 		{"the confirmation gate and a confirmation are stored", testConfirmationStored},
 		{"list filters by unit and state, newest first", testList},
-		{"a fence of another namespace reaches no job", testForeignNamespace},
-		{"a job whose unit ID belongs to another namespace is refused", testUnitIDOfOtherNamespace},
-		{"parallel creates with one key give one job", testParallelCreatesOneKey},
-		{"a dispatch of a renamed unit still obeys the lock of its namespace", testRenamedUnitLocked},
-		{"a dispatch of a renamed unit still obeys the lock of the unit", testRenamedUnitOwnLock},
-		{"a dispatch of a unit that left the inventory is refused", testUnitGone},
-		{"parallel creates in several namespaces, then paging returns every job", testParallelNamespaces},
-		{"parallel creates in one namespace, then paging returns every job", testParallelCreatesOneNamespace},
-	}, concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
+	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), activeJobCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(), inventoryCases(), cancelCases(),
-		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
+		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases(),
+		executionSourceCases(), destroyResultCases())
 
 	runCases(t, newHarness, cases)
 
@@ -287,6 +307,8 @@ func Run(t *testing.T, newHarness Factory) {
 		runCases(t, newHarness, finalVersionCases())
 	}
 
+	runNoticeCases(t, newHarness)
+
 	// A state version comes from the store of a tool. A harness without one
 	// runs no case that reads a version.
 	if newHarness(t).WriteState == nil {
@@ -294,6 +316,7 @@ func Run(t *testing.T, newHarness Factory) {
 	}
 
 	runCases(t, newHarness, stateVersionCases())
+	runCases(t, newHarness, takeCases())
 }
 
 // blockedCases returns the cases of a job that a refused claim blocked.
@@ -344,6 +367,9 @@ func stateVersionCases() []suiteCase {
 		{"a stale fence on a state version closes nothing", testObserveStaleFence},
 		{"only a final state version closes the delivered jobs of its unit", testFinalStateVersionCloses},
 		{"a review request closes after its merge, and then verifies", testMergeAndVerify},
+		{"a job with no result of its verification holds nothing", testPendingHoldsNothing},
+		{"a verification has one result and one audit entry", testSetVerification},
+		{"a verification with no audit entry is not stored", testSetVerificationNoAudit},
 		{"a lost webhook: a merge that a later poll sees closes on the earlier state version", testLostWebhook},
 		{"a merge after the last final state version waits", testMergeBeforeOldVersion},
 		{"a late trailer: a commit that a takeover finds closes on the earlier state version", testLateTrailer},
@@ -416,30 +442,34 @@ func newJob(unit identity.Object, op job.Operation, key string) *job.Job {
 	}
 
 	j := job.Job{
-		ID:             job.ID(ident.NewID(job.IDPrefix)),
-		NamespaceID:    "",
-		Spec:           spec(unit, op),
-		State:          job.StateQueued,
-		Wait:           job.WaitNone,
-		Reason:         "",
-		Phases:         make([]job.Phase, len(phases)),
-		Current:        0,
-		StartedBy:      "al",
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: key,
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		ID:          job.ID(ident.NewID(job.IDPrefix)),
+		NamespaceID: "",
+		Spec:        spec(unit, op),
+		State:       job.StateQueued,
+		Wait:        job.WaitNone, WaitsFor: "",
+		Reason:           "",
+		Phases:           make([]job.Phase, len(phases)),
+		Current:          0,
+		StartedBy:        "al",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   key,
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
+		Restored:         nil,
 	}
 
 	for i, k := range phases {

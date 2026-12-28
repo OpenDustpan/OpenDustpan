@@ -79,6 +79,7 @@ internal/              code that is not part of the SDK
                        features with their own package and suite (<name>test/)
   expr/                the built-in Expr engine (selfservice.Evaluator); the only package that imports the Expr library
   registry/            the registry service (service/), the release check (releasecheck/) and the signature fixture (pgpfixture/)
+  serviceclass/        the principals of external accounts and the rules that make them service principals; it has no store
   egress/egresshttp/   the HTTP client that applies the egress rules
   store/               the built-in SQL adapters (sqlite/, postgres/, schema/) and their helper packages; dustpan.OpenStore opens them; storefault is a test helper
   breakglass/, graph/, history/, blob/, notify/
@@ -164,6 +165,9 @@ The platform must be observable and intuitive. A user must be able to see and ex
   testify (depguard bans them). Logging is `log/slog` with an injected logger.
 - Tests: standard `testing` only, black-box `_test` packages, `t.Parallel()`,
   table-driven where it helps. Use `t.Context()`.
+  A new test of `pkg/dustpan` that needs a SQLite database opens
+  `sqlitetest.Path(t)`, a copy of a migrated database. Only a test of the first
+  open or of the migration opens a new file.
 - Security code: write one table of hostile cases for each layer. The layers are the port adapter, the service and the HTTP handler. For each guard, show a test that fails when you remove the guard.
 
 ## APIs
@@ -302,6 +306,8 @@ each later request.
   `ready-for-human`, `wontfix` (`docs/agents/triage-labels.md`).
 - Domain docs: one `GLOSSARY.md` and `docs/adr/` at the root
   (`docs/agents/domain.md`).
+- Stacked pull requests: use the `stacked-prs` skill, not `gh stack`. It uses
+  the REST API, because a cloud session has no GraphQL access.
 
 <!-- rtk-instructions v2 -->
 

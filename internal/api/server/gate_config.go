@@ -17,17 +17,20 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // GateConfig is the gate configuration that the installation API serves:
-// the gates, the access limits, the approval defaults and the approval rules
-// of a scope. gate.ConfigService is the implementation. It is defined here,
+// the gates, the access limits, the approval defaults, the approval rules, the
+// path sets and the ownership rules of a scope. gate.ConfigService is the implementation. It is defined here,
 // in the package that consumes it.
 type GateConfig interface {
 	ApprovalConfig
 	GateObjects
 	AccessLimitObjects
+	PathSetObjects
+	OwnershipObjects
 }
 
 // ApprovalConfig is the part of GateConfig for the approval defaults and the
@@ -90,7 +93,7 @@ const maxGateConfigBodyBytes = 64 * 1024
 
 // The answers of the gate configuration routes.
 const (
-	gateConfigNotFoundMsg = "no such gate, access limit, approval rule or approval default"
+	gateConfigNotFoundMsg = "no such gate, access limit, approval rule, approval default, path set or ownership rule"
 	// gateUnitNotFoundMsg is the answer to a write for a name that no live
 	// stack or workspace has in the namespace.
 	gateUnitNotFoundMsg = "no stack or workspace has this name in the namespace: create it first"
@@ -101,6 +104,20 @@ const (
 var errIfMatchInvalid = &codedError{
 	status: http.StatusBadRequest, code: errcode.RequestIfMatchInvalid, args: nil,
 	message: `If-Match must be one stored version in quotes, for example "1"`,
+}
+
+// errIfNoneMatchInvalid answers an If-None-Match header that is not *, and a
+// request with both preconditions.
+var errIfNoneMatchInvalid = &codedError{
+	status: http.StatusBadRequest, code: errcode.RequestIfNoneMatchInvalid, args: nil,
+	message: "If-None-Match must be *, and a request must not have If-Match too",
+}
+
+// errGateObjectExists answers a create-only write of an object that exists.
+var errGateObjectExists = &codedError{
+	status: http.StatusPreconditionFailed, code: errcode.GateObjectExists, args: nil,
+	message: "the object exists, and If-None-Match: * only makes a new one: read it, " +
+		"or repeat the request with If-Match to replace it",
 }
 
 // approversBody is the approvers of a default or a rule on the wire.
@@ -279,6 +296,23 @@ func ifMatch(r *http.Request) (int64, bool, error) {
 	return v, true, nil
 }
 
+// createOnly reports whether the request has the header If-None-Match: *, which
+// makes an object and never replaces one. Each other value, a second value and
+// an If-Match beside it are errIfNoneMatchInvalid: a precondition that the
+// server does not understand must never be ignored.
+func createOnly(r *http.Request) (bool, error) {
+	values := apidesc.HeaderValues(r, "If-None-Match")
+	if len(values) == 0 {
+		return false, nil
+	}
+
+	if len(values) > 1 || values[0] != "*" || len(apidesc.HeaderValues(r, "If-Match")) > 0 {
+		return false, errIfNoneMatchInvalid
+	}
+
+	return true, nil
+}
+
 func etag(version int64) string {
 	return `"` + strconv.FormatInt(version, 10) + `"`
 }
@@ -308,14 +342,15 @@ func gateEntry(r *http.Request, p identity.Principal, obj identity.Object) audit
 // namespace scope needs namespace:read-gates and a write needs
 // namespace:manage-gates, both on the namespace of the path. A read of the
 // installation needs installation:read-gates and a write needs
-// installation:manage-gates, both on the installation. A write also needs a
-// fresh sign-in of a console session.
+// installation:manage-gates, both on the installation. While
+// freshAuthEnabled is on, a write also needs a fresh sign-in of a console
+// session, except the install of a starter pack.
 func (h *Handler) gateConfigRoutes() []Route {
 	if h.gates == nil {
 		return nil
 	}
 
-	return append(h.gateObjectRoutes(), h.gatePackRoute())
+	return append(h.gateObjectRoutes(), h.gatePackRoutes()...)
 }
 
 // readApprovalDefault serves GET {scope}/approval-default.
@@ -353,44 +388,47 @@ func (h *Handler) readApprovalDefault(
 func (h *Handler) writeApprovalDefault(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
+	serveGateSet(h, w, r, p, gateSet[gate.ApprovalDefault]{
+		put: func(w http.ResponseWriter, r *http.Request) (gate.ApprovalDefault, error) {
+			return h.putApprovalDefault(w, r, p, obj)
+		},
+		answer: approvalDefaultAnswer(h.freshRequired(r.Context())),
+		refuse: h.refuseGate,
+	})
+}
+
+// putApprovalDefault reads, checks and stores the approval default of the request r.
+func (h *Handler) putApprovalDefault(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) (gate.ApprovalDefault, error) {
 	ctx := r.Context()
 
 	scope, err := gateScopeOf(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalDefault{}, err
 	}
 
 	var in approvalDefaultBody
 	if decodeErr := decodeGateBody(w, r, &in); decodeErr != nil {
-		h.writeError(ctx, w, decodeErr)
-
-		return
+		return gate.ApprovalDefault{}, decodeErr
 	}
 
 	if hiddenErr := in.Approvers.refuseHiddenUsers(); hiddenErr != nil {
-		h.writeError(ctx, w, hiddenErr)
-
-		return
+		return gate.ApprovalDefault{}, hiddenErr
 	}
 
 	fresh, err := freshOf(in.FreshAuthSeconds)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalDefault{}, err
 	}
 
-	prev, err := h.expectedVersion(r, func() (int64, error) {
+	want, err := h.expectedVersion(r, func() (int64, error) {
 		d, getErr := h.gates.ApprovalDefault(ctx, scope)
 
 		return d.Version, getErr
 	})
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalDefault{}, err
 	}
 
 	d := gate.ApprovalDefault{
@@ -398,15 +436,12 @@ func (h *Handler) writeApprovalDefault(
 		Unless: "", Reads: nil,
 	}
 
-	stored, err := h.gates.PutApprovalDefault(ctx, d, prev, gateEntry(r, p, obj))
+	stored, err := h.gates.PutApprovalDefault(ctx, d, want.prev, gateEntry(r, p, obj))
 	if err != nil {
-		h.writeError(ctx, w, h.approversAnswer(ctx, p, d.Approvers, err))
-
-		return
+		return gate.ApprovalDefault{}, h.approversAnswer(ctx, p, d.Approvers, want.failure(err))
 	}
 
-	w.Header().Set("ETag", etag(stored.Version))
-	h.writeJSON(ctx, w, http.StatusOK, approvalDefaultOf(stored, h.freshRequired(ctx)))
+	return stored, nil
 }
 
 // removeApprovalDefault serves DELETE {scope}/approval-default.
@@ -417,13 +452,18 @@ func (h *Handler) writeApprovalDefault(
 func (h *Handler) removeApprovalDefault(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
+	h.serveGateRemove(w, r, p, func(r *http.Request) error { return h.deleteApprovalDefault(r, p, obj) }, h.refuseGate)
+}
+
+// deleteApprovalDefault deletes the approval default of the scope of the request r.
+func (h *Handler) deleteApprovalDefault(
+	r *http.Request, p identity.Principal, obj identity.Object,
+) error {
 	ctx := r.Context()
 
 	scope, err := gateScopeOf(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
 	prev, err := h.existingVersion(r, func() (int64, error) {
@@ -432,33 +472,29 @@ func (h *Handler) removeApprovalDefault(
 		return d.Version, getErr
 	})
 	if errors.Is(err, gate.ErrNotFound) {
-		w.WriteHeader(http.StatusNoContent)
+		idempotency.NothingToWrite(ctx)
 
-		return
+		return nil
 	}
 
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
 	err = h.gates.DeleteApprovalDefault(ctx, scope, prev, gateEntry(r, p, obj))
 	if errors.Is(err, gate.ErrNotFound) {
 		// The default went away between the read and the delete. The goal of
 		// the request holds, so the answer is the same as for no default.
-		w.WriteHeader(http.StatusNoContent)
+		idempotency.NothingToWrite(ctx)
 
-		return
+		return nil
 	}
 
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 // listApprovalRules serves GET {scope}/approval-rules.
@@ -550,55 +586,55 @@ func (h *Handler) readApprovalRule(
 func (h *Handler) writeApprovalRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
+	serveGateSet(h, w, r, p, gateSet[gate.ApprovalRule]{
+		put: func(w http.ResponseWriter, r *http.Request) (gate.ApprovalRule, error) {
+			return h.putApprovalRule(w, r, p, obj)
+		},
+		answer: approvalRuleAnswer(h.freshRequired(r.Context())),
+		refuse: h.refuseGate,
+	})
+}
+
+// putApprovalRule reads, checks and stores the approval rule of the request r.
+func (h *Handler) putApprovalRule(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) (gate.ApprovalRule, error) {
 	ctx := r.Context()
 
 	scope, id, err := h.ruleKey(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalRule{}, err
 	}
 
 	var in approvalRuleBody
 	if decodeErr := decodeGateBody(w, r, &in); decodeErr != nil {
-		h.writeError(ctx, w, decodeErr)
-
-		return
+		return gate.ApprovalRule{}, decodeErr
 	}
 
 	if in.ID != "" {
-		h.writeError(ctx, w, errInvalidBody)
-
-		return
+		return gate.ApprovalRule{}, errInvalidBody
 	}
 
 	rule, err := approvalRuleFrom(scope, id, in)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalRule{}, err
 	}
 
-	prev, err := h.expectedVersion(r, func() (int64, error) {
+	want, err := h.expectedVersion(r, func() (int64, error) {
 		cur, getErr := h.gates.ApprovalRule(ctx, rule.Scope, id)
 
 		return cur.Version, getErr
 	})
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalRule{}, err
 	}
 
-	stored, err := h.gates.PutApprovalRule(ctx, rule, prev, gateEntry(r, p, obj))
+	stored, err := h.gates.PutApprovalRule(ctx, rule, want.prev, gateEntry(r, p, obj))
 	if err != nil {
-		h.writeError(ctx, w, h.approversAnswer(ctx, p, rule.Approvers, err))
-
-		return
+		return gate.ApprovalRule{}, h.approversAnswer(ctx, p, rule.Approvers, want.failure(err))
 	}
 
-	w.Header().Set("ETag", etag(stored.Version))
-	h.writeJSON(ctx, w, http.StatusOK, approvalRuleOf(stored, h.freshRequired(ctx)))
+	return stored, nil
 }
 
 // approvalRuleFrom builds the rule of a request body.
@@ -651,23 +687,55 @@ func (h *Handler) removeApprovalRule(
 	})
 }
 
-// expectedVersion returns the version that a put replaces: the If-Match
-// version, else the stored version, else 0 for an object that does not exist.
-func (h *Handler) expectedVersion(r *http.Request, stored func() (int64, error)) (int64, error) {
+// putVersion is what a put expects of the stored object.
+type putVersion struct {
+	// prev is the version that the put replaces, or 0 for a new object.
+	prev int64
+	// create tells that the request only makes a new object.
+	create bool
+}
+
+// failure returns the error of the write for the answer. A conflict of a
+// create-only put means that the object exists.
+func (v putVersion) failure(err error) error {
+	if v.create && errors.Is(err, gate.ErrConflict) {
+		return errGateObjectExists
+	}
+
+	return err
+}
+
+// expectedVersion returns what a put expects of the stored object: with
+// If-None-Match: * no object, with If-Match that version, else the stored
+// version, and version 0 for an object that does not exist.
+//
+// The read here only gives an early answer. The store compares the version in
+// the transaction of the write, so another request that makes the object
+// between the read and the write also gives errGateObjectExists.
+func (h *Handler) expectedVersion(r *http.Request, stored func() (int64, error)) (putVersion, error) {
+	var none putVersion
+
+	create, err := createOnly(r)
+	if err != nil {
+		return none, err
+	}
+
 	v, sent, err := ifMatch(r)
 	if err != nil || sent {
-		return v, err
+		return putVersion{prev: v, create: false}, err
 	}
 
 	cur, err := stored()
 
 	switch {
+	case err == nil && create:
+		return none, errGateObjectExists
 	case err == nil:
-		return cur, nil
+		return putVersion{prev: cur, create: false}, nil
 	case errors.Is(err, gate.ErrNotFound):
-		return 0, nil
+		return putVersion{prev: 0, create: create}, nil
 	default:
-		return 0, err
+		return none, err
 	}
 }
 
@@ -753,7 +821,7 @@ func (h *Handler) approversAnswer(ctx context.Context, p identity.Principal, a g
 		return err
 	}
 
-	if h.authz.Authorize(ctx, p, identity.ActionServerReadPrincipals, identity.ServerObject()) == nil {
+	if identity.Probe(ctx, h.authz, p, identity.ActionServerReadPrincipals, identity.ServerObject()) == nil {
 		return err
 	}
 

@@ -37,7 +37,7 @@ func (s *Store) StartCheck(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inControlTx(ctx, func(q *db.Queries) error {
+	return s.inMinimumTx(ctx, func(q *db.Queries) error {
 		n, err := q.CreateStoreCheck(ctx, db.CreateStoreCheckParams{
 			ID:          r.ID.String(),
 			Target:      string(r.Target),
@@ -191,11 +191,19 @@ func (s *Store) FailEndedChecks(ctx context.Context, endedAt time.Time) (int, er
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	n, err := s.queries.FailEndedStoreChecks(ctx, db.FailEndedStoreChecksParams{
-		Error:     storecheck.EndedWithoutFinishText,
-		EndedAtMs: optionalMillis(endedAt),
-		Prefix:    storecheck.OperationKeyPrefix,
-		Kind:      string(storecheck.OperationKind),
+	var n int64
+
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		n, err = q.FailEndedStoreChecks(ctx, db.FailEndedStoreChecksParams{
+			Error:     storecheck.EndedWithoutFinishText,
+			EndedAtMs: optionalMillis(endedAt),
+			Prefix:    storecheck.OperationKeyPrefix,
+			Kind:      string(storecheck.OperationKind),
+		})
+
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("fail ended store checks: %w", err)

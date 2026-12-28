@@ -73,15 +73,35 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 	t.Helper()
 
 	p := session.ProviderConfig{
-		CreatedAt: now(), UpdatedAt: now(), ID: id, Mode: session.ModeOIDC, Issuer: "https://" + id + ".example",
-		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed secret"), Scopes: nil,
+		CreatedAt:    now(),
+		UpdatedAt:    now(),
+		ID:           id,
+		Mode:         session.ModeOIDC,
+		Issuer:       "https://" + id + ".example",
+		DisplayName:  "Corp",
+		ClientID:     "dustpan",
+		SealedSecret: []byte("sealed secret"),
+		Scopes:       nil,
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, Version: 1, AutoCreate: false, Enabled: enabled,
+		},
+		CASServerURL:         "",
+		CASSubjectAttribute:  "",
+		HeaderPreset:         "",
+		HeaderName:           "",
+		HeaderIssuer:         "",
+		HeaderAudience:       "",
+		HeaderKeyURL:         "",
+		HeaderSignerARN:      "",
+		HeaderClientID:       "",
+		HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    1,
+		AutoCreate: false,
+		Enabled:    enabled,
 	}
 
-	if err := ports.providers.CreateProviderConfig(t.Context(), p, signInEntry(id)); err != nil {
+	if err := ports.providers.CreateProviderConfig(t.Context(), p, signInEntry(id), allowReach); err != nil {
 		t.Fatalf("create sign-in provider %s: %v", id, err)
 	}
 }
@@ -91,11 +111,32 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 // time of it.
 func disableOf(id string, version int64, at time.Time) session.ProviderConfig {
 	return session.ProviderConfig{
-		CreatedAt: time.Time{}, UpdatedAt: at, ID: id, Mode: "", Issuer: "", DisplayName: "", ClientID: "",
-		SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+		CreatedAt:    time.Time{},
+		UpdatedAt:    at,
+		ID:           id,
+		Mode:         "",
+		Issuer:       "",
+		DisplayName:  "",
+		ClientID:     "",
+		SealedSecret: nil,
+		Scopes:       nil,
+		OAuth: session.OAuthSettings{
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, Version: version + 1, AutoCreate: false, Enabled: false,
+		},
+		CASServerURL:         "",
+		CASSubjectAttribute:  "",
+		HeaderPreset:         "",
+		HeaderName:           "",
+		HeaderIssuer:         "",
+		HeaderAudience:       "",
+		HeaderKeyURL:         "",
+		HeaderSignerARN:      "",
+		HeaderClientID:       "",
+		HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    version + 1,
+		AutoCreate: false,
+		Enabled:    false,
 	}
 }
 
@@ -131,7 +172,7 @@ func writeSignInSetting(t *testing.T, store setting.Store, value string, guards 
 			Registry: reg, Static: nil,
 			Patch:   setting.Patch{{Key: localuser.SettingEnabled, Value: value, Delete: false}},
 			Entry:   entry,
-			IfMatch: current.Revision, Fresh: true, AtMs: time.Now().UnixMilli(), Guards: guards,
+			IfMatch: current.Revision, Fresh: setting.FreshStepPassed, AtMs: time.Now().UnixMilli(), Guards: guards,
 		})
 	if err != nil {
 		return fmt.Errorf("change the password sign-in setting: %w", err)
@@ -276,7 +317,7 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 	disabled := p
 	disabled.Enabled, disabled.Version, disabled.UpdatedAt = false, p.Version+1, now()
 
-	err = ports.providers.UpdateProviderConfig(ctx, disabled, entry, strict)
+	err = ports.providers.UpdateProviderConfig(ctx, disabled, entry, strict, allowReach)
 	if !errors.Is(err, localuser.ErrNoSignInPath) {
 		t.Fatalf("update the last provider to disabled = %v, want localuser.ErrNoSignInPath", err)
 	}

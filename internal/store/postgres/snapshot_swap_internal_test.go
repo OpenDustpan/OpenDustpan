@@ -457,20 +457,16 @@ func TestSwapLockGivesUpWithClearError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
 	defer cancel()
 
-	tx, err := s.pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
+	wait := &swapWait{logger: nil, holder: nil, locked: false}
 
-	defer func() {
-		//nolint:errcheck // The test ends the transaction.
-		_ = tx.Rollback(context.WithoutCancel(ctx))
-	}()
-
-	err = lockSwap(ctx, tx, live, nil)
+	err := retrySwapLock(ctx, wait, func() error {
+		return s.inLongTx(ctx, backupBound(), defaultTx(), func(tx pgx.Tx) error {
+			return lockSwap(ctx, tx, live, wait)
+		})
+	})
 	if err == nil || !strings.Contains(err.Error(), "backup") ||
 		!strings.Contains(err.Error(), "run the restore again") {
-		t.Fatalf("lockSwap with a held lock = %v, want an error that names a backup and the retry", err)
+		t.Fatalf("swap lock with a held lock = %v, want an error that names a backup and the retry", err)
 	}
 
 	endLongRead()

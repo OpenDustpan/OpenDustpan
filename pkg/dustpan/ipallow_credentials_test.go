@@ -49,7 +49,7 @@ func TestIPAllowlistJobToken(t *testing.T) {
 		reads:         reads.Load,
 		path:          "/api/stacks/acme/web/prod",
 		authorization: "token " + env.token,
-		action:        "unit:read",
+		action:        "namespace:read",
 		reason:        "denied by policy on GET /api/stacks/{namespace}/{project}/{stack}",
 		subject:       "alice",
 	})

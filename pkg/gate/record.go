@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -48,14 +49,21 @@ type PolicyResult struct {
 	Version int64    `json:"version"`
 	Mode    Mode     `json:"mode"`
 	Outcome Outcome  `json:"outcome"`
+	// Final is true for a final gate of the installation. A break-glass pass
+	// lets a write through such a gate only when its holder may break it.
+	Final bool `json:"final"`
 	// Matched is true when the policy matched. It is false for an error.
 	Matched bool `json:"matched"`
 	// Error is true when the engine gave a diagnostic error for the policy,
 	// or did not answer.
 	Error bool `json:"error"`
+	// Unanswered is true for an error of a gate that nobody evaluated, because
+	// the engine did not answer. So nobody knows whether the gate matches.
+	Unanswered bool `json:"unanswered"`
 	// Diagnostic is the message of the engine.
 	Diagnostic string `json:"diagnostic"`
-	// Skipped is true for an error of a gate with OnErrorSkip.
+	// Skipped is true for an error that a gate with OnErrorSkip counts as no
+	// match. It is false when the error still stops the change.
 	Skipped bool `json:"skipped"`
 	// BrokenBy is the ID of the audit entry of the break-glass that passed
 	// the gate in error, or empty.
@@ -69,12 +77,21 @@ type UnitResult struct {
 	// Unit is the reference of the unit, so its JSON form is its wire
 	// form.
 	Unit UnitRef `json:"unit"`
-	// Facts is the fact document of the unit.
-	Facts Facts `json:"facts"`
-	// Digest is the SHA-256 of the fact document, in lowercase hex.
+	// UnitID is the stable ID of the unit, or empty for a call on a unit that
+	// the server named without its ID. A new unit with the name of a deleted
+	// unit has another ID.
+	UnitID string `json:"unitID"`
+	// Facts is the fact document of the unit. It is left out when the server
+	// has none, and then Cause says why.
+	Facts Facts `json:"facts,omitzero"`
+	// Digest is the SHA-256 of the fact document, in lowercase hex, or empty
+	// when there is none.
 	Digest string         `json:"digest"`
 	Gates  []PolicyResult `json:"gates"`
-	Result Result         `json:"result"`
+	// Cause says why no gate decided on the unit. It is empty for a unit that
+	// the gates decided on.
+	Cause  Cause  `json:"cause"`
+	Result Result `json:"result"`
 }
 
 // CarriedFrom names the first signature of a signature that carried over
@@ -159,6 +176,9 @@ type Record struct {
 	At        time.Time      `json:"at"`
 	// Subject is the principal of the change or the call.
 	Subject string `json:"subject"`
+	// SubjectID is the stable ID of the principal record of Subject, or empty
+	// for a principal with no record.
+	SubjectID string `json:"principalID"`
 	// Schema is the version of the fact schema.
 	Schema SchemaVersion `json:"schema"`
 	// PathSets holds the ID and the version of each path set that the
@@ -176,15 +196,62 @@ type Record struct {
 	// decision tried, or empty. Result says whether it passed.
 	BreakGlass string `json:"breakGlass"`
 	Result     Result `json:"result"`
+	// OnlyGateErrors is true when gates in error are the only reason of the
+	// evaluation not to allow the write. It stays true in the record of a write
+	// that a break-glass pass then let through. It is false when a gate matched
+	// but its message did not render, when an approval rule or a state fact is
+	// missing and when the engine gave an answer that the server does not
+	// trust, although the gates of such a record show an error too. It is true
+	// when the engine did not answer. A person gets a break-glass pass only for
+	// a record where it is true.
+	OnlyGateErrors bool `json:"onlyGateErrors"`
 	// Action is the authorization action of the refused call. It is empty
 	// for every other record.
 	Action string `json:"action"`
+	// Access holds the object and the access limits of a refused call on an
+	// object that is not a unit, for example a namespace. It is nil for every
+	// other record: a refused call on a unit is in Units.
+	Access *AccessRefusal `json:"access"`
 	// Count is the count of refusals that share the record: refusals of
 	// one principal, one action and one access limit within
 	// AccessRefusalWindow. It is 1 for every other record.
 	Count int `json:"count"`
 	// LastAt is the time of the last refusal that the record counts.
 	LastAt time.Time `json:"lastAt"`
+}
+
+// AccessRefusal is the refusal of a call on an object that is not a unit.
+type AccessRefusal struct {
+	// Object is the wire form of the object of the call.
+	Object string `json:"object"`
+	// Digest is the SHA-256 of the facts of the call.
+	Digest string `json:"digest"`
+	// Limits holds the result of each access limit of the scopes of the
+	// object.
+	Limits []PolicyResult `json:"limits"`
+}
+
+// GatesInError returns the result of each enforced gate of r that gave an
+// error and that onError does not skip. These gates stopped the write.
+func (r *Record) GatesInError() []PolicyResult {
+	var out []PolicyResult
+
+	for i := range r.Units {
+		for j := range r.Units[i].Gates {
+			g := r.Units[i].Gates[j]
+			if g.Mode == ModeEnforce && g.Error && !g.Skipped {
+				out = append(out, g)
+			}
+		}
+	}
+
+	return out
+}
+
+// UnansweredGates returns the gates of GatesInError that nobody evaluated,
+// because the engine did not answer.
+func (r *Record) UnansweredGates() []PolicyResult {
+	return slices.DeleteFunc(r.GatesInError(), func(g PolicyResult) bool { return !g.Unanswered })
 }
 
 // PathSetVersion names one version of one path set.

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
@@ -74,8 +75,9 @@ type Config struct {
 	// rest of the API unchanged.
 	Locks *manuallock.Service
 	// Records keeps the replay records of the bulk lock routes: one for each
-	// call and one for each unit of a call. It is optional: nil makes a bulk
-	// request with the Idempotency-Key header answer 400.
+	// call and one for each unit of a call. It also keeps the answers of the
+	// changes of a sharing rule. It is optional: nil makes such a request with
+	// the Idempotency-Key header answer 400.
 	Records idempotency.Store
 	// OutputSharing serves the routes of the output sharing setting of a
 	// namespace. It is optional: nil serves no such route.
@@ -124,17 +126,21 @@ type Config struct {
 
 // Handler serves the inventory API under /api/inventory/.
 type Handler struct {
-	addresses     route.AddressChecker
-	namespaces    *namespace.Service
-	units         coreinventory.Reader
-	deleted       coreinventory.DeletedReader
-	history       coreinventory.HistoryReader
-	lifecycles    map[string]coreinventory.Lifecycle
-	readScope     DeletedReadScope
-	collections   *collection.Service
-	placements    *collection.PlacementService
-	locks         *manuallock.Service
-	records       idempotency.Store
+	dependents  DependentSources
+	addresses   route.AddressChecker
+	namespaces  *namespace.Service
+	units       coreinventory.Reader
+	deleted     coreinventory.DeletedReader
+	history     coreinventory.HistoryReader
+	lifecycles  map[string]coreinventory.Lifecycle
+	readScope   DeletedReadScope
+	collections *collection.Service
+	placements  *collection.PlacementService
+	locks       *manuallock.Service
+	records     idempotency.Store
+	// keys serves the Idempotency-Key header of the changes of a sharing rule. It
+	// is nil when the server keeps no replay records.
+	keys          *idempotent.Middleware
 	outputSharing *outputsharesvc.Service
 	outputs       *outputsharesvc.Reader
 	moves         MoveChecker
@@ -180,6 +186,11 @@ func (cfg Config) validate() error {
 // NewHandler returns a Handler. Every Config field except Now, Collections
 // and Sessions is required.
 func NewHandler(cfg Config) (*Handler, error) {
+	return NewHandlerWithDependents(cfg, nil)
+}
+
+// NewHandlerWithDependents enables declaration reads when the store supplies a graph.
+func NewHandlerWithDependents(cfg Config, sources DependentSources) (*Handler, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -204,7 +215,13 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: state guard: %w", ErrMissingDependency, err)
 	}
 
+	keys, err := newKeys(cfg.Records, cfg.Logger)
+	if err != nil {
+		return nil, err
+	}
+
 	h := &Handler{
+		dependents:    sources,
 		views:         viewState,
 		namespaces:    cfg.Namespaces,
 		units:         cfg.Units,
@@ -216,6 +233,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		placements:    cfg.Placements,
 		locks:         cfg.Locks,
 		records:       cfg.Records,
+		keys:          keys,
 		outputSharing: cfg.OutputSharing,
 		outputs:       cfg.Outputs,
 		moves:         cfg.Moves,
@@ -238,6 +256,31 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	return h, nil
+}
+
+// maxKeyedBodyBytes bounds the body of a request with the Idempotency-Key header.
+// It is above the limit of each route, so a route refuses a body up to this size
+// with its own text.
+const maxKeyedBodyBytes = 1 << 20
+
+// newKeys returns the middleware of the Idempotency-Key header over records, or nil
+// when the server keeps no replay records.
+func newKeys(records idempotency.Store, logger *slog.Logger) (*idempotent.Middleware, error) {
+	var keys *idempotent.Middleware
+
+	// Without records keys stays nil, and a request with the header answers 400.
+	if records != nil {
+		var err error
+
+		keys, err = idempotent.New(idempotent.Config{
+			Store: records, Logger: logger, Now: nil, MaxBodyBytes: maxKeyedBodyBytes,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("idempotency middleware: %w", err)
+		}
+	}
+
+	return keys, nil
 }
 
 // clockOf returns now, or time.Now when now is nil.
@@ -633,7 +676,7 @@ func (h *Handler) readableUnit(
 		return false, nil
 	}
 
-	if err := h.authz.Authorize(ctx, p, identity.ActionUnitRead, uobj); err != nil {
+	if err := identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, uobj); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
 			return false, nil
 		}
@@ -722,6 +765,8 @@ func classifyCollection(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusConflict, errcode.CollectionChanged, err.Error()), true
 	case errors.Is(err, collection.ErrNoCollection):
 		return problem.New(http.StatusConflict, errcode.UnitNoCollection, err.Error()), true
+	case errors.Is(err, collection.ErrGateConflict):
+		return problem.New(http.StatusConflict, errcode.CollectionGateConflict, err.Error()), true
 	case errors.Is(err, collection.ErrMoveOutOfLockedCollection):
 		return problem.New(http.StatusConflict, errcode.CollectionMoveOutLocked, err.Error()), true
 	}

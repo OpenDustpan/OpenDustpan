@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // TestJobTokenState proves with the real OpenTofu CLI that the job token of a
@@ -61,7 +63,7 @@ func jobTokenState(t *testing.T, env *e2e.Env) {
 	t.Helper()
 
 	ctx := t.Context()
-	_, issued := jobTokenOfAJob(t, env)
+	run, issued := jobTokenOfAJob(t, env)
 
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "create the other workspace", Method: http.MethodPost,
@@ -86,6 +88,8 @@ func jobTokenState(t *testing.T, env *e2e.Env) {
 		Env: backendEnv, Stdin: "", Fail: false, Redact: false,
 	})
 
+	jobTokenLockedApply(t, env, run.job, backendEnv)
+
 	// Another unit: the same token gets 403 and the CLI fails.
 	writeTofuHTTPConfig(t, env.ProjectDir(), env.URL+"/tofu/state/"+e2e.Namespace+"/"+otherUnit)
 
@@ -100,4 +104,145 @@ func jobTokenState(t *testing.T, env *e2e.Env) {
 		Name: "init on another unit", Args: []string{"init", "-input=false", "-reconfigure", "-no-color"},
 		Env: backendEnv, Stdin: "", Fail: true, Redact: false,
 	})
+
+	jobTokenForeignLock(t, env, issued.Token)
+}
+
+// jobTokenLockedApply applies on the unit of the job with its job token: the
+// CLI locks, writes and unlocks. Then the job holds the lock, and the CLI with
+// the token of a second job of the same person can neither apply nor
+// force-unlock with the lock ID that the first refusal names. At the end the
+// job ends its own lock.
+func jobTokenLockedApply(t *testing.T, env *e2e.Env, jobID string, backendEnv []string) {
+	t.Helper()
+
+	ctx := t.Context()
+	env.PassApplyOfJob(ctx, t, jobID)
+
+	apply := []string{"apply", "-input=false", "-auto-approve", "-no-color"}
+
+	env.Step(ctx, t, e2e.StepSpec{
+		Check: checkTofuHTTPApply(), Name: "apply with the job token", Args: apply,
+		Env: backendEnv, Stdin: "", Fail: false, Redact: false,
+	})
+
+	second, other := secondJobToken(ctx, t, env)
+	env.PassApplyOfJob(ctx, t, second.job)
+
+	otherEnv := []string{"TF_HTTP_USERNAME=job", "TF_HTTP_PASSWORD=" + other.Token}
+	path := "/tofu/state/" + e2e.Namespace + "/" + jobsUnit
+	token := strings.TrimPrefix(backendEnv[1], "TF_HTTP_PASSWORD=")
+
+	status, body, err := env.TFEStatus(ctx, token, "LOCK", path, tofuHTTPLockInfo())
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("LOCK by the job = %d %s, %v", status, body, err)
+	}
+
+	env.Step(ctx, t, e2e.StepSpec{
+		Check: checkTofuHTTPLockConflict(), Name: "apply with the token of another job", Args: apply,
+		Env: otherEnv, Stdin: "", Fail: true, Redact: false,
+	})
+
+	env.Step(ctx, t, e2e.StepSpec{
+		Check: func(r e2e.Result) error {
+			if !strings.Contains(r.Stderr, "403") {
+				return fmt.Errorf("%w: the force-unlock shows no 403: %s", errUnexpected, r.Stderr)
+			}
+
+			return nil
+		},
+		Name: "force-unlock with the token of another job",
+		Args: []string{"force-unlock", "-force", "e2e-lock-1"},
+		Env:  otherEnv, Stdin: "", Fail: true, Redact: false,
+	})
+
+	status, body, err = env.TFEStatus(ctx, token, "UNLOCK", path, tofuHTTPLockInfo())
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("UNLOCK by the job = %d %s, %v", status, body, err)
+	}
+}
+
+// jobTokenForeignLock proves that a job does not end a lock of another person,
+// which names no job. Principal B holds the lock of the unit. The CLI with the
+// job token sends a force-unlock through the HTTP backend, and fails. The same
+// request to the TFE-compatible API fails too. Then principal B ends the lock, so
+// the lock stayed. The text of the CLI is in the guide.
+func jobTokenForeignLock(t *testing.T, env *e2e.Env, token string) {
+	t.Helper()
+
+	ctx := t.Context()
+	path := "/tofu/state/" + e2e.Namespace + "/" + jobsUnit
+
+	status, body, err := env.TFEStatusB(ctx, "LOCK", path, tofuHTTPForceLock)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("LOCK by principal B = %d %s, %v", status, body, err)
+	}
+
+	backendEnv := []string{"TF_HTTP_USERNAME=job", "TF_HTTP_PASSWORD=" + token}
+
+	writeTofuHTTPConfig(t, env.ProjectDir(), env.URL+path)
+
+	env.Step(ctx, t, e2e.StepSpec{
+		Check: nil, Name: "init for the lock of another person",
+		Args: []string{"init", "-input=false", "-reconfigure", "-no-color"},
+		Env:  backendEnv, Stdin: "", Fail: false, Redact: false,
+	})
+	env.Step(ctx, t, e2e.StepSpec{
+		Check: failsWith("403"), Name: "force-unlock the lock of another person",
+		Args: []string{"force-unlock", "-force", "-no-color", "e2e-lock-2"},
+		Env:  backendEnv, Stdin: "", Fail: true, Redact: false,
+	})
+
+	// The CLI cannot read the organization with a job token, so it does not reach
+	// this route with a cloud block. The request goes to the API directly.
+	id := jobsWorkspaceID(ctx, t, env)
+
+	status, body, err = env.TFEStatus(ctx, token, http.MethodPost, "/api/v2/workspaces/"+id+"/actions/force-unlock", "")
+	if err != nil || status != http.StatusForbidden ||
+		!strings.Contains(body, identity.JobTokenPhaseText) {
+		t.Fatalf("TFE-compatible force-unlock by the job = %d %s, %v; want 403 with the phase rule", status, body, err)
+	}
+
+	status, body, err = env.TFEStatusB(ctx, "UNLOCK", path, tofuHTTPForceLock)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("UNLOCK by principal B = %d %s, %v", status, body, err)
+	}
+}
+
+// failsWith checks that the CLI shows want on its error output.
+func failsWith(want string) func(e2e.Result) error {
+	return func(r e2e.Result) error {
+		if !strings.Contains(r.Stderr, want) {
+			return fmt.Errorf("%w: the error output lacks %q: %s", errUnexpected, want, r.Stderr)
+		}
+
+		return nil
+	}
+}
+
+// jobsWorkspaceID returns the ID of the workspace of the job.
+func jobsWorkspaceID(ctx context.Context, t *testing.T, env *e2e.Env) string {
+	t.Helper()
+
+	status, body, err := env.TFEStatusB(
+		ctx, http.MethodGet, "/api/v2/organizations/"+e2e.Namespace+"/workspaces/"+jobsUnit, "",
+	)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("read the workspace of the job = %d %s, %v", status, body, err)
+	}
+
+	var doc struct {
+		Data map[string]any `json:"data"`
+	}
+
+	if err = json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("read the workspace of the job from %s: %v", body, err)
+	}
+
+	id, ok := doc.Data["id"].(string)
+	if !ok || id == "" {
+		t.Fatalf("the workspace of the job has no ID: %s", body)
+	}
+
+	return id
 }

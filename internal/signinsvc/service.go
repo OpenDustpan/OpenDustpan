@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -79,7 +80,6 @@ const (
 	ReasonReplay             = "sign-in value was used before"
 	ReasonBinding            = "callback does not match the sign-in request"
 	ReasonInput              = "sign-in input is not valid"
-	ReasonUntrustedSource    = "request does not come from a trusted proxy"
 	ReasonNoAssertion        = "request carries no sign-in assertion"
 	ReasonGroupsMissing      = "sign-in answer has no groups"
 	ReasonProviderOff        = "sign-in provider is off"
@@ -91,6 +91,12 @@ const (
 	ReasonLocalPrincipalGone = "principal of the local user was not found"
 	ReasonDisableLastAdmin   = "identity provider reports the last administrator as disabled, and the server keeps the person"
 	ReasonGenerationChanged  = "session generation changed during the sign-in"
+	// ReasonSubjectMissing is a code of the catalog: an administrator finds a
+	// provider that sends no sub claim by it.
+	ReasonSubjectMissing = errcode.SignInSubjectMissing
+	// ReasonUntrustedProxy is a code of the catalog: an administrator finds a
+	// request that did not come through the proxy of the provider by it.
+	ReasonUntrustedProxy = errcode.SignInUntrustedProxy
 )
 
 // Answer tells an HTTP adapter which answer a refusal gets.
@@ -150,11 +156,19 @@ type Request struct {
 	// Entry carries the source address, the user agent, the request ID and
 	// the channel of the request. The service fills the other fields.
 	Entry audit.Entry
+	// Peer is the address of the TCP connection of a sign-in with the trusted
+	// header of a proxy, never the address of a forwarded header. The audit
+	// entry of a refusal shows it. The zero Addr is a sign-in of another
+	// method.
+	Peer netip.Addr
 	// Provider is the provider of the route.
 	Provider Provider
 	// Assertion is the Assertion of the method. For ErrSubjectDisabled it
 	// holds only the provider ID, the subject and the method.
 	Assertion session.Assertion
+	// verifiedPerson is the person of the passkey that the server checked, for
+	// the entry of a refusal. It is empty for every other method.
+	verifiedPerson string
 }
 
 // LocalRequest is a sign-in that the local password completed. The
@@ -321,8 +335,15 @@ func SourceOf(kind session.MethodKind) (principal.Source, bool) {
 		return principal.SourceLDAP, true
 	}
 
-	// SAML, CAS and the trusted header get their source with the first
-	// adapter of the method. The local methods make no principal here. An
+	if kind == session.MethodCAS {
+		return principal.SourceCAS, true
+	}
+
+	if kind == session.MethodHeader {
+		return principal.SourceHeader, true
+	}
+
+	// SAML gets its source with the first adapter of the method. The local methods make no principal here. An
 	// empty or unknown kind has no source.
 	return "", false
 }
@@ -429,7 +450,7 @@ func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
 	}
 
 	out := s.startSession(ctx, e, &session.Start{
-		AuthTime: authTime(a, s.cfg.Sessions.Now()), PrincipalID: p.ID, Provider: req.Provider.ID,
+		AuthTime: authTime(a, s.cfg.Sessions.Now()), PrincipalID: p.ID, Provider: req.Provider.ID, Reason: "",
 		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: 0, Stored: req.Provider.Stored, Alert: nil,
 	})
 
@@ -447,9 +468,11 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	a := &req.Assertion
 	ref := &Request{
-		MethodErr: nil,
-		Entry:     req.Entry,
-		Assertion: req.Assertion,
+		verifiedPerson: "",
+		Peer:           netip.Addr{},
+		MethodErr:      nil,
+		Entry:          req.Entry,
+		Assertion:      req.Assertion,
 		Provider: Provider{
 			ID:         session.LocalProviderID,
 			Kind:       session.MethodLocalPassword,
@@ -483,7 +506,7 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	out := s.startSession(ctx, e, &session.Start{
 		AuthTime: a.AuthTime, PrincipalID: a.PrincipalID, Provider: session.LocalProviderID,
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: req.Generation, Stored: false, Alert: nil,
+		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: req.Generation, Stored: false, Reason: "", Alert: nil,
 	})
 
 	if errors.Is(out.err, session.ErrGenerationChanged) {
@@ -573,6 +596,12 @@ func checkLocal(req *LocalRequest) string {
 	case req.PrincipalID == "" || a.PrincipalID != req.PrincipalID || a.Subject != req.UserID:
 		// The Assertion must name the person of the record.
 		return ReasonAssertion
+	case req.Generation == 0:
+		// Defense in depth: the record of the password never gives the generation 0. A start with 0
+		// takes the generation of now and does not compare, so a change of the
+		// credentials after the check would be missed. This check stays so that a
+		// faulty reader cannot start such a session. It does not rely on it.
+		return ReasonGenerationChanged
 	default:
 		return ""
 	}
@@ -758,7 +787,7 @@ func (s *Service) groupsFailed(ctx context.Context, req *Request, idpSubject str
 // an adapter that passes an empty ID or a kind that is not a method port
 // cannot start a session.
 func checkProviderKind(p *Provider) string {
-	if !session.ValidProviderID(p.ID) || p.ID == session.LocalProviderID || p.ID == session.DevProviderID {
+	if !session.ValidProviderID(p.ID) || session.ReservedProviderID(p.ID) {
 		return ReasonProviderKind
 	}
 

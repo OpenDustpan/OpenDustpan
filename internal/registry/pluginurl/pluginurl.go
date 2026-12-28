@@ -36,8 +36,10 @@ const (
 	// verify accepts: the expiry may be up to Validity plus ClockSkew after
 	// the time of the verifying instance.
 	ClockSkew = 60 * time.Second
-	// MaxTokenBytes is the longest token that Verify reads.
-	MaxTokenBytes = 512
+	// MaxTokenBytes is the longest token that Verify reads. It holds the
+	// longest claims: a subject of 255 bytes, and a principal ID, a namespace, a
+	// plugin and a version of 64 bytes each.
+	MaxTokenBytes = 1024
 	// prefix starts each token. It names the purpose and the format. A sealed
 	// value of the session key ring starts with "v1.", so the two never parse
 	// as each other.
@@ -97,18 +99,25 @@ var (
 	base64URLRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	// issuanceRE is the form of an issuance ID.
 	issuanceRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	// subjectRE is the allowlist of the subject of an issuer.
-	subjectRE = regexp.MustCompile(`^[A-Za-z0-9._@:+=-]{1,200}$`)
+	// subjectRE is the allowlist of the subject of an issuer: the form of the
+	// subject of each principal record, which includes a SPIFFE ID.
+	subjectRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+:/-]{0,254}$`)
 	// kindRE is the allowlist of the kind of an issuer.
 	kindRE = regexp.MustCompile(`^[a-z]{0,32}$`)
+	// principalIDRE is the allowlist of the ID of the principal record of an
+	// issuer. It is empty for a bootstrap administrator.
+	principalIDRE = regexp.MustCompile(`^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63})?$`)
 )
 
 // Issuer is the principal that asked for a URL. The download authorizes it
-// again.
+// again. PrincipalID is the stable ID of its principal record: another person
+// can get the subject after the record is deleted, and never the ID. It is
+// empty for a bootstrap administrator only, which has no record.
 type Issuer struct {
-	Subject string
-	Kind    identity.Kind
-	Admin   bool
+	PrincipalID string
+	Subject     string
+	Kind        identity.Kind
+	Admin       bool
 }
 
 // Claims names what a URL lets its holder download: one version of one plugin
@@ -143,7 +152,8 @@ func (c Claims) check() error {
 		return fmt.Errorf("%w: namespace or plugin", ErrInvalid)
 	case registry.ValidateVersion(c.version) != nil || len(c.version) > maxPartBytes:
 		return fmt.Errorf("%w: version", ErrInvalid)
-	case !subjectRE.MatchString(c.issuer.Subject) || !kindRE.MatchString(string(c.issuer.Kind)):
+	case !subjectRE.MatchString(c.issuer.Subject) || !kindRE.MatchString(string(c.issuer.Kind)) ||
+		!principalIDRE.MatchString(c.issuer.PrincipalID) || (c.issuer.PrincipalID == "" && !c.issuer.Admin):
 		return fmt.Errorf("%w: issuer", ErrInvalid)
 	}
 
@@ -394,6 +404,7 @@ func encodePayload(c Claims, issuance string, expires int64) []byte {
 	parts := []string{
 		c.namespaceID.String(), c.namespace.String(), c.plugin, c.version,
 		strconv.FormatInt(expires, decimal), c.issuer.Subject, string(c.issuer.Kind), admin, issuance,
+		c.issuer.PrincipalID,
 	}
 
 	size := 0
@@ -413,7 +424,7 @@ func encodePayload(c Claims, issuance string, expires int64) []byte {
 }
 
 // payloadFields is the number of fields of a payload.
-const payloadFields = 9
+const payloadFields = 10
 
 // decoded is a payload that the MAC verified.
 type decoded struct {
@@ -453,7 +464,9 @@ func decodePayload(payload []byte) (decoded, error) {
 
 	c := Claims{
 		namespaceID: namespace.ID(fields[0]), namespace: namespace.Name(fields[1]), plugin: fields[2],
-		version: fields[3], issuer: Issuer{Subject: fields[5], Kind: identity.Kind(fields[6]), Admin: fields[7] == "1"},
+		version: fields[3], issuer: Issuer{
+			PrincipalID: fields[9], Subject: fields[5], Kind: identity.Kind(fields[6]), Admin: fields[7] == "1",
+		},
 	}
 
 	if err := c.check(); err != nil {

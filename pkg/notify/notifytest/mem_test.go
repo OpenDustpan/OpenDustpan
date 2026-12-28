@@ -36,7 +36,9 @@ func TestMemConformance(t *testing.T) {
 			usedRefs:      map[secretKey]bool{},
 		}
 
-		return notifytest.Harness{Outbox: db, Subscriptions: db, Deliveries: db, Domain: db, Objects: nil, Units: nil}
+		return notifytest.Harness{
+			Outbox: db, Subscriptions: db, Sinks: db, Deliveries: db, Domain: db, Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -280,6 +282,10 @@ func (m *memStore) PutSink(
 			return err
 		}
 
+		if err := m.appendKeyNotice(old, s, e); err != nil {
+			return err
+		}
+
 		if ok && destinationChanged(old, s) {
 			if err := m.suspendSubscriptionsOf(s.ID, s.Version+1, e); err != nil {
 				return err
@@ -323,10 +329,7 @@ func (m *memStore) SinkSecrets(_ context.Context, scope notify.Scope, id string)
 
 		found = true
 
-		for _, ref := range s.SecretRefs {
-			out = append(out, notify.StoredSecret(scope.Name(), id, ref,
-				m.secrets[secretKey{scope.ID(), ref}].ciphertext))
-		}
+		out = sealedOf(m, s)
 	})
 
 	if !found {
@@ -443,7 +446,9 @@ func (m *memStore) Subscriptions(_ context.Context, scope notify.Scope) ([]notif
 	return out, nil
 }
 
-func (m *memStore) Enqueue(_ context.Context, fence namespace.Fence, ds []notify.Delivery) error {
+func (m *memStore) Enqueue(
+	_ context.Context, fence namespace.Fence, ds []notify.Delivery, routed []notify.Subscription,
+) error {
 	if len(ds) == 0 {
 		return nil
 	}
@@ -462,6 +467,10 @@ func (m *memStore) Enqueue(_ context.Context, fence namespace.Fence, ds []notify
 		add := map[string]notify.Delivery{}
 
 		for i := range ds {
+			if err := checkRouted(m.subs, ds[i], routed); err != nil {
+				return err
+			}
+
 			skip, err := m.check(ds[i], add)
 			if err != nil {
 				return err
@@ -478,6 +487,19 @@ func (m *memStore) Enqueue(_ context.Context, fence namespace.Fence, ds []notify
 
 		return nil
 	}), notify.ErrInvalid)
+}
+
+// checkRouted returns ErrConflict when the stored subscription of d is not in
+// routed with its stored version.
+func checkRouted(subs map[string]notify.Subscription, d notify.Delivery, routed []notify.Subscription) error {
+	stored, ok := subs[d.Subscription]
+	if !ok || !stored.Scope.SameID(d.Scope) || slices.ContainsFunc(routed, func(s notify.Subscription) bool {
+		return s.ID == stored.ID && s.Version == stored.Version
+	}) {
+		return nil
+	}
+
+	return fmt.Errorf("enqueue %s: %w: the subscription changed", d.ID, notify.ErrConflict)
 }
 
 // newDelivery returns ErrInvalid for a delivery that fails Validate or is
@@ -548,6 +570,44 @@ func (m *memStore) Claim(_ context.Context, fence namespace.Fence, req notify.Cl
 	}
 
 	return out, nil
+}
+
+func (m *memStore) ReadClaim(
+	_ context.Context, scope notify.Scope, held notify.Delivery, now time.Time,
+) (notify.Sink, []notify.SealedSecret, error) {
+	var (
+		sink   notify.Sink
+		sealed []notify.SealedSecret
+		err    error
+	)
+
+	if held.Owner == "" || now.IsZero() {
+		return sink, nil, fmt.Errorf("read claim of %s: %w", held.ID, notify.ErrInvalid)
+	}
+
+	m.Read(func() {
+		d, ok := m.deliveries[held.ID]
+
+		switch {
+		case !ok || !d.Scope.SameID(scope):
+			err = notify.ErrNotFound
+		case !holds(m, held, now):
+			err = notify.ErrConflict
+		case d.Subscription != "" && !notify.SendsFor(m.subs[d.Subscription], d):
+			err = notify.ErrNoAccess
+		case !m.sinks[d.Sink].Scope.SameID(scope):
+			err = notify.ErrPermanent
+		default:
+			sink = m.sinks[d.Sink]
+			sealed = sealedOf(m, sink)
+		}
+	})
+
+	if err != nil {
+		return sink, nil, fmt.Errorf("read claim of %s: %w", held.ID, err)
+	}
+
+	return sink, sealed, nil
 }
 
 func (m *memStore) Record(_ context.Context, fence namespace.Fence, a notify.Attempt) error {
@@ -655,8 +715,27 @@ func (m *memStore) CountBefore(
 	return min(count, maxCount), nil
 }
 
-func (m *memStore) Redeliver(_ context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry) error {
-	return scopedID(m.writeEntry(fence, m.deliveryScope(id), e, func() error {
+func (m *memStore) Redeliver(
+	_ context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry,
+) (notify.Delivery, notify.Sink, error) {
+	var (
+		stored notify.Delivery
+		sink   notify.Sink
+	)
+
+	for i := range e.Changes {
+		if e.Changes[i].Key == "sink" {
+			return stored, sink, fmt.Errorf("redeliver %s: %w: the entry names a sink", id, notify.ErrInvalid)
+		}
+	}
+
+	m.Read(func() {
+		e.Changes = append(slices.Clone(e.Changes), audit.Change{
+			Key: "sink", Old: nil, New: m.deliveries[id].Sink, Layer: "", TakesEffect: "",
+		})
+	})
+
+	err := scopedID(m.writeEntry(fence, m.deliveryScope(id), e, func() error {
 		d := m.deliveries[id]
 		if d.State == notify.DeliveryPending {
 			return fmt.Errorf("redeliver %s: %w: the delivery is pending", id, notify.ErrConflict)
@@ -684,9 +763,41 @@ func (m *memStore) Redeliver(_ context.Context, id string, now time.Time, fence 
 		d.Owner, d.LeaseUntil = "", time.Time{}
 		d.Version++
 		m.deliveries[id] = d
+		stored, sink = d, m.sinkOf(d)
 
 		return nil
 	}), "delivery "+id)
+
+	return stored, sink, err
+}
+
+// sinkOf returns the stored sink of d, and the zero Sink for a delivery to a contact.
+func (m *memStore) sinkOf(d notify.Delivery) notify.Sink {
+	if d.Contact != "" {
+		var none notify.Sink
+
+		return none
+	}
+
+	return m.sinks[d.Sink]
+}
+
+// appendKeyNotice appends the notice of a write of s that changes the signing
+// keys of old, and nothing for another write.
+func (m *memStore) appendKeyNotice(old, s notify.Sink, e audit.Entry) error {
+	notice, changed := s.SigningKeyNotice(old.SecretRefs, s.Version+1, e)
+	if !changed {
+		return nil
+	}
+
+	add, err := m.planAppend([]notify.Notification{notice})
+	if err != nil {
+		return err
+	}
+
+	m.commitAppend(add)
+
+	return nil
 }
 
 // appendLocked appends ns to the outbox, each with the next sequence of
@@ -861,14 +972,13 @@ func (m *memStore) check(d notify.Delivery, add map[string]notify.Delivery) (boo
 // destinationChanged reports whether s sends to another place than old: a
 // new kind, target or secret.
 func destinationChanged(old, s notify.Sink) bool {
-	return old.Kind != s.Kind || old.Target != s.Target || !slices.Equal(old.SecretRefs, s.SecretRefs)
+	return old.Kind != s.Kind || s.SendsElsewhere(old.Target, old.SecretRefs)
 }
 
 // suspendSubscriptionsOf suspends each active subscription of the sink id
 // and increments its version, so a put that read the subscription before
 // the change gets ErrConflict. It appends one notice of each suspend, and
-// skips each pending delivery of each subscription of the sink. The
-// caller holds the mutex of the domain.
+// skips each pending delivery to the sink. The caller holds the mutex of the domain.
 func (m *memStore) suspendSubscriptionsOf(id string, version int64, e audit.Entry) error {
 	var notices []notify.Notification
 
@@ -896,22 +1006,22 @@ func (m *memStore) suspendSubscriptionsOf(id string, version int64, e audit.Entr
 			sub.Version++
 			m.subs[sid] = sub
 		}
-
-		m.skipPending(sub, e.At)
 	}
+
+	m.skipPending(id, e.At)
 
 	m.commitAppend(add)
 
 	return nil
 }
 
-// skipPending sets each pending delivery of the subscription sub to
+// skipPending sets each pending delivery to the sink id to
 // skipped at the time at, clears its claim, and increments its version. The
 // caller holds the mutex of the domain.
-func (m *memStore) skipPending(sub notify.Subscription, at time.Time) {
+func (m *memStore) skipPending(id string, at time.Time) {
 	for did := range m.deliveries {
 		d := m.deliveries[did]
-		if d.Subscription != sub.ID || !d.Scope.SameID(sub.Scope) || d.State != notify.DeliveryPending {
+		if d.Sink != id || !d.Scope.SameID(m.sinks[id].Scope) || d.State != notify.DeliveryPending {
 			continue
 		}
 
@@ -940,4 +1050,24 @@ func (m *memStore) checkReferences(d notify.Delivery) error {
 	}
 
 	return nil
+}
+
+// sealedOf returns the sealed secret items of s in m. The caller holds the lock.
+func sealedOf(m *memStore, s notify.Sink) []notify.SealedSecret {
+	out := make([]notify.SealedSecret, 0, len(s.SecretRefs))
+
+	for _, ref := range s.SecretRefs {
+		out = append(out, notify.StoredSecret(s.Scope.Name(), s.ID, ref,
+			m.secrets[secretKey{s.Scope.ID(), ref}].ciphertext))
+	}
+
+	return out
+}
+
+// holds reports whether the claim that returned held is live in m at now.
+func holds(m *memStore, held notify.Delivery, now time.Time) bool {
+	d := m.deliveries[held.ID]
+
+	return d.State == notify.DeliveryPending && d.Version == held.Version && d.Owner == held.Owner &&
+		d.LeaseUntil.After(now)
 }

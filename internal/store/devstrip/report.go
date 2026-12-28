@@ -22,6 +22,9 @@ func newReporter() *reporter {
 		Warnings:        nil,
 		PreBackupFound:  nil,
 		NotHeld:         nil,
+		LeftOutJobs:     nil,
+		Jobs:            nil,
+		Runners:         nil,
 		ErrorCode:       "",
 	}}
 }
@@ -225,7 +228,8 @@ func (r *reporter) remove(ctx context.Context, q Querier, d Dialect) error {
 
 // dangling removes the rows that name a principal that the strip removes:
 // grants, group memberships, sessions, access tokens, preferences, trust
-// rules, local users, session generations, passkeys and the TOTP factors of
+// rules, local users, session generations, passkeys, the values of the external
+// principals (RemovedExternalPrincipals) and the TOTP factors of
 // the table mfa_totp_factors (RemovedTOTPFactors). The foreign keys of
 // the staged data may be wrong already, so the strip does not rely on them.
 //
@@ -279,6 +283,7 @@ WHERE NOT (kind = 'agent' AND id NOT IN (SELECT principal_id FROM agent_record))
 		{table: "group_members", where: "principal_id " + gone},
 		{table: "sessions", where: "principal_id " + gone},
 		{table: "access_tokens", where: "principal_id " + gone},
+		{table: backup.TablePreviewExemptions, where: "principal_id " + gone + " OR creator_id " + gone},
 		{table: "person_preferences", where: "principal_id " + gone},
 		{table: "forge_account_links", where: "principal_id " + gone},
 		{table: "forge_link_requests", where: "principal_id " + gone},
@@ -287,6 +292,7 @@ WHERE NOT (kind = 'agent' AND id NOT IN (SELECT principal_id FROM agent_record))
 		{table: backup.TableSessionGenerations, where: "principal_id " + gone},
 		{table: backup.TablePasskeys, where: "principal_id " + gone},
 		{table: backup.TableTOTPFactors, where: "person_id " + gone},
+		{table: backup.TableExternalPrincipals, where: "principal_id " + gone},
 		{table: "job_tokens", where: "starter_id " + gone},
 		{
 			// The agent principal goes last: the steps above remove the rows

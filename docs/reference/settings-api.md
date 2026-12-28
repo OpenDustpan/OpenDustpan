@@ -148,11 +148,11 @@ A patch that changes no database value answers 200 with the resource. It does
 not change the revision, and it writes no audit entry.
 
 ```sh
-curl -i "$SERVER/api/dustpan/v1/settings" -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -i "$SERVER/api/dustpan/v1/settings" -H @-
 # ETag: "3"
 
-curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
+  -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H 'If-Match: "3"' \
   -d '{"branding.preset": "high-contrast"}'
@@ -181,7 +181,10 @@ reduces security, the whole patch needs it.
   answers 403 with `mfa.fresh-step-required` and changes nothing. Make the
   change in the console.
 - An installation with no console sign-in has no step to ask for. The change
-  needs none.
+  needs none, with one exception. A change of `freshAuthEnabled` from on to off
+  answers 403 with `mfa.fresh-step-required`. The same applies to a delete of
+  its database value `true` under a lock to on. To turn the setting off, start
+  the server with `--fresh-auth-enabled=false`.
 
 A change that does not reduce security works with an access token.
 
@@ -211,7 +214,7 @@ An error has the fields `code` (the HTTP status), `message` and `errorCode`.
 | 400 | `request.if-match-invalid` | `If-Match` is not one revision in quotes |
 | 401 | | No valid token, or the sign-in of the session is too old for this change |
 | 403 | `access.denied` | The caller lacks the action |
-| 403 | `mfa.fresh-step-required` | The change reduces security and the request has an access token |
+| 403 | `mfa.fresh-step-required` | The change reduces security and the request has an access token, or the change turns `freshAuthEnabled` off and the installation has no console sign-in |
 | 404 | `namespace.not-found` | The namespace does not exist |
 | 409 | `settings.locked` | The static layer sets the key. `errorArgs.key` and `errorArgs.source` name them. |
 | 409 | `settings.static-only` | Only the static layer can set the key. `errorArgs.key` names it. |
@@ -256,7 +259,7 @@ The database layer holds each setting of a namespace.
 
 | Key | Kind | Default | Apply | Meaning |
 | --- | --- | --- | --- | --- |
-| `ipAllowlist.namespace` | `string` | empty | `live` | The IP allowlist of the namespace: at most 64 CIDRs or addresses, joined with a comma, and at most 4096 bytes. An empty value is refused: send `null` to delete the list. A read and a change also need `namespace:manage-ip-allowlist` on the namespace. A delete, or a list that lets in an address that the old list did not let in, counts as a change that reduces security. See [IP allowlists](../guides/ip-allowlists.md#set-the-list-of-a-namespace). |
+| `ipAllowlist.namespace` | `string` | empty | `live` | The IP allowlist of the namespace: at most 64 CIDRs or addresses, joined with a comma, and at most 4096 bytes. An empty value is refused: send `null` to delete the list. While the list is active, the server does not redact its plans and job logs at the end of their retention period. A read and a change also need `namespace:manage-ip-allowlist` on the namespace. A delete, or a list that lets in an address that the old list did not let in, counts as a change that reduces security. See [IP allowlists](../guides/ip-allowlists.md#set-the-list-of-a-namespace). |
 
 ### Bounds of the state facts
 
@@ -271,6 +274,16 @@ answers 409 with `settings.static-only`.
 | `gates.stateFacts.maxDepth` | `int` | `100` | `restart` | The deepest nesting of a written state that the server reads for the state facts. A deeper state is refused. |
 | `gates.stateFacts.maxInstances` | `int` | `100000` | `restart` | The most resource instances in one state that the server counts for the state facts. A state with more is refused. |
 | `gates.stateFacts.readTimeout` | `string` | `30s` | `restart` | The longest time that the server reads the body of a written state for the state facts. |
+
+### Grace period of item key blobs
+
+The [orphan cleanup of item keys](../guides/s3-blobs.md#item-key-blobs-and-clocks)
+uses a fixed time. The server declares it as a read-only setting. The source is
+`default`, and a `PATCH` answers 409 with `settings.static-only`.
+
+| Key | Kind | Default | Apply | Meaning |
+| --- | --- | --- | --- | --- |
+| `itemKeys.orphanGrace` | `string` | `24h0m0s` | `restart` | How old an item key blob with no record must be before the schedule `secret.item-key-cleanup` deletes it. |
 
 ### Bounds of a PostgreSQL store
 

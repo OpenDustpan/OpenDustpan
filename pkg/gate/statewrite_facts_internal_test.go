@@ -113,15 +113,17 @@ func TestStateWriteFactsChecksTheChangeAgain(t *testing.T) {
 					BreakGlassAccount: false,
 					Job:               nil,
 				},
-				Source:     SourceCLI,
+				Source:     SourceFacts{Kind: SourceCLI, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
 				Author:     "alice",
 				Operation:  tc.op,
 				Units:      tc.units,
 				Holders:    nil,
 				PlanLock:   false,
 				BreakGlass: "",
+				Caller:     nil,
 				Fence:      namespace.Fence{Namespace: "acme", FailoverVersion: 1},
 				State:      tc.state,
+				PathSets:   nil,
 			}
 
 			f, doc, err := stateWriteFacts(c, unit, "", nil)
@@ -156,18 +158,20 @@ func TestStateWriteFactsOfAnUnlockedWrite(t *testing.T) {
 				ID: "alice", PrincipalID: "", GroupIDs: nil, Kind: PrincipalPerson, Credential: CredentialAccessToken,
 				AuthAt: time.Time{}, BreakGlassAccount: false, Job: nil,
 			},
-			Source:     SourceCLI,
+			Source:     SourceFacts{Kind: SourceCLI, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
 			Author:     "alice",
 			Operation:  OperationUnlockedWrite,
 			Units:      []identity.Object{unit},
 			Holders:    nil,
 			PlanLock:   false,
 			BreakGlass: "",
+			Caller:     nil,
 			Fence:      namespace.Fence{Namespace: "acme", FailoverVersion: 1},
 			State: &StateChange{
 				Current: current, Resources: 2, Removed: []string{"t.b", "t.a", "t.b"}, Unavailable: "",
 				encryptedVersion: "",
 			},
+			PathSets: nil,
 		}
 
 		f, _, err := stateWriteFacts(c, unit, "", nil)

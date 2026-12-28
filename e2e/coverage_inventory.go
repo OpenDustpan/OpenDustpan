@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -59,7 +60,7 @@ func coverageInventoryRoutes(tb testing.TB, namespaces *namespace.Service) []Rou
 		tb.Fatalf("output reader: %v", err)
 	}
 
-	handler, err := inventoryapi.NewHandler(inventoryapi.Config{
+	handler, err := inventoryapi.NewHandlerWithDependents(inventoryapi.Config{
 		AddressGate:   nil,
 		Placements:    placements,
 		OutputSharing: coverageSharing(tb),
@@ -83,6 +84,8 @@ func coverageInventoryRoutes(tb testing.TB, namespaces *namespace.Service) []Rou
 		Now:           nil,
 		Audit:         coverageAuditStore{}, OnAuditFailure: nil, DenialLimiter: nil,
 		StateGuard: stategate.Off("the test keeps no gates"),
+	}, func(identity.Principal) graph.Sources {
+		return graph.Sources{Edges: nil, Units: nil, Access: nil, Now: nil}
 	})
 	if err != nil {
 		tb.Fatalf("inventory handler: %v", err)
@@ -118,9 +121,8 @@ func (coverageStates) Latest(_ context.Context, _ identity.Object) (outputshare.
 	return outputshare.State{ID: "", ClientEncrypted: false}, nil
 }
 
-//nolint:gocritic // The port passes the request by value.
-func (coverageOutputChecker) CheckRead(_ context.Context, _ outputshare.ReadRequest) (outputshare.Decision, error) {
-	return outputshare.Decision{Kind: "", Rule: "", Secrets: false}, outputshare.ErrUnknownProducer
+func (coverageOutputChecker) CheckRead(_ context.Context, _ *outputshare.ReadRequest) (outputshare.Decision, error) {
+	return outputshare.Decision{Kind: "", Rules: nil, Secrets: false}, outputshare.ErrUnknownProducer
 }
 
 func (coverageOutputSource) Outputs(
@@ -478,7 +480,7 @@ func outputSharingAllowEntries() []AllowEntry {
 
 	const (
 		baseCount = 3 // Two setting routes and one output read.
-		perScope  = 3 // Save, list and remove.
+		perScope  = 5 // Save, list, read, change and remove.
 	)
 
 	scopes := []string{"", "/units/{unit_id}", "/collections/{collection}"}
@@ -496,9 +498,11 @@ func outputSharingAllowEntries() []AllowEntry {
 		rules := "/api/dustpan/v1/namespaces/{namespace}" + scope + "/sharing-rules"
 		entries = append(entries, allowRoutes(test,
 			"Console and client route: no CLI manages sharing rules. The rules step of "+test+
-				" saves, lists and removes rules with a personal token.",
+				" saves, lists, reads, changes and removes rules with a personal token.",
 			RouteRef{Method: http.MethodGet, Path: rules},
 			RouteRef{Method: http.MethodPost, Path: rules},
+			RouteRef{Method: http.MethodGet, Path: rules + "/{rule_id}"},
+			RouteRef{Method: http.MethodPut, Path: rules + "/{rule_id}"},
 			RouteRef{Method: http.MethodDelete, Path: rules + "/{rule_id}"},
 		)...)
 	}

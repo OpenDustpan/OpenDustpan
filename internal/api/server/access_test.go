@@ -290,6 +290,12 @@ func withReachSettingPort(authz *access.Authorizer, settings access.Settings) *a
 func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	t.Helper()
 
+	return newAccessFixtureStore(t, parts, func(s access.Store) access.Store { return s })
+}
+
+func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(access.Store) access.Store) accessFixture {
+	t.Helper()
+
 	path := filepath.Join(t.TempDir(), "dustpan.db")
 	st := openServerTemplateStore(t, path)
 
@@ -322,7 +328,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	authz = withReachSettingPort(authz, parts.ports.authzSettings).WithProfiles(stubProfiles{})
 
 	grants, err := access.NewService(access.ServiceConfig{
-		Store:      readFailStore{Store: st, err: parts.getGrantErr, afterRevoke: parts.afterRevoke},
+		Store:      wrap(readFailStore{Store: st, err: parts.getGrantErr, afterRevoke: parts.afterRevoke}),
 		Directory:  st,
 		Namespaces: st,
 		Authorizer: authz,
@@ -337,6 +343,8 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	if err != nil {
 		t.Fatalf("access service: %v", err)
 	}
+
+	grants = grants.WithTrustDecisions(noFreshStepGuard(t))
 
 	principals, err := principal.NewService(
 		principal.Config{
@@ -365,7 +373,8 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		})
 	}
 
-	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod)
+	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod).
+		WithGroupTrust(grants, sessionStepGuard(t, time.Now))
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     grants,
@@ -400,9 +409,12 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	passwords := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
 
 	signIn := &apiserver.SignIn{
+		CASAllowedRanges:    nil,
 		Service:             newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),
+		ChallengeSealer:     nil,
+		Switch:              nil,
 		DevCode:             nil,
 		DevAdmin:            noBootstrapAdmin,
 		Sessions:            sessions,
@@ -428,6 +440,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -471,6 +484,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		Reach:              routeReach(st),
 		LockRecorder:       nil,

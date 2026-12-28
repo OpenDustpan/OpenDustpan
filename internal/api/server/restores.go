@@ -87,12 +87,16 @@ type missingBlobLimitJSON struct {
 }
 
 // blobFindingsJSON is what a backup found at the live blobs that its data
-// names: the counts, and the first keys in key order. keys is never null.
+// names: the counts, the first 10 keys in key order, and the first 100 files,
+// lost state first. keys and files are never null.
 type blobFindingsJSON struct {
 	Named   int      `json:"named"`
 	Missing int      `json:"missing"`
 	Damaged int      `json:"damaged"`
 	Keys    []string `json:"keys"`
+	// Files names each file with what it holds and the unit, the job or the
+	// release that it belongs to.
+	Files []backup.LiveFile `json:"files"`
 }
 
 // restoreWarningJSON is one warning of a restore. The code is stable, so a
@@ -163,11 +167,56 @@ type getRestoreResponse struct {
 	// NotHeld is set when the restored backup holds no copy of some blobs
 	// that its data names. The restore leaves those live keys as they are.
 	NotHeld *blobFindingsJSON `json:"notHeld,omitempty"`
+	// Jobs is set when the restore ended a job of the backup or keeps a
+	// workspace locked.
+	Jobs *restoredJobsJSON `json:"jobs,omitempty"`
+	// LeftOutJobs is set when the restored backup left out the body of ended
+	// jobs, because the server of the backup could not read it.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs,omitempty"`
+	// Runners is set when the restore changed a runner or a join token of the
+	// backup, or brought back active ones into an empty installation.
+	Runners *restoredRunnersJSON `json:"runners,omitempty"`
 	// MissingBlobLimit is the effective bound on missing live blobs.
 	MissingBlobLimit missingBlobLimitJSON `json:"missingBlobLimit"`
 	// Cleanup is the count of cleanup tries that waited for a lock on the
 	// old data, with the effective limit and the reason of the last wait.
 	Cleanup restoreCleanupJSON `json:"cleanup"`
+}
+
+// restoredJobsJSON counts what a restore did with the jobs of the backup that
+// had not ended. The audit log names each job and each workspace.
+type restoredJobsJSON struct {
+	// Canceled counts the jobs that the restore ended as canceled: their change
+	// did not begin.
+	Canceled int64 `json:"canceled"`
+	// Failed counts the jobs that the restore ended as failed: their change
+	// began, or a runner had them.
+	Failed int64 `json:"failed"`
+	// LockedWorkspaces counts the workspaces that stay locked until a person
+	// examines them. It includes the locks of earlier restores.
+	LockedWorkspaces int64 `json:"lockedWorkspaces"`
+}
+
+// restoredRunnersJSON counts what a restore did with the runners and the join
+// tokens of the backup. The audit log names each runner and each token of the
+// first four counts by its ID.
+type restoredRunnersJSON struct {
+	// RetiredRunners counts the runners that the backup holds active and that
+	// the restore left retired.
+	RetiredRunners int64 `json:"retiredRunners"`
+	// KeptRunnerKeys counts the runners that kept the key that they had before
+	// the restore, which is not the key in the backup.
+	KeptRunnerKeys int64 `json:"keptRunnerKeys"`
+	// DrainingRunners counts the runners that were drained after the backup and
+	// that the restore left drained.
+	DrainingRunners int64 `json:"drainingRunners"`
+	// EndedJoinTokens counts the join tokens that the backup holds open and
+	// that the restore left used or revoked.
+	EndedJoinTokens int64 `json:"endedJoinTokens"`
+	// ActiveRunners and OpenJoinTokens count what a restore into an empty
+	// installation brought back active. Both are 0 for every other restore.
+	ActiveRunners  int64 `json:"activeRunners"`
+	OpenJoinTokens int64 `json:"openJoinTokens"`
 }
 
 // restoreCleanupJSON states the waits of the cleanup of a restore for a lock
@@ -430,39 +479,11 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 		return
 	}
 
-	cleanup, err := cleanupOf(record)
+	doc, err := restoreAnswerOf(record)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
-	}
-
-	doc := getRestoreResponse{
-		ID:          record.ID.String(),
-		State:       string(record.State),
-		BackupID:    record.BackupID.String(),
-		PreBackupID: "",
-		RequestedBy: record.RequestedBy,
-		StartedAt:   formatBackupTime(record.StartedAt),
-		EndedAt:     "",
-		Error:       record.Error,
-		ErrorCode:   errorCodeOf(record),
-		Manifest:    nil,
-		Warnings:    warningsJSON(record),
-		DevData:     devDataOf(record),
-
-		PreBackupFound:   preBackupFoundOf(record),
-		NotHeld:          notHeldOf(record),
-		MissingBlobLimit: missingBlobLimit(),
-		Cleanup:          cleanup,
-	}
-
-	if record.PreBackupID != "" {
-		doc.PreBackupID = record.PreBackupID.String()
-	}
-
-	if !record.EndedAt.IsZero() {
-		doc.EndedAt = formatBackupTime(record.EndedAt)
 	}
 
 	if record.State != backup.RestoreSucceeded {
@@ -481,6 +502,47 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 	doc.Manifest = &manifest
 
 	h.writeJSON(ctx, w, http.StatusOK, doc)
+}
+
+// restoreAnswerOf renders one restore row with no manifest.
+func restoreAnswerOf(record backup.RestoreRecord) (getRestoreResponse, error) {
+	cleanup, err := cleanupOf(record)
+	if err != nil {
+		return getRestoreResponse{}, err
+	}
+
+	doc := getRestoreResponse{
+		ID:          record.ID.String(),
+		State:       string(record.State),
+		BackupID:    record.BackupID.String(),
+		PreBackupID: "",
+		RequestedBy: record.RequestedBy,
+		StartedAt:   formatBackupTime(record.StartedAt),
+		EndedAt:     "",
+		Error:       record.Error,
+		ErrorCode:   errorCodeOf(record),
+		Manifest:    nil,
+		Warnings:    warningsJSON(record),
+		DevData:     devDataOf(record),
+
+		PreBackupFound:   preBackupFoundOf(record),
+		NotHeld:          notHeldOf(record),
+		Jobs:             restoredJobsOf(record),
+		LeftOutJobs:      leftOutJobsOf(record),
+		Runners:          restoredRunnersOf(record),
+		MissingBlobLimit: missingBlobLimit(),
+		Cleanup:          cleanup,
+	}
+
+	if record.PreBackupID != "" {
+		doc.PreBackupID = record.PreBackupID.String()
+	}
+
+	if !record.EndedAt.IsZero() {
+		doc.EndedAt = formatBackupTime(record.EndedAt)
+	}
+
+	return doc, nil
 }
 
 // summarizeRestore renders one restore row for the list.
@@ -606,6 +668,40 @@ func notHeldOf(record backup.RestoreRecord) *blobFindingsJSON {
 	return findingsJSON(record.DevReport.NotHeld)
 }
 
+// restoredJobsOf renders what the restore of record did with the jobs of the
+// backup, or nil when it ended no job and keeps no workspace locked.
+func restoredJobsOf(record backup.RestoreRecord) *restoredJobsJSON {
+	if record.DevReport == nil || record.DevReport.Jobs == nil || record.DevReport.Jobs.Empty() {
+		return nil
+	}
+
+	out := restoredJobsJSON(*record.DevReport.Jobs)
+
+	return &out
+}
+
+// leftOutJobsOf returns the ended jobs whose body the restored backup of record
+// left out, or nil when it left out none.
+func leftOutJobsOf(record backup.RestoreRecord) *backup.LeftOutJobs {
+	if record.DevReport == nil || record.DevReport.LeftOutJobs == nil {
+		return nil
+	}
+
+	return record.DevReport.LeftOutJobs.Pointer()
+}
+
+// restoredRunnersOf renders what the restore of record did with the runners and
+// the join tokens of the backup, or nil when it did nothing with them.
+func restoredRunnersOf(record backup.RestoreRecord) *restoredRunnersJSON {
+	if record.DevReport == nil || record.DevReport.Runners == nil || record.DevReport.Runners.Empty() {
+		return nil
+	}
+
+	out := restoredRunnersJSON(*record.DevReport.Runners)
+
+	return &out
+}
+
 // findingsJSON renders found, or nil when found is nil or names no blob.
 func findingsJSON(found *backup.BlobFindings) *blobFindingsJSON {
 	if found == nil || found.Empty() {
@@ -615,7 +711,12 @@ func findingsJSON(found *backup.BlobFindings) *blobFindingsJSON {
 	keys := make([]string, 0, len(found.Keys))
 	keys = append(keys, found.Keys...)
 
-	return &blobFindingsJSON{Named: found.Named, Missing: found.Missing, Damaged: found.Damaged, Keys: keys}
+	files := make([]backup.LiveFile, 0, len(found.Files))
+	files = append(files, found.Files...)
+
+	return &blobFindingsJSON{
+		Named: found.Named, Missing: found.Missing, Damaged: found.Damaged, Keys: keys, Files: files,
+	}
 }
 
 // cancelRestoreResponse answers an accepted cancel: the ID of the restore.

@@ -54,7 +54,27 @@ func TestStarterPackRefusals(t *testing.T) {
 			if !errors.Is(packs[0].Validate(), gate.ErrInvalid) {
 				t.Fatal("accepted a changed pack")
 			}
+			// The install checks the pack without the check of List.
+			if g, err := packs[0].GateAt(gate.NamespaceScope("acme")); !errors.Is(err, gate.ErrInvalid) || g.ID != "" {
+				t.Fatal("made a gate from a changed pack")
+			}
 		})
+	}
+}
+
+func TestFindAndGateAt(t *testing.T) {
+	t.Parallel()
+	if _, err := gatepack.Find("other"); !errors.Is(err, gatepack.ErrNotFound) {
+		t.Fatalf("Find(other) = %v, want ErrNotFound", err)
+	}
+	p, err := gatepack.Find("change-plan")
+	if err != nil {
+		t.Fatalf("Find(change-plan) = %v", err)
+	}
+	scope := gate.NamespaceScope("acme")
+	g, err := p.GateAt(scope)
+	if err != nil || g.Scope != scope || g.Mode != gate.ModeEvaluate || !p.File.Gate.Scope.IsZero() {
+		t.Fatalf("GateAt() = %+v, %v, want the gate at the scope and the pack unchanged", g, err)
 	}
 }
 

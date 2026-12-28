@@ -20,19 +20,15 @@ import (
 // cases state their rules before a SQL adapter implements the port.
 func TestItemKeySuite(t *testing.T) {
 	t.Parallel()
-	// Real time: the case of a late commit proves that a real context deadline ends it.
+	// Real time: a prepared key takes its deadline from the real clock.
 	secrettest.RunItemKeys(t, func(*testing.T) secrettest.ItemKeyStore { return newMemItemKeys(time.Now) })
 }
-
-// fixedNow is the clock of the suites that need no real time.
-func fixedNow() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }
 
 // memItemKeys keeps namespaces and item key records in memory.
 type memItemKeys struct {
 	namespaces map[namespace.Name]namespace.Namespace
 	keys       map[secret.ItemRef]secret.ItemKey
-	// now is the clock of the attempt deadline. Real time only for the item key
-	// suite: its late commit case proves that a real context deadline ends it.
+	// now is the clock of the attempt deadline.
 	now func() time.Time
 	mu  sync.Mutex
 }
@@ -71,10 +67,6 @@ func (m *memItemKeys) GetNamespace(_ context.Context, name namespace.Name) (name
 	return ns, nil
 }
 
-func (m *memItemKeys) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 func (m *memItemKeys) ListNamespaces(context.Context) ([]namespace.Namespace, error) {
 	return nil, nil
 }
@@ -83,14 +75,64 @@ func (m *memItemKeys) Ping(context.Context) error {
 	return nil
 }
 
-// memItemKeyTx is the transaction of the in-memory store. The caller of
-// InItemKeyTx holds the lock.
+// memItemKeyTx is the transaction of the in-memory store. runItemKeyTx holds the
+// lock.
 type memItemKeyTx struct {
 	m     *memItemKeys
 	fence namespace.Fence
+	// deadline is the attempt deadline of the transaction.
+	deadline *time.Time
 }
 
-func (t memItemKeyTx) CreateItemKey(_ context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+func (t memItemKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
+	if p.Stored() {
+		if p.Ref().Scope.Namespace != t.fence.Namespace {
+			return secret.ItemKey{}, namespace.ErrFenced
+		}
+
+		return t.GetItemKey(ctx, p.Ref())
+	}
+
+	if err := p.CheckItem(p.Ref()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	if p.Deadline().Before(*t.deadline) {
+		*t.deadline = p.Deadline()
+	}
+
+	if err := secret.CheckAttemptDeadline(*t.deadline, t.m.now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	stored, err := t.createRecord(p.Record())
+	if err != nil || stored.ID != p.Record().ID {
+		return stored, err
+	}
+
+	// The process and the database are one here, with one clock.
+	if err := secret.CheckAttemptStarted(p.Started(), t.m.now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	return stored, nil
+}
+
+func (t memItemKeyTx) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
+	k, ok := t.m.keys[ref]
+	if !ok {
+		return secret.ItemKey{}, secret.ErrKeyNotFound
+	}
+
+	if k.Shredded() {
+		return k, secret.ErrShredded
+	}
+
+	return k, nil
+}
+
+// createRecord stores k unless a record for its item exists.
+func (t memItemKeyTx) createRecord(k secret.ItemKey) (secret.ItemKey, error) {
 	if k.Ref.Scope.Namespace != t.fence.Namespace {
 		return secret.ItemKey{}, namespace.ErrFenced
 	}
@@ -113,65 +155,14 @@ func (t memItemKeyTx) CreateItemKey(_ context.Context, k secret.ItemKey) (secret
 	return k, nil
 }
 
-func (t memItemKeyTx) GetNamespace(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
-	ns, ok := t.m.namespaces[name]
-	if !ok {
-		return namespace.Namespace{}, namespace.ErrNotFound
-	}
-
-	return ns, nil
-}
-
-func (t memItemKeyTx) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
-	k, ok := t.m.keys[ref]
-	if !ok {
-		return secret.ItemKey{}, secret.ErrKeyNotFound
-	}
-
-	if k.Shredded() {
-		return k, secret.ErrShredded
-	}
-
-	return k, nil
-}
-
-// InItemKeyTx runs fn on a copy of the records and keeps the copy only when fn
-// returns nil before the attempt deadline, so a failed or late function leaves
-// no record.
-func (m *memItemKeys) InItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(secret.ItemKeyTx) error) error {
-	deadline := secret.AttemptDeadline(ctx, m.now())
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if err := m.checkFence(fence); err != nil {
-		return err
-	}
-
-	before := maps.Clone(m.keys)
-
-	if err := fn(memItemKeyTx{m: m, fence: fence}); err != nil {
-		m.keys = before
-
-		return err
-	}
-
-	if err := secret.CheckAttemptDeadline(deadline, m.now()); err != nil {
-		m.keys = before
-
-		return err
-	}
-
-	return nil
-}
-
-func (m *memItemKeys) CreateItemKey(
-	ctx context.Context, k secret.ItemKey, fence namespace.Fence,
+// SeedItemKey implements secrettest.ItemKeyStore.
+func (m *memItemKeys) SeedItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence,
 ) (secret.ItemKey, error) {
 	var stored secret.ItemKey
 
-	err := m.InItemKeyTx(ctx, fence, func(tx secret.ItemKeyTx) error {
-		got, err := tx.CreateItemKey(ctx, k)
+	err := m.runItemKeyTx(ctx, fence, func(tx memItemKeyTx) error {
+		got, err := tx.CreateItemKey(ctx, p)
 		stored = got
 
 		return err
@@ -197,6 +188,14 @@ func (m *memItemKeys) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.
 	}
 
 	return k, nil
+}
+
+// GetItemKeyNow implements secret.ItemKeyIndex. The clock of the process is the
+// clock of the database here.
+func (m *memItemKeys) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, err := m.GetItemKey(ctx, ref)
+
+	return k, m.now(), err
 }
 
 func (m *memItemKeys) ShredItemKey(
@@ -264,6 +263,105 @@ func (m *memItemKeys) ListItemKeyWrapperIDs(context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// UnnamedItemKeyBlobs implements secret.ItemKeyBlobRecords.
+func (m *memItemKeys) UnnamedItemKeyBlobs(
+	_ context.Context, ns namespace.ID, blobs []secret.ItemKeyBlob,
+) ([]secret.ItemKeyBlob, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if len(blobs) > secret.MaxItemKeyBlobPage {
+		return nil, secret.ErrInvalidItemRef
+	}
+
+	var name namespace.Name
+
+	for i := range m.namespaces {
+		if m.namespaces[i].ID == ns {
+			name = m.namespaces[i].Name
+		}
+	}
+
+	if name == "" {
+		return nil, namespace.ErrNotFound
+	}
+
+	named := map[secret.ItemKeyBlob]bool{}
+
+	for ref := range m.keys {
+		k := m.keys[ref]
+		if ref.Scope.Namespace == name {
+			part := secret.ItemKeyBlob{Namespace: ns, ID: k.ID, Attempt: k.Blob.Attempt, Version: k.Blob.Version}
+			named[part] = true
+		}
+	}
+
+	var unnamed []secret.ItemKeyBlob
+
+	for _, b := range blobs {
+		if b.Namespace != ns {
+			return nil, secret.ErrInvalidItemRef
+		}
+
+		if !named[b] {
+			unnamed = append(unnamed, b)
+		}
+	}
+
+	return unnamed, nil
+}
+
+// TestItemKeyBlobRecordsSuite runs the suite of the records over the in-memory
+// records.
+func TestItemKeyBlobRecordsSuite(t *testing.T) {
+	t.Parallel()
+	secrettest.RunItemKeyBlobRecords(t, func(*testing.T) *memItemKeys {
+		return newMemItemKeys(time.Now)
+	})
+}
+
+// RollBackItemKey inserts the prepared key and returns cause to abort the transaction.
+func (m *memItemKeys) RollBackItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence, cause error,
+) error {
+	return m.runItemKeyTx(ctx, fence, func(tx memItemKeyTx) error {
+		if _, err := tx.CreateItemKey(ctx, p); err != nil {
+			return err
+		}
+		return cause
+	})
+}
+
+// runItemKeyTx runs fn on a copy of the records and keeps the copy only when fn
+// returns nil before the attempt deadline, so a failed or late function leaves
+// no record.
+func (m *memItemKeys) runItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(memItemKeyTx) error) error {
+	deadline := secret.AttemptDeadline(ctx, m.now())
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.checkFence(fence); err != nil {
+		return err
+	}
+
+	before := maps.Clone(m.keys)
+
+	if err := fn(memItemKeyTx{m: m, fence: fence, deadline: &deadline}); err != nil {
+		m.keys = before
+
+		return err
+	}
+
+	if err := secret.CheckAttemptDeadline(deadline, m.now()); err != nil {
+		m.keys = before
+
+		return err
+	}
+
+	return nil
+}
+
 // checkFence answers namespace.ErrFenced for a fence older than the
 // namespace. The caller holds the lock.
 func (m *memItemKeys) checkFence(fence namespace.Fence) error {
@@ -293,6 +391,6 @@ func TestItemSealerSuite(t *testing.T) {
 
 		t.Cleanup(func() { _ = blobs.Close() }) //nolint:errcheck // Test cleanup.
 
-		return secrettest.NewSealerRig(t, newMemItemKeys(fixedNow), blobs)
+		return secrettest.NewSealerRig(t, newMemItemKeys(time.Now), blobs)
 	})
 }

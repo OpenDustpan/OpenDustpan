@@ -2,8 +2,10 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -88,9 +90,22 @@ func TestBeforeCommitRefusesALateWrite(t *testing.T) {
 // time and commits after the deadline, with no check before the commit, as if
 // that check had failed. The deadline of the context of the attempt alone
 // must end it, and the error maps to ErrItemKeyAttemptExpired.
-// Real time: it proves that a real context deadline ends a late commit.
+// It runs in a synctest bubble, so a slow machine cannot use up the time
+// before the write.
 func TestTheContextEndsALateCommit(t *testing.T) {
 	t.Parallel()
+
+	// The template must exist before a bubble starts: every test shares it.
+	if _, err := internalTemplate(); err != nil {
+		t.Fatalf("build store template: %v", err)
+	}
+
+	synctest.Test(t, lateCommitOnTheContext)
+}
+
+// lateCommitOnTheContext is the case of TestTheContextEndsALateCommit.
+func lateCommitOnTheContext(t *testing.T) {
+	t.Helper()
 
 	s := openInternalTemplated(t)
 	s.attemptDeadline = func(_ context.Context, start time.Time) time.Time {
@@ -99,13 +114,14 @@ func TestTheContextEndsALateCommit(t *testing.T) {
 
 	ref := seedItemKey(t, s)
 	late := lateItemKey(t, ref)
+	started := databaseTime(t, s)
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
 
 	attempt, txCtx, cancel := s.newAttempt(t.Context())
 	defer cancel()
 
 	err := s.inFencedTx(txCtx, fence, func(q *db.Queries) error {
-		if _, err := (itemKeyTx{q: q, fence: fence, attempt: attempt}).CreateItemKey(txCtx, late); err != nil {
+		if _, err := (itemKeyTx{q: q, fence: fence, attempt: attempt}).createRecord(txCtx, late, started); err != nil {
 			return err
 		}
 
@@ -123,6 +139,36 @@ func TestTheContextEndsALateCommit(t *testing.T) {
 	}
 }
 
+// TestTheDeadlineInterruptsAStatement runs a statement that does not end until
+// the deadline of the attempt passes. The transaction wrote no record, and the
+// error of the driver maps to ErrItemKeyAttemptExpired.
+// Real time: it proves that a real context deadline interrupts a statement.
+func TestTheDeadlineInterruptsAStatement(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	ref := seedItemKey(t, s)
+	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
+
+	s.attemptDeadline = func(_ context.Context, start time.Time) time.Time {
+		return start.Add(300 * time.Millisecond)
+	}
+
+	attempt, txCtx, cancel := s.newAttempt(t.Context())
+	defer cancel()
+
+	err := s.inFencedTxHandle(txCtx, fence, func(tx *sql.Tx, _ *db.Queries) error {
+		var n int64
+
+		return tx.QueryRowContext(txCtx,
+			"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c").Scan(&n)
+	})
+
+	if got := attempt.attemptError(t.Context(), err); !errors.Is(got, secret.ErrItemKeyAttemptExpired) {
+		t.Fatalf("an interrupted statement = %v, want ErrItemKeyAttemptExpired (from %v)", got, err)
+	}
+}
+
 // TestCreateItemKeyNeedsAnAttempt sends a write through an itemKeyTx with no
 // attempt, as a read transaction makes it. It writes no record.
 func TestCreateItemKeyNeedsAnAttempt(t *testing.T) {
@@ -131,10 +177,11 @@ func TestCreateItemKeyNeedsAnAttempt(t *testing.T) {
 	s := openInternalTemplated(t)
 	ref := seedItemKey(t, s)
 	late := lateItemKey(t, ref)
+	started := databaseTime(t, s)
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
 
 	err := s.inFencedTx(t.Context(), fence, func(q *db.Queries) error {
-		_, err := (itemKeyTx{q: q, fence: fence, attempt: nil}).CreateItemKey(t.Context(), late)
+		_, err := (itemKeyTx{q: q, fence: fence, attempt: nil}).createRecord(t.Context(), late, started)
 
 		return err
 	})

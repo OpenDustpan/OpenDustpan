@@ -26,6 +26,8 @@ type lookupStore struct {
 
 	err    error
 	mutate func(accesstoken.Match) accesstoken.Match
+	// matchErr comes with the match of the store, as for a deleted owner.
+	matchErr error
 	// rotated records the replacement of each rotation that reached the store.
 	rotated []accesstoken.Replacement
 	calls   atomic.Int64
@@ -34,7 +36,7 @@ type lookupStore struct {
 // forgingStore answers a record with another digest than the lookup digest.
 func forgingStore() *lookupStore {
 	return &lookupStore{
-		Store: nil, err: nil, rotated: nil, calls: atomic.Int64{},
+		Store: nil, err: nil, matchErr: nil, rotated: nil, calls: atomic.Int64{},
 		mutate: func(m accesstoken.Match) accesstoken.Match {
 			m.Digest[0] ^= 0xff
 
@@ -45,7 +47,7 @@ func forgingStore() *lookupStore {
 
 // failingStore answers err for every lookup.
 func failingStore(err error) *lookupStore {
-	return &lookupStore{Store: nil, err: err, mutate: nil, rotated: nil, calls: atomic.Int64{}}
+	return &lookupStore{Store: nil, err: err, mutate: nil, matchErr: nil, rotated: nil, calls: atomic.Int64{}}
 }
 
 func (l *lookupStore) GetTokenByDigest(ctx context.Context, d accesstoken.Digest) (accesstoken.Match, error) {
@@ -64,7 +66,7 @@ func (l *lookupStore) GetTokenByDigest(ctx context.Context, d accesstoken.Digest
 		m = l.mutate(m)
 	}
 
-	return m, nil
+	return m, l.matchErr
 }
 
 // RotateToken records r and passes it to the store.
@@ -250,6 +252,56 @@ func TestRefusalIsIdenticalForEveryEndedCase(t *testing.T) {
 		if err.Error() != want {
 			t.Errorf("%s: text %q differs from %q", reason, err.Error(), want)
 		}
+	}
+}
+
+// TestInactiveRefusalIsPlain proves that a token that the policy counts as
+// inactive before the sweep gets the text of an unknown token, and that the
+// refusal holds the reason and the token ID.
+func TestInactiveRefusalIsPlain(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		reason accesstoken.Reason
+		// disableTokens is the token disable of the policy. With it off, only
+		// the account disable applies.
+		disableTokens bool
+	}{
+		{reason: accesstoken.ReasonTokenInactive, disableTokens: true},
+		{reason: accesstoken.ReasonAccountInactive, disableTokens: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixtureAt(t, nil, sweepStart())
+			ctx := t.Context()
+
+			_, err := f.svc.SetPolicy(ctx, caller(), accesstoken.PolicyChange{
+				MaxLifetime: nil, Inactivity: nil, DisableTokens: new(tc.disableTokens), DisableAccounts: new(true),
+				DisableBreakGlass: nil, ExchangeLifetime: nil,
+			})
+			if err != nil {
+				t.Fatalf("set policy: %v", err)
+			}
+
+			tok, secret := f.createLong(t, f.person, "idle")
+
+			f.clock.Advance(accesstoken.DefaultInactivity + time.Hour)
+
+			_, err = f.svc.AuthenticateToken(ctx, secret.Reveal())
+
+			refusal, ok := accesstoken.AsRefusal(err)
+			if !ok || refusal.Reason != tc.reason || refusal.TokenID != tok.ID {
+				t.Fatalf("err = %v, refusal = %+v; want the reason %q and the token ID", err, refusal, tc.reason)
+			}
+
+			_, unknown := f.svc.AuthenticateToken(ctx, accesstoken.SecretPrefix+strings.Repeat("A", 43))
+			if unknown == nil || err.Error() != unknown.Error() {
+				t.Errorf("text %q differs from the text of an unknown token %q", err, unknown)
+			}
+		})
 	}
 }
 

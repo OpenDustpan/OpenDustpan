@@ -107,6 +107,7 @@ func settingsConfig(
 ) *apiserver.Config {
 	t.Helper()
 	return &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -150,6 +151,7 @@ func settingsConfig(
 		ConsoleSignIn:      consolesignin.NoPublicURL,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		GitHostLinks:       nil,
 		LockRecorder:       nil,

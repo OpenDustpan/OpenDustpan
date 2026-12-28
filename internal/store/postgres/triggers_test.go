@@ -39,8 +39,8 @@ func (f namespaceFences) Fence(ctx context.Context, ns namespace.Name) (namespac
 // the queries of the store do.
 const insertTriggerSQL = `INSERT INTO triggers (
     namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool, source_unit_id, enabled,
-    last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms
-) SELECT n.id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $16 FROM namespaces AS n WHERE n.name = $15`
+    last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms, paths
+) SELECT n.id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $16, $17 FROM namespaces AS n WHERE n.name = $15`
 
 // setSlotSQL moves the next slot of a trigger, as the time since its save would.
 const setSlotSQL = `UPDATE triggers SET next_slot_ms = $1 WHERE id = $2 AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $3)`
@@ -74,7 +74,7 @@ func plantTrigger(t *testing.T, s *postgres.Store, tr trigger.Trigger) {
 
 	err := s.ExecForTest(t.Context(), insertTriggerSQL, r.ID, r.UnitTool, r.UnitID, r.Kind, r.Preset, r.Cron,
 		r.SourceNamespace, r.SourceTool, r.SourceUnitID, r.Enabled, r.LastSaverSubject, r.LastSaverID,
-		r.CreatedAtMs, r.UpdatedAtMs, r.Namespace, plantedSlot(r))
+		r.CreatedAtMs, r.UpdatedAtMs, r.Namespace, plantedSlot(r), r.Paths)
 	if err != nil {
 		t.Fatalf("plant trigger %s: %v", tr.ID, err)
 	}
@@ -204,6 +204,77 @@ func triggerHarness(base string) triggertest.Factory {
 	}
 }
 
+func TestClaimDueCounts(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database not configured")
+	}
+	var noSource graph.Unit
+
+	tr := triggerOf("s1", trigger.KindSchedule, graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"}, noSource)
+	storetest.CheckClaimCounts(t, triggerHarness(base), tr, triggerEntry())
+}
+
+func hourlyClaimStore(t *testing.T) (*postgres.Store, namespace.Fence) {
+	t.Helper()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database not configured")
+	}
+	s := open(t, base)
+	fence := ensureNamespace(t, s, "acme")
+	unit := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"}
+	var noSource graph.Unit
+	tr := triggerOf("s1", trigger.KindSchedule, unit, noSource)
+	tr.Frequency = trigger.Frequency{Preset: "", Cron: "0 * * * *"}
+	putTrigger(t, s.Triggers(), fence, tr)
+
+	return s, fence
+}
+
+func TestClaimDueStoredSlot(t *testing.T) {
+	t.Parallel()
+
+	s, fence := hourlyClaimStore(t)
+	storetest.CheckClaimStoredSlot(t, s.Triggers(), fence, triggerEntry(), storetest.StoredSlotFixture{
+		SetSlot: func(slot time.Time) { setNextSlot(t, s, "acme", "s1", slot) },
+		Entries: func() []audit.Entry { return allAuditEntries(t, s, "acme") },
+	})
+}
+
+func TestClaimDueAuditRollback(t *testing.T) {
+	t.Parallel()
+
+	s, fence := hourlyClaimStore(t)
+
+	// Claim 01:00 UTC on the first day of the epoch. Only 02:00 (7200000 ms)
+	// in the same transaction can trip the audit fault.
+	slot := time.UnixMilli(time.Hour.Milliseconds()).UTC()
+	setNextSlot(t, s, "acme", "s1", slot)
+	const arm = `CREATE FUNCTION refuse_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.namespace = 'acme' AND NEW.action = 'trigger:claim'
+    AND EXISTS (SELECT 1 FROM triggers WHERE id = 's1' AND next_slot_ms = 7200000
+        AND namespace_id = (SELECT id FROM namespaces WHERE name = NEW.namespace)) THEN
+        RAISE EXCEPTION 'audit refused after slot move';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER refuse_claim BEFORE INSERT ON audit_entries
+FOR EACH ROW EXECUTE FUNCTION refuse_claim()`
+	if err := s.ExecForTest(t.Context(), arm); err != nil {
+		t.Fatal(err)
+	}
+
+	storetest.CheckClaimRollback(t, s.Triggers(), fence, triggerEntry(), storetest.ClaimFixture{
+		Slot:    slot,
+		Entries: func() []audit.Entry { return allAuditEntries(t, s, "acme") },
+		Disarm:  func() error { return s.ExecForTest(t.Context(), "DROP TRIGGER refuse_claim ON audit_entries") },
+	})
+}
+
 func TestFollowerDeleteFailures(t *testing.T) {
 	t.Parallel()
 	base := os.Getenv(envURL)
@@ -222,8 +293,14 @@ func TestFollowerDeleteFailures(t *testing.T) {
 	wrongOwner.Unit.Tool = "pulumi"
 	plantTrigger(t, s, wrongOwner)
 	valid := triggerOf("valid", trigger.KindFollows, b, a)
-	storetest.CheckFollowerDeleteFailures(t, s, valid, triggerEntry(), func() error {
-		return s.ExecForTest(t.Context(), "ALTER TABLE triggers RENAME TO unavailable_triggers")
+	storetest.CheckFollowerDeleteFailures(t, s, valid, triggerEntry(), storetest.FollowerFaults{
+		// The count does not read this column, so only the list fails.
+		BreakList: func() error {
+			return s.ExecForTest(t.Context(), "ALTER TABLE triggers RENAME COLUMN cron TO unavailable_cron")
+		},
+		BreakRead: func() error {
+			return s.ExecForTest(t.Context(), "ALTER TABLE triggers RENAME TO unavailable_triggers")
+		},
 	})
 }
 
@@ -236,6 +313,20 @@ func TestFollowerPutDeleteRace(t *testing.T) {
 	s := open(t, base)
 	ensureNamespace(t, s, "acme")
 	storetest.CheckFollowerPutDeleteRace(t, s, "acme", triggerEntry())
+}
+
+func TestSchedulePoolDeletion(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL unavailable")
+	}
+	h := triggerHarness(base)(t, triggertest.NewRecorder())
+	live, ok := h.Store.(*liveSources)
+	if !ok {
+		t.Fatal("expected live sources")
+	}
+	triggertest.CheckSchedulePoolDeletion(t, h, live.s.Runners())
 }
 
 func TestTriggerConformance(t *testing.T) {

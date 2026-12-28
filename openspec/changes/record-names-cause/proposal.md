@@ -68,7 +68,7 @@ Out of scope:
   (run-all-on-runner-discovery).
 - The plan jobs and the apply jobs (run-all-on-runner-fanout-plan-apply-jobs).
 - The order of the applies (run-all-on-runner-dependency-gated-apply).
-- The `skipped` result (failure-in-one-unit). A skipped apply has no job, so
+- The `skipped` result (failure-in-one-unit, which the lead withdrew under ADR 429 decision 4). A skipped apply has no job, so
   it has no job audit entry and no history item.
 - Local run-all and run-all in the CI of a team (ADR 304 decision 4).
 
@@ -154,7 +154,7 @@ Questions considered and answered:
 - Does the change need a discovery record? No. The change order is the record (ADR 401 decision 4).
 - Does history store a second copy? No. A history item names its job, and the read joins the job, the origin and the change order. A derived copy could drift. An audit entry is different: it is append-only and hashed, so it holds the values that were true when it was written.
 - Does the discovery job carry a cause? No. It has no origin and writes no state. Its own audit entries have no cause.
-- Does a skipped apply carry a cause? It has no job (ADR 401 decision 8). The change order shows the skip and its reason (failure-in-one-unit).
+- Does a skipped apply carry a cause? It has no job (ADR 401 decision 8). The change order shows the skip and its reason (failure-in-one-unit, which the lead withdrew under ADR 429 decision 4).
 - Does a retry change the cause? A retry is a new plan revision of the same change order (ADR 401 decision 8). The jobs of the new revision carry the same discovery job and the new revision number.
 - Does the TFE-compatible API change? No (ADR 304 decision 7).
 - Does this need a new action or grant? No. The unit context and the audit entries keep their read actions. The cause holds IDs only, and a reader follows each ID through its own route and its own grant.

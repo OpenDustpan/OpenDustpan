@@ -1,13 +1,14 @@
 ---
 rfc: 134
 title: Machine approvers for job approvals
-status: discussing
+status: accepted
 created: 2026-11-20
+adr: 435
 ---
 
 # RFC 134. Machine approvers for job approvals
 
-Status: discussing. The owner has decided the question (owner, 2026-11-20, see "Decision of the owner"). This RFC does not accept the decision as an ADR. It records the decision, the exact ADR words that it changes, the effects, and the points that the decision leaves open. The ADR that follows is a separate pull request, and the owner accepts it. This RFC edits no ADR.
+Status: accepted. [ADR 435](../adr/0435-machine-approvers-of-a-job-approval.md) and [ADR 431](../adr/0431-a-destroy-approval-accepts-a-machine-only-when-named.md) record the decisions of the owner. The text below is the discussion before the answers of 19 December 2026. Where it differs from the ADRs, the ADRs win.
 
 ## Problem
 
@@ -259,4 +260,11 @@ Decision text, in the form that ADR 14 asks (strict STE for the ADR itself, to b
 
 ## Outcome
 
-Empty until the RFC is accepted (link the ADR) or dropped (say why).
+Accepted on 19 December 2026 (owner). [ADR 435](../adr/0435-machine-approvers-of-a-job-approval.md) records the answers to questions 1 to 5, and [ADR 431](../adr/0431-a-destroy-approval-accepts-a-machine-only-when-named.md) the answer to question 6:
+
+- Question 1: not the recommendation. The server allows a token that the starter of the job created, and marks the approval. Opt-in limits make the effect of a stolen token smaller.
+- Question 2: the stored value, as recommended. The server also refuses the combination at save time.
+- Question 3: allowed, as recommended. Each requirement also gets a "humans only" toggle.
+- Question 4: the principal, as recommended.
+- Question 5: a separate list `machineIds`, as recommended.
+- Question 6: the narrowing, as recommended.

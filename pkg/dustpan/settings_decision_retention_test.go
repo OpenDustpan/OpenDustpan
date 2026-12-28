@@ -216,7 +216,7 @@ func storeRawRetention(t *testing.T, store setting.Store, value string) {
 				ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "",
 				JobID: "", Origin: nil,
 			},
-			IfMatch: 0, Fresh: true, AtMs: 1_700_000_000_000,
+			IfMatch: 0, Fresh: setting.FreshStepPassed, AtMs: 1_700_000_000_000,
 			Guards: nil,
 		})
 	if err != nil {

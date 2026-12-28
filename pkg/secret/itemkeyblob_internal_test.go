@@ -3,7 +3,6 @@ package secret
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 	"time"
 
@@ -11,8 +10,22 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
+// noRecords answers that no record names a blob, and keeps the questions.
+type noRecords struct {
+	asked []ItemKeyBlob
+}
+
+// UnnamedItemKeyBlobs implements ItemKeyBlobRecords.
+func (r *noRecords) UnnamedItemKeyBlobs(
+	_ context.Context, _ namespace.ID, blobs []ItemKeyBlob,
+) ([]ItemKeyBlob, error) {
+	r.asked = append(r.asked, blobs...)
+
+	return blobs, nil
+}
+
 // TestFilterGarbageRefusesAKeyOfAnotherNamespace sends the filter of the
-// reaper rule a listing that holds old, unnamed item key blobs of another
+// cleanup rule a listing that holds old, unnamed item key blobs of another
 // namespace and of another family, as if the view had failed to scope the
 // listing. Only the blob of the namespace of the call is garbage.
 func TestFilterGarbageRefusesAKeyOfAnotherNamespace(t *testing.T) {
@@ -35,25 +48,19 @@ func TestFilterGarbageRefusesAKeyOfAnotherNamespace(t *testing.T) {
 		{Key: own, ModifiedAt: old},
 	}
 
-	var asked []ItemKeyBlob
+	records := &noRecords{asked: nil}
 
-	named := func(_ context.Context, part ItemKeyBlob) (bool, error) {
-		asked = append(asked, part)
-
-		return false, nil
-	}
-
-	got, err := garbageRun{ns: ns, named: named, now: now, probe: ""}.filter(t.Context(), objects)
+	got, err := garbageRun{ns: ns, records: records, now: now, probe: ""}.filter(t.Context(), objects)
 	if err != nil {
 		t.Fatalf("filter: %v", err)
 	}
 
-	if !slices.Equal(got, []blob.Key{own}) {
+	if len(got) != 1 || got[0] != own {
 		t.Errorf("garbage = %v, want only %s", got, own)
 	}
 
-	if len(asked) != 1 || asked[0].Namespace != ns {
-		t.Errorf("records asked for %v, want only the blob of %s", asked, ns)
+	if len(records.asked) != 1 || records.asked[0].Namespace != ns {
+		t.Errorf("records asked for %v, want only the blob of %s", records.asked, ns)
 	}
 }
 
@@ -78,9 +85,7 @@ func TestFilterGarbageKeepsTheProbeOfTheRun(t *testing.T) {
 		{Key: blob.Key("namespaces/" + string(ns) + "/item-keys/clock-probe-short"), ModifiedAt: old},
 	}
 
-	named := func(context.Context, ItemKeyBlob) (bool, error) { return false, nil }
-
-	got, err := garbageRun{ns: ns, named: named, now: now, probe: probe}.filter(t.Context(), objects)
+	got, err := garbageRun{ns: ns, records: &noRecords{asked: nil}, now: now, probe: probe}.filter(t.Context(), objects)
 	if err != nil || len(got) != 0 {
 		t.Errorf("garbage = %v, %v, want none", got, err)
 	}

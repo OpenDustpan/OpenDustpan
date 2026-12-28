@@ -22,6 +22,9 @@ var (
 	// ErrStepUserWorkDir reports a work directory that the step user cannot
 	// search and write.
 	ErrStepUserWorkDir = errors.New("the step user cannot use the work directory")
+	// ErrThreadCapabilities reports threads of the launcher that do not all have
+	// the same capability sets.
+	ErrThreadCapabilities = errors.New("the threads of the launcher do not have the same capabilities")
 	// ErrVolumeMode reports a memory volume directory that is not a directory
 	// with mode 0711 and the launcher user or user 0 as owner.
 	ErrVolumeMode = errors.New("the memory volume directory has another mode or owner")
@@ -79,15 +82,16 @@ func newStepIdentity(
 		}
 	}
 
-	// The capability rule applies to a launcher with a step user only. A
-	// launcher with no step user behaves as before: it drops nothing, and the
-	// rule does not check it.
-	if u == nil {
-		return stepIdentity{user: nil, self: self, exe: childExe}, nil
-	}
-
+	// Defense in depth: cmd/dustpan-launcher empties the sets of a launcher
+	// with no step user before it calls Run. This check does not rely on the
+	// result of that drop: the sets are those of every thread, and a launcher
+	// that still holds a capability starts no step.
 	if err := runner.CheckLauncherCapabilities(caps, step); err != nil {
 		return stepIdentity{}, fmt.Errorf("%w: %w", ErrStepUserCapability, err)
+	}
+
+	if u == nil {
+		return stepIdentity{user: nil, self: self, exe: childExe}, nil
 	}
 
 	if err := checkStepUserDirs(*u, self, work, volume); err != nil {

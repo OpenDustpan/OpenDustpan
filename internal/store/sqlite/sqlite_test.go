@@ -630,6 +630,8 @@ func tamperAuditColumn(field string) (string, bool) {
 		"value_path",
 		"value_count",
 		"object_id",
+		"subject_name",
+		"subject_namespace",
 		"idp_subject",
 		"token_id",
 		"version",
@@ -883,6 +885,16 @@ func TestItemKeysConformance(t *testing.T) {
 	t.Parallel()
 
 	secrettest.RunItemKeys(t, func(t *testing.T) secrettest.ItemKeyStore {
+		t.Helper()
+
+		return open(t)
+	})
+}
+
+func TestItemKeyBlobRecordsConformance(t *testing.T) {
+	t.Parallel()
+
+	secrettest.RunItemKeyBlobRecords(t, func(t *testing.T) *sqlite.Store {
 		t.Helper()
 
 		return open(t)
@@ -1502,6 +1514,31 @@ func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string,
 	}
 
 	return nil
+}
+
+var _ storetest.ClaimFinalizeReopener = (*auditedWorkspaces)(nil)
+
+// Reopen implements storetest.ClaimFinalizeReopener.
+func (s *auditedWorkspaces) Reopen(t *testing.T) {
+	t.Helper()
+
+	// One process at a time holds the database file.
+	if err := s.Close(); err != nil {
+		t.Fatalf("close the first store: %v", err)
+	}
+
+	again, err := sqlite.Open(t.Context(), s.path)
+	if err != nil {
+		t.Fatalf("open the store again: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := again.Close(); closeErr != nil {
+			t.Errorf("close the second store: %v", closeErr)
+		}
+	})
+
+	s.Store = again
 }
 
 var _ storetest.VersionClaimForcer = (*auditedWorkspaces)(nil)

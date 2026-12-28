@@ -90,6 +90,49 @@ func (s *Service) GuardStateWrite(ctx context.Context, w StateWrite) (Decision, 
 	return d, nil
 }
 
+// GuardJobWrite applies the job model to w, a write under a lock that the
+// caller holds. The gates ran at that lock and do not run again: a refusal of
+// a gate after an apply would leave resources that no stored state records.
+// The lock proves nothing about the phase of a job, because a phase that did
+// not pass change.apply may take the lock of its plan. So this check reads the
+// job on each write.
+//
+// It returns nil for a principal with no job token, and for a job whose phase
+// passed change.apply and that holds the unit of w. It ignores PlanLock: a
+// write of state is never the lock of a plan. A refusal of the job model is a
+// *RefusalError that wraps identity.ErrDenied. Any other error also refuses
+// the write: the guard fails closed. It writes no decision record.
+func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
+	if w.Principal.JobID == "" && w.Principal.Credential != identity.CredentialJobToken {
+		return nil
+	}
+
+	subject, err := s.subjects.Subject(ctx, w.Principal)
+	if err != nil {
+		return fmt.Errorf("state.write under a lock: %w", err)
+	}
+
+	// Defense in depth: the authenticator sets a job ID only with the
+	// credential of a job token. This check does not rely on it: a principal
+	// with a job ID and another credential writes no state here.
+	if subject.Credential != CredentialJobToken {
+		return fmt.Errorf("%w: the principal has a job and no job token", identity.ErrDenied)
+	}
+
+	denied := s.jobTokenWrite(ctx, Change{
+		Point: PointStateWrite, Namespace: w.Unit.Namespace(), Ref: ChangeRef{Kind: ChangeStateWrite, ID: ""},
+		Subject: subject, Source: SourceFacts{Kind: w.Source, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
+		Author: subject.ID, Operation: w.Operation,
+		Units: []identity.Object{w.Unit}, Holders: nil, PlanLock: false, BreakGlass: "", Caller: nil,
+		Fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, State: nil, PathSets: nil,
+	})
+	if denied != nil {
+		return withJobClaim(denied, subject.Job)
+	}
+
+	return nil
+}
+
 // withJobClaim returns err with the job claim on its refusal. A refusal of
 // the job model is not a *RefusalError, so it becomes one that wraps it. Any
 // other error comes back unchanged.
@@ -127,7 +170,7 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 	if !subject.BreakGlassAccount {
 		call := AccessCall{Principal: w.Principal, Action: w.Action, Object: w.Unit}
 
-		if limitErr := s.checkLimits(ctx, subject, call); limitErr != nil {
+		if limitErr := s.checkLimits(ctx, subject, call, recordRefusal); limitErr != nil {
 			return Decision{}, limitErr
 		}
 	}
@@ -140,40 +183,59 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 	}
 
 	return s.Evaluate(ctx, Change{
-		Point: PointStateWrite, Namespace: w.Unit.Namespace(), Ref: ChangeRef{Kind: ChangeStateWrite, ID: ""},
-		Subject: subject, Source: w.Source, Author: subject.ID, Operation: w.Operation,
-		Units: []identity.Object{w.Unit}, Holders: nil, PlanLock: w.PlanLock, BreakGlass: w.BreakGlass, Fence: fence,
-		State: w.State,
+		Point:      PointStateWrite,
+		Namespace:  w.Unit.Namespace(),
+		Ref:        ChangeRef{Kind: ChangeStateWrite, ID: ""},
+		Subject:    subject,
+		Source:     SourceFacts{Kind: w.Source, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
+		Author:     subject.ID,
+		Operation:  w.Operation,
+		Units:      []identity.Object{w.Unit},
+		Holders:    nil,
+		PlanLock:   w.PlanLock,
+		BreakGlass: w.BreakGlass,
+		Caller:     &w.Principal,
+		Fence:      fence,
+		State:      w.State,
+		PathSets:   nil,
 	})
 }
 
 // unitEval holds what the evaluation of one unit needs.
 type unitEval struct {
 	unit identity.Object
+	// id is the stable ID of the unit, or empty when neither the reference nor
+	// the source has one.
+	id string
 	// scopes holds the scopes whose configuration holds for the unit: its
 	// chain and the holders of the change.
 	scopes []Scope
 	facts  Facts
 	doc    map[string]any
+	// pathSets holds the path sets that hold for the unit. It is nil at
+	// state.write, whose fact schema has no group paths.
+	pathSets []PathSet
 }
 
-// stateWriteRun is one evaluation of state.write.
-type stateWriteRun struct {
-	svc       *Service
-	change    Change
-	units     []unitEval
-	cfg       Config
-	gates     []Gate
-	invalid   map[PolicyID]string
-	answers   []Answer
-	engineErr error
-	requires  []Requirement
-	warnings  []string
-	result    Result
-	refusal   *RefusalError
-	policy    ApproverPolicy
+// gateRun is one evaluation of the gates of one decision point.
+type gateRun struct {
+	svc      *Service
+	change   Change
+	units    []unitEval
+	cfg      Config
+	gates    []Gate
+	invalid  map[PolicyID]string
+	engine   engineRun
+	requires []Requirement
+	// ruleScopes holds the scope of the approval rule of each requirement.
+	ruleScopes map[RequirementName]Scope
+	warnings   []string
+	result     Result
+	refusal    *RefusalError
+	policy     ApproverPolicy
 	// onlyErrors is true when the gates in error are the only reason of the
-	// refusal: no deny, no approval and no engine failure.
+	// refusal: no deny, no approval and no engine failure that
+	// stops the change.
 	onlyErrors bool
 }
 
@@ -187,6 +249,12 @@ type unitEffect struct {
 	// not a warning, an approval gate has no rule, or required state facts are missing.
 	// A break-glass pass cannot bypass these checks.
 	blocked bool
+}
+
+// onlyErrs reports whether gates in error are the only effect that stops the
+// change.
+func (e *unitEffect) onlyErrs() bool {
+	return len(e.denies) == 0 && len(e.approvals) == 0 && !e.blocked && len(e.errs) > 0
 }
 
 // result returns the result of the unit: the strictest effect.
@@ -205,11 +273,36 @@ func (e *unitEffect) result() Result {
 	}
 }
 
+// evaluateWrite evaluates state.write: the job model for a job token, and then
+// the gates.
+func (s *Service) evaluateWrite(ctx context.Context, c Change, policy ApproverPolicy) (Decision, error) {
+	if c.Subject.Credential == CredentialJobToken {
+		// The job model decides first. A write that it refuses runs no gate and
+		// writes no record. A write that it allows meets the gates of
+		// state.write as the write of a person does.
+		if denied := s.jobTokenWrite(ctx, c); denied != nil {
+			return Decision{}, denied
+		}
+
+		// A job token has no break-glass pass. GuardStateWrite gives the pass of
+		// the request as it is, so this check refuses a job that sends one.
+		// Defense in depth: a pass is of a person, and the check of the holder
+		// refuses a job too. This check does not rely on it.
+		if c.BreakGlass != "" {
+			return Decision{}, fmt.Errorf(
+				"%w: a job token sets no break-glass pass: %w", identity.ErrDenied, ErrPassRefused,
+			)
+		}
+	}
+
+	return s.evaluateStateWrite(ctx, c, policy)
+}
+
 // evaluateStateWrite evaluates the gates of state.write for each unit of c
 // and writes the decision record. policy is the approver policy of the
 // installation, read once for the call.
 func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy ApproverPolicy) (Decision, error) {
-	passKey, setsPass, err := s.breakGlassKey(c)
+	setsPass, err := s.checkBreakGlass(c)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -234,6 +327,14 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 		return Decision{}, err
 	}
 
+	var passKey BreakGlassKey
+
+	if setsPass {
+		if passKey, err = run.breakGlassKey(); err != nil {
+			return Decision{}, err
+		}
+	}
+
 	rec := run.record()
 
 	// A used pass stores the record in the transaction of the use, so a pass
@@ -241,15 +342,8 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 	stored := setsPass && run.applyBreakGlass(ctx, &rec, passKey)
 
 	if !stored {
-		if err = s.store.Records().Put(ctx, rec, c.Fence); err != nil {
-			// The record ID is known, but the record is not stored. The refusal
-			// names the ID so that the person can tell support which write failed.
-			return Decision{}, &RefusalError{
-				Err:      fmt.Errorf("%w: write the decision record: %w", ErrUnavailable, err),
-				Record:   rec.ID,
-				Messages: []string{"The decision record could not be written, so the write is refused."},
-				Job:      nil,
-			}
+		if err := run.storeRefused(ctx, rec); err != nil {
+			return Decision{}, err
 		}
 	}
 
@@ -268,8 +362,47 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 	}, nil
 }
 
+// store writes the decision record of the run in a transaction of its own. An
+// error is a *RefusalError: a change whose record is lost does not go on. When
+// the gates refused the change, its chain has an *UnrecordedRefusalError.
+func (r *gateRun) store(ctx context.Context, rec Record) error {
+	err := r.svc.store.Records().Put(ctx, rec, r.change.Fence)
+	if err == nil {
+		return nil
+	}
+
+	// The refusal of the gates stays in the error: a lost record must not hide
+	// that they refused the change.
+	if r.refusal != nil {
+		err = &UnrecordedRefusalError{Refusal: r.refusal, Err: err}
+	}
+
+	// The record ID is known, but the record is not stored. The refusal names
+	// the ID so that the person can tell support which write failed.
+	return &RefusalError{
+		Err:      fmt.Errorf("%w: write the decision record: %w", ErrUnavailable, err),
+		Record:   rec.ID,
+		Messages: []string{"The decision record could not be written, so the " + r.noun() + " is refused."},
+		Job:      nil,
+	}
+}
+
+// storeRefused is store, and its error also has the mark ErrPassRefused when the
+// run refused the break-glass pass of the change. So the audit entry names the
+// pass also when the record is lost.
+func (r *gateRun) storeRefused(ctx context.Context, rec Record) error {
+	err := r.store(ctx, rec)
+
+	refused, ok := errors.AsType[*RefusalError](err)
+	if ok && refused != nil && r.refusal != nil && errors.Is(r.refusal, ErrPassRefused) {
+		refused.Err = fmt.Errorf("%w: %w", refused.Err, ErrPassRefused)
+	}
+
+	return err
+}
+
 // newStateWriteRun reads the configuration and asks the engine.
-func (s *Service) newStateWriteRun(ctx context.Context, c Change, policy ApproverPolicy) (*stateWriteRun, error) {
+func (s *Service) newStateWriteRun(ctx context.Context, c Change, policy ApproverPolicy) (*gateRun, error) {
 	units, scopes, err := s.stateWriteUnits(ctx, c)
 	if err != nil {
 		return nil, err
@@ -280,46 +413,73 @@ func (s *Service) newStateWriteRun(ctx context.Context, c Change, policy Approve
 		return nil, fmt.Errorf("%w: gate configuration: %w", ErrUnavailable, err)
 	}
 
-	run := &stateWriteRun{
-		svc:       s,
-		change:    c,
-		units:     units,
-		cfg:       cfg,
-		invalid:   nil,
-		answers:   nil,
-		engineErr: nil,
+	run := &gateRun{
+		svc:     s,
+		change:  c,
+		units:   units,
+		cfg:     cfg,
+		invalid: nil,
+		engine:  engineRun{gateErrs: nil, unitErrs: nil, answers: nil, fault: nil},
 		gates: slices.DeleteFunc(
 			slices.Clone(cfg.Gates),
 			func(g Gate) bool { return g.DecisionPoint != PointStateWrite },
 		),
-		requires: nil,
-		warnings: nil,
-		result:   ResultAllow,
-		refusal:  nil,
-		policy:   policy,
+		requires:   nil,
+		ruleScopes: nil,
+		warnings:   nil,
+		result:     ResultAllow,
+		refusal:    nil,
+		policy:     policy,
 
 		onlyErrors: false,
 	}
 
-	run.invalid, run.engineErr = s.recheck(ctx, run.gates)
-	if run.engineErr == nil {
-		run.answers, run.engineErr = s.askEngine(ctx, c, units, run.gates)
-	}
+	schema := Schema{Version: stateWriteSchema(), PathSets: nil}
+	run.ask(ctx, func(*Gate) Schema { return schema })
 
 	return run, nil
 }
 
-// record builds the decision record of the run and decides the result.
-func (r *stateWriteRun) record() Record {
-	at := r.svc.now()
+// newRecord returns a decision record of the change c with a new ID, the time of
+// now and no evaluation yet.
+func (s *Service) newRecord(c Change) Record {
+	at := s.now()
 	id := NewRecordID()
 
-	rec := Record{
-		ID: id, Point: PointStateWrite, Change: ChangeRef{Kind: ChangeStateWrite, ID: string(id)},
-		Namespace: r.change.Namespace, At: at, Subject: r.change.Subject.ID, Schema: stateWriteSchema(),
-		PathSets: nil, Units: make([]UnitResult, 0, len(r.units)), Requirements: nil, Warnings: nil,
-		AutoApply: false, Controls: nil, BreakGlass: "", Result: ResultAllow, Action: "", Count: 1, LastAt: at,
+	// A state write has no change object, so its record names itself.
+	ref := c.Ref
+	if c.Point == PointStateWrite {
+		ref = ChangeRef{Kind: ChangeStateWrite, ID: string(id)}
 	}
+
+	return Record{
+		ID:             id,
+		Point:          c.Point,
+		Change:         ref,
+		Namespace:      c.Namespace,
+		At:             at,
+		Subject:        c.Subject.ID,
+		SubjectID:      c.Subject.PrincipalID,
+		Schema:         schemaOf(c.Point),
+		PathSets:       nil,
+		Units:          make([]UnitResult, 0, len(c.Units)),
+		Requirements:   nil,
+		Warnings:       nil,
+		AutoApply:      false,
+		Controls:       nil,
+		BreakGlass:     "",
+		OnlyGateErrors: false, Access: nil,
+		Action: "",
+		Count:  1,
+		LastAt: at,
+		Result: ResultAllow,
+	}
+}
+
+// record builds the decision record of the run and decides the result.
+func (r *gateRun) record() Record {
+	rec := r.svc.newRecord(r.change)
+	rec.PathSets = pathSetVersions(r.units)
 
 	total := unitEffect{denies: nil, errs: nil, approvals: nil, warns: nil, blocked: false}
 
@@ -341,34 +501,66 @@ func (r *stateWriteRun) record() Record {
 		total.warns = append(total.warns, "state.* facts are not available: "+cleanText(sc.Unavailable))
 	}
 
+	total.warns = append(total.warns, r.warnings...)
 	rec.Requirements, rec.Warnings = r.requires, total.warns
 	r.warnings = total.warns
 
-	r.decide(&rec, &total, r.engineErr != nil && hasEnforcedGate(r.gates))
+	r.decide(&rec, &total, r.engineStop())
 
 	return rec
 }
 
-// decide sets the result of the record and the refusal of the run.
-func (r *stateWriteRun) decide(rec *Record, total *unitEffect, engineDown bool) {
+// decide sets the result of the record and the refusal of the run. stop is the
+// error of the engine that stops the change, or nil. An engine that did not
+// answer leaves each unanswered gate in error, as a gate with a broken text. A
+// fault of the engine is another case: its answer is not trusted, so no pass
+// covers the write, also when the fault stops no gate in enforce mode.
+func (r *gateRun) decide(rec *Record, total *unitEffect, stop error) {
 	rec.Result = total.result()
-	r.onlyErrors = len(total.denies) == 0 && !engineDown && len(total.approvals) == 0 && !total.blocked &&
-		len(total.errs) > 0
+
+	message := ""
+	if stop != nil {
+		message = stop.Error()
+	}
+
+	stop = r.stopKind(stop)
+	r.onlyErrors = total.onlyErrs() && r.engine.fault == nil && (stop == nil || errors.Is(stop, ErrNoAnswer))
+	rec.OnlyGateErrors = r.onlyErrors
 
 	switch {
 	case len(total.denies) > 0:
 		r.refusal = &RefusalError{Err: ErrDenied, Record: "", Messages: total.denies, Job: nil}
-	case engineDown:
+	case stop != nil:
 		rec.Result = ResultError
 		r.refusal = &RefusalError{
-			Err: ErrUnavailable, Record: "", Messages: []string{cleanText(r.engineErr.Error())}, Job: nil,
+			Err: stop, Record: "", Messages: []string{cleanText(message)}, Job: nil,
 		}
 	case len(total.errs) > 0:
 		r.refusal = &RefusalError{Err: ErrRuleFailed, Record: "", Messages: total.errs, Job: nil}
+	case len(total.approvals) > 0 && r.change.Point == PointChangePlanned:
+		// The change waits for the requirements of the record.
 	case len(total.approvals) > 0:
 		// A CLI cannot wait for people, so an approval outcome refuses.
 		r.refusal = &RefusalError{Err: ErrDenied, Record: "", Messages: total.approvals, Job: nil}
 	default:
+	}
+}
+
+// stopKind returns the kind of the refusal for the error stop of the engine, or
+// nil for no error: ErrNoAnswer for an engine that did not answer, and
+// ErrUnavailable for each other error.
+//
+// Defense in depth: engineStop returns a fault before a missing answer. The
+// check of the fault stays so that a pass never covers an answer that is not
+// trusted, and it does not rely on engineStop.
+func (r *gateRun) stopKind(stop error) error {
+	switch {
+	case stop == nil:
+		return nil
+	case r.engine.fault == nil && errors.Is(stop, ErrNoAnswer):
+		return ErrNoAnswer
+	default:
+		return ErrUnavailable
 	}
 }
 
@@ -400,22 +592,34 @@ func (s *Service) stateWriteUnits(ctx context.Context, c Change) ([]unitEval, []
 			return nil, nil, err
 		}
 
+		id, err := s.stableIDOf(ctx, u)
+		if err != nil {
+			return nil, nil, err
+		}
+
 		facts, doc, err := stateWriteFacts(c, u, coll, labels)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		held := slices.Concat(chain, c.Holders)
-		for _, sc := range held {
-			if !slices.Contains(scopes, sc) {
-				scopes = append(scopes, sc)
-			}
-		}
+		scopes = addScopes(scopes, held)
 
-		units = append(units, unitEval{unit: u, scopes: held, facts: facts, doc: doc})
+		units = append(units, unitEval{unit: u, id: id, scopes: held, facts: facts, doc: doc, pathSets: nil})
 	}
 
 	return units, scopes, nil
+}
+
+// addScopes returns scopes with each scope of held that it lacks.
+func addScopes(scopes, held []Scope) []Scope {
+	for _, sc := range held {
+		if !slices.Contains(scopes, sc) {
+			scopes = append(scopes, sc)
+		}
+	}
+
+	return scopes
 }
 
 // checkStateChange checks the state change of c. A change is valid for a
@@ -444,7 +648,7 @@ func stateWriteFacts(
 	coll collection.Name,
 	labels []string,
 ) (Facts, map[string]any, error) {
-	source := c.Source
+	source := c.Source.Kind
 	if source == "" {
 		source = SourceAPI
 	}
@@ -490,26 +694,39 @@ func stateWriteFacts(
 	return f, doc, nil
 }
 
-// recheck sets the State of each gate, as the State type says. A gate whose
-// CheckedWith is the engine version and the schema version of this build is
-// valid. Each other gate is checked again with the engine, and a diagnostic
-// makes it invalid. It returns the diagnostic of each invalid gate, or the
-// error of an engine that cannot check.
-func (s *Service) recheck(ctx context.Context, gates []Gate) (map[PolicyID]string, error) {
-	current := CheckedWith{Engine: s.engine.Version(), Schema: stateWriteSchema()}
-	invalid := map[PolicyID]string{}
+// recheck sets the State of each gate, as the State type says. A gate of
+// state.write whose CheckedWith is the engine version and the schema version of
+// this build is valid. Each other gate is checked again with the engine, and a
+// diagnostic makes it invalid. A gate of another decision point is always
+// checked: its schema holds the path sets of its scope, and CheckedWith does
+// not name them. recheck returns the diagnostic of each invalid gate, and the
+// error of the engine for each gate that it did not check. Such a gate stays
+// valid, so the result says that the engine failed and not the gate. schemaFor
+// gives the schema of a gate.
+func (s *Service) recheck(
+	ctx context.Context, gates []Gate, schemaFor func(*Gate) Schema,
+) (map[PolicyID]string, map[PolicyID]error) {
+	engine := s.engine.Version()
+	invalid, failed := map[PolicyID]string{}, map[PolicyID]error{}
+
+	for i := range gates {
+		gates[i].State = StateValid
+	}
 
 	for i := range gates {
 		g := &gates[i]
-		g.State = StateValid
 
-		if g.CheckedWith == current {
+		schema := schemaFor(g)
+		if g.DecisionPoint == PointStateWrite &&
+			g.CheckedWith == (CheckedWith{Engine: engine, Schema: schema.Version}) {
 			continue
 		}
 
-		diags, err := s.engine.Check(ctx, Schema{Version: stateWriteSchema(), PathSets: nil}, []Policy{gatePolicy(g)})
+		diags, err := s.engine.Check(ctx, schema, []Policy{gatePolicy(g)})
 		if err != nil {
-			return nil, fmt.Errorf("%w: check gate %s: %w", ErrUnavailable, g.PolicyID(), err)
+			failed[g.PolicyID()] = fmt.Errorf("%w: check gate %s: %w", ErrUnavailable, g.PolicyID(), err)
+
+			continue
 		}
 
 		if len(diags) > 0 {
@@ -518,7 +735,7 @@ func (s *Service) recheck(ctx context.Context, gates []Gate) (map[PolicyID]strin
 		}
 	}
 
-	return invalid, nil
+	return invalid, failed
 }
 
 // gatePolicy returns the policy that the engine takes for g.
@@ -529,10 +746,33 @@ func gatePolicy(g *Gate) Policy {
 	}
 }
 
+// checkAnswerPolicies returns an error when a names a policy that is not in
+// policies. Such an answer is about other gates, so nothing in it may decide.
+func checkAnswerPolicies(a *Answer, policies []Policy) error {
+	sent := func(id PolicyID) bool {
+		return slices.ContainsFunc(policies, func(p Policy) bool { return p.ID == id })
+	}
+
+	named := slices.Concat(a.Matched, a.StateIndependent)
+	for i := range a.Diagnostics {
+		named = append(named, a.Diagnostics[i].Policy)
+	}
+
+	for _, id := range named {
+		if !sent(id) {
+			return fmt.Errorf("%w: the engine answer names the policy %s, which was not asked", ErrUnavailable, id)
+		}
+	}
+
+	return nil
+}
+
 // askEngine gives each unit its answer. It returns the answers in the order
-// of the units, or the error of the engine, which fails the write closed. It
+// of the units, or the error of the engine, which fails the change closed. It
 // asks nothing when no valid gate exists.
-func (s *Service) askEngine(ctx context.Context, c Change, units []unitEval, gates []Gate) ([]Answer, error) {
+func (s *Service) askEngine(
+	ctx context.Context, c Change, schema Schema, units []unitEval, gates []Gate,
+) ([]Answer, error) {
 	policies := make([]Policy, 0, len(gates))
 
 	for i := range gates {
@@ -551,11 +791,11 @@ func (s *Service) askEngine(ctx context.Context, c Change, units []unitEval, gat
 		f := units[i].facts
 		requests = append(requests, Request{
 			ID: units[i].unit.String(), Principal: c.Subject.PolicyPrincipal(), Groups: c.Subject.GroupIDs,
-			Action: string(PointStateWrite), Resource: units[i].unit, Facts: &f, Access: nil,
+			Action: string(c.Point), Resource: units[i].unit, Facts: &f, Access: nil,
 		})
 	}
 
-	set := PolicySet{Schema: Schema{Version: stateWriteSchema(), PathSets: nil}, Policies: policies}
+	set := PolicySet{Schema: schema, Policies: policies}
 
 	answers, err := s.engine.Evaluate(ctx, set, requests)
 	if err != nil {
@@ -572,19 +812,17 @@ func (s *Service) askEngine(ctx context.Context, c Change, units []unitEval, gat
 		if answers[i].RequestID != requests[i].ID {
 			return nil, fmt.Errorf("%w: the engine answer %d does not echo its request", ErrUnavailable, i)
 		}
+
+		if err := checkAnswerPolicies(&answers[i], policies); err != nil {
+			return nil, err
+		}
 	}
 
 	return answers, nil
 }
 
-// hasEnforcedGate reports whether a valid gate in enforce mode exists. An
-// engine that does not answer matters only then.
-func hasEnforcedGate(gates []Gate) bool {
-	return slices.ContainsFunc(gates, func(g Gate) bool { return g.Mode == ModeEnforce && g.State == StateValid })
-}
-
 // unitResult evaluates the gates for unit i from its answer.
-func (r *stateWriteRun) unitResult(i int) (UnitResult, *unitEffect) {
+func (r *gateRun) unitResult(i int) (UnitResult, *unitEffect) {
 	u := &r.units[i]
 
 	digest, err := digestOf(u.doc)
@@ -593,14 +831,12 @@ func (r *stateWriteRun) unitResult(i int) (UnitResult, *unitEffect) {
 	}
 
 	res := UnitResult{
-		Unit: UnitRef{Object: u.unit}, Facts: u.facts, Digest: digest, Gates: []PolicyResult{}, Result: ResultAllow,
+		Unit: UnitRef{Object: u.unit}, UnitID: u.id, Facts: u.facts, Digest: digest, Gates: []PolicyResult{}, Cause: "",
+		Result: ResultAllow,
 	}
 	eff := &unitEffect{denies: nil, errs: nil, approvals: nil, warns: nil, blocked: false}
 
-	var answer *Answer
-	if r.engineErr == nil {
-		answer = &r.answers[i]
-	}
+	answer := r.engine.answer(i)
 
 	for gi := range r.gates {
 		g := &r.gates[gi]
@@ -619,9 +855,11 @@ func (r *stateWriteRun) unitResult(i int) (UnitResult, *unitEffect) {
 			res.Gates = append(res.Gates, pr)
 			continue
 		}
-		matched := r.gateResult(&pr, g, u, answer)
+		engineErr := r.engine.errOf(i, g)
+		matched := r.gateResult(&pr, g, u, answer, engineErr)
 
 		if g.Mode == ModeEnforce {
+			pr.Skipped = pr.Error && skips(g, engineErr)
 			r.enforce(&pr, g, u, eff, matched)
 		}
 
@@ -629,9 +867,6 @@ func (r *stateWriteRun) unitResult(i int) (UnitResult, *unitEffect) {
 	}
 
 	res.Result = eff.result()
-	if r.engineErr != nil && hasEnforcedGate(r.gates) {
-		res.Result = ResultError
-	}
 
 	return res, eff
 }
@@ -640,7 +875,7 @@ func (r *stateWriteRun) unitResult(i int) (UnitResult, *unitEffect) {
 // comparison has no read failure. A reason alone cannot prove encryption.
 // With no answer (an engine error) no gate is known to be independent of the
 // state facts, so each enforced gate fails.
-func (r *stateWriteRun) missingState(u *unitEval, answer *Answer, g *Gate) string {
+func (r *gateRun) missingState(u *unitEval, answer *Answer, g *Gate) string {
 	sc := r.change.State
 	if sc == nil || sc.Unavailable == "" || g.Mode != ModeEnforce || g.State != StateValid {
 		return ""
@@ -662,13 +897,14 @@ func (r *stateWriteRun) missingState(u *unitEval, answer *Answer, g *Gate) strin
 // unit into pr. It returns true when the engine matched the gate and the
 // message then failed to render: the result shows an error, but the gate
 // still matched, so its outcome must not pass with a break-glass pass.
-func (r *stateWriteRun) gateResult(pr *PolicyResult, g *Gate, u *unitEval, answer *Answer) bool {
+func (r *gateRun) gateResult(pr *PolicyResult, g *Gate, u *unitEval, answer *Answer, engineErr error) bool {
 	switch {
 	case g.State != StateValid:
 		pr.Error = true
 		pr.Diagnostic = firstNonEmpty(r.invalid[pr.Policy], "the gate failed its last check and is not valid")
-	case r.engineErr != nil:
-		pr.Error, pr.Diagnostic = true, cleanText(r.engineErr.Error())
+	case engineErr != nil:
+		pr.Error, pr.Diagnostic = true, cleanText(engineErr.Error())
+		pr.Unanswered = errors.Is(engineErr, ErrNoAnswer)
 	case answer != nil:
 		r.readAnswer(pr, answer)
 	default:
@@ -690,16 +926,32 @@ func (r *stateWriteRun) gateResult(pr *PolicyResult, g *Gate, u *unitEval, answe
 	return false
 }
 
+// finalInstallationGate is true for a final gate of the installation, which
+// only a pass with FinalGates lets a write through.
+func finalInstallationGate(g *Gate) bool {
+	return g.Final && g.Scope.Level() == LevelInstallation
+}
+
 // newPolicyResult returns the empty result of gate g.
 func newPolicyResult(g *Gate) PolicyResult {
 	return PolicyResult{
-		Policy: g.PolicyID(), Version: g.Version, Mode: g.Mode, Outcome: g.Outcome, Matched: false,
-		Error: false, Diagnostic: "", Skipped: false, BrokenBy: "", Message: "",
+		Policy:     g.PolicyID(),
+		Version:    g.Version,
+		Mode:       g.Mode,
+		Outcome:    g.Outcome,
+		Final:      finalInstallationGate(g),
+		Matched:    false,
+		Error:      false,
+		Unanswered: false,
+		Diagnostic: "",
+		Skipped:    false,
+		BrokenBy:   "",
+		Message:    "",
 	}
 }
 
 // readAnswer sets the match and the error of pr from the answer.
-func (r *stateWriteRun) readAnswer(pr *PolicyResult, answer *Answer) {
+func (r *gateRun) readAnswer(pr *PolicyResult, answer *Answer) {
 	for _, d := range answer.Diagnostics {
 		if d.Policy == pr.Policy {
 			pr.Error, pr.Diagnostic = true, cleanText(d.Message)
@@ -714,10 +966,10 @@ func (r *stateWriteRun) readAnswer(pr *PolicyResult, answer *Answer) {
 // enforce adds the effect of the enforced gate g to eff.
 // matched is true when the engine matched the gate before its message failed
 // to render.
-func (r *stateWriteRun) enforce(pr *PolicyResult, g *Gate, u *unitEval, eff *unitEffect, matched bool) {
+func (r *gateRun) enforce(pr *PolicyResult, g *Gate, u *unitEval, eff *unitEffect, matched bool) {
 	switch {
-	case pr.Error && g.OnError == OnErrorSkip:
-		pr.Skipped = true
+	case pr.Skipped:
+		// The error counts as no match.
 	case pr.Error:
 		// A matched deny or approval gate is not a gate in error for a pass.
 		eff.blocked = eff.blocked || (matched && g.Outcome != OutcomeWarn)
@@ -729,52 +981,98 @@ func (r *stateWriteRun) enforce(pr *PolicyResult, g *Gate, u *unitEval, eff *uni
 }
 
 // applyOutcome adds the effect of the matched gate pr to eff.
-func (r *stateWriteRun) applyOutcome(pr *PolicyResult, u *unitEval, eff *unitEffect) {
+func (r *gateRun) applyOutcome(pr *PolicyResult, u *unitEval, eff *unitEffect) {
 	switch pr.Outcome {
 	case OutcomeDeny:
-		eff.denies = append(eff.denies, firstNonEmpty(pr.Message, "the gate "+pr.Policy.String()+" denies the write"))
+		eff.denies = append(
+			eff.denies,
+			firstNonEmpty(pr.Message, "the gate "+pr.Policy.String()+" denies the "+r.noun()),
+		)
 	case OutcomeWarn:
 		eff.warns = append(
 			eff.warns,
-			firstNonEmpty(pr.Message, "the gate "+pr.Policy.String()+" warns about the write"),
+			firstNonEmpty(pr.Message, "the gate "+pr.Policy.String()+" warns about the "+r.noun()),
 		)
 	default:
 		r.requireApproval(pr, u, eff)
 	}
 }
 
+// noun names what the gates decide in a message: a write at state.write, and
+// a change at every other point.
+func (r *gateRun) noun() string {
+	if r.change.Point == PointChangePlanned {
+		return "change"
+	}
+
+	return "write"
+}
+
+// addRequirement adds req, which the approval rule of scope gives, once. It
+// returns false for a requirement with the name of another one that a rule of
+// another scope gave: a name stands for one rule, so one of the two would be
+// lost.
+func (r *gateRun) addRequirement(req Requirement, scope Scope) bool {
+	if held, ok := r.ruleScopes[req.Name]; ok {
+		return held == scope
+	}
+
+	if r.ruleScopes == nil {
+		r.ruleScopes = map[RequirementName]Scope{}
+	}
+
+	r.ruleScopes[req.Name] = scope
+	r.requires = append(r.requires, req)
+
+	return true
+}
+
 // requireApproval adds the requirement of an approval outcome. A CLI cannot
-// wait for it, so the message tells the person what to do.
-func (r *stateWriteRun) requireApproval(pr *PolicyResult, u *unitEval, eff *unitEffect) {
+// wait for it, so at state.write the message tells the person what to do.
+func (r *gateRun) requireApproval(pr *PolicyResult, u *unitEval, eff *unitEffect) {
 	id, ok := pr.Outcome.Rule()
-	rule, found := r.findRule(u, id)
+	rules := r.findRules(u, id)
 
 	// Defense in depth: the store refuses a gate whose approval rule does
-	// not resolve. This check stays so that a row from another version, or
-	// a restored row, still fails closed.
-	if !ok || !found {
+	// not resolve, and a new rule with the ID of a rule in a wider scope. This
+	// check does not rely on it: a unit that joins a collection, a row from
+	// another version, or a restored row can still give no rule or two.
+	if !ok || len(rules) != 1 {
 		pr.Error, pr.Matched = true, false
-		pr.Diagnostic = "the approval rule " + string(pr.Outcome) + " does not exist for the unit"
+		pr.Diagnostic = ruleDiagnostic(pr.Outcome, rules)
 		eff.blocked = true
 		eff.errs = append(eff.errs, "the gate "+pr.Policy.String()+" failed: "+pr.Diagnostic)
 
 		return
 	}
 
-	req := requirementOfRule(*rule, r.policy.ruleApprovers(rule.Approvers))
+	rule := rules[0]
+	req := requirementOfRule(rule, r.policy.ruleApprovers(rule.Approvers))
 
-	if !slices.ContainsFunc(r.requires, func(x Requirement) bool { return x.Name == req.Name }) {
-		r.requires = append(r.requires, req)
+	if !r.addRequirement(req, rule.Scope) {
+		pr.Error, pr.Matched = true, false
+		pr.Diagnostic = "two units of the change have different approval rules with the ID " + string(id)
+		eff.blocked = true
+		eff.errs = append(eff.errs, "the gate "+pr.Policy.String()+" failed: "+pr.Diagnostic)
+
+		return
 	}
 
 	// A rule that nobody can meet denies at once: it does not wait for an
 	// approval that never arrives.
 	if req.Approvers.NamesNobody() {
 		eff.denies = append(eff.denies, fmt.Sprintf(
-			"%s The write needs approval by rule %s, but no approver can meet it, "+
-				"so the server denies the write to %s.",
-			firstNonEmpty(pr.Message, "The gate "+pr.Policy.String()+" matches."), id, u.unit,
+			"%s The %s needs approval by rule %s, but no approver can meet it, "+
+				"so the server denies the %s to %s.",
+			firstNonEmpty(pr.Message, "The gate "+pr.Policy.String()+" matches."), r.noun(), id, r.noun(), u.unit,
 		))
+
+		return
+	}
+
+	if r.change.Point == PointChangePlanned {
+		eff.approvals = append(eff.approvals, fmt.Sprintf("%s The change to %s needs approval by rule %s.",
+			firstNonEmpty(pr.Message, "The gate "+pr.Policy.String()+" matches."), u.unit, id))
 
 		return
 	}
@@ -786,15 +1084,35 @@ func (r *stateWriteRun) requireApproval(pr *PolicyResult, u *unitEval, eff *unit
 	))
 }
 
-// findRule returns the approval rule id of the scopes of the unit.
-func (r *stateWriteRun) findRule(u *unitEval, id ID) (*ApprovalRule, bool) {
+// findRules returns each approval rule id of the scopes of the unit. A gate
+// names a rule by its ID only, so a choice between two could ask for the weaker
+// approval, and the caller refuses a result that is not exactly one rule.
+func (r *gateRun) findRules(u *unitEval, id ID) []ApprovalRule {
+	var out []ApprovalRule
+
 	for i := range r.cfg.ApprovalRules {
-		if rule := &r.cfg.ApprovalRules[i]; rule.ID == id && slices.Contains(u.scopes, rule.Scope) {
-			return rule, true
+		rule := &r.cfg.ApprovalRules[i]
+		if rule.ID == id && slices.Contains(u.scopes, rule.Scope) {
+			out = append(out, *rule)
 		}
 	}
 
-	return nil, false
+	return out
+}
+
+// ruleDiagnostic says why an approval outcome has no usable rule.
+func ruleDiagnostic(outcome Outcome, rules []ApprovalRule) string {
+	if len(rules) == 0 {
+		return "no scope of the unit has an approval rule for the outcome " + string(outcome)
+	}
+
+	scopes := make([]string, 0, len(rules))
+	for i := range rules {
+		scopes = append(scopes, rules[i].Scope.String())
+	}
+
+	return fmt.Sprintf("%s each have an approval rule for the outcome %s: delete all but one of them",
+		strings.Join(scopes, " and "), outcome)
 }
 
 // requirementOfRule returns the requirement that rule gives, with the
@@ -832,7 +1150,7 @@ func renderMessage(template string, doc map[string]any) (string, error) {
 			return m
 		}
 
-		if stateFactUnavailable(doc, path) {
+		if factUnavailable(doc, path) {
 			return "unavailable"
 		}
 
@@ -846,16 +1164,16 @@ func renderMessage(template string, doc map[string]any) (string, error) {
 	return out, nil
 }
 
-// stateFactUnavailable returns true when path names a state fact other than
-// state.available and the server read no state. The zero value of such a fact
-// is not a count, so a message must not show it as one.
-func stateFactUnavailable(doc map[string]any, path string) bool {
+// factUnavailable returns true when path names a fact other than the flag of a
+// group whose flag available is false. The zero value of such a fact is not a
+// count, so a message must not show it as one.
+func factUnavailable(doc map[string]any, path string) bool {
 	group, field, ok := strings.Cut(path, ".")
-	if !ok || Group(group) != GroupState || field == "available" {
+	if !ok || !Group(group).HasAvailable() || field == "available" {
 		return false
 	}
 
-	v, _ := lookup(doc, string(GroupState)+".available")
+	v, _ := lookup(doc, group+".available")
 	available, isBool := v.(bool)
 
 	return !isBool || !available
@@ -898,15 +1216,15 @@ func factText(v any) string {
 	}
 }
 
-// breakGlassKey checks the break-glass of c and returns the key of its pass
-// and true, or false when c sets no break-glass. A pass ID that is not valid,
-// a change of more than one unit and a holder that is not the stable ID of a
-// person are a *RefusalError of the kind ErrInvalid: the input of the client
-// is bad. It returns ErrUnavailable when no store is wired, so that nothing
+// checkBreakGlass checks the break-glass of c before any read of the
+// configuration. It returns true when c sets one, and false when it does not.
+// A pass ID that is not valid, a change of more than one unit and a holder that
+// is not the stable ID of a person are a *RefusalError of the kind ErrInvalid:
+// the input of the client is bad. It returns ErrUnavailable when no store is wired, so that nothing
 // reads the configuration and no pass is used.
-func (s *Service) breakGlassKey(c Change) (BreakGlassKey, bool, error) {
+func (s *Service) checkBreakGlass(c Change) (bool, error) {
 	if c.BreakGlass == "" {
-		return noBreakGlassKey(), false, nil
+		return false, nil
 	}
 
 	// Boundary check of the pass ID, by allowlist. The ID goes into the
@@ -915,17 +1233,18 @@ func (s *Service) breakGlassKey(c Change) (BreakGlassKey, bool, error) {
 	// header as it is and the store reads the ID by a placeholder; this check
 	// does not rely on either.
 	if err := CheckPassID(c.BreakGlass); err != nil {
-		return noBreakGlassKey(), false, breakGlassRefusal(err)
+		return false, breakGlassRefusal(err)
 	}
 
 	if _, ok := s.breakGlass.(unwiredBreakGlassStore); ok {
-		return noBreakGlassKey(), false, fmt.Errorf(
-			"%w: a break-glass for a gate in error needs a pass store, and none is wired", ErrUnavailable,
+		return false, fmt.Errorf(
+			"%w: a break-glass for a gate in error needs a pass store, and none is wired: %w",
+			ErrUnavailable, ErrPassRefused,
 		)
 	}
 
 	if len(c.Units) != 1 {
-		return noBreakGlassKey(), false, breakGlassRefusal(fmt.Errorf(
+		return false, breakGlassRefusal(fmt.Errorf(
 			"%w: a break-glass names exactly one unit, not %d", ErrInvalid, len(c.Units),
 		))
 	}
@@ -936,24 +1255,33 @@ func (s *Service) breakGlassKey(c Change) (BreakGlassKey, bool, error) {
 	// so that a service, an agent or a principal with no record never
 	// reaches the store with a pass.
 	if c.Subject.Kind != PrincipalPerson || c.Subject.PrincipalID == "" {
-		return noBreakGlassKey(), false, breakGlassRefusal(fmt.Errorf(
+		return false, breakGlassRefusal(fmt.Errorf(
 			"%w: only a person with a principal record can use a break-glass pass", ErrInvalid,
 		))
 	}
 
-	key, err := NewBreakGlassKey(c.Subject.PrincipalID, c.Units[0], c.Operation)
+	return true, nil
+}
+
+// breakGlassKey returns the key of the pass of the run: the holder, the
+// stable ID of the unit that the evaluation read, and the operation kind. A
+// unit with no stable ID is a *RefusalError of the kind ErrInvalid.
+func (r *gateRun) breakGlassKey() (BreakGlassKey, error) {
+	u := &r.units[0]
+
+	key, err := NewBreakGlassKey(r.change.Subject.PrincipalID, u.unit.WithUnitID(u.id), r.change.Operation)
 	if err != nil {
-		return noBreakGlassKey(), false, breakGlassRefusal(err)
+		return noBreakGlassKey(), breakGlassRefusal(err)
 	}
 
-	return key, true, nil
+	return key, nil
 }
 
 // breakGlassRefusal returns the refusal of a bad break-glass input. It has no
 // record: the input is refused before any evaluation.
 func breakGlassRefusal(err error) error {
 	return &RefusalError{
-		Err: err, Record: "",
+		Err: fmt.Errorf("%w: %w", err, ErrPassRefused), Record: "",
 		Messages: []string{"The break-glass pass of the request is not valid, so the write is refused."},
 		Job:      nil,
 	}
@@ -962,8 +1290,9 @@ func breakGlassRefusal(err error) error {
 // applyBreakGlass passes the gates in error of the run when the change sets
 // a break-glass and the pass of the change is valid for key. It uses the pass
 // last, after each other check, and only when a gate in error is the sole
-// reason of the refusal. A deny, an approval and an engine failure never
-// pass. It returns true when the store used the pass: the store then stored
+// reason of the refusal. A gate that the engine did not answer for is in error
+// too, and needs a pass for unanswered gates. A deny, an approval and an answer
+// that the server does not trust never pass. It returns true when the store used the pass: the store then stored
 // rec, which names the pass, in the transaction of the use. It returns false
 // when no pass was used: the caller stores rec. The refusal of the run says
 // whether the write passes.
@@ -973,16 +1302,22 @@ func breakGlassRefusal(err error) error {
 // transaction of the use. It does not rely on the decision above it or on the
 // store, because a store that skips a check must not pass a deny or a pass of
 // another holder, unit or operation. The error kind check stays so that a new
-// caller cannot pass an engine failure or a deny.
-func (r *stateWriteRun) applyBreakGlass(ctx context.Context, rec *Record, key BreakGlassKey) bool {
-	if r.refusal == nil || !r.onlyErrors || !errors.Is(r.refusal.Err, ErrRuleFailed) {
+// caller cannot pass an untrusted answer of the engine or a deny.
+func (r *gateRun) applyBreakGlass(ctx context.Context, rec *Record, key BreakGlassKey) bool {
+	if r.refusal == nil || !r.onlyErrors || !passableKind(r.refusal.Err) {
+		return false
+	}
+
+	if err := r.allowBreakGlass(ctx, rec); err != nil {
+		r.refuseBreakGlass(err)
+
 		return false
 	}
 
 	passed := passedRecord(*rec, r.change.BreakGlass)
 	// The time of the use is the time of the record: the store checks the
 	// window of the pass at rec.At.
-	check := passCheck(r.change.BreakGlass, key, rec.Namespace, rec.At)
+	check := passCheck(r.change.BreakGlass, key, rec)
 
 	pass, err := r.svc.breakGlass.UseBreakGlassPass(ctx, key, passed, r.change.Fence, check)
 	if err != nil {
@@ -1010,13 +1345,81 @@ func (r *stateWriteRun) applyBreakGlass(ctx context.Context, rec *Record, key Br
 	return true
 }
 
-// passCheck returns the check of a pass that a store found for the pass id,
-// key and namespace ns, at the time at of the use.
-func passCheck(id string, key BreakGlassKey, ns namespace.Name, at time.Time) func(BreakGlassPass) error {
+// passableKind reports whether a pass can let a write through that err refused:
+// a gate in error, or an engine that did not answer.
+func passableKind(err error) bool {
+	return errors.Is(err, ErrRuleFailed) || errors.Is(err, ErrNoAnswer)
+}
+
+// allowBreakGlass returns nil when the caller holds the break-glass action now:
+// namespace:break-gate-error, and installation:break-gate-error for a final
+// gate of the installation in error.
+//
+// Defense in depth: the issue of the pass checked the same actions. This check
+// stays so that an administrator who removes the grant also stops the open
+// passes of the person. It does not rely on the pass or on the issue.
+func (r *gateRun) allowBreakGlass(ctx context.Context, rec *Record) error {
+	caller := r.change.Caller
+	if r.svc.authz == nil || caller == nil {
+		return fmt.Errorf("%w: nothing checks the grant of a break-glass pass", ErrUnavailable)
+	}
+
+	err := r.svc.authz.Authorize(
+		ctx, *caller, identity.ActionNamespaceBreakGateError, identity.NamespaceObject(rec.Namespace),
+	)
+	if err != nil || !hasFinalGate(rec) {
+		return err
+	}
+
+	return r.svc.authz.Authorize(ctx, *caller, identity.ActionInstallationBreakGateError, identity.ServerObject())
+}
+
+// hasFinalGate reports whether a final gate of the installation is in error.
+func hasFinalGate(rec *Record) bool {
+	return slices.ContainsFunc(rec.GatesInError(), func(g PolicyResult) bool { return g.Final })
+}
+
+// ErrPassRefused marks the refusal of a write whose break-glass pass was not
+// valid: malformed, missing, used, expired, of another write, of a person who no
+// longer holds the action, or sent by a caller that is not a person. It also
+// marks a pass that the server could not check. The refusal keeps its own kind.
+// The audit entry of the refusal names the pass as a cause.
+var ErrPassRefused = errors.New("the break-glass pass was refused")
+
+// errPassNotFinal means that a pass that its holder got without
+// installation:break-gate-error meets a final gate of the installation in
+// error.
+var errPassNotFinal = errors.New("the break-glass pass does not pass a final gate of the installation")
+
+// errPassNotUnanswered means that a pass that its holder got for a write that
+// the engine answered for meets a gate that nobody evaluated.
+var errPassNotUnanswered = errors.New("the break-glass pass does not pass a gate that nobody evaluated")
+
+// passCheck returns the check of a pass that a store found for the pass id and
+// the key, for the write of rec at the time of rec.
+func passCheck(id string, key BreakGlassKey, rec *Record) func(BreakGlassPass) error {
+	ns, at := rec.Namespace, rec.At
+	final, unanswered := hasFinalGate(rec), len(rec.UnansweredGates()) > 0
+
 	return func(p BreakGlassPass) error {
 		if p.ID() != id || p.Key() != key || p.Key().Namespace != ns || !p.ValidAt(at) {
 			return fmt.Errorf("%w: the store found a pass that is not for this change or is not valid",
 				ErrUnavailable)
+		}
+
+		// Defense in depth: the issue checked the final gates of the refused
+		// write. This check stays because the gates in error of this write can
+		// be other gates. It reads the gates of this evaluation, and it does
+		// not rely on the issue.
+		if final && !p.FinalGates() {
+			return errPassNotFinal
+		}
+
+		// The person who got the pass knew the gates in error of the refused
+		// write. When the engine stops after that, any gate can be in error, so
+		// the write needs a new pass.
+		if unanswered && !p.UnansweredGates() {
+			return errPassNotUnanswered
 		}
 
 		return nil
@@ -1026,7 +1429,32 @@ func passCheck(id string, key BreakGlassKey, ns namespace.Name, at time.Time) fu
 // refuseBreakGlass keeps the refusal of the run for a pass that is not found,
 // with a message, and replaces it with a refusal of the kind ErrUnavailable
 // for any other error of the pass.
-func (r *stateWriteRun) refuseBreakGlass(err error) {
+func (r *gateRun) refuseBreakGlass(err error) {
+	r.refusal.Err = fmt.Errorf("%w: %w", r.refusal.Err, ErrPassRefused)
+
+	if errors.Is(err, identity.ErrDenied) {
+		r.refusal.Messages = append(r.refusal.Messages,
+			"The caller does not hold the action of a break-glass now, so the pass is not used.")
+
+		return
+	}
+
+	if errors.Is(err, errPassNotFinal) {
+		r.refusal.Messages = append(r.refusal.Messages,
+			"The break-glass pass does not pass a final gate of the installation. "+
+				"A pass for it needs "+string(identity.ActionInstallationBreakGateError)+".")
+
+		return
+	}
+
+	if errors.Is(err, errPassNotUnanswered) {
+		r.refusal.Messages = append(r.refusal.Messages,
+			"The policy engine stopped after the issue of the break-glass pass. "+
+				"Ask for a new pass with the decision record of this refusal.")
+
+		return
+	}
+
 	if errors.Is(err, ErrNotFound) {
 		r.refusal.Messages = append(r.refusal.Messages, "No valid break-glass pass: it is missing, used or expired.")
 
@@ -1034,7 +1462,7 @@ func (r *stateWriteRun) refuseBreakGlass(err error) {
 	}
 
 	r.refusal = &RefusalError{
-		Err: fmt.Errorf("%w: break-glass pass: %w", ErrUnavailable, err), Record: "",
+		Err: fmt.Errorf("%w: %w: %w", ErrUnavailable, ErrPassRefused, err), Record: "",
 		Messages: []string{"The break-glass pass could not be checked, so the write is refused."},
 		Job:      nil,
 	}
@@ -1052,8 +1480,9 @@ func passedRecord(rec Record, id string) Record {
 		u := rec.Units[i]
 		u.Gates = slices.Clone(u.Gates)
 		for j := range u.Gates {
-			if u.Gates[j].Error && !u.Gates[j].Skipped {
-				u.Gates[j].BrokenBy = id
+			// A gate in evaluate mode stopped nothing, so the pass broke nothing.
+			if g := &u.Gates[j]; g.Error && !g.Skipped && g.Mode == ModeEnforce {
+				g.BrokenBy = id
 			}
 		}
 
@@ -1063,6 +1492,11 @@ func passedRecord(rec Record, id string) Record {
 	out.BreakGlass = id
 	out.Result = ResultWarn
 	out.Warnings = append(slices.Clone(rec.Warnings), "a break-glass pass let the write through a gate in error")
+
+	if gates := rec.UnansweredGates(); len(gates) > 0 {
+		out.Warnings = append(out.Warnings, "the engine did not answer, so nobody evaluated these gates: "+
+			strings.ReplaceAll(gateList(gates), "\n", ", "))
+	}
 
 	return out
 }

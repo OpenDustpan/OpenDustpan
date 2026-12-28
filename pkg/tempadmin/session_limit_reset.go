@@ -91,7 +91,7 @@ func ResetSessionLimit(ctx context.Context, store setting.Store, in ResetInput) 
 	// The host holds the credential of the installation, so the change counts
 	// as fresh: a reset to the default never needs a sign-in.
 	_, err = svc.Patch(ctx, setting.InstallationScope(), patch,
-		setting.PatchRequest{Entry: entry, IfMatch: res.Revision, Fresh: true})
+		setting.PatchRequest{Entry: entry, IfMatch: res.Revision, Fresh: setting.FreshStepPassed})
 	if err != nil {
 		return fmt.Errorf("reset the setting %s: %w", SettingSessionLimit, err)
 	}

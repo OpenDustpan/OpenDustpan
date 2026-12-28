@@ -288,6 +288,7 @@ func TestStateWriteTypedNilRefusal(t *testing.T) {
 		KindReader: fixedKind("production"),
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        nil,
 		Log:        slog.New(slog.DiscardHandler),
 	})
@@ -319,14 +320,28 @@ func TestStateWriteJobClaimSetsNoBreakGlass(t *testing.T) {
 	}
 
 	d, err := e.svc.Evaluate(t.Context(), gate.Change{
-		Point: gate.PointStateWrite, Namespace: unit.Namespace(),
-		Ref:     gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
-		Subject: subject, Source: gate.SourceCLI, Author: subject.ID, Operation: gate.OperationApply,
-		Units: []identity.Object{unit}, Holders: nil, PlanLock: false, BreakGlass: "audit-1", Fence: e.fence,
-		State: nil,
+		Point:      gate.PointStateWrite,
+		Namespace:  unit.Namespace(),
+		Ref:        gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
+		Subject:    subject,
+		Source:     gate.SourceFacts{Kind: gate.SourceCLI, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
+		Author:     subject.ID,
+		Operation:  gate.OperationApply,
+		Units:      []identity.Object{unit},
+		Holders:    nil,
+		PlanLock:   false,
+		BreakGlass: "audit-1",
+		Caller:     nil,
+		Fence:      e.fence,
+		State:      nil,
+		PathSets:   nil,
 	})
-	if !errors.Is(err, identity.ErrDenied) {
-		t.Fatalf("Evaluate() = %+v, %v, want identity.ErrDenied for a break-glass of a job token", d, err)
+	if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, gate.ErrPassRefused) {
+		t.Fatalf(
+			"Evaluate() = %+v, %v, want identity.ErrDenied and gate.ErrPassRefused for a break-glass of a job token",
+			d,
+			err,
+		)
 	}
 
 	if recs := e.records(t); len(recs) != 0 {

@@ -3,6 +3,7 @@ package dustpan
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/ipallow"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -184,6 +186,15 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 		}
 	}
 
+	// The command gives this declaration too, because an option sets its static
+	// value. The server always uses its own declaration, so that a declaration
+	// of the caller cannot change the default or the security rule of the key.
+	fresh := setting.FreshAuthEnabledDeclaration()
+	out = slices.DeleteFunc(out, func(d setting.Declaration) bool {
+		return d.Key == fresh.Key && d.Level == fresh.Level
+	})
+	out = append(out, fresh)
+
 	out = append(out, ipAllowlistNamespaceDeclarations()...)
 
 	if len(cfg.auditSinks) > 0 {
@@ -192,13 +203,17 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 
 	out = append(out, stateFactsDeclarations(cfg.maxStateBytes)...)
 
-	out = append(out, supersededGraceDeclaration(), decisionRecordRetentionDeclaration(),
+	out = append(
+		out,
+		supersededGraceDeclaration(),
+		itemKeyOrphanGraceDeclaration(),
+		decisionRecordRetentionDeclaration(),
 		drainPeriodDeclaration(cfg.drainPeriod),
-		setting.FreshAuthEnabledDeclaration(),
 		triggerLimitDeclaration(triggerlimit.UnitKey, triggerlimit.UnitDefault,
 			"The maximum number of triggers on one unit. A lower limit keeps existing triggers."),
 		triggerLimitDeclaration(triggerlimit.SourceKey, triggerlimit.SourceDefault,
-			"The maximum number of followers of one source unit. A lower limit keeps existing followers."))
+			"The maximum number of followers of one source unit. A lower limit keeps existing followers."),
+	)
 	out = append(out, lockwatchsvc.SettingDeclarations()...)
 
 	return out
@@ -219,8 +234,8 @@ type settingsConfig struct {
 //
 // The static layer holds the values that a flag, an environment variable or
 // the configuration file give. It wins over the database layer and locks the
-// setting. Trigger limits accept only database values. NewServer refuses
-// a static value for either limit. Nil means no static value. A declaration
+// setting. The trigger limits and full sync accept only database values. NewServer
+// refuses a static value for each of them. Nil means no static value. A declaration
 // that is not valid, or a key that two declarations share, makes NewServer fail.
 func WithSettings(store setting.Store, declarations []setting.Declaration, static setting.Static) Option {
 	return func(o *settings) {
@@ -234,10 +249,11 @@ func checkSettingDeclarations(cfg *settings) error {
 		return nil
 	}
 
-	// A trigger save reads its limits in the write transaction. A static
-	// override would let the API advertise a limit that the store cannot see.
+	// A trigger save reads its limits, and a group sync reads full sync, in the
+	// write transaction. A static override would let the API show a value that
+	// the store cannot see.
 	if static := cfg.settingsConfig.static; static != nil {
-		for _, key := range []string{triggerlimit.UnitKey, triggerlimit.SourceKey} {
+		for _, key := range []string{triggerlimit.UnitKey, triggerlimit.SourceKey, principal.SettingFullSync} {
 			if _, ok := static.Lookup(key); ok {
 				return fmt.Errorf("%w: set %s through the installation settings API only", ErrInvalidOption, key)
 			}

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -30,16 +31,33 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// flowNow returns the fixed time of the server and of the runner proofs.
+// flowNow returns the fixed time of the seeded audit entries, and of a server
+// that no runner calls.
 func flowNow() time.Time {
 	return time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
+}
+
+// flowClock returns a clock that stands at the time of the store st. A server
+// and a runner that share it make proofs that the store accepts, because the
+// store compares the time of a proof with its own clock.
+func flowClock(t *testing.T, st *sqlite.Store) func() time.Time {
+	t.Helper()
+
+	at, err := st.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("read the clock of the store: %v", err)
+	}
+
+	return func() time.Time { return at }
 }
 
 // sweepFlowServer is a built-in server over SQLite with the runner stores and
 // the sweep store, with the namespace acme.
 type sweepFlowServer struct {
+	server  *dustpan.Server
 	handler http.Handler
 	store   *sqlite.Store
+	now     func() time.Time
 }
 
 // newSweepFlowServer builds the server that TestSweepClaimFlow drives.
@@ -65,7 +83,7 @@ func withoutScanStore(*sqlite.Store) []dustpan.Option {
 func buildSweepFlowServer(t *testing.T, extra func(st *sqlite.Store) []dustpan.Option) *sweepFlowServer {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -108,6 +126,7 @@ func buildSweepFlowServer(t *testing.T, extra func(st *sqlite.Store) []dustpan.O
 		},
 	}}
 
+	now := flowClock(t, st)
 	opts := append([]dustpan.Option{
 		dustpan.WithInstallation(installationName),
 		dustpan.WithNamespaceStore(st),
@@ -126,7 +145,7 @@ func buildSweepFlowServer(t *testing.T, extra func(st *sqlite.Store) []dustpan.O
 		dustpan.WithJobStore(st.Jobs()),
 		dustpan.WithPublicURL("https://dustpan.test/"),
 		dustpan.WithRunners(st.Runners()),
-		dustpan.WithClock(flowNow),
+		dustpan.WithClock(now),
 		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 	}, extra(st)...)
 
@@ -135,7 +154,7 @@ func buildSweepFlowServer(t *testing.T, extra func(st *sqlite.Store) []dustpan.O
 		t.Fatalf("new server: %v", err)
 	}
 
-	return &sweepFlowServer{handler: startedHandler(t, srv), store: st}
+	return &sweepFlowServer{server: srv, handler: startedHandler(t, srv), store: st, now: now}
 }
 
 // flowRunner is a runner that drives the protocol with its own key pair.
@@ -147,11 +166,12 @@ type flowRunner struct {
 	priv  ed25519.PrivateKey
 	token string
 	rel   string
+	now   func() time.Time
 }
 
 // newFlowRunner starts a test HTTP server for the handler and returns a runner
-// with a fresh key pair.
-func newFlowRunner(tb testing.TB, h http.Handler) *flowRunner {
+// with a fresh key pair. Its proofs carry the time of now.
+func newFlowRunner(tb testing.TB, h http.Handler, now func() time.Time) *flowRunner {
 	tb.Helper()
 
 	srv := httptest.NewServer(h)
@@ -164,7 +184,7 @@ func newFlowRunner(tb testing.TB, h http.Handler) *flowRunner {
 
 	return &flowRunner{
 		tb: tb, srv: srv, id: "", pub: pub, priv: priv,
-		token: runner.JoinTokenPrefix + "flow-secret", rel: "0.0.1",
+		token: runner.JoinTokenPrefix + "flow-secret", rel: "0.0.1", now: now,
 	}
 }
 
@@ -200,7 +220,7 @@ func (f *flowRunner) poll(waitMillis int64) *protocol.Work {
 	req := protocol.PollRequest{Wait: protocol.Duration(waitMillis), AssignmentVersion: runner.AssignmentVersion}
 	raw := encodeFlow(f.tb, req)
 	sum := sha256.Sum256(raw)
-	proof := f.proof(http.MethodPost, protocol.PathPoll, sum[:], st)
+	proof := f.proof(protocol.PathPoll, sum[:], st)
 
 	status, body := f.send(http.MethodPost, protocol.PathPoll, raw, proof, "0.0.1")
 	if status == http.StatusNoContent {
@@ -237,7 +257,7 @@ func (f *flowRunner) handoff(operation string) string {
 	path := opPathFlow(operation, "/handoff")
 	raw := encodeFlow(f.tb, struct{}{})
 	sum := sha256.Sum256(raw)
-	proof := f.proof(http.MethodPost, path, sum[:], st)
+	proof := f.proof(path, sum[:], st)
 
 	status, body := f.send(http.MethodPost, path, raw, proof, "0.0.1")
 	if status != http.StatusOK {
@@ -264,7 +284,7 @@ func (f *flowRunner) openSession(handoff string) (string, ed25519.PrivateKey) {
 
 	// Create the session challenge and sign it with the new session key.
 	// The server trims the trailing slash from the public URL, so use it without.
-	sessionKey := runner.Key{Public: pub, CreatedAt: flowNow()}
+	sessionKey := runner.Key{Public: pub, CreatedAt: f.now()}
 	challenge := runner.SessionChallenge("https://dustpan.test", handoff, sessionKey)
 	bodyProof := ed25519.Sign(priv, challenge)
 
@@ -353,14 +373,14 @@ func (f *flowRunner) stamp() flowStamp {
 		f.tb.Fatalf("nonce: %v", err)
 	}
 
-	return flowStamp{nonce: hex.EncodeToString(b), at: flowNow()}
+	return flowStamp{nonce: hex.EncodeToString(b), at: f.now()}
 }
 
-// proof returns the proof header for the runner key.
-func (f *flowRunner) proof(method, path string, bodySum []byte, st flowStamp) string {
+// proof returns the proof header of a POST for the runner key.
+func (f *flowRunner) proof(path string, bodySum []byte, st flowStamp) string {
 	f.tb.Helper()
 
-	return f.proofWith(method, path, flowSigner{subject: f.id, key: f.priv}, bodySum, st)
+	return f.proofWith(http.MethodPost, path, flowSigner{subject: f.id, key: f.priv}, bodySum, st)
 }
 
 // flowSigner is the subject of a proof and the key that signs it.
@@ -436,7 +456,7 @@ func seedSweepPool(t *testing.T, st *sqlite.Store) string {
 
 	ctx := t.Context()
 	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
-	now := flowNow()
+	now := flowClock(t, st)()
 	entry := flowEntry("namespace:manage-runners")
 
 	pool, err := st.Runners().CreatePool(ctx, runner.Pool{
@@ -499,7 +519,7 @@ func seedSweep(t *testing.T, st *sqlite.Store) unmanaged.Scan {
 	}
 
 	scan, err := st.UnmanagedScans().StartScan(ctx, unmanaged.Scan{
-		CreatedAt: flowNow(), EndedAt: time.Time{}, ID: "", Namespace: "acme", Target: "aws",
+		CreatedAt: flowClock(t, st)(), EndedAt: time.Time{}, ID: "", Namespace: "acme", Target: "aws",
 		Kind: unmanaged.ScanCloud, Status: "", StartedBy: "", Reason: "", Scopes: nil,
 		Counts: unmanaged.ScanCounts{
 			Records: 0, Managed: 0, Elsewhere: 0, NotInAnyUnit: 0, LeftBehind: 0, ManagedTwice: 0,
@@ -524,7 +544,7 @@ func TestSweepClaimFlow(t *testing.T) {
 	pool := seedSweepPool(t, s.store)
 	scan := seedSweep(t, s.store)
 
-	runnerClient := newFlowRunner(t, s.handler)
+	runnerClient := newFlowRunner(t, s.handler, s.now)
 	runnerClient.join(pool)
 
 	// The poll claims the sweep and moves it to running.
@@ -579,7 +599,7 @@ func (f *flowRunner) releaseWith(operation string, req protocol.ReleaseRequest) 
 	st := f.stamp()
 	raw := encodeFlow(f.tb, req)
 	sum := sha256.Sum256(raw)
-	proof := f.proof(http.MethodPost, opPathFlow(operation, "/release"), sum[:], st)
+	proof := f.proof(opPathFlow(operation, "/release"), sum[:], st)
 
 	return f.send(http.MethodPost, opPathFlow(operation, "/release"), raw, proof, "0.0.1")
 }
@@ -594,7 +614,7 @@ func TestSweepClaimRefusesARefusalReason(t *testing.T) {
 	pool := seedSweepPool(t, s.store)
 	scan := seedSweep(t, s.store)
 
-	runnerClient := newFlowRunner(t, s.handler)
+	runnerClient := newFlowRunner(t, s.handler, s.now)
 	runnerClient.join(pool)
 
 	work := runnerClient.poll(2000)
@@ -606,6 +626,9 @@ func TestSweepClaimRefusesARefusalReason(t *testing.T) {
 	for _, req := range []protocol.ReleaseRequest{
 		{Reason: protocol.ReleaseReasonStepUserRefused, ExitCode: nil, Refusal: ""},
 		{Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &exit, Refusal: ""},
+		{Reason: protocol.ReleaseReasonImagePullFailed, ExitCode: nil, Refusal: ""},
+		{Reason: protocol.ReleaseReasonSandboxStartFailed, ExitCode: nil, Refusal: ""},
+		{Reason: protocol.ReleaseReasonWorkRefused, ExitCode: nil, Refusal: ""},
 	} {
 		if status, body := runnerClient.releaseWith(work.Operation, req); status != http.StatusBadRequest {
 			t.Fatalf("release with %s = %d %s, want 400", req.Reason, status, body)
@@ -629,7 +652,7 @@ func TestSweepClaimFlowWithoutScanStore(t *testing.T) {
 	pool := seedSweepPool(t, s.store)
 	scan := seedSweep(t, s.store)
 
-	runnerClient := newFlowRunner(t, s.handler)
+	runnerClient := newFlowRunner(t, s.handler, s.now)
 	runnerClient.join(pool)
 
 	if work := runnerClient.poll(100); work != nil {

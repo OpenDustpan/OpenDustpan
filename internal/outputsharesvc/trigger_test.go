@@ -3,6 +3,7 @@ package outputsharesvc_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +21,7 @@ type triggerReads struct {
 	trigger.Store
 	identity.Authorizer
 
+	gets    int
 	current trigger.Trigger
 	record  trigger.SaverRecord
 	gone    bool
@@ -31,6 +33,7 @@ type triggerReads struct {
 }
 
 func (s *triggerReads) Get(_ context.Context, ns namespace.Name, id trigger.ID) (trigger.Trigger, error) {
+	s.gets++
 	if s.getErr != nil {
 		return trigger.Trigger{}, s.getErr
 	}
@@ -99,7 +102,9 @@ func TestTriggerReadRechecksSaverAfterLoad(t *testing.T) {
 			source := new(pinnedSource)
 			source.state.ID = latestID
 			source.after = func() { tc.change(s) }
-			source.outputs = []outputshare.Output{{Name: "count", Secret: false, Value: []byte("1")}}
+			source.outputs = []outputshare.Output{
+				{Name: "count", Secret: false, Value: []byte("1"), HoldsSecret: false},
+			}
 			reader, err := outputsharesvc.NewReader(outputsharesvc.ReaderConfig{
 				States: f.states, Checker: f.checker, Sources: map[string]outputshare.Outputs{"opentofu": source},
 			})
@@ -127,17 +132,19 @@ func TestTriggerReadAuthority(t *testing.T) {
 	// A trigger job starts only by a manual fire. Its read follows the
 	// trigger and the grants of its caller.
 	f, s := newTriggerRead(t)
-	d, err := f.checker.CheckRead(t.Context(), f.request)
-	if err != nil || d.Kind != outputshare.ReadByJob || d.Rule != "rule-1" || d.Secrets {
+	f.request.Loaded = []outputshare.OutputName{{Name: "count", Secret: false}}
+	d, err := f.checker.CheckRead(t.Context(), &f.request)
+	if err != nil || d.Kind != outputshare.ReadByJob || !slices.Equal(d.Rules, []outputshare.ID{"rule-1"}) ||
+		d.Secrets {
 		t.Fatalf("read of a manual trigger job = %+v, %v", d, err)
 	}
 	f.request.Attachment.Attachment = "att-1"
-	if _, err = f.checker.CheckRead(t.Context(), f.request); !errors.Is(err, outputshare.ErrInvalid) {
+	if _, err = f.checker.CheckRead(t.Context(), &f.request); !errors.Is(err, outputshare.ErrInvalid) {
 		t.Fatal("attachment used trigger authority")
 	}
 	f.request.Attachment.Attachment = ""
 	s.revoked = "current"
-	if _, err = f.checker.CheckRead(t.Context(), f.request); !errors.Is(err, outputshare.ErrUnknownProducer) {
+	if _, err = f.checker.CheckRead(t.Context(), &f.request); !errors.Is(err, outputshare.ErrUnknownProducer) {
 		t.Fatal("next read used stale grants")
 	}
 }
@@ -199,7 +206,7 @@ func TestTriggerReadRefusesInvalidJob(t *testing.T) {
 			f, s := newTriggerRead(t)
 			tc.change(&f.jobs.current, s)
 			f.request.Caller.Subject = f.jobs.current.StartedBy
-			_, err := f.checker.CheckRead(t.Context(), f.request)
+			_, err := f.checker.CheckRead(f.claimContext(t.Context(), t), &f.request)
 			if !errors.Is(err, outputshare.ErrUnknownProducer) {
 				t.Fatalf("invalid job: %v, want hidden refusal", err)
 			}
@@ -216,6 +223,7 @@ const (
 	classStart       = "the job has no valid trigger start"
 	classTriggerGone = "the trigger of the job is gone"
 	classSaverGone   = "the last saver of the trigger is gone"
+	classRunAs       = "the run-as principal of the trigger does not allow the read"
 	classGrant       = "a grant for the read is missing"
 	classStore       = "the trigger check could not complete"
 )
@@ -225,7 +233,7 @@ var errStoreDown = errors.New("store down")
 // checkClass checks that reason names the class want and no other class.
 func checkClass(t *testing.T, reason, want string) {
 	t.Helper()
-	for _, c := range []string{classStart, classTriggerGone, classSaverGone, classGrant, classStore} {
+	for _, c := range []string{classStart, classTriggerGone, classSaverGone, classRunAs, classGrant, classStore} {
 		if strings.Contains(reason, c) != (c == want) {
 			t.Fatalf("audit reason %q, want class %q", reason, want)
 		}

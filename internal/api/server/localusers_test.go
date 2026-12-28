@@ -74,6 +74,8 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 		body: `{"userName":"carol","displayName":"Carol","reason":"new team member"}`, want: http.StatusCreated,
 	}, &created)
 
+	checkLocalUserRename(t, f, created.PrincipalID)
+
 	redeemed := publicPost(t, f, "/api/dustpan/v1/local-users/redeem",
 		`{"oneTimeCode":"`+created.SetUpCode+`","password":"`+routePassword+`"}`)
 	if redeemed.Code != http.StatusNoContent || redeemed.Header().Get("Referrer-Policy") != "no-referrer" {
@@ -87,7 +89,7 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 	}
 
 	cookie := sessionCookieOf(t, signedIn)
-	firstAccess := wantAccessCookie(t, "local password sign-in", signedIn)
+	firstAccess := wantAccessCookie(t, f.handler, "local password sign-in", signedIn)
 
 	if _, fact := readFresh(t, f.handler, cookie, firstAccess); fact.FreshKind != string(session.FreshPassword) {
 		t.Fatalf("fact of the local password = %+v, want the kind password", fact)
@@ -126,7 +128,7 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 		t.Fatal("the change kept the old session cookie, want a new one")
 	}
 
-	checkRenewalHasNoFact(t, f.handler, renewed, wantAccessCookie(t, "renewal", changeRec), firstAccess)
+	checkRenewalHasNoFact(t, f.handler, renewed, wantAccessCookie(t, f.handler, "renewal", changeRec), firstAccess)
 
 	var reset struct {
 		ResetCode string `json:"resetCode"`
@@ -435,7 +437,7 @@ func TestStalePasswordSessionGetsThePasswordRoute(t *testing.T) {
 
 	_, secret, err := f.sessions.Start(t.Context(), e, session.Start{
 		AuthTime: now.Add(-24 * time.Hour), PrincipalID: "prn-admin", Provider: localuser.ProviderID,
-		SourceIP: "192.0.2.1", UserAgent: "test", Generation: 0, Stored: false, Alert: nil,
+		SourceIP: "192.0.2.1", UserAgent: "test", Generation: 0, Stored: false, Reason: "", Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("start the session: %v", err)
@@ -592,5 +594,29 @@ func checkRenewalHasNoFact(t *testing.T, h http.Handler, renewed, renewedAccess,
 
 	if _, fact := readFresh(t, h, renewed, earlier); fact.FreshKind != "" || fact.FreshAt != nil {
 		t.Fatalf("fact of the earlier cookie with the renewed session = %+v, want none", fact)
+	}
+}
+
+// checkLocalUserRename changes the display name of the local user with the
+// principal id, and checks that the subject stays.
+func checkLocalUserRename(t *testing.T, f accessFixture, id string) {
+	t.Helper()
+
+	type person struct {
+		Subject     string `json:"subject"`
+		DisplayName string `json:"displayName"`
+	}
+
+	var before, after person
+
+	path := "/api/server/principals/" + id
+
+	f.asFresh(t, "admin", apiCall{method: http.MethodGet, path: path, body: "", want: http.StatusOK}, &before)
+	f.asFresh(t, "admin", apiCall{
+		method: http.MethodPatch, path: path, body: `{"displayName":"Carol Example"}`, want: http.StatusOK,
+	}, &after)
+
+	if after.DisplayName != "Carol Example" || before.Subject == "" || after.Subject != before.Subject {
+		t.Fatalf("person after the change = %+v, before %+v; want the new name and the same subject", after, before)
 	}
 }

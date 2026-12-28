@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Roadmap: `docs/roadmap.md:295` (Pre-merge apply, the option).
@@ -27,12 +27,12 @@ Evidence for the claims above:
 
 - The milestone step requires a pre-merge apply option with a refusal on default units. Proof: docs/roadmap.md:295
 - The item is not shipped. Proof: status: not shipped
-- No ADR is given in the context pack for this item. Proof: adrs: []
+- ADR 359 decision 9 (owner) makes an apply before the merge possible. ADR 436 gives the values and the order of resolution.
 
 ## What Changes
 
-- Add per-unit applyTiming value with pre-merge option and post-merge default, with effective value in the API.
-- Start the apply pinned to the branch head commit only when the unit sets applyTiming pre-merge with approval and plan on that exact commit, re-checked at job start and before the first change.
+- Read the effective applyTiming of the unit. The change `report-plans-on-review-request` builds the setting at the namespace, the collection and the unit, and shows its effective value.
+- Start the apply pinned to the branch head commit only when the effective applyTiming of the unit is pre-merge, with approval and plan on that exact commit, re-checked at job start and before the first change.
 - Refuse a branch apply on a default unit, with no plan on the exact head, or with a missing or stale approval, with an error that names the cause.
 
 Out of scope:
@@ -67,7 +67,23 @@ Each fact names its file, line and function on main. The change specifies only t
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
-No ADR is touched.
+**ADR 359: Review requests: mirrored approvals, checks, comment commands and apply timing** (owner-tagged: decisions 9 and 10).
+
+- Decisions that apply: 9 (extended), 10 (current).
+- Changed by: ADR 436 extends decisions 3 and 9. Chain to the end: ADR 436.
+- Current rule: this ADR, with ADR 436.
+- Quote: "The namespace and the collection each set a default for the apply timing. Each also allows or forbids an override at the levels below it, down to the unit. So an apply before the merge is possible."
+- Effect: The effective value of the unit decides if a branch apply can start.
+- Conflict: none.
+
+**ADR 436: The summary check of a review request and the values of the apply timing** (owner-tagged: decisions 5 and 6).
+
+- Decisions that apply: 5 and 6.
+- Changed by: none.
+- Current rule: this ADR.
+- Quote: "The values are `post-merge` and `pre-merge`. The default is `post-merge`."
+- Effect: The branch apply reads the effective apply timing. The change `report-plans-on-review-request` builds the setting at each level.
+- Conflict: none.
 
 ## Open questions
 
@@ -91,7 +107,7 @@ Questions considered and answered:
 - Should pre-merge apply become the default? No. The milestone step keeps apply after the merge as the default and pre-merge apply as a per-unit option.
 - Does the milestone step fix the refusal status code and wording? No. The step requires only an error that names the option. This change chooses the refusal shape and wording.
 - Does the apply use the approved branch head or a pinned commit SHA? A pinned commit SHA, with a plan on that exact SHA.
-- What happens when two units disagree on the option? Each unit decides alone.
+- What happens when two units disagree on the option? The effective value of each unit decides for that unit.
 - Does RFC 27 govern this behavior? RFC 27 is a draft, not an accepted ADR, so there is no ADR conflict. The owner decides whether this slice ships first (see open questions).
 - Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 

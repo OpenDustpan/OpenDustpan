@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Stacked pull requests in a cloud session. REST only: no GraphQL.
-# See docs/agents/stacked-prs.md.
+# See .agents/skills/stacked-prs/SKILL.md.
 #
 #   stack.sh create --bodies DIR <bottom> <next>...
-#   stack.sh status
-#   stack.sh advance <stack>
+#   stack.sh add <stack> <PR>...
+#   stack.sh status [<PR>]
+#   stack.sh land <PR>
 #   stack.sh unstack <stack>
 set -euo pipefail
 
@@ -21,8 +22,9 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   stack.sh create --bodies DIR <bottom> <next>...
-  stack.sh status
-  stack.sh advance <stack>
+  stack.sh add <stack> <PR>...
+  stack.sh status [<PR>]
+  stack.sh land <PR>
   stack.sh unstack <stack>
 EOF
   exit 2
@@ -75,11 +77,6 @@ cmd_create() {
         -f title="$title" -f head="$branch" -f base="$base" \
         -F body=@"$bodies/${branch//\//-}.md" -F draft=true --jq '.number')"
       echo "Opened draft PR $number: $branch -> $base"
-      if gh api -X POST "repos/$REPO/pulls/$number/ccr/ready_for_review" >/dev/null; then
-        echo "PR $number is ready for review."
-      else
-        echo "stack.sh: PR $number stays a draft. Mark it ready by hand." >&2
-      fi
     fi
     numbers+=("$number")
     base="$branch"
@@ -95,62 +92,77 @@ link_stack() {
   echo "$json" | gh api -X POST "repos/$REPO/stacks" --input - --jq '"Stack " + (.number|tostring) + ": https://github.com/'"$REPO"'/pull/" + (.pull_requests[0].number|tostring)'
 }
 
-cmd_status() {
-  local out
-  out="$(gh api -X GET "repos/$REPO/stacks" --jq '
-    .[] | "Stack \(.number) (base \(.base.ref), \(if .open then "open" else "closed" end))",
-      (.pull_requests[] | "  #\(.number) \(.head.ref) -> \(.base.ref): \(if .merged_at then "merged" elif .state == "closed" then "closed" elif .draft then "draft" else "ready" end)")')"
-  if [[ -z "$out" ]]; then
-    echo "No stacks."
-  else
-    echo "$out"
-  fi
+check_number() {
+  [[ "$1" =~ ^[0-9]+$ ]] || die "Not a number: $1"
 }
 
-cmd_advance() {
-  local n="${1:-}"
-  [[ "$n" =~ ^[0-9]+$ ]] || usage
-  if ! git diff --quiet || ! git diff --cached --quiet; then
-    die "The working tree has changes. Commit or stash them first."
+# Put the PRs $2... on top of stack $1, bottom to top.
+cmd_add() {
+  [[ $# -ge 2 ]] || usage
+  local arg
+  for arg in "$@"; do check_number "$arg"; done
+  local n="$1"
+  shift
+  printf '%s\n' "$@" | jq -s '{pull_requests: .}' |
+    gh api -X POST "repos/$REPO/stacks/$n/add" --input - \
+      --jq '"Stack \(.number): " + ([.pull_requests[].number | tostring] | join(" <- "))'
+}
+
+# List the open stacks, or the stack of PR $1.
+cmd_status() {
+  local query="per_page=100" filter='.[] | select(.open)'
+  if [[ $# -gt 0 ]]; then
+    check_number "$1"
+    query="pull_request=$1"
+    filter='.[]'
   fi
+  local out
+  out="$(gh api "repos/$REPO/stacks?$query" --jq "$filter"' |
+    "Stack \(.number) (base \(.base.ref), \(if .open then "open" else "closed" end))",
+    (.pull_requests[] | "  \(.number) \(.head.ref) \(.head.sha[0:8]): \(if .merged_at then "merged" elif .state == "closed" then "closed" elif .draft then "draft" else "ready" end)")')"
+  echo "${out:-No open stacks.}"
+}
 
-  local stack
-  stack="$(gh api "repos/$REPO/stacks/$n")" || die "Stack $n not found. Run: stack.sh status"
+# Stop if PR $1 is a draft, has a conflict, or has a check that did not pass.
+check_layer() {
+  local n="$1" draft state sha checks
+  read -r draft state sha < <(gh api "repos/$REPO/pulls/$n" --jq '"\(.draft) \(.mergeable_state) \(.head.sha)"')
+  [[ -n "${sha:-}" ]] || die "PR $n: the state is not readable."
+  [[ "$draft" == "false" ]] || die "PR $n is a draft. Run: gh api -X POST repos/$REPO/pulls/$n/ccr/ready_for_review"
+  [[ "$state" != "dirty" ]] || die "PR $n has a conflict. Merge its base branch into it and push."
+  # The newest run of each check counts: a run that a newer one replaced can be canceled.
+  checks="$(gh api --paginate "repos/$REPO/commits/$sha/check-runs?per_page=100" --jq '.check_runs[]' | jq -rs '
+    if length == 0 then "no check ran"
+    else [group_by(.name)[] | max_by(.id)
+      | select(.conclusion | IN("success", "skipped", "neutral") | not)
+      | "\(.name) \(.conclusion // .status)"] | join(", ") end')" || die "PR $n: the checks are not readable."
+  [[ -z "$checks" ]] || die "PR $n is not ready to merge: $checks"
+}
 
-  local bottom_merged
-  bottom_merged="$(echo "$stack" | jq -r '.pull_requests[0].merged_at // empty')"
-  [[ -n "$bottom_merged" ]] || die "The bottom PR of stack $n is not merged. Merge it first."
+# Put PR $1 and each open PR below it into the merge queue.
+cmd_land() {
+  [[ $# -eq 1 ]] || usage
+  check_number "$1"
+  local top="$1" stack layers n sha answer uuid
+  stack="$(gh api "repos/$REPO/stacks?pull_request=$top" --jq '.[0] // empty')"
+  [[ -n "$stack" ]] || die "PR $top is in no stack. Run: stack.sh status"
+  layers="$(jq -r --argjson top "$top" '
+    .pull_requests | .[0:(map(.number) | index($top)) + 1][] | select(.state == "open") | .number' <<<"$stack")"
+  [[ -n "$layers" ]] || die "PR $top is not open."
+  for n in $layers; do check_layer "$n"; done
 
-  # The first PR that is not merged is the next layer.
-  local next head
-  next="$(echo "$stack" | jq -r '[.pull_requests[] | select(.merged_at == null and .state == "open")][0].number // empty')"
-  [[ -n "$next" ]] || die "Stack $n has no open PR left."
-  head="$(echo "$stack" | jq -r --argjson n "$next" '.pull_requests[] | select(.number == $n) | .head.ref')"
-  check_branch_name "$head"
-
-  gh api -X PATCH "repos/$REPO/pulls/$next" -f base="$TRUNK" --jq '"PR " + (.number|tostring) + " now has base " + .base.ref'
-
-  git fetch "$REMOTE" "$TRUNK" "$head"
-  git checkout -q -B "$head" "$REMOTE/$head"
-  if ! git merge --no-ff --no-edit -m "Merge $TRUNK into $head" "$REMOTE/$TRUNK"; then
-    git merge --abort
-    die "Merging $TRUNK into $head has conflicts. Resolve them by hand, push, then run: stack.sh advance $n"
-  fi
-  git push "$REMOTE" "$head"
-
-  # Link the remaining open PRs again if GitHub dropped the stack.
-  local -a rest
-  mapfile -t rest < <(echo "$stack" | jq -r '.pull_requests[] | select(.merged_at == null and .state == "open") | .number')
-  if [[ ${#rest[@]} -lt 2 ]]; then
-    echo "One PR left. No stack to link."
-    return 0
-  fi
-  local current
-  current="$(gh api -X GET "repos/$REPO/stacks" --jq "[.[] | select(.number == $n) | .pull_requests[].number] | join(\",\")")"
-  if [[ -n "$current" ]]; then
-    gh api -X POST "repos/$REPO/stacks/$n/unstack" >/dev/null
-  fi
-  link_stack "${rest[@]}"
+  # The SHA from the checks, so that a later push cancels the merge.
+  sha="$(jq -r --argjson top "$top" '.pull_requests[] | select(.number == $top) | .head.sha' <<<"$stack")"
+  answer="$(gh api -X PUT "repos/$REPO/pulls/$top/merge-async" -f merge_action=merge_queue -f sha="$sha")" ||
+    die "GitHub refused the merge of PR $top: $answer"
+  uuid="$(jq -r '.details.uuid // empty' <<<"$answer")"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [[ -n "$uuid" && "$(jq -r '.status // empty' <<<"$answer")" == "pending" ]] || break
+    sleep 3
+    answer="$(gh api "repos/$REPO/pulls/$top/merge-async/$uuid")"
+  done
+  echo "PRs $(echo "$layers" | paste -sd' '): $(jq -r '[.status, .details.message] | map(select(. != null)) | join(": ")' <<<"$answer")"
+  [[ "$(jq -r '.status // empty' <<<"$answer")" != "failed" ]]
 }
 
 # Remove the stack link of stack $1. It changes no PR, base or branch.
@@ -170,8 +182,9 @@ sub="$1"
 shift
 case "$sub" in
   create) cmd_create "$@" ;;
-  status) cmd_status ;;
-  advance) cmd_advance "$@" ;;
+  add) cmd_add "$@" ;;
+  status) cmd_status "$@" ;;
+  land) cmd_land "$@" ;;
   unstack) cmd_unstack "$@" ;;
   *) usage ;;
 esac

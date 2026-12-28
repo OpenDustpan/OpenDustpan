@@ -47,3 +47,39 @@ func TestSweepProfileSessionsUsesTheServerClock(t *testing.T) {
 		t.Errorf("sweep limit = %d, want %d", rec.limit, profileSessionSweepLimit)
 	}
 }
+
+// fullSweeps answers full batches first and then a batch that is not full.
+type fullSweeps struct {
+	profile.Sessions
+
+	full  int
+	calls int
+}
+
+func (f *fullSweeps) Sweep(_ context.Context, _ time.Time, limit int) (int, error) {
+	f.calls++
+	if f.calls <= f.full {
+		return limit, nil
+	}
+
+	return 0, nil
+}
+
+// TestSweepProfileSessionsRunsUntilABatchIsNotFull fails when one run deletes
+// one batch only: a server that opens more sessions in an hour than one batch
+// holds then keeps ended sessions without end.
+func TestSweepProfileSessionsRunsUntilABatchIsNotFull(t *testing.T) {
+	t.Parallel()
+
+	rec := &fullSweeps{Sessions: nil, full: 3, calls: 0}
+
+	s := sweepChainServer(t, &bytes.Buffer{}, nil, nil, nil)
+	s.profileSessions = rec
+	s.now = func() time.Time { return time.Date(2031, time.May, 4, 3, 2, 1, 0, time.UTC) }
+
+	s.sweepProfileSessionsOnce(t.Context())
+
+	if rec.calls != rec.full+1 {
+		t.Errorf("sweeps = %d, want %d", rec.calls, rec.full+1)
+	}
+}

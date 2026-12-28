@@ -52,13 +52,14 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
    `<public URL>/api/dustpan/v1/plugin-downloads/<token>`. The CLI appends
    `/pulumi-resource-<name>-v<version>-<os>-<arch>.tar.gz`. The token is
    `pu1.<key ID>.<payload>.<mac>`, the last two parts base64url with no
-   padding, at most 512 bytes in all. `pu1` names the purpose (plugin
+   padding, at most 1024 bytes in all. `pu1` names the purpose (plugin
    download URL) and the format version. No sealed value of the session key
    ring and no other purpose uses this prefix: a sealed session value starts
    with `v1.` (`session.ErrCookieMalformed` names the form
    `v1.<key ID>.<base64url>`), so the two forms never parse as each other. The payload holds, in fixed
    order with a length prefix for each field: the namespace ID, the plugin name, the version, the expiry in
-   Unix seconds, the issuer principal ID and the issuance ID (16 random bytes). The key ID
+   Unix seconds, the subject, the kind and the administrator flag of the issuer, the issuance ID (16 random bytes)
+   and the principal ID of the issuer. The principal ID is empty for a bootstrap administrator only. The key ID
    names the session key version that the URL key comes from (decision 7). The payload holds no grant ID: a principal can hold the action through
    more than one grant, so the audit entries name the grants (decision 10). The URL key is
    HKDF-SHA-256 of the session key version, with the whole HKDF info equal
@@ -66,7 +67,7 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
    decision 3.2). The ring derives it; the signer never sees it. The signer
    builds the message m: in fixed order, with a length prefix for each
    field, `pu1`, the namespace ID, the plugin name, the version, the expiry,
-   the issuer principal ID and the issuance ID. It calls
+   the subject, the kind and the administrator flag of the issuer, the issuance ID and the principal ID of the issuer. It calls
    `PurposeKey.MAC(m)` to sign and `PurposeKey.Verify(m, mac)` to verify.
    The ring adds the label and the key ID to the MAC input, and `Verify`
    checks the 32-byte length and compares in constant time (the #5099
@@ -172,23 +173,27 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
    refuses `revoked` with 409 `registry.version-revoked`. Then the existing
    path runs: the spool bound, the SHA-256 check before the first byte, the
    stream.
-10. **Audit.** Discovery writes one entry for each answer: the principal, the
-    grant IDs that `access.Authorizer.Explain` names for `registry:read` on
-    the namespace (or the administrator flag, which holds the action through
-    no grant), the namespace ID, the plugin, the version, the issuance ID and the
-    expiry, with the action `registry:read` and the event
-    `registry.plugin-url-issued`. Each refusal of discovery writes a denied
-    entry through the shared denial limiter. A refusal that names no readable
-    namespace goes to the installation scope, as on main. The download writes
-    one entry for each answer with the event `registry.plugin-downloaded` or a
-    denied entry: the issuer principal from the payload, the grant IDs that
-    `Explain` names at the time of the download, the issuance ID, the platform and the outcome. Each refused verify writes a denied
-    entry through the shared denial limiter, with the reason (malformed,
-    unknown or retired key ID, bad MAC, expired, file name mismatch: the
-    reason sentinels of the Contract) and the key ID when the token parses. An entry for a token
-    that fails the signature check names no field of the payload, because a field of an
-    unchecked payload is not a fact. No entry, log line, metric label or error
-    text holds the token or the MAC.
+10. **Audit.** Rewritten 2026-12-21 to match main. The issue writes one
+    success entry with the action `registry:read` and the reason "plugin
+    download URL issued": the principal, the plugin, the version, and the
+    changes `registry.urlIssuance`, `registry.urlKeyId`,
+    `registry.urlExpiresAt` and `registry.readGrants`. The last one holds the
+    IDs of the stored grants that give `registry:read` on the namespace, from
+    `access.Authorizer.GrantIDsFor`. `Explain` lists every grant of the
+    principal on the object, also one that gives another action only, so it
+    does not say why the read is allowed. The value is `administrator` for an
+    administrator, who holds the action through no grant, and `none` when no
+    stored grant gives the action. With no readable grants no URL and no
+    archive goes out. Each refusal of discovery writes a denied entry through
+    the shared denial limiter. A refusal that names no readable namespace goes
+    to the installation scope, as on main. Each entry of a download with a URL
+    that verifies names the principal, the outcome, the issuance
+    ID, the key ID and the expiry of the URL, and, after the authorization,
+    the grants at the time of the download. Each refused verify writes a
+    denied entry of the subject `registry-plugin-url` through the shared denial
+    limiter, with the reason sentinel. It names no field of the token, the key
+    ID included, because a field of an unchecked token is not a fact. No
+    entry, log line, metric label or error text holds the token or the MAC.
 11. **Headers of the download answer.** `Cache-Control: no-store`,
     `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` and
     `X-Dustpan-Archive-SHA256: <hex>` (the stored SHA-256 that the server
@@ -234,7 +239,19 @@ the NEW package `internal/registry/pluginurl` (`Signer`, `NewSigner`, `Claims`,
 name; the download reads the namespace by name and refuses a record with
 another ID. The claims also name the subject, the kind and the
 administrator flag of the issuer, so the download authorizes the same
-principal again. The service methods are `ResolvePluginPackage`,
+principal again. They name the ID of the principal record of the issuer too.
+`identity.Principal` holds no ID, so the service reads the record through the
+NEW port `service.PrincipalReader`, which `principal.Store` satisfies: by
+subject at the issue, and by the ID of the URL at the download, before the
+authorization. The download authorizes the subject and the kind of the current
+record. A record that is gone or disabled gives 404 and a denied entry. The same is
+true for a temporary administrator after its end, which the service reads
+through the NEW port `service.TempAdminReader` with its own clock: it does not
+wait for the expiry sweep. A read that fails gives 500, as an authorizer that
+fails does, and a failure entry. A
+bootstrap administrator has no record: its URL has an empty ID, and a record
+that gets the subject later ends it. Any other caller with no record, and a job
+token, gets no URL. A URL does not carry the bound of a job token to one unit. The service methods are `ResolvePluginPackage`,
 `VerifyPluginURL` and `OpenSignedPluginArchive`, which reuses
 `ResolvePluginArchive` and `StreamPluginArchive`: the issuer is authorized
 again in both, the revoked check and the SHA-256 check run as for the token
@@ -251,7 +268,7 @@ route.
   no caller can ask the ring for the key of another purpose through it. `Sign` takes `pluginURLClaims` only, so no caller can sign a
   free-form value.
 - `Verify` returns the NEW type `VerifiedPluginURL`, which has unexported
-  fields and no exported constructor. `service.StreamSignedPluginArchive`
+  fields and no exported constructor. `service.OpenSignedPluginArchive`
   takes a `VerifiedPluginURL`, so no code path can stream a signed download
   with a token that was not verified. This makes the bug class "the handler
   forgets to verify" impossible by type, not by a check.
@@ -394,7 +411,7 @@ func (s *Service) ResolvePluginPackage(ctx context.Context, c *Caller, req Plugi
 	// ErrNotFound, ErrInvalid, ErrAuthorizeFailed, ErrNoSigner, session.ErrNoSealingKey, session.ErrRingStale
 func (s *Service) ListPluginPackages(ctx context.Context, c *Caller, req PluginPackageList) (PluginPackagePage, error)
 	// ErrInvalid, ErrAuthorizeFailed, ErrNoSigner, session.ErrNoSealingKey, session.ErrRingStale, session.ErrRingStale
-func (s *Service) StreamSignedPluginArchive(ctx context.Context, v registry.VerifiedPluginURL, w PluginWriter) error
+func (s *Service) OpenSignedPluginArchive(ctx context.Context, v registry.VerifiedPluginURL, w PluginWriter) error
 	// ErrNotFound, ErrVersionRevoked, ErrIntegrity, ErrSpoolsBusy
 ```
 
@@ -443,14 +460,14 @@ which sends the input straight to that layer as if each other layer failed.
 | Boundary check | The request type re-checks each field (defense in depth, the handler checks too). | Call `ResolvePluginPackage` direct with each hostile value of the handler table; expect `ErrInvalid` and no store read. |
 | Encode | The claims hold the namespace ID from the store, never the name of the request. | Rename a namespace after an issue; the URL still names the same namespace ID and downloads the same release. |
 | Limit | Expiry fixed to 300 seconds; scope is one namespace, plugin and version. | Sign, then verify with a file name of another version; expect `ErrSignatureInvalid`. |
-| Authorize | `registry:read` on `namespace/<ID>` at issue, and again at download for the issuer. | Revoke the grant between issue and download; expect 404 and a denied audit entry that names the issuer and the grant. |
+| Authorize | `registry:read` on `namespace/<ID>` at issue, and again at download for the issuer. | Revoke the grant between issue and download; expect 404 and a denied audit entry that names the issuer and the issuance ID. |
 | Fail closed and record | Revoked, unknown state, no signer (no ring), `ErrNoSealingKey`, authorizer error: refuse and audit through the denial limiter. | An authorizer that returns an error; expect `ErrAuthorizeFailed`, no URL, one denied entry. An unknown state value in the store row; expect refusal. |
 
 ### Signer (NEW file `pkg/registry/pluginurl.go`)
 
 | Step | Guard | Hostile test |
 | --- | --- | --- |
-| Boundary check | Token: `^pu1\.sk-[a-z0-9]{20}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`, at most 512 bytes, then `session.ValidKeyID` on the key ID; file name allowlist. | Table: 513 bytes, padding `=`, `v1.` (a sealed session value), `pu2.`, key ID `sk-AAAA`, three dots, an empty MAC, `%00`, a file name with `/`. Expect `ErrURLMalformed` before any ring call. |
+| Boundary check | Token: `^pu1\.sk-[a-z0-9]{20}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`, at most 1024 bytes, then `session.ValidKeyID` on the key ID; file name allowlist. | Table: more than 1024 bytes, padding `=`, `v1.` (a sealed session value), `pu2.`, key ID `sk-AAAA`, three dots, an empty MAC, `%00`, a file name with `/`. Expect `ErrURLMalformed` before any ring call. |
 | Encode | The message m is length-prefixed in fixed order (`pu1`, namespace ID, plugin, version, expiry, issuer, issuance ID); `PurposeKey.MAC(m)` and `PurposeKey.Verify(m, mac)`; the ring adds the label and the key ID, checks the length and compares in constant time. | Move one byte from the plugin field to the version field with equal total length; flip each byte of the MAC; a 31-byte MAC. Expect `ErrURLMAC`. |
 | Limit | Expiry after now and at most now plus 360 seconds. | Expiry at now, now minus 1, now plus 361; expect refusal. A URL whose key version is retired in a fake ring; expect refusal. |
 | Authorize | `VerifyingKey` must return a key for the key ID: a version that the ring holds and has not retired. | An unknown key ID and a retired version in a fake ring (`ErrURLKeyUnknown`); a sealed session value sent as the token (`ErrURLMalformed`); a URL token sent as the session cookie to `sessionauth` (no session). |
@@ -504,7 +521,7 @@ S-->>P: PluginPackage with PluginURL
 P-->>C: 200 pluginDownloadURL
 C->>R: GET /api/dustpan/v1/plugin-downloads/<token>/pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz (no credential)
 R->>R: Verify -> VerifiedPluginURL
-R->>S: StreamSignedPluginArchive
+R->>S: OpenSignedPluginArchive
 S->>S: namespace state, authorize issuer again, revoked check, SHA-256 before first byte, audit
 S-->>C: archive bytes
 ```
@@ -518,7 +535,7 @@ S-->>C: archive bytes
 | Network to download | E | A URL of one plugin downloads another plugin or another namespace. | Claims name the namespace ID, plugin and version; the file name must match. |
 | Logs and proxies | I | The token is stored by a log or a proxy. | Short validity, one version, `no-store`, no server log of the token; retirement of the session key version. |
 | Server state | T | A version revoked after the issue still downloads. | State read at download. |
-| Server state | R | A download that no one can trace to a person. | The audit entry names the issuer principal, the grants that `Explain` names and the issuance ID. |
+| Server state | R | A download that no one can trace to a person. | The audit entry names the issuer principal, the grants that give the read action and the issuance ID. |
 | Key store | I | The signing key leaks from the database. | The session key versions are wrapped by the key-encryption key (ADR 297). The URL key is derived in memory and never stored. |
 
 ## Failure modes
@@ -528,5 +545,5 @@ S-->>C: archive bytes
 | Discovery | Database outage. | The CLI fails; run the command again. | No URL issued, no audit entry (the audit write fails too); the error log names the cause. |
 | Discovery | No session key ring (no signer), or no version seals now. | Operator configures the key-encryption key; the ring adds a version. | 503; denied entry; no URL issued. |
 | Download | The URL expired during a slow CI step between discovery and download. | Run the command again. | 403; denied entry. |
-| Download | The session key version of the URL was retired. | Run the command again (the new URL uses the version that seals now). | 403; denied entry with the key ID. |
+| Download | The session key version of the URL was retired. | Run the command again (the new URL uses the version that seals now). | 403; denied entry with the reason "key unknown or retired". |
 | Fallback B | The Pulumi CLI fails after the download. | Run the command again. | Temporary directory deleted; exit code of the Pulumi CLI. |

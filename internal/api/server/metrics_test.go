@@ -70,6 +70,7 @@ func newMetricsHandler(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -114,6 +115,7 @@ func newMetricsHandler(
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -251,9 +253,4 @@ func TestMetricsServesFormat(t *testing.T) {
 			t.Fatalf("metrics body misses %q:\n%s", want, rec.Body.String())
 		}
 	}
-}
-
-// SetOverrides keeps no switch: the stub only names the namespace acme.
-func (stubNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
 }

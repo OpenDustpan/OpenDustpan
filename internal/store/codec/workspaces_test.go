@@ -131,6 +131,7 @@ func TestFromStateVersionRowOriginJob(t *testing.T) {
 				FinalizedAtMs:     0,
 				UploadExpiresAtMs: 2,
 				OriginJob:         tc.job,
+				OriginAttempt:     "op-1/1",
 				ReceivedMD5:       nil,
 				ReceivedSize:      0,
 			}
@@ -141,6 +142,10 @@ func TestFromStateVersionRowOriginJob(t *testing.T) {
 			}
 			if got.Origin.Job != tc.job {
 				t.Fatalf("origin job = %q, want %q", got.Origin.Job, tc.job)
+			}
+			// A row with no job names no attempt, whatever the column holds.
+			if got.Attempt().Known() != (tc.job != "") {
+				t.Fatalf("origin attempt = %q of job %q", got.Attempt(), tc.job)
 			}
 			if got.Origin.Commit != "" {
 				t.Fatalf("origin commit = %q, want empty", got.Origin.Commit)
@@ -185,6 +190,7 @@ func TestStateVersionRowUploadReceipt(t *testing.T) {
 			FinalizedAtMs:     2,
 			UploadExpiresAtMs: 2,
 			OriginJob:         "",
+			OriginAttempt:     "",
 			ReceivedMD5:       nil,
 			ReceivedSize:      0,
 		}

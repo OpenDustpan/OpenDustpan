@@ -5,9 +5,11 @@ Changed by:
 
 - ADR 332 extends decisions 13, 14, 15 and 22: SP-started SAML is the normal path. An optional IdP-started mode is never a fresh sign-in.
 - ADR 332 changes decisions 19, 30, 33 and 38: group claims map to groups by the rule of ADR 332.
+- ADR 397 changes decision 5: the subject of an LDAP provider is `entryUUID` or `objectGUID` only.
 - ADR 397 changes decision 29: a CAS provider needs a subject attribute.
 - ADR 397 changes decision 36: the trusted header has no plain mode.
 - ADR 397 extends decision 7: an OAuth 2.0 provider takes the subject from `sub` only.
+- ADR 469 changes decision 15: the limit of 1 hour includes the clock skew, and a record lives until the skew after the `NotOnOrAfter`.
 
 
 Changes:

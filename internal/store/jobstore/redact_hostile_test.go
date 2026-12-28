@@ -46,7 +46,7 @@ var errHostileAudit = errors.New("audit chain is down")
 // rows that a redaction reads and writes.
 type hostileTx struct {
 	*fakeTx
-	keyProvider[secret.ItemKeyTx]
+	keyProvider[jobstore.ItemKeyTx]
 
 	logs       map[string]jobstore.LogRow
 	plans      map[string]jobstore.PlanRow
@@ -97,6 +97,19 @@ func (h *hostileTx) UpdatePlan(_ context.Context, _ namespace.Name, r jobstore.P
 	}
 
 	h.plans[r.ID] = r
+
+	return nil
+}
+
+// SetLogExpiry implements jobstore.Tx.
+func (h *hostileTx) SetLogExpiry(_ context.Context, _ namespace.Name, id string, expiresMs int64) error {
+	row, ok := h.logs[id]
+	if !ok {
+		return job.ErrNotFound
+	}
+
+	row.ExpiresMs = expiresMs
+	h.logs[id] = row
 
 	return nil
 }
@@ -167,14 +180,15 @@ type hostileKeys struct {
 	h *hostileTx
 }
 
-// CreateItemKey implements secret.ItemKeyTx.
-func (v hostileKeys) CreateItemKey(_ context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+// CreateItemKey implements jobstore.ItemKeyTx.
+func (v hostileKeys) CreateItemKey(_ context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
+	k := p.Record()
 	v.h.keys[k.Ref] = k
 
 	return k, nil
 }
 
-// GetItemKey implements secret.ItemKeyTx.
+// GetItemKey implements jobstore.ItemKeyTx.
 func (v hostileKeys) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
 	k, ok := v.h.keys[ref]
 
@@ -186,11 +200,6 @@ func (v hostileKeys) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.I
 	default:
 		return k, nil
 	}
-}
-
-// GetNamespace implements secret.ItemKeyTx.
-func (v hostileKeys) GetNamespace(context.Context, namespace.Name) (namespace.Namespace, error) {
-	return namespace.Namespace{}, namespace.ErrNotFound
 }
 
 // hostileRunner runs a write on one hostileTx. Like the runner of an adapter, it
@@ -244,7 +253,7 @@ func newHostileStore(t *testing.T) *hostileStore {
 
 	clock := time.UnixMilli(testClockMs).UTC()
 	tx := &hostileTx{
-		fakeTx: newFakeTx(clock), keyProvider: keyProvider[secret.ItemKeyTx]{keys: nil},
+		fakeTx: newFakeTx(clock), keyProvider: keyProvider[jobstore.ItemKeyTx]{keys: nil},
 		logs: map[string]jobstore.LogRow{}, plans: map[string]jobstore.PlanRow{},
 		keys:       map[secret.ItemRef]secret.ItemKey{},
 		redactions: map[history.ItemRef]history.Redaction{}, entries: nil, entryErr: nil,
@@ -277,7 +286,15 @@ func newHostileStore(t *testing.T) *hostileStore {
 			CreatedAt: clock, ShreddedAt: time.Time{}, Ref: ref, ID: v.ItemKey, WrapperID: "builtin-1",
 			Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
 		}
-		tx.logs[v.ID] = jobstore.LogRow{ID: v.ID, Job: j.ID, Phase: 0, Step: step.Name, Token: 1, CreatedMs: 0}
+		tx.logs[v.ID] = jobstore.LogRow{
+			ID:        v.ID,
+			Job:       j.ID,
+			Phase:     0,
+			Step:      step.Name,
+			Token:     1,
+			CreatedMs: 0,
+			ExpiresMs: 0,
+		}
 	}
 
 	return &hostileStore{s: jobstore.New(hostileRunner{tx: tx}, idempotency.JobStartRetention()), tx: tx}
@@ -796,7 +813,7 @@ func newHostilePlanStore(t *testing.T, state job.State) *hostileStore {
 	}
 	h.tx.plans[hostilePlan] = jobstore.PlanRow{
 		ID: hostilePlan, Job: j.ID, Body: hostilePlanBody(hostilePlan, plan.ItemKey, hostilePlanParts()),
-		CreatedMs: at.UnixMilli(),
+		CreatedMs: at.UnixMilli(), ExpiresMs: 0,
 	}
 
 	return h
