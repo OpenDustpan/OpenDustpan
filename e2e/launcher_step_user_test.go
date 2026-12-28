@@ -586,8 +586,8 @@ type canceledStep struct {
 }
 
 // checkCanceledStep reads the job through the API and checks that it ended
-// failed with the cancel as its reason, and that its only step record is init
-// with the exit code of SIGINT and the step user.
+// canceled, because init changes no resource, with the person and their words as its
+// reason. Its only step record is init with the exit code of SIGINT and the step user.
 func checkCanceledStep(t *testing.T, env *e2e.Env, jobID string) {
 	t.Helper()
 
@@ -600,10 +600,11 @@ func checkCanceledStep(t *testing.T, env *e2e.Env, jobID string) {
 				return fmt.Errorf("decode job: %w", err)
 			}
 
-			if doc.State != "failed" || doc.Reason != "step init: the job was canceled" ||
+			if doc.State != "canceled" || !strings.HasPrefix(doc.Reason, "canceled by admin at ") ||
+				!strings.HasSuffix(doc.Reason, ": wrong branch") ||
 				len(doc.Phases) == 0 || len(doc.Phases[0].Steps) != 1 {
 				return fmt.Errorf(
-					"%w: want a job failed by the cancel with one step record in %s",
+					"%w: want a job canceled by admin with one step record in %s",
 					errLauncherRun,
 					body,
 				)

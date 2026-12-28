@@ -37,6 +37,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // Default bounds. The values keep one principal to one entry for each action,
@@ -81,11 +83,15 @@ const AggregateMark = "*"
 // separate keys. The Kind also starts with the name of the adapter, so the
 // refusals of two adapters of one tool have separate keys. The sets of tools
 // and adapters are fixed in code, so the keys stay bounded.
+//
+// Scope is the namespace whose audit log gets the count of the denials, or the
+// installation scope. A recorder that shares the limiter writes the count of
+// another recorder there, so any other value belongs in Kind.
 type Key struct {
 	Principal string
 	Action    string
 	Kind      string
-	Scope     string
+	Scope     namespace.Name
 	// job is the job of the job token that made the call. Only ForJob sets it.
 	// The refusals of two jobs of one person, and those of the person, then have
 	// separate entries, and each entry names its job.

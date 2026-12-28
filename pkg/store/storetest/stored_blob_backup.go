@@ -101,6 +101,10 @@ func RunStoredBlobBackup(t *testing.T, newRig StoredBlobBackupFactory) {
 		t.Parallel()
 		testProviderFlagBackup(t, newRig)
 	})
+	t.Run("a damaged job with a plan or a log restores after its cancel", func(t *testing.T) {
+		t.Parallel()
+		testDamagedJobArtifactBackup(t, newRig)
+	})
 	t.Run("a log version that a redaction made", func(t *testing.T) {
 		t.Parallel()
 		testReplacedLogBackup(t, newRig)

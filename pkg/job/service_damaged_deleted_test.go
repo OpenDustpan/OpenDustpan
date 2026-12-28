@@ -103,9 +103,9 @@ func TestServiceCancelsADamagedJobOfADeletedUnit(t *testing.T) {
 		t.Fatalf("Cancel = %v, want nil", err)
 	}
 
-	if got.ID != damagedID || got.State != job.StateCanceled || got.Spec.Unit.IsUnit() ||
+	if got.ID != damagedID || got.State != job.StateFailed || got.Spec.Unit.IsUnit() ||
 		got.Spec.Unit.Namespace() != r.unit.Namespace() {
-		t.Errorf("Cancel = %s in state %s on %s, want the job canceled on the namespace", got.ID, got.State,
+		t.Errorf("Cancel = %s in state %s on %s, want the job failed on the namespace", got.ID, got.State,
 			got.Spec.Unit)
 	}
 

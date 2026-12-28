@@ -1,11 +1,13 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -480,10 +482,20 @@ func TestRestoreStepsRefuseAWideLiveDatabase(t *testing.T) {
 	}
 }
 
+// requireRepairText fails the test when text does not name the file and the
+// command that repairs it.
+func requireRepairText(t *testing.T, text, file, command string) {
+	t.Helper()
+
+	if !strings.Contains(text, file) || !strings.Contains(text, command) {
+		t.Fatalf("text %q does not name %q and %q", text, file, command)
+	}
+}
+
 // Layer: the check of the live files before the restore changes a file. The
 // operator changes the mode, or a backup tool makes a hard link. The error
-// names the file and wraps the error that the restore stores. After the repair
-// the same restore works.
+// and the server log name the file, and the error wraps the one that the restore
+// stores. After the repair the same restore works.
 func TestRestoreNamesTheRepairOfALiveFile(t *testing.T) {
 	t.Parallel()
 
@@ -521,6 +533,10 @@ func TestRestoreNamesTheRepairOfALiveFile(t *testing.T) {
 				staged := storetest.StageRestoreArea(t, st)
 				file := st.path + suffix
 
+				var logs bytes.Buffer
+
+				st.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
 				requireNoError(t, "spoil", tc.spoil(file))
 
 				_, err := st.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false))
@@ -528,10 +544,9 @@ func TestRestoreNamesTheRepairOfALiveFile(t *testing.T) {
 					t.Fatalf("restore = %v, want %v and ErrFileMode", err, tc.want)
 				}
 
-				if text := err.Error(); !strings.Contains(text, strconv.Quote(file)) ||
-					!strings.Contains(text, tc.command) {
-					t.Fatalf("error %q does not name %q and %q", text, file, tc.command)
-				}
+				requireRepairText(t, err.Error(), strconv.Quote(file), tc.command)
+				// The handler escapes the quotes of the path.
+				requireRepairText(t, logs.String(), file+`\"`, tc.command)
 
 				requireNoError(t, "repair", tc.repair(file))
 

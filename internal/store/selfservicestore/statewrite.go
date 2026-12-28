@@ -94,7 +94,7 @@ func (m StateMarker) mark(ctx context.Context, c *change, w *selfservice.StateWr
 
 	_, err := c.apply(ctx, m.tx, &selfservice.RevisionChange{
 		Ref: c.ref(), To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
-		Applied: applied, Unit: identity.Object{}, Number: c.rev.Number, Version: c.req.Version,
+		Applied: applied, Provision: nil, Unit: identity.Object{}, Number: c.rev.Number, Version: c.req.Version,
 	})
 	if err != nil {
 		return err

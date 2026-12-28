@@ -36,8 +36,12 @@ Evidence for the claims above:
 
 - NEW SQL tables for requests and revisions in each dialect, and a SQL adapter of `selfservice.Store` for SQLite and for PostgreSQL that runs the suite `selfservicetest.Run`
 - NEW end of each revision in flight in a restore, and a narrow view that lets the state write of a job apply its revision
-- NEW adapters of `selfservice.UnitTx` and `selfservice.UnitProvisioner` for each tool, in the internal wiring
+- NEW adapters of `selfservice.UnitTx` for each tool, in the SQL stores: a change of a create in flight makes its unit and records it in one transaction
+- NEW adapter of `selfservice.UnitRemover` for each tool, in the internal wiring. The port replaces `UnitProvisioner`, whose method `Provision` the change of the store replaces
 - NEW request service in `internal/selfservicesvc/requests.go`: the methods Submit and Get of `selfservice.Service`, and a list
+- NEW method `GetByID` of `selfservice.Store`: a request by its ID in its namespace
+- NEW failure code `rule-unsupported` for a blueprint rule that the server cannot check, `unit-name` for a unit name that is not valid or in use, and `tool` for a version of another tool than the one of the unit
+- The quota counter counts two rules with one key one time each
 - NEW durable handlers for the operations `self-service.start` and `self-service.quota`
 - NEW route POST /api/dustpan/v1/namespaces/{namespace}/self-service/requests for a submit with Idempotency-Key
 - NEW route GET /api/dustpan/v1/namespaces/{namespace}/self-service/requests for a list
@@ -57,6 +61,11 @@ Out of scope:
 - Console catalog and create form
 - Gates for blueprint rules, owned by turn-blueprint-rules-catalog-into
 
+Depends on work that is not on main. Until both parts are, no runner applies a request, so the routes stay closed to users (tasks 2.5, 2.6 and 4.2):
+
+- The start of an apply on a runner. Today `startsOnRunner` in `pkg/dustpan/jobservice.go` accepts a plan job only. The change `approval-defaults-take-effect-live` lifts this for OpenTofu. The Pulumi CLI needs its own part, because `checkRunnerTool` accepts OpenTofu only: issue #5570, step 2, after the plan job of the change `run-pulumi-plan-jobs` and after #5634. It has no OpenSpec change yet.
+- A rendered file set as the source of a job. Today `job.Location` cannot name one, and no code stores one. This change builds it (task 2.7), after the store of uploaded file sets and its job reference are on main.
+
 Depends on (both are on main):
 
 - add-sql-adapter-quota-counter. Proof: `internal/store/sqlite/quota.go:36` and `internal/store/postgres/quota.go:37` implement `quota.Counter`.
@@ -73,12 +82,12 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and symbol on main. The change specifies only the difference. The line numbers of `internal/selfservice` are those after task 2.1, which changed these files. It does not add the package `pkg/catalog` or `pkg/quota`. The domain lives in `internal/selfservice` and `internal/quota`.
 
-- The request, the revision and the submission: `internal/selfservice/request.go:22` (`Request`), `:64` (`Revision`), `:120` (`Revision.Key`), `:141` (`Submission`), `:167` (`QuotaWrite`).
-- The job start of a revision: `internal/selfservice/request.go:305` (`StartRequestFor`). The idempotency key of the job is the revision key.
-- The start key of the quota operation: `internal/selfservice/request.go:285` (`QuotaKey`). The durable kinds: `:256` (`KindStart`), `:270` (`KindQuota`), `:281` (`KindExpire`).
-- The store port: `internal/selfservice/ports.go:28` (`Store`). `Submit` at `:64` makes the unit and reserves and records quota in the store transaction. The port also has Get, Revision, ListRequests, Change and Extend. Task 2.1 removed ObserveStateVersion, which no code called.
-- The service port: `internal/selfservice/ports.go:319` (`Service`). No type on main implements it.
-- The unit ports: `internal/selfservice/ports.go:190` (`UnitTx`) and `:201` (`UnitProvisioner`). No adapter on main implements them.
+- The request, the revision and the submission: `Request`, `Revision`, `Revision.Key`, `Submission` and `QuotaWrite` in `internal/selfservice/request.go`.
+- The job start of a revision: `StartRequestFor` in `internal/selfservice/request.go`. The idempotency key of the job is the revision key.
+- The start key of the quota operation: `QuotaKey` in `internal/selfservice/request.go`. The durable kinds in the same file: `KindStart`, `KindQuota` and `KindExpire`.
+- The store port: `Store` in `internal/selfservice/ports.go`. `Submit` makes the unit and reserves and records quota in the store transaction. The port also has Get, Revision, ListRequests, Change and Extend. Task 2.1 removed ObserveStateVersion, which no code called.
+- The service port: `Service` in `internal/selfservice/ports.go`. No type on main implements it.
+- The unit ports: `UnitTx` and `UnitRemover` in `internal/selfservice/ports.go`. No adapter on main implements them. This change adds the adapters of `UnitTx`.
 - The input check: `internal/selfservice/check.go:96` (`CheckAnswers`) gives one `Failure` for each bad input. `:64` (`CheckError`) matches `ErrCheckFailed`.
 - The request document and its limit: `internal/selfservice/document.go:90` (`ParseDocument`) and `:21` (`MaxDocumentBytes`, 64 KiB).
 - The render adapters for each tool: `internal/selfservice/render/pulumi.go` and `internal/selfservice/render/tofu.go`.
@@ -104,7 +113,9 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote: "A request has revisions. Each submit of a document makes a new revision of the request, with a number that grows by 1."
 - Quote: "The Catalog makes the unit before its first job. A job needs a unit with a stable unit ID (ADR 100 decision 2)."
 - Quote: "The Catalog starts jobs through `job.Service` only. A revision gives one `job.StartRequest`."
-- Effect: The change follows one request one unit, revisions, the unit before the job, and jobs through `job.Service`. The package is `internal/selfservice`, by ADR 286 and ADR 272.
+- Quote (decision 6): "The make is idempotent by the request ID."
+- Quote (decision 6): "a second call for one request returns the same unit"
+- Effect: The change follows one request one unit, revisions, the unit before the job, and jobs through `job.Service`. The store keeps the unit of a request, so a second change of the same create keeps it. Decision 6 gives this rule to the suite of `UnitTx`. Here the suite of the store has it, with the same result for a caller: one revision never gets two units (design.md, decision 18). The package is `internal/selfservice`, by ADR 286 and ADR 272.
 - Conflict: none.
 
 **ADR 115: Quotas and reservations** (not owner-tagged by the rule of `openspec/project.md`. Its context records decisions of the owner of 17 October 2026).
@@ -119,7 +130,8 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote (decision 6): "The Catalog calls them in a durable operation of the kind `catalog.quota` with the start key `<request ID>/<revision>/quota`"
 - Quote: "The settled count follows the inventory."
 - Effect: The submit reserves in the store transaction through `quota.Tx`. The store refuses a create whose request does not have the keys of its reservation, and a reservation of another operation. The operation `self-service.quota` settles or releases at the end of the revision. A create that failed and whose unit has state settles, also after a restore.
-- Conflict: one, with the start key of decision 6. The lead decision of 2026-12-23 on the restore needs a start key that no earlier operation can have, because a restore keeps the operations of the time after the backup. So the change adds a random part to `<request ID>/<revision>/quota`. The change keeps each other rule of decision 6.
+- Quote (decision 5): "`Reserve` is idempotent by the reservation ID, which is the revision: `<request ID>/<revision>`."
+- Conflict: two. The first is with the reservation ID of decision 5. The service makes the reservation before the store gives a new request its ID, so the ID is random, and the revision keeps it. A retry makes no second reservation, because of the Idempotency-Key and the rule of one revision in flight. The second is with the start key of decision 6. The lead decision of 2026-12-23 on the restore needs a start key that no earlier operation can have, because a restore keeps the operations of the time after the backup. So the change adds a random part to `<request ID>/<revision>/quota`. The change keeps each other rule of decision 6.
 
 **ADR 116: Request states, jobs, approvals and freezes** (not owner-tagged by the rule of `openspec/project.md`. Its context records a decision of the owner).
 
@@ -160,13 +172,15 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 
 **ADR 117: Catalog actions, audit entries, routes and limits** (not owner-tagged).
 
-- Decisions that apply: 5 (current, paths changed by ADR 210).
+- Decisions that apply: 4 (current), 5 (current, paths changed by ADR 210), 6 (current).
+- Quote (decision 4): "A list shows what the caller can read."
+- Quote (decision 6): "They hold no answer value"
 - Changed by: ADR 210 changes. ADR 213 changes decision 2. ADR 213 extends. ADR 222 changes decisions 2, 5, 6 and 7. ADR 230 changes decisions 2, 5, 6 and 7. ADR 286 changes.
 - Current rule: this ADR, with ADR 210, 213, 222, 230, 286.
 - Quote: "the header `Idempotency-Key` makes a retry safe."
 - Quote: "`409` for `catalog.ErrInFlight`, `422` with every failure of the checks"
 - Quote: "A failure of the checks is a list of `{input, code, message}`, so a form can show each failure next to its input."
-- Effect: A failure of the checks, also a quota failure, answers 422 with the list of failures. A revision in flight answers 409.
+- Effect: A failure of the checks, also a quota failure, answers 422 with the list of failures. A revision in flight answers 409. A list checks the action for each request and says when it can lack requests, which includes each time that it removed one. The entry of an accepted submit names the agent, the request, the revision and the changed inputs, with no answer. A refused submit has no revision, so its entry names none (design.md, decision 15).
 - Conflict: none.
 
 **ADR 210: The tool-neutral API: one prefix, resource paths, action names, versions and a style guide** (not owner-tagged by the rule of `openspec/project.md`).
@@ -194,6 +208,15 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Current rule: this ADR, with ADR 248, 286.
 - Quote: "A blueprint never serves another namespace (owner). A request of the catalog (ADR 110) in namespace A can use only the blueprints of A."
 - Effect: A request uses only blueprints of its own namespace. Another namespace answers as a missing name.
+- Conflict: none.
+
+**ADR 228: Expr computes values** (owner-tagged, decision 1).
+
+- Decisions that apply: 1 (current).
+- Changed by: ADR 286 changes.
+- Current rule: this ADR, with ADR 286.
+- Quote: "Expr never decides whether a change may go on. Each rule that decided in Expr is a gate (ADR 224 decision 5)."
+- Effect: The request service runs no rule in Expr. It refuses a submit to a blueprint version with such a rule. Expr computes `unitName` only.
 - Conflict: none.
 
 **ADR 272: The public SDK surface** (decisions 1 to 3 are owner decisions).
@@ -225,12 +248,13 @@ Questions considered and answered:
 - Who applied a request, when a workstation can close a write-back job? Lead decision, 2026-12-23: the request and its audit entry show the state version, the writer and the origin. The server cannot tell a CI from a workstation, so the origin is `job`, `workload` or `unknown` (design.md, "How a request was applied"). The bootstrap administrator has a kind of its own.
 - What happens to a state write when the server cannot record how it applied the revision? Lead decision, 2026-12-23: the revision is applied and the state write passes. The record says `not-recorded` with a cause from a fixed list. A failure of the database or of the audit append still fails the state write, because the write, the mark and the entry are one transaction (design.md, "State write").
 - Which rule applies to a revision from Git that has no job? Lead decision, 2026-12-23: no state write marks it. An RFC settles it before a change builds Render, and the documentation promises no revision from Git before that.
+- What does the server do with a blueprint rule in Expr? ADR 228 decision 1 (owner): Expr never decides. The submit fails closed with `rule-unsupported` until the rules are gates (design.md, decision 8).
 - Does one request make one or many units? ADR 110 decision 2: one unit. Decisions 6 and 7: the unit first, then one job.
 - Where does the code live? On main, in `internal/selfservice`, `internal/selfservicesvc` and `internal/quota`. ADR 272 decision 4 moves a package that the port closure does not reach to `internal/`.
 - How do quotas count units in flight? ADR 115 decisions 4 to 6 and 9: settled plus reserved, settle or release, the inventory wins.
 - Which status does a failure of the checks get? ADR 117 decision 5: 422 with every failure. The e2e path test on main expects 422 too.
 - Can a request use a blueprint of another namespace? ADR 218 decision 3: no, answered as not found.
-- How does a retry stay idempotent? The route takes Idempotency-Key (ADR 117 decision 5). The job start key is the revision key (`StartRequestFor`, `request.go:305`).
+- How does a retry stay idempotent? The route takes Idempotency-Key (ADR 117 decision 5). The job start key is the revision key (`StartRequestFor`).
 - What does the request service leave for later? Check, Options, Render, Cancel and the expire schedule. A reservation still ends at its end time, because `quota.Counter.Usage` counts only open reservations whose end time is after the time of the check (`internal/quota/counter.go:140`).
 - Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407 decision 5): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the code `runner.pool-required`, which is on main (design.md, "Runner pool required").
 

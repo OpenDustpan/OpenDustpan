@@ -155,7 +155,7 @@ func (r *realStack) service(t *testing.T, state maintenance.Store) *maintenance.
 
 	service, err := maintenance.NewService(maintenance.Config{
 		Store: state, Namespaces: r.namespaces, Stacks: r.stacks, Updates: r.updates, Workspaces: r.workspaces,
-		Hold: nil,
+		Jobs: nil, Hold: nil,
 	})
 	if err != nil {
 		t.Fatalf("maintenance service: %v", err)

@@ -51,7 +51,9 @@ func (x *retrying) start(ctx context.Context, retry func(context.Context, func()
 		x.err = retry(ctx, func() error {
 			x.calls++
 
-			return &session.Error{Status: 503, Code: protocol.ErrorUnavailable, RetryAfter: 30 * time.Second}
+			return &session.Error{
+				Status: 503, Code: protocol.ErrorUnavailable, RetryAfter: 30 * time.Second, Supported: "",
+			}
 		})
 	}()
 

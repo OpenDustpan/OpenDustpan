@@ -83,7 +83,7 @@ func storeRunners() map[string]runner {
 	out := map[string]runner{}
 
 	for _, m := range []map[string]runner{
-		objectRunners(), ruleRunners(), unitRunners(), settingsRunners(), recordRunners(),
+		objectRunners(), checkedRunners(), ruleRunners(), unitRunners(), settingsRunners(), recordRunners(),
 	} {
 		maps.Copy(out, m)
 	}

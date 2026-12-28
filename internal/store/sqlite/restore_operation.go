@@ -1153,7 +1153,7 @@ func (s *Store) ApplyRestoreArea(
 // database file and its -wal file again when the first pass and the swap attach
 // the live database, because the copy of the staged file is between the two.
 func (s *Store) prepareSwap(ctx context.Context, f durable.StepFence, a backup.StagingArea, path string) error {
-	if err := s.checkLiveFiles(); err != nil {
+	if err := s.checkLiveFiles(ctx); err != nil {
 		return err
 	}
 

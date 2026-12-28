@@ -4,6 +4,9 @@ A job runs a plan or an apply for one unit. These routes act on a job that
 exists already. Each route needs an access token. A caller without `job:read`
 on the unit gets the same 404 as for an unknown job.
 
+To start a job that changes a config value in git, see
+[Edit config values through the API](unit-config-edits.md).
+
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
 | Route | Action | Object |
@@ -21,7 +24,7 @@ Send a body with an optional `reason`. The server writes the reason to the
 audit log with the name of the caller.
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"reason":"wrong branch"}' \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel"
 ```
@@ -33,7 +36,7 @@ code for a job or a log that is in the wrong state. To see the
 state of the job, run:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
 ```
 
 A caller with `job:read` but without `job:cancel` gets 403 with the code
@@ -53,8 +56,15 @@ expires or closes a damaged job. It stays as it is until a person cancels it.
 | `POST .../jobs/{job_id}/cancel` | Cancels the job. See below. |
 
 The 409 has the same text each time. The text names the cancel route. It holds
-no content of the row. For a job of a deleted stack or workspace, the object of
-each action is the namespace. A caller without `job:read` on that object, a damaged job of
+no content of the row. The field `errorArgs.unit` names the stack or workspace
+of the job, with `id`, `tool` and `name`. The field `errorArgs.state` has the
+state of the row. It is absent when this version of the server does not know the
+state. Both values come from the columns of the row and from the inventory, never
+from the body. A client can use the unit to find if the caller has `job:cancel`.
+
+For a job of a deleted stack or workspace, the object of each action is the
+namespace. The field `errorArgs.unit` then has the `id` and `"deleted": true`, and
+`tool` and `name` are empty. A caller without `job:read` on that object, a damaged job of
 another namespace, and a damaged job whose unit ID is not valid get the
 same 404 as for an unknown job, so these answers never tell that the row
 exists.
@@ -68,7 +78,7 @@ When the stack or workspace is deleted, `unit` has its `id` and
 To find the damaged jobs of a namespace:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs" | jq '.damagedJobs.rows'
 ```
 
@@ -79,7 +89,7 @@ To cancel a damaged job, send the same request as for any job, with the `id`
 from `damagedJobs.rows`:
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"reason":"damaged"}' \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel"
 ```
@@ -102,11 +112,15 @@ answers 409: send the request again. The answer has `"deleted": true` in `unit`.
 The audit entry names the namespace, and its change `deletedUnit` has the ID of
 the stack or workspace.
 
-The server changes the state of the row to `canceled` and writes the audit entry
-`job:cancel` with the reason of the caller and the change `damaged`. It ends no
-durable operation for the row. The answer holds the ID, the unit and the state
-`canceled`. It holds no other stored value, because the server cannot read the
-body of the row.
+The server changes the state of the row to `failed` and writes the audit entry
+`job:cancel` with the name and the reason of the caller, the change `damaged`
+and the change `state`. The state is not `canceled`: that state says that nothing
+changed, and the server cannot read which steps of this job began. Read the state
+of the stack or workspace before you start a new job. If a runner still runs a
+step of this job, wait until the step stops: the server ends no durable operation
+for the row. The answer holds the ID, the unit, the state `failed` and the `reason`,
+which says the same. It holds no other stored value, because the server cannot
+read the body of the row.
 
 A second cancel of the same job answers 409 with the code `job.wrong-state`.
 If the row was repaired while the server canceled it, the answer is 409 with
@@ -188,7 +202,7 @@ changes, and it does not cut a value. The API gives the same summary in pages. S
 url="$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/summary"
 page=
 while :; do
-  body=$(curl -fsS -G -H "Authorization: Bearer $TOKEN" -d pageSize=200 \
+  body=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsS -G -H @- -d pageSize=200 \
     ${page:+--data-urlencode "pageToken=$page"} "$url") ||
     { page=failed; break; }
   printf '%s\n' "$body" | jq -ac '.changes[] | [.needsAttention, .kind, .address]' &&
@@ -212,7 +226,7 @@ them, so use the API. Send the plan ID from `planBinding.plan` of the summary. E
 writes one entry to the audit log:
 
 ```sh
-curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsS -X POST -H @- \
   -d '{"plan":"<plan_id>"}' \
   "$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/reveal" | jq -a .
 ```
@@ -227,7 +241,7 @@ To approve the plan that you read, copy `planBinding` from the answer of
 refuses the approval:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"verdict":"approve","planBinding":{"plan":"<plan>","displaySha256":"<displaySha256>","applySha256":"<applySha256>","stateVersion":"<stateVersion>"}}' \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/approvals"
 ```
@@ -251,6 +265,7 @@ codes for a job that exists:
 | `409` | `job.plan-changed` | The plan of the body is not the stored plan. |
 | `409` | `job.plan-stale` | The stored plan is too old, or was redacted. |
 | `409` | `job.already-approved` | The caller approved this phase already. |
+| `403` | `mfa.fresh-step-required` | The approval needs a newer fresh step. The step of the caller is too old for each gate, or there is none. |
 | `403` | `job.no-requirement` | The caller is a member of no group of any requirement of the phase. The message names the requirements. |
 
 `GET .../jobs/{job_id}` lists the gates of each phase. Each gate has these
@@ -259,10 +274,13 @@ fields, in addition to `type` and `approvals`:
 | Field | Meaning |
 | --- | --- |
 | `name` | The name of the requirement of the gate, for example `default` or `default/namespace/acme`. |
+| `freshAuthSeconds` | The age that the fresh step of an approver must not exceed. It is `null` for a gate that needs no step. |
+| `freshAuthEnforced` | `true` when the gate has a window and the setting `freshAuthEnabled` is on. |
 | `filled` | The number of places of the gate that the approvals fill. One person fills one place of one gate. |
 
 Each approval has the field `for`: the names of the gates that the approval can
-fill. They are the gates whose groups held the approver when the approver signed.
+fill. They are the gates that held the approver, and whose window the fresh step of
+the approver met, when the approver signed.
 An approval with no `for` fills no place. The job runs when `filled` equals
 `approvals` for every gate.
 
@@ -314,7 +332,7 @@ version. The ID starts with `jlv-`. Read the job and copy the `id` of the log
 that holds the text:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
 ```
 
 An old log version shows under `earlier` of the step, with `redacted` as
@@ -325,7 +343,7 @@ An old log version shows under `earlier` of the step, with `redacted` as
 Send the ID as `version`. Each `match` is the exact text to replace:
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"version":"jlv-abc123","substitutions":[{"match":"s3cr3t-value"}],"reason":"a key in the log"}' \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions"
 ```
@@ -349,7 +367,7 @@ Read the log of the phase, `plan`, `apply` or `deliver`. The new version
 shows `[redacted]` in each place that the server replaced:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/plan"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/plan"
 ```
 
 ### Read the audit entry
@@ -360,7 +378,7 @@ holds the caller, the reason, the job, the old and the new log version, and
 `namespace:read-audit` on the namespace:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/audit/entries?organization={namespace}&pageSize=10"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/audit/entries?organization={namespace}&pageSize=10"
 ```
 
 ### What stays

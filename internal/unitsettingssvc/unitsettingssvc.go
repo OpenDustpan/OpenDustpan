@@ -120,11 +120,11 @@ func New(cfg Config) (*Service, error) {
 }
 
 // View is the answer of a read: the record of the unit (the zero record at
-// version 0 when the unit has none), the defaults of its namespace and the
+// version 0 when the unit has none), the levels above it and the
 // effective value of each field.
 type View struct {
 	Settings  unitsettings.Settings
-	Defaults  unitsettings.NamespaceDefaults
+	Levels    unitsettings.Levels
 	Effective unitsettings.Effective
 	// DefaultConnection is the default Git host connection of the namespace,
 	// or empty.
@@ -134,13 +134,13 @@ type View struct {
 	Context unitsettings.Context
 }
 
-// Updated returns the view of the record stored, with defaults as the unit
-// defaults of the view and the namespace facts of v. It reads nothing, so a
+// Updated returns the view of the record stored, with levels as the levels
+// above the unit and the namespace facts of v. It reads nothing, so a
 // caller can build the stored answer of a request in the transaction of the
 // write.
-func (v *View) Updated(stored *unitsettings.Settings, defaults unitsettings.NamespaceDefaults) View {
+func (v *View) Updated(stored *unitsettings.Settings, levels *unitsettings.Levels) View {
 	return View{
-		Settings: *stored, Defaults: defaults, Effective: unitsettings.Resolve(stored, defaults, v.Context),
+		Settings: *stored, Levels: *levels, Effective: unitsettings.Resolve(stored, levels, v.Context),
 		DefaultConnection: v.DefaultConnection, Context: v.Context,
 	}
 }
@@ -271,7 +271,7 @@ func sameSteps(a, b []job.Step) bool {
 // It refuses, before it writes, a connection that the namespace does not have
 // (ErrConnectionUnknown), a connection that cannot do what the settings use
 // it for (ErrConnectionLacksCapability), a pool that is not a jobs pool of
-// the namespace (ErrPoolUnknown), an apply timing that the namespace forbids
+// the namespace (ErrPoolUnknown), an apply timing that a wider level forbids
 // (unitsettings.ErrOverrideForbidden) and an apply timing that the server cannot
 // use (ErrPreMergeUnavailable). The store refuses the rest.
 func (s *Service) Put(
@@ -297,9 +297,9 @@ func (s *Service) Put(
 	}
 
 	// Defense in depth: the store checks the override again in the transaction of the
-	// write, with the defaults of that transaction. This check stays so that a refused
+	// write, with the levels of that transaction. This check stays so that a refused
 	// timing never reaches the store.
-	if overrideErr := unitsettings.CheckOverride(&cur.Settings, in, cur.Defaults); overrideErr != nil {
+	if overrideErr := unitsettings.CheckOverride(&cur.Settings, in, &cur.Levels); overrideErr != nil {
 		return View{}, fmt.Errorf("unit settings: %w", overrideErr)
 	}
 
@@ -319,11 +319,11 @@ func (s *Service) Put(
 		return View{}, fmt.Errorf("write unit settings: %w", err)
 	}
 
-	// The view uses the defaults that the store read in the transaction of
-	// the write, not the defaults of cur, which came from an earlier read.
+	// The view uses the levels that the store read in the transaction of
+	// the write, not the levels of cur, which came from an earlier read.
 	// The view reads nothing else: the answer of a keyed request holds the
 	// same bytes that the store kept in the transaction of the write.
-	return cur.Updated(&out.Settings, out.Defaults), nil
+	return cur.Updated(&out.Settings, &out.Levels), nil
 }
 
 // checkDirectory returns an error that wraps unitsettings.ErrInvalid for a
@@ -413,6 +413,52 @@ func (s *Service) SetDefaults(
 	return stored, nil
 }
 
+// CollectionDefaults returns the unit defaults of c, the collection reference with its
+// stable ID, and the ones of its namespace.
+func (s *Service) CollectionDefaults(ctx context.Context, c identity.Object) (unitsettings.Levels, error) {
+	levels, err := s.store.CollectionLevels(ctx, c)
+	if err != nil {
+		return unitsettings.Levels{}, fmt.Errorf("read unit defaults of the collection: %w", err)
+	}
+
+	return levels, nil
+}
+
+// SetCollectionDefaults stores d as the unit defaults of its collection, over the defaults
+// at version expected. It refuses an apply timing that the server cannot use
+// (ErrPreMergeUnavailable). The store refuses one that the namespace forbids
+// (unitsettings.ErrOverrideForbidden).
+func (s *Service) SetCollectionDefaults(
+	ctx context.Context, d *unitsettings.CollectionDefaults, expected int64, e audit.Entry,
+) (unitsettings.Levels, error) {
+	if err := d.Validate(); err != nil {
+		return unitsettings.Levels{}, fmt.Errorf("unit defaults of the collection: %w", err)
+	}
+
+	if err := s.checkTiming(d.ApplyTiming); err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	fence, err := s.fences.Fence(ctx, d.Collection.Namespace())
+	if err != nil {
+		return unitsettings.Levels{}, fmt.Errorf("fence: %w", err)
+	}
+
+	e.Action = unitsettings.AuditActionCollectionDefaultsChanged
+	e.Namespace = d.Collection.Namespace()
+	e.At = s.now().UTC()
+	e.Object = d.Collection.String()
+	e.ObjectID = d.Collection.CollectionID()
+	e.FenceVersion = fence.FailoverVersion
+
+	levels, err := s.store.SetCollectionDefaults(ctx, d, expected, fence, e)
+	if err != nil {
+		return unitsettings.Levels{}, fmt.Errorf("write unit defaults of the collection: %w", err)
+	}
+
+	return levels, nil
+}
+
 // checkTiming returns ErrPreMergeUnavailable for a timing that the server cannot use.
 func (s *Service) checkTiming(t unitsettings.ApplyTiming) error {
 	if t == unitsettings.ApplyPreMerge && !s.preMerge {
@@ -426,9 +472,9 @@ func (s *Service) checkTiming(t unitsettings.ApplyTiming) error {
 func (s *Service) view(ctx context.Context, rec *unitsettings.Settings) (View, error) {
 	ns := rec.Unit.Namespace()
 
-	defaults, err := s.store.Defaults(ctx, ns)
+	levels, err := s.store.Levels(ctx, rec.Unit)
 	if err != nil {
-		return View{}, fmt.Errorf("read unit defaults: %w", err)
+		return View{}, fmt.Errorf("read the levels above the unit: %w", err)
 	}
 
 	conns, err := s.connections.ListConnections(ctx, ns)
@@ -448,7 +494,7 @@ func (s *Service) view(ctx context.Context, rec *unitsettings.Settings) (View, e
 	}
 
 	return View{
-		Settings: *rec, Defaults: defaults, Effective: unitsettings.Resolve(rec, defaults, c),
+		Settings: *rec, Levels: levels, Effective: unitsettings.Resolve(rec, &levels, c),
 		DefaultConnection: c.DefaultConnection, Context: c,
 	}, nil
 }

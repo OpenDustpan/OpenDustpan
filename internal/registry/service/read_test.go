@@ -467,3 +467,54 @@ func TestReadsCompareTheNamespaceID(t *testing.T) {
 		}
 	}
 }
+
+// TestPublishStaleNamespaceID simulates a name rebound after route authorization.
+// The same staged files must remain usable with the current ID.
+func TestPublishStaleNamespaceID(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []registry.Kind{registry.KindProvider, registry.KindModule} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, false)
+			publish := stagedPublish(t, e, kind)
+			if err := publish(e.ids[beta]); !errors.Is(err, identity.ErrDenied) {
+				t.Fatal("wrong stale binding refusal")
+			}
+			checkNoNamespaceEntry(t, e, acme, "not-found")
+			entry := fmt.Sprintf("%+v", e.aud.serverEntries()[0])
+			for _, value := range []string{string(acme), string(e.ids[beta]), string(e.ids[acme])} {
+				if strings.Contains(entry, value) {
+					t.Error("denial contains namespace identity")
+				}
+			}
+			if err := publish(e.ids[acme]); err != nil {
+				t.Fatalf("current ID: %v", err)
+			}
+		})
+	}
+}
+
+func stagedPublish(t *testing.T, e *env, kind registry.Kind) func(namespace.ID) error {
+	t.Helper()
+	ctx := t.Context()
+	if kind == registry.KindProvider {
+		sg := newSigner(t)
+		e.trust(t, acme, sg)
+		req := e.stage(t, acme, buildSet(t, sg, "payments", "1.0.0", "linux_amd64"))
+		return func(id namespace.ID) error {
+			req.NamespaceID = id
+			_, err := e.svc.Publish(ctx, e.caller, req)
+			return err
+		}
+	}
+	st, err := e.svc.Stage(ctx, e.caller, acme, bytes.NewReader(plainZip(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(id namespace.ID) error {
+		_, publishErr := e.svc.PublishModule(ctx, e.caller, service.ModulePublishRequest{
+			NamespaceID: id, Namespace: acme, Name: "vpc", System: "aws", Version: "1.0.0", Upload: st.Token,
+		})
+		return publishErr
+	}
+}

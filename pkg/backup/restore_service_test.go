@@ -684,6 +684,8 @@ type restoreServiceMaintenance struct {
 	state        maintenance.State
 	held         bool
 	cancelScript *cancelScript
+	// left are the jobs that an enter reports as still running.
+	left []string
 }
 
 // setEnterErr sets the injected enter error under the lock: Enter reads it on
@@ -769,7 +771,7 @@ func newRestoreServiceSetupOn(
 	order := &orderLog{mu: sync.Mutex{}, events: nil}
 	maint := &restoreServiceMaintenance{
 		mu: sync.Mutex{}, enterErr: nil, enters: 0, leaves: 0, order: order, state: maintenance.StateNormal,
-		held: false, cancelScript: nil,
+		held: false, cancelScript: nil, left: nil,
 	}
 	blobs := newMemStore()
 	live := newRestoreServiceLive(setup.live, regs)
@@ -1460,7 +1462,7 @@ func TestRestorePreservesPreBackupAcrossSwap(t *testing.T) {
 	backupRegs := newFakeRegistry()
 	maint := &restoreServiceMaintenance{
 		mu: sync.Mutex{}, enterErr: nil, enters: 0, leaves: 0, order: nil, state: maintenance.StateNormal, held: false,
-		cancelScript: nil,
+		cancelScript: nil, left: nil,
 	}
 	blobs := newMemStore()
 	live := newRestoreServiceLive(check.live, regs)
@@ -2248,7 +2250,8 @@ func noRunnerChanges() backup.RunnerChanges {
 // emptyReport returns a strip report that names no removal.
 func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
-		Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
+		LeftOutJobs: nil,
+		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
 		PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: "",
 	}
 }

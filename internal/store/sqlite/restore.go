@@ -721,15 +721,34 @@ func execCount(ctx context.Context, tx *sql.Tx, text string, args ...any) (int64
 	return count, nil
 }
 
-// releaseStagedLeases releases the locks of the workspaces and expires the
-// leases of the running updates that the staged file holds from before the
-// restore, in tx. It returns the count of the expired update leases.
+// releaseStagedLeases releases the locks of the workspaces, ends the upload
+// capabilities of the configuration versions and expires the leases of the
+// running updates that the staged file holds from before the restore, in tx. It
+// returns the count of the expired update leases.
 func releaseStagedLeases(ctx context.Context, tx *sql.Tx) (int64, error) {
 	if err := releaseStagedWorkspaceLocks(ctx, tx); err != nil {
 		return 0, err
 	}
 
+	if err := endStagedConfigUploads(ctx, tx); err != nil {
+		return 0, err
+	}
+
 	return expireStagedUpdateLeases(ctx, tx)
+}
+
+// endStagedConfigUploads ends the upload capability of every configuration
+// version of the staged file, in tx. A version that waits in the backup can
+// have taken a content after the backup. With its old end, the capability would
+// take a second content.
+func endStagedConfigUploads(ctx context.Context, tx *sql.Tx) error {
+	const end = `UPDATE main.configuration_versions SET upload_expires_at_ms = 0 WHERE upload_expires_at_ms <> 0`
+
+	if _, err := statementOf(end).exec(ctx, tx); err != nil {
+		return fmt.Errorf("end staged configuration uploads: %w", err)
+	}
+
+	return nil
 }
 
 // releaseStagedWorkspaceLocks releases every workspace lock of the staged
@@ -1019,6 +1038,9 @@ var keepControlStatements = []string{
 	`DELETE FROM main.runner_nonces`,
 	`DELETE FROM main.maintenance_revocations`,
 	`DELETE FROM main.instance_versions`,
+	`DELETE FROM main.audit_signing_keys`,
+	`DELETE FROM main.bootstrap_tokens`,
+	`DELETE FROM main.bootstrap_token_hashing`,
 	`DELETE FROM main.store_checks`,
 	`DELETE FROM main.blob_delete_leases`,
 	`DELETE FROM main.name_locks`,
@@ -1073,6 +1095,12 @@ var keepControlStatements = []string{
 		`SELECT ` + revocationColumns + ` FROM live.maintenance_revocations`,
 	`INSERT INTO main.instance_versions (id, binary_version, started_at_ms) ` +
 		`SELECT id, binary_version, started_at_ms FROM live.instance_versions`,
+	`INSERT INTO main.audit_signing_keys (key_id, public_key, recorded_at_ms, recorded_by) ` +
+		`SELECT key_id, public_key, recorded_at_ms, recorded_by FROM live.audit_signing_keys`,
+	`INSERT INTO main.bootstrap_tokens (id, position, verifier, recorded_at_ms, recorded_by) ` +
+		`SELECT id, position, verifier, recorded_at_ms, recorded_by FROM live.bootstrap_tokens`,
+	`INSERT INTO main.bootstrap_token_hashing (id, salt, memory_kib, iterations, parallelism) ` +
+		`SELECT id, salt, memory_kib, iterations, parallelism FROM live.bootstrap_token_hashing`,
 	`INSERT INTO main.store_checks (id, target, state, requested_by, started_at_ms, ended_at_ms, error, report) ` +
 		`SELECT id, target, state, requested_by, started_at_ms, ended_at_ms, error, report FROM live.store_checks`,
 	`INSERT INTO main.blob_delete_leases (holder, expires_at_ms) ` +

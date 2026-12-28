@@ -49,6 +49,7 @@ func pgCopySelfServiceTables() []pgCopyTable {
 				"unit_name",
 				pgColUnitTool,
 				pgColUnitID,
+				"unit_revision",
 				"quota_scopes_json",
 				"last_revision",
 				"applied_revision",
@@ -74,7 +75,7 @@ func pgCopySelfServiceTables() []pgCopyTable {
 				"agent",
 				pgColReason,
 				pgColReservationID,
-				"key_id",
+				pgColKeyID,
 				"deadline_at_ms",
 				"document_json",
 				"record_json",
@@ -218,14 +219,15 @@ func checkStagedSelfServiceRequests(ctx context.Context, pool pgQuerier, staging
 }
 
 func checkStagedSelfServiceRequestRows(ctx context.Context, pool pgQuerier, staging string) error {
-	query := "SELECT n.name, v.number, a.state, " +
+	query := "SELECT n.name, v.number, a.state, u.number, " +
 		"r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id, " +
-		"r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, " +
+		"r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, " +
 		"r.updated_at_ms " +
 		"FROM " + stagingTable(staging, "self_service_requests") + " AS r " +
 		"LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = r.namespace_id " +
 		"LEFT JOIN " + stagingTable(staging, "self_service_revisions") + " AS v ON v.request_id = r.id AND v.number = r.last_revision " +
-		"LEFT JOIN " + stagingTable(staging, "self_service_revisions") + " AS a ON a.request_id = r.id AND a.number = r.applied_revision"
+		"LEFT JOIN " + stagingTable(staging, "self_service_revisions") + " AS a ON a.request_id = r.id AND a.number = r.applied_revision " +
+		"LEFT JOIN " + stagingTable(staging, "self_service_revisions") + " AS u ON u.request_id = r.id AND u.number = r.unit_revision"
 
 	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
@@ -238,7 +240,7 @@ func checkStagedSelfServiceRequestRows(ctx context.Context, pool pgQuerier, stag
 		var s selfservicestore.StagedRequest
 
 		scanErr := rows.Scan(
-			&s.Namespace, &s.Last, &s.Applied,
+			&s.Namespace, &s.Last, &s.Applied, &s.Unit,
 			&s.Row.ID,
 			&s.Row.Blueprint,
 			&s.Row.Name,
@@ -247,6 +249,7 @@ func checkStagedSelfServiceRequestRows(ctx context.Context, pool pgQuerier, stag
 			&s.Row.UnitName,
 			&s.Row.UnitTool,
 			&s.Row.UnitID,
+			&s.Row.UnitRevision,
 			&s.Row.QuotaScopesJSON,
 			&s.Row.LastRevision,
 			&s.Row.AppliedRevision,
