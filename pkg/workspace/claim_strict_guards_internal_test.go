@@ -93,7 +93,7 @@ func TestCheckStrictDocsLineage(t *testing.T) {
 
 	cm.baseSerial = 1
 
-	docs := mergeDocs{base: doc("l1"), cur: doc("l2")}
+	docs := mergeDocs{base: doc("l1"), cur: doc("l2"), own: nil}
 	if err := checkStrictDocs(cm, docs, doc("l2")); err == nil {
 		t.Fatal("checkStrictDocs = nil, want a refusal of the two lineages")
 	}
