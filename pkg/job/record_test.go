@@ -378,7 +378,11 @@ func TestPlanChunk(t *testing.T) {
 		1: {SHA256: sum("b"), Size: 1, Confirmed: false, BlobKey: ""},
 	}
 
-	lookup := func(_ string, seq int) (job.ChunkRow, bool, error) {
+	lookup := func(version string, seq int) (job.ChunkRow, bool, error) {
+		if version != logID {
+			return job.ChunkRow{}, false, errLookup
+		}
+
 		r, ok := rows[seq]
 
 		return r, ok, nil

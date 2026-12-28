@@ -870,6 +870,7 @@ type JobLog struct {
 	Step        string
 	Token       int64
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 type JobLogChunk struct {
@@ -890,6 +891,7 @@ type JobPlan struct {
 	JobID       string
 	Body        string
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 type JobToken struct {

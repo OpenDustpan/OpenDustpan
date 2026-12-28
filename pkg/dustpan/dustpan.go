@@ -756,6 +756,9 @@ type Server struct {
 	// grantExpiry ends the grants whose expiry passed on a schedule, or is nil
 	// when the store does not end grants.
 	grantExpiry *grantExpirySweeper
+	// historyExpiry redacts the plans and the job logs whose retention period
+	// ended on a schedule, or is nil when the server keeps none.
+	historyExpiry *historyExpirySweeper
 	// signInRequests deletes the expired sign-in requests on a schedule, or
 	// is nil with no console sign-in. signInPruneEvery is the period of
 	// that schedule.
@@ -911,6 +914,9 @@ type services struct {
 	// grantExpiry ends the grants whose expiry passed, or is nil when the store
 	// does not end grants. assemble sets it.
 	grantExpiry *grantExpirySweeper
+	// historyExpiry redacts the plans and the job logs whose retention period
+	// ended, or is nil when the server keeps none. assemble sets it.
+	historyExpiry *historyExpirySweeper
 	// changeOrders is the change order service, or nil when the server has
 	// no change order store. prepareBackground sets it.
 	changeOrders *changeordersvc.Service
@@ -1413,9 +1419,10 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		chain: mount.chain,
 		ready: mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
 		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
-		shipper:     parts.shipper,
-		beforeServe: cfg.beforeServe,
-		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
+		historyExpiry: svc.historyExpiry,
+		shipper:       parts.shipper,
+		beforeServe:   cfg.beforeServe,
+		deleted:       svc.deleted, claimSweeper: svc.claimSweeper,
 		signInRequests: mount.signInSessions(), usedTickets: ticketStoreOf(cfg),
 		signInPruneEvery: signInRequestPruneEvery, lastAdminWarnings: workers.adminWarnings,
 		signInProviders: bindingOf(cfg, mount.signIn),
@@ -1585,6 +1592,11 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	}
 
 	svc.grantExpiry, err = newGrantExpirySweeper(cfg, *svc)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	svc.historyExpiry, err = newHistoryExpirySweeper(cfg, *svc)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2651,7 +2663,8 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		workspaces:  workspaces,
 		jobReads:    nil, changeOrders: nil,
 		tokens: nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
-		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
+		grantExpiry: nil, historyExpiry: nil, placements: nil, gates: nil,
+		stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
 	}, nil
 }
 

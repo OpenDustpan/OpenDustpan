@@ -334,6 +334,10 @@ func restoreTerms() []tripTerm {
 		// once for each restore. The count is fixed: it does not grow with the units or the
 		// tables.
 		{"stagedHousekeepingMemberCheck", 1},
+		// The staged check compares the namespaces of log versions and plans with their jobs,
+		// checks for a missing job ID and looks up the first job with a log version. Each job
+		// with a log version adds three more trips. This fixture has none.
+		{"stagedJobArtifactCheck", 4},
 		// The number of round trips of the staged check of the job rows: the check reads the job
 		// rows of the staging schema in one statement, once for each restore. It does not grow
 		// with the units or the tables.
