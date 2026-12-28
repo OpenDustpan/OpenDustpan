@@ -74,6 +74,11 @@ The system SHALL limit the execution block to 64 KiB at the write of a profile a
 - **WHEN** a profile write has an execution block that is larger than 64 KiB
 - **THEN** the system must refuse the write and write an audit entry with the outcome denied
 
+#### Scenario: Restore of a block without the action
+
+- **WHEN** a person with `profile:manage` and without `profile:open` restores a deleted profile whose newest revision has an execution block
+- **THEN** the system must refuse the restore, name the missing action and the reason, and write an audit entry with the outcome denied
+
 #### Scenario: Block saved without the action
 
 - **WHEN** a person with `profile:write` and without `profile:open` adds, changes or deletes an execution block, also with a rollback, a move of a tag or a create
@@ -109,7 +114,7 @@ The system SHALL use the execution settings of the plan for its apply.
 
 ### Requirement: Protection of the pinned branch
 
-The system SHALL show the protection status of the pinned branch and refuse an unprotected branch when the unit requires protection. The setting is off by default.
+The system SHALL show the protection status of the pinned branch and refuse an unprotected branch when the unit requires protection or names no branch. The setting is off by default.
 
 #### Scenario: Pinned branch without protection
 
@@ -118,7 +123,7 @@ The system SHALL show the protection status of the pinned branch and refuse an u
 
 #### Scenario: Default pin without protection
 
-- **WHEN** the unit selects the repository and names no branch, and the Git host reports no protection for the default branch
+- **WHEN** the unit selects the repository and names no branch, and the Git host reports no protection for the default branch or does not tell its status
 - **THEN** the system must refuse the start, ask for the name of a branch and write an audit entry with the outcome denied, also when the unit does not require a protected branch
 
 ### Requirement: Pinned file

@@ -7,22 +7,28 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // blockKey is the one key of a file.
 const blockKey = "execution"
 
-// imagePattern is an image reference with a digest. A tag can stand before the digest.
-// A reference with a tag alone does not match: a tag can move after the check.
-var imagePattern = regexp.MustCompile(`^[a-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[a-z0-9]+([._-]+[a-z0-9]+)*)*` +
-	`(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$`)
+// imagePattern is an image reference with a registry host, a path, an optional tag and a
+// digest. The groups are the host, the port, the path and the tag. A tag alone does not
+// match, because a tag can move after the check. The pattern is narrower than the grammar
+// of a container runtime: the launcher accepts small letters only.
+var imagePattern = regexp.MustCompile(
+	`^([a-z0-9]+(?:-+[a-z0-9]+)*(?:\.[a-z0-9]+(?:-+[a-z0-9]+)*)*)(?::([0-9]{1,5}))?` +
+		`((?:/[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*)+)(?::([a-z0-9_][a-z0-9._-]{0,127}))?@sha256:[0-9a-f]{64}$`,
+)
 
 // Parse decodes the text of a settings file: one YAML map with the one key execution. It
 // returns ErrLimit for a text above MaxBytes, before the decode, and ErrInvalid for a
@@ -55,21 +61,73 @@ func Parse(text []byte) (Block, error) {
 	return blockOf(block)
 }
 
-// ParseBlock decodes the text of a block without the key execution, as a profile holds
-// it. It returns the errors of Parse.
-func ParseBlock(text []byte) (Block, error) {
-	root, err := decode(text)
-	if err != nil {
+// ParseNode decodes the value of the key execution of a larger document, such as a
+// profile. The limit counts the block as the YAML encoder writes it, so the other parts
+// of the document and the spacing of the block do not count. It returns the errors of
+// Parse, with the lines of the document.
+func ParseNode(n *yaml.Node) (Block, error) {
+	if n == nil {
+		return Block{}, fmt.Errorf("%w: it is empty", ErrInvalid)
+	}
+
+	if err := checkNode(n); err != nil {
 		return Block{}, err
 	}
 
-	return blockOf(root)
+	text, err := Encode(n)
+	if err != nil {
+		return Block{}, fmt.Errorf("%w: write it: %s", ErrInvalid, ident.Brief(err))
+	}
+
+	if len(text) > MaxBytes {
+		return Block{}, tooLarge(len(text))
+	}
+
+	// A start reads the block as the encoder writes it. The encoder can change a
+	// folded text, and then a job would run another command than the one that a
+	// person wrote and read.
+	var stored yaml.Node
+
+	const changed = "the text changes when the server writes it for a job: write it with | or in quotes"
+
+	if err := yaml.Unmarshal(text, &stored); err != nil || len(stored.Content) != 1 {
+		return Block{}, invalidAt(n, changed)
+	}
+
+	if other := changedNode(n, stored.Content[0]); other != nil {
+		return Block{}, invalidAt(other, changed)
+	}
+
+	return blockOf(n)
+}
+
+// encodeIndent is the indentation of an encoded block. The encoder changes other texts with
+// another indentation, so ParseNode checks the text of this one.
+const encodeIndent = 2
+
+// Encode writes the block n as YAML. The caller of ParseNode uses it to give the block of a
+// document to a start, so the text that ParseNode checks is the text that the start reads.
+func Encode(n *yaml.Node) ([]byte, error) {
+	var buf bytes.Buffer
+
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(encodeIndent)
+
+	if err := errors.Join(enc.Encode(n), enc.Close()); err != nil {
+		return nil, err
+	}
+
+	return buf.Bytes(), nil
+}
+
+func tooLarge(size int) error {
+	return fmt.Errorf("%w: it has %d bytes, the limit is %d", ErrLimit, size, MaxBytes)
 }
 
 // decode reads the one YAML document of text and checks each node of it.
 func decode(text []byte) (*yaml.Node, error) {
 	if len(text) > MaxBytes {
-		return nil, fmt.Errorf("%w: it has %d bytes, the limit is %d", ErrLimit, len(text), MaxBytes)
+		return nil, tooLarge(len(text))
 	}
 
 	if !utf8.Valid(text) {
@@ -84,7 +142,7 @@ func decode(text []byte) (*yaml.Node, error) {
 			return nil, fmt.Errorf("%w: it is empty", ErrInvalid)
 		}
 
-		return nil, fmt.Errorf("%w: it is not valid YAML: %w", ErrInvalid, err)
+		return nil, fmt.Errorf("%w: it is not valid YAML: %s", ErrInvalid, ident.Brief(err))
 	}
 
 	var extra yaml.Node
@@ -92,6 +150,9 @@ func decode(text []byte) (*yaml.Node, error) {
 		return nil, fmt.Errorf("%w: it holds more than one YAML document", ErrInvalid)
 	}
 
+	// Defense in depth: the decoder makes one document with one node for each text that it
+	// accepts. This check stays so that another version of the library cannot make the
+	// index below panic. eachField is the check that refuses a text with no map.
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
 		return nil, fmt.Errorf("%w: it must be a map", ErrInvalid)
 	}
@@ -120,6 +181,12 @@ func checkNode(n *yaml.Node) error {
 		return err
 	}
 
+	// A reviewer reads these values before a preview runs. A hidden character can make
+	// them look like another command.
+	if strings.ContainsFunc(n.Value, func(r rune) bool { return ident.IsHiddenRuneExcept(r, '\n', '\t') }) {
+		return invalidAt(n, "hidden characters are not allowed")
+	}
+
 	if strings.Contains(n.Value, "${") {
 		return invalidAt(n, "expressions are not allowed: a block gives no secret to a command")
 	}
@@ -138,12 +205,12 @@ func checkTag(n *yaml.Node) error {
 	tag := n.ShortTag()
 
 	switch {
+	case n.Style&yaml.TaggedStyle != 0:
+		return invalidAt(n, "tags are not allowed")
 	case n.Kind == yaml.ScalarNode && tag == "!!merge":
 		return invalidAt(n, "merge keys are not allowed")
 	case n.Kind == yaml.ScalarNode && !isScalarTag(tag):
 		return invalidAt(n, "a value must be a text, a number or a boolean: leave out a key that has no value")
-	case n.Kind == yaml.MappingNode && tag != "!!map", n.Kind == yaml.SequenceNode && tag != "!!seq":
-		return invalidAt(n, "tags are not allowed")
 	default:
 		return nil
 	}
@@ -169,14 +236,14 @@ func eachField(n *yaml.Node, what string, set func(key string, value *yaml.Node)
 		}
 
 		if seen[key.Value] {
-			return invalidAt(key, "the key "+quoted(key.Value)+" is there twice")
+			return invalidAt(key, "the key "+ident.Echo(key.Value)+" is there twice")
 		}
 
 		seen[key.Value] = true
 
 		err := set(key.Value, value)
 		if errors.Is(err, errUnknownField) {
-			return invalidAt(key, what+" has no field "+quoted(key.Value))
+			return invalidAt(key, what+" has no field "+ident.Echo(key.Value))
 		}
 
 		if err != nil {
@@ -219,12 +286,34 @@ func imageOf(n *yaml.Node) (string, error) {
 		return "", err
 	}
 
-	if len(image) > maxImage || !imagePattern.MatchString(image) {
-		return "", invalidAt(n, "image must be an image reference with a digest, for example "+
+	if !validImage(image) {
+		return "", invalidAt(n, "image must be a registry host, a path and a digest in small letters, for example "+
 			"registry.example/tofu@sha256: and 64 hexadecimal digits")
 	}
 
 	return image, nil
+}
+
+// validImage reports whether image names its registry and its digest. A reference with no
+// registry host is refused, because a container runtime puts a default registry in front
+// of it. The text would then show another registry than the one that gives the image.
+func validImage(image string) bool {
+	parts := imagePattern.FindStringSubmatch(image)
+	if parts == nil {
+		return false
+	}
+
+	host, port, path := parts[1], parts[2], parts[3]
+
+	if port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return false
+		}
+	}
+
+	named := strings.Contains(host, ".") || port != "" || host == "localhost"
+
+	return named && len(host)+len(path) <= maxImageName
 }
 
 func commandsOf(n *yaml.Node) (map[job.Operation][]job.Step, error) {
@@ -242,7 +331,7 @@ func commandsOf(n *yaml.Node) (map[job.Operation][]job.Step, error) {
 		}
 
 		if err := checkSteps(op, steps); err != nil {
-			return fmt.Errorf("%w: line %d: the commands of %s: %w", ErrInvalid, value.Line, op, err)
+			return invalidAt(value, "the commands of "+string(op)+": "+ident.Brief(err))
 		}
 
 		out[op] = job.MarkCustomSteps(steps)
@@ -256,11 +345,14 @@ func commandsOf(n *yaml.Node) (map[job.Operation][]job.Step, error) {
 	return out, nil
 }
 
+// errPhase reports steps that do not fit the phases of their operation.
+var errPhase = errors.New("wrong phase")
+
 // checkSteps checks the steps of op with the rules of a job, and that they are for the
 // phases that a job of op has.
 func checkSteps(op job.Operation, steps []job.Step) error {
 	if err := job.ValidateSteps(steps); err != nil {
-		return fmt.Errorf("check the steps: %w", err)
+		return err
 	}
 
 	phases, err := job.DefaultPhases(job.ExecutorRunner, op)
@@ -270,14 +362,14 @@ func checkSteps(op job.Operation, steps []job.Step) error {
 
 	for i := range steps {
 		if !slices.Contains(phases, steps[i].Phase) {
-			return fmt.Errorf("%w: step %q is for the phase %s, which this operation does not have", ErrInvalid,
+			return fmt.Errorf("%w: step %q is for the phase %s, which this operation does not have", errPhase,
 				steps[i].Name, steps[i].Phase)
 		}
 	}
 
 	for _, p := range phases {
 		if !slices.ContainsFunc(steps, func(s job.Step) bool { return s.Phase == p }) {
-			return fmt.Errorf("%w: there is no step for the phase %s", ErrInvalid, p)
+			return fmt.Errorf("%w: there is no step for the phase %s", errPhase, p)
 		}
 	}
 
@@ -328,7 +420,7 @@ func stepOf(n *yaml.Node) (job.Step, error) {
 		case "dir":
 			s.Dir, err = textOf(value, key)
 		case "timeout":
-			s.Timeout, err = durationOf(value, time.Nanosecond, job.MaxStepTimeout)
+			s.Timeout, err = durationOf(value, minStepTimeout, job.MaxStepTimeout)
 		case "allowFailure":
 			s.AllowFailure, err = boolOf(value, key)
 		case "outputs":
@@ -377,21 +469,22 @@ func outputsOf(n *yaml.Node) ([]job.Output, error) {
 		var o job.Output
 
 		err := eachField(c, "an output", func(key string, value *yaml.Node) error {
-			text, err := textOf(value, key)
-			if err != nil {
-				return err
-			}
+			var (
+				text string
+				err  error
+			)
 
 			switch key {
 			case "kind":
+				text, err = textOf(value, key)
 				o.Kind = job.OutputKind(text)
 			case "path":
-				o.Path = text
+				o.Path, err = textOf(value, key)
 			default:
-				return errUnknownField
+				err = errUnknownField
 			}
 
-			return nil
+			return err
 		})
 		if err != nil {
 			return nil, err
@@ -494,13 +587,20 @@ func invalidAt(n *yaml.Node, text string) error {
 	return fmt.Errorf("%w: line %d: %s", ErrInvalid, n.Line, text)
 }
 
-// quoted returns s in quotes for an error text, with a bound on its length.
-func quoted(s string) string {
-	const most = 64
-
-	if len(s) > most {
-		return fmt.Sprintf("%.64q (cut)", s)
+// changedNode returns the first node of a that has another value than the node at the same
+// place of b, or nil. It ignores the style, the comments and the lines. The tag is an added
+// layer: the encoder quotes a text that would read as a number, and this comparison does not
+// rely on it.
+func changedNode(a, b *yaml.Node) *yaml.Node {
+	if a.Kind != b.Kind || a.ShortTag() != b.ShortTag() || a.Value != b.Value || len(a.Content) != len(b.Content) {
+		return a
 	}
 
-	return fmt.Sprintf("%q", s)
+	for i := range a.Content {
+		if n := changedNode(a.Content[i], b.Content[i]); n != nil {
+			return n
+		}
+	}
+
+	return nil
 }
