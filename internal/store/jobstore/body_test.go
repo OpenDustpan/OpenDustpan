@@ -141,7 +141,8 @@ func fullJob(t *testing.T) job.Job {
 			Refusals: []job.Refusal{
 				{Runner: "run-1", Reason: job.ReleaseImagePullFailed, At: at, OthersFirstUntil: at},
 			},
-			Waits: 0,
+			Waits:     0,
+			HeldToken: 0,
 		}},
 		Current:    1,
 		StartedBy:  "ada",
@@ -218,7 +219,7 @@ func TestLogOfRowFindsEarlierVersion(t *testing.T) {
 	var j job.Job
 	j.Phases = []job.Phase{phase}
 
-	row := jobstore.LogRow{ID: "jlv-old", Job: "job-1", Phase: 0, Step: "plan", Token: 3, CreatedMs: 0}
+	row := jobstore.LogRow{ID: "jlv-old", Job: "job-1", Phase: 0, Step: "plan", Token: 3, CreatedMs: 0, ExpiresMs: 0}
 	got := jobstore.FindLogOfRow(&j, &row)
 	if got == nil || got.ID != "jlv-old" {
 		t.Fatalf("FindLogOfRow = %v, want version jlv-old", got)
@@ -252,7 +253,7 @@ func TestLogOfRowRefusesAVersionOfAnotherStep(t *testing.T) {
 	j.Phases = []job.Phase{phase}
 
 	rowOf := func(id, step string, token int64) jobstore.LogRow {
-		return jobstore.LogRow{ID: id, Job: "job-1", Phase: 0, Step: step, Token: token, CreatedMs: 0}
+		return jobstore.LogRow{ID: id, Job: "job-1", Phase: 0, Step: step, Token: token, CreatedMs: 0, ExpiresMs: 0}
 	}
 
 	tests := []struct {

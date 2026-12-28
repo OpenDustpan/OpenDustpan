@@ -433,3 +433,42 @@ The server answers in this order:
    a new redaction for the version in
    `log`. For example, when the first request replaced `abc` and you want to
    replace `abcdef`, the log shows `[redacted]def`. Send that text.
+
+## How long plans and logs stay
+
+Each stored plan and each log version records the end of its retention period
+when the server makes it. Two settings of the server give the period:
+
+| Setting | What it covers | Default |
+| --- | --- | --- |
+| `plan-retention` | Stored plans | `9600h` (400 days) |
+| `job-log-retention` | Log versions | `9600h` (400 days) |
+
+Read the effective value and its source with the
+[settings API](../reference/settings-api.md). A change applies to later plans and
+logs only.
+
+Each 10 minutes, the server looks for plans and log versions whose period ended,
+and redacts them. After that, the server refuses to show the content. The job, its
+phases and its approvals stay.
+
+- A plan stays until its job ends, also when its period ended before that.
+- One run tries at most 1000 items. The next run goes on after them.
+- Each redaction writes one audit entry with the action `unit:redact`, the subject
+  `housekeeping:history-retention` and the reason `retention period ended`.
+- A run that finds an item writes one log line with the counts `plans`, `logs`,
+  `skipped` and `failed`. Each item that fails also writes a warning.
+- When the server may not redact the items of a stack or workspace, it writes one
+  denied entry for it in each run, and goes on with the others. After more than 10
+  refusals in a namespace, the run goes to the next namespace. The cause can be a
+  grant that `housekeeping:history-retention` lost.
+
+**The retention does not work in a namespace with an active IP allowlist.** The
+server has no client address for its own runs, so the allowlist refuses them. The
+plans and logs of that namespace stay readable after their period. The denied
+entries and the count `failed` show it. There is no manual way to redact a plan or
+a job proxy log. The server redacts the items after you turn the list off.
+
+The redaction does not delete the encrypted bytes yet. The points in
+[What stays](#what-stays) apply. After a restore of an old backup, the server
+redacts the expired plans and logs again in its next runs.

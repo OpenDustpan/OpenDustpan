@@ -187,6 +187,9 @@ const (
 
 // settings collects every option before NewServer validates them.
 type settings struct {
+	// accessLimits asks for the access limits alone. NewServer sets it with the
+	// chain of authorizer. Empty before that, and for a store with no gates.
+	accessLimits stateWriteGates
 	// denialLimiter is the one limiter of the audit entries of refused requests.
 	// Every adapter gets it, so its bound on keys holds for the whole server.
 	denialLimiter *denylimit.Limiter
@@ -761,6 +764,9 @@ type Server struct {
 	// grantExpiry ends the grants whose expiry passed on a schedule, or is nil
 	// when the store does not end grants.
 	grantExpiry *grantExpirySweeper
+	// historyExpiry redacts the plans and the job logs whose retention period
+	// ended on a schedule, or is nil when the server keeps none.
+	historyExpiry *historyExpirySweeper
 	// signInRequests deletes the expired sign-in requests on a schedule, or
 	// is nil with no console sign-in. signInPruneEvery is the period of
 	// that schedule.
@@ -918,6 +924,9 @@ type services struct {
 	// grantExpiry ends the grants whose expiry passed, or is nil when the store
 	// does not end grants. assemble sets it.
 	grantExpiry *grantExpirySweeper
+	// historyExpiry redacts the plans and the job logs whose retention period
+	// ended, or is nil when the server keeps none. assemble sets it.
+	historyExpiry *historyExpirySweeper
 	// changeOrders is the change order service, or nil when the server has
 	// no change order store. prepareBackground sets it.
 	changeOrders *changeordersvc.Service
@@ -936,6 +945,7 @@ type services struct {
 //nolint:funlen // One literal that names every field of settings (exhaustruct); its length is the field count.
 func defaultSettings() *settings {
 	return &settings{
+		accessLimits:             stateWriteGates{svc: nil, guard: nil},
 		denialLimiter:            defaultDenialLimiter(),
 		giveBackCounter:          claimdenial.New(nil),
 		allowlistLimiter:         defaultDenialLimiter(),
@@ -1146,6 +1156,8 @@ func buildServer(cfg *settings) (*Server, error) {
 	}
 
 	cfg.authenticator, cfg.authorizer = ports.authenticator, ports.authorizer
+	cfg.accessLimits = ports.stateWrite
+	limitIdentityServices(ports.stateWrite, grants, tokens)
 
 	svc, err := newServices(cfg, tokens, ports.authorizer)
 	if err != nil {
@@ -1154,7 +1166,7 @@ func buildServer(cfg *settings) (*Server, error) {
 
 	svc.tokens, svc.access = tokens, grants
 
-	err = svc.addCollectionServices(cfg)
+	err = svc.addCollectionServices(cfg, ports.stateWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -1201,11 +1213,13 @@ type earlyParts struct {
 }
 
 // authPorts holds what newAuthPorts builds: the authenticator and the
-// authorizer of the adapters, and the failure gates of the console sign-in.
+// authorizer of the adapters, the failure gates of the console sign-in, and the
+// state.write gates, whose service checks the access limits of the authorizer.
 type authPorts struct {
 	authenticator identity.Authenticator
 	authorizer    identity.Authorizer
 	gates         signInGates
+	stateWrite    stateWriteGates
 }
 
 // newAuthPorts builds the authenticator chain and the authorizer chain of the
@@ -1220,9 +1234,10 @@ type authPorts struct {
 //  4. the refusal of the subjects of namespace service principals.
 //
 // The authorizer chain, from the inside out, is the configured authorizer,
-// the self actions, the namespace service rule, the IP allowlist gate and,
-// when the server issues job tokens, the rule of job tokens and then the rule of
-// canceling jobs. The statements here have this order.
+// the self actions, the namespace service rule, the IP allowlist gate, the rule
+// of job tokens and then the rule of canceling jobs when the server issues job
+// tokens, and the access limits when the store keeps gates. The statements here
+// have this order.
 func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error) {
 	var none authPorts
 
@@ -1263,12 +1278,23 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 		}
 
 		// A cancel ends each right of a job token but the last state write, the
-		// unlock and the encryption while the apply step runs. The rule is the
-		// outermost one, so no other rule can give a right back.
+		// unlock and the encryption while the apply step runs. No rule that can give
+		// a right wraps this one: the access limits below only take rights away.
 		authz = jobcancel.Rule{
 			Next: identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
 		}
 	}
+
+	// The access limits come last, after every rule that can refuse: a limit
+	// only takes away what the rest of the chain allows. The access service and
+	// the access token service hold the grants alone, and
+	// limitIdentityServices gives them the limits.
+	limited, err := limitedChain(cfg, authz)
+	if err != nil {
+		return none, err
+	}
+
+	authz, stateWrite := limited.authz, limited.gates
 
 	marks, marked, err := tempAdminDecorator(authn, authz, cfg.namespaceStore, cfg.now, cfg.logger)
 	if err != nil {
@@ -1292,7 +1318,7 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 		authn = principal.RefuseNamespaceServiceSubjects(authn)
 	}
 
-	return authPorts{authenticator: authn, authorizer: authz, gates: gates}, nil
+	return authPorts{authenticator: authn, authorizer: authz, gates: gates, stateWrite: stateWrite}, nil
 }
 
 // jobTokenPorts returns the service of the job tokens and the reader of the
@@ -1421,9 +1447,10 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		chain: mount.chain,
 		ready: mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
 		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
-		shipper:     parts.shipper,
-		beforeServe: cfg.beforeServe,
-		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
+		historyExpiry: svc.historyExpiry,
+		shipper:       parts.shipper,
+		beforeServe:   cfg.beforeServe,
+		deleted:       svc.deleted, claimSweeper: svc.claimSweeper,
 		signInRequests: mount.signInSessions(), usedTickets: ticketStoreOf(cfg),
 		signInPruneEvery: signInRequestPruneEvery, lastAdminWarnings: workers.adminWarnings,
 		signInProviders: bindingOf(cfg, mount.signIn),
@@ -1593,6 +1620,11 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	}
 
 	svc.grantExpiry, err = newGrantExpirySweeper(cfg, *svc)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	svc.historyExpiry, err = newHistoryExpirySweeper(cfg, *svc)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2659,7 +2691,8 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		workspaces:  workspaces,
 		jobReads:    nil, changeOrders: nil,
 		tokens: nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
-		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
+		grantExpiry: nil, historyExpiry: nil, placements: nil, gates: nil,
+		stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
 	}, nil
 }
 
@@ -4154,13 +4187,15 @@ func newCollectionService(cfg *settings) (*collection.Service, error) {
 // placement rule service. A custom store without placement rules gets no
 // placement service, so its placement routes are not served and the rest of the
 // API works as before.
-func (s *services) addCollectionServices(cfg *settings) error {
+func (s *services) addCollectionServices(cfg *settings, gates stateWriteGates) error {
 	var err error
 
-	s.collections, s.stateWrite, err = newCollectionAndGateServices(cfg, s.namespaces)
+	s.collections, err = newCollectionService(cfg)
 	if err != nil {
 		return err
 	}
+
+	s.stateWrite = gates
 
 	s.gates = s.stateWrite.svc
 
@@ -4264,6 +4299,12 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 	svc, err := access.NewService(svcCfg)
 	if err != nil {
 		return nil, fmt.Errorf("access service: %w", err)
+	}
+
+	// Nil for the service that newIdentityServices makes before the limits
+	// exist: limitIdentityServices gives it the limits.
+	if cfg.accessLimits.svc != nil {
+		svc.SetAccessLimits(cfg.accessLimits.svc)
 	}
 
 	fresh, err := tokenFreshGuardOf(cfg)

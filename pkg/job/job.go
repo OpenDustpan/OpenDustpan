@@ -630,6 +630,10 @@ type Phase struct {
 	// Refusals are the claims that a runner refused for this phase, the
 	// oldest first. The refusal number MaxRefusals fails the phase.
 	Refusals []Refusal
+	// HeldToken is the token of the claim that a freeze or a manual lock
+	// stopped, while the phase waits for its next dispatch, and 0 in each
+	// other case. Only the operation that this claim ended may run again.
+	HeldToken int64
 	// Executor names the runner or the instance that holds or held the
 	// last claim.
 	Executor string

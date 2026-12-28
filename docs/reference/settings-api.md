@@ -261,7 +261,7 @@ The database layer holds each setting of a namespace.
 
 | Key | Kind | Default | Apply | Meaning |
 | --- | --- | --- | --- | --- |
-| `ipAllowlist.namespace` | `string` | empty | `live` | The IP allowlist of the namespace: at most 64 CIDRs or addresses, joined with a comma, and at most 4096 bytes. An empty value is refused: send `null` to delete the list. A read and a change also need `namespace:manage-ip-allowlist` on the namespace. A delete, or a list that lets in an address that the old list did not let in, counts as a change that reduces security. See [IP allowlists](../guides/ip-allowlists.md#set-the-list-of-a-namespace). |
+| `ipAllowlist.namespace` | `string` | empty | `live` | The IP allowlist of the namespace: at most 64 CIDRs or addresses, joined with a comma, and at most 4096 bytes. An empty value is refused: send `null` to delete the list. While the list is active, the server does not redact its plans and job logs at the end of their retention period. A read and a change also need `namespace:manage-ip-allowlist` on the namespace. A delete, or a list that lets in an address that the old list did not let in, counts as a change that reduces security. See [IP allowlists](../guides/ip-allowlists.md#set-the-list-of-a-namespace). |
 
 ### Bounds of the state facts
 

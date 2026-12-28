@@ -11146,7 +11146,7 @@ func (q *Queries) GetJobHolderOfUnit(ctx context.Context, arg GetJobHolderOfUnit
 }
 
 const getJobLog = `-- name: GetJobLog :one
-SELECT l.id, l.job_id, l.phase, l.step, l.token, l.created_at_ms
+SELECT l.id, l.job_id, l.phase, l.step, l.token, l.created_at_ms, l.expires_at_ms
 FROM job_logs AS l
 JOIN namespaces AS n ON n.id = l.namespace_id
 WHERE n.name = $1 AND l.id = $2
@@ -11164,6 +11164,7 @@ type GetJobLogRow struct {
 	Step        string
 	Token       int64
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 func (q *Queries) GetJobLog(ctx context.Context, arg GetJobLogParams) (GetJobLogRow, error) {
@@ -11176,6 +11177,7 @@ func (q *Queries) GetJobLog(ctx context.Context, arg GetJobLogParams) (GetJobLog
 		&i.Step,
 		&i.Token,
 		&i.CreatedAtMs,
+		&i.ExpiresAtMs,
 	)
 	return i, err
 }
@@ -11213,7 +11215,7 @@ func (q *Queries) GetJobLogChunk(ctx context.Context, arg GetJobLogChunkParams) 
 }
 
 const getJobPlan = `-- name: GetJobPlan :one
-SELECT p.id, p.job_id, p.body, p.created_at_ms
+SELECT p.id, p.job_id, p.body, p.created_at_ms, p.expires_at_ms
 FROM job_plans AS p
 JOIN namespaces AS n ON n.id = p.namespace_id
 WHERE n.name = $1 AND p.id = $2
@@ -11229,6 +11231,7 @@ type GetJobPlanRow struct {
 	JobID       string
 	Body        string
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 func (q *Queries) GetJobPlan(ctx context.Context, arg GetJobPlanParams) (GetJobPlanRow, error) {
@@ -11239,6 +11242,7 @@ func (q *Queries) GetJobPlan(ctx context.Context, arg GetJobPlanParams) (GetJobP
 		&i.JobID,
 		&i.Body,
 		&i.CreatedAtMs,
+		&i.ExpiresAtMs,
 	)
 	return i, err
 }
@@ -16569,6 +16573,18 @@ func (q *Queries) HasAgentProbeUsage(ctx context.Context, probeID string) (bool,
 	return exists, err
 }
 
+const hasGateObjectOfKind = `-- name: HasGateObjectOfKind :one
+SELECT EXISTS (SELECT 1 FROM gate_objects WHERE kind = $1) AS found
+`
+
+// Whether any scope holds an object of one kind.
+func (q *Queries) HasGateObjectOfKind(ctx context.Context, kind string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasGateObjectOfKind, kind)
+	var found bool
+	err := row.Scan(&found)
+	return found, err
+}
+
 const hasSourceSnapshot = `-- name: HasSourceSnapshot :one
 SELECT EXISTS (SELECT 1 FROM source_snapshots WHERE id = $1)
 `
@@ -18137,10 +18153,10 @@ func (q *Queries) InsertJobFreeze(ctx context.Context, arg InsertJobFreezeParams
 }
 
 const insertJobLog = `-- name: InsertJobLog :exec
-INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
+INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
 VALUES (
     $1, (SELECT n.id FROM namespaces AS n WHERE n.name = $2), $3,
-    $4, $5, $6, $7
+    $4, $5, $6, $7, $8
 )
 `
 
@@ -18152,6 +18168,7 @@ type InsertJobLogParams struct {
 	Step        string
 	Token       int64
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 // The caller checks the fence and the claim in the same transaction.
@@ -18164,6 +18181,7 @@ func (q *Queries) InsertJobLog(ctx context.Context, arg InsertJobLogParams) erro
 		arg.Step,
 		arg.Token,
 		arg.CreatedAtMs,
+		arg.ExpiresAtMs,
 	)
 	return err
 }
@@ -18199,10 +18217,10 @@ func (q *Queries) InsertJobLogChunk(ctx context.Context, arg InsertJobLogChunkPa
 }
 
 const insertJobPlan = `-- name: InsertJobPlan :exec
-INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms)
+INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
 VALUES (
     $1, (SELECT n.id FROM namespaces AS n WHERE n.name = $2), $3,
-    $4, $5
+    $4, $5, $6
 )
 `
 
@@ -18212,6 +18230,7 @@ type InsertJobPlanParams struct {
 	JobID       string
 	Body        string
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 // The caller checks the fence and the claim in the same transaction.
@@ -18222,6 +18241,7 @@ func (q *Queries) InsertJobPlan(ctx context.Context, arg InsertJobPlanParams) er
 		arg.JobID,
 		arg.Body,
 		arg.CreatedAtMs,
+		arg.ExpiresAtMs,
 	)
 	return err
 }
@@ -22701,6 +22721,113 @@ func (q *Queries) ListExpiredInventoryAfter(ctx context.Context, arg ListExpired
 			&i.DeletedAtMs,
 			&i.PurgeAfterMs,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredJobLogs = `-- name: ListExpiredJobLogs :many
+SELECT l.id, l.expires_at_ms
+FROM job_logs AS l
+JOIN namespaces AS n ON n.id = l.namespace_id
+WHERE n.name = $1 AND l.expires_at_ms > 0 AND l.expires_at_ms <= $2
+  AND (l.expires_at_ms > $3
+      OR (l.expires_at_ms = $3 AND l.id > $4))
+ORDER BY l.expires_at_ms, l.id
+LIMIT $5::bigint
+`
+
+type ListExpiredJobLogsParams struct {
+	Namespace string
+	NowMs     int64
+	AfterMs   int64
+	AfterID   string
+	RowLimit  int64
+}
+
+type ListExpiredJobLogsRow struct {
+	ID          string
+	ExpiresAtMs int64
+}
+
+// The log versions of one namespace whose retention period ended, in the order
+// of the end and then of the ID, after the place of the caller.
+func (q *Queries) ListExpiredJobLogs(ctx context.Context, arg ListExpiredJobLogsParams) ([]ListExpiredJobLogsRow, error) {
+	rows, err := q.db.Query(ctx, listExpiredJobLogs,
+		arg.Namespace,
+		arg.NowMs,
+		arg.AfterMs,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredJobLogsRow
+	for rows.Next() {
+		var i ListExpiredJobLogsRow
+		if err := rows.Scan(&i.ID, &i.ExpiresAtMs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredJobPlans = `-- name: ListExpiredJobPlans :many
+SELECT p.id, p.expires_at_ms
+FROM job_plans AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+JOIN jobs AS j ON j.id = p.job_id AND j.namespace_id = p.namespace_id
+WHERE n.name = $1 AND p.expires_at_ms > 0 AND p.expires_at_ms <= $2
+  AND (p.expires_at_ms > $3
+      OR (p.expires_at_ms = $3 AND p.id > $4))
+  AND j.state IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+ORDER BY p.expires_at_ms, p.id
+LIMIT $5::bigint
+`
+
+type ListExpiredJobPlansParams struct {
+	Namespace string
+	NowMs     int64
+	AfterMs   int64
+	AfterID   string
+	RowLimit  int64
+}
+
+type ListExpiredJobPlansRow struct {
+	ID          string
+	ExpiresAtMs int64
+}
+
+// The plans of one namespace whose retention period ended and whose job ended,
+// in the order of the end of the period and then of the ID, after the place of
+// the caller.
+func (q *Queries) ListExpiredJobPlans(ctx context.Context, arg ListExpiredJobPlansParams) ([]ListExpiredJobPlansRow, error) {
+	rows, err := q.db.Query(ctx, listExpiredJobPlans,
+		arg.Namespace,
+		arg.NowMs,
+		arg.AfterMs,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredJobPlansRow
+	for rows.Next() {
+		var i ListExpiredJobPlansRow
+		if err := rows.Scan(&i.ID, &i.ExpiresAtMs); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -28578,6 +28705,49 @@ func (q *Queries) ListSettings(ctx context.Context, scopeID string) ([]ListSetti
 	for rows.Next() {
 		var i ListSettingsRow
 		if err := rows.Scan(&i.Key, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSettingsWithState = `-- name: ListSettingsWithState :many
+SELECT s.key, s.value, st.revision, st.static_digest
+FROM (SELECT 1 AS one) AS o
+LEFT JOIN settings_state AS st ON st.scope_id = $1
+LEFT JOIN settings AS s ON s.scope_id = $1
+ORDER BY s.key
+`
+
+type ListSettingsWithStateRow struct {
+	Key          pgtype.Text
+	Value        pgtype.Text
+	Revision     pgtype.Int8
+	StaticDigest pgtype.Text
+}
+
+// The database values of one scope in key order, each with the revision and the
+// digest of the static layer of the scope. One statement, so the values and the
+// revision are of one moment. A scope with no value gives one row with no key.
+func (q *Queries) ListSettingsWithState(ctx context.Context, scopeID string) ([]ListSettingsWithStateRow, error) {
+	rows, err := q.db.Query(ctx, listSettingsWithState, scopeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSettingsWithStateRow
+	for rows.Next() {
+		var i ListSettingsWithStateRow
+		if err := rows.Scan(
+			&i.Key,
+			&i.Value,
+			&i.Revision,
+			&i.StaticDigest,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -35095,6 +35265,26 @@ func (q *Queries) SetJobArtifactSweepCursor(ctx context.Context, arg SetJobArtif
 	return err
 }
 
+const setJobLogExpiry = `-- name: SetJobLogExpiry :execrows
+UPDATE job_logs SET expires_at_ms = $1
+WHERE job_logs.id = $2 AND job_logs.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $3)
+`
+
+type SetJobLogExpiryParams struct {
+	ExpiresAtMs int64
+	ID          string
+	Namespace   string
+}
+
+// The caller checks the fence in the same transaction.
+func (q *Queries) SetJobLogExpiry(ctx context.Context, arg SetJobLogExpiryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setJobLogExpiry, arg.ExpiresAtMs, arg.ID, arg.Namespace)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setJournalRecordsChanged = `-- name: SetJournalRecordsChanged :exec
 UPDATE updates SET journal_records_changed = TRUE
 WHERE stack_id = $1 AND id = $2
@@ -37033,19 +37223,25 @@ func (q *Queries) UpdateJob(ctx context.Context, arg UpdateJobParams) (int64, er
 }
 
 const updateJobPlanBody = `-- name: UpdateJobPlanBody :exec
-UPDATE job_plans SET body = $1
-WHERE job_plans.id = $2 AND job_plans.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $3)
+UPDATE job_plans SET body = $1, expires_at_ms = $2
+WHERE job_plans.id = $3 AND job_plans.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $4)
 `
 
 type UpdateJobPlanBodyParams struct {
-	Body      string
-	ID        string
-	Namespace string
+	Body        string
+	ExpiresAtMs int64
+	ID          string
+	Namespace   string
 }
 
 // The caller checks the fence and the claim in the same transaction.
 func (q *Queries) UpdateJobPlanBody(ctx context.Context, arg UpdateJobPlanBodyParams) error {
-	_, err := q.db.Exec(ctx, updateJobPlanBody, arg.Body, arg.ID, arg.Namespace)
+	_, err := q.db.Exec(ctx, updateJobPlanBody,
+		arg.Body,
+		arg.ExpiresAtMs,
+		arg.ID,
+		arg.Namespace,
+	)
 	return err
 }
 

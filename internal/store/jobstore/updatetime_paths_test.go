@@ -56,8 +56,9 @@ func testPhase(kind job.PhaseKind, op string) job.Phase {
 	return job.Phase{
 		Kind: kind, Operation: op, Claims: 0, Executor: "", Steps: nil, ProxyLogs: nil, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: nil,
-		Waits:    0,
+		Refusals:  nil,
+		Waits:     0,
+		HeldToken: 0,
 	}
 }
 
@@ -346,6 +347,8 @@ type fakeTx struct {
 
 	// restarted holds the operations of the calls of RestartOperation.
 	restarted []durable.ID
+	// last is the last claim of the last call of RestartOperation.
+	last int64
 
 	now   time.Time
 	rows  map[job.ID]jobstore.Row
@@ -372,7 +375,7 @@ func (f *fakeTx) AppendNotice(context.Context, namespace.Name, notify.Notificati
 func newFakeTx(now time.Time) *fakeTx {
 	return &fakeTx{
 		Tx: nil, now: now, rows: map[job.ID]jobstore.Row{}, order: nil, keyRead: nil, audits: nil, auditErr: nil,
-		noticeErr: nil, restarted: nil,
+		noticeErr: nil, restarted: nil, last: 0,
 	}
 }
 
@@ -512,7 +515,8 @@ func (*fakeTx) ActiveFreeze(context.Context, namespace.Name, time.Time) (string,
 }
 
 // RestartOperation implements jobstore.Tx.
-func (f *fakeTx) RestartOperation(_ context.Context, id durable.ID) error {
+func (f *fakeTx) RestartOperation(_ context.Context, id durable.ID, last int64) error {
+	f.last = last
 	f.restarted = append(f.restarted, id)
 
 	return nil

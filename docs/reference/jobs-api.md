@@ -308,6 +308,7 @@ The `errorCode` is a stable code for a program.
 | 403 | `access.denied` | The caller lacks the action for the operation, or lacks `namespace:manage-runners` for a pool, `unit:define-steps` for a location or `namespace:use-git-host-connection` for a connection. The connection of the location is not usable. |
 | 403 | `access.ip-not-allowed` | The client address is outside the IP allowlist of the namespace |
 | 403 | `gate.limited` | An access limit forbids the start |
+| 403 | `gate.limit-principal` | An access limit covers the unit, and the server cannot evaluate a limit for this kind of principal yet |
 | 403 | `gate.rule-failed` | An access limit failed to evaluate, so the start is refused |
 | 403 | `job.policy-denied` | The policy refused the start. A job token cannot start a job, even when it holds the start grants. |
 | 503 | `gate.unavailable` | An approval default lacks approver IDs, sets `freshAuthSeconds` to 0, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
@@ -696,6 +697,10 @@ runs each tick. The schedule does these steps in this order:
    many entries. For a busy workspace or a manual lock, the server writes an
    entry only when the reason or the holder changes. Dispatch clears both fields.
 
+When a runner claims a phase that changes a unit, the server checks the change
+freeze and the manual lock again. While one of them stops the phase, the job goes
+back to `queued` with the `wait` value `frozen` or `locked`.
+
 Each change that the schedule makes writes an audit entry. The subject of the
 entry is `housekeeping:job-reconcile`, the principal kind is `service`, and the entry holds the
 job ID. The reason starts with `job.reconcile:` and says why the schedule made
@@ -788,7 +793,7 @@ launcher gets an error and can send the end of the phase again.
 | `delivery` | The result of the deliver phase of a write-back job. `mergedAt` is the time at which a person merged the review request. See [The review request of a write-back](#the-review-request-of-a-write-back). |
 | `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
 | `closed` | The state version that ended a write-back job |
-| `tokenLimit` | What the job token can do in the current phase. `actions` lists the actions on the unit of the job. `startupReads` lists the reads that the tool makes at its start for the organization of the job, for example `entitlement-set` (OpenTofu) and `user` and `default-organization` (the Pulumi CLI). The grants of the person who started the job still apply. The field is there only while the token can work: in the states `dispatched`, `running` and `canceling` of a runner job. A job that waits for an approval has no field, because its next phase has no token yet. |
+| `tokenLimit` | What the job token can do in the current phase. `actions` lists the actions on the unit of the job. `startupReads` lists the reads that the tool makes at its start for the organization of the job, for example `entitlement-set` (OpenTofu) and `user` and `default-organization` (the Pulumi CLI). The grants of the person who started the job and the [access limits](../guides/state-write-gates.md) still apply, and the field does not show them. The field is there only while the token can work: in the states `dispatched`, `running` and `canceling` of a runner job. A job that waits for an approval has no field, because its next phase has no token yet. |
 | `verification` | Whether the state version came from a commit with the change of a write-back job: `pending`, `verified`, `unverified` or `unknown`, after the job closed. See [The verification of a write-back](#the-verification-of-a-write-back). |
 | `verifiedBy` | For a `verified` job, the rule that answered: `delivered-commit`, `merge-commit` or `content` |
 | `verificationReason` | For a `pending`, `unverified` or `unknown` job, the reason |

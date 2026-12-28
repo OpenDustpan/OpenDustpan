@@ -77,7 +77,7 @@ func newRenameEnv(t *testing.T, st *BuiltinStore) *renameEnv {
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	_, gates, err := newCollectionAndGateServices(cfg, namespaces)
+	gates, err := newStateWriteGates(cfg, namespaces, cfg.authorizer)
 	if err != nil {
 		t.Fatalf("gate service: %v", err)
 	}

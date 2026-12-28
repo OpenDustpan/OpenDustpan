@@ -1306,11 +1306,60 @@ func (c *DurableClaimer) applyClaim(
 		return none, false, nil
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return none, false, fmt.Errorf("%w: %w", errRetryClaim, err)
+	case errors.Is(err, ErrFrozen) || errors.Is(err, ErrLocked) || errors.Is(err, ErrUnitGone):
+		return none, false, c.endPhase(ctx, op.Claim, j, fence, c.stoppedClaim(op, j, err))
 	case err != nil:
 		return none, false, hold(op.Claim, j.ID, GiveBackJobUnwritten, err)
 	default:
 		return assignmentOf(op, fence, &claimed), true, nil
 	}
+}
+
+// The reasons of the audit entry of a claim that the store refused for a freeze,
+// a manual lock or a unit that left. The last one is also the reason of the job.
+const (
+	reasonHeldFrozen = "the claim waits: a change freeze is active"
+	reasonHeldLocked = "the claim waits: a manual lock covers the unit"
+	reasonUnitGone   = "the claim is refused: the unit is not in the inventory"
+)
+
+// stoppedClaim returns the end of the phase of j after the store refused its
+// claim op with refusal. A freeze or a manual lock that started after the
+// dispatch sends the job back to queued. A unit that left the inventory fails
+// the job, because nothing says that it comes back. The runner gets no phase in each case. The
+// write ends the operation, so that no runner claims it while the job waits, and
+// it holds an audit entry of the refused claim.
+func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal error) phaseEnd {
+	pe := phaseEnd{
+		event:    EventHold,
+		reason:   "",
+		wait:     WaitFrozen,
+		delivery: nil,
+		entries:  nil,
+		operation: OperationEnd{
+			Claim:   op.Claim,
+			Kind:    EndComplete,
+			Refusal: "",
+			Delay:   0,
+			Avoid:   nil,
+			Failure: noFailure(),
+		},
+	}
+	reason := reasonHeldFrozen
+
+	switch {
+	case errors.Is(refusal, ErrFrozen):
+	case errors.Is(refusal, ErrLocked):
+		pe.wait, reason = WaitLocked, reasonHeldLocked
+	default:
+		pe.event, pe.reason, pe.wait, reason = EventPhaseFailed, reasonUnitGone, WaitNone, reasonUnitGone
+		pe.operation.Kind = EndFail
+		pe.operation.Failure = durable.Failure{Message: reasonUnitGone, Final: true, RetryAfter: 0}
+	}
+
+	pe.entries = []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)}
+
+	return pe
 }
 
 // claimEvent returns the event of a new claim on the current phase of j and,
@@ -1355,7 +1404,7 @@ func (c *DurableClaimer) endPhase(
 	ctx context.Context, claim durable.Claim, j *Job, fence namespace.Fence, pe phaseEnd,
 ) error {
 	_, err := c.jobs.Apply(ctx, Change{
-		Job: j.ID, Version: j.Version, Event: pe.event, Wait: WaitNone, Reason: pe.reason, Dispatch: nil,
+		Job: j.ID, Version: j.Version, Event: pe.event, Wait: pe.wait, Reason: pe.reason, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: &pe.operation,
 	}, fence, pe.entries)
