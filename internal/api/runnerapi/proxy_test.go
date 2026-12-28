@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -40,6 +42,10 @@ type proxyEnv struct {
 	*sessionEnv
 
 	audit *testAudit
+	// restored can end or remove the job, as a restore does.
+	restored *restoredJobs
+	// path is the database file of the server.
+	path string
 }
 
 // unitJobs gives the job of the tests the stable unit ID proxyUnitID.
@@ -82,12 +88,16 @@ func newProxyEnv(t *testing.T) *proxyEnv {
 		raw *sqlite.Store
 		svc *proxysessionsvc.Service
 		log *testAudit
+		// restored reads the job of the handler.
+		restored *restoredJobs
+		// path is the database file.
+		path = filepath.Join(t.TempDir(), "dustpan.db")
 	)
 
 	open := func(t *testing.T) stores {
 		t.Helper()
 
-		s, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+		s, err := sqlite.Open(t.Context(), path)
 		if err != nil {
 			t.Fatalf("open store: %v", err)
 		}
@@ -101,6 +111,7 @@ func newProxyEnv(t *testing.T) *proxyEnv {
 		raw = s
 
 		return stores{
+			records:    s.Idempotency(idempotencytest.TestWrapper(t, 1)),
 			namespaces: s, operations: s.DurableOperations(), jobs: s.Jobs(), jobtokens: s.JobTokens(), units: s,
 			runners: s.Runners(), audit: s, ageCancel: nil, expireClaim: nil,
 		}
@@ -109,6 +120,8 @@ func newProxyEnv(t *testing.T) *proxyEnv {
 	s := newSessionEnvWith(t, backend{name: "sqlite", open: open}, func(cfg *runnerapi.Config) {
 		svc = newProxyService(t, raw, cfg)
 		cfg.Proxies = svc
+		restored = &restoredJobs{JobReader: cfg.Jobs, mode: atomic.Pointer[string]{}}
+		cfg.Jobs = restored
 
 		var ok bool
 		if log, ok = cfg.Audit.(*testAudit); !ok {
@@ -136,7 +149,7 @@ func newProxyEnv(t *testing.T) *proxyEnv {
 		t.Fatalf("save proxy settings: %v", err)
 	}
 
-	return &proxyEnv{sessionEnv: s, audit: log}
+	return &proxyEnv{sessionEnv: s, audit: log, restored: restored, path: path}
 }
 
 // newProxyService builds the proxy session service over the raw store and the
@@ -159,7 +172,7 @@ func newProxyService(t *testing.T, raw *sqlite.Store, cfg *runnerapi.Config) *pr
 	svc, err := proxysessionsvc.New(proxysessionsvc.Config{
 		Settings: raw.Runners(), Rules: raw.ProxyRules(), Secrets: secrets, Namespaces: cfg.Namespaces,
 		Operations: raw.DurableOperations(), Claims: raw.Runners(), Jobs: unitJobs{inner: cfg.Jobs},
-		Units: proxyUnits{}, Audit: cfg.Audit, Logger: cfg.Logger, Now: cfg.Now,
+		Runners: raw.Runners(), Units: proxyUnits{}, Audit: cfg.Audit, Logger: cfg.Logger, Now: cfg.Now,
 	})
 	if err != nil {
 		t.Fatalf("proxy session service: %v", err)
@@ -207,6 +220,9 @@ func (p *proxyEnv) proxyExchange(x exchange) (int, []byte) {
 			runner.SessionChallenge(serverURL, x.token, runner.Key{Public: x.pub, CreatedAt: time.Time{}})),
 	}
 	raw := encodeBody(p.t, req)
+	if x.mutate != nil {
+		raw = x.mutate(raw)
+	}
 
 	return p.sendSigned(http.MethodPost, protocol.PathProxySession, raw, sum(raw), signing{
 		subject: sha256Hex(x.token), key: x.signer, at: x.at, nonce: x.nonce, release: x.release,
@@ -262,13 +278,14 @@ func TestProxyPathsFlow(t *testing.T) {
 	t.Parallel()
 
 	p := newProxyEnv(t)
+	p.saveProxyRule()
 	proxy, resp := p.openProxy()
 
 	a := resp.Assignment
 	if a.Namespace != "acme" || a.Operation != "plan" || a.ServerHost != "dustpan.test" ||
 		!slices.Equal(a.AllowedRanges, []string{"10.20.0.0/16"}) || a.UpstreamURL != proxyUpstreamURL ||
-		!strings.HasPrefix(a.RulesDigest, "sha256:") || a.Rules == nil {
-		t.Errorf("proxy assignment = %+v, want the settings of the pool and no rule", a)
+		!strings.HasPrefix(a.RulesDigest, "sha256:") || len(a.Rules) != 1 {
+		t.Errorf("proxy assignment = %+v, want the settings of the pool and one rule", a)
 	}
 
 	status, body := proxy.do(proxy.post(protocol.PathProxyUpstreamCredential, nil))
@@ -395,6 +412,7 @@ func TestUpstreamCredentialNoStore(t *testing.T) {
 			t.Parallel()
 
 			p := newProxyEnv(t)
+			p.saveProxyRule()
 			status, body := tc.run(p)
 
 			if status != tc.status {

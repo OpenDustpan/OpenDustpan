@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -300,7 +301,7 @@ func purposeEachLabelMatchesItsFormAndIsNoCookieName(t *testing.T, _ RingHarness
 	form := regexp.MustCompile(`^opendustpan [a-z][a-z0-9-]{2,40} v[1-9]\d*$`)
 	names := []string{
 		session.AccessCookie, session.RefreshCookie, session.SignInRequestCookie, session.PendingCookie,
-		session.ForgeCookiePrefix, "dpop-nonce",
+		signinchallenge.Cookie, session.ForgeCookiePrefix, "dpop-nonce",
 	}
 	seen := map[string]bool{}
 

@@ -249,6 +249,7 @@ func cancelCases() []suiteCase {
 		{"a cancel of a job queued after its plan phase keeps the ended operation", testCancelQueuedAfterPlan},
 		{"a cancel in awaiting-approval ends the job and keeps the ended operation", testCancelAwaitingApproval},
 		{"a cancel between the two parts of a claim ends the job, then the operation", testCancelBetweenClaims},
+		{"a write-back that ends with no delivery abandons", testEndWithoutDelivery},
 	}
 }
 

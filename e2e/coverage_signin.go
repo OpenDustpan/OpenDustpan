@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -55,6 +56,7 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 	}
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
+		Agreement:          nil,
 		AddressGate:        nil,
 		ProxyRules:         nil,
 		FirstAdministrator: nil,
@@ -227,7 +229,17 @@ func coveragePasskeys(tb testing.TB, st *sqlite.Store) *mfasvc.Service {
 	}
 
 	svc, err := mfasvc.New(
-		mfasvc.Config{Store: st, RP: rp, Audit: st, Now: nil, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: nil},
+		mfasvc.Config{
+			Store:       st,
+			Used:        st,
+			RP:          rp,
+			Audit:       st,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
+			FreshWindow: nil,
+		},
 	)
 	if err != nil {
 		tb.Fatalf("passkey service: %v", err)
@@ -264,7 +276,10 @@ func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdm
 	}
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: st, Binder: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
+		Store: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
+		Logger:    slog.New(slog.DiscardHandler),
+		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
+		PublicURL: "https://dustpan.example", CASAllowed: nil,
 	})
 	if err != nil {
 		tb.Fatalf("sign-in provider service: %v", err)
@@ -343,10 +358,13 @@ func coverageSignIn(
 	passkeys *mfasvc.Service,
 ) *serverapi.SignIn {
 	return &serverapi.SignIn{
+		CASAllowedRanges:  nil,
 		Service:           service,
 		OnDevRefused:      nil,
 		Sealer:            coverageSealer(),
 		StateSealer:       coverageStateSealer(),
+		ChallengeSealer:   coverageRing().StateSealer(),
+		Switch:            nil,
 		Sessions:          sessions,
 		Limiter:           nil,
 		Stored:            nil,

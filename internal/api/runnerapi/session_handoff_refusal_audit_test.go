@@ -334,13 +334,13 @@ type failingNonceStore struct {
 }
 
 func (f failingNonceStore) UseNonce(
-	ctx context.Context, subject, nonce string, expires, now time.Time,
+	ctx context.Context, subject, nonce string, expires time.Time,
 ) error {
 	if f.armed.Load() {
 		return errUnreadable
 	}
 
-	if err := f.SessionStore.UseNonce(ctx, subject, nonce, expires, now); err != nil {
+	if err := f.SessionStore.UseNonce(ctx, subject, nonce, expires); err != nil {
 		return fmt.Errorf("use nonce: %w", err)
 	}
 

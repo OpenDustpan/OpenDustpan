@@ -14,8 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -152,6 +150,10 @@ type ProviderMirror struct {
 	ReleaseURL string
 	// Pins are the providers to install. Empty means PinnedProviders.
 	Pins []ProviderPin
+
+	// fetcher makes the downloads. Nil means a new Fetcher for each download,
+	// which does not know the downloads that failed before.
+	fetcher *Fetcher
 }
 
 // Dir returns the root of the filesystem mirror, the directory that
@@ -251,13 +253,9 @@ func (m *ProviderMirror) download(
 	defer ignoreErr(func() error { return root.Remove(tmpName) })
 	defer ignoreErr(tmp.Close)
 
-	fetcher := &Fetcher{
-		Client:     m.Client,
-		CacheDir:   m.CacheDir,
-		mu:         sync.Mutex{},
-		checked:    nil,
-		checks:     atomic.Int64{},
-		beforeLock: nil,
+	fetcher := m.fetcher
+	if fetcher == nil {
+		fetcher = newFetcher(m.Client, m.CacheDir)
 	}
 
 	got, err := fetcher.fetchWithRetry(ctx, url, tmp)
@@ -321,21 +319,28 @@ func providerMirrorDir(tb testing.TB) string {
 		tb.Fatalf("find the provider mirror: %v", err)
 	}
 
-	return (&ProviderMirror{Client: nil, CacheDir: cache, ReleaseURL: "", Pins: nil}).Dir()
+	return (&ProviderMirror{Client: nil, CacheDir: cache, ReleaseURL: "", Pins: nil, fetcher: nil}).Dir()
 }
 
 // fillProviderMirror makes the provider mirror hold each pinned provider.
 // Fill checks each archive against its pinned sum and makes no request for one
 // that matches, and the lock of each archive serializes the callers. The run of
 // each init calls it, so the check of the cache happens when a test needs the
-// providers. An error means no test falls back to the registry.
-func fillProviderMirror(ctx context.Context) error {
+// providers. An error means no test falls back to the registry. fetcher makes
+// the downloads and knows the ones that failed before.
+func fillProviderMirror(ctx context.Context, fetcher *Fetcher) error {
 	cache, err := CacheDir()
 	if err != nil {
 		return fmt.Errorf("fill the provider mirror: %w", err)
 	}
 
-	mirror := &ProviderMirror{Client: http.DefaultClient, CacheDir: cache, ReleaseURL: "", Pins: nil}
+	mirror := &ProviderMirror{
+		Client:     http.DefaultClient,
+		CacheDir:   cache,
+		ReleaseURL: "",
+		Pins:       nil,
+		fetcher:    fetcher,
+	}
 
 	// Not the context of one test: another test of the process reuses the
 	// archives, so the fill keeps its own deadline.

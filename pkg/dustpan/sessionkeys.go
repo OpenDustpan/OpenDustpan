@@ -15,6 +15,17 @@ import (
 // mounts no ring and no console sign-in.
 var errNoSessionKeys = errors.New("the store keeps no session keys")
 
+// errPartialKeyStore reports a store with some of the methods of
+// session.KeyStore. It stops the start.
+var errPartialKeyStore = errors.New(
+	"the store has ListKeys and does not implement session.KeyStore: add each method of that port, also AddFirstKey",
+)
+
+// keyLister is the method that marks a store that keeps session keys.
+type keyLister interface {
+	ListKeys(ctx context.Context) ([]session.WrappedKey, error)
+}
+
 // newSessionRing builds the session key ring of the store, or returns nil for
 // a store that keeps no session keys. The start-up step loadSessionKeys loads
 // it, and the ring refuses each seal and each open until then.
@@ -23,6 +34,12 @@ func newSessionRing(cfg *settings) (*sessionkeysvc.Ring, error) {
 	// errNoSessionKeys, which the caller reads as no ring.
 	keys, ok := cfg.namespaceStore.(session.KeyStore)
 	if !ok {
+		// A store that lists session keys and lacks another method would lose
+		// the console sign-in with no message.
+		if _, lists := cfg.namespaceStore.(keyLister); lists {
+			return nil, errPartialKeyStore
+		}
+
 		return nil, errNoSessionKeys
 	}
 

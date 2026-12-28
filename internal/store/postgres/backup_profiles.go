@@ -42,6 +42,7 @@ func pgCopyProfileTables() []pgCopyTable {
 			},
 			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber},
 		},
+		profileUnitsBackupTable(),
 		{
 			table:   "profile_references",
 			columns: []string{pgColNamespaceID, pgColProfileID, pgColNumber, pgColTargetID},
@@ -67,10 +68,11 @@ func pgCopyProfileTables() []pgCopyTable {
 			},
 			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber},
 		},
+		pgCopyProfileAttachmentTable(),
 		{
 			table: "issuer_keys",
 			columns: []string{
-				pgColNamespaceID, "id", pgColState, "public_key", "sealed", pgColCreatedAtMs, "activated_at_ms",
+				pgColNamespaceID, "id", pgColState, pgColPublicKey, "sealed", pgColCreatedAtMs, "activated_at_ms",
 				pgColRetiredAtMs, "deleted_at_ms",
 			},
 			orderBy: []string{pgColNamespaceID, "id"},
@@ -83,5 +85,29 @@ func pgCopyProfileTables() []pgCopyTable {
 			},
 			orderBy: []string{pgColNamespaceID},
 		},
+	}
+}
+
+// pgCopyProfileAttachmentTable holds the backup columns of the profile attachments.
+func pgCopyProfileAttachmentTable() pgCopyTable {
+	return pgCopyTable{
+		table: "profile_attachments",
+		columns: []string{
+			pgColNamespaceID, "id", pgColProfileID, "object_kind", pgColObjectID, "tag", pgColPosition, "authority_id",
+			pgColCreatedBy, pgColCreatedAtMs, pgColVersion,
+		},
+		orderBy: []string{pgColNamespaceID, "id"},
+	}
+}
+
+// profileUnitsBackupTable holds the backup columns of the sources of the
+// revisions.
+func profileUnitsBackupTable() pgCopyTable {
+	return pgCopyTable{
+		table: "profile_revision_units",
+		columns: []string{
+			pgColNamespaceID, pgColProfileID, pgColNumber, "block", "unit_key", "tool", "unit_id", "unit_name",
+		},
+		orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber, "block", "unit_key"},
 	}
 }

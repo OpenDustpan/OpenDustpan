@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -22,10 +24,16 @@ func (s *Store) ChainRecord(ctx context.Context) (audit.ChainRecord, error) {
 	return readChainRecord(ctx, s.queries)
 }
 
-// SaveChainRecord implements audit.ChainStore.
-func (s *Store) SaveChainRecord(ctx context.Context, rec audit.ChainRecord) error {
-	return s.inMinimumTx(ctx, func(q *db.Queries) error {
-		return saveChainRecord(ctx, q, rec)
+// SwapChainRecord implements audit.ChainStore. The swap of a restore copies the
+// record into the restored schema. So the transaction holds the swap lock in
+// shared form, and it takes the lock before a statement names a table of the
+// live schema. A write that got the lock first commits before the copy, and the
+// copy keeps it. A write that comes later waits for the swap, and then compares
+// with the record of the restored schema. The transaction takes no other lock
+// before the swap lock, so it cannot deadlock with the swap.
+func (s *Store) SwapChainRecord(ctx context.Context, old, next audit.ChainRecord) error {
+	return s.inSwapSharedTx(ctx, func(q *db.Queries) error {
+		return swapChainRecord(ctx, q, old, next)
 	})
 }
 
@@ -35,15 +43,22 @@ func (s *Store) SaveChainRecord(ctx context.Context, rec audit.ChainRecord) erro
 // operations of the kind in the same transaction as the start: a late
 // approval after the migration cleared the wait answers ErrNoChainChange,
 // and a second approval while one operation can run answers
-// ErrChainMigrating, both without an entry. When the fixed key already
-// names an ended operation, it starts the operation of retryKey instead, so
+// ErrChainMigrating, both without an entry. It marks the wait with the time
+// of e, so a withdrawal of the wait that read the record before loses its
+// swap, and an approval after a withdrawal finds no wait. When the fixed key
+// already names an ended operation, it starts the operation of retryKey instead, so
 // an approval after a failed migration writes one entry for its new
 // operation. A failed start changes nothing. The migration step runs only
 // after the transaction commits, so it never runs before the entry exists.
-// The transaction holds the advisory lock of the server audit scope first,
-// as AppendServer does, so concurrent approvals wait for each other.
+// The transaction takes the advisory lock of the server audit scope first,
+// before the row of the record. AppendServer and the swap of a restore (swapTx)
+// take that lock first too, and the swap takes the swap lock after it. So
+// concurrent approvals wait for each other, and an approval and a swap never
+// overlap. The approval does not need the swap lock. Never take the swap lock
+// before the advisory lock here: the swap takes them in the other order, so
+// each of the two could hold the lock that the other one waits for.
 func (s *Store) ApproveChainChange(
-	ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
+	ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 ) (durable.Operation, error) {
 	if err := validServerEntry(e); err != nil {
 		return durable.Operation{}, err
@@ -63,7 +78,7 @@ func (s *Store) ApproveChainChange(
 	var out durable.Operation
 
 	err := runServerAuditTx(ctx, s.inMinimumTx, func(tx serverAuditTx) error {
-		if err := checkChainApprovalWait(ctx, tx.q); err != nil {
+		if err := markChainApproval(ctx, tx.q, started, e.At); err != nil {
 			return err
 		}
 
@@ -87,19 +102,21 @@ func (s *Store) ApproveChainChange(
 	return out, nil
 }
 
-// checkChainApprovalWait answers audit.ErrNoChainChange unless a change of
-// the chain waits for approval in q.
-func checkChainApprovalWait(ctx context.Context, q *db.Queries) error {
-	rec, err := readChainRecord(ctx, q)
+// markChainApproval marks the waiting change in q with the time at of its
+// approval, as audit.ApproveWait decides. The read locks the row, so a
+// withdrawal waits for this transaction and then loses its swap.
+func markChainApproval(ctx context.Context, q *db.Queries, started audit.ChainChange, at time.Time) error {
+	rec, err := lockChainRecord(ctx, q)
 	if err != nil {
 		return err
 	}
 
-	if !rec.Pending {
-		return audit.ErrNoChainChange
+	next, err := audit.ApproveWait(rec, started, at)
+	if err != nil {
+		return err
 	}
 
-	return nil
+	return swapChainRecord(ctx, q, rec, next)
 }
 
 // startChainApprovalOp starts the migration operation of fixed in q, or of
@@ -147,11 +164,11 @@ func startChainApprovalOp(
 // the scope for the digest and appends the start entry in the same
 // transaction, so no append lands in between.
 func (s *Store) StartChain(ctx context.Context, fence namespace.Fence, e audit.Entry) (bool, error) {
-	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOn, func(q *db.Queries, e audit.Entry) error {
+	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOn, func(tx lockedTx, e audit.Entry) error {
 		var digest audit.Digest
 
 		add := func(row db.AuditEntry) error {
-			entry, err := fromAuditRow(row)
+			entry, err := fromAuditRow(&row)
 			if err != nil {
 				return err
 			}
@@ -160,20 +177,20 @@ func (s *Store) StartChain(ctx context.Context, fence namespace.Fence, e audit.E
 
 			return nil
 		}
-		if err := walkScope(ctx, q, e.Namespace, add); err != nil {
+		if err := walkScope(ctx, tx.Queries(), e.Namespace, add); err != nil {
 			return err
 		}
 
 		e.Changes = audit.StartChanges(&digest)
 
-		return insertAuditEntry(ctx, q, e, hashStart)
+		return insertAuditEntry(ctx, tx, e, hashStart)
 	})
 }
 
 // EndChain implements audit.ChainStore.
 func (s *Store) EndChain(ctx context.Context, fence namespace.Fence, e audit.Entry) (bool, error) {
-	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOff, func(q *db.Queries, e audit.Entry) error {
-		return insertAuditEntry(ctx, q, e, hashLink)
+	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOff, func(tx lockedTx, e audit.Entry) error {
+		return insertAuditEntry(ctx, tx, e, hashLink)
 	})
 }
 
@@ -197,7 +214,7 @@ func (s *Store) LastEntry(ctx context.Context, scope namespace.Name) (audit.Entr
 // advisory lock of the server scope instead, as AppendServer does.
 func (s *Store) appendChainMarker(
 	ctx context.Context, fence namespace.Fence, e audit.Entry, state audit.ChainState,
-	insert func(q *db.Queries, e audit.Entry) error,
+	insert func(tx lockedTx, e audit.Entry) error,
 ) (bool, error) {
 	if err := e.Validate(); err != nil {
 		return false, fmt.Errorf("audit entry: %w", err)
@@ -210,8 +227,8 @@ func (s *Store) appendChainMarker(
 
 	var wrote bool
 
-	run := func(q *db.Queries) error {
-		last, err := lastEntry(ctx, q, e.Namespace)
+	run := func(tx lockedTx) error {
+		last, err := lastEntry(ctx, tx.Queries(), e.Namespace)
 		if err != nil {
 			return err
 		}
@@ -222,16 +239,18 @@ func (s *Store) appendChainMarker(
 
 		wrote = true
 
-		return insert(q, e)
+		return insert(tx, e)
 	}
 
 	var err error
 	if fence.Namespace == audit.ServerScope {
 		err = runServerAuditTx(ctx, s.inMinimumTx, func(tx serverAuditTx) error {
-			return run(tx.q)
+			return run(tx)
 		})
 	} else {
-		err = s.inMinimumFencedUpdateTx(ctx, fence, run)
+		err = s.inMinimumFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+			return run(locked)
+		})
 	}
 
 	if err != nil {
@@ -253,7 +272,7 @@ func lastEntry(ctx context.Context, q *db.Queries, scope namespace.Name) (*audit
 		return nil, fmt.Errorf("read last audit entry: %w", err)
 	}
 
-	e, err := fromAuditRow(row)
+	e, err := fromAuditRow(&row)
 	if err != nil {
 		return nil, err
 	}
@@ -322,20 +341,49 @@ func readChainRecord(ctx context.Context, q *db.Queries) (audit.ChainRecord, err
 	}, nil
 }
 
-// saveChainRecord stores rec in q.
-func saveChainRecord(ctx context.Context, q *db.Queries, rec audit.ChainRecord) error {
-	err := q.SetAuditChainState(ctx, db.SetAuditChainStateParams{
-		State:              string(rec.State),
-		ChangedAtMs:        codec.Millis(rec.ChangedAt),
-		ChangedBy:          rec.ChangedBy,
-		Pending:            rec.Pending,
-		EnteredMaintenance: rec.EnteredMaintenance,
-		MigratingAtMs:      codec.OptionalMillis(rec.MigratingAt),
-		LogReplaced:        rec.LogReplaced,
-	})
-	if err != nil {
-		return fmt.Errorf("save audit chain state: %w", err)
+// lockChainRecord reads the record of the chain in q and locks its row until the
+// end of the transaction.
+func lockChainRecord(ctx context.Context, q *db.Queries) (audit.ChainRecord, error) {
+	if _, err := q.LockAuditChainState(ctx); errors.Is(err, pgx.ErrNoRows) {
+		return audit.ChainRecord{}, fmt.Errorf("lock audit chain state: %w", audit.ErrChainStateMissing)
+	} else if err != nil {
+		return audit.ChainRecord{}, fmt.Errorf("lock audit chain state: %w", err)
 	}
 
-	return nil
+	return readChainRecord(ctx, q)
+}
+
+// swapChainRecord stores next in q when the stored record is still old. The
+// statement compares every column, so it needs no version column: a record
+// that changed and changed back is the record that the caller decided from.
+func swapChainRecord(ctx context.Context, q *db.Queries, old, next audit.ChainRecord) error {
+	n, err := q.SwapAuditChainState(ctx, db.SwapAuditChainStateParams{
+		State:                 string(next.State),
+		ChangedAtMs:           codec.Millis(next.ChangedAt),
+		ChangedBy:             next.ChangedBy,
+		Pending:               next.Pending,
+		EnteredMaintenance:    next.EnteredMaintenance,
+		MigratingAtMs:         codec.OptionalMillis(next.MigratingAt),
+		LogReplaced:           next.LogReplaced,
+		OldState:              string(old.State),
+		OldChangedAtMs:        codec.Millis(old.ChangedAt),
+		OldChangedBy:          old.ChangedBy,
+		OldPending:            old.Pending,
+		OldEnteredMaintenance: old.EnteredMaintenance,
+		OldMigratingAtMs:      codec.OptionalMillis(old.MigratingAt),
+		OldLogReplaced:        old.LogReplaced,
+	})
+	if err != nil {
+		return fmt.Errorf("swap audit chain state: %w", err)
+	}
+
+	if n == 1 {
+		return nil
+	}
+
+	if _, err := readChainRecord(ctx, q); err != nil {
+		return err
+	}
+
+	return audit.ErrChainRecordChanged
 }

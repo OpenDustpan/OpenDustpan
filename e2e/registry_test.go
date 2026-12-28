@@ -200,6 +200,18 @@ func (p registryProvider) asBuilt() uploadBytes {
 func (r registryAPI) publish(ctx context.Context, t *testing.T, p registryProvider, up uploadBytes) e2e.APIResponse {
 	t.Helper()
 
+	return r.publishAt(ctx, t, p, up, r.base)
+}
+
+func (r registryAPI) publishAt(
+	ctx context.Context,
+	t *testing.T,
+	p registryProvider,
+	up uploadBytes,
+	target string,
+) e2e.APIResponse {
+	t.Helper()
+
 	body, err := json.Marshal(map[string]any{
 		"protocols": up.protocols,
 		"files": []map[string]string{
@@ -213,7 +225,10 @@ func (r registryAPI) publish(ctx context.Context, t *testing.T, p registryProvid
 		t.Fatalf("marshal: %v", err)
 	}
 
-	return r.call(ctx, t, http.MethodPut, "/providers/"+p.name+"/versions/"+p.version, string(body))
+	publisher := r
+	publisher.base = target
+
+	return publisher.call(ctx, t, http.MethodPut, "/providers/"+p.name+"/versions/"+p.version, string(body))
 }
 
 // TestRegistryTofuInit proves the private registry with the real OpenTofu CLI,
@@ -290,6 +305,8 @@ func runRegistryOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	}
 
 	sc.publishGood(ctx, t)
+	sc.installByID(ctx, t)
+	sc.publishByID(ctx, t)
 	sc.answerNotFound(ctx, t)
 	sc.refuseHostileReleases(ctx, t)
 	sc.removeASecondKey(ctx, t)
@@ -338,6 +355,78 @@ func (sc *registryScenario) publishGood(ctx context.Context, t *testing.T) {
 	const name = "registry init"
 
 	sc.env.StepIn(ctx, t, dir, step(name, sc.checkInit(name, dir, good), "init", "-input=false", "-no-color"))
+}
+
+// listedNamespace is the part of a namespace of the namespace list that
+// installByID reads.
+type listedNamespace struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// listedNamespaces is one page of the namespace list.
+type listedNamespaces struct {
+	Namespaces []listedNamespace `json:"namespaces"`
+}
+
+// installByID reads the ID of the namespace from the namespace list and installs
+// the published version with the real CLI from the address that holds the ID.
+func (sc *registryScenario) installByID(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	status, body, err := sc.env.ServerAPIStatus(ctx, http.MethodGet, "/api/server/namespaces", "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("list namespaces = %d %s, %v", status, body, err)
+	}
+
+	var page listedNamespaces
+
+	if err = json.Unmarshal([]byte(body), &page); err != nil {
+		t.Fatalf("list namespaces: %v", err)
+	}
+
+	id := ""
+
+	for _, ns := range page.Namespaces {
+		if ns.Name == e2e.Namespace {
+			id = ns.ID
+		}
+	}
+
+	if id == "" {
+		t.Fatalf("the namespace list holds no ID of %s: %s", e2e.Namespace, body)
+	}
+
+	byID := *sc
+	byID.address = sc.env.Host() + "/" + id + "/" + providerName
+
+	dir := sc.env.WriteRegistryProject(t, "project-by-id", fmt.Sprintf(registryConfig, byID.address, "1.0.0"))
+
+	const name = "registry init with the namespace ID"
+
+	sc.env.StepIn(ctx, t, dir, step(name, byID.checkInit(name, dir, sc.good), "init", "-input=false", "-no-color"))
+}
+
+// publishByID stages under the literal name and uses the ID for both clients.
+func (sc *registryScenario) publishByID(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	ns := createRegistryTeam(ctx, t, sc.env)
+	team := *sc
+	team.api.base = "/api/dustpan/v1/namespaces/Team_A/registry"
+	team.api.addKey(ctx, t, sc.signer)
+	target := "/api/dustpan/v1/namespaces/" + ns.ID + "/registry"
+	resp := team.api.publishAt(ctx, t, sc.good, sc.good.asBuilt(), target)
+	if resp.Status != http.StatusOK {
+		t.Fatalf("publish by ID: status %d", resp.Status)
+	}
+
+	team.address = sc.env.Host() + "/" + ns.ID + "/" + providerName
+	dir := sc.env.WriteRegistryProject(t, "team-by-id", fmt.Sprintf(registryConfig, team.address, "1.0.0"))
+
+	const name = "registry init after publish by ID"
+
+	sc.env.StepIn(ctx, t, dir, step(name, team.checkInit(name, dir, sc.good), "init", "-input=false", "-no-color"))
 }
 
 // checkProviders proves that the provider list answers 200 with one page that
@@ -500,8 +589,9 @@ func (sc *registryScenario) checkInit(name, dir string, p registryProvider) func
 			return fmt.Errorf("%w: the lock file lacks zh:%s: %s", errUnexpected, p.archiveSHA(), lock)
 		}
 
-		versions := "/v1/providers/" + e2e.Namespace + "/payments/versions"
-		download := "/v1/providers/" + e2e.Namespace + "/payments/" + p.version + "/download/linux/amd64"
+		base := "/v1/providers/" + strings.TrimPrefix(sc.address, sc.env.Host()+"/")
+		versions := base + "/versions"
+		download := base + "/" + p.version + "/download/linux/amd64"
 
 		if !sc.env.Requested(name, http.MethodGet, versions) ||
 			!sc.env.Requested(name, http.MethodGet, download) {
@@ -709,4 +799,19 @@ func (sc *registryScenario) checkRefusedList(name string) func(e2e.Result) error
 
 		return fmt.Errorf("%w: init never asked for the version list", errUnexpected)
 	}
+}
+
+func createRegistryTeam(ctx context.Context, t *testing.T, env *e2e.Env) listedNamespace {
+	t.Helper()
+	status, body, err := env.ServerAPIStatus(ctx, http.MethodPost, "/api/server/namespaces", `{"name":"Team_A"}`)
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("create namespace: status %d", status)
+	}
+
+	var ns listedNamespace
+	if err = json.Unmarshal([]byte(body), &ns); err != nil || ns.ID == "" || ns.Name != "Team_A" {
+		t.Fatal("missing namespace identity")
+	}
+
+	return ns
 }

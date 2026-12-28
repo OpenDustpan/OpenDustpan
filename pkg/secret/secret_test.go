@@ -291,8 +291,52 @@ func TestDecryptNeedsTheSameWrapper(t *testing.T) {
 	// Same stored keys, but a server holding a different key-encryption key.
 	rotated := newFixture(t, "kek-2", first.keys)
 
-	if _, err := rotated.svc.Decrypt(ctx, scope(t, "stack-1"), sealed); !errors.Is(err, secret.ErrDecrypt) {
-		t.Errorf("decrypt with another wrapper: %v, want ErrDecrypt", err)
+	_, err = rotated.svc.Decrypt(ctx, scope(t, "stack-1"), sealed)
+	if !errors.Is(err, secret.ErrDecrypt) || !errors.Is(err, secret.ErrWrapperMismatch) {
+		t.Errorf("decrypt with another wrapper: %v, want ErrDecrypt and ErrWrapperMismatch", err)
+	}
+}
+
+// TestHostileValueIsNoKeyFault gives Decrypt values that name another key or come from
+// another server. The ID of the key comes only from the key store, so no value makes
+// the server report a fault of its key.
+func TestHostileValueIsNoKeyFault(t *testing.T) {
+	t.Parallel()
+
+	f, other := newFixture(t, "kek-1", nil), newFixture(t, "kek-2", nil)
+	ctx, sc := t.Context(), scope(t, "stack-1")
+
+	good, err := f.svc.Encrypt(ctx, sc, [][]byte{[]byte("s3cr3t")})
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+
+	foreign, err := other.svc.Encrypt(ctx, sc, [][]byte{[]byte("s3cr3t")})
+	if err != nil {
+		t.Fatalf("encrypt on the other server: %v", err)
+	}
+
+	foreignKey, err := other.keys.GetKey(ctx, sc)
+	if err != nil {
+		t.Fatalf("key of the other server: %v", err)
+	}
+
+	for name, value := range map[string][]byte{
+		"empty":                         {},
+		"the ID of another key":         []byte("kek-2"),
+		"a long text with the ID":       append([]byte{1}, bytes.Repeat([]byte("kek-2"), 20)...),
+		"a value with the ID in front":  append([]byte("kek-2:"), good[0]...),
+		"a value of another server":     foreign[0],
+		"the wrapped key of the other":  foreignKey.Ciphertext,
+		"another format version":        append([]byte{2}, good[0][1:]...),
+		"a good value that is cut":      good[0][:len(good[0])-1],
+		"a good value with a byte more": append(bytes.Clone(good[0]), 0),
+	} {
+		_, err := f.svc.Decrypt(ctx, sc, [][]byte{value})
+		if !errors.Is(err, secret.ErrDecrypt) ||
+			errors.Is(err, secret.ErrWrapperMismatch) || errors.Is(err, secret.ErrKeyNotConfigured) {
+			t.Errorf("decrypt of %s = %v, want only ErrDecrypt", name, err)
+		}
 	}
 }
 
@@ -457,5 +501,26 @@ func TestOpenKeyBindsScope(t *testing.T) {
 
 	if _, err := secret.OpenKey(ctx, nil, stored); !errors.Is(err, secret.ErrKeyNotConfigured) {
 		t.Fatalf("open key without a wrapper: err = %v, want ErrKeyNotConfigured", err)
+	}
+}
+
+// TestBatchCountLimit calls the service with no handler in front of it.
+func TestBatchCountLimit(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, "kek-1", nil)
+	sc := scope(t, "stack-1")
+
+	if _, err := f.svc.Encrypt(t.Context(), sc, make([][]byte, secret.MaxBatchValues)); err != nil {
+		t.Errorf("encrypt %d values: %v", secret.MaxBatchValues, err)
+	}
+
+	above := make([][]byte, secret.MaxBatchValues+1)
+	if _, err := f.svc.Encrypt(t.Context(), sc, above); !errors.Is(err, secret.ErrTooLarge) {
+		t.Errorf("encrypt %d values: %v, want ErrTooLarge", len(above), err)
+	}
+
+	if _, err := f.svc.Decrypt(t.Context(), sc, above); !errors.Is(err, secret.ErrTooLarge) {
+		t.Errorf("decrypt %d values: %v, want ErrTooLarge", len(above), err)
 	}
 }

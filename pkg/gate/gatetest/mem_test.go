@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -26,6 +29,21 @@ type memDB struct {
 	entries []audit.Entry
 	// dev is true for the store of a dev installation.
 	dev bool
+	// records are the replay records of keyed requests.
+	records *idempotencytest.Memory
+}
+
+// finish stores the answer of the request of ctx for result. It runs before the
+// change, so a lost record changes nothing.
+func (db *memDB) finish(ctx context.Context, result any) error {
+	c, ok := idempotency.CompletionFrom(ctx)
+	if !ok {
+		return nil
+	}
+
+	return c.Finish(result, func(token string, a idempotency.Answer) error {
+		return db.records.Complete(ctx, c.Ref, token, a)
+	})
 }
 
 // memStore is a gate.Store in memory. It holds the rules of gate.Objects
@@ -44,7 +62,13 @@ func newMemStore() *memStore {
 }
 
 func newMemStoreOfKind(dev bool) *memStore {
-	db := &memDB{mu: sync.Mutex{}, fences: map[namespace.Name]int64{}, entries: nil, dev: dev}
+	db := &memDB{
+		mu:      sync.Mutex{},
+		fences:  map[namespace.Name]int64{},
+		entries: nil,
+		dev:     dev,
+		records: idempotencytest.NewMemory(),
+	}
 
 	return &memStore{
 		db:             db,
@@ -56,11 +80,37 @@ func newMemStoreOfKind(dev bool) *memStore {
 	}
 }
 
-func (s *memStore) Gates() gate.Objects[gate.Gate]                   { return s.gates }
-func (s *memStore) AccessLimits() gate.Objects[gate.AccessLimit]     { return s.accessLimits }
-func (s *memStore) ApprovalRules() gate.Objects[gate.ApprovalRule]   { return s.approvalRules }
-func (s *memStore) OwnershipRules() gate.Objects[gate.OwnershipRule] { return s.ownershipRules }
-func (s *memStore) PathSets() gate.Objects[gate.PathSet]             { return s.pathSets }
+func (s *memStore) Gates() gate.Objects[gate.Gate]                 { return s.gates }
+func (s *memStore) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.approvalRules }
+
+func (s *memStore) OwnershipRules() gate.ReplaceObjects[gate.OwnershipRule] {
+	return memOwnershipRules{s.ownershipRules}
+}
+
+type memOwnershipRules struct {
+	*memObjects[gate.OwnershipRule]
+}
+
+func (s memOwnershipRules) Replace(
+	ctx context.Context, next, stored gate.OwnershipRule, f namespace.Fence, e audit.Entry,
+) (int64, error) {
+	if next.Ref().Scope != stored.Scope || next.ID != stored.ID {
+		return 0, fmt.Errorf("%w: another rule", gate.ErrInvalid)
+	}
+
+	current, err := s.Get(ctx, stored.Scope, stored.ID)
+	if err != nil {
+		return 0, err
+	}
+
+	if !reflect.DeepEqual(current, stored) {
+		return 0, fmt.Errorf("%w: %s changed", gate.ErrConflict, stored.ID)
+	}
+
+	return s.Put(ctx, next, stored.Version, f, e)
+}
+
+func (s *memStore) PathSets() gate.Objects[gate.PathSet] { return s.pathSets }
 
 // Settings returns no port: the executable suite does not call it.
 //
@@ -71,6 +121,8 @@ func (s *memStore) Settings() gate.Settings { return nil }
 //
 //nolint:ireturn // The method implements gate.Store, which returns the port.
 func (s *memStore) Records() gate.Records { return nil }
+
+func (*memStore) HasAccessLimits(context.Context) (bool, error) { return false, nil }
 
 func (s *memStore) Snapshot(context.Context, []gate.Scope) (gate.Config, error) {
 	return gate.Config{}, errNotInFake
@@ -169,7 +221,7 @@ func compareIDs(a, b gate.ID) int {
 }
 
 func (m *memObjects[T]) Put(
-	_ context.Context,
+	ctx context.Context,
 	obj T,
 	prev int64,
 	fence namespace.Fence,
@@ -184,33 +236,48 @@ func (m *memObjects[T]) Put(
 		return 0, err
 	}
 
-	objs := m.byKey[ref.Scope.Key()]
-	old, ok := objs[ref.ID]
-
-	switch {
-	case prev == 0 && ok:
-		return 0, fmt.Errorf("%w: %s/%s exists", gate.ErrConflict, ref.Scope, ref.ID)
-	case prev > 0 && !ok:
-		return 0, fmt.Errorf("%w: %s/%s", gate.ErrNotFound, ref.Scope, ref.ID)
-	case prev > 0 && old.Ref().Version != prev:
-		return 0, fmt.Errorf("%w: %s/%s", gate.ErrConflict, ref.Scope, ref.ID)
-	case !ok && len(objs) >= m.limit:
-		return 0, fmt.Errorf("%w: %d objects at %s", gate.ErrLimit, m.limit, ref.Scope)
-	default:
+	if err := m.checkVersion(ref, prev); err != nil {
+		return 0, err
 	}
 
+	stored := withVersion(obj, prev+1)
+
+	if err := m.db.finish(ctx, stored); err != nil {
+		return 0, err
+	}
+
+	objs := m.byKey[ref.Scope.Key()]
 	if objs == nil {
 		objs = map[gate.ID]T{}
 		m.byKey[ref.Scope.Key()] = objs
 	}
 
-	objs[ref.ID] = withVersion(obj, prev+1)
+	objs[ref.ID] = stored
 	m.db.entries = append(m.db.entries, e)
 
 	return prev + 1, nil
 }
 
-func (m *memObjects[T]) Delete(_ context.Context, ref gate.ObjectRef, fence namespace.Fence, e audit.Entry) error {
+// checkVersion holds the version rules and the limit of gate.Objects.Put.
+func (m *memObjects[T]) checkVersion(ref gate.ObjectRef, prev int64) error {
+	objs := m.byKey[ref.Scope.Key()]
+	old, ok := objs[ref.ID]
+
+	switch {
+	case prev == 0 && ok:
+		return fmt.Errorf("%w: %s/%s exists", gate.ErrConflict, ref.Scope, ref.ID)
+	case prev > 0 && !ok:
+		return fmt.Errorf("%w: %s/%s", gate.ErrNotFound, ref.Scope, ref.ID)
+	case prev > 0 && old.Ref().Version != prev:
+		return fmt.Errorf("%w: %s/%s", gate.ErrConflict, ref.Scope, ref.ID)
+	case !ok && len(objs) >= m.limit:
+		return fmt.Errorf("%w: %d objects at %s", gate.ErrLimit, m.limit, ref.Scope)
+	default:
+		return nil
+	}
+}
+
+func (m *memObjects[T]) Delete(ctx context.Context, ref gate.ObjectRef, fence namespace.Fence, e audit.Entry) error {
 	m.db.mu.Lock()
 	defer m.db.mu.Unlock()
 
@@ -226,6 +293,10 @@ func (m *memObjects[T]) Delete(_ context.Context, ref gate.ObjectRef, fence name
 	case old.Ref().Version != ref.Version:
 		return fmt.Errorf("%w: %s/%s", gate.ErrConflict, ref.Scope, ref.ID)
 	default:
+	}
+
+	if err := m.db.finish(ctx, ref); err != nil {
+		return err
 	}
 
 	delete(m.byKey[ref.Scope.Key()], ref.ID)
@@ -331,9 +402,38 @@ func (db *memDB) checkApprovers(obj any) error {
 
 // checkWrite checks the approvers, the fence and the entry of a write of obj.
 func checkWrite[T gate.Object](db *memDB, obj T, fence namespace.Fence, e audit.Entry) error {
+	switch v := any(obj).(type) {
+	case gate.PathSet:
+		if err := v.Validate(); err != nil {
+			return err
+		}
+	case gate.OwnershipRule:
+		if err := v.Validate(); err != nil {
+			return err
+		}
+	default:
+	}
+
 	if err := db.checkApprovers(obj); err != nil {
 		return err
 	}
 
 	return db.check(obj.Ref().Scope, fence, e)
+}
+
+// memLimits is gate.CheckedObjects in memory. The suite of one scope does not
+// call PutChecked.
+type memLimits struct {
+	gate.Objects[gate.AccessLimit]
+}
+
+// AccessLimits returns the port of the access limits.
+func (s *memStore) AccessLimits() gate.CheckedObjects[gate.AccessLimit] {
+	return memLimits{Objects: s.accessLimits}
+}
+
+func (memLimits) PutChecked(
+	context.Context, gate.AccessLimit, gate.CheckedWrite, namespace.Fence, audit.Entry,
+) (int64, error) {
+	return 0, errNotInFake
 }

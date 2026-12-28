@@ -75,7 +75,8 @@ func newGateEnv(cfg *settings) gateEnv {
 
 	if server, ok := cfg.namespaceStore.(audit.ServerStore); ok {
 		env.refusals = &tokenRefusalAudit{
-			next: nil, store: server, logger: cfg.logger, now: cfg.now, onFailure: nil,
+			next: nil, store: server, queue: cfg.tokenRefusals, logger: cfg.logger, now: cfg.now,
+			onFailure: nil,
 		}
 
 		if cfg.observed != nil {
@@ -181,13 +182,9 @@ func newAccessTokenGates(tokens *accesstoken.Service, env gateEnv) (*authgate.Ga
 		return nil, noSignInGates(), fmt.Errorf("passkey gate: %w", err)
 	}
 
-	passkeyBeginGate, err := authgate.NewRefusing(authgate.Config{
-		Next: refuseAll{}, Charge: nil, Logger: env.logger, Now: env.now,
-		Failures: env.failures, Window: 0, CounterErrors: nil, Scope: passkeyBeginGateScope,
-		Burst: 0, Refill: 0, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
-	})
+	passkeyBeginGate, err := newPasskeyBeginGate(env.failures, env.logger, env.now)
 	if err != nil {
-		return nil, noSignInGates(), fmt.Errorf("passkey begin gate: %w", err)
+		return nil, noSignInGates(), err
 	}
 
 	gates := signInGates{
@@ -322,6 +319,27 @@ func newPasskeyFailureGate(
 // the shared count.
 const passkeyBeginGateScope = "passkeybegin"
 
+// newPasskeyBeginGate returns the gate of the begins of a passkey sign-in. It
+// refuses a source over the budget at once, with no wait. It counts no begins
+// of all sources together: over the count of sources that it tracks, it
+// forgets the source that it saw least recently, and a new source always gets a
+// full budget. So a flood from many sources never refuses the sign-in of a
+// break-glass account from another source.
+func newPasskeyBeginGate(
+	failures authgate.FailureCounter, logger *slog.Logger, now func() time.Time,
+) (*authgate.Gate, error) {
+	gate, err := authgate.NewRefusing(authgate.Config{
+		Next: refuseAll{}, Charge: nil, Logger: logger, Now: now,
+		Failures: failures, Window: 0, CounterErrors: nil, Scope: passkeyBeginGateScope,
+		Burst: 0, Refill: 0, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("passkey begin gate: %w", err)
+	}
+
+	return gate, nil
+}
+
 // refuseAll is the Next of the sign-in gate. The sign-in routes never look
 // up a token through that gate; if one does, it gets no principal.
 type refuseAll struct{}
@@ -349,13 +367,6 @@ func redirectMethod(
 	return m, nil
 }
 
-// configuredProviderOn is the switch of a provider of the configuration of
-// the server. No API turns such a provider off: a change of the
-// configuration and a restart remove it.
-func configuredProviderOn(context.Context) (bool, error) {
-	return true, nil
-}
-
 // signInServiceInputs holds the values that newSignInService reads.
 type signInServiceInputs struct {
 	principals *principal.Service
@@ -372,9 +383,9 @@ type signInServiceInputs struct {
 	// removals records the removals of a group claim sync for the removal
 	// alert. nil records nothing.
 	removals *removalalertsvc.Service
-	// reach is the reach config that the protected-group check reads. A reach
-	// config with a missing port makes every group protected.
-	reach access.ReachConfig
+	// protected gives the protected-group check of a group claim sync. nil
+	// makes every group protected.
+	protected groupclaims.ProtectedGroups
 	// cover gives the cover check of each add of a group claim sync. nil
 	// refuses each add.
 	cover groupclaims.CoverCheck
@@ -390,10 +401,13 @@ type groupClaimStore interface {
 // protectedGroupsOf returns the protected-group check of a group claim sync.
 // A check that fails returns its error unchanged. The applier then refuses
 // each add with the reason that the check failed, and the sync fails closed.
-func protectedGroupsOf(reach access.ReachConfig) groupclaims.ProtectedGroups {
-	return func(ctx context.Context, ids []string) (map[string]bool, error) {
-		return access.ProtectedGroups(ctx, reach, ids)
+// With no access service it returns nil, and every group is protected.
+func protectedGroupsOf(grants *access.Service) groupclaims.ProtectedGroups {
+	if grants == nil {
+		return nil
 	}
+
+	return grants.ProtectedGroupsIn
 }
 
 // errSignInStore reports a store that cannot serve the sign-in service.
@@ -419,7 +433,7 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 		return nil, fmt.Errorf("%w: it gives no group claim applier", errSignInStore)
 	}
 
-	applier := applierStore.GroupClaimApplier(nil, protectedGroupsOf(in.reach), in.cover)
+	applier := applierStore.GroupClaimApplier(nil, in.protected, in.cover)
 	if applier == nil {
 		return nil, fmt.Errorf("%w: its group claim applier is nil", errSignInStore)
 	}

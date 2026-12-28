@@ -8,11 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -66,7 +66,7 @@ type wiredSignIn struct {
 func newWiredSignIn(t *testing.T, extra func(st *sqlite.Store) []Option) wiredSignIn {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -155,14 +155,25 @@ func (w wiredSignIn) session(t *testing.T, id string) session.Secret {
 		t.Fatalf("secret: %v", err)
 	}
 
+	owner, err := w.store.GetPrincipal(t.Context(), id)
+	if err != nil {
+		t.Fatalf("get principal %s: %v", id, err)
+	}
+
+	// A break-glass session with no reason authenticates nothing.
+	reason := ""
+	if owner.BreakGlass {
+		reason = "the identity provider is down"
+	}
+
 	now := w.clock.Now()
 	ss := session.Session{
 		CreatedAt: now, LastSeenAt: now, AuthTime: now, EndedAt: time.Time{}, ID: "ses-" + id, PrincipalID: id,
-		Provider: "corp", EndReason: "", SourceIP: "192.0.2.1", UserAgent: "test",
+		Provider: "corp", EndReason: "", SignInReason: reason, SourceIP: "192.0.2.1", UserAgent: "test",
 		Generation: 1,
 	}
 
-	err = w.store.CreateSession(t.Context(), ss, session.DigestOf(key), wiringEntry(now, "ses-"+id))
+	_, err = w.store.CreateSession(t.Context(), ss, session.DigestOf(key), wiringEntry(now, "ses-"+id))
 	if err != nil {
 		t.Fatalf("create session of %s: %v", id, err)
 	}

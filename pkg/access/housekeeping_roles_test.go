@@ -53,6 +53,10 @@ func housekeepingRoles() []housekeepingRoleCase {
 			actions: []identity.Action{identity.ActionNamespaceManageIssuer},
 		},
 		{
+			role:    access.RoleHousekeepingItemKeyCleanup,
+			actions: []identity.Action{identity.ActionNamespaceCleanUpItemKeys},
+		},
+		{
 			role:    access.RoleHousekeepingJobReconcile,
 			actions: []identity.Action{identity.ActionJobReconcile},
 		},
@@ -69,12 +73,20 @@ func housekeepingRoles() []housekeepingRoleCase {
 			actions: []identity.Action{identity.ActionViewDelete},
 		},
 		{
+			role:    access.RoleHousekeepingSourceSweep,
+			actions: []identity.Action{identity.ActionServerSweepSource},
+		},
+		{
 			role:    access.RoleHousekeepingTempAdminExpiry,
 			actions: []identity.Action{identity.ActionServerExpireTemporaryAdministrators},
 		},
 		{
 			role:    access.RoleHousekeepingTokenSweep,
 			actions: []identity.Action{identity.ActionServerManageTokenPolicy},
+		},
+		{
+			role:    access.RoleHousekeepingWriteBackCleanup,
+			actions: []identity.Action{identity.ActionJobCleanUp},
 		},
 	}
 }
@@ -173,11 +185,14 @@ func TestHousekeepingActionsInNoOtherRole(t *testing.T) {
 
 	exclusive := []identity.Action{
 		identity.ActionNamespaceManageAgentRuns,
+		identity.ActionNamespaceCleanUpItemKeys,
 		identity.ActionServerSweepAgentReveals,
 		identity.ActionServerSweepArtifacts,
 		identity.ActionServerSweepBlobs,
 		identity.ActionServerSweepCheckpoints,
+		identity.ActionServerSweepSource,
 		identity.ActionJobReconcile,
+		identity.ActionJobCleanUp,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
 		identity.ActionServerExpireGrants,
@@ -232,7 +247,7 @@ func checkUnitRedactHolders(t *testing.T, owner map[identity.Action]string) {
 }
 
 // TestHousekeepingActionFamilies checks the family of each action of the
-// table: the two actions that the family map classifies and the eight new
+// table: the two actions that the family map classifies and the other
 // actions.
 func TestHousekeepingActionFamilies(t *testing.T) {
 	t.Parallel()
@@ -242,11 +257,14 @@ func TestHousekeepingActionFamilies(t *testing.T) {
 		family access.Family
 	}{
 		{action: identity.ActionJobReconcile, family: access.FamilyData},
+		{action: identity.ActionJobCleanUp, family: access.FamilyData},
 		{action: identity.ActionUnitRedact, family: access.FamilyData},
 		{action: identity.ActionNamespaceManageAgentRuns, family: access.FamilyData},
+		{action: identity.ActionNamespaceCleanUpItemKeys, family: access.FamilyData},
 		{action: identity.ActionServerSweepArtifacts, family: access.FamilyOperator},
 		{action: identity.ActionServerSweepBlobs, family: access.FamilyOperator},
 		{action: identity.ActionServerSweepCheckpoints, family: access.FamilyOperator},
+		{action: identity.ActionServerSweepSource, family: access.FamilyOperator},
 		{action: identity.ActionServerPruneNameLocks, family: access.FamilyOperator},
 		{action: identity.ActionServerExpireTemporaryAdministrators, family: access.FamilyOperator},
 		{action: identity.ActionServerSweepAgentReveals, family: access.FamilyOperator},

@@ -126,11 +126,13 @@ func newLockoutEnvWith(
 		_, err := e.admin.Create(t.Context(), lockoutEntry(e.clock.Now()), session.ProviderInput{
 			ID: id, Mode: session.ModeOIDC, Issuer: e.beta.Issuer(), DisplayName: id, ClientID: "dustpan-beta",
 			ClientSecret: betaSecret, Scopes: []string{"profile", "email"}, OAuth: session.OAuthSettings{
-				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "",
+				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 				UsernameClaim: "", EmailClaim: "",
-			},
+			}, CASServerURL: "", CASSubjectAttribute: "",
+			HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 			AutoCreate: true, Enabled: true,
-		})
+		}, allowReach)
 		if err != nil {
 			t.Fatalf("create %s: %v", id, err)
 		}
@@ -159,13 +161,13 @@ func (e lockoutEnv) setPasswordSignIn(t *testing.T, value string) {
 	}
 }
 
-// providerEnabled reports whether the stored provider id is enabled.
-func (e lockoutEnv) providerEnabled(t *testing.T, id string) bool {
+// betaEnabled reports whether the stored provider beta is enabled.
+func (e lockoutEnv) betaEnabled(t *testing.T) bool {
 	t.Helper()
 
-	p, err := e.admin.Get(t.Context(), id)
+	p, err := e.admin.Get(t.Context(), "beta")
 	if err != nil {
-		t.Fatalf("get %s: %v", id, err)
+		t.Fatalf("get beta: %v", err)
 	}
 
 	return p.Enabled
@@ -215,7 +217,7 @@ func TestSignInProviderRefusesRemovingTheLastProvider(t *testing.T) {
 
 			wantDenied(t, e.store, noSignInPathCode)
 
-			if !e.providerEnabled(t, "beta") {
+			if !e.betaEnabled(t) {
 				t.Fatal("the refused change disabled beta")
 			}
 		})
@@ -255,7 +257,7 @@ func TestSignInProviderRemovalFailsClosed(t *testing.T) {
 
 			e.failList.Store(false)
 
-			if !e.providerEnabled(t, "beta") {
+			if !e.betaEnabled(t) {
 				t.Fatal("the refused change disabled beta")
 			}
 		})
@@ -360,13 +362,31 @@ func TestSettingsPatchPasswordSignInOffCountsEnabledProvidersOnly(t *testing.T) 
 			if !tt.enabled {
 				disabled := false
 
-				_, err := e.admin.Update(t.Context(), lockoutEntry(e.clock.Now()), "beta", session.ProviderChange{
-					Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
+				_, _, err := e.admin.Update(t.Context(), lockoutEntry(e.clock.Now()), "beta", session.ProviderChange{
+					Mode:         nil,
+					Issuer:       nil,
+					DisplayName:  nil,
+					ClientID:     nil,
+					ClientSecret: nil,
+					Scopes:       nil,
 					OAuth: session.OAuthChange{
-						AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, SubjectClaim: nil, NameClaim: nil,
+						AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 						UsernameClaim: nil, EmailClaim: nil,
-					}, AutoCreate: nil, Enabled: &disabled, Version: 1,
-				})
+					},
+					CASServerURL:         nil,
+					CASSubjectAttribute:  nil,
+					HeaderPreset:         nil,
+					HeaderName:           nil,
+					HeaderIssuer:         nil,
+					HeaderAudience:       nil,
+					HeaderKeyURL:         nil,
+					HeaderSignerARN:      nil,
+					HeaderClientID:       nil,
+					HeaderTrustedProxies: nil,
+					AutoCreate:           nil,
+					Enabled:              &disabled,
+					Version:              1,
+				}, allowReach)
 				if err != nil {
 					t.Fatalf("disable beta: %v", err)
 				}

@@ -39,12 +39,17 @@ func WithDurableStore(s DurableStore) Option {
 // The names, kinds and version of the job schedules. The name and the kind
 // of each job match, so the operation key names its schedule and its tick.
 const (
-	inactivityScheduleName  = "inactivity-disable"
-	expiryWarningName       = "token-expiry-warning"
-	tokenWarningInterval    = time.Hour
-	deletedScheduleName     = "deleted-sweep"
-	idempotencyScheduleName = "idempotency-sweep"
-	auditChainScheduleName  = "audit-chain-check"
+	inactivityScheduleName = "inactivity-disable"
+	expiryWarningName      = "token-expiry-warning"
+	tokenWarningInterval   = time.Hour
+	lastAdminWarningName   = "last-site-administrator-warning"
+	// lastAdminWarningInterval is much shorter than the warning period, so a
+	// person has most of the period left.
+	lastAdminWarningInterval = 5 * time.Minute
+	deletedScheduleName      = "deleted-sweep"
+	signInPruneScheduleName  = "signin-prune"
+	idempotencyScheduleName  = "idempotency-sweep"
+	auditChainScheduleName   = "audit-chain-check"
 	// nameLockPruneScheduleName is the schedule of the prune of the counts
 	// of the lockout by name.
 	nameLockPruneScheduleName = "name-lock-prune"
@@ -57,11 +62,13 @@ const (
 const jobStepName = "run"
 
 const (
-	kindInactivity   durable.Kind = inactivityScheduleName
-	kindTokenWarning durable.Kind = expiryWarningName
-	kindDeleted      durable.Kind = deletedScheduleName
-	kindIdempotency  durable.Kind = idempotencyScheduleName
-	kindAuditChain   durable.Kind = auditChainScheduleName
+	kindInactivity       durable.Kind = inactivityScheduleName
+	kindTokenWarning     durable.Kind = expiryWarningName
+	kindLastAdminWarning durable.Kind = lastAdminWarningName
+	kindDeleted          durable.Kind = deletedScheduleName
+	kindSignInPrune      durable.Kind = signInPruneScheduleName
+	kindIdempotency      durable.Kind = idempotencyScheduleName
+	kindAuditChain       durable.Kind = auditChainScheduleName
 
 	kindNameLockPrune durable.Kind = nameLockPruneScheduleName
 )
@@ -77,8 +84,8 @@ func durableOwner(cfg *settings) string {
 }
 
 // servicePruneSchedules returns the schedules that prune the data of the
-// services of the server: the inactivity of sessions, the deleted units
-// and the idempotency keys. Each one is left out when its
+// services of the server: the inactivity of sessions, the deleted units, the
+// used sign-in responses and the idempotency keys. Each one is left out when its
 // service is nil.
 func (s *Server) servicePruneSchedules() []durable.ScheduleSpec {
 	var specs []durable.ScheduleSpec
@@ -97,10 +104,24 @@ func (s *Server) servicePruneSchedules() []durable.ScheduleSpec {
 		})
 	}
 
+	if s.lastAdminWarnings != nil {
+		specs = append(specs, durable.ScheduleSpec{
+			Name: lastAdminWarningName, Kind: kindLastAdminWarning, Version: jobScheduleVersion,
+			Interval: lastAdminWarningInterval, Input: nil,
+		})
+	}
+
 	if s.deleted != nil {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: deletedScheduleName, Kind: kindDeleted, Version: jobScheduleVersion,
 			Interval: s.deletedEvery, Input: nil,
+		})
+	}
+
+	if s.usedTickets != nil {
+		specs = append(specs, durable.ScheduleSpec{
+			Name: signInPruneScheduleName, Kind: kindSignInPrune, Version: jobScheduleVersion,
+			Interval: s.signInPruneEvery, Input: nil,
 		})
 	}
 
@@ -154,6 +175,8 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 		})
 	}
 
+	specs = append(specs, s.sourceSweepSchedule()...)
+
 	if s.supersededSweeper != nil {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: stack.SupersededSweepName, Kind: stack.KindSupersededSweep, Version: stack.SupersededSweepVersion,
@@ -163,10 +186,27 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 
 	specs = append(specs, s.claimSweepSchedule()...)
 	specs = append(specs, s.profilePurgeSchedule()...)
+	specs = append(specs, s.itemKeyCleanupSchedule()...)
 	specs = append(specs, s.grantExpirySchedule()...)
+	specs = append(specs, s.historyExpirySchedule()...)
 	specs = append(specs, s.lockWatchSchedule()...)
 
 	return append(specs, s.issuerRotateSchedule()...)
+}
+
+// warningKinds returns the runner kinds of the jobs that warn before an expiry.
+func (s *Server) warningKinds() []durable.KindSpec {
+	var kinds []durable.KindSpec
+
+	if s.tokenWarnings != nil {
+		kinds = append(kinds, s.tokenWarningKind())
+	}
+
+	if s.lastAdminWarnings != nil {
+		kinds = append(kinds, s.lastAdminWarningKind())
+	}
+
+	return kinds
 }
 
 // jobKinds returns the runner kinds of the jobs that s runs. Each step runs
@@ -178,15 +218,17 @@ func (s *Server) jobKinds() []durable.KindSpec {
 		kinds = append(kinds, jobKind(kindInactivity, s.sweepOnce))
 	}
 
-	if s.tokenWarnings != nil {
-		kinds = append(kinds, s.tokenWarningKind())
-	}
+	kinds = append(kinds, s.warningKinds()...)
 
 	if s.deleted != nil {
 		kinds = append(kinds, jobKind(kindDeleted, s.sweepDeletedOnce))
 	}
 
 	kinds = append(kinds, s.expirySweepKinds()...)
+
+	if s.usedTickets != nil {
+		kinds = append(kinds, jobKind(kindSignInPrune, s.pruneUsedTicketsOnce))
+	}
 
 	if s.idempotency != nil {
 		kinds = append(kinds, jobKind(kindIdempotency, s.sweepIdempotencyOnce))
@@ -212,11 +254,15 @@ func (s *Server) jobKinds() []durable.KindSpec {
 		kinds = append(kinds, s.artifactSweepKind())
 	}
 
+	kinds = append(kinds, s.sourceSweepKind()...)
+
 	if s.supersededSweeper != nil {
 		kinds = append(kinds, s.supersededSweepKind())
 	}
 
 	kinds = append(kinds, s.profilePurgeKind()...)
+	kinds = append(kinds, s.itemKeyCleanupKind()...)
+	kinds = append(kinds, s.historyExpiryKind()...)
 	kinds = append(kinds, s.lockWatchKind()...)
 
 	return append(kinds, s.issuerRotateKindSpec()...)
@@ -516,6 +562,7 @@ func (s *Server) newJobRunner() (*durable.Scheduler, *durable.Runner, error) {
 	scheduler, err := durable.NewScheduler(durable.SchedulerConfig{
 		Store:         s.tracked(),
 		Schedules:     specs,
+		Owner:         s.durableOwner,
 		MaxFirstDelay: 0,
 		ErrorBackoff:  durable.Backoff{Base: 0, Max: 0},
 		Logger:        s.logger,
@@ -580,6 +627,7 @@ func (s *Server) startSweeps(ctx context.Context, sweeps *sync.WaitGroup) error 
 		sweeps.Go(func() { s.sweepInactive(ctx) })
 		sweeps.Go(func() { s.sweepDeleted(ctx) })
 		sweeps.Go(func() { s.sweepClaims(ctx) })
+		sweeps.Go(func() { s.pruneUsedTickets(ctx) })
 		sweeps.Go(func() { s.sweepIdempotency(ctx) })
 		sweeps.Go(func() { s.sweepProfileSessions(ctx) })
 
@@ -594,6 +642,10 @@ func (s *Server) startSweeps(ctx context.Context, sweeps *sync.WaitGroup) error 
 func (s *Server) startDurableSweeps(ctx context.Context, sweeps *sync.WaitGroup) error {
 	if s.deleted != nil {
 		s.deleted.logDue(ctx)
+	}
+
+	if err := s.startWriteBack(ctx, sweeps); err != nil {
+		return err
 	}
 
 	scheduler, runner, err := s.newJobRunner()

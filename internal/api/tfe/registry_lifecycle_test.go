@@ -204,8 +204,9 @@ func TestRegistryRefusalScopeFollowsTheGrant(t *testing.T) {
 			t.Parallel()
 
 			f := buildRegistryFixtureKeys(t, registryParts{
-				host: registryHost, authn: tokenAuthenticator{}, svc: nil, keys: nil, noGrants: tc.noGrants,
-				authz: selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionRegistryRead: true}},
+				host: registryHost, authn: tokenAuthenticator{}, svc: nil, keys: nil, namespaces: nil,
+				noGrants: tc.noGrants,
+				authz:    selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionRegistryRead: true}},
 			})
 
 			if rec := f.get(t, downloadPath); rec.Code == http.StatusOK {

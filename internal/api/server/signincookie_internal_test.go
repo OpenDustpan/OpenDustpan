@@ -61,7 +61,8 @@ func requestCookieFixture(t *testing.T, now time.Time) (*Handler, session.Begin)
 	h.signIn.sessions = sessions
 
 	return h, session.Begin{
-		State: state, Provider: "corp", Nonce: strings.Repeat("n", 43), Verifier: strings.Repeat("v", 43),
+		Method: session.MethodOIDC,
+		State:  state, Provider: "corp", Nonce: strings.Repeat("n", 43), Verifier: strings.Repeat("v", 43),
 		ReturnPath: "/console", MaxAge: 0, HasMaxAge: false,
 	}
 }
@@ -112,8 +113,15 @@ func TestCallbackRefusesWithoutHelpOfTheSealer(t *testing.T) {
 
 		stub := stubStateSealer{StateSealer: nil, err: nil, claims: claims}
 		provider := SignInProvider{
-			Method: nil, ID: "corp", DisplayName: "", Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false,
-			Stored: false,
+			Method:      nil,
+			Header:      nil,
+			ID:          "corp",
+			DisplayName: "",
+			Issuer:      "",
+			ClientID:    "",
+			Scopes:      nil,
+			AutoCreate:  false,
+			Stored:      false,
 		}
 
 		h.signIn.stateSealer = stub
@@ -125,7 +133,8 @@ func TestCallbackRefusesWithoutHelpOfTheSealer(t *testing.T) {
 		h.signIn.stateSealer = stub
 
 		cb := h.parseCallback(callbackRequest(t, in.State), provider)
-		if !errors.Is(cb.err, session.ErrRequestBinding) || cb.returnPath != "" || cb.callback.Pending != nil {
+		if !errors.Is(cb.err, session.ErrRequestBinding) || cb.returnPath != defaultReturnPath ||
+			cb.callback.Pending != nil {
 			t.Errorf("callback with %s = %+v, want a refusal with no request", name, cb)
 		}
 	}
@@ -159,7 +168,7 @@ func TestCallbackLogsTheRingFailure(t *testing.T) {
 	h.signIn.stateSealer = stubStateSealer{StateSealer: nil, err: errRing, claims: none}
 
 	provider := SignInProvider{
-		Method: nil, ID: "corp", DisplayName: "", Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false,
+		Method: nil, Header: nil, ID: "corp", DisplayName: "", Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false,
 		Stored: false,
 	}
 

@@ -39,6 +39,12 @@ const (
 	// the client secret of a provider is sealed under an installation key.
 	TableSignInProviders        = "sign_in_providers"
 	TableInstallationSecretKeys = "installation_secret_keys"
+	// TableAgentHMACKey holds the agent HMAC key of the installation. It is
+	// sealed under an installation key, so the table moves with
+	// TableInstallationSecretKeys: a restore that kept the keys and took the
+	// row of the backup would hold a row that no key opens, and the next start
+	// would stop.
+	TableAgentHMACKey = "agent_hmac_key"
 	// TableGitHostAppRegistrations holds the GitHub App of the installation.
 	// Its private key and its event secret are sealed under an installation
 	// key, so the table moves with TableInstallationSecretKeys: a restore that
@@ -62,6 +68,9 @@ const (
 	// principals by a foreign key, so they move with the principals table.
 	TableForgeAccountLinks = "forge_account_links"
 	TableForgeLinkRequests = "forge_link_requests"
+	// TablePreviewExemptions holds protected preview policy exceptions.
+	TablePreviewExemptions = "preview_exemptions"
+
 	// TableFirstAdministrator holds the marker "first administrator made".
 	// The marker is a fact about the grants, so it moves with them: a restore
 	// that took the grants of a backup and kept a marker of this installation,
@@ -102,6 +111,15 @@ const (
 	// TableTrustBundleVersions holds the stored versions of each trust
 	// bundle, with the PEM text. It moves with TableTrustBundles.
 	TableTrustBundleVersions = "trust_bundle_versions"
+	// TableServiceClassificationRules holds the rules that make accounts of a
+	// sign-in provider service principals. A rule decides the kind of a
+	// principal, so the table moves with the principals table: a restore without
+	// server:restore-access never changes who counts as a person.
+	TableServiceClassificationRules = "service_classification_rules"
+	// TableExternalPrincipals holds the last username, the classification and
+	// the owner of each account of a sign-in provider. A row names a principal by
+	// a foreign key, so the table moves with the principals table.
+	TableExternalPrincipals = "external_principals"
 	// TableAgentRecord holds the record of each principal of the kind agent:
 	// its fallback group, its creator and its time. A row names a principal
 	// by a foreign key and says who answers for the agent, so the table moves
@@ -132,12 +150,14 @@ var AccessTables = []string{ //nolint:gochecknoglobals // Shared frozen list, li
 	TableOIDCProviders,
 	TableSignInProviders,
 	TableInstallationSecretKeys,
+	TableAgentHMACKey,
 	TableGitHostAppRegistrations,
 	TableGitHostInstallations,
 	TablePersonPreferences,
 	TableForgeAccountLinks,
 	TableForgeLinkRequests,
 	TableFirstAdministrator,
+	TablePreviewExemptions,
 	TableLocalUsers,
 	TableSessionGenerations,
 	TablePasskeys,
@@ -145,6 +165,8 @@ var AccessTables = []string{ //nolint:gochecknoglobals // Shared frozen list, li
 	TableTrustRules,
 	TableTrustBundles,
 	TableTrustBundleVersions,
+	TableServiceClassificationRules,
+	TableExternalPrincipals,
 	TableAgentRecord,
 	TableAgentSponsor,
 }
