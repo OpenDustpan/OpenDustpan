@@ -299,7 +299,7 @@ func testFixedFields(t *testing.T, h Harness, f fixture) {
 
 	moved, renamed := get(t, h), get(t, h)
 	moved.Home.Repository = "payments/other"
-	renamed.UnitName = "databases/other"
+	renamed.UnitName = "databases-other"
 
 	for what, r := range map[string]*selfservice.Request{"another home": &moved, "another unit name": &renamed} {
 		_, _, err := h.Requests.Submit(t.Context(), submission(f, *r, selfservice.OperationUpdate, "large"), f.fence)
@@ -464,7 +464,7 @@ func testUnits(t *testing.T, h Harness, f fixture) {
 
 	req, _ := submit(t, h, submission(f, none(), selfservice.OperationCreate, "small"), f)
 
-	other, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", "databases/other")
+	other, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", "databases-other")
 	if err != nil {
 		t.Fatalf("CreateUnit() = %v", err)
 	}

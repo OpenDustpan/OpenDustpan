@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/requestid"
@@ -226,7 +227,10 @@ func (h *Handler) workspaceRoutes() []Route {
 			Path:   "/api/v2/organizations/{organization}/workspaces/{workspace}",
 			// A delete needs unit:manage on opentofu:<namespace>/<name>. It is
 			// a soft delete (ADR 47): the workspace keeps its state until
-			// the final delete. A locked workspace answers 409.
+			// the final delete. A locked workspace answers 409. A workspace
+			// with resources, or with a state that the server cannot read,
+			// needs unit:delete-forced too: the handler checks it after the
+			// count, and answers 403.
 			Scope:   ScopeAuthorized,
 			Actions: []identity.Action{identity.ActionUnitManage},
 			Resolve: resolveWorkspace,
@@ -650,11 +654,12 @@ func (h *Handler) enforcePublic(route Route) http.HandlerFunc {
 // action, answers 403: it already knows that the object exists.
 func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, release := jobclaim.Capture(r.Context(), route.Actions)
+		ctx, release := jobclaim.Capture(jobattempt.WithRequest(r.Context()), route.Actions)
 		if release != nil {
 			defer release()
-			r = r.WithContext(ctx)
 		}
+
+		r = r.WithContext(ctx)
 
 		p, caller, err := h.authenticateRoute(r, route.Scope)
 		if err != nil {
@@ -807,7 +812,7 @@ func (h *Handler) writeDenied(ctx context.Context, w http.ResponseWriter, req re
 	}
 
 	h.writeClassError(ctx, w, errorClass{
-		status: http.StatusForbidden, title: titleForbidden, detail: detail,
+		status: http.StatusForbidden, title: titleForbidden, detail: errcode.ForbiddenText(err, detail),
 		code: errcode.Forbidden(err), args: nil,
 	})
 }
@@ -838,7 +843,7 @@ func (h *Handler) hidden(ctx context.Context, p identity.Principal, obj identity
 	}
 
 	for _, read := range reads {
-		err := h.authz.Authorize(ctx, p, read, obj)
+		err := identity.Probe(ctx, h.authz, p, read, obj)
 
 		switch {
 		case err == nil:

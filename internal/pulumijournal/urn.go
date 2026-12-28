@@ -13,7 +13,7 @@
 // limitations under the License.
 //
 // This file is derived from the following code of pulumi/pulumi at commit
-// 128d3f2ec94e147915a6a928fdf7449d561d560e (tag v3.268.0):
+// 7642fa4892ea3fea59d47b1d54c40b87c85d41e2 (tag v3.283.0):
 //
 //   - sdk/go/common/resource/urn/urn.go: Prefix, NameDelimiter, TypeDelimiter,
 //     New, IsValid, Stack, Project, QualifiedType, Type and Name. The components
@@ -33,7 +33,7 @@ import (
 )
 
 // Constants of the URN and token syntax (sdk/go/common/resource/urn/urn.go and
-// sdk/go/common/tokens/names.go at commit 128d3f2).
+// sdk/go/common/tokens/names.go at commit 7642fa4).
 const (
 	urnPrefix        = "urn:pulumi:"
 	urnNameDelimiter = "::"
@@ -44,7 +44,7 @@ const (
 )
 
 // The positions of the components of a URN body, counted from the first name
-// delimiter (urn.URN accessors, commit 128d3f2).
+// delimiter (urn.URN accessors, commit 7642fa4).
 const (
 	componentStack = iota
 	componentProject

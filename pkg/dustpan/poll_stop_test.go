@@ -94,7 +94,7 @@ func TestRunEndsTheRunnerPolls(t *testing.T) {
 	s := buildSweepFlowServer(t, func(*sqlite.Store) []dustpan.Option {
 		return []dustpan.Option{dustpan.WithListener(ln), dustpan.WithDrainPeriod(time.Second)}
 	})
-	f := newFlowRunner(t, s.handler)
+	f := newFlowRunner(t, s.handler, s.now)
 	f.join(seedSweepPool(t, s.store))
 
 	ctx, stop := context.WithCancel(t.Context())

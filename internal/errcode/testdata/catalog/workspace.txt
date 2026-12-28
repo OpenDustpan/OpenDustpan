@@ -1,5 +1,6 @@
 workspace.already-exists
 workspace.changed-concurrently
+workspace.delete-override
 workspace.invalid-name
 workspace.locked
 workspace.no-state
@@ -7,4 +8,5 @@ workspace.no-state-at firstAt:time
 workspace.not-found
 workspace.override-refused
 workspace.pending-state-version
+workspace.state-changed
 workspace.too-many-pending

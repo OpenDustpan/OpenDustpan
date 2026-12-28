@@ -70,6 +70,7 @@ func refusedJobTokenRoutes() map[string]string {
 		"GET " + unit + "/proxy-rules":                               plan,
 		"GET " + unit + "/proxy-rules/rendered":                      plan,
 		"GET " + unit + "/settings":                                  plan,
+		"GET " + unit + "/settings/execution":                        plan,
 		"GET " + unit + "/settings/suggestions":                      plan,
 		"GET " + unit + "/triggers":                                  plan,
 		"GET " + unit + "/triggers/{trigger_id}":                     plan,

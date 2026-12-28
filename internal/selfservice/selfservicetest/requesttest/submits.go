@@ -127,9 +127,9 @@ func copies(t *testing.T, h *Harness, n int, state selfservice.RevisionState) {
 	t.Helper()
 
 	exec(t, h, fmt.Sprintf(`INSERT INTO self_service_requests (id, namespace_id, blueprint, name, home_json, ensure,
-unit_name, unit_tool, unit_id, quota_scopes_json, last_revision, applied_revision, version, created_at_ms, updated_at_ms)
+unit_name, unit_tool, unit_id, unit_revision, quota_scopes_json, last_revision, applied_revision, version, created_at_ms, updated_at_ms)
 WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < %d)
-SELECT 'req-seed' || seq.n, namespace_id, blueprint, 'seed-' || seq.n, home_json, ensure, unit_name, '', '',
+SELECT 'req-seed' || seq.n, namespace_id, blueprint, 'seed-' || seq.n, home_json, ensure, unit_name, '', '', 0,
 quota_scopes_json, 1, 0, 1, created_at_ms, updated_at_ms FROM self_service_requests CROSS JOIN seq
 WHERE name = 'orders-db'`, n))
 	exec(t, h, fmt.Sprintf(`INSERT INTO self_service_revisions (request_id, number, origin, state, operation,
@@ -269,17 +269,19 @@ type answer struct {
 }
 
 // Provision implements selfservice.UnitTx.
-func (a answer) Provision(_ context.Context, p selfservice.Provision) (identity.Object, error) {
-	*a.got = p
+func (a answer) Provision(_ context.Context, p *selfservice.Provision) (identity.Object, error) {
+	*a.got = *p
 
 	return a.unit, nil
 }
 
 func provision(s *selfservice.Submission) *selfservice.Provision {
-	return &selfservice.Provision{
-		Request: "", Tool: tool, Unit: UnitName, Ref: s.Request.Ref,
-		Blueprint: selfservice.BlueprintRef{Namespace: Ours, Name: blueprint}, Version: 1,
-	}
+	var p selfservice.Provision
+
+	p.Tool, p.Unit, p.Ref, p.Version = tool, UnitName, s.Request.Ref, 1
+	p.Blueprint = selfservice.BlueprintRef{Namespace: Ours, Name: blueprint}
+
+	return &p
 }
 
 func testUnitWriter(t *testing.T, h *Harness) {
@@ -342,7 +344,7 @@ func testUnitWriter(t *testing.T, h *Harness) {
 	s := fromGit(nil)
 	s.Provision = provision(s)
 	_, _, err := h.Requests(nil).Submit(t.Context(), s, h.Fence)
-	wantErr(t, "Submit(a provision with no writer of units)", err, selfservice.ErrInvalid)
+	wantErr(t, "Submit(a provision with no collection)", err, selfservice.ErrInvalid)
 
 	if after := count(t, h); after != before {
 		t.Errorf("rows after the refused submits = %+v, want %+v", after, before)

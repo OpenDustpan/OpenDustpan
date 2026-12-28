@@ -41,6 +41,11 @@ func (s *readAuthorityStore) SubjectsOf(_ context.Context, subject string) ([]ac
 	return []access.Subject{s.grant.Subject}, nil
 }
 
+// EnabledSubjectsOf serves the checks that read the callers again.
+func (s *readAuthorityStore) EnabledSubjectsOf(ctx context.Context, subject string) ([]access.Subject, error) {
+	return s.SubjectsOf(ctx, subject)
+}
+
 func (s *readAuthorityStore) GrantsOn(
 	_ context.Context,
 	subjects []access.Subject,
@@ -187,7 +192,7 @@ func (tc currentReadCase) run(t *testing.T, layer string) {
 
 func (tc currentReadCase) checkRefusal(ctx context.Context, t *testing.T, f *followsRead) {
 	t.Helper()
-	dec, err := f.checker.CheckRead(ctx, &f.request)
+	dec, err := f.checker.CheckRead(f.claimContext(ctx, t), &f.request)
 	wantHiddenGrant(t, err)
 	if err.Error() != "read of the outputs of opentofu:acme/prod by a job of pulumi:acme/project/test denied by the grant check" {
 		t.Fatalf("unexpected refusal: %v", err)

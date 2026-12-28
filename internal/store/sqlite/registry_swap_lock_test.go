@@ -1,12 +1,14 @@
 package sqlite_test
 
 import (
+	"context"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/registry/registrytest"
 )
 
@@ -24,6 +26,42 @@ func TestRegistryWaitsForRestoreSwap(t *testing.T) {
 		done := make(chan error, 1)
 
 		go runDuringSwap(done, call)
+
+		waited, early := waitForSwapLock(done)
+
+		unlock()
+
+		if !waited {
+			t.Errorf("%s ran during the swap: %v", name, early)
+
+			continue
+		}
+
+		if err := <-done; err != nil {
+			t.Errorf("%s after the swap: %v", name, err)
+		}
+	}
+}
+
+// TestCallersWaitForRestoreSwap is TestRegistryWaitsForRestoreSwap for the reads
+// of the subjects of a caller.
+func TestCallersWaitForRestoreSwap(t *testing.T) {
+	t.Parallel()
+
+	s := open(t)
+
+	for name, read := range map[string]func(context.Context, string) ([]access.Subject, error){
+		"SubjectsOf":        s.SubjectsOf,
+		"EnabledSubjectsOf": s.EnabledSubjectsOf,
+	} {
+		unlock := sqlite.HoldSwapLock(s)
+		done := make(chan error, 1)
+
+		go runDuringSwap(done, func() error {
+			_, err := read(t.Context(), "alice")
+
+			return err
+		})
 
 		waited, early := waitForSwapLock(done)
 

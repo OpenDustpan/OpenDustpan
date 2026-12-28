@@ -39,6 +39,7 @@ import (
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/pgtest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
+	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -839,7 +840,8 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 		dustpan.WithJobStore(store.Jobs()),
 		dustpan.WithJobTokenStore(store.JobTokens()),
 		dustpan.WithJobClaimer(func(g job.GateGuard) job.Claimer {
-			return job.NewClaimer(store.Jobs(), store.DurableOperationsPort(), store, g, job.WithClaimerLogger(logger))
+			return job.NewClaimer(store.Jobs(), store.DurableOperationsPort(), store, g,
+				job.WithClaimerLogger(logger), revisionCheck(store))
 		}),
 		dustpan.WithTriggerStore(store.Triggers(), store.TriggerLimits()),
 		dustpan.WithSavedViewStore(store.SavedViews()),
@@ -850,6 +852,7 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 		dustpan.WithUnitSettingsStore(store.UnitSettings()),
 		dustpan.WithProfileStore(store.Profiles()),
 		dustpan.WithProfileSessions(store.ProfileSessions()),
+		dustpan.WithProfileAttachments(store.ProfileAttachments()),
 		dustpan.WithIssuerStore(store.Issuer()),
 		dustpan.WithIdempotencyStore(store.Idempotency(wrapper)),
 		dustpan.WithSelfServiceBlueprints(store.SelfServiceBlueprints()),
@@ -862,4 +865,16 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 		),
 		dustpan.WithRegistry(store.Registry(), store.RegistryKeys()),
 	}
+}
+
+// revisionCheck gives the claimer the check of the profile revision of a job, as the
+// built-in store gives it.
+func revisionCheck(store *postgres.Store) job.ClaimerOption {
+	execution, err := unitsettingssvc.NewExecution(store.UnitSettings(), store.Profiles())
+	if err != nil {
+		// Without the check the claimer refuses each job that fixed a revision.
+		return job.WithRevisionCheck(nil)
+	}
+
+	return job.WithRevisionCheck(execution)
 }

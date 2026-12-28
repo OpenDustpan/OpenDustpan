@@ -44,6 +44,8 @@ func TestLateItemKeyCommits(t *testing.T) {
 		return storetest.LateKeyRig{
 			Store: s, Jobs: jobRunner{s: s},
 			SetAttemptDeadline: func(d time.Duration) { sqlite.SetItemKeyAttemptDeadline(s, d) },
+			SetNow:             func(now func() time.Time) { sqlite.SetNowForTest(s, now) },
+			UpdateClockReads:   3,
 		}
 	})
 }

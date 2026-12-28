@@ -82,7 +82,7 @@ func minimalConfig(t *testing.T, c consolesignin.Condition) *apiserver.Config {
 		Version: "test", Schema: nil, Journal: nil, Principals: nil, Access: nil, Tokens: nil,
 		Audit: newTestAudit(), OnAuditFailure: nil, DeletedUnits: nil, AuditChain: nil, AuditSinks: nil,
 		Gates: nil, UnitLocks: nil, SessionPolicy: nil, SessionKeys: nil, SignIn: nil, ConsoleSignIn: c,
-		CheckpointEpochs: nil, DenialLimiter: nil, Instances: nil, StoreChecks: nil, LockRecorder: nil,
+		CheckpointEpochs: nil, DenialLimiter: nil, Instances: nil, Agreement: nil, StoreChecks: nil, LockRecorder: nil,
 		NamespaceRecorder: nil,
 	}
 }

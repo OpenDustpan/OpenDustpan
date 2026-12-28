@@ -41,6 +41,8 @@ type openResolver struct {
 	// budget is the bytes that the computed values of the open can still
 	// take.
 	budget int
+	// paths is the budget for the paths that the trees of the open store.
+	paths pathBudget
 	// reads names each profile and revision that the open read, for the audit
 	// entry.
 	reads []profileRead
@@ -66,17 +68,19 @@ type mergeLeaf struct {
 	value    any
 	secret   bool
 	never    bool
+	// reach says which jobs can get the value. A leaf has no flag: a flag counts
+	// only in the document that holds it.
+	reach reach
+	// computed is true for the result of an expression, so a secret can decide if the
+	// value is null. A literal secret is there for each of its values.
+	computed bool
+	// optional says that a secret decides if the tree has the leaf: a computed value under
+	// its path removes it, and a computed null does not.
+	optional bool
 	final    bool
 	from     ID
 	fromRev  int
 	fromName Name
-}
-
-// profileTree is the merged values of one profile: its imports in list
-// order, then its own values, with each expression of its own tree computed.
-type profileTree struct {
-	leaves []mergeLeaf
-	byKey  map[string]int
 }
 
 // newOpenResolver checks the actor, the ref, the paths, the consumer and the
@@ -122,7 +126,7 @@ func (s *Service) newOpenResolver(a *Actor, in OpenInput) (*openResolver, error)
 		svc: s, actor: a, ns: in.Namespace, ref: in.Ref, consumer: consumer,
 		asked: nilIfEmpty(asked), duration: duration,
 		revisions: 0, visiting: nil, names: nil, cache: map[profileRevision]*profileTree{},
-		budget: MaxResultBytes, reads: nil,
+		budget: MaxResultBytes, paths: pathBudget{left: MaxOpenPaths, text: MaxOpenPathBytes}, reads: nil,
 	}, nil
 }
 
@@ -161,17 +165,17 @@ func parseAskedPaths(paths []string) (map[string][]string, error) {
 // authorize checks that the caller may open: a job token never opens, and
 // the caller needs profile:open on obj, the object of the root profile. A
 // refusal writes one denied entry of the kind access and no value.
-func (r *openResolver) authorize(ctx context.Context, obj identity.Object) error {
+func (r *openResolver) authorize(ctx context.Context, obj identity.Object, root *Profile) error {
 	if r.actor.Principal.Credential == identity.CredentialJobToken {
 		err := fmt.Errorf("authorize %s: %w", identity.ActionProfileOpen, identity.ErrDenied)
-		r.recordDenied(ctx, audit.OutcomeDenied)
+		r.recordDenied(ctx, root)
 
 		return err
 	}
 
 	if err := r.svc.requireOn(ctx, r.actor, obj, identity.ActionProfileOpen); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
-			r.recordDenied(ctx, audit.OutcomeDenied)
+			r.recordDenied(ctx, root)
 		}
 
 		return err
@@ -188,15 +192,13 @@ func (r *openResolver) recheck(ctx context.Context, id ID) error {
 	return r.svc.requireProfile(ctx, r.actor, r.ns, id, identity.ActionProfileOpen)
 }
 
-// recordDenied writes the denied entry of a refused open. A profile that is
-// not found writes no entry: the refusal only.
-func (r *openResolver) recordDenied(ctx context.Context, outcome audit.Outcome) {
-	p, err := r.svc.store.Get(ctx, r.ns, r.ref)
-	if err != nil {
-		return
+// recordDenied writes the denied entry of a refused open of root. A nil root is a
+// profile that is not found: it has no entry. The caller gives the profile that it
+// read, so that no second read can stop the write of the entry.
+func (r *openResolver) recordDenied(ctx context.Context, root *Profile) {
+	if root != nil {
+		r.svc.recordAccessRefused(ctx, r.actor, r.ns, *root, audit.OutcomeDenied)
 	}
-
-	r.svc.recordAccessRefused(ctx, r.actor, r.ns, p, outcome)
 }
 
 // openAccessFixedChanges is the number of fixed changes of an access entry:
@@ -256,14 +258,35 @@ func (s *Service) accessRefusedEntry(
 	return e
 }
 
-// appendRefused writes the entry of a denied or refused open. A failed write
-// is not the answer: the denial or the refusal is. The failure goes to the log
-// as a warning with no value and no error text, so that the missing entry is
-// not silent.
-func (s *Service) appendRefused(ctx context.Context, fence namespace.Fence, e audit.Entry) {
-	if _, err := s.audit.Append(ctx, fence, e); err != nil {
-		s.logger.WarnContext(ctx, "profile open: the audit entry of a refusal was not written",
-			slog.String("action", string(identity.ActionProfileOpen)), slog.String("outcome", string(e.Outcome)))
+// refusalEntryTime is the longest time for the write of the entry of a refusal.
+const refusalEntryTime = 5 * time.Second
+
+// recordRefusal writes the entry e of a refused request. The refusal stays the
+// answer of the request when the write fails: no fault goes into the answer, and
+// the server logs and counts the lost entry. The end of the request does not stop
+// the write, so a caller cannot hide a refusal with a closed connection.
+func (s *Service) recordRefusal(ctx context.Context, e audit.Entry) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalEntryTime)
+	defer cancel()
+
+	fence, err := s.fence(ctx, e.Namespace)
+	if err == nil {
+		_, err = s.audit.Append(ctx, fence, e)
+	}
+
+	if err != nil {
+		s.lostRefusal(ctx, identity.Action(e.Action), e.Outcome)
+	}
+}
+
+// lostRefusal logs and counts the entry of a refusal that was not written. The
+// warning holds no value and no error text, because they can hold data of the store.
+func (s *Service) lostRefusal(ctx context.Context, action identity.Action, outcome audit.Outcome) {
+	s.logger.WarnContext(ctx, "profile: the audit entry of a refusal was not written",
+		slog.String("action", string(action)), slog.String("outcome", string(outcome)))
+
+	if s.onLostRefusal != nil {
+		s.onLostRefusal()
 	}
 }
 
@@ -272,14 +295,35 @@ func (s *Service) appendRefused(ctx context.Context, fence namespace.Fence, e au
 func (s *Service) recordAccessRefused(
 	ctx context.Context, a *Actor, ns namespace.Name, root Profile, outcome audit.Outcome,
 ) {
-	fence, err := s.fence(ctx, ns)
-	if err != nil {
-		return
+	s.recordRefusal(ctx, s.accessRefusedEntry(a, ns, root, outcome, ""))
+}
+
+// errOpenTime is the cause of the context of an open that took too long.
+var errOpenTime = errors.New("the open took too long")
+
+// resolveInTime resolves the root profile within MaxOpenTime, and returns
+// ErrLimit after it. The size of a document does not limit the work of an open:
+// many small expressions can each read all of the values.
+func (r *openResolver) resolveInTime(ctx context.Context, root Profile) (*profileTree, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, MaxOpenTime, errOpenTime)
+	defer cancel()
+
+	tree, err := r.resolveRoot(ctx, root)
+	if err == nil {
+		// The last step can pass the time without a check of its own.
+		err = ctx.Err()
 	}
 
-	e := s.accessRefusedEntry(a, ns, root, outcome, "")
+	// A denial stays a denial: its audit entry has another outcome.
+	if err != nil && !errors.Is(err, identity.ErrDenied) && errors.Is(context.Cause(ctx), errOpenTime) {
+		return nil, fmt.Errorf("%w: open of %s takes more than %s", ErrLimit, root.Name, MaxOpenTime)
+	}
 
-	s.appendRefused(ctx, fence, e)
+	if err != nil {
+		return nil, fmt.Errorf("open of %s: %w", root.Name, err)
+	}
+
+	return tree, nil
 }
 
 // resolveRoot resolves the root profile and its imports.
@@ -386,27 +430,9 @@ func (r *openResolver) resolveDoc(
 		r.names = r.names[:len(r.names)-1]
 	}()
 
-	merged := newProfileTree()
-
-	imports, err := importsOf(doc)
+	merged, err := r.mergeImports(ctx, p, doc, depth)
 	if err != nil {
 		return nil, err
-	}
-
-	for _, item := range imports {
-		imp, getErr := r.svc.store.Get(ctx, r.ns, RefByName(item.name))
-		if getErr != nil {
-			return nil, fmt.Errorf("get import %s of %s: %w", item.name, p.Name, getErr)
-		}
-
-		tree, resolveErr := r.resolve(ctx, imp.ID, item.at, depth+1)
-		if resolveErr != nil {
-			return nil, resolveErr
-		}
-
-		if mergeErr := merged.merge(tree, p); mergeErr != nil {
-			return nil, mergeErr
-		}
 	}
 
 	own, templates, err := r.ownLeaves(ctx, p, rev, doc)
@@ -414,7 +440,7 @@ func (r *openResolver) resolveDoc(
 		return nil, err
 	}
 
-	if err := merged.merge(own, p); err != nil {
+	if err := merged.merge(ctx, own, p); err != nil {
 		return nil, err
 	}
 
@@ -424,6 +450,34 @@ func (r *openResolver) resolveDoc(
 
 	r.cache[profileRevision{id: p.ID, rev: rev}] = merged
 	r.reads = append(r.reads, profileRead{id: p.ID, name: p.Name, rev: rev})
+
+	return merged, nil
+}
+
+// mergeImports resolves the imports of doc and merges them in list order.
+func (r *openResolver) mergeImports(ctx context.Context, p Profile, doc *Document, depth int) (*profileTree, error) {
+	merged := newProfileTree(&r.paths)
+
+	imports, err := importsOf(doc)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, item := range imports {
+		imp, err := r.svc.store.Get(ctx, r.ns, RefByName(item.name))
+		if err != nil {
+			return nil, fmt.Errorf("get import %s of %s: %w", item.name, p.Name, err)
+		}
+
+		tree, err := r.resolve(ctx, imp.ID, item.at, depth+1)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := merged.merge(ctx, tree, p); err != nil {
+			return nil, err
+		}
+	}
 
 	return merged, nil
 }
@@ -541,17 +595,26 @@ func (r *openResolver) ownLeaves(
 		return nil, nil, err
 	}
 
-	own, templates := newProfileTree(), []templateLeaf{}
+	own, templates := newProfileTree(&r.paths), []templateLeaf{}
 
 	for _, l := range doc.leaves {
+		// Before the split, which copies the path.
+		if err := r.paths.takeText(l.entry.Path); err != nil {
+			return nil, nil, err
+		}
+
 		leaf := mergeLeaf{
 			segments: splitJoined(l.entry.Path), key: l.entry.Path, value: nil, secret: l.entry.Secret,
-			never: l.entry.NeverStore, final: l.entry.Final, from: p.ID, fromRev: rev, fromName: p.Name,
+			never: l.entry.NeverStore, reach: reachOf(l.entry.Access), computed: false, optional: false,
+			final: l.entry.Final, from: p.ID, fromRev: rev, fromName: p.Name,
 		}
 
 		if l.entry.Secret {
 			leaf.value = plain[l.entry.Path]
-			own.set(leaf)
+
+			if _, err := own.set(&leaf); err != nil {
+				return nil, nil, err
+			}
 
 			continue
 		}
@@ -564,7 +627,10 @@ func (r *openResolver) ownLeaves(
 		}
 
 		leaf.value = l.entry.Value
-		own.set(leaf)
+
+		if _, err := own.set(&leaf); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	return own, templates, nil

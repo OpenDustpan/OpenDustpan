@@ -2,6 +2,7 @@ package postgres //nolint:testpackage // The unexported write path of the settin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -253,6 +255,41 @@ func SetItemKeyAttemptDeadline(s *Store, d time.Duration) {
 	s.attemptDeadline = func(_ context.Context, start time.Time) time.Time {
 		return start.Add(d)
 	}
+}
+
+// RollBackItemKey inserts the prepared key and returns cause to abort the transaction.
+func (s *Store) RollBackItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence, cause error,
+) error {
+	return jobRunner{s: s}.Write(ctx, fence, func(tx jobstore.Tx) error {
+		if _, err := tx.ItemKeys(fence).CreateItemKey(ctx, p); err != nil {
+			return err
+		}
+		return cause
+	})
+}
+
+// SeedItemKey stores the record of p with no item, for the suites that need a
+// record. It runs in the write transaction of the job stores, as the record of a
+// new plan does, so the fence and the attempt deadline bound it. It returns the
+// stored record, also with secret.ErrShredded.
+func (s *Store) SeedItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence,
+) (secret.ItemKey, error) {
+	var stored secret.ItemKey
+
+	err := jobRunner{s: s}.Write(ctx, fence, func(tx jobstore.Tx) error {
+		var createErr error
+
+		stored, createErr = tx.ItemKeys(fence).CreateItemKey(ctx, p)
+
+		return createErr
+	})
+	if err != nil && !errors.Is(err, secret.ErrShredded) {
+		return secret.ItemKey{}, err
+	}
+
+	return stored, err
 }
 
 // SetNowForTest replaces the clock of the item key attempt code of s.

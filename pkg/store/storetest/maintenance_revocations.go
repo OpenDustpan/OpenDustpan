@@ -297,7 +297,7 @@ func revMustSession(t *testing.T, s RevocationStore, id, principalID string, n i
 
 	e := revEntry(session.FullRef(principalID, id), created)
 
-	if err := s.CreateSession(t.Context(), ss, revDigest(n), e); err != nil {
+	if _, err := s.CreateSession(t.Context(), ss, revDigest(n), e); err != nil {
 		t.Fatalf("create session %q: %v", id, err)
 	}
 }
@@ -403,14 +403,16 @@ func revMustProviderConfig(t *testing.T, s RevocationStore, id string) {
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version: 1, AutoCreate: true, Enabled: true,
 	}
 
 	e := revEntry("sign-in-provider:"+id, revAt(0))
 	e.Action = "server:manage-sign-in"
 
-	if err := s.CreateProviderConfig(t.Context(), p, e); err != nil {
+	if err := s.CreateProviderConfig(t.Context(), p, e, allowReach); err != nil {
 		t.Fatalf("create sign-in provider %q: %v", id, err)
 	}
 }
@@ -1151,12 +1153,14 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 					Generation: 1,
 				}
 
-				return s.CreateSession(
+				_, err := s.CreateSession(
 					t.Context(),
 					ss,
 					revDigest(100),
 					revEntry(session.FullRef(revPerson, "ses-new"), revAt(20)),
 				)
+
+				return err
 			},
 		},
 		{
@@ -1223,7 +1227,7 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 				e := revEntry("sign-in-provider:"+revProvider, revAt(20))
 				e.Action = "server:manage-sign-in"
 
-				return s.UpdateProviderConfig(t.Context(), p, e, nil)
+				return s.UpdateProviderConfig(t.Context(), p, e, nil, allowReach)
 			},
 		},
 		{

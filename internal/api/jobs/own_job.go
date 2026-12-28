@@ -44,10 +44,14 @@ func withoutPersons(in *jobResponse) jobResponse {
 		Trigger:        triggerWithoutPersons(in.Trigger),
 		BreakGlass:     breakGlassWithoutPersons(in.BreakGlass),
 		// The reason can name the person who rejected or canceled the job.
-		Reason:    "",
-		StartedBy: "",
-		Agent:     "",
-		AgentMode: "",
+		Execution:          nil,
+		Restored:           nil,
+		VerifiedBy:         "",
+		VerificationReason: "",
+		Reason:             "",
+		StartedBy:          "",
+		Agent:              "",
+		AgentMode:          "",
 		// A step needs nothing of a write-back: its files, its branch or the text about them.
 		WriteBack: nil,
 		Notice:    "",
@@ -77,6 +81,7 @@ func phasesWithoutPersons(in []phaseResponse) []phaseResponse {
 			g := &p.Gates[j]
 			phase.Gates = append(phase.Gates, gateResponse{
 				Type: g.Type, Name: g.Name, Filled: g.Filled, Approvals: g.Approvals, Groups: nil, Users: nil,
+				FreshAuthSeconds: g.FreshAuthSeconds, FreshAuthEnforced: g.FreshAuthEnforced,
 				UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
 			})
 		}

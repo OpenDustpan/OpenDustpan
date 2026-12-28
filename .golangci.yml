@@ -288,9 +288,11 @@ linters:
             - "**/pkg/jobtoken/**"
             - "**/internal/jobclaim/**"
             - "**/pkg/unitsettings/**"
+            - "**/internal/execution/**"
             - "**/pkg/preferences/**"
             - "**/pkg/setting/**"
             - "**/internal/stepup/**"
+            - "**/internal/samlreplay/**"
             - "**/pkg/registry/**"
             - "**/internal/registry/**"
             - "**/pkg/runner/**"
@@ -301,8 +303,10 @@ linters:
             - "**/pkg/forge/*.go"
             - "**/pkg/forgelink/**"
             - "**/internal/scopeaudit/**"
+            - "**/internal/itemkeycleanup/**"
             - "**/internal/calendar/**"
             - "**/internal/freeze/**"
+            - "**/internal/jobexpiry/**"
             - "**/pkg/breakglass/**"
             - "**/pkg/tempadmin/**"
             - "**/pkg/firstadmin/**"
@@ -320,6 +324,7 @@ linters:
             - "**/pkg/blob/*.go"
             - "**/pkg/logsink/*.go"
             - "**/internal/unitimport/*.go"
+            - "**/internal/remoterun/*.go"
             - "**/internal/uploadstage/**"
             - "**/internal/plansummary/**"
             - "**/internal/planread/**"
@@ -597,6 +602,11 @@ linters:
         - pattern: ^http\.Request\.(Header|Form|PostForm|MultipartForm|RequestURI|Trailer|FormValue|PostFormValue|FormFile|ParseForm|ParseMultipartForm|MultipartReader|UserAgent|Referer|Cookie|Cookies|CookiesNamed|BasicAuth)$
           pkg: ^net/http$
           msg: Read the query through apidesc.QueryOf and the headers through apidesc.Header, which allow only the declared names.
+        # The mux sends HEAD to the route of GET. A handler that chooses its
+        # action by the method of the request can so write for HEAD.
+        - pattern: ^http\.Request\.Method$
+          pkg: ^net/http$
+          msg: Give each method its own handler in the route table; never choose the action by the method of the request.
         # The client certificate of the TLS handshake is an identity. Only
         # the token exchange reads it, and it checks the chain against the
         # trust bundle of the namespace. The exclusion below allows the
@@ -656,6 +666,13 @@ linters:
         # already checked. Only the guarded wrappers of unavailable.go call them.
         - pattern: ^forward(Exec|Query|QueryRow|ConnExec|ConnQuery|ConnPrepare|StmtExec|StmtQuery|BatchExec|BatchQuery|BatchRow|Prepare|CopyFrom)$
           msg: A forwarder runs text that nobody checked; only the guarded wrappers of unavailable.go call it. Run SQL through a statement instead.
+        # A prepared item key names a blob that its sealer wrote. A key of this
+        # constructor can name a blob that does not exist, and a store would then
+        # commit a record whose content never opens. The exclusion below allows
+        # it in tests and in the packages of the conformance suites.
+        - pattern: ^secret\.NewPreparedItemKey$
+          pkg: ^opendustpan\.org/opendustpan/pkg/secret$
+          msg: Only a test makes a prepared item key by hand; call PrepareItemKey of a secret.ItemSealer, which writes the blob first.
       analyze-types: true
 
     funlen:
@@ -844,7 +861,7 @@ linters:
     rules:
       # Tests may use numeric literals and longer table-driven functions. The
       # conformance suites are tests that adapters import, so the same applies.
-      - path: (_test\.go$|^pkg/store/storetest/|^pkg/blob/blobtest/|^pkg/secret/secrettest/|^pkg/audit/audittest/|^pkg/principal/principaltest/|^pkg/accesstoken/accesstokentest/|^pkg/session/sessiontest/|^internal/sessionkeysvc/sessionkeytest/|^pkg/access/accesstest/|^pkg/durable/durabletest/|^internal/history/historytest/|^pkg/inventory/inventorytest/|^internal/dependency/dependencytest/|^pkg/stack/stackhistorytest/|^pkg/workspace/workspacehistorytest/|^internal/agent/agenttest/|^internal/graph/graphtest/|^pkg/objectcontext/objectcontexttest/|^internal/unmanaged/unmanagedtest/|^pkg/runner/runnertest/|^internal/calendar/calendartest/|^internal/freeze/freezetest/|^internal/breakglass/breakglasstest/|^internal/oncall/oncalltest/|^internal/cost/costtest/|^pkg/notify/notifytest/|^internal/chatops/chatopstest/|^internal/incident/incidenttest/|^internal/selfservice/selfservicetest/|^internal/policy/policytest/|^internal/quota/quotatest/|^pkg/gate/gatetest/|^internal/unitimport/unitimporttest/|^pkg/forge/forgetest/|^pkg/preferences/preferencestest/|^pkg/localuser/localusertest/|^pkg/mfa/mfatest/|^pkg/profile/profiletest/)
+      - path: (_test\.go$|^pkg/store/storetest/|^pkg/blob/blobtest/|^pkg/secret/secrettest/|^pkg/audit/audittest/|^pkg/principal/principaltest/|^pkg/accesstoken/accesstokentest/|^pkg/session/sessiontest/|^internal/sessionkeysvc/sessionkeytest/|^pkg/access/accesstest/|^pkg/durable/durabletest/|^internal/history/historytest/|^pkg/inventory/inventorytest/|^internal/dependency/dependencytest/|^pkg/stack/stackhistorytest/|^pkg/workspace/workspacehistorytest/|^internal/agent/agenttest/|^internal/graph/graphtest/|^pkg/objectcontext/objectcontexttest/|^internal/unmanaged/unmanagedtest/|^pkg/runner/runnertest/|^internal/calendar/calendartest/|^internal/freeze/freezetest/|^internal/jobexpiry/jobexpirytest/|^internal/breakglass/breakglasstest/|^internal/oncall/oncalltest/|^internal/cost/costtest/|^pkg/notify/notifytest/|^internal/chatops/chatopstest/|^internal/incident/incidenttest/|^internal/selfservice/selfservicetest/|^internal/policy/policytest/|^internal/quota/quotatest/|^pkg/gate/gatetest/|^internal/unitimport/unitimporttest/|^internal/remoterun/remoteruntest/|^pkg/forge/forgetest/|^pkg/preferences/preferencestest/|^pkg/localuser/localusertest/|^pkg/mfa/mfatest/|^pkg/profile/profiletest/)
         linters:
           - mnd
           - funlen
@@ -863,6 +880,20 @@ linters:
         linters:
           - forbidigo
         text: through apidesc
+      # The ban on the method of the request covers the adapters. A test serves
+      # no route. These packages use the method and choose no action with it: route
+      # says if it changes data, idempotent puts it in the reference of a record,
+      # refusal writes it to the audit log, the two files of the runner API put it
+      # in the signed part of a request, and the start-up reads of a job token
+      # refuse each method other than GET.
+      - path-except: ^internal/api/
+        linters:
+          - forbidigo
+        text: never choose the action by the method
+      - path: (_test\.go$|^internal/api/(route/route|idempotent/idempotent|refusal/refusal|runnerapi/enforce|runnerapi/session|pulumi/jobstartup)\.go$)
+        linters:
+          - forbidigo
+        text: never choose the action by the method
       - path: ^internal/api/trustrules/[^/]+\.go$
         linters:
           - forbidigo
@@ -881,6 +912,11 @@ linters:
         linters:
           - forbidigo
         text: ident\.IsHiddenRune
+      # A test and a conformance suite prepare keys that name no blob.
+      - path: (_test\.go$|[a-z]test/[^/]+\.go$)
+        linters:
+          - forbidigo
+        text: Only a test makes a prepared item key
       # The binary entry point is the only place allowed to exit.
       - path: ^cmd/
         linters:

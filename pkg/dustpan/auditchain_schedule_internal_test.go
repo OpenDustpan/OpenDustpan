@@ -344,18 +344,19 @@ func TestAuditChainReadErrorsAreCountedAndLimited(t *testing.T) {
 }
 
 // countingEntries counts the chain checks of the entries that it wraps, and
-// signals on first when the first check runs.
+// closes reached when check number want runs.
 type countingEntries struct {
 	audit.Store
 
-	checks *atomic.Int64
-	first  chan struct{}
-	once   *sync.Once
+	checks  *atomic.Int64
+	want    int64
+	reached chan struct{}
 }
 
 func (c countingEntries) Check(ctx context.Context, ns namespace.Name) (audit.CheckResult, error) {
-	c.checks.Add(1)
-	c.once.Do(func() { close(c.first) })
+	if c.checks.Add(1) == c.want {
+		close(c.reached)
+	}
 
 	return c.Store.Check(ctx, ns)
 }
@@ -368,41 +369,38 @@ func TestAuditChainChecksOnceAtStartWithADurableStore(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		setup   func(*Server)
-		name    string
-		durable bool
+		setup func(*Server)
+		name  string
+		// want is the number of checks to wait for.
+		want int64
+		// loops says that more checks can follow.
+		loops bool
 	}{
-		{name: "with a durable store", durable: true, setup: func(*Server) {}},
-		{name: "without a durable store", durable: false, setup: func(s *Server) { s.durable = nil }},
+		{name: "with a durable store", want: 1, loops: false, setup: func(*Server) {}},
+		{name: "without a durable store", want: 2, loops: true, setup: func(s *Server) { s.durable = nil }},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := countStartChecks(t, tt.setup)
-
-			if tt.durable && got != 1 {
-				t.Fatalf("chain checks with a durable store = %d, want 1", got)
-			}
-
-			if !tt.durable && got < 2 {
-				t.Fatalf("chain checks without a durable store = %d, want 2 or more", got)
+			if got := countStartChecks(t, tt.want, tt.setup); !tt.loops && got != tt.want {
+				t.Fatalf("chain checks = %d, want %d", got, tt.want)
 			}
 		})
 	}
 }
 
 // countStartChecks starts the chain checks of one server with a check
-// interval of 20 ms, after setup changed it, lets ten intervals pass after the first check, and
-// answers the count of chain checks.
-func countStartChecks(t *testing.T, setup func(*Server)) int64 {
+// interval of 20 ms, after setup changed it. It waits for want checks, however slow
+// the machine is, lets ten more intervals pass, and answers the count of chain checks.
+func countStartChecks(t *testing.T, want int64, setup func(*Server)) int64 {
 	t.Helper()
 
 	st := openScheduleChainStore(t)
 	chain := newInstanceChain(t, st)
-	runs, first := &atomic.Int64{}, make(chan struct{})
-	chain.entries = countingEntries{Store: chain.entries, checks: runs, first: first, once: &sync.Once{}}
+	runs, reached := &atomic.Int64{}, make(chan struct{})
+	chain.entries = countingEntries{Store: chain.entries, checks: runs, want: want, reached: reached}
 
 	srv := testServer(st.DurableOperations(), "a")
 	srv.chain, srv.auditChainEvery = chain, 20*time.Millisecond
@@ -413,9 +411,9 @@ func countStartChecks(t *testing.T, setup func(*Server)) int64 {
 	wait := srv.startChainChecks(ctx)
 
 	select {
-	case <-first:
+	case <-reached:
 	case <-time.After(scheduleTestDeadline):
-		t.Fatal("no chain check after the start")
+		t.Fatalf("chain checks after the start = %d, want %d", runs.Load(), want)
 	}
 
 	// A loop of this instance would check again within these intervals.

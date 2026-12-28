@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,8 +17,9 @@ import (
 )
 
 // PhaseVersion is the version of the durable kinds of the phases that the
-// service dispatches.
-const PhaseVersion = 1
+// service dispatches, and the version of the assignment of a runner. A field of
+// the assignment that an old launcher must not ignore raises it.
+const PhaseVersion = 2
 
 // MaxIdempotencyKey is the longest idempotency key of a start, in bytes.
 const MaxIdempotencyKey = 255
@@ -111,8 +113,18 @@ type EnforcedGate struct {
 	Scope string
 	// ID is the ID of the gate in its scope.
 	ID string
-	// Point is the decision point of the gate: change.propose or state.write.
+	// Point is the decision point of the gate, for example change.propose.
 	Point string
+}
+
+// gatesOfPlan returns the gates of enforced that a job meets that changes no resource:
+// a job that only plans, or a write-back. It never reaches change.planned or
+// change.apply. Each other gate stays, also one at a point that this code does not
+// know. A job that can change resources meets each gate.
+func gatesOfPlan(enforced []EnforcedGate) []EnforcedGate {
+	return slices.DeleteFunc(slices.Clone(enforced), func(g EnforcedGate) bool {
+		return g.Point == string(gate.PointChangePlanned) || g.Point == string(gate.PointChangeApply)
+	})
 }
 
 // GateError is the error of a start that an enforced gate covers. It wraps
@@ -140,16 +152,24 @@ func (*GateError) Unwrap() error { return ErrGateEnforced }
 
 // GateGuard tells which enforced gates cover a unit. A start meets the gates
 // of change.propose and state.write for the unit, and so does each claim of a
-// phase of the job (DurableClaimer). The gate service does not evaluate
-// change.propose yet, and the job token passes state.write with no
-// evaluation, so the start and the claim refuse when such a gate covers the
-// unit and never skip it.
+// phase of the job (DurableClaimer). A job that changes resources or state
+// meets the gates of change.planned and change.apply too. The server does not
+// evaluate these gates for a job yet, and the job token passes state.write
+// with no evaluation, so the start and the claim refuse when such a gate
+// covers the unit and never skip it.
 type GateGuard interface {
-	// Enforced returns the gates in enforce mode at change.propose or
-	// state.write on the scope chain of unit: the installation, the
-	// namespace, the collection of the unit and the unit. A gate in
-	// evaluate (audit) mode is not in the list. Any error refuses the start.
+	// Enforced returns the gates in enforce mode on the scope chain of unit:
+	// the installation, the namespace, the collection of the unit and the
+	// unit. A gate in evaluate (audit) mode and a gate at profile.save or
+	// profile.open are not in the list. Any error refuses the start.
 	Enforced(ctx context.Context, unit identity.Object) ([]EnforcedGate, error)
+	// MissingParts returns nil when the server has every part that a job needs to
+	// change resources. Otherwise it returns an error that wraps ErrNoSource,
+	// ErrNoResourceClaim or both, and names each part that is missing. The start
+	// and each claim ask it for a job that can change resources, and any error
+	// refuses them. No caller asks it for a job that only plans
+	// or for a write-back that only delivers to git.
+	MissingParts() error
 }
 
 // GroupReader tells whether a person belongs to the groups of an approval
@@ -251,6 +271,12 @@ type ServiceConfig struct {
 	Owners UnitOwnerReader
 	// GroupNames is required when a unit owner names a group.
 	GroupNames GroupNames
+	// Reviews reads the review request of a job that waits for it (Job.WaitsForReview)
+	// before a cancel, and returns the change that it makes: ReviewMerged or
+	// ReviewRejected. It returns false for an open one. Each error means that the
+	// state is not known. Nil reads none, so a cancel does not see a merge
+	// that no event reported.
+	Reviews func(ctx context.Context, j *Job) (Change, bool, error)
 	// MaxPlanAge is the oldest plan that Approve accepts. Zero takes
 	// DefaultMaxPlanAge. The state version of the plan is checked against the
 	// plan itself at approval: a state change after the plan is caught by the
@@ -266,6 +292,9 @@ type ServiceConfig struct {
 	// closed), so a missing field fails closed. The server builds it from the
 	// same policy that it gives to the HTTP handler and to the job store.
 	FreshGuard freshstep.Guard
+	// Execution gives the execution settings of each start on a runner. Nil
+	// means that each job has the default steps of its tool.
+	Execution executionResolver
 	// DispatchQueued dispatches a job at the approval that opens its last gate.
 	// The server gives it Reconciler.DispatchQueued with a context of its own, never
 	// the one of the request. Nil leaves the job to the
@@ -317,7 +346,9 @@ type service struct {
 	groupNames     GroupNames
 	maxPlanAge     time.Duration
 	artifacts      ArtifactStore
+	reviews        func(ctx context.Context, j *Job) (Change, bool, error)
 	fresh          freshstep.Guard
+	execution      executionResolver
 	dispatchQueued func(id ID) error
 }
 
@@ -371,6 +402,8 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		maxPlanAge:     DefaultMaxPlanAge,
 		artifacts:      cfg.Artifacts,
 		fresh:          cfg.FreshGuard,
+		reviews:        cfg.Reviews,
+		execution:      cfg.Execution,
 		dispatchQueued: cfg.DispatchQueued,
 	}
 
@@ -604,17 +637,28 @@ func (s *service) startPlan(
 		return Job{}, false, s.checkRefusal(ctx, f, err)
 	}
 
+	return s.startPlanned(ctx, origin, plannedStart{actor: a, source: source, req: req, spec: &spec})
+}
+
+// startPlanned checks the gates and the execution settings of the planned job of start, and
+// stores the job. The caller passed the actions of the spec.
+func (s *service) startPlanned(ctx context.Context, origin startOrigin, start plannedStart) (Job, bool, error) {
 	// Fail closed on the gates that this version cannot evaluate. The caller
 	// holds the start actions, so the answer names the gate. From here on a
 	// refusal names the start action of the planned job.
-	err = s.checkGates(ctx, unit)
-	if err != nil {
-		return Job{}, false, startRefusal(&spec, err)
+	if err := s.checkGates(ctx, start.spec.Unit, start.spec); err != nil {
+		return Job{}, false, startRefusal(start.spec, err)
 	}
 
-	j, created, err := s.create(ctx, a, origin, req, spec)
+	// The settings come after the actions and the gates, so a caller without the
+	// start action learns nothing about the source of the unit.
+	if err := s.resolveExecution(ctx, start.spec); err != nil {
+		return s.refuseExecution(ctx, origin.follows, start, err)
+	}
+
+	j, created, err := s.create(ctx, start.actor, origin, start.req, *start.spec)
 	if err != nil {
-		return Job{}, false, startRefusal(&spec, err)
+		return Job{}, false, startRefusal(start.spec, err)
 	}
 
 	return j, created, nil

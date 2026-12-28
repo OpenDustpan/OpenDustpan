@@ -89,9 +89,10 @@ trigger stays enabled preserves the stored time.
 
 ## If the namespace has no jobs pool
 
-A save requires a runner pool with purpose `jobs` in the same namespace.
-This includes a `PUT` to re-enable a trigger. Without the pool, the server
-returns HTTP 409 with `runner.pool-required` and saves no change.
+A save of a trigger that is on requires a runner pool with purpose `jobs` in
+the same namespace. This includes a `PUT` to re-enable a trigger. A `PUT` with
+`"enabled": false` needs no pool. For the other saves, the server returns HTTP
+409 with `runner.pool-required` without the pool, and saves no change.
 Check `errorArgs` for `purpose` set to `jobs` and `feature` set to
 `schedule-triggers`.
 

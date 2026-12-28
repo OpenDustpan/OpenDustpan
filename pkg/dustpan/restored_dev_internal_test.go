@@ -273,7 +273,7 @@ func withNewSession(t *testing.T, st session.Store, person restoredDev) restored
 	}
 
 	entry := storetest.ServerChange(now, session.FullRef(row.PrincipalID, row.ID))
-	if err := st.CreateSession(t.Context(), row, session.DigestOf(secret), entry); err != nil {
+	if _, err := st.CreateSession(t.Context(), row, session.DigestOf(secret), entry); err != nil {
 		t.Fatalf("write a session of %s: %v", person.subject, err)
 	}
 

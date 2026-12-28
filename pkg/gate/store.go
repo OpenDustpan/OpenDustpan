@@ -131,6 +131,29 @@ type Objects[T Object] interface {
 	Delete(ctx context.Context, ref ObjectRef, fence namespace.Fence, e audit.Entry) error
 }
 
+// CheckedWrite says what a caller read before a PutChecked.
+type CheckedWrite struct {
+	// Prev is the version that the write replaces, as for Put.
+	Prev int64
+	// Others holds the scope, the ID and the version of each other object of
+	// the installation and of the scope of the write.
+	Others []ObjectRef
+}
+
+// CheckedObjects is the persistence port of a kind whose write depends on the
+// other objects of the kind. The access limits have it.
+type CheckedObjects[T Object] interface {
+	Objects[T]
+
+	// PutChecked is Put for a caller that decided about obj next to other
+	// objects. It returns ErrConflict, and stores nothing, when the store
+	// holds another set than read.Others now. It compares in the transaction
+	// of the write, and it orders the writes of the installation and of one
+	// namespace. So of two writes that did not see each other, one fails. A
+	// caller outside a test saves an access limit only with PutChecked.
+	PutChecked(ctx context.Context, obj T, read CheckedWrite, fence namespace.Fence, e audit.Entry) (int64, error)
+}
+
 // Settings is the persistence port of the settings that a scope holds
 // once: the approval default and the signature carry-over. The fence and
 // the audit entry follow the rules of Objects.
@@ -251,6 +274,21 @@ type Records interface {
 	) ([]RecordID, error)
 }
 
+// ConfigReader reads the configuration of more than one scope for a check.
+type ConfigReader interface {
+	// HasAccessLimits reports whether any scope of the installation holds an
+	// access limit. The check of a call asks it first, so a server with no
+	// limit reads no unit and no configuration for a call.
+	HasAccessLimits(ctx context.Context) (bool, error)
+	// Snapshot returns each kind of object and each setting of each scope
+	// of scopes, in one read transaction, for the evaluation of one unit.
+	// The caller gives the chain of the unit and the scopes that a change
+	// adds: a blueprint version or a profile, whose objects come from the
+	// store of that object and are empty here. It returns ErrInvalid for a
+	// zero scope.
+	Snapshot(ctx context.Context, scopes []Scope) (Config, error)
+}
+
 // ReplaceObjects persists one kind of object whose replace depends on the whole
 // stored object, and not only on its version.
 type ReplaceObjects[T Object] interface {
@@ -269,17 +307,11 @@ type ReplaceObjects[T Object] interface {
 // in one transaction.
 type Store interface {
 	Gates() Objects[Gate]
-	AccessLimits() Objects[AccessLimit]
+	AccessLimits() CheckedObjects[AccessLimit]
 	ApprovalRules() Objects[ApprovalRule]
 	OwnershipRules() ReplaceObjects[OwnershipRule]
 	PathSets() Objects[PathSet]
 	Settings() Settings
 	Records() Records
-	// Snapshot returns each kind of object and each setting of each scope
-	// of scopes, in one read transaction, for the evaluation of one unit.
-	// The caller gives the chain of the unit and the scopes that a change
-	// adds: a blueprint version or a profile, whose objects come from the
-	// store of that object and are empty here. It returns ErrInvalid for a
-	// zero scope.
-	Snapshot(ctx context.Context, scopes []Scope) (Config, error)
+	ConfigReader
 }

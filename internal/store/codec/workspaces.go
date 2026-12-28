@@ -72,6 +72,7 @@ type StateVersionRow struct {
 	FinalizedAtMs     int64
 	UploadExpiresAtMs int64
 	OriginJob         string
+	OriginAttempt     string
 	// ReceivedMD5 is the MD5 of the bytes of the finalized upload. An empty
 	// value is a zero receipt: no upload finalized the version.
 	ReceivedMD5  []byte
@@ -211,6 +212,7 @@ func toStateVersionRow(sv workspace.StateVersion) StateVersionRow {
 		FinalizedAtMs:     OptionalMillis(sv.FinalizedAt),
 		UploadExpiresAtMs: Millis(sv.UploadExpiresAt),
 		OriginJob:         sv.Origin.Job,
+		OriginAttempt:     sv.Attempt().Reveal(),
 		ReceivedMD5:       received,
 		ReceivedSize:      sv.Received.Size,
 	}
@@ -374,7 +376,7 @@ func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 		return workspace.StateVersion{}, err
 	}
 
-	return workspace.StateVersion{
+	sv := workspace.StateVersion{
 		CreatedAt:       FromMillis(row.CreatedAtMs),
 		FinalizedAt:     finalizedAt,
 		UploadExpiresAt: FromMillis(row.UploadExpiresAtMs),
@@ -397,7 +399,9 @@ func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 		SensitiveMarks: marks, ClientEncrypted: clientEncryptedBit(row.ClientEncrypted),
 		Origin:   identity.StateOrigin{Job: row.OriginJob, Commit: ""},
 		Received: received,
-	}, nil
+	}
+
+	return sv.WithAttempt(identity.StoredJobAttempt(row.OriginAttempt)), nil
 }
 
 // decodeUploadReceipt reads the upload receipt of a row. An empty MD5 with a

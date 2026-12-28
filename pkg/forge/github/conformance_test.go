@@ -334,6 +334,10 @@ func (x *hostFixture) Event(_ context.Context, kind forge.EventKind, secret []by
 	return x.deliver(x.eventOf(kind), secret), nil
 }
 
+func (x *hostFixture) EndedReviewEvent(_ context.Context, merged bool, secret []byte) (forge.EventRequest, error) {
+	return x.deliver(x.reviewEvent(githubfake.ReviewClosed, merged), secret), nil
+}
+
 func (x *hostFixture) RawEvent(
 	_ context.Context, kind forge.EventKind, body, secret []byte,
 ) (forge.EventRequest, error) {
@@ -439,24 +443,29 @@ func (x *hostFixture) eventOf(kind forge.EventKind) githubfake.Event {
 	case forge.EventPing:
 		return x.host.Ping(githubfake.Hook{ID: hookID, Secret: nil}, eventSender())
 	case forge.EventReview:
-		return x.host.PullRequestEvent(githubfake.ReviewOpened, x.repo, githubfake.PullRequest{
-			Number: 1,
-			Head: githubfake.Commit{
-				ID:        strings.Repeat("a", 40),
-				Parent:    "",
-				Message:   "",
-				Author:    "",
-				Committer: "",
-				Verified:  false,
-				Time:      time.Time{},
-			},
-			HeadBranch: "feature",
-			BaseBranch: "main",
-			Merged:     false,
-		}, eventSender())
+		return x.reviewEvent(githubfake.ReviewOpened, false)
 	}
 
 	return githubfake.RawEvent(string(kind), []byte("{}"))
+}
+
+// reviewEvent returns the event of the pull request 1 for action.
+func (x *hostFixture) reviewEvent(action githubfake.ReviewAction, merged bool) githubfake.Event {
+	return x.host.PullRequestEvent(action, x.repo, githubfake.PullRequest{
+		Number: 1,
+		Head: githubfake.Commit{
+			ID:        strings.Repeat("a", 40),
+			Parent:    "",
+			Message:   "",
+			Author:    "",
+			Committer: "",
+			Verified:  false,
+			Time:      time.Time{},
+		},
+		HeadBranch: "feature",
+		BaseBranch: "main",
+		Merged:     merged,
+	}, eventSender())
 }
 
 // remember keeps the secret of a delivery, so that Redeliver signs it again.

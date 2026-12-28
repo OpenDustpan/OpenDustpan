@@ -27,10 +27,9 @@ func (f countingTx) SettingValue(ctx context.Context, key string) (string, bool,
 }
 
 // TestApplyReadsTheSettingOnlyForAnApproval proves that a write reads the
-// setting freshAuthEnabled only when its change approves a destroy, and reads
-// it at most once. Only the approval of a destroy checks the fresh step, so a
-// cancel, a reject and the approval of another operation must not pay the
-// read. The test fails when the read becomes unconditional again.
+// setting freshAuthEnabled at most once, and only when its change approves a
+// destroy, fills a window or passes a gate. A cancel, a reject and the approval
+// of a phase with no gate must not pay the read. The test fails when the read becomes unconditional again.
 func TestApplyReadsTheSettingOnlyForAnApproval(t *testing.T) {
 	t.Parallel()
 
@@ -65,7 +64,7 @@ func TestApplyReadsTheSettingOnlyForAnApproval(t *testing.T) {
 			wantReads: 0,
 		},
 		{
-			name:      "an approval of an apply needs no fresh step, so it reads no setting",
+			name:      "an approval of an apply with no gate needs no fresh step, so it reads no setting",
 			operation: job.OperationApply,
 			event:     job.EventApproved,
 			approval:  approval(job.VerdictApprove),

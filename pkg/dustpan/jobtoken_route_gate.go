@@ -189,7 +189,7 @@ type jobRouteGate struct {
 
 // gatedRoutes builds the handlers of the server with the gate of the routes of a job
 // token.
-func gatedRoutes(a adapters, cfg *settings, svc services, observed *metrics.ServerMetrics) (routeHandlers, error) {
+func gatedRoutes(a *adapters, cfg *settings, svc *services, observed *metrics.ServerMetrics) (routeHandlers, error) {
 	gate, err := newJobRouteGate(
 		cfg, a.routeSources(), svc.namespaces, func() { observed.IncAuditAppendFailure() },
 	)
@@ -199,7 +199,7 @@ func gatedRoutes(a adapters, cfg *settings, svc services, observed *metrics.Serv
 
 	a.jobRoutes = gate
 
-	return routes(a, cfg, observed)
+	return routes(*a, cfg, observed)
 }
 
 // closedJobRouteGate returns the gate of a server under construction. It closes every
