@@ -127,6 +127,7 @@ var EmptiedTables = []string{
 	TableSessionKeys,
 	TableSourceSnapshotJobs,
 	TableSourceSnapshots,
+	// A wait refers to a refused claim and its holder. Neither survives a restore.
 	TableWorkspaceClaimWaits,
 	TableWorkspaceClaims,
 }

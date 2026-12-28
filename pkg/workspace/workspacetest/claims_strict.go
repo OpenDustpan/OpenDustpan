@@ -60,6 +60,7 @@ func strictCases() []struct {
 		run  func(t *testing.T, w *claimWorld)
 	}{
 		{"TestStrictWaitStore", strictWaitStore},
+		{"TestStrictWaitStoreNoBackfill", strictWaitNoBackfill},
 		{"TestStrictWaitConcurrentReplay", strictWaitConcurrentReplay},
 		{"strict claim: refused behind an accepted claim", strictBehindAccepted},
 		{"strict claim: every other claim is refused behind it", strictHolder},
@@ -736,6 +737,30 @@ func checkConcurrentWaits(t *testing.T, w *claimWorld, ids map[string]string) {
 			t.Fatalf("wrong job or sequence at position %d", i+1)
 		}
 		delete(ids, row.JobID)
+	}
+}
+
+// A refusal from before the queue existed cannot take a position now,
+// even when its holder is still live and all fields match.
+func strictWaitNoBackfill(t *testing.T, w *claimWorld) {
+	t.Helper()
+	head := seedWaits(t, w)
+	c := w.refuse(t, claimJob2, "aws_instance.b").Refused
+	c.ID, c.JobID, c.PlanID = "clm-older", "job-older", claimplantest.ManagedID("job-older")
+	row := head
+	row.Seq, row.ClaimID, row.JobID, row.PlanID = 3, c.ID, c.JobID, c.PlanID
+	ctx := t.Context()
+	err := w.backend.WithClaims(ctx, w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+		return tx.Insert(ctx, c, claimEntry(w.acme))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = w.backend.WithClaims(ctx, w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+		return tx.InsertWait(ctx, row)
+	})
+	if !errors.Is(err, workspace.ErrInvalidWait) {
+		t.Fatalf("backfill: %v, want invalid-wait", err)
 	}
 }
 

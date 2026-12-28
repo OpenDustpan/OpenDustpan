@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,34 +273,70 @@ func checkRestoredConflict(t *testing.T, jobID string, change func(*workspace.Cl
 	}
 }
 
-type failedWaitStore struct{ workspace.ClaimStore }
+type failedWaitStore struct {
+	workspace.ClaimStore
+
+	failRead *atomic.Bool
+}
 
 func (s failedWaitStore) WithClaims(
 	ctx context.Context, ws workspace.ID, fence namespace.Fence, fn func(workspace.ClaimTx) error,
 ) error {
 	return s.ClaimStore.WithClaims(ctx, ws, fence, func(tx workspace.ClaimTx) error {
-		return fn(failedWaitTx{tx})
+		return fn(failedWaitTx{tx, s.failRead.Load()})
 	})
 }
 
-type failedWaitTx struct{ workspace.ClaimTx }
+type failedWaitTx struct {
+	workspace.ClaimTx
 
-func (failedWaitTx) InsertWait(context.Context, workspace.ClaimWait) error {
+	failRead bool
+}
+
+func (tx failedWaitTx) Waits(ctx context.Context) ([]workspace.ClaimWait, error) {
+	if tx.failRead {
+		return nil, fmt.Errorf("namespace-canary holder-canary: %w", workspace.ErrInvalidWait)
+	}
+	return tx.ClaimTx.Waits(ctx)
+}
+
+func (tx failedWaitTx) InsertWait(ctx context.Context, row workspace.ClaimWait) error {
+	if tx.failRead {
+		return tx.ClaimTx.InsertWait(ctx, row)
+	}
 	return fmt.Errorf("job-canary owner-canary plan-canary: %w", workspace.ErrInvalidWait)
 }
 
 func TestStrictWaitRegisterRollback(t *testing.T) {
 	t.Parallel()
+	for name, tc := range map[string]struct{ read, holder bool }{
+		"read with strict holder":      {true, true},
+		"read with strict applicant":   {true, false},
+		"insert with strict holder":    {false, true},
+		"insert with strict applicant": {false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkWaitRollback(t, tc.read, tc.holder)
+		})
+	}
+}
+
+func checkWaitRollback(t *testing.T, read, holder bool) {
+	t.Helper()
+	var failRead atomic.Bool
 	log := newTestAudit()
 	w := newClaimWorldStore(
 		t,
 		allowAllAuthorizer{},
 		func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b },
 		func(cfg *runnerapi.Config) { cfg.Audit = log },
-		func(s workspace.ClaimStore) workspace.ClaimStore { return failedWaitStore{s} },
+		func(s workspace.ClaimStore) workspace.ClaimStore { return failedWaitStore{s, &failRead} },
 	)
-	w.plans.data["job-1"] = true
+	w.plans.data["job-1"] = holder
+	w.plans.data["job-2"] = !holder
 	w.registerClaim(t, "job-1", "aws_instance.a")
+	failRead.Store(read)
 	before := w.jobOf(t, "job-2")
 	status, raw := w.call(
 		t,
@@ -328,7 +365,7 @@ func checkWaitDenial(t *testing.T, w *claimWorld, log *testAudit) {
 	checkClaimDenial(t, w, log, "invalid-wait")
 	entries := deniedEntries(t, log, string(identity.ActionUnitClaimRegister))
 	if len(entries) != 1 || entries[0].Reason != "invalid-wait on POST "+runnerapi.PathWorkspaceClaims ||
-		entries[0].Namespace != w.unit.Namespace() ||
+		entries[0].Namespace != w.unit.Namespace() || entries[0].Subject != "ada" ||
 		strings.Contains(fmt.Sprint(entries), "canary") {
 		t.Fatal("wrong invalid-wait denial")
 	}

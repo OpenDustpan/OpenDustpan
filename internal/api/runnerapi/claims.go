@@ -332,16 +332,17 @@ const (
 	reasonNoApply  = "the job has no apply phase"
 	reasonClaimJob = "the job of the token cannot register the claim"
 	// reasonOtherJob is also for an access token, because it has no job.
-	reasonOtherJob  = "the caller is not the job of the claim"
-	reasonOtherUnit = "the job token is for another workspace"
-	reasonJobRenew  = "a job token renews no claim"
+	reasonOtherJob    = "the caller is not the job of the claim"
+	reasonOtherUnit   = "the job token is for another workspace"
+	reasonJobRenew    = "a job token renews no claim"
+	reasonInvalidWait = "invalid-wait"
 )
 
-// recordJobDenial writes the denied entry when err refuses the claim because of the
-// job of the caller. An error that is no denial writes nothing.
+// recordJobDenial records a refusal caused by the caller's job or an invalid
+// registration wait. It takes the scope from the caller and target, never the wait.
 func (h *Handler) recordJobDenial(r *http.Request, caller *claimCaller, target *claimTarget, err error) {
 	if errors.Is(err, workspace.ErrInvalidWait) {
-		h.recordClaimDenial(r, caller, identity.ActionUnitClaimRegister, target, "invalid-wait")
+		h.recordClaimDenial(r, caller, identity.ActionUnitClaimRegister, target, reasonInvalidWait)
 		return
 	}
 	if !errors.Is(err, identity.ErrDenied) {
