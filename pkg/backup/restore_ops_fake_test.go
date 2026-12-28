@@ -370,8 +370,8 @@ func (l *restoreServiceLive) FinishRestore(
 		return backup.RestoreRecord{}, finishErr
 	}
 
-	if err := l.recordFence(ctx, f, end.ID, nil); err != nil {
-		return backup.RestoreRecord{}, err
+	if fenceErr := l.recordFence(ctx, f, end.ID, nil); fenceErr != nil {
+		return backup.RestoreRecord{}, fenceErr
 	}
 
 	l.mu.Lock()

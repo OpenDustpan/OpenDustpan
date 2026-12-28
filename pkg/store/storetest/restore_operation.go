@@ -1208,21 +1208,7 @@ func testRestoreOpAudit(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("append the audit entries = %+v, %v, want two entries in order", stored, err)
 	}
 
-	op, getErr := durableOps.Get(ctx, held.ID)
-	if getErr != nil {
-		t.Fatalf("read the operation after the check: %v", getErr)
-	}
-
-	step, found := op.Step(backup.RestoreStepAfterApply)
-	if !found || len(step.Result) == 0 || !slices.Equal(step.Result, backup.RestoreAuditResult(entries)) {
-		t.Fatalf("step of the check = %+v, want the record of a successful check", step)
-	}
-
-	op.State = durable.StateFailed
-	if text, report := backup.StoppedRestoreEnd(op); text != backup.ErrRestoredDataLive.Error() ||
-		report == nil || report.ErrorCode != backup.CodeDataLive {
-		t.Fatalf("end with checked data = %q, %+v, want the code of checked data", text, report)
-	}
+	mustHaveCheckedRestore(t, durableOps, held.ID, entries)
 
 	last := stored[len(stored)-1]
 
@@ -1245,6 +1231,28 @@ func testRestoreOpAudit(t *testing.T, newStore RestoreFactory) {
 
 	if again := lastServerEntry(t, s); again.Sequence != last.Sequence {
 		t.Fatalf("last server entry after a stale append = %+v, want sequence %d", again, last.Sequence)
+	}
+}
+
+// mustHaveCheckedRestore checks that a successful audit append records that
+// the restore checked the data, even if the operation stops before its end.
+func mustHaveCheckedRestore(t *testing.T, ops durable.Store, id durable.ID, entries []audit.Entry) {
+	t.Helper()
+
+	op, getErr := ops.Get(t.Context(), id)
+	if getErr != nil {
+		t.Fatalf("read the operation after the check: %v", getErr)
+	}
+
+	step, found := op.Step(backup.RestoreStepAfterApply)
+	if !found || len(step.Result) == 0 || !slices.Equal(step.Result, backup.RestoreAuditResult(entries)) {
+		t.Fatalf("step of the check = %+v, want the record of a successful check", step)
+	}
+
+	op.State = durable.StateFailed
+	if text, report := backup.StoppedRestoreEnd(op); text != backup.ErrRestoredDataLive.Error() ||
+		report == nil || report.ErrorCode != backup.CodeDataLive {
+		t.Fatalf("end with checked data = %q, %+v, want the code of checked data", text, report)
 	}
 }
 

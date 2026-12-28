@@ -773,41 +773,51 @@ func (s *Store) FinishRestore(
 	var out backup.RestoreRecord
 
 	err := s.inControlTx(ctx, func(q *db.Queries) error {
-		if err := recordedRestore(ctx, q, f, end.ID); err != nil {
-			return err
-		}
+		var finishErr error
 
-		if err := refuseSwappedEnd(ctx, q, f, end); err != nil {
-			return err
-		}
+		out, finishErr = s.finishRestoreIn(ctx, q, f, end)
 
-		row, err := runningRestore(ctx, q, end.ID)
-		if err != nil {
-			return err
-		}
-
-		if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
-			return endErr
-		}
-
-		if _, appendErr := appendEntries(ctx, q, end.Audit); appendErr != nil {
-			return appendErr
-		}
-
-		got, err := q.GetRestore(ctx, end.ID.String())
-		if err != nil {
-			return fmt.Errorf("select finished restore: %w", err)
-		}
-
-		out, err = restoreFromRow(got)
-
-		return err
+		return finishErr
 	})
 	if err != nil {
 		return backup.RestoreRecord{}, err
 	}
 
 	return out, nil
+}
+
+// finishRestoreIn records the step, checks for a late swap and writes the
+// end and its audit entries in the same transaction.
+func (s *Store) finishRestoreIn(
+	ctx context.Context, q *db.Queries, f durable.StepFence, end backup.RestoreEnd,
+) (backup.RestoreRecord, error) {
+	if err := recordedRestore(ctx, q, f, end.ID); err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	if err := refuseSwappedEnd(ctx, q, f, end); err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	row, err := runningRestore(ctx, q, end.ID)
+	if err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
+		return backup.RestoreRecord{}, endErr
+	}
+
+	if _, appendErr := appendEntries(ctx, q, end.Audit); appendErr != nil {
+		return backup.RestoreRecord{}, appendErr
+	}
+
+	got, err := q.GetRestore(ctx, end.ID.String())
+	if err != nil {
+		return backup.RestoreRecord{}, fmt.Errorf("select finished restore: %w", err)
+	}
+
+	return restoreFromRow(got)
 }
 
 // refuseSwappedEnd refuses the end of a restore that says that the live data
