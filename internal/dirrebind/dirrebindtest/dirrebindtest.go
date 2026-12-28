@@ -633,6 +633,14 @@ func testBindOtherTakesDirectory(t *testing.T, h Harness) {
 		wantErr(t, id, err, session.ErrProviderHasPeople)
 	}
 
+	// A stored provider binds in the transaction of the create, through a
+	// different adapter from the providers of the configuration.
+	e := entry(session.ProviderRef(rebindID), at(0))
+	err := h.Configs.CreateProviderConfig(t.Context(), storedOIDC(), e, allowRebind)
+	wantErr(t, "a stored issuer", err, session.ErrProviderHasPeople)
+	_, err = h.Configs.GetProviderConfig(t.Context(), rebindID)
+	wantErr(t, "no provider after the refusal", err, session.ErrProviderNotFound)
+
 	// The refused calls wrote no record, so a rebind restores the directory.
 	if _, err := h.Rebinder.RebindDirectory(t.Context(), newRebind(t), rebindEntry(), allowRebind); err != nil {
 		t.Fatalf("rebind: %v", err)
@@ -644,7 +652,24 @@ func testBindOtherTakesDirectory(t *testing.T, h Harness) {
 func testRebindStoredKind(t *testing.T, h Harness) {
 	t.Helper()
 
-	p := session.ProviderConfig{
+	p := storedOIDC()
+	e := entry(session.ProviderRef(rebindID), at(0))
+	if err := h.Configs.CreateProviderConfig(t.Context(), p, e, allowRebind); err != nil {
+		t.Fatalf("store the provider: %v", err)
+	}
+
+	// Creating the OIDC provider now records its issuer. Simulate a restore
+	// with the old LDAP binding so only the stored mode prevents the rebind.
+	h.Exec(t, "UPDATE oidc_providers SET issuer = '"+oldDirectory+"' WHERE provider_id = '"+rebindID+"'")
+	boundPerson(t, h)
+
+	_, err := h.Rebinder.RebindDirectory(t.Context(), newRebind(t), rebindEntry(), allowRebind)
+	wantErr(t, "a stored OpenID Connect provider", err, dirrebind.ErrNotDirectory)
+}
+
+// storedOIDC returns a stored OpenID Connect provider with the directory ID.
+func storedOIDC() session.ProviderConfig {
+	return session.ProviderConfig{
 		CreatedAt:    at(0),
 		UpdatedAt:    at(0),
 		ID:           rebindID,
@@ -673,16 +698,4 @@ func testRebindStoredKind(t *testing.T, h Harness) {
 		AutoCreate:           true,
 		Enabled:              true,
 	}
-	e := entry(session.ProviderRef(rebindID), at(0))
-	if err := h.Configs.CreateProviderConfig(t.Context(), p, e, allowRebind); err != nil {
-		t.Fatalf("store the provider: %v", err)
-	}
-
-	// Creating the OIDC provider now records its issuer. Simulate a restore
-	// with the old LDAP binding so only the stored mode prevents the rebind.
-	h.Exec(t, "UPDATE oidc_providers SET issuer = '"+oldDirectory+"' WHERE provider_id = '"+rebindID+"'")
-	boundPerson(t, h)
-
-	_, err := h.Rebinder.RebindDirectory(t.Context(), newRebind(t), rebindEntry(), allowRebind)
-	wantErr(t, "a stored OpenID Connect provider", err, dirrebind.ErrNotDirectory)
 }

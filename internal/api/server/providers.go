@@ -801,17 +801,24 @@ func publicIssuer(issuer string) string {
 // message.
 func classifyProviders(err error) (failure, bool) {
 	switch {
+	case errors.Is(err, errProviderRebindBody):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.ProviderRebindInvalid), true
+	case errors.Is(err, session.ErrDirectoryURL):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.ProviderDirectoryURLInvalid), true
+	case errors.Is(err, dirrebind.ErrReason), errors.Is(err, audit.ErrInvalidReason):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.AuditReasonInvalid), true
+	case errors.Is(err, dirrebind.ErrNotDirectory):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderNotDirectory), true
+	case errors.Is(err, session.ErrProviderHasPeople):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderHasPeople), true
 	case errors.Is(err, errProviderCreateBody), errors.Is(err, errProviderChangeBody),
-		errors.Is(err, session.ErrInvalidProvider), errors.Is(err, errProviderRebindBody),
-		errors.Is(err, session.ErrDirectoryURL), errors.Is(err, dirrebind.ErrReason),
-		errors.Is(err, audit.ErrInvalidReason):
+		errors.Is(err, session.ErrInvalidProvider):
 		return fail(http.StatusBadRequest, err.Error()), true
 	case errors.Is(err, session.ErrProviderNotFound):
 		return fail(http.StatusNotFound, "sign-in provider not found"), true
 	case errors.Is(err, session.ErrProviderStatic), errors.Is(err, session.ErrProviderInUse),
 		errors.Is(err, session.ErrIssuerChanged), errors.Is(err, session.ErrProviderChanged),
-		errors.Is(err, session.ErrProviderExists), errors.Is(err, session.ErrProviderHasPeople),
-		errors.Is(err, dirrebind.ErrNotDirectory):
+		errors.Is(err, session.ErrProviderExists):
 		return fail(http.StatusConflict, err.Error()), true
 	case errors.Is(err, secret.ErrKeyNotConfigured):
 		return fail(http.StatusConflict, secret.ErrKeyNotConfigured.Error()), true

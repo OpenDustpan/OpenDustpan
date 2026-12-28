@@ -24,8 +24,9 @@ type ProviderStore interface {
 	// when id has no record, and returns the issuer of the record: issuer
 	// itself after the first call, or the issuer of an earlier call. It
 	// writes no audit entry. In the transaction of the first record, it
-	// counts the principals of id and returns the error of
-	// CheckFirstBinding, which is ErrBindingLost, with no record.
+	// counts the principals of id. When CheckFirstBinding refuses the
+	// binding, it writes no record and returns ErrBindingLost for a
+	// directory or ErrProviderHasPeople for another kind of provider.
 	BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error)
 }
 
@@ -156,26 +157,31 @@ func BindProviders(ctx context.Context, store ProviderStore, providers []Provide
 			continue
 		}
 
-		if p.hasHeader() {
-			return headerChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
-		}
-
-		if p.hasCAS() {
-			return casChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
-		}
-
-		if p.DirectoryURL != "" {
-			return directoryChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
-		}
-
-		if p.Issuer == "" {
-			return identityChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
-		}
-
-		return issuerChangedError{id: p.ID, recorded: recorded, configured: p.Issuer}
+		return p.bindingChanged(recorded)
 	}
 
 	return nil
+}
+
+// bindingChanged describes what changed for this kind of provider.
+func (p Provider) bindingChanged(recorded string) error {
+	if p.hasHeader() {
+		return headerChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
+	}
+
+	if p.hasCAS() {
+		return casChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
+	}
+
+	if p.DirectoryURL != "" {
+		return directoryChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
+	}
+
+	if p.Issuer == "" {
+		return identityChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
+	}
+
+	return issuerChangedError{id: p.ID, recorded: recorded, configured: p.Issuer}
 }
 
 // checkProviderText refuses a provider whose directory URL, issuer, CAS

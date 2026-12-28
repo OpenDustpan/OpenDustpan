@@ -316,6 +316,14 @@ func TestOtherProviderTakesNoDirectory(t *testing.T) {
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "use another ID") {
 		t.Fatalf("create = %d %s, want 409 with the next step", rec.Code, rec.Body.String())
 	}
+
+	if got := errorCodeOf(t, rec.Body.String()); got != "provider.has-people" {
+		t.Errorf("errorCode = %q, want provider.has-people", got)
+	}
+
+	if !e.zoeActive(t) {
+		t.Error("the refused create ended the session of the directory user")
+	}
 }
 
 // TestLDAPProviderAlert proves that a rebind raises one alert for the

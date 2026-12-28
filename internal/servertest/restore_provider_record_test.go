@@ -133,7 +133,7 @@ func corpProvider(t *testing.T) *oauthtest.Provider {
 			AlgNone: false, UnknownKey: false, SkipPKCE: false, ExtraAudience: false, AuthorizedParty: "",
 			IssuedIn: 0, IgnoreMaxAge: false, TokenType: "", UserinfoStatus: 0, UserinfoBody: "",
 			UserinfoType: "", UserinfoRedirect: "", TokenRedirect: "", AuthTime: time.Time{},
-			NoAuthTime: false,
+			NoAuthTime: false, AuthMethods: nil, NoAuthMethods: false,
 		},
 		TLS: true,
 	})

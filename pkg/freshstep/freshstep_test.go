@@ -102,6 +102,9 @@ func freshCallSites() []freshSite {
 		{"internal/api/server/providers.go", "Handler.createProvider", "checkFreshAuth"},
 		{"internal/api/server/sessionkeys.go", "Handler.rotate", "checkFreshAuth"},
 		{"internal/api/server/providers.go", "Handler.changeProvider", "checkFreshAuth"},
+		// A rebind changes who can sign in as the people of a directory.
+		// It asks the same policy guard as a change of the provider.
+		{"internal/api/server/provider_rebind.go", "Handler.rebindProvider", "checkFreshAuth"},
 		{"internal/api/server/providers.go", "Handler.deleteSignInProvider", "checkFreshAuth"},
 		{"internal/api/server/githost_app.go", "Handler.registerGitHostApp", "checkFreshAuth"},
 		{"internal/api/server/githost_app.go", "Handler.endGitHostRotation", "checkFreshAuth"},

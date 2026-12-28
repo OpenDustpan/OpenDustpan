@@ -108,11 +108,10 @@ type txBinder struct{ q *db.Queries }
 
 // BindProvider implements session.ProviderStore.
 func (b txBinder) BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error) {
-	err := b.q.InsertOIDCProvider(ctx, db.InsertOIDCProviderParams{
-		ProviderID: id, Issuer: issuer, CreatedAtMs: codec.Millis(at),
-	})
-	if err != nil {
-		return "", fmt.Errorf("insert sign-in provider: %w", err)
+	// The first binding of a stored provider must not take people whose
+	// provider record was lost. Count them in the transaction of the write.
+	if err := insertBinding(ctx, b.q, id, issuer, at); err != nil {
+		return "", err
 	}
 
 	recorded, err := b.q.GetOIDCProviderIssuer(ctx, id)
