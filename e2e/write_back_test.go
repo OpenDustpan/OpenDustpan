@@ -163,10 +163,11 @@ func writeBackOnEachStore(t *testing.T, tool writeBackTool, cli e2e.Install) {
 type writeBackScenario struct {
 	writeBackTool
 
-	host   hostScenario
-	unitID string
-	conn   string
-	hookID string
+	host     hostScenario
+	nextEdit time.Time
+	unitID   string
+	conn     string
+	hookID   string
 }
 
 func runWriteBack(t *testing.T, tool writeBackTool, cli e2e.Install, store e2e.Store) {
@@ -194,7 +195,7 @@ func runWriteBack(t *testing.T, tool writeBackTool, cli e2e.Install, store e2e.S
 			assign: "/api/dustpan/v1/git-host-installations/" + e2e.GitHostInstallationID,
 			conns:  "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/git-host-connections", create: "",
 		},
-		unitID: "", conn: "", hookID: "",
+		nextEdit: time.Time{}, unitID: "", conn: "", hookID: "",
 	}
 
 	s.checkout(t, "main")
@@ -245,6 +246,12 @@ func (s *writeBackScenario) deploys(t *testing.T) {
 	t.Helper()
 
 	s.host.env.Step(t.Context(), t, step("write-back: apply", nil, s.apply...))
+
+	// GitHub reports commit and merge times in whole seconds. A final version
+	// at or after that time closes the job, even on a late delivery (ADR 100).
+	// Keep the next edit out of the second of this apply so that its state
+	// cannot close the next job.
+	s.nextEdit = s.host.fake.Events().CurrentTime().Truncate(time.Second).Add(time.Second)
 }
 
 // planShows checks out main and proves that the plan of the CLI has the value.

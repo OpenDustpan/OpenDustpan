@@ -35,6 +35,7 @@ const (
 
 // jobSourceDoc is the part of a job document that the steps read.
 type jobSourceDoc struct {
+	Reason   string            `json:"reason"`
 	State    string            `json:"state"`
 	Location jobSourceLocation `json:"location"`
 	Phases   []jobSourcePhase  `json:"phases"`
@@ -360,7 +361,9 @@ func (w *jobSourceWorld) runsNoStepAfterRestore(t *testing.T) {
 	t.Helper()
 
 	ctx := t.Context()
-	commit := w.commit(t, "code-before-the-restore")
+	const input = "code-before-the-restore"
+
+	commit := w.commit(t, input)
 
 	// The runner of the steps before stopped, so the job waits.
 	waiting := w.start(t)
@@ -378,9 +381,9 @@ func (w *jobSourceWorld) runsNoStepAfterRestore(t *testing.T) {
 	realRunWaitState(t, w.env, waiting, "failed")
 	w.wantNoStep(t, waiting, commit)
 
-	status, body, err := w.env.APIStatus(ctx, http.MethodGet, jobPath(e2e.Namespace, waiting), "")
-	if err != nil || status != http.StatusOK || !strings.Contains(body, jobSourceGone) {
-		t.Fatalf("the job = %d, %v, want the reason %q: %s", status, err, jobSourceGone, body)
+	doc := w.read(t, waiting)
+	if doc.State != "failed" || !strings.Contains(doc.Reason, jobSourceGone) {
+		t.Fatalf("restored job: state %q, reason %q, want failed with %q", doc.State, doc.Reason, jobSourceGone)
 	}
 
 	// A restore can leave the API with an old worker heartbeat. Wait for
@@ -390,4 +393,7 @@ func (w *jobSourceWorld) runsNoStepAfterRestore(t *testing.T) {
 	again := w.start(t)
 	w.wantCommit(t, again, commit)
 	realRunWait(t, w.env, again)
+	if !strings.Contains(realRunLog(t, w.env, again), input) {
+		t.Fatalf("the new plan did not read the code of commit %s", commit)
+	}
 }

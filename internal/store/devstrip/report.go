@@ -22,6 +22,7 @@ func newReporter() *reporter {
 		Warnings:        nil,
 		PreBackupFound:  nil,
 		NotHeld:         nil,
+		UnprovenKey:     nil,
 		LeftOutJobs:     nil,
 		Jobs:            nil,
 		Runners:         nil,

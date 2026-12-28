@@ -198,6 +198,13 @@ type settings struct {
 	// sourceLimit is the one limit of the starts that asked the Git host and made
 	// no job. Every job service of the server gets it.
 	sourceLimit func(principal string, ns namespace.Name, now time.Time) (giveBack func(), err error)
+	// jobTokenRoutes are the patterns of the routes that a job token may call. No
+	// option changes them.
+	jobTokenRoutes []string
+	// jobTokenGateRoutes are the patterns of the gate in front of the handlers. They
+	// are the same list. Each layer has its own field, so that a test can open one
+	// layer and show that the other one stops the request.
+	jobTokenGateRoutes []string
 	// giveBackCounter counts the claim give-backs on read errors of the
 	// built-in claimer. It is the one of the server, so the flush at shutdown
 	// writes the counts that no entry carries yet.
@@ -949,6 +956,8 @@ func defaultSettings() *settings {
 		accessLimits:             stateWriteGates{svc: nil, guard: nil},
 		denialLimiter:            defaultDenialLimiter(),
 		sourceLimit:              job.NewSourceLimit(),
+		jobTokenRoutes:           jobTokenRoutes(),
+		jobTokenGateRoutes:       jobTokenRoutes(),
 		giveBackCounter:          claimdenial.New(nil),
 		allowlistLimiter:         defaultDenialLimiter(),
 		breakGlassLimitLimiter:   defaultDenialLimiter(),
@@ -1236,7 +1245,7 @@ type authPorts struct {
 //
 // The authorizer chain, from the inside out, is the configured authorizer,
 // the self actions, the namespace service rule, the IP allowlist gate, the rule
-// of job tokens and then the rule of canceling jobs when the server issues job
+// of job tokens and their routes and then the rule of canceling jobs when the server issues job
 // tokens, and the access limits when the store keeps gates. The statements here
 // have this order.
 func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error) {
@@ -1282,7 +1291,7 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 		// unlock and the encryption while the apply step runs. No rule that can give
 		// a right wraps this one: the access limits below only take rights away.
 		authz = jobcancel.Rule{
-			Next: identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
+			Next: jobRouteRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
 		}
 	}
 
@@ -1672,10 +1681,12 @@ type adapters struct {
 	// handlers.
 	neutralHandlers
 
-	pulumi   http.Handler
-	tfe      http.Handler
-	tofuHTTP http.Handler
-	server   http.Handler
+	// jobRoutes refuses a job token on a route that is not for it.
+	jobRoutes jobRouteGate
+	pulumi    http.Handler
+	tfe       http.Handler
+	tofuHTTP  http.Handler
+	server    http.Handler
 	// removeForged removes the forged trusted headers in front of a handler.
 	removeForged func(http.Handler) http.Handler
 	ready        *readiness
@@ -1695,7 +1706,7 @@ type adapters struct {
 
 // signInSessions returns the session service of the console sign-in, or
 // nil with no sign-in.
-func (a adapters) signInSessions() *session.Sessions {
+func (a *adapters) signInSessions() *session.Sessions {
 	if a.signIn == nil {
 		return nil
 	}
@@ -1760,7 +1771,9 @@ func newAdapters(
 
 	mounted := adapters{
 		neutralHandlers: neutral,
-		pulumi:          api, tfe: tfeAPI, tofuHTTP: tofuHTTPAPI,
+		// gatedRoutes builds the gate.
+		jobRoutes: closedJobRouteGate(cfg.logger),
+		pulumi:    api, tfe: tfeAPI, tofuHTTP: tofuHTTPAPI,
 		server: parts.handler, removeForged: parts.handler.RemoveUntrustedHeaders,
 		ready:       newReadiness(cfg, observed, chain),
 		maintenance: watcher,
@@ -4652,6 +4665,7 @@ func withRequestLog(
 		// taken once here and used for the gauge, the counter and the log, so
 		// one request has one label, also when the adapter finds no route.
 		adapter := metered.startAdapter(r)
+		r = callers.jobRoutes.marked.mark(r)
 		if metered.observed != nil {
 			metered.observed.IncInFlight(adapter)
 			defer metered.observed.DecInFlight(adapter)
@@ -4659,7 +4673,7 @@ func withRequestLog(
 
 		start := time.Now()
 
-		if !admitted.refused {
+		if !admitted.refused && !callers.jobRoutes.refuses(wrapped, r, admitted.caller) {
 			next.ServeHTTP(wrapped, r)
 		}
 
@@ -4681,10 +4695,7 @@ func withRequestLog(
 		}
 
 		attrs = appendClientIP(attrs, resolved)
-
-		if admitted.signedIn {
-			attrs = append(attrs, slog.String("subject", admitted.caller.Subject))
-		}
+		attrs = admitted.appendSubject(attrs)
 
 		level := slog.LevelInfo
 		if debugRoute(r.Pattern) {
@@ -4876,7 +4887,7 @@ func backendBasicAuth(root *rootMux, backend http.Handler) func(*http.Request) b
 
 // mountOpenTofuAPI mounts the TFE-compatible API and the OpenTofu http
 // backend. Both are refused in maintenance mode like the other tool adapters.
-func mountOpenTofuAPI(mux *rootMux, a adapters, cfg *settings) {
+func mountOpenTofuAPI(mux *rootMux, a *adapters, cfg *settings) {
 	mux.Handle(
 		"/api/v2/", metrics.AdapterOpenTofu,
 		withCORS(withMaintenance(a.tfe, a.maintenance, shapeTFE, cfg.logger), cfg.allowedOrigins),
@@ -4892,7 +4903,7 @@ func mountOpenTofuAPI(mux *rootMux, a adapters, cfg *settings) {
 // mountAPI mounts the handlers of the api component on mux: the tool APIs,
 // the installation API, the runner protocol, service discovery and the
 // console files.
-func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
+func mountAPI(mux *rootMux, a *adapters, cfg *settings) error {
 	// /api/inventory/, /api/v2/ and /api/server/ are more specific than
 	// /api/, so the inventory restore, purge and move routes, the OpenTofu
 	// routes and the installation routes reach their own adapters while every
@@ -5005,12 +5016,12 @@ func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
 // mountAgentAPI mounts the routes of the model connection. They live on the
 // installation API, under their own prefix next to /api/server/, and they
 // stay available in maintenance mode like the rest of it.
-func mountAgentAPI(mux *rootMux, a adapters, cfg *settings) {
+func mountAgentAPI(mux *rootMux, a *adapters, cfg *settings) {
 	mux.Handle("/api/agent/", metrics.AdapterServer, withCORS(withJSONMethodNotAllowed(a.server), cfg.allowedOrigins))
 }
 
 // mountTofuRegistry mounts the OpenTofu registry protocol routes on mux.
-func mountTofuRegistry(mux *rootMux, a adapters, cfg *settings) {
+func mountTofuRegistry(mux *rootMux, a *adapters, cfg *settings) {
 	// The provider registry protocol of OpenTofu lives outside /api/, at the
 	// path that service discovery names. The handler answers 404 for every path
 	// of it when no registry is set. It is refused in maintenance mode like the
@@ -5036,7 +5047,7 @@ func mountTofuRegistry(mux *rootMux, a adapters, cfg *settings) {
 
 // buildMux builds the root mux: the handlers of the api component, when the
 // process runs it, and the probes and the metrics route.
-func buildMux(a adapters, cfg *settings) (*rootMux, error) {
+func buildMux(a *adapters, cfg *settings) (*rootMux, error) {
 	mux := newRootMux()
 	// Defense in depth: gateComponents answers 404 for a process without the
 	// api component, and this mount is a second layer that does not rely on
@@ -5077,7 +5088,7 @@ type routeHandlers struct {
 }
 
 // routes builds the handlers of the server.
-func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHandlers, error) {
+func routes(a *adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHandlers, error) {
 	mux, err := buildMux(a, cfg)
 	if err != nil {
 		return routeHandlers{}, err
@@ -5106,7 +5117,10 @@ func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHa
 	return routeHandlers{
 		served: withMisuseReporter(apidesc.NewReporter(cfg.logger), withRequestCache(withRequestLog(
 			gateComponents(gated, cfg.components), addr, cfg.logger,
-			requestCaller{authn: cfg.authenticator, allow: allow, acceptsBasic: backendBasicAuth(mux, a.tofuHTTP)},
+			requestCaller{
+				authn: cfg.authenticator, allow: allow, acceptsBasic: backendBasicAuth(mux, a.tofuHTTP),
+				jobRoutes: a.jobRoutes,
+			},
 			requestMetrics{observed: observed, root: mux, labels: labels},
 		))),
 		ungated: gated,

@@ -78,6 +78,22 @@ many claims are active. After the phase starts, read its log.
 curl -q -fsS -H @access.header "$api/jobs/$job/logs/plan"
 ```
 
+### Check the code of a plan
+
+For a [job on a Git commit](jobs.md#start-a-job-on-one-commit), read
+`location.revision` in the job. The runner uses that commit even if someone
+pushed to the branch while the job waited. If the job failed before the
+first step, read the job again to see the reason. There may be no step log.
+
+```sh
+curl -q -sS -H @access.header "$api/jobs/$job"
+```
+
+A backup does not include the source snapshot. If the reason says that
+the source of the job is no longer on the server, start a new plan.
+To use the same code, give the old `location.revision` as `revision` in
+the new request. Check the commit in the answer before you continue.
+
 ## Read a claim that the server gave back
 
 When a runner polls and the server cannot read the job, the namespace of the

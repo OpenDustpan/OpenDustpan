@@ -33,7 +33,7 @@ func buildServerParts(
 		return none, err
 	}
 
-	handlers, err := routes(mount, cfg, observed)
+	handlers, err := gatedRoutes(&mount, cfg, svc, observed)
 	if err != nil {
 		return none, err
 	}
