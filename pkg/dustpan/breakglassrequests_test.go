@@ -151,7 +151,7 @@ func (f *glassFixture) session(t *testing.T, reason string) session.Secret {
 	id := "ses-" + strconv.Itoa(f.next)
 	now := glassNow()
 
-	err = f.store.CreateSession(t.Context(), session.Session{
+	_, err = f.store.CreateSession(t.Context(), session.Session{
 		CreatedAt: now, LastSeenAt: now, AuthTime: now, EndedAt: time.Time{}, ID: id, PrincipalID: glassID,
 		Provider: session.LocalProviderID, EndReason: "", SignInReason: reason, SourceIP: "192.0.2.1",
 		UserAgent: "test", Generation: 1,
