@@ -1077,7 +1077,7 @@ func (s *Store) stageArea(
 		return backup.Summary{}, none, err
 	}
 
-	index, err := s.portableStage(ctx, in.Want, in.Files, in.Options)
+	check, err := s.portableStage(ctx, in.Want, in.Files, in.Options)
 	if err != nil {
 		return backup.Summary{}, none, err
 	}
@@ -1089,9 +1089,7 @@ func (s *Store) stageArea(
 		return backup.Summary{}, none, removeErr
 	}
 
-	sum, err := s.buildCheckedStaging(ctx, path, in.Open, portableCheck{
-		index: index, want: in.Want, restoreAt: in.Options.RestoreAt,
-	})
+	sum, err := s.buildCheckedStaging(ctx, path, in.Open, check)
 	if err != nil {
 		return backup.Summary{}, none, err
 	}

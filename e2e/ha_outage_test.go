@@ -523,11 +523,13 @@ func haCheckWritesRefused(ctx context.Context, t *testing.T, env *e2e.Env, clust
 	for idx := range writes {
 		w := &writes[idx]
 
+		requestCtx, cancel := context.WithTimeout(ctx, haSilentLimit)
 		resp, err := cluster.Send(
-			ctx,
+			requestCtx,
 			i,
 			e2e.InstanceRequest{Method: w.method, Path: w.path, Header: w.header, Body: w.body},
 		)
+		cancel()
 		if err != nil {
 			t.Errorf("instance %d: %s: %v", i, w.name, err)
 

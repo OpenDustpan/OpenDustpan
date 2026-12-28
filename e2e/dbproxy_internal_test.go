@@ -170,3 +170,129 @@ func TestDBProxyPauseKeepsThePort(t *testing.T) {
 		t.Fatal("proxy does not forward after the resume")
 	}
 }
+
+// TestDBProxyHold keeps a connection open across a hold and opens a second
+// one during it. A timeout is essential: a reset would wake the client.
+func TestDBProxyHold(t *testing.T) {
+	t.Parallel()
+
+	proxy, _ := startDBProxy(t.Context(), t, "postgres://user@"+startEchoServer(t)+"/db")
+	live := dialProxy(t, proxy.port)
+	if !echoes(t, live, "before") {
+		t.Fatal("proxy did not forward before the hold")
+	}
+
+	proxy.Hold()
+	proxy.Hold()
+	fresh := dialProxy(t, proxy.port)
+	for _, conn := range []net.Conn{live, fresh} {
+		writeHeld(t, conn)
+		wantSilent(t, conn)
+	}
+
+	proxy.Resume()
+	for _, conn := range []net.Conn{live, fresh} {
+		wantHeld(t, conn)
+		if !echoes(t, conn, "after") {
+			t.Fatal("proxy did not forward after the hold")
+		}
+	}
+
+	proxy.Hold()
+	writeHeld(t, live)
+	wantSilent(t, live)
+	proxy.Pause()
+	if !closedByPeer(t, live) || !closedByPeer(t, fresh) {
+		t.Fatal("pause did not close the held connections")
+	}
+}
+
+// TestDBProxyHoldsBothDirections checks each side independently. An echo
+// alone would also stop if the proxy held only one direction.
+func TestDBProxyHoldsBothDirections(t *testing.T) {
+	t.Parallel()
+
+	//nolint:exhaustruct_v5 // The test listens with defaults on loopback.
+	lc := &net.ListenConfig{}
+	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	defer listener.Close() //nolint:errcheck // The test ends; the result is not checked.
+
+	proxy, _ := startDBProxy(t.Context(), t, "postgres://user@"+listener.Addr().String()+"/db")
+	client := dialProxy(t, proxy.port)
+	stop := time.AfterFunc(proxyTestTimeout, func() {
+		_ = listener.Close() //nolint:errcheck // Unblock Accept on timeout.
+	})
+	defer stop.Stop()
+
+	server, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+
+	defer server.Close() //nolint:errcheck // The test ends; the result is not checked.
+
+	proxy.Hold()
+	writeHeld(t, client)
+	writeHeld(t, server)
+	wantSilent(t, client)
+	wantSilent(t, server)
+	proxy.Resume()
+	wantHeld(t, server)
+	wantHeld(t, client)
+
+	proxy.Hold()
+	writeHeld(t, server)
+	wantSilent(t, client)
+	proxy.shutdown()
+	if !closedByPeer(t, client) {
+		t.Fatal("shutdown left the held connection open")
+	}
+}
+
+const heldLine = "held\n"
+
+func writeHeld(t *testing.T, conn net.Conn) {
+	t.Helper()
+
+	if err := conn.SetWriteDeadline(time.Now().Add(proxyTestTimeout)); err != nil {
+		t.Fatalf("set write deadline: %v", err)
+	}
+
+	if _, err := io.WriteString(conn, heldLine); err != nil {
+		t.Fatalf("write during hold: %v", err)
+	}
+}
+
+func wantSilent(t *testing.T, conn net.Conn) {
+	t.Helper()
+
+	const quiet = 100 * time.Millisecond
+	if err := conn.SetReadDeadline(time.Now().Add(quiet)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+
+	var buf [1]byte
+	n, err := conn.Read(buf[:])
+
+	var netErr net.Error
+	if n != 0 || !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("read during hold = %d, %v, want a timeout with no bytes", n, err)
+	}
+}
+
+func wantHeld(t *testing.T, conn net.Conn) {
+	t.Helper()
+
+	if err := conn.SetReadDeadline(time.Now().Add(proxyTestTimeout)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+
+	got, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || got != heldLine {
+		t.Fatalf("read after hold = %q, %v, want %q", got, err, heldLine)
+	}
+}

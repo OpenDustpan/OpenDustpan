@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -189,6 +190,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopySelfServiceTables()...)
 	tables = append(tables, pgCopyQuotaTables()...)
 	tables = append(tables, pgCopyTrustRuleTables()...)
+	tables = append(tables, pgCopyClassificationTables()...)
 	tables = append(tables, pgCopyAgentRecordTables()...)
 	tables = append(tables, pgCopyBreakGlassReviewTables()...)
 	tables = append(tables, pgCopyUnmanagedTables()...)
@@ -658,9 +660,14 @@ func pgNameLockControlTables() []pgCopyTable {
 			orderBy: []string{"id"},
 		},
 		{
+			table:   backup.TableUsedAssertions,
+			columns: []string{pgColProviderID, "assertion_digest", "until_ms"},
+			orderBy: []string{pgColProviderID, "assertion_digest"},
+		},
+		{
 			table:   backup.TableUsedTickets,
-			columns: []string{"provider_id", "ticket_digest", "until_ms"},
-			orderBy: []string{"provider_id", "ticket_digest"},
+			columns: []string{pgColProviderID, "ticket_digest", "until_ms"},
+			orderBy: []string{pgColProviderID, "ticket_digest"},
 		},
 	}
 }
@@ -1488,11 +1495,13 @@ func backupBlobRef(row db.BackupBlobsRow) (backup.BlobRef, error) {
 const stagingSchemaPrefix = "restore_stage_"
 
 // stagingInput groups what buildStaging needs: the staging schema, the step that
-// loads its tables, the manifest summary and the time of the restore.
+// loads its tables, the manifest summary, the time of the restore and the kind
+// of the live installation.
 type stagingInput struct {
 	load      func(ctx context.Context, schema string) error
 	want      backup.Summary
 	staging   string
+	live      installation.Kind
 	restoreAt time.Time
 }
 
@@ -1542,7 +1551,11 @@ func (s *Store) buildChecked(ctx context.Context, in stagingInput) (backup.Summa
 	}
 
 	checkErr := s.inLongTx(ctx, backupBound(), defaultTx(), func(tx pgx.Tx) error {
-		return checkStaged(ctx, tx, in.staging, in.restoreAt)
+		if err := checkStaged(ctx, tx, in.staging, in.restoreAt); err != nil {
+			return err
+		}
+
+		return checkStagedClassifications(ctx, tx, in.staging, in.live)
 	})
 	if checkErr != nil {
 		return backup.Summary{}, checkErr
@@ -1889,7 +1902,7 @@ func stagingWrapperIDs(ctx context.Context, pool pgQuerier, staging string) ([]s
 		return nil, err
 	}
 
-	installation, err := stagingStrings(ctx, pool, staging, "installation_secret_keys", pgColWrapperID)
+	installationKeys, err := stagingStrings(ctx, pool, staging, "installation_secret_keys", pgColWrapperID)
 	if err != nil {
 		return nil, err
 	}
@@ -1899,7 +1912,7 @@ func stagingWrapperIDs(ctx context.Context, pool pgQuerier, staging string) ([]s
 		return nil, err
 	}
 
-	out := slices.Concat(keys, installation, items)
+	out := slices.Concat(keys, installationKeys, items)
 	slices.Sort(out)
 
 	return slices.Compact(out), nil

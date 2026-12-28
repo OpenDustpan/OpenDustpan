@@ -35,6 +35,8 @@ type DBProxy struct {
 	port     string
 	url      string
 	conns    map[net.Conn]struct{}
+	// held blocks both directions until a resume, pause or shutdown.
+	held chan struct{}
 	// paused makes the proxy close each accepted connection at once.
 	paused bool
 	// shut marks the end of the test: the listener is closed.
@@ -75,6 +77,7 @@ func startDBProxy(ctx context.Context, tb testing.TB, directURL string) (*DBProx
 		port:     port,
 		url:      proxiedPostgresURL(tb, directURL, port),
 		conns:    map[net.Conn]struct{}{},
+		held:     nil,
 		paused:   false,
 		shut:     false,
 	}
@@ -178,6 +181,18 @@ func dialDatabase(ctx context.Context, target string) (net.Conn, error) {
 	return conn, nil
 }
 
+// Hold keeps live and new connections open but stops traffic in both
+// directions. It simulates a database that goes silent without a TCP reset.
+func (p *DBProxy) Hold() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if !p.shut && p.held == nil {
+		p.paused = false
+		p.held = make(chan struct{})
+	}
+}
+
 // Pause stops the database for the server: it drops every forwarded
 // connection, so pooled connections break, and it closes each new connection
 // at once. The listener stays bound, so no other process can take the port.
@@ -190,13 +205,22 @@ func (p *DBProxy) Pause() {
 	p.dropConnsLocked()
 }
 
-// Resume forwards new connections again on the same listener, so the pool can
-// connect. It is idempotent.
+// Resume releases held traffic and forwards new connections on the same
+// listener. It is idempotent.
 func (p *DBProxy) Resume() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	p.paused = false
+	p.releaseLocked()
+}
+
+// releaseLocked wakes both directions of every held connection.
+func (p *DBProxy) releaseLocked() {
+	if p.held != nil {
+		close(p.held)
+		p.held = nil
+	}
 }
 
 // dropConnsLocked closes every forwarded connection. The caller holds p.mu.
@@ -206,6 +230,7 @@ func (p *DBProxy) dropConnsLocked() {
 	}
 
 	p.conns = map[net.Conn]struct{}{}
+	p.releaseLocked()
 }
 
 // serve accepts connections until the listener closes.
@@ -229,6 +254,31 @@ func (p *DBProxy) serve(ctx context.Context, listener net.Listener) {
 		p.mu.Unlock()
 
 		go p.forward(ctx, client)
+	}
+}
+
+// proxyReader waits after each read, so a connection already waiting for
+// bytes when the hold begins cannot forward the next message. io.Copy holds
+// one buffer per direction, and TCP applies back pressure to the sender.
+type proxyReader struct {
+	proxy *DBProxy
+	src   net.Conn
+}
+
+func (r proxyReader) Read(buf []byte) (int, error) {
+	n, err := r.src.Read(buf)
+
+	for {
+		r.proxy.mu.Lock()
+		held := r.proxy.held
+		_, live := r.proxy.conns[r.src]
+		r.proxy.mu.Unlock()
+
+		if held == nil || !live {
+			return n, err //nolint:wrapcheck // io.Copy must receive the original read error, including io.EOF.
+		}
+
+		<-held
 	}
 }
 
@@ -271,14 +321,18 @@ func (p *DBProxy) forward(ctx context.Context, client net.Conn) {
 	var wg sync.WaitGroup
 
 	wg.Go(func() {
-		_, _ = io.Copy(upstream, client) //nolint:errcheck // A copy error only ends forwarding.
-		_ = upstream.Close()             //nolint:errcheck // The copy ended; the result is not checked.
-		_ = client.Close()               //nolint:errcheck // The copy ended; the result is not checked.
+		fromClient := proxyReader{proxy: p, src: client}
+
+		_, _ = io.Copy(upstream, fromClient) //nolint:errcheck // A copy error only ends forwarding.
+		_ = upstream.Close()                 //nolint:errcheck // The copy ended; the result is not checked.
+		_ = client.Close()                   //nolint:errcheck // The copy ended; the result is not checked.
 	})
 
-	_, _ = io.Copy(client, upstream) //nolint:errcheck // A copy error only ends forwarding.
-	_ = upstream.Close()             //nolint:errcheck // The copy ended; the result is not checked.
-	_ = client.Close()               //nolint:errcheck // The copy ended; the result is not checked.
+	fromServer := proxyReader{proxy: p, src: upstream}
+
+	_, _ = io.Copy(client, fromServer) //nolint:errcheck // A copy error only ends forwarding.
+	_ = upstream.Close()               //nolint:errcheck // The copy ended; the result is not checked.
+	_ = client.Close()                 //nolint:errcheck // The copy ended; the result is not checked.
 
 	wg.Wait()
 }
@@ -296,6 +350,18 @@ func (p *DBProxy) shutdown() {
 	}
 
 	p.dropConnsLocked()
+}
+
+// HoldDatabase stops traffic through the PostgreSQL proxy without closing
+// connections. StartDatabase releases the traffic again.
+func (e *Env) HoldDatabase(tb testing.TB) {
+	tb.Helper()
+
+	if e.dbProxy == nil {
+		tb.Fatalf("HoldDatabase needs a PostgreSQL environment with a proxy")
+	}
+
+	e.dbProxy.Hold()
 }
 
 // StopDatabase pauses the database proxy, so the database stops for this

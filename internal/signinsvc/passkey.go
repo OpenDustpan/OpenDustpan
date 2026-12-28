@@ -215,6 +215,16 @@ func (s *Service) passkeyState(ctx context.Context, ref *Request, id string) (se
 		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerRefused, idpSubject: "", cause: nil})
 	}
 
+	// Defense in depth: the store never gives the generation 0. A start with 0
+	// takes the generation of now and does not compare, so a change of the
+	// credentials after this read would be missed. This check stays so that a
+	// faulty store cannot start such a session. It does not rely on the store.
+	if state.Generation == 0 {
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonGenerationChanged, answer: AnswerFailed, idpSubject: "", cause: nil,
+		})
+	}
+
 	return state, nil
 }
 
