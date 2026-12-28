@@ -383,6 +383,10 @@ func (w *jobSourceWorld) runsNoStepAfterRestore(t *testing.T) {
 		t.Fatalf("the job = %d, %v, want the reason %q: %s", status, err, jobSourceGone, body)
 	}
 
+	// A restore can leave the API with an old worker heartbeat. Wait for
+	// the worker report that admits starts before sending the next job.
+	waitWorkerReports(ctx, t, w.env, workerReports{count: 1, stuck: false})
+
 	again := w.start(t)
 	w.wantCommit(t, again, commit)
 	realRunWait(t, w.env, again)
