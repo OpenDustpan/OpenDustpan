@@ -6554,7 +6554,7 @@ func pkg/workspace.ValidClaimBase(c *pkg/workspace.Claim) bool
 func pkg/workspace.ValidClaimEndCause(cause string) bool
 func pkg/workspace.ValidClaimPlan(c *pkg/workspace.Claim) bool
 func pkg/workspace.ValidateClaimTouch(t *pkg/workspace.ClaimTouch) error
-func pkg/workspace.ValidateClaimWaits(ctx context.Context, tx pkg/workspace.ClaimTx, waits []pkg/workspace.ClaimWait) error
+func pkg/workspace.ValidateClaimWaits(ctx context.Context, tx pkg/workspace.ClaimReader, waits []pkg/workspace.ClaimWait) error
 func pkg/workspace.ValidateNewClaim(c pkg/workspace.Claim) error
 func pkg/workspace.WithBudget(ctx context.Context, b pkg/workspace.Budget) context.Context
 func pkg/workspace.WithJob(ctx context.Context, jobID string) context.Context
@@ -9005,13 +9005,14 @@ type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pk
 type pkg/workspace.ClaimDeleted interface{DeletedWorkspace(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, bool, error)}
 type pkg/workspace.ClaimEnd struct{Namespace pkg/namespace.Name; Workspace pkg/workspace.Name; ClaimID string; JobID string; Cause string; At time.Time}
 type pkg/workspace.ClaimFinalize struct{Expect pkg/workspace.StateVersionID; ClaimID string; Now time.Time; Addresses []string; AllAddresses bool}
+type pkg/workspace.ClaimReader interface{Claims(ctx context.Context) ([]pkg/workspace.Claim, error); Workspace(ctx context.Context) (pkg/workspace.Workspace, error)}
 type pkg/workspace.ClaimRegistry struct{}
 type pkg/workspace.ClaimRegistryConfig struct{Workspaces pkg/workspace.ClaimWorkspaces; Versions pkg/workspace.ClaimVersions; Deleted pkg/workspace.ClaimDeleted; Manual pkg/workspace.ManualLocks; Plans pkg/workspace.claimPlans; CheckApplyJob func(ctx context.Context, jobID string, id pkg/workspace.ID) error; Store pkg/workspace.ClaimStore; Now func() time.Time; Lease time.Duration}
 type pkg/workspace.ClaimRenewal struct{Workspace pkg/workspace.ID; ClaimID string; Principal string; Now time.Time; Lease time.Duration}
 type pkg/workspace.ClaimState string
 type pkg/workspace.ClaimStore interface{AddClaimTouch(ctx context.Context, fence pkg/namespace.Fence, ws pkg/workspace.ID, touch pkg/workspace.ClaimTouch) error; EndClaimsByJob(ctx context.Context, fence pkg/namespace.Fence, jobID string, cause string, at time.Time) (int, error); ExpireClaims(ctx context.Context, fence pkg/namespace.Fence, now time.Time, limit int) (int, error); ListClaimJobs(ctx context.Context, ns pkg/namespace.Name, after string, limit int) ([]string, error); ListClaims(ctx context.Context, ws pkg/workspace.ID) ([]pkg/workspace.Claim, error); RenewClaim(ctx context.Context, fence pkg/namespace.Fence, r pkg/workspace.ClaimRenewal) (pkg/workspace.Claim, error); WithClaims(ctx context.Context, ws pkg/workspace.ID, fence pkg/namespace.Fence, fn func(tx pkg/workspace.ClaimTx) error) error}
 type pkg/workspace.ClaimTouch struct{Version pkg/workspace.StateVersionID; FinalizedAt time.Time; Addresses []string; All bool}
-type pkg/workspace.ClaimTx interface{Claims(ctx context.Context) ([]pkg/workspace.Claim, error); CurrentVersion(ctx context.Context) (pkg/workspace.StateVersionID, error); EndExpired(ctx context.Context, claimID string, at time.Time) error; EndSuperseded(ctx context.Context, claimID string, planID string, at time.Time) error; Insert(ctx context.Context, c pkg/workspace.Claim, entry pkg/audit.Entry) error; ManualLocks(ctx context.Context) ([]pkg/manuallock.Lock, error); Touches(ctx context.Context) ([]pkg/workspace.ClaimTouch, error); Workspace(ctx context.Context) (pkg/workspace.Workspace, error); pkg/workspace.ClaimWaitTx}
+type pkg/workspace.ClaimTx interface{CurrentVersion(ctx context.Context) (pkg/workspace.StateVersionID, error); EndExpired(ctx context.Context, claimID string, at time.Time) error; EndSuperseded(ctx context.Context, claimID string, planID string, at time.Time) error; Insert(ctx context.Context, c pkg/workspace.Claim, entry pkg/audit.Entry) error; ManualLocks(ctx context.Context) ([]pkg/manuallock.Lock, error); Touches(ctx context.Context) ([]pkg/workspace.ClaimTouch, error); pkg/workspace.ClaimWaitTx; pkg/workspace.ClaimReader}
 type pkg/workspace.ClaimVersions interface{GetWorkspaceStateVersion(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)}
 type pkg/workspace.ClaimWait struct{NamespaceID pkg/namespace.ID; WorkspaceID pkg/workspace.ID; Seq int64; JobID string; ClaimID string; PlanID string; HolderID string; Principal string; Trigger string; StrictCase pkg/workspace.StrictCase; HolderCase pkg/workspace.StrictCase; SuccessorID string}
 type pkg/workspace.ClaimWaitTx interface{InsertWait(ctx context.Context, row pkg/workspace.ClaimWait) error; Waits(ctx context.Context) ([]pkg/workspace.ClaimWait, error)}

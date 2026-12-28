@@ -45,11 +45,11 @@ func waitFor(w *Workspace, c, holder *Claim, seq int64) ClaimWait {
 // ValidateClaimWaits verifies the entire FIFO before exposing even its head.
 // A holder may have ended since registration. Only the original transaction
 // can append a wait and then only against a live holder.
-func ValidateClaimWaits(ctx context.Context, tx ClaimTx, waits []ClaimWait) error {
+func ValidateClaimWaits(ctx context.Context, tx ClaimReader, waits []ClaimWait) error {
 	return checkWaitQueue(ctx, tx, waits, "")
 }
 
-func checkWaitQueue(ctx context.Context, tx ClaimTx, waits []ClaimWait, pending string) error {
+func checkWaitQueue(ctx context.Context, tx ClaimReader, waits []ClaimWait, pending string) error {
 	if len(waits) == 0 {
 		return nil
 	}

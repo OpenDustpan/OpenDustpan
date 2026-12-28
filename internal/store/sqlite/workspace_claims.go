@@ -242,6 +242,67 @@ func (t *workspaceClaimTx) EndExpired(ctx context.Context, claimID string, at ti
 	return t.endAccepted(ctx, &claims[i], claimEnd{at: at, cause: workspace.ClaimEndedByExpiry})
 }
 
+// Waits implements workspace.ClaimTx.
+func (t *workspaceClaimTx) Waits(ctx context.Context) ([]workspace.ClaimWait, error) {
+	rows, err := t.q.ListWorkspaceClaimWaits(ctx, t.ws.String())
+	if err != nil {
+		return nil, fmt.Errorf("list claim waits: %w", err)
+	}
+	waits := make([]workspace.ClaimWait, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		waits[i] = workspace.ClaimWait{
+			NamespaceID: namespace.ID(r.NamespaceID),
+			WorkspaceID: workspace.ID(r.WorkspaceID),
+			Seq:         r.Seq,
+			JobID:       r.JobID,
+			ClaimID:     r.ClaimID,
+			PlanID:      r.PlanID,
+			HolderID:    r.HolderID,
+			Principal:   r.Principal,
+			Trigger:     r.TriggerName,
+			StrictCase: workspace.StrictCase(
+				r.StrictCase,
+			),
+			HolderCase:  workspace.StrictCase(r.HolderCase),
+			SuccessorID: r.SuccessorID,
+		}
+	}
+	if err := workspace.ValidateClaimWaits(ctx, t, waits); err != nil {
+		return nil, err
+	}
+	return waits, nil
+}
+
+// InsertWait implements workspace.ClaimTx.
+func (t *workspaceClaimTx) InsertWait(ctx context.Context, r workspace.ClaimWait) error {
+	if add, err := workspace.CheckWaitAppend(ctx, t, r, t.pending); err != nil || !add {
+		return err
+	}
+	n, err := t.q.InsertWorkspaceClaimWait(ctx, db.InsertWorkspaceClaimWaitParams{
+		NamespaceID: r.NamespaceID.String(),
+		WorkspaceID: r.WorkspaceID.String(),
+		Seq:         r.Seq,
+		JobID:       r.JobID,
+		ClaimID:     r.ClaimID,
+		PlanID:      r.PlanID,
+		HolderID:    r.HolderID,
+		Principal:   r.Principal,
+		TriggerName: r.Trigger,
+		StrictCase:  string(r.StrictCase),
+		HolderCase:  string(r.HolderCase),
+		SuccessorID: r.SuccessorID,
+	})
+	if err != nil {
+		return fmt.Errorf("insert claim wait: %w", err)
+	}
+	if n != 1 {
+		return workspace.ErrInvalidWait
+	}
+
+	return nil
+}
+
 // endAccepted ends the accepted claim c of the workspace with its audit entry.
 func (t *workspaceClaimTx) endAccepted(ctx context.Context, c *workspace.Claim, why claimEnd) error {
 	w, err := t.Workspace(ctx)
@@ -693,65 +754,4 @@ func (s *Store) DeletedWorkspace(ctx context.Context, id workspace.ID) (workspac
 	gone.Ref = workspace.Ref{Namespace: namespace.Name(row.Namespace), Name: workspace.Name(name)}
 
 	return gone, true, nil
-}
-
-// Waits implements workspace.ClaimTx.
-func (t *workspaceClaimTx) Waits(ctx context.Context) ([]workspace.ClaimWait, error) {
-	rows, err := t.q.ListWorkspaceClaimWaits(ctx, t.ws.String())
-	if err != nil {
-		return nil, fmt.Errorf("list claim waits: %w", err)
-	}
-	waits := make([]workspace.ClaimWait, len(rows))
-	for i := range rows {
-		r := &rows[i]
-		waits[i] = workspace.ClaimWait{
-			NamespaceID: namespace.ID(r.NamespaceID),
-			WorkspaceID: workspace.ID(r.WorkspaceID),
-			Seq:         r.Seq,
-			JobID:       r.JobID,
-			ClaimID:     r.ClaimID,
-			PlanID:      r.PlanID,
-			HolderID:    r.HolderID,
-			Principal:   r.Principal,
-			Trigger:     r.TriggerName,
-			StrictCase: workspace.StrictCase(
-				r.StrictCase,
-			),
-			HolderCase:  workspace.StrictCase(r.HolderCase),
-			SuccessorID: r.SuccessorID,
-		}
-	}
-	if err := workspace.ValidateClaimWaits(ctx, t, waits); err != nil {
-		return nil, err
-	}
-	return waits, nil
-}
-
-// InsertWait implements workspace.ClaimTx.
-func (t *workspaceClaimTx) InsertWait(ctx context.Context, r workspace.ClaimWait) error {
-	if add, err := workspace.CheckWaitAppend(ctx, t, r, t.pending); err != nil || !add {
-		return err
-	}
-	n, err := t.q.InsertWorkspaceClaimWait(ctx, db.InsertWorkspaceClaimWaitParams{
-		NamespaceID: r.NamespaceID.String(),
-		WorkspaceID: r.WorkspaceID.String(),
-		Seq:         r.Seq,
-		JobID:       r.JobID,
-		ClaimID:     r.ClaimID,
-		PlanID:      r.PlanID,
-		HolderID:    r.HolderID,
-		Principal:   r.Principal,
-		TriggerName: r.Trigger,
-		StrictCase:  string(r.StrictCase),
-		HolderCase:  string(r.HolderCase),
-		SuccessorID: r.SuccessorID,
-	})
-	if err != nil {
-		return fmt.Errorf("insert claim wait: %w", err)
-	}
-	if n != 1 {
-		return workspace.ErrInvalidWait
-	}
-
-	return nil
 }

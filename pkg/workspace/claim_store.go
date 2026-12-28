@@ -197,13 +197,21 @@ type ClaimWaitTx interface {
 	InsertWait(ctx context.Context, row ClaimWait) error
 }
 
-// ClaimTx is the view of one workspace inside WithClaims.
-type ClaimTx interface {
-	ClaimWaitTx
+// ClaimReader reads the workspace and its claims under the same lock.
+// A wait reader only needs these two records to check the queue.
+type ClaimReader interface {
 	// Workspace reads the workspace as the transaction sees it, under the
 	// claim lock: its lock columns are the ones that a claim must respect. It
 	// returns ErrNotFound for a workspace that is gone.
 	Workspace(ctx context.Context) (Workspace, error)
+	// Claims returns every claim of the workspace in accept order.
+	Claims(ctx context.Context) ([]Claim, error)
+}
+
+// ClaimTx is the view of one workspace inside WithClaims.
+type ClaimTx interface {
+	ClaimWaitTx
+	ClaimReader
 	// ManualLocks returns every manual lock that covers the workspace, as the
 	// transaction reads the locks, and nil when none does. A workspace that the
 	// inventory does not hold is an error, so the check fails closed. It does
@@ -213,8 +221,6 @@ type ClaimTx interface {
 	// its own: such a call under the claim lock can wait for a lock that this
 	// transaction holds.
 	ManualLocks(ctx context.Context) ([]manuallock.Lock, error)
-	// Claims returns every claim of the workspace in accept order.
-	Claims(ctx context.Context) ([]Claim, error)
 	// CurrentVersion returns the ID of the current state version of the
 	// workspace, or empty for a workspace with none, as the transaction reads it
 	// under the claim lock. It returns ErrNotFound for a workspace that is gone.
