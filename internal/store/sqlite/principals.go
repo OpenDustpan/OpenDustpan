@@ -1189,8 +1189,8 @@ func isCheckViolation(err error) bool {
 }
 
 // guardSiteAdministrator returns the body of a transaction that runs change,
-// which ends a principal, a membership or a grant, and returns
-// access.ErrLastSiteAdministrator when the change takes the last site
+// which ends a principal, a membership, a grant or a way to sign in, and
+// returns access.ErrLastSiteAdministrator when the change takes the last site
 // administrator, or the last one that can sign in and whose role has no end.
 // The count runs in the transaction of the change, so a change that commits
 // first is in the count. An installation with no site administrator before the
@@ -1204,6 +1204,18 @@ func isCheckViolation(err error) bool {
 // A new caller must use a write transaction of the store too.
 func guardSiteAdministrator(
 	ctx context.Context, facts signinpath.Facts, change func(q *db.Queries) error,
+) func(q *db.Queries) error {
+	return guardSiteAdministratorExcept(ctx, facts, change, func(*db.Queries) error {
+		return access.ErrLastSiteAdministrator
+	})
+}
+
+// guardSiteAdministratorExcept is guardSiteAdministrator for a change with an
+// exception. When the change takes the last site administrator that can sign
+// in, noneLasting decides: nil lets the change pass. The end of the last holder
+// of the role has no exception.
+func guardSiteAdministratorExcept(
+	ctx context.Context, facts signinpath.Facts, change, noneLasting func(q *db.Queries) error,
 ) func(q *db.Queries) error {
 	return func(q *db.Queries) error {
 		before, err := countSiteAdministrators(ctx, facts, q)
@@ -1224,8 +1236,12 @@ func guardSiteAdministrator(
 			return err
 		}
 
-		if after.Holders == 0 || (before.Lasting > 0 && after.Lasting == 0) {
+		if after.Holders == 0 {
 			return access.ErrLastSiteAdministrator
+		}
+
+		if before.Lasting > 0 && after.Lasting == 0 {
+			return noneLasting(q)
 		}
 
 		return nil

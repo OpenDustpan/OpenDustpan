@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -226,8 +227,7 @@ func disableAllProviders(t *testing.T, ports signInPathPorts) {
 			continue
 		}
 
-		err := ports.providers.DisableProviderConfig(
-			t.Context(),
+		err := disableProvider(t.Context(), ports.providers,
 			disableOf(list[i].ID, list[i].Version, now()),
 			signInEntry(list[i].ID),
 			signinpath.New(false, nil),
@@ -304,7 +304,7 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 	entry := signInEntry(signInPathProvider)
 	disable := disableOf(signInPathProvider, 1, now())
 
-	err := ports.providers.DisableProviderConfig(ctx, disable, entry, strict)
+	err := disableProvider(ctx, ports.providers, disable, entry, strict)
 	if !errors.Is(err, localuser.ErrNoSignInPath) {
 		t.Fatalf("disable the last provider = %v, want localuser.ErrNoSignInPath", err)
 	}
@@ -332,7 +332,7 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 	}
 
 	// A provider of the configuration keeps a sign-in path.
-	err = ports.providers.DisableProviderConfig(ctx, disable, entry, signinpath.New(true, nil))
+	err = disableProvider(ctx, ports.providers, disable, entry, signinpath.New(true, nil))
 	if err != nil {
 		t.Fatalf("disable with a provider of the configuration = %v, want nil", err)
 	}
@@ -385,8 +385,7 @@ func testSignInPathConcurrent(t *testing.T, newStore RestoreFactory) {
 		wg.Go(func() {
 			<-start
 
-			disabErr = ports.providers.DisableProviderConfig(
-				t.Context(),
+			disabErr = disableProvider(t.Context(), ports.providers,
 				disableOf(signInPathProvider, 1, now()),
 				signInEntry(signInPathProvider),
 				signinpath.New(false, nil),
@@ -533,3 +532,20 @@ func testSignInPathRestoreWorker(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("denied end entries of restore %s that name the rule = %d, want 1", row.ID, denied)
 	}
 }
+
+// disableProvider disables the provider p for a caller that is no temporary
+// administrator, so the store never reports that no administrator is left.
+func disableProvider(
+	ctx context.Context, s session.ProviderConfigStore, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
+) error {
+	noneLeft, err := s.DisableProviderConfig(ctx, p, e, guard)
+	if noneLeft {
+		return errors.Join(errNoAdministratorLeft, err)
+	}
+
+	return err
+}
+
+// errNoAdministratorLeft reports a disable with the exception of a temporary
+// administrator for another caller.
+var errNoAdministratorLeft = errors.New("the disable reports that no administrator is left")
