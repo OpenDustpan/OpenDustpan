@@ -387,6 +387,7 @@ func refusedActionsWanted() []identity.Action {
 		"namespace:triage-unmanaged",
 		"namespace:use-git-host-connection",
 		"principal:manage-tokens",
+		"profile:attach",
 		"profile:manage",
 		"profile:open",
 		"profile:purge",
