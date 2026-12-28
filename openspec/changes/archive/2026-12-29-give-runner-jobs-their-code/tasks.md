@@ -59,5 +59,5 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
   - [x] 6.1.2 The server gives the job service the source filters when it runs `source.fetch`. Checks: `TestJobStartFetchesSource`: two starts through the API have one snapshot that ends `ready`. `TestJobStartRefusals`: each refusal makes no job and writes one denied entry.
   - [x] 6.1.3 SECURITY. The limit of the starts that ask the Git host and make no job, and the exact lookup of a branch or a tag. Tests: `TestStartLimitOfOneCaller`, `TestStartLimitOfOneNamespace`, `TestStartLimitCountsNoJob`, `TestStartLimitCountsRetriesAtTheSameTime`, `TestJobStartLimit`, `TestJobStartLimitOfTheServer`, `TestStartRefProtectedWithoutConnection`, `TestExactRefRefusesAnswer`. Removal tests: remove a guard, and its test fails. Denial entry: one when the limit starts, and a count of the others.
 - [x] 6.2 The e2e step: a runner runs a real `tofu plan` on a commit of the fake Git host, on both databases. Check: `TestJobSourceOpenTofu`: a push after the start changes nothing, a drift check uses the same start, a job whose code never comes runs no step, and a start whose job could get no code is refused.
-- [ ] 6.3 The guides `docs/guides/jobs.md` and the runner guide, and the usability check of the user path.
-- [ ] 6.4 Confirm `make check`. Check: zero findings. Confirmed by: CI.
+- [x] 6.3 The guides `docs/guides/jobs.md` and the runner guide, and the usability check of the user path.
+- [x] 6.4 Confirm `make check`. Check: zero findings. Confirmed by: CI.

@@ -10,7 +10,7 @@ A developer can see whether the server matched the job ref to a protected branch
 When the server starts a job, the server SHALL set in the job record whether the ref of the code location is a protected branch of the namespace, and SHALL NOT change the flag afterwards.
 
 #### Scenario: Protected ref sets the flag
-- **WHEN** a job starts from a ref that equals a protected branch name of its namespace
+- **WHEN** a job starts through a Git host connection from a ref that equals a protected branch name of its namespace
 - **THEN** the job record holds the flag true
 
 #### Scenario: Other ref keeps the flag false
@@ -57,3 +57,12 @@ The job answer of the REST API SHALL show the flag, the ref and the source of th
 #### Scenario: Person reads the fact
 - **WHEN** a person reads a job
 - **THEN** the answer holds refProtected, the ref of the location and the source
+
+### Requirement: A location with no connection is never protected
+
+The server SHALL set the flag false for a job whose code location has no Git host connection, also when the ref equals a protected branch name, and SHALL NOT ask the source filter for it.
+
+#### Scenario: Protected name with no connection keeps the flag false
+- **WHEN** a job starts from a ref that equals a protected branch name and the location has no connection
+- **THEN** the job record holds the flag false
+- **THEN** the source filter is not asked
