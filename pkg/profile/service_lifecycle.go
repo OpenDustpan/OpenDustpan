@@ -171,12 +171,7 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 	p, err := s.store.Restore(ctx, Anchor{Namespace: ns, ID: id, Latest: latest}, fence, []audit.Entry{e})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) || errors.Is(err, ErrLimit) {
-			// A conflict names the profile that holds the name, or a profile that this one
-			// reads. A list of the deleted profiles needs the same action on the namespace.
-			if errors.Is(err, ErrConflict) && s.require(ctx, a, ns, identity.ActionProfileRead) != nil {
-				err = fmt.Errorf("%w: a live profile holds the name, or the profile reads one that is not live: %s",
-					ErrConflict, namesLeftOut)
-			}
+			err = s.restoreConflict(ctx, a, ns, err)
 
 			return Profile{}, s.refuseLifecycle(ctx, e, fmt.Errorf("restore profile %s: %w", id, err))
 		}
@@ -189,6 +184,17 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 	})
 
 	return p, nil
+}
+
+// restoreConflict hides the names in a conflict from a caller who cannot
+// read profiles in the namespace. Other errors pass through unchanged.
+func (s *Service) restoreConflict(ctx context.Context, a *Actor, ns namespace.Name, err error) error {
+	if errors.Is(err, ErrConflict) && s.require(ctx, a, ns, identity.ActionProfileRead) != nil {
+		return fmt.Errorf("%w: a live profile holds the name, or the profile reads one that is not live: %s",
+			ErrConflict, namesLeftOut)
+	}
+
+	return err
 }
 
 // validateRestore checks the target and the audit reason before reading the deleted profile.
