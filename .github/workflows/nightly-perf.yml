@@ -1,0 +1,201 @@
+# The load harness, the soak run and the Toxiproxy fault tests, once each night
+# on main, on PostgreSQL. Each suite writes its measurements to one file, and
+# the compare job checks them against perf/budgets.json. A figure over its
+# budget fails the job and opens or updates one issue for the measurement. See
+# the section "The nightly run" in docs/guides/load.md.
+#
+# The workflow has no pull request trigger, so code of a fork never runs with
+# its token. Only the compare job can write issues. No step puts an expression
+# into its script: each value goes through an environment variable.
+#
+# GitHub sends the failure notification of a scheduled run to the user who
+# last changed the cron line.
+name: nightly-perf
+
+on:
+  # A minute that is not 0, so that the load at the start of the hour does not
+  # delay the run. The end-to-end runs of the night start later.
+  schedule:
+    - cron: "11 0 * * *"
+  # A maintainer can start a run by hand, for example to check a fix.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two runs at a time could open two issues for one measurement.
+concurrency:
+  group: nightly-perf
+  cancel-in-progress: false
+
+jobs:
+  load:
+    permissions: &suite-permissions
+      contents: read
+      packages: read
+    # A scheduled run uses the default branch. A run by hand must use it too.
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    env:
+      GO_CACHE_FROM: e2e-shard-1
+    services:
+      postgres: &postgres-service
+        # The same image as the e2e job of ci.yml.
+        image: ghcr.io/opendustpan/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: [ "5432:5432" ]
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # A job with no build cache entry of its own name on main restores the
+      # newest entry of GO_CACHE_FROM. Only the shards of the e2e suite in ci.yml
+      # save entries with an e2e name. This workflow saves no entry.
+      - &go-caches
+        uses: ./.github/actions/go-cache-restore
+      - name: Load harness
+        env:
+          DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+        run: perf/run-load.sh
+      - name: Keep the report and the measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-load
+          path: perf-out/load/
+          if-no-files-found: error
+
+  soak:
+    permissions: *suite-permissions
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    env:
+      GO_CACHE_FROM: e2e-shard-1
+    services:
+      postgres: *postgres-service
+    steps:
+      - *checkout
+      - *setup-go
+      - *go-caches
+      - &cache-clis
+        name: Cache the pinned CLI archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/opendustpan-e2e
+          key: e2e-clis-pinned-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/tool.go') }}
+      - name: Soak run
+        env:
+          DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+          E2E_PULUMI_VERSIONS: pinned
+          E2E_TOFU_VERSIONS: pinned
+        run: perf/run-soak.sh
+      - name: Keep the report and the measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-soak
+          path: perf-out/soak/
+          if-no-files-found: error
+
+  faults:
+    permissions: *suite-permissions
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    env:
+      GO_CACHE_FROM: e2e-shard-1
+    services:
+      postgres: *postgres-service
+      # The same image, ports and host name as the faults job of ci.yml.
+      # Toxiproxy is a test-only tool and never ships.
+      toxiproxy:
+        image: ghcr.io/shopify/toxiproxy:2.12.0@sha256:9378ed52a28bc50edc1350f936f518f31fa95f0d15917d6eb40b8e376d1a214e
+        ports: [ "8474:8474", "8475-8478:8475-8478" ]
+        options: >-
+          --add-host=host.docker.internal:host-gateway
+    steps:
+      - *checkout
+      - *setup-go
+      - *go-caches
+      - *cache-clis
+      - name: Network fault tests
+        env:
+          DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+          E2E_PULUMI_VERSIONS: pinned
+          E2E_TOFU_VERSIONS: pinned
+          TOXIPROXY_URL: http://localhost:${{ job.services.toxiproxy.ports['8474'] }}
+          TOXIPROXY_LISTEN_HOST: 0.0.0.0
+          TOXIPROXY_PORT_BASE: "8475"
+          TOXIPROXY_UPSTREAM_HOST: host.docker.internal
+        run: perf/run-toxiproxy.sh
+      - name: Keep the report and the measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-faults
+          path: perf-out/faults/
+          if-no-files-found: error
+
+  # This job starts only when each suite gave its measurements. A suite that
+  # ended without them already failed the run, and no issue changes.
+  compare:
+    needs: [ load, soak, faults ]
+    permissions:
+      contents: read
+      issues: write
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    env:
+      GO_CACHE_FROM: e2e-shard-1
+    steps:
+      - *checkout
+      - *setup-go
+      - *go-caches
+      - name: Get the measurements
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: perf-*
+          path: perf-out
+      # A built binary, because go run turns each exit status into 1.
+      - name: Build the compare command
+        run: go build -o "$RUNNER_TEMP/perfcompare" ./cmd/perfcompare
+      - name: Compare with the budgets
+        shell: bash
+        env:
+          # The runner sets GITHUB_REPOSITORY and GITHUB_RUN_ATTEMPT. A repeated
+          # run changes no issue.
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          status=0
+          "$RUNNER_TEMP/perfcompare" check -budgets perf/budgets.json -run-id "$RUN_ID" -issues \
+            perf-out/perf-load/measurements.json \
+            perf-out/perf-soak/measurements.json \
+            perf-out/perf-faults/measurements.json \
+            > "$RUNNER_TEMP/summary.md" || status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/summary.md"
+          case "$status" in
+            0) ;;
+            1) echo "nightly-perf: a measurement is over its budget, and its issue has the numbers" >&2 ;;
+            *) echo "nightly-perf: the compare step did not complete. The line of perfcompare above gives the cause, and the number of breaches if there are any" >&2 ;;
+          esac
+          exit "$status"
