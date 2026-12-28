@@ -206,7 +206,7 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 			t.Run(caller+"/"+name, func(t *testing.T) {
 				t.Parallel()
 
-				checkServiceSeesJobMark(t, caller, name, newRequest(t))
+				checkServiceSeesJobMark(t, caller, newRequest(t))
 			})
 		}
 	}
@@ -214,7 +214,7 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 
 // checkServiceSeesJobMark sends req as caller and checks that the service got the ID
 // that no job has.
-func checkServiceSeesJobMark(t *testing.T, caller, name string, req *http.Request) {
+func checkServiceSeesJobMark(t *testing.T, caller string, req *http.Request) {
 	t.Helper()
 
 	var job string
