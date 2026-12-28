@@ -275,6 +275,16 @@ answers 409 with `settings.static-only`.
 | `gates.stateFacts.maxInstances` | `int` | `100000` | `restart` | The most resource instances in one state that the server counts for the state facts. A state with more is refused. |
 | `gates.stateFacts.readTimeout` | `string` | `30s` | `restart` | The longest time that the server reads the body of a written state for the state facts. |
 
+### Grace period of item key blobs
+
+The [orphan cleanup of item keys](../guides/s3-blobs.md#item-key-blobs-and-clocks)
+uses a fixed time. The server declares it as a read-only setting. The source is
+`default`, and a `PATCH` answers 409 with `settings.static-only`.
+
+| Key | Kind | Default | Apply | Meaning |
+| --- | --- | --- | --- | --- |
+| `itemKeys.orphanGrace` | `string` | `24h0m0s` | `restart` | How old an item key blob with no record must be before the schedule `secret.item-key-cleanup` deletes it. |
+
 ### Bounds of a PostgreSQL store
 
 A server over a PostgreSQL store declares each bound of its code as a

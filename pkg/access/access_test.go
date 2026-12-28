@@ -796,6 +796,7 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionJobReconcile,
 		identity.ActionJobCleanUp,
 		identity.ActionNamespaceManageAgentRuns,
+		identity.ActionNamespaceCleanUpItemKeys,
 		identity.ActionProfilePurge,
 	}
 
