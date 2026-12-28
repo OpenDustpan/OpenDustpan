@@ -68,17 +68,18 @@ func newPostgresPair(t *testing.T) postgresPair {
 
 	primary.run(t, "initdb", "--no-locale", "-E", "UTF8", "-U", "postgres",
 		"--auth=scram-sha-256", "--pwfile="+write("init", password))
-	primary.start(t, "-c synchronous_commit=remote_apply")
+	// Command-line settings stay on the original primary. The backup must
+	// not make the standby wait for a peer of its own after promotion.
+	primary.start(t, "-c synchronous_commit=remote_apply -c synchronous_standby_names=peer")
 
-	// Set the wait for the standby only after the copy, so the new primary
-	// will not wait for a standby of its own when it takes over.
 	standby.run(t, "pg_basebackup", "-R", "-X", "stream", "-c", "fast", "-w",
 		"-d", "host=127.0.0.1 port="+primary.port+" user=postgres application_name=peer sslmode=disable")
 	standby.start(t, "")
 
-	primary.exec(t, "ALTER SYSTEM SET synchronous_standby_names = 'peer'")
-	primary.exec(t, "SELECT pg_reload_conf()")
-	primary.waitSync(t)
+	// A catalog write with remote_apply waits until the standby replays
+	// the commit. The same transaction removes the probe before it commits.
+	primary.exec(t, "CREATE SCHEMA replication_probe; DROP SCHEMA replication_probe")
+	primary.checkSync(t)
 
 	return postgresPair{primary: primary, standby: standby}
 }
@@ -213,7 +214,7 @@ func (s *pairServer) exec(t *testing.T, sql string) {
 	}
 }
 
-func (s *pairServer) waitSync(t *testing.T) {
+func (s *pairServer) checkSync(t *testing.T) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), pairTimeout)
@@ -223,19 +224,12 @@ func (s *pairServer) waitSync(t *testing.T) {
 
 	const query = `SELECT EXISTS (SELECT FROM pg_stat_replication
 		WHERE application_name='peer' AND state='streaming' AND sync_state='sync')`
-	for {
-		var ready bool
-		if err := conn.QueryRow(ctx, query).Scan(&ready); err != nil {
-			t.Fatalf("read PostgreSQL replication state: %v", err)
-		}
-		if ready {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("standby did not become synchronous")
-		case <-time.After(50 * time.Millisecond):
-		}
+	var ready bool
+	if err := conn.QueryRow(ctx, query).Scan(&ready); err != nil {
+		t.Fatalf("read PostgreSQL replication state: %v", err)
+	}
+	if !ready {
+		t.Fatal("no synchronous streaming standby after the probe commit")
 	}
 }
 
