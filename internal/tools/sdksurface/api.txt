@@ -2843,6 +2843,7 @@ func (*pkg/access.Service).ListGrants(ctx context.Context, obj pkg/identity.Obje
 func (*pkg/access.Service).ListRoles(ctx context.Context) ([]pkg/access.Role, error)
 func (*pkg/access.Service).Now() time.Time
 func (*pkg/access.Service).Objects(ctx context.Context, lister pkg/identity.Authorizer, p pkg/identity.Principal, req pkg/access.ObjectsRequest) (pkg/access.ObjectsPage, error)
+func (*pkg/access.Service).ProtectedGroupsIn(ctx context.Context, r pkg/principal.GroupReads, ids []string) (map[string]bool, error)
 func (*pkg/access.Service).ProviderRebindCheck(ctx context.Context, caller pkg/identity.Principal) func(ctx context.Context, r pkg/principal.GroupReads, principals []string, groups []string) error
 func (*pkg/access.Service).Review(ctx context.Context, obj pkg/identity.Object, req pkg/access.ReviewRequest) (pkg/access.ReviewPage, error)
 func (*pkg/access.Service).Revoke(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, obj pkg/identity.Object, id string) (pkg/access.Grant, error)

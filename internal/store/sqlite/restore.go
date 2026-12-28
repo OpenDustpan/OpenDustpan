@@ -336,6 +336,11 @@ func (s *Store) workCopy(ctx context.Context, staged string) (string, error) {
 	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, vacuumTarget(work, staged)); execErr != nil {
 		removeSnapshot(work)
 
+		// The error of the swap goes to the caller without the text of the
+		// driver, so the log names the cause, for example a full disk.
+		s.logger.LogAttrs(ctx, slog.LevelError, "copy the staged file of a restore",
+			slog.String("error", execErr.Error()))
+
 		return "", fmt.Errorf("copy staged file for the swap: %w", backup.ErrExportRead)
 	}
 
@@ -476,17 +481,18 @@ func (s *Store) fenceStagedFile(
 		return backup.KeepAccessResult{}, err
 	}
 
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			_ = closeErr
-		}
-	}()
-
+	// The connection has the live database attached, so its close goes through
+	// the closer of the store.
 	if attachErr := attachLiveDatabase(ctx, conn, live); attachErr != nil {
-		return backup.KeepAccessResult{}, attachErr
+		return backup.KeepAccessResult{}, errors.Join(attachErr, s.closer.close(conn))
 	}
 
-	return applyStagedFence(ctx, conn, s.logger, keep, after)
+	kept, err := applyStagedFence(ctx, conn, s.logger, keep, after)
+	if closeErr := s.closer.close(conn); err != nil || closeErr != nil {
+		return backup.KeepAccessResult{}, errors.Join(err, closeErr)
+	}
+
+	return kept, nil
 }
 
 // openFencedStaged opens the staged file at path in rollback-journal mode

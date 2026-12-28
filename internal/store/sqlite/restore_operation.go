@@ -993,6 +993,26 @@ func (s *Store) failEndedRestoreIn(
 func (s *Store) StageRestore(
 	ctx context.Context, a backup.StagingArea, in backup.RestoreStageInput,
 ) (backup.Summary, backup.DevStripReport, error) {
+	var (
+		sum    backup.Summary
+		report backup.DevStripReport
+	)
+
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		sum, report, err = s.stageArea(ctx, a, in)
+
+		return err
+	})
+
+	return sum, report, err
+}
+
+// stageArea is StageRestore inside the count of the calls that change files.
+func (s *Store) stageArea(
+	ctx context.Context, a backup.StagingArea, in backup.RestoreStageInput,
+) (backup.Summary, backup.DevStripReport, error) {
 	var none backup.DevStripReport
 
 	path, err := s.areaPath(a)
@@ -1068,10 +1088,27 @@ func (s *Store) ApplyRestoreArea(
 	// Defense in depth: the service and the decoder of the swap record check
 	// the decision too; this check stays so that no caller of the store
 	// replaces the access tables without the live row of each kept setting.
-	if err := backup.ValidateSwapDecision(d); err != nil {
-		return backup.KeepAccessResult{}, err
+	if decisionErr := backup.ValidateSwapDecision(d); decisionErr != nil {
+		return backup.KeepAccessResult{}, decisionErr
 	}
 
+	var kept backup.KeepAccessResult
+
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		kept, err = s.applyArea(ctx, f, a, d)
+
+		return err
+	})
+
+	return kept, err
+}
+
+// applyArea is ApplyRestoreArea after the check of d.
+func (s *Store) applyArea(
+	ctx context.Context, f durable.StepFence, a backup.StagingArea, d backup.SwapDecision,
+) (backup.KeepAccessResult, error) {
 	path, err := s.areaPath(a)
 	if err != nil {
 		return backup.KeepAccessResult{}, err
@@ -1179,6 +1216,17 @@ func (s *Store) prepareWorkCopy(
 // checkSwapStart checks f and the state of the swap of the area a, staged at
 // path, on the live database.
 func (s *Store) checkSwapStart(ctx context.Context, f durable.StepFence, a backup.StagingArea, path string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.checkSwapStartLocked(ctx, f, a, path)
+}
+
+// checkSwapStartLocked is checkSwapStart for a caller that holds the lock of
+// the store.
+func (s *Store) checkSwapStartLocked(
+	ctx context.Context, f durable.StepFence, a backup.StagingArea, path string,
+) error {
 	return s.runTx(ctx, func(q *db.Queries) error {
 		if _, _, fenceErr := fencedRestore(ctx, q, f, a.Restore); fenceErr != nil {
 			return fenceErr
@@ -1203,9 +1251,15 @@ func (s *Store) checkSwapStart(ctx context.Context, f durable.StepFence, a backu
 // before the copy.
 func (s *Store) copyDurableFirstPass(
 	ctx context.Context, f durable.StepFence, a backup.StagingArea, path, work string,
-) error {
-	if err := s.checkSwapStart(ctx, f, a, path); err != nil {
-		return err
+) (err error) {
+	// The pass reads the live database, also through its path, so Close waits
+	// for it. The caller takes the lock again for the swap after this pass, so
+	// the lock must not stay held.
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if startErr := s.checkSwapStartLocked(ctx, f, a, path); startErr != nil {
+		return startErr
 	}
 
 	conn, err := openStagedFirstPass(work, s.widePolicy())
@@ -1213,11 +1267,8 @@ func (s *Store) copyDurableFirstPass(
 		return err
 	}
 
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			_ = closeErr
-		}
-	}()
+	// The connection has the live database attached.
+	defer func() { err = errors.Join(err, s.closer.close(conn)) }()
 
 	if attachErr := attachLiveDatabase(ctx, conn, s.path); attachErr != nil {
 		return attachErr
@@ -1314,6 +1365,23 @@ func checkSwapState(ctx context.Context, q *db.Queries, a backup.StagingArea, pa
 func (s *Store) CleanRestoreAreas(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, _ time.Duration,
 ) ([]backup.StagingArea, error) {
+	var dropped []backup.StagingArea
+
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		dropped, err = s.cleanAreas(ctx, f, id)
+
+		return err
+	})
+
+	return dropped, err
+}
+
+// cleanAreas is CleanRestoreAreas inside the count of the calls that change files.
+func (s *Store) cleanAreas(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID,
+) ([]backup.StagingArea, error) {
 	if _, err := backup.ParseRestoreID(id.String()); err != nil {
 		return nil, fmt.Errorf("clean restore areas: %w", err)
 	}
@@ -1368,6 +1436,12 @@ func (s *Store) removeEndedAreas(ctx context.Context, id backup.RestoreID) ([]ba
 		}
 	}
 
+	return s.removeAreasOf(ctx, ended)
+}
+
+// removeAreasOf removes the file of each staging area of a restore in ended,
+// and returns the areas that it removed.
+func (s *Store) removeAreasOf(ctx context.Context, ended map[backup.RestoreID]bool) ([]backup.StagingArea, error) {
 	areas, err := s.listAreas()
 	if err != nil {
 		return nil, err
@@ -1378,6 +1452,11 @@ func (s *Store) removeEndedAreas(ctx context.Context, id backup.RestoreID) ([]ba
 	for _, a := range areas {
 		if !ended[a.Restore] {
 			continue
+		}
+
+		// After Close, another store can stage an area of the same restore.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return dropped, fmt.Errorf("remove the staging areas: %w", ctxErr)
 		}
 
 		path, pathErr := s.areaPath(a)
