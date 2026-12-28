@@ -274,6 +274,21 @@ type Records interface {
 	) ([]RecordID, error)
 }
 
+// ConfigReader reads the configuration of more than one scope for a check.
+type ConfigReader interface {
+	// HasAccessLimits reports whether any scope of the installation holds an
+	// access limit. The check of a call asks it first, so a server with no
+	// limit reads no unit and no configuration for a call.
+	HasAccessLimits(ctx context.Context) (bool, error)
+	// Snapshot returns each kind of object and each setting of each scope
+	// of scopes, in one read transaction, for the evaluation of one unit.
+	// The caller gives the chain of the unit and the scopes that a change
+	// adds: a blueprint version or a profile, whose objects come from the
+	// store of that object and are empty here. It returns ErrInvalid for a
+	// zero scope.
+	Snapshot(ctx context.Context, scopes []Scope) (Config, error)
+}
+
 // ReplaceObjects persists one kind of object whose replace depends on the whole
 // stored object, and not only on its version.
 type ReplaceObjects[T Object] interface {
@@ -298,11 +313,5 @@ type Store interface {
 	PathSets() Objects[PathSet]
 	Settings() Settings
 	Records() Records
-	// Snapshot returns each kind of object and each setting of each scope
-	// of scopes, in one read transaction, for the evaluation of one unit.
-	// The caller gives the chain of the unit and the scopes that a change
-	// adds: a blueprint version or a profile, whose objects come from the
-	// store of that object and are empty here. It returns ErrInvalid for a
-	// zero scope.
-	Snapshot(ctx context.Context, scopes []Scope) (Config, error)
+	ConfigReader
 }

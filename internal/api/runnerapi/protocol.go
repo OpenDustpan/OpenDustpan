@@ -616,7 +616,7 @@ func (h *Handler) claimPhase(
 		return none, false, nil
 	}
 
-	limits := runner.LimitsFor(a.Job.Spec.Steps)
+	limits := runner.LimitsFor(a.Job.Spec.Steps, phaseTimeLimit(&a.Job, claim.Phase))
 
 	if err = h.handoffs.RecordClaim(ctx, claim.Claim, string(claim.Job), claim.Phase); err != nil {
 		// Nothing else knows the claim, so release it now. Its lease would
@@ -785,11 +785,20 @@ func (h *Handler) issueHandoff(w http.ResponseWriter, r *http.Request, c *call, 
 		UsedAt:    time.Time{},
 	}
 
-	if err = h.handoffs.IssueHandoffToken(ctx, tok, claim); err != nil {
+	replaced, err := h.handoffs.IssueHandoffToken(ctx, tok, claim)
+	if err != nil {
 		h.recordHandoffClaimRefusal(ctx, r, err, &c.runner)
 		h.writeError(ctx, w, err)
 
 		return
+	}
+
+	if replaced.State != "" {
+		if err = h.recordHandoffReplacement(r, &c.runner, &tok, replaced); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, protocol.HandoffResponse{HandoffToken: secret, ExpiresAt: tok.ExpiresAt})
@@ -1007,4 +1016,17 @@ func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 
 	return hex.EncodeToString(sum[:])
+}
+
+// phaseTimeLimit returns the time limit of the phase with the index phase of j, or zero for
+// none. A phase that the job does not have gets none here: the session of the launcher
+// refuses it.
+func phaseTimeLimit(j *job.Job, phase int) time.Duration {
+	if phase < 0 || phase >= len(j.Phases) {
+		return 0
+	}
+
+	execution := j.Spec.Execution()
+
+	return execution.Timeout(j.Phases[phase].Kind)
 }

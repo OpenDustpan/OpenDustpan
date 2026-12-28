@@ -163,7 +163,7 @@ the sweep of expired tokens. Each one has the kind `service` and the source
 `GET /api/server/principals?kind=service&source=builtin`. To see what one of
 them may do, send `GET /api/dustpan/v1/access-review?subject=principal:<id>` with
 the `id` of the principal. Each row has a role, an object, the creator and a
-time. A created namespace gives a grant to each of the seven housekeeping
+time. A created namespace gives a grant to each of the eight housekeeping
 principals that act inside a namespace. A role on the installation holds no
 action inside a namespace. So `housekeeping:agent-reaper` holds two roles:
 `housekeeping-agent-reveal-sweep` on the installation and
@@ -180,8 +180,8 @@ grant to a housekeeping principal of a role that its purpose does not hold gets
 Only the roles in this guide are roles of a purpose. To see them, send
 `GET /api/dustpan/v1/access-review?subject=principal:<id>`.
 
-The server creates 14 housekeeping principals at install time. It gives each
-of the following eight principals one grant on `@server`:
+The server creates 15 housekeeping principals at install time. It gives each
+of the following nine principals one grant on `@server`:
 
 - `housekeeping:agent-reaper`
 - `housekeeping:artifact-sweep`
@@ -189,6 +189,7 @@ of the following eight principals one grant on `@server`:
 - `housekeeping:checkpoint-sweep`
 - `housekeeping:grant-expiry`
 - `housekeeping:name-lock-prune`
+- `housekeeping:source-sweep`
 - `housekeeping:temp-admin-expiry`
 - `housekeeping:token-sweep`
 
@@ -198,15 +199,26 @@ with the action `profile:purge`. A revoke of its grant on a namespace stops
 the purge of the profiles of that namespace, and each run then writes an
 audit entry with the outcome `denied`.
 
+`housekeeping:item-key-cleanup` holds the role `housekeeping-item-key-cleanup`
+in each namespace, with the action `namespace:clean-up-item-keys`. It deletes the
+[item key blobs that no record names](s3-blobs.md#item-key-blobs-and-clocks).
+When you revoke its grant on a namespace, or when the namespace has an active IP
+allowlist, these blobs stay. Each run then writes an audit entry with the outcome
+`denied` that names the cause.
+
 `housekeeping:write-back-cleanup` holds the role
 `housekeeping-write-back-cleanup` in each namespace, with the action
 `job:clean-up`. When a write-back job ends without success, it closes the review
 request of the job and deletes its branch. When you revoke its grant, the review
 request and the branch stay. The job then says so in the field `cleanup`.
 
-`housekeeping:history-retention` holds a grant in each namespace, but the
-server does not run the retention of history yet. The end of a retention
-period does not redact a history item, and this principal makes no change.
+`housekeeping:history-retention` redacts the stored plans and the job logs whose
+retention period ended. It holds the role `housekeeping-history-retention` in each
+namespace, with the action `unit:redact`. When you revoke its grant, the plans and
+the logs of the namespace stay readable after their period. Each run that finds
+such an item then writes an audit entry with the outcome `denied` for each stack or
+workspace that refused it, at most 11 in each namespace. See
+[How long plans and logs stay](jobs.md#how-long-plans-and-logs-stay).
 
 The sweep of inactive tokens, the expiry of temporary administrators and the
 rotation of issuer keys each run as their own principal:
@@ -225,7 +237,7 @@ again, grant its role to its principal again, for example the role
 
 The access review shows the install time and the creator of each grant.
 `@server` means the server itself. It appears as the creator in the access
-review and as the subject of each of the eight audit entries. The server
+review and as the subject of each of the nine audit entries. The server
 does not write these grants again. A revoked grant stays revoked after a restart.
 
 To read the installation audit log, send `GET /api/audit/entries` with
@@ -418,6 +430,7 @@ These actions are sensitive:
 | `server:sweep-artifacts` | Deletes the expired job artifacts of the installation. |
 | `server:sweep-blobs` | Deletes the expired blobs of the installation. |
 | `server:sweep-checkpoints` | Deletes the superseded checkpoints of the installation. |
+| `server:sweep-source` | Deletes the old code of runner jobs of the installation. |
 
 Each `server:read-*` action is not in the table:
 `server:read-principals`, `server:read-access`, `server:read-tokens`,

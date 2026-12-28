@@ -5,6 +5,13 @@ that the first release notes must hold.
 
 ## Breaking changes
 
+### A job can release only its own lock
+
+An ordinary unlock of a lock that does not name the job now returns 403
+instead of 409 through the TFE-compatible API. Do not retry it with a job
+token or run `tofu force-unlock` in a job. Ask a person to check the
+resources and release the lock outside the job.
+
 ### One baseline migration for each database
 
 - The 64 numbered migrations of each store dialect are now one baseline

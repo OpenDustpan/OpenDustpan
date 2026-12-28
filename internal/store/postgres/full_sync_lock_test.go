@@ -46,7 +46,7 @@ VALUES ('@server', 'principal.fullSync', 'true', 1)`)
 
 	tx := holdClaimLock(t, schemaURL)
 
-	protectAll := func(_ context.Context, ids []string) (map[string]bool, error) {
+	protectAll := func(_ context.Context, _ principal.GroupReads, ids []string) (map[string]bool, error) {
 		out := make(map[string]bool, len(ids))
 		for _, id := range ids {
 			out[id] = true

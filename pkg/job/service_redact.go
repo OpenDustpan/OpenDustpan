@@ -84,7 +84,7 @@ func (s *service) RedactLog(ctx context.Context, a Actor, id ID, req RedactReque
 
 	// current is false: the redaction writes the next version before it
 	// redacts this one.
-	err = CheckLogRedaction(old, false, history.CauseRequest)
+	err = CheckLogRedaction(old, j.State, false, history.CauseRequest)
 	if err != nil {
 		return LogRef{}, fmt.Errorf("redact log: %w", err)
 	}

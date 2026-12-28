@@ -185,12 +185,20 @@ names the action when an action is missing. The job token has a short list of
 actions, and not the rights of the person who started the job. Do such a step
 outside the job, with your own access token.
 
-A job token acts as the person who started the job. So the server compares the
-job too: an `UNLOCK` of the HTTP backend with a job token releases only the
-lock that this job took. An `UNLOCK` of the lock of that person, or of another
-job of that person, is a force-unlock. It needs `unit:write-forced`, which is
-not in the list of actions of a job token. So the server refuses it in each
-phase of a job, and writes a denied `unit:write-forced` entry to the audit log.
+A job token acts as the person who started the job. The server also compares
+the job. Only the job that took the lock can release it with a job token.
+Knowing the lock ID does not change this.
+
+- An ordinary unlock through the TFE-compatible API of a lock that does not
+  name the job gets 403 with the code `access.denied`. The answer names
+  the job that holds the lock or `another-principal` in place of a person.
+  The audit log records a denied `unit:write` entry.
+- An `UNLOCK` of such a lock through the HTTP backend is a force-unlock,
+  even with the lock ID of the holder. Neither API lets a job force a
+  release. The answer is 403 and the audit log records a denied
+  `unit:write-forced` entry. With the HTTP backend, `tofu force-unlock`
+  shows the status code. A person with the right to end the lock must
+  check the resources and release the lock outside the job.
 
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
@@ -288,6 +296,12 @@ times, and the server writes a decision record for each. The decision `allow` in
 decision of the gate, not a proof that the update ran: a later check, for example
 of a manual lock, can still refuse the start.
 
+A job can cancel only its own Pulumi update. If a job tries to cancel the
+update of a person or of another job, the server answers `403` and writes a
+denied audit entry with the job ID. Use your own access token outside the job
+to cancel that update. A job that is itself being canceled cannot use
+`pulumi cancel`.
+
 The lease of a Pulumi update that a job token started ends with the phase of
 the job. The start stores the claim of that phase in the update. Each later
 request with the lease (a renewal, a checkpoint, a journal batch, events and
@@ -314,8 +328,14 @@ refuses it, also the lock of the plan. A job token cannot use a break-glass
 pass.
 
 The server cannot evaluate a gate for a job yet. So an enforced gate at
-`state.write` refuses the start of a job on its unit, and it also refuses each
-claim of a phase of a job that started before someone saved the gate. The refused
+`state.write` or `change.propose` refuses the start of a job on its unit. An enforced
+gate at `change.planned` or `change.apply` refuses only a job that changes resources.
+A start with `edits` makes a commit in Git and changes no resource. So a gate at
+`change.planned` or `change.apply` does not stop that commit. Use a gate at `change.propose` to stop it.
+The server starts no apply and no destroy yet, so a start of one gets 422
+`job.no-source` before the server reads the gates. The gates that refuse the start of
+a job also refuse each claim of a phase of that job, when someone saved the gate after
+the start. The refused
 claim fails the job, with a reason that names the gate, and writes a denied
 `runner:claim` audit entry. The job does not wait for the gate to go. To run
 the change, a person deletes the gate and starts a new run. A gate in evaluate
@@ -465,6 +485,45 @@ server shows the ID of each principal and group in its API. The server knows the
 session. A session of a break-glass account is outside the access limits, and
 an access token of that account is not.
 
+An access limit covers each object in its scope. A limit of the installation
+covers every object of the server. A limit of a namespace covers the namespace
+and its profiles, collections and units. The server checks the limits after the
+grants, on each API that checks a grant.
+
+The server cannot evaluate a limit yet for a start that the server makes as a
+service principal of the namespace (the run-as principal of a trigger), and for
+an agent. A limit that covers the unit refuses both, with the code
+`gate.limit-principal`. The text of the limit does not matter. The message names
+the limit, and the refusal has a decision record. This stays so until a limit can
+name these principals. To let them continue, put the limit on a scope that does
+not hold their units.
+
+The housekeeping principals of the server are service principals with an access
+token as their credential. A limit of the installation that forbids an action to
+every service, or to every principal outside a group, also stops the housekeeping
+that needs the action. Each stopped run writes a `denied` entry in the audit log.
+To keep it going, let the limit name the principals or the actions that you mean.
+
+After its last look at a write-back job, the server does not repeat a cleanup that
+a limit stopped. The branch and its review request stay, also when the limit no
+longer exists. The `cleanup` object of the job then has the state `kept` and the
+reason. Close the review request, if there is one, and delete the branch on the
+Git host.
+
+A job keeps the limits of the person who started it: the server checks them again
+before it gives the job its token. A session of a break-glass account can start a
+job under a limit that matches the account. The job then gets no token, because
+the check has no session of the account.
+
+The server refuses an action when it cannot read the limits, also when no limit
+exists. A unit that the inventory does not know yet, for example a unit that the
+request makes, has no collection. Only the limits of the installation and of the
+namespace cover it.
+
+A list can show an object that a limit forbids to read. A list of one namespace
+checks the limits for that namespace, and not for each object in it. A list across
+namespaces does not check the limits for each namespace.
+
 The access-limit context also carries the token claims of the run when the
 request uses a job token: `context.ref`, `context.refProtected` and
 `context.eventSource`. For a call that does not use a job token, or for a job
@@ -477,6 +536,13 @@ came from a protected ref:
 forbid(principal, action == OpenDustpan::Action::"unit:write", resource)
 when { context.principal.credential == "job-token" && not context.refProtected };
 ```
+
+**Before you save a limit that takes `unit:write` from jobs, wait for the running
+jobs, or cancel them and wait for their end.** The limit also holds for a job
+that applies at this time, and for the last state write of a canceled job. The
+server refuses that write, so the state can miss resources that the job created.
+A Pulumi update that started before the limit writes with its own lease, so the
+limit does not stop its writes.
 
 A limit can test the group of the principal: `principal in
 OpenDustpan::Group::"grp-..."`. The right side of that test must name a group: one
@@ -495,10 +561,6 @@ limit that names a group ID that no group has, with `422` and the code
 administrator, has no ID: its subject is the ID that a limit names.
 
 ### A limit must leave a person who can delete it
-
-This version does not check access limits on the routes of the gate
-configuration. The save makes this check now, because a later version may check
-them.
 
 The save refuses a limit that leaves nobody who can manage the gates of its
 scope, with `422` and the code `gate.invalid`. The action is
@@ -679,7 +741,8 @@ a gate in error, and 503 when the engine does not answer.
 | Error code | Meaning |
 | --- | --- |
 | `gate.denied` | A gate in `enforce` mode denies the write, or an approval outcome matched. |
-| `gate.limited` | An access limit forbids the call. |
+| `gate.limited` | An access limit forbids the call. The message names the limit and the decision record, on each API. The ID of a limit holds its scope. So a caller with a grant only on a unit can see the name of its collection. |
+| `gate.limit-principal` | An access limit covers the object, and the server cannot evaluate a limit for this kind of principal yet. |
 | `gate.rule-failed` | A gate gave an error, or its message cannot render. |
 | `gate.unavailable` | The policy engine did not answer. |
 

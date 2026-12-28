@@ -34,7 +34,7 @@ var (
 	ErrItemKeyAttemptExpired = errors.New("item key write passed its attempt deadline")
 	// ErrItemKeyBlobClockSkew reports that the clock of the blob store and
 	// the clock of the server differ by more than ItemKeyBlobClockSkew, ahead
-	// or behind. The reaper deletes nothing in that run.
+	// or behind. The cleanup deletes nothing in that run.
 	ErrItemKeyBlobClockSkew = errors.New(
 		"the blob store clock differs from the server clock by more than the allowed skew",
 	)
@@ -45,13 +45,13 @@ var (
 // before it puts the wrapped key blob, and the store commits the record later in
 // its transaction, so the time from the put to the commit is shorter. A blob that
 // no committed record names becomes garbage only after ItemKeyBlobGracePeriod,
-// which is longer than this deadline plus ItemKeyBlobClockSkew, so the reaper
+// which is longer than this deadline plus ItemKeyBlobClockSkew, so the cleanup
 // never deletes the blob of a write that can still commit.
 const ItemKeyAttemptDeadline = blob.AttemptDeadline
 
 // ItemKeyBlobClockSkew is the largest difference between the clock of the
-// server and the clock of the blob store that the reaper rule allows. The
-// reaper reads the age of a blob from the time of the store, so each run
+// server and the clock of the blob store that the cleanup rule allows. The
+// cleanup reads the age of a blob from the time of the store, so each run
 // measures the difference with a probe blob first, and a larger difference
 // in either direction fails the run.
 const ItemKeyBlobClockSkew = 15 * time.Minute
@@ -116,9 +116,11 @@ type ItemKind string
 
 // The item kinds.
 const (
-	// ItemKindState is one state item: one Pulumi update (every checkpoint
-	// blob, its update event payloads, and its journal entry blobs) or one
-	// OpenTofu state version with its outputs document.
+	// ItemKindState is one Pulumi update. Its key seals the update event
+	// payloads and nothing else. No item key seals a checkpoint blob, a
+	// journal batch blob or an OpenTofu state version. A restore depends on
+	// this: it can go on without such a key, so a change that seals state with
+	// it must change the restore too.
 	ItemKindState ItemKind = "state"
 	// ItemKindPlan is one stored plan of a job.
 	ItemKindPlan ItemKind = "plan"

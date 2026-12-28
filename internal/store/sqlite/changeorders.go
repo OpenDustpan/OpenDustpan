@@ -222,6 +222,9 @@ func (s *Store) CreateChangeOrder(
 
 // GetChangeOrder implements changeorder.Store.
 func (s *Store) GetChangeOrder(ctx context.Context, id changeorder.ID) (changeorder.Order, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	var o changeorder.Order
 
 	err := s.inReadTx(ctx, func(q *db.Queries) error {
@@ -240,6 +243,9 @@ func (s *Store) GetChangeOrder(ctx context.Context, id changeorder.ID) (changeor
 
 // ListChangeOrders implements changeorder.Store.
 func (s *Store) ListChangeOrders(ctx context.Context, q changeorder.Filter) (changeorder.Page, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	var page changeorder.Page
 
 	err := s.inReadTx(ctx, func(dq *db.Queries) error {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -351,7 +352,18 @@ func TestARefusedForceUnlockIsAudited(t *testing.T) {
 	checkForcedDenials(t, entries, 1)
 }
 
-// TestServiceSeesEachJobMark locks, writes state and unlocks as a
+// repeatedJobUnlock checks repeats against the same clock that dated the release.
+type repeatedJobUnlock struct {
+	*jobUnlocks
+
+	now time.Time
+}
+
+func (u *repeatedJobUnlock) RepeatsRelease(w workspace.Workspace, q workspace.ReleaseRepeat) bool {
+	return w.RepeatsRelease(u.now, q)
+}
+
+// TestServiceSeesEachJobMark locks, writes state and repeats an unlock as a
 // principal with only one mark of a job token, while the authorizer and the guard
 // allow it. The service gets a job that no job has, so it does not take the caller
 // for a person. The write runs in a free workspace, because the handler refuses a
@@ -363,16 +375,26 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 		for _, tc := range []struct{ name, method, target, holder, body string }{
 			{"lock", "LOCK", unitPath, "alice", lockBody(lockOne, "alice")},
 			{"write", http.MethodPost, unitPath, "", jobWriteState},
-			{"unlock", "UNLOCK", unitPath, "alice", lockBody(lockOne, "alice")},
+			{"unlock", "UNLOCK", unitPath, "", lockBody(lockOne, "alice")},
 		} {
 			t.Run(caller+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				units := newJobUnlocks(&passingUnits{
+				units := &repeatedJobUnlock{jobUnlocks: newJobUnlocks(&passingUnits{
 					fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil,
-				})
+				}), now: time.Unix(1, 0).UTC()}
 				units.ws.Lock = workspace.Lock{
 					LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: tc.holder, Reason: "", TokenID: "", JobID: "",
+				}
+
+				if tc.method == "UNLOCK" {
+					units.ws.LastRelease = workspace.Release{
+						At:     units.now,
+						LockID: lockOne,
+						Holder: "alice",
+						By:     "alice",
+						Kind:   workspace.ReleaseNormal,
+					}
 				}
 
 				h := newBindingHandler(t, units, newFakeGuard(gate.ResultAllow, nil), newTestAudit())
@@ -384,4 +406,66 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestJobChecksBeforeLockID makes the lock ID wrong. A job that does not
+// own the lock still gets the same 403 as a job that knows the ID. The
+// handler must not pass a partial job token to the unlock service either.
+func TestJobChecksBeforeLockID(t *testing.T) {
+	t.Parallel()
+
+	for _, caller := range []string{"bind-job-a", "bind-only-job-id", "bind-only-job-credential"} {
+		for _, id := range []string{lockOne, "wrong-id"} {
+			t.Run(caller+"/"+id, func(t *testing.T) {
+				t.Parallel()
+
+				units := newJobUnlocks(
+					&passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil},
+				)
+				units.ws.Lock = workspace.Lock{
+					LockedAt: units.ws.CreatedAt,
+					ID:       lockOne,
+					Holder:   "alice",
+					Reason:   "",
+					TokenID:  "",
+					JobID:    "",
+				}
+				entries := newTestAudit()
+				h := newBindingHandler(t, units, newFakeGuard(gate.ResultAllow, nil), entries)
+				rec := do(h, "UNLOCK", unitPath, lockBody(id, "alice"), bearer(caller))
+				if rec.Code != http.StatusForbidden || len(units.jobs) != 0 || !units.ws.Lock.Locked() {
+					t.Fatalf("answer %d, jobs %q, lock %+v", rec.Code, units.jobs, units.ws.Lock)
+				}
+				checkForcedDenials(t, entries, 1)
+			})
+		}
+	}
+}
+
+// changedLock lets the handler see the lock of the job, then refuses the
+// release as the service does if another job has taken the lock.
+type changedLock struct{ *fakeUnits }
+
+func (changedLock) UnlockLock(context.Context, workspace.ID, string, string) (workspace.Workspace, error) {
+	return workspace.Workspace{}, workspace.ErrLockTokenMismatch
+}
+
+func TestJobUnlockRefusedAfterTheRead(t *testing.T) {
+	t.Parallel()
+	units := changedLock{newFakeUnits(true)}
+	units.ws.Lock = workspace.Lock{
+		LockedAt: units.ws.CreatedAt,
+		ID:       lockOne,
+		Holder:   "alice",
+		Reason:   "",
+		TokenID:  "",
+		JobID:    "job-a",
+	}
+	entries := newTestAudit()
+	h := newBindingHandler(t, units, newFakeGuard(gate.ResultAllow, nil), entries)
+	rec := do(h, "UNLOCK", unitPath, lockBody(lockOne, "alice"), bearer("bind-job-a"))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), identity.JobTokenWriteText) {
+		t.Fatalf("answer %d, want the job refusal: %s", rec.Code, rec.Body)
+	}
+	checkForcedDenials(t, entries, 1)
 }

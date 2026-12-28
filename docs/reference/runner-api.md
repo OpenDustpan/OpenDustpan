@@ -158,6 +158,7 @@ one denial entry in the installation scope. The action is
 | `runner-retired` | the runner is retired | the runner ID |
 | `key-expired` | the runner key is older than 30 days | the runner ID |
 | `nonce-replay` | the server saw the nonce before | the runner ID |
+| `proof-stale` | the proof expired on the database clock | the runner ID |
 | `runner-store` | the server could not read the runner or keep the nonce | `unverified-caller`, or the runner ID after the proof verified |
 
 A join that the server refuses after the release check and the decode of the
@@ -227,6 +228,33 @@ two minutes and refuses a second proof with the same nonce. The exchange of a
 handoff token for a job session (`POST /session`) is the fourth path that needs
 a nonce.
 
+On these four paths, the server also compares the time of the proof with the
+clock of the database. It refuses a proof more than two minutes old on that
+clock with `bad-proof`. So a proof works one time only, also when the clocks of
+the server instances differ. If you get the message `proof of possession is too
+old on the clock of the database`, synchronize the clocks of the server
+instances. A refusal of a repeated nonce or of an old proof writes one denied
+audit entry in the installation scope. Its action is `runner.request.refused` and
+its reason is `nonce-replay` or `proof-stale`. The denial limiter bounds repeated
+entries.
+
+A claim has one handoff token of each kind at a time. A second request for the
+token makes the first one void, and writes the audit entry `handoff-replaced`.
+The entry has the action `runner:claim`, the outcome `success` and the runner as
+subject. Its changes are `event`, `operation`, `sessionKind`, `replacedState` and
+`replacedExpiresAt`. Read `replacedState` as follows:
+
+- `expired`: the normal case. A pod waited for a node longer than the 10 minutes
+  of the token, and the runner asked for a new one.
+- `good`: two requests used one claim. Check that the runner made both. If it did
+  not, retire the runner.
+- `used`: an exchange used the earlier token, and its session is gone.
+
+The exchange of a void token answers `not-found`, because the server keeps no
+record of it. Look for `handoff-replaced` with the operation of the claim to find
+the cause. If the server cannot write the entry, the answer is an error and holds
+no token, and the first token stays void.
+
 The server keeps the nonce of the exchange after it checked the proof and
 that the handoff token can open a session, and before the session opens. A
 token that is unknown, used, expired, of the other kind, or on a lost claim
@@ -248,7 +276,8 @@ handoff prefix, or is too long), `key` (the key is not an Ed25519 key),
 skew), `challenge` (the signature of the session challenge does not match the
 key), `proof-header` (the proof header is missing or does not parse), `proof-key`
 (the proof has another subject or another key, or is too old), `nonce-replay`
-(the server saw the nonce before), `session-store` (the store cannot keep the
+(the server saw the nonce before), `proof-stale` (the proof is too old on the
+clock of the database), `session-store` (the store cannot keep the
 nonce) and one reason of a step user. The reasons of a step user are
 `step-user-null`, `step-user-empty`, `step-user-type`, `step-user-key-unknown`,
 `step-user-key-duplicate` (a backup check: the body rules refuse a repeated
@@ -376,11 +405,17 @@ claim after a third of the lease.
 Before a poll gives a phase of a job to a runner, the server checks the gates
 of the unit of the job again, as at the start of the job. An enforced gate at
 `change.propose` or `state.write`, also one saved after the start, refuses the
-claim. A gate in evaluate mode refuses nothing. When the server cannot read
+claim. An enforced gate at `change.planned` or `change.apply` refuses the claim of a job
+that changes resources or state. A gate in evaluate mode refuses nothing. When the server cannot read
 the gates, it refuses the claim too. A refused claim fails the phase and the
 job, with a reason that names each gate. The job does not wait for the gate
-to go: a person deletes the gate and starts a new run. The runner gets no
-phase from it,
+to go: a person deletes the gate and starts a new run.
+
+The server also refuses the claim of a job that changes resources or state while a part
+of the server is missing: the code of the job for the runner, or the check of the claim
+on the resources. The reason names each missing part. No change of a gate helps.
+
+The runner gets no phase from a refused claim,
 and the poll looks for other work of the pool. The refusal writes an audit
 entry with the action `runner:claim`, the outcome `denied`, the runner, the
 unit, the job ID and the reason.
@@ -520,7 +555,9 @@ SHA-256 of the handoff token in hex, and the new key signs the proof. A second
 exchange with one token gets `token-used`. The exchange of a claim that is not
 live, or that the launcher asks for more than 30 minutes after the claim, gets
 `claim-lost`. The assignment holds the steps of the phase, the unit, the tool
-and the git credential mode of the pool. It holds no secret. The assignment of a
+and the git credential mode of the pool. It has `timeLimit`, in milliseconds,
+when the phase has a time limit: the launcher stops the running step at the
+limit and starts no other step. It holds no secret. The assignment of a
 job that names a commit has `source`: the `commit`, the `objectFormat`, the
 `directory` of the code, and the `packSha256` and the `packSize` of the code. The
 last two are empty until the server has the code. The assignment of an apply phase right after a plan phase has `plan`: the
@@ -878,7 +915,7 @@ outcome `denied` and one of these reasons:
 | `git-connection-refused` | The connection does not exist, or the server may not use it for the namespace. |
 | `git-token-not-scoped` | The connection cannot give a token for one repository that expires within one hour. A connection that authenticates with its own token is such a connection. |
 | `git-address-invalid` | The git address of the repository is not an `https` address with a host, no user and the path of the repository. |
-| `git-token-refused` | The Git host refused the token, for example because the repository does not exist. |
+| `git-token-refused` | The Git host refused the token, for example because the repository does not exist. Or the outbound address rules of the server refused the API address of the Git host. |
 
 When the Git host does not answer, the server issues no job token, writes an
 audit entry with the outcome `failure`, and answers 5xx. The launcher asks
@@ -1065,7 +1102,7 @@ the field `supported`.
 | `isolation-refused` | 403 | The unit has proxy rules, and the isolation of the runner cannot keep them. |
 | `retired` | 403 | An administrator retired the runner. |
 | `grant-lost` | 403 | The starter of the job is disabled, or no longer holds the action that starts the job. |
-| `not-found` | 404 | The token, the pool or the claim is not known. |
+| `not-found` | 404 | The token, the pool or the claim is not known. For a handoff token, another token can have replaced it. |
 | `no-upstream` | 404 | The pool has no upstream credential, or the unit of the claim has no proxy rules. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |

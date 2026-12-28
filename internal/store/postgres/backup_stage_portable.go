@@ -84,6 +84,7 @@ func (s *Store) portableStage(
 		},
 		want:      want,
 		restoreAt: opts.RestoreAt,
+		live:      live,
 	}, nil
 }
 

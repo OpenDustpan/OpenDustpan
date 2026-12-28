@@ -1,6 +1,7 @@
 package postgres_test
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -48,6 +50,78 @@ func newUnitSettingsHarness(t *testing.T, s *postgres.Store) unitsettingstest.Ha
 
 			return allAuditEntries(t, s, namespace.Name(ns))
 		},
+		Collection: func(t *testing.T, ns, name string) identity.Object {
+			t.Helper()
+
+			return makeSettingsCollection(t, s, ns, name)
+		},
+		Move: func(t *testing.T, unit, c identity.Object) {
+			t.Helper()
+
+			moveSettingsUnit(t, s, unit, c)
+		},
+		DeleteCollection: func(t *testing.T, c identity.Object) {
+			t.Helper()
+
+			ref := collection.Ref{Namespace: c.Namespace(), Name: collection.Name(c.CollectionName())}
+			fence := ensureNamespace(t, s, c.Namespace())
+
+			if err := s.DeleteCollection(t.Context(), ref, fence, settingsEntry(c.Namespace())); err != nil {
+				t.Fatalf("delete collection: %v", err)
+			}
+		},
+	}
+}
+
+// settingsEntry is the audit entry of a write of a collection by the harness.
+func settingsEntry(ns namespace.Name) audit.Entry {
+	return audit.Entry{
+		At: time.UnixMilli(1_700_000_050_000).UTC(), Namespace: ns, Subject: "user:ada", IDPSubject: "",
+		TokenID: "", Action: "collection:update", Object: ns.String(), Version: "", ValuePath: "", ValueCount: nil,
+		Changes: nil, SourceIP: "192.0.2.1", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
+		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
+		FenceVersion: 1, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,
+	}
+}
+
+// makeSettingsCollection creates the collection name and returns its reference with the
+// stable ID set.
+func makeSettingsCollection(t *testing.T, s *postgres.Store, ns, name string) identity.Object {
+	t.Helper()
+
+	fence := ensureNamespace(t, s, namespace.Name(ns))
+	c := collection.Collection{
+		CreatedAt: time.UnixMilli(1_700_000_000_000).UTC(), ID: ident.NewID("col-"),
+		Ref: collection.Ref{Namespace: namespace.Name(ns), Name: collection.Name(name)},
+	}
+
+	if err := s.CreateCollection(t.Context(), c, fence, settingsEntry(namespace.Name(ns))); err != nil {
+		t.Fatalf("create collection: %v", err)
+	}
+
+	return identity.CollectionObject(namespace.Name(ns), name).WithCollectionID(c.ID)
+}
+
+// moveSettingsUnit puts unit into c, over the collection that it is in.
+func moveSettingsUnit(t *testing.T, s *postgres.Store, unit, c identity.Object) {
+	t.Helper()
+
+	name := unit.UnitName()
+	ref := collection.UnitRef{Namespace: unit.Namespace(), Tool: unit.Tool(), Name: name}
+
+	from, err := s.UnitCollection(t.Context(), ref)
+	if err != nil && !errors.Is(err, collection.ErrNoCollection) {
+		t.Fatalf("collection of %s: %v", unit, err)
+	}
+
+	m := collection.Move{
+		Unit: ref, From: from.Name, ToID: c.CollectionID(), EndsLock: true,
+		To: collection.Ref{Namespace: c.Namespace(), Name: collection.Name(c.CollectionName())},
+	}
+	fence := ensureNamespace(t, s, unit.Namespace())
+
+	if err := s.SetUnitCollection(t.Context(), m, fence, settingsEntry(unit.Namespace())); err != nil {
+		t.Fatalf("move %s: %v", unit, err)
 	}
 }
 

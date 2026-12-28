@@ -56,8 +56,15 @@ expires or closes a damaged job. It stays as it is until a person cancels it.
 | `POST .../jobs/{job_id}/cancel` | Cancels the job. See below. |
 
 The 409 has the same text each time. The text names the cancel route. It holds
-no content of the row. For a job of a deleted stack or workspace, the object of
-each action is the namespace. A caller without `job:read` on that object, a damaged job of
+no content of the row. The field `errorArgs.unit` names the stack or workspace
+of the job, with `id`, `tool` and `name`. The field `errorArgs.state` has the
+state of the row. It is absent when this version of the server does not know the
+state. Both values come from the columns of the row and from the inventory, never
+from the body. A client can use the unit to find if the caller has `job:cancel`.
+
+For a job of a deleted stack or workspace, the object of each action is the
+namespace. The field `errorArgs.unit` then has the `id` and `"deleted": true`, and
+`tool` and `name` are empty. A caller without `job:read` on that object, a damaged job of
 another namespace, and a damaged job whose unit ID is not valid get the
 same 404 as for an unknown job, so these answers never tell that the row
 exists.
@@ -105,11 +112,15 @@ answers 409: send the request again. The answer has `"deleted": true` in `unit`.
 The audit entry names the namespace, and its change `deletedUnit` has the ID of
 the stack or workspace.
 
-The server changes the state of the row to `canceled` and writes the audit entry
-`job:cancel` with the reason of the caller and the change `damaged`. It ends no
-durable operation for the row. The answer holds the ID, the unit and the state
-`canceled`. It holds no other stored value, because the server cannot read the
-body of the row.
+The server changes the state of the row to `failed` and writes the audit entry
+`job:cancel` with the name and the reason of the caller, the change `damaged`
+and the change `state`. The state is not `canceled`: that state says that nothing
+changed, and the server cannot read which steps of this job began. Read the state
+of the stack or workspace before you start a new job. If a runner still runs a
+step of this job, wait until the step stops: the server ends no durable operation
+for the row. The answer holds the ID, the unit, the state `failed` and the `reason`,
+which says the same. It holds no other stored value, because the server cannot
+read the body of the row.
 
 A second cancel of the same job answers 409 with the code `job.wrong-state`.
 If the row was repaired while the server canceled it, the answer is 409 with
@@ -254,6 +265,7 @@ codes for a job that exists:
 | `409` | `job.plan-changed` | The plan of the body is not the stored plan. |
 | `409` | `job.plan-stale` | The stored plan is too old, or was redacted. |
 | `409` | `job.already-approved` | The caller approved this phase already. |
+| `403` | `mfa.fresh-step-required` | The approval needs a newer fresh step. The step of the caller is too old for each gate, or there is none. |
 | `403` | `job.no-requirement` | The caller is a member of no group of any requirement of the phase. The message names the requirements. |
 
 `GET .../jobs/{job_id}` lists the gates of each phase. Each gate has these
@@ -262,10 +274,13 @@ fields, in addition to `type` and `approvals`:
 | Field | Meaning |
 | --- | --- |
 | `name` | The name of the requirement of the gate, for example `default` or `default/namespace/acme`. |
+| `freshAuthSeconds` | The age that the fresh step of an approver must not exceed. It is `null` for a gate that needs no step. |
+| `freshAuthEnforced` | `true` when the gate has a window and the setting `freshAuthEnabled` is on. |
 | `filled` | The number of places of the gate that the approvals fill. One person fills one place of one gate. |
 
 Each approval has the field `for`: the names of the gates that the approval can
-fill. They are the gates whose groups held the approver when the approver signed.
+fill. They are the gates that held the approver, and whose window the fresh step of
+the approver met, when the approver signed.
 An approval with no `for` fills no place. The job runs when `filled` equals
 `approvals` for every gate.
 
@@ -418,3 +433,42 @@ The server answers in this order:
    a new redaction for the version in
    `log`. For example, when the first request replaced `abc` and you want to
    replace `abcdef`, the log shows `[redacted]def`. Send that text.
+
+## How long plans and logs stay
+
+Each stored plan and each log version records the end of its retention period
+when the server makes it. Two settings of the server give the period:
+
+| Setting | What it covers | Default |
+| --- | --- | --- |
+| `plan-retention` | Stored plans | `9600h` (400 days) |
+| `job-log-retention` | Log versions | `9600h` (400 days) |
+
+Read the effective value and its source with the
+[settings API](../reference/settings-api.md). A change applies to later plans and
+logs only.
+
+Each 10 minutes, the server looks for plans and log versions whose period ended,
+and redacts them. After that, the server refuses to show the content. The job, its
+phases and its approvals stay.
+
+- A plan stays until its job ends, also when its period ended before that.
+- One run tries at most 1000 items. The next run goes on after them.
+- Each redaction writes one audit entry with the action `unit:redact`, the subject
+  `housekeeping:history-retention` and the reason `retention period ended`.
+- A run that finds an item writes one log line with the counts `plans`, `logs`,
+  `skipped` and `failed`. Each item that fails also writes a warning.
+- When the server may not redact the items of a stack or workspace, it writes one
+  denied entry for it in each run, and goes on with the others. After more than 10
+  refusals in a namespace, the run goes to the next namespace. The cause can be a
+  grant that `housekeeping:history-retention` lost.
+
+**The retention does not work in a namespace with an active IP allowlist.** The
+server has no client address for its own runs, so the allowlist refuses them. The
+plans and logs of that namespace stay readable after their period. The denied
+entries and the count `failed` show it. There is no manual way to redact a plan or
+a job proxy log. The server redacts the items after you turn the list off.
+
+The redaction does not delete the encrypted bytes yet. The points in
+[What stays](#what-stays) apply. After a restore of an old backup, the server
+redacts the expired plans and logs again in its next runs.

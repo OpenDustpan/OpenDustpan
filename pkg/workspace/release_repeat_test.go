@@ -181,6 +181,12 @@ func TestRepeatsLock(t *testing.T) {
 	ofJob := held
 	ofJob.Lock.JobID = "job-a"
 
+	// A restore stores no job in its lock. The planted job shows that the rule does
+	// not rely on it.
+	ofRestore := freeWith(workspace.NoRelease())
+	ofRestore.Lock = workspace.NewRestoreLock(releaseAt(), "rst-1", "job-a")
+	ofRestore.Lock.JobID = "job-a"
+	restored := ofRestore.Lock
 	ofToken := held
 	ofToken.Lock.TokenID = "tok-a"
 
@@ -205,6 +211,10 @@ func TestRepeatsLock(t *testing.T) {
 		{name: "the same job", holder: "bob", jobID: "job-a", lockID: "lock-a", w: ofJob, want: true},
 		{name: "a job on the lock of a person", holder: "bob", jobID: "job-a", lockID: "lock-a", w: held, want: false},
 		{name: "another job", holder: "bob", jobID: "job-b", lockID: "lock-a", w: ofJob, want: false},
+		{
+			name: "the job on the lock of a restore", holder: restored.Holder, jobID: "job-a", lockID: restored.ID,
+			w: ofRestore, want: false,
+		},
 		{name: "a person on the lock of a job", holder: "bob", jobID: "", lockID: "lock-a", w: ofJob, want: false},
 	}
 

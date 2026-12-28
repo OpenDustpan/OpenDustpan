@@ -2,10 +2,13 @@ package profile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/internal/execution"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -216,6 +219,41 @@ func (s *Service) storedDocument(ctx context.Context, a *Actor, p Profile, r Rev
 	}
 
 	return doc, nil
+}
+
+// refuseDocument answers err, the refusal of a document of the profile name
+// with the ID id. A refused execution block writes an audit entry first,
+// because someone tried to give commands to jobs. The entry has a fixed reason
+// and no text of the block. Another document that is not valid writes no entry.
+func (s *Service) refuseDocument(
+	ctx context.Context, a *Actor, ns namespace.Name, who profileRef, err error,
+) error {
+	var reason string
+
+	switch {
+	case errors.Is(err, execution.ErrLimit):
+		reason = "the execution block is above the limit"
+	case errors.Is(err, execution.ErrInvalid):
+		reason = "the execution block is not valid"
+	default:
+		return err
+	}
+
+	e := s.entry(a, record{
+		ns: ns, action: identity.ActionProfileWrite, id: who.id, name: who.name, rev: 0, kind: audit.KindChange,
+		reason: reason,
+	})
+	e.Outcome = audit.OutcomeDenied
+	s.recordRefusal(ctx, e)
+
+	return err
+}
+
+// profileRef is the ID and the name of a profile. The ID is empty when a create
+// failed before the server made one.
+type profileRef struct {
+	id   ID
+	name Name
 }
 
 // refuse writes the audit entry of the change c that the missing actions refused, with

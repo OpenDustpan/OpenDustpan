@@ -133,7 +133,7 @@ type freezingStore struct {
 // fails a job: Failed stays 0.
 func reconcileResult(dispatched, waiting int) job.ReconcileResult {
 	return job.ReconcileResult{
-		Ended: 0, Expired: 0, Dispatched: dispatched, Gated: 0, Replanned: 0, Waiting: waiting, Skipped: 0,
+		Ended: 0, Expired: 0, Dispatched: dispatched, Gated: 0, Opened: 0, Replanned: 0, Waiting: waiting, Skipped: 0,
 		Failed: 0,
 	}
 }
@@ -570,7 +570,15 @@ func TestFreezeGateRefusalEntryFailureKeepsRefusal(t *testing.T) {
 			}
 
 			want := job.ReconcileResult{
-				Ended: 0, Expired: 0, Dispatched: 0, Gated: 0, Replanned: 0, Waiting: 1, Skipped: 0, Failed: 1,
+				Ended:      0,
+				Expired:    0,
+				Dispatched: 0,
+				Gated:      0,
+				Opened:     0,
+				Replanned:  0,
+				Waiting:    1,
+				Skipped:    0,
+				Failed:     1,
 			}
 
 			if res != want {
@@ -645,7 +653,7 @@ func TestReconcileFrozenDispatchWhenTheFenceFails(t *testing.T) {
 	}
 
 	want := job.ReconcileResult{
-		Ended: 0, Expired: 0, Dispatched: 0, Gated: 0, Replanned: 0, Waiting: 1, Skipped: 1, Failed: 0,
+		Ended: 0, Expired: 0, Dispatched: 0, Gated: 0, Opened: 0, Replanned: 0, Waiting: 1, Skipped: 1, Failed: 0,
 	}
 
 	if res != want {

@@ -92,6 +92,20 @@ func TestApplyJobNeedsAReader(t *testing.T) {
 	}
 }
 
+// TestApplyJobRefusesAMissingJob calls the check of the handler for a job that does not
+// exist, as if the check for a restored job failed.
+func TestApplyJobRefusesAMissingJob(t *testing.T) {
+	t.Parallel()
+
+	var h Handler
+
+	h.jobs = restoredJobs{removed: true}
+
+	if err := h.applyJobError(t.Context(), "job-1"); !errors.Is(err, identity.ErrDenied) {
+		t.Errorf("applyJobError of a missing job = %v, want a denial", err)
+	}
+}
+
 // TestClaimNameOf proves that each mark of a job token hides the name of a person
 // alone, as if the other mark were missing.
 func TestClaimNameOf(t *testing.T) {

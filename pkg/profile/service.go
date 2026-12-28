@@ -273,7 +273,8 @@ func retentionOf(d time.Duration) (time.Duration, error) {
 }
 
 // Create makes the profile with revision 1. A document with a routing
-// change also needs profile:open.
+// change also needs profile:open, and a refusal for it writes an audit entry
+// with the outcome denied.
 func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in NewProfile) (Profile, Revision, error) {
 	if err := s.require(ctx, a, ns, identity.ActionProfileWrite); err != nil {
 		return Profile{}, Revision{}, err
@@ -289,7 +290,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 
 	doc, named, err := parseForSave(ns, in.Document)
 	if err != nil {
-		return Profile{}, Revision{}, err
+		return Profile{}, Revision{}, s.refuseDocument(ctx, a, ns, profileRef{id: "", name: in.Name}, err)
 	}
 
 	id := NewID()
@@ -466,7 +467,9 @@ func (d *Document) checkNewText(ns namespace.Name) ([]UnitRead, error) {
 	return named, nil
 }
 
-// Save adds a revision on top of the revision that the caller read.
+// Save adds a revision on top of the revision that the caller read. A routing
+// change also needs profile:open, and a refusal for it writes an audit entry
+// with the outcome denied.
 func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Profile, Revision, error) {
 	p, prev, err := s.prepare(ctx, a, t, in.Base, in.Reason)
 	if err != nil {
@@ -475,7 +478,7 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 
 	doc, named, err := parseForSave(p.Namespace, in.Document)
 	if err != nil {
-		return Profile{}, Revision{}, err
+		return Profile{}, Revision{}, s.refuseDocument(ctx, a, p.Namespace, profileRef{id: p.ID, name: p.Name}, err)
 	}
 
 	reads, err := s.resolveReads(
@@ -611,6 +614,8 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, []fl
 	if err != nil {
 		if job.rollback {
 			err = s.refuseStored(ctx, a, job.p, job.rev, err)
+		} else {
+			err = s.refuseDocument(ctx, a, job.p.Namespace, profileRef{id: job.p.ID, name: job.p.Name}, err)
 		}
 
 		return nil, nil, err
@@ -665,6 +670,7 @@ func (s *Service) sealDocument(ctx context.Context, job sealJob) (sealedDocument
 		return none, err
 	}
 
+	// The seal writes the text again, so a block can now be above its limit.
 	after, err := ParseDocument(text)
 	if err != nil {
 		return none, err

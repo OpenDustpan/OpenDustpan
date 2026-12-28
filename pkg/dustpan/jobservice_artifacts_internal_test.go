@@ -232,7 +232,7 @@ func artifactWiring(t *testing.T) artifactEnv {
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	_, gates, err := newCollectionAndGateServices(cfg, namespaces)
+	gates, err := newStateWriteGates(cfg, namespaces, cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("gate service: %v, %v", gates.svc, err)
 	}
@@ -240,26 +240,27 @@ func artifactWiring(t *testing.T) artifactEnv {
 	return artifactEnv{
 		cfg: cfg,
 		svc: services{
-			forgeSvc:     nil,
-			jobReads:     nil,
-			namespaces:   namespaces,
-			stacks:       nil,
-			updates:      nil,
-			secrets:      nil,
-			workspaces:   nil,
-			manualLocks:  nil,
-			tokens:       nil,
-			collections:  nil,
-			placements:   nil,
-			gates:        gates.svc,
-			stateWrite:   gates,
-			deleted:      nil,
-			claimSweeper: nil,
-			grantExpiry:  nil,
-			changeOrders: nil,
-			access:       nil,
-			tempAdmins:   nil,
-			issuer:       nil,
+			forgeSvc:      nil,
+			jobReads:      nil,
+			namespaces:    namespaces,
+			stacks:        nil,
+			updates:       nil,
+			secrets:       nil,
+			workspaces:    nil,
+			manualLocks:   nil,
+			tokens:        nil,
+			collections:   nil,
+			placements:    nil,
+			gates:         gates.svc,
+			stateWrite:    gates,
+			deleted:       nil,
+			claimSweeper:  nil,
+			grantExpiry:   nil,
+			historyExpiry: nil,
+			changeOrders:  nil,
+			access:        nil,
+			tempAdmins:    nil,
+			issuer:        nil,
 		},
 		store: st,
 		ns:    ns,
@@ -405,9 +406,9 @@ func insertArtifactRouteLogRows(t *testing.T, env artifactEnv, logRef job.LogRef
 	}()
 
 	_, err := raw.ExecContext(t.Context(),
-		`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
-		 SELECT ?, n.id, ?, 0, 'plan', 1, 0 FROM namespaces AS n WHERE n.name = ?`,
-		logRef.ID, string(artifactRouteJob), env.ns.Name.String())
+		`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+		 SELECT ?, n.id, ?, 0, 'plan', 1, 0, ? FROM namespaces AS n WHERE n.name = ?`,
+		logRef.ID, string(artifactRouteJob), logRef.ExpiresAt.UnixMilli(), env.ns.Name.String())
 	if err != nil {
 		t.Fatalf("insert log row: %v", err)
 	}
@@ -460,7 +461,8 @@ func artifactRouteJobValue(t *testing.T, ns namespace.Name, log job.LogRef) job.
 		StateVersion: "", Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{},
 		FinishedAt: time.Time{},
 		ProxyLogs:  nil, Refusals: nil,
-		Waits: 0,
+		Waits:     0,
+		HeldToken: 0,
 	}
 
 	var spec job.Spec

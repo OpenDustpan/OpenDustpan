@@ -274,7 +274,7 @@ _Avoid_: Pull request, merge request (except when naming the feature of one forg
 _Copy says_: "pull request" for GitHub and Forgejo, "merge request" for GitLab. Where the text must cover both: "pull request or merge request". Never write "review request".
 
 **Apply timing**:
-The setting that says when an apply of a review request can run. `post-merge` applies from the default branch. `pre-merge` can apply from the branch of the review request. A namespace can set it for its units and forbid another value. In code: `unitsettings.ApplyTiming`.
+The setting that says when an apply of a review request can run. `post-merge` applies from the default branch. `pre-merge` can apply from the branch of the review request. A namespace and a collection can set it for their units and forbid another value. In code: `unitsettings.ApplyTiming`.
 _Avoid_: Apply mode, merge mode, deploy strategy
 
 **Merge state**:
@@ -417,7 +417,7 @@ The server task that purges each deleted unit whose retention period ended. It r
 _Avoid_: Retention sweep, sweep (that is the Sweep feature), garbage collection, reaper
 
 **Orphan cleanup**:
-The task that deletes a key blob with no record (ADR 151 decision 22). It waits a grace period of 24 hours from the write of the blob. So it never deletes the key blob of an item whose transaction has not ended.
+The task that deletes a key blob with no record (ADR 151 decision 22). It waits a grace period of 24 hours from the write of the blob. So it never deletes the key blob of an item whose transaction has not ended. The schedule `secret.item-key-cleanup` runs it as the housekeeping principal `housekeeping:item-key-cleanup`.
 _Avoid_: Orphan sweep, sweep (that is the Sweep feature)
 
 **Attempt deadline**:
@@ -1338,7 +1338,7 @@ The session that the launcher of one claim opens with its handoff token (ADR 133
 _Avoid_: Session (alone: that is a console session), launcher session
 
 **Source snapshot**:
-The code of one commit of one repository in the blob store (ADR 135 decision 1). It holds the raw git pack with the commit and every tree and blob that the commit reaches. It also holds the allowed submodules and Git LFS objects. Its key is the namespace, the forge connection, the repository, the commit and the hash of the source filter. Two jobs on one commit with one source filter share one snapshot. At the start of a runner job, the server gets the pack in a durable operation of the kind `source.fetch`. The launcher reads the snapshot through its job session and checks it before it writes a file. So a runner never connects to the forge for the code (ADR 135 decision 3). The server deletes its blobs 7 days after the end of the last job that names it. A backup does not hold them (ADR 135 decision 9).
+The code of one commit of one repository in the blob store (ADR 135 decision 1). It holds the raw git pack with the commit and every tree and blob that the commit reaches. It also holds the allowed submodules and Git LFS objects. Its key is the namespace, the forge connection, the repository, the commit and the hash of the source filter. Two jobs on one commit with one source filter share one snapshot. At the start of a runner job, the server gets the pack in a durable operation of the kind `source.fetch`. The launcher reads the snapshot through its job session and checks it before it writes a file. So a runner never connects to the forge for the code (ADR 135 decision 3). The schedule `source.sweep` deletes the snapshot and its blobs 7 days after the end of the last job that names it. A backup does not hold them (ADR 135 decision 9).
 _Avoid_: Snapshot (alone), source (alone: that is the backend before an import), clone, checkout (the files that the launcher writes from a snapshot)
 
 **Source filter**:

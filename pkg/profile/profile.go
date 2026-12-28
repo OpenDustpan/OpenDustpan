@@ -13,6 +13,7 @@ package profile
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,6 +88,11 @@ func (e *RoutingError) Error() string {
 	}
 
 	text := "this change moves where secrets go (" + strings.Join(e.Changes, ", ") + ") and needs profile:open"
+
+	if slices.Contains(e.Changes, topExecution) {
+		text += ": a command of the execution block can send the secrets of its job to another place"
+	}
+
 	if len(e.MissingIDs) == 0 {
 		return text
 	}

@@ -297,7 +297,7 @@ func revMustSession(t *testing.T, s RevocationStore, id, principalID string, n i
 
 	e := revEntry(session.FullRef(principalID, id), created)
 
-	if err := s.CreateSession(t.Context(), ss, revDigest(n), e); err != nil {
+	if _, err := s.CreateSession(t.Context(), ss, revDigest(n), e); err != nil {
 		t.Fatalf("create session %q: %v", id, err)
 	}
 }
@@ -412,7 +412,7 @@ func revMustProviderConfig(t *testing.T, s RevocationStore, id string) {
 	e := revEntry("sign-in-provider:"+id, revAt(0))
 	e.Action = "server:manage-sign-in"
 
-	if err := s.CreateProviderConfig(t.Context(), p, e); err != nil {
+	if err := s.CreateProviderConfig(t.Context(), p, e, allowReach); err != nil {
 		t.Fatalf("create sign-in provider %q: %v", id, err)
 	}
 }
@@ -1048,8 +1048,7 @@ func revocationCases() []revocationCase {
 				e := revEntry("sign-in-provider:"+revProvider, revAt(10))
 				e.Action = "server:manage-sign-in"
 
-				return s.DisableProviderConfig(
-					t.Context(),
+				return disableProvider(t.Context(), s,
 					disableOf(revProvider, 1, revAt(10)),
 					e,
 					nil,
@@ -1153,12 +1152,14 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 					Generation: 1,
 				}
 
-				return s.CreateSession(
+				_, err := s.CreateSession(
 					t.Context(),
 					ss,
 					revDigest(100),
 					revEntry(session.FullRef(revPerson, "ses-new"), revAt(20)),
 				)
+
+				return err
 			},
 		},
 		{
@@ -1225,7 +1226,7 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 				e := revEntry("sign-in-provider:"+revProvider, revAt(20))
 				e.Action = "server:manage-sign-in"
 
-				return s.UpdateProviderConfig(t.Context(), p, e, nil)
+				return s.UpdateProviderConfig(t.Context(), p, e, nil, allowReach)
 			},
 		},
 		{
@@ -1435,8 +1436,7 @@ func testRevocationsHostileInput(t *testing.T, s RevocationStore) {
 		{
 			name: "a provider that does not exist",
 			run: func() error {
-				return s.DisableProviderConfig(
-					ctx,
+				return disableProvider(ctx, s,
 					disableOf("none", 1, revAt(10)),
 					revEntry("sign-in-provider:none", revAt(10)),
 					nil,
@@ -1447,8 +1447,7 @@ func testRevocationsHostileInput(t *testing.T, s RevocationStore) {
 		{
 			name: "a provider at another version",
 			run: func() error {
-				return s.DisableProviderConfig(
-					ctx,
+				return disableProvider(ctx, s,
 					disableOf(revProvider, 7, revAt(10)),
 					revEntry("sign-in-provider:x", revAt(10)),
 					nil,
@@ -1658,7 +1657,7 @@ func revStayDisableProvider(t *testing.T, s RevocationStore, _ revFixture) {
 
 	e := revEntry("sign-in-provider:"+revProvider, revAt(37))
 	d := disableOf(revProvider, 1, revAt(37))
-	if err := s.DisableProviderConfig(t.Context(), d, e, nil); err != nil {
+	if err := disableProvider(t.Context(), s, d, e, nil); err != nil {
 		t.Fatalf("disable the provider in maintenance mode: %v", err)
 	}
 }

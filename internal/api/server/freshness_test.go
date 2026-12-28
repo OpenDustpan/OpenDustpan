@@ -368,6 +368,8 @@ func checkFreshAuthRoute(t *testing.T, route freshRoute) {
 
 	body, path := route.body, route.path
 	if route.name == "create provider" {
+		e.makeSiteAdministrator(t)
+
 		body = e.betaBody()
 	}
 

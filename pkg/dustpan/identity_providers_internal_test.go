@@ -59,7 +59,7 @@ func TestADamagedProviderKeepsThePasswordSignInOff(t *testing.T) {
 				in.ID, in.Mode, in.Issuer, in.DisplayName = id, session.ModeOIDC, "https://"+id+".example", id
 				in.ClientID, in.ClientSecret, in.Enabled = "dustpan", "secret", tc.enabled
 
-				if _, err := f.admin.Create(t.Context(), adminEntry(), in); err != nil {
+				if _, err := f.admin.Create(t.Context(), adminEntry(), in, allowReach); err != nil {
 					t.Fatalf("create %s: %v", id, err)
 				}
 			}

@@ -157,6 +157,16 @@ type loginKey struct {
 func loginFor(t *testing.T, st consoleBackend, person string, now func() time.Time) consoleLogin {
 	t.Helper()
 
+	return loginWithReason(t, st, person, "", now)
+}
+
+// loginWithReason is loginFor with the reason of the sign-in, which the session of a
+// break-glass account must have.
+func loginWithReason(
+	t *testing.T, st consoleBackend, person, reason string, now func() time.Time,
+) consoleLogin {
+	t.Helper()
+
 	key := loginKey{st: st, person: person}
 
 	if found, ok := logins.Load(key); ok {
@@ -186,7 +196,7 @@ func loginFor(t *testing.T, st consoleBackend, person string, now func() time.Ti
 
 	_, secret, err := sessions.Start(t.Context(), entry, session.Start{
 		AuthTime: at, PrincipalID: person, Provider: "corp", SourceIP: "192.0.2.1",
-		UserAgent: "test", Generation: 0, Stored: false, Reason: "", Alert: nil,
+		UserAgent: "test", Generation: 0, Stored: false, Reason: reason, Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("start the console session: %v", err)

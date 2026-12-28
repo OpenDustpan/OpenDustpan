@@ -70,6 +70,7 @@ const (
 	backupColOwnerID      = "owner_id"
 	backupColOwnerKind    = "owner_kind"
 	backupColSealed       = "sealed"
+	backupColClaimID      = "claim_id"
 	backupColSeq          = "seq"
 	backupColJobID        = "job_id"
 	backupColPoolID       = "pool_id"
@@ -476,7 +477,8 @@ func sqliteWorkspaceBackupTables() []sqliteBackupTable {
 				"origin_job",
 				"client_encrypted",
 				"received_md5",
-				"received_size", "parent_version_id", "base_version_id", "claim_id",
+				"received_size", "parent_version_id", "base_version_id", backupColClaimID,
+				"origin_attempt",
 			},
 		},
 	}
@@ -497,6 +499,26 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqlitePreferenceBackupTables(),
 		sqliteForgeLinkBackupTables(),
 		sqliteFirstAdministratorBackupTables(),
+		[]sqliteBackupTable{
+			{
+				table: backup.TablePreviewExemptions,
+				columns: []string{
+					"id",
+					"namespace_id",
+					backupColUnitID,
+					"rule_id",
+					backupColRevision,
+					"class_id",
+					backupColPrincipalID,
+					backupColCreatorID,
+					backupColReason,
+					backupColCreatedAtMs,
+					"expiry",
+					"end_ms",
+					backupColRevokedAtMs,
+				},
+			},
+		},
 		sqliteLocalUserBackupTables(),
 		sqliteMFABackupTables(),
 		sqliteSavedViewBackupTables(),
@@ -515,6 +537,7 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteSelfServiceBackupTables(),
 		sqliteQuotaBackupTables(),
 		sqliteTrustRuleBackupTables(),
+		sqliteClassificationBackupTables(),
 		sqliteAgentRecordBackupTables(),
 		sqliteUnmanagedBackupTables(),
 		sqliteBreakGlassReviewBackupTables(),
@@ -705,6 +728,10 @@ func sqliteNameLockControlTables() []sqliteBackupTable {
 			columns: []string{"id", "key"},
 		},
 		{
+			table:   backup.TableUsedAssertions,
+			columns: []string{"provider_id", "assertion_digest", "until_ms"},
+		},
+		{
 			table:   backup.TableUsedTickets,
 			columns: []string{"provider_id", "ticket_digest", "until_ms"},
 		},
@@ -819,7 +846,7 @@ func sqliteEmptiedTables() []sqliteBackupTable {
 				backupColEndedAtMs,
 				"attempt_count",
 				"next_attempt_ms",
-				"claim_id",
+				backupColClaimID,
 				"outage_since_ms",
 				"notified_at_ms",
 			},
@@ -888,11 +915,8 @@ func sqliteUploadAttemptTables() []sqliteBackupTable {
 func sqliteEmptiedBaseTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
-			table: backup.TableIdempotencyRecords,
-			columns: []string{
-				"principal", "method", "path", "idem_key", "fingerprint", "token", "status", "headers", backupColBody,
-				backupColCreatedAtMs,
-			},
+			table:   backup.TableIdempotencyRecords,
+			columns: sqliteIdempotencyRecordColumns(),
 		},
 		{
 			table:   backup.TableIdempotencyServerKey,
@@ -989,11 +1013,35 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
+			table: backup.TableWorkspaceClaimWaits,
+			columns: []string{
+				backupColWorkspaceID, backupColSeq, "namespace_id", "job_id", backupColClaimID, "plan_id",
+				"holder_id", sinkColPrincipal, "trigger_name", "strict_case", "holder_case", "successor_id",
+			},
+		},
+		{
 			table: backup.TableWorkspaceClaims,
 			columns: []string{
-				"id", backupColWorkspaceID, backupColSeq, "base", "addresses", "principal", "job_id", "trigger_name",
-				backupColState, "started_at_ms", backupColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
-				"blocker_id", "overlap_address", "strict_case", "refusal_case", "plan_id",
+				"id",
+				backupColWorkspaceID,
+				backupColSeq,
+				"base",
+				"addresses",
+				sinkColPrincipal,
+				"job_id",
+				"trigger_name",
+				backupColState,
+				"started_at_ms",
+				backupColEndedAtMs,
+				"lease_ends_at_ms",
+				"renewed_at_ms",
+				"blocker_id",
+				"overlap_address",
+				"last_client_serial",
+				"strict_case",
+				"refusal_case",
+				"plan_id",
+				"no_state",
 			},
 		},
 	}
@@ -1318,6 +1366,8 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 	}
 }
 
+const backupColCreatorID = "creator_id"
+
 // sqliteRemoteRunBackupTables lists the columns of the tables of the remote runs and their
 // configuration versions, in the order of backup.Tables.
 func sqliteRemoteRunBackupTables() []sqliteBackupTable {
@@ -1337,5 +1387,20 @@ func sqliteRemoteRunBackupTables() []sqliteBackupTable {
 				"message", "end_state", backupColReason, backupColEndedAtMs,
 			},
 		},
+	}
+}
+
+func sqliteIdempotencyRecordColumns() []string {
+	return []string{
+		sinkColPrincipal,
+		"method",
+		"path",
+		"idem_key",
+		"fingerprint",
+		"token",
+		"status",
+		"headers",
+		backupColBody,
+		backupColCreatedAtMs,
 	}
 }

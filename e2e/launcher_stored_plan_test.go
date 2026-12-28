@@ -99,12 +99,16 @@ func appliesTheStoredPlan(t *testing.T, env *e2e.Env, bin, sync, shim string) {
 
 	// The plan phase records the state version at its claim, so the workspace
 	// gets its state before the runner polls.
-	c := claimAPhaseOf(t, env, func(id string) {
+	c, ok := claimAChange(t, env, func(id string) {
 		env.AddApplyPhase(t.Context(), t, id)
 		env.GiveJobCode(t.Context(), t, id, codeOfTheJob())
 
 		ws, base = seedState(t, env)
 	})
+	if !ok {
+		return
+	}
+
 	env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
 
 	writeSync(t, sync, "value", "planned")

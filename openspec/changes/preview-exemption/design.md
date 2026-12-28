@@ -67,3 +67,34 @@ The [proposal](proposal.md#adr-check) gives the applicable text, owner
 tags and current rules for ADRs 413, 418 and 438. ADR 418 decision 4
 (owner) requires "Keep all independent requirements." The later
 extension in ADR 438 changes decision 5 only.
+
+## Storage decisions by the agent
+
+These choices have no separate owner approval.
+
+- Treat the rows as access data. Follow [ADR 70, decision 7](../../../docs/adr/0070-act-as-reach-idp-groups-and-break-glass.md)
+  and the live grant precedent in [ADR 389, decisions 1 and 3](../../../docs/adr/0389-a-restore-that-keeps-the-access-tables-keeps-temp-admins.md).
+  Keep live rows unless the restore replaces access. Check each unrevoked
+  target against the staged namespace and unit IDs. This can block a restore
+  until an administrator revokes an expired grant. Strip development creators
+  and recipients. Use the existing [portable format](../../../docs/adr/0042-a-portable-backup-format.md)
+  and the [baseline rules](../../../docs/adr/0362-owner-decisions-of-8-november-2026-stable-ids-store-order-mysql-baseline-hashes-and-portable-backups.md).
+- Give each creation a random ID. Keep one unrevoked row per exact scope
+  and principal. Use a [SQLite partial index](https://www.sqlite.org/partialindex.html)
+  and a [PostgreSQL partial index](https://www.postgresql.org/docs/18/indexes-partial.html).
+  List expired grants for inspection and lapse processing. Require explicit
+  revocation before replacement. This costs a management step and keeps
+  an old request from removing a new grant. No timer changes access.
+- Store UTC milliseconds. Reject precision loss. Preserve the full protected
+  snapshot after revocation. Link it to one success entry by grant ID in
+  the same transaction. Keep the free text out of general audit metadata,
+  consistent with the [OWASP logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
+  The protected history consumes space. The authorized service must supply
+  the refusal audit because only it knows the safe scope and reason.
+- The port requires a trusted clock and an operation-specific authority
+  check under the fence. Check the current actor for each operation and the
+  recipient at creation. Allow management of a disabled recipient's record.
+  A list result gives no authority. PostgreSQL holds shared row locks on
+  matching dependencies until commit. SQLite uses its fenced transaction.
+  A callback cannot make external facts atomic. Recheck authority, time,
+  owner, claim and the same grant at use. No caller supplies these facts yet.

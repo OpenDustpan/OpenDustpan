@@ -250,6 +250,10 @@ The server refuses a removal in these cases:
 - The passkey is the last sign-in credential of a local user that has no
   password, or of a break-glass account. The answer is 409 with the error code
   `local-user.last-credential`. Set a password or add a second passkey first.
+- After the removal, no site administrator could sign in. This is so when an
+  identity provider exists, because the password of a local user then does not
+  work. The answer is 409 with the error code
+  `access.last-site-administrator`. Add a second passkey first.
 - The person is the demo user of a dev installation. The answer is 409 with
   the error code `local-user.demo-fixed`. A default `dev` has no passkey
   routes (see [Passkeys and dev](#passkeys-and-dev)), so this answer does not

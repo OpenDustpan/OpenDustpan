@@ -181,13 +181,20 @@ func TestDamagedJobOfADeletedUnitAnswers409(t *testing.T) {
 			path := jobPath("acme", testJob) + rt.suffix
 
 			h, _ := damagedReadRig(t, "acme", testUnit, unitsOf(), newAuthorizer(reader...))
-			if rec := sendTo(t, h, rt.method, path); rec.Code != http.StatusConflict {
-				t.Errorf("a reader of the namespace gets %d, want 409", rec.Code)
+			unit := `"unit":{"id":"` + testUnit + `","tool":"","name":"","deleted":true}`
+			if rec := sendTo(t, h, rt.method, path); rec.Code != http.StatusConflict ||
+				!strings.Contains(rec.Body.String(), unit) {
+				t.Errorf("a reader of the namespace gets %d %s, want 409 with %s", rec.Code, rec.Body.String(), unit)
 			}
 
 			h, _ = damagedReadRig(t, "acme", testUnit, unitsOf(), newAuthorizer(readerHolds()...))
-			if rec := sendTo(t, h, rt.method, path); rec.Code != http.StatusNotFound {
-				t.Errorf("a caller with a grant on the unit gets %d, want 404", rec.Code)
+			if rec := sendTo(t, h, rt.method, path); rec.Code != http.StatusNotFound ||
+				strings.Contains(rec.Body.String(), testUnit) {
+				t.Errorf(
+					"a caller with a grant on the unit gets %d %s, want 404 with no unit",
+					rec.Code,
+					rec.Body.String(),
+				)
 			}
 		})
 	}

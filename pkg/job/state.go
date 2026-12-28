@@ -33,6 +33,7 @@ const (
 	// StateFailed: a phase failed, or its executor stopped during a step
 	// that changes resources. A failure during a cancel also ends here when
 	// a change began, so the job never hides that change.
+	// The cancel of a job whose record nobody can read ends here too.
 	StateFailed State = "failed"
 	// StateCanceled: a principal canceled the job.
 	StateCanceled State = "canceled"
@@ -169,6 +170,10 @@ const (
 	// phase began a step that changes resources (AfterLostClaim). The
 	// operation waits for the next claim.
 	EventRelease Event = "release"
+	// EventHold: a change freeze or a manual lock stops the claim of a phase
+	// that changes. No step ran under that claim. The job goes back to queued,
+	// and the phase dispatches again when the freeze or the lock ends.
+	EventHold Event = "hold"
 	// EventReplan: the plan of the next apply phase is stale. The job goes
 	// back to the plan phase, which plans again and asks for approval again.
 	EventReplan Event = "replan"
@@ -212,6 +217,7 @@ func Events() []Event {
 		EventRejected,
 		EventClaim,
 		EventRelease,
+		EventHold,
 		EventReplan,
 		EventPhaseDone,
 		EventLastPhaseDone,
@@ -255,6 +261,7 @@ var transitions = map[State]map[Event]State{
 	},
 	StateDispatched: {
 		EventClaim:  StateRunning,
+		EventHold:   StateQueued,
 		EventCancel: StateCanceled,
 		EventExpire: StateExpired,
 		// The durable operation can end failed with no claim that the job
@@ -267,6 +274,7 @@ var transitions = map[State]map[Event]State{
 		// A takeover after a lost claim: the same operation, a new token.
 		EventClaim:         StateRunning,
 		EventRelease:       StateDispatched,
+		EventHold:          StateQueued,
 		EventPhaseDone:     StateQueued,
 		EventLastPhaseDone: StateSucceeded,
 		EventDelivered:     StateAwaitingState,

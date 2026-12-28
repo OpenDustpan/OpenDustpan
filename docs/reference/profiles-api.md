@@ -2,8 +2,9 @@
 
 A profile is a named set of config values and secrets in one namespace. This
 page describes the routes that create, read, list, change and delete
-profiles, and the routes that open a profile and read the open session. No
-tool reads a profile through these routes
+profiles, the routes that open a profile and read the open session, and the
+routes that attach a profile to a unit, a collection or a namespace. No tool
+reads a profile through these routes
 yet. A client that manages profiles, for example a script or the console,
 uses this API.
 
@@ -19,7 +20,7 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 | `GET /profiles/{profile}` | `profile:read`, the profile | The profile |
 | `DELETE /profiles/{profile}` | `profile:manage`, the profile | No body. A soft delete |
 | `GET /deleted-profiles` | `profile:read`, the namespace | One page of the deleted profiles of the namespace |
-| `POST /profiles/{profile}/restore` | `profile:manage`, the namespace | The restored profile. `{profile}` is the `prf-` ID |
+| `POST /profiles/{profile}/restore` | `profile:manage`, the namespace. Also `profile:open` on the namespace when the newest revision has an [execution block](#execution) | The restored profile. `{profile}` is the `prf-` ID |
 | `GET /profiles/{profile}/settings` | `profile:read`, the profile | The settings of the profile |
 | `PATCH /profiles/{profile}/settings` | `profile:manage`, the profile | The settings after the change |
 | `GET /profiles/{profile}/revisions` | `profile:read`, the profile | One page of the revisions, newest first |
@@ -37,6 +38,11 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 | `GET /profile-labels` | `profile:read` | Each label key of the live profiles of the namespace, with its values |
 | `POST /profiles/{profile}/open` | `profile:open`, the profile and each profile that it imports | The session ID and its end. Never a value |
 | `GET /profile-sessions/{session}` | `profile:open`, the profile that the session opened | The values of the session, with the secrets |
+| `GET /profile-attachments` | `profile:read`, the namespace | One page of the attachments of the namespace |
+| `POST /profile-attachments` | `profile:attach` and `profile:open`, the profile, and `unit:manage`, the object | The new attachment |
+| `GET /profile-attachments/{attachment}` | `profile:read`, the profile | The attachment |
+| `DELETE /profile-attachments/{attachment}` | `profile:attach`, the profile, and `unit:manage`, the object | No body |
+| `POST /profile-attachments/{attachment}/reauthorize` | The actions of the attach | The attachment, with the caller as its authority |
 
 A write or a delete does not need `profile:read`. A caller with only
 `profile:write` can save a revision, and a caller with only `profile:manage`
@@ -138,7 +144,8 @@ the names of two segments, so use the ID behind such a proxy.
 
 A revision holds one YAML document. The top-level keys are
 `schemaVersion` (required, 1), `description`, `imports`, `providers`,
-`rotators`, `values`, `exports` and `checks`. Any other key answers 400.
+`rotators`, `values`, `exports`, `checks` and `execution`. Any other key answers
+400.
 
 `values` is a tree of maps, lists and scalars. A map whose keys start with
 `$` is an entry:
@@ -282,6 +289,68 @@ To copy a document to another profile, delete each `$id`, each `id` of a block o
 The read of a revision gives the two flags for each entry, `id` for each entry map, and
 `access` for each secret and each expression that reads one. It gives `loginBlocks` with the `name`, the `id` and the flag of each block of
 `providers`, and `warnings` with a `kind` and a `message`.
+
+## Execution
+
+`execution` holds the image, the commands and the timeouts for the jobs of a
+stack or workspace. A stack or workspace uses the block when its settings select
+the profile. See [Execution settings](unit-settings-api.md#execution-settings).
+No runner of this version starts a container, so a start with a block that has
+an `image` is refused.
+
+```yaml
+execution:
+  image: registry.example/tofu@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  commands:
+    plan:
+      - name: plan
+        role: tool
+        phase: plan
+        args: [tofu, plan, -out=plan.bin]
+        timeout: 30m
+  timeouts:
+    plan: 1h
+```
+
+| Key | Value |
+| --- | --- |
+| `image` | A registry host, a path and a digest, in small letters. A tag can stand before the digest. A tag alone answers 400, because a tag can move |
+| `commands` | A list of commands for each of `plan`, `apply`, `refresh` and `destroy` |
+| `timeouts` | A duration from `1m` to `24h` for each of the phases `plan` and `apply` |
+
+A command has the keys `name`, `role` (`hook` or `tool`), `phase` (`plan` or
+`apply`), `args`, `env`, `dir`, `timeout`, `allowFailure` and `outputs`. The
+commands of `plan` are for the phase `plan`, and those of `refresh` for the
+phase `apply`. The commands of `apply` and `destroy` need at least one command
+for each of the two phases.
+
+An output in a block has a `kind` and a `path`. It cannot name a program, as the
+default steps of OpenTofu do for `plan-display`. A block that declares only
+`plan-apply` gives a job that has no readable plan. To get one, write it to a file
+in a step and declare the file as `plan-display`. That file is in the checkout as
+plain text, and it can hold secret values.
+
+- Any other key answers 400. So a block cannot set a runner pool, an
+  identity, the network, a credential or a `$secret`.
+- A value cannot hold `${`, so a command never gets a secret of the profile as
+  text.
+- A value cannot hold a hidden character, for example an escape character or
+  a character that changes the direction of the text. Line breaks and tabs are
+  allowed.
+- The `timeout` of a command is from `1s` to `24h`.
+- A folded text (`>`) in this block that changes when the server writes it for a
+  job answers 400. Use `|` or quotes.
+- The block has at most 64 KiB. The size is that of the block as the server
+  writes it as YAML, which can be more than the size of your text. A larger
+  one answers 422. The other parts of the profile do not count.
+- A change of the block needs `profile:open` as well as `profile:write`,
+  because a command can send the secrets of its job to another place. See
+  [Routing changes](#routing-changes).
+- A restore of a deleted profile needs `profile:open` as well as
+  `profile:manage` when the newest revision has a block.
+- An import does not give its block to the profile that imports it.
+- The name of a command is not secret. The job and its log show it to each
+  person who can read the job. Do not write a secret in a name.
 
 ### Expressions
 
@@ -522,13 +591,14 @@ exists. A session that ended answers 404. A forged ID answers 404. A caller with
 
 ## Routing changes
 
-A change of a provider block, a rotator block, `imports` or `exports`
-changes where secrets go. So does a change of a value that a block or an
+A change of a provider block, a rotator block, `imports`, `exports` or
+`execution` changes where secrets go. So does a change of a value that a block or an
 export reads, directly or through other expressions. The exports are
 `variables`, `files`, `pulumi`, `opentofu` and `proxy`. So does another
 order of such expressions, because an expression reads only the ones before it.
 Such a save needs `profile:open` as well as `profile:write`. Without it, the answer is 403 with the error code
-`profile.routing-change-needs-open` and the list of the blocks and paths.
+`profile.routing-change-needs-open` and the list of the blocks and paths. The
+audit log gets an entry with the outcome `denied`.
 
 A stored secret is bound to its entry. A `$sealed` text is a routing change when
 the revision before does not hold the same text with the same `$id` and the same
@@ -790,6 +860,118 @@ of the document, as an unknown key is.
 An open checks cycles and the depth again, because a later revision of an
 imported profile can make a cycle.
 
+## Attachments
+
+An attachment names a profile and an object: a namespace, a collection or a
+unit. It is the setting for the jobs that will read the profile. No job reads
+an attached profile yet.
+
+`POST /profile-attachments` attaches a profile:
+
+```json
+{
+  "profile": "payments/aws-prod",
+  "object": {"kind": "unit", "id": "ws-4f2k9"},
+  "tag": "stable",
+  "position": 1,
+  "reason": "Deploys need the AWS account"
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `profile` | The name or the ID of the profile |
+| `object.kind` | `namespace`, `collection` or `unit` |
+| `object.id` | The stable ID of the unit or the collection. Leave it out for `namespace` |
+| `tag` | The tag that names the revision. The default is `latest` |
+| `position` | The place of the profile on the object, from 1 to 100. A higher position merges later and wins |
+| `reason` | Optional. The audit record holds it |
+
+Find the ID of a unit with `GET /units` and the ID of a collection with
+`GET /collections`. An object holds at most 20 attachments, each profile one
+time and each position one time.
+
+The answer has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The ID of the attachment. It starts with `pat-` |
+| `profile` | The ID of the profile |
+| `object` | The `kind`, the `id` and the `name` of the object. The name is the reference of the object now. A caller with `profile:read` sees it, also without `unit:read` |
+| `tag`, `position` | As in the request |
+| `authority` | The ID of the principal whose grants the attachment uses |
+| `createdBy`, `createdAt` | Who attached the profile, and when |
+| `etag` | The value for `If-Match`. The `ETag` header has the same value |
+
+### The attachment authority
+
+The caller of the attach becomes the attachment authority. The caller needs:
+
+- `profile:attach` on the profile
+- `profile:open` on the profile, and on each profile that the tagged revision
+  imports or reads
+- `unit:manage` on the object
+
+A refusal answers 403, stores nothing and writes an audit record. A credential
+with no principal, for example a bootstrap administrator token, cannot be an
+authority: 403 `profile.attachment-authority`. Attach the profile as a user or a
+service account. A job token never has `profile:attach`: 403 `access.denied`.
+
+`POST /profile-attachments/{attachment}/reauthorize` makes the caller the
+authority. Use it when the authority leaves the team or loses an action. The
+caller needs each action of an attach. The query parameter `reason` goes into
+the audit record.
+
+### Change and delete an attachment
+
+An attachment does not change, except its authority. To change the tag or the
+position, delete the attachment and attach the profile again. A delete and a
+`reauthorize` need `If-Match` with the `ETag` of the attachment: 428 without it,
+and 412 when another request changed the attachment.
+
+A repeat of a delete with the same `Idempotency-Key` needs `profile:attach` and
+`unit:manage` on the namespace, because the attachment does not exist.
+
+A rename of the unit, the collection or the profile keeps the attachment. A
+unit that moves to another collection gets the attachments of that collection
+and loses those of the collection before. The purge of a unit and the delete of
+a collection delete their attachments.
+
+A delete of an attached profile answers 409 `profile.in-use`. The message has the
+number of attachments and names at most 10 objects that you may read.
+
+A restore of a damaged backup can leave an attachment that the server cannot
+read. A list that holds it answers 400 and names its ID and its version, and no
+part of the list is left out in silence. Delete that attachment with `If-Match:
+"<ID>.<version>"`. This delete needs `profile:attach` and `unit:manage` on the
+namespace.
+
+### The list
+
+`GET /profile-attachments` answers `attachments`, in the order of the IDs, and
+`nextPageToken` when there can be more. A last page can be empty. The query
+parameters:
+
+| Parameter | Meaning |
+| --- | --- |
+| `profile` | Only the attachments of this profile, by name or ID |
+| `unit` | Only the attachments that the unit with this ID holds itself. The list leaves out those of its collection and its namespace |
+| `pageSize` | 1 to 100. The default is 50 |
+| `pageToken` | The `nextPageToken` of the page before, with the same filters |
+
+### Errors of the attachments
+
+| Answer | Cause and next step |
+| --- | --- |
+| 400 `profile.invalid` | A field is not valid, or the tagged revision reads a retracted revision |
+| 403 `access.denied` | An action is missing. The message names the action. This answer can show that the profile or the object exists |
+| 403 `profile.attachment-authority` | The credential cannot be an authority. Use a user or a service account |
+| 404 `profile.not-found` | No such profile, tag or attachment. List them with `GET /profiles` |
+| 404 `profile.object-not-found` | No such unit or collection in the namespace |
+| 409 `profile.conflict` | The object holds the profile or the position already |
+| 422 `profile.limit` | The object holds 20 attachments. Or the profile reads more than 64 revisions, more than 16 levels of imports, or more than 256 named revisions and tags |
+| 422 `profile.reference` | An import names a profile that is gone, or that was made again after the save. Save a new revision |
+
 ## Concurrency
 
 Each answer that returns one profile has an `ETag` header and an `etag`
@@ -954,12 +1136,19 @@ printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X POST -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/profiles/prf-k3v9q2m7x4t8p1w6z5r0/restore"
 ```
 
-The answer is 200 with the profile and its `ETag`. Each refusal writes an
-audit entry with the outcome `failure`:
+A profile whose newest revision has an [execution block](#execution) comes back
+only for a person who also has `profile:open` on the namespace. A grant on the
+profile or on its folder does not count while the profile is deleted. If you do not have it, the answer
+is 403 `profile.routing-change-needs-open`, and the audit log gets an entry with
+the outcome `denied`.
+
+The answer is 200 with the profile and its `ETag`. Each of these refusals
+writes an audit entry with the outcome `failure`:
 
 | Status | When |
 | --- | --- |
 | 400 `profile.invalid` | The path holds a name. Read the ID with `GET /deleted-profiles` |
+| 400 `profile.invalid` | The server cannot read the document of the newest revision. The message names the revision |
 | 404 `profile.not-found` | No deleted profile has the ID, or its window ended, or the purge deleted it |
 | 409 `profile.conflict` | A live profile holds the name. The message names that profile. Delete it first |
 | 409 `profile.conflict` | The newest revision reads a profile that is not live. The message names it. Restore it first |

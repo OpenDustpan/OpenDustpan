@@ -32,7 +32,7 @@ func RunDamagedProviders(
 	sound := newProviderConfig("sound")
 
 	for _, p := range []*session.ProviderConfig{&iap, &sound} {
-		if err := s.CreateProviderConfig(t.Context(), *p, providerEntry(p.ID, at(5))); err != nil {
+		if err := s.CreateProviderConfig(t.Context(), *p, providerEntry(p.ID, at(5)), allowReach); err != nil {
 			t.Fatalf("create %s: %v", p.ID, err)
 		}
 	}
@@ -57,12 +57,12 @@ func RunDamagedProviders(
 	off := iap
 	off.Version, off.UpdatedAt, off.Enabled = 2, at(6), false
 
-	if err := s.DisableProviderConfig(t.Context(), off, providerEntry("iap", at(6)), nil); err != nil {
+	if _, err := s.DisableProviderConfig(t.Context(), off, providerEntry("iap", at(6)), nil); err != nil {
 		t.Fatalf("disable the damaged provider: %v", err)
 	}
 
 	iap.Version, iap.UpdatedAt = 3, at(7)
-	if err := s.UpdateProviderConfig(t.Context(), iap, providerEntry("iap", at(7)), nil); err != nil {
+	if err := s.UpdateProviderConfig(t.Context(), iap, providerEntry("iap", at(7)), nil, allowReach); err != nil {
 		t.Fatalf("repair the damaged provider: %v", err)
 	}
 

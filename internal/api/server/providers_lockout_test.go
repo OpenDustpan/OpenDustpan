@@ -132,7 +132,7 @@ func newLockoutEnvWith(
 			HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
 			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 			AutoCreate: true, Enabled: true,
-		})
+		}, allowReach)
 		if err != nil {
 			t.Fatalf("create %s: %v", id, err)
 		}
@@ -161,13 +161,13 @@ func (e lockoutEnv) setPasswordSignIn(t *testing.T, value string) {
 	}
 }
 
-// providerEnabled reports whether the stored provider id is enabled.
-func (e lockoutEnv) providerEnabled(t *testing.T, id string) bool {
+// betaEnabled reports whether the stored provider beta is enabled.
+func (e lockoutEnv) betaEnabled(t *testing.T) bool {
 	t.Helper()
 
-	p, err := e.admin.Get(t.Context(), id)
+	p, err := e.admin.Get(t.Context(), "beta")
 	if err != nil {
-		t.Fatalf("get %s: %v", id, err)
+		t.Fatalf("get beta: %v", err)
 	}
 
 	return p.Enabled
@@ -217,7 +217,7 @@ func TestSignInProviderRefusesRemovingTheLastProvider(t *testing.T) {
 
 			wantDenied(t, e.store, noSignInPathCode)
 
-			if !e.providerEnabled(t, "beta") {
+			if !e.betaEnabled(t) {
 				t.Fatal("the refused change disabled beta")
 			}
 		})
@@ -257,7 +257,7 @@ func TestSignInProviderRemovalFailsClosed(t *testing.T) {
 
 			e.failList.Store(false)
 
-			if !e.providerEnabled(t, "beta") {
+			if !e.betaEnabled(t) {
 				t.Fatal("the refused change disabled beta")
 			}
 		})
@@ -362,7 +362,7 @@ func TestSettingsPatchPasswordSignInOffCountsEnabledProvidersOnly(t *testing.T) 
 			if !tt.enabled {
 				disabled := false
 
-				_, err := e.admin.Update(t.Context(), lockoutEntry(e.clock.Now()), "beta", session.ProviderChange{
+				_, _, err := e.admin.Update(t.Context(), lockoutEntry(e.clock.Now()), "beta", session.ProviderChange{
 					Mode:         nil,
 					Issuer:       nil,
 					DisplayName:  nil,
@@ -386,7 +386,7 @@ func TestSettingsPatchPasswordSignInOffCountsEnabledProvidersOnly(t *testing.T) 
 					AutoCreate:           nil,
 					Enabled:              &disabled,
 					Version:              1,
-				})
+				}, allowReach)
 				if err != nil {
 					t.Fatalf("disable beta: %v", err)
 				}

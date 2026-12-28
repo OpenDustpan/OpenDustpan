@@ -430,6 +430,7 @@ func GateFor(ctx context.Context, d *policy.Combined, bindPlan bool, groups gate
 			UserIDs:    nil,
 			UnitOwners: false,
 			Scope:      gate.Scope{},
+			FreshAuth:  gate.NoFreshAuth(),
 		})
 	}
 
