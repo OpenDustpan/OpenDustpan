@@ -254,7 +254,15 @@ func TestRefusedBlockDeniedAudit(t *testing.T) {
 				t.Errorf("%s, %s: no error", name, call)
 			}
 
-			checkRefusedBlock(t, name+", "+call, f.m.entries[f.ns][before:], tc.reason)
+			entries := f.m.entries[f.ns]
+			if len(entries) < before {
+				t.Fatalf("%s, %s: audit entries fell from %d to %d", name, call, before, len(entries))
+			}
+			if len(entries) == before {
+				checkRefusedBlock(t, name+", "+call, nil, tc.reason)
+				continue
+			}
+			checkRefusedBlock(t, name+", "+call, entries[before:], tc.reason)
 		}
 	}
 }
@@ -503,7 +511,12 @@ func TestRestoreOfADamagedDocument(t *testing.T) {
 	t.Parallel()
 
 	f, id := deletedProfile(t, withoutBlock)
-	revs := f.m.profiles[id].revisions
+	stored := f.m.profiles[id]
+	if stored == nil || len(stored.revisions) == 0 {
+		t.Fatal("missing deleted profile or its newest revision")
+	}
+
+	revs := stored.revisions
 	revs[len(revs)-1].Document = []byte(withoutBlock + "HIDDENKEY: 1\n")
 	before := len(f.m.entries[f.ns])
 
@@ -517,8 +530,8 @@ func TestRestoreOfADamagedDocument(t *testing.T) {
 		t.Errorf("%d new entries, want 1 with the outcome failure", len(all)-before)
 	}
 
-	if !f.m.profiles[id].deleted {
-		t.Error("the profile is live")
+	if current := f.m.profiles[id]; current == nil || !current.deleted {
+		t.Error("the profile disappeared or is live")
 	}
 }
 

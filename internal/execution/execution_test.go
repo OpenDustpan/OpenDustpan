@@ -461,8 +461,9 @@ func TestScriptKeepsItsLines(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if steps, _ := b.Commands(job.OperationPlan); steps[0].Args[2] != "a\n\tb" {
-		t.Errorf("args = %q", steps[0].Args)
+	steps, ok := b.Commands(job.OperationPlan)
+	if !ok || len(steps) != 1 || len(steps[0].Args) != 3 || steps[0].Args[2] != "a\n\tb" {
+		t.Errorf("plan = %+v, want the script with its line break and tab", steps)
 	}
 }
 
