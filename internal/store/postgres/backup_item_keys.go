@@ -159,6 +159,16 @@ func checkStagedJobArtifacts(ctx context.Context, pool pgQuerier, staging string
 		return err
 	}
 
+	return checkStagedPlans(ctx, pool, staging)
+}
+
+// checkStagedPlans checks that each plan of a staged backup names a namespace that the
+// backup holds, and that its body is the plan of its row. It returns backup.ErrCorrupt.
+func checkStagedPlans(ctx context.Context, pool pgQuerier, staging string) error {
+	if err := checkStagingIdent(staging); err != nil {
+		return err
+	}
+
 	query := "SELECT p.id, n.id, p.body, p.expires_at_ms FROM " + stagingTable(
 		staging,
 		"job_plans",
@@ -203,33 +213,37 @@ func checkStagedJobArtifacts(ctx context.Context, pool pgQuerier, staging string
 }
 
 // checkStagedJobNamespaces checks that each plan and each log version of a staged backup,
-// also of a job proxy, is in the namespace of its job. It returns backup.ErrCorrupt.
+// also of a job proxy, has its job in its own namespace. It returns backup.ErrCorrupt.
 //
-// No foreign key covers this. The retention reads an item together with its job in one
-// namespace, so it would keep a row of another namespace with no trace.
+// No foreign key covers this. The server never deletes a job, and an export reads all
+// tables in one snapshot, so a healthy backup holds no such row. The retention reads an
+// item together with its job in one namespace, so it would keep such a row with no trace.
 func checkStagedJobNamespaces(ctx context.Context, pool pgQuerier, staging string) error {
 	if err := checkStagingIdent(staging); err != nil {
 		return err
 	}
 
 	for _, table := range []string{jobLogsTable, "job_plans"} {
-		var strays int64
+		var (
+			strays int64
+			first  string
+		)
 
-		query := "SELECT COUNT(*) FROM " + stagingTable(
+		query := "SELECT COUNT(*), COALESCE(MIN(t.id), '') FROM " + stagingTable(
 			staging,
 			table,
-		) + " AS t JOIN " + stagingTable(
+		) + " AS t LEFT JOIN " + stagingTable(
 			staging,
 			"jobs",
 		) +
-			" AS j ON j.id = t.job_id WHERE j.namespace_id <> t.namespace_id"
-		if err := statementOf(query).queryRow(ctx, pool).Scan(&strays); err != nil {
+			" AS j ON j.id = t.job_id WHERE j.id IS NULL OR j.namespace_id <> t.namespace_id"
+		if err := statementOf(query).queryRow(ctx, pool).Scan(&strays, &first); err != nil {
 			return fmt.Errorf("read staged %s: %w", table, backup.ErrExportRead)
 		}
 
 		if strays > 0 {
-			return fmt.Errorf("staged %s has %d rows in another namespace than their job: %w",
-				table, strays, backup.ErrCorrupt)
+			return fmt.Errorf("staged %s has %d rows with no job in their namespace, the first is %q: %w",
+				table, strays, first, backup.ErrCorrupt)
 		}
 	}
 
@@ -285,8 +299,10 @@ func checkStagedLogExpiries(ctx context.Context, pool pgQuerier, staging string)
 	}
 }
 
-// checkStagedLogsOfJob does the check of checkStagedLogExpiries for the job jobID. The
-// sweep cannot redact a log version whose job is not there, so such a row passes.
+// checkStagedLogsOfJob does the check of checkStagedLogExpiries for the job jobID.
+//
+// Defense in depth: checkStagedJobNamespaces refuses a log version with no job too. The
+// refusal here stays so that this check never skips a row.
 func checkStagedLogsOfJob(ctx context.Context, pool pgQuerier, staging, jobID string) error {
 	if err := checkStagingIdent(staging); err != nil {
 		return err
@@ -299,7 +315,7 @@ func checkStagedLogsOfJob(ctx context.Context, pool pgQuerier, staging, jobID st
 	).queryRow(ctx, pool, jobID).
 		Scan(&namespaceID, &body)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return fmt.Errorf("the job %q of a staged log version is missing: %w", jobID, backup.ErrCorrupt)
 	}
 
 	if err != nil {
