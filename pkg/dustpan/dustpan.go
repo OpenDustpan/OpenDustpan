@@ -1702,7 +1702,7 @@ type adapters struct {
 
 // signInSessions returns the session service of the console sign-in, or
 // nil with no sign-in.
-func (a adapters) signInSessions() *session.Sessions {
+func (a *adapters) signInSessions() *session.Sessions {
 	if a.signIn == nil {
 		return nil
 	}
@@ -4883,7 +4883,7 @@ func backendBasicAuth(root *rootMux, backend http.Handler) func(*http.Request) b
 
 // mountOpenTofuAPI mounts the TFE-compatible API and the OpenTofu http
 // backend. Both are refused in maintenance mode like the other tool adapters.
-func mountOpenTofuAPI(mux *rootMux, a adapters, cfg *settings) {
+func mountOpenTofuAPI(mux *rootMux, a *adapters, cfg *settings) {
 	mux.Handle(
 		"/api/v2/", metrics.AdapterOpenTofu,
 		withCORS(withMaintenance(a.tfe, a.maintenance, shapeTFE, cfg.logger), cfg.allowedOrigins),
@@ -4899,7 +4899,7 @@ func mountOpenTofuAPI(mux *rootMux, a adapters, cfg *settings) {
 // mountAPI mounts the handlers of the api component on mux: the tool APIs,
 // the installation API, the runner protocol, service discovery and the
 // console files.
-func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
+func mountAPI(mux *rootMux, a *adapters, cfg *settings) error {
 	// /api/inventory/, /api/v2/ and /api/server/ are more specific than
 	// /api/, so the inventory restore, purge and move routes, the OpenTofu
 	// routes and the installation routes reach their own adapters while every
@@ -5012,12 +5012,12 @@ func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
 // mountAgentAPI mounts the routes of the model connection. They live on the
 // installation API, under their own prefix next to /api/server/, and they
 // stay available in maintenance mode like the rest of it.
-func mountAgentAPI(mux *rootMux, a adapters, cfg *settings) {
+func mountAgentAPI(mux *rootMux, a *adapters, cfg *settings) {
 	mux.Handle("/api/agent/", metrics.AdapterServer, withCORS(withJSONMethodNotAllowed(a.server), cfg.allowedOrigins))
 }
 
 // mountTofuRegistry mounts the OpenTofu registry protocol routes on mux.
-func mountTofuRegistry(mux *rootMux, a adapters, cfg *settings) {
+func mountTofuRegistry(mux *rootMux, a *adapters, cfg *settings) {
 	// The provider registry protocol of OpenTofu lives outside /api/, at the
 	// path that service discovery names. The handler answers 404 for every path
 	// of it when no registry is set. It is refused in maintenance mode like the
@@ -5043,7 +5043,7 @@ func mountTofuRegistry(mux *rootMux, a adapters, cfg *settings) {
 
 // buildMux builds the root mux: the handlers of the api component, when the
 // process runs it, and the probes and the metrics route.
-func buildMux(a adapters, cfg *settings) (*rootMux, error) {
+func buildMux(a *adapters, cfg *settings) (*rootMux, error) {
 	mux := newRootMux()
 	// Defense in depth: gateComponents answers 404 for a process without the
 	// api component, and this mount is a second layer that does not rely on
@@ -5084,7 +5084,7 @@ type routeHandlers struct {
 }
 
 // routes builds the handlers of the server.
-func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHandlers, error) {
+func routes(a *adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHandlers, error) {
 	mux, err := buildMux(a, cfg)
 	if err != nil {
 		return routeHandlers{}, err

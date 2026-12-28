@@ -280,7 +280,7 @@ func (s *Server) WrappedRoute(name, pattern string, op *apidesc.Operation) *Serv
 			return s
 		}
 
-		mount, ok = withAdapterHandler(mount, name, wrapped)
+		mount, ok = withAdapterHandler(&mount, name, wrapped)
 		if !ok {
 			return s
 		}
@@ -343,9 +343,10 @@ func newExtraRoute(base http.Handler, pattern string, op *apidesc.Operation) (ex
 	}, true
 }
 
-// withAdapterHandler returns a copy of a with the handler of the adapter
+// withAdapterHandler returns a copy of original with the handler of the adapter
 // called name replaced.
-func withAdapterHandler(a adapters, name string, h http.Handler) (adapters, bool) {
+func withAdapterHandler(original *adapters, name string, h http.Handler) (adapters, bool) {
+	a := *original
 	set := adapterHandlerSetter(&a, name)
 	if set == nil {
 		return a, false

@@ -199,7 +199,7 @@ func gatedRoutes(a *adapters, cfg *settings, svc *services, observed *metrics.Se
 
 	a.jobRoutes = gate
 
-	return routes(*a, cfg, observed)
+	return routes(a, cfg, observed)
 }
 
 // closedJobRouteGate returns the gate of a server under construction. It closes every
