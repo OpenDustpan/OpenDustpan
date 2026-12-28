@@ -274,7 +274,7 @@ func TestProviderAdminRefusesAKeyURLAddress(t *testing.T) {
 
 			change.Version, change.HeaderKeyURL = p.Version, &refusedURL
 
-			_, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change, allowReach)
+			_, _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change, allowReach)
 			if !errors.Is(err, egress.ErrRefused) {
 				t.Fatalf("change = %v, want a refusal of the egress rules", err)
 			}
@@ -457,7 +457,7 @@ func TestProviderAdminHeaderProxyChange(t *testing.T) {
 
 	c.Version, c.HeaderTrustedProxies = 1, &none
 
-	_, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
+	_, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
 	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("change to an empty list = %v, want ErrInvalidProvider", err)
 	}
@@ -469,7 +469,7 @@ func TestProviderAdminHeaderProxyChange(t *testing.T) {
 	list := []netip.Prefix{netip.MustParsePrefix("10.0.0.6/32"), netip.MustParsePrefix("2001:db8::/32")}
 	c.HeaderTrustedProxies = &list
 
-	if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach); err != nil {
+	if _, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach); err != nil {
 		t.Fatalf("change: %v", err)
 	}
 

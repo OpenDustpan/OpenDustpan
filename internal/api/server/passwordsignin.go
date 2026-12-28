@@ -366,6 +366,7 @@ func passwordProviderOf(p *PasswordProvider, off ProviderOffReason) providerResp
 		Claims:           nil,
 		CAS:              nil,
 		Header:           nil,
+		Warnings:         nil,
 		LDAP: &providerLDAP{
 			AllowedRanges: nonNilRanges(
 				s.AllowedRanges,

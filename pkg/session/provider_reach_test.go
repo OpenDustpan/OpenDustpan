@@ -66,7 +66,7 @@ func checkReachPassed(t *testing.T, in session.ProviderInput) {
 	}
 	change := func(version int64, clientID *string, enabled *bool) func(check reachCheck) error {
 		return func(check reachCheck) error {
-			_, err := f.admin.Update(
+			_, _, err := f.admin.Update(
 				t.Context(),
 				sessionCallerEntry(),
 				in.ID,
