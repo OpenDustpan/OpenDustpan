@@ -406,12 +406,12 @@ func TestRefusalStaysWithNoFence(t *testing.T) {
 }
 
 // checkDenialLog checks that the log tells the operator that an entry of a refused change
-// was not written, with the cause.
+// was not written, without revealing the cause.
 func checkDenialLog(t *testing.T, logs, cause string) {
 	t.Helper()
 
-	if !strings.Contains(logs, "record a refused change of a profile") || !strings.Contains(logs, cause) {
-		t.Errorf("log = %q, want the refused change and the cause %q", logs, cause)
+	if !strings.Contains(logs, "the audit entry of a refusal was not written") || strings.Contains(logs, cause) {
+		t.Errorf("log = %q, want a warning without the cause %q", logs, cause)
 	}
 }
 

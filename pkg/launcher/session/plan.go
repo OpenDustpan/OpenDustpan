@@ -55,7 +55,9 @@ func (s *Session) stream(ctx context.Context, req *StreamRequest, contentSHA256 
 	header[protocol.HeaderRelease] = s.client.Release
 
 	out := *req
-	out.Request = Request{Method: req.Request.Method, Path: req.Request.Path, Body: nil, Header: header}
+	out.Request = Request{
+		Method: req.Request.Method, Path: req.Request.Path, Body: nil, Header: header, NewConn: false,
+	}
 
 	resp, err := tr.Stream(ctx, &out)
 	if err != nil {
@@ -94,7 +96,7 @@ func (s *Session) PutPlanPart(ctx context.Context, p protocol.PlanPart, body io.
 	resp, err := s.stream(ctx, &StreamRequest{
 		Request: Request{
 			Method: methodPut, Path: path, Body: nil,
-			Header: map[string]string{headerContentType: contentBytes},
+			Header: map[string]string{headerContentType: contentBytes}, NewConn: false,
 		},
 		Body: body, Size: p.Size, Sink: nil, SinkMax: 0,
 	}, sum)
@@ -126,7 +128,7 @@ func (s *Session) GetPlanPart(ctx context.Context, kind string, maxSize int64, w
 	}
 
 	resp, err := s.stream(ctx, &StreamRequest{
-		Request: Request{Method: methodGet, Path: path, Body: nil, Header: nil},
+		Request: Request{Method: methodGet, Path: path, Body: nil, Header: nil, NewConn: false},
 		Body:    nil, Size: 0, Sink: w, SinkMax: maxSize,
 	}, nil)
 	if err != nil {

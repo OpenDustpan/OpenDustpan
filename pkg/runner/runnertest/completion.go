@@ -38,6 +38,21 @@ func keyed(
 ) (context.Context, *idempotency.Completion, idempotency.Ref) {
 	t.Helper()
 
+	return keyedBuild(t, records, key, func(result any) (idempotency.Answer, error) {
+		if result != nil {
+			return idempotency.Answer{}, errResult
+		}
+
+		return idempotency.Answer{Status: 204, Headers: nil, Body: nil}, nil
+	})
+}
+
+// keyedBuild is keyed with the function that makes the answer.
+func keyedBuild(
+	t *testing.T, records idempotency.Store, key string, build func(result any) (idempotency.Answer, error),
+) (context.Context, *idempotency.Completion, idempotency.Ref) {
+	t.Helper()
+
 	ref := idempotency.Ref{Principal: "alice", Method: "POST", Path: "/runner", Key: idempotency.Key(key)}
 
 	res, err := records.Begin(t.Context(), ref, []byte("body"), now)
@@ -45,13 +60,7 @@ func keyed(
 		t.Fatalf("Begin = %d, %v, want Started", res.Outcome, err)
 	}
 
-	c := idempotency.NewCompletion(ref, res.Token, func(result any) (idempotency.Answer, error) {
-		if result != nil {
-			return idempotency.Answer{}, errResult
-		}
-
-		return idempotency.Answer{Status: 204, Headers: nil, Body: nil}, nil
-	})
+	c := idempotency.NewCompletion(ref, res.Token, build)
 
 	return idempotency.WithCompletion(t.Context(), c), c, ref
 }
@@ -180,6 +189,19 @@ func testCompletionLost(t *testing.T, h Harness) {
 	}
 }
 
+// noChange is a write that changes nothing the second time, for an adapter that
+// stores the answer of the second time in a transaction of its own.
+type noChange struct {
+	// finish is that transaction.
+	finish func(ctx context.Context, fence namespace.Fence, id string) error
+	// maintain starts and ends maintenance mode of the installation.
+	maintain func(on bool) error
+	// write is the first write. It ends the object id.
+	write func(f fixture, id string) error
+	// id is the object of the write.
+	id string
+}
+
 // FinishRetired checks the second transaction of a retire that changes nothing,
 // for an adapter that stores the answer in a transaction of its own. A restore
 // or a failover can land between the two. finish is that transaction, and
@@ -191,51 +213,79 @@ func FinishRetired(
 	t.Helper()
 
 	f := setUp(t, h)
-	r := joinedRunner(t, f)
 
-	other, err := h.Domain.CreateNamespace(t.Context(), "globex")
+	checkNoChange(t, f, noChange{
+		finish: finish, maintain: maintain, id: joinedRunner(t, f).ID,
+		write: func(f fixture, id string) error {
+			return h.Members.Retire(t.Context(), id, now, f.fence, entries(f.fence))
+		},
+	})
+}
+
+// FinishRevokedToken is FinishRetired for the revoke of a join token.
+func FinishRevokedToken(
+	t *testing.T, h Harness, finish func(ctx context.Context, fence namespace.Fence, id string) error,
+	maintain func(on bool) error,
+) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	checkNoChange(t, f, noChange{
+		finish: finish, maintain: maintain, id: openToken(t, f).ID,
+		write: func(f fixture, id string) error {
+			return h.Pools.RevokeJoinToken(t.Context(), id, f.fence, entries(f.fence))
+		},
+	})
+}
+
+func checkNoChange(t *testing.T, f fixture, w noChange) {
+	t.Helper()
+
+	other, err := f.h.Domain.CreateNamespace(t.Context(), "globex")
 	if err != nil {
 		t.Fatalf("CreateNamespace: %v", err)
 	}
 
-	refuse := func(name string, fence namespace.Fence, want error) {
+	refuse := func(name string, fence namespace.Fence, id string, want error) {
 		t.Helper()
 
-		ctx, done, ref := keyed(t, h.Records, name)
-		wantErr(t, name, finish(ctx, fence, r.ID), want)
+		ctx, done, ref := keyed(t, f.h.Records, name)
+		wantErr(t, name, w.finish(ctx, fence, id), want)
 
 		if done.Stored() {
 			t.Fatalf("%s: the answer was stored", name)
 		}
 
-		wantOutcome(t, h.Records, ref, idempotency.InProgress)
+		wantOutcome(t, f.h.Records, ref, idempotency.InProgress)
 	}
 
-	refuse("a runner that is live again", f.fence, idempotency.ErrLost)
+	refuse("an object that is live again", f.fence, w.id, idempotency.ErrLost)
 
-	if err = h.Members.Retire(t.Context(), r.ID, now, f.fence, entries(f.fence)); err != nil {
-		t.Fatalf("Retire: %v", err)
+	if err = w.write(f, w.id); err != nil {
+		t.Fatalf("first write: %v", err)
 	}
 
 	stale := f.fence
 	stale.FailoverVersion++
 
-	refuse("a stale fence", stale, namespace.ErrFenced)
-	refuse("a runner of another namespace", other, runner.ErrNotFound)
+	refuse("a stale fence", stale, w.id, namespace.ErrFenced)
+	refuse("an object of another namespace", other, w.id, runner.ErrNotFound)
+	refuse("an unknown object", f.fence, "unknown", runner.ErrNotFound)
 
-	// The control transaction passes in maintenance mode, as a retire does.
-	ctx, _, ref := keyed(t, h.Records, "maintenance")
-	if err = maintain(true); err != nil {
+	// The control transaction passes in maintenance mode, as the write does.
+	ctx, _, ref := keyed(t, f.h.Records, "maintenance")
+	if err = w.maintain(true); err != nil {
 		t.Fatalf("enter maintenance mode: %v", err)
 	}
 
-	if err = finish(ctx, f.fence, r.ID); err != nil {
+	if err = w.finish(ctx, f.fence, w.id); err != nil {
 		t.Fatalf("finish in maintenance mode: %v", err)
 	}
 
-	if err = maintain(false); err != nil {
+	if err = w.maintain(false); err != nil {
 		t.Fatalf("leave maintenance mode: %v", err)
 	}
 
-	wantOutcome(t, h.Records, ref, idempotency.Replayed)
+	wantOutcome(t, f.h.Records, ref, idempotency.Replayed)
 }

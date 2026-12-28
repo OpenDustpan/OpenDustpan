@@ -145,10 +145,21 @@ func TestBlockGivesCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, _ := b.Commands(job.OperationPlan)
+	plan := func() [2]job.Step {
+		t.Helper()
+
+		steps, ok := b.Commands(job.OperationPlan)
+		if !ok || len(steps) != 2 || len(steps[0].Args) == 0 || steps[0].Env == nil || len(steps[1].Outputs) == 0 {
+			t.Fatalf("incomplete plan commands: %+v", steps)
+		}
+
+		return [2]job.Step(steps)
+	}
+
+	got := plan()
 	got[0].Args[0], got[0].Env["TF_IN_AUTOMATION"], got[1].Outputs[0].Path = "sh", "0", "other"
 
-	again, _ := b.Commands(job.OperationPlan)
+	again := plan()
 	if again[0].Args[0] != "tofu" || again[0].Env["TF_IN_AUTOMATION"] != "1" || again[1].Outputs[0].Path != "plan.bin" {
 		t.Errorf("a change of the answer changed the block: %+v", again)
 	}

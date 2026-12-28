@@ -22,8 +22,9 @@ type manualMembers struct {
 	access.Store
 	access.PrincipalNamespaces
 
-	removed string
-	failure error
+	removed  string
+	disabled string
+	failure  error
 }
 
 func (*manualMembers) GetPrincipal(context.Context, string) (principal.Principal, error) {
@@ -36,6 +37,13 @@ func (m *manualMembers) SubjectsOf(_ context.Context, subject string) ([]access.
 		return []access.Subject{own}, m.failure
 	}
 	return []access.Subject{own, {Kind: access.SubjectGroup, ID: "grp-readers"}}, nil
+}
+
+func (m *manualMembers) EnabledSubjectsOf(ctx context.Context, subject string) ([]access.Subject, error) {
+	if subject == m.disabled {
+		return nil, m.failure
+	}
+	return m.SubjectsOf(ctx, subject)
 }
 
 func (*manualMembers) GrantsOn(
@@ -71,7 +79,9 @@ func TestManualOutputRequestCache(t *testing.T) {
 			f, members := manualFixture(ctx, t, tc.before)
 			source := new(pinnedSource)
 			source.state.ID = latestID
-			source.outputs = []outputshare.Output{{Name: "canary", Secret: false, Value: []byte("731")}}
+			source.outputs = []outputshare.Output{
+				{Name: "canary", Secret: false, HoldsSecret: false, Value: []byte("731")},
+			}
 			source.after = func() { members.removed, members.failure = tc.during, tc.failure }
 			reader, err := outputsharesvc.NewReader(outputsharesvc.ReaderConfig{
 				States: f.states, Checker: f.checker, Sources: map[string]outputshare.Outputs{"opentofu": source},
@@ -136,6 +146,7 @@ func checkManualDenial(t *testing.T, f *jobReadFixture, got outputsharesvc.Resul
 func manualFixture(ctx context.Context, t *testing.T, before string) (*jobReadFixture, *manualMembers) {
 	t.Helper()
 	f, s := newTriggerRead(t)
+	f.jobs.current.StartedByID = f.request.Caller.Subject
 	members := new(manualMembers)
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
 		Store: members, Callers: members, Principals: members, Collections: nil, Units: nil, Now: f.clock.Now,

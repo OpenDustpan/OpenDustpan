@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -395,15 +396,15 @@ type swapNames struct {
 	drop       bool
 }
 
-// finishSwap ends the swap of each kind of restore in tx, with srv the locked server audit
-// transaction of tx: it keeps the audit chain state of this
+// finishSwap ends the swap of each kind of restore in tx, with srv the locked
+// server audit transaction of tx: it keeps the audit chain state of this
 // installation, keeps the durable control tables of the live installation,
-// applies the journaled revocations again, drops the schema previous when
-// names.drop says so and the control schema of the staging area, and fences
-// the restored schema live (see fenceRestored). It sets
-// kept.ExpiredUpdateLeases. The installation, backups, restores and
-// revocation journal tables live in the control schema, which the swap never
-// renames, so they stay across the swap with no copy.
+// takes away the access that ended before the swap (see settleRestoredAccess),
+// drops the schema previous when names.drop says so and the control schema of
+// the staging area, and fences the restored schema live (see fenceRestored).
+// It sets kept.ExpiredUpdateLeases and kept.Runners. The installation,
+// backups, restores and revocation journal tables live in the control schema,
+// which the swap never renames, so they stay across the swap with no copy.
 //
 // The check of the step fence under the lock of the row of the operation
 // comes after all of this, at the end of the swap transaction. So a renewal
@@ -425,9 +426,12 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	if err := s.settleRestoredAccess(ctx, tx, srv, names); err != nil {
+	changes, err := s.settleRestoredAccess(ctx, tx, srv, names)
+	if err != nil {
 		return err
 	}
+
+	kept.Runners = changes
 
 	// The drop stays in the swap transaction. It waits for each statement in
 	// flight that still reads an old table, so no statement reads the old
@@ -451,6 +455,16 @@ func (s *Store) finishSwap(
 		return err
 	}
 
+	if err := s.deriveRestored(ctx, tx, live); err != nil {
+		return err
+	}
+
+	return endRestoredSelfService(ctx, srv.q, names.restore)
+}
+
+// deriveRestored writes, in tx, the rows of the restored schema live that come
+// from its other rows: the unit states, and the touches of the claims.
+func (s *Store) deriveRestored(ctx context.Context, tx pgx.Tx, live string) error {
 	if err := deriveUnitState(ctx, tx, live, s.logger); err != nil {
 		return err
 	}
@@ -488,19 +502,24 @@ func (s *Store) keepControlTablesWithFactors(
 // installation before the swap are in the schema names.previous, and the
 // restored rows are in names.live. A step that carries a reduction of access
 // from the one to the other belongs here: the drop of names.previous comes
-// later.
+// later. It returns what it did with the runners and the join tokens.
 func (s *Store) settleRestoredAccess(
 	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames,
-) error {
+) (backup.RunnerChanges, error) {
 	// Apply again the revocations that ran in this stay in maintenance mode, so
 	// the swap does not bring back what an operator ended. A swap that keeps the
 	// access tables needs it too: the runners and their join tokens come from
 	// the backup.
 	if err := s.replayRevocations(ctx, srv, tx, names.live, names.restore); err != nil {
-		return err
+		return backup.RunnerChanges{}, err
 	}
 
-	return endRestoredSessions(ctx, srv, tx, names.live, names.restore)
+	changes, err := carryRunnerChanges(ctx, tx, srv, names)
+	if err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	return changes, endRestoredSessions(ctx, srv, tx, names.live, names.restore)
 }
 
 // deriveClaimTouches records, in tx, one touch of every address for each
@@ -548,14 +567,15 @@ func deriveClaimTouches(ctx context.Context, tx pgx.Tx, live string) error {
 // and one for the stacks, through the one writer of unit_state.
 func deriveUnitState(ctx context.Context, tx pgx.Tx, live string, logger *slog.Logger) error {
 	return publishUnitState(ctx, db.New(tx), unitStateWrite{
-		kind: unitStateWriteRestore, nsName: "", unitID: "", version: "", final: false,
+		locked: auditlock.Tx{}, kind: unitStateWriteRestore, nsName: "", unitID: "", version: "", final: false,
 		origin: identity.StateOrigin{Job: "", Commit: ""}, atMs: 0, exec: tx, schema: live, logger: logger,
 	})
 }
 
 // fenceRestored increments the failover version of every namespace of the
-// restored schema live, releases the workspace locks, expires the lease of
-// every running update and resets the audit sink cursors and leases, in tx. It
+// restored schema live, releases the workspace locks, ends the upload
+// capability of every configuration version, expires the lease of every running
+// update and resets the audit sink cursors and leases, in tx. It
 // sets kept.ExpiredUpdateLeases to the count of the expired leases. The
 // control tables stay across the swap, so the running restore row of this
 // installation stays readable during the swap and no restored running row
@@ -583,6 +603,16 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 
 	if _, err := statementOf(clearInventory).exec(ctx, tx, inventoryToolOpenTofu); err != nil {
 		return fmt.Errorf("clear workspace inventory locks after restore: %w", err)
+	}
+
+	// A configuration version that waits in the backup can have taken a content
+	// after the backup. With its old end, the capability would take a second
+	// content.
+	endUploads := "UPDATE " + pgIdent(live) + ".configuration_versions " +
+		"SET upload_expires_at_ms = 0 WHERE upload_expires_at_ms <> 0"
+
+	if _, err := statementOf(endUploads).exec(ctx, tx); err != nil {
+		return fmt.Errorf("end configuration uploads after restore: %w", err)
 	}
 
 	// The backup holds the lease columns of an update that ran when the backup
@@ -1065,6 +1095,9 @@ var controlSchemaTables = []string{
 	backup.TableInstallation,
 	backup.TableMaintenanceRevocations,
 	backup.TableInstanceVersions,
+	backup.TableAuditSigningKeys,
+	backup.TableBootstrapTokens,
+	backup.TableBootstrapTokenHashing,
 	backup.TableStoreChecks,
 }
 

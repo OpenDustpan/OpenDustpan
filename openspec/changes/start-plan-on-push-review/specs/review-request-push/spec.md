@@ -10,11 +10,23 @@ When a push reaches a review request, the server SHALL start a plan job for each
 
 ### Requirement: Paths filter
 
-When a push touches no path of the filter of a trigger, the server SHALL start no plan for that trigger.
+When the changes of a review request touch no path of the filter of a trigger, the server SHALL start no plan for that trigger.
 
 #### Scenario: Unrelated push
-- **WHEN** a push touches no file under the paths of the trigger
+- **WHEN** a review request changes no file under the paths of the trigger
 - **THEN** no plan starts
+
+#### Scenario: Later push outside the paths
+- **WHEN** a review request changes a file under the paths of the trigger, and its last push changes only another file
+- **THEN** a plan starts for the new head
+
+#### Scenario: Unknown changed files
+- **WHEN** the server does not have the full list of the changed files, the list has a name that no pattern can name, or the compare with the paths needs more work than its limit
+- **THEN** a plan starts, and its reason is `paths-unknown`
+
+#### Scenario: Submodule or symbolic link above the paths
+- **WHEN** a review request changes one name that is a directory above the working directory, or above the first wildcard of a path of the trigger
+- **THEN** a plan starts
 
 ### Requirement: Fork refusal
 
@@ -133,10 +145,10 @@ If the opener of the review request or a pusher of its head is not linked to a p
 
 ### Requirement: Refuse a push trigger without a runner pool
 
-When a person saves or enables a `review-request-push` trigger in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL store no trigger change.
+When a person saves a `review-request-push` trigger that is on, or enables one, in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL store no trigger change. A save that leaves the trigger off SHALL need no runner pool.
 
 #### Scenario: No runner pool refused
-- **WHEN** a person saves a `review-request-push` trigger in a namespace with no runner pool for jobs
+- **WHEN** a person saves a `review-request-push` trigger that is on in a namespace with no runner pool for jobs
 - **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `run-triggers`, and stores no trigger change.
 
 ### Requirement: Push without a runner pool

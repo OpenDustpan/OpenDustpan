@@ -117,6 +117,10 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			test: testRestoreStagingRefusesHostileTagValues,
 		},
 		{
+			name: "staging refuses a namespace name that no person could write",
+			test: testRestoreStagingRefusesHostileNamespaceNames,
+		},
+		{
 			name: "staging refuses a grant whose ID is not a grant ID",
 			test: testRestoreStagingRefusesGrantIDsThatAreNotGrantIDs,
 		},
@@ -133,6 +137,18 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 		{
 			name: "a restore drops the runner credentials of a runner that the backup predates",
 			test: testRestoreDropsRunnerCredentials,
+		},
+		{
+			name: "a restore keeps retired runners, ended join tokens and replaced runner keys ended",
+			test: testRestoreKeepsRunnersEnded,
+		},
+		{
+			name: "a restore keeps the live runner key also when its time is earlier",
+			test: testRestoreKeepsLiveRunnerKey,
+		},
+		{
+			name: "a restore into an empty installation keeps the runners of the backup",
+			test: testRestoreRunnersIntoEmpty,
 		},
 		{name: "a restore leaves no replay record", test: testRestoreEmptiesIdempotencyRecords},
 		{name: "a restore leaves no job token", test: testRestoreEmptiesJobTokens},

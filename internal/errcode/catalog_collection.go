@@ -32,7 +32,8 @@ func collectionSpecs() []Spec {
 		{Code: CollectionChanged, Meaning: "the collection of the unit changed during the move", Args: nil},
 		{
 			Code: CollectionGateConflict,
-			Meaning: "the unit and the target collection both have an approval rule or a path set with one ID, " +
+			Meaning: "the unit and the target collection both have an approval rule, an ownership rule or a path set " +
+				"with one ID, " +
 				"or the unit has a gate with the ID of a final gate of the collection",
 			Args: nil,
 		},

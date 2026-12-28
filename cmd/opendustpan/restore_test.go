@@ -150,6 +150,8 @@ func succeededRestoreScript(sqlSize int64) restoreScript {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
+				LeftOutJobs:    nil,
 			},
 			{
 				ID:             restoreTestID,
@@ -163,6 +165,8 @@ func succeededRestoreScript(sqlSize int64) restoreScript {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
+				LeftOutJobs:    nil,
 			},
 			{
 				ID:             restoreTestID,
@@ -176,6 +180,8 @@ func succeededRestoreScript(sqlSize int64) restoreScript {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
+				LeftOutJobs:    nil,
 			},
 		},
 	}
@@ -261,6 +267,8 @@ func TestRestoreCommandCheckOnly(t *testing.T) {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
+				LeftOutJobs:    nil,
 			},
 			{
 				ID:             restoreTestID,
@@ -274,6 +282,8 @@ func TestRestoreCommandCheckOnly(t *testing.T) {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
+				LeftOutJobs:    nil,
 			},
 		},
 	}
@@ -357,6 +367,8 @@ func TestRestoreCommandFailedRestore(t *testing.T) {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
+				LeftOutJobs:    nil,
 			},
 		},
 	}
@@ -386,12 +398,14 @@ func TestRestoreCommandActiveWorkNamesForce(t *testing.T) {
 		name       string
 		extra      []string
 		row        string
+		code       string
 		wantSuffix func(server string) string
 	}{
 		{
 			name:  "active work without force",
 			extra: nil,
 			row:   activeWork,
+			code:  "maintenance.active-work",
 			wantSuffix: func(server string) string {
 				return ": end that work, or run opendustpan restore --server " + server +
 					" --backup " + restoreBackupTestID + " --force to cancel it"
@@ -401,6 +415,7 @@ func TestRestoreCommandActiveWorkNamesForce(t *testing.T) {
 			name:  "active work with force",
 			extra: []string{"--force"},
 			row:   activeWork,
+			code:  "maintenance.active-work",
 			wantSuffix: func(server string) string {
 				return ": run opendustpan restore --server " + server + " --backup " + restoreBackupTestID + " again"
 			},
@@ -409,6 +424,7 @@ func TestRestoreCommandActiveWorkNamesForce(t *testing.T) {
 			name:  "other failure",
 			extra: nil,
 			row:   "backup is corrupt",
+			code:  "",
 			wantSuffix: func(server string) string {
 				return ": run opendustpan restore --server " + server + " --backup " + restoreBackupTestID + " again"
 			},
@@ -427,12 +443,14 @@ func TestRestoreCommandActiveWorkNamesForce(t *testing.T) {
 						BackupID:       restoreBackupTestID,
 						PreBackupID:    restorePreTestID,
 						Error:          tt.row,
-						ErrorCode:      "",
+						ErrorCode:      tt.code,
 						Manifest:       nil,
 						Warnings:       nil,
 						DevData:        nil,
 						PreBackupFound: nil,
 						NotHeld:        nil,
+						Runners:        nil,
+						LeftOutJobs:    nil,
 					},
 				},
 			}
@@ -665,6 +683,8 @@ func TestRestoreCommandRetriesTransientMissing(t *testing.T) {
 		DevData:        nil,
 		PreBackupFound: nil,
 		NotHeld:        nil,
+		Runners:        nil,
+		LeftOutJobs:    nil,
 	}
 	checking := restoreStatusResponse{
 		ID:             restoreTestID,
@@ -678,6 +698,8 @@ func TestRestoreCommandRetriesTransientMissing(t *testing.T) {
 		DevData:        nil,
 		PreBackupFound: nil,
 		NotHeld:        nil,
+		Runners:        nil,
+		LeftOutJobs:    nil,
 	}
 
 	var reads atomic.Int64

@@ -106,6 +106,9 @@ because the browser or the proxy sets them, or because they change no answer:
 - `User-Agent` and `Dustpan-Channel`: the server writes them to the audit
   record only.
 
+The description does not show the cookie `__Host-dustpan_passkey` either. The
+start of a passkey sign-in sets it, and the browser sends it back at the end.
+
 The server reads no other request header and no other cookie on a route in the
 description. This covers the code of the routes and the code that they call.
 
@@ -139,7 +142,7 @@ reads them as they are. They are renamed in a later version of the API.
 | `components.securitySchemes.accessCookie` | The sealed cookie `__Host-dustpan_access` of a session of the console. It carries the time and the kind of the last fresh authentication. It authenticates nothing alone. |
 | `components.securitySchemes.csrfHeader` | The `X-Dustpan-Csrf` request header: the CSRF value of the session. A request with a session needs it when its method is not `GET`, `HEAD` or `OPTIONS`. Without it, or with a wrong value, the answer is 403 with the `errorCode` `session.csrf`. |
 | `components.parameters.IdempotencyKey` | The `Idempotency-Key` request header: a string of 1 to 255 printable ASCII characters. A route that takes it refers to this parameter. |
-| `components.parameters.IfMatch` | The `If-Match` request header: the `ETag` of the version that the request replaces. A version that does not match answers 412. |
+| `components.parameters.IfMatch` | The `If-Match` request header: the `ETag` of the version that the request replaces. A version that does not match answers 409 or 412: the route says which. |
 | `components.parameters.IfMatchRequired` | The same header for a route that answers 428 without it. The parameter has `required: true`. |
 | `components.parameters.IfNoneMatch` | The `If-None-Match` request header with the one value `*`. The request makes an object and never replaces one. When the object exists, the answer is 412. |
 | `components.headers.ETag` | The `ETag` answer header. A route that sends it declares it in its success answer. |

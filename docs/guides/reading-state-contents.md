@@ -38,7 +38,7 @@ state. Replace each `/` of the reference with `%2F`, so that the reference
 fills one path segment.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/units/opentofu:acme%2Fnetwork/state"
 ```
 
@@ -61,7 +61,7 @@ version. The paths are in sorted order, so that the pages are stable.
 For Pulumi, send the number of an update.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/units/opentofu:acme%2Fnetwork/state?version=sv-abc123"
 ```
 
@@ -76,7 +76,7 @@ page. That keeps the read on the same version even if another apply finishes
 between requests.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/units/opentofu:acme%2Fnetwork/state?cursor=<nextCursor>&version=<version>"
 ```
 

@@ -87,6 +87,8 @@ const (
 	RoleHousekeepingProfilePurge = "housekeeping-profile-purge"
 	// RoleHousekeepingSavedViewCleanup deletes expired saved views.
 	RoleHousekeepingSavedViewCleanup = "housekeeping-saved-view-cleanup"
+	// RoleHousekeepingSourceSweep deletes the old code of runner jobs.
+	RoleHousekeepingSourceSweep = "housekeeping-source-sweep"
 	// RoleHousekeepingTempAdminExpiry expires temporary administrators.
 	RoleHousekeepingTempAdminExpiry = "housekeeping-temp-admin-expiry"
 	// RoleHousekeepingTokenSweep sweeps expired and inactive tokens.
@@ -130,7 +132,10 @@ var builtInDescriptions = []struct {
 		RoleMaintainer,
 		"Writes, and makes, renames, deletes, restores, unlocks and moves units, manages collections and runner pools, and defines custom steps.",
 	},
-	{RoleAdmin, "Holds every action inside its object, access management included."},
+	{
+		RoleAdmin,
+		"Holds every action inside its object, access management included, except the break-glass of a gate in error.",
+	},
 	{
 		RoleInstallationOperator,
 		"Operates the installation: backups, restores, maintenance, metrics and the installation audit log. Reads no namespace data.",
@@ -141,7 +146,8 @@ var builtInDescriptions = []struct {
 	},
 	{
 		RoleSiteAdministrator,
-		"Holds every action of the installation except the housekeeping actions, which only the housekeeping roles hold.",
+		"Holds every action of the installation except the break-glass actions of a gate in error and " +
+			"the housekeeping actions, which only the housekeeping roles hold.",
 	},
 	{
 		RoleTokenManager,
@@ -194,6 +200,10 @@ var builtInDescriptions = []struct {
 	{
 		RoleHousekeepingSavedViewCleanup,
 		"Deletes expired saved views.",
+	},
+	{
+		RoleHousekeepingSourceSweep,
+		"Deletes the old code of runner jobs.",
 	},
 	{
 		RoleHousekeepingTempAdminExpiry,
@@ -273,6 +283,7 @@ func maintainerActions() []identity.Action {
 		identity.ActionCollectionDelete,
 		identity.ActionCollectionCreateUnit,
 		identity.ActionCollectionSetContext,
+		identity.ActionCollectionSetUnitDefaults,
 		identity.ActionNamespaceReadGitHostConnections,
 		identity.ActionNamespaceUseGitHostConnection,
 		identity.ActionNamespaceReadPlacementRules,
@@ -297,6 +308,7 @@ func housekeepingOnlyActions() []identity.Action {
 		identity.ActionServerSweepArtifacts,
 		identity.ActionServerSweepBlobs,
 		identity.ActionServerSweepCheckpoints,
+		identity.ActionServerSweepSource,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
 		identity.ActionServerExpireGrants,
@@ -308,10 +320,18 @@ func housekeepingOnlyActions() []identity.Action {
 	}
 }
 
+// customOnlyActions are the actions that no built-in role holds. A person
+// gets one only from a custom role that an administrator makes and grants on
+// purpose.
+func customOnlyActions() []identity.Action {
+	return []identity.Action{identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError}
+}
+
 // familyActions returns the actions of the family f without the actions that
-// only the housekeeping roles hold.
+// only the housekeeping roles hold and without the actions that no built-in
+// role holds.
 func familyActions(f Family) []identity.Action {
-	only := housekeepingOnlyActions()
+	only := append(housekeepingOnlyActions(), customOnlyActions()...)
 
 	return slices.DeleteFunc(Actions(f), func(a identity.Action) bool {
 		return slices.Contains(only, a)
@@ -445,6 +465,7 @@ func housekeepingRoleActions() []housekeepingRole {
 		{id: RoleHousekeepingNameLockPrune, actions: []identity.Action{identity.ActionServerPruneNameLocks}},
 		{id: RoleHousekeepingProfilePurge, actions: []identity.Action{identity.ActionProfilePurge}},
 		{id: RoleHousekeepingSavedViewCleanup, actions: []identity.Action{identity.ActionViewDelete}},
+		{id: RoleHousekeepingSourceSweep, actions: []identity.Action{identity.ActionServerSweepSource}},
 		{
 			id:      RoleHousekeepingTempAdminExpiry,
 			actions: []identity.Action{identity.ActionServerExpireTemporaryAdministrators},

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -36,6 +37,9 @@ type RestoreErrorCode string
 // The codes of the restore refusals that carry one. Each is in the error
 // catalog of the API.
 const (
+	// CodeActiveWork is the code of a restore without force that stopped
+	// because an update, a run or a job that changes resources is active.
+	CodeActiveWork RestoreErrorCode = "maintenance.active-work"
 	// CodeBlobsNotBacked is the code of a backup whose data names blobs that
 	// it does not hold.
 	CodeBlobsNotBacked RestoreErrorCode = "restore.blobs-missing"
@@ -59,7 +63,7 @@ const (
 // RestoreErrorCodes lists every code that a restore row can hold.
 func RestoreErrorCodes() []RestoreErrorCode {
 	return []RestoreErrorCode{
-		CodeBlobsNotBacked, CodeLiveBlobsDamaged, CodeLiveBlobsMissing, CodePreBackupForeign,
+		CodeActiveWork, CodeBlobsNotBacked, CodeLiveBlobsDamaged, CodeLiveBlobsMissing, CodePreBackupForeign,
 		CodeNoWorkingBreakGlass, CodeBreakGlassPassword,
 	}
 }
@@ -68,6 +72,8 @@ func RestoreErrorCodes() []RestoreErrorCode {
 // an error that has none.
 func restoreErrorCode(err error) RestoreErrorCode {
 	switch {
+	case errors.Is(err, maintenance.ErrActiveWork):
+		return CodeActiveWork
 	case errors.Is(err, ErrPreBackupForeign):
 		return CodePreBackupForeign
 	case errors.Is(err, ErrLiveBlobsDamaged):

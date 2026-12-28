@@ -75,6 +75,11 @@ var warningTexts = map[RestoreWarningCode]string{
 	WarnBlobsNotHeld: "This backup holds no copy of some files that its data names, because the backup before an " +
 		"earlier restore found them missing or damaged. The restore leaves those live keys as they are. The " +
 		"answer names the first files, lost state first.",
+	WarnJobsLeftOut: "This backup holds only the ID, the unit, the state and the times of some ended jobs, because the " +
+		"server of the backup could not read their records. The answer names the jobs.",
+	WarnRunnersActive: "This installation was empty, so the runners and the open join tokens of the backup are active " +
+		"again, also each one that ended after the backup. Retire each runner and revoke each join token that must " +
+		"not work.",
 }
 
 // WarningFor returns the warning of code, and false for an unknown code.
@@ -117,14 +122,26 @@ type devRun struct {
 	// notHeld is the damaged list of the restored backup, nil when it has
 	// none.
 	notHeld *BlobFindings
+	// leftOut names the ended jobs whose body the restored backup left out.
+	leftOut LeftOutJobs
 	// nameNotHeld returns notHeld with the names of its files, nil when notHeld
 	// is nil. The stage step calls it after the stage.
 	nameNotHeld func(ctx context.Context) (BlobFindings, error)
+	// readLeftOut reads leftOut from the job rows of the backup. The stage step
+	// calls it after the stage.
+	readLeftOut func(ctx context.Context) (LeftOutJobs, error)
 }
 
-// nameFiles names the files of notHeld from the rows of the backup. It does
-// nothing for a backup that holds every blob.
-func (d *devRun) nameFiles(ctx context.Context) error {
+// readNames reads leftOut, and names the files of notHeld, from the rows of the
+// backup. A backup that holds every blob has no file to name.
+func (d *devRun) readNames(ctx context.Context) error {
+	left, err := d.readLeftOut(ctx)
+	if err != nil {
+		return err
+	}
+
+	d.leftOut = left
+
 	if d.nameNotHeld == nil {
 		return nil
 	}
@@ -163,6 +180,10 @@ func (d *devRun) warnings() []RestoreWarningCode {
 		codes = append(codes, WarnBlobsNotHeld)
 	}
 
+	if !d.leftOut.Empty() {
+		codes = append(codes, WarnJobsLeftOut)
+	}
+
 	return codes
 }
 
@@ -181,12 +202,8 @@ func (s *RestoreService) devKinds(ctx context.Context, pinned pinnedManifest) (*
 	}
 
 	run := &devRun{
-		live:        live,
-		backup:      pinned.kind,
-		report:      emptyDevReport(),
-		checkOnly:   false,
-		notHeld:     nil,
-		nameNotHeld: nil,
+		live: live, backup: pinned.kind, report: emptyDevReport(), checkOnly: false, notHeld: nil,
+		leftOut: noLeftOutJobs(), nameNotHeld: nil, readLeftOut: nil,
 	}
 
 	if live == installation.KindProduction && pinned.kind == installation.KindDev && !s.allowDev {
@@ -207,6 +224,8 @@ func emptyDevReport() DevStripReport {
 		Warnings:        nil,
 		PreBackupFound:  nil,
 		NotHeld:         nil,
+		LeftOutJobs:     nil,
+		Runners:         nil,
 		ErrorCode:       "",
 	}
 }

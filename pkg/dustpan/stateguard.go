@@ -116,6 +116,14 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		return none, err
 	}
 
+	// Both SQL adapters keep the break-glass passes. A store that keeps gates
+	// and no passes stops the start, so a pass is never refused with no cause
+	// that an operator can see.
+	passes, ok := store.(gate.BreakGlassStore)
+	if !ok {
+		return none, fmt.Errorf("%w: %w", ErrMissingOption, errNoPassStore)
+	}
+
 	facts := newInventoryFacts(cfg)
 
 	log := cfg.logger
@@ -125,12 +133,13 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 
 	svc, err := gate.NewService(gate.ServiceConfig{
 		Store: store, Engine: newGateEngine(), Producers: nil,
-		Units: facts, Subjects: newJobClaimSubjects(cfg.jobStore, principalSubjects{principals: principals}),
+		Units: facts, Subjects: newJobClaimSubjects(
+			cfg.jobStore, principalSubjects{principals: principals},
+		).withClock(cfg.now),
 		Fences:     namespaceFences{namespaces: namespaces},
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: log,
-		// No pass store is wired here, so a break-glass fails closed with
-		// ErrUnavailable.
-		BreakGlass: nil,
+		BreakGlass: passes,
+		Authorizer: cfg.authorizer,
 	})
 	if err != nil {
 		return none, fmt.Errorf("gate service: %w", err)
@@ -321,8 +330,9 @@ func (f inventoryFacts) entry(ctx context.Context, unit identity.Object) (invent
 // because that error reads as a unit with no collection.
 var errUnitMismatch = errors.New("the stable ID names a unit in another namespace or of another tool")
 
-// deletedEntry returns the collection and the labels of a deleted unit that
-// the reference names by its stable ID. The membership of a collection stays
+// deletedEntry returns the name, the collection and the labels of a deleted unit
+// that the reference names by its stable ID. The name of the reference can be an
+// old one, so it is not used. The membership of a collection stays
 // until the purge, so the facts are the real ones. A unit that is neither live
 // nor deleted fails closed: the error is not gate.ErrNotFound, because that
 // error reads as a unit with no collection.
@@ -338,7 +348,7 @@ func (f inventoryFacts) deletedEntry(ctx context.Context, unit identity.Object) 
 
 	return inventory.Entry{
 		LastRelease: nil,
-		LastChanged: time.Time{}, Namespace: unit.Namespace(), Tool: unit.Tool(), Name: unit.UnitName(),
+		LastChanged: time.Time{}, Namespace: unit.Namespace(), Tool: unit.Tool(), Name: facts.Name,
 		UnitID: unit.UnitID(), DisplayName: "", Status: "", ResourceCount: nil, Lock: nil, ManualLock: nil,
 		Collection: facts.Collection, Labels: facts.Labels,
 	}, nil
@@ -409,20 +419,64 @@ type principalSubjects struct {
 	principals principalReads
 }
 
+// eligibleSubject is a principal that the policies can name and that may act. The
+// record is empty, and stored is false, for a principal with no record.
+type eligibleSubject struct {
+	stored     bool
+	record     principal.Principal
+	kind       gate.PrincipalKind
+	credential gate.CredentialKind
+}
+
 // Subject implements gate.SubjectSource.
 func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (gate.Subject, error) {
+	e, err := s.eligible(ctx, p)
+	if err != nil {
+		return gate.Subject{}, err
+	}
+
+	// A principal with no record has no group and is no break-glass account.
+	if !e.stored {
+		return gate.Subject{
+			ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: e.kind, Credential: e.credential,
+			AuthAt: authAt(ctx, e.credential), BreakGlassAccount: false, Job: nil,
+		}, nil
+	}
+
+	groups, err := groupsOf(ctx, s.principals, e.record.ID)
+	if err != nil {
+		return gate.Subject{}, err
+	}
+
+	// Only a session of a break-glass account is outside the access limits. An
+	// access token or another credential of that account is not: it meets the
+	// limits as each other credential does.
+	breakGlass := e.record.BreakGlass && e.credential == gate.CredentialSession
+
+	return gate.Subject{
+		ID: p.Subject, PrincipalID: e.record.ID, GroupIDs: groups, Kind: e.kind, Credential: e.credential,
+		AuthAt: authAt(ctx, e.credential), BreakGlassAccount: breakGlass, Job: nil,
+	}, nil
+}
+
+// eligible returns the kind, the credential and the record of p. It returns an error
+// that wraps identity.ErrDenied for a principal that the policies cannot name or that
+// may not act. It reads no groups.
+func (s principalSubjects) eligible(ctx context.Context, p identity.Principal) (eligibleSubject, error) {
+	var none eligibleSubject
+
 	if strings.TrimSpace(p.Subject) == "" {
-		return gate.Subject{}, fmt.Errorf("%w: the principal has no subject", identity.ErrDenied)
+		return none, fmt.Errorf("%w: the principal has no subject", identity.ErrDenied)
 	}
 
 	kind, err := subjectKind(p.Kind)
 	if err != nil {
-		return gate.Subject{}, err
+		return none, err
 	}
 
 	credential, err := credentialKind(p.Credential)
 	if err != nil {
-		return gate.Subject{}, err
+		return none, err
 	}
 
 	record, err := s.principals.GetPrincipalBySubject(ctx, p.Subject)
@@ -431,7 +485,7 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 		// has no group and is no break-glass account. Its kind is empty. A
 		// principal with a kind must have a record, so it fails closed.
 		if p.Kind != "" {
-			return gate.Subject{}, fmt.Errorf(
+			return none, fmt.Errorf(
 				"%w: the principal %q has a kind but no record", identity.ErrDenied, p.Subject,
 			)
 		}
@@ -443,42 +497,26 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 		// principal with no record; this check stays so that a new source of
 		// such principals cannot take the ID of another principal.
 		if strings.HasPrefix(p.Subject, principal.IDPrefix) {
-			return gate.Subject{}, fmt.Errorf(
+			return none, fmt.Errorf(
 				"%w: the principal %q has no record and a subject with the form of a principal ID",
 				identity.ErrDenied, p.Subject,
 			)
 		}
 
-		return gate.Subject{
-			ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: kind, Credential: credential,
-			AuthAt: authAt(ctx, credential), BreakGlassAccount: false, Job: nil,
-		}, nil
+		return eligibleSubject{stored: false, record: none.record, kind: kind, credential: credential}, nil
 	}
 
 	if err != nil {
-		return gate.Subject{}, fmt.Errorf("principal %q: %w", p.Subject, err)
+		return none, fmt.Errorf("principal %q: %w", p.Subject, err)
 	}
 
 	// A request label cannot make a disabled or unsupported stored principal
 	// eligible. Only the bootstrap path without a record may omit the stored kind.
 	if refused := eligibleRecord(p.Subject, record); refused != nil {
-		return gate.Subject{}, refused
+		return none, refused
 	}
 
-	groups, err := groupsOf(ctx, s.principals, record.ID)
-	if err != nil {
-		return gate.Subject{}, err
-	}
-
-	// Only a session of a break-glass account is outside the access limits. An
-	// access token or another credential of that account is not: it meets the
-	// limits as each other credential does.
-	breakGlass := record.BreakGlass && credential == gate.CredentialSession
-
-	return gate.Subject{
-		ID: p.Subject, PrincipalID: record.ID, GroupIDs: groups, Kind: kind, Credential: credential,
-		AuthAt: authAt(ctx, credential), BreakGlassAccount: breakGlass, Job: nil,
-	}, nil
+	return eligibleSubject{stored: true, record: record, kind: kind, credential: credential}, nil
 }
 
 // eligibleRecord refuses a stored principal that the gates must not treat
@@ -486,6 +524,12 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 // principal. Each refusal names its condition, so that the audit entry of
 // the denial says which rule refused.
 func eligibleRecord(subject string, record principal.Principal) error {
+	// Defense in depth: the store gives each record an ID. This check stays so that a
+	// damaged row never counts as a principal with no record.
+	if record.ID == "" {
+		return fmt.Errorf("%w: the record of the principal %q has no ID", identity.ErrDenied, subject)
+	}
+
 	stored, err := principal.ParseKind(string(record.Kind))
 	if err != nil {
 		return fmt.Errorf(

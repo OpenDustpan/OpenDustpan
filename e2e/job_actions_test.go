@@ -18,8 +18,7 @@ const jobActionsAgent = "opendustpan-e2e-job-actions"
 // TestJobActions starts a plan job through the start route and cancels it with
 // the job cancel route, on a server of each store. It also sends the requests
 // that the cancel, confirm and redact routes refuse before they write anything.
-// The approve route has no step here: a job that waits for approval cannot be
-// reached through the start route, which starts plan jobs only.
+// The approve route has no step here: a plan job waits for no approval.
 func TestJobActions(t *testing.T) {
 	t.Parallel()
 

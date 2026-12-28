@@ -30,11 +30,18 @@ func backupOperationLabels() map[string]apidesc.Label {
 		apidesc.Pattern(http.MethodGet, backupPath): apidesc.Name("getBackup", tagBackups).
 			On(apidesc.KindServer).
 			WithBodies(apidesc.NoBody, apidesc.Typed[getBackupResponse](
-				"GetBackupResponse", apidesc.Named[backup.Manifest]("BackupManifest"),
+				"GetBackupResponse",
+				apidesc.Named[backup.Manifest]("BackupManifest"),
+				apidesc.Named[backup.LeftOutJobs]("LeftOutJobs"),
+				apidesc.Named[backup.LeftOutJob]("LeftOutJob"),
 			)),
 		apidesc.Pattern(http.MethodGet, backupCheckPath): apidesc.Name("checkBackup", tagBackups).
 			On(apidesc.KindServer).
-			WithBodies(apidesc.NoBody, apidesc.Typed[checkBackupResponse]("CheckBackupResponse")),
+			WithBodies(apidesc.NoBody, apidesc.Typed[checkBackupResponse](
+				"CheckBackupResponse",
+				apidesc.Named[backup.LeftOutJobs]("LeftOutJobs"),
+				apidesc.Named[backup.LeftOutJob]("LeftOutJob"),
+			)),
 		apidesc.Pattern(http.MethodPost, restoresPath): apidesc.Name("startRestore", tagRestores).
 			WithStatus(http.StatusAccepted).
 			On(apidesc.KindServer).
@@ -58,11 +65,14 @@ func backupOperationLabels() map[string]apidesc.Label {
 			WithBodies(apidesc.NoBody, apidesc.Typed[getRestoreResponse](
 				"GetRestoreResponse",
 				apidesc.Named[backup.Manifest]("BackupManifest"),
+				apidesc.Named[backup.LeftOutJobs]("LeftOutJobs"),
+				apidesc.Named[backup.LeftOutJob]("LeftOutJob"),
 				apidesc.Named[restoreWarningJSON]("RestoreWarning"),
 				apidesc.Named[devDataJSON]("DevData"),
 				apidesc.Named[blobFindingsJSON]("BlobFindings"),
 				apidesc.Named[missingBlobLimitJSON]("MissingBlobLimit"),
 				apidesc.Named[restoreCleanupJSON]("RestoreCleanup"),
+				apidesc.Named[restoredRunnersJSON]("RestoredRunners"),
 			)),
 		apidesc.Pattern(http.MethodPost, restoreCancelPath): apidesc.Name("cancelRestore", tagRestores).
 			WithStatus(http.StatusAccepted).

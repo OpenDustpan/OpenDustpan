@@ -28,22 +28,39 @@ type aliceSessions struct {
 	age time.Duration
 }
 
-func (a aliceSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
+func (a aliceSessions) Authenticate(context.Context, session.Secret, audit.Entry) (session.Match, error) {
 	return session.Match{
 		Session: session.Session{
-			CreatedAt: time.Time{}, LastSeenAt: time.Time{}, AuthTime: time.Now().Add(-a.age), EndedAt: time.Time{},
-			ID: "ses-1", PrincipalID: "prn-1", Provider: "corp", EndReason: "", SourceIP: "", UserAgent: "",
-			Generation: 1,
+			CreatedAt:    time.Time{},
+			LastSeenAt:   time.Time{},
+			AuthTime:     time.Now().Add(-a.age),
+			EndedAt:      time.Time{},
+			ID:           "ses-1",
+			PrincipalID:  "prn-1",
+			Provider:     "corp",
+			EndReason:    "",
+			SignInReason: "",
+			SourceIP:     "",
+			UserAgent:    "",
+			Generation:   1,
 		},
 		Owner: session.Owner{
 			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "prn-1", Subject: "corp:alice", DisplayName: "Alice",
 			Kind: principal.KindPerson, BreakGlass: false,
 		},
-		Digest:     session.Digest{},
-		Policy:     session.DefaultPolicy(),
-		Accounts:   session.AccountPolicy{Inactivity: 0, DisableAccounts: false},
-		Generation: 1,
+		Digest:          session.Digest{},
+		Policy:          session.DefaultPolicy(),
+		Accounts:        session.AccountPolicy{Inactivity: 0, DisableAccounts: false},
+		RequestRecorded: false, Generation: 1,
 	}, nil
+}
+
+func (a aliceSessions) AuthenticateSignOut(
+	ctx context.Context,
+	k session.Secret,
+	e audit.Entry,
+) (session.Match, error) {
+	return a.Authenticate(ctx, k, e)
 }
 
 // aliceChecker returns a session cookie check that takes every session as

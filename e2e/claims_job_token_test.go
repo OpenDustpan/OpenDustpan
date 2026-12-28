@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
@@ -67,6 +68,9 @@ func jobTokenClaimsEnd(t *testing.T, env *e2e.Env) {
 	base := disjointBase(ctx, t, env, &wsID)
 	runB, issuedB := secondJobToken(ctx, t, env)
 
+	storeClaimPlan(ctx, t, runA, claimPlanManaged)
+	storeClaimPlan(ctx, t, runB, claimPlanManaged)
+
 	path := "/runner/v1/workspaces/" + wsID + "/claims"
 	headers := map[string]string{"Dustpan-Release": claimsRelease, "Content-Type": "application/json"}
 
@@ -95,6 +99,23 @@ func jobTokenClaimsEnd(t *testing.T, env *e2e.Env) {
 		return claim.ID
 	}
 
+	// Both jobs only plan, so the server refuses a claim. A job that applies gets one.
+	env.APIStepWithHeadersAs(ctx, t, issuedA.Token, e2e.APIStepSpec{
+		UserAgent: claimsAgent, Name: "job token claims: refuse the claim of a plan job", Method: http.MethodPost,
+		Path: path, Body: fmt.Sprintf(`{"base":%q,"jobID":%q,"addresses":["aws_instance.a"]}`, *base, runA.job),
+		Want: http.StatusForbidden, Scheme: "",
+		Check: func(body string) error {
+			if !strings.Contains(body, "the job has no apply phase") {
+				return fmt.Errorf("%w: the refusal does not say why: %s", errJobTokenClaims, body)
+			}
+
+			return nil
+		},
+	}, headers)
+
+	env.AddApplyPhaseToJob(ctx, t, runA.job)
+	env.AddApplyPhaseToJob(ctx, t, runB.job)
+
 	claimA := register(issuedA.Token, runA.job, "aws_instance.a")
 	claimB := register(issuedB.Token, runB.job, "aws_instance.b")
 
@@ -116,13 +137,22 @@ func jobTokenClaimsEnd(t *testing.T, env *e2e.Env) {
 }
 
 // finishJobTokenPhase finishes the phase of the job of run through its
-// launcher session. The job has one phase, so the job ends.
+// launcher session. The phase fails, so the job ends.
 func finishJobTokenPhase(ctx context.Context, t *testing.T, run *launched) {
 	t.Helper()
 
 	wantNoContent(t, "finish the phase of job "+run.job, func() (int, []byte) {
-		return run.launcher.Post(ctx, t, protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: false, Message: "the claim step ends the job"})
+		return run.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{
+				Succeeded:     false,
+				Message:       "the claim step ends the job",
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+			},
+		)
 	})
 }
 

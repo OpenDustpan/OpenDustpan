@@ -1,5 +1,5 @@
-// Package jobunits adapts the job store to the identity port that answers the
-// unit of the job of a job token. The rule of job tokens bounds every action
+// Package jobunits adapts the job store to the identity ports that answer the
+// unit of the job of a job token, and whether that job is canceling. The rule of job tokens bounds every action
 // of a token to that unit, and it reads the unit on every request, so this
 // adapter is the only place that turns a job ID into a unit.
 package jobunits
@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -21,7 +22,10 @@ type Service struct {
 	jobs job.Store
 }
 
-var _ identity.JobUnits = (*Service)(nil)
+var (
+	_ identity.JobUnits = (*Service)(nil)
+	_ jobcancel.Reader  = (*Service)(nil)
+)
 
 // New returns the reader of the unit of a job over jobs. It returns
 // ErrMissingStore when jobs is nil: a reader with no store would answer no
@@ -62,4 +66,44 @@ func (s *Service) UnitOfJob(ctx context.Context, jobID string) (identity.JobUnit
 	}
 
 	return unit, nil
+}
+
+// Canceling implements jobcancel.Reader. It reads the job on each call, so a
+// cancel counts for the next request.
+func (s *Service) Canceling(ctx context.Context, jobID string) (bool, error) {
+	j, err := s.cancelJob(ctx, jobID)
+	if err != nil {
+		return false, err
+	}
+
+	return j.State == job.StateCanceling, nil
+}
+
+// ApplyStepRuns implements jobcancel.Reader. It reads the job on each call, so the end
+// of the step counts for the next request.
+func (s *Service) ApplyStepRuns(ctx context.Context, jobID string) (bool, error) {
+	j, err := s.cancelJob(ctx, jobID)
+	if err != nil {
+		return false, err
+	}
+
+	// Defense in depth: the job token service refuses the token of a job that is not live.
+	// This check stays so that a job that ended with an open step record encrypts nothing.
+	return !j.State.Terminal() && j.ApplyStepRuns(), nil
+}
+
+// cancelJob reads the job jobID. It returns an error that wraps
+// identity.ErrJobNotFound for an unknown job. Every other failure comes back
+// wrapped, and the text names no job ID.
+func (s *Service) cancelJob(ctx context.Context, jobID string) (job.Job, error) {
+	j, err := s.jobs.Get(ctx, job.ID(jobID))
+	if errors.Is(err, job.ErrNotFound) {
+		return job.Job{}, fmt.Errorf("%w: the job does not exist", identity.ErrJobNotFound)
+	}
+
+	if err != nil {
+		return job.Job{}, fmt.Errorf("read the job of the cancel reader: %w", err)
+	}
+
+	return j, nil
 }

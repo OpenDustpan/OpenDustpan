@@ -175,6 +175,8 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 		})
 	}
 
+	specs = append(specs, s.sourceSweepSchedule()...)
+
 	if s.supersededSweeper != nil {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: stack.SupersededSweepName, Kind: stack.KindSupersededSweep, Version: stack.SupersededSweepVersion,
@@ -249,6 +251,8 @@ func (s *Server) jobKinds() []durable.KindSpec {
 	if s.artifactSweeper != nil {
 		kinds = append(kinds, s.artifactSweepKind())
 	}
+
+	kinds = append(kinds, s.sourceSweepKind()...)
 
 	if s.supersededSweeper != nil {
 		kinds = append(kinds, s.supersededSweepKind())

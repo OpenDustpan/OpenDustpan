@@ -106,7 +106,7 @@ func startStoredSession(t *testing.T, c *servertest.Cluster) session.Secret {
 
 	_, secret, err := sessions.Start(t.Context(), entry, session.Start{
 		AuthTime: now, PrincipalID: person.ID, Provider: "corp", SourceIP: "192.0.2.1", UserAgent: "test",
-		Generation: 0, Stored: false, Alert: nil,
+		Generation: 0, Reason: "", Stored: false, Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("start the session: %v", err)
