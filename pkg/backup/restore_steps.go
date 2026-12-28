@@ -997,8 +997,8 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 		return nil, fmt.Errorf("check the binary of restore %s: %w", in.ID, err)
 	}
 
-	if err := s.checkKeptAccess(ctx, sc, in); err != nil {
-		return nil, err
+	if accessErr := s.checkKeptAccess(ctx, sc, in); accessErr != nil {
+		return nil, accessErr
 	}
 
 	check := backupKeyCheck{target: s.target, peeker: s.live, id: in.BackupID, manifest: manifest.Manifest, key: s.key}
