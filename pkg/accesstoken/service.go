@@ -159,6 +159,11 @@ func NewService(cfg Config) (*Service, error) {
 	return s, nil
 }
 
+// SetAuthorizer replaces the Authorizer of s with authz. The access limits need
+// the authorizer of the grants, so the limited one exists only after s. Call it
+// before the server takes requests.
+func (s *Service) SetAuthorizer(authz identity.Authorizer) { s.authz = authz }
+
 // Now returns the time of the Service clock, in UTC to the millisecond:
 // the time a change and its audit entry carry.
 func (s *Service) Now() time.Time {

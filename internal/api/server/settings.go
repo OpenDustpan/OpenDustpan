@@ -592,7 +592,7 @@ func (h *Handler) hiddenSettings(ctx context.Context, p identity.Principal, obj 
 	hidden := make(map[string]bool)
 
 	for key, action := range settingExtraActions(scope.Level()) {
-		if h.authz == nil || h.authz.Authorize(ctx, p, action, target) != nil {
+		if h.authz == nil || identity.Probe(ctx, h.authz, p, action, target) != nil {
 			hidden[key] = true
 		}
 	}

@@ -90,7 +90,7 @@ func startReason(err error) string {
 	// specific refusal names the policy, and the entry never names the state of
 	// an object that the caller has no right on.
 	if errors.Is(err, identity.ErrDenied) {
-		return ReasonPolicy
+		return ReasonFor(err)
 	}
 
 	if gates, ok := errors.AsType[*job.GateError](err); ok {

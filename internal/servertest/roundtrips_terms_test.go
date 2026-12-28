@@ -247,7 +247,6 @@ func restoreTerms() []tripTerm {
 		// dev strip never counts. The run makes 5 round trips for it, 2 fewer than perTable
 		// gives, as for group_mappings.
 		{"proxyRuleSet", -2},
-		{"reachSettingRead", reachSettingReadTrips},
 		// The change in the fixed part for the tables redactions and redaction_targets, which are
 		// in Tables. The model gave 1744 round trips for the restore at 3 stacks and 3 workspaces
 		// and 1879 at 30 stacks and 30 workspaces. The runs made 1740 and 1875, so the count is 4
@@ -360,6 +359,7 @@ func restoreTerms() []tripTerm {
 		// grow with the units or the tables.
 		{"stagedTriggerClock", 1},
 		{"stateBatchRead", stateBatchReadTrips},
+		{"swapAccessSettingRead", swapAccessSettingReadTrips},
 		{"swapFirstPass", swapFirstPassTrips},
 		{"swapHousekeeping", swapHousekeepingTrips},
 		{"swapLockSavepoint", -swapLockSavepointTrips},
@@ -417,8 +417,8 @@ func swapRetryTerms() []tripTerm {
 		// The number of round trips of the reads of the restore access setting in the swap
 		// decision of one attempt: readAccessSetting and the static reader
 		// (pkg/backup/restore_access_setting.go:139 and :158) each make one read of a setting
-		// through pkg/setting/service.go, which is ListSettings (Effective) then GetSettingsState
-		// (Get), two statements. The step runs the decision before the first statement of
+		// through pkg/setting/service.go, which is one statement. The step runs the decision before the first statement
+		// of
 		// ApplyRestoreArea, the read of swapStartSQL, so the decision of the next attempt falls
 		// in the round trips that withoutSwapRetries drops with the failed attempt. These reads
 		// are new in the count: before the reach setting, the test server wired no settings
@@ -427,7 +427,7 @@ func swapRetryTerms() []tripTerm {
 		// one, and the readers of the restore access setting read through it in each attempt.
 		// These reads are not reads of the reach setting: the request cache is a value of the
 		// context, so each authorizer of one request shares the reach value.
-		{"swapAccessSettingRead", 2 * settingReadTrips},
+		{"swapAccessSettingRead", swapAccessSettingReadTrips},
 		{"swapFirstPass", swapFirstPassTrips},
 		{"swapHousekeeping", swapHousekeepingTrips},
 		{"swapLockSavepoint", -swapLockSavepointTrips},
@@ -435,6 +435,11 @@ func swapRetryTerms() []tripTerm {
 		{"totpStripClass", totpStripClassTrips},
 	}
 }
+
+// swapAccessSettingReadTrips is the number of round trips of the two reads of the
+// restore access setting in the swap decision. The term swapAccessSettingRead of
+// swapRetryTerms has the reason.
+const swapAccessSettingReadTrips = 2 * settingReadTrips
 
 // TestTripTermsAreSorted checks that each term has its place: the names are in
 // order, no name occurs two times and no term is 0.
