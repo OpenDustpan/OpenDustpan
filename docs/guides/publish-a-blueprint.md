@@ -7,18 +7,42 @@ routes are in the [self-service API reference](../reference/self-service-api.md)
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
 Grants apply at namespace level today: the token needs `blueprint:publish` on
-the namespace that holds the blueprint. A grant on one blueprint comes in a
-later change.
+the namespace that holds the blueprint. The role `admin` on the namespace holds
+it. Each built-in role that reads units can read the blueprints, when the grant is
+on the namespace. A grant on the installation also works, unless
+`access.installationGrantsReachNamespaces` is `false`. A grant on one blueprint
+comes in a later change.
+
+Use your own token in `$TOKEN`, not the bootstrap token. See
+[Make a personal token](access-tokens.md#make-a-personal-token). Put the name of
+the namespace in `$NAMESPACE`.
+
+A person with no access to the namespace gets `404` with the message
+`self-service object not found`, on a read and on a write. The blueprint can
+exist. Ask an administrator of the namespace for a
+[role](roles-and-grants.md#built-in-roles).
 
 ## 1. Write the first draft
 
 A new blueprint has no draft, so a read of its draft answers `404` with the
 code `self-service.blueprint-not-found`. Make the first draft with a write.
 The version of a blueprint that has no draft is `0`, so send `If-Match: "0"`.
+Write the document to `database.json`, for example:
+
+```json
+{
+  "schemaVersion": 1, "name": "database", "title": "PostgreSQL", "tool": "opentofu",
+  "program": {"module": {"source": "registry.example.com/platform/database/aws", "version": "1.2.3"}},
+  "unitName": "'databases-' + request.name",
+  "inputs": [{"name": "size", "type": "integer", "maps": "size"}],
+  "delivery": {"homes": ["opendustpan"], "default": "opendustpan"}
+}
+```
+
 Send the whole document as the body:
 
 ```sh
-curl -sS -X PUT -H "Authorization: Bearer $TOKEN" -H 'If-Match: "0"' \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X PUT -H @- -H 'If-Match: "0"' \
   -H 'Content-Type: application/json' --data-binary @database.json \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/draft"
 ```
@@ -41,15 +65,16 @@ not the current version answers `409`.
 To change a draft that exists, read it first. Then write it with its version.
 
 ```sh
-curl -sS -i -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -i -H @- \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/draft"
 ```
 
-The `ETag` header holds the draft version, in quotes. Send that version in the
+The answer holds the document in the field `blueprint`. Send only that document
+in the write. The `ETag` header holds the draft version, in quotes. Send that version in the
 `If-Match` header of the write:
 
 ```sh
-curl -sS -X PUT -H "Authorization: Bearer $TOKEN" -H 'If-Match: "1"' \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X PUT -H @- -H 'If-Match: "1"' \
   -H 'Content-Type: application/json' --data-binary @database.json \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/draft"
 ```
@@ -62,7 +87,7 @@ you read it answers `409`. Read the draft again, then write it again.
 Send the draft version that you want to publish. In this example, it is `2`.
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   -H 'Content-Type: application/json' -d '{"draftVersion": 2}' \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/versions"
 ```
@@ -75,7 +100,7 @@ is already published answers `409`: change the draft first.
 ## 4. Check the version
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/versions/1"
 ```
 
@@ -87,7 +112,7 @@ and the Expr version that compiled it.
 A retired version stays in the history. A publish after a retire is allowed.
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   "$SERVER/api/dustpan/v1/self-service/blueprints/$NAMESPACE/database/versions/1/retire"
 ```
 

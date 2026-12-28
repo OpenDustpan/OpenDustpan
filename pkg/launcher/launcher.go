@@ -237,6 +237,14 @@ const minArgs = 2
 const (
 	allowTLS12Flag        = "--allow-tls12"
 	tls12DestinationsFlag = "--tls12-destinations"
+
+	// listenFlag is the TCP listener of the proxy mode and the forward mode,
+	// listenSocketFlag the socket listener of the proxy mode, and socketFlag
+	// the socket that the forward mode connects to.
+	listenFlag       = "--listen"
+	listenSocketFlag = "--listen-socket"
+	socketFlag       = "--socket"
+	vsockPortFlag    = "--vsock-port"
 )
 
 // knownFlags are the flags of ModeRun and ModeCopy.
@@ -319,16 +327,71 @@ func runArgs(flags map[string]string) (Args, error) {
 	return a, nil
 }
 
-// ParseProxyFlags accepts the listener address and the two TLS flags of
-// the proxy mode. The caller checks the listener address.
-func ParseProxyFlags(rest []string) (string, tlspolicy.Policy, error) {
-	flags, err := parseFlags(rest, []string{"--listen", allowTLS12Flag, tls12DestinationsFlag})
+// ProxyFlags is the parsed command line of the proxy mode. Exactly one of
+// Listen and Socket is set.
+type ProxyFlags struct {
+	// Listen is the TCP address that the job proxy listens on.
+	Listen string
+	// Socket is the path of the Unix socket that the job proxy listens on.
+	Socket string
+	// TLS is the policy of the connections of the job proxy.
+	TLS tlspolicy.Policy
+}
+
+// ParseProxyFlags parses the flags of the proxy mode: one listener and the two
+// TLS flags. It returns an error that wraps ErrUsage for no listener or for two.
+// The caller checks the address or the path of the listener.
+func ParseProxyFlags(rest []string) (ProxyFlags, error) {
+	flags, err := parseFlags(rest, []string{listenFlag, listenSocketFlag, allowTLS12Flag, tls12DestinationsFlag})
 	if err != nil {
-		return "", tlspolicy.Policy{}, err
+		return ProxyFlags{}, err
 	}
+
+	if (flags[listenFlag] == "") == (flags[listenSocketFlag] == "") {
+		return ProxyFlags{}, fmt.Errorf("%w: give one of %s and %s", ErrUsage, listenFlag, listenSocketFlag)
+	}
+
 	var a Args
+
 	policy, err := parseTLS(&a, flags)
-	return flags["--listen"], policy, err
+	if err != nil {
+		return ProxyFlags{}, err
+	}
+
+	return ProxyFlags{Listen: flags[listenFlag], Socket: flags[listenSocketFlag], TLS: policy}, nil
+}
+
+// ForwardFlags is the parsed command line of the forward mode.
+type ForwardFlags struct {
+	// Listen is the loopback TCP address that the forwarder listens on.
+	Listen string
+	// Socket is the path of the Unix socket of the job proxy in the sandbox. It is
+	// empty when VsockPort is set.
+	Socket string
+	// VsockPort is the vsock port of the host that leads to the job proxy. It is
+	// empty when Socket is set.
+	VsockPort string
+}
+
+// ParseForwardFlags parses the flags of the forward mode. The address is required,
+// with exactly one of the path and the port. The caller checks each value.
+func ParseForwardFlags(rest []string) (ForwardFlags, error) {
+	flags, err := parseFlags(rest, []string{listenFlag, socketFlag, vsockPortFlag})
+	if err != nil {
+		return ForwardFlags{}, err
+	}
+
+	if flags[listenFlag] == "" || (flags[socketFlag] == "") == (flags[vsockPortFlag] == "") {
+		return ForwardFlags{}, fmt.Errorf(
+			"%w: the forward mode needs %s and exactly one of %s and %s",
+			ErrUsage,
+			listenFlag,
+			socketFlag,
+			vsockPortFlag,
+		)
+	}
+
+	return ForwardFlags{Listen: flags[listenFlag], Socket: flags[socketFlag], VsockPort: flags[vsockPortFlag]}, nil
 }
 
 func parseTLS(a *Args, flags map[string]string) (tlspolicy.Policy, error) {
@@ -429,8 +492,8 @@ const (
 	// failed. No step began. The launcher reported the failure.
 	ExitSource ExitCode = 68
 	// ExitClaimLost: the claim ended under the launcher: another claim
-	// replaced it, or it expired. The launcher stopped its step and
-	// reported nothing more.
+	// replaced it, or it expired. The launcher stopped its step. It
+	// reported at most the result of a phase that changes resources.
 	ExitClaimLost ExitCode = 69
 	// ExitUnreported: the launcher could not report the end of the phase
 	// to the server after its retries. The claim expires, and the rules
@@ -496,19 +559,40 @@ const (
 )
 
 // Variables of the tool that the launcher sets for a step of the role tool
-// only. Each holds a path or a URL, never a credential.
+// only. Each holds a path, a URL or a fixed word, never a credential.
 const (
 	// EnvOpenTofuConfig names the CLI configuration file that names the
 	// credentials helper.
 	EnvOpenTofuConfig = "TF_CLI_CONFIG_FILE"
+	// EnvOpenTofuLocal makes OpenTofu run in the process of the step when the
+	// code has a cloud block. Each step of an OpenTofu job gets it, hooks too.
+	// Without it, a plan step starts a second remote run and waits for it.
+	EnvOpenTofuLocal = "TF_FORCE_LOCAL_BACKEND"
 	// EnvPulumiHome names the Pulumi home directory with the credentials
 	// file.
 	EnvPulumiHome = "PULUMI_HOME"
 	// EnvPulumiBackend names the URL of the server for the Pulumi CLI.
 	EnvPulumiBackend = "PULUMI_BACKEND_URL"
+	// EnvPulumiStore selects the place where the Pulumi CLI keeps its
+	// credentials. Its value is PulumiStorePlaintext.
+	EnvPulumiStore = "PULUMI_CREDENTIAL_STORE"
+	// EnvPulumiHelper names the credential helper of the Pulumi CLI. Its value
+	// is PulumiHelperNone.
+	EnvPulumiHelper = "PULUMI_CREDENTIAL_HELPER"
 	// EnvGitConfig names the git configuration file that names the git
 	// credential helper.
 	EnvGitConfig = "GIT_CONFIG_GLOBAL"
+)
+
+// Values of the variables of the Pulumi CLI.
+const (
+	// PulumiStorePlaintext makes the CLI read the credentials file. The file
+	// is on the memory volume and is gone after the step.
+	PulumiStorePlaintext = "plaintext"
+	// PulumiHelperNone stops the search for a program
+	// pulumi-credential-helper on the PATH and beside the CLI. Such a program
+	// could answer in place of the credentials file.
+	PulumiHelperNone = "none"
 )
 
 // EnvInput is what BuildEnv needs to make the environment of one step.
@@ -523,9 +607,9 @@ type EnvInput struct {
 	Dustpan map[string]string
 	// Step are the variables of the step from the spec.
 	Step map[string]string
-	// Tool are the variables of the tool and of the credential files, for
-	// a step of the role tool. Each holds a path to the memory-backed
-	// volume or a URL. Empty for any other step.
+	// Tool are the variables of the tool and of the credential files. Each
+	// holds a path to the memory-backed volume, a URL or a fixed word. A step of
+	// another role than tool gets EnvOpenTofuLocal at most.
 	Tool map[string]string
 }
 

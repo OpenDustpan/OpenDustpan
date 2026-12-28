@@ -69,8 +69,9 @@ type Harness struct {
 	// Takeover gives the claim operation of the job with the ID j a new claim
 	// token and lease, and returns the end of the new lease.
 	Takeover func(t *testing.T, j job.ID) time.Time
-	// SetJobState sets the state of the job with the ID j.
-	SetJobState func(t *testing.T, j job.ID, state job.State)
+	// SetJobState sets the state of the job with the ID j, and at as the time of
+	// the change.
+	SetJobState func(t *testing.T, j job.ID, state job.State, at time.Time)
 	// EndClaim ends the claim operation of the job with the ID j as
 	// succeeded.
 	EndClaim func(t *testing.T, j job.ID)
@@ -149,7 +150,7 @@ const (
 	// oneMillisecond is one millisecond.
 	oneMillisecond = time.Millisecond
 	// caseCount is the number of cases of the suite.
-	caseCount = 63
+	caseCount = 64
 )
 
 // issueTime returns the time of the cases.

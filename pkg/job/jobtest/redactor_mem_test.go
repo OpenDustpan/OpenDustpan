@@ -81,7 +81,9 @@ type memArtifacts struct {
 	logs       map[history.ItemRef]*memLogVersion
 	kind       secret.ItemKind
 	entries    []audit.Entry
-	mu         sync.Mutex
+	// now is the clock of the database, which is the clock of the process here.
+	now func() time.Time
+	mu  sync.Mutex
 }
 
 func newMemArtifacts(kind secret.ItemKind) *memArtifacts {
@@ -92,6 +94,7 @@ func newMemArtifacts(kind secret.ItemKind) *memArtifacts {
 		plans:      map[history.ItemRef]*memPlan{},
 		logs:       map[history.ItemRef]*memLogVersion{},
 		kind:       kind,
+		now:        time.Now,
 		entries:    nil,
 		mu:         sync.Mutex{},
 	}
@@ -197,7 +200,7 @@ func (m *memArtifacts) Seed(
 		t.Fatalf("key ref: %v", err)
 	}
 
-	_, err = m.CreateItemKey(t.Context(), secret.ItemKey{
+	_, err = m.storeKey(secret.ItemKey{
 		CreatedAt: at, ShreddedAt: time.Time{}, Ref: ref, ID: keyID, WrapperID: "builtin-1",
 		Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
 	}, f)
@@ -267,11 +270,6 @@ func (m *memArtifacts) GetNamespace(_ context.Context, name namespace.Name) (nam
 	return ns, nil
 }
 
-// SetOverrides implements namespace.Store. The suite does not use it.
-func (m *memArtifacts) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // ListNamespaces implements namespace.Store. The suite does not use it.
 func (m *memArtifacts) ListNamespaces(context.Context) ([]namespace.Namespace, error) {
 	return nil, nil
@@ -279,28 +277,6 @@ func (m *memArtifacts) ListNamespaces(context.Context) ([]namespace.Namespace, e
 
 // Ping implements namespace.Store.
 func (m *memArtifacts) Ping(context.Context) error { return nil }
-
-// CreateItemKey implements secret.ItemKeyIndex.
-func (m *memArtifacts) CreateItemKey(_ context.Context, k secret.ItemKey, f namespace.Fence) (secret.ItemKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if err := m.fenced(f); err != nil {
-		return secret.ItemKey{}, err
-	}
-
-	if stored, ok := m.keys[k.Ref]; ok {
-		if stored.Shredded() {
-			return stored, secret.ErrShredded
-		}
-
-		return stored, nil
-	}
-
-	m.keys[k.Ref] = k
-
-	return k, nil
-}
 
 // GetItemKey implements secret.ItemKeyIndex.
 func (m *memArtifacts) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
@@ -317,6 +293,13 @@ func (m *memArtifacts) GetItemKey(_ context.Context, ref secret.ItemRef) (secret
 	default:
 		return k, nil
 	}
+}
+
+// GetItemKeyNow implements secret.ItemKeyIndex.
+func (m *memArtifacts) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, err := m.GetItemKey(ctx, ref)
+
+	return k, m.now(), err
 }
 
 // ShredItemKey implements secret.ItemKeyIndex.
@@ -569,6 +552,28 @@ func (m *memArtifacts) RequeueShreds(_ context.Context, names []string, f namesp
 	}
 
 	return nil
+}
+
+// storeKey stores the record k under the fence f.
+func (m *memArtifacts) storeKey(k secret.ItemKey, f namespace.Fence) (secret.ItemKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.fenced(f); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	if stored, ok := m.keys[k.Ref]; ok {
+		if stored.Shredded() {
+			return stored, secret.ErrShredded
+		}
+
+		return stored, nil
+	}
+
+	m.keys[k.Ref] = k
+
+	return k, nil
 }
 
 // seedPlanLocked creates a plan of unit in the situation s: of a job that

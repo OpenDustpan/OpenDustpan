@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -224,6 +225,7 @@ func TestJobUnitsByID(t *testing.T) {
 				if !errors.Is(err, job.ErrNotFound) {
 					t.Fatalf("UnitByID = %v, %v; want job.ErrNotFound", got, err)
 				}
+
 			case tc.wantErr != nil:
 				// A failure of the reader is not "no such unit".
 				if !errors.Is(err, tc.wantErr) || errors.Is(err, job.ErrNotFound) {
@@ -234,6 +236,35 @@ func TestJobUnitsByID(t *testing.T) {
 			default:
 			}
 		})
+	}
+}
+
+// TestJobUnitsByIDSaysGone checks that only a valid ID that no live unit has is the
+// ID of a deleted unit.
+func TestJobUnitsByIDSaysGone(t *testing.T) {
+	t.Parallel()
+
+	other := inventoryEntry("web", "ws-1")
+	other.Namespace = "other"
+
+	for _, tc := range []struct {
+		reader inventory.Reader
+		unitID string
+		gone   bool
+	}{
+		{inventoryOf(inventoryEntry("web", "ws-1")), "ws-9", true},
+		{fakeInventory{entries: nil, err: inventory.ErrUnitNotFound}, "ws-1", true},
+		{inventoryOf(other), "ws-1", false},
+		{inventoryOf(other), "", false},
+		{inventoryOf(other), "ws-1/../x", false},
+		{fakeInventory{entries: nil, err: errReaderDown}, "ws-1", false},
+		{nil, "ws-1", false},
+	} {
+		u := jobUnits{facts: inventoryFacts{reader: tc.reader, ids: nil, deleted: nil}}
+
+		if _, err := u.UnitByID(t.Context(), "acme", tc.unitID); errors.Is(err, job.ErrUnitGone) != tc.gone {
+			t.Errorf("UnitByID(%q) = %v; job.ErrUnitGone must be %v", tc.unitID, err, tc.gone)
+		}
 	}
 }
 
@@ -484,15 +515,6 @@ func TestJobPlannerRequest(t *testing.T) {
 	pools := poolsOf(testPool("pool-1", "acme", "ci", runner.PurposeJobs))
 
 	runPlannerCases(t, []plannerCase{
-		{"apply", pools, nil, func(q *job.StartRequest) { q.Operation = job.OperationApply }, job.ErrUnsupported, ""},
-		{
-			"destroy",
-			pools,
-			nil,
-			func(q *job.StartRequest) { q.Operation = job.OperationDestroy },
-			job.ErrUnsupported,
-			"",
-		},
 		{
 			"a refresh that is no drift check",
 			pools,
@@ -509,7 +531,7 @@ func TestJobPlannerRequest(t *testing.T) {
 				q.Operation = job.OperationApply
 				q.Edits = []job.FileEdit{{Path: "main.tf", Keys: nil}}
 			},
-			job.ErrUnsupported,
+			job.ErrInvalid,
 			"",
 		},
 		{
@@ -520,7 +542,7 @@ func TestJobPlannerRequest(t *testing.T) {
 				q.Operation = job.OperationApply
 				q.Delivery = job.DeliveryDirectPush
 			},
-			job.ErrUnsupported,
+			job.ErrInvalid,
 			"",
 		},
 		{
@@ -554,27 +576,70 @@ func TestJobPlannerRequest(t *testing.T) {
 	})
 }
 
-// TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer proves that an apply and
-// a destroy get the answer "plans only" through the planner of the job service,
-// which is the layer under the service: no step list, pool or location
-// check can change it.
-func TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer(t *testing.T) {
+// TestJobPlannerStartsApplyAndDestroyOfOpenTofu proves that an apply and a
+// destroy of a workspace get a plan phase and an apply phase, that only a step
+// of the apply phase changes resources, and that a refresh and a stack are
+// refused with no step.
+func TestJobPlannerStartsApplyAndDestroyOfOpenTofu(t *testing.T) {
 	t.Parallel()
 
-	pools := poolsOf(testPool("pool-1", "acme", "ci", runner.PurposeJobs))
+	p := jobPlanner{pools: poolsOf(testPool("pool-1", "acme", "ci", runner.PurposeJobs)), connections: nil}
+	unit := jobTestUnit(t, "acme", "web").WithUnitID("ws-1")
 
 	for _, op := range []job.Operation{job.OperationApply, job.OperationDestroy} {
-		p := jobPlanner{pools: pools, connections: nil}
-		unit := jobTestUnit(t, "acme", "web").WithUnitID("ws-1")
 		req := plannerRequest(unit)
 		req.Operation = op
 
 		spec, err := p.Plan(t.Context(), unit, &req)
-
-		want := "this server starts plan jobs only, not " + string(op)
-		if !errors.Is(err, job.ErrUnsupported) || !strings.Contains(err.Error(), want) || len(spec.Steps) != 0 {
-			t.Errorf("Plan(%s) = %+v, %v; want ErrUnsupported with %q and no step", op, spec, err, want)
+		if err != nil || spec.Operation != op || spec.Executor != job.ExecutorRunner || spec.Pool != "pool-1" {
+			t.Fatalf("Plan(%s) = %+v, %v; want a runner job of the operation in pool-1", op, spec, err)
 		}
+
+		checkPhasesOfApply(t, spec.Steps)
+	}
+
+	stack := testUnit(t, pulumiTool, "app/prod").WithUnitID("stk-1")
+
+	for _, tc := range []struct {
+		op   job.Operation
+		unit identity.Object
+	}{
+		{job.OperationRefresh, unit},
+		{"applyy", unit},
+		{job.OperationApply, stack},
+		{job.OperationDestroy, stack},
+	} {
+		req := plannerRequest(tc.unit)
+		req.Operation = tc.op
+
+		spec, err := p.Plan(t.Context(), tc.unit, &req)
+		if !errors.Is(err, job.ErrUnsupported) || len(spec.Steps) != 0 {
+			t.Errorf("Plan(%s of %s) = %+v, %v; want ErrUnsupported and no step", tc.op, tc.unit, spec, err)
+		}
+	}
+}
+
+// checkPhasesOfApply checks that steps plan first, that a plan step changes no
+// resource, and that a step of the apply phase does.
+func checkPhasesOfApply(t *testing.T, steps []job.Step) {
+	t.Helper()
+
+	if len(steps) == 0 || steps[0].Phase != job.PhasePlan {
+		t.Fatalf("steps = %+v, want a plan phase first", steps)
+	}
+
+	changes := false
+
+	for i := range steps {
+		if steps[i].ChangesResources && steps[i].Phase != job.PhaseApply {
+			t.Errorf("the step %s of the phase %s changes resources", steps[i].Name, steps[i].Phase)
+		}
+
+		changes = changes || steps[i].ChangesResources
+	}
+
+	if !changes {
+		t.Error("no step of the apply phase changes resources")
 	}
 }
 
@@ -621,9 +686,13 @@ func checkStepNames(t *testing.T, steps []job.Step) {
 		t.Errorf("step names = %q, %q; want init, plan", steps[0].Name, steps[1].Name)
 	}
 
-	if len(steps[0].Outputs) != 0 || len(steps[1].Outputs) != 1 ||
-		steps[1].Outputs[0] != (job.Output{Kind: job.OutputPlanApply, Path: "tfplan"}) {
-		t.Errorf("outputs = %+v, %+v; want the apply plan on the plan step only", steps[0].Outputs, steps[1].Outputs)
+	want := []job.Output{
+		{Kind: job.OutputPlanApply, Path: "tfplan", Args: nil},
+		{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show", "-json", "tfplan"}},
+	}
+	if len(steps[0].Outputs) != 0 || !reflect.DeepEqual(steps[1].Outputs, want) {
+		t.Errorf("outputs = %+v, %+v; want both parts of the plan on the plan step only", steps[0].Outputs,
+			steps[1].Outputs)
 	}
 }
 
@@ -970,10 +1039,25 @@ func gateCases(t *testing.T) []gateCase {
 			nil,
 		},
 		{
-			"a gate at another decision point",
+			"gates after the plan",
 			snapshotsOf(
 				testGate(ns, "later", gate.PointChangeApply, gate.ModeEnforce),
 				testGate(ns, "planned", gate.PointChangePlanned, gate.ModeEnforce),
+			), live,
+			[]job.EnforcedGate{enforced(ns, "later", "change.apply"), enforced(ns, "planned", "change.planned")},
+			nil,
+		},
+		{
+			"a gate at a point that this code does not know",
+			snapshotsOf(testGate(ns, "new", "change.other", gate.ModeEnforce)), live,
+			[]job.EnforcedGate{enforced(ns, "new", "change.other")},
+			nil,
+		},
+		{
+			"the gates of a profile",
+			snapshotsOf(
+				testGate(ns, "save", gate.PointProfileSave, gate.ModeEnforce),
+				testGate(ns, "open", gate.PointProfileOpen, gate.ModeEnforce),
 			), live, nil, nil,
 		},
 		{
@@ -995,6 +1079,25 @@ func gateCases(t *testing.T) []gateCase {
 			namespaceInventory{fakeInventory{entries: nil, err: errReaderDown}},
 			nil, errReaderDown,
 		},
+	}
+}
+
+// TestMissingParts proves that the guard of the start and the guard of the claim
+// name both missing parts, also with the gates off.
+func TestMissingParts(t *testing.T) {
+	t.Parallel()
+
+	none := jobGates{snapshots: nil, members: inventoryFacts{reader: nil, ids: nil, deleted: nil}}
+
+	for name, guard := range map[string]job.GateGuard{
+		"start":                none,
+		"claim":                claimGuard{gates: none, offReason: ""},
+		"claim with gates off": claimGuard{gates: none, offReason: "off"},
+	} {
+		err := guard.MissingParts()
+		if !errors.Is(err, job.ErrNoSource) || !errors.Is(err, job.ErrNoResourceClaim) {
+			t.Errorf("%s: MissingParts = %v, want both parts", name, err)
+		}
 	}
 }
 
@@ -1102,7 +1205,7 @@ func TestUnitLimits(t *testing.T) {
 
 	grants := &recordAuthorizer{calls: nil, err: nil}
 	limited := &recordAuthorizer{calls: nil, err: identity.ErrDenied}
-	a := unitLimits{grants: grants, limited: limited}
+	a := unitLimits{grants: grants, limited: limited, known: knowsAll}
 
 	unit := jobTestUnit(t, "acme", "web")
 
@@ -1420,9 +1523,18 @@ type fakeSettings struct {
 
 func newFakeSettings(record *unitsettings.Settings, pool string) fakeSettings {
 	return fakeSettings{
-		Store: nil, record: record,
-		defaults: unitsettings.NamespaceDefaults{Namespace: "acme", Pool: pool, Version: 0, UpdatedAt: time.Time{}},
-		getErr:   nil, defaultsErr: nil,
+		Store:  nil,
+		record: record,
+		defaults: unitsettings.NamespaceDefaults{
+			Namespace:            "acme",
+			Pool:                 pool,
+			ApplyTiming:          "",
+			ForbidTimingOverride: false,
+			Version:              0,
+			UpdatedAt:            time.Time{},
+		},
+		getErr:      nil,
+		defaultsErr: nil,
 	}
 }
 
@@ -1513,8 +1625,8 @@ func unitRecord(pool string, loc job.Location) *unitsettings.Settings {
 			Connection: loc.Connection, Repository: loc.Repository, Ref: loc.Ref, Directory: loc.Directory,
 		},
 		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: false},
-		Steps:          nil, Version: 1, UpdatedAt: time.Time{},
+		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, ApplyTiming: "",
+		Steps: nil, Version: 1, UpdatedAt: time.Time{},
 	}
 }
 
@@ -1794,7 +1906,7 @@ func TestQueuedMembershipRefusesWrongUnit(t *testing.T) {
 		{"namespace", func(e *inventory.Entry) { e.Namespace = "other" }},
 		{"tool", func(e *inventory.Entry) { e.Tool = "pulumi" }},
 		{"ID", func(e *inventory.Entry) { e.UnitID = "unt-other" }},
-		{"name", func(e *inventory.Entry) { e.Name = "other" }},
+		{"ID of a new unit with the same name", func(e *inventory.Entry) { e.UnitID, e.Name = "unt-new", "web" }},
 		{"collection", func(e *inventory.Entry) { e.Collection = "bad\nname" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

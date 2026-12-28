@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -44,11 +45,21 @@ const (
 type logBuf struct {
 	mu sync.Mutex
 	b  bytes.Buffer
+	// before runs with each text before the log has it, or is nil.
+	before func(text string)
 }
 
-func newLogBuf() *logBuf { return &logBuf{mu: sync.Mutex{}, b: bytes.Buffer{}} }
+func newLogBuf() *logBuf { return &logBuf{mu: sync.Mutex{}, b: bytes.Buffer{}, before: nil} }
 
 func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	before := l.before
+	l.mu.Unlock()
+
+	if before != nil {
+		before(string(p))
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -58,6 +69,14 @@ func (l *logBuf) Write(p []byte) (int, error) {
 	}
 
 	return n, nil
+}
+
+// runBefore sets the function that runs with each text before the log has it.
+func (l *logBuf) runBefore(f func(text string)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.before = f
 }
 
 func (l *logBuf) text() string {
@@ -94,8 +113,22 @@ func (l *logBuf) waitLine(t *testing.T, want string) string {
 // recordOf builds the record of a request that the job proxy did not allow.
 func recordOf(method, host, path string, reason proxy.Reason) proxy.Record {
 	return proxy.Record{
-		Job: "", Phase: "", Unit: "", Operation: "", Mode: "", Method: method, Host: host, Path: path,
-		RuleID: "", Allowed: false, Reason: reason, Status: 0, Bytes: 0, Time: time.Time{},
+		ID:        0,
+		Part:      proxyrecord.PartRefused,
+		Job:       "",
+		Phase:     "",
+		Unit:      "",
+		Operation: "",
+		Mode:      "",
+		Method:    method,
+		Host:      host,
+		Path:      path,
+		RuleID:    "",
+		Allowed:   false,
+		Reason:    reason,
+		Status:    0,
+		Bytes:     0,
+		Time:      time.Time{},
 	}
 }
 
@@ -222,7 +255,14 @@ func start(t *testing.T, a protocol.ProxyAssignment, res *resolver) *running {
 
 	return startWith(
 		t,
-		&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Log: nil, Resolver: res},
+		&runnerproxysvc.Config{
+			TLS:        tlspolicy.Policy{},
+			Assignment: a,
+			Upstream:   nil,
+			Records:    newSender(),
+			Log:        nil,
+			Resolver:   res,
+		},
 	)
 }
 
@@ -232,7 +272,14 @@ func startLoopback(t *testing.T, a protocol.ProxyAssignment, res *resolver) *run
 
 	return startLoopbackWith(
 		t,
-		&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Log: nil, Resolver: res},
+		&runnerproxysvc.Config{
+			TLS:        tlspolicy.Policy{},
+			Assignment: a,
+			Upstream:   nil,
+			Records:    newSender(),
+			Log:        nil,
+			Resolver:   res,
+		},
 	)
 }
 

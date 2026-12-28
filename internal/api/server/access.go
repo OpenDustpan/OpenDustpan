@@ -37,6 +37,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -49,6 +50,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -63,7 +65,8 @@ var (
 		`invalid role change body: provide {"name":"..."}, {"description":"..."} or {"actions":[...]}`,
 	)
 	errGrantBody = errors.New(
-		`invalid grant body: provide {"subject":"principal:<id>|group:<id>#member","role":"..."}`,
+		`invalid grant body: provide {"subject":"principal:<id>|group:<id>#member","role":"..."}, ` +
+			`and "trustIdentityProvider" as true or false for a group`,
 	)
 	errGrantExpiry = errors.New(
 		`invalid expiresAt: provide an RFC 3339 time after the server time and at most 366 days after it`,
@@ -142,11 +145,31 @@ type roleRequest struct {
 	Actions     *[]string `json:"actions"`
 }
 
+// trustDecision is the decision on the trust of a group in a body. An absent
+// field is no decision. A null is not valid: a client that sends the field means
+// to decide.
+type trustDecision struct{ value *bool }
+
+// UnmarshalJSON implements json.Unmarshaler. It takes true and false only.
+func (d *trustDecision) UnmarshalJSON(raw []byte) error {
+	var yes *bool
+
+	if err := json.Unmarshal(raw, &yes); err != nil || yes == nil {
+		return errGrantBody
+	}
+
+	d.value = yes
+
+	return nil
+}
+
 // grantRequest is the body of a grant.
 type grantRequest struct {
 	Subject   *string `json:"subject"`
 	Role      *string `json:"role"`
 	ExpiresAt *string `json:"expiresAt"`
+	// TrustIdentityProvider decides the trust of the group of the grant.
+	TrustIdentityProvider trustDecision `json:"trustIdentityProvider"`
 }
 
 func roleOf(r access.Role) roleResponse {
@@ -268,19 +291,52 @@ func (h *Handler) runAccessOp(w http.ResponseWriter, r *http.Request, c *call, o
 // the granter holds.
 const reasonEscalation = "grant gives more than the granter holds"
 
+// reasonTrustDecision is the reason of the entry of a grant with a decision on
+// the trust of its group, from a caller without the action.
+const reasonTrustDecision = "the decision on the trust of the group needs the action server:manage-sign-in"
+
+// reasonTrustReach is the reason of the entry of a grant with a decision on the
+// trust of its group, when the server did not find that the reach of the caller
+// covers the group and has no missing action to name.
+const reasonTrustReach = "the server could not show that the reach of the caller covers the group"
+
+// The codes of the causes of a refused decision, for the key of the entry. A
+// flood of refusals of one cause then hides no refusal of the other.
+const (
+	causeTrustAction = "trust-decision-action"
+	causeTrustReach  = "trust-decision-reach"
+)
+
+// trustRefusalReason returns the reason of a refused decision on the trust of a
+// group, and the key hint of its cause.
+func trustRefusalReason(err error) (string, denials.KeyHint) {
+	if !errors.Is(err, access.ErrEscalation) {
+		return reasonTrustDecision, denials.KeyHint{Code: causeTrustAction, ByClient: false}
+	}
+
+	return reasonTrustReach, denials.KeyHint{Code: causeTrustReach, ByClient: false}
+}
+
 // recordEscalation writes the audit entry of a change that the access service
-// refused with access.ErrEscalation. The 403 alone leaves no trace, and the
+// refused with access.ErrEscalation, or with access.ErrTrustDecisionDenied. The
+// entry of the second one names the action of a trust change. The 403 alone leaves no trace, and the
 // check of the manage action above passed, so no other layer writes an entry.
 // A reach refusal names the missing actions with their objects; any other
 // escalation keeps the fixed reason. It does nothing for any other error.
 func (h *Handler) recordEscalation(
 	ctx context.Context, r *http.Request, p identity.Principal, d denials.Denial, err error,
 ) {
-	if !errors.Is(err, access.ErrEscalation) {
+	hint := denials.KeyHint{Code: "", ByClient: false}
+
+	switch {
+	case errors.Is(err, access.ErrTrustDecisionDenied):
+		d.Action, d.Object = identity.ActionServerManageSignIn, identity.ServerObject()
+		d.Reason, hint = trustRefusalReason(err)
+	case errors.Is(err, access.ErrEscalation):
+		d.Reason = reasonEscalation
+	default:
 		return
 	}
-
-	d.Reason = reasonEscalation
 
 	if reason := reachReason(err); reason != "" {
 		d.Reason = reason
@@ -293,7 +349,7 @@ func (h *Handler) recordEscalation(
 		}
 	}
 
-	h.guard.Record(ctx, r, p, d)
+	h.guard.RecordKeyed(ctx, r, p, d, hint)
 }
 
 // Route paths of the roles and the grants.
@@ -447,23 +503,21 @@ func (h *Handler) grantRoutes() []Route {
 	return out
 }
 
-// resolveCollectionPath returns the collection that the path names.
+// resolveCollectionPath returns the collection that the path names. A name
+// that breaks the rules of a collection name answers
+// identity.ErrInvalidObject before the authorization runs.
 func resolveCollectionPath(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
 	ns, err := namespace.ParseName(r.PathValue("namespace"))
 	if err != nil {
 		return identity.Object{}, err
 	}
 
-	obj, err := identity.ParseObject(ns.String() + "/" + r.PathValue("collection"))
+	name, err := collection.ParseName(r.PathValue("collection"))
 	if err != nil {
-		return identity.Object{}, err
+		return identity.Object{}, fmt.Errorf("%w: %w", identity.ErrInvalidObject, err)
 	}
 
-	if !obj.IsCollection() {
-		return identity.Object{}, identity.ErrInvalidObject
-	}
-
-	return obj, nil
+	return identity.CollectionObject(ns, name.String()), nil
 }
 
 // resolveProfilePath returns the profile that the path names by its prf- ID:
@@ -674,7 +728,9 @@ func listGrants(
 // to the subject of the body on the object, and answers 201 with the grant.
 // A grant that gives an action the caller does not hold on the object
 // answers 403. An unknown subject, role or namespace answers 404, and a
-// grant that exists 409.
+// grant that exists 409. A grant that leaves a group protected while the
+// identity provider can manage its members needs trustIdentityProvider in the
+// body, and answers 400 without it.
 func createGrant(
 	w http.ResponseWriter, r *http.Request, svc *access.Service, c *call,
 ) (principalResult, error) {
@@ -705,11 +761,12 @@ func createGrant(
 		expiresAt = &expiry
 	}
 
-	g, err := svc.Grant(
+	g, err := svc.GrantWithTrust(
 		r.Context(),
 		c.e,
 		c.p,
 		access.GrantInput{ExpiresAt: expiresAt, Object: c.obj, Role: *req.Role, Subject: subject},
+		req.TrustIdentityProvider.value,
 	)
 	if err != nil {
 		return failed(strings.Join([]string{object, subject.String(), roleText(*req.Role)}, " ")), err
@@ -1061,8 +1118,9 @@ func callerPageCode(err error) string {
 	}
 }
 
-// classifyAccessCoded maps a bad caller page to 400 and a grant to a
-// housekeeping principal of a role out of its purpose to 422 with the purpose.
+// classifyAccessCoded maps a bad caller page to 400, a grant to a housekeeping
+// principal of a role out of its purpose to 422 with the purpose, and a grant
+// that needs a decision on the trust of its group to 400.
 func classifyAccessCoded(err error) (failure, bool) {
 	if code := callerPageCode(err); code != "" {
 		return failCoded(http.StatusBadRequest, err.Error(), code), true
@@ -1071,6 +1129,10 @@ func classifyAccessCoded(err error) (failure, bool) {
 	if out, ok := errors.AsType[*access.OutOfPurposeError](err); ok {
 		return failCoded(http.StatusUnprocessableEntity, out.Error(), errcode.AccessGrantOutOfPurpose,
 			errcode.Identifier("purpose", out.Purpose)), true
+	}
+
+	if errors.Is(err, access.ErrNoTrustDecision) {
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.AccessTrustDecisionRequired), true
 	}
 
 	return fail(0, ""), false

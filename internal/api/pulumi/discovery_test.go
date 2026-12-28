@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -421,6 +424,76 @@ func TestBlockedNamespaceKeepsOthers(t *testing.T) {
 
 	if !discoveryContains(orgs, "beta") {
 		t.Fatalf("organizations = %+v, want beta", orgs)
+	}
+}
+
+// namedCollectionGrants denies namespace:read, as the grant authorizer does for a
+// holder of only a collection grant, and names one grant in each namespace.
+type namedCollectionGrants struct {
+	discoveryCollectionAuthorizer
+
+	err error
+}
+
+func (g namedCollectionGrants) DiscoveryGrantID(
+	_ context.Context, _ identity.Principal, ns namespace.Name,
+) (string, error) {
+	return "grt-" + ns.String(), g.err
+}
+
+// acmeList is an IP allowlist of acme that holds no client address of a test.
+type acmeList struct{ list ipallow.List }
+
+func (l acmeList) NamespaceList(_ context.Context, ns namespace.Name) (ipallow.List, error) {
+	if ns == "acme" {
+		return l.list, nil
+	}
+
+	return ipallow.List{}, nil
+}
+
+func (l acmeList) NamespacesWithList(context.Context) ([]ipallow.NamedList, error) {
+	return nil, errDiscoveryStore
+}
+
+// TestBlockedNamespaceOfACollectionGrantKeepsOthers reads both start-up routes of
+// the Pulumi CLI through the real gate of the IP allowlists. The person holds
+// only collection grants. The namespace whose list refuses the address is not in
+// the answer, and it does not stop the answer for the other one.
+func TestBlockedNamespaceOfACollectionGrantKeepsOthers(t *testing.T) {
+	t.Parallel()
+
+	list, err := ipallow.ParseList([]string{"10.0.0.0/8"})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+
+	gate, err := ipallow.NewGate(
+		namedCollectionGrants{discoveryCollectionAuthorizer: discoveryCollectionAuthorizer{}, err: nil},
+		acmeList{list}, func(context.Context) (bool, error) { return true, nil }, nil,
+	)
+	if err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+
+	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
+	seedNamespaces(t, nsStore, "acme", "beta")
+
+	handler := newUserHandler(t, nsStore, &memStackStore{stacks: map[stack.Ref]stack.Stack{}}, gate)
+
+	for _, path := range []string{"/api/user", "/api/user/organizations/default"} {
+		req := httptest.NewRequestWithContext(
+			clientip.WithAddr(t.Context(), netip.MustParseAddr("192.0.2.1")), http.MethodGet, path, http.NoBody,
+		)
+		req.Header.Set("Authorization", "token test-token")
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if body := rec.Body.String(); rec.Code != http.StatusOK || strings.Contains(body, "acme") ||
+			!strings.Contains(body, "beta") {
+			t.Errorf("GET %s = %d %s, want 200 with beta and without acme", path, rec.Code, body)
+		}
 	}
 }
 

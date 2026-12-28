@@ -280,8 +280,8 @@ func testClaimUnitGone(t *testing.T, h Harness) {
 	checkHoldEntry(t, h, f, &got)
 }
 
-// testHoldHostile sends holds that no claimer sends straight to the store.
-func testHoldHostile(t *testing.T, h Harness) {
+// testClaimHoldHostile sends holds that no claimer sends straight to the store.
+func testClaimHoldHostile(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
@@ -312,7 +312,7 @@ func testHoldHostile(t *testing.T, h Harness) {
 
 		if tc.kind != "" {
 			c.End = &job.OperationEnd{
-				Claim: a.Claim.Claim, Kind: tc.kind, Refusal: false,
+				Claim: a.Claim.Claim, Kind: tc.kind, Refusal: "", Delay: 0, Avoid: nil,
 				Failure: durable.Failure{Message: "", Final: false, RetryAfter: 0},
 			}
 		}

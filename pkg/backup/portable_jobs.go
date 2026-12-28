@@ -1,11 +1,14 @@
 package backup
 
+// portTableJobs is the name of the table of jobs.
+const portTableJobs = "jobs"
+
 // portableJobTables is the portable description of the tables of jobs and
 // change freezes, in the order of Tables.
 func portableJobTables() []PortableTable {
 	return []PortableTable{
 		{
-			Table:   "jobs",
+			Table:   portTableJobs,
 			OrderBy: []string{portColSeq},
 			Columns: []Column{
 				{Name: "id", Kind: KindText},
@@ -18,7 +21,7 @@ func portableJobTables() []PortableTable {
 				{Name: "current_changes", Kind: KindBool},
 				{Name: "current_operation", Kind: KindText},
 				{Name: "idempotency_key", Kind: KindText},
-				{Name: "version", Kind: KindInteger},
+				{Name: portColVersion, Kind: KindInteger},
 				{Name: portColBody, Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColUpdatedAtMs, Kind: KindTime},

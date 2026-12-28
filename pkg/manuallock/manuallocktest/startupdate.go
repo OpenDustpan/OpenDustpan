@@ -10,8 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/manuallock"
-	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -44,13 +43,40 @@ func (f startFixture) create(t *testing.T, kind stack.UpdateKind, dryRun bool) s
 	t.Helper()
 
 	u := stack.Update{
-		TokenID: "", JournalVersion: 0, CreatedAt: now(), StartedAt: time.Time{}, EndedAt: time.Time{},
-		Lease: stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}}, ID: stack.UpdateID(ident.NewID("")),
-		Kind: kind, Status: stack.StatusNotStarted, Ref: f.ref, DryRun: dryRun, Version: 0, Revision: 1,
-		CreatedBy: "", JobID: "", GitHead: "", CLIVersion: "", RestoredFrom: 0, CheckpointBytes: 0,
+		TokenID:         "",
+		JournalVersion:  0,
+		CreatedAt:       now(),
+		StartedAt:       time.Time{},
+		EndedAt:         time.Time{},
+		ReadAt:          time.Time{},
+		Lease:           stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
+		ID:              stack.UpdateID(ident.NewID("")),
+		Kind:            kind,
+		Status:          stack.StatusNotStarted,
+		Ref:             f.ref,
+		DryRun:          dryRun,
+		Version:         0,
+		Revision:        1,
+		CreatedBy:       "",
+		JobID:           "",
+		JobClaim:        stack.JobClaim{Operation: "", Token: 0, Fence: 0},
+		GitHead:         "",
+		CLIVersion:      "",
+		RestoredFrom:    0,
+		CheckpointBytes: 0,
 	}
 
-	key := stack.UpdateKey{NewKey: noItemKey}
+	st, err := f.s.GetStack(t.Context(), f.ref)
+	if err != nil {
+		t.Fatalf("GetStack: %v", err)
+	}
+
+	item, err := stack.UpdateItem(f.ref.Namespace, st.ID, u.ID)
+	if err != nil {
+		t.Fatalf("item of update %s: %v", u.ID, err)
+	}
+
+	key := secrettest.PreparedKey(t, item)
 	if err := f.s.CreateUpdate(t.Context(), u, key, f.ns.Fence()); err != nil {
 		t.Fatalf("CreateUpdate: %v", err)
 	}
@@ -201,12 +227,4 @@ func testStartNotStopped(t *testing.T, s Store) {
 	}
 
 	f.end(t, running)
-}
-
-// noItemKey is the item key function of an update whose key no case reads. It
-// writes no record.
-func noItemKey(_ context.Context, _ secret.ItemKeyTx, _ secret.ItemRef, _ namespace.Fence) (secret.ItemKey, error) {
-	var none secret.ItemKey
-
-	return none, nil
 }

@@ -26,6 +26,10 @@ func TestRequestErrorCodes(t *testing.T) {
 	checkErrorCodes(t, []errorCodeCase{
 		{"unauthenticated", identity.ErrUnauthenticated, http.StatusUnauthorized, none(errcode.AuthUnauthenticated)},
 		{
+			"session ended by time", sessionauth.ErrEndedByTime, http.StatusUnauthorized,
+			none(errcode.SessionEndedByTime),
+		},
+		{
 			"override refused", workspace.NewOverrideRefusedError(workspace.OverrideForced, "write refused"),
 			http.StatusForbidden, none(errcode.WorkspaceOverrideRefused),
 		},

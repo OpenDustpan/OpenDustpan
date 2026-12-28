@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // WorkspaceStateAtStore is the workspace ports plus the port under test.
@@ -211,7 +212,7 @@ func testWorkspaceStateAtDeleted(t *testing.T, s WorkspaceStateAtStore) {
 
 	unlockTestWorkspace(t, s, w.ns, ws.Ref)
 
-	err := s.DeleteWorkspace(t.Context(), ws.Ref, w.ns.Fence(),
+	err := workspacetest.ForceDelete(t.Context(), s, ws.Ref, w.ns.Fence(),
 		inventory.Deletion{Entry: deleteEntry(w.ns.Name), PurgeAfter: purgeAt()})
 	if err != nil {
 		t.Fatalf("delete workspace: %v", err)
