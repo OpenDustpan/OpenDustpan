@@ -132,7 +132,7 @@ func newLockoutEnvWith(
 			HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
 			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 			AutoCreate: true, Enabled: true,
-		})
+		}, allowReach)
 		if err != nil {
 			t.Fatalf("create %s: %v", id, err)
 		}
@@ -386,7 +386,7 @@ func TestSettingsPatchPasswordSignInOffCountsEnabledProvidersOnly(t *testing.T) 
 					AutoCreate:           nil,
 					Enabled:              &disabled,
 					Version:              1,
-				})
+				}, allowReach)
 				if err != nil {
 					t.Fatalf("disable beta: %v", err)
 				}

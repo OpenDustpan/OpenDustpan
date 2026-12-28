@@ -109,7 +109,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 		}, CASServerURL: "", CASSubjectAttribute: "",
 		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
 		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
-	})
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 func (f storedFixture) update(t *testing.T, c session.ProviderChange) {
 	t.Helper()
 
-	if _, err := f.admin.Update(t.Context(), adminEntry(), "beta", c); err != nil {
+	if _, err := f.admin.Update(t.Context(), adminEntry(), "beta", c, allowReach); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 }
@@ -196,7 +196,7 @@ func TestStoredProvidersPlainOAuth(t *testing.T) {
 		}, CASServerURL: "", CASSubjectAttribute: "",
 		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
 		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
-	})
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	}
 
-	if _, err := f.admin.Create(ctx, adminEntry(), in); err != nil {
+	if _, err := f.admin.Create(ctx, adminEntry(), in, allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -244,7 +244,7 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 	}
 
 	in.AutoCreate, in.ClientSecret = false, "another-secret"
-	if _, createErr := f.admin.Create(ctx, adminEntry(), in); createErr != nil {
+	if _, createErr := f.admin.Create(ctx, adminEntry(), in, allowReach); createErr != nil {
 		t.Fatalf("create again: %v", createErr)
 	}
 
@@ -342,7 +342,7 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 		}, CASServerURL: "", CASSubjectAttribute: "",
 		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
 		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
-	})
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -395,7 +395,7 @@ func TestStoredProviderWithDamagedScopesIsOff(t *testing.T) {
 	in.ID, in.Mode, in.Issuer, in.DisplayName = "beta", session.ModeOIDC, "https://beta.example", "Beta"
 	in.ClientID, in.ClientSecret, in.Enabled = "dustpan", "secret", true
 
-	if _, err := f.admin.Create(t.Context(), adminEntry(), in); err != nil {
+	if _, err := f.admin.Create(t.Context(), adminEntry(), in, allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 

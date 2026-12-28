@@ -1085,6 +1085,9 @@ func (s *Store) ApplyRestoreArea(
 	plan := swapPlan{
 		restore: a.Restore,
 		staged:  path, keepAccess: d.KeepAccessTables, keepSettings: d.KeepSettingKeys,
+		prepare: func(ctx context.Context, work string) error {
+			return s.prepareWorkCopy(ctx, f, a, path, work)
+		},
 		before: func(ctx context.Context) error {
 			// The fence comes first, before the first change, so a cancel
 			// before the swap and the swap have one winner.
@@ -1120,18 +1123,14 @@ func (s *Store) ApplyRestoreArea(
 		},
 	}
 
-	// The first pass and the swap run one after the other, so that a holder
-	// that lost its claim cannot write the staged file while another holder
-	// swaps it.
+	// The work copy, the first pass and the swap run one after the other, so
+	// that a holder that lost its claim cannot write the work copy while
+	// another holder swaps it.
 	s.areaSwapMu.Lock()
 	defer s.areaSwapMu.Unlock()
 
-	if passErr := s.prepareSwap(ctx, f, a, path); passErr != nil {
-		return backup.KeepAccessResult{}, passErr
-	}
-
-	if s.swapBeforeLockHook != nil {
-		s.swapBeforeLockHook(ctx)
+	if startErr := s.prepareSwap(ctx, f, a, path); startErr != nil {
+		return backup.KeepAccessResult{}, startErr
 	}
 
 	kept, err := s.swapStaged(ctx, plan)
@@ -1142,43 +1141,74 @@ func (s *Store) ApplyRestoreArea(
 	return kept, nil
 }
 
-// prepareSwap does the work before the store write lock: it checks the files
-// of the live database, before the restore writes to the staged file at path,
-// and then makes the first pass of the copy of the control tables.
+// prepareSwap makes the checks before the restore copies the staged file at
+// path of the area a: it checks the files of the live database, and then f and
+// the state of the swap.
+//
+// Each try of the swap makes these checks again.
+//
+// Defense in depth: the first pass and the swap check the fence and the state
+// again. This check stays so that a stale holder does not copy the staged file,
+// and it does not rely on the later checks. The private VFS checks the live
+// database file and its -wal file again when the first pass and the swap attach
+// the live database, because the copy of the staged file is between the two.
 func (s *Store) prepareSwap(ctx context.Context, f durable.StepFence, a backup.StagingArea, path string) error {
 	if err := s.checkLiveFiles(ctx); err != nil {
 		return err
 	}
 
-	return s.copyDurableFirstPass(ctx, f, a, path)
+	return s.checkSwapStart(ctx, f, a, path)
 }
 
-// copyDurableFirstPass copies the durable operations and steps of the live
-// database into the staged file at path of the area a, before the store write
-// lock: the first pass of the copy of the control tables. A renewal of the
-// claim of the restore does not wait for it. The swap copies the changes of
-// the rows after this pass under the lock. It checks f and the state of the
-// swap first, so a holder that lost its claim writes nothing.
-//
-// Defense in depth: the swap checks f again under the store write lock, and
-// its second pass makes the rows equal to the live rows whatever rows this
-// pass left. This check stays so that a stale holder does not write the
-// staged file, and it does not rely on the check of the swap.
-func (s *Store) copyDurableFirstPass(
-	ctx context.Context, f durable.StepFence, a backup.StagingArea, path string,
+// prepareWorkCopy runs the first pass into the work copy at work of the area a,
+// staged at path, before the store write lock.
+func (s *Store) prepareWorkCopy(
+	ctx context.Context, f durable.StepFence, a backup.StagingArea, path, work string,
 ) error {
-	err := s.runTx(ctx, func(q *db.Queries) error {
+	if err := s.copyDurableFirstPass(ctx, f, a, path, work); err != nil {
+		return err
+	}
+
+	if s.swapBeforeLockHook != nil {
+		s.swapBeforeLockHook(ctx)
+	}
+
+	return nil
+}
+
+// checkSwapStart checks f and the state of the swap of the area a, staged at
+// path, on the live database.
+func (s *Store) checkSwapStart(ctx context.Context, f durable.StepFence, a backup.StagingArea, path string) error {
+	return s.runTx(ctx, func(q *db.Queries) error {
 		if _, _, fenceErr := fencedRestore(ctx, q, f, a.Restore); fenceErr != nil {
 			return fenceErr
 		}
 
 		return checkSwapState(ctx, q, a, path)
 	}, nil)
-	if err != nil {
+}
+
+// copyDurableFirstPass copies the durable operations and steps of the live
+// database into the work copy at work of the area a, staged at path, before
+// the store write lock: the first pass of the copy of the control tables. A
+// renewal of the claim of the restore does not wait for it. The swap copies the
+// changes of the rows after this pass under the lock. It checks f and the state
+// of the swap first, so a holder that lost its claim during the copy of the
+// staged file writes nothing.
+//
+// Defense in depth: the swap checks f again under the store write lock, and
+// its second pass makes the rows equal to the live rows whatever rows this
+// pass left. This check stays so that a stale holder does not write the
+// work copy, and it does not rely on the check of the swap or on the check
+// before the copy.
+func (s *Store) copyDurableFirstPass(
+	ctx context.Context, f durable.StepFence, a backup.StagingArea, path, work string,
+) error {
+	if err := s.checkSwapStart(ctx, f, a, path); err != nil {
 		return err
 	}
 
-	conn, err := openStagedFirstPass(path, s.widePolicy())
+	conn, err := openStagedFirstPass(work, s.widePolicy())
 	if err != nil {
 		return err
 	}

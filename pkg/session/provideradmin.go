@@ -15,6 +15,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -254,8 +255,12 @@ func (a *ProviderAdmin) ClientSecret(ctx context.Context, p ProviderConfig) (str
 // Create stores the provider of in. It returns ErrProviderStatic for an ID
 // of the configuration, ErrIssuerChanged for an ID that another issuer
 // used, ErrProviderExists, and ErrInvalidProvider. e is the entry of the
-// caller; Create completes it and keeps its changes.
-func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderInput) (ProviderConfig, error) {
+// caller; Create completes it and keeps its changes. The store runs reach in the
+// transaction of the create and returns its error. It refuses a nil reach.
+func (a *ProviderAdmin) Create(
+	ctx context.Context, e audit.Entry, in ProviderInput,
+	reach func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
+) (ProviderConfig, error) {
 	if a.Static(in.ID) {
 		return ProviderConfig{}, staticError(in.ID)
 	}
@@ -266,6 +271,32 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 	}
 
 	at := a.now().UTC()
+	p := initialProviderConfig(&in, mode, at)
+	if err := a.validate(p); err != nil {
+		return ProviderConfig{}, err
+	}
+
+	if mode.hasClient() {
+		sealed, err := a.secrets.Seal(ctx, SecretScope(p.ID), []byte(in.ClientSecret))
+		if err != nil {
+			return ProviderConfig{}, fmt.Errorf("seal the client secret of sign-in provider %s: %w", p.ID, err)
+		}
+
+		p.SealedSecret = sealed
+	}
+
+	changes := createdChanges(p)
+	if err := a.store.CreateProviderConfig(ctx, p, providerEntry(e, at, p.ID, changes), reach); err != nil {
+		return ProviderConfig{}, writeError("create", err)
+	}
+
+	a.alert(ctx, p.ID, alertCreate, changes)
+
+	return p, nil
+}
+
+// initialProviderConfig applies the defaults before validation and sealing.
+func initialProviderConfig(in *ProviderInput, mode ProviderMode, at time.Time) ProviderConfig {
 	p := ProviderConfig{
 		CreatedAt:            at,
 		UpdatedAt:            at,
@@ -307,27 +338,7 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 		p.SealedSecret = []byte{0}
 	}
 
-	if err := a.validate(p); err != nil {
-		return ProviderConfig{}, err
-	}
-
-	if mode.hasClient() {
-		sealed, err := a.secrets.Seal(ctx, SecretScope(p.ID), []byte(in.ClientSecret))
-		if err != nil {
-			return ProviderConfig{}, fmt.Errorf("seal the client secret of sign-in provider %s: %w", p.ID, err)
-		}
-
-		p.SealedSecret = sealed
-	}
-
-	changes := createdChanges(p)
-	if err := a.store.CreateProviderConfig(ctx, p, providerEntry(e, at, p.ID, changes)); err != nil {
-		return ProviderConfig{}, writeError("create", err)
-	}
-
-	a.alert(ctx, p.ID, alertCreate, changes)
-
-	return p, nil
+	return p
 }
 
 // checkClientSecret refuses an empty client secret for a mode with a client,
@@ -346,12 +357,14 @@ func checkClientSecret(mode ProviderMode, clientSecret string) error {
 // Update applies c to the provider id. It returns ErrProviderStatic,
 // ErrProviderNotFound, ErrProviderChanged when the provider has another
 // version than c.Version, ErrIssuerChanged for an issuer that the ID did
-// not have, and ErrInvalidProvider.
+// not have, and ErrInvalidProvider. The store runs reach for a change that needs it
+// (see ProviderConfig.NeedsReach) and returns its error.
 func (a *ProviderAdmin) Update(
 	ctx context.Context,
 	e audit.Entry,
 	id string,
 	c ProviderChange,
+	reach func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
 ) (ProviderConfig, error) {
 	if a.Static(id) {
 		return ProviderConfig{}, staticError(id)
@@ -386,7 +399,7 @@ func (a *ProviderAdmin) Update(
 		return old, nil
 	}
 
-	return a.write(ctx, e, &writeInput{old: old, p: p, c: c, at: at, disable: disable})
+	return a.write(ctx, e, &writeInput{old: old, p: p, c: c, at: at, disable: disable, reach: reach})
 }
 
 // disablesOnly reports whether the change from old to p, made by c, sets the
@@ -501,8 +514,9 @@ func (a *ProviderAdmin) checkMerged(old, p ProviderConfig, c ProviderChange) (bo
 
 // writeInput is a change that passed its checks: p is old with c applied, at
 // is the time of the change, and disable is true when c only disables the
-// provider.
+// provider. reach is the check of the caller for the store.
 type writeInput struct {
+	reach   func(ctx context.Context, r principal.GroupReads, principals, groups []string) error
 	at      time.Time
 	old, p  ProviderConfig
 	c       ProviderChange
@@ -532,7 +546,7 @@ func (a *ProviderAdmin) write(ctx context.Context, e audit.Entry, in *writeInput
 	if disable {
 		storeErr = a.store.DisableProviderConfig(ctx, p, entry, a.guard)
 	} else {
-		storeErr = a.store.UpdateProviderConfig(ctx, p, entry, a.guard)
+		storeErr = a.store.UpdateProviderConfig(ctx, p, entry, a.guard, in.reach)
 	}
 
 	if storeErr != nil {

@@ -2843,6 +2843,7 @@ func (*pkg/access.Service).ListGrants(ctx context.Context, obj pkg/identity.Obje
 func (*pkg/access.Service).ListRoles(ctx context.Context) ([]pkg/access.Role, error)
 func (*pkg/access.Service).Now() time.Time
 func (*pkg/access.Service).Objects(ctx context.Context, lister pkg/identity.Authorizer, p pkg/identity.Principal, req pkg/access.ObjectsRequest) (pkg/access.ObjectsPage, error)
+func (*pkg/access.Service).ProviderRebindCheck(ctx context.Context, caller pkg/identity.Principal) func(ctx context.Context, r pkg/principal.GroupReads, principals []string, groups []string) error
 func (*pkg/access.Service).Review(ctx context.Context, obj pkg/identity.Object, req pkg/access.ReviewRequest) (pkg/access.ReviewPage, error)
 func (*pkg/access.Service).Revoke(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, obj pkg/identity.Object, id string) (pkg/access.Grant, error)
 func (*pkg/access.Service).RevokeByID(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) (pkg/access.Grant, error)
@@ -3646,12 +3647,12 @@ func (*pkg/session.Policies).Now() time.Time
 func (*pkg/session.Policies).Policy(ctx context.Context) (pkg/session.Policy, error)
 func (*pkg/session.Policies).SetPolicy(ctx context.Context, e pkg/audit.Entry, c pkg/session.PolicyChange) (pkg/session.Policy, error)
 func (*pkg/session.ProviderAdmin).ClientSecret(ctx context.Context, p pkg/session.ProviderConfig) (string, error)
-func (*pkg/session.ProviderAdmin).Create(ctx context.Context, e pkg/audit.Entry, in pkg/session.ProviderInput) (pkg/session.ProviderConfig, error)
+func (*pkg/session.ProviderAdmin).Create(ctx context.Context, e pkg/audit.Entry, in pkg/session.ProviderInput, reach func(ctx context.Context, r pkg/principal.GroupReads, principals []string, groups []string) error) (pkg/session.ProviderConfig, error)
 func (*pkg/session.ProviderAdmin).Delete(ctx context.Context, e pkg/audit.Entry, id string) error
 func (*pkg/session.ProviderAdmin).Get(ctx context.Context, id string) (pkg/session.ProviderConfig, error)
 func (*pkg/session.ProviderAdmin).List(ctx context.Context) ([]pkg/session.ProviderConfig, error)
 func (*pkg/session.ProviderAdmin).Static(id string) bool
-func (*pkg/session.ProviderAdmin).Update(ctx context.Context, e pkg/audit.Entry, id string, c pkg/session.ProviderChange) (pkg/session.ProviderConfig, error)
+func (*pkg/session.ProviderAdmin).Update(ctx context.Context, e pkg/audit.Entry, id string, c pkg/session.ProviderChange, reach func(ctx context.Context, r pkg/principal.GroupReads, principals []string, groups []string) error) (pkg/session.ProviderConfig, error)
 func (*pkg/session.Sessions).Authenticate(ctx context.Context, secret pkg/session.Secret, e pkg/audit.Entry) (pkg/session.Match, error)
 func (*pkg/session.Sessions).AuthenticateSignOut(ctx context.Context, secret pkg/session.Secret, e pkg/audit.Entry) (pkg/session.Match, error)
 func (*pkg/session.Sessions).BeginRequest(ctx context.Context, in pkg/session.Begin) error
@@ -4636,6 +4637,7 @@ func (pkg/session.Password).String() string
 func (pkg/session.ProviderConfig).Binding() pkg/session.Provider
 func (pkg/session.ProviderConfig).CanSignIn() bool
 func (pkg/session.ProviderConfig).ForgeableHeaders() []string
+func (pkg/session.ProviderConfig).NeedsReach(old pkg/session.ProviderConfig) bool
 func (pkg/session.ProviderConfig).Validate() error
 func (pkg/session.ProviderMode).MethodKind() (pkg/session.MethodKind, bool)
 func (pkg/session.Request).Validate() error
@@ -6263,6 +6265,7 @@ func pkg/store/storetest.BenchUnitLookup(b *testing.B, s pkg/store/storetest.Sto
 func pkg/store/storetest.CheckAgreementGuide(t *testing.T, guide string, schema string)
 func pkg/store/storetest.CheckAgreementRepair(t *testing.T, s pkg/store/storetest.AgreementStore, schema string, exec func(statement string))
 func pkg/store/storetest.CheckAgreementRestore(t *testing.T, s pkg/store/storetest.AgreementStore, stage func(), apply func())
+func pkg/store/storetest.CheckSwapRetryAfterFaults(t *testing.T, s pkg/store/storetest.SwapFaultStore, ports pkg/store/storetest.RunnerPorts, faults []pkg/store/storetest.SwapFault, keepAccess bool)
 func pkg/store/storetest.CheckSwapRetryAfterKeep(t *testing.T, s pkg/store/storetest.StagedAreaStore, settings pkg/setting.Store, install func(hook func(context.Context) error), tc pkg/store/storetest.SwapRetryCase)
 func pkg/store/storetest.DevAgentPrincipalRow(id string) map[string]any
 func pkg/store/storetest.DevAgentRecordRow(principalID string, creatorID string) map[string]any
@@ -8468,7 +8471,7 @@ type pkg/session.ProviderAdmin struct{}
 type pkg/session.ProviderAdminConfig struct{Store pkg/session.ProviderConfigStore; Secrets pkg/session.SecretSealer; Now func() time.Time; Guard pkg/setting.Guard; Logger *log/slog.Logger; Static []string; PublicURL string; CASAllowed []net/netip.Prefix; Egress pkg/egress.Rules}
 type pkg/session.ProviderChange struct{Mode *pkg/session.ProviderMode; Issuer *string; DisplayName *string; ClientID *string; ClientSecret *string; Scopes *[]string; OAuth pkg/session.OAuthChange; CASServerURL *string; CASSubjectAttribute *string; HeaderPreset *string; HeaderName *string; HeaderIssuer *string; HeaderAudience *string; HeaderKeyURL *string; HeaderSignerARN *string; HeaderClientID *string; HeaderTrustedProxies *[]net/netip.Prefix; AutoCreate *bool; Enabled *bool; Version int64}
 type pkg/session.ProviderConfig struct{CreatedAt time.Time; UpdatedAt time.Time; ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; SealedSecret []byte; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; HeaderPreset string; HeaderName string; HeaderIssuer string; HeaderAudience string; HeaderKeyURL string; HeaderSignerARN string; HeaderClientID string; HeaderTrustedProxies []net/netip.Prefix; Unreadable []string; Version int64; AutoCreate bool; Enabled bool}
-type pkg/session.ProviderConfigStore interface{CreateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry) error; DeleteProviderConfig(ctx context.Context, id string, e pkg/audit.Entry, guard pkg/setting.Guard) error; DisableProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) error; GetProviderConfig(ctx context.Context, id string) (pkg/session.ProviderConfig, error); ListProviderConfigs(ctx context.Context) ([]pkg/session.ProviderConfig, error); UpdateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) error}
+type pkg/session.ProviderConfigStore interface{CreateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, reach func(ctx context.Context, r pkg/principal.GroupReads, principals []string, groups []string) error) error; DeleteProviderConfig(ctx context.Context, id string, e pkg/audit.Entry, guard pkg/setting.Guard) error; DisableProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) error; GetProviderConfig(ctx context.Context, id string) (pkg/session.ProviderConfig, error); ListProviderConfigs(ctx context.Context) ([]pkg/session.ProviderConfig, error); UpdateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard, reach func(ctx context.Context, r pkg/principal.GroupReads, principals []string, groups []string) error) error}
 type pkg/session.ProviderInput struct{ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; ClientSecret string; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; HeaderPreset string; HeaderName string; HeaderIssuer string; HeaderAudience string; HeaderKeyURL string; HeaderSignerARN string; HeaderClientID string; HeaderTrustedProxies []net/netip.Prefix; AutoCreate bool; Enabled bool}
 type pkg/session.ProviderMode string
 type pkg/session.ProviderSessionStore interface{CreateProviderSession(ctx context.Context, s pkg/session.Session, d pkg/session.Digest, e pkg/audit.Entry) error}
@@ -8789,6 +8792,8 @@ type pkg/store/storetest.StoredBlobBackupInput struct{Key pkg/secret.Wrapper; Ta
 type pkg/store/storetest.StoredBlobBackupRig struct{Recorder pkg/job/jobtest.RecorderHarness; Registry pkg/registry.Store; Redactions pkg/job.RedactionStore; Keys interface{pkg/namespace.Store; pkg/secret.KeyStore}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Eraser pkg/store/storetest.StoredDigestEraser}
 type pkg/store/storetest.StoredDigestEraser interface{EraseLogChunkDigests(ctx context.Context) error; EraseRegistryReleaseFiles(ctx context.Context) error; SetPlainLogChunkDigests(ctx context.Context) error}
 type pkg/store/storetest.SupersededMarkAger interface{AgeSupersededMarks(ctx context.Context, stackID pkg/stack.ID, at time.Time) error}
+type pkg/store/storetest.SwapFault struct{Name string; Install func(hook func(context.Context) error)}
+type pkg/store/storetest.SwapFaultStore interface{pkg/store/storetest.RestoreStore; pkg/store/storetest.StagedAreaStore; pkg/store/storetest.ClaimTouchStore}
 type pkg/store/storetest.SwapRetryCase struct{Name string; First pkg/backup.SwapDecision; Second pkg/backup.SwapDecision; Want string}
 type pkg/store/storetest.SweepPrincipalFactory func(t *testing.T) pkg/store/storetest.SweepPrincipalStore
 type pkg/store/storetest.SweepPrincipalStore interface{DurableOperationsPort() pkg/durable.Store; pkg/audit.ServerStore; pkg/audit.EntryReader; internal/authgate.NameLockCounter}
@@ -9032,6 +9037,8 @@ var pkg/access.ErrNoReview error
 var pkg/access.ErrNoTrustDecision error
 var pkg/access.ErrNotFound error
 var pkg/access.ErrProtectionUnreadable error
+var pkg/access.ErrProviderReach error
+var pkg/access.ErrProviderReachUnknown error
 var pkg/access.ErrRecordingUnsupported error
 var pkg/access.ErrReviewSource error
 var pkg/access.ErrStoredSource error

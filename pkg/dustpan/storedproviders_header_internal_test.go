@@ -67,7 +67,7 @@ func TestStoredProvidersHeader(t *testing.T) {
 	f := newStoredFixture(t)
 	proxy := proxytest.New(t, headerNow)
 
-	if _, err := f.admin.Create(t.Context(), adminEntry(), headerInput(proxy.KeyURL())); err != nil {
+	if _, err := f.admin.Create(t.Context(), adminEntry(), headerInput(proxy.KeyURL()), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -89,7 +89,7 @@ func TestStoredProvidersHeader(t *testing.T) {
 	list := []netip.Prefix{netip.MustParsePrefix("10.0.0.6/32")}
 	c.Version, c.HeaderTrustedProxies = 1, &list
 
-	if _, err := f.admin.Update(t.Context(), adminEntry(), "iap", c); err != nil {
+	if _, err := f.admin.Update(t.Context(), adminEntry(), "iap", c, allowReach); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
@@ -108,7 +108,7 @@ func TestStoredProvidersHeaderEgress(t *testing.T) {
 	f := newStoredFixture(t)
 	proxy := proxytest.New(t, headerNow)
 
-	if _, err := f.admin.Create(t.Context(), adminEntry(), headerInput(proxy.KeyURL())); err != nil {
+	if _, err := f.admin.Create(t.Context(), adminEntry(), headerInput(proxy.KeyURL()), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 

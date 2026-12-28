@@ -71,7 +71,7 @@ func mutateKeepProviders(t *testing.T, ports keepProviderPorts) {
 
 	entry := ServerChange(now(), "sign-in-provider:corp")
 
-	updateErr := ports.configs.UpdateProviderConfig(ctx, corp, entry, nil)
+	updateErr := ports.configs.UpdateProviderConfig(ctx, corp, entry, nil, allowReach)
 	if updateErr != nil {
 		t.Fatalf("update provider corp: %v", updateErr)
 	}
@@ -104,7 +104,12 @@ func mutateKeepProviders(t *testing.T, ports keepProviderPorts) {
 		AutoCreate: false,
 		Enabled:    false,
 	}
-	createErr := ports.configs.CreateProviderConfig(ctx, gamma, ServerChange(now(), "sign-in-provider:gamma"))
+	createErr := ports.configs.CreateProviderConfig(
+		ctx,
+		gamma,
+		ServerChange(now(), "sign-in-provider:gamma"),
+		allowReach,
+	)
 	if createErr != nil {
 		t.Fatalf("create provider gamma: %v", createErr)
 	}

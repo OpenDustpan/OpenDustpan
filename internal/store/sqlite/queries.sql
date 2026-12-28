@@ -3886,6 +3886,27 @@ ON CONFLICT (provider_id) DO NOTHING;
 -- name: GetOIDCProviderIssuer :one
 SELECT issuer FROM oidc_providers WHERE provider_id = ?;
 
+-- name: ListProviderReachPrincipals :many
+-- The principals with the prefix "<provider ID>:" that hold a grant of their
+-- own. A disabled principal counts, because a person can enable it again.
+SELECT p.id FROM principals p
+WHERE substr(p.subject, 1, length(sqlc.arg('prefix'))) = sqlc.arg('prefix') AND p.deleted_at_ms IS NULL
+  AND EXISTS (SELECT 1 FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = p.id AND g.revoked_at_ms IS NULL)
+ORDER BY p.id;
+
+-- name: ListProviderReachGroups :many
+-- The groups that give a principal of the provider its reach: each group with
+-- a membership of such a principal, also a suspended one, and each group that
+-- a mapping of the provider fills.
+SELECT pg.id FROM principal_groups pg
+WHERE pg.deleted_at_ms IS NULL
+  AND (EXISTS (SELECT 1 FROM group_mappings gm WHERE gm.group_id = pg.id AND gm.source_id = sqlc.arg('provider_id'))
+    OR EXISTS (SELECT 1 FROM group_members m JOIN principals p ON p.id = m.principal_id
+      WHERE m.group_id = pg.id AND m.removed_at_ms IS NULL AND p.deleted_at_ms IS NULL
+        AND substr(p.subject, 1, length(sqlc.arg('prefix'))) = sqlc.arg('prefix')))
+ORDER BY pg.id;
+
 -- name: CancelAgentPendingProbes :exec
 UPDATE agent_probes SET state = 'canceled'
 WHERE state = 'pending' AND document_hash <> '';
