@@ -172,6 +172,39 @@ type KeyHint struct {
 	ByClient bool
 }
 
+// New returns a Recorder. OnFailure runs when an append fails. Nil means no
+// counter. It returns ErrNoStore when store is nil.
+func New(
+	authz identity.Authorizer,
+	store audit.Store,
+	namespaces Namespaces,
+	logger *slog.Logger,
+	onFailure func(),
+) (*Recorder, error) {
+	// Defense in depth: every adapter and NewServer check for a nil store
+	// too; this check stays so that a new caller cannot build a recorder
+	// that drops refusals.
+	if store == nil {
+		return nil, ErrNoStore
+	}
+
+	return &Recorder{
+		authz:      authz,
+		store:      store,
+		namespaces: namespaces,
+		logger:     logger,
+		onFailure:  onFailure,
+		surface:    "",
+		pause:      new(backoff),
+		now:        time.Now,
+		scoped:     false,
+		holders:    nil,
+		limiter: denylimit.New(
+			denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, Now: nil, MaxKeysPerPrincipal: 0},
+		),
+	}, nil
+}
+
 // WithLimiter sets the limiter and returns r. The default is a limiter with
 // the default bounds of package denylimit. A nil limiter keeps the default.
 func (r *Recorder) WithLimiter(l *denylimit.Limiter) *Recorder {
@@ -214,39 +247,6 @@ func (r *Recorder) WithGrantScope(h GrantHolders) *Recorder {
 	c.scoped, c.holders = true, h
 
 	return &c
-}
-
-// New returns a Recorder. OnFailure runs when an append fails. Nil means no
-// counter. It returns ErrNoStore when store is nil.
-func New(
-	authz identity.Authorizer,
-	store audit.Store,
-	namespaces Namespaces,
-	logger *slog.Logger,
-	onFailure func(),
-) (*Recorder, error) {
-	// Defense in depth: every adapter and NewServer check for a nil store
-	// too; this check stays so that a new caller cannot build a recorder
-	// that drops refusals.
-	if store == nil {
-		return nil, ErrNoStore
-	}
-
-	return &Recorder{
-		authz:      authz,
-		store:      store,
-		namespaces: namespaces,
-		logger:     logger,
-		onFailure:  onFailure,
-		surface:    "",
-		pause:      new(backoff),
-		now:        time.Now,
-		scoped:     false,
-		holders:    nil,
-		limiter: denylimit.New(
-			denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, Now: nil, MaxKeysPerPrincipal: 0},
-		),
-	}, nil
 }
 
 // Authorize asks the Authorizer whether p may do action on obj, and returns

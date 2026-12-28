@@ -125,14 +125,15 @@ func testGoesOnAfterABrokenRead(t *testing.T, store blob.Store) {
 	u.svc.blobs = live
 	u.svc.target = &brokenReads{mapStore: u.target, key: "blobs/" + keys.last, failAt: 2, reads: 0}
 
-	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), manifest)
+	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), checkedManifest{Manifest: manifest})
 	if !errors.Is(err, errConnectionLost) || errors.Is(err, ErrCorrupt) {
 		t.Fatalf("first attempt = %v, want the lost connection", err)
 	}
 
 	mustHoldRegistryFiles(t, live, map[string]string{keys.kept: "existing", keys.first: "first", keys.last: ""})
 
-	if err := u.svc.restoreRegistryFiles(t.Context(), registryTry(2), keyInput(), manifest); err != nil {
+	checked := checkedManifest{Manifest: manifest}
+	if err := u.svc.restoreRegistryFiles(t.Context(), registryTry(2), keyInput(), checked); err != nil {
 		t.Fatalf("second attempt = %v", err)
 	}
 
@@ -174,7 +175,12 @@ func TestRegistryRestoreStopKeepsFiles(t *testing.T) {
 		}
 	}
 
-	err := u.svc.restoreRegistryFiles(ctx, registryTry(durable.DefaultMaxAttempts), keyInput(), manifest)
+	err := u.svc.restoreRegistryFiles(
+		ctx,
+		registryTry(durable.DefaultMaxAttempts),
+		keyInput(),
+		checkedManifest{Manifest: manifest},
+	)
 	if !errors.Is(err, errRegistryWrite) || string(u.blobs.objects[keys.first]) != "first" {
 		t.Fatalf("stopped attempt = %v with the files %v, want the complete file kept", err, u.blobs.objects)
 	}
@@ -201,7 +207,12 @@ func TestRegistryRestoreDoneStepKeepsFiles(t *testing.T) {
 		}
 	}
 
-	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(durable.DefaultMaxAttempts), keyInput(), manifest)
+	err := u.svc.restoreRegistryFiles(
+		t.Context(),
+		registryTry(durable.DefaultMaxAttempts),
+		keyInput(),
+		checkedManifest{Manifest: manifest},
+	)
 	if !errors.Is(err, durable.ErrStepDone) || string(u.blobs.objects[keys.first]) != "first" {
 		t.Fatalf("done step = %v with the files %v, want the complete file kept", err, u.blobs.objects)
 	}
@@ -235,7 +246,7 @@ func TestRegistryRestoreRemovesAnIncompleteFile(t *testing.T) {
 	u.svc.blobs = swallowBlobs{u.blobs}
 	u.svc.target = &brokenReads{mapStore: u.target, key: "blobs/" + keys.last, failAt: 2, reads: 0}
 
-	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), manifest)
+	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), checkedManifest{Manifest: manifest})
 	if !errors.Is(err, errConnectionLost) || u.blobs.puts[keys.last] != 1 {
 		t.Fatalf("restore = %v with the writes %v, want the lost connection after one write", err, u.blobs.puts)
 	}
@@ -281,7 +292,12 @@ func TestRegistryRestoreLogsTheFilesThatStay(t *testing.T) {
 				delete(u.target.objects, "blobs/"+keys.last)
 			}
 
-			err := u.svc.restoreRegistryFiles(t.Context(), registryTry(tc.attempt), keyInput(), manifest)
+			err := u.svc.restoreRegistryFiles(
+				t.Context(),
+				registryTry(tc.attempt),
+				keyInput(),
+				checkedManifest{Manifest: manifest},
+			)
 			if err == nil {
 				t.Fatal("restore = nil, want an error")
 			}
@@ -306,12 +322,12 @@ func TestRegistryRestoreNamesTheLiveFile(t *testing.T) {
 	u, manifest, keys := registryRollbackSetup(t)
 	u.blobs.objects[keys.last] = []byte("SECOND")
 
-	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), manifest)
+	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), checkedManifest{Manifest: manifest})
 	if err == nil {
 		t.Fatal("restore = nil, want the live file as the cause")
 	}
 
-	text := sanitizeRestoreError(err)
+	text := stableRestoreText(err)
 	if !strings.Contains(text, keys.last) || !strings.Contains(text, "Move the live file away") ||
 		strings.Contains(text, ErrCorrupt.Error()) {
 		t.Fatalf("stored text = %q, want the live file and the next step", text)

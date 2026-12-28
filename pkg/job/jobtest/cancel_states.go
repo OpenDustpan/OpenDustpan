@@ -143,7 +143,7 @@ func testDamagedCancelKeepsOperation(t *testing.T, h Harness) {
 		t.Fatalf("CancelDamaged = %v", err)
 	}
 
-	checkPage(t, listPage(t, h, stateFilter(f.fence.Namespace, job.StateCanceled)), nil, j.ID)
+	checkPage(t, listPage(t, h, stateFilter(f.fence.Namespace, job.StateFailed)), nil, j.ID)
 
 	after := planOperation(t, h, &j)
 	if before.State != durable.StatePending || after.State != before.State || after.CancelRequested {
@@ -162,7 +162,7 @@ func testDeliveredFinishCancel(t *testing.T, h RecorderHarness) {
 	f := setUp(t, h.Harness)
 
 	for _, d := range []job.Delivery{job.DeliveryDirectPush, job.DeliveryReviewRequest} {
-		for _, end := range []pushEnd{pushDone, pushFailed, pushGivenBack, pushRefused, pushLost} {
+		for _, end := range []pushEnd{pushDone, pushFailed, pushGivenBack, pushPostponed, pushRefused, pushLost} {
 			checkDeliveredCancel(t, h, f, deliveredCancel{delivery: d, end: end})
 		}
 	}

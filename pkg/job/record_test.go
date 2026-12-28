@@ -39,6 +39,7 @@ func emptyPhase(k job.PhaseKind) job.Phase {
 		StartedAt:    time.Time{},
 		FinishedAt:   time.Time{},
 		Refusals:     nil,
+		Waits:        0,
 	}
 }
 
@@ -54,23 +55,24 @@ func recordJob() *job.Job {
 		State:       job.StateRunning,
 		Current:     0,
 		Wait:        job.WaitNone, WaitsFor: "",
-		Reason:         "",
-		StartedBy:      "",
-		Source:         "",
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		Trigger:        nil,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
+		Reason:           "",
+		StartedBy:        "",
+		Source:           "",
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		Trigger:          nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
 		Spec: job.Spec{
 			Unit:      identity.Object{},
 			Operation: job.OperationApply,
@@ -98,7 +100,7 @@ func recordJob() *job.Job {
 			emptyPhase(job.PhaseDeliver),
 		},
 		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		StartedByID:    "", Restored: nil,
 	}
 }
 
@@ -879,7 +881,7 @@ func TestVerificationValid(t *testing.T) {
 
 	for result, want := range map[job.Verification]bool{
 		job.VerificationNone: true, job.VerificationPending: true, job.VerificationVerified: true,
-		job.VerificationUnverified: true, "done": false, "VERIFIED": false,
+		job.VerificationUnverified: true, job.VerificationUnknown: true, "done": false, "VERIFIED": false,
 	} {
 		if got := result.Valid(); got != want {
 			t.Errorf("Verification(%q).Valid() = %t, want %t", result, got, want)

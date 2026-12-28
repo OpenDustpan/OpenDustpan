@@ -22,6 +22,9 @@ func (s side) read(_ context.Context, q keptaccess.Query) ([][]*string, error) {
 	var out [][]*string
 
 	for _, r := range s[q.Table] {
+		if q.Table == backup.TablePreviewExemptions && r["revoked_at_ms"] != "0" {
+			continue
+		}
 		if _, ended := r[q.Unset]; ended && q.Unset != "" {
 			continue
 		}
@@ -329,5 +332,28 @@ func TestCheckReadsNoLiveUnits(t *testing.T) {
 
 	if err := keptaccess.Check(t.Context(), keptaccess.Sides{Live: live, Staged: world("ns-same").read}); err != nil {
 		t.Fatalf("check = %v, want nil", err)
+	}
+}
+
+func TestPreviewExemptionRestore(t *testing.T) {
+	t.Parallel()
+	live, staged := world("ns-a"), world("ns-a")
+	target := row{"namespace_id": "ns-a", "unit_id": "w1", "revoked_at_ms": "0"}
+	live[backup.TablePreviewExemptions] = []row{target}
+	check := func() error {
+		return keptaccess.Check(t.Context(), keptaccess.Sides{Live: live.read, Staged: staged.read})
+	}
+	if check() != nil {
+		t.Fatal("same unit refused")
+	}
+	for _, id := range []string{"u2", "missingCanary"} {
+		target["unit_id"] = id
+		if err := check(); !errors.Is(err, backup.ErrRestoreAccessMismatch) || strings.Contains(err.Error(), "Canary") {
+			t.Fatal("wrong mismatch")
+		}
+	}
+	target["revoked_at_ms"] = "1"
+	if check() != nil {
+		t.Fatal("revocation blocked restore")
 	}
 }

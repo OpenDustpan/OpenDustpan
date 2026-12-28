@@ -28,8 +28,9 @@ var (
 	// such a blob.
 	ErrItemKeyBlobMismatch = errors.New("item key blob does not match its record")
 	// ErrItemKeyAttemptExpired reports an item key transaction that did not
-	// commit before its attempt deadline. The transaction rolls back, and its
-	// blob stays for the reaper.
+	// commit before its attempt deadline, or whose attempt is outside its time
+	// window by the clock of the database (CheckAttemptStarted). The transaction
+	// rolls back.
 	ErrItemKeyAttemptExpired = errors.New("item key write passed its attempt deadline")
 	// ErrItemKeyBlobClockSkew reports that the clock of the blob store and
 	// the clock of the server differ by more than ItemKeyBlobClockSkew, ahead
@@ -39,14 +40,14 @@ var (
 	)
 )
 
-// ItemKeyAttemptDeadline is the longest time from the start of an item key
-// transaction to its commit. The writer makes the blob key and puts the
-// wrapped key blob inside the transaction, so the time from the put to the
-// commit is shorter. A blob that no committed record names becomes garbage
-// only after ItemKeyBlobGracePeriod, which is longer than this deadline plus
-// ItemKeyBlobClockSkew, so the reaper never deletes the blob of a write that
-// can still commit.
-const ItemKeyAttemptDeadline = 30 * time.Minute
+// ItemKeyAttemptDeadline is the longest time from the start of the prepare of
+// an item key to the commit of its record. The prepare starts the attempt
+// before it puts the wrapped key blob, and the store commits the record later in
+// its transaction, so the time from the put to the commit is shorter. A blob that
+// no committed record names becomes garbage only after ItemKeyBlobGracePeriod,
+// which is longer than this deadline plus ItemKeyBlobClockSkew, so the reaper
+// never deletes the blob of a write that can still commit.
+const ItemKeyAttemptDeadline = blob.AttemptDeadline
 
 // ItemKeyBlobClockSkew is the largest difference between the clock of the
 // server and the clock of the blob store that the reaper rule allows. The
@@ -55,9 +56,9 @@ const ItemKeyAttemptDeadline = 30 * time.Minute
 // in either direction fails the run.
 const ItemKeyBlobClockSkew = 15 * time.Minute
 
-// AttemptDeadline returns the attempt deadline of an item key transaction
-// that starts at start under ctx: the earlier of the deadline of ctx and
-// start plus ItemKeyAttemptDeadline.
+// AttemptDeadline returns the attempt deadline of a prepare or a transaction
+// of an item key that starts at start under ctx: the earlier of the deadline of
+// ctx and start plus ItemKeyAttemptDeadline.
 func AttemptDeadline(ctx context.Context, start time.Time) time.Time {
 	deadline := start.Add(ItemKeyAttemptDeadline)
 
@@ -81,6 +82,32 @@ func CheckAttemptDeadline(deadline, now time.Time) error {
 	}
 
 	return nil
+}
+
+// CheckAttemptStarted returns ErrItemKeyAttemptExpired and
+// blob.ErrAttemptExpired unless an attempt that started at started can commit at
+// databaseNow. Both times come from the clock of the database: started from
+// ItemKeyIndex.GetItemKeyNow before the blob write, and databaseNow from the
+// transaction that writes the record, which rolls back on the error. It refuses a
+// zero start, a start after databaseNow, and a start more than
+// ItemKeyAttemptDeadline before it.
+//
+// The clock of the writer never counts. A writer with a clock that is ahead could
+// otherwise be suspended until its start agrees with the clock of the database,
+// after a cleanup deleted its blob. One clock decides, so there is no allowed skew.
+func CheckAttemptStarted(started, databaseNow time.Time) error {
+	switch age := databaseNow.Sub(started); {
+	case started.IsZero():
+		return fmt.Errorf("%w: %w: the attempt has no start time", ErrItemKeyAttemptExpired, blob.ErrAttemptExpired)
+	case age < 0:
+		return fmt.Errorf("%w: %w: the attempt starts %s after the clock of the database", ErrItemKeyAttemptExpired,
+			blob.ErrAttemptExpired, -age)
+	case age > ItemKeyAttemptDeadline:
+		return fmt.Errorf("%w: %w: the attempt started %s before the write of the record, the limit is %s",
+			ErrItemKeyAttemptExpired, blob.ErrAttemptExpired, age.Round(time.Second), ItemKeyAttemptDeadline)
+	default:
+		return nil
+	}
 }
 
 // ItemKind names what one item key seals. The kinds are the same for
@@ -212,21 +239,22 @@ func (k ItemKey) Shredded() bool {
 
 // ItemKeyIndex is the persistence port for item key records. Each
 // history item has one record. A record never comes back after a shred: a
-// new item gets a new key. The SQL adapter that implements it also
+// new item gets a new key. No method creates a record: only a store method that
+// creates an item writes the record, in the transaction of the item row. The
+// SQL adapter that implements it also
 // implements the tool tables and the Redactor of the history package, so a
 // key record and its item row, and a shred and the redaction, commit in one
 // transaction.
 type ItemKeyIndex interface {
-	// CreateItemKey stores the record k unless a record for k.Ref exists,
-	// and returns the stored record either way, so that two writers of the
-	// first save of one item agree on one key. It returns ErrShredded with
-	// the stored record when the record for k.Ref is shredded, and
-	// namespace.ErrFenced when the fence is stale.
-	CreateItemKey(ctx context.Context, k ItemKey, fence namespace.Fence) (ItemKey, error)
 	// GetItemKey returns the record of ref. It returns ErrKeyNotFound
 	// when no record exists, and ErrShredded with the record when the key
 	// is shredded.
 	GetItemKey(ctx context.Context, ref ItemRef) (ItemKey, error)
+	// GetItemKeyNow returns what GetItemKey returns, and the time on the clock
+	// of the database. The same statement reads both. The time is the time of
+	// the read, not the start of a transaction, and it is set also with
+	// ErrKeyNotFound and ErrShredded. With each other error it is zero.
+	GetItemKeyNow(ctx context.Context, ref ItemRef) (ItemKey, time.Time, error)
 	// ShredItemKey marks the record of ref shredded at the time at, and
 	// returns it. A second shred returns the record with the first shred
 	// time and no error. It returns ErrKeyNotFound when no record exists,
@@ -243,50 +271,6 @@ type ItemKeyIndex interface {
 	ListItemKeyWrapperIDs(ctx context.Context) ([]string, error)
 }
 
-// ItemKeyTx is the item key part of one open transaction of the store that
-// holds the item rows. Its writes commit or roll back with every other write
-// of that transaction, so a record never exists without its item, and an item
-// never exists without its record. A caller that creates an item opens the
-// transaction with its fence, passes the ItemKeyTx to ItemSealer.NewItemKey,
-// and writes the item row in the same transaction. An ItemKeyTx is valid only
-// inside the function that the store gives it to.
-//
-// The transaction holds the fence that the caller gave when it opened the
-// transaction. CreateItemKey checks the namespace of its record against it.
-// The reads do not check the fence.
-type ItemKeyTx interface {
-	// CreateItemKey stores the record k unless a record for k.Ref exists,
-	// and returns the stored record either way. It returns ErrShredded with
-	// the stored record when the record for k.Ref is shredded, and
-	// namespace.ErrFenced when the namespace of k is not the namespace of the
-	// fence of the transaction.
-	CreateItemKey(ctx context.Context, k ItemKey) (ItemKey, error)
-	// GetItemKey returns the record of ref, with the errors of
-	// ItemKeyIndex.GetItemKey.
-	GetItemKey(ctx context.Context, ref ItemRef) (ItemKey, error)
-	// GetNamespace reads a namespace inside the transaction. The sealer needs
-	// the ID of the namespace to name the key blob, and a read through the
-	// store could wait for the transaction that the caller holds open. It
-	// returns namespace.ErrNotFound for a name that the store does not hold.
-	GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
-}
-
-// ItemKeyStore is an ItemKeyIndex that also runs a function in one fenced
-// transaction. The SQL store adapters implement it.
-type ItemKeyStore interface {
-	ItemKeyIndex
-	// InItemKeyTx runs fn in one write transaction that checks fence first.
-	// It commits when fn returns nil and rolls back otherwise. It returns
-	// namespace.ErrFenced when the fence is stale. fn must not start another
-	// transaction of the store.
-	//
-	// The transaction has the deadline that AttemptDeadline gives for the
-	// start of the call. When the deadline passes before the commit, the
-	// transaction rolls back and InItemKeyTx returns
-	// ErrItemKeyAttemptExpired.
-	InItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(ItemKeyTx) error) error
-}
-
 // ItemSealer seals and opens the content of history items, each item
 // under its own random item key. It never derives an item key from
 // another key, so a shred makes every copy of the content unreadable, also
@@ -294,19 +278,30 @@ type ItemKeyStore interface {
 // content, for example the state version ID, so that content of one item
 // does not open as another part of the same item.
 type ItemSealer interface {
-	// NewItemKey makes the item key of ref: it writes the wrapped key
-	// blob, then the record through tx, so the record commits in the
-	// transaction of the caller, with the item. It returns the stored record
-	// when ref already has one. It returns ErrShredded when the key of ref is
-	// shredded, ErrKeyNotConfigured when no key-encryption key is configured,
-	// and namespace.ErrFenced when fence is not the namespace of ref or the
-	// fence of tx is stale. The caller passes the fence that it opened tx
-	// with. tx holds that fence too, but NewItemKey compares the namespace of
-	// ref with fence before it writes the blob, and tx compares the
-	// namespaces only when it writes the record, after the blob. When the
-	// transaction of the caller rolls back, the blob stays as an orphan for
-	// the orphan cleanup, and no record stays.
-	NewItemKey(ctx context.Context, tx ItemKeyTx, ref ItemRef, fence namespace.Fence) (ItemKey, error)
+	// PrepareItemKey makes the item key of the new item ref, in the namespace
+	// ns: it wraps a random key and writes the blob. The caller calls it before
+	// the transaction that creates the item, gives the result to the store,
+	// and never calls it while a transaction of the store is open. The content
+	// seals only after the store committed the record.
+	//
+	// When ref has a stored record already, shredded or not, it writes no blob,
+	// and the result is Stored. It returns ErrKeyNotConfigured when no
+	// key-encryption key is configured, and namespace.ErrFenced when ns is not
+	// the namespace of ref. The deadline of the attempt bounds the blob write
+	// too: a write that does not end before it fails with
+	// ErrItemKeyAttemptExpired. On each error there is no prepared key, so no record
+	// can name the blob. ItemKeyBlobs.Garbage finds a blob that no record names
+	// after ItemKeyBlobGracePeriod, but nothing calls it now.
+	PrepareItemKey(ctx context.Context, ref ItemRef, ns namespace.Namespace) (PreparedItemKey, error)
+	// DiscardItemKey deletes the blob of p, best effort. The caller calls it
+	// only when the answer of the store proves that no record names p: another
+	// record or another item won, or the store refused the write for sure. After
+	// any other error it does not call it, because the commit can be unknown:
+	// the blob stays, and nothing deletes it now.
+	//
+	// It deletes only the blob that the prepare of p wrote, and only when the
+	// stored record of the item is not the record of p.
+	DiscardItemKey(ctx context.Context, p PreparedItemKey)
 	// SealContent seals the plaintext in r with the item key of ref. The
 	// caller streams the result. It returns ErrKeyNotFound when ref has no
 	// item key and ErrShredded when the key is shredded.

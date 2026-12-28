@@ -146,7 +146,8 @@ func lostEntryInputs(
 	store *sqlite.Store, namespaces *namespace.Service, entries namespace.Store, observed *metrics.ServerMetrics,
 ) profileInputs {
 	return profileInputs{
-		store: store.Profiles(), openSessions: store.ProfileSessions(), entries: entries,
+		store: store.Profiles(), openSessions: store.ProfileSessions(),
+		attachments: store.ProfileAttachments(), entries: entries,
 		namespaces: namespaces, sealer: struct{ profile.Sealer }{Sealer: nil}, authenticator: nil,
 		authorizer: allowAllAuthorizer{}, addressGate: nil, sessions: nil, policies: nil, idempotency: nil,
 		denialLimiter: nil, onFailure: observed.IncAuditAppendFailure, logger: slog.New(slog.DiscardHandler),

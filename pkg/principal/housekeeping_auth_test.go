@@ -32,6 +32,7 @@ func TestHousekeepingPrincipalCannotAuthenticate(t *testing.T) {
 		{"with the admin flag", admin, principal.ErrHousekeepingPrincipal},
 		{"upper case", personWith("HOUSEKEEPING:artifact-sweep"), principal.ErrHousekeepingPrincipal},
 		{"unknown purpose", personWith("housekeeping:x"), principal.ErrHousekeepingPrincipal},
+		{"holder of the lock of a restore", personWith("housekeeping:restore"), principal.ErrHousekeepingPrincipal},
 		{"prefix only", personWith("housekeeping:"), principal.ErrHousekeepingPrincipal},
 		{"other person", personWith("alice"), nil},
 		{"similar subject", personWith("x-housekeeping:artifact-sweep"), nil},

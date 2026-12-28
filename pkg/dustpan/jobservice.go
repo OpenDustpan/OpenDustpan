@@ -93,7 +93,9 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Fences:        jobFences{namespaces: svc.namespaces}, Denials: denials,
 		RefProtected: nil,
 		Freezes:      freezes, Switches: nil, Now: cfg.now, NewID: nil,
-		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
+		// The reader of review requests: setJobParts sets it.
+		Reviews: nil,
+		Log:     log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
 		Owners: owners.Owners, GroupNames: owners.GroupNames,
 		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
@@ -116,9 +118,17 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 }
 
 // setJobParts sets the ports of c that the server can lack: the source filters,
-// the dispatch at an approval and the store of the job logs.
+// the reader of review requests, the dispatch at an approval and the store of the
+// job logs.
 func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
 	setJobRefProtected(c, cfg)
+
+	reviews, err := reviewReaderOf(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	c.Reviews = reviews
 
 	reconciler, err := newJobReconciler(svc, cfg)
 	if err != nil {
@@ -322,7 +332,13 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 	if err != nil {
 		return nil, err
 	}
+	reviews, err := reviewReaderOf(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews:         reviews,
 		Recheck:         recheck,
 		Store:           cfg.jobStore,
 		Principal:       principal.Housekeeping(purpose),
@@ -700,8 +716,16 @@ type jobGates struct {
 	members   gate.Membership
 }
 
-// Enforced implements job.GateGuard. It lists the gates at change.propose and
-// state.write on the scope chain of the unit that are not in evaluate mode.
+// MissingParts implements job.GateGuard. It names the two parts that this
+// server does not have yet. The change that
+// adds a part removes its error here.
+func (jobGates) MissingParts() error {
+	return fmt.Errorf("%w; %w", job.ErrNoSource, job.ErrNoResourceClaim)
+}
+
+// Enforced implements job.GateGuard. It lists the gates on the scope chain of
+// the unit that are not in evaluate mode, apart from the gates of a profile,
+// which no job meets.
 // A gate in error, or in a state that this code does not know, counts as
 // enforced: the answer is a refusal, never a skip.
 func (g jobGates) Enforced(ctx context.Context, unit identity.Object) ([]job.EnforcedGate, error) {
@@ -730,7 +754,7 @@ func (g jobGates) Enforced(ctx context.Context, unit identity.Object) ([]job.Enf
 	for i := range cfg.Gates {
 		gt := &cfg.Gates[i]
 
-		if gt.DecisionPoint != gate.PointChangePropose && gt.DecisionPoint != gate.PointStateWrite {
+		if gt.DecisionPoint == gate.PointProfileSave || gt.DecisionPoint == gate.PointProfileOpen {
 			continue
 		}
 
@@ -931,7 +955,13 @@ func (p settingsPlanner) effective(ctx context.Context, unit identity.Object, de
 		return none, fmt.Errorf("unit defaults of %s: %w", unit.Namespace(), err)
 	}
 
-	return unitsettings.Resolve(current, defaults, unitsettings.Context{
+	// A collection sets only the apply timing, and a job does not use it. So this reads no
+	// collection, and the apply timing of the result is not the effective one.
+	var levels unitsettings.Levels
+
+	levels.Namespace = defaults
+
+	return unitsettings.Resolve(current, &levels, unitsettings.Context{
 		DefaultConnection: defaultConn, HasJobPool: true, DefaultFiles: unitsettingssvc.DefaultFiles(unit),
 	}), nil
 }
@@ -975,10 +1005,10 @@ func (p settingsPlanner) poolName(ctx context.Context, ns namespace.Name, id str
 	return pools[i].Name, nil
 }
 
-// jobPlanner is the job.Planner of this version. It starts a plan, or a drift
-// check, on a runner, with the default steps of the tool of the unit. It
-// refuses an apply and a destroy until the runner protocol stores the plan of
-// the plan phase and gives it to the apply phase.
+// jobPlanner is the job.Planner of this version. It starts a plan, an apply, a
+// destroy or a drift check on a runner, with the default steps of the tool of
+// the unit. An apply and a destroy have a plan phase and an apply phase, and
+// the apply phase applies the stored plan of the plan phase.
 //
 // The pool comes from the request, and then the service has checked
 // namespace:manage-runners, or it is the only job pool of the namespace. The
@@ -1029,9 +1059,9 @@ func (p jobPlanner) Plan(ctx context.Context, unit identity.Object, req *job.Sta
 }
 
 // checkPlanRequest returns the refusal of a request that this planner cannot
-// start: an operation other than a plan (an apply and a destroy included), or
-// a refresh for a drift check, another executor than runners, and the fields
-// of a write-back job.
+// start: a refresh that is no drift check, a drift check with another
+// operation, an operation that it does not know, another executor than runners,
+// and the fields of a write-back job.
 func checkPlanRequest(req *job.StartRequest) error {
 	driftCheck := req.Purpose == job.PurposeDriftCheck
 
@@ -1040,7 +1070,11 @@ func checkPlanRequest(req *job.StartRequest) error {
 		return fmt.Errorf("%w: a %s has the operation %s, not %s", job.ErrInvalid, req.Purpose,
 			job.OperationRefresh, req.Operation)
 	case !driftCheck && !startsOnRunner(req.Operation):
-		return fmt.Errorf("%w: this server starts plan jobs only, not %s", job.ErrUnsupported, req.Operation)
+		return fmt.Errorf(
+			"%w: this server starts plan, apply and destroy jobs only, not %s",
+			job.ErrUnsupported,
+			req.Operation,
+		)
 	case req.Executor != "" && req.Executor != job.ExecutorRunner:
 		return fmt.Errorf("%w: this server starts jobs on runners only, not through %s", job.ErrUnsupported,
 			req.Executor)
@@ -1052,13 +1086,9 @@ func checkPlanRequest(req *job.StartRequest) error {
 }
 
 // startsOnRunner reports whether this server starts a job of op on a runner,
-// apart from a drift check. An apply and a destroy are not started yet: the
-// claim sweep can end the apply claim of a job between its phases, and no caller
-// can register one for the apply phase, so its session would not open.
-// The steps of both operations (applySteps, destroySteps) stay for the change
-// that lifts this refusal.
+// apart from a drift check. checkRunnerTool limits the tool of each of them.
 func startsOnRunner(op job.Operation) bool {
-	return op == job.OperationPlan
+	return op == job.OperationPlan || op == job.OperationApply || op == job.OperationDestroy
 }
 
 // checkRunnerTool returns job.ErrUnsupported for a tool whose jobs this server

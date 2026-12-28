@@ -356,24 +356,27 @@ func stepNamed(steps []Step, name string) (*Step, bool) {
 	return &steps[i], true
 }
 
-// ReasonRestored is the reason of a job whose phase operation a restore
-// lost.
-const ReasonRestored = "restored"
+// ReasonRestored is the reason of a job that a restore ended, and of a job
+// whose phase operation a restore lost.
+const ReasonRestored = "a restore ended this job: it can have run after the backup, " +
+	"so examine its stack or workspace, and for a write-back its branch in git, then start a new job"
 
 // AfterOperationEnded returns the event that a reconcile schedule applies to
 // the job of o. The Reconciler of the schedule job.reconcile calls it. o is a job that is
 // dispatched, running or canceling while the durable operation of its current phase ended
 // with no Finish, or does not exist (o.Missing, after a restore). Store.Orphans
 // returns such jobs. The rule:
-//   - Dispatched: EventPhaseFailed. No executor saw the phase.
+//   - Dispatched: EventPhaseFailed. No executor has the phase. An earlier one
+//     can have given it back.
 //   - Running: EventPhaseFailed, because its operation cannot run again.
 //   - Canceling: EventPhaseFailed when AfterLostClaim or Job.afterRelease finds a change
 //     that began under any claim. EventDelivered when the phase recorded its delivery.
 //     Else EventRelease, which ends the job canceled.
 //
 // The reason is ReasonRestored for a missing operation, unless a change
-// began. It is empty for EventDelivered, as for each other end after a delivery. It returns ErrTransition for a job in
-// another state.
+// began. It is empty for EventDelivered, as for each other end after a delivery. When a
+// direct push began and has no record, the reason also says that its commit can be on the
+// branch. It returns ErrTransition for a job in another state.
 func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	j := &o.Job
 
@@ -383,7 +386,7 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	}
 
 	if j.State == StateDispatched {
-		return EventPhaseFailed, reason, nil
+		return EventPhaseFailed, j.withPush(reason), nil
 	}
 
 	if j.State != StateRunning && j.State != StateCanceling {
@@ -398,13 +401,13 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	ev, why := j.afterRelease(AfterLostClaim(j.Spec.Steps, records, EventRelease))
 	switch {
 	case ev == EventPhaseFailed:
-		return ev, why, nil
+		return ev, j.withPush(why), nil
 	case ev == EventDelivered:
 		return ev, "", nil
 	case j.State == StateCanceling:
 		return EventRelease, reason, nil
 	default:
-		return EventPhaseFailed, reason, nil
+		return EventPhaseFailed, j.withPush(reason), nil
 	}
 }
 

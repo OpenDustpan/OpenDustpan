@@ -27,6 +27,27 @@ func (s *Store) StagePortable(
 	files []backup.PortableFile,
 	opts backup.StageOptions,
 ) (backup.Summary, error) {
+	var sum backup.Summary
+
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		sum, err = s.stageFile(ctx, open, want, files, opts)
+
+		return err
+	})
+
+	return sum, err
+}
+
+// stageFile is StagePortable inside the count of the calls that change files.
+func (s *Store) stageFile(
+	ctx context.Context,
+	open backup.PortableOpener,
+	want backup.Summary,
+	files []backup.PortableFile,
+	opts backup.StageOptions,
+) (backup.Summary, error) {
 	index, err := s.portableStage(ctx, want, files, opts)
 	if err != nil {
 		return backup.Summary{}, err
@@ -44,7 +65,7 @@ func (s *Store) StagePortable(
 		return backup.Summary{}, err
 	}
 
-	if err := s.keepStaged(temp); err != nil {
+	if err := s.keepStaged(ctx, temp); err != nil {
 		removeSnapshot(temp)
 
 		return backup.Summary{}, err

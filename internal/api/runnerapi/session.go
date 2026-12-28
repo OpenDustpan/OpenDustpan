@@ -210,21 +210,11 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	}
 
 	sess, late, err := h.lookupSession(r.Context(), rt, proof.Subject)
-	if errors.Is(err, runner.ErrNotFound) {
-		h.recordPreProofEndRefusal(r, rt, endRefusedUnknownSession, proof.Subject)
-
-		return h.refuseSession(r, sessionRefusedUnknown, errProofRefused)
-	}
-
 	if err != nil {
-		h.recordSessionRefusal(r, rt, proof.Subject, err)
-
-		return h.refuseSession(r, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
+		return h.refuseLookup(r, rt, lateProof{body: c.body, sum: sum, proof: proof}, err)
 	}
 
-	signed := runner.Signed{
-		Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum,
-	}
+	signed := signedSessionRequest(r, sum)
 	if err = runner.CheckProof(sess.Key, proof, signed, h.now()); err != nil {
 		// The proof did not verify, so the subject is not authenticated. The
 		// entry names no runner and lands in the installation scope.
@@ -252,6 +242,29 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	c.session, c.late, c.proof, c.contentSHA256 = sess, late, proof, sum
 
 	return nil
+}
+
+// refuseLookup returns the refusal of a request whose session lookup failed
+// with err, and writes its entry.
+func (h *Handler) refuseLookup(r *http.Request, rt Route, in lateProof, err error) error {
+	if errors.Is(err, runner.ErrNotFound) {
+		h.recordPreProofEndRefusal(r, rt, endRefusedUnknownSession, in.proof.Subject)
+
+		return h.refuseSession(r, sessionRefusedUnknown, errProofRefused)
+	}
+
+	late := h.lateReport(r, rt, in, err)
+	if errors.Is(late, namespace.ErrUnavailable) {
+		// The store was lost after the lookup, so the refusal has the entries of a
+		// lookup that failed.
+		err = late
+	} else if late != nil {
+		return late
+	}
+
+	h.recordSessionRefusal(r, rt, in.proof.Subject, err)
+
+	return h.refuseSession(r, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
 }
 
 // lookupSession returns the session id. For the records of a job proxy, and for no other
@@ -486,7 +499,7 @@ func (h *Handler) phaseOf(r *http.Request, sess *runner.Session) (sessionPhase, 
 
 	op, err := h.operations.Get(ctx, durable.ID(sess.Operation))
 	if errors.Is(err, durable.ErrNotFound) {
-		return none, runner.ErrClaimLost
+		return none, h.lostPhase(ctx, sess.ID)
 	}
 
 	if err != nil {
@@ -494,7 +507,7 @@ func (h *Handler) phaseOf(r *http.Request, sess *runner.Session) (sessionPhase, 
 	}
 
 	if op.State != durable.StateRunning || op.Claim.Owner != sess.Runner || op.Claim.Token != sess.Token {
-		return none, runner.ErrClaimLost
+		return none, h.lostPhase(ctx, sess.ID)
 	}
 
 	rn, err := h.members.Runner(ctx, sess.Runner)
@@ -510,6 +523,15 @@ func (h *Handler) phaseOf(r *http.Request, sess *runner.Session) (sessionPhase, 
 	rec, err := h.handoffs.LookupClaim(ctx, op.Claim)
 	if err != nil {
 		return none, fmt.Errorf("look up claim: %w", err)
+	}
+
+	// Defense in depth: the store refuses each write to a job that a restore
+	// ended or removed too. This check stays so that such a claim also gets no
+	// more time, no secret and no source, and so that the refusal names the
+	// restore. It does not rely on the cancel of the operation, which keeps a
+	// running operation until its holder stops.
+	if lateErr := h.afterRestore(ctx, rec.Job); lateErr != nil {
+		return none, lateErr
 	}
 
 	fence, err := h.fenceOf(r, rn.Namespace)
@@ -629,7 +651,7 @@ func (h *Handler) applyClaim(ctx context.Context, j *job.Job) error {
 			return fmt.Errorf("%w: this server has no claim registry", workspace.ErrClaimRequired)
 		}
 
-		return h.claims.ApplyClaim(ctx, workspace.ID(j.Spec.Unit.UnitID()), string(j.ID))
+		return h.claims.ApplyClaim(ctx, workspace.ID(j.Spec.Unit.UnitID()), string(j.ID), j.NewestPlanID())
 	case "pulumi":
 		return nil
 	default:
@@ -1166,6 +1188,24 @@ func (h *Handler) readStepEnd(
 	return req, runAs, ok
 }
 
+// refuseUnphasedEnd answers a step end that err refuses before the server knows
+// its phase. Fail closed: each refusal gets an entry. A report under a claim
+// that is no longer the running claim has the reason claim-lost. Another error
+// is a failure of the server and has the reason unavailable.
+func (h *Handler) refuseUnphasedEnd(w http.ResponseWriter, r *http.Request, c *call, exitCode int, err error) {
+	if h.refuseLateEnd(w, r, c, exitCode, err) {
+		return
+	}
+
+	why := endRefusedUnavailable
+	if errors.Is(err, runner.ErrClaimLost) {
+		why = endRefusedClaimLost
+	}
+
+	h.recordUnphasedEndRefusal(r, c, why)
+	h.writeError(r.Context(), w, err)
+}
+
 // stepEnd records the end of the step in the path, and checks that the log
 // that the server holds is the log that the launcher says it sent.
 func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
@@ -1178,17 +1218,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	sp, err := h.jobPhaseOf(r, c)
 	if err != nil {
-		// Fail closed: each refusal gets an entry. A report under a claim that is
-		// no longer the running claim has the reason claim-lost. Another error
-		// is a failure of the server and has the reason unavailable.
-		why := endRefusedUnavailable
-		if errors.Is(err, runner.ErrClaimLost) {
-			why = endRefusedClaimLost
-		}
-
-		h.recordUnphasedEndRefusal(r, c, why)
-
-		h.writeError(ctx, w, err)
+		h.refuseUnphasedEnd(w, r, c, req.ExitCode, err)
 
 		return
 	}
@@ -1218,6 +1248,10 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	// writes, so a launcher that sends a wrong end changes nothing.
 	want := job.LogExpectation{Chunks: req.LogChunks, SHA256: req.LogSHA256}
 	if err = h.recorder.EndStepChecked(ctx, sp.claim, rec, want); err != nil {
+		if h.refuseLateEnd(w, r, c, req.ExitCode, err) {
+			return
+		}
+
 		// Fail closed: the answer is the answer of the sentinel, and each
 		// refusal gets an audit entry. An error that endRefusalReason does not
 		// know, for example a stale fence or a store that does not answer, has
@@ -1383,7 +1417,7 @@ const invalidStepLabel = "(invalid)"
 // read leaves the namespace empty, so the entry lands in the installation
 // scope. The entry is written in each case.
 func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string) {
-	ns, jobID := h.unphasedEndRefusalFacts(r.Context(), &c.session)
+	ns, jobID := h.unphasedEndRefusalFacts(r.Context(), lateSessionOf(&c.session))
 
 	step, err := stepOf(r)
 	if err != nil {
@@ -1393,7 +1427,7 @@ func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string)
 	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: why})
 }
 
-// unphasedEndRefusalFacts returns the namespace of the runner of sess and the
+// unphasedEndRefusalFacts returns the namespace of the runner of s and the
 // job of its claim, for the entry of a refused exit report. The reads run on a
 // context that the client cannot cancel and that has its own deadline: a store
 // that does not answer holds the request for at most endRefusalReadTimeout,
@@ -1406,27 +1440,27 @@ func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string)
 // does not answer cannot hold the goroutine of the request without a limit.
 // Neither relies on the context of the recorder or on the store of the
 // sessions.
-func (h *Handler) unphasedEndRefusalFacts(ctx context.Context, sess *runner.Session) (namespace.Name, string) {
+func (h *Handler) unphasedEndRefusalFacts(ctx context.Context, s lateSession) (namespace.Name, string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endRefusalReadTimeout)
 	defer cancel()
 
 	var ns namespace.Name
 
-	rn, err := h.members.Runner(ctx, sess.Runner)
+	rn, err := h.members.Runner(ctx, s.claim.Owner)
 	if err != nil {
 		h.logger.WarnContext(ctx, "select runner of a refused exit report failed",
-			slog.String("session", sess.ID), slog.String("error", err.Error()))
+			slog.String("session", s.id), slog.String("error", err.Error()))
 	} else {
 		ns = rn.Namespace
 	}
 
-	jobID := "(unknown)"
-
-	claim := durable.Claim{
-		Operation: durable.ID(sess.Operation), Owner: sess.Runner, Token: sess.Token, ExpiresAt: time.Time{},
+	if s.job != "" {
+		return ns, s.job
 	}
 
-	if rec, lookupErr := h.handoffs.LookupClaim(ctx, claim); lookupErr == nil && rec.Job != "" {
+	jobID := "(unknown)"
+
+	if rec, lookupErr := h.handoffs.LookupClaim(ctx, s.claim); lookupErr == nil && rec.Job != "" {
 		jobID = rec.Job
 	}
 
@@ -1957,6 +1991,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 
 	sp, err := h.phaseOf(r, &c.session)
 	if err != nil {
+		h.recordLate(r, lateSessionOf(&c.session), finishReport(req.Succeeded), err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -1978,7 +2013,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 
 	// The finish of an apply phase needs the accepted claim of its job. A
 	// handler with no job reader cannot read the phase kind, so it denies every
-	// finish: phaseOf does not read the job and does not refuse this case.
+	// finish: phaseOf refuses only a job that a restore ended, and not this case.
 	//
 	// Defense in depth: the apply gate of the claimer denies the finish of an
 	// apply phase too; this check stays so that the session layer denies alone.
@@ -1999,6 +2034,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 			h.recordUnprovenFinish(r, c, &sp)
 		}
 
+		h.recordLate(r, lateSessionOf(&c.session), finishReport(req.Succeeded), err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -2103,4 +2139,10 @@ func checkFinishMessage(m string) error {
 	}
 
 	return nil
+}
+
+// signedSessionRequest binds a proof to the same request fields for both
+// live and ended sessions.
+func signedSessionRequest(r *http.Request, sum []byte) runner.Signed {
+	return runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum}
 }

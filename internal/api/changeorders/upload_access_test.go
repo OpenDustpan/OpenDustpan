@@ -258,7 +258,14 @@ func (s *accessSpy) run() (changeorders.UploadTarget, bool, *httptest.ResponseRe
 func (s *accessSpy) setActor(subject string, kind principal.Kind, owner namespace.Name) {
 	s.person.Subject, s.person.Kind, s.person.Namespace = subject, kind, owner
 	s.caller.Subject, s.caller.Kind = subject, identity.Kind(kind)
+	if owner != "" && kind == principal.KindService {
+		s.person = s.person.WithStoredName("ci-deploy")
+	}
 }
+
+// ownedSubject is the subject of the stored principal of accessSpy when it is a
+// service principal of a namespace.
+const ownedSubject = principal.NamespaceSubjectPrefix + "prn-alice"
 
 func TestUploadAccess(t *testing.T) {
 	t.Parallel()
@@ -272,7 +279,7 @@ func TestUploadAccess(t *testing.T) {
 		{principal.DemoSubject, principal.KindPerson, ""},
 		{principal.DevAdminSubject, principal.KindPerson, ""},
 		{"service", principal.KindService, ""},
-		{"owned", principal.KindService, "acme"},
+		{ownedSubject, principal.KindService, "acme"},
 	} {
 		t.Run(tc.subject, func(t *testing.T) {
 			t.Parallel()
@@ -549,7 +556,27 @@ func uploadCases() []uploadCase {
 			s.setActor("workload", principal.KindWorkload, "")
 			s.caller.Kind = ""
 		}},
-		{"actor owner", "TP", forbidden, func(s *accessSpy) { s.setActor("owned", principal.KindService, "other") }},
+		{"actor owner", "TP", forbidden, func(s *accessSpy) {
+			s.setActor(ownedSubject, principal.KindService, "other")
+		}},
+		{"owned with a chosen subject", "TP", forbidden, func(s *accessSpy) {
+			s.setActor("owned", principal.KindService, "acme")
+		}},
+		{"owned with another ID", "TP", forbidden, func(s *accessSpy) {
+			s.setActor(principal.NamespaceSubjectPrefix+"prn-other", principal.KindService, "acme")
+		}},
+		{"owned subject with no owner", "TP", forbidden, func(s *accessSpy) {
+			s.setActor(ownedSubject, principal.KindService, "")
+		}},
+		{"owned subject of a person", "T", forbidden, func(s *accessSpy) {
+			s.setActor(ownedSubject, principal.KindPerson, "")
+		}},
+		{"owned subject with no ID", "T", forbidden, func(s *accessSpy) {
+			s.setActor(principal.NamespaceSubjectPrefix, principal.KindService, "acme")
+		}},
+		{"folded owned subject", "T", forbidden, func(s *accessSpy) {
+			s.setActor("NAMESPACE-PRINCIPAL:prn-alice", principal.KindService, "acme")
+		}},
 		{
 			"reserved agent",
 			"T",

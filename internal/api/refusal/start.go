@@ -25,6 +25,8 @@ const (
 	reasonStartUnsupported    = "the server cannot start this job"
 	reasonStartUnavailable    = "the approval defaults need more than a job enforces"
 	reasonStartNoSourceFilter = "the server cannot read the source filter"
+	reasonStartNoSource       = "the server cannot give the code of the job to a runner"
+	reasonStartNoClaim        = "the server cannot check the claim on the resources of the job"
 	reasonStartRepository     = "the repository of the code location is not valid"
 )
 
@@ -57,15 +59,18 @@ func Start(err error, start identity.Action, unit identity.Object, other string)
 // CheckRepository refuses the repository of the code location of a start on unit
 // that job.CheckRepository refuses, for example a URL with credentials or with
 // an address as its host. The refusal writes a denied entry, like each other
-// refusal of a start. The entry holds a fixed reason and never the repository.
+// refusal of a start. start is the action that the route needs for this start. The
+// entry holds a fixed reason and never the repository.
 //
 // Defense in depth: the job service and the trigger manager check the whole
 // code location. This check stays so that a repository with credentials is
 // refused at the boundary, before any other layer holds it.
-func (r *Recorder) CheckRepository(req *http.Request, p identity.Principal, unit identity.Object, repo string) error {
+func (r *Recorder) CheckRepository(
+	req *http.Request, p identity.Principal, start identity.Action, unit identity.Object, repo string,
+) error {
 	if err := job.CheckRepository(repo); err != nil {
 		r.Record(req.Context(), req, p, Denial{
-			Action:       identity.ActionUnitRunPlan,
+			Action:       start,
 			Object:       unit,
 			Reason:       reasonStartRepository,
 			ReasonWithin: nil,
@@ -97,6 +102,10 @@ func startReason(err error) string {
 		return reasonStartGate + ": " + strings.Join(ids, ", ")
 	}
 
+	if reason := missingParts(err); reason != "" {
+		return reason
+	}
+
 	for _, known := range []struct {
 		err    error
 		reason string
@@ -118,6 +127,22 @@ func startReason(err error) string {
 	}
 
 	return ""
+}
+
+// missingParts returns the reason of the entry of a job that needs a part that the
+// server does not have. It names each part. It is empty for any other error.
+func missingParts(err error) string {
+	var parts []string
+
+	if errors.Is(err, job.ErrNoSource) {
+		parts = append(parts, reasonStartNoSource)
+	}
+
+	if errors.Is(err, job.ErrNoResourceClaim) {
+		parts = append(parts, reasonStartNoClaim)
+	}
+
+	return strings.Join(parts, "; ")
 }
 
 // StartTarget returns the action and the object of the entry of err: the action

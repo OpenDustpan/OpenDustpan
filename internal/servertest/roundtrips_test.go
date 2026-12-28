@@ -1346,9 +1346,7 @@ type requestFlow struct {
 // trip on ValidPublication to check that the version belongs to the locked
 // workspace and is final. At Read Committed, WorkspaceForPublication can
 // wait for another writer and return its new pointer. A separate statement
-// sees the version that writer committed while we waited. This takes
-// "lock, upload and unlock" from 163 to 164 trips. "opentofu upload" takes
-// 61 trips and still fits its budget of 63.
+// sees the version that writer committed while we waited.
 //
 // Each save of a workspace lock also writes the last released lock of the
 // workspace to its inventory row, with one update in the same transaction.
@@ -1387,6 +1385,10 @@ type requestFlow struct {
 // makes it in the transaction of the write, in the statement that already
 // reads the stack.
 //
+// The transaction that makes an uploaded state version current reads the live
+// strict claim of the workspace to refuse the write of another caller. Both
+// upload flows include strictClaimReadTrips for that read.
+//
 // The end of an update reads the job that started it, in the transaction of the
 // write, so that a job that ended cannot write. This is 1 round trip
 // (GetUpdateJob) in "pulumi update cycle" and in "pulumi stack restore". An update
@@ -1400,7 +1402,7 @@ func requestFlows() []requestFlow {
 	return []requestFlow{
 		{
 			"opentofu upload",
-			47 + 2*authorizedRequestTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			47 + strictClaimReadTrips + 2*authorizedRequestTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.lock()
@@ -1485,18 +1487,23 @@ func requestFlows() []requestFlow {
 		// The budget is 43. The path reads the session, the claim and its
 		// operation, the job and its starter, checks the grant of the starter,
 		// and then issues the token and its audit entry in one transaction
-		// that rereads the job, the operation and the starter.
-		{"job session credentials", 43 + authorizedRequestTrips + 2*allowlistSwitchReadTrips, func(h *rtHarness) {
-			sess := h.jobSession()
-			h.measure(func() { h.credentials(sess) })
-		}},
+		// that rereads the job, the operation and the starter. The check that no
+		// restore ended the job adds restoredJobCheckTrips.
+		{
+			"job session credentials",
+			43 + restoredJobCheckTrips + authorizedRequestTrips + 2*allowlistSwitchReadTrips,
+			func(h *rtHarness) {
+				sess := h.jobSession()
+				h.measure(func() { h.credentials(sess) })
+			},
+		},
 		{"unlock", 13 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.lock()
 			h.measure(h.unlock)
 		}},
 		{
 			"lock, upload and unlock",
-			142 + 4*authorizedRequestTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			142 + strictClaimReadTrips + 4*authorizedRequestTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {
@@ -1618,6 +1625,12 @@ func requestFlows() []requestFlow {
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })
 		}},
+	}
+}
+
+// serviceFlows covers profiles, sweeps and schedules.
+func serviceFlows() []requestFlow {
+	return []requestFlow{
 		// The budget is 33. The wrapper reads the profile in a fenced
 		// transaction to authorize the object of the profile (4). The open
 		// reads the root again in a fenced transaction (4), reads the
@@ -1703,7 +1716,7 @@ func registryPublishFlows() []requestFlow {
 func TestRoundTripsOfRequests(t *testing.T) {
 	t.Parallel()
 
-	for _, flow := range append(requestFlows(), registryPublishFlows()...) {
+	for _, flow := range slices.Concat(requestFlows(), serviceFlows(), registryPublishFlows()) {
 		t.Run(flow.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -2202,6 +2215,9 @@ const claimReadTrips = 4
 // the request flows are measured with PostgreSQL.
 const blobSweepAuthorizeTrips = 7
 
+// strictClaimReadTrips counts GetLiveStrictClaimOfWorkspace during publication.
+const strictClaimReadTrips = 1
+
 // limitExistsReadTrips is the number of round trips of the read that tells
 // whether an access limit exists: HasGateObjectOfKind. The memo of the request
 // keeps the answer that none exists, and a check without the request cache asks
@@ -2263,6 +2279,10 @@ const triggerPoolCheckTrips = 1 + 1 + 4 + 4*(5+authorizedRequestTrips)
 // holds the reads of the restore access setting instead: see
 // swapAccessSettingReadTrips. The backup path counts no settings statement.
 const reachSettingReadTrips = settingReadTrips
+
+// restoredJobCheckTrips is the cost of the check of a session request that no
+// restore ended or removed its job: one read of the job in its own transaction.
+const restoredJobCheckTrips = 3
 
 // noticeTrips is the cost of one notification of a job, in the transaction of
 // the job write: the namespace ID, the counter row of the scope (insert and

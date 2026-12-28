@@ -466,6 +466,10 @@ const (
 	// ActionCollectionUpdate allows putting a unit into a collection, or
 	// taking one out of it. Its object is the collection (ADR 51, decision 6).
 	ActionCollectionUpdate Action = "collection:update"
+	// ActionCollectionSetUnitDefaults allows setting the defaults that a
+	// collection gives its units, for example the apply timing. Its object is
+	// the collection. ActionCollectionUpdate does not include it.
+	ActionCollectionSetUnitDefaults Action = "collection:set-unit-defaults"
 	// ActionCollectionDelete allows deleting an empty collection. Its object is
 	// the collection.
 	ActionCollectionDelete Action = "collection:delete"
@@ -515,6 +519,9 @@ const (
 	// ActionServerSweepCheckpoints allows the sweep of superseded
 	// checkpoints. Its object is the installation.
 	ActionServerSweepCheckpoints Action = "server:sweep-checkpoints"
+	// ActionServerSweepSource allows the sweep of the old code of runner jobs.
+	// Its object is the installation.
+	ActionServerSweepSource Action = "server:sweep-source"
 	// ActionServerPruneNameLocks allows the prune of expired name locks. Its
 	// object is the installation.
 	ActionServerPruneNameLocks Action = "server:prune-name-locks"
@@ -823,6 +830,7 @@ func Actions() []Action {
 		ActionUnitMove, ActionServerManageAudit, ActionServerManageTokenPolicy,
 		ActionServerManageSignIn, ActionServerRestoreAccess,
 		ActionServerSweepArtifacts, ActionServerSweepBlobs, ActionServerSweepCheckpoints,
+		ActionServerSweepSource,
 		ActionServerPruneNameLocks, ActionServerExpireTemporaryAdministrators, ActionServerSweepAgentReveals,
 		ActionServerExpireGrants, ActionChangeOrderRead, ActionChangeOrderAuthor,
 		ActionUnitRunPlan,
@@ -835,7 +843,7 @@ func Actions() []Action {
 		ActionCallerManageAgentOptIns, ActionUnitObserve, ActionNamespaceReadRunners,
 		ActionRunnerJoin, ActionNamespaceReadUnmanaged, ActionNamespaceTriageUnmanaged,
 		ActionNamespaceManageSweeps, ActionNamespaceStartSweep, ActionServerLinkNamespaces,
-		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext,
+		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext, ActionCollectionSetUnitDefaults,
 		ActionBlueprintRead, ActionBlueprintPublish, ActionBlueprintRetire, ActionBlueprintSetContext, ActionUnitRedact,
 		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfilePurge,
 		ActionNamespaceManageNotifications, ActionViewCreate, ActionViewRead, ActionViewDelete,

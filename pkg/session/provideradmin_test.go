@@ -40,7 +40,13 @@ func newMemProviderConfigs() *memProviderConfigs {
 	}
 }
 
-func (m *memProviderConfigs) CreateProviderConfig(ctx context.Context, p session.ProviderConfig, e audit.Entry) error {
+func (m *memProviderConfigs) CreateProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, reach reachCheck,
+) error {
+	if err := m.reached(ctx, reach); err != nil {
+		return err
+	}
+
 	if err := p.Validate(); err != nil {
 		return err
 	}
@@ -80,7 +86,7 @@ func (m *memProviderConfigs) ListProviderConfigs(_ context.Context) ([]session.P
 }
 
 func (m *memProviderConfigs) UpdateProviderConfig(
-	ctx context.Context, p session.ProviderConfig, e audit.Entry, path setting.Guard,
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, path setting.Guard, reach reachCheck,
 ) error {
 	m.paths = append(m.paths, path)
 	old, ok := m.providers[p.ID]
@@ -90,6 +96,12 @@ func (m *memProviderConfigs) UpdateProviderConfig(
 		return session.ErrProviderNotFound
 	case old.Version != p.Version-1:
 		return session.ErrProviderChanged
+	}
+
+	if p.NeedsReach(old) {
+		if err := m.reached(ctx, reach); err != nil {
+			return err
+		}
 	}
 
 	if err := m.bind(ctx, p); err != nil {
@@ -229,8 +241,10 @@ func corpInput() session.ProviderInput {
 		OAuth:               noOAuth(),
 		CASServerURL:        "",
 		CASSubjectAttribute: "",
-		AutoCreate:          true,
-		Enabled:             true,
+		HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		AutoCreate: true,
+		Enabled:    true,
 	}
 }
 
@@ -248,7 +262,7 @@ func TestProviderAdminCreate(t *testing.T) {
 
 	f := newAdminFixture(t)
 
-	p, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput())
+	p, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -298,7 +312,7 @@ func TestProviderAdminCreateRefusals(t *testing.T) {
 
 	f := newAdminFixture(t, "corp")
 
-	_, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput())
+	_, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach)
 	if !errors.Is(err, session.ErrProviderStatic) || !strings.Contains(err.Error(), "so change it there") {
 		t.Fatalf("create of a static ID = %v, want ErrProviderStatic", err)
 	}
@@ -307,14 +321,16 @@ func TestProviderAdminCreateRefusals(t *testing.T) {
 	other.ID = "beta"
 	f.binder.issuers["beta"] = "https://old.example"
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), other); !errors.Is(err, session.ErrIssuerChanged) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), other, allowReach)
+	if !errors.Is(err, session.ErrIssuerChanged) {
 		t.Fatalf("create of an ID with another bound issuer = %v, want ErrIssuerChanged", err)
 	}
 
 	bad := corpInput()
 	bad.ID, bad.ClientSecret = "gamma", ""
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), bad); !errors.Is(err, session.ErrInvalidProvider) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("create with no secret = %v, want ErrInvalidProvider", err)
 	}
 
@@ -322,14 +338,16 @@ func TestProviderAdminCreateRefusals(t *testing.T) {
 	bad = corpInput()
 	bad.ID = session.DevProviderID
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), bad); !errors.Is(err, session.ErrInvalidProvider) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("create with the reserved ID = %v, want ErrInvalidProvider", err)
 	}
 
 	bad = corpInput()
 	bad.ID, bad.Issuer = "delta", "not a url"
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), bad); !errors.Is(err, session.ErrInvalidProvider) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("create with a bad issuer = %v, want ErrInvalidProvider", err)
 	}
 
@@ -344,7 +362,7 @@ func TestProviderAdminUpdate(t *testing.T) {
 	ctx := t.Context()
 	f := newAdminFixture(t)
 
-	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput()); err != nil {
+	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput(), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -360,10 +378,12 @@ func TestProviderAdminUpdate(t *testing.T) {
 		OAuth:               noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
-		AutoCreate:          nil,
-		Enabled:             &disabled,
-		Version:             1,
-	})
+		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+		AutoCreate: nil,
+		Enabled:    &disabled,
+		Version:    1,
+	}, allowReach)
 	if err != nil || p.Version != 2 || p.DisplayName != name || p.Enabled {
 		t.Fatalf("update = %+v, %v; want version 2, the new name, disabled", p, err)
 	}
@@ -375,10 +395,29 @@ func TestProviderAdminUpdate(t *testing.T) {
 	checkUpdateEntry(t, f.store.entries[1], name)
 
 	stale := session.ProviderChange{
-		Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
-		OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil, AutoCreate: nil, Enabled: nil, Version: 1,
+		Mode:                 nil,
+		Issuer:               nil,
+		DisplayName:          &name,
+		ClientID:             nil,
+		ClientSecret:         nil,
+		Scopes:               nil,
+		OAuth:                noOAuthChange(),
+		CASServerURL:         nil,
+		CASSubjectAttribute:  nil,
+		HeaderPreset:         nil,
+		HeaderName:           nil,
+		HeaderIssuer:         nil,
+		HeaderAudience:       nil,
+		HeaderKeyURL:         nil,
+		HeaderSignerARN:      nil,
+		HeaderClientID:       nil,
+		HeaderTrustedProxies: nil,
+		AutoCreate:           nil,
+		Enabled:              nil,
+		Version:              1,
 	}
-	if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", stale); !errors.Is(err, session.ErrProviderChanged) {
+	_, err = f.admin.Update(ctx, sessionCallerEntry(), "corp", stale, allowReach)
+	if !errors.Is(err, session.ErrProviderChanged) {
 		t.Fatalf("update of version 1 = %v, want ErrProviderChanged", err)
 	}
 
@@ -399,12 +438,14 @@ func TestProviderAdminUpdate(t *testing.T) {
 			OAuth:               noOAuthChange(),
 			CASServerURL:        nil,
 			CASSubjectAttribute: nil,
-			AutoCreate:          nil,
-			Enabled:             nil,
-			Version:             current,
+			HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+			AutoCreate: nil,
+			Enabled:    nil,
+			Version:    current,
 		}
 
-		if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", c); !errors.Is(err, tc.want) {
+		if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", c, allowReach); !errors.Is(err, tc.want) {
 			t.Errorf("update to the issuer %s = %v, want %v", *tc.issuer, err, tc.want)
 		}
 	}
@@ -435,7 +476,7 @@ func TestProviderAdminDelete(t *testing.T) {
 	ctx := t.Context()
 	f := newAdminFixture(t, "static")
 
-	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput()); err != nil {
+	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput(), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -494,7 +535,7 @@ func TestProviderAdminCreateWithNoKeyBindsNothing(t *testing.T) {
 		t.Fatalf("provider admin: %v", err)
 	}
 
-	if _, err := admin.Create(t.Context(), sessionCallerEntry(), corpInput()); !errors.Is(err, errNoKey) {
+	if _, err := admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach); !errors.Is(err, errNoKey) {
 		t.Fatalf("create with no key-encryption key = %v, want the seal error", err)
 	}
 
@@ -517,7 +558,7 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 	ctx := t.Context()
 	f := newAdminFixture(t)
 
-	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput()); err != nil {
+	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput(), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -540,9 +581,11 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 				OAuth:               noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
-				AutoCreate:          nil,
-				Enabled:             &off,
-				Version:             0,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &off,
+				Version:    0,
 			},
 			wantNarrowed: true,
 		},
@@ -558,9 +601,11 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 				OAuth:               noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
-				AutoCreate:          nil,
-				Enabled:             &off,
-				Version:             0,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &off,
+				Version:    0,
 			},
 			wantNarrowed: false,
 		},
@@ -576,9 +621,11 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 				OAuth:               noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
-				AutoCreate:          nil,
-				Enabled:             &off,
-				Version:             0,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &off,
+				Version:    0,
 			},
 			wantNarrowed: false,
 		},
@@ -594,9 +641,11 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 				OAuth:               noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
-				AutoCreate:          nil,
-				Enabled:             &on,
-				Version:             0,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &on,
+				Version:    0,
 			},
 			wantNarrowed: false,
 		},
@@ -612,7 +661,7 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 
 		tc.change.Version = stored.Version
 
-		if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", tc.change); err != nil {
+		if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", tc.change, allowReach); err != nil {
 			t.Fatalf("%s: update: %v", tc.name, err)
 		}
 
@@ -643,7 +692,7 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 		t.Fatalf("provider admin: %v", err)
 	}
 
-	if _, err := admin.Create(ctx, sessionCallerEntry(), corpInput()); err != nil {
+	if _, err := admin.Create(ctx, sessionCallerEntry(), corpInput(), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -652,14 +701,18 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 	for _, c := range []session.ProviderChange{
 		{
 			Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
-			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil, AutoCreate: nil, Enabled: nil, Version: 1,
+			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil,
+			HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: nil, Version: 1,
 		},
 		{
 			Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil, AutoCreate: nil, Enabled: &off, Version: 2,
+			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil,
+			HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: &off, Version: 2,
 		},
 	} {
-		if _, err := admin.Update(ctx, sessionCallerEntry(), "corp", c); err != nil {
+		if _, err := admin.Update(ctx, sessionCallerEntry(), "corp", c, allowReach); err != nil {
 			t.Fatalf("update: %v", err)
 		}
 	}
@@ -692,23 +745,23 @@ type auditFailingConfigs struct {
 }
 
 func (s *auditFailingConfigs) CreateProviderConfig(
-	ctx context.Context, p session.ProviderConfig, e audit.Entry,
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, reach reachCheck,
 ) error {
 	if s.fail {
 		return errAuditWrite
 	}
 
-	return s.memProviderConfigs.CreateProviderConfig(ctx, p, e)
+	return s.memProviderConfigs.CreateProviderConfig(ctx, p, e, reach)
 }
 
 func (s *auditFailingConfigs) UpdateProviderConfig(
-	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard, reach reachCheck,
 ) error {
 	if s.fail {
 		return errAuditWrite
 	}
 
-	return s.memProviderConfigs.UpdateProviderConfig(ctx, p, e, guard)
+	return s.memProviderConfigs.UpdateProviderConfig(ctx, p, e, guard, reach)
 }
 
 func (s *auditFailingConfigs) DisableProviderConfig(
@@ -824,7 +877,8 @@ func TestProviderChangeAlert(t *testing.T) {
 
 	f.store.fail = true
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput()); !errors.Is(err, errAuditWrite) {
+	_, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach)
+	if !errors.Is(err, errAuditWrite) {
 		t.Fatalf("create with a failed audit write = %v, want the error of the write", err)
 	}
 
@@ -834,7 +888,7 @@ func TestProviderChangeAlert(t *testing.T) {
 
 	f.store.fail = false
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput()); err != nil {
+	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -849,8 +903,26 @@ func (f alertFixture) checkChangeAlerts(t *testing.T) {
 
 	name, secret, off := "Corp SSO", "new-secret", false
 	none := session.ProviderChange{
-		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-		OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil, AutoCreate: nil, Enabled: nil, Version: 0,
+		Mode:                 nil,
+		Issuer:               nil,
+		DisplayName:          nil,
+		ClientID:             nil,
+		ClientSecret:         nil,
+		Scopes:               nil,
+		OAuth:                noOAuthChange(),
+		CASServerURL:         nil,
+		CASSubjectAttribute:  nil,
+		HeaderPreset:         nil,
+		HeaderName:           nil,
+		HeaderIssuer:         nil,
+		HeaderAudience:       nil,
+		HeaderKeyURL:         nil,
+		HeaderSignerARN:      nil,
+		HeaderClientID:       nil,
+		HeaderTrustedProxies: nil,
+		AutoCreate:           nil,
+		Enabled:              nil,
+		Version:              0,
 	}
 
 	rename := none
@@ -864,7 +936,8 @@ func (f alertFixture) checkChangeAlerts(t *testing.T) {
 		c.Version = before.Version
 		f.store.fail = true
 
-		if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", *c); !errors.Is(err, errAuditWrite) {
+		_, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", *c, allowReach)
+		if !errors.Is(err, errAuditWrite) {
 			t.Fatalf("change with a failed audit write = %v, want the error of the write", err)
 		}
 
@@ -874,7 +947,7 @@ func (f alertFixture) checkChangeAlerts(t *testing.T) {
 
 		f.store.fail = false
 
-		if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", *c); err != nil {
+		if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", *c, allowReach); err != nil {
 			t.Fatalf("change: %v", err)
 		}
 
@@ -918,5 +991,40 @@ func TestNewProviderAdminNeedsALogger(t *testing.T) {
 	})
 	if !errors.Is(err, session.ErrMissingDependency) {
 		t.Fatalf("provider admin with no logger = %v, want ErrMissingDependency", err)
+	}
+}
+
+// TestProviderAdminRepairsAnUnreadableList proves that a change of another
+// setting leaves a damaged provider refused, and that a new value of the damaged
+// list repairs it.
+func TestProviderAdminRepairsAnUnreadableList(t *testing.T) {
+	t.Parallel()
+
+	f := newAdminFixture(t)
+
+	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	p := f.store.providers["corp"]
+	p.Scopes, p.Unreadable = []string{}, []string{session.SettingScopes}
+	f.store.providers["corp"] = p
+
+	name, scopes := "Corp SSO", []string{"email"}
+
+	var c session.ProviderChange
+
+	c.Version, c.DisplayName = 1, &name
+
+	_, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) || !strings.Contains(err.Error(), "scopes") {
+		t.Fatalf("change of the name only = %v, want ErrInvalidProvider that names the scopes", err)
+	}
+
+	c.Scopes = &scopes
+
+	got, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
+	if err != nil || !got.CanSignIn() {
+		t.Fatalf("change with new scopes = %+v, %v; want a provider that can sign in", got, err)
 	}
 }

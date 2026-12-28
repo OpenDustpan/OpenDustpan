@@ -228,7 +228,9 @@ func keptAccessRead(tx pgx.Tx, schema string) keptaccess.Read {
 		}
 
 		query := "SELECT " + strings.Join(quoted, ", ") + " FROM " + pgIdent(schema) + "." + pgIdent(q.Table)
-		if q.Unset != "" {
+		if q.Table == backup.TablePreviewExemptions {
+			query += " WHERE revoked_at_ms = 0"
+		} else if q.Unset != "" {
 			query += " WHERE " + pgIdent(q.Unset) + " IS NULL"
 		}
 
