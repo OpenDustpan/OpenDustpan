@@ -71,6 +71,8 @@ func productionNotifyReader(
 		return nil, false, err
 	}
 
+	reader.units = cfg.inventoryReader
+
 	return reader, true, nil
 }
 

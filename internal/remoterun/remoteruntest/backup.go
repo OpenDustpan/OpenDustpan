@@ -95,7 +95,7 @@ func RunPurge(t *testing.T, newStore func(t *testing.T) BackupStore) {
 	ref := workspace.Ref{Namespace: w.acme.Namespace, Name: network}
 	deletion := inventory.Deletion{Entry: entry(w.acme), PurgeAfter: now().Add(time.Hour)}
 
-	if err := w.DeleteWorkspace(t.Context(), ref, w.acme, deletion); err != nil {
+	if err := w.DeleteWorkspace(t.Context(), ref, noState(t, w.wsAcme), w.acme, deletion); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 

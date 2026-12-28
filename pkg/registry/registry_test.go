@@ -109,22 +109,22 @@ func TestAddressValidate(t *testing.T) {
 		},
 		{
 			"namespace upper case",
-			registry.Address{Namespace: "Acme", Kind: registry.KindProvider, Name: "p", System: ""},
+			registry.Address{Namespace: "Acme", Kind: registry.KindPlugin, Name: "p", System: ""},
 			false,
 		},
 		{
 			"namespace with dot",
-			registry.Address{Namespace: "acme.io", Kind: registry.KindProvider, Name: "p", System: ""},
+			registry.Address{Namespace: "acme.io", Kind: registry.KindPlugin, Name: "p", System: ""},
 			false,
 		},
 		{
 			"namespace with underscore",
-			registry.Address{Namespace: "acme_co", Kind: registry.KindProvider, Name: "p", System: ""},
+			registry.Address{Namespace: "acme_co", Kind: registry.KindPlugin, Name: "p", System: ""},
 			false,
 		},
 		{
 			"namespace with double dash",
-			registry.Address{Namespace: "acme--co", Kind: registry.KindProvider, Name: "p", System: ""},
+			registry.Address{Namespace: "acme--co", Kind: registry.KindPlugin, Name: "p", System: ""},
 			false,
 		},
 		{
@@ -134,7 +134,7 @@ func TestAddressValidate(t *testing.T) {
 		},
 		{
 			"namespace trailing dash",
-			registry.Address{Namespace: "acme-", Kind: registry.KindProvider, Name: "p", System: ""},
+			registry.Address{Namespace: "acme-", Kind: registry.KindPlugin, Name: "p", System: ""},
 			false,
 		},
 		{
@@ -191,7 +191,7 @@ func TestAddressValidate(t *testing.T) {
 func TestAddressRuleInError(t *testing.T) {
 	t.Parallel()
 
-	err := registry.Address{Namespace: "Acme", Kind: registry.KindProvider, Name: "p", System: ""}.Validate()
+	err := registry.Address{Namespace: "Acme", Kind: registry.KindPlugin, Name: "p", System: ""}.Validate()
 	if err == nil || !strings.Contains(err.Error(), "lowercase letters, digits and single dashes") {
 		t.Fatalf("Validate = %v, want the rule in the text", err)
 	}

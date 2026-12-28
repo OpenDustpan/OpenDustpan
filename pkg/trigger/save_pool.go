@@ -3,28 +3,31 @@ package trigger
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 var errTriggerPools = errors.New("cannot read the runner pools for a trigger")
 
+// checkPool refuses the save of a trigger that is on in a namespace with no
+// runner pool for jobs. A trigger that is off starts no job, so checkPool reads
+// no pool for it: a lost or unreadable pool does not stop a person who
+// turns a trigger off. The other checks of checkPool stay for each save.
 func (m *Manager) checkPool(ctx context.Context, c *saveCall, t *Trigger, obj identity.Object) error {
 	if !c.matchesTrigger(t) {
 		return ErrInvalid
 	}
-	if m.pools == nil {
-		return errTriggerPools
-	}
-	pools, err := m.pools.Pools(ctx, t.Unit.Namespace)
+	pools, err := m.poolsFor(ctx, t)
 	if err != nil {
-		return errTriggerPools
+		return err
 	}
 
 	// Defense in depth: grants and the saver record can change during the
-	// pool read. Check again before disclosing the result or saving the row.
+	// reads of the limits, the fence and the pools. Check again before disclosing the result or saving the row.
 	ctx = access.WithoutRequestCache(ctx)
 	err = m.authorize(ctx, c.caller, obj, SettingsAction, StartAction)
 	if err != nil {
@@ -40,6 +43,9 @@ func (m *Manager) checkPool(ctx context.Context, c *saveCall, t *Trigger, obj id
 		return err
 	}
 
+	if !t.Enabled {
+		return nil
+	}
 	for i := range pools {
 		// Defense in depth: a restored pool can belong to another namespace.
 		if runner.CheckJobPool(&pools[i], t.Unit.Namespace) == nil {
@@ -47,6 +53,25 @@ func (m *Manager) checkPool(ctx context.Context, c *saveCall, t *Trigger, obj id
 		}
 	}
 	return runner.ErrPoolRequired
+}
+
+// poolsFor reads the runner pools that a save of t needs: none for a trigger
+// that is off.
+func (m *Manager) poolsFor(ctx context.Context, t *Trigger) ([]runner.Pool, error) {
+	if !t.Enabled {
+		return nil, nil
+	}
+	if m.pools == nil {
+		return nil, errTriggerPools
+	}
+	pools, err := m.pools.Pools(ctx, t.Unit.Namespace)
+	if errors.Is(err, namespace.ErrUnavailable) {
+		return nil, fmt.Errorf("%w: %w", errTriggerPools, namespace.ErrUnavailable)
+	}
+	if err != nil {
+		return nil, errTriggerPools
+	}
+	return pools, nil
 }
 
 // Defense in depth: the store checks the unit and kind on write. Do not

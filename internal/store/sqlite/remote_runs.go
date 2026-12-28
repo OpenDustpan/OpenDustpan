@@ -107,7 +107,7 @@ func (s *Store) FinishConfigUpload(
 
 		rows, err := q.FinishConfigVersion(ctx, db.FinishConfigVersionParams{
 			State:        string(next.Status),
-			BodySha256:   next.Body[:],
+			BodyMac:      next.BodyMAC[:],
 			UploadedAtMs: codec.Millis(next.UploadedAt),
 			FileSet:      next.FileSet,
 			Reason:       next.Reason,

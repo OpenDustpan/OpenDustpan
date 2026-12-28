@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -8,16 +9,22 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
 // ProfileSeeder is an optional BackupStore capability: a store that keeps
-// profiles gives its port, so the round trip fills and compares the two
+// profiles gives its port, so the round trip fills and compares the
 // profile tables. A store with no profile port skips them: the fake of this
 // package's own tests is one.
 type ProfileSeeder interface {
 	ProfileStore() profile.Store
+	// AttachProfile stores the attachment, as profile.Attachments.Attach does.
+	AttachProfile(ctx context.Context, a profile.Attachment, fence namespace.Fence, e []audit.Entry) error
+	// ProfileAttachment reads one attachment, as
+	// profile.Attachments.Attachment does.
+	ProfileAttachment(ctx context.Context, ns namespace.Name, id profile.AttachmentID) (profile.Attachment, error)
 }
 
 // profileTables returns the profile tables in backup.Tables.
@@ -25,10 +32,12 @@ func profileTables() []string {
 	return []string{
 		"profiles",
 		"profile_revisions",
+		"profile_revision_units",
 		"profile_references",
 		"profile_tags",
 		"profile_labels",
 		"profile_retractions",
+		"profile_attachments",
 	}
 }
 
@@ -37,6 +46,8 @@ type seededProfiles struct {
 	kept string // A profile with two revisions.
 	gone string // A deleted profile: its rows stay, with a delete time.
 	id   map[string]profile.ID
+	// attachment attaches the kept profile to the namespace.
+	attachment profile.Attachment
 }
 
 // profileDocument is a small valid document with a sealed-looking value, so
@@ -55,7 +66,12 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 
 	store := seeder.ProfileStore()
 	ctx := t.Context()
-	seeded := &seededProfiles{kept: "team/kept", gone: "gone", id: map[string]profile.ID{}}
+	seeded := &seededProfiles{
+		kept:       "team/kept",
+		gone:       "gone",
+		id:         map[string]profile.ID{},
+		attachment: profile.Attachment{},
+	}
 
 	for _, name := range []string{seeded.kept, seeded.gone} {
 		id := profile.NewID()
@@ -81,6 +97,7 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 	// the round trip carries a read of a deleted profile.
 	second := backupRevision(keptID, 2, "again")
 	second.Reads = []profile.ID{seeded.id[seeded.gone]}
+	second.Units = backupUnits(t, acme.Name)
 
 	_, err := store.Save(ctx, at, second, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:write")})
 	if err != nil {
@@ -142,14 +159,60 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 		t.Fatalf("delete profile %s: %v", seeded.gone, err)
 	}
 
+	seeded.attachment = seedBackupAttachment(t, seeder, acme, keptID)
+
 	return seeded
+}
+
+// seedBackupAttachment attaches the profile id to the namespace acme, so the
+// round trip carries an attachment.
+func seedBackupAttachment(
+	t *testing.T, seeder ProfileSeeder, acme namespace.Namespace, id profile.ID,
+) profile.Attachment {
+	t.Helper()
+
+	a, err := profile.NewAttachment(profile.AttachmentParams{
+		ID: profile.NewAttachmentID(), Profile: id, Object: identity.NamespaceObject(acme.Name), Tag: "stable",
+		Position: 3, Authority: "usr-alice", CreatedBy: "alice", CreatedAt: now(), Version: 1,
+	})
+	if err != nil {
+		t.Fatalf("new attachment: %v", err)
+	}
+
+	err = seeder.AttachProfile(t.Context(), a, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:attach")})
+	if err != nil {
+		t.Fatalf("attach profile %s: %v", id, err)
+	}
+
+	return a
+}
+
+// backupUnits are the sources of revision 2 of the kept profile. No unit has
+// their IDs, so the round trip carries sources that are gone.
+func backupUnits(t *testing.T, ns namespace.Name) []profile.UnitRead {
+	t.Helper()
+
+	network, err := identity.UnitObject("opentofu", ns, "network")
+	if err != nil {
+		t.Fatalf("unit reference: %v", err)
+	}
+
+	app, err := identity.UnitObject("pulumi", ns, "app/dev")
+	if err != nil {
+		t.Fatalf("unit reference: %v", err)
+	}
+
+	return []profile.UnitRead{
+		{Block: "net", Key: "App", Unit: app.WithUnitID("unt-gone-app")},
+		{Block: "net", Key: "core", Unit: network.WithUnitID("unt-gone-network")},
+	}
 }
 
 func backupRevision(id profile.ID, number int, reason string) profile.Revision {
 	return profile.Revision{
 		Profile: id, Number: number, Document: []byte(profileDocument), SHA256: fmt.Sprintf("%064x", number),
 		Author: "alice", CreatedAt: now().Add(time.Duration(number) * time.Second), Reason: reason,
-		Reads: nil, Retracted: nil,
+		Reads: nil, Units: nil, Retracted: nil,
 	}
 }
 
@@ -164,8 +227,8 @@ func checkProfileRowCounts(t *testing.T, s BackupStore, sum backup.Summary) {
 	}
 
 	want := map[string]int64{
-		"profiles": 2, "profile_revisions": 4, "profile_references": 1, "profile_tags": 1,
-		"profile_labels": 2, "profile_retractions": 1,
+		"profiles": 2, "profile_revisions": 4, "profile_revision_units": 2, "profile_references": 1, "profile_tags": 1,
+		"profile_labels": 2, "profile_retractions": 1, "profile_attachments": 1,
 	}
 	for _, table := range profileTables() {
 		if got := sum.RowCounts[table]; got != want[table] {
@@ -205,9 +268,36 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 	}
 
 	checkRestoredReads(t, store, acme, kept.ID, seeded)
+	checkRestoredUnits(t, store, acme, kept.ID)
 	checkRestoredDeleted(t, store, acme, seeded)
 	checkRestoredTag(t, store, acme, kept.ID)
 	checkRestoredLabels(t, store, acme, kept.ID)
+
+	checkRestoredAttachment(t, seeder, acme, seeded.attachment)
+}
+
+// checkRestoredAttachment checks that the store holds the attachment want after
+// a restore.
+func checkRestoredAttachment(
+	t *testing.T, seeder ProfileSeeder, acme namespace.Namespace, want profile.Attachment,
+) {
+	t.Helper()
+
+	got, err := seeder.ProfileAttachment(t.Context(), acme.Name, want.ID())
+	if err != nil || got != want {
+		t.Errorf("restored attachment = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+// checkRestoredUnits checks that revision 2 of the kept profile still has its
+// sources after a restore.
+func checkRestoredUnits(t *testing.T, store profile.Store, acme namespace.Namespace, kept profile.ID) {
+	t.Helper()
+
+	r, err := store.Revision(t.Context(), acme.Name, kept, profile.At{Number: 2, Tag: ""})
+	if want := backupUnits(t, acme.Name); err != nil || !slices.Equal(r.Units, want) {
+		t.Errorf("restored sources = %+v, %v, want %+v", r.Units, err, want)
+	}
 }
 
 // checkRestoredDeleted checks that the deleted profile is in the list of

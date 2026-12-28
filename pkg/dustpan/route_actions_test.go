@@ -18,6 +18,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -838,7 +839,7 @@ func discoveryServer(
 func openDiscoveryStore(t *testing.T) (*sqlite.Store, *fs.Store) {
 	t.Helper()
 
-	st, openErr := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, openErr := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if openErr != nil {
 		t.Fatalf("open store: %v", openErr)
 	}

@@ -14,6 +14,10 @@ import (
 // account of the installation, and DeleteNamespaceBreakGlassWithNotice with
 // the fence of the namespace for an account of a namespace.
 func (s *Service) DeleteBreakGlass(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	if err := checkBreakGlassDelete(e, caller, id); err != nil {
 		return err
 	}
@@ -37,6 +41,10 @@ func (s *Service) DeleteBreakGlass(ctx context.Context, e audit.Entry, caller id
 func (s *Service) DeleteNamespaceBreakGlass(
 	ctx context.Context, e audit.Entry, caller identity.Principal, ns namespace.Name, id string,
 ) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	if err := checkBreakGlassDelete(e, caller, id); err != nil {
 		return err
 	}

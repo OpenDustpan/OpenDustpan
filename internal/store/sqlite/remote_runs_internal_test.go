@@ -38,7 +38,7 @@ func TestRemoteRunStatementsRefuseAlone(t *testing.T) {
 		sum := sha256.Sum256([]byte(body))
 
 		rows, finishErr := st.queries.FinishConfigVersion(t.Context(), db.FinishConfigVersionParams{
-			State: string(remoterun.ConfigUploaded), BodySha256: sum[:], UploadedAtMs: 1, FileSet: body, Reason: "",
+			State: string(remoterun.ConfigUploaded), BodyMac: sum[:], UploadedAtMs: 1, FileSet: body, Reason: "",
 			ID: "cv-a",
 		})
 		if finishErr != nil {
@@ -78,7 +78,7 @@ func TestEndRemoteRunStatementKeepsTheFirstEnd(t *testing.T) {
 		State: string(
 			remoterun.ConfigUploaded,
 		),
-		BodySha256:   sum[:],
+		BodyMac:      sum[:],
 		UploadedAtMs: 1,
 		FileSet:      "one",
 		Reason:       "",
@@ -232,7 +232,7 @@ func seedPendingVersion(t *testing.T, st *Store) token.Token {
 
 	err = st.CreateConfigVersion(t.Context(), remoterun.ConfigVersion{
 		CreatedAt: ns.CreatedAt, UploadExpiresAt: ns.CreatedAt.Add(time.Minute), UploadedAt: time.Time{},
-		Upload: capability.Digest(), Body: [sha256.Size]byte{}, ID: "cv-a", Workspace: "ws-a", CreatedBy: "ada",
+		Upload: capability.Digest(), BodyMAC: remoterun.BodyMAC{}, ID: "cv-a", Workspace: "ws-a", CreatedBy: "ada",
 		Status: remoterun.ConfigPending, FileSet: "", Reason: "", Speculative: true,
 	}, ns.Fence())
 	if err != nil {

@@ -5,6 +5,7 @@ package remoterun
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -101,9 +102,12 @@ type ConfigVersion struct {
 	UploadedAt time.Time
 	// Upload is the digest of the capability that may upload the content.
 	Upload token.Digest
-	// Body is the SHA-256 of the uploaded bytes, or zero while the version
-	// waits. A repeated upload of the same bytes changes nothing.
-	Body      [sha256.Size]byte
+	// BodyMAC names the uploaded bytes, or is zero while the version waits. A
+	// repeated upload of the same bytes changes nothing. Its key is the
+	// capability, which the server does not store. So this value does not tell
+	// whether a guess of the content is right. FileSet can: it is a hash with no
+	// key of the paths, modes, sizes and hashes of the files.
+	BodyMAC   BodyMAC
 	ID        ConfigVersionID
 	Workspace workspace.ID
 	// CreatedBy is the subject of the principal that made the version.
@@ -117,14 +121,32 @@ type ConfigVersion struct {
 	Speculative bool
 }
 
+// BodyMAC is the HMAC-SHA256 of the SHA-256 of the uploaded bytes.
+type BodyMAC [sha256.Size]byte
+
+// newBodyMAC returns the MAC of the bytes with the hash body, with the
+// capability of the upload as the key.
+func newBodyMAC(capability token.Token, body [sha256.Size]byte) BodyMAC {
+	h := hmac.New(sha256.New, []byte(capability.Reveal()))
+	h.Write(body[:])
+
+	return BodyMAC(h.Sum(nil))
+}
+
+// equal compares in constant time.
+func (m BodyMAC) equal(other BodyMAC) bool {
+	return hmac.Equal(m[:], other[:])
+}
+
 // Upload is the result of the checks of one upload. It has a file set or
 // a reason, and never both.
 type Upload struct {
 	At time.Time
 	// Capability is the secret of the upload URL.
 	Capability token.Token
-	Body       [sha256.Size]byte
-	ID         ConfigVersionID
+	// Body is the SHA-256 of the uploaded bytes. No store keeps it.
+	Body [sha256.Size]byte
+	ID   ConfigVersionID
 	// FileSet is the digest of the file set of an accepted upload.
 	FileSet string
 	// Reason says why the server refused the upload. It names no path and no
@@ -272,7 +294,7 @@ func (cv *ConfigVersion) Finish(u *Upload) (ConfigVersion, bool, error) {
 	}
 
 	if cv.Status != ConfigPending {
-		if cv.Body != u.Body {
+		if !cv.BodyMAC.equal(newBodyMAC(u.Capability, u.Body)) {
 			return ConfigVersion{}, false, fmt.Errorf("%w: it already has other content", ErrUploadDenied)
 		}
 
@@ -280,7 +302,8 @@ func (cv *ConfigVersion) Finish(u *Upload) (ConfigVersion, bool, error) {
 	}
 
 	next := *cv
-	next.Status, next.Body, next.UploadedAt = ConfigUploaded, u.Body, u.At.UTC()
+	next.Status, next.UploadedAt = ConfigUploaded, u.At.UTC()
+	next.BodyMAC = newBodyMAC(u.Capability, u.Body)
 	next.FileSet, next.Reason = u.FileSet, u.Reason
 
 	if u.Reason != "" {
@@ -360,7 +383,7 @@ func validTime(t time.Time) bool {
 // hasUpload reports whether a field of the result of an upload is set.
 func (cv *ConfigVersion) hasUpload() bool {
 	return cv.Status != ConfigPending || cv.FileSet != "" || cv.Reason != "" ||
-		cv.Body != [sha256.Size]byte{} || !cv.UploadedAt.IsZero()
+		cv.BodyMAC != BodyMAC{} || !cv.UploadedAt.IsZero()
 }
 
 func validateConfigUpload(u *Upload) error {

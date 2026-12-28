@@ -26,7 +26,7 @@ type ConfigVersionRow struct {
 	UploadDigest      []byte
 	UploadExpiresAtMs int64
 	UploadedAtMs      int64
-	BodySha256        []byte
+	BodyMac           []byte
 	FileSet           string
 	Reason            string
 }
@@ -52,14 +52,15 @@ func ConfigVersionFromRow(r ConfigVersionRow) (remoterun.ConfigVersion, error) {
 		return remoterun.ConfigVersion{}, uploadErr
 	}
 
-	var body [sha256.Size]byte
+	var body remoterun.BodyMAC
 
-	if len(r.BodySha256) != 0 {
-		var err error
-
-		if body, err = sha256Of(r.BodySha256); err != nil {
+	if len(r.BodyMac) != 0 {
+		mac, err := sha256Of(r.BodyMac)
+		if err != nil {
 			return remoterun.ConfigVersion{}, err
 		}
+
+		body = mac
 	}
 
 	if !configStateAgrees(&r) {
@@ -71,7 +72,7 @@ func ConfigVersionFromRow(r ConfigVersionRow) (remoterun.ConfigVersion, error) {
 		UploadExpiresAt: FromMillis(r.UploadExpiresAtMs),
 		UploadedAt:      optionalTime(r.UploadedAtMs),
 		Upload:          upload,
-		Body:            body,
+		BodyMAC:         body,
 		ID:              remoterun.ConfigVersionID(r.ID),
 		Workspace:       workspace.ID(r.WorkspaceID),
 		CreatedBy:       r.CreatedBy,
@@ -95,7 +96,7 @@ func sha256Of(stored []byte) ([sha256.Size]byte, error) {
 // configStateAgrees reports whether the state is known and agrees with the
 // columns of the upload.
 func configStateAgrees(r *ConfigVersionRow) bool {
-	body, set, reason := len(r.BodySha256) != 0, r.FileSet != "", r.Reason != ""
+	body, set, reason := len(r.BodyMac) != 0, r.FileSet != "", r.Reason != ""
 
 	switch remoterun.ConfigStatus(r.State) {
 	case remoterun.ConfigPending:

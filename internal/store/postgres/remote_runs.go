@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/remoterun"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -24,7 +25,9 @@ func (s *Store) CreateConfigVersion(ctx context.Context, cv remoterun.ConfigVers
 		return fmt.Errorf("create configuration version: %w", err)
 	}
 
-	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		if err := lockWorkspaceForClaims(ctx, q, cv.Workspace, fence); err != nil {
 			return err
 		}
@@ -84,7 +87,9 @@ func (s *Store) FinishConfigUpload(
 
 	var out remoterun.ConfigVersion
 
-	err := s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err := s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		cv, err := configVersionOf(q.GetLiveConfigVersion(ctx, db.GetLiveConfigVersionParams{
 			ID: string(u.ID), Namespace: fence.Namespace.String(),
 		}))
@@ -105,7 +110,7 @@ func (s *Store) FinishConfigUpload(
 
 		rows, err := q.FinishConfigVersion(ctx, db.FinishConfigVersionParams{
 			State:        string(next.Status),
-			BodySha256:   next.Body[:],
+			BodyMac:      next.BodyMAC[:],
 			UploadedAtMs: codec.Millis(next.UploadedAt),
 			FileSet:      next.FileSet,
 			Reason:       next.Reason,
@@ -137,7 +142,9 @@ func (s *Store) CreateRemoteRun(ctx context.Context, r remoterun.Run, fence name
 		return fmt.Errorf("create remote run: %w", err)
 	}
 
-	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		if err := lockWorkspaceForClaims(ctx, q, r.Workspace, fence); err != nil {
 			return err
 		}
@@ -237,7 +244,9 @@ func (s *Store) EndRemoteRun(
 
 	var out remoterun.Run
 
-	err := s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err := s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		r, err := remoteRunOf(q.GetLiveRemoteRun(ctx, db.GetLiveRemoteRunParams{
 			ID: string(end.ID), Namespace: fence.Namespace.String(),
 		}))
@@ -267,7 +276,7 @@ func (s *Store) EndRemoteRun(
 
 		out.End, out.Reason, out.EndedAt = end.End, end.Reason, codec.FromMillis(codec.Millis(end.At))
 
-		if _, err = appendAuditEntry(ctx, q, e); err != nil {
+		if _, err = appendAuditEntry(ctx, locked, e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 

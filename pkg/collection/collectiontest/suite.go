@@ -27,6 +27,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // toolPulumi is the tool name of the Pulumi stacks of the suite.
@@ -40,6 +41,7 @@ type Store interface {
 	collection.Store
 	namespace.Store
 	workspace.Store
+	workspace.StateStore
 	stack.Store
 	stack.PlacedStore
 	workspace.PlacedStore
@@ -666,7 +668,7 @@ func testDeletedUnitMembership(t *testing.T, s Store) {
 	ref := workspace.Ref{Namespace: ns.Name, Name: mustWorkspaceName(t, unitName)}
 	d := auditFor(ns.Fence())
 	deletion := inventory.Deletion{Entry: d, PurgeAfter: d.At.Add(time.Hour)}
-	if err := s.DeleteWorkspace(t.Context(), ref, ns.Fence(), deletion); err != nil {
+	if err := workspacetest.ForceDelete(t.Context(), s, ref, ns.Fence(), deletion); err != nil {
 		t.Fatalf("DeleteWorkspace: %v", err)
 	}
 
@@ -845,7 +847,7 @@ func testListCollectionUnitIDs(t *testing.T, s Store) {
 	d := auditFor(ns.Fence())
 	deletion := inventory.Deletion{Entry: d, PurgeAfter: d.At.Add(time.Hour)}
 
-	if err := s.DeleteWorkspace(t.Context(), ref, ns.Fence(), deletion); err != nil {
+	if err := workspacetest.ForceDelete(t.Context(), s, ref, ns.Fence(), deletion); err != nil {
 		t.Fatalf("DeleteWorkspace: %v", err)
 	}
 

@@ -54,6 +54,7 @@ func Run(t *testing.T, newStore Factory) {
 	}{
 		{name: "session round trip", test: testRoundTrip},
 		{name: "a session carries the session generation of its principal", test: testGenerationRules},
+		{name: "a session keeps the reason of its sign-in", test: testSignInReason},
 		{name: "a session that fails validation is ErrInvalid", test: testInvalidSession},
 		{name: "a session needs a person that exists and is enabled", test: testPrincipalRules},
 		{name: "duplicate ID or digest is ErrAlreadyExists", test: testDuplicate},
@@ -64,10 +65,14 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "touch keeps the authentication time", test: testTouchKeepsAuthTime},
 		{name: "a stored sign-in provider round trips", test: testProviderRoundTrip},
 		{name: "a stored provider in the OAuth mode round trips", test: testProviderOAuthRoundTrip},
+		{name: "a stored provider in the CAS mode round trips", test: testProviderCASRoundTrip},
+		{name: "a stored provider in the header mode round trips", test: testProviderHeaderRoundTrip},
 		{name: "an invalid sign-in provider is refused", test: testProviderRefusesInvalid},
 		{name: "an update of a provider checks its version", test: testProviderUpdate},
 		{name: "a provider with principals is not deleted", test: testProviderDelete},
 		{name: "each provider change appends its entry", test: testProviderChangeAppendsEntry},
+		{name: "a refused provider create binds no issuer", test: testRefusedProviderCreateBindsNothing},
+		{name: "a provider write keeps the bound issuer", test: testProviderWriteKeepsIssuer},
 		{name: "a disable of a provider ends its sessions", test: testProviderDisableEndsSessions},
 		{name: "a session of a stored provider needs the provider enabled", test: testProviderSessionNeedsEnabled},
 		{name: "end sets the end time and the reason once", test: testEnd},
@@ -164,10 +169,10 @@ func newSession(id, principalID string, created time.Time) session.Session {
 		ID:          id,
 		PrincipalID: principalID,
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.10",
-		UserAgent:   "Mozilla/5.0 (sessiontest)",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.10",
+		UserAgent:  "Mozilla/5.0 (sessiontest)",
+		Generation: 1,
 	}
 }
 
@@ -207,7 +212,7 @@ func mustPerson(t *testing.T, s Store, id string) {
 func mustSession(t *testing.T, s Store, ss session.Session, d session.Digest) {
 	t.Helper()
 
-	if err := s.CreateSession(t.Context(), ss, d, entry(ss.ID, ss.CreatedAt)); err != nil {
+	if _, err := s.CreateSession(t.Context(), ss, d, entry(ss.ID, ss.CreatedAt)); err != nil {
 		t.Fatalf("create session %q: %v", ss.ID, err)
 	}
 }
@@ -238,7 +243,7 @@ func equalSession(t *testing.T, got, want session.Session) {
 	same := got.CreatedAt.Equal(want.CreatedAt) && got.LastSeenAt.Equal(want.LastSeenAt) &&
 		got.AuthTime.Equal(want.AuthTime) && got.EndedAt.Equal(want.EndedAt) &&
 		got.ID == want.ID && got.PrincipalID == want.PrincipalID && got.Provider == want.Provider &&
-		got.EndReason == want.EndReason && got.SourceIP == want.SourceIP && got.UserAgent == want.UserAgent
+		got.EndReason == want.EndReason && got.SignInReason == want.SignInReason && got.SourceIP == want.SourceIP && got.UserAgent == want.UserAgent
 	if !same {
 		t.Fatalf("session = %+v, want %+v", got, want)
 	}
@@ -283,6 +288,47 @@ func testRoundTrip(t *testing.T, s Store) {
 	}
 }
 
+// testSignInReason checks that both reads of a session answer the reason of its
+// sign-in as it was stored, with SQL text and non-ASCII characters in it, also
+// at the longest length, and that the sign-out keeps it.
+func testSignInReason(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	mustPerson(t, s, "prn-1")
+
+	for i, reason := range []string{
+		"identity provider is down", "'); DROP TABLE sessions; --", strings.Repeat("\u00e9", 500), "",
+	} {
+		ss := newSession("ses-reason-"+strconv.Itoa(i), "prn-1", at(5))
+		ss.SignInReason = reason
+		mustSession(t, s, ss, digest(i))
+
+		got, err := s.GetSession(ctx, ss.ID)
+		if err != nil {
+			t.Fatalf("get session %q: %v", ss.ID, err)
+		}
+
+		equalSession(t, got, ss)
+
+		m, err := s.GetSessionByDigest(ctx, digest(i))
+		if err != nil {
+			t.Fatalf("get by digest: %v", err)
+		}
+
+		equalSession(t, m.Session, ss)
+
+		if err = s.EndSession(ctx, ss.ID, session.ReasonSignOut, entry(ss.ID, at(6))); err != nil {
+			t.Fatalf("end session: %v", err)
+		}
+
+		if got, err = s.GetSession(ctx, ss.ID); err != nil || got.SignInReason != reason {
+			t.Fatalf("reason after the end = %q, %v, want %q", got.SignInReason, err, reason)
+		}
+	}
+}
+
 func testInvalidSession(t *testing.T, s Store) {
 	t.Helper()
 
@@ -297,13 +343,18 @@ func testInvalidSession(t *testing.T, s Store) {
 		"an end time":                          func(ss *session.Session) { ss.EndedAt = ss.CreatedAt },
 		"a user agent that is too long":        func(ss *session.Session) { ss.UserAgent = strings.Repeat("a", 513) },
 		"a source IP that is not UTF-8":        func(ss *session.Session) { ss.SourceIP = "\xff" },
+		"a reason of 501 characters":           func(ss *session.Session) { ss.SignInReason = strings.Repeat("a", 501) },
+		"a reason with CR LF":                  func(ss *session.Session) { ss.SignInReason = "a\r\nb" },
+		"a reason with DEL":                    func(ss *session.Session) { ss.SignInReason = "a\x7fb" },
+		"a reason with a line separator":       func(ss *session.Session) { ss.SignInReason = "a\u2028b" },
+		"a reason that is not UTF-8":           func(ss *session.Session) { ss.SignInReason = "\xff" },
 	}
 
 	for name, change := range cases {
 		ss := newSession("ses-1", "prn-1", at(5))
 		change(&ss)
 
-		err := s.CreateSession(t.Context(), ss, digest(1), entry("ses-1", at(5)))
+		_, err := s.CreateSession(t.Context(), ss, digest(1), entry("ses-1", at(5)))
 		wantErr(t, "create with "+name, err, session.ErrInvalid)
 	}
 
@@ -329,7 +380,7 @@ func testPrincipalRules(t *testing.T, s Store) {
 
 	for i, id := range []string{"prn-missing", "prn-gone", "prn-svc", "prn-agent"} {
 		ss := newSession("ses-"+strconv.Itoa(i), id, at(5))
-		err := s.CreateSession(ctx, ss, digest(i), entry(ss.ID, at(5)))
+		_, err := s.CreateSession(ctx, ss, digest(i), entry(ss.ID, at(5)))
 		wantErr(t, "session of "+id, err, session.ErrPrincipalNotFound)
 	}
 }
@@ -340,10 +391,15 @@ func testDuplicate(t *testing.T, s Store) {
 	mustPerson(t, s, "prn-1")
 	mustSession(t, s, newSession("ses-1", "prn-1", at(5)), digest(1))
 
-	err := s.CreateSession(t.Context(), newSession("ses-1", "prn-1", at(6)), digest(2), entry("ses-1", at(6)))
+	got, err := s.CreateSession(t.Context(), newSession("ses-1", "prn-1", at(6)), digest(2), entry("ses-1", at(6)))
 	wantErr(t, "duplicate ID", err, session.ErrAlreadyExists)
 
-	err = s.CreateSession(t.Context(), newSession("ses-2", "prn-1", at(6)), digest(1), entry("ses-2", at(6)))
+	var none session.Session
+	if got != none {
+		t.Errorf("a refused create returned %+v, want no session", got)
+	}
+
+	_, err = s.CreateSession(t.Context(), newSession("ses-2", "prn-1", at(6)), digest(1), entry("ses-2", at(6)))
 	wantErr(t, "duplicate digest", err, session.ErrAlreadyExists)
 }
 
@@ -407,7 +463,7 @@ func testDisabledOwner(t *testing.T, s Store) {
 		t.Fatalf("owner disabled at = %s, want the sweep time %s", m.Owner.DisabledAt, res.At)
 	}
 
-	err = s.CreateSession(ctx, newSession("ses-2", "prn-1", now), digest(2), entry("ses-2", now))
+	_, err = s.CreateSession(ctx, newSession("ses-2", "prn-1", now), digest(2), entry("ses-2", now))
 	wantErr(t, "session of a disabled principal", err, session.ErrPrincipalDisabled)
 }
 
@@ -553,7 +609,7 @@ func testRefusedEntryChangesNothing(t *testing.T, s Store) {
 
 	mustPerson(t, s, "prn-1")
 
-	err := s.CreateSession(ctx, newSession("ses-x", "prn-1", at(5)), digest(9), refused("ses-x", at(5)))
+	_, err := s.CreateSession(ctx, newSession("ses-x", "prn-1", at(5)), digest(9), refused("ses-x", at(5)))
 	wantErr(t, "create with a refused entry", err, audit.ErrInvalidEntry)
 
 	_, err = s.GetSession(ctx, "ses-x")
@@ -823,7 +879,7 @@ func testSessionUseKeepsDisable(t *testing.T, s Store) {
 			m.Owner.DisabledAt, first.At)
 	}
 
-	err = s.CreateSession(ctx, newSession("ses-2", "prn-1", recent), digest(2), entry("ses-2", recent))
+	_, err = s.CreateSession(ctx, newSession("ses-2", "prn-1", recent), digest(2), entry("ses-2", recent))
 	wantErr(t, "session of a disabled person after a session use", err, session.ErrPrincipalDisabled)
 
 	// The token lookup shows the recent use as activity, and still the
@@ -1045,12 +1101,17 @@ func testInvalidRequest(t *testing.T, s Store) {
 	cases := map[string]func(r *session.Request){
 		"a provider that is not an identifier": func(r *session.Request) { r.Provider = "" },
 		"a short nonce":                        func(r *session.Request) { r.Nonce = "abc" },
-		"a short verifier":                     func(r *session.Request) { r.Verifier = "short" },
-		"a verifier with a space":              func(r *session.Request) { r.Verifier = strings.Repeat("a", 42) + " " },
-		"a return path to another host":        func(r *session.Request) { r.ReturnPath = "//evil.example/" },
-		"an absolute return URL":               func(r *session.Request) { r.ReturnPath = "https://evil.example/" },
-		"a return path with a backslash":       func(r *session.Request) { r.ReturnPath = "/\\evil.example" },
-		"an expiry at the creation":            func(r *session.Request) { r.ExpiresAt = r.CreatedAt },
+		"a nonce and no verifier":              func(r *session.Request) { r.Verifier = "" },
+		"a verifier and no nonce":              func(r *session.Request) { r.Nonce = "" },
+		"no proof and a hostile return path": func(r *session.Request) {
+			r.Nonce, r.Verifier, r.ReturnPath = "", "", "//evil.example/"
+		},
+		"a short verifier":               func(r *session.Request) { r.Verifier = "short" },
+		"a verifier with a space":        func(r *session.Request) { r.Verifier = strings.Repeat("a", 42) + " " },
+		"a return path to another host":  func(r *session.Request) { r.ReturnPath = "//evil.example/" },
+		"an absolute return URL":         func(r *session.Request) { r.ReturnPath = "https://evil.example/" },
+		"a return path with a backslash": func(r *session.Request) { r.ReturnPath = "/\\evil.example" },
+		"an expiry at the creation":      func(r *session.Request) { r.ExpiresAt = r.CreatedAt },
 	}
 
 	for name, change := range cases {

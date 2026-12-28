@@ -9,6 +9,18 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
+// readGroupTarget reads the reach of a group that a trust change compares with
+// the reach of the caller.
+type readGroupTarget func(ctx context.Context, cfg ReachConfig, groupID string) (Reach, error)
+
+// groupTarget is how a check reads the reach of a group: the function, and the
+// ports that it reads. The ports can count a grant that the write is about to
+// store.
+type groupTarget struct {
+	read  readGroupTarget
+	reach ReachConfig
+}
+
 // GroupTrustCheck implements principal.GroupReach. A trusted group takes
 // members from the identity provider, so the caller gives the identity
 // provider the right to hand out the whole reach of the group: the grants of
@@ -19,6 +31,126 @@ import (
 // transaction, so a grant that commits first counts.
 func (s *Service) GroupTrustCheck(
 	ctx context.Context, caller identity.Principal, groupID string,
+) principal.MemberCheck {
+	return s.trustCheckOf(ctx, caller, groupID, GroupTargetReachOf)
+}
+
+// GroupTrustEndCheck implements principal.GroupReach. The end of a trust gives
+// nothing that an enable of a principal can make larger. So the caller must
+// cover what the group reaches now, and a disabled principal does not stop a
+// cleanup.
+func (s *Service) GroupTrustEndCheck(
+	ctx context.Context, caller identity.Principal, groupID string,
+) principal.MemberCheck {
+	return s.trustCheckOf(ctx, caller, groupID, groupReachNow)
+}
+
+func (s *Service) trustCheckOf(
+	ctx context.Context, caller identity.Principal, groupID string, read readGroupTarget,
+) principal.MemberCheck {
+	return s.inWriteReachCheck(ctx, caller, groupID, read, manageSignIn(caller))
+}
+
+// manageSignIn returns the rule that caller holds server:manage-sign-in, with
+// the reads of a write transaction.
+func manageSignIn(caller identity.Principal) func(ctx context.Context, w *Service) error {
+	return func(ctx context.Context, w *Service) error {
+		return w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, identity.ServerObject())
+	}
+}
+
+// GroupOpenCheck implements principal.GroupReach. The closed switch stops
+// the identity provider in each group, also in a trusted group and while full
+// sync is on. A caller that opens the group gives the identity provider the
+// right to hand out the reach of the group. So a disabled principal counts, as
+// in GroupTrustCheck.
+func (s *Service) GroupOpenCheck(
+	ctx context.Context, caller identity.Principal, groupID string,
+) principal.MemberCheck {
+	limit := s.installationLimit(ctx, caller, identity.ActionServerManageSignIn)
+
+	check := s.inWriteReachCheck(ctx, caller, groupID, GroupTargetReachOf, func(ctx context.Context, w *Service) error {
+		err := w.authz.Authorize(ctx, caller, identity.ActionServerManageGroups, identity.ServerObject())
+		if err != nil {
+			return err
+		}
+
+		protected, err := w.openGroupProtected(ctx, groupID)
+		if err != nil {
+			return err
+		}
+
+		if !protected {
+			return nil
+		}
+
+		return w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, identity.ServerObject())
+	})
+
+	if limit == nil {
+		return check
+	}
+
+	return s.limitedOpenCheck(ctx, groupID, limit, check)
+}
+
+// limitedOpenCheck returns check for a caller whom the access limits refuse
+// server:manage-sign-in with limit. It refuses the open of a protected group with
+// limit. The route asks for server:manage-groups only, so no other layer asks the
+// limits for this action. The limits hold for the bootstrap administrator too.
+func (s *Service) limitedOpenCheck(
+	ctx context.Context, groupID string, limit error, check principal.MemberCheck,
+) principal.MemberCheck {
+	o := *s
+	o.snapshotReach(ctx)
+
+	return func(ctx context.Context, r principal.GroupReads) error {
+		reads, ok := r.(ReachReads)
+		if !ok {
+			return errNotReachReads
+		}
+
+		server := identity.ServerObject()
+		w, inWrite := o.within(ctx, reads, server, []identity.Object{server})
+
+		protected, err := w.openGroupProtected(inWrite, groupID)
+		if err != nil {
+			return err
+		}
+
+		if protected {
+			return limit
+		}
+
+		return check(ctx, r)
+	}
+}
+
+// openGroupProtected reports whether the group groupID reaches a protected
+// action. It refuses when it cannot tell.
+//
+// Defense in depth: the cover check that runs after it refuses with no reach
+// ports and on a failed read too. These two refusals stay so that the group
+// never counts as not protected, and they do not rely on the cover check.
+func (s *Service) openGroupProtected(ctx context.Context, groupID string) (bool, error) {
+	if err := s.reachReady(); err != nil {
+		return true, groupReachRefusal(groupID, nil, err)
+	}
+
+	protected, err := Protected(ctx, s.reach, groupID)
+	if err != nil {
+		return true, groupReachRefusal(groupID, nil, fmt.Errorf("read the protection of the group: %w", err))
+	}
+
+	return protected, nil
+}
+
+// inWriteReachCheck returns a check that runs authorize and the cover check of
+// the group groupID, whose reach read returns, with the reads of the write
+// transaction.
+func (s *Service) inWriteReachCheck(
+	ctx context.Context, caller identity.Principal, groupID string, read readGroupTarget,
+	authorize func(ctx context.Context, w *Service) error,
 ) principal.MemberCheck {
 	if !caller.Admin {
 		w := *s
@@ -33,7 +165,7 @@ func (s *Service) GroupTrustCheck(
 
 		reads, ok := r.(ReachReads)
 		if !ok {
-			return fmt.Errorf("%w: the store passed reads that do not implement access.ReachReads", identity.ErrDenied)
+			return errNotReachReads
 		}
 
 		server := identity.ServerObject()
@@ -41,18 +173,20 @@ func (s *Service) GroupTrustCheck(
 
 		// Defense in depth: the route authorized the action before the write.
 		// This check does not rely on it: a revoke that commits first counts.
-		if err := w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, server); err != nil {
+		if err := authorize(ctx, w); err != nil {
 			return err
 		}
 
-		return w.coverGroup(ctx, caller, groupID)
+		return w.coverGroup(ctx, caller, groupID, groupTarget{reach: w.reach, read: read})
 	}
 }
 
 // coverGroup refuses when the reach of caller does not cover the reach of the
-// group groupID. It fails closed: a missing port, a caller with no principal
-// record and a failed read refuse.
-func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, groupID string) error {
+// group groupID, which from reads. It fails closed: a missing port, a caller
+// with no principal record and a failed read refuse.
+func (s *Service) coverGroup(
+	ctx context.Context, caller identity.Principal, groupID string, from groupTarget,
+) error {
 	if err := s.reachReady(); err != nil {
 		return groupReachRefusal(groupID, nil, err)
 	}
@@ -67,14 +201,17 @@ func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, gro
 		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the caller: %w", err))
 	}
 
-	target, err := GroupReachOf(ctx, s.reach, groupID)
+	target, err := from.read(ctx, from.reach, groupID)
 	if err != nil {
 		return groupReachRefusal(groupID, nil, fmt.Errorf("read the reach of the group: %w", err))
 	}
 
 	proof, missing, err := newCoverProof(ctx, holder, target)
 	if err != nil || len(missing) > 0 {
-		return groupReachRefusal(groupID, missing, err)
+		refusal := groupReachRefusal(groupID, missing, err)
+		refusal.text += target.DisabledText(ctx, holder, missing)
+
+		return refusal
 	}
 
 	// Defense in depth: the missing actions above are empty only when the
@@ -90,7 +227,7 @@ func (s *Service) coverGroup(ctx context.Context, caller identity.Principal, gro
 // groupReachRefusal returns the refusal of a trust change of the group
 // groupID. Its text never holds cause, which may hold driver detail. missing
 // holds the actions that the caller does not hold, for the audit entry.
-func groupReachRefusal(groupID string, missing []HeldAction, cause error) error {
+func groupReachRefusal(groupID string, missing []HeldAction, cause error) *principalReachError {
 	return &principalReachError{
 		text:    fmt.Sprintf("the reach of group %q is not inside the reach of the caller", groupID),
 		missing: slices.Clone(missing), cause: cause,

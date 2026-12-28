@@ -116,12 +116,9 @@ func (v *Vault) Put(ctx context.Context, p Put, fence namespace.Fence) (Record, 
 		return Record{}, err
 	}
 
-	rec, err := v.cfg.Store.Reserve(ctx, Reserve{
-		CreatedAt: v.cfg.Now().UTC().Truncate(time.Millisecond), NewKey: v.cfg.Items.NewItemKey, Ref: ref,
-		CreatedBy: p.By, TarSize: p.Set.TarSize(), Manifest: manifest,
-	}, fence)
+	rec, err := v.reserve(ctx, ns, ref, &p, manifest)
 	if err != nil {
-		return rec, fmt.Errorf("reserve file set: %w", err)
+		return rec, err
 	}
 
 	if rec.Committed() {
@@ -134,7 +131,7 @@ func (v *Vault) Put(ctx context.Context, p Put, fence namespace.Fence) (Record, 
 		return Record{}, fmt.Errorf("%w: the record names another tar file than the manifest", ErrCorrupt)
 	}
 
-	return v.writeTar(ctx, ns, &rec, &p, fence)
+	return v.writeTar(ctx, ns.ID, &rec, &p, fence)
 }
 
 // Open returns the file set of ref and its plain tar file. The caller
@@ -203,7 +200,7 @@ func (v *Vault) Redact(
 	case err != nil:
 		return history.Redaction{}, fmt.Errorf("redact file set: %w", err)
 	default:
-		at, keyErr := v.at(ns, ref, rec.Stored.Attempt)
+		at, keyErr := v.at(ns.ID, ref, rec.Stored.Attempt)
 		if keyErr != nil {
 			return history.Redaction{}, keyErr
 		}
@@ -219,26 +216,60 @@ func (v *Vault) Redact(
 	return stored, nil
 }
 
-// namespaceOf returns the ID of the namespace of ref, after it checks the fence.
+// reserve prepares the key outside the transaction that records the file set.
+func (v *Vault) reserve(
+	ctx context.Context, ns namespace.Namespace, ref Ref, p *Put, manifest []byte,
+) (Record, error) {
+	item, err := ref.Item().KeyRef()
+	if err != nil {
+		return Record{}, fmt.Errorf("reference of file set: %w", err)
+	}
+
+	key, err := v.cfg.Items.PrepareItemKey(ctx, item, ns)
+	if err != nil {
+		return Record{}, fmt.Errorf("prepare item key of file set: %w", err)
+	}
+
+	rec, err := v.cfg.Store.Reserve(ctx, Reserve{
+		CreatedAt: v.cfg.Now().UTC().Truncate(time.Millisecond), Key: key, Ref: ref,
+		CreatedBy: p.By, TarSize: p.Set.TarSize(), Manifest: manifest,
+	}, ns.Fence())
+	if err != nil {
+		// An unknown commit may still reference the prepared key.
+		if refused(err) || errors.Is(err, secret.ErrItemKeyAttemptExpired) {
+			v.cfg.Items.DiscardItemKey(ctx, key)
+		}
+
+		return rec, fmt.Errorf("reserve file set: %w", err)
+	}
+
+	if key.Record().ID != rec.ItemKey {
+		v.cfg.Items.DiscardItemKey(ctx, key)
+	}
+
+	return rec, nil
+}
+
+// namespaceOf returns the namespace of ref, after it checks the fence.
 //
 // Defense in depth: the store checks the fence in each transaction. This check
 // stays so that no blob is written under a stale fence or for the namespace of
 // another fence.
-func (v *Vault) namespaceOf(ctx context.Context, ref Ref, f namespace.Fence) (namespace.ID, error) {
+func (v *Vault) namespaceOf(ctx context.Context, ref Ref, f namespace.Fence) (namespace.Namespace, error) {
 	if ref.Unit.Namespace != f.Namespace {
-		return "", namespace.ErrFenced
+		return namespace.Namespace{}, namespace.ErrFenced
 	}
 
 	ns, err := v.cfg.Namespaces.GetNamespace(ctx, f.Namespace)
 	if err != nil {
-		return "", fmt.Errorf("namespace of file set: %w", err)
+		return namespace.Namespace{}, fmt.Errorf("namespace of file set: %w", err)
 	}
 
 	if ns.Fence() != f {
-		return "", namespace.ErrFenced
+		return namespace.Namespace{}, namespace.ErrFenced
 	}
 
-	return ns.ID, nil
+	return ns, nil
 }
 
 // tarAt is the place of one tar file: the view of its namespace and its key.

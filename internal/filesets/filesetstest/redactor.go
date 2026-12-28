@@ -78,8 +78,9 @@ func (f *redactorFixture) Seed(
 		return f.w.mustPut(t, unit, u).Ref.Item()
 	}
 
-	r := f.w.reserve()
+	r := f.w.reserve(t)
 	r.Ref = f.w.ref(unit.ID, u.set.Digest()[len("sha256:"):])
+	r.Key = preparedKey(t, r.Ref)
 
 	rec, err := f.w.Reserve(t.Context(), r, fence)
 	if err != nil {

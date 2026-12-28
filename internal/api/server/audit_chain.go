@@ -38,8 +38,8 @@ type AuditChain interface {
 	// reports audit.ErrNoChainChange when no change waits,
 	// audit.ErrChainMigrating while a migration runs,
 	// backup.ErrRestoreRunning while a restore runs,
-	// maintenance.ErrActiveWork while an update or a run is active, and the
-	// error of the MFA step for a change to off.
+	// maintenance.ErrActiveWork while an update, a run or a job that changes
+	// resources is active, and the error of the MFA step for a change to off.
 	Approve(ctx context.Context, caller audit.Entry) error
 }
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/placementtest"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // sweepClock is a clock that a test moves forward.
@@ -62,7 +63,7 @@ type sweepFixture struct {
 func newSweepFixture(t *testing.T) sweepFixture {
 	t.Helper()
 
-	dbPath := filepath.Join(t.TempDir(), "dustpan.db")
+	dbPath := sqlitetest.Path(t)
 
 	st, err := sqlite.Open(t.Context(), dbPath)
 	if err != nil {
@@ -194,8 +195,14 @@ func (f sweepFixture) deleteUnits(t *testing.T) []sweptUnit {
 		t.Fatalf("delete stack: %v", err)
 	}
 
-	if err := f.svc.workspaces.Delete(ctx, wsRef, sweepDeleteEntry("opentofu:acme/prod")); err != nil {
-		t.Fatalf("delete workspace: %v", err)
+	deleteErr := workspacetest.CheckedDelete(
+		ctx,
+		f.svc.workspaces,
+		wsRef,
+		sweepDeleteEntry("opentofu:acme/prod"),
+	)
+	if deleteErr != nil {
+		t.Fatalf("delete workspace: %v", deleteErr)
 	}
 
 	return units
