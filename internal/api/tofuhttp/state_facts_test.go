@@ -1,13 +1,19 @@
 package tofuhttp_test
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -89,6 +95,65 @@ func TestUnlockedWriteFailsClosed(t *testing.T) {
 				t.Fatalf("answer %q names the cause", rec.Body.String())
 			}
 		})
+	}
+}
+
+// TestUnlockedWriteWithALostStore proves that a store that does not answer the
+// read of the state is an outage and not a refusal: the write answers 503 with
+// Retry-After, and the state never reaches the store. The audit entry names the
+// outage, also after a refusal of a gate in the same window.
+func TestUnlockedWriteWithALostStore(t *testing.T) {
+	t.Parallel()
+
+	for _, refusedBefore := range []bool{false, true} {
+		g := newGuardedHandler(t, newFakeGuard(gate.ResultAllow, nil))
+		want := 1
+
+		if refusedBefore {
+			g.guard.err = &gate.RefusalError{
+				Err: gate.ErrDenied, Record: "gdr-test", Messages: []string{"no writes today"}, Job: nil,
+			}
+			want = 2
+
+			rec := do(g.h, http.MethodPost, unitPath, unlockedState, bearer(adminToken))
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("a refusal of a gate: status %d, want 403: %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		g.units.changeErr = fmt.Errorf("read the state: %w", namespace.ErrUnavailable)
+
+		rec := do(g.h, http.MethodPost, unitPath, unlockedState, bearer(adminToken))
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("status %d, Retry-After %q, want 503 with a time: %s",
+				rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+		}
+
+		if g.units.reached() != 0 {
+			t.Fatalf("the write reached the store %d times, want 0", g.units.reached())
+		}
+
+		checkOutageEntry(t, g.audit, want)
+	}
+}
+
+// checkOutageEntry checks that the audit log holds want entries, and that the
+// last one names the outage.
+func checkOutageEntry(t *testing.T, entries *testAudit, want int) {
+	t.Helper()
+
+	listing, err := entries.List(t.Context(), "acme", audit.Page{Size: 0, Before: 0})
+	if err != nil {
+		t.Fatalf("list the audit entries: %v", err)
+	}
+
+	if len(listing.Entries) != want {
+		t.Fatalf("audit entries = %+v, want %d", listing.Entries, want)
+	}
+
+	last := listing.Entries[want-1]
+	if last.Outcome != audit.OutcomeDenied || !strings.HasPrefix(last.Reason, stategate.StoreLostReason) {
+		t.Fatalf("entry = %+v, want denied with the reason %q", last, stategate.StoreLostReason)
 	}
 }
 
@@ -187,13 +252,17 @@ func TestUnlockedWriteChargesTheBodyBudget(t *testing.T) {
 
 			bodies := bodygate.New(tc.capacity)
 
-			if tc.held > 0 {
-				other, ok := bodygate.NewLease(bodies, tc.held)
-				if !ok {
-					t.Fatalf("reserve %d bytes of %d", tc.held, tc.capacity)
-				}
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
 
-				t.Cleanup(other.Release)
+			other, err := bodies.Open(httptest.NewRecorder(), r, "another person", tc.held)
+			if err != nil {
+				t.Fatalf("reserve %d bytes of %d: %v", tc.held, tc.capacity, err)
+			}
+
+			t.Cleanup(other.Release)
+
+			if err := other.Charge(tc.held); err != nil {
+				t.Fatalf("reserve %d bytes of %d: %v", tc.held, tc.capacity, err)
 			}
 
 			g := newGuardedHandlerGate(t, newFakeGuard(gate.ResultAllow, nil), bodies)
@@ -205,6 +274,30 @@ func TestUnlockedWriteChargesTheBodyBudget(t *testing.T) {
 
 			if g.units.reached() != 0 || len(g.units.expects) != 0 || len(g.guard.checks()) != 0 {
 				t.Fatalf("store writes %d, guard checks %d, want none", g.units.reached(), len(g.guard.checks()))
+			}
+		})
+	}
+}
+
+// TestStateThatNeverFits proves that an unlocked write gets 413 with the name of the
+// setting when its state can never fit, also when the body arrives in many reads. A 503
+// would tell the client to try again.
+func TestStateThatNeverFits(t *testing.T) {
+	t.Parallel()
+
+	state := strings.Replace(unlockedState, `"L"`, `"`+strings.Repeat("L", 1<<20)+`"`, 1)
+
+	for percent := int64(105); percent < 200; percent += 10 {
+		t.Run(strconv.FormatInt(percent, 10), func(t *testing.T) {
+			t.Parallel()
+
+			bodies := bodygate.New(int64(len(state)) * percent / 100)
+			g := newGuardedHandlerGate(t, newFakeGuard(gate.ResultAllow, nil), bodies)
+
+			rec := do(g.h, http.MethodPost, unitPath, state, bearer(adminToken))
+			if rec.Code != http.StatusRequestEntityTooLarge ||
+				!strings.Contains(rec.Body.String(), "max-body-bytes-in-flight") {
+				t.Errorf("status %d, want 413 with the name of the setting: %s", rec.Code, rec.Body.String())
 			}
 		})
 	}

@@ -176,3 +176,42 @@ func newTokenUnlockHandler(t *testing.T, workspaces tfe.WorkspaceService, entrie
 
 	return handler
 }
+
+// restoreLockWorkspaces refuses each unlock, as the workspace service does under
+// the lock of a restore.
+type restoreLockWorkspaces struct{ stubWorkspaces }
+
+func (restoreLockWorkspaces) Unlock(context.Context, workspace.ID, string) (workspace.Workspace, error) {
+	var none workspace.Workspace
+
+	return none, &workspace.LockRefusedError{
+		Lock: workspace.NewRestoreLock(stubWorkspaceTime(), "rst-1", "job-a"), Err: workspace.ErrLockedByOther,
+	}
+}
+
+// TestUnlockOfTheLockOfARestoreIsAudited proves that an unlock without force
+// gets 409 with the holder, and one denied entry that says what ends the lock.
+func TestUnlockOfTheLockOfARestoreIsAudited(t *testing.T) {
+	t.Parallel()
+
+	entries := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
+	handler := newTokenUnlockHandler(t, restoreLockWorkspaces{stubWorkspaces: stubWorkspaces{}}, entries)
+
+	req := httptest.NewRequestWithContext(
+		t.Context(), http.MethodPost, "/api/v2/workspaces/ws-test123/actions/unlock", strings.NewReader(`{"data":{}}`),
+	)
+	req.Header.Set("Authorization", "Bearer tok-a")
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), workspace.RestoreLockHolder) {
+		t.Fatalf("answer = %d %s, want 409 with the holder", rec.Code, rec.Body)
+	}
+
+	denied := deniedEntries(entries)
+	if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) ||
+		!strings.HasPrefix(denied[0].Reason, "a restore set the lock: only a force-unlock ends it") {
+		t.Fatalf("denied entries = %+v, want one that names the force-unlock", denied)
+	}
+}

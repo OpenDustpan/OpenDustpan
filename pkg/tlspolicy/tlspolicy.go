@@ -124,11 +124,33 @@ func (e refusedError) Unwrap() []error {
 	return []error{ErrVersionRefused, e.cause}
 }
 
+// RefusalText answers the text of the error of WrapHandshake that err wraps, and
+// not the text of the errors around it. That text holds the destination and the
+// setting that the caller of WrapHandshake gave, and no value of the peer. It
+// answers false when err wraps no such error.
+func RefusalText(err error) (string, bool) {
+	refused, ok := errors.AsType[refusedError](err)
+	if !ok {
+		return "", false
+	}
+
+	return refused.Error(), true
+}
+
 // isVersionFailure reports whether err is a handshake failure on the TLS version.
 // It matches the alert that the peer sends, and the error that a client returns
-// when the server selects a version that the client did not offer.
+// when the server selects a version that the client did not offer. It matches
+// text, because some client libraries keep only the text of the error.
+//
+// An error about a certificate is never a version failure. Its text can quote a
+// name that the peer chooses, and that name must not give the advice to allow
+// TLS 1.2.
 func isVersionFailure(err error) bool {
 	text := err.Error()
+
+	if strings.Contains(text, "certificate") || strings.Contains(text, "x509:") {
+		return false
+	}
 
 	return strings.Contains(text, "protocol version not supported") ||
 		strings.Contains(text, "server selected unsupported protocol version")

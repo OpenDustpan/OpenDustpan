@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -28,13 +29,25 @@ func accessSchema() SchemaVersion {
 	return SchemaVersion{Subject: SchemaAccess, Major: 1, Minor: 1}
 }
 
+// recording says whether a refusal of a limit gets a decision record.
+type recording int
+
+const (
+	recordRefusal recording = iota
+	recordNothing
+)
+
 // limitCheck is one evaluation of the access limits of one call.
 type limitCheck struct {
 	subject Subject
 	call    AccessCall
-	facts   AccessFacts
-	limits  []AccessLimit
-	answer  Answer
+	// resource is the object of the call with its current name.
+	resource identity.Object
+	facts    AccessFacts
+	limits   []AccessLimit
+	answer   Answer
+	// probe marks a question that refuses nothing: it gets no record.
+	probe bool
 }
 
 // limitVerdict is what the answer of the engine says about the limits.
@@ -45,43 +58,74 @@ type limitVerdict struct {
 	failed    bool
 }
 
-// checkLimits evaluates the access limits of the scopes of the unit of
-// call, after the grants allowed it. A call on an object that is not a unit
-// is not implemented yet, and returns an error that wraps ErrUnavailable.
-func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessCall) error {
-	if !call.Object.IsUnit() {
-		return errNotImplemented
+// limitsOf returns the collection of the object of call, empty for none, and
+// the access limits of the scopes that hold the object.
+func (s *Service) limitsOf(ctx context.Context, call AccessCall) (collection.Name, []AccessLimit, error) {
+	var (
+		coll collection.Name
+		err  error
+	)
+
+	if call.Object.IsUnit() {
+		if coll, err = s.collectionOf(ctx, call.Object); err != nil {
+			return "", nil, fmt.Errorf("access limits of %s: %w", call.Action, err)
+		}
 	}
 
-	coll, err := s.collectionOf(ctx, call.Object)
+	chain, err := ObjectChain(call.Object, coll)
 	if err != nil {
-		return fmt.Errorf("access limits of %s: %w", call.Action, err)
-	}
-
-	chain, err := UnitChain(call.Object, coll)
-	if err != nil {
-		return fmt.Errorf("access limits of %s: %w", call.Action, err)
+		return "", nil, fmt.Errorf("access limits of %s: %w", call.Action, err)
 	}
 
 	cfg, err := s.snapshot(ctx, chain)
 	if err != nil {
-		return fmt.Errorf("access limits of %s: %w: %w", call.Action, ErrUnavailable, err)
+		return "", nil, fmt.Errorf("access limits of %s: %w: %w", call.Action, ErrUnavailable, err)
 	}
 
-	if len(cfg.AccessLimits) == 0 {
+	return coll, cfg.AccessLimits, nil
+}
+
+// hasLimits reports whether an access limit covers the object of call.
+func (s *Service) hasLimits(ctx context.Context, call AccessCall) (bool, error) {
+	_, limits, err := s.limitsOf(ctx, call)
+
+	return len(limits) > 0, err
+}
+
+// checkLimits evaluates the access limits of the scopes of the object of
+// call, after the grants allowed it.
+func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessCall, how recording) error {
+	coll, limits, err := s.limitsOf(ctx, call)
+	if err != nil {
+		return err
+	}
+
+	if len(limits) == 0 {
 		return nil
 	}
 
-	labels, err := s.labelsOf(ctx, call.Object)
-	if err != nil {
-		return fmt.Errorf("access limits of %s: %w", call.Action, err)
+	// The unit facts are empty for an object that is not a unit.
+	var labels []string
+
+	resource := call.Object
+
+	if call.Object.IsUnit() {
+		if labels, err = s.labelsOf(ctx, call.Object); err != nil {
+			return fmt.Errorf("access limits of %s: %w", call.Action, err)
+		}
+
+		if resource, err = s.currentUnit(ctx, call.Object); err != nil {
+			return fmt.Errorf("access limits of %s: %w", call.Action, err)
+		}
 	}
 
 	lc := limitCheck{
-		subject: subject,
-		call:    call,
-		limits:  cfg.AccessLimits,
-		answer:  Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
+		subject:  subject,
+		call:     call,
+		probe:    how == recordNothing,
+		resource: resource,
+		limits:   limits,
+		answer:   Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
 		facts: AccessFacts{
 			Schema:         accessSchema(),
 			Principal:      PrincipalFacts{Kind: subject.Kind, Credential: subject.Credential},
@@ -105,6 +149,57 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 	return s.refuseLimits(ctx, &lc)
 }
 
+// refusePrincipal refuses a call on an object that a limit covers, for a
+// principal that the policies cannot name. Nobody can know what the limit says
+// about it, so the call fails closed. It writes the same record as a refusal by
+// a limit, with each limit of the object in error.
+func (s *Service) refusePrincipal(ctx context.Context, call AccessCall, how recording) error {
+	coll, limits, err := s.limitsOf(ctx, call)
+	if err != nil {
+		return err
+	}
+
+	// The record names a unit by its current reference, like each other refusal.
+	resource := call.Object
+
+	if call.Object.IsUnit() {
+		if resource, err = s.currentUnit(ctx, call.Object); err != nil {
+			return fmt.Errorf("access limits of %s: %w", call.Action, err)
+		}
+	}
+
+	// The kind and the credential stay empty: they have no name.
+	var subject Subject
+
+	subject.ID = call.Principal.Subject
+
+	lc := limitCheck{
+		subject: subject, call: call, resource: resource, limits: limits, probe: how == recordNothing,
+		answer: Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
+		facts: AccessFacts{
+			Schema: accessSchema(), Principal: PrincipalFacts{Kind: "", Credential: ""},
+			AuthAgeSeconds: s.authAge(subject), Unit: AccessUnitFacts{Collection: coll.String(), Labels: nil},
+			Ref: "", RefProtected: false, EventSource: "",
+		},
+	}
+
+	for _, l := range limits {
+		lc.answer.Diagnostics = append(lc.answer.Diagnostics, Diagnostic{
+			Policy: l.PolicyID(), Message: ErrPrincipalUnsupported.Error(),
+		})
+	}
+
+	v := lc.verdict()
+	v.messages = make([]string, 0, len(limits))
+
+	for _, l := range limits {
+		v.messages = append(v.messages, "the access limit "+l.PolicyID().String()+
+			" covers this object, and the server cannot evaluate a limit for this kind of principal yet")
+	}
+
+	return s.refusal(ctx, &lc, &v, ErrLimitPrincipal, ResultError)
+}
+
 // askLimits asks the engine about the limits of lc and keeps the answer.
 func (s *Service) askLimits(ctx context.Context, lc *limitCheck) error {
 	policies := make([]Policy, 0, len(lc.limits))
@@ -118,7 +213,7 @@ func (s *Service) askLimits(ctx context.Context, lc *limitCheck) error {
 	set := PolicySet{Schema: Schema{Version: accessSchema(), PathSets: nil}, Policies: policies}
 	req := Request{
 		ID: lc.call.Object.String(), Principal: lc.subject.PolicyPrincipal(), Groups: lc.subject.GroupIDs,
-		Action: string(lc.call.Action), Resource: lc.call.Object, Facts: nil, Access: &lc.facts,
+		Action: string(lc.call.Action), Resource: lc.resource, Facts: nil, Access: &lc.facts,
 	}
 
 	answers, err := s.engine.Evaluate(ctx, set, []Request{req})
@@ -143,8 +238,18 @@ func (lc *limitCheck) verdict() limitVerdict {
 
 	for _, l := range lc.limits {
 		pr := PolicyResult{
-			Policy: l.PolicyID(), Version: l.Version, Mode: ModeEnforce, Outcome: OutcomeDeny, Matched: false,
-			Error: false, Diagnostic: "", Skipped: false, BrokenBy: "", Message: "",
+			Policy:     l.PolicyID(),
+			Version:    l.Version,
+			Mode:       ModeEnforce,
+			Outcome:    OutcomeDeny,
+			Final:      false,
+			Matched:    false,
+			Error:      false,
+			Diagnostic: "",
+			Unanswered: false,
+			Skipped:    false,
+			BrokenBy:   "",
+			Message:    "",
 		}
 
 		for _, d := range lc.answer.Diagnostics {
@@ -185,7 +290,19 @@ func (s *Service) refuseLimits(ctx context.Context, lc *limitCheck) error {
 		cause, result = ErrRuleFailed, ResultError
 	}
 
-	id, err := s.noteLimitRefusal(ctx, lc, &v, result)
+	return s.refusal(ctx, lc, &v, cause, result)
+}
+
+// refusal writes the decision record of a refused call and returns the refusal
+// with the kind cause. A probe refuses nothing, so it writes no record.
+func (s *Service) refusal(
+	ctx context.Context, lc *limitCheck, v *limitVerdict, cause error, result Result,
+) error {
+	if lc.probe {
+		return &RefusalError{Err: cause, Record: "", Messages: v.messages, Job: nil}
+	}
+
+	id, err := s.noteLimitRefusal(ctx, lc, v, result)
 	if err != nil {
 		// Fail closed: a refusal that cannot be recorded still refuses.
 		s.log.ErrorContext(ctx, "write the access refusal record", slog.String("error", err.Error()))
@@ -207,28 +324,61 @@ func (s *Service) noteLimitRefusal(
 		return "", err
 	}
 
-	var empty Facts
-
-	empty.Schema = accessSchema()
-
 	at := s.now()
 	rec := Record{
 		ID: NewRecordID(), Point: "", Change: ChangeRef{Kind: ChangeAccess, ID: ""},
-		Namespace: lc.call.Object.Namespace(), At: at, Subject: lc.subject.ID, Schema: accessSchema(), PathSets: nil,
-		Units: []UnitResult{{
-			Unit: UnitRef{Object: lc.call.Object}, Facts: empty, Digest: digest, Gates: v.results, Cause: "",
-			Result: result,
-		}},
+		Namespace: recordNamespace(lc.call.Object), At: at, Subject: lc.subject.ID,
+		SubjectID: lc.subject.PrincipalID, Schema: accessSchema(), PathSets: nil, Units: nil,
 		Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil, BreakGlass: "", Result: result,
-		Action: string(lc.call.Action), Count: 1, LastAt: at,
+		OnlyGateErrors: false,
+		Action:         string(lc.call.Action), Access: nil, Count: 1, LastAt: at,
 	}
 
-	fence, err := s.fences.Fence(ctx, rec.Namespace)
-	if err != nil {
-		return "", fmt.Errorf("fence of %s: %w", rec.Namespace, err)
+	if lc.call.Object.IsUnit() {
+		var empty Facts
+
+		empty.Schema = accessSchema()
+		rec.Units = []UnitResult{{
+			Unit: UnitRef{Object: lc.resource}, UnitID: lc.resource.UnitID(),
+			Facts: empty, Digest: digest, Gates: v.results, Cause: "", Result: result,
+		}}
+	} else {
+		rec.Access = &AccessRefusal{Object: lc.call.Object.String(), Digest: digest, Limits: v.results}
+	}
+
+	// A record of the installation takes the zero fence: no namespace holds it.
+	var fence namespace.Fence
+
+	if rec.Namespace != audit.ServerScope {
+		var err error
+
+		fence, err = s.fences.Fence(ctx, rec.Namespace)
+
+		// The call can name a namespace that does not exist, for example in its
+		// create. No namespace can hold the record then, so the installation holds
+		// it, and the record keeps the name in its object.
+		if errors.Is(err, ErrNotFound) {
+			var none namespace.Fence
+
+			rec.Namespace, fence, err = audit.ServerScope, none, nil
+		}
+
+		if err != nil {
+			return "", fmt.Errorf("fence of %s: %w", rec.Namespace, err)
+		}
 	}
 
 	return s.store.Records().NoteRefusal(ctx, rec, AccessRefusalWindow, fence)
+}
+
+// recordNamespace returns the namespace of the record of a refused call on obj:
+// its namespace, or audit.ServerScope for an object of the installation.
+func recordNamespace(obj identity.Object) namespace.Name {
+	if ns := obj.Namespace(); ns != "" {
+		return ns
+	}
+
+	return audit.ServerScope
 }
 
 // authAge returns the authentication age of subject in whole seconds.
@@ -341,7 +491,7 @@ func (s *Service) unitOf(ctx context.Context, unit identity.Object) (unitRead, e
 	m := memoOf(ctx)
 	if m != nil {
 		m.mu.Lock()
-		read, ok := m.units[unit.String()]
+		read, ok := m.units[memoKey(unit)]
 		m.mu.Unlock()
 
 		if ok {
@@ -355,9 +505,11 @@ func (s *Service) unitOf(ctx context.Context, unit identity.Object) (unitRead, e
 
 	switch {
 	case errors.Is(err, ErrNotFound):
-		read = unitRead{info: UnitInfo{Collection: "", Labels: []string{}}, known: false}
+		read = unitRead{info: UnitInfo{Current: identity.Object{}, Collection: "", Labels: []string{}}, known: false}
 	case err != nil:
 		return unitRead{}, fmt.Errorf("%w: facts of %s: %w", ErrUnavailable, unit, err)
+	case !answersFor(info.Current, unit):
+		return unitRead{}, fmt.Errorf("%w: the unit source gave another unit for %s", ErrUnavailable, unit)
 	default:
 		if info.Labels == nil {
 			info.Labels = []string{}
@@ -368,11 +520,53 @@ func (s *Service) unitOf(ctx context.Context, unit identity.Object) (unitRead, e
 
 	if m != nil {
 		m.mu.Lock()
-		m.units[unit.String()] = cloneUnitRead(read)
+		m.units[memoKey(unit)] = cloneUnitRead(read)
 		m.mu.Unlock()
 	}
 
 	return read, nil
+}
+
+// memoKey returns the key of unit in the memo. The stable ID is part of it: a
+// unit that got another name and a new unit with the old name are two units.
+func memoKey(unit identity.Object) string {
+	return unit.String() + "\x00" + unit.UnitID()
+}
+
+// answersFor reports whether current, the current reference that a source gave,
+// is the unit that the caller named: the same namespace and tool, and the same
+// stable ID. The name can then differ, because the unit can have a new name. A
+// caller with no stable ID named the unit by its name, so the name must be the
+// same. A current reference with no stable ID is no unit.
+//
+// Defense in depth: the source finds the unit by the same values. This check stays
+// so that a source that gives no reference or another unit refuses the call.
+func answersFor(current, unit identity.Object) bool {
+	if current.UnitID() == "" || current.Namespace() != unit.Namespace() || current.Tool() != unit.Tool() {
+		return false
+	}
+
+	if unit.UnitID() == "" {
+		return current.UnitName() == unit.UnitName()
+	}
+
+	return current.UnitID() == unit.UnitID()
+}
+
+// currentUnit returns unit with its current name. An access limit can name a unit,
+// and a caller can hold the name from before a rename. A unit that the source does
+// not know keeps the name of the caller.
+func (s *Service) currentUnit(ctx context.Context, unit identity.Object) (identity.Object, error) {
+	read, err := s.unitOf(ctx, unit)
+	if err != nil {
+		return identity.Object{}, fmt.Errorf("current name of %s: %w", unit, err)
+	}
+
+	if !read.known {
+		return unit, nil
+	}
+
+	return read.info.Current, nil
 }
 
 // cloneUnitRead returns a copy of r with a label list of its own.
@@ -417,6 +611,34 @@ func (s *Service) labelsOfKnown(ctx context.Context, unit identity.Object) ([]st
 	}
 
 	return read.info.Labels, nil
+}
+
+// stableIDOf returns the stable ID of unit: the ID that the source keeps for
+// it, or the ID of the reference when the source gives none. It is empty when
+// neither has one. A reference with the ID of another unit fails closed with
+// ErrUnavailable.
+func (s *Service) stableIDOf(ctx context.Context, unit identity.Object) (string, error) {
+	read, err := s.unitOf(ctx, unit)
+	if err != nil {
+		return "", fmt.Errorf("stable ID of %s: %w", unit, err)
+	}
+
+	return oneStableID(read.info.Current, unit)
+}
+
+// oneStableID returns the stable ID of current, the reference that the source
+// gave for unit, or the ID of unit when current has none.
+//
+// Defense in depth: answersFor refuses another ID at the read, and the source
+// looks a unit up by its ID. This check relies on neither, so that no caller can
+// bind a decision record or a pass to another unit.
+func oneStableID(current, unit identity.Object) (string, error) {
+	known, named := current.UnitID(), unit.UnitID()
+	if known != "" && named != "" && known != named {
+		return "", fmt.Errorf("%w: the source gave another unit for %s", ErrUnavailable, unit)
+	}
+
+	return firstNonEmpty(known, named), nil
 }
 
 // digestOf returns the SHA-256 of the JSON form of doc, in lowercase hex.

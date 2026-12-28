@@ -132,7 +132,7 @@ func (r *Runners) CreatePool(
 
 	var stored runner.Pool
 
-	err := r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	err := r.inRunnerWrite(ctx, fence, e, finishRunnerResult(&stored), func(q *db.Queries, nsID string) error {
 		named, err := q.CountRunnerPoolNamed(ctx, db.CountRunnerPoolNamedParams{NamespaceID: nsID, Name: p.Name})
 		if err != nil {
 			return fmt.Errorf("count pools named: %w", err)
@@ -191,7 +191,7 @@ func (r *Runners) UpdatePool(
 
 	var stored runner.Pool
 
-	err := r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	err := r.inRunnerWrite(ctx, fence, e, finishRunnerResult(&stored), func(q *db.Queries, nsID string) error {
 		old, oldNS, err := loadPool(ctx, q, p.ID)
 		if err != nil {
 			return err
@@ -258,7 +258,7 @@ func (r *Runners) DeletePool(ctx context.Context, id string, fence namespace.Fen
 	r.store.mu.RLock()
 	defer r.store.mu.RUnlock()
 
-	return r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	return r.inRunnerWrite(ctx, fence, e, finishRunnerControl, func(q *db.Queries, nsID string) error {
 		_, poolNS, err := loadPool(ctx, q, id)
 		if err != nil {
 			return err
@@ -335,7 +335,11 @@ func (r *Runners) Pools(ctx context.Context, ns namespace.Name) ([]runner.Pool, 
 	r.store.mu.RLock()
 	defer r.store.mu.RUnlock()
 
-	rows, err := r.store.queries.ListRunnerPools(ctx, ns.String())
+	return listRunnerPools(ctx, r.store.queries, ns)
+}
+
+func listRunnerPools(ctx context.Context, q *db.Queries, ns namespace.Name) ([]runner.Pool, error) {
+	rows, err := q.ListRunnerPools(ctx, ns.String())
 	if err != nil {
 		return nil, fmt.Errorf("select runner pools: %w", err)
 	}
@@ -363,7 +367,7 @@ func (r *Runners) CreateJoinToken(
 
 	var stored runner.JoinToken
 
-	err := r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	err := r.inRunnerWrite(ctx, fence, e, finishRunnerResult(&stored), func(q *db.Queries, nsID string) error {
 		_, poolNS, err := loadPool(ctx, q, t.Pool)
 		if err != nil {
 			return err
@@ -458,7 +462,7 @@ func (r *Runners) RevokeJoinToken(ctx context.Context, id string, fence namespac
 		return nil
 	})
 	if errors.Is(err, errNoChange) {
-		return nil
+		return r.finishRevokedToken(ctx, fence, id)
 	}
 
 	return err
@@ -1046,17 +1050,21 @@ func (r *Runners) LookupClaim(ctx context.Context, c durable.Claim) (runner.Clai
 }
 
 // IssueHandoffToken implements runner.SessionStore.
-func (r *Runners) IssueHandoffToken(ctx context.Context, t runner.HandoffToken, c durable.Claim) error {
+func (r *Runners) IssueHandoffToken(
+	ctx context.Context, t runner.HandoffToken, c durable.Claim,
+) (runner.HandoffReplacement, error) {
+	var replaced runner.HandoffReplacement
+
 	// Defense in depth: the service checks the kind too; this check stays so
 	// that a caller that skips it never stores a token of an unknown kind.
 	if _, err := runner.ParseSessionKind(string(t.Kind)); err != nil {
-		return fmt.Errorf("handoff token kind: %w", err)
+		return replaced, fmt.Errorf("handoff token kind: %w", err)
 	}
 
 	r.store.mu.RLock()
 	defer r.store.mu.RUnlock()
 
-	return r.store.inTx(ctx, func(q *db.Queries) error {
+	err := r.store.inTx(ctx, func(q *db.Queries) error {
 		kind, live, err := lockClaim(ctx, q, c)
 		if err != nil {
 			return err
@@ -1074,12 +1082,18 @@ func (r *Runners) IssueHandoffToken(ctx context.Context, t runner.HandoffToken, 
 			return stepErr
 		}
 
-		if stepErr := storeHandoffToken(ctx, q, t); stepErr != nil {
-			return stepErr
+		replaced, err = storeHandoffToken(ctx, q, t)
+		if err != nil {
+			return err
 		}
 
 		return recordClaimTime(ctx, q, c, claimStamp{atMs: t.IssuedAt.UnixMilli(), jobID: "", phase: 0})
 	})
+	if err != nil {
+		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, err
+	}
+
+	return replaced, nil
 }
 
 // checkHandoffKind returns runner.ErrInvalid when the operation kind is not a
@@ -1124,14 +1138,23 @@ func refuseSessionOfClaim(ctx context.Context, q *db.Queries, c durable.Claim, k
 	return nil
 }
 
-// storeHandoffToken replaces the handoff tokens of the kind of t for the claim
-// of t with t.
-func storeHandoffToken(ctx context.Context, q *db.Queries, t runner.HandoffToken) error {
-	err := q.DeleteRunnerHandoffTokensOfClaim(ctx, db.DeleteRunnerHandoffTokensOfClaimParams{
+// storeHandoffToken replaces the handoff token of the kind of t for the claim
+// of t with t, and says what it replaced.
+func storeHandoffToken(
+	ctx context.Context, q *db.Queries, t runner.HandoffToken,
+) (runner.HandoffReplacement, error) {
+	var replaced runner.HandoffReplacement
+
+	row, err := q.DeleteRunnerHandoffTokenOfClaim(ctx, db.DeleteRunnerHandoffTokenOfClaimParams{
 		OperationID: t.Operation, Token: t.Token, Kind: string(t.Kind),
 	})
-	if err != nil {
-		return fmt.Errorf("delete handoff tokens: %w", err)
+
+	if err == nil {
+		old := t
+		old.ExpiresAt, old.UsedAt = codec.FromMillis(row.ExpiresAtMs), codec.FromOptionalMillis(row.UsedAtMs)
+		replaced = old.ReplacedBy(t.IssuedAt)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return replaced, fmt.Errorf("delete handoff token: %w", err)
 	}
 
 	err = q.InsertRunnerHandoffToken(ctx, db.InsertRunnerHandoffTokenParams{
@@ -1139,10 +1162,10 @@ func storeHandoffToken(ctx context.Context, q *db.Queries, t runner.HandoffToken
 		Kind: string(t.Kind), IssuedAtMs: t.IssuedAt.UnixMilli(), ExpiresAtMs: t.ExpiresAt.UnixMilli(),
 	})
 	if err != nil {
-		return fmt.Errorf("insert handoff token: %w", err)
+		return replaced, fmt.Errorf("insert handoff token: %w", err)
 	}
 
-	return nil
+	return replaced, nil
 }
 
 // claimStamp is the claim time in Unix milliseconds of a claim, with its job
@@ -1591,6 +1614,87 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 		return runner.Session{}, runner.ErrClaimLost
 	}
 
+	return jobSessionOf(&row)
+}
+
+// endedClaim returns the claim of the proxy session row, when the claim ended its
+// operation and no later claim replaced it.
+func endedClaim(ctx context.Context, q *db.Queries, row *db.GetRunnerSessionRow) (db.GetRunnerClaimRow, error) {
+	var none db.GetRunnerClaimRow
+
+	if row.Kind != string(runner.SessionKindProxy) {
+		return none, runner.ErrClaimLost
+	}
+
+	if row.RunnerRetiredAtMs != 0 {
+		return none, runner.ErrRetired
+	}
+
+	op, err := q.GetDurableOperation(ctx, row.OperationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, runner.ErrClaimLost
+	}
+
+	if err != nil {
+		return none, fmt.Errorf("select durable operation: %w", err)
+	}
+
+	if !durable.State(op.State).Terminal() || op.ClaimToken != row.Token {
+		return none, runner.ErrClaimLost
+	}
+
+	claim, err := q.GetRunnerClaim(ctx, db.GetRunnerClaimParams{OperationID: row.OperationID, Token: row.Token})
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, runner.ErrClaimLost
+	}
+
+	if err != nil {
+		return none, fmt.Errorf("select claim: %w", err)
+	}
+
+	return claim, nil
+}
+
+// LateProxySession implements runner.SessionStore.
+func (r *Runners) LateProxySession(ctx context.Context, id string) (runner.LateSession, error) {
+	var (
+		row   db.GetRunnerSessionRow
+		claim db.GetRunnerClaimRow
+	)
+
+	r.store.mu.RLock()
+	defer r.store.mu.RUnlock()
+
+	err := r.store.inTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		row, err = q.GetRunnerSession(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return runner.ErrNotFound
+		}
+
+		if err != nil {
+			return fmt.Errorf("select job session: %w", err)
+		}
+
+		claim, err = endedClaim(ctx, q, &row)
+
+		return err
+	})
+	if err != nil {
+		return runner.LateSession{}, err
+	}
+
+	sess, err := jobSessionOf(&row)
+	if err != nil {
+		return runner.LateSession{}, err
+	}
+
+	return runner.LateSession{Session: sess, Job: claim.JobID, Phase: int(claim.Phase)}, nil
+}
+
+// jobSessionOf maps the row of a job session.
+func jobSessionOf(row *db.GetRunnerSessionRow) (runner.Session, error) {
 	stepUser, hasStep, err := codec.StepUserFromColumns(codec.StepUserColumns{
 		UID: row.StepUid.Int64, GID: row.StepGid.Int64, HasUID: row.StepUid.Valid, HasGID: row.StepGid.Valid,
 	})
@@ -1613,27 +1717,68 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 	return out, nil
 }
 
+// EndedSession implements runner.SessionStore.
+func (r *Runners) EndedSession(ctx context.Context, id string) (runner.EndedSession, error) {
+	r.store.mu.RLock()
+	defer r.store.mu.RUnlock()
+
+	row, err := r.store.queries.GetRunnerSession(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return runner.EndedSession{}, runner.ErrNotFound
+	}
+
+	if err != nil {
+		return runner.EndedSession{}, fmt.Errorf("select ended job session: %w", err)
+	}
+
+	if row.RunnerRetiredAtMs != 0 {
+		return runner.EndedSession{}, runner.ErrRetired
+	}
+
+	c := durable.Claim{
+		Operation: durable.ID(row.OperationID), Owner: row.RunnerID, Token: row.Token, ExpiresAt: time.Time{},
+	}
+
+	_, live, err := liveClaim(ctx, r.store.queries, c)
+	if err != nil {
+		return runner.EndedSession{}, err
+	}
+
+	if live {
+		return runner.EndedSession{}, runner.ErrNotFound
+	}
+
+	claimed, err := r.store.queries.GetRunnerClaim(
+		ctx, db.GetRunnerClaimParams{OperationID: row.OperationID, Token: row.Token},
+	)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return runner.EndedSession{}, fmt.Errorf("select ended claim: %w", err)
+	}
+
+	return runner.EndedSession{
+		ID: row.ID, Kind: runner.SessionKind(row.Kind),
+		Key:   runner.Key{Public: row.KeyPublic, CreatedAt: codec.RunnerTime(row.KeyCreatedAtMs)},
+		Claim: c, Job: claimed.JobID,
+	}, nil
+}
+
 // UseNonce implements runner.SessionStore.
-func (r *Runners) UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error {
+func (r *Runners) UseNonce(ctx context.Context, subject, nonce string, expires time.Time) error {
 	return r.UseNonceIf(
 		ctx,
 		runner.Proof{Subject: subject, Nonce: nonce, At: time.Time{}, Signature: nil},
 		expires,
-		now,
 		nil,
 	)
 }
 
-// UseNonceIf checks for replay first. A refusal rolls back the nonce insert.
-func (r *Runners) UseNonceIf(ctx context.Context, p runner.Proof, expires, now time.Time, allow func() bool) error {
+// UseNonceIf implements runner.ConditionalNonceStore. A refusal rolls back the
+// insert of the nonce and the delete.
+func (r *Runners) UseNonceIf(ctx context.Context, p runner.Proof, expires time.Time, allow func() bool) error {
 	r.store.mu.RLock()
 	defer r.store.mu.RUnlock()
 
 	return r.store.inTx(ctx, func(q *db.Queries) error {
-		if err := q.DeleteExpiredRunnerNonces(ctx, now.UnixMilli()); err != nil {
-			return fmt.Errorf("delete expired nonces: %w", err)
-		}
-
 		n, err := q.UseRunnerNonce(ctx, db.UseRunnerNonceParams{
 			Subject: p.Subject, Nonce: p.Nonce, ExpiresAtMs: expires.UnixMilli(),
 		})
@@ -1644,6 +1789,23 @@ func (r *Runners) UseNonceIf(ctx context.Context, p runner.Proof, expires, now t
 		if n == 0 {
 			return runner.ErrReplay
 		}
+
+		now, err := q.DatabaseNowMs(ctx)
+		if err != nil {
+			return fmt.Errorf("read the database clock: %w", err)
+		}
+
+		// Another transaction can have deleted this nonce before the insert.
+		// That delete used an earlier time of the same clock, so the expiry
+		// passed at now too, and this check refuses the proof.
+		if expires.UnixMilli() < now {
+			return runner.ErrProofStale
+		}
+
+		if err = q.DeleteExpiredRunnerNonces(ctx, now); err != nil {
+			return fmt.Errorf("delete expired nonces: %w", err)
+		}
+
 		if allow != nil && !allow() {
 			return runner.ErrLimit
 		}
@@ -1694,6 +1856,53 @@ func (r *Runners) finishRetired(ctx context.Context, fence namespace.Fence, id s
 	})
 }
 
+// finishRevokedToken runs after a revoke of a revoked token rolled back.
+// Defense in depth: it checks the fence, the namespace of the token and the
+// revocation again in the transaction that stores the answer. It does not rely
+// on the checks of the handler and of the first transaction, because a restore
+// or a failover between the transactions can change all three.
+func (r *Runners) finishRevokedToken(ctx context.Context, fence namespace.Fence, id string) error {
+	if _, ok := idempotency.CompletionFrom(ctx); !ok {
+		return nil
+	}
+
+	return r.store.inControlFencedTx(ctx, fence, func(q *db.Queries) error {
+		nsID, err := q.GetNamespaceID(ctx, fence.Namespace.String())
+		if err != nil {
+			return fmt.Errorf("select namespace ID: %w", err)
+		}
+
+		row, err := q.GetRunnerJoinToken(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && row.NamespaceID != nsID) {
+			return runner.ErrNotFound
+		}
+
+		if err != nil {
+			return fmt.Errorf("select join token: %w", err)
+		}
+
+		t := codec.JoinTokenFromRow(codec.RunnerJoinTokenRow(row))
+		if t.RevokedAt.IsZero() {
+			return idempotency.ErrLost
+		}
+
+		return finishCompletion(ctx, q, nil)
+	})
+}
+
+// finishRunnerResult returns the last step of a write that makes *stored: it
+// appends the audit entries and then stores the answer that the Completion of
+// the request builds from *stored. The write sets *stored before this step.
+func finishRunnerResult[T any](stored *T) func(context.Context, *db.Queries, []audit.Entry) error {
+	return func(ctx context.Context, q *db.Queries, e []audit.Entry) error {
+		if err := appendRunnerAudit(ctx, q, e); err != nil {
+			return err
+		}
+
+		return finishCompletion(ctx, q, *stored)
+	}
+}
+
 // finishRunnerControl stores the empty answer after the audit append.
 func finishRunnerControl(ctx context.Context, q *db.Queries, e []audit.Entry) error {
 	if err := appendRunnerAudit(ctx, q, e); err != nil {
@@ -1727,10 +1936,7 @@ func (r *Runners) inRevokingRunnerTx(
 			return fnErr
 		}
 
-		if rev.kind == maintenance.RevokedRunner {
-			return finishRunnerControl(ctx, q, e)
-		}
-		return appendRunnerAudit(ctx, q, e)
+		return finishRunnerControl(ctx, q, e)
 	})
 }
 

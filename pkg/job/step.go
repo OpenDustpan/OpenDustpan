@@ -56,9 +56,16 @@ const (
 
 // Output is one file that a step leaves. Path is relative to the directory
 // of the code location in the checkout.
+//
+// An output has a Path or Args, and never both. With Args, the launcher runs
+// the program Args[0] with the arguments Args[1:] after the step, as the user
+// of the steps and with no credentials. The standard output of the program is
+// the content of the output. It never reaches the log of the step, because it
+// can hold secret values in plain text.
 type Output struct {
 	Kind OutputKind
 	Path string
+	Args []string
 }
 
 // Step is one command of a runner job. The runner starts Args[0] with the
@@ -186,22 +193,35 @@ func ParseSweepFailure(s string) (SweepFailure, error) {
 }
 
 // LogVersionOf returns the log version with the ID version from the step
-// records of the phases of j, or nil. It finds the current version of a step
-// and its earlier versions, so a retry after a redaction still finds the old
-// version.
+// records and the proxy logs of the phases of j, or nil. It finds the current
+// version of a step and its earlier versions, so a retry after a redaction still
+// finds the old version.
 func LogVersionOf(j *Job, version string) *LogRef {
 	for i := range j.Phases {
-		for k := range j.Phases[i].Steps {
-			s := &j.Phases[i].Steps[k]
-			if s.Log != nil && s.Log.ID == version {
-				return s.Log
-			}
+		if l := proxyLogVersion(&j.Phases[i], version); l != nil {
+			return l
+		}
 
-			for e := range s.Earlier {
-				if s.Earlier[e].ID == version {
-					return &s.Earlier[e]
-				}
+		for k := range j.Phases[i].Steps {
+			if l := stepLogVersion(&j.Phases[i].Steps[k], version); l != nil {
+				return l
 			}
+		}
+	}
+
+	return nil
+}
+
+// stepLogVersion returns the log version with the ID version of the step s, or
+// nil.
+func stepLogVersion(s *StepRecord, version string) *LogRef {
+	if s.Log != nil && s.Log.ID == version {
+		return s.Log
+	}
+
+	for e := range s.Earlier {
+		if s.Earlier[e].ID == version {
+			return &s.Earlier[e]
 		}
 	}
 
@@ -294,6 +314,12 @@ func ValidateStepSet(steps []Step) error {
 
 		for _, a := range s.Args {
 			total += len(a)
+		}
+
+		for _, o := range s.Outputs {
+			for _, a := range o.Args {
+				total += len(a)
+			}
 		}
 	}
 
@@ -398,12 +424,34 @@ func validateOutputs(outputs []Output) error {
 			return fmt.Errorf("%w: unknown output kind %q", ErrInvalid, o.Kind)
 		}
 
+		if len(o.Args) != 0 {
+			if err := validateOutputArgs(&o); err != nil {
+				return err
+			}
+
+			continue
+		}
+
 		if !ValidOutputPath(o.Path) {
 			return fmt.Errorf("%w: output path %q must stay in the code directory", ErrInvalid, o.Path)
 		}
 	}
 
 	return nil
+}
+
+// validateOutputArgs checks an output that a program writes. Only the readable
+// plan can come from a program: the apply phase needs the path of the plan that
+// it applies.
+func validateOutputArgs(o *Output) error {
+	switch {
+	case o.Kind != OutputPlanDisplay:
+		return fmt.Errorf("%w: output %q cannot come from a program", ErrInvalid, o.Kind)
+	case o.Path != "":
+		return fmt.Errorf("%w: output %q has a path and a program", ErrInvalid, o.Kind)
+	default:
+		return validateArgs(o.Args)
+	}
 }
 
 // ValidOutputPath reports whether p is the path of an output: relative, clean,

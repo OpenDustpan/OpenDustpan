@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/netip"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -23,7 +26,13 @@ const (
 	ReasonPasskeyNoReason    = "break-glass sign-in has no reason"
 	ReasonPasskeyReasonText  = "break-glass reason is not valid text"
 	ReasonPasskeyNotVerified = "assertion holds no user verification"
+	ReasonPasskeyStateRead   = "state of the principal cannot be read"
+	ReasonPasskeyStart       = "session cannot start"
 )
+
+// completeTimeout is the longest time that the steps after the check of a
+// passkey take. It applies also to a client that waits.
+const completeTimeout = 10 * time.Second
 
 // MaxBreakGlassReason is the most Unicode code points of the reason that a person types at
 // a break-glass sign-in.
@@ -71,17 +80,15 @@ type PasskeyRequest struct {
 // It returns a *RefusedError for a sign-in that it refuses, after it wrote
 // the audit entry.
 func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Result, error) {
+	// The passkey was checked and its response is used up. A client that goes
+	// away cannot stop the entry of what follows: a refusal, or a session.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), completeTimeout)
+	defer cancel()
+
 	var none Result
 
 	a := &req.Assertion
-	ref := &Request{
-		MethodErr: nil,
-		Entry:     req.Entry,
-		Assertion: req.Assertion,
-		Provider: Provider{
-			ID: session.LocalProviderID, Kind: session.MethodPasskey, AutoCreate: false, Stored: false,
-		},
-	}
+	ref := passkeyAuditRequest(req)
 
 	// Defense in depth: the HTTP adapter builds the Assertion from the passkey
 	// that the service of the passkeys verified. This check stays so that a
@@ -97,7 +104,7 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerFailed, idpSubject: "", cause: nil})
 	}
 
-	state, err := s.passkeyState(ctx, ref, req)
+	state, err := s.passkeyState(ctx, ref, req.PrincipalID)
 	if err != nil {
 		return none, err
 	}
@@ -106,8 +113,15 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	e.Changes = startChanges(a)
 
 	start := &session.Start{
-		AuthTime: a.AuthTime, PrincipalID: req.PrincipalID, Provider: session.LocalProviderID,
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: state.Generation, Stored: false, Alert: nil,
+		AuthTime:    a.AuthTime,
+		PrincipalID: req.PrincipalID,
+		Provider:    session.LocalProviderID,
+		SourceIP:    e.SourceIP,
+		UserAgent:   e.UserAgent,
+		Generation:  state.Generation,
+		Stored:      false,
+		Reason:      "",
+		Alert:       nil,
 	}
 
 	if state.Owner.BreakGlass {
@@ -127,9 +141,91 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	}
 
 	res, err := s.started(ctx, ref, "", &out)
-	res.BreakGlass = err == nil && state.Owner.BreakGlass
+	if err != nil && !IsRefusal(err) {
+		s.record(ctx, ref, &refusal{
+			reason: ReasonPasskeyStart, answer: AnswerFailed, idpSubject: "", cause: err,
+		})
+	}
 
-	return res, err
+	if err != nil {
+		return none, err
+	}
+
+	res.BreakGlass = state.Owner.BreakGlass
+
+	s.logBreakGlass(ctx, &res, start.Reason)
+
+	return res, nil
+}
+
+// passkeyAuditRequest names the verified person even if the assertion fails a later check.
+func passkeyAuditRequest(req *PasskeyRequest) *Request {
+	return &Request{
+		verifiedPerson: req.PrincipalID,
+		Peer:           netip.Addr{},
+		MethodErr:      nil,
+		Entry:          req.Entry,
+		Assertion:      req.Assertion,
+		Provider: Provider{
+			ID: session.LocalProviderID, Kind: session.MethodPasskey, AutoCreate: false, Stored: false,
+		},
+	}
+}
+
+// logBreakGlass writes one WARN line for res, the sign-in of a break-glass
+// account with reason, and nothing for another sign-in. The line comes after the
+// commit. The audit entry is the record of the use, so a lost line changes
+// nothing.
+func (s *Service) logBreakGlass(ctx context.Context, res *Result, reason string) {
+	if !res.BreakGlass {
+		return
+	}
+
+	s.cfg.Logger.WarnContext(ctx, "break-glass sign-in", slog.String("principal", res.Session.PrincipalID),
+		slog.String("session", res.Session.ID), slog.String("reason", reason))
+}
+
+// passkeyState reads the state of the person id of a passkey and checks that
+// the person can sign in with it. Each error has its audit entry.
+func (s *Service) passkeyState(ctx context.Context, ref *Request, id string) (session.PrincipalState, error) {
+	var none session.PrincipalState
+
+	if s.cfg.States == nil {
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonPasskeyNoState, answer: AnswerFailed, idpSubject: "", cause: nil,
+		})
+	}
+
+	state, err := s.cfg.States.PrincipalState(ctx, id)
+
+	switch {
+	case errors.Is(err, session.ErrPrincipalNotFound):
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonLocalPrincipalGone, answer: AnswerRefused, idpSubject: "", cause: nil,
+		})
+	case err != nil:
+		s.record(ctx, ref, &refusal{
+			reason: ReasonPasskeyStateRead, answer: AnswerFailed, idpSubject: "", cause: err,
+		})
+
+		return none, fmt.Errorf("read the state of the person of a passkey: %w", err)
+	}
+
+	if reason := passkeyTargetRefusal(&state.Owner, id); reason != "" {
+		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerRefused, idpSubject: "", cause: nil})
+	}
+
+	// Defense in depth: the store never gives the generation 0. A start with 0
+	// takes the generation of now and does not compare, so a change of the
+	// credentials after this read would be missed. This check stays so that a
+	// faulty store cannot start such a session. It does not rely on the store.
+	if state.Generation == 0 {
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonGenerationChanged, answer: AnswerFailed, idpSubject: "", cause: nil,
+		})
+	}
+
+	return state, nil
 }
 
 // breakGlassStart checks the reason of a break-glass sign-in and puts the
@@ -156,6 +252,7 @@ func (s *Service) breakGlassStart(
 
 	at := s.cfg.Sessions.Now()
 	e.Reason = reason
+	start.Reason = reason
 	e.Changes = append(e.Changes, change("breakGlass", "true"))
 
 	start.Alert = &notify.Notification{
@@ -179,45 +276,6 @@ func (s *Service) breakGlassStart(
 	}
 
 	return nil
-}
-
-// passkeyState returns the state of the person of req, or the refusal of a person
-// who cannot sign in with a passkey.
-func (s *Service) passkeyState(ctx context.Context, ref *Request, req *PasskeyRequest) (session.PrincipalState, error) {
-	var none session.PrincipalState
-
-	if s.cfg.States == nil {
-		return none, s.refuse(ctx, ref, &refusal{
-			reason: ReasonPasskeyNoState, answer: AnswerFailed, idpSubject: "", cause: nil,
-		})
-	}
-
-	state, err := s.cfg.States.PrincipalState(ctx, req.PrincipalID)
-
-	switch {
-	case errors.Is(err, session.ErrPrincipalNotFound):
-		return none, s.refuse(ctx, ref, &refusal{
-			reason: ReasonLocalPrincipalGone, answer: AnswerRefused, idpSubject: "", cause: nil,
-		})
-	case err != nil:
-		return none, fmt.Errorf("read the state of the person of a passkey: %w", err)
-	}
-
-	if reason := passkeyTargetRefusal(&state.Owner, req.PrincipalID); reason != "" {
-		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerRefused, idpSubject: "", cause: nil})
-	}
-
-	// Defense in depth: the store never gives the generation 0. A start with 0
-	// takes the generation of now and does not compare, so a change of the
-	// credentials after this read would be missed. This check stays so that a
-	// faulty store cannot start such a session. It does not rely on the store.
-	if state.Generation == 0 {
-		return none, s.refuse(ctx, ref, &refusal{
-			reason: ReasonGenerationChanged, answer: AnswerFailed, idpSubject: "", cause: nil,
-		})
-	}
-
-	return state, nil
 }
 
 // checkPasskey returns the reason for which the Assertion of req is not the

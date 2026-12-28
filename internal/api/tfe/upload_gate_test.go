@@ -18,7 +18,6 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/token"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -34,22 +33,22 @@ type checkGateWorkspaces struct {
 
 func (w checkGateWorkspaces) CheckUpload(
 	_ context.Context, _ workspace.StateVersionID, tok token.Token,
-) (namespace.Name, error) {
+) (workspace.UploadOwner, error) {
 	if tok.Reveal() != w.valid {
-		return "", workspace.ErrUploadDenied
+		return workspace.UploadOwner{}, workspace.ErrUploadDenied
 	}
 
-	return "acme", nil
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 func (w checkGateWorkspaces) CheckJSONRenderingUpload(
 	_ context.Context, _ workspace.StateVersionID, tok token.Token,
-) (namespace.Name, error) {
+) (workspace.UploadOwner, error) {
 	if tok.Reveal() != w.valid {
-		return "", workspace.ErrUploadDenied
+		return workspace.UploadOwner{}, workspace.ErrUploadDenied
 	}
 
-	return "acme", nil
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 func (w checkGateWorkspaces) MergeStateUpload(

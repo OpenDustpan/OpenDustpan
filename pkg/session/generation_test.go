@@ -65,7 +65,7 @@ func TestAuthenticateRefusesAnotherGeneration(t *testing.T) {
 				t.Fatalf("sessions: %v", err)
 			}
 
-			_, err = svc.Authenticate(t.Context(), secret)
+			_, err = svc.Authenticate(t.Context(), secret, requestEntry())
 
 			switch {
 			case tc.wantErr && !errors.Is(err, session.ErrUnauthenticated):

@@ -19,8 +19,18 @@ func startedSession(auth time.Time) session.Session {
 	now := freshNow()
 
 	return session.Session{
-		CreatedAt: now, LastSeenAt: now, AuthTime: auth, EndedAt: time.Time{}, ID: "ses-aaaaaaaaaaaaaaaaaaaa",
-		PrincipalID: "prn-alice", Provider: "local", EndReason: "", SourceIP: "", UserAgent: "", Generation: 3,
+		CreatedAt:    now,
+		LastSeenAt:   now,
+		AuthTime:     auth,
+		EndedAt:      time.Time{},
+		ID:           "ses-aaaaaaaaaaaaaaaaaaaa",
+		PrincipalID:  "prn-alice",
+		Provider:     "local",
+		EndReason:    "",
+		SignInReason: "",
+		SourceIP:     "",
+		UserAgent:    "",
+		Generation:   3,
 	}
 }
 

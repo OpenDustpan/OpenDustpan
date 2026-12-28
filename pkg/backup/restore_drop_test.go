@@ -3,6 +3,7 @@ package backup_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,14 +61,14 @@ func cleanupAuditOf(setup *restoreServiceSetup) cleanupAudit {
 	return got
 }
 
-// waitCleanupTicks runs waits ticks with the old data locked. Each tick
-// defers, keeps the restore applying, and counts one wait on the row.
-func waitCleanupTicks(t *testing.T, setup *restoreServiceSetup, id backup.RestoreID, waits int) {
+// waitCleanupTicks runs each tick before the last with the old data locked. Each
+// tick defers, keeps the restore applying, and counts one wait on the row.
+func waitCleanupTicks(t *testing.T, setup *restoreServiceSetup, id backup.RestoreID) {
 	t.Helper()
 
 	ctx := t.Context()
 
-	for attempt := 1; attempt <= waits; attempt++ {
+	for attempt := 1; attempt < backup.MaxCleanupDeferrals; attempt++ {
 		if err := runRestoreTick(ctx, t, setup); !errors.Is(err, durable.ErrDeferred) {
 			t.Fatalf("attempt %d with old schema locked: got %v, want deferred", attempt, err)
 		}
@@ -95,8 +96,7 @@ func TestDropOldLiveSchemaRetriesOnHeldLock(t *testing.T) {
 
 	// More waits than the failure limit of the runner, and fewer than the
 	// wait limit.
-	waits := backup.MaxCleanupDeferrals - 1
-	waitCleanupTicks(t, setup, id, waits)
+	waitCleanupTicks(t, setup, id)
 
 	if got := cleanupAuditOf(setup); got != (cleanupAudit{first: 1, last: 0}) {
 		t.Fatalf("cleanup audit entries = %+v, want the first only", got)
@@ -112,12 +112,52 @@ func TestDropOldLiveSchemaRetriesOnHeldLock(t *testing.T) {
 		t.Fatalf("restore after unlock: state %q, error %v, want succeeded", row.State, err)
 	}
 
-	if row.CleanupDeferrals != waits {
-		t.Fatalf("restore after unlock: deferrals %d, want %d", row.CleanupDeferrals, waits)
+	if row.CleanupDeferrals != backup.MaxCleanupDeferrals-1 {
+		t.Fatalf("restore after unlock: deferrals %d, want %d", row.CleanupDeferrals,
+			backup.MaxCleanupDeferrals-1)
 	}
 
 	if got := setup.live.counts().applied; got != 1 {
 		t.Fatalf("applied %d times, want one swap", got)
+	}
+}
+
+// TestRestoreFailedAfterItsSwapReportsTheRunners proves that a restore that
+// fails after its swap reports the runners and the join tokens that came back
+// active, with the warning: its data is live, so an operator must check them.
+func TestRestoreFailedAfterItsSwapReportsTheRunners(t *testing.T) {
+	t.Parallel()
+
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
+	id := backup.MintRestoreID()
+	want := backup.RunnerChanges{
+		RetiredRunners: 0, KeptRunnerKeys: 0, DrainingRunners: 0, EndedJoinTokens: 0,
+		ActiveRunners: 2, OpenJoinTokens: 1,
+	}
+	setup.live.dev.runners = want
+	setup.live.cleanupErr = backup.ErrRestoreBusy
+
+	if err := setup.service.Start(t.Context(), id, startRequestOf(setup.id)); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	waitCleanupTicks(t, setup, id)
+
+	if err := runRestoreTick(t.Context(), t, setup); err != nil {
+		t.Fatalf("last tick: %v, want the end of the restore", err)
+	}
+
+	row, err := setup.live.GetRestore(t.Context(), id)
+	if err != nil || row.State != backup.RestoreFailed {
+		t.Fatalf("restore: state %q, error %v, want failed", row.State, err)
+	}
+
+	if row.DevReport == nil || row.DevReport.Runners == nil || *row.DevReport.Runners != want {
+		t.Fatalf("report of the failed restore = %+v, want the runners %+v", row.DevReport, want)
+	}
+
+	if !slices.Contains(row.DevReport.Warnings, backup.WarnRunnersActive) {
+		t.Errorf("warnings = %q, want %q", row.DevReport.Warnings, backup.WarnRunnersActive)
 	}
 }
 
@@ -137,7 +177,7 @@ func TestDropOldLiveSchemaStopsAtDeferralLimit(t *testing.T) {
 	}
 
 	// Ticks 1 to 9 wait.
-	waitCleanupTicks(t, setup, id, backup.MaxCleanupDeferrals-1)
+	waitCleanupTicks(t, setup, id)
 
 	// Tick 10 reaches the limit and ends the restore.
 	if err := runRestoreTick(ctx, t, setup); err != nil {

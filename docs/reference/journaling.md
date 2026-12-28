@@ -4,7 +4,7 @@ With journaling, the Pulumi CLI sends one small journal entry for each
 resource operation. The server builds the checkpoint of the update from
 the entries. Without journaling, the CLI saves checkpoints itself.
 Journaling is on by default. The server answers a journal version above 0
-to a CLI from v3.250.0 to v3.268.0. A CLI newer than v3.268.0 saves
+to a CLI from v3.250.0 to v3.283.0. A CLI newer than v3.283.0 saves
 checkpoints until the server upgrades to a binary that verified it.
 
 ## Setting

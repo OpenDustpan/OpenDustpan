@@ -43,6 +43,20 @@ own, then commits the row that names the blob.
   database. So a sweep never deletes the blob of an attempt that can still
   commit.
 
+## The wrapped key of an update, a plan or a log
+
+Each update, plan and log has a key of its own. The server stores the wrapped
+key in the blob store before the transaction that makes the update, the plan or
+the log. This write has the same deadline of 30 minutes, with these differences:
+
+- The start time comes from the clock of the database, before the blob write. So
+  no skew is allowed, and a start time in the future is refused.
+- The server instance also measures the 30 minutes itself, and the blob write
+  must end in this time.
+- When the answer of the database proves that the write did not happen, the
+  server tries to delete the blob of the key. In all other cases, and when the
+  delete fails, the blob stays. No sweep deletes it.
+
 ## The sweeps
 
 | Blobs | Sweep | When it runs |
@@ -50,6 +64,8 @@ own, then commits the row that names the blob.
 | Checkpoints and journal batches of an update | the sweep of the update and the sweep of the stack | after a checkpoint save, and at the start of an update |
 | Checkpoint blobs that a later save replaced | the schedule `stack.superseded-checkpoint-sweep` | one time each 15 minutes, on one instance |
 | Plans and log chunks of a job | the schedule `job.artifact-sweep` | one time each hour, on one instance |
+| Item keys | the schedule `secret.item-key-cleanup`, see [item key blobs and clocks](../guides/s3-blobs.md#item-key-blobs-and-clocks) | one time each 6 hours, on one instance |
+| The code of the runner jobs | the schedule `source.sweep` | one time each hour, on one instance |
 
 The schedule `stack.superseded-checkpoint-sweep` deletes the checkpoint blob
 that a later save of the same update replaced. It deletes a marked blob only
@@ -94,7 +110,7 @@ newest job.
 
 The sweep keeps these blobs:
 
-- each part of a plan whose row exists, also a plan that a replan cleared and
+- each part of a plan whose row exists, also a plan that a replan or a later claim cleared and
   a reserved plan with no part yet,
 - the blob of each chunk that a log version counts,
 - each blob younger than the grace period,
@@ -116,12 +132,49 @@ A blob that the sweep keeps because its key is not a plan part or a chunk
 attempt, or because the blob store gives no modification time for it,
 counts as unknown.
 
+The schedule `source.sweep` deletes the code of runner jobs that no job needs.
+The server keeps the code of one commit as a snapshot. The sweep first deletes
+each snapshot 7 days after the end of the last job that names it. A job that
+waits for an approval is not at its end, so its code stays. The sweep then deletes the blobs that belong to no snapshot, for
+example after a restore. It does this for one snapshot ID when its newest blob
+is older than 7 days.
+
+The sweep acts as `housekeeping:source-sweep` and needs the action
+`server:sweep-source` on the installation. Without the grant, it deletes
+nothing and writes an audit entry with the outcome `denied`. It deletes
+nothing in maintenance mode, while a backup or a restore runs, or when the
+clocks of the server and the database do not agree.
+
+One run takes at most one minute, because other schedules of the instance wait
+for it. The next run goes on. The snapshots have at most half of this time, and
+each part of the run starts at a random ID. So a delete that fails at each run
+does not stop the others for ever, and several runs together reach all blobs of a
+namespace that is too large for one run. When three deletes in
+a row fail, that part of the run ends. The output says so in `skipped`.
+
+After a restore, a namespace that is newer than the backup does not exist. The
+sweep does not delete the blobs of that namespace. They stay in the blob store
+under `namespaces/<namespace ID>/`.
+
+Each run of `source.sweep` keeps a record of what it did:
+
+| Record | Content |
+| --- | --- |
+| The output of the step of its durable operation | `snapshots`: the number of deleted snapshots. `orphans`: the number of snapshot IDs with no snapshot whose blobs the run deleted. `blobs`: the number of deleted blobs. `unknown`: the number of blobs that the run kept because it does not know their key or their time. `failed`: the number of snapshot IDs that the run could not delete, and of namespaces that it could not list. `snapshotIDs`: the deleted IDs, at most 1,000. `truncated` is `true` when the run deleted more. `skipped` gives the reason when the run stopped early. `principal`: the subject that the run acted as. |
+| Audit entries for each deleted snapshot ID, in its namespace | The action `source:sweep` and the snapshot ID. The server writes the entry before the first delete. If it then cannot delete all blobs or the record, it writes a second entry with the outcome `failure`. The next run tries again and writes a new entry. |
+| One audit entry in the scope `@server` | The action `source:sweep`, the object `source.sweep` and the counts. The outcome is `failure` when `failed` is not 0. |
+| One log line, `source sweep` | The same counts. |
+
 ## The answer of the Pulumi Cloud-compatible API
 
 A checkpoint save or a journal batch past its deadline answers 503 with the
 code `update.attempt-expired`. The Pulumi CLI sends the request again, and
 the new attempt has a new start time. The server records a journal batch that it
 refuses this way against its update, with the status 503.
+
+The create of an update whose key passed its deadline gives the same answer. The
+Pulumi CLI does not send this request again: the command fails, and you run it
+again. If the first create did commit, its update never starts and holds no lock.
 
 ## When you see the code
 
@@ -132,4 +185,6 @@ in the server log and in the metrics of the database.
 
 Keep the clocks of the server instances and of the database in sync, for
 example with NTP. An instance with a clock more than 2 minutes ahead of the
-database gets the same refusal for each write.
+database gets the same refusal for each write in the table of the writes with
+an attempt deadline. The key of an update, a plan or a log does not use the
+clock of the instance for its start time.

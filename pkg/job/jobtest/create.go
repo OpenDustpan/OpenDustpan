@@ -412,8 +412,19 @@ func testCreateLimit(t *testing.T, h Harness) {
 	}
 
 	_, _, err := h.Jobs.Create(t.Context(), *newJob(f.unit, job.OperationPlan, ""), nil, f.fence, nil)
-	if !errors.Is(err, job.ErrLimit) {
-		t.Fatalf("Create above %d open jobs = %v, want ErrLimit", job.MaxOpenPerUnit, err)
+	assertLimit(t, err, job.OpenLimitUnit, job.MaxOpenPerUnit)
+}
+
+func assertLimit(t *testing.T, err error, want string, most int) {
+	t.Helper()
+
+	full, ok := errors.AsType[*job.LimitError](err)
+	if !ok || !errors.Is(err, job.ErrLimit) {
+		t.Fatalf("Create above %d open jobs = %v, want a LimitError that wraps ErrLimit", most, err)
+	}
+
+	if full.Limit() != want || full.Max() != most {
+		t.Fatalf("Create above %d open jobs names the limit %s of %d, want %s", most, full.Limit(), full.Max(), want)
 	}
 }
 

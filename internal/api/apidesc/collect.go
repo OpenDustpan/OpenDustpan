@@ -44,6 +44,8 @@ type Label struct {
 	// Bodies names the body of the request and the body of the success
 	// answer.
 	Bodies *Bodies
+	// Description says what a caller must know before the call, or is empty.
+	Description string
 }
 
 // Name returns the label of an operation that sets no header: the operationId
@@ -60,8 +62,16 @@ func Name(id string, tags ...string) Label {
 		Object:          "",
 		Query:           nil,
 		Statuses:        nil,
-		Bodies:          nil,
+		Bodies:          nil, Description: "",
 	}
+}
+
+// Describe returns the label with a text for a person: what a caller must know
+// before the call and cannot read from the path, the bodies or the actions.
+func (l Label) Describe(text string) Label {
+	l.Description = text
+
+	return l
 }
 
 // WithStatus returns the label for a route whose success answer has the given
@@ -236,6 +246,7 @@ func Collect(rows []Row, labels map[string]Label) []Operation {
 			Statuses:        label.statuses(),
 			Query:           sortedQuery(label.Query),
 			Bodies:          copyBodies(label.Bodies),
+			Description:     label.Description,
 		})
 	}
 

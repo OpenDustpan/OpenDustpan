@@ -2,6 +2,7 @@ package run
 
 import (
 	"net"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -31,9 +32,18 @@ func CleanupModeLine(mode string) string {
 	return notePrefix + cleanupLine(protocolMode(mode)) + "\n"
 }
 
+// NoCodeLine is the line in the log of the first step of a job with no source.
+const NoCodeLine = notePrefix + noCodeNote + "\n"
+
 // SetChildExe makes the run of cfg start the step child from the program at
 // path, so that a step user can run it.
 func SetChildExe(cfg *Config, path string) { cfg.childExe = path }
 
+// SetSourceLimit makes the run of cfg wait at most limit for the source.
+func SetSourceLimit(cfg *Config, limit time.Duration) { cfg.sourceLimit = limit }
+
 // SetPeerCheck makes the start self-test of cfg read the peer user with check.
 func SetPeerCheck(cfg *Config, check func(*net.UnixConn) (uint32, error)) { cfg.peerCheck = check }
+
+// PlanWord returns the index of the word plan in the arguments of tofu plan.
+func PlanWord(args []string) int { return argOfPlan(args) }

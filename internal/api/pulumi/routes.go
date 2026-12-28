@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -37,6 +38,10 @@ const (
 	// scopes to one update alone. The Authorizer does not run, but the
 	// address gate runs after the token check when one is configured.
 	ScopeUpdateLease
+	// ScopeStartupRead is ScopeAuthorized for a read that the Pulumi CLI makes
+	// at its start. A job token gets an answer of its own type, which holds only
+	// the name of the job and of the organization of the job.
+	ScopeStartupRead
 )
 
 // ObjectResolver returns the authorization object for a request: the
@@ -60,11 +65,13 @@ type LeaseCall struct {
 	Token token.Token
 	Ref   stack.Ref
 	ID    stack.UpdateID
+	// Starter is the subject that started the update, or empty.
+	Starter string
 }
 
 // LeaseHandler serves a lease route after the registration wrapper has
-// parsed its lease token and update, and checked the address gate when one is
-// configured. The update service checks the lease itself.
+// checked its lease token, and the address gate when one is configured. The
+// update service checks the lease again.
 type LeaseHandler func(w http.ResponseWriter, r *http.Request, call LeaseCall)
 
 // Route declares one endpoint: its ServeMux pattern, how it is protected,
@@ -152,7 +159,7 @@ func (h *Handler) baseRoutes() []Route {
 			// that namespace. An answer that a grant allowed carries the
 			// response header X-Dustpan-Grant-Id with the stable ID of the
 			// grant, never a name.
-			Scope:   ScopeAuthorized,
+			Scope:   ScopeStartupRead,
 			Actions: []identity.Action{identity.ActionCallerRead},
 			Resolve: resolveCurrentUser,
 			Serve:   h.currentUser,
@@ -168,7 +175,7 @@ func (h *Handler) baseRoutes() []Route {
 			// the namespace also sees that namespace. An answer that a grant
 			// allowed carries the response header X-Dustpan-Grant-Id with the
 			// stable ID of the grant, never a name.
-			Scope:   ScopeAuthorized,
+			Scope:   ScopeStartupRead,
 			Actions: []identity.Action{identity.ActionCallerRead},
 			Resolve: resolveCurrentUser,
 			Serve:   h.defaultOrganization,
@@ -680,7 +687,7 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 		return h.enforcePublic(route)
 	case ScopeUpdateLease:
 		return h.enforceLease(route)
-	case ScopeAuthorized:
+	case ScopeAuthorized, ScopeStartupRead:
 		return h.enforceAuthorized(route)
 	}
 
@@ -735,7 +742,8 @@ func (h *Handler) enforceLease(route Route) http.HandlerFunc {
 			return
 		}
 
-		if !h.checkLeaseAddress(w, r, obj, call) {
+		call, ok = h.checkLease(w, r, obj, call)
+		if !ok {
 			return
 		}
 
@@ -763,33 +771,41 @@ func (h *Handler) leaseCall(w http.ResponseWriter, r *http.Request) (LeaseCall, 
 		return none, false
 	}
 
-	return LeaseCall{Token: tok, Ref: ref, ID: id}, true
+	return LeaseCall{Token: tok, Ref: ref, ID: id, Starter: ""}, true
 }
 
-// checkLeaseAddress verifies the lease of call, then checks the client
-// address against the allowlist of the namespace of obj. It writes the error
-// answer and returns false on failure. Without a gate it returns true and
-// reads no store.
-func (h *Handler) checkLeaseAddress(w http.ResponseWriter, r *http.Request, obj identity.Object, call LeaseCall) bool {
-	if h.addressGate == nil {
-		return true
-	}
-
+// checkLease verifies the lease of call and gives call its starter. Then it
+// checks the client address against the allowlist of the namespace of obj, when a
+// gate is configured. It writes the error answer and returns false on failure.
+//
+// Defense in depth: the update service checks the lease again at the write. This
+// check stays, because the body is read before that: a caller with a wrong token
+// must not hold a part of the body budget.
+func (h *Handler) checkLease(
+	w http.ResponseWriter, r *http.Request, obj identity.Object, call LeaseCall,
+) (LeaseCall, bool) {
 	ctx := r.Context()
 
-	if err := h.updates.CheckLease(ctx, call.Ref, call.ID, call.Token); err != nil {
+	starter, err := h.updates.CheckLease(ctx, call.Ref, call.ID, call.Token)
+	if err != nil {
 		h.writeError(ctx, w, err)
 
-		return false
+		return call, false
+	}
+
+	call.Starter = starter
+
+	if h.addressGate == nil {
+		return call, true
 	}
 
 	if err := h.addressGate.CheckAddress(ctx, obj.Namespace()); err != nil {
 		h.writeError(ctx, w, err)
 
-		return false
+		return call, false
 	}
 
-	return true
+	return call, true
 }
 
 // checkAddress refuses a client address that is outside the IP allowlist of
@@ -798,6 +814,22 @@ func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.
 	g := apiroute.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addressGate}
 
 	return g.CheckAddress(ctx, r, p)
+}
+
+// callerContext returns ctx with the console session of caller, if there is one,
+// with the right of p to see the names of principals, and with the channel of r.
+// The services write the audit entries of work that a request does not ask for,
+// such as a refused blob key, and the entry names that channel.
+func callerContext(
+	ctx context.Context, r *http.Request, p identity.Principal, caller *sessionauth.Caller,
+) context.Context {
+	if caller != nil {
+		ctx = sessionauth.WithSession(ctx, caller.SignIn())
+	}
+
+	ctx = holdername.WithCaller(ctx, p)
+
+	return audit.WithChannel(ctx, sessionauth.AuditChannel(r.WithContext(ctx), channelHeader))
 }
 
 // enforceAuthorized serves a route that needs a signed-in principal and the
@@ -813,15 +845,14 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 			return
 		}
 
-		if caller != nil {
-			ctx = sessionauth.WithSession(ctx, caller.SignIn())
-		}
-
-		// The services write the audit entries of work that a request does not
-		// ask for, such as a refused blob key. The entry names the channel of
-		// the request.
-		ctx = audit.WithChannel(ctx, sessionauth.AuditChannel(r.WithContext(ctx), channelHeader))
+		ctx = callerContext(ctx, r, p, caller)
 		r = r.WithContext(ctx)
+
+		if route.Scope == ScopeStartupRead && p.ClaimsJob() {
+			h.serveJobStartup(w, r, p, route)
+
+			return
+		}
 
 		// Defense in depth: the authorizer checks the allowlist again on each
 		// action of the route. This check runs before the resolver and asks no
@@ -848,6 +879,8 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 			}
 		}
 
-		route.Serve(w, r, p, obj)
+		// Every service call of the request names the job of a job token, so the
+		// stack service can check the job of a write that this route starts.
+		route.Serve(w, r.WithContext(stack.WithJob(ctx, p.JobMark())), p, obj)
 	}
 }

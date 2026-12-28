@@ -258,7 +258,7 @@ func (h *Handler) reject(ctx context.Context, reason string) {
 	// shares the limiter writes a held count to the audit log of the namespace
 	// that the scope names.
 	key := denylimit.Key{
-		Principal: auditSubject, Action: auditAction, Kind: auditKind + ":" + reason, Scope: audit.ServerScope.String(),
+		Principal: auditSubject, Action: auditAction, Kind: auditKind + ":" + reason, Scope: audit.ServerScope,
 	}
 	decision := h.limiter.Allow(key)
 
@@ -336,18 +336,21 @@ func (h *Handler) pendingEntry(p *denylimit.Pending) audit.Entry {
 		return h.overflowEntry(p.Suppressed)
 	}
 
-	return h.baseEntry(
+	e := h.baseEntry(
 		refusal.Clean(p.Key.Principal, audit.MaxReasonLen), refusal.Clean(p.Key.Action, audit.MaxReasonLen),
 		refusal.Clean(p.Key.Kind, audit.MaxReasonLen),
-		fmt.Sprintf("%d further refusals in the last window were not recorded one by one", p.Suppressed),
+		p.Reason(),
 	)
+	e.JobID = refusal.Clean(p.Key.Job(), audit.MaxJobIDLen)
+
+	return e
 }
 
 // overflowEntry returns the entry that stands for the rejects of keys that the
 // limiter had no room to track.
 func (h *Handler) overflowEntry(suppressed int) audit.Entry {
 	return h.baseEntry("denial-limiter", "denials:suppressed", "denials of untracked principals",
-		fmt.Sprintf("%d refusals were not recorded one by one: too many principals in one window", suppressed))
+		denylimit.OverflowReason(suppressed))
 }
 
 func (h *Handler) baseEntry(subject, action, object, reason string) audit.Entry {

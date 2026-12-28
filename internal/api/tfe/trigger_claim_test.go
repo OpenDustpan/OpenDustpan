@@ -115,7 +115,7 @@ func claimChecker(
 ) (*outputsharesvc.Checker, *bytes.Buffer) {
 	t.Helper()
 	logs := new(bytes.Buffer)
-	base := outputRules{Store: nil, missing: false}
+	base := outputRules{Store: nil, shares: nil, missing: false}
 	rules := claimRules{outputRules: base, lookups: lookups}
 	reads, err := outputsharesvc.NewJobReads(jobs, outputUnits{Reader: nil}, new(collection.Service), rules, nil)
 	if err != nil {
@@ -155,7 +155,7 @@ func TestTriggerClaimAtOutputScope(t *testing.T) {
 	t.Parallel()
 	now := func() time.Time { return time.UnixMilli(1_790_000_000_000) }
 	for _, tc := range []claimCase{
-		{"bound", nil, nil, 3, startRefusal},
+		{"bound", nil, nil, 4, startRefusal},
 		{"unbound", nil, nil, 0, callerRefusal},
 		{"operation", func(j *job.Job) { j.Phases[0].Operation = "op-2" }, nil, 1, callerRefusal},
 		{"invalid phase", func(j *job.Job) { j.Current = -1 }, nil, 1, callerRefusal},

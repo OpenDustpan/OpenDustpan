@@ -96,6 +96,7 @@ func RunRevocations(t *testing.T, newStore RevocationFactory) {
 		{name: "a write that grants access is refused in maintenance mode", test: testGrantsRefused},
 		{name: "a revocation refuses hostile input in maintenance mode", test: testRevocationsHostileInput},
 		{name: "a revocation made in maintenance mode survives a restore", test: testRevocationSurvivesRestore},
+		{name: "a restore that keeps the access tables applies the revocations again", test: testKeepRestoreReplays},
 		{name: "a refused delete of a provider journals nothing", test: testRefusedProviderDeleteJournalsNothing},
 		{name: "the replay of a runner retire ends the claim of the runner", test: testRunnerRetireEndsClaim},
 		{name: "a restore applies only the revocations of its own stay", test: testRevocationStayIsBounded},
@@ -288,10 +289,10 @@ func revMustSession(t *testing.T, s RevocationStore, id, principalID string, n i
 		ID:          id,
 		PrincipalID: principalID,
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.10",
-		UserAgent:   "storetest",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.10",
+		UserAgent:  "storetest",
+		Generation: 1,
 	}
 
 	e := revEntry(session.FullRef(principalID, id), created)
@@ -400,16 +401,18 @@ func revMustProviderConfig(t *testing.T, s RevocationStore, id string) {
 		Issuer: "https://" + id + ".idp.example", DisplayName: "Corporate", ClientID: "dustpan-" + id,
 		SealedSecret: []byte("sealed secret"), Scopes: []string{"profile", "email"},
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version: 1, AutoCreate: true, Enabled: true,
 	}
 
 	e := revEntry("sign-in-provider:"+id, revAt(0))
 	e.Action = "server:manage-sign-in"
 
-	if err := s.CreateProviderConfig(t.Context(), p, e); err != nil {
+	if err := s.CreateProviderConfig(t.Context(), p, e, allowReach); err != nil {
 		t.Fatalf("create sign-in provider %q: %v", id, err)
 	}
 }
@@ -1145,7 +1148,7 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 
 				ss := session.Session{
 					CreatedAt: revAt(20), LastSeenAt: revAt(20), AuthTime: revAt(19), EndedAt: time.Time{},
-					ID: "ses-new", PrincipalID: revPerson, Provider: "corp-idp", EndReason: "",
+					ID: "ses-new", PrincipalID: revPerson, Provider: "corp-idp", EndReason: "", SignInReason: "",
 					SourceIP: "192.0.2.10", UserAgent: "storetest",
 					Generation: 1,
 				}
@@ -1224,7 +1227,7 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 				e := revEntry("sign-in-provider:"+revProvider, revAt(20))
 				e.Action = "server:manage-sign-in"
 
-				return s.UpdateProviderConfig(t.Context(), p, e, nil)
+				return s.UpdateProviderConfig(t.Context(), p, e, nil, allowReach)
 			},
 		},
 		{
@@ -1509,14 +1512,18 @@ func testRevocationsHostileInput(t *testing.T, s RevocationStore) {
 // the state that the export holds.
 func revStageAndApply(t *testing.T, s RevocationStore, export revExport) {
 	t.Helper()
+	revStageAndApplyAs(t, s, export, RestoreKind{Name: "replace", KeepAccess: false})
+}
+
+// revStageAndApplyAs stages export into s and applies it as kind.
+func revStageAndApplyAs(t *testing.T, s RevocationStore, export revExport, kind RestoreKind) {
+	t.Helper()
 
 	if _, err := s.StagePortable(t.Context(), export.sink.read, export.sum, export.files, StageAs(t, s)); err != nil {
 		t.Fatalf("stage the export: %v", err)
 	}
 
-	if err := s.ApplyStaging(t.Context()); err != nil {
-		t.Fatalf("apply the staged export: %v", err)
-	}
+	ApplyStagedAs(t, s, kind)
 }
 
 // revExport holds one export of a store.
@@ -1745,6 +1752,42 @@ func testRevocationSurvivesRestore(t *testing.T, s RevocationStore) {
 
 	if again := revReplayEntries(t, s); len(again) != len(stay) {
 		t.Fatalf("replay audit entries after the second restore = %d, want %d", len(again), len(stay))
+	}
+}
+
+// testKeepRestoreReplays proves that a restore that keeps the access tables
+// applies the revocations of the stay again too. The live access rows stay,
+// but the runners and their join tokens come from the backup, so without the
+// replay a retired runner is active again and a revoked join token is valid.
+// The kept rows are revoked already, so only the runner and the join token get
+// an audit entry. A second restore writes no second entry.
+func testKeepRestoreReplays(t *testing.T, s RevocationStore) {
+	t.Helper()
+
+	f := seedAccess(t, s)
+	export := revTakeExport(t, s)
+	kind := RestoreKind{Name: "keep", KeepAccess: true}
+
+	revEnter(t, s)
+
+	for _, r := range revStayRevocations() {
+		r.run(t, s, f)
+	}
+
+	const fromBackup = 2
+
+	for range 2 {
+		revStageAndApplyAs(t, s, export, kind)
+
+		revRunnerRetired(t, s, f)
+		revJoinTokenRevoked(t, s, f)
+		revTokenRevoked(t, s, revServiceToken)
+		revGrantRevoked(t, s, revGrantServer)
+		revPrincipalDisabled(t, s, revService)
+
+		if got := revReplayEntries(t, s); len(got) != fromBackup {
+			t.Fatalf("replay audit entries = %d, want %d: the runner and the join token", len(got), fromBackup)
+		}
 	}
 }
 

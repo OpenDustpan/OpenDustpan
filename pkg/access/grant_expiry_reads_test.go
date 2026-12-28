@@ -87,9 +87,9 @@ func TestReachOfDropsExpiredGrant(t *testing.T) {
 	}
 }
 
-// TestGroupReachOfDropsExpiredGrant is the same probe for the grants of a
+// TestGroupTargetReachOfDropsExpiredGrant is the same probe for the grants of a
 // group.
-func TestGroupReachOfDropsExpiredGrant(t *testing.T) {
+func TestGroupTargetReachOfDropsExpiredGrant(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
@@ -111,12 +111,12 @@ func TestGroupReachOfDropsExpiredGrant(t *testing.T) {
 			cfg := f.reach()
 			cfg.Now = func() time.Time { return tc.now }
 
-			reach, err := access.GroupReachOf(t.Context(), cfg, grp.ID)
+			reach, err := access.GroupTargetReachOf(t.Context(), cfg, grp.ID)
 			if err != nil {
-				t.Fatalf("GroupReachOf: %v", err)
+				t.Fatalf("GroupTargetReachOf: %v", err)
 			}
 
-			got, err := reach.Has(t.Context(), identity.ActionNamespaceRead, identity.NamespaceObject("acme"))
+			got, err := reach.Gives(t.Context(), identity.ActionNamespaceRead, identity.NamespaceObject("acme"))
 			if err != nil {
 				t.Fatalf("Has: %v", err)
 			}
