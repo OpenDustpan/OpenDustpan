@@ -256,8 +256,8 @@ func TestApproveStoreRefusalIsADenial(t *testing.T) {
 	}
 }
 
-// TestRejectByAnUnnamedMachine keeps the stop of a job open to each holder of
-// the approve action.
+// TestRejectByAnUnnamedMachine shows that a machine with job:approve
+// and job:cancel can reject a job even when no gate names it.
 func TestRejectByAnUnnamedMachine(t *testing.T) {
 	t.Parallel()
 

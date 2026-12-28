@@ -129,7 +129,7 @@ func machineRows() []machineRow {
 		}, errcode.JobNoRequirement, notNamed},
 		{"a failed read of the ID", service, token, named, func(cfg *jobsapi.Config, _ *job.Job) {
 			cfg.Principals = brokenIDs{}
-		}, errcode.AccessDenied, ""},
+		}, errcode.AccessDenied, refusal.ReasonFailed},
 	}
 }
 
@@ -182,6 +182,10 @@ func checkMachineRefusal(t *testing.T, r *approveRig, rec *httptest.ResponseReco
 		want = http.StatusNotFound
 	}
 
+	if strings.Contains(rec.Body.String(), "hunter2") || strings.Contains(rec.Body.String(), "/var/lib") {
+		t.Fatal("the answer includes details of the driver error")
+	}
+
 	if rec.Code != want || len(r.svc.called()) != 0 {
 		t.Fatalf("answer %d %s with %d service calls, want %d and none", rec.Code, rec.Body, len(r.svc.called()), want)
 	}
@@ -195,8 +199,8 @@ func checkMachineRefusal(t *testing.T, r *approveRig, rec *httptest.ResponseReco
 	}
 }
 
-// TestRejectNeedsNoNamedMachine keeps the stop of a job open to each holder of
-// the approve action.
+// TestRejectNeedsNoNamedMachine shows that a machine with job:approve
+// and job:cancel can reject a job even when no gate names it.
 func TestRejectNeedsNoNamedMachine(t *testing.T) {
 	t.Parallel()
 

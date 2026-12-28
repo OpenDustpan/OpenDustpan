@@ -700,7 +700,7 @@ func (s *service) approvalEntry(
 			audit.Change{Key: "credential", Old: nil, New: string(ap.Credential), Layer: "", TakesEffect: ""},
 		)
 
-		// The ID is empty for a rejection: any holder of job:approve can reject.
+		// A rejection needs no machine ID. checkRejector checks the right to cancel.
 		if ap.MachineID != "" {
 			changes = append(changes,
 				audit.Change{Key: "machineId", Old: nil, New: ap.MachineID, Layer: "", TakesEffect: ""})
