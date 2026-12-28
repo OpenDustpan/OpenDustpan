@@ -497,11 +497,22 @@ func (gateReadError) Unwrap() error { return ErrGateEnforced }
 func (gateReadError) Is(target error) bool { return target == ErrCheckUnavailable }
 
 // checkGates returns an error that wraps ErrGateEnforced when an enforced
-// gate at change.propose or state.write covers unit. Defense in depth: the
+// gate covers the unit of the job. Defense in depth: the
 // gate service refuses the writes of state with these gates too. This check
 // stays so that a job never starts on a unit whose gate nobody evaluates at
 // the start, and it fails closed when the guard cannot answer.
-func (s *service) checkGates(ctx context.Context, unit identity.Object) error {
+//
+// It also refuses a job that needs a part that this server does not have. The
+// claim of each phase asks the same question and does not rely on this check.
+func (s *service) checkGates(ctx context.Context, unit identity.Object, spec *Spec) error {
+	changes := spec.ChangesResources()
+
+	if changes {
+		if err := s.gates.MissingParts(); err != nil {
+			return fmt.Errorf("start %s: %w", spec.Operation, err)
+		}
+	}
+
 	enforced, err := s.gates.Enforced(ctx, unit)
 	if err != nil {
 		// The text of the cause may hold detail of a driver. The log keeps it
@@ -510,6 +521,10 @@ func (s *service) checkGates(ctx context.Context, unit identity.Object) error {
 			slog.String("error", err.Error()))
 
 		return gateReadError{}
+	}
+
+	if !changes {
+		enforced = gatesOfPlan(enforced)
 	}
 
 	if len(enforced) > 0 {
@@ -743,25 +758,27 @@ func (s *service) newJob(a Actor, c *decided) Job {
 			[]Phase,
 			len(c.kinds),
 		),
-		Current:        0,
-		StartedBy:      a.Principal.Subject,
-		StartedByID:    c.starterID,
-		Source:         c.source,
-		Agent:          string(a.Agent),
-		AgentMode:      a.Mode,
-		BreakGlass:     c.bg,
-		Trigger:        copyTrigger(c.req.Trigger),
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   VerificationNone,
-		IdempotencyKey: scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
-		RequestHash:    requestHash(c.source, c.req, c.starterID),
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{}, Restored: nil,
+		Current:          0,
+		StartedBy:        a.Principal.Subject,
+		StartedByID:      c.starterID,
+		Source:           c.source,
+		Agent:            string(a.Agent),
+		AgentMode:        a.Mode,
+		BreakGlass:       c.bg,
+		Trigger:          copyTrigger(c.req.Trigger),
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
+		RequestHash:      requestHash(c.source, c.req, c.starterID),
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		Restored:         nil,
 	}
 
 	for i, k := range c.kinds {

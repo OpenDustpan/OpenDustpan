@@ -56,11 +56,16 @@ type Store interface {
 // Lifecycle is the part of Store that deletes, restores, purges and sets the
 // settings of a profile. Each write follows the rules of the writes of Store.
 type Lifecycle interface {
+	// DeletedNewest reads the deleted profile id of ns and its newest
+	// revision. ErrNotFound for a profile that is live, unknown or purged.
+	// It also returns ErrNotFound if the recovery window ended at or before at.
+	// Restore checks the window again in its write transaction.
+	DeletedNewest(ctx context.Context, ns namespace.Name, id ID, at time.Time) (Profile, Revision, error)
 	// Delete is the soft delete of a live profile: its name is free at once,
 	// and its revisions, its reads and its data key stay until d.PurgeAfter.
 	// With d.Latest above 0 it returns ErrConflict when the newest revision
 	// is another. An *InUseError (ErrInUse) when the newest revision of a
-	// live profile reads it, ErrDeletionProtected when its deletion
+	// live profile reads it or when it has an attachment, ErrDeletionProtected when its deletion
 	// protection is on, ErrInvalid for a PurgeAfter that is not after the
 	// time of the first entry, ErrNotFound.
 	Delete(ctx context.Context, d Deletion, fence namespace.Fence, e []audit.Entry) error
@@ -71,7 +76,9 @@ type Lifecycle interface {
 	// past its window. ErrConflict when a live profile holds the name (the
 	// error names that profile), or when the newest revision reads a
 	// profile that is not live (the error names it). ErrLimit above
-	// MaxProfiles. at.Latest must be 0.
+	// MaxProfiles. at.Latest names the newest revision that the caller
+	// checked: ErrConflict when the newest revision is another, and
+	// ErrInvalid below 1.
 	Restore(ctx context.Context, at Anchor, fence namespace.Fence, e []audit.Entry) (Profile, error)
 	// ListDeleted reads one page of the deleted profiles of a namespace that
 	// a purge has not removed, ordered by name, then by ID. ErrInvalid for a

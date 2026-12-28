@@ -5,6 +5,13 @@ that the first release notes must hold.
 
 ## Breaking changes
 
+### A job can release only its own lock
+
+An ordinary unlock of a lock that does not name the job now returns 403
+instead of 409 through the TFE-compatible API. Do not retry it with a job
+token or run `tofu force-unlock` in a job. Ask a person to check the
+resources and release the lock outside the job.
+
 ### One baseline migration for each database
 
 - The 64 numbered migrations of each store dialect are now one baseline
@@ -81,6 +88,18 @@ that the first release notes must hold.
   fails the phase. With an `exitCode`, they answer 400 `invalid`.
 - What to do: send a short reason with no control characters. The runner and
   the launcher of this build send only `step-user-refused` and `launcher-exit`.
+
+### The end of a passkey sign-in needs the cookie of its start
+
+- `POST /api/dustpan/v1/sign-in/passkey/begin` stores no challenge. It sets the
+  sealed cookie `__Host-dustpan_passkey`, and
+  `POST /api/dustpan/v1/sign-in/passkey/finish` refuses a request without it.
+- The counts of open sign-in challenges for each source address, each site
+  group and the installation are gone, with the error code
+  `mfa.sign-in-source-limit`. The budgets of each source address stay.
+- The schema baseline of both databases changes.
+- What to do: a browser needs no change. A client that is not a browser must
+  send the cookie back. For a `dev` database, run `opendustpan dev reset`.
 
 ### A stored secret of a profile is bound to its entry
 

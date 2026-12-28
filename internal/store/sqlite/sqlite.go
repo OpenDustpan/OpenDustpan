@@ -160,9 +160,17 @@ type Store struct {
 	path        string
 	// mu guards conn and queries across the online restore swap: readers
 	// hold it shared, and the swap holds it exclusive while it renames the
-	// database file. Lock order: stagingMu, then mu, then enterGate. No path
+	// database file. Close holds it exclusive too, so it waits for each call
+	// that runs. A method that uses conn or queries of the live database
+	// must take it: without it, SQLite can make its files again after
+	// Close or the swap removed them. Lock order: stagingMu, then mu, then enterGate. No path
 	// takes them in another order.
 	mu sync.RWMutex
+	// closer closes conn and each other pool that has the live database open.
+	closer poolCloser
+	// files counts the calls that change files beside the database without the
+	// lock mu. Close stops them and waits for them.
+	files fileWork
 	// sweepMu is the sweep lock. One server process uses a SQLite file
 	// (processGuard), so a lock in this store is a lock for every sweep.
 	sweepMu sync.Mutex
@@ -190,14 +198,23 @@ type Store struct {
 	// window. Nil in production.
 	keepAccessHook func(ctx context.Context)
 	// swapAfterKeepHook, when set, runs in the swap of a restore after the
-	// keeps of the staged copy and before the fence. A non-nil error fails the
+	// keeps of the work copy and before the fence. A non-nil error fails the
 	// swap. Tests set it to prove that a retry of a swap starts again from the
 	// staged file. Nil in production.
 	swapAfterKeepHook func(ctx context.Context) error
-	// areaSwapMu makes the first pass of the copy of the durable control
-	// tables and the swap of one staging area of a restore run one after the
-	// other, so that a holder that lost its claim cannot write the staged file
-	// while another holder swaps it.
+	// swapBeforeCommitHook, when set, runs in the fence transaction of a swap
+	// after its last statement and before its commit. A non-nil error fails
+	// the swap. Nil in production.
+	swapBeforeCommitHook func(ctx context.Context) error
+	// swapBeforeRenameHook, when set, runs in a swap after the commit of the
+	// fence, in the place of the rename when it returns an error: the swap
+	// then takes the path of a failed rename. Tests set it to prove that a
+	// retry starts again from the staged file. Nil in production.
+	swapBeforeRenameHook func(ctx context.Context) error
+	// areaSwapMu makes the work copy, the first pass of the copy of the
+	// durable control tables and the swap of one staging area of a restore run
+	// one after the other, so that a holder that lost its claim cannot write
+	// the work copy while another holder swaps it.
 	areaSwapMu sync.Mutex
 	// swapBeforeLockHook, when set, runs in the swap of a staging area of a
 	// restore after the first pass of the copy of the durable operations and
@@ -403,11 +420,11 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	s.warnWideFiles(ctx, wide)
 
 	if err := s.migrate(ctx); err != nil {
-		return nil, errors.Join(err, conn.Close(), guard.release())
+		return nil, errors.Join(err, s.closer.close(conn), guard.release())
 	}
 
 	if err := s.installHousekeepingGrants(ctx); err != nil {
-		return nil, errors.Join(err, conn.Close(), guard.release())
+		return nil, errors.Join(err, s.closer.close(conn), guard.release())
 	}
 
 	guardCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -456,6 +473,8 @@ func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 		path:                     path,
 		allowWideFileMode:        false,
 		mu:                       sync.RWMutex{},
+		closer:                   poolCloser{mu: sync.Mutex{}, limit: 0, closing: nil},
+		files:                    fileWork{mu: sync.Mutex{}, limit: 0, cancels: nil, next: 0, idle: nil},
 		sweepMu:                  sync.Mutex{},
 		enterGate:                newWriteGate(),
 		enterWait:                maxEnterWait,
@@ -475,6 +494,8 @@ func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 		busyWarned:               false,
 		keepAccessHook:           nil,
 		swapAfterKeepHook:        nil,
+		swapBeforeCommitHook:     nil,
+		swapBeforeRenameHook:     nil,
 		areaSwapMu:               sync.Mutex{},
 		swapBeforeLockHook:       nil,
 		swapInFirstPassHook:      nil,
@@ -640,10 +661,15 @@ func openDatabase(
 }
 
 // Close closes the database. It stops the write-ahead log guard and waits
-// for it first, so no checkpoint runs on a closed handle. It removes a
-// staged restore file first, so no scratch file survives the handle. It
+// for it first, so no checkpoint runs on a closed handle. It then ends each
+// export, stage, swap and cleanup of a restore and waits for it, so none
+// changes a file later. A stalled target or source can hold such a call: after
+// connCloseLimit, Close goes on and returns an error. A caller that runs a
+// backup cancels it before Close. Close then removes a staged restore file, so
+// no scratch file survives the handle. It
 // releases the lock on the database file last, so another store can open
-// the file only after this one closed it.
+// the file only after this one closed it. When a connection stays open for
+// connCloseLimit, it returns an error and releases the lock on the file too.
 func (s *Store) Close() error {
 	if s.guardCancel != nil {
 		s.guardCancel()
@@ -652,6 +678,9 @@ func (s *Store) Close() error {
 	if s.guardDone != nil {
 		<-s.guardDone
 	}
+
+	// The calls take the locks below, so the wait comes first.
+	callsErr := s.files.stop()
 
 	s.stagingMu.Lock()
 	defer s.stagingMu.Unlock()
@@ -663,11 +692,11 @@ func (s *Store) Close() error {
 		s.stagingPath = ""
 	}
 
-	if err := s.conn.Close(); err != nil {
-		return errors.Join(fmt.Errorf("close sqlite database: %w", err), s.processGuard.release())
+	if err := s.closer.close(s.conn); err != nil {
+		return errors.Join(callsErr, fmt.Errorf("close sqlite database: %w", err), s.processGuard.release())
 	}
 
-	return s.processGuard.release()
+	return errors.Join(callsErr, s.processGuard.release())
 }
 
 // Ping implements namespace.Store. It maps any driver failure to

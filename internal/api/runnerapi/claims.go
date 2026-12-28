@@ -119,20 +119,35 @@ type claimRegisterRequest struct {
 
 // claimResponse is one claim in an answer.
 type claimResponse struct {
-	ID          string   `json:"id"`
-	WorkspaceID string   `json:"workspaceID"`
-	Base        string   `json:"base"`
-	Addresses   []string `json:"addresses"`
-	Principal   string   `json:"principal"`
-	JobID       string   `json:"jobID,omitempty"`
-	Trigger     string   `json:"trigger,omitempty"`
-	State       string   `json:"state"`
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspaceID"`
+	Base        string `json:"base"`
+	// NoState is set for a claim whose plan found a workspace with no state. Base
+	// is then empty.
+	NoState bool `json:"noState,omitempty"`
+	// Addresses is empty for a claim of the whole workspace, which holds every
+	// address.
+	Addresses []string `json:"addresses"`
+	Principal string   `json:"principal"`
+	JobID     string   `json:"jobID,omitempty"`
+	Trigger   string   `json:"trigger,omitempty"`
+	State     string   `json:"state"`
 	// Blocker is the accepted claim that refused this one, for a refused
 	// claim only.
 	Blocker string `json:"blockerID,omitempty"`
 	// Overlap is the resource address that the blocker and this claim name,
 	// for a refused claim only.
-	Overlap   string     `json:"overlapAddress,omitempty"`
+	Overlap string `json:"overlapAddress,omitempty"`
+	// StrictCase is why this claim takes turns with every other claim of the
+	// workspace: data-source, data-source-unproven or
+	// whole-workspace.
+	StrictCase string `json:"strictCase,omitempty"`
+	// RefusalCase is the case for which the blocker and this claim take turns,
+	// for a refused claim with no overlap address only.
+	RefusalCase string `json:"refusalCase,omitempty"`
+	// PlanID is the stored plan that the claim holds for. It is empty for a
+	// claim of the local wrapper and for a plan that the server could not read.
+	PlanID    string     `json:"planID,omitempty"`
 	StartedAt time.Time  `json:"startedAt"`
 	EndedAt   *time.Time `json:"endedAt,omitempty"`
 	// LeaseEndsAt is when the lease of a claim with no job ends. A claim of a
@@ -317,14 +332,19 @@ const (
 	reasonNoApply  = "the job has no apply phase"
 	reasonClaimJob = "the job of the token cannot register the claim"
 	// reasonOtherJob is also for an access token, because it has no job.
-	reasonOtherJob  = "the caller is not the job of the claim"
-	reasonOtherUnit = "the job token is for another workspace"
-	reasonJobRenew  = "a job token renews no claim"
+	reasonOtherJob    = "the caller is not the job of the claim"
+	reasonOtherUnit   = "the job token is for another workspace"
+	reasonJobRenew    = "a job token renews no claim"
+	reasonInvalidWait = "invalid-wait"
 )
 
-// recordJobDenial writes the denied entry when err refuses the claim because of the
-// job of the caller. An error that is no denial writes nothing.
+// recordJobDenial records a refusal caused by the caller's job or an invalid
+// registration wait. It takes the scope from the caller and target, never the wait.
 func (h *Handler) recordJobDenial(r *http.Request, caller *claimCaller, target *claimTarget, err error) {
+	if errors.Is(err, workspace.ErrInvalidWait) {
+		h.recordClaimDenial(r, caller, identity.ActionUnitClaimRegister, target, reasonInvalidWait)
+		return
+	}
 	if !errors.Is(err, identity.ErrDenied) {
 		return
 	}
@@ -855,13 +875,17 @@ func newClaimResponse(claim workspace.Claim, principal string) claimResponse {
 		ID:          claim.ID,
 		WorkspaceID: string(claim.WorkspaceID),
 		Base:        string(claim.Base),
-		Addresses:   append([]string(nil), claim.Addresses...),
+		NoState:     claim.NoState,
+		Addresses:   append([]string{}, claim.Addresses...),
 		Principal:   principal,
 		JobID:       claim.JobID,
 		Trigger:     claim.Trigger,
 		State:       string(claim.State),
 		Blocker:     claim.BlockerID,
 		Overlap:     claim.OverlapAddress,
+		StrictCase:  string(claim.StrictCase),
+		RefusalCase: string(claim.RefusalCase),
+		PlanID:      claim.PlanID,
 		StartedAt:   claim.StartedAt,
 		EndedAt:     nil,
 		LeaseEndsAt: nil,
@@ -895,6 +919,10 @@ func newClaimResponse(claim workspace.Claim, principal string) claimResponse {
 // error, not the refusal: the job token stays live, so the runner retries,
 // and the retry gets the stored refusal and blocks the job.
 func (h *Handler) refusalAnswer(ctx context.Context, id job.ID, err error, fence namespace.Fence) error {
+	if errors.Is(err, workspace.ErrInvalidWait) {
+		return workspace.ErrClaimInvalid
+	}
+
 	overlap, ok := errors.AsType[*workspace.OverlapError](err)
 	if !ok || overlap.Refused.State != workspace.ClaimRefused {
 		return err
@@ -908,7 +936,7 @@ func (h *Handler) refusalAnswer(ctx context.Context, id job.ID, err error, fence
 }
 
 // blockJob moves the job of a refused claim to blocked, with the blocking
-// claim and the overlapping address. A claim of the local wrapper has no job,
+// claim and the overlapping address or the strict case. A claim of the local wrapper has no job,
 // so nothing is blocked. It fails closed: a handler with no job blocker and a
 // job read or write error return an error, and the job is not blocked.
 func (h *Handler) blockJob(
@@ -928,7 +956,13 @@ func (h *Handler) blockJob(
 		return fmt.Errorf("block job %s: %w", id, errNoJobBlocker)
 	}
 
-	err := h.jobBlocker.Block(ctx, id, overlap.Blocker, overlap.Address, fence)
+	var err error
+	if overlap.Address == "" {
+		err = h.jobBlocker.BlockForCase(ctx, id, overlap.Blocker, string(overlap.Case), fence)
+	} else {
+		err = h.jobBlocker.Block(ctx, id, overlap.Blocker, overlap.Address, fence)
+	}
+
 	if err != nil {
 		h.logger.WarnContext(ctx, "block the job of a refused claim",
 			slog.String("job", string(id)), slog.String("error", err.Error()))

@@ -26,7 +26,9 @@ const ControlMinimum = "v0.5.0"
 // records the attempt of the write step and finishes the row.
 type ControlBackups interface {
 	StartBackup(ctx context.Context, r backup.Record, start durable.StartRequest) error
-	RecordBackupAttempt(ctx context.Context, f durable.StepFence, id backup.ID, attempt string) error
+	RecordBackupAttempt(
+		ctx context.Context, f durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
+	) error
 	FinishBackup(
 		ctx context.Context,
 		f durable.StepFence,
@@ -202,6 +204,27 @@ func controlInstance() installation.Instance {
 	}
 }
 
+// agreementPath returns the path of call, a write of the record that each
+// start compares itself with. Each built-in store keeps the record next to
+// the instance rows.
+func agreementPath(
+	name string, call func(ctx context.Context, store installation.AgreementStore) error,
+) controlPath {
+	return controlPath{
+		name: name, openReason: "",
+		prepare: func(t *testing.T, s ControlStore) func(context.Context) error {
+			t.Helper()
+
+			store, ok := s.Instances.(installation.AgreementStore)
+			if !ok {
+				t.Fatalf("instance store = %T, want an installation.AgreementStore", s.Instances)
+			}
+
+			return func(ctx context.Context) error { return call(ctx, store) }
+		},
+	}
+}
+
 func instancePaths() []controlPath {
 	registered := func(t *testing.T, s ControlStore) {
 		t.Helper()
@@ -212,6 +235,18 @@ func instancePaths() []controlPath {
 	}
 
 	return []controlPath{
+		agreementPath("record the signing key of a start",
+			func(ctx context.Context, store installation.AgreementStore) error {
+				_, err := recordSigningKey(ctx, store, agreementKeyUse(1), agreementEntry(0))
+
+				return err
+			}),
+		agreementPath("record the admin tokens of a start",
+			func(ctx context.Context, store installation.AgreementStore) error {
+				_, err := recordBootstrapTokens(ctx, store, agreementTokenUse("va"), agreementEntry(0))
+
+				return err
+			}),
 		{
 			name: "register instance", openReason: "",
 			prepare: func(_ *testing.T, s ControlStore) func(context.Context) error {
@@ -314,7 +349,7 @@ func backupPaths() []controlPath {
 				claim := claimControl(t, s, backup.OperationKind)
 				attempt := backup.AttemptOf(claim.Token)
 				recordErr := s.Backups.RecordBackupAttempt(
-					t.Context(), claim.Step(backup.StepWrite), rec.ID, attempt,
+					t.Context(), claim.Step(backup.StepWrite), rec.ID, attempt, nil,
 				)
 				if recordErr != nil {
 					t.Fatalf("record the attempt before the minimum goes up: %v", recordErr)

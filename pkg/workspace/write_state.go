@@ -158,6 +158,10 @@ func (s *Service) checkStreamAdmission(
 		return noAdmission(), fmt.Errorf("write state of %s: %w", w.Ref, jobErr)
 	}
 
+	if heldErr := s.refuseDuringStrictClaim(ctx, w.ID, JobFrom(ctx)); heldErr != nil {
+		return noAdmission(), fmt.Errorf("write state of %s: %w", w.Ref, heldErr)
+	}
+
 	unlocked, used, err := declareOverrides(
 		w,
 		in.Holder,
@@ -480,6 +484,7 @@ func (s *Service) declarePlaceholder(
 		SensitiveMarks:  nil,
 		FenceBy:         "",
 		Origin:          originFrom(ctx),
+		attempt:         attemptFrom(ctx),
 		// The placeholder holds no bit yet: the finalize writes it.
 		ClientEncrypted: ClientEncryptedUnknown,
 		Received:        UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},

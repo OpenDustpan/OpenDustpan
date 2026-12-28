@@ -48,7 +48,7 @@ type Change struct {
 	MergedAt time.Time
 	// Approval is set when the change records an approval.
 	Approval *Approval
-	// End is set on EventRelease, EventPhaseFailed, EventPhaseDone,
+	// End is set on EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone,
 	// EventLastPhaseDone and EventDelivered of a claimed phase: the store
 	// ends the durable operation of the claim in the transaction of the
 	// change, and so the end and the event commit together or not at all.
@@ -67,7 +67,8 @@ const (
 	// it ends the operation canceled, as EndRelease does. So for the last
 	// phase of a job during a cancel, the event (EventLastPhaseDone) ends the
 	// job succeeded, because the change happened, and the durable record of
-	// the operation says canceled.
+	// the operation says canceled. With no change the event is EventPhaseDone, and
+	// the job ends canceled too.
 	EndComplete EndKind = "complete"
 	// EndFail ends the attempt with OperationEnd.Failure, as
 	// durable.Store.Fail does.
@@ -92,16 +93,22 @@ type OperationEnd struct {
 	// the transaction of the end. Only EventRelease and EventPhaseFailed accept
 	// it.
 	Refusal ReleaseReason
+	// Delay is the time of EndRelease before the next claim, on the clock of
+	// the store. A delay above zero adds 1 to Phase.Waits. It is zero for the
+	// other kinds, and at most MaxPostpone.
+	Delay time.Duration
 	// Avoid keeps the released operation from some runners for a time. It
 	// replaces an earlier one, and an empty one ends it. Nil is for an end
-	// after which no runner claims the operation again. Only EndRelease with a
+	// after which no runner claims the operation again, and for a release that is no
+	// refusal, which keeps an earlier one. Only EndRelease with a
 	// Refusal accepts it.
 	Avoid *durable.Avoidance
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or
-// no token, or a kind that is unknown, for a Refusal that does not count as a
-// refusal, and for an Avoid on another end than a refused release.
+// no token, or a kind that is unknown, for a delay that its kind cannot have, for a
+// Refusal that does not count as a refusal, and for an Avoid on another end than a
+// refused release.
 func (e *OperationEnd) Validate() error {
 	switch {
 	case e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0:
@@ -111,6 +118,8 @@ func (e *OperationEnd) Validate() error {
 		return fmt.Errorf("%w: unknown end %q of operation %s", ErrInvalid, e.Kind, e.Claim.Operation)
 	case e.Refusal != "" && !e.Refusal.Counts():
 		return fmt.Errorf("%w: the reason %q is no refusal", ErrInvalid, string(e.Refusal))
+	case e.Delay != 0:
+		return e.validateDelay()
 	case e.Avoid != nil:
 		return e.validateAvoid()
 	default:
@@ -137,6 +146,18 @@ func (e *OperationEnd) Refuse(refusals []Refusal, now time.Time) []Refusal {
 	}
 
 	return append(out, last)
+}
+
+// validateDelay returns ErrInvalid for a delay that is out of its bounds, or that the end
+// cannot have. The store applies one rule to the operation: of a delay and an Avoid, one
+// would get lost.
+func (e *OperationEnd) validateDelay() error {
+	if e.Delay < 0 || e.Delay > MaxPostpone || e.Kind != EndRelease || e.Refusal != "" || e.Avoid != nil {
+		return fmt.Errorf("%w: the end %q of operation %s cannot have a delay of %s", ErrInvalid, e.Kind,
+			e.Claim.Operation, e.Delay)
+	}
+
+	return nil
 }
 
 // validateAvoid returns ErrInvalid for an Avoid that is not valid, or that is on
@@ -174,7 +195,7 @@ func (c *Change) ValidateClaim() error {
 // give back a claimed phase.
 func AllowsEnd(ev Event) bool {
 	switch ev { //nolint:exhaustive // Every other event ends no claim.
-	case EventRelease, EventPhaseFailed, EventPhaseDone, EventLastPhaseDone, EventDelivered:
+	case EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone, EventLastPhaseDone, EventDelivered:
 		return true
 	default:
 		return false
@@ -320,7 +341,8 @@ type Store interface {
 	// returns it. When dispatch is not nil, the job starts dispatched and
 	// the store starts the durable operation in the same transaction, with
 	// the checks of a dispatch in Apply: ErrLocked, ErrUnitGone, ErrUnitBusy
-	// and ErrFrozen. Such an error stores nothing. Service.Start then calls
+	// and ErrFrozen, and ErrTransition for a gate that is not open. Such an error
+	// stores nothing. Service.Start then calls
 	// Create again with no dispatch and j.Wait set to WaitLocked for
 	// ErrLocked or WaitUnitBusy for ErrUnitBusy, and the reconcile schedule
 	// dispatches the job when the unit is free. A create with no dispatch
@@ -346,8 +368,9 @@ type Store interface {
 	// batch reader skips a damaged row: the server never dispatches, expires
 	// or closes it.
 	List(ctx context.Context, f Filter) (Page, error)
-	// CancelDamaged sets the state of the job id to canceled, with e, and
-	// reads no body: a row that a reader cannot decode can still be
+	// CancelDamaged ends the job id as failed, with e, and
+	// reads no body. The state is not canceled, because that state says that
+	// nothing changed: a row that a reader cannot decode can still be
 	// canceled by its ID, and a damaged row is not dispatched, expired or
 	// closed by any reader. It returns ErrNotFound for an unknown job and
 	// for a job of another namespace, ErrInvalid for a row that is not
@@ -392,8 +415,12 @@ type Store interface {
 	//     the database finds no conflict. An adapter needs a test that
 	//     dispatches and locks in parallel. The job
 	//     stays queued and keeps its queue timeout: EventExpire still
-	//     ends it. No other event is refused for a lock, so a phase that
+	//     ends it. Only a dispatch and a claim are refused for a lock, so a phase that
 	//     runs when the lock arrives claims, writes and ends as before.
+	//   - EventApproved and EventDispatch of a phase with gates: ErrTransition
+	//     when the stored approvals, with the one of c, do not open every
+	//     gate. The store reads the setting freshAuthEnabled in the same
+	//     transaction. It applies no approver policy: the caller does.
 	//   - EventDispatch of a phase that changes resources: ErrUnitBusy when
 	//     another job holds the unit, and ErrFrozen when a freeze of the
 	//     namespace is active and the job has no break-glass.
@@ -410,13 +437,34 @@ type Store interface {
 	//     current state version of the unit, at each claim. It also clears
 	//     the plan of an earlier claim of the phase, which a takeover or a
 	//     release left. That plan stays as after EventReplan.
+	//   - EventClaim of a phase that changes resources: ErrLocked, ErrUnitGone
+	//     and ErrFrozen, with the rules of its EventDispatch. A freeze or a
+	//     lock can start between the dispatch and the claim. The caller then
+	//     applies EventHold, or EventPhaseFailed after ErrUnitGone. The claim
+	//     of a plan phase meets none of them, and so does the claim of a
+	//     deliver phase that began its commit.
+	//   - EventClaim of an apply phase of an OpenTofu workspace: the store claims
+	//     the whole workspace for the job in the same transaction, for the plan
+	//     of the plan phase before it and the state version that the plan read.
+	//     It is a UnitHeldError while another holder has a live claim or the lock
+	//     of the workspace, and ErrPlanStale, as in EventDispatch, for another
+	//     current state version. The caller applies EventBlocked after the first
+	//     and EventHold after the second. A takeover keeps the claim.
+	//   - EventHold of a phase that changes resources, with c.End of the kind
+	//     EndComplete: it counts the claim, keeps its token in
+	//     Phase.HeldToken and clears the operation of the phase, so that the
+	//     phase dispatches again. The approvals stay. It is ErrInvalid for
+	//     another phase, with no end, and when a claim of the phase began a
+	//     change.
 	//   - EventReplan: Current moves back to the plan phase before it, and
 	//     the plan and the refusals of that phase, and the approvals and the
-	//     plan decision of the next phase, are cleared. The old plan stays as a
-	//     history item until its retention ends. The next EventDispatch of the
-	//     plan phase starts its ended operation again, and the claim token goes on, so no
+	//     plan decision of the next phase, are cleared. The old plan stays as a history item until its
+	//     retention ends. The next EventDispatch of the plan phase starts
+	//     its ended operation again, and the claim token goes on, so no
 	//     claim of the run before is live and no step record is replaced.
-	//     The dispatch of another phase that had a claim is ErrInvalid.
+	//     The dispatch of another phase that had a claim is ErrInvalid,
+	//     unless EventHold stopped its last claim. Its operation then runs
+	//     again only when no later claim took it.
 	//   - c.End: it ends the durable operation of c.End.Claim in the same
 	//     transaction, with the rules of durable.Store.Complete, Fail or
 	//     Release, and checks the token of the claim and its expiry on the
@@ -662,9 +710,10 @@ type RedactRequest struct {
 type ResultStore interface {
 	// SetVerification records the result of the verify operation of the
 	// closed job id, with e. It returns ErrNotFound for an unknown job,
-	// ErrInvalid for a job with no closing state version or for v pending,
-	// and changes nothing when the job has v already.
-	SetVerification(ctx context.Context, id ID, v Verification, fence namespace.Fence, e []audit.Entry) error
+	// ErrInvalid for a job with no closing state version or for a result that
+	// VerificationResult.Validate refuses, and ErrConflict for a job with a different
+	// result. It changes nothing when the job has r already.
+	SetVerification(ctx context.Context, id ID, r VerificationResult, fence namespace.Fence, e []audit.Entry) error
 	// SetCleanup records c as the result of the abandon operation of the job
 	// id, with e and the time of the store. It returns ErrNotFound for an
 	// unknown job, and ErrInvalid for a cleanup that fails Validate, for a job

@@ -143,7 +143,7 @@ func TestJobTokenPlanPhaseStartsOnlyAPreview(t *testing.T) {
 func TestJobTokenPlanPhaseKeepsTheOverrideSwitches(t *testing.T) {
 	t.Parallel()
 
-	e := setupJobTokenStateGate(t)
+	e := setupJobTokenGuards(t)
 
 	status, body := e.send(t, e.token, gateReq{
 		method: http.MethodPut, path: "/api/v2/workspaces/" + e.wsID + "/override-switches",

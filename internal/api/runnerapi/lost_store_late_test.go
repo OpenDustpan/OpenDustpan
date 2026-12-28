@@ -95,7 +95,7 @@ func sendLateReportToALostStore(t *testing.T, tc lateCase, read string) {
 	jobs.restore(tc.mode)
 	s.lapse(s.work.Operation)
 
-	finish := protocol.Finish{Succeeded: true, Message: ""}
+	finish := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false}
 
 	sessionsDown.Store(read == "ended session")
 	jobsDown.Store(read == "job")

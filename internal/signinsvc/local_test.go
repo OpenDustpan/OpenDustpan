@@ -82,6 +82,7 @@ func TestCompleteLocalRefusesAHostileAssertion(t *testing.T) {
 		reason string
 	}{
 		{func(r *signinsvc.LocalRequest) { r.Assertion.Subject = "" }, "empty subject", signinsvc.ReasonAssertion},
+		{func(r *signinsvc.LocalRequest) { r.Generation = 0 }, "no generation", signinsvc.ReasonGenerationChanged},
 		{
 			func(r *signinsvc.LocalRequest) { r.Assertion.AuthTime = testNow().AddDate(0, 0, 1) },
 			"future authentication time", signinsvc.ReasonAssertion,

@@ -53,11 +53,11 @@ func (m *RestoreMark) Validate() error {
 	return nil
 }
 
-// ChangeBegan returns the name of the first step of j that changes resources
+// RestoreChangeStep returns the name of the first step of j that changes resources
 // and has a recorded begin under any claim, and false when no such step began.
 // The end of the step does not matter: with no result of the phase, nobody
 // knows how far the change came.
-func (j *Job) ChangeBegan() (string, bool) {
+func (j *Job) RestoreChangeStep() (string, bool) {
 	for i := range j.Phases {
 		for k := range j.Phases[i].Steps {
 			s, ok := stepNamed(j.Spec.Steps, j.Phases[i].Steps[k].Name)
@@ -90,7 +90,7 @@ func (j *Job) EndsAtRestore() bool {
 // write-back whose commit began. Any other running job ends
 // failed, because its phase did not finish. The rest ends canceled.
 func (j *Job) AfterRestore() (State, string) {
-	if step, began := j.ChangeBegan(); began {
+	if step, began := j.RestoreChangeStep(); began {
 		return StateFailed, fmt.Sprintf("a restore ended this job during or after step %q, which can change "+
 			"resources: the result is not known, so examine the resources of the unit before you start a new job", step)
 	}
