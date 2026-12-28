@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinchallenge"
@@ -1121,6 +1122,12 @@ func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause
 	// A client that goes away cannot stop the entry of its own refusal.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
 	defer cancel()
+
+	if errors.Is(err, access.ErrLastSiteAdministrator) {
+		// The provider and the settings routes write the same reason, so one
+		// search finds each refusal of the rule.
+		e.Reason = errcode.AccessLastSiteAdministrator
+	}
 
 	if _, appendErr := s.audit.AppendServer(ctx, e); appendErr != nil {
 		s.log.ErrorContext(ctx, "append the audit entry of a passkey refusal", slog.String("action", tg.action),

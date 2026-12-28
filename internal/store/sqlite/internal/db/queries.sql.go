@@ -2947,6 +2947,47 @@ func (q *Queries) CountStoreChecksEndedSince(ctx context.Context, arg CountStore
 	return count, err
 }
 
+const countTempAdminCallers = `-- name: CountTempAdminCallers :one
+SELECT COUNT(*)
+FROM temp_admins t
+JOIN principals p ON p.id = t.principal_id
+JOIN access_tokens a ON a.principal_id = p.id
+WHERE p.subject = CAST(?1 AS TEXT) AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND t.ended_at_ms IS NULL AND t.expires_at_ms > CAST(?2 AS INTEGER)
+  AND a.id = CAST(?3 AS TEXT) AND a.revoked_at_ms IS NULL AND a.disabled_at_ms IS NULL
+  AND a.expires_at_ms > CAST(?2 AS INTEGER)
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = p.id AND g.role = CAST(?4 AS TEXT)
+      AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.condition IS NULL
+      AND (g.expires_at_ms IS NULL OR g.expires_at_ms > CAST(?2 AS INTEGER)))
+`
+
+type CountTempAdminCallersParams struct {
+	Subject string
+	AtMs    int64
+	TokenID string
+	Role    string
+}
+
+// Answers 1 when the subject is a temporary administrator that did not end,
+// and the token is a live access token of the same person. Defense in depth:
+// the authentication refuses an ended person and an ended token too, and the
+// route checks the role; the query reads all of it again in the transaction of
+// the change and does not rely on them. The role must be a grant to the person
+// itself, as the host command makes it.
+func (q *Queries) CountTempAdminCallers(ctx context.Context, arg CountTempAdminCallersParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countTempAdminCallers,
+		arg.Subject,
+		arg.AtMs,
+		arg.TokenID,
+		arg.Role,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countTriggerFollowers = `-- name: CountTriggerFollowers :one
 SELECT count(*) FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id

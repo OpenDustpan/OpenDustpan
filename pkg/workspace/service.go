@@ -1083,6 +1083,13 @@ func (s *Service) UnlockLock(ctx context.Context, id ID, lockID, holder string) 
 			return w, errRepeated
 		}
 
+		// Defense in depth: the adapters compare the job too. Compare it
+		// again on the revision to release, before the lock ID and holder.
+		// A matching access token cannot speak for a different job.
+		if jobID := JobFrom(ctx); w.Lock.Locked() && jobID != "" && !w.Lock.TakenBy("", jobID) {
+			return Workspace{}, lockRefused(w.Lock, ErrLockTokenMismatch)
+		}
+
 		given := Lock{LockedAt: time.Time{}, ID: lockID, Holder: "", Reason: "", TokenID: "", JobID: ""}
 
 		if lockErr := checkLockID(w, given); lockErr != nil {

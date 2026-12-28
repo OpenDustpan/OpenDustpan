@@ -102,7 +102,7 @@ func requireIssuerChangeRefused(t *testing.T, f adminFixture, stored session.Pro
 
 	fixed := "https://idp.example/fixed"
 
-	_, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
+	_, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
 		Mode:                nil,
 		Issuer:              &fixed,
 		DisplayName:         nil,
@@ -134,7 +134,7 @@ func requireDisableWorks(t *testing.T, f adminFixture, stored session.ProviderCo
 
 	off := false
 
-	got, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
+	got, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
 		Mode:                nil,
 		Issuer:              nil,
 		DisplayName:         nil,
@@ -210,7 +210,7 @@ func TestProviderAdminRefusedRowHostileChanges(t *testing.T) {
 			}
 			tc.change(&c)
 
-			_, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, c, allowReach)
+			_, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, c, allowReach)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("update = %v, want %v", err, tc.wantErr)
 			}
@@ -258,7 +258,7 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 		}
 	}
 
-	got, err := f.admin.Update(
+	got, _, err := f.admin.Update(
 		t.Context(),
 		sessionCallerEntry(),
 		stored.ID,
@@ -272,7 +272,7 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 
 	entries, row := len(f.store.entries), f.store.providers[stored.ID]
 
-	again, err := f.admin.Update(
+	again, _, err := f.admin.Update(
 		t.Context(),
 		sessionCallerEntry(),
 		stored.ID,
@@ -290,7 +290,7 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 			f.store.disables, len(f.store.entries)-entries)
 	}
 
-	_, err = f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(got.Version, &on, nil), allowReach)
+	_, _, err = f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(got.Version, &on, nil), allowReach)
 	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("enable after the disable = %v, want ErrInvalidProvider", err)
 	}

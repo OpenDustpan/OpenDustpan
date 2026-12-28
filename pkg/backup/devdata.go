@@ -241,6 +241,10 @@ type DevStripReport struct {
 	// keys as they are. It is nil for a backup with no such blob. The restore
 	// service sets it.
 	NotHeld *BlobFindings `json:"notHeld,omitempty"`
+	// UnprovenKey is the key-encryption key that the restore could not prove,
+	// because the backup holds no copy of any key that it wraps. It is nil when
+	// the restore proved the key. The restore service sets it.
+	UnprovenKey *UnprovenKey `json:"unprovenKey,omitempty"`
 	// Jobs is what the swap did with the jobs of the backup. It is nil when the
 	// swap ended no job and no workspace stays locked. The restore service sets
 	// it.
@@ -354,6 +358,10 @@ const (
 	// and that backup found them missing or damaged. The restore leaves those
 	// live keys as they are.
 	WarnBlobsNotHeld RestoreWarningCode = "blobs-not-held"
+	// WarnKeyNotProven says that the restore could not open a key of the backup
+	// with the key of the server, because the backup holds no copy of any key
+	// that it wraps. The IDs match.
+	WarnKeyNotProven RestoreWarningCode = "key-not-proven"
 	// WarnJobsLeftOut says that the restored backup left out the body of ended
 	// jobs that the server of the backup could not read.
 	WarnJobsLeftOut RestoreWarningCode = "jobs-left-out"

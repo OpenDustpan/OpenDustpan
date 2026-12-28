@@ -185,12 +185,20 @@ names the action when an action is missing. The job token has a short list of
 actions, and not the rights of the person who started the job. Do such a step
 outside the job, with your own access token.
 
-A job token acts as the person who started the job. So the server compares the
-job too: an `UNLOCK` of the HTTP backend with a job token releases only the
-lock that this job took. An `UNLOCK` of the lock of that person, or of another
-job of that person, is a force-unlock. It needs `unit:write-forced`, which is
-not in the list of actions of a job token. So the server refuses it in each
-phase of a job, and writes a denied `unit:write-forced` entry to the audit log.
+A job token acts as the person who started the job. The server also compares
+the job. Only the job that took the lock can release it with a job token.
+Knowing the lock ID does not change this.
+
+- An ordinary unlock through the TFE-compatible API of a lock that does not
+  name the job gets 403 with the code `access.denied`. The answer names
+  the job that holds the lock or `another-principal` in place of a person.
+  The audit log records a denied `unit:write` entry.
+- An `UNLOCK` of such a lock through the HTTP backend is a force-unlock,
+  even with the lock ID of the holder. Neither API lets a job force a
+  release. The answer is 403 and the audit log records a denied
+  `unit:write-forced` entry. With the HTTP backend, `tofu force-unlock`
+  shows the status code. A person with the right to end the lock must
+  check the resources and release the lock outside the job.
 
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
