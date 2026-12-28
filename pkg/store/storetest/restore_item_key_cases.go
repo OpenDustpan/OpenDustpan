@@ -613,6 +613,7 @@ func (r *workerRig) runJournaledUpdate(t *testing.T) journaledRun {
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
 		SupersededGrace: nil,
+		JobWrites:       nil,
 		CheckpointSweep: stacktest.CheckpointSweep(t),
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          sealer, BlobGuard: blobguardtest.None{}, ManualLocks: nil, Updates: r.st,
