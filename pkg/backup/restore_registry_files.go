@@ -320,7 +320,7 @@ func newRegistryRestoreFile(nsID string, e RegistryFileEntry) (registryRestoreFi
 // record says which files an earlier attempt wrote, and a file can also be from
 // before the restore, so those files stay and the log gives their count.
 func (s *RestoreService) restoreRegistryFiles(
-	ctx context.Context, sc durable.StepContext, in restoreInput, manifest Manifest,
+	ctx context.Context, sc durable.StepContext, in restoreInput, manifest checkedManifest,
 ) error {
 	// Defense in depth: parseManifest refuses a manifest without the registry
 	// file object. This check does not rely on it: a range over a nil map runs
@@ -333,7 +333,7 @@ func (s *RestoreService) restoreRegistryFiles(
 		)
 	}
 
-	files, err := registryRestoreFiles(manifest)
+	files, err := registryRestoreFiles(manifest.Manifest)
 	if err != nil {
 		return fmt.Errorf("restore %s of backup %s: %w", in.ID, in.BackupID, err)
 	}

@@ -26,7 +26,7 @@ func coverService() *Service {
 		bootstrap:  nil,
 		settings:   nil,
 		limits:     nil,
-		holder:     nil,
+		holder:     nil, accessLimits: nil,
 		trustFresh: freshstep.Guard{},
 		authz: &Authorizer{
 			store:       nil,

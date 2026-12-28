@@ -88,8 +88,8 @@ func (s *SignIn) StepMethod(ctx context.Context, id string) (sessionauth.StepMet
 		}
 	}
 
-	if p, ok := providerIDIn(s.Providers, id); ok && p.Method != nil {
-		return sessionauth.StepMethodOf(p.Method.Kind()), nil
+	if p, ok := providerIDIn(s.Providers, id); ok {
+		return sessionauth.StepMethodOf(p.Kind()), nil
 	}
 
 	if s.Admin == nil || id == session.DevProviderID {
@@ -109,8 +109,9 @@ func (s *SignIn) StepMethod(ctx context.Context, id string) (sessionauth.StepMet
 		return sessionauth.StepMethodSSO, nil
 	}
 
-	// A stored provider in another mode is plain OAuth 2.0, and an unknown
-	// mode of another version gets the same rule: only a factor counts.
+	// A stored provider in another mode is plain OAuth 2.0 or the trusted
+	// header of a proxy, which prove no new authentication. An unknown mode of
+	// another version gets the same rule: only a factor counts.
 	return sessionauth.StepMethodOwnFactor, nil
 }
 
@@ -142,7 +143,8 @@ func (h *Handler) hasFactor(r *http.Request, caller *sessionCaller) (bool, error
 
 // ssoProviderExists reports whether the installation has a sign-in provider
 // of an identity provider: one of the configuration, or an enabled stored
-// provider.
+// provider. A damaged provider counts, so that damage never makes a password
+// alone a fresh step.
 func (h *Handler) ssoProviderExists(ctx context.Context) (bool, error) {
 	if len(h.signIn.providers) > 0 {
 		return true, nil

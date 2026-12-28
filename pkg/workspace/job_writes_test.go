@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -112,7 +113,7 @@ func jobStateWrites() []jobStateWrite {
 
 			return err
 		}},
-		{name: "force-unlock", never: false, write: func(
+		{name: "force-unlock", never: true, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
 		) error {
 			w, err := svc.GetByID(ctx, f.ws.ID)
@@ -154,7 +155,7 @@ func checkJobStateWrite(
 		t.Fatalf("lock: %v", err)
 	}
 
-	err := method.write(workspace.WithJob(t.Context(), jobWriter), f, svc, first.ID)
+	err := method.write(asJob(t.Context(), jobWriter), f, svc, first.ID)
 	if want == nil {
 		if err != nil {
 			t.Fatalf("write = %v, want success", err)
@@ -168,6 +169,10 @@ func checkJobStateWrite(
 		t.Fatalf("write = %v, want %v", err, want)
 	}
 
+	locked, readErr := svc.GetByID(t.Context(), f.ws.ID)
+	if readErr != nil || !locked.Lock.Locked() || locked.Lock.JobID != jobWriter {
+		t.Fatalf("a refused write lost the lock of the job: %v", readErr)
+	}
 	got, err := svc.Current(t.Context(), f.ws.ID)
 	if err != nil || got.ID != current.ID {
 		t.Fatalf("current version = %s, %v, want %s: a refused write changed the state", got.ID, err, current.ID)
@@ -396,7 +401,7 @@ func TestAJobThatEndsDuringTheBodyWritesNoState(t *testing.T) {
 				t.Fatalf("lock: %v", err)
 			}
 
-			ctx := workspace.WithJob(t.Context(), jobWriter)
+			ctx := asJob(t.Context(), jobWriter)
 
 			err := write(ctx, t.Context(), svc, f.ws.ID, endingBody{Reader: strings.NewReader(bodyState), jobs: jobs})
 			if !errors.Is(err, workspace.ErrJobWrite) {
@@ -435,7 +440,7 @@ func TestAnUploadOfAnEndedJobStoresNothing(t *testing.T) {
 
 	const state = `{"serial":9,"lineage":"l1"}`
 
-	pending, err := svc.BeginState(workspace.WithJob(t.Context(), jobWriter), f.ws.ID, "alice",
+	pending, err := svc.BeginState(asJob(t.Context(), jobWriter), f.ws.ID, "alice",
 		newState("l1", 9, state), authority(namespace.Overrides{Forced: false, Unlocked: false}, nil))
 	if err != nil {
 		t.Fatalf("declare: %v", err)
@@ -491,5 +496,75 @@ func TestAJobRepeatsOnlyItsOwnLock(t *testing.T) {
 				t.Fatalf("lock of the job %q, %v, want %q", w.Lock.JobID, err, tc.held)
 			}
 		})
+	}
+}
+
+// TestAJobWithNoAttemptWritesNoState proves that a request that names a job, and that
+// no job token of this job authenticated, writes no state. The port allows the job, so
+// the check of the attempt is the only one that can refuse.
+func TestAJobWithNoAttemptWritesNoState(t *testing.T) {
+	t.Parallel()
+
+	for name, request := range map[string]func(ctx context.Context) context.Context{
+		"no place for the attempt": func(ctx context.Context) context.Context { return ctx },
+		"no attempt":               jobattempt.WithRequest,
+		"the attempt of another job": func(ctx context.Context) context.Context {
+			return asJob(ctx, "job-b")
+		},
+		"an attempt with no name": func(ctx context.Context) context.Context {
+			return asAttempt(ctx, jobWriter, identity.StoredJobAttempt(""))
+		},
+	} {
+		for _, method := range jobStateWrites() {
+			t.Run(method.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				f := newFixture(t)
+				putInCollection(f)
+				mustLock(t, f, "alice")
+
+				first := pushVersion(t, f, 1, "{\"v\":1}")
+				current := pushVersion(t, f, 2, "{\"v\":2}")
+
+				setJobLock(f, jobWriter)
+				err := method.write(workspace.WithJob(request(t.Context()), jobWriter), f, f.svc, first.ID)
+				method.checkUnboundWrite(t, err)
+
+				if got, err := f.svc.Current(t.Context(), f.ws.ID); err != nil || got.ID != current.ID {
+					t.Fatalf("current version = %s, %v, want %s", got.ID, err, current.ID)
+				}
+			})
+		}
+	}
+}
+
+func (method jobStateWrite) checkUnboundWrite(t *testing.T, err error) {
+	t.Helper()
+	// Restore refuses every job before it asks about an attempt.
+	if !errors.Is(err, workspace.ErrJobWrite) {
+		t.Fatalf("write = %v, want ErrJobWrite", err)
+	}
+	if !method.never && !errors.Is(err, jobattempt.ErrNotBound) {
+		t.Fatalf("write = %v, want ErrJobWrite with ErrNotBound", err)
+	}
+}
+
+// TestJobForcesNoReleaseOfAFreeWorkspace sends the repeat of a force-unlock from a
+// job. A person gets a success with no change for such a repeat. A job is refused
+// before the service reads the workspace.
+func TestJobForcesNoReleaseOfAFreeWorkspace(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	svc := newServiceWithJobs(t, f, f.blobs, jobwritestest.AnyJob[workspace.ID]{})
+
+	var expect workspace.Lock
+
+	allow := namespace.Overrides{Forced: true, Unlocked: true}
+
+	_, _, err := svc.ForceUnlockLock(workspace.WithJob(t.Context(), jobWriter), f.ws.ID, expect, "alice", allow,
+		func() error { return nil }, restoreTemplate(f.ws))
+	if !errors.Is(err, workspace.ErrJobWrite) {
+		t.Fatalf("force-unlock = %v, want ErrJobWrite", err)
 	}
 }

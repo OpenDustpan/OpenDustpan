@@ -72,17 +72,23 @@ func loadSettings(ctx context.Context, q *db.Queries, scope setting.Scope) (sett
 		return setting.Stored{Values: nil, Revision: 0, Digest: ""}, err
 	}
 
-	rows, err := q.ListSettings(ctx, id)
+	rows, err := q.ListSettingsWithState(ctx, id)
 	if err != nil {
 		return setting.Stored{Values: nil, Revision: 0, Digest: ""}, fmt.Errorf("select settings: %w", err)
 	}
 
-	values := make(map[string]string, len(rows))
+	stored := setting.Stored{Values: make(map[string]string, len(rows)), Revision: 0, Digest: ""}
+
 	for _, row := range rows {
-		values[row.Key] = row.Value
+		// A scope that never changed has no state: its revision is 0.
+		stored.Revision, stored.Digest = row.Revision.Int64, row.StaticDigest.String
+
+		if row.Key.Valid {
+			stored.Values[row.Key.String] = row.Value.String
+		}
 	}
 
-	return settingsState(ctx, q, id, values)
+	return stored, nil
 }
 
 func settingsState(ctx context.Context, q *db.Queries, id string, values map[string]string) (setting.Stored, error) {

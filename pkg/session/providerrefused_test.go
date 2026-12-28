@@ -52,7 +52,7 @@ func TestProviderAdminStoredRowWithARefusedIssuer(t *testing.T) {
 func seedRefusedRow(t *testing.T, f adminFixture, issuer string) session.ProviderConfig {
 	t.Helper()
 
-	stored, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput())
+	stored, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -112,10 +112,12 @@ func requireIssuerChangeRefused(t *testing.T, f adminFixture, stored session.Pro
 		OAuth:               noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
-		AutoCreate:          nil,
-		Enabled:             nil,
-		Version:             stored.Version,
-	})
+		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+		AutoCreate: nil,
+		Enabled:    nil,
+		Version:    stored.Version,
+	}, allowReach)
 	if !errors.Is(err, session.ErrIssuerChanged) {
 		t.Fatalf("change of the issuer = %v, want ErrIssuerChanged", err)
 	}
@@ -142,10 +144,12 @@ func requireDisableWorks(t *testing.T, f adminFixture, stored session.ProviderCo
 		OAuth:               noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
-		AutoCreate:          nil,
-		Enabled:             &off,
-		Version:             stored.Version,
-	})
+		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+		AutoCreate: nil,
+		Enabled:    &off,
+		Version:    stored.Version,
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("disable: %v", err)
 	}
@@ -198,13 +202,15 @@ func TestProviderAdminRefusedRowHostileChanges(t *testing.T) {
 				OAuth:               noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
-				AutoCreate:          nil,
-				Enabled:             nil,
-				Version:             stored.Version,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    nil,
+				Version:    stored.Version,
 			}
 			tc.change(&c)
 
-			_, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, c)
+			_, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, c, allowReach)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("update = %v, want %v", err, tc.wantErr)
 			}
@@ -244,13 +250,21 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 			OAuth:               noOAuthChange(),
 			CASServerURL:        nil,
 			CASSubjectAttribute: nil,
-			AutoCreate:          nil,
-			Enabled:             enabled,
-			Version:             version,
+			HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+			AutoCreate: nil,
+			Enabled:    enabled,
+			Version:    version,
 		}
 	}
 
-	got, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(stored.Version, &off, &same))
+	got, err := f.admin.Update(
+		t.Context(),
+		sessionCallerEntry(),
+		stored.ID,
+		change(stored.Version, &off, &same),
+		allowReach,
+	)
 	if err != nil || got.Enabled || f.store.disables != 1 {
 		t.Fatalf("disable with the same issuer = %v, enabled %v, narrowing writes %d, want ok, false, 1",
 			err, got.Enabled, f.store.disables)
@@ -258,7 +272,13 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 
 	entries, row := len(f.store.entries), f.store.providers[stored.ID]
 
-	again, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(got.Version, &off, nil))
+	again, err := f.admin.Update(
+		t.Context(),
+		sessionCallerEntry(),
+		stored.ID,
+		change(got.Version, &off, nil),
+		allowReach,
+	)
 	if err != nil || again.Enabled || again.Version != got.Version {
 		t.Fatalf("disable of a disabled row = %v, enabled %v, version %d, want ok, false, %d",
 			err, again.Enabled, again.Version, got.Version)
@@ -270,7 +290,7 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 			f.store.disables, len(f.store.entries)-entries)
 	}
 
-	_, err = f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(got.Version, &on, nil))
+	_, err = f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(got.Version, &on, nil), allowReach)
 	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("enable after the disable = %v, want ErrInvalidProvider", err)
 	}

@@ -107,6 +107,7 @@ func TestActionsAreToolNeutral(t *testing.T) {
 		identity.ActionServerLinkNamespaces,
 		identity.ActionUnitSetContext,
 		identity.ActionCollectionSetContext,
+		identity.ActionCollectionSetUnitDefaults,
 		identity.ActionNamespaceSetContext,
 		identity.ActionBlueprintRead,
 		identity.ActionBlueprintPublish,

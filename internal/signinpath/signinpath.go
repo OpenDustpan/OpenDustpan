@@ -32,8 +32,8 @@ type Reader interface {
 	// localuser.SettingEnabled of the installation. found is false when the
 	// database holds no value.
 	PasswordSignInStored(ctx context.Context) (value string, found bool, err error)
-	// CountEnabledSignInProviders returns the count of the enabled sign-in
-	// providers that the store keeps.
+	// CountEnabledSignInProviders returns the count of the stored sign-in
+	// providers that can sign a person in: enabled and not damaged.
 	CountEnabledSignInProviders(ctx context.Context) (int64, error)
 }
 

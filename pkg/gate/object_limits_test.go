@@ -3,11 +3,15 @@ package gate_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/cedargo"
@@ -376,6 +380,37 @@ func (brokenSnapshotStore) Snapshot(context.Context, []gate.Scope) (gate.Config,
 	return gate.Config{}, errSnapshotDown
 }
 
+func (brokenSnapshotStore) HasAccessLimits(context.Context) (bool, error) {
+	return false, errSnapshotDown
+}
+
+// brokenExistenceStore is a gate store that cannot say whether a limit exists,
+// but reads the limits.
+type brokenExistenceStore struct{ gate.Store }
+
+func (brokenExistenceStore) HasAccessLimits(context.Context) (bool, error) {
+	return false, errSnapshotDown
+}
+
+// TestUnknownExistenceOfLimitsReadsThem proves that a limit still refuses a call
+// when the server cannot read whether a limit exists.
+func TestUnknownExistenceOfLimitsReadsThem(t *testing.T) {
+	t.Parallel()
+
+	e := newWrappedSWEnv(t, swUnits{collections: nil, labels: nil}, nil, func(st *sqlite.Store) gate.Store {
+		return brokenExistenceStore{Store: st}
+	})
+	e.putScopeLimit(t, gate.NamespaceScope("acme"), forbidServiceCalls)
+
+	err := e.svc.CheckAccess(t.Context(), gate.AccessCall{
+		Principal: principal("ci", false),
+		Action:    identity.ActionNamespaceRead, Object: identity.NamespaceObject("acme"),
+	})
+	if !errors.Is(err, gate.ErrLimited) {
+		t.Fatalf("CheckAccess with an unknown existence = %v, want ErrLimited", err)
+	}
+}
+
 // refusingSubjects refuses each subject, as the server refuses an agent.
 type refusingSubjects struct{}
 
@@ -427,5 +462,88 @@ func TestSubjectIsReadOnlyUnderALimit(t *testing.T) {
 
 	if err := call("acme"); !errors.Is(err, identity.ErrDenied) {
 		t.Fatalf("CheckAccess under a limit = %v, want identity.ErrDenied", err)
+	}
+}
+
+// countingExistenceStore counts how often the service asks whether a limit
+// exists.
+type countingExistenceStore struct {
+	gate.Store
+
+	asked *atomic.Int64
+}
+
+func (c countingExistenceStore) HasAccessLimits(ctx context.Context) (bool, error) {
+	c.asked.Add(1)
+
+	exists, err := c.Store.HasAccessLimits(ctx)
+	if err != nil {
+		return false, fmt.Errorf("counting store: %w", err)
+	}
+
+	return exists, nil
+}
+
+// TestLimitMemoServesOneRequest proves that one request asks one time whether a
+// limit exists, that a new limit holds for the next request and for a check
+// that keeps no reads, and that a context without a memo asks for each call.
+func TestLimitMemoServesOneRequest(t *testing.T) {
+	t.Parallel()
+
+	var asked atomic.Int64
+
+	// The clock of the service: the seconds after start.
+	var elapsed atomic.Int64
+
+	start := configNow()
+	e := newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.DiscardHandler),
+		units: swUnits{collections: nil, labels: nil}, engineErr: nil, checkErr: nil,
+		wrap:       func(st *sqlite.Store) gate.Store { return countingExistenceStore{Store: st, asked: &asked} },
+		breakGlass: nil, producers: nil, kinds: fixedKind("production"),
+		now: func() time.Time { return start.Add(time.Duration(elapsed.Load()) * time.Second) },
+	})
+	check := func(ctx context.Context) error {
+		return e.svc.CheckAccess(ctx, gate.AccessCall{
+			Principal: principal("ci", false),
+			Action:    identity.ActionNamespaceRead, Object: identity.NamespaceObject("acme"),
+		})
+	}
+	request := access.WithRequestCache(t.Context())
+
+	for range 3 {
+		if err := check(request); err != nil {
+			t.Fatalf("CheckAccess with no limit = %v, want nil", err)
+		}
+	}
+
+	if got := asked.Load(); got != 1 {
+		t.Fatalf("one request asked %d times, want 1", got)
+	}
+
+	e.putScopeLimit(t, gate.NamespaceScope("acme"), forbidServiceCalls)
+
+	for name, ctx := range map[string]context.Context{
+		"next request": access.WithRequestCache(t.Context()),
+		"fresh check":  access.WithoutRequestCache(request),
+		"no request":   t.Context(),
+	} {
+		if err := check(ctx); !errors.Is(err, gate.ErrLimited) {
+			t.Errorf("CheckAccess(%s) after a new limit = %v, want ErrLimited", name, err)
+		}
+	}
+
+	if err := check(request); err != nil {
+		t.Errorf("CheckAccess of the same request = %v, want the answer that it keeps", err)
+	}
+
+	// A request that waits does not keep the answer, and neither does a request
+	// under a clock that goes back.
+	for _, seconds := range []int64{1, -1} {
+		elapsed.Store(seconds)
+
+		if err := check(request); !errors.Is(err, gate.ErrLimited) {
+			t.Errorf("CheckAccess %d seconds later = %v, want ErrLimited", seconds, err)
+		}
 	}
 }

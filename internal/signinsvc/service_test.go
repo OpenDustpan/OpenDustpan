@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -90,7 +91,7 @@ func assertionOfKind(kind session.MethodKind) session.Assertion {
 		a.Factors = []session.Factor{session.FactorPassword}
 	}
 
-	if kind == session.MethodOAuth {
+	if kind == session.MethodOAuth || kind == session.MethodHeader {
 		a.AuthTime, a.AuthTimeKnown = time.Time{}, false
 	}
 
@@ -111,6 +112,7 @@ func TestCompleteStartsTheSession(t *testing.T) {
 		{"openid connect", session.MethodOIDC, principal.SourceOIDC},
 		{"plain oauth", session.MethodOAuth, principal.SourceOAuth},
 		{"cas", session.MethodCAS, principal.SourceCAS},
+		{"trusted header", session.MethodHeader, principal.SourceHeader},
 		{"ldap", session.MethodLDAP, principal.SourceLDAP},
 	}
 
@@ -151,7 +153,7 @@ func TestSourceOfFailsClosed(t *testing.T) {
 
 	for _, kind := range []session.MethodKind{
 		"", "unknown", "OIDC", "oidc ", session.MethodLocalPassword, session.MethodPasskey,
-		session.MethodSAML, session.MethodHeader,
+		session.MethodSAML,
 	} {
 		if src, ok := signinsvc.SourceOf(kind); ok || src != "" {
 			t.Errorf("SourceOf(%q) = %q, %v, want no source", kind, src, ok)
@@ -342,6 +344,22 @@ func TestCompleteStoreErrorIsNotARefusal(t *testing.T) {
 	}
 }
 
+// TestCompleteMethodRefusalOfAClientThatLeft refuses a sign-in of an identity
+// provider for a client that closed its connection. The entry is written.
+func TestCompleteMethodRefusalOfAClientThatLeft(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := w.service(t).Complete(gone, requestOf(oidcProvider(), oidcAssertion(), session.ErrMethodRejected))
+	if !signinsvc.IsRefusal(err) || len(w.entries) != 1 || w.auditFailed != 0 {
+		t.Fatalf("err = %v, entries = %d, failed appends = %d, want a refusal with its entry",
+			err, len(w.entries), w.auditFailed)
+	}
+}
+
 // TestCompleteMethodErrorReasons checks the audit reason of each error class
 // of a method, with the provider ID and the method kind, and that "ID token
 // was refused" belongs to the ID token error of OpenID Connect alone.
@@ -368,7 +386,7 @@ func TestCompleteMethodErrorReasons(t *testing.T) {
 		{session.ErrMethodAnswer, "answer of plain oauth", session.MethodOAuth, signinsvc.ReasonAnswer},
 		{session.ErrInvalidAssertion, "invalid assertion", session.MethodOIDC, signinsvc.ReasonAssertion},
 		{session.ErrMethodInput, "input", session.MethodOIDC, signinsvc.ReasonInput},
-		{session.ErrUntrustedSource, "untrusted source", session.MethodHeader, signinsvc.ReasonUntrustedSource},
+		{session.ErrUntrustedSource, "untrusted source", session.MethodHeader, signinsvc.ReasonUntrustedProxy},
 		{session.ErrNoAssertion, "no assertion", session.MethodHeader, signinsvc.ReasonNoAssertion},
 		{session.ErrGroupsMissing, "groups missing", session.MethodLDAP, signinsvc.ReasonGroupsMissing},
 		{errDriver, "unknown class", session.MethodOIDC, signinsvc.ReasonMethodFailed},
@@ -1329,6 +1347,37 @@ func TestCompleteSubjectMissingReason(t *testing.T) {
 
 	if len(w.signInInputs) != 0 {
 		t.Fatalf("an answer with no subject reached the principal service: %+v", w.signInInputs)
+	}
+}
+
+// TestCompleteUntrustedProxyCodeAndPeer checks that a sign-in with a trusted
+// header that does not come from a proxy of the provider gives a refusal with
+// its own code, and one audit entry with the address of the connection.
+func TestCompleteUntrustedProxyCodeAndPeer(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	p := oidcProvider()
+	p.Kind = session.MethodHeader
+
+	var none session.Assertion
+
+	cause := fmt.Errorf("%w: test", session.ErrUntrustedSource)
+	req := requestOf(p, none, cause)
+	req.Peer = netip.MustParseAddr("203.0.113.9")
+
+	_, err := w.service(t).Complete(t.Context(), req)
+	r := refusalOf(t, err)
+
+	if r.Reason != errcode.SignInUntrustedProxy || r.Answer != signinsvc.AnswerFailed {
+		t.Fatalf("refusal = %q %d, want %q failed", r.Reason, r.Answer, errcode.SignInUntrustedProxy)
+	}
+
+	checkRefusedEntry(t, w, "sign-in.untrusted-proxy", "corp", session.MethodHeader)
+	checkRefusalCause(t, err, session.ErrUntrustedSource)
+
+	if got := changeOf(&w.entries[0], "peer"); got != "203.0.113.9" {
+		t.Errorf("audit peer = %q, want 203.0.113.9", got)
 	}
 }
 

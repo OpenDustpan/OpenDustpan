@@ -42,7 +42,7 @@ func TestBindProviders(t *testing.T) {
 		ID:           "corp",
 		Issuer:       "https://idp.example",
 		UserinfoURL:  "",
-		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "",
+		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 	}
 
 	if err := session.BindProviders(ctx, store, []session.Provider{corp}, time.Now()); err != nil {
@@ -57,7 +57,7 @@ func TestBindProviders(t *testing.T) {
 		ID:           "corp",
 		Issuer:       "https://other.example",
 		UserinfoURL:  "",
-		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "",
+		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 	}
 
 	err := session.BindProviders(ctx, store, []session.Provider{moved}, time.Now())
@@ -93,7 +93,7 @@ func TestBindProvidersNormalizesTheIssuer(t *testing.T) {
 		ID:           "corp",
 		Issuer:       "https://IdP.Example/tenant/",
 		UserinfoURL:  "",
-		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "",
+		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 	}
 	if err := session.BindProviders(ctx, store, []session.Provider{first}, time.Now()); err != nil {
 		t.Fatalf("first start: %v", err)
@@ -110,7 +110,7 @@ func TestBindProvidersNormalizesTheIssuer(t *testing.T) {
 			UserinfoURL:         "",
 			DirectoryURL:        "",
 			CASServerURL:        "",
-			CASSubjectAttribute: "",
+			CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 		}
 		if err := session.BindProviders(ctx, store, []session.Provider{same}, time.Now()); err != nil {
 			t.Errorf("start with %q: %v, want the same issuer", issuer, err)
@@ -121,7 +121,7 @@ func TestBindProvidersNormalizesTheIssuer(t *testing.T) {
 		ID:           "corp",
 		Issuer:       "https://idp.example/other",
 		UserinfoURL:  "",
-		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "",
+		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 	}
 	if err := session.BindProviders(ctx, store, []session.Provider{other}, time.Now()); !errors.Is(
 		err, session.ErrIssuerChanged,
@@ -160,7 +160,7 @@ func TestBindProvidersRefusesAnotherDirectory(t *testing.T) {
 			UserinfoURL:         "",
 			DirectoryURL:        url,
 			CASServerURL:        "",
-			CASSubjectAttribute: "",
+			CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 		}
 	}
 
@@ -173,7 +173,7 @@ func TestBindProvidersRefusesAnotherDirectory(t *testing.T) {
 		"another host":                  {next: ldap("corp", "ldaps://ldap.other.example"), refused: true},
 		"another port":                  {next: ldap("corp", "ldaps://ldap.example.org:3636"), refused: true},
 		"another scheme":                {next: ldap("corp", "ldap://ldap.example.org"), refused: true},
-		"an OpenID issuer of that text": {next: session.Provider{ID: "corp", Issuer: "https://ldap.example.org", UserinfoURL: "", DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: ""}, refused: true},
+		"an OpenID issuer of that text": {next: session.Provider{ID: "corp", Issuer: "https://ldap.example.org", UserinfoURL: "", DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: ""}, refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -218,7 +218,7 @@ func TestDirectoryChangedError(t *testing.T) {
 			UserinfoURL:         "",
 			DirectoryURL:        url,
 			CASServerURL:        "",
-			CASSubjectAttribute: "",
+			CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 		}
 	}
 
@@ -278,7 +278,7 @@ func TestBindProvidersRefusesAnInvalidDirectoryURL(t *testing.T) {
 				UserinfoURL:         "",
 				DirectoryURL:        raw,
 				CASServerURL:        "",
-				CASSubjectAttribute: "",
+				CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 			}
 
 			err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
@@ -374,7 +374,7 @@ func TestBindProvidersStartsWithAnotherFormOfTheSameDirectory(t *testing.T) {
 			UserinfoURL:         "",
 			DirectoryURL:        url,
 			CASServerURL:        "",
-			CASSubjectAttribute: "",
+			CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 		}
 	}
 
@@ -442,7 +442,7 @@ func TestDirectoryChangedErrorHidesTheRecordedRow(t *testing.T) {
 				UserinfoURL:         "",
 				DirectoryURL:        "ldaps://new.example.org",
 				CASServerURL:        "",
-				CASSubjectAttribute: "",
+				CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 			}
 
 			err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
@@ -471,7 +471,7 @@ func TestDirectoryChangedErrorShowsTheNormalizedRow(t *testing.T) {
 		UserinfoURL:         "",
 		DirectoryURL:        "ldaps://new.example.org",
 		CASServerURL:        "",
-		CASSubjectAttribute: "",
+		CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 	}
 
 	err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
@@ -518,7 +518,7 @@ func TestBindProvidersRefusesAHostileIssuer(t *testing.T) {
 				UserinfoURL:         "",
 				DirectoryURL:        "",
 				CASServerURL:        "",
-				CASSubjectAttribute: "",
+				CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 			}
 
 			err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
@@ -553,7 +553,7 @@ func TestIssuerChangedErrorNeverEchoesAnInvalidConfiguredIssuer(t *testing.T) {
 		UserinfoURL:         "",
 		DirectoryURL:        "",
 		CASServerURL:        "",
-		CASSubjectAttribute: "",
+		CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 	}
 
 	err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())

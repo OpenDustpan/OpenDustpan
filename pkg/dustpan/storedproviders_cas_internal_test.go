@@ -23,6 +23,8 @@ func casInput(serverURL string) session.ProviderInput {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "", EmailClaim: "",
 		},
 		CASServerURL: serverURL, CASSubjectAttribute: "employeeNumber",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	}
 }
 
@@ -81,7 +83,7 @@ func TestStoredProvidersCAS(t *testing.T) {
 	f := newStoredFixture(t)
 	srv := castest.New(t, castest.Config{Now: time.Now, RedirectTo: "", SlowFor: 0})
 
-	if _, err := f.admin.Create(t.Context(), adminEntry(), casInput(srv.URL())); err != nil {
+	if _, err := f.admin.Create(t.Context(), adminEntry(), casInput(srv.URL()), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -112,7 +114,7 @@ func TestStoredProvidersCASEgress(t *testing.T) {
 	f := newStoredFixture(t)
 	srv := castest.New(t, castest.Config{Now: time.Now, RedirectTo: "", SlowFor: 0})
 
-	if _, err := f.admin.Create(t.Context(), adminEntry(), casInput(srv.URL())); err != nil {
+	if _, err := f.admin.Create(t.Context(), adminEntry(), casInput(srv.URL()), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -153,7 +155,7 @@ func TestProviderServiceRefusesACASServerOnLoopback(t *testing.T) {
 		t.Fatalf("provider admin: %v", err)
 	}
 
-	_, err = admin.Create(t.Context(), adminEntry(), casInput("https://127.0.0.1/cas"))
+	_, err = admin.Create(t.Context(), adminEntry(), casInput("https://127.0.0.1/cas"), allowReach)
 	if !errors.Is(err, session.ErrInvalidProvider) || !errors.Is(err, egress.ErrRefused) {
 		t.Fatalf("create = %v, want ErrInvalidProvider for the loopback address", err)
 	}
@@ -167,7 +169,8 @@ func TestStoredProvidersCASNeedsTickets(t *testing.T) {
 	f := newStoredFixture(t)
 	f.lookup.tickets = nil
 
-	if _, err := f.admin.Create(t.Context(), adminEntry(), casInput("https://cas.example/cas")); err != nil {
+	in := casInput("https://cas.example/cas")
+	if _, err := f.admin.Create(t.Context(), adminEntry(), in, allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -193,7 +196,8 @@ func TestStoredProvidersCloseADroppedMethod(t *testing.T) {
 	f := newStoredFixture(t)
 	old := &closingMethod{RedirectMethod: nil, closed: false}
 
-	if _, err := f.admin.Create(t.Context(), adminEntry(), casInput("https://cas.example/cas")); err != nil {
+	in := casInput("https://cas.example/cas")
+	if _, err := f.admin.Create(t.Context(), adminEntry(), in, allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 

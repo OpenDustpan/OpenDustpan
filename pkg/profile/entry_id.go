@@ -14,6 +14,11 @@ const (
 	entryIDPrefix = "ent-"
 	// blockID is the key of a login block that holds its ID.
 	blockID = "id"
+	// idRepair says how to repair a wrong ID. A stored secret needs its own ID back:
+	// without it, the save needs profile:open.
+	// The save, the create and the read of a stored document use the same text.
+	idRepair = "put the ID of a stored entry or block back, as the read of the newest revision shows it. " +
+		"In a new entry, block or profile, remove the ID, and the server makes one"
 )
 
 var entryIDRx = regexp.MustCompile(`^ent-[a-z2-7]{26}$`)
@@ -58,7 +63,7 @@ func (d *Document) collectBlocks(n *yaml.Node) error {
 		if idNode := mapGet(b.node, blockID); idNode != nil {
 			id, err := parseEntryID(idNode)
 			if err != nil {
-				return fmt.Errorf("%s.%s: %w", topProviders, b.entry.Path, err)
+				return fmt.Errorf("%s.%s: %w", topProviders, pathKey(b.entry.Path), err)
 			}
 
 			b.entry.ID = id
@@ -66,7 +71,7 @@ func (d *Document) collectBlocks(n *yaml.Node) error {
 
 		if flag := mapGet(b.node, blockPreviews); flag != nil {
 			if err := setTrue(&b.entry.AllowUntrustedPreviews, blockPreviews, flag); err != nil {
-				return fmt.Errorf("%s.%s: %w", topProviders, b.entry.Path, err)
+				return fmt.Errorf("%s.%s: %w", topProviders, pathKey(b.entry.Path), err)
 			}
 		}
 
@@ -119,7 +124,8 @@ func (d *Document) checkUniqueIDs() error {
 
 	for _, i := range d.identities() {
 		if first, ok := seen[i.id]; ok {
-			return fmt.Errorf("%w: %s and %s have the same ID: remove the ID of the new one", ErrInvalid, first, i.at)
+			return fmt.Errorf("%w: %s and %s have the same ID: %s",
+				ErrInvalid, first, i.at, idRepair)
 		}
 
 		seen[i.id] = i.at
@@ -135,8 +141,7 @@ func (d *Document) checkKnownIDs(before *Document) error {
 
 	for _, i := range d.identities() {
 		if !slices.ContainsFunc(known, func(k identified) bool { return k.id == i.id && k.block == i.block }) {
-			return fmt.Errorf("%w: %s has an ID that the revision before does not hold: remove the ID, "+
-				"and the server makes one", ErrInvalid, i.at)
+			return fmt.Errorf("%w: %s has an ID that the revision before does not hold: %s", ErrInvalid, i.at, idRepair)
 		}
 	}
 

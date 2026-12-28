@@ -27,6 +27,9 @@ func (s *Store) ChainRecord(ctx context.Context) (audit.ChainRecord, error) {
 
 // SwapChainRecord implements audit.ChainStore.
 func (s *Store) SwapChainRecord(ctx context.Context, old, next audit.ChainRecord) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	return s.inMinimumTx(ctx, func(q *db.Queries) error {
 		return swapChainRecord(ctx, q, old, next)
 	})
@@ -49,6 +52,9 @@ func (s *Store) SwapChainRecord(ctx context.Context, old, next audit.ChainRecord
 func (s *Store) ApproveChainChange(
 	ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 ) (durable.Operation, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if err := validServerEntry(e); err != nil {
 		return durable.Operation{}, err
 	}
@@ -153,11 +159,14 @@ func startChainApprovalOp(
 // the scope for the digest and appends the start entry in the same
 // transaction, so no append lands in between.
 func (s *Store) StartChain(ctx context.Context, fence namespace.Fence, e audit.Entry) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOn, func(q *db.Queries, e audit.Entry) error {
 		var digest audit.Digest
 
 		add := func(row db.AuditEntry) error {
-			entry, err := fromAuditRow(row)
+			entry, err := fromAuditRow(&row)
 			if err != nil {
 				return err
 			}
@@ -178,6 +187,9 @@ func (s *Store) StartChain(ctx context.Context, fence namespace.Fence, e audit.E
 
 // EndChain implements audit.ChainStore.
 func (s *Store) EndChain(ctx context.Context, fence namespace.Fence, e audit.Entry) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOff, func(q *db.Queries, e audit.Entry) error {
 		return insertAuditEntry(ctx, q, e, hashLink)
 	})
@@ -259,7 +271,7 @@ func lastEntry(ctx context.Context, q *db.Queries, scope namespace.Name) (*audit
 		return nil, fmt.Errorf("read last audit entry: %w", err)
 	}
 
-	e, err := fromAuditRow(row)
+	e, err := fromAuditRow(&row)
 	if err != nil {
 		return nil, err
 	}

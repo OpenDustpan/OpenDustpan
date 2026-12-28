@@ -51,6 +51,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -305,11 +306,16 @@ const reasonTrustReach = "the server could not show that the reach of the caller
 const (
 	causeTrustAction = "trust-decision-action"
 	causeTrustReach  = "trust-decision-reach"
+	causeTrustLimit  = "trust-decision-limit"
 )
 
 // trustRefusalReason returns the reason of a refused decision on the trust of a
 // group, and the key hint of its cause.
 func trustRefusalReason(err error) (string, denials.KeyHint) {
+	if _, ok := errors.AsType[*gate.RefusalError](err); ok {
+		return denials.ReasonFor(err), denials.KeyHint{Code: causeTrustLimit, ByClient: false}
+	}
+
 	if !errors.Is(err, access.ErrEscalation) {
 		return reasonTrustDecision, denials.KeyHint{Code: causeTrustAction, ByClient: false}
 	}

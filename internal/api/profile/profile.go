@@ -187,6 +187,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // writeError answers err through the shared error module of the
 // tool-neutral APIs, with the classes of the profile service.
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	// A missing profile is checked on its namespace. Give the same answer
+	// for a denied profile without changing the audit target or other APIs.
+	if denial, ok := errors.AsType[*identity.DeniedError](err); ok && denial != nil && denial.Object.IsProfile() {
+		public := *denial
+		public.Object = identity.NamespaceObject(denial.Object.Namespace())
+		err = errors.Join(&public, err)
+	}
+
 	if errors.Is(err, profileattachsvc.ErrNoPrincipal) && err.Error() != profileattachsvc.ErrNoPrincipal.Error() {
 		// The answer is the refusal, so this line is the only trace of the entry.
 		faultlog.LogFault(ctx, h.logger, "audit append of a refused attachment failed", faultlog.Cause(err),

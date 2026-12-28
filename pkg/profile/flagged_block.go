@@ -48,7 +48,7 @@ func (d *Document) checkFlaggedBlocks() error {
 
 		if login := mapGet(b.node, "login"); login != nil {
 			return fmt.Errorf("%w: %s.%s: a block with %s cannot use the block %s: remove the flag or the field login",
-				ErrInvalid, topProviders, b.entry.Path, blockPreviews, login.Value)
+				ErrInvalid, topProviders, pathKey(b.entry.Path), blockPreviews, login.Value)
 		}
 	}
 
@@ -78,8 +78,8 @@ func (d *Document) checkFlaggedInputs(reads readsOf) error {
 
 // refuse returns the error for an input that a block with a flag cannot read.
 func (in *blockInputs) refuse(what string) error {
-	return fmt.Errorf("%w: %s.%s: a block with %s cannot read %s", ErrInvalid, topProviders, in.name, blockPreviews,
-		what)
+	return fmt.Errorf("%w: %s.%s: a block with %s cannot read %s", ErrInvalid, topProviders, pathKey(in.name),
+		blockPreviews, what)
 }
 
 // follow checks each expression in n.

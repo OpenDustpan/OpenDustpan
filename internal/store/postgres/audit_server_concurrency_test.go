@@ -171,12 +171,14 @@ func writeServerProviderConfig(ctx context.Context, s *postgres.Store, i int) er
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version:    1,
 		AutoCreate: true,
 		Enabled:    false,
 	}
 
-	return s.CreateProviderConfig(ctx, p, storetest.ServerChange(serverAuditAt(), "sign-in-provider:"+id))
+	return s.CreateProviderConfig(ctx, p, storetest.ServerChange(serverAuditAt(), "sign-in-provider:"+id), allowReach)
 }
 
 // serverPasskeyID returns the ID of the passkey i of the passkey case.

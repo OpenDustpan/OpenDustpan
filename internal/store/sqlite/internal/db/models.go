@@ -147,38 +147,40 @@ type AuditChainState struct {
 }
 
 type AuditEntry struct {
-	Namespace     string
-	Sequence      int64
-	Subject       string
-	IdpSubject    string
-	TokenID       string
-	Action        string
-	Object        string
-	Version       string
-	ValuePath     string
-	AtMs          int64
-	SourceIp      string
-	UserAgent     string
-	Channel       string
-	AgentRun      string
-	AgentSession  string
-	ArgsDigest    string
-	BreakGlass    int64
-	DelegationID  string
-	SecretStage   string
-	Tool          string
-	Kind          string
-	Outcome       string
-	RequestID     string
-	PrevHash      string
-	Hash          string
-	ValueCount    sql.NullInt64
-	Changes       sql.NullString
-	ObjectID      string
-	FenceVersion  int64
-	Reason        string
-	PrincipalKind string
-	JobID         string
+	Namespace        string
+	Sequence         int64
+	Subject          string
+	IdpSubject       string
+	TokenID          string
+	Action           string
+	Object           string
+	Version          string
+	ValuePath        string
+	AtMs             int64
+	SourceIp         string
+	UserAgent        string
+	Channel          string
+	AgentRun         string
+	AgentSession     string
+	ArgsDigest       string
+	BreakGlass       int64
+	DelegationID     string
+	SecretStage      string
+	Tool             string
+	Kind             string
+	Outcome          string
+	RequestID        string
+	PrevHash         string
+	Hash             string
+	ValueCount       sql.NullInt64
+	Changes          sql.NullString
+	ObjectID         string
+	FenceVersion     int64
+	Reason           string
+	PrincipalKind    string
+	JobID            string
+	SubjectName      string
+	SubjectNamespace string
 }
 
 type AuditSigningKey struct {
@@ -326,6 +328,14 @@ type Collection struct {
 	NameKey     string
 	Name        string
 	CreatedAtMs int64
+}
+
+type CollectionDefault struct {
+	CollectionID         string
+	ApplyTiming          string
+	ForbidTimingOverride int64
+	Version              int64
+	UpdatedAtMs          int64
 }
 
 type CollectionMember struct {
@@ -860,6 +870,7 @@ type JobLog struct {
 	Step        string
 	Token       int64
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 type JobLogChunk struct {
@@ -880,6 +891,7 @@ type JobPlan struct {
 	JobID       string
 	Body        string
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 type JobToken struct {
@@ -1188,8 +1200,6 @@ type PasskeyChallenge struct {
 	PrincipalID string
 	PendingID   string
 	SessionID   string
-	Source      string
-	SourceGroup string
 	CreatedAtMs int64
 	ExpiresAtMs int64
 }
@@ -1221,6 +1231,22 @@ type PlanUploadAttempt struct {
 	CreatedAtMs int64
 }
 
+type PreviewExemption struct {
+	ID          string
+	NamespaceID string
+	UnitID      string
+	RuleID      string
+	Revision    string
+	ClassID     string
+	PrincipalID string
+	CreatorID   string
+	Reason      string
+	CreatedAtMs int64
+	Expiry      string
+	EndMs       int64
+	RevokedAtMs int64
+}
+
 type Principal struct {
 	ID             string
 	Subject        string
@@ -1235,6 +1261,7 @@ type Principal struct {
 	LastSignInAtMs sql.NullInt64
 	NamespaceID    sql.NullString
 	BreakGlass     bool
+	Name           sql.NullString
 }
 
 type PrincipalGroup struct {
@@ -1736,26 +1763,34 @@ type SignInFailure struct {
 }
 
 type SignInProvider struct {
-	ProviderID          string
-	Issuer              string
-	DisplayName         string
-	ClientID            string
-	ClientSecret        []byte
-	Scopes              string
-	AutoCreate          int64
-	Enabled             int64
-	CreatedAtMs         int64
-	UpdatedAtMs         int64
-	Version             int64
-	Mode                string
-	AuthorizationUrl    string
-	TokenUrl            string
-	UserinfoUrl         string
-	NameClaim           string
-	UsernameClaim       string
-	EmailClaim          string
-	CasServerUrl        string
-	CasSubjectAttribute string
+	ProviderID           string
+	Issuer               string
+	DisplayName          string
+	ClientID             string
+	ClientSecret         []byte
+	Scopes               string
+	AutoCreate           int64
+	Enabled              int64
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	Version              int64
+	Mode                 string
+	AuthorizationUrl     string
+	TokenUrl             string
+	UserinfoUrl          string
+	NameClaim            string
+	UsernameClaim        string
+	EmailClaim           string
+	CasServerUrl         string
+	CasSubjectAttribute  string
+	HeaderPreset         string
+	HeaderName           string
+	HeaderIssuer         string
+	HeaderAudience       string
+	HeaderKeyUrl         string
+	HeaderSignerArn      string
+	HeaderClientID       string
+	HeaderTrustedProxies string
 }
 
 type SignInRequest struct {
@@ -1836,6 +1871,7 @@ type StateVersion struct {
 	ParentVersionID   string
 	BaseVersionID     string
 	ClaimID           string
+	OriginAttempt     string
 }
 
 type StoreCheck struct {
@@ -2083,21 +2119,26 @@ type WorkspaceBlameItem struct {
 }
 
 type WorkspaceClaim struct {
-	ID             string
-	WorkspaceID    string
-	Seq            int64
-	Base           string
-	Addresses      string
-	Principal      string
-	JobID          string
-	TriggerName    string
-	State          string
-	StartedAtMs    int64
-	EndedAtMs      int64
-	LeaseEndsAtMs  int64
-	RenewedAtMs    int64
-	BlockerID      string
-	OverlapAddress string
+	ID               string
+	WorkspaceID      string
+	Seq              int64
+	Base             string
+	Addresses        string
+	Principal        string
+	JobID            string
+	TriggerName      string
+	State            string
+	StartedAtMs      int64
+	EndedAtMs        int64
+	LeaseEndsAtMs    int64
+	RenewedAtMs      int64
+	BlockerID        string
+	OverlapAddress   string
+	LastClientSerial int64
+	StrictCase       string
+	RefusalCase      string
+	PlanID           string
+	NoState          int64
 }
 
 type WorkspaceClaimTouch struct {
@@ -2107,6 +2148,21 @@ type WorkspaceClaimTouch struct {
 	Addresses     string
 	FinalizedAtMs int64
 	AllAddresses  int64
+}
+
+type WorkspaceClaimWait struct {
+	WorkspaceID string
+	Seq         int64
+	NamespaceID string
+	JobID       string
+	ClaimID     string
+	PlanID      string
+	HolderID    string
+	Principal   string
+	TriggerName string
+	StrictCase  string
+	HolderCase  string
+	SuccessorID string
 }
 
 type WorkspaceResourceChange struct {

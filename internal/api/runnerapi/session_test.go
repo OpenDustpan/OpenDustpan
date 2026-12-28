@@ -426,6 +426,21 @@ func checkAssignment(t *testing.T, a *protocol.Assignment) {
 		t.Fatalf("assignment = %+v, want the plan phase of the unit with git credentials none and the profile", a)
 	}
 
+	if a.TimeLimit.Std() != planTimeLimit {
+		t.Errorf("time limit = %v, want %v", a.TimeLimit.Std(), planTimeLimit)
+	}
+
+	if a.Source != nil || a.Plan != nil {
+		t.Fatalf("assignment has a source or a plan: %+v", a)
+	}
+
+	checkPlanSteps(t, a)
+}
+
+// checkPlanSteps checks that the assignment holds the steps of the plan phase only.
+func checkPlanSteps(t *testing.T, a *protocol.Assignment) {
+	t.Helper()
+
 	names := make([]string, 0, len(a.Steps))
 	for _, st := range a.Steps {
 		names = append(names, st.Name)
@@ -433,10 +448,6 @@ func checkAssignment(t *testing.T, a *protocol.Assignment) {
 
 	if !slices.Equal(names, []string{"init", "plan"}) {
 		t.Fatalf("steps = %v, want the steps of the plan phase only", names)
-	}
-
-	if a.Source != nil || a.Plan != nil {
-		t.Fatalf("assignment has a source or a plan: %+v", a)
 	}
 }
 

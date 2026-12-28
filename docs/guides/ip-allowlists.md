@@ -28,7 +28,7 @@ The installation list is off by default. Read the settings resource and note
 the `revision`, or the `ETag` header, for `If-Match`:
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example.com/api/dustpan/v1/settings
 ```
 
@@ -36,7 +36,7 @@ The keys are `ipAllowlist.enabled` and `ipAllowlist.installation`. Turn the
 list on and set it in one change:
 
 ```sh
-curl -si -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H 'If-Match: "3"' \
   -H "Idempotency-Key: $(uuidgen)" \
@@ -284,7 +284,7 @@ Send the same `version`, `sink` and `filter`. Without `filter`, the subscription
 selects each notification.
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
   -d '{"version":3,"sink":"snk-...","state":"active","filter":{"types":["job.*"]}}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions/sub-...
 ```
@@ -344,7 +344,7 @@ To find the namespaces that a list leaves out for your address, read your
 access:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/me/access/objects?type=namespace"
 ```
 
@@ -380,7 +380,7 @@ No other person sets the list of a personal token. A change asks for no fresh
 sign-in, as a revoke does.
 
 ```sh
-curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PUT -H @- \
   -d '{"cidrs":["203.0.113.0/24"]}' \
   "https://dustpan.example.com/api/dustpan/v1/me/tokens/tok-0123/ip-allowlist"
 ```
@@ -462,6 +462,11 @@ The [security model](../explanation/security-model.md) describes the recovery
 in more detail.
 
 ## Limits
+
+While a namespace has an active list, the server does not redact the stored plans
+and the job logs of that namespace at the end of their retention period. The
+server has no client address for its own runs, so the list refuses them. See
+[How long plans and logs stay](jobs.md#how-long-plans-and-logs-stay).
 
 A namespace list holds at most 64 entries. The server also reads the
 namespaces that have a list, in one read of at most 1000 namespaces. This

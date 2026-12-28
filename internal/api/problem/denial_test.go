@@ -303,7 +303,7 @@ func TestDeniedErrorAnswersTheActionAndTheObjectKind(t *testing.T) {
 		t.Fatalf("unit object: %v", err)
 	}
 
-	secrets, err := identity.ProfileObject(deniedNamespace, "prf-1")
+	profile, err := identity.ProfileObject(deniedNamespace, "prf-"+deniedObject)
 	if err != nil {
 		t.Fatalf("profile object: %v", err)
 	}
@@ -314,6 +314,16 @@ func TestDeniedErrorAnswersTheActionAndTheObjectKind(t *testing.T) {
 		message string
 		args    map[string]any
 	}{
+		{
+			name: "a profile",
+			err: &identity.DeniedError{
+				Subject: deniedSubject,
+				Action:  identity.ActionProfileRead,
+				Object:  profile,
+			},
+			message: "forbidden: you need the action profile:read on this profile",
+			args:    map[string]any{"action": "profile:read", "objectKind": "profile"},
+		},
 		{
 			name: "a collection",
 			err: &identity.DeniedError{
@@ -333,12 +343,6 @@ func TestDeniedErrorAnswersTheActionAndTheObjectKind(t *testing.T) {
 			}),
 			message: "forbidden: you need the action unit:read on this unit",
 			args:    map[string]any{"action": "unit:read", "objectKind": "unit"},
-		},
-		{
-			name:    "a profile",
-			err:     &identity.DeniedError{Subject: deniedSubject, Action: identity.ActionProfileOpen, Object: secrets},
-			message: "forbidden: you need the action profile:open on this namespace",
-			args:    map[string]any{"action": "profile:open", "objectKind": "namespace"},
 		},
 		{
 			name: "a namespace",

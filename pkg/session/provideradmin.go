@@ -15,6 +15,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -54,6 +55,7 @@ type SecretSealer interface {
 // Mode is ModeOIDC. For ModeOAuth, an empty claim name of OAuth takes its
 // default (see OAuthSettings.WithDefaultClaims). For ModeCAS, the CAS
 // fields hold the settings, and ClientID, ClientSecret and Scopes are empty.
+// For ModeHeader, the Header fields hold them, in the same way.
 type ProviderInput struct {
 	ID           string
 	Mode         ProviderMode
@@ -67,26 +69,45 @@ type ProviderInput struct {
 	// empty for each other mode. See ProviderConfig.
 	CASServerURL        string
 	CASSubjectAttribute string
-	AutoCreate          bool
-	Enabled             bool
+	// The Header fields are the settings of ModeHeader, and empty for each
+	// other mode. An empty field that the preset defines takes its value. An
+	// empty HeaderPreset is HeaderPresetCustom. See ProviderConfig.
+	HeaderPreset         string
+	HeaderName           string
+	HeaderIssuer         string
+	HeaderAudience       string
+	HeaderKeyURL         string
+	HeaderSignerARN      string
+	HeaderClientID       string
+	HeaderTrustedProxies []netip.Prefix
+	AutoCreate           bool
+	Enabled              bool
 }
 
 // ProviderChange is a change of a sign-in provider. A nil field keeps its
 // value. Version is the version that the change read. Mode cannot change:
 // a Mode that differs from the stored one is refused.
 type ProviderChange struct {
-	Mode                *ProviderMode
-	Issuer              *string
-	DisplayName         *string
-	ClientID            *string
-	ClientSecret        *string
-	Scopes              *[]string
-	OAuth               OAuthChange
-	CASServerURL        *string
-	CASSubjectAttribute *string
-	AutoCreate          *bool
-	Enabled             *bool
-	Version             int64
+	Mode                 *ProviderMode
+	Issuer               *string
+	DisplayName          *string
+	ClientID             *string
+	ClientSecret         *string
+	Scopes               *[]string
+	OAuth                OAuthChange
+	CASServerURL         *string
+	CASSubjectAttribute  *string
+	HeaderPreset         *string
+	HeaderName           *string
+	HeaderIssuer         *string
+	HeaderAudience       *string
+	HeaderKeyURL         *string
+	HeaderSignerARN      *string
+	HeaderClientID       *string
+	HeaderTrustedProxies *[]netip.Prefix
+	AutoCreate           *bool
+	Enabled              *bool
+	Version              int64
 }
 
 // OAuthChange is a change of the OAuth settings of a provider in
@@ -127,11 +148,12 @@ func (c OAuthChange) apply(s OAuthSettings) OAuthSettings {
 // applies in its transaction, for example that a sign-in path remains; nil
 // makes the store apply its strictest rule. Logger gets the alert of each
 // change of a stored provider. Egress holds the address rules that a create and
-// a change apply to the server URL of a CAS provider, the same rules as the
-// requests to that server. The zero value lets only a public address pass.
-// CASAllowed lists the private-network ranges that such a server can be in, in
-// addition. PublicURL is the public URL of the server. A CAS provider needs one
-// with https, so an empty PublicURL refuses each of them.
+// a change apply to the server URL of a CAS provider and to the key URL of a
+// trusted header, the same rules as the requests to them. The zero value lets only
+// a public address pass. CASAllowed lists the private-network ranges that a CAS
+// server can be in, in addition; they never apply to a key URL. PublicURL is the
+// public URL of the server. A CAS provider needs one with https, so an empty
+// PublicURL refuses each of them.
 type ProviderAdminConfig struct {
 	Store   ProviderConfigStore
 	Secrets SecretSealer
@@ -160,6 +182,9 @@ type ProviderAdmin struct {
 	logger  *slog.Logger
 	// casEgress holds the address rules of the server URL of a CAS provider.
 	casEgress egress.Rules
+	// egress holds the address rules of the key URL of a trusted header. The
+	// allowed ranges of the CAS servers are not in it.
+	egress    egress.Rules
 	publicURL string
 }
 
@@ -186,7 +211,7 @@ func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 
 	return &ProviderAdmin{
 		store: cfg.Store, secrets: cfg.Secrets, now: now, static: slices.Clone(cfg.Static),
-		guard: cfg.Guard, logger: cfg.Logger, casEgress: casEgress,
+		guard: cfg.Guard, logger: cfg.Logger, casEgress: casEgress, egress: cfg.Egress,
 		publicURL: cfg.PublicURL,
 	}, nil
 }
@@ -230,8 +255,12 @@ func (a *ProviderAdmin) ClientSecret(ctx context.Context, p ProviderConfig) (str
 // Create stores the provider of in. It returns ErrProviderStatic for an ID
 // of the configuration, ErrIssuerChanged for an ID that another issuer
 // used, ErrProviderExists, and ErrInvalidProvider. e is the entry of the
-// caller; Create completes it and keeps its changes.
-func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderInput) (ProviderConfig, error) {
+// caller; Create completes it and keeps its changes. The store runs reach in the
+// transaction of the create and returns its error. It refuses a nil reach.
+func (a *ProviderAdmin) Create(
+	ctx context.Context, e audit.Entry, in ProviderInput,
+	reach func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
+) (ProviderConfig, error) {
 	if a.Static(in.ID) {
 		return ProviderConfig{}, staticError(in.ID)
 	}
@@ -242,23 +271,7 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 	}
 
 	at := a.now().UTC()
-	p := ProviderConfig{
-		CreatedAt: at, UpdatedAt: at, ID: in.ID, Mode: mode, Issuer: in.Issuer,
-		DisplayName: in.DisplayName, ClientID: in.ClientID, SealedSecret: nil, Scopes: cleanScopes(in.Scopes),
-		OAuth: in.OAuth, CASServerURL: in.CASServerURL, CASSubjectAttribute: in.CASSubjectAttribute,
-		Version: 1, AutoCreate: in.AutoCreate, Enabled: in.Enabled,
-	}
-
-	if p.Mode == ModeOAuth {
-		p.OAuth = p.OAuth.WithDefaultClaims()
-	}
-
-	// The placeholder secret passes the length check. A mode with no client has no
-	// secret, so nothing is sealed for it.
-	if mode.hasClient() {
-		p.SealedSecret = []byte{0}
-	}
-
+	p := initialProviderConfig(&in, mode, at)
 	if err := a.validate(p); err != nil {
 		return ProviderConfig{}, err
 	}
@@ -273,13 +286,59 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 	}
 
 	changes := createdChanges(p)
-	if err := a.store.CreateProviderConfig(ctx, p, providerEntry(e, at, p.ID, changes)); err != nil {
+	if err := a.store.CreateProviderConfig(ctx, p, providerEntry(e, at, p.ID, changes), reach); err != nil {
 		return ProviderConfig{}, writeError("create", err)
 	}
 
 	a.alert(ctx, p.ID, alertCreate, changes)
 
 	return p, nil
+}
+
+// initialProviderConfig applies the defaults before validation and sealing.
+func initialProviderConfig(in *ProviderInput, mode ProviderMode, at time.Time) ProviderConfig {
+	p := ProviderConfig{
+		CreatedAt:            at,
+		UpdatedAt:            at,
+		ID:                   in.ID,
+		Mode:                 mode,
+		Issuer:               in.Issuer,
+		DisplayName:          in.DisplayName,
+		ClientID:             in.ClientID,
+		SealedSecret:         nil,
+		Scopes:               cleanScopes(in.Scopes),
+		OAuth:                in.OAuth,
+		CASServerURL:         in.CASServerURL,
+		CASSubjectAttribute:  in.CASSubjectAttribute,
+		HeaderPreset:         in.HeaderPreset,
+		HeaderName:           in.HeaderName,
+		HeaderIssuer:         in.HeaderIssuer,
+		HeaderAudience:       in.HeaderAudience,
+		HeaderKeyURL:         in.HeaderKeyURL,
+		HeaderSignerARN:      in.HeaderSignerARN,
+		HeaderClientID:       in.HeaderClientID,
+		HeaderTrustedProxies: slices.Clone(in.HeaderTrustedProxies),
+		Unreadable:           nil,
+		Version:              1,
+		AutoCreate:           in.AutoCreate,
+		Enabled:              in.Enabled,
+	}
+
+	if p.Mode == ModeOAuth {
+		p.OAuth = p.OAuth.WithDefaultClaims()
+	}
+
+	if p.Mode == ModeHeader {
+		p = p.withHeaderDefaults()
+	}
+
+	// The placeholder secret passes the length check. A mode with no client has no
+	// secret, so nothing is sealed for it.
+	if mode.hasClient() {
+		p.SealedSecret = []byte{0}
+	}
+
+	return p
 }
 
 // checkClientSecret refuses an empty client secret for a mode with a client,
@@ -298,12 +357,14 @@ func checkClientSecret(mode ProviderMode, clientSecret string) error {
 // Update applies c to the provider id. It returns ErrProviderStatic,
 // ErrProviderNotFound, ErrProviderChanged when the provider has another
 // version than c.Version, ErrIssuerChanged for an issuer that the ID did
-// not have, and ErrInvalidProvider.
+// not have, and ErrInvalidProvider. The store runs reach for a change that needs it
+// (see ProviderConfig.NeedsReach) and returns its error.
 func (a *ProviderAdmin) Update(
 	ctx context.Context,
 	e audit.Entry,
 	id string,
 	c ProviderChange,
+	reach func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
 ) (ProviderConfig, error) {
 	if a.Static(id) {
 		return ProviderConfig{}, staticError(id)
@@ -338,7 +399,7 @@ func (a *ProviderAdmin) Update(
 		return old, nil
 	}
 
-	return a.write(ctx, e, &writeInput{old: old, p: p, c: c, at: at, disable: disable})
+	return a.write(ctx, e, &writeInput{old: old, p: p, c: c, at: at, disable: disable, reach: reach})
 }
 
 // disablesOnly reports whether the change from old to p, made by c, sets the
@@ -397,6 +458,49 @@ func (a *ProviderAdmin) Delete(ctx context.Context, e audit.Entry, id string) er
 	return nil
 }
 
+// validate returns ErrInvalidProvider when p is not valid, or when the egress
+// rules of a refuse the URL that the server calls for p, for example a private or
+// a loopback address, or when a CAS provider has no public URL with https. No
+// sign-in through such a provider can work.
+//
+// Defense in depth: the client of the method checks the URL and the address again
+// at each request. This check does not see the address of a host name and does not
+// replace them. It stays so that the API never stores a URL that the server must
+// not call.
+func (a *ProviderAdmin) validate(p ProviderConfig) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+
+	if p.Mode == ModeCAS {
+		return a.validateCASURLs(p)
+	}
+
+	if p.Mode == ModeHeader {
+		if err := a.egress.CheckURL(p.HeaderKeyURL, egress.HTTPSOnly); err != nil {
+			return fmt.Errorf("%w: the key URL: %w", ErrInvalidProvider, err)
+		}
+	}
+
+	return nil
+}
+
+// validateCASURLs returns ErrInvalidProvider when the server has no public URL with
+// https, or when the egress rules of a CAS server refuse the server URL of p.
+func (a *ProviderAdmin) validateCASURLs(p ProviderConfig) error {
+	if !strings.HasPrefix(a.publicURL, schemeHTTPS+"://") {
+		return fmt.Errorf("%w: a CAS provider needs a public URL with https: set --public-url "+
+			"(DUSTPAN_PUBLIC_URL) and start the server again", ErrInvalidProvider)
+	}
+
+	if err := a.casEgress.CheckURL(p.CASServerURL, egress.HTTPSOnly); err != nil {
+		return fmt.Errorf("%w: the CAS server URL: %w (--cas-allowed-ranges can open a private-network range)",
+			ErrInvalidProvider, err)
+	}
+
+	return nil
+}
+
 // checkMerged reports whether c only disables the provider, and validates the
 // merged row p when it does not. A change that only disables the provider
 // sets no field, so it checks no field.
@@ -410,8 +514,9 @@ func (a *ProviderAdmin) checkMerged(old, p ProviderConfig, c ProviderChange) (bo
 
 // writeInput is a change that passed its checks: p is old with c applied, at
 // is the time of the change, and disable is true when c only disables the
-// provider.
+// provider. reach is the check of the caller for the store.
 type writeInput struct {
+	reach   func(ctx context.Context, r principal.GroupReads, principals, groups []string) error
 	at      time.Time
 	old, p  ProviderConfig
 	c       ProviderChange
@@ -441,7 +546,7 @@ func (a *ProviderAdmin) write(ctx context.Context, e audit.Entry, in *writeInput
 	if disable {
 		storeErr = a.store.DisableProviderConfig(ctx, p, entry, a.guard)
 	} else {
-		storeErr = a.store.UpdateProviderConfig(ctx, p, entry, a.guard)
+		storeErr = a.store.UpdateProviderConfig(ctx, p, entry, a.guard, in.reach)
 	}
 
 	if storeErr != nil {
@@ -545,6 +650,7 @@ func applyChange(old ProviderConfig, c ProviderChange) ProviderConfig {
 
 	if c.Scopes != nil {
 		p.Scopes = cleanScopes(*c.Scopes)
+		p.Unreadable = without(p.Unreadable, SettingScopes)
 	}
 
 	if c.AutoCreate != nil {
@@ -563,6 +669,47 @@ func applyChange(old ProviderConfig, c ProviderChange) ProviderConfig {
 
 	if c.CASSubjectAttribute != nil {
 		p.CASSubjectAttribute = *c.CASSubjectAttribute
+	}
+
+	return c.applyHeader(p)
+}
+
+// without returns a copy of names with no name, or nil when none is left.
+func without(names []string, name string) []string {
+	var out []string
+
+	for _, n := range names {
+		if n != name {
+			out = append(out, n)
+		}
+	}
+
+	return out
+}
+
+// applyHeader returns p with the header settings of c that are set.
+func (c ProviderChange) applyHeader(p ProviderConfig) ProviderConfig {
+	for _, f := range []struct {
+		from *string
+		to   *string
+	}{
+		{c.HeaderPreset, &p.HeaderPreset},
+		{c.HeaderName, &p.HeaderName},
+		{c.HeaderIssuer, &p.HeaderIssuer},
+		{c.HeaderAudience, &p.HeaderAudience},
+		{c.HeaderKeyURL, &p.HeaderKeyURL},
+		{c.HeaderSignerARN, &p.HeaderSignerARN},
+		{c.HeaderClientID, &p.HeaderClientID},
+	} {
+		if f.from != nil {
+			*f.to = *f.from
+		}
+	}
+
+	p.HeaderTrustedProxies = slices.Clone(p.HeaderTrustedProxies)
+	if c.HeaderTrustedProxies != nil {
+		p.HeaderTrustedProxies = slices.Clone(*c.HeaderTrustedProxies)
+		p.Unreadable = without(p.Unreadable, SettingTrustedProxies)
 	}
 
 	return p
@@ -693,5 +840,23 @@ func providerFields() []providerField {
 			value:    func(p ProviderConfig) string { return p.CASSubjectAttribute },
 			optional: true,
 		},
+		{key: "header.preset", value: func(p ProviderConfig) string { return p.HeaderPreset }, optional: true},
+		{key: "header.name", value: func(p ProviderConfig) string { return p.HeaderName }, optional: true},
+		{key: "header.issuer", value: func(p ProviderConfig) string { return p.HeaderIssuer }, optional: true},
+		{key: "header.audience", value: func(p ProviderConfig) string { return p.HeaderAudience }, optional: true},
+		{key: "header.keyURL", value: func(p ProviderConfig) string { return p.HeaderKeyURL }, optional: true},
+		{key: "header.signerArn", value: func(p ProviderConfig) string { return p.HeaderSignerARN }, optional: true},
+		{key: "header.clientID", value: func(p ProviderConfig) string { return p.HeaderClientID }, optional: true},
+		{key: "header.trustedProxies", value: headerProxiesText, optional: true},
 	}
+}
+
+// headerProxiesText returns the proxy list of p as the audit entry shows it.
+func headerProxiesText(p ProviderConfig) string {
+	list := make([]string, 0, len(p.HeaderTrustedProxies))
+	for _, proxy := range p.HeaderTrustedProxies {
+		list = append(list, proxy.String())
+	}
+
+	return strings.Join(list, " ")
 }

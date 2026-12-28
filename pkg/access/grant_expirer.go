@@ -29,7 +29,7 @@ type GrantExpirer interface {
 // grant as Object, in the form of GrantRef, so that the entry still says what
 // the grant gave. The arguments are the stored texts of the grant.
 func ExpiredGrantEntry(e audit.Entry, id, subject, role, object string) audit.Entry {
-	e.Object = "grant:" + id + " " + subject + " " + role + " " + object
+	e.Object = GrantRowRef(id, subject, role, object)
 	e.ObjectID = id
 
 	return e

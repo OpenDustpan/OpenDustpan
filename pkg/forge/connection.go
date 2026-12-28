@@ -69,7 +69,8 @@ var (
 	// address changed after the key was sealed.
 	ErrKeyNotOpened = errors.New("the stored key of the GitHub App does not open")
 	// ErrAddressRefused reports an API address that the outbound address rules
-	// refuse when the connection opens.
+	// refuse: as it is written when the connection opens, or as its name
+	// resolves when an adapter calls the Git host.
 	ErrAddressRefused = errors.New("the outbound address rules refuse the API address of the GitHub App")
 )
 

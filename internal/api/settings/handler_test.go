@@ -540,8 +540,18 @@ func TestApplyTiming(t *testing.T) {
 		early     = `{"applyTiming":"pre-merge"}`
 	)
 
-	r := newRigFull(t, suggester{err: nil}, rigOptions{withoutReplayRecords: false, preMergeApply: true},
-		fullAccess()...)
+	r := newRigFull(
+		t,
+		suggester{err: nil},
+		rigOptions{
+			withoutReplayRecords: false,
+			serviceAuthorizer:    nil,
+			preMergeApply:        true,
+			collection:           nil,
+			withoutCollections:   false,
+		},
+		fullAccess()...,
+	)
 
 	timing := func(want, origin string) {
 		t.Helper()

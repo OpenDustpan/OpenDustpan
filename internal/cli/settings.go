@@ -627,8 +627,8 @@ var Settings = []*Setting{
 		"(none). The ID is part of the identity of each person who signs in: the subject "+
 			"`<provider ID>:<sub>`. A principal with that subject, a local one too, is the principal of that "+
 			"person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev`, "+
-			"`housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are "+
-			"reserved: the server refuses them at start.",
+			"`housekeeping`, `identity-provider`, `local`, `namespace-principal`, `scim-token`, `sign-in`, "+
+			"`system` and `token` are reserved: the server refuses them at start.",
 	).WithFile("oidc-provider"),
 	stringSetting(
 		"oidc-display-name", "DUSTPAN_OIDC_DISPLAY_NAME", "",
@@ -663,7 +663,7 @@ var Settings = []*Setting{
 		"DUSTPAN_LDAP_PROVIDER",
 		"",
 		"ID of the LDAP provider: 1 to 32 lower-case letters, digits and hyphens. It is part of the identity of each person who signs in: the subject <provider ID>:<subject>. Never change the ID after the first sign-in (DUSTPAN_LDAP_PROVIDER)",
-		"(none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start.",
+		"(none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `namespace-principal`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start.",
 	).WithFile("ldap.provider"),
 	stringSetting(
 		"ldap-display-name", "DUSTPAN_LDAP_DISPLAY_NAME", "",
@@ -965,13 +965,15 @@ var Settings = []*Setting{
 		history.PlanRetentionFlag, history.PlanRetentionEnv, retentionDefault,
 		"how long a stored plan stays, from 24h to 87600h ("+history.PlanRetentionEnv+")",
 		"`"+retentionDefault+"` (400 days). A Go duration from `24h` to `87600h`. Each plan records its end of "+
-			"retention when it is made, so a change applies to later plans",
+			"retention when it is made, so a change applies to later plans. The server does not redact the plans of a "+
+			"namespace with an active IP allowlist",
 	).WithFile(history.PlanRetentionFlag),
 	stringSetting(
 		history.JobLogRetentionFlag, history.JobLogRetentionEnv, retentionDefault,
 		"how long a version of a job log stays, from 24h to 87600h ("+history.JobLogRetentionEnv+")",
 		"`"+retentionDefault+"` (400 days). A Go duration from `24h` to `87600h`. Each log version records its "+
-			"end of retention when it is made, so a change applies to later versions",
+			"end of retention when it is made, so a change applies to later versions. The server does not redact the "+
+			"logs of a namespace with an active IP allowlist",
 	).WithFile(history.JobLogRetentionFlag),
 	stepInput("DUSTPAN_JOB_ID", "The ID of the job that the step belongs to."),
 	stepInput("DUSTPAN_PHASE", "The name of the phase of the job that the step belongs to."),
