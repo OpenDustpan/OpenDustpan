@@ -449,6 +449,25 @@ func (m *MemoryClaimStore) RenewClaim(
 	return Claim{}, fmt.Errorf("%w: claim %s", ErrClaimNotFound, r.ClaimID)
 }
 
+// RecordClientSerial records serial as the last client serial of the accepted
+// claim claimID of the workspace ws, as the commit of a merge does in a SQL
+// store. It returns ErrClaimEnded, and records nothing, for any other claim.
+func (m *MemoryClaimStore) RecordClientSerial(ws ID, claimID string, serial int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	list := m.claims[ws]
+	for i := range list {
+		if list[i].ID == claimID && list[i].State == ClaimAccepted {
+			list[i].LastClientSerial = &serial
+
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: claim %s", ErrClaimEnded, claimID)
+}
+
 // CheckRenewed checks a claim that a renewal returned, against the renewal
 // that asked for it: it must be the claim of the request, on the workspace of
 // the request, of the principal of the request, and it must hold a lease. A
@@ -805,12 +824,12 @@ func checkClaimAddress(a string) error {
 // ValidateNewClaim checks a claim that a store is about to insert. It
 // returns ErrClaimTooLarge for a set over the bounds, and ErrClaimInvalid
 // for an empty ID, workspace, base or principal, a state other than
-// accepted or refused, an unknown strict case, a plan that ValidClaimPlan
-// refuses, a refused claim with no job, no blocker or a lease, a refused claim
-// that has not exactly one of an overlap address of its set and a refusal
-// case, or an address set that is empty or is not normalized (trimmed, sorted
-// and without duplicates). Each store calls it before the insert, as
-// the last layer under the registry.
+// accepted or refused, a renewal time, a client serial, an unknown strict
+// case, a plan that ValidClaimPlan refuses, a refused claim with no job, no
+// blocker or a lease, a refused claim that has not exactly one of an overlap
+// address of its set and a refusal case, or an address set that is empty or is
+// not normalized (trimmed, sorted and without duplicates). Each store calls it
+// before the insert, as the last layer under the registry.
 func ValidateNewClaim(c Claim) error {
 	switch {
 	case c.ID == "" || c.WorkspaceID == "" || c.Base == "" || c.Principal == "":
@@ -834,11 +853,14 @@ func ValidateNewClaim(c Claim) error {
 	return validateNewClaimState(&c)
 }
 
-// validateNewClaimState checks the fields that depend on the state of a new
-// claim. An accepted claim has no blocker, and has a lease exactly when it has
-// no job. A refused claim has a job, a blocker and an address of its own set,
-// and no lease.
+// validateNewClaimState checks the client serial, which a new claim does not
+// have, and the fields that depend on the state of the claim. An accepted claim
+// has no blocker, and has a lease exactly when it has no job. A refused claim
+// has a job, a blocker and an address of its own set, and no lease.
 func validateNewClaimState(c *Claim) error {
+	if c.LastClientSerial != nil {
+		return fmt.Errorf("%w: a new claim has no client serial", ErrClaimInvalid)
+	}
 	if err := checkNewClaimCase(c); err != nil {
 		return err
 	}

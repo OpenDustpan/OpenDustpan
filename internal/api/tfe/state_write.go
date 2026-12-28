@@ -247,17 +247,57 @@ func (h *Handler) createStateVersion(
 	// lock again.
 	pending, err := h.workspaces.BeginStateInCollection(lockCallerContext(ctx, p), id, p.Subject, in, auth)
 	if err != nil {
-		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
-		h.recordServiceNoCollection(r, p, obj, err)
-		h.recordLostLock(r, p, obj, heldLockID, err)
-		h.recordLockBindingRefusal(r, p, obj, err)
-
-		h.writeError(ctx, w, h.lineageLockedDetail(ctx, id, p.Subject, err))
+		if h.recordCreateRefusal(r, p, obj, heldLockID, err) {
+			h.writeError(ctx, w, h.lineageLockedDetail(ctx, id, p.Subject, err))
+		} else {
+			h.writeInternal(ctx, w)
+		}
 
 		return
 	}
 
 	h.writeStateVersionCreate(ctx, w, r, pending)
+}
+
+// recordCreateRefusal writes the denied audit entries of a declare that the
+// service refused with err. It returns false when an entry that the answer
+// needs is lost.
+func (h *Handler) recordCreateRefusal(
+	r *http.Request, p identity.Principal, obj identity.Object, heldLockID string, err error,
+) bool {
+	h.rules().RecordOverrideRefusal(r.Context(), r, p, obj, err)
+	h.recordServiceNoCollection(r, p, obj, err)
+	h.recordLostLock(r, p, obj, heldLockID, err)
+	h.recordLockBindingRefusal(r, p, obj, err)
+
+	return h.recordClaimSerialRefusal(r, p, obj, err)
+}
+
+// recordClaimSerialRefusal writes the denied audit entry of a declare whose
+// client serial does not follow the apply claim of the job, or whose claim has
+// no base to compare with. It returns false when the entry is lost: the caller
+// then answers 500, as writeUploadError does. The limiter key names the create,
+// so a refused upload in the same window does not hide a refused create. Any
+// other error writes no entry here.
+func (h *Handler) recordClaimSerialRefusal(
+	r *http.Request, p identity.Principal, obj identity.Object, err error,
+) bool {
+	var code, reason string
+
+	switch {
+	case staleClientSerial(err):
+		code, reason = errcode.StateVersionStaleSerial, err.Error()
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		code, reason = errcode.StateVersionBaseSuperseded, errcode.StateVersionBaseSuperseded
+	default:
+		return true
+	}
+
+	return h.guard.RecordVersion(
+		r.Context(), r, p,
+		refusal.Denial{Action: identity.ActionUnitWrite, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
+		refusal.VersionKey{Hint: refusal.KeyHint{Code: code + ".create", ByClient: false}, Version: ""},
+	)
 }
 
 // recordLostLock writes the denied audit entry of a declare that skipped the
@@ -581,45 +621,85 @@ func (h *Handler) writeCapabilityDenial(w http.ResponseWriter, r *http.Request, 
 	h.writeError(r.Context(), w, cause)
 }
 
-// A verified refusal whose audit entry is lost answers 500.
+// writeUploadError answers a failed upload. A verified refusal whose audit entry is lost
+// answers 500.
 func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id workspace.StateVersionID, cause error) {
 	ctx := r.Context()
-	code, reason := errcode.StateVersionUploadDenied, cause.Error()
-	action := identity.ActionUnitWrite
+
+	denial, denied := uploadDenialOf(cause)
+	if !denied {
+		h.writeError(ctx, w, cause)
+
+		return
+	}
+
+	if err := h.appendUploadDenial(r, id, denial); err != nil {
+		if !errors.Is(err, errUploadAudit) {
+			h.failAudit(ctx)
+		}
+
+		h.writeInternal(ctx, w)
+
+		return
+	}
+
+	if errors.Is(cause, manuallock.ErrLocked) {
+		h.writeUploadLocked(ctx, w, id, cause)
+
+		return
+	}
+
+	if held, ok := errors.AsType[*workspace.WholeUnitHeldError](cause); ok && held != nil {
+		h.writeUploadHeld(ctx, w, id, held)
+
+		return
+	}
+
+	h.writeError(ctx, w, cause)
+}
+
+// uploadDenialOf returns the denied audit entry of the failed upload cause. It reports
+// false for a failure that is no verified refusal, which leaves no entry.
+func uploadDenialOf(cause error) (uploadDenial, bool) {
+	d := uploadDenial{
+		action: identity.ActionUnitWrite, reason: cause.Error(), code: errcode.StateVersionUploadDenied,
+	}
+
 	switch c, ok := classifyMerge(cause); {
 	case ok:
-		code, reason = c.code, c.code
+		d.code, d.reason = c.code, c.code
 	case errors.Is(cause, workspace.ErrOutsideClaim):
 		// The job wrote an instance that its claim does not hold: a denial
 		// of the verified holder, not only a bad document.
-		code, reason = errcode.StateVersionInvalid, cause.Error()
+		d.code = errcode.StateVersionInvalid
+	case errors.Is(cause, workspace.ErrSerialMismatch):
+		// The job declared another serial than the one of its document. The
+		// limiter key has its own code, so an upload outside the claim in the
+		// same window does not hide this refusal.
+		d.code = errcode.StateVersionInvalid + ".serial"
+	case staleClientSerial(cause):
+		// A replay or an older upload of the job under its claim.
+		d.code = errcode.StateVersionStaleSerial
 	case errors.Is(cause, manuallock.ErrLocked):
 		// A manual lock that came after an unlocked declare stops its upload.
-		code, reason = errcode.StateVersionUploadLocked, tofuunit.ReasonManualLock
-		action = identity.ActionUnitWriteUnlocked
+		d.code, d.reason = errcode.StateVersionUploadLocked, tofuunit.ReasonManualLock
+		d.action = identity.ActionUnitWriteUnlocked
 	case errors.Is(cause, workspace.ErrUploadDenied), errors.Is(cause, workspace.ErrJobWrite):
 		// A verified capability refusal, or a job that ended or was canceled after
 		// it declared the version: code and reason keep their values.
 	default:
-		h.writeError(ctx, w, cause)
-		return
+		return d, false
 	}
-	if err := h.appendUploadDenial(r, id, uploadDenial{action: action, reason: reason, code: code}); err != nil {
-		if !errors.Is(err, errUploadAudit) {
-			h.failAudit(ctx)
-		}
-		h.writeInternal(ctx, w)
-		return
-	}
-	if errors.Is(cause, manuallock.ErrLocked) {
-		h.writeUploadLocked(ctx, w, id, cause)
-		return
-	}
-	if held, ok := errors.AsType[*workspace.WholeUnitHeldError](cause); ok && held != nil {
-		h.writeUploadHeld(ctx, w, id, held)
-		return
-	}
-	h.writeError(ctx, w, cause)
+
+	return d, true
+}
+
+// staleClientSerial reports whether err refuses the client serial of an upload
+// under an apply claim.
+func staleClientSerial(err error) bool {
+	_, ok := errors.AsType[*workspace.StaleClientSerialError](err)
+
+	return ok
 }
 
 // uploadHeldText is the detail of an upload that the claim of another job stopped.

@@ -168,6 +168,7 @@ func mixedClaim(t *testing.T, s *postgres.Store, fence namespace.Fence, unit ide
 
 	ws := workspace.ID(unit.UnitID())
 	claim := workspace.Claim{
+		LastClientSerial: nil,
 		ID: ident.NewID(
 			"clm-",
 		),

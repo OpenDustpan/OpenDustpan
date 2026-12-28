@@ -164,6 +164,12 @@ type Claim struct {
 	// RenewedAt is when the wrapper last renewed the lease. It is zero for a
 	// claim that no one renewed.
 	RenewedAt time.Time
+	// LastClientSerial is the serial that the client declared for the last
+	// committed upload under the claim. It is nil before the first commit. The
+	// server gives the merged version another serial. A direct write of the job
+	// of a strict claim counts too: it raises this serial to its own, and a
+	// forced one sets it.
+	LastClientSerial *int64
 }
 
 // OverlapError is the refusal of a claim that shares an address with an
@@ -803,6 +809,8 @@ func (r *ClaimRegistry) insertRefused(
 		EndedAt:        time.Time{},
 		LeaseEndsAt:    time.Time{},
 		RenewedAt:      time.Time{},
+
+		LastClientSerial: nil,
 	}
 
 	entry, err := ClaimRefusalEntry(w.Ref.Namespace, w.Ref.Name, &claim, now)
@@ -1072,9 +1080,15 @@ func checkClaimHolders(claims []Claim, ws ID) error {
 			continue
 		}
 
-		// A live lease can have been renewed. Validate the original claim
-		// fields on a copy without changing the stored renewal.
+		// A job can upload state after registration. A wrapper can renew
+		// its lease but cannot record a client serial. Check the stored
+		// serial before validating the original fields on a copy.
+		if c.LastClientSerial != nil && (c.JobID == "" || *c.LastClientSerial < 0) {
+			return ErrClaimInvalid
+		}
+
 		holder := *c
+		holder.LastClientSerial = nil
 		holder.RenewedAt = time.Time{}
 		if holder.WorkspaceID != ws || ValidateNewClaim(holder) != nil {
 			return ErrClaimInvalid
@@ -1154,11 +1168,12 @@ func (r *ClaimRegistry) insert(
 		LeaseEndsAt: time.Time{},
 		RenewedAt:   time.Time{},
 
-		BlockerID:      "",
-		OverlapAddress: "",
-		StrictCase:     call.proof.strict,
-		RefusalCase:    StrictNone,
-		PlanID:         call.proof.planID,
+		BlockerID:        "",
+		OverlapAddress:   "",
+		LastClientSerial: nil,
+		StrictCase:       call.proof.strict,
+		RefusalCase:      StrictNone,
+		PlanID:           call.proof.planID,
 	}
 
 	if claim.JobID == "" {
