@@ -626,6 +626,7 @@ func seedApplyClaim(t *testing.T, b JobBackup, ws string, id job.ID, fence names
 
 	err := store.WithClaims(t.Context(), workspace.ID(ws), fence, func(tx workspace.ClaimTx) error {
 		return tx.Insert(t.Context(), workspace.Claim{
+			NoState:          false,
 			LastClientSerial: nil,
 			ID:               ident.NewID(workspace.ClaimIDPrefix), WorkspaceID: workspace.ID(ws), Base: "sv-1",
 			Addresses: []string{"aws_instance.a"}, Principal: "al", JobID: string(id), Trigger: "",
