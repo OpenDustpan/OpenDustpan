@@ -208,6 +208,7 @@ const pkg/backup.ActionKeptRunnerRetired untyped string = "restore:keep-runner-r
 const pkg/backup.ActionKeptRunnersActive untyped string = "restore:keep-runners-active"
 const pkg/backup.BaselineSchemaVersion untyped int = 168
 const pkg/backup.BlobsNotBackedText untyped string = "backup is incomplete: the data names "
+const pkg/backup.CodeActiveWork pkg/backup.RestoreErrorCode = "maintenance.active-work"
 const pkg/backup.CodeBlobsNotBacked pkg/backup.RestoreErrorCode = "restore.blobs-missing"
 const pkg/backup.CodeBreakGlassPassword pkg/backup.RestoreErrorCode = "principal.break-glass-password"
 const pkg/backup.CodeLiveBlobsDamaged pkg/backup.RestoreErrorCode = "restore.live-blobs-damaged"
@@ -1637,6 +1638,7 @@ const pkg/logsink/webhook.HeaderSignature untyped string = "Dustpan-Signature"
 const pkg/logsink/webhook.HeaderTimestamp untyped string = "Dustpan-Timestamp"
 const pkg/maintenance.ActionReplayRevocation untyped string = "maintenance:replay-revocation"
 const pkg/maintenance.DefaultCacheLimit time.Duration = 2000000000
+const pkg/maintenance.JobsUnknown untyped string = "the jobs are unknown: the server could not list them"
 const pkg/maintenance.ReasonNoWorkingBreakGlass untyped string = "principal.no-working-break-glass"
 const pkg/maintenance.RevokedGrant untyped string = "grant"
 const pkg/maintenance.RevokedJoinToken untyped string = "join-token"
@@ -5494,6 +5496,7 @@ func pkg/job/jobtest.Run(t *testing.T, newHarness pkg/job/jobtest.Factory)
 func pkg/job/jobtest.RunArtifactSweep(t *testing.T, newHarness pkg/job/jobtest.ArtifactSweepFactory)
 func pkg/job/jobtest.RunCancelRollback(t *testing.T, setup func(*testing.T) pkg/job/jobtest.CancelFault)
 func pkg/job/jobtest.RunInventoryRestore(t *testing.T, h pkg/job/jobtest.Harness, dst pkg/inventory.Reader, jobs pkg/job.Store, save func() func())
+func pkg/job/jobtest.RunMaintenanceRace(t *testing.T, open func(t *testing.T) (pkg/job/jobtest.Harness, pkg/job.Store, pkg/maintenance.Store))
 func pkg/job/jobtest.RunRecorder(t *testing.T, newHarness pkg/job/jobtest.RecorderFactory)
 func pkg/job/jobtest.RunRedactionStore(t *testing.T, newFixture pkg/job/jobtest.RedactionStoreFactory)
 func pkg/job/jobtest.RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) pkg/job/jobtest.UnitReadFailure)
@@ -7692,11 +7695,13 @@ type pkg/logsink/syslog.Network string
 type pkg/logsink/syslog.Sink struct{}
 type pkg/logsink/webhook.Config struct{Client *net/http.Client; URL string; Secret []byte; Timeout time.Duration}
 type pkg/logsink/webhook.Sink struct{}
-type pkg/maintenance.ActiveWorkError struct{Work []string; Canceled []string}
+type pkg/maintenance.ActiveJob struct{ID string; Unit string; Phase string}
+type pkg/maintenance.ActiveWorkError struct{Work []string; HasJobs bool; Canceled []string}
 type pkg/maintenance.CanceledError struct{Err error; Canceled []string}
-type pkg/maintenance.Config struct{Store pkg/maintenance.Store; Namespaces *pkg/namespace.Service; Stacks *pkg/stack.Service; Updates *pkg/stack.Updates; Workspaces *pkg/workspace.Service; Hold func(ctx context.Context) (bool, error)}
+type pkg/maintenance.Config struct{Store pkg/maintenance.Store; Namespaces *pkg/namespace.Service; Stacks *pkg/stack.Service; Updates *pkg/stack.Updates; Workspaces *pkg/workspace.Service; Jobs pkg/maintenance.Jobs; Hold func(ctx context.Context) (bool, error)}
 type pkg/maintenance.EnterOptions struct{Force bool; Writer pkg/maintenance.StateWriter}
-type pkg/maintenance.EnterResult struct{Canceled []string}
+type pkg/maintenance.EnterResult struct{Entered bool; Canceled []string; Left []string}
+type pkg/maintenance.Jobs interface{ActiveJobs(ctx context.Context) ([]pkg/maintenance.ActiveJob, error)}
 type pkg/maintenance.Revocation struct{ID int64; Kind string; Target string; EndReason string; Actor string; Object string; At time.Time}
 type pkg/maintenance.Service struct{}
 type pkg/maintenance.State string

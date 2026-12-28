@@ -28,6 +28,9 @@ func tripTotal(terms []tripTerm) int {
 // conflict only when the terms are neighbors.
 func restoreTerms() []tripTerm {
 	return []tripTerm{
+		// Each of the two scans for active jobs reads one page in a read
+		// transaction. This fixture has no jobs, so no extra page is needed.
+		{"activeJobScan", 2 * 3},
 		// The change in the fixed part for the seven tables of the agent connection together:
 		// agent_secret_items, agent_connection_current, agent_secret_refs,
 		// agent_egress_allowlist, agent_egress_allowlist_hosts and agent_egress_allowlist_rules,

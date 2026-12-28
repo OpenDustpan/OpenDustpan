@@ -110,7 +110,7 @@ func maintenanceOf(
 
 	maint, err := maintenance.NewService(maintenance.Config{
 		Store: states, Namespaces: new(namespace.Service), Stacks: new(stack.Service),
-		Updates: new(stack.Updates), Workspaces: new(workspace.Service), Hold: hold,
+		Updates: new(stack.Updates), Workspaces: new(workspace.Service), Jobs: nil, Hold: hold,
 	})
 	if err != nil {
 		t.Fatalf("new maintenance service: %v", err)

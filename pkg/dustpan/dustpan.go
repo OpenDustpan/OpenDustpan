@@ -49,6 +49,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/activejobs"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	auditapi "opendustpan.org/opendustpan/internal/api/audit"
 	"opendustpan.org/opendustpan/internal/api/githubwebhook"
@@ -2127,12 +2128,24 @@ func newMaintenance(
 		hold = chain.held
 	}
 
+	var jobs maintenance.Jobs
+
+	if cfg.jobStore != nil {
+		active, err := activejobs.New(cfg.jobStore)
+		if err != nil {
+			return nil, nil, fmt.Errorf("active jobs of the maintenance service: %w", err)
+		}
+
+		jobs = active
+	}
+
 	maint, err := maintenance.NewService(maintenance.Config{
 		Store:      maintenanceStore,
 		Namespaces: svc.namespaces,
 		Stacks:     svc.stacks,
 		Updates:    svc.updates,
 		Workspaces: svc.workspaces,
+		Jobs:       jobs,
 		Hold:       hold,
 	})
 	if err != nil {

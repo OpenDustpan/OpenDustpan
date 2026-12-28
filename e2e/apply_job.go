@@ -40,6 +40,46 @@ func (e *Env) AddDestroyPhase(ctx context.Context, tb testing.TB, id string) {
 	})
 }
 
+// ChangeToApplyPhase makes the one plan phase of the stored job id an apply
+// phase, with its steps, with direct SQL in the database of the server. It keeps
+// the operation of an already claimed phase so the maintenance test can model
+// an apply in progress from an earlier server.
+func (e *Env) ChangeToApplyPhase(ctx context.Context, tb testing.TB, id string) {
+	tb.Helper()
+
+	e.editStoredJob(ctx, tb, id, jobEdit{
+		unitID: "",
+		body: func(stored string) string {
+			doc := decodeJobBody(tb, applyJobBody(tb, stored, applyWord))
+
+			spec, specOK := doc["spec"].(map[string]any)
+			phases, phasesOK := doc["phases"].([]any)
+
+			if !specOK || !phasesOK {
+				tb.Fatal("the job body has no spec or no phases")
+			}
+
+			steps, stepsOK := spec["steps"].([]any)
+			if !stepsOK || len(phases) != 2 {
+				tb.Fatal("the job body has no steps, or not two phases")
+			}
+
+			// The apply phase takes the place of the plan phase and keeps the
+			// operation that the runner claims.
+			plan, planOK := phases[0].(map[string]any)
+			if !planOK {
+				tb.Fatal("the job body has no plan phase")
+			}
+
+			plan["kind"] = applyWord
+			doc["phases"] = phases[:1]
+			spec["steps"] = steps[len(steps)-2:]
+
+			return encodeJobBody(tb, doc)
+		},
+	})
+}
+
 // KeepApplyClaim makes the claim of the job id accepted again, with direct SQL
 // in the database of the server. The claim sweep can end the claim of a job
 // between the plan phase and the apply phase, and no route registers a claim for
@@ -70,14 +110,7 @@ func (e *Env) KeepApplyClaim(ctx context.Context, tb testing.TB, id string) {
 func applyJobBody(tb testing.TB, stored, operation string) string {
 	tb.Helper()
 
-	// UseNumber keeps each number as the body wrote it.
-	dec := json.NewDecoder(strings.NewReader(stored))
-	dec.UseNumber()
-
-	var doc map[string]any
-	if err := dec.Decode(&doc); err != nil {
-		tb.Fatalf("decode the job body: %v", err)
-	}
+	doc := decodeJobBody(tb, stored)
 
 	spec, specOK := doc["spec"].(map[string]any)
 	phases, phasesOK := doc["phases"].([]any)
@@ -107,6 +140,29 @@ func applyJobBody(tb testing.TB, stored, operation string) string {
 	spec["operation"] = operation
 	spec["steps"] = append(steps, initStep, applyStep)
 	doc["phases"] = append(phases, applyPhase)
+
+	return encodeJobBody(tb, doc)
+}
+
+// decodeJobBody decodes the stored body of a job.
+func decodeJobBody(tb testing.TB, stored string) map[string]any {
+	tb.Helper()
+
+	// UseNumber keeps each number as the body wrote it.
+	dec := json.NewDecoder(strings.NewReader(stored))
+	dec.UseNumber()
+
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		tb.Fatalf("decode the job body: %v", err)
+	}
+
+	return doc
+}
+
+// encodeJobBody encodes the body of a job for the store.
+func encodeJobBody(tb testing.TB, doc map[string]any) string {
+	tb.Helper()
 
 	out, err := json.Marshal(doc)
 	if err != nil {
