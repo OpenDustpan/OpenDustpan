@@ -27280,6 +27280,74 @@ func (q *Queries) ListProfileTags(ctx context.Context, arg ListProfileTagsParams
 	return items, nil
 }
 
+const listProviderReachGroups = `-- name: ListProviderReachGroups :many
+SELECT pg.id FROM principal_groups pg
+WHERE pg.deleted_at_ms IS NULL
+  AND (EXISTS (SELECT 1 FROM group_mappings gm WHERE gm.group_id = pg.id AND gm.source_id = $1)
+    OR EXISTS (SELECT 1 FROM group_members m JOIN principals p ON p.id = m.principal_id
+      WHERE m.group_id = pg.id AND m.removed_at_ms IS NULL AND p.deleted_at_ms IS NULL
+        AND starts_with(p.subject, $2)))
+ORDER BY pg.id
+`
+
+type ListProviderReachGroupsParams struct {
+	ProviderID string
+	Prefix     string
+}
+
+// The groups that give a principal of the provider its reach: each group with
+// a membership of such a principal, also a suspended one, and each group that
+// a mapping of the provider fills.
+func (q *Queries) ListProviderReachGroups(ctx context.Context, arg ListProviderReachGroupsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listProviderReachGroups, arg.ProviderID, arg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProviderReachPrincipals = `-- name: ListProviderReachPrincipals :many
+SELECT p.id FROM principals p
+WHERE starts_with(p.subject, $1) AND p.deleted_at_ms IS NULL
+  AND EXISTS (SELECT 1 FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = p.id AND g.revoked_at_ms IS NULL)
+ORDER BY p.id
+`
+
+// The principals with the prefix "<provider ID>:" that hold a grant of their
+// own. A disabled principal counts, because a person can enable it again.
+func (q *Queries) ListProviderReachPrincipals(ctx context.Context, prefix string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listProviderReachPrincipals, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listQuotaReservationKeys = `-- name: ListQuotaReservationKeys :many
 SELECT blueprint, kind, scope
 FROM quota_reservation_keys

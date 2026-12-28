@@ -874,7 +874,7 @@ func seedProviderIn(
 		err := h.Providers.CreateProviderConfig(
 			t.Context(),
 			p,
-			storetest.ServerChange(caseTime(), "sign-in-provider:"+id),
+			storetest.ServerChange(caseTime(), "sign-in-provider:"+id), allowReach,
 		)
 		if err != nil {
 			t.Fatalf("create the provider %q: %v", id, err)

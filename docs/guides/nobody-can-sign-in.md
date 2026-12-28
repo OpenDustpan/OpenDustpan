@@ -323,6 +323,13 @@ temp_api "$SERVER/api/server/sign-in-providers/<provider>" |
   jq '{id, enabled}'
 ```
 
+The answer can be 403 because the people of the provider hold actions that you
+do not hold. This occurs when `access.installationGrantsReachNamespaces` is
+`false` and a person of the provider has a role in a namespace. Use the
+bootstrap administrator token for this command, or set the value to `true`
+until the provider is enabled. See
+[Grants on the installation and namespaces](roles-and-grants.md#grants-on-the-installation-and-namespaces).
+
 When you restarted the server in step 3, start it again with its usual options:
 without `--fresh-auth-enabled=false`, and with each option of the repaired
 provider. Then compare the fresh step with the answer of step 2:

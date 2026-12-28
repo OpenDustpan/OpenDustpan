@@ -254,7 +254,7 @@ func TestProviderAdminRefusesAKeyURLAddress(t *testing.T) {
 			in.HeaderIssuer, in.HeaderAudience = valid.HeaderIssuer, valid.HeaderAudience
 			in.HeaderKeyURL, in.HeaderTrustedProxies = refusedURL, valid.HeaderTrustedProxies
 
-			_, err := f.admin.Create(t.Context(), sessionCallerEntry(), in)
+			_, err := f.admin.Create(t.Context(), sessionCallerEntry(), in, allowReach)
 			if !errors.Is(err, session.ErrInvalidProvider) || !errors.Is(err, egress.ErrRefused) {
 				t.Fatalf("create = %v, want ErrInvalidProvider of the egress rules", err)
 			}
@@ -265,7 +265,7 @@ func TestProviderAdminRefusesAKeyURLAddress(t *testing.T) {
 
 			in.HeaderKeyURL = valid.HeaderKeyURL
 
-			p, err := f.admin.Create(t.Context(), sessionCallerEntry(), in)
+			p, err := f.admin.Create(t.Context(), sessionCallerEntry(), in, allowReach)
 			if err != nil {
 				t.Fatalf("create with a public name: %v", err)
 			}
@@ -274,7 +274,7 @@ func TestProviderAdminRefusesAKeyURLAddress(t *testing.T) {
 
 			change.Version, change.HeaderKeyURL = p.Version, &refusedURL
 
-			_, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change)
+			_, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change, allowReach)
 			if !errors.Is(err, egress.ErrRefused) {
 				t.Fatalf("change = %v, want a refusal of the egress rules", err)
 			}
@@ -415,7 +415,7 @@ func TestProviderAdminHeaderPresets(t *testing.T) {
 	} {
 		f := newAdminFixture(t)
 
-		p, err := f.admin.Create(t.Context(), sessionCallerEntry(), tc.in)
+		p, err := f.admin.Create(t.Context(), sessionCallerEntry(), tc.in, allowReach)
 		if err != nil {
 			t.Fatalf("%s: create: %v", name, err)
 		}
@@ -445,7 +445,7 @@ func TestProviderAdminHeaderProxyChange(t *testing.T) {
 	in.HeaderName, in.HeaderIssuer, in.HeaderAudience = "X-Auth-Token", "https://proxy.example", "dustpan"
 	in.HeaderKeyURL = "https://proxy.example/jwks.json"
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), in); err != nil {
+	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), in, allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -457,7 +457,7 @@ func TestProviderAdminHeaderProxyChange(t *testing.T) {
 
 	c.Version, c.HeaderTrustedProxies = 1, &none
 
-	_, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c)
+	_, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
 	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("change to an empty list = %v, want ErrInvalidProvider", err)
 	}
@@ -469,7 +469,7 @@ func TestProviderAdminHeaderProxyChange(t *testing.T) {
 	list := []netip.Prefix{netip.MustParsePrefix("10.0.0.6/32"), netip.MustParsePrefix("2001:db8::/32")}
 	c.HeaderTrustedProxies = &list
 
-	if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c); err != nil {
+	if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach); err != nil {
 		t.Fatalf("change: %v", err)
 	}
 

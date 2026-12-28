@@ -67,7 +67,7 @@ func requireRefusedLookup(t *testing.T, warm int) {
 		}, CASServerURL: "", CASSubjectAttribute: "",
 		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
 		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
-	})
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
