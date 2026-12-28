@@ -83,11 +83,8 @@ curl -q -fsS -H @access.header "$api/jobs/$job/logs/plan"
 For a [job on a Git commit](jobs.md#start-a-job-on-one-commit), read
 `location.revision` in the job. The runner uses that commit even if someone
 pushed to the branch while the job waited. If the job failed before the
-first step, read the job again to see the reason. There may be no step log.
-
-```sh
-curl -q -sS -H @access.header "$api/jobs/$job"
-```
+first step, repeat the first command in [Watch claims and logs](#watch-claims-and-logs).
+Read the `reason` field of the job. The step can have no log.
 
 A backup does not include the source snapshot. If the reason says that
 the source of the job is no longer on the server, start a new plan.
