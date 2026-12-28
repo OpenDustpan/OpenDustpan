@@ -290,16 +290,28 @@ func (n NewState) parse() ([md5.Size]byte, error) {
 // follows checks that a new state may follow current: same lineage and a
 // higher serial, unless forced.
 func (n NewState) follows(current StateVersion) error {
-	switch {
-	case n.Force:
-		return nil
-	case n.Lineage != current.Lineage:
-		return fmt.Errorf("%w: %q, current %q", ErrLineageMismatch, n.Lineage, current.Lineage)
-	case n.Serial <= current.Serial:
-		return fmt.Errorf("%w: %d, current %d", ErrStaleSerial, n.Serial, current.Serial)
-	default:
+	if n.Force {
 		return nil
 	}
+
+	if err := n.sameLineage(current); err != nil {
+		return err
+	}
+
+	if n.Serial <= current.Serial {
+		return fmt.Errorf("%w: %d, current %d", ErrStaleSerial, n.Serial, current.Serial)
+	}
+
+	return nil
+}
+
+// sameLineage checks that a new state has the lineage of current.
+func (n NewState) sameLineage(current StateVersion) error {
+	if n.Lineage != current.Lineage {
+		return fmt.Errorf("%w: %q, current %q", ErrLineageMismatch, n.Lineage, current.Lineage)
+	}
+
+	return nil
 }
 
 // repeats reports whether sv is the write that made current, sent again: the

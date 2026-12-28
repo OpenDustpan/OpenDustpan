@@ -1276,6 +1276,7 @@ CREATE TABLE workspace_claims (
     renewed_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (renewed_at_ms >= 0),
     blocker_id    TEXT    NOT NULL DEFAULT '',
     overlap_address TEXT  NOT NULL DEFAULT '',
+    last_client_serial INTEGER NOT NULL DEFAULT -1 CHECK (last_client_serial >= -1),
     strict_case   TEXT    NOT NULL DEFAULT '' CHECK (strict_case IN ('', 'data-source', 'data-source-unproven')),
     refusal_case  TEXT    NOT NULL DEFAULT '' CHECK (refusal_case IN ('', 'data-source', 'data-source-unproven')),
     plan_id       TEXT    NOT NULL DEFAULT '',

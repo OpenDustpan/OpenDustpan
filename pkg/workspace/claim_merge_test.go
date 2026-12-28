@@ -71,6 +71,8 @@ func mergeUpload(ctx context.Context, t *testing.T, f fixture, in mergeInput) (w
 	} else if !errors.Is(err, workspace.ErrNoState) {
 		return workspace.StateVersion{}, err
 	}
+	// OpenTofu declares the serial of the document that it uploads.
+	in.content = strings.Replace(in.content, `"serial":2`, fmt.Sprintf(`"serial":%d`, in.serial), 1)
 	pending, err := f.svc.BeginState(
 		asLockedJob(ctx, t, f, in.job),
 		f.ws.ID,
@@ -349,11 +351,24 @@ func injectClaimB(t *testing.T, f fixture, base workspace.StateVersionID, addrs 
 	ctx := t.Context()
 	fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
 	claim := workspace.Claim{
-		ID: "clm-injected-" + job, WorkspaceID: f.ws.ID, Base: base,
-		Addresses: workspace.NormalizeClaimAddresses(addrs), Principal: "alice", JobID: job, Trigger: "",
-		State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "", StartedAt: *f.now,
-		EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{},
-		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: claimplantest.ManagedID(job),
+		ID:               "clm-injected-" + job,
+		WorkspaceID:      f.ws.ID,
+		Base:             base,
+		Addresses:        workspace.NormalizeClaimAddresses(addrs),
+		Principal:        "alice",
+		JobID:            job,
+		Trigger:          "",
+		State:            workspace.ClaimAccepted,
+		BlockerID:        "",
+		OverlapAddress:   "",
+		StartedAt:        *f.now,
+		EndedAt:          time.Time{},
+		LeaseEndsAt:      time.Time{},
+		RenewedAt:        time.Time{},
+		LastClientSerial: nil,
+		StrictCase:       workspace.StrictNone,
+		RefusalCase:      workspace.StrictNone,
+		PlanID:           claimplantest.ManagedID(job),
 	}
 	err := f.claims.WithClaims(ctx, f.ws.ID, fence, func(tx workspace.ClaimTx) error {
 		return tx.Insert(ctx, claim, claimMergeAudit(f.ws.Ref.Namespace))
@@ -2367,11 +2382,11 @@ func TestMergeStateUpload_SupersededBaseRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("current: %v", err)
 	}
+	pending := declareJobA(t, f, 3, mergeRequest)
 	f.store.mu.Lock()
 	delete(f.store.versions, base.ID)
 	f.store.mu.Unlock()
 
-	pending := declareJobA(t, f, 3, mergeRequest)
 	_, err = f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
 	if !errors.Is(err, workspace.ErrBaseSuperseded) {
 		t.Fatalf("pruned base: %v, want ErrBaseSuperseded", err)
@@ -2819,8 +2834,10 @@ func TestMergeStateUpload_BaseRowSerialMismatchRefused(t *testing.T) {
 		t.Fatalf("lock again: %v", err)
 	}
 
-	up := pairState(2, "a1", "b0")
-	pending := declareJobA(t, f, 2, up)
+	// The client serial is higher than the hostile serial, so the check of the
+	// client serial does not refuse the upload first.
+	up := pairState(8, "a1", "b0")
+	pending := declareJobA(t, f, 8, up)
 
 	f.store.mu.Lock()
 	hostile := f.store.versions[base.ID]

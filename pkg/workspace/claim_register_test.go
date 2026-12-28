@@ -1198,3 +1198,26 @@ func TestClaimTouchOrderIsTheFinalizeTime(t *testing.T) {
 		})
 	}
 }
+
+// TestRegisterAfterClaimUpload checks that an upload does not invalidate the
+// holder when another job registers, and that registration keeps its serial.
+func TestRegisterAfterClaimUpload(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	registry := f.registry()
+	first := f.register(t, registry, "job-1", "aws_instance.a")
+	if err := f.store.RecordClientSerial(f.ws, first.ID, 7); err != nil {
+		t.Fatalf("record the client serial: %v", err)
+	}
+
+	f.register(t, registry, "job-2", "aws_instance.b")
+	retry := f.register(t, registry, "job-1", "aws_instance.a")
+	if retry.ID != first.ID || retry.LastClientSerial == nil || *retry.LastClientSerial != 7 {
+		t.Fatalf("retry = %+v, want the first claim with client serial 7", retry)
+	}
+
+	if err := workspace.ValidateNewClaim(retry); !errors.Is(err, workspace.ErrClaimInvalid) {
+		t.Fatalf("validate as a new claim = %v, want ErrClaimInvalid", err)
+	}
+}

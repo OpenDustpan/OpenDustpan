@@ -43,6 +43,15 @@ type VersionClaimForcer interface {
 	ForceVersionClaim(ctx context.Context, id workspace.StateVersionID, claimID string) error
 }
 
+// ClaimFinalizeReopener is an optional capability of the claim finalize store.
+// Reopen opens its database again, as a server that starts again does. An
+// adapter that keeps its rows only in memory does not implement it.
+type ClaimFinalizeReopener interface {
+	// Reopen replaces the open store of the receiver with a new one on the
+	// same database. The adapter closes the new store with t.Cleanup.
+	Reopen(t *testing.T)
+}
+
 // ClaimFinalizeFactory returns a fresh, empty store for one subtest.
 type ClaimFinalizeFactory func(t *testing.T) ClaimFinalizeStore
 
@@ -116,6 +125,30 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 			name: "a touch that the store cannot write leaves the version pending",
 			test: testClaimFinalizeTouchRefused,
 		},
+		{
+			name: "a client serial that is not higher than the last one of the claim is refused and writes nothing",
+			test: testClaimSerialReplay,
+		},
+		{
+			name: "the first client serial of each claim follows its base, not the current version",
+			test: testClaimSerialFirstUpload,
+		},
+		{
+			name: "a first upload whose base is not a finalized version of the workspace is ErrBaseSuperseded",
+			test: testClaimSerialNoBase,
+		},
+		{
+			name: "a forced version skips the client serial check and sets the last client serial",
+			test: testClaimSerialForced,
+		},
+		{
+			name: "a direct write of the job of a strict claim counts as its last client serial",
+			test: testClaimSerialDirectWrite,
+		},
+		{
+			name: "of two parallel finalizes with one client serial under one claim, one commits",
+			test: testClaimSerialParallel,
+		},
 	}
 
 	for _, tc := range cases {
@@ -126,9 +159,11 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 	}
 }
 
-// claimFinalizeWorld is a locked workspace with a pending version that the
-// job job-a declared, and the accepted claim of job-a on the workspace.
+// claimFinalizeWorld is a locked workspace with the finalized version base of
+// serial 1, a pending version of serial 2 that the job job-a declared, and the
+// accepted claim of job-a on that base. The forced-write switches are on.
 type claimFinalizeWorld struct {
+	base    workspace.StateVersion
 	ns      namespace.Namespace
 	ws      workspace.Workspace
 	other   workspace.Workspace
@@ -141,11 +176,21 @@ func newClaimFinalizeWorld(t *testing.T, s ClaimFinalizeStore) claimFinalizeWorl
 	t.Helper()
 
 	ns := newWorkspaceNamespace(t, s, "acme")
-	w := createTestWorkspace(t, s, ns, "network")
+	w := turnOnSwitches(t, s, ns, createTestWorkspace(t, s, ns, "network"),
+		namespace.Overrides{Forced: true, Unlocked: false})
 	other := createTestWorkspace(t, s, ns, "storage")
 	locked := lockTestWorkspace(t, s, ns, w, "alice")
 
-	in := newPendingVersion(t, locked, locked.Lock.ID, stateInput("lin-1", "v1", 1))
+	first := createPendingVersion(t, s, ns, newPendingVersion(
+		t, locked, locked.Lock.ID, stateInput("lin-1", "v0", 1),
+	))
+	base := finalizedVersion(first, now().Add(time.Minute), "v0")
+
+	if err := finalizeRecorded(t, s, ns.Fence(), base); err != nil {
+		t.Fatalf("finalize the base: %v", err)
+	}
+
+	in := newPendingVersion(t, locked, locked.Lock.ID, stateInput("lin-1", "v1", 2))
 	in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}
 	pending := createPendingVersion(t, s, ns, in)
 
@@ -154,21 +199,61 @@ func newClaimFinalizeWorld(t *testing.T, s ClaimFinalizeStore) claimFinalizeWorl
 		s,
 		ns.Fence(),
 		w.ID,
-		jobClaim{id: "clm-a", job: "job-a", lease: time.Time{}, strict: workspace.StrictNone},
+		jobClaim{id: "clm-a", job: "job-a", base: base.ID, lease: time.Time{}, strict: workspace.StrictNone},
 	)
 
 	return claimFinalizeWorld{
-		ns: ns, ws: locked, other: other,
+		base: base, ns: ns, ws: locked, other: other,
 		version: finalizedVersion(pending, now().Add(time.Hour), "v1"), claimID: "clm-a",
+	}
+}
+
+// claimAt returns the claim finalize of id that expects the base as the
+// current version.
+func (w *claimFinalizeWorld) claimAt(id string) workspace.ClaimFinalize {
+	return workspace.ClaimFinalize{
+		Expect:       w.base.ID,
+		ClaimID:      id,
+		Now:          now().Add(time.Hour),
+		Addresses:    nil,
+		AllAddresses: false,
+	}
+}
+
+// assertNothingWritten fails t unless version id is still pending and the base
+// is still the current version.
+func (w *claimFinalizeWorld) assertNothingWritten(t *testing.T, s ClaimFinalizeStore, id workspace.StateVersionID) {
+	t.Helper()
+
+	w.assertPendingAndCurrent(t, s, id, w.base.ID)
+}
+
+// assertPendingAndCurrent fails t unless version id is still pending and
+// current is the current version.
+func (w *claimFinalizeWorld) assertPendingAndCurrent(
+	t *testing.T, s ClaimFinalizeStore, id, current workspace.StateVersionID,
+) {
+	t.Helper()
+
+	stored, err := s.GetStateVersion(t.Context(), id)
+	if err != nil || stored.Status != workspace.StatusPending {
+		t.Fatalf("version after the refusal: status %v, err %v; want pending", stored.Status, err)
+	}
+
+	got, err := s.CurrentStateVersion(t.Context(), w.ws.ID)
+	if err != nil || got.ID != current {
+		t.Fatalf("current state after the refusal = %s, %v; want %s", got.ID, err, current)
 	}
 }
 
 // jobClaim names a claim, the job that holds it and its lease end. A zero
 // lease means that the claim has no lease.
 type jobClaim struct {
-	lease  time.Time
-	id     string
-	job    string
+	lease time.Time
+	id    string
+	job   string
+	// base is the base version of the claim.
+	base   workspace.StateVersionID
 	strict workspace.StrictCase
 }
 
@@ -184,10 +269,10 @@ func insertJobClaim(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, w
 	}
 
 	claim := workspace.Claim{
-		ID: id, WorkspaceID: ws, Base: "sv-base", Addresses: []string{"null_resource.a"}, Principal: "alice",
+		ID: id, WorkspaceID: ws, Base: jc.base, Addresses: []string{"null_resource.a"}, Principal: "alice",
 		JobID: job, Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
 		StrictCase: jc.strict, RefusalCase: workspace.StrictNone, PlanID: planID,
-		StartedAt: now(), EndedAt: time.Time{}, LeaseEndsAt: jc.lease, RenewedAt: time.Time{},
+		StartedAt: now(), EndedAt: time.Time{}, LeaseEndsAt: jc.lease, RenewedAt: time.Time{}, LastClientSerial: nil,
 	}
 
 	err := s.WithClaims(ctx, ws, fence, func(tx workspace.ClaimTx) error {
@@ -212,13 +297,6 @@ func finalizeForClaim(
 	return s.FinalizeStateVersionForClaim(t.Context(), sv, fence, c)
 }
 
-// claimAt returns the claim finalize of id with no expected current version.
-func claimAt(id string) workspace.ClaimFinalize {
-	return workspace.ClaimFinalize{
-		Expect: "", ClaimID: id, Now: now().Add(time.Hour), Addresses: nil, AllAddresses: false,
-	}
-}
-
 // testClaimFinalizeLive proves a finalize under the live claim of the job
 // that declared the version commits the version.
 func testClaimFinalizeLive(t *testing.T, s ClaimFinalizeStore) {
@@ -226,7 +304,7 @@ func testClaimFinalizeLive(t *testing.T, s ClaimFinalizeStore) {
 
 	w := newClaimFinalizeWorld(t, s)
 
-	if err := finalizeForClaim(t, s, w.ns.Fence(), w.version, claimAt(w.claimID)); err != nil {
+	if err := finalizeForClaim(t, s, w.ns.Fence(), w.version, w.claimAt(w.claimID)); err != nil {
 		t.Fatalf("finalize under the live claim: %v", err)
 	}
 
@@ -262,13 +340,13 @@ func testLatestVersionOfClaim(t *testing.T, s ClaimFinalizeStore) {
 
 	wantNone("before the first commit", w.ws.ID, w.claimID)
 
-	if err := finalizeForClaim(t, s, fence, w.version, claimAt(w.claimID)); err != nil {
+	if err := finalizeForClaim(t, s, fence, w.version, w.claimAt(w.claimID)); err != nil {
 		t.Fatalf("first finalize: %v", err)
 	}
 
 	want := w.version
 
-	for serial := int64(2); serial <= 3; serial++ {
+	for serial := int64(3); serial <= 4; serial++ {
 		content := "v" + strconv.FormatInt(serial, 10)
 		in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", content, serial))
 		in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}
@@ -277,7 +355,7 @@ func testLatestVersionOfClaim(t *testing.T, s ClaimFinalizeStore) {
 		// commit after the earlier one, so the order of the commits decides.
 		next := finalizedVersion(createPendingVersion(t, s, w.ns, in), now().Add(2*time.Hour), content)
 
-		expect := claimAt(w.claimID)
+		expect := w.claimAt(w.claimID)
 		expect.Expect = want.ID
 
 		if err := finalizeForClaim(t, s, fence, next, expect); err != nil {
@@ -287,14 +365,14 @@ func testLatestVersionOfClaim(t *testing.T, s ClaimFinalizeStore) {
 		want = next
 	}
 
-	plain := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v4", 4))
+	plain := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v5", 5))
 	plain.Origin = want.Origin
 	createPendingVersion(t, s, w.ns, plain)
 
 	got, err := s.LatestStateVersionOfClaim(t.Context(), w.ws.ID, w.claimID)
 	if err != nil || got.ID != want.ID || got.Status != workspace.StatusFinalized ||
-		got.Origin.Job != "job-a" || got.Attempt() != identity.NewJobAttempt("op-a", 3) {
-		t.Fatalf("last version = %s %s of %+v, %v, want %s of job-a and op-a/3",
+		got.Origin.Job != "job-a" || got.Attempt() != identity.NewJobAttempt("op-a", 4) {
+		t.Fatalf("last version = %s %s of %+v, %v, want %s of job-a and op-a/4",
 			got.ID, got.Status, got.Origin, err, want.ID)
 	}
 
@@ -332,7 +410,7 @@ func testClaimFinalizeTouch(t *testing.T, s ClaimFinalizeStore) {
 	w := newClaimFinalizeWorld(t, s)
 	fence := w.ns.Fence()
 
-	first := claimAt(w.claimID)
+	first := w.claimAt(w.claimID)
 	first.Addresses = []string{"null_resource.b", "null_resource.a", "null_resource.b"}
 
 	if err := finalizeForClaim(t, s, fence, w.version, first); err != nil {
@@ -348,7 +426,7 @@ func testClaimFinalizeTouch(t *testing.T, s ClaimFinalizeStore) {
 		// The clock of the caller is behind the first commit.
 		sv := finalizedVersion(createPendingVersion(t, s, w.ns, in), now(), content)
 
-		c := claimAt(w.claimID)
+		c := w.claimAt(w.claimID)
 		c.Expect, c.AllAddresses = expect, all
 
 		if err := finalizeForClaim(t, s, fence, sv, c); err != nil {
@@ -358,8 +436,8 @@ func testClaimFinalizeTouch(t *testing.T, s ClaimFinalizeStore) {
 		return sv
 	}
 
-	second := commit(2, w.version.ID, false)
-	third := commit(3, second.ID, true)
+	second := commit(3, w.version.ID, false)
+	third := commit(4, second.ID, true)
 
 	want := map[workspace.StateVersionID][]string{
 		w.version.ID: {"null_resource.a", "null_resource.b"}, third.ID: {},
@@ -393,7 +471,7 @@ func testClaimFinalizeTouchRefused(t *testing.T, s ClaimFinalizeStore) {
 	w := newClaimFinalizeWorld(t, s)
 	fence := w.ns.Fence()
 
-	commit := claimAt(w.claimID)
+	commit := w.claimAt(w.claimID)
 	commit.Addresses, commit.AllAddresses = []string{"null_resource.a"}, true
 
 	if err := finalizeForClaim(t, s, fence, w.version, commit); !errors.Is(err, workspace.ErrClaimInvalid) {
@@ -405,13 +483,15 @@ func testClaimFinalizeTouchRefused(t *testing.T, s ClaimFinalizeStore) {
 		t.Fatalf("version after the refused touch = %s, %v, want pending", stored.Status, err)
 	}
 
-	if cur, err := s.CurrentStateVersion(t.Context(), w.ws.ID); !errors.Is(err, workspace.ErrNoState) {
-		t.Fatalf("current version after the refused touch = %s, %v, want ErrNoState", cur.ID, err)
+	if cur, err := s.CurrentStateVersion(t.Context(), w.ws.ID); err != nil || cur.ID != w.base.ID {
+		t.Fatalf("current version after the refused touch = %s, %v, want %s", cur.ID, err, w.base.ID)
 	}
 
 	if touches := touchesOf(t, s, fence, w.ws.ID); len(touches) != 0 {
 		t.Fatalf("touches after the refused touch = %+v, want none", touches)
 	}
+
+	assertLastSerial(t, s, w.ws.ID, w.claimID, noClientSerial)
 
 	commit.AllAddresses = false
 
@@ -419,14 +499,16 @@ func testClaimFinalizeTouchRefused(t *testing.T, s ClaimFinalizeStore) {
 		t.Fatalf("the same finalize with a valid touch: %v", err)
 	}
 
+	assertLastSerial(t, s, w.ws.ID, w.claimID, w.version.Serial)
+
 	if touches := touchesOf(t, s, fence, w.ws.ID); len(touches) != 1 || touches[0].Version != w.version.ID {
 		t.Fatalf("touches = %+v, want one of %s", touches, w.version.ID)
 	}
 }
 
 // testClaimFinalizeEnded proves a claim that ended before the finalize
-// transaction stops the commit: the version stays pending and the workspace
-// has no current state.
+// transaction stops the commit: the version stays pending and the current
+// version does not change.
 func testClaimFinalizeEnded(t *testing.T, s ClaimFinalizeStore) {
 	t.Helper()
 
@@ -436,12 +518,12 @@ func testClaimFinalizeEnded(t *testing.T, s ClaimFinalizeStore) {
 		t.Fatalf("end claim: %v", err)
 	}
 
-	err := finalizeForClaim(t, s, w.ns.Fence(), w.version, claimAt(w.claimID))
+	err := finalizeForClaim(t, s, w.ns.Fence(), w.version, w.claimAt(w.claimID))
 	if !errors.Is(err, workspace.ErrClaimEnded) {
 		t.Fatalf("finalize under an ended claim: err = %v, want ErrClaimEnded", err)
 	}
 
-	assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+	w.assertNothingWritten(t, s, w.version.ID)
 }
 
 // testClaimFinalizeNotTheClaim proves the finalize refuses each claim that is
@@ -459,34 +541,30 @@ func testClaimFinalizeNotTheClaim(t *testing.T, s ClaimFinalizeStore) {
 		s,
 		fence,
 		w.ws.ID,
-		jobClaim{id: "clm-b", job: "job-b", lease: time.Time{}, strict: workspace.StrictNone},
+		jobClaim{id: "clm-b", job: "job-b", base: w.base.ID, lease: time.Time{}, strict: workspace.StrictNone},
 	)
-	insertJobClaim(
-		t,
-		s,
-		fence,
-		w.other.ID,
-		jobClaim{id: "clm-a-other", job: "job-a", lease: time.Time{}, strict: workspace.StrictNone},
-	)
+	insertJobClaim(t, s, fence, w.other.ID, jobClaim{
+		id: "clm-a-other", job: "job-a", base: w.base.ID, lease: time.Time{}, strict: workspace.StrictNone,
+	})
 
 	for _, id := range []string{"clm-b", "clm-a-other", "clm-missing", ""} {
-		err := finalizeForClaim(t, s, fence, w.version, claimAt(id))
+		err := finalizeForClaim(t, s, fence, w.version, w.claimAt(id))
 		if !errors.Is(err, workspace.ErrClaimEnded) {
 			t.Fatalf("finalize under claim %q: err = %v, want ErrClaimEnded", id, err)
 		}
 
-		assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+		w.assertNothingWritten(t, s, w.version.ID)
 	}
 
-	in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v2", 1))
+	in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v2", 2))
 	noJob := finalizedVersion(createPendingVersion(t, s, w.ns, in), now().Add(time.Hour), "v2")
 
-	err := finalizeForClaim(t, s, fence, noJob, claimAt(w.claimID))
+	err := finalizeForClaim(t, s, fence, noJob, w.claimAt(w.claimID))
 	if !errors.Is(err, workspace.ErrClaimEnded) {
 		t.Fatalf("finalize of a version with no origin job: err = %v, want ErrClaimEnded", err)
 	}
 
-	assertPendingAndNoCurrent(t, s, w.ws.ID, noJob.ID)
+	w.assertNothingWritten(t, s, noJob.ID)
 }
 
 // testClaimFinalizeKeepsChecks proves the claim check adds a check and removes
@@ -498,14 +576,14 @@ func testClaimFinalizeKeepsChecks(t *testing.T, s ClaimFinalizeStore) {
 	w := newClaimFinalizeWorld(t, s)
 	stale := namespace.Fence{Namespace: w.ns.Name, FailoverVersion: w.ns.FailoverVersion + 1}
 
-	err := s.FinalizeStateVersionForClaim(t.Context(), w.version, stale, claimAt(w.claimID))
+	err := s.FinalizeStateVersionForClaim(t.Context(), w.version, stale, w.claimAt(w.claimID))
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("finalize under a stale fence: err = %v, want ErrFenced", err)
 	}
 
-	assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+	w.assertNothingWritten(t, s, w.version.ID)
 
-	expectOther := claimAt(w.claimID)
+	expectOther := w.claimAt(w.claimID)
 	expectOther.Expect = "sv-other"
 
 	err = finalizeForClaim(t, s, w.ns.Fence(), w.version, expectOther)
@@ -513,7 +591,7 @@ func testClaimFinalizeKeepsChecks(t *testing.T, s ClaimFinalizeStore) {
 		t.Fatalf("finalize expecting another version: err = %v, want ErrConcurrentModification", err)
 	}
 
-	assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+	w.assertNothingWritten(t, s, w.version.ID)
 }
 
 // testClaimFinalizeDuringStrict proves that a finalize with no claim writes
@@ -527,10 +605,10 @@ func testClaimFinalizeDuringStrict(t *testing.T, s ClaimFinalizeStore) {
 	fence := w.ns.Fence()
 
 	insertJobClaim(t, s, fence, w.other.ID, jobClaim{
-		id: "clm-other", job: "job-o", lease: time.Time{}, strict: workspace.StrictDataSource,
+		id: "clm-other", job: "job-o", base: w.base.ID, lease: time.Time{}, strict: workspace.StrictDataSource,
 	})
 	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
-		id: "clm-s", job: "job-s", lease: time.Time{}, strict: workspace.StrictDataSource,
+		id: "clm-s", job: "job-s", base: w.base.ID, lease: time.Time{}, strict: workspace.StrictDataSource,
 	})
 
 	if _, err := s.RecordUploadAttempt(ctx, w.version.ID, w.version.Content, fence); err != nil {
@@ -539,7 +617,7 @@ func testClaimFinalizeDuringStrict(t *testing.T, s ClaimFinalizeStore) {
 
 	for name, finalize := range map[string]func() error{
 		"plain":     func() error { return s.FinalizeStateVersion(ctx, w.version, fence) },
-		"expecting": func() error { return s.FinalizeStateVersionExpecting(ctx, w.version, fence, "") },
+		"expecting": func() error { return s.FinalizeStateVersionExpecting(ctx, w.version, fence, w.base.ID) },
 	} {
 		err := finalize()
 
@@ -549,7 +627,7 @@ func testClaimFinalizeDuringStrict(t *testing.T, s ClaimFinalizeStore) {
 			t.Fatalf("%s finalize during a strict claim: err = %v, want the claim clm-s", name, err)
 		}
 
-		assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+		w.assertNothingWritten(t, s, w.version.ID)
 	}
 
 	if _, err := s.EndClaimsByJob(ctx, fence, "job-s", workspace.ClaimEndedByJob, now()); err != nil {
@@ -571,7 +649,11 @@ func testClaimFinalizeOwnStrict(t *testing.T, s ClaimFinalizeStore) {
 	fence := w.ns.Fence()
 
 	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
-		id: "clm-own", job: w.version.Origin.Job, lease: time.Time{}, strict: workspace.StrictDataSource,
+		id:     "clm-own",
+		job:    w.version.Origin.Job,
+		base:   w.base.ID,
+		lease:  time.Time{},
+		strict: workspace.StrictDataSource,
 	})
 
 	if _, err := s.RecordUploadAttempt(ctx, w.version.ID, w.version.Content, fence); err != nil {
@@ -594,7 +676,7 @@ func testRestoreDuringStrict(t *testing.T, s ClaimFinalizeStore) {
 	fence := f.ns.Fence()
 
 	insertJobClaim(t, s, fence, f.restored.Workspace, jobClaim{
-		id: "clm-s", job: "job-s", lease: time.Time{}, strict: workspace.StrictDataSource,
+		id: "clm-s", job: "job-s", base: f.source.ID, lease: time.Time{}, strict: workspace.StrictDataSource,
 	})
 
 	err := s.FinalizeRestore(ctx, f.restored, fence, nil, restoreEntryFor(f.ns.Name, f.restored))
@@ -625,29 +707,17 @@ func testClaimFinalizeLease(t *testing.T, s ClaimFinalizeStore) {
 
 	w := newClaimFinalizeWorld(t, s)
 	fence := w.ns.Fence()
-	at := claimAt(w.claimID).Now
+	at := w.claimAt(w.claimID).Now
 
-	insertJobClaim(
-		t,
-		s,
-		fence,
-		w.ws.ID,
-		jobClaim{id: "clm-lease-past", job: "job-a", lease: time.Time{}, strict: workspace.StrictNone},
-	)
-	insertJobClaim(
-		t,
-		s,
-		fence,
-		w.ws.ID,
-		jobClaim{id: "clm-lease-now", job: "job-a", lease: time.Time{}, strict: workspace.StrictNone},
-	)
-	insertJobClaim(
-		t,
-		s,
-		fence,
-		w.ws.ID,
-		jobClaim{id: "clm-lease-later", job: "job-a", lease: time.Time{}, strict: workspace.StrictNone},
-	)
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
+		id: "clm-lease-past", job: "job-a", base: w.base.ID, lease: time.Time{}, strict: workspace.StrictNone,
+	})
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
+		id: "clm-lease-now", job: "job-a", base: w.base.ID, lease: time.Time{}, strict: workspace.StrictNone,
+	})
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
+		id: "clm-lease-later", job: "job-a", base: w.base.ID, lease: time.Time{}, strict: workspace.StrictNone,
+	})
 
 	for id, end := range map[string]time.Time{
 		"clm-lease-past":  at.Add(-time.Minute),
@@ -660,15 +730,15 @@ func testClaimFinalizeLease(t *testing.T, s ClaimFinalizeStore) {
 	}
 
 	for _, id := range []string{"clm-lease-past", "clm-lease-now"} {
-		err := finalizeForClaim(t, s, fence, w.version, claimAt(id))
+		err := finalizeForClaim(t, s, fence, w.version, w.claimAt(id))
 		if !errors.Is(err, workspace.ErrClaimEnded) {
 			t.Fatalf("finalize under claim %q: err = %v, want ErrClaimEnded", id, err)
 		}
 
-		assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+		w.assertNothingWritten(t, s, w.version.ID)
 	}
 
-	if err := finalizeForClaim(t, s, fence, w.version, claimAt("clm-lease-later")); err != nil {
+	if err := finalizeForClaim(t, s, fence, w.version, w.claimAt("clm-lease-later")); err != nil {
 		t.Fatalf("finalize under a claim whose lease ends later: %v", err)
 	}
 }
@@ -687,18 +757,21 @@ func testClaimFinalizeWrapperClaim(t *testing.T, s ClaimFinalizeStore) {
 		s,
 		fence,
 		w.ws.ID,
-		jobClaim{id: "clm-wrapper", job: "", lease: claimAt("").Now.Add(time.Hour), strict: workspace.StrictNone},
+		jobClaim{
+			id: "clm-wrapper", job: "", base: w.base.ID, lease: w.claimAt("").Now.Add(time.Hour),
+			strict: workspace.StrictNone,
+		},
 	)
 
-	in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v3", 1))
+	in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v3", 2))
 	noJob := finalizedVersion(createPendingVersion(t, s, w.ns, in), now().Add(time.Hour), "v3")
 
-	err := finalizeForClaim(t, s, fence, noJob, claimAt("clm-wrapper"))
+	err := finalizeForClaim(t, s, fence, noJob, w.claimAt("clm-wrapper"))
 	if !errors.Is(err, workspace.ErrClaimEnded) {
 		t.Fatalf("finalize under a wrapper claim of a version with no origin job: err = %v, want ErrClaimEnded", err)
 	}
 
-	assertPendingAndNoCurrent(t, s, w.ws.ID, noJob.ID)
+	w.assertNothingWritten(t, s, noJob.ID)
 }
 
 // testClaimFinalizeUnsealed proves the sealed guard of the store: a version
@@ -712,12 +785,12 @@ func testClaimFinalizeUnsealed(t *testing.T, s ClaimFinalizeStore) {
 	unsealed := w.version
 	unsealed.Sealed = false
 
-	err := finalizeForClaim(t, s, w.ns.Fence(), unsealed, claimAt(w.claimID))
+	err := finalizeForClaim(t, s, w.ns.Fence(), unsealed, w.claimAt(w.claimID))
 	if !errors.Is(err, workspace.ErrSealedContent) {
 		t.Fatalf("finalize of an unsealed version: err = %v, want ErrSealedContent", err)
 	}
 
-	assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+	w.assertNothingWritten(t, s, w.version.ID)
 }
 
 // testClaimFinalizeIncompleteRecord proves that the merge record and the
@@ -728,16 +801,17 @@ func testClaimFinalizeIncompleteRecord(t *testing.T, s ClaimFinalizeStore) {
 	t.Helper()
 
 	w := newClaimFinalizeWorld(t, s)
-	noTime := claimAt(w.claimID)
+	noTime := w.claimAt(w.claimID)
 	noTime.Now = time.Time{}
 
 	if err := finalizeForClaim(t, s, w.ns.Fence(), w.version, noTime); err == nil {
 		t.Fatal("finalize with a merge record with no time: err = nil, want an error")
 	}
 
-	assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+	w.assertNothingWritten(t, s, w.version.ID)
+	assertLastSerial(t, s, w.ws.ID, w.claimID, noClientSerial)
 
-	if err := finalizeForClaim(t, s, w.ns.Fence(), w.version, claimAt(w.claimID)); err != nil {
+	if err := finalizeForClaim(t, s, w.ns.Fence(), w.version, w.claimAt(w.claimID)); err != nil {
 		t.Fatalf("finalize with the time: %v", err)
 	}
 }
@@ -758,10 +832,10 @@ func testClaimFinalizeClaimRowTaken(t *testing.T, s ClaimFinalizeStore) {
 		t.Fatalf("plant a claim on the version row: %v", err)
 	}
 
-	err := finalizeForClaim(t, s, w.ns.Fence(), w.version, claimAt(w.claimID))
+	err := finalizeForClaim(t, s, w.ns.Fence(), w.version, w.claimAt(w.claimID))
 	if !errors.Is(err, workspace.ErrConcurrentModification) {
 		t.Fatalf("finalize of a version row with a claim: err = %v, want ErrConcurrentModification", err)
 	}
 
-	assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+	w.assertNothingWritten(t, s, w.version.ID)
 }

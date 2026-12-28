@@ -1939,6 +1939,15 @@ func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string,
 	return nil
 }
 
+var _ storetest.ClaimFinalizeReopener = (*auditedWorkspaces)(nil)
+
+// Reopen implements storetest.ClaimFinalizeReopener.
+func (s *auditedWorkspaces) Reopen(t *testing.T) {
+	t.Helper()
+
+	s.Store = openURL(t, s.url)
+}
+
 var _ storetest.VersionClaimForcer = (*auditedWorkspaces)(nil)
 
 // ForceVersionClaim implements storetest.VersionClaimForcer. It writes the

@@ -92,8 +92,11 @@ func uploadStrict(t *testing.T, f fixture, content string) (workspace.StateVersi
 
 	ctx := asLockedJob(t.Context(), t, f, "job-a")
 
+	serial := currentOf(t, f).Serial + 1
+	content = strings.Replace(content, `"serial":7`, `"serial":`+strconv.FormatInt(serial, 10), 1)
+
 	pending, err := f.svc.BeginState(ctx, f.ws.ID, "alice",
-		newState("l1", currentOf(t, f).Serial+1, content), authority(forcedOnly(), nil))
+		newState("l1", serial, content), authority(forcedOnly(), nil))
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
@@ -207,6 +210,38 @@ func TestStrictUploadReplacementInTwoSnapshots(t *testing.T) {
 	wantState(t, f, second, made)
 }
 
+// TestStrictUploadReplay proves that each upload of a strict claim follows the
+// client serial of the last one: the same document again is refused before the
+// merge, and a higher serial commits.
+func TestStrictUploadReplay(t *testing.T) {
+	t.Parallel()
+
+	f, base := strictFixture(t, strictBase())
+
+	first, _, err := uploadStrict(t, f, strictUpload())
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	replay := strings.Replace(strictUpload(), `"serial":7`, `"serial":`+strconv.FormatInt(base.Serial+1, 10), 1)
+
+	_, err = f.svc.BeginState(asLockedJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
+		newState("l1", base.Serial+1, replay), authority(forcedOnly(), nil))
+
+	stale, ok := errors.AsType[*workspace.StaleClientSerialError](err)
+	if !ok || stale.FromBase || stale.Last != base.Serial+1 {
+		t.Fatalf("declare of the same serial = %v, want a stale client serial after %d", err, base.Serial+1)
+	}
+
+	if got := currentOf(t, f); got.ID != first.ID {
+		t.Fatalf("current = %s, want %s", got.ID, first.ID)
+	}
+
+	if _, _, err = uploadStrict(t, f, strictUpload()); err != nil {
+		t.Fatalf("upload with a higher serial: %v", err)
+	}
+}
+
 // TestStrictUploadKeepsUnclaimedInstances proves that an instance that the
 // claim does not name keeps its stored form when only its private data differs,
 // and that an upload with no managed change commits.
@@ -291,7 +326,8 @@ func TestStrictUploadForcedKeepsTheLineage(t *testing.T) {
 	f, base := strictFixture(t, strictBase())
 	enableForcedWrite(t.Context(), t, f)
 
-	content := strictState("l2", strictOutputs, strictA0, strictB0, strictD0)
+	content := strings.Replace(strictState("l2", strictOutputs, strictA0, strictB0, strictD0),
+		`"serial":7`, `"serial":1`, 1)
 	in := newState("l2", 1, content)
 	in.Force = true
 

@@ -5443,8 +5443,9 @@ UPDATE workspace_claims SET state = 'ended', ended_at_ms = $1 WHERE id = $2 AND 
 
 -- name: GetLiveStrictClaimOfWorkspace :one
 -- The first live claim of the workspace that takes turns. No row means that no
--- such claim holds the workspace.
-SELECT id, job_id, strict_case FROM workspace_claims
+-- such claim holds the workspace. last_client_serial is -1 before the first
+-- write of the job.
+SELECT id, job_id, strict_case, last_client_serial FROM workspace_claims
 WHERE workspace_id = sqlc.arg(workspace_id) AND strict_case <> '' AND state = 'accepted'
   AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > sqlc.arg(now_ms))
 ORDER BY seq LIMIT 1;
@@ -5453,13 +5454,22 @@ ORDER BY seq LIMIT 1;
 -- The ID of the claim when it is live for the state version: it is on the
 -- workspace of the version, its job is the origin job of the version and is
 -- not empty, it is accepted, and it has no lease or a lease that ends after
--- now_ms. Any other claim gives no row. The claim row stays locked FOR SHARE
--- until the end of the transaction, so an end of the claim waits for it.
-SELECT c.id, c.base, c.job_id, v.holder
+-- now_ms. Any other claim gives no row. client_serial is the serial that the
+-- client declared: the version is still pending. last_client_serial is -1
+-- before the first upload of the claim, and base_serial is -1 when the base is
+-- not a finalized version of the workspace.
+-- Defense in depth: this transaction holds the namespace row FOR UPDATE. Each
+-- other write of a claim takes that row FOR UPDATE or FOR SHARE, so it waits
+-- for this transaction. The lock of the claim row does not rely on that lock.
+-- It stays so that a writer that does not take the namespace row still waits
+-- for this transaction, which records the client serial.
+SELECT c.id, c.base, c.job_id, v.holder, v.serial AS client_serial, v.force, c.last_client_serial,
+       CAST(COALESCE(b.serial, -1) AS BIGINT) AS base_serial
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
+LEFT JOIN state_versions AS b ON b.id = c.base AND b.workspace_id = c.workspace_id AND b.status = 'finalized'
 WHERE c.id = sqlc.arg(claim_id) AND v.id = sqlc.arg(version_id) AND c.job_id <> '' AND c.state = 'accepted'
   AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms))
-FOR SHARE OF c;
+FOR NO KEY UPDATE OF c;
 
 -- name: GetWorkspaceCurrentVersionID :one
 -- The ID of the current state version of a workspace, or empty for none. The
@@ -5560,7 +5570,7 @@ SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_clai
 
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id
+       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id
 FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq;
 
 -- name: LockWorkspaceForClaims :one
@@ -5569,6 +5579,15 @@ FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq;
 SELECT id FROM workspaces WHERE id = $1 AND namespace = $2 AND deleted_at_ms IS NULL
 FOR UPDATE;
 
+-- name: RecordWorkspaceClaimSerial :execrows
+-- Records the client serial of the upload that commits under an accepted claim,
+-- or of a direct write of the job of a strict claim.
+-- Defense in depth: the read of the live claim refuses a claim that is not
+-- accepted. The state clause does not rely on that read. It stays so that no
+-- caller can change a claim that ended.
+UPDATE workspace_claims SET last_client_serial = sqlc.arg(client_serial)
+WHERE id = sqlc.arg(id) AND state = 'accepted';
+
 -- name: RenewWorkspaceClaim :one
 -- Extends the lease of one accepted claim of one principal that has a lease
 -- and whose lease has not ended, and records the time of the renewal. It matches no row for any other claim.
@@ -5576,7 +5595,7 @@ UPDATE workspace_claims SET lease_ends_at_ms = sqlc.arg(lease_ends_at_ms), renew
 WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND principal = sqlc.arg(principal)
   AND state = 'accepted' AND lease_ends_at_ms > sqlc.arg(now_ms)
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id;
+          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id;
 
 -- name: AdvanceWorkspaceBlameCursor :execrows
 -- Moves the blame cursor of a workspace up to an ordinal. It changes nothing,

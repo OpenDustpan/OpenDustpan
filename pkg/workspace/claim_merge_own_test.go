@@ -3,6 +3,7 @@ package workspace_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -66,16 +67,17 @@ func uploadSnapshot(ctx context.Context, f fixture, s *snapshot) (workspace.Stat
 	}
 
 	setJobLock(f, s.job)
+	content := strings.Replace(s.content, `"serial":2`, fmt.Sprintf(`"serial":%d`, cur.Serial+1), 1)
 	jctx := asAttempt(ctx, s.job, s.attempt)
 
 	pending, err := f.svc.BeginState(
-		jctx, f.ws.ID, "alice", newState("l1", cur.Serial+1, s.content), authority(forcedOnly(), nil),
+		jctx, f.ws.ID, "alice", newState("l1", cur.Serial+1, content), authority(forcedOnly(), nil),
 	)
 	if err != nil {
 		return workspace.StateVersion{}, err
 	}
 
-	return f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(s.content))
+	return f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(content))
 }
 
 // TestMergeStateUpload_SnapshotsOfOneApply proves that each upload of one apply
@@ -418,7 +420,7 @@ func TestMergeStateUpload_UnknownAttemptsAreNotOneApply(t *testing.T) {
 			checkSnapshots(t, f, []snapshot{{"job-a", attempt, abc(instanceObject("a1", ""), b0, ""), nil}},
 				[]string{"a//a1", "b//b0"})
 
-			content := abc(instanceObject("a2", ""), b0, "")
+			content := strings.Replace(abc(instanceObject("a2", ""), b0, ""), `"serial":2`, `"serial":3`, 1)
 
 			pending, err := f.svc.BeginState(
 				asAttempt(t.Context(), "job-a", attempt), f.ws.ID, "alice", newState("l1", 3, content),
