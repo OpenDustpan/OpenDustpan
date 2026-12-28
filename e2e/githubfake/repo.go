@@ -194,6 +194,29 @@ func (f *Fake) AddRepo(fullName string, files map[string][]byte) (Commit, error)
 	return c.meta, nil
 }
 
+// PushID puts a commit with the ID id and the files of the head on the branch. The
+// REST calls and the backend of ServeGit then name one commit.
+func (f *Fake) PushID(fullName, branch, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	r, found := f.repos[fullName]
+	if !found {
+		return fmt.Errorf("%w: %s", ErrNoRepo, fullName)
+	}
+
+	head, found := r.commits[r.branches[branch]]
+	if !found {
+		return fmt.Errorf("%w: %s", ErrNoRef, branch)
+	}
+
+	c := &commit{meta: head.meta, tree: maps.Clone(head.tree), modes: maps.Clone(head.modes)}
+	c.meta.ID, c.meta.Parent = id, head.meta.ID
+	r.commits[id], r.branches[branch] = c, id
+
+	return nil
+}
+
 // CloneRepo makes the repository dst ("owner/name") with every commit, blob,
 // branch and tag of the repository src and a new repository ID, as a copy of a
 // repository does before anyone commits to it.
