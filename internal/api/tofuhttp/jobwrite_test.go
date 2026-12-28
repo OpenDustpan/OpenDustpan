@@ -355,6 +355,7 @@ func TestARefusedForceUnlockIsAudited(t *testing.T) {
 // repeatedJobUnlock checks repeats against the same clock that dated the release.
 type repeatedJobUnlock struct {
 	*jobUnlocks
+
 	now time.Time
 }
 
