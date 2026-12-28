@@ -113,7 +113,7 @@ func jobStateWrites() []jobStateWrite {
 
 			return err
 		}},
-		{name: "force-unlock", never: false, write: func(
+		{name: "force-unlock", never: true, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
 		) error {
 			w, err := svc.GetByID(ctx, f.ws.ID)
@@ -169,6 +169,10 @@ func checkJobStateWrite(
 		t.Fatalf("write = %v, want %v", err, want)
 	}
 
+	locked, readErr := svc.GetByID(t.Context(), f.ws.ID)
+	if readErr != nil || !locked.Lock.Locked() || locked.Lock.JobID != jobWriter {
+		t.Fatalf("a refused write lost the lock of the job: %v", readErr)
+	}
 	got, err := svc.Current(t.Context(), f.ws.ID)
 	if err != nil || got.ID != current.ID {
 		t.Fatalf("current version = %s, %v, want %s: a refused write changed the state", got.ID, err, current.ID)
@@ -542,5 +546,25 @@ func (method jobStateWrite) checkUnboundWrite(t *testing.T, err error) {
 	}
 	if !method.never && !errors.Is(err, jobattempt.ErrNotBound) {
 		t.Fatalf("write = %v, want ErrJobWrite with ErrNotBound", err)
+	}
+}
+
+// TestJobForcesNoReleaseOfAFreeWorkspace sends the repeat of a force-unlock from a
+// job. A person gets a success with no change for such a repeat. A job is refused
+// before the service reads the workspace.
+func TestJobForcesNoReleaseOfAFreeWorkspace(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	svc := newServiceWithJobs(t, f, f.blobs, jobwritestest.AnyJob[workspace.ID]{})
+
+	var expect workspace.Lock
+
+	allow := namespace.Overrides{Forced: true, Unlocked: true}
+
+	_, _, err := svc.ForceUnlockLock(workspace.WithJob(t.Context(), jobWriter), f.ws.ID, expect, "alice", allow,
+		func() error { return nil }, restoreTemplate(f.ws))
+	if !errors.Is(err, workspace.ErrJobWrite) {
+		t.Fatalf("force-unlock = %v, want ErrJobWrite", err)
 	}
 }
