@@ -425,7 +425,7 @@ records `unit:write` with outcome `denied` in the audit log.
   accepted claim. A Pulumi job needs no claim. After the apply decision, the list also has
   `unit:encrypt`, and the job can write state. A job never changes the tags of a
   stack, in any phase. A job also never puts or ends a manual
-  lock. The
+  lock. A job cannot force the release of a workspace lock, even its own. The
   reason: a plan runs code of the unit before a person approves a change, and
   no job can approve itself, start a job, give access or change the settings of
   its unit. The server answers 403 with the code
@@ -560,8 +560,8 @@ records `unit:write` with outcome `denied` in the audit log.
   workspace and gave no result, so a person must examine the resources first
   ([Restore](../guides/backup-restore-upgrade.md)).
 - A job cannot end the lock that a restore sets, also not with a force-unlock and
-  a grant of `unit:write-forced`. The server refuses the call as it refuses an unlock
-  by another holder. A person with that action ends the lock.
+  a grant of `unit:write-forced`. The server refuses a forced release by a job
+  before it reads the lock. A person with that action ends the lock.
 
 ## IP allowlists
 
