@@ -3,6 +3,7 @@ package workspacetest
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -632,7 +633,7 @@ func seedWaits(t *testing.T, w *claimWorld) workspace.ClaimWait {
 		len(w.entriesOf(t, first.ID)) != 1 {
 		t.Fatal("refusal replay changed identity or audit")
 	}
-	var head workspace.ClaimWait
+	var before []workspace.ClaimWait
 	err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
 		rows, err := tx.Waits(t.Context())
 		if err != nil {
@@ -644,13 +645,32 @@ func seedWaits(t *testing.T, w *claimWorld) workspace.ClaimWait {
 			rows[1].Seq != 2 {
 			t.Fatal("wrong FIFO order")
 		}
-		head = rows[0]
-		return tx.InsertWait(t.Context(), head)
+		before = slices.Clone(rows)
+		return tx.InsertWait(t.Context(), rows[0])
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return head
+	checkWaitReplay(t, w, before)
+	return before[0]
+}
+
+func checkWaitReplay(t *testing.T, w *claimWorld, before []workspace.ClaimWait) {
+	t.Helper()
+	ctx := t.Context()
+	err := w.backend.WithClaims(ctx, w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+		after, err := tx.Waits(ctx)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(after, before) {
+			t.Fatal("replaying the first wait changed the committed queue")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 var errWaitRollback = errors.New("rollback wait")
