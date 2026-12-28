@@ -75,6 +75,12 @@ func runPulumiJournalingOn(t *testing.T, fetcher *e2e.Fetcher, pulumiLabel strin
 
 	env.Step(ctx, t, step("up", nil, "up", "--yes", "--non-interactive"))
 
+	if !inVerifiedJournalRange(t, pulumiCLI.Version) {
+		checkSavedThroughCheckpoints(ctx, t, env, pulumiCLI.Version)
+
+		return
+	}
+
 	entries := env.Recorder.Entries()
 
 	if accepted := acceptedJournalBatches(entries); accepted == 0 {

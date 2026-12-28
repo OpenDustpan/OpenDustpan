@@ -3,7 +3,10 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +15,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
@@ -21,7 +25,7 @@ import (
 // lock of the scope first. The test holds the lock by hand: a path that does
 // not take the lock runs while the hold is open, and its append can then
 // read the same last entry as another append. Each case opens a database of
-// its own, because the key of the advisory lock is fixed.
+// its own, so no case waits for the lock of another one.
 func TestNameLockAppendsWaitForTheServerAuditScopeLock(t *testing.T) {
 	t.Parallel()
 
@@ -76,7 +80,7 @@ func holdScopeLock(t *testing.T, s *Store) scopeLockHold {
 		}
 	})
 
-	if err := s.queries.WithTx(tx).LockServerAuditScope(t.Context()); err != nil {
+	if err := takeServerAuditLock(t.Context(), s.queries.WithTx(tx)); err != nil {
 		t.Fatalf("take the server audit scope lock: %v", err)
 	}
 
@@ -89,6 +93,137 @@ func (h scopeLockHold) release(t *testing.T) {
 
 	if err := h.tx.Rollback(t.Context()); err != nil {
 		t.Fatalf("release the server audit scope lock: %v", err)
+	}
+}
+
+// TestServerAuditScopeLockHoldsWithNoLiveSchema proves that the key of the lock
+// does not depend on the catalog. A restore swap renames the live schema, and
+// current_schema() can then return another name or NULL for a moment. The test
+// renames the schemas away while a transaction holds the lock. A second
+// transaction must still wait for it.
+func TestServerAuditScopeLockHoldsWithNoLiveSchema(t *testing.T) {
+	t.Parallel()
+
+	s, _ := createLockSetup(t, "acme")
+	hold := holdScopeLock(t, s)
+	live := liveSchema(t.Context(), t, s)
+
+	for _, name := range []string{live, live + "_control"} {
+		rename := "ALTER SCHEMA " + pgIdent(name) + " RENAME TO " + pgIdent(name+"_away")
+		if _, err := s.pool.Exec(t.Context(), rename); err != nil {
+			t.Fatalf("rename the schema %s: %v", name, err)
+		}
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- takeServerAuditLock(t.Context(), s.queries) }()
+
+	assertCreateBlocked(t, done, "the second lock")
+	hold.release(t)
+	assertCreateDone(t, done, "the second lock")
+}
+
+// TestServerAuditScopeLockIsOneForEachWayToNameTheSchema proves that the stores
+// of one installation take the same lock, however the URL of each one writes the
+// search path. The default of the database names a different schema, as the
+// default of a role can. A store does not use it.
+func TestServerAuditScopeLockIsOneForEachWayToNameTheSchema(t *testing.T) {
+	t.Parallel()
+
+	// LIVE stands for the name of the live schema.
+	paths := map[string]string{
+		"with quotes":                  `"LIVE"`,
+		"with a second schema":         `LIVE, public`,
+		"with quotes and more spaces":  ` "LIVE" ,  public , pg_catalog`,
+		"with the control schema last": `LIVE,"LIVE_control"`,
+	}
+
+	for name, path := range paths {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			stores := openWithTwoPaths(t, path)
+			hold := holdScopeLock(t, stores[0])
+			done := make(chan error, 1)
+
+			go func() { done <- takeServerAuditLock(t.Context(), stores[1].queries) }()
+
+			assertCreateBlocked(t, done, "the lock of the other store")
+			hold.release(t)
+			assertCreateDone(t, done, "the lock of the other store")
+		})
+	}
+}
+
+// openWithTwoPaths opens two stores on one schema of a new database. The URL of
+// the second store writes the search path as path, with the name of the schema
+// for LIVE. The options of that URL and the default of the database name a
+// different schema.
+func openWithTwoPaths(t *testing.T, path string) [2]*Store {
+	t.Helper()
+
+	base := membershipURL(t)
+
+	first, err := Open(t.Context(), base)
+	if err != nil {
+		t.Fatalf("open the first store: %v", err)
+	}
+
+	t.Cleanup(first.Close)
+
+	setDefault := `DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = elsewhere', current_database()); END $$`
+	if _, err = first.pool.Exec(t.Context(), setDefault); err != nil {
+		t.Fatalf("set the default of the database: %v", err)
+	}
+
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parse the URL: %v", err)
+	}
+
+	q := u.Query()
+	q.Set("search_path", strings.ReplaceAll(path, "LIVE", liveSchema(t.Context(), t, first)))
+	q.Set("options", "-c search_path=elsewhere")
+	// pgx reads a plus sign as it is, not as a space.
+	u.RawQuery = strings.ReplaceAll(q.Encode(), "+", "%20")
+
+	other, err := Open(t.Context(), u.String())
+	if err != nil {
+		t.Fatalf("open the other store: %v", err)
+	}
+
+	t.Cleanup(other.Close)
+
+	return [2]*Store{first, other}
+}
+
+// TestServerAuditScopeLockNeedsASearchPath proves that a write to the scope
+// @server fails on a connection with no search path. The lock has no key there,
+// so the write must not continue without it.
+func TestServerAuditScopeLockNeedsASearchPath(t *testing.T) {
+	t.Parallel()
+
+	s, _ := createLockSetup(t, "acme")
+	ran := false
+
+	noPath := func(ctx context.Context, fn func(q *db.Queries) error) error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SELECT set_config('search_path', '', true)"); err != nil {
+				return fmt.Errorf("clear the search path: %w", err)
+			}
+
+			return fn(s.queries.WithTx(tx))
+		})
+	}
+
+	err := runServerAuditTx(t.Context(), noPath, func(serverAuditTx) error {
+		ran = true
+
+		return nil
+	})
+	if !errors.Is(err, errNoServerAuditLock) || ran {
+		t.Fatalf("error = %v, write ran = %t, want errNoServerAuditLock and no write", err, ran)
 	}
 }
 
@@ -271,15 +406,15 @@ func TestAServerScopeAppendWithATakenSequenceFailsClosed(t *testing.T) {
 func TestTwoStoresAppendToTheServerScopeInOrder(t *testing.T) {
 	t.Parallel()
 
-	url := membershipURL(t)
+	storeURL := membershipURL(t)
 
-	storeA, err := Open(t.Context(), url)
+	storeA, err := Open(t.Context(), storeURL)
 	if err != nil {
 		t.Fatalf("open store A: %v", err)
 	}
 	t.Cleanup(storeA.Close)
 
-	storeB, err := Open(t.Context(), url)
+	storeB, err := Open(t.Context(), storeURL)
 	if err != nil {
 		t.Fatalf("open store B: %v", err)
 	}

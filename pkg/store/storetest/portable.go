@@ -447,7 +447,9 @@ func testPortableJournalBlob(t *testing.T, newStore PortableFactory) {
 
 	_, sum, _ := exportPortable(t, src)
 
-	want := []backup.BlobRef{{MD5: row.MD5, Key: string(row.BlobKey), Size: row.Size, Sealed: false}}
+	want := []backup.BlobRef{
+		updateKeyBlobRef(t, src, u), {MD5: row.MD5, Key: string(row.BlobKey), Size: row.Size, Sealed: false},
+	}
 	if !slices.EqualFunc(sum.Blobs, want, sameBlobRef) {
 		t.Fatalf("export blobs = %+v, want %+v", sum.Blobs, want)
 	}

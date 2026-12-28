@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // testPortableItemKeyWrapperIDs exports a store that holds item keys only. The
@@ -24,9 +24,9 @@ func testPortableItemKeyWrapperIDs(t *testing.T, newStore PortableFactory) {
 
 	src := newStore(t)
 
-	items, ok := src.(secret.ItemKeyStore)
+	items, ok := src.(secrettest.ItemKeyStore)
 	if !ok {
-		t.Fatalf("store %T does not implement secret.ItemKeyStore", src)
+		t.Fatalf("store %T does not implement secrettest.ItemKeyStore", src)
 	}
 
 	ns := newNamespace(t, src, "acme")
@@ -89,9 +89,9 @@ func testPortablePeekItemKey(t *testing.T, newStore PortableFactory) {
 
 	src := newStore(t)
 
-	items, ok := src.(secret.ItemKeyStore)
+	items, ok := src.(secrettest.ItemKeyStore)
 	if !ok {
-		t.Fatalf("store %T does not implement secret.ItemKeyStore", src)
+		t.Fatalf("store %T does not implement secrettest.ItemKeyStore", src)
 	}
 
 	dst := newStore(t)
@@ -126,7 +126,7 @@ type itemKeyPeek struct {
 // requireItemKeyVisits proves that dst reads the records of refs, and only
 // them, for the wrapper kek-live, and none for a wrapper with no live record.
 func requireItemKeyVisits(
-	t *testing.T, peek itemKeyPeek, items secret.ItemKeyStore, ns namespace.ID, refs []secret.ItemRef,
+	t *testing.T, peek itemKeyPeek, items secrettest.ItemKeyStore, ns namespace.ID, refs []secret.ItemRef,
 ) {
 	t.Helper()
 
@@ -201,7 +201,7 @@ func withoutTable(files []backup.PortableFile, table string) []backup.PortableFi
 // storeItemKeyRecord stores the record of one item key of wrapperID, with no
 // blob, and returns its reference.
 func storeItemKeyRecord(
-	t *testing.T, s secret.ItemKeyStore, ns namespace.Namespace, item, wrapperID string,
+	t *testing.T, s secrettest.ItemKeyStore, ns namespace.Namespace, item, wrapperID string,
 ) secret.ItemRef {
 	t.Helper()
 
@@ -212,10 +212,7 @@ func storeItemKeyRecord(
 
 	ref := mustItemRef(t, scope, item)
 
-	_, err = s.CreateItemKey(t.Context(), secret.ItemKey{
-		CreatedAt: now(), ShreddedAt: time.Time{}, Ref: ref, ID: secret.NewItemKeyID(), WrapperID: wrapperID,
-		Blob: secret.ItemKeyBlobInfo{Version: 1, Size: 60, MD5: [16]byte{1}, Attempt: "abcdefghij0123456789"},
-	}, ns.Fence())
+	_, err = s.SeedItemKey(t.Context(), secrettest.PreparedKeyWrapped(t, ref, wrapperID), ns.Fence())
 	if err != nil {
 		t.Fatalf("create item key: %v", err)
 	}

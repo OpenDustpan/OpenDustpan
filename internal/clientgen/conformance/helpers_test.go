@@ -35,7 +35,7 @@ func route(id string, method model.Method, path string) model.Operation {
 	return model.Operation{
 		ID: id, Method: method, Path: path, Tags: nil, Summary: "", Description: "", Actions: nil, Public: false,
 		Parameters: nil, Body: nil, Result: model.Response{Statuses: []int{204}, Type: nil, ETag: false},
-		IdempotencyKey: false, IfMatch: model.IfMatchNone, Page: nil,
+		IdempotencyKey: false, IfMatch: model.IfMatchNone, CreateOnly: false, Page: nil,
 	}
 }
 

@@ -53,6 +53,7 @@ func TestBinaryHandoffExchange(t *testing.T) {
 		calls, _ := exchangeRun(t, bin, work, http.StatusOK, 0)
 		want := []string{
 			"POST " + protocol.PathSession,
+			"POST " + protocol.PathSessionRenew,
 			"POST " + session.StepPath(protocol.PathSessionStepBegin, "prepare", 0),
 			"PUT " + session.StepPath(protocol.PathSessionLog, "prepare", 0),
 			"POST " + session.StepPath(protocol.PathSessionStepEnd, "prepare", 0),
@@ -109,6 +110,8 @@ func exchangeRun(t *testing.T, bin, work string, status, code int) ([]string, st
 		switch r.URL.Path {
 		case protocol.PathSession:
 			answerExchange(t, w, r, status)
+		case protocol.PathSessionRenew:
+			answerRenewal(t, w)
 		case protocol.PathSessionFinish:
 			var finish protocol.Finish
 			if json.NewDecoder(r.Body).Decode(&finish) != nil || !finish.Succeeded {
@@ -198,11 +201,37 @@ func answerExchange(t *testing.T, w http.ResponseWriter, r *http.Request, status
 	}
 }
 
+// answerRenewal gives the launcher a new lease. The launcher asks for one before
+// its first step.
+func answerRenewal(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+
+	w.Header().Set("Content-Type", "application/json")
+
+	err := json.NewEncoder(w).Encode(protocol.RenewResponse{
+		ExpiresAt:   time.Date(2099, time.January, 1, 0, 0, 0, 0, time.UTC),
+		Lease:       protocol.FromStd(time.Minute),
+		Canceled:    false,
+		SessionOpen: false,
+	})
+	if err != nil {
+		t.Error("write the renewal response")
+	}
+}
+
 func exchangeAssignment(server string) protocol.SessionResponse {
 	step := func(name string) protocol.Step {
 		return protocol.Step{
-			Name: name, Role: "hook", Args: []string{"/bin/sh", "-c", `echo "$0" >> order`, name},
-			Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
+			Name:             name,
+			Role:             "hook",
+			Args:             []string{"/bin/sh", "-c", `echo "$0" >> order`, name},
+			Env:              nil,
+			Dir:              "",
+			Timeout:          0,
+			AllowFailure:     false,
+			ChangesResources: false,
+			CountResources:   false,
+			Outputs:          nil,
 		}
 	}
 
@@ -221,10 +250,13 @@ func exchangeAssignment(server string) protocol.SessionResponse {
 			ServerURL:      server,
 			Source:         nil,
 			Steps:          []protocol.Step{step("prepare"), step("apply")},
+			TimeLimit:      0,
 			Plan:           nil,
 			GitCredentials: "none",
 			GitHelper:      "",
 			Profile:        "",
+			FileSet:        nil,
+			Variables:      false,
 		},
 	}
 }

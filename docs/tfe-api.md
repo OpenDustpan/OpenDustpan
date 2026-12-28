@@ -15,14 +15,14 @@ behavior differs from TFE. It is checked against the route table in
 | GET | /api/v2/organizations/{organization}/entitlement-set | Token, `namespace:read` | Reports `operations: false`. OpenTofu runs plans locally. |
 | GET | /api/v2/organizations/{organization}/workspaces/{workspace} | Token, `unit:read` | Reads one workspace by name. Unknown names answer 404. |
 | POST | /api/v2/organizations/{organization}/workspaces | Token, `unit:manage` | Creates one workspace. Duplicate names answer 422. |
-| DELETE | /api/v2/organizations/{organization}/workspaces/{workspace} | Token, `unit:manage` | Soft-deletes one workspace (ADR 47): it leaves every route and list, its name is free at once, and its state stays until the final delete. Answers 204. A locked workspace answers 409, an unknown name 404. |
+| DELETE | /api/v2/organizations/{organization}/workspaces/{workspace} | Token, `unit:manage`, and `unit:delete-forced` for a workspace with resources | Soft-deletes one workspace: it leaves every route and list, its name is free at once, and its state stays until the final delete. Answers 204. A workspace whose state lists managed resources, or whose state the server cannot read, needs `unit:delete-forced`: without it, the answer is 403 with `workspace.delete-override`. A locked workspace answers 409, and so does a state that changes during the delete (`workspace.state-changed`). An unknown name answers 404. When the budget of `--max-body-bytes-in-flight` has no room for the read of the state, the answer is 503 with `Retry-After`. |
 | GET | /api/v2/workspaces/{id} | Token, `unit:read` | Reads one workspace by ID. Unknown IDs answer 404. |
 | GET | /api/v2/organizations/{organization}/workspaces | Token, `namespace:read` | Lists the workspaces of one namespace the caller may `unit:read`. Supports the search query. `page[size]` caps at 100. |
 | POST | /api/v2/workspaces/{id}/actions/lock | Token, `unit:write` | Locks one workspace for the caller. Locked workspaces answer 409. |
 | POST | /api/v2/workspaces/{id}/actions/unlock | Token, `unit:write` | Releases the caller lock. Another holder answers 409. |
 | POST | /api/v2/workspaces/{id}/actions/force-unlock | Token, `unit:write-forced` | Releases the lock whoever holds it. The body is optional, and `tofu force-unlock` sends none. A body can hold `data.attributes.reason` (1 to 500 Unicode code points, with no control character, format character or line or paragraph separator), `data.attributes.lock-id` and `data.attributes.lock-holder`. The reason goes to the audit entry of the release. When the body names a lock ID, and the lock of the workspace has another ID or another holder, the answer is 409 and nothing changes. A `lock-holder` without a `lock-id` answers 422, and so does a reason that is too long or holds a control character. Unlocked workspaces answer 409. A client-encrypted state keeps its lock (409) unless both forced-write switches are on. |
 | GET | /api/v2/workspaces/{id}/override-switches | Token, `unit:read` | Reads the unit switches `allow-forced-writes` and `allow-unlocked-writes`. Both are off by default. An override needs the namespace switch and the unit switch. |
-| PUT | /api/v2/workspaces/{id}/override-switches | Token, `unit:set-overrides` | Sets the unit switches from a JSON body with the same two booleans. An empty or malformed body answers 400 and changes no switch. |
+| PUT | /api/v2/workspaces/{id}/override-switches | Token, `unit:set-overrides` | Sets the unit switches from a JSON body with the same two booleans. An empty or malformed body answers 400 and changes no switch. A change writes one audit entry with the old and the new values. |
 | GET | /api/v2/workspaces/{id}/current-state-version | Token, `unit:read` | Reads the current state version. Workspaces without state answer 404. |
 | GET | /api/v2/state-versions | Token, `unit:read` | Lists the finalized state versions of the filtered workspace, newest first. Needs `filter[organization][name]` and `filter[workspace][name]`. Supports `page[number]` and `page[size]`. Each entry holds the attributes of the single read, described in the next row. |
 | GET | /api/v2/state-versions/{state_version_id} | Token, `unit:read` | Reads one finalized state version. Other versions answer 404. The document holds holder (the lock holder at declare, empty when nobody held the lock), force, restored-from (empty unless a restore), fence-by (the subject of the force-unlock that wrote this fence version, empty otherwise) and unlocked-write (true for a version declared without the lock). |
@@ -80,8 +80,8 @@ The server keeps remote state and locks for local execution only.
   `workspace.client-encrypted` (the server cannot do the action because the
   client encrypted the state). All three answer 409. A gate or an access limit
   that refuses a lock, a force-unlock, a restore or a workspace removal answers
-  403 with the code `gate.denied`, `gate.limited`, `gate.rule-failed` or
-  `gate.unavailable` (see
+  403 with the code `gate.denied`, `gate.limited`, `gate.limit-principal`,
+  `gate.rule-failed` or `gate.unavailable` (see
   [Gates and access limits on state writes](guides/state-write-gates.md)).
 - A 403 for a missing action names the action in its `detail`.
 - The workspace document holds `attributes.lock-id`, the ID of the current

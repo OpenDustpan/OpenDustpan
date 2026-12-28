@@ -97,7 +97,7 @@ func TestStageWithoutRecordIDsStopsEachStep(t *testing.T) {
 			}
 
 			if !errors.Is(err, errNoRecordIDs) || !permanentRestoreError(err) ||
-				sanitizeRestoreError(err) != errNoRecordIDs.Error() {
+				stableRestoreText(err) != errNoRecordIDs.Error() {
 				t.Errorf("%s with %s: err = %v, want the permanent refusal with its text", step, name, err)
 			}
 		}

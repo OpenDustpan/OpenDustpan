@@ -72,6 +72,7 @@ func largeStreamBytes(size int) []byte {
 // dialect with the baseline schema version, so the restore checks pass it.
 func streamSummary(refs ...backup.BlobRef) backup.Summary {
 	return backup.Summary{
+		LeftOutJobs:          backup.LeftOutJobs{Count: 0, Jobs: nil},
 		Dialect:              backup.DialectSQLite,
 		PrimaryInstallations: []string{"eu-west"},
 		WrapperIDs:           []string{"kek-1"},
@@ -98,6 +99,58 @@ type streamFixture struct {
 	registry *fakeRegistry
 	source   *memStore
 	target   *memStore
+}
+
+// rowsExporter writes real rows to the files of the namespaces and the jobs,
+// which a restore reads, and data to every other table file.
+type rowsExporter struct {
+	real  map[string][]byte
+	files []backup.PortableFile
+	data  []byte
+	sum   backup.Summary
+}
+
+func newRowsExporter(t *testing.T, sum backup.Summary, data []byte) *rowsExporter {
+	t.Helper()
+
+	e := &rowsExporter{real: map[string][]byte{}, files: sqlPartAllFiles(data), data: data, sum: sum}
+
+	for i := range e.files {
+		table := e.files[i].Table
+		e.files[i].Rows = sum.RowCounts[table]
+
+		if table == "namespaces" || table == "jobs" {
+			e.real[table], e.files[i] = portableRows(t, table, e.files[i].Rows)
+		}
+	}
+
+	return e
+}
+
+func (e *rowsExporter) ExportPortable(
+	_ context.Context, sink backup.PortableSink,
+) (backup.Summary, []backup.PortableFile, error) {
+	for _, file := range e.files {
+		data, ok := e.real[file.Table]
+		if !ok {
+			data = e.data
+		}
+
+		w, err := sink(file.Path)
+		if err != nil {
+			return backup.Summary{}, nil, fmt.Errorf("open test table file: %w", err)
+		}
+
+		if _, err := w.Write(data); err != nil {
+			return backup.Summary{}, nil, fmt.Errorf("write test SQL data: %w", err)
+		}
+
+		if err := w.Close(); err != nil {
+			return backup.Summary{}, nil, fmt.Errorf("close test table file: %w", err)
+		}
+	}
+
+	return e.sum, e.files, nil
 }
 
 // newStreamFixture wires a Service with an in-memory source and target and
@@ -147,6 +200,7 @@ func restoreStreamedBackup(
 	liveChecks := &checkLiveStore{
 		mu: sync.Mutex{},
 		live: backup.Summary{
+			LeftOutJobs:          backup.LeftOutJobs{Count: 0, Jobs: nil},
 			Dialect:              backup.DialectSQLite,
 			PrimaryInstallations: []string{"eu-west"},
 			WrapperIDs:           nil,
@@ -175,7 +229,7 @@ func restoreStreamedBackup(
 		order:        order,
 		state:        maintenance.StateNormal,
 		held:         false,
-		cancelScript: nil,
+		cancelScript: nil, left: nil,
 	}
 	backupRegs := newFakeRegistry()
 	blobs := newMemStore()
@@ -261,7 +315,7 @@ func TestRunStreamsLargePlainBlob(t *testing.T) {
 	plain := largeStreamBytes(256 << 10)
 	sql := []byte("stream-test-sql")
 	fix := newStreamFixture(
-		t, &stubExporter{sum: streamSummary(blobRef(streamBlobKey, plain)), data: sql, err: nil}, nil,
+		t, newRowsExporter(t, streamSummary(blobRef(streamBlobKey, plain)), sql), nil,
 	)
 	seedSource(t, fix.source, map[string][]byte{streamBlobKey: plain})
 
@@ -299,7 +353,7 @@ func TestRunStreamsLargeSealedBlob(t *testing.T) {
 	sql := []byte("stream-test-sql")
 	opener := &streamOpener{plain: map[string][]byte{streamBlobKey: plain}, fail: map[string]error{}}
 	fix := newStreamFixture(
-		t, &stubExporter{sum: streamSummary(sealedBlobRef(plain)), data: sql, err: nil}, opener,
+		t, newRowsExporter(t, streamSummary(sealedBlobRef(plain)), sql), opener,
 	)
 	seedSource(t, fix.source, map[string][]byte{streamBlobKey: sealed})
 

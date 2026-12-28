@@ -26,8 +26,13 @@ one audit entry with the action `namespace:manage-runners`. The entry has one
 change with the key `sourceFilter`. Its old and new values are the text of the
 filter before and after the change.
 
-The server stores the filter. No fetch reads it yet. A change of the filter
-changes no snapshot that exists. A job start reads `protectedBranches`.
+This server release cannot fetch submodules or Git LFS objects, and it does not
+look for them in a commit. So when `submodules` or `largeFiles` has an entry, or
+`failOnDenied` is `true`, each job of the namespace with code from Git fails,
+also when its commit has no such content.
+
+A change of the filter changes no snapshot that exists. A job start reads
+`protectedBranches`.
 
 ## The filter
 
@@ -58,11 +63,11 @@ snapshot.
 ## Example
 
 ```text
-$ curl -s -H "Authorization: Bearer $TOKEN" \
+$ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/source-filter
 {"submodules":[],"largeFiles":[],"failOnDenied":false,"protectedBranches":[]}
 
-$ curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+$ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PUT -H @- \
     -d '{"submodules":["https://git.example.com/platform/*"],"largeFiles":[],"failOnDenied":true,"protectedBranches":["main"]}' \
     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/source-filter
 {"submodules":["https://git.example.com/platform/*"],"largeFiles":[],"failOnDenied":true,"protectedBranches":["main"]}

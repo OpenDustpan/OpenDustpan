@@ -265,6 +265,8 @@ func TestNewAuthPortsAcceptsAJobToken(t *testing.T) {
 
 	w := newJobTokenWorld(t)
 
+	w.cfg.installation = "local"
+
 	ports, err := newAuthPorts(w.cfg, nil)
 	if err != nil {
 		t.Fatalf("auth ports: %v", err)
@@ -594,6 +596,8 @@ func TestJobTokenRuleRefusalWritesOneAuditEntry(t *testing.T) {
 
 	w := newJobTokenWorld(t)
 
+	w.cfg.installation = "local"
+
 	ports, err := newAuthPorts(w.cfg, nil)
 	if err != nil {
 		t.Fatalf("auth ports: %v", err)
@@ -675,6 +679,8 @@ func TestJobTokenRuleFailedReadWritesAnAuthorizationFailure(t *testing.T) {
 	w := newJobTokenWorld(t)
 	w.cfg.jobStore = &failingJobStore{Store: nil, err: errJobsDown}
 
+	w.cfg.installation = "local"
+
 	ports, err := newAuthPorts(w.cfg, nil)
 	if err != nil {
 		t.Fatalf("auth ports: %v", err)
@@ -719,6 +725,8 @@ func TestNewAuthPortsRefusesJobTokensWithoutAJobStore(t *testing.T) {
 	w := newJobTokenWorld(t)
 	w.cfg.jobStore = nil
 
+	w.cfg.installation = "local"
+
 	if _, err := newAuthPorts(w.cfg, nil); !errors.Is(err, jobunits.ErrMissingStore) {
 		t.Fatalf("auth ports without a job store = %v, want jobunits.ErrMissingStore", err)
 	}
@@ -733,6 +741,8 @@ func TestNewAuthPortsRefusesJobTokensWithoutUnitIDs(t *testing.T) {
 
 	w := newJobTokenWorld(t)
 	w.cfg.namespaceStore = &plainNamespaceStore{Store: nil}
+
+	w.cfg.installation = "local"
 
 	if _, err := newAuthPorts(w.cfg, nil); !errors.Is(err, errJobTokensNeedUnitIDs) {
 		t.Fatalf("auth ports without unit IDs = %v, want errJobTokensNeedUnitIDs", err)

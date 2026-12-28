@@ -23,6 +23,9 @@ func newReporter() *reporter {
 		PreBackupFound:  nil,
 		NotHeld:         nil,
 		UnprovenKey:     nil,
+		LeftOutJobs:     nil,
+		Jobs:            nil,
+		Runners:         nil,
 		ErrorCode:       "",
 	}}
 }
@@ -280,6 +283,7 @@ WHERE NOT (kind = 'agent' AND id NOT IN (SELECT principal_id FROM agent_record))
 		{table: "group_members", where: "principal_id " + gone},
 		{table: "sessions", where: "principal_id " + gone},
 		{table: "access_tokens", where: "principal_id " + gone},
+		{table: backup.TablePreviewExemptions, where: "principal_id " + gone + " OR creator_id " + gone},
 		{table: "person_preferences", where: "principal_id " + gone},
 		{table: "forge_account_links", where: "principal_id " + gone},
 		{table: "forge_link_requests", where: "principal_id " + gone},

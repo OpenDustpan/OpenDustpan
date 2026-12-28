@@ -150,7 +150,7 @@ func TestBackupCheckReportsADamagedJobRow(t *testing.T) {
 
 	want := "damaged job job-dmg1 of unit ws-1: " + reasonNotJSON
 
-	checkErr := backups.Check(t.Context(), id)
+	_, checkErr := backups.Check(t.Context(), id)
 
 	damaged, ok := errors.AsType[*backup.DamagedJobError](checkErr)
 	if checkErr == nil || !ok || damaged == nil {
@@ -186,7 +186,7 @@ func TestBackupCheckReportsEachKindOfDamagedJobRow(t *testing.T) {
 	}
 	id, backups, restores := runDamagedBackup(t, rows)
 
-	checkErr := backups.Check(t.Context(), id)
+	_, checkErr := backups.Check(t.Context(), id)
 	if checkErr == nil || !errors.Is(checkErr, backup.ErrCorrupt) ||
 		!strings.Contains(checkErr.Error(), backup.DamagedJobPrefix+"job-dmg") {
 		t.Fatalf("check = %v, want ErrCorrupt that names a damaged job", checkErr)

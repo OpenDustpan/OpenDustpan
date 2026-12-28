@@ -136,7 +136,7 @@ func TestApproveDestroyHandlerNeedsFreshStep(t *testing.T) {
 func checkDestroyFreshRefusal(t *testing.T, rec *httptest.ResponseRecorder, entries *recordingAudit) {
 	t.Helper()
 
-	for _, text := range []string{"/api/server/sign-in/", "factor enrollment", "email code", "Git host", "administrator"} {
+	for _, text := range []string{"Sign in again with a passkey", "factor enrollment", "email code", "Git host", "administrator"} {
 		if !strings.Contains(rec.Body.String(), text) {
 			t.Errorf("refusal does not name %q", text)
 		}
@@ -811,6 +811,14 @@ func TestApproveAuditsTheCancelDenialOfTheService(t *testing.T) {
 				Err: fmt.Errorf("%w: %w: %w", identity.ErrDenied, job.ErrAuthorizerFailed, errDriver),
 			},
 			refusal.ReasonFailed,
+		},
+		{
+			"an authorizer with a lost store",
+			&job.DeniedError{
+				Action: identity.ActionJobCancel, Object: unit,
+				Err: fmt.Errorf("%w: %w: %w", identity.ErrDenied, job.ErrAuthorizerFailed, namespace.ErrUnavailable),
+			},
+			refusal.ReasonStoreLost,
 		},
 	}
 

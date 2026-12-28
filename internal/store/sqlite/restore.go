@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 var (
@@ -122,7 +123,10 @@ func (s *Store) ApplyStaging(ctx context.Context) error {
 		return backup.ErrCorrupt
 	}
 
-	plan := swapPlan{restore: "", staged: s.stagingPath, keepAccess: false, keepSettings: nil, before: nil, after: nil}
+	plan := swapPlan{
+		restore: "", staged: s.stagingPath, keepAccess: false, keepSettings: nil,
+		prepare: nil, before: nil, after: nil,
+	}
 	if _, err := s.swapStaged(ctx, plan); err != nil {
 		return err
 	}
@@ -142,14 +146,17 @@ type swapPlan struct {
 	// keepSettings lists the keys of the installation settings whose live rows
 	// replace the staged rows, with or without keepAccess.
 	keepSettings []string
-	// before runs under the store write lock, before the first change to
-	// the staged file: the check of the step fence on the live database.
+	// prepare runs before the store write lock, on the work copy at work: the
+	// first pass of the copy of the durable control tables.
+	prepare func(ctx context.Context, work string) error
+	// before runs under the store write lock, before the first change that
+	// needs the lock: the check of the step fence on the live database.
 	before func(ctx context.Context) error
 	// after runs in the fence transaction of the staged file, after the copy
 	// of the control tables: the record of the step in the staged file, so
 	// the rename makes it live with the restored data.
-	// kept holds the count of the dropped temp_admins rows and the count of
-	// the update leases that the fence expired.
+	// kept holds the count of the update leases that the fence expired and the
+	// count of the jobs that the swap ended.
 	after func(ctx context.Context, tx *sql.Tx, kept backup.KeepAccessResult) error
 }
 
@@ -179,6 +186,28 @@ func (s *Store) checkSwapLocked(ctx context.Context, staged string) error {
 // that keeps the access tables, and the count of the update leases that the
 // fence expired.
 func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAccessResult, error) {
+	// Each attempt changes its own copy of the staged file. The fence commits
+	// to the file that it changes, so a retry after a failed rename must start
+	// from the staged file as the backup made it. A second run of the fence on
+	// the same file would write its audit entries again, and a retry can decide
+	// another way than the failed attempt.
+	//
+	// The copy comes before the write lock: its time grows with the size of
+	// the database, and the lock would hold each write for that time.
+	work, err := s.workCopy(ctx, plan.staged)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
+	}
+
+	// After a successful rename the name is free and the call removes nothing.
+	defer removeSnapshot(work)
+
+	if plan.prepare != nil {
+		if prepareErr := plan.prepare(ctx, work); prepareErr != nil {
+			return backup.KeepAccessResult{}, prepareErr
+		}
+	}
+
 	// The audit chain record is bookkeeping of this installation: the
 	// staged file takes the value of the live database. The control tables
 	// stay across the swap with the live rows, so the running restore row
@@ -193,8 +222,8 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 	keep.keepAccess = plan.keepAccess
 
 	// Hold the write lock from the fence through the swap, so a durable
-	// claim, a control write or a revoke cannot land between the copy and
-	// the rename. Lock order is stagingMu before mu.
+	// claim, a control write or a revoke cannot land between the copy of the
+	// control tables and the rename. Lock order is stagingMu before mu.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -204,37 +233,16 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		}
 	}
 
-	if checkErr := s.checkSwapLocked(ctx, plan.staged); checkErr != nil {
+	// The checks read the file that the rename makes live.
+	if checkErr := s.checkSwapLocked(ctx, work); checkErr != nil {
 		return backup.KeepAccessResult{}, checkErr
 	}
 
-	// A swap that keeps live rows works on a copy of the staged file, made
-	// for this attempt alone. The keeps commit to the file that they change, so
-	// a retry that decides another way must start from the staged file as the
-	// backup made it, not from the keeps of the failed attempt.
-	work, err := s.keepOnWorkCopy(ctx, plan)
-	if work != plan.staged {
-		// After a successful rename the name is free and the call removes nothing.
-		defer removeSnapshot(work)
+	if keepErr := s.keepOnWorkCopy(ctx, work, plan); keepErr != nil {
+		return backup.KeepAccessResult{}, keepErr
 	}
 
-	if err != nil {
-		return backup.KeepAccessResult{}, err
-	}
-
-	var after func(context.Context, *sql.Tx, int64) error
-
-	if plan.after != nil {
-		after = func(ctx context.Context, tx *sql.Tx, expired int64) error {
-			return plan.after(
-				ctx,
-				tx,
-				backup.KeepAccessResult{ExpiredUpdateLeases: expired},
-			)
-		}
-	}
-
-	expired, err := s.fenceStagedFile(ctx, work, s.path, keep, after)
+	kept, err := s.fenceStagedFile(ctx, work, s.path, keep, s.lastInFence(plan))
 	if err != nil {
 		return backup.KeepAccessResult{}, err
 	}
@@ -245,12 +253,28 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 
 	s.dropSwappedGuard(ctx, work)
 
-	if work != plan.staged {
-		// The copy is live now. The staged file has no more use.
-		removeSnapshot(plan.staged)
-	}
+	// The copy is live now. The staged file has no more use.
+	removeSnapshot(plan.staged)
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired}, nil
+	return kept, nil
+}
+
+// lastInFence returns the last function of the fence transaction of plan: the
+// record of plan.after, then the hook of the test.
+func (s *Store) lastInFence(plan swapPlan) func(ctx context.Context, tx *sql.Tx, kept backup.KeepAccessResult) error {
+	return func(ctx context.Context, tx *sql.Tx, kept backup.KeepAccessResult) error {
+		if plan.after != nil {
+			if err := plan.after(ctx, tx, kept); err != nil {
+				return err
+			}
+		}
+
+		if s.swapBeforeCommitHook != nil {
+			return s.swapBeforeCommitHook(ctx)
+		}
+
+		return nil
+	}
 }
 
 // dropSwappedGuard removes the guard file of the staged file work after the
@@ -264,38 +288,25 @@ func (s *Store) dropSwappedGuard(ctx context.Context, work string) {
 	}
 }
 
-// keepOnWorkCopy makes the file that one swap attempt changes, keeps the live
-// rows of plan in it, and runs the hook of the test. It returns the path of
-// the file, which the caller removes when it is not plan.staged.
-func (s *Store) keepOnWorkCopy(ctx context.Context, plan swapPlan) (string, error) {
-	work, err := s.workCopy(ctx, plan)
-	if err != nil {
-		return plan.staged, err
-	}
-
+// keepOnWorkCopy keeps the live rows of plan in the work copy at work, and
+// runs the hook of the test.
+func (s *Store) keepOnWorkCopy(ctx context.Context, work string, plan swapPlan) error {
 	if err := s.keepLive(ctx, work, plan); err != nil {
-		return work, err
+		return err
 	}
 
 	if s.swapAfterKeepHook != nil {
-		if hookErr := s.swapAfterKeepHook(ctx); hookErr != nil {
-			return work, hookErr
-		}
+		return s.swapAfterKeepHook(ctx)
 	}
 
-	return work, nil
+	return nil
 }
 
-// workCopy returns the path of the file that one swap attempt changes. A plan
-// that keeps no live row changes no data of the staged file before the fence,
-// so it uses the staged file itself. A plan that keeps rows gets a new copy of
-// the staged file, made with VACUUM INTO, that the caller removes.
-func (s *Store) workCopy(ctx context.Context, plan swapPlan) (string, error) {
-	if !plan.keepAccess && len(plan.keepSettings) == 0 {
-		return plan.staged, nil
-	}
-
-	conn, err := openStagedAccess(ctx, plan.staged)
+// workCopy makes a new copy of the staged file at staged with VACUUM INTO and
+// returns its path: the file that one swap attempt changes. The caller removes
+// it. The staged file does not change.
+func (s *Store) workCopy(ctx context.Context, staged string) (string, error) {
+	conn, err := openStagedAccess(ctx, staged)
 	if err != nil {
 		return "", err
 	}
@@ -306,7 +317,7 @@ func (s *Store) workCopy(ctx context.Context, plan swapPlan) (string, error) {
 		}
 	}()
 
-	work, err := workCopyPath(plan.staged)
+	work, err := workCopyPath(staged)
 	if err != nil {
 		return "", err
 	}
@@ -322,8 +333,13 @@ func (s *Store) workCopy(ctx context.Context, plan swapPlan) (string, error) {
 	// modeof gives the copy the mode of the staged file while SQLite writes
 	// it. checkWorkCopy sets the mode again after the copy, and it does not
 	// rely on this parameter.
-	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, vacuumTarget(work, plan.staged)); execErr != nil {
+	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, vacuumTarget(work, staged)); execErr != nil {
 		removeSnapshot(work)
+
+		// The error of the swap goes to the caller without the text of the
+		// driver, so the log names the cause, for example a full disk.
+		s.logger.LogAttrs(ctx, slog.LevelError, "copy the staged file of a restore",
+			slog.String("error", execErr.Error()))
 
 		return "", fmt.Errorf("copy staged file for the swap: %w", backup.ErrExportRead)
 	}
@@ -450,39 +466,41 @@ func (s *Store) keepLive(ctx context.Context, path string, plan swapPlan) error 
 // of the live database into it, in one transaction. The caller holds the
 // store write lock, so the copy has the last committed control rows. It
 // opens the file in rollback-journal mode, so no write-ahead-log sidecar
-// survives the fence to leak beside the renamed database. It returns the
-// count of the update leases that the fence expired.
+// survives the fence to leak beside the renamed database. It returns what the
+// fence changed.
 func (s *Store) fenceStagedFile(
-	ctx context.Context, path, live string, keep bookkeeping, after func(context.Context, *sql.Tx, int64) error,
-) (int64, error) {
+	ctx context.Context, path, live string, keep bookkeeping,
+	after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
+) (backup.KeepAccessResult, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, fmt.Errorf("fence staged namespaces: %w", err)
+		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
-	conn, err := openFencedStaged(path)
+	conn, err := openFencedStaged(path, s.widePolicy())
 	if err != nil {
-		return 0, err
+		return backup.KeepAccessResult{}, err
 	}
 
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			_ = closeErr
-		}
-	}()
-
+	// The connection has the live database attached, so its close goes through
+	// the closer of the store.
 	if attachErr := attachLiveDatabase(ctx, conn, live); attachErr != nil {
-		return 0, attachErr
+		return backup.KeepAccessResult{}, errors.Join(attachErr, s.closer.close(conn))
 	}
 
-	return applyStagedFence(ctx, conn, s.logger, keep, after)
+	kept, err := applyStagedFence(ctx, conn, s.logger, keep, after)
+	if closeErr := s.closer.close(conn); err != nil || closeErr != nil {
+		return backup.KeepAccessResult{}, errors.Join(err, closeErr)
+	}
+
+	return kept, nil
 }
 
 // openFencedStaged opens the staged file at path in rollback-journal mode
 // with one pooled connection, so ATTACH holds for the fence. The file must
 // exist. Each transaction of the connection begins IMMEDIATE: it takes the
 // write lock of each attached database at its start.
-func openFencedStaged(path string) (*sql.DB, error) {
-	return openStaged(path, "immediate")
+func openFencedStaged(path string, live widePolicy) (*sql.DB, error) {
+	return openStaged(path, "immediate", live)
 }
 
 // openStagedFirstPass opens the staged file at path as openFencedStaged
@@ -491,16 +509,36 @@ func openFencedStaged(path string) (*sql.DB, error) {
 // copy of the durable operations and steps writes only the staged file and
 // reads the attached live database, so the live database stays open for
 // the writes of the store, the renewal of the claim of the restore too.
-func openStagedFirstPass(path string) (*sql.DB, error) {
-	return openStaged(path, "deferred")
+func openStagedFirstPass(path string, live widePolicy) (*sql.DB, error) {
+	return openStaged(path, "deferred", live)
 }
 
 // openStaged opens the staged file at path with one pooled connection whose
-// transactions begin in the mode txlock.
-func openStaged(path, txlock string) (*sql.DB, error) {
+// transactions begin in the mode txlock. The driver translates its errors, as
+// for the connection of the store.
+//
+// SQLite opens each file of the connection through the private VFS, so the
+// rollback journal of the staged file is private to the owner. The attached
+// live database uses the same VFS. Its policy is live, because the operator can
+// allow a wide mode for the live database. The staged file has no such option,
+// so a wide staged file is refused here in each case.
+//
+// Both databases must not use a rollback journal at the same time: SQLite then
+// makes a super-journal for a commit, and the private VFS refuses that file. The
+// live database is always in WAL mode, because each connection of the store sets
+// this mode.
+func openStaged(path, txlock string, live widePolicy) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("fence staged namespaces: %w", err)
+	}
+
+	// Defense in depth: the other steps of the restore check the staged file
+	// too, and the VFS checks it when the policy of the live database is
+	// strict. This check stays so that no write goes to a wide staged file when
+	// the operator allows a wide live database. It does not rely on them.
+	if fileErr := checkPrivateFiles(databaseFiles(abs)...); fileErr != nil {
+		return nil, fmt.Errorf("fence staged namespaces: %w", fileErr)
 	}
 
 	query := url.Values{}
@@ -512,9 +550,14 @@ func openStaged(path, txlock string) (*sql.DB, error) {
 	query.Add("_pragma", "journal_mode(delete)")
 	query.Add("_pragma", "foreign_keys(on)")
 
-	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
+	dsn, err := withPrivateVFS(
+		(&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String(), live,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("fence staged namespaces: %w", err)
+	}
 
-	conn, err := sql.Open("sqlite3", dsn)
+	conn, err := openGuarded(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("fence staged namespaces: %w", err)
 	}
@@ -545,74 +588,99 @@ func attachLiveDatabase(ctx context.Context, conn *sql.DB, live string) error {
 }
 
 // applyStagedFence fences the staged namespaces, writes the bookkeeping row,
-// resets the runtime rows, copies the control tables and applies the journaled
-// revocations again, in one transaction. It returns the count of the update
-// leases that it expired.
+// resets the runtime rows, copies the control tables, takes away the access that
+// ended before the swap and ends the open jobs of the backup, in one
+// transaction. It returns what it changed.
 func applyStagedFence(
 	ctx context.Context, conn *sql.DB, logger *slog.Logger, keep bookkeeping,
-	after func(context.Context, *sql.Tx, int64) error,
-) (int64, error) {
+	after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
+) (backup.KeepAccessResult, error) {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("fence staged namespaces: %w", err)
+		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
 	const fence = `UPDATE main.namespaces SET failover_version = failover_version + 1`
 
 	if _, execErr := statementOf(fence).exec(ctx, tx); execErr != nil {
-		return 0, errors.Join(fmt.Errorf("fence staged namespaces: %w", execErr), tx.Rollback())
+		return backup.KeepAccessResult{}, errors.Join(fmt.Errorf("fence staged namespaces: %w", execErr), tx.Rollback())
 	}
 
 	expired, err := releaseStagedLeases(ctx, tx)
 	if err != nil {
-		return 0, errors.Join(err, tx.Rollback())
+		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
+	changes, err := settleStagedRows(ctx, tx, logger, keep)
+	if err != nil {
+		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
+	ended, err := endRestoredJobs(ctx, tx, keep.restore)
+	if err != nil {
+		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
-	}
+	kept := backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: ended, Runners: changes}
 
-	if err := settleStagedAccess(ctx, tx, keep.restore); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
-	}
-
-	if err := deriveRestoredRows(ctx, tx, logger); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
-	}
-
-	if after != nil {
-		if err := after(ctx, tx, expired); err != nil {
-			return 0, errors.Join(err, tx.Rollback())
-		}
+	if err := after(ctx, tx, kept); err != nil {
+		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("fence staged namespaces: %w", err)
+		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
-	return expired, nil
+	return kept, nil
+}
+
+// settleStagedRows writes the bookkeeping row, resets the runtime rows, copies
+// the control tables, settles the access and derives the rows that a backup
+// leaves out, in tx and in this order. It returns what it did with the runners
+// and the join tokens.
+func settleStagedRows(
+	ctx context.Context, tx *sql.Tx, logger *slog.Logger, keep bookkeeping,
+) (backup.RunnerChanges, error) {
+	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	changes, err := settleStagedAccess(ctx, tx, keep.restore)
+	if err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	return changes, deriveRestoredRows(ctx, tx, logger, keep.restore)
 }
 
 // settleStagedAccess takes away the access that the staged access tables must
-// not give after the swap, in tx.
-func settleStagedAccess(ctx context.Context, tx *sql.Tx, restore backup.RestoreID) error {
+// not give after the swap, in tx. It returns what it did with the runners and
+// the join tokens.
+func settleStagedAccess(
+	ctx context.Context, tx *sql.Tx, restore backup.RestoreID,
+) (backup.RunnerChanges, error) {
 	// The staged access tables come from the backup. Apply again the
 	// revocations that ran in this stay in maintenance mode, so the swap does not
 	// bring back a session or a token that an operator ended. The swap must
 	// not lower the working break-glass count below the floor.
 	if err := replayStagedRevocations(ctx, tx, restore); err != nil {
-		return err
+		return backup.RunnerChanges{}, err
 	}
 
-	return endStagedSessions(ctx, tx, restore)
+	changes, err := carryRunnerChanges(ctx, tx, restore)
+	if err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	return changes, endStagedSessions(ctx, tx, restore)
 }
 
 // endStagedSessions ends every console session of the staged file, in tx, and
@@ -677,28 +745,53 @@ func execCount(ctx context.Context, tx *sql.Tx, text string, args ...any) (int64
 	return count, nil
 }
 
-// releaseStagedLeases releases the locks of the workspaces and expires the
-// leases of the running updates that the staged file holds from before the
-// restore, in tx. It returns the count of the expired update leases.
+// releaseStagedLeases releases the locks of the workspaces, ends the upload
+// capabilities of the configuration versions and expires the leases of the
+// running updates that the staged file holds from before the restore, in tx. It
+// returns the count of the expired update leases.
 func releaseStagedLeases(ctx context.Context, tx *sql.Tx) (int64, error) {
 	if err := releaseStagedWorkspaceLocks(ctx, tx); err != nil {
+		return 0, err
+	}
+
+	if err := endStagedConfigUploads(ctx, tx); err != nil {
 		return 0, err
 	}
 
 	return expireStagedUpdateLeases(ctx, tx)
 }
 
+// endStagedConfigUploads ends the upload capability of every configuration
+// version of the staged file, in tx. A version that waits in the backup can
+// have taken a content after the backup. With its old end, the capability would
+// take a second content.
+func endStagedConfigUploads(ctx context.Context, tx *sql.Tx) error {
+	const end = `UPDATE main.configuration_versions SET upload_expires_at_ms = 0 WHERE upload_expires_at_ms <> 0`
+
+	if _, err := statementOf(end).exec(ctx, tx); err != nil {
+		return fmt.Errorf("end staged configuration uploads: %w", err)
+	}
+
+	return nil
+}
+
 // releaseStagedWorkspaceLocks releases every workspace lock of the staged
 // file, in tx, and clears the lock on the inventory entry of each workspace.
 // The client picks the lock ID, so the ID alone cannot tell a lock from before
 // the restore from a lock after it. A client that holds a lock from before
-// the restore must take a new lock and read the restored state first.
+// the restore must take a new lock and read the restored state first. A lock
+// that an earlier restore set stays: no client holds it, and only a person who
+// examined the workspace ends it.
 func releaseStagedWorkspaceLocks(ctx context.Context, tx *sql.Tx) error {
+	if err := keepRestoreLocks(ctx, tx); err != nil {
+		return err
+	}
+
 	const release = `UPDATE main.workspaces
 SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0
-WHERE lock_id <> '' OR lock_holder <> ''`
+WHERE (lock_id <> '' OR lock_holder <> '') AND lock_holder <> ?`
 
-	if _, err := statementOf(release).exec(ctx, tx); err != nil {
+	if _, err := statementOf(release).exec(ctx, tx, workspace.RestoreLockHolder); err != nil {
 		return fmt.Errorf("release staged workspace locks: %w", err)
 	}
 
@@ -776,14 +869,21 @@ func deriveUnitState(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error
 }
 
 // deriveRestoredRows writes the rows that a restore derives from the
-// restored rows of the staged file, in tx: the state version of each unit and
-// the claim touches of the restore.
-func deriveRestoredRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error {
+// restored rows of the staged file, in tx: the state version of each unit, the
+// claim touches of the restore, and the end of each self-service revision in
+// flight.
+func deriveRestoredRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger, restore backup.RestoreID) error {
 	if err := deriveUnitState(ctx, tx, logger); err != nil {
 		return err
 	}
 
-	return deriveClaimTouches(ctx, tx)
+	if err := deriveClaimTouches(ctx, tx); err != nil {
+		return err
+	}
+
+	// The copy of the control tables is done, so an operation that this step
+	// starts stays.
+	return endRestoredSelfService(ctx, db.New(tx), restore)
 }
 
 // deriveClaimTouches records, in tx, one touch of every address for each
@@ -883,7 +983,7 @@ func (s *Store) liveBookkeeping(ctx context.Context) (bookkeeping, error) {
 // durableOperationColumns lists the columns of durable_operations.
 const durableOperationColumns = `id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, ` +
 	`last_error, claim_owner, claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, ` +
-	`updated_at_ms, required_labels`
+	`updated_at_ms, required_labels, avoid_owners, avoid_until_ms`
 
 // durableStepColumns lists every column of durable_steps, for the copy of the
 // control tables.
@@ -968,6 +1068,9 @@ var keepControlStatements = []string{
 	`DELETE FROM main.runner_nonces`,
 	`DELETE FROM main.maintenance_revocations`,
 	`DELETE FROM main.instance_versions`,
+	`DELETE FROM main.audit_signing_keys`,
+	`DELETE FROM main.bootstrap_tokens`,
+	`DELETE FROM main.bootstrap_token_hashing`,
 	`DELETE FROM main.store_checks`,
 	`DELETE FROM main.blob_delete_leases`,
 	`DELETE FROM main.name_locks`,
@@ -1022,6 +1125,12 @@ var keepControlStatements = []string{
 		`SELECT ` + revocationColumns + ` FROM live.maintenance_revocations`,
 	`INSERT INTO main.instance_versions (id, binary_version, started_at_ms) ` +
 		`SELECT id, binary_version, started_at_ms FROM live.instance_versions`,
+	`INSERT INTO main.audit_signing_keys (key_id, public_key, recorded_at_ms, recorded_by) ` +
+		`SELECT key_id, public_key, recorded_at_ms, recorded_by FROM live.audit_signing_keys`,
+	`INSERT INTO main.bootstrap_tokens (id, position, verifier, recorded_at_ms, recorded_by) ` +
+		`SELECT id, position, verifier, recorded_at_ms, recorded_by FROM live.bootstrap_tokens`,
+	`INSERT INTO main.bootstrap_token_hashing (id, salt, memory_kib, iterations, parallelism) ` +
+		`SELECT id, salt, memory_kib, iterations, parallelism FROM live.bootstrap_token_hashing`,
 	`INSERT INTO main.store_checks (id, target, state, requested_by, started_at_ms, ended_at_ms, error, report) ` +
 		`SELECT id, target, state, requested_by, started_at_ms, ended_at_ms, error, report FROM live.store_checks`,
 	`INSERT INTO main.blob_delete_leases (holder, expires_at_ms) ` +

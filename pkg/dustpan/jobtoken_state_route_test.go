@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
@@ -104,7 +105,7 @@ func (*jobTokenStatePermissive) ScopeExact() bool { return true }
 func setupJobTokenState(t *testing.T) jobTokenStateEnv {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -200,8 +201,14 @@ func seedJobTokenState(
 ) jobTokenStateTokens {
 	t.Helper()
 
-	st := f.store
-	_ = st
+	return jobStore.seedWithUnits(t, f, tokenStore, now, f.store)
+}
+
+func (s *jobTokenStateJobStore) seedWithUnits(
+	t *testing.T, f fixture,
+	tokenStore *jobTokenStateTokenStore, now time.Time, unitsPort access.Units,
+) jobTokenStateTokens {
+	t.Helper()
 
 	// The seed opts out of the default placement and sets the collection and
 	// the rule itself, through the routes.
@@ -244,8 +251,6 @@ func seedJobTokenState(
 		t.Fatalf("unit object: %v", err)
 	}
 
-	var unitsPort access.Units = st
-
 	id, found, err := unitsPort.UnitID(t.Context(), unitNoID)
 	if err != nil || !found {
 		t.Fatalf("read unit ID: found=%v err=%v", found, err)
@@ -267,7 +272,7 @@ func seedJobTokenState(
 	jobValue.ID = "job-1"
 	jobValue.Spec.Unit = unit
 	jobValue.State = job.StateRunning
-	jobStore.j = jobValue
+	s.j = jobValue
 
 	nowPlus := now.Add(time.Hour)
 
@@ -289,6 +294,7 @@ func seedJobTokenState(
 			LeaseEndsAt:         now.Add(time.Minute),
 			JobID:               "job-1",
 			JobState:            job.StateRunning,
+			JobStateChangedAt:   now,
 			JobOperation:        "op-1",
 			JobUnitID:           unit.UnitID(),
 			JobStarterID:        "prn-alice",

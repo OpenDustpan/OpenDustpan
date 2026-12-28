@@ -123,6 +123,8 @@ type Request struct {
 	Tokens TokenSource
 	// Login is the result of the login block that this block names, or nil.
 	Login *Result
+	// Origin says for whom the open runs. It is a copy for this call.
+	Origin Origin
 }
 
 // Result is the outputs of one block.
@@ -131,7 +133,8 @@ type Result struct {
 	// login result always sets it.
 	Expires time.Time
 	// Value holds the outputs. Each output that the spec marks as secret
-	// has the secret mark.
+	// has the secret mark. For an adapter with DynamicOutputs, the declared
+	// outputs of the block replace those of the spec.
 	Value Value
 	// Identity names the identity that the adapter used, for the audit
 	// entry. It is never a credential.

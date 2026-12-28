@@ -23,11 +23,17 @@ func restoreStagingCases() []restoreCase {
 		{name: "a cancel before the swap and the swap have one winner", test: testRestoreAreaSwapCanceled},
 		{name: "cleanup drops the areas of its restore and of ended restores", test: testRestoreAreaCleanup},
 		{name: "a swap keeps the live row of a kept setting key", test: testRestoreSwapKeepsSettingRow},
+		{name: "a swap never changes full sync", test: testRestoreSwapKeepsFullSync},
 		{name: "a widened swap needs the live setting to be true", test: testRestoreWidenedSwapNeedsSetting},
 		{
 			name: "a restore drops the issuer keys of each namespace of another installation",
 			test: testRestoreAreaDropsIssuerKeys,
 		},
+		{
+			name: "a restore that keeps access compares each namespace by its ID",
+			test: testRestoreKeepAccessComparesIDs,
+		},
+		{name: "a restore keeps the name of a service in the audit log", test: testRestoreKeepsAuditName},
 	}
 }
 
@@ -379,6 +385,7 @@ func (r *stagedRestore) finishAndCleanNext(t *testing.T, foreign backup.StagingA
 	end := backup.RestoreEnd{
 		ID: r.id, State: backup.RestoreFailed, Error: "stopped", EndedAt: now(), DevReport: nil,
 		LeaveMaintenance: false,
+		LiveUnchanged:    false,
 	}
 
 	if _, err := r.ops.FinishRestore(ctx, r.held.Claim.Step(backup.RestoreStepFinish), end); err != nil {
