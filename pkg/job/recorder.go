@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
@@ -290,6 +291,7 @@ func stepRecordOf(j *Job, c PhaseClaim, name string) (*StepRecord, bool) {
 func (r *DurableRecorder) AppendLog(ctx context.Context, c PhaseClaim, step string, seq int, chunk io.Reader) error {
 	return r.storeLogChunk(ctx, c, &chunkAppend{
 		step: step, seq: seq, chunk: chunk, caps: nil, counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0},
+		newest: time.Time{},
 	})
 }
 
@@ -298,7 +300,7 @@ func (r *DurableRecorder) AppendLog(ctx context.Context, c PhaseClaim, step stri
 func (r *DurableRecorder) AppendLogCapped(ctx context.Context, c PhaseClaim, chunk CappedChunk) error {
 	return r.storeLogChunk(ctx, c, &chunkAppend{
 		step: chunk.Step, seq: chunk.Seq, chunk: chunk.Body, caps: &chunk.Caps,
-		counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0},
+		counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, newest: time.Time{},
 	})
 }
 
@@ -345,37 +347,23 @@ func (r *DurableRecorder) PutPlan(ctx context.Context, c PhaseClaim, parts []Pla
 		return PlanRef{}, checkErr
 	}
 
-	planID := ident.NewID(PlanIDPrefix)
-	art := ArtifactRecord{Job: j.ID, Unit: j.Spec.Unit, Step: "", Plan: nil, Log: nil, ChunkKeys: nil}
-
-	ref, err := itemRef(&art, secret.ItemKindPlan, planID)
+	ns, err := r.namespaceOf(ctx, c.Fence.Namespace)
 	if err != nil {
 		return PlanRef{}, err
 	}
-
-	now := r.now().UTC()
 
 	// The reserve commits the plan row and the record of its item key in one
 	// transaction. The parts seal after it, because the sealer reads the
 	// committed record of the key.
-	reserved, err := r.store.ReservePlan(ctx, c, &NewPlan{
-		Plan: PlanRef{
-			ID: planID, ItemKey: "", StateVersion: "", Parts: nil, CreatedAt: now,
-			ExpiresAt: history.ExpiresAt(now, r.retention.Plan), RedactedAt: time.Time{},
-		},
-		Ref:    ref,
-		NewKey: r.sealer.NewItemKey,
-	})
-	if err != nil {
-		return PlanRef{}, fmt.Errorf("reserve plan %s: %w", planID, err)
-	}
-
-	nsID, err := namespaceIDOf(ctx, r.namespaces, c.Fence.Namespace)
+	reserved, err := r.reserveNew(ctx, c, &j, ident.NewID(PlanIDPrefix), ns)
 	if err != nil {
 		return PlanRef{}, err
 	}
 
-	at := &planAt{ns: nsID, job: j.ID, plan: planID, item: ref}
+	at, err := (&planReservation{job: j, plan: reserved, ns: ns}).place()
+	if err != nil {
+		return PlanRef{}, err
+	}
 
 	stored, err := r.storeParts(ctx, at, parts)
 	if err != nil {
@@ -406,8 +394,8 @@ func (r *DurableRecorder) PutPlan(ctx context.Context, c PhaseClaim, parts []Pla
 // commit that the server made.
 func provesRollback(err error) bool {
 	for _, target := range []error{
-		ErrPlanStale, ErrConflict, ErrClaimLost, namespace.ErrFenced, ErrNotFound, ErrInvalid,
-		blob.ErrAttemptExpired,
+		ErrPlanStale, ErrConflict, ErrClaimLost, namespace.ErrFenced, namespace.ErrInMaintenance, ErrNotFound,
+		ErrInvalid, blob.ErrAttemptExpired,
 	} {
 		if errors.Is(err, target) {
 			return true
@@ -415,6 +403,14 @@ func provesRollback(err error) bool {
 	}
 
 	return false
+}
+
+// keyUnused reports whether err from the store proves that no record names the
+// item key that the write prepared: err proves a rollback, or it is another
+// refusal that the store returns before it commits.
+func keyUnused(err error) bool {
+	return provesRollback(err) || errors.Is(err, secret.ErrShredded) || errors.Is(err, ErrTransition) ||
+		errors.Is(err, history.ErrInProgress) || errors.Is(err, history.ErrRedacted)
 }
 
 // checkPlanUploads returns ErrInvalid for no part, a kind that is not a plan
@@ -494,6 +490,7 @@ type chunkWrite struct {
 	seq     int
 	data    []byte
 	counts  proxyrecord.RecordCounts
+	newest  time.Time
 }
 
 // chunkAppend is one chunk that AppendLog or AppendLogCapped stores, with the
@@ -503,8 +500,10 @@ type chunkAppend struct {
 	seq   int
 	chunk io.Reader
 	caps  *LogCaps
-	// counts are the requests of a chunk of a proxy log.
+	// counts are the requests of a chunk of a proxy log, and newest is the latest
+	// start of one.
 	counts proxyrecord.RecordCounts
+	newest time.Time
 }
 
 // requireApplyClaim denies an apply write of the recorder without an accepted
@@ -571,11 +570,17 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 		return err
 	}
 
-	if gateErr := r.requireApplyClaim(ctx, c, kind); gateErr != nil {
-		return gateErr
+	key := writeKey(j, &c, step)
+
+	// The end of the phase ended the apply claim too. Late records of the job proxy
+	// apply nothing, and the store checks who writes them and when.
+	if key.LateAt.IsZero() {
+		if gateErr := r.requireApplyClaim(ctx, c, kind); gateErr != nil {
+			return gateErr
+		}
 	}
 
-	newLog, err := r.newLogVersion(j, c, step, seq)
+	newLog, err := r.newLogVersion(ctx, j, &c, key, a)
 	if err != nil {
 		return err
 	}
@@ -584,11 +589,22 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 		ctx,
 		c,
 		step,
-		ChunkReserve{Seq: seq, SHA256: sum, Size: int64(len(data)), Caps: a.caps},
+		ChunkReserve{Seq: seq, SHA256: sum, Size: int64(len(data)), Caps: a.caps, Newest: a.newest},
 		newLog,
 	)
 	if err != nil {
+		// After an error that does not prove a rollback the commit can be
+		// unknown, so the key blob of newLog stays. Nothing deletes it now.
+		if newLog != nil && keyUnused(err) {
+			r.sealer.DiscardItemKey(ctx, newLog.Key)
+		}
+
 		return err
+	}
+
+	if newLog != nil && plan.Version != newLog.Log.ID {
+		// Another call created the log of the step first.
+		r.sealer.DiscardItemKey(ctx, newLog.Key)
 	}
 
 	if plan.Duplicate {
@@ -596,7 +612,7 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 	}
 
 	return r.writeChunk(ctx, c, j, &chunkWrite{
-		step: step, version: plan.Version, seq: seq, data: data, counts: a.counts,
+		step: step, version: plan.Version, seq: seq, data: data, counts: a.counts, newest: a.newest,
 	})
 }
 
@@ -623,7 +639,7 @@ func (r *DurableRecorder) writeChunk(ctx context.Context, c PhaseClaim, j *Job, 
 
 	won, err := r.store.ConfirmLogChunk(ctx, c, ChunkConfirm{
 		Step: w.step, Version: w.version, Seq: w.seq, Stored: stored, BlobKey: ref.BlobKey,
-		AttemptStartedAt: started, Counts: w.counts,
+		AttemptStartedAt: started, Counts: w.counts, Newest: w.newest,
 	})
 	if err != nil {
 		// An error that does not prove a rollback, such as a failed COMMIT,
@@ -865,21 +881,45 @@ func (r *DurableRecorder) jobOf(ctx context.Context, c PhaseClaim) (Job, error) 
 }
 
 // newLogVersion returns the log version that chunk 0 of a step with no log
-// creates, with the function that makes its item key in the transaction of
-// the store. It returns nil when the step has a log or the chunk is not chunk
-// 0: the store then decides.
-func (r *DurableRecorder) newLogVersion(j *Job, c PhaseClaim, step string, seq int) (*NewLog, error) {
-	if seq != 0 || !openWithNoLog(j, StepKey{Phase: c.Phase, Token: c.Claim.Token, Name: step}) {
+// creates, with its prepared item key. The wrapped key goes to the blob store
+// here, before the transaction, so a slow blob store never holds the namespace.
+// It returns nil, and writes no blob, when the step has a log or the chunk is
+// not chunk 0: the store then decides.
+func (r *DurableRecorder) newLogVersion(
+	ctx context.Context, j *Job, c *PhaseClaim, k StepKey, a *chunkRead,
+) (*NewLog, error) {
+	if a.seq != 0 || !openWithNoLog(j, k) {
 		return nil, nil //nolint:nilnil // The store decides a chunk that is not a first chunk.
 	}
 
 	version := ident.NewID(LogVersionIDPrefix)
 
-	art := ArtifactRecord{Job: j.ID, Unit: j.Spec.Unit, Step: step, Plan: nil, Log: nil, ChunkKeys: nil}
+	art := ArtifactRecord{Job: j.ID, Unit: j.Spec.Unit, Step: k.Name, Plan: nil, Log: nil, ChunkKeys: nil}
 
 	ref, err := itemRef(&art, secret.ItemKindJobLog, version)
 	if err != nil {
 		return nil, err
+	}
+
+	ns, err := r.namespaceOf(ctx, c.Fence.Namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	if staleErr := staleBeforeBlob(j, c, k.LateAt, &ns); staleErr != nil {
+		return nil, staleErr
+	}
+
+	// The store makes the same check after its check of the claim, on its own
+	// clock. The check here comes before the key blob, so a late batch that the
+	// store would refuse writes no blob.
+	if lateErr := CheckLateRecords(j, k, a.newest); lateErr != nil {
+		return nil, lateErr
+	}
+
+	key, err := r.sealer.PrepareItemKey(ctx, ref, ns)
+	if err != nil {
+		return nil, fmt.Errorf("item key of log version %s: %w", version, err)
 	}
 
 	now := r.now().UTC()
@@ -891,9 +931,53 @@ func (r *DurableRecorder) newLogVersion(j *Job, c PhaseClaim, step string, seq i
 			ReplacedBy: "", Matches: 0,
 			Replaces: "",
 		},
-		Ref:    ref,
-		NewKey: r.sealer.NewItemKey,
+		Key: key,
 	}, nil
+}
+
+// staleBeforeBlob refuses a write that is stale already, before its item key blob
+// exists, so the write leaves no blob that no record names. It compares the claim c
+// with the job j and the namespace ns, which the caller read for the write anyway. A
+// lateAt that is not zero is the time of a late write to a proxy log.
+//
+// It is no guard: the write can become stale after it, and it does not see a
+// takeover or the end of a lease. The check in the transaction of the store
+// decides.
+func staleBeforeBlob(j *Job, c *PhaseClaim, lateAt time.Time, ns *namespace.Namespace) error {
+	if ns.Fence() != c.Fence {
+		return fmt.Errorf("namespace %s: %w", c.Fence.Namespace, namespace.ErrFenced)
+	}
+
+	if !lateAt.IsZero() {
+		_, err := LateProxyKey(j, c, lateAt)
+
+		return err
+	}
+
+	runs := (j.State == StateRunning || j.State == StateCanceling) && j.Current == c.Phase &&
+		c.Phase >= 0 && c.Phase < len(j.Phases) && j.Phases[c.Phase].Operation == string(c.Claim.Operation)
+	if !runs {
+		return fmt.Errorf(
+			"%w: %w: job %s is %s at phase %d",
+			ErrClaimLost,
+			durable.ErrClaimLost,
+			j.ID,
+			j.State,
+			j.Current,
+		)
+	}
+
+	return nil
+}
+
+// namespaceOf reads the namespace ns.
+func (r *DurableRecorder) namespaceOf(ctx context.Context, ns namespace.Name) (namespace.Namespace, error) {
+	n, err := r.namespaces.GetNamespace(ctx, ns)
+	if err != nil {
+		return namespace.Namespace{}, fmt.Errorf("read namespace %s: %w", ns, err)
+	}
+
+	return n, nil
 }
 
 // storeChunk seals the chunk ref and stores its blob under ref.BlobKey, and

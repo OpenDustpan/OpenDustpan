@@ -22,12 +22,14 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -524,7 +526,9 @@ func (h *Handler) writeSettingsPatch(
 // settingExtraActions maps a setting of the level to the action that a change
 // of it needs besides the manage-settings action of the scope. The restore
 // access setting widens which restores replace the access tables, so only a
-// holder of the action that guards that replace may change it. The list of a
+// holder of the action that guards that replace may change it. Full sync gives
+// the identity provider the right to fill each group, so its change needs the
+// action that guards the sign-in. The list of a
 // namespace shows and sets the network reach of the namespace, so only a
 // holder of namespace:manage-ip-allowlist may change it.
 func settingExtraActions(level setting.Level) map[string]identity.Action {
@@ -536,7 +540,32 @@ func settingExtraActions(level setting.Level) map[string]identity.Action {
 
 	return map[string]identity.Action{
 		backup.SettingRestoreAccessTables: identity.ActionServerRestoreAccess,
+		principal.SettingFullSync:         identity.ActionServerManageSignIn,
 	}
+}
+
+// checkFullSyncCaller refuses a change of full sync by a caller that is not a
+// site administrator. Full sync lets the identity provider add a member to the
+// group of the site administrators, so a caller with less could raise itself.
+//
+// Defense in depth: this check does not rely on the extra action of the
+// setting, which a custom role can hold. The refusal of a job relies neither on
+// the authorizer nor on the recorder of the API.
+func (h *Handler) checkFullSyncCaller(ctx context.Context, p identity.Principal) error {
+	if err := identity.RefuseJobChange("", &p); err != nil {
+		return err
+	}
+
+	ok, err := access.IsSiteAdministrator(ctx, h.authz, p)
+	if err != nil {
+		return err
+	}
+
+	if !ok {
+		return fmt.Errorf("%w: only a site administrator can change this setting", identity.ErrDenied)
+	}
+
+	return nil
 }
 
 // settingsTargetFor returns the target of a call of p on the settings of obj.
@@ -613,6 +642,14 @@ func (h *Handler) authorizeSettingEdits(
 		}
 
 		if err := h.authz.Authorize(ctx, p, action, target); err != nil {
+			return fmt.Errorf("change setting %s: %w", edit.Key, err)
+		}
+
+		if edit.Key != principal.SettingFullSync || !scope.IsInstallation() {
+			continue
+		}
+
+		if err := h.checkFullSyncCaller(ctx, p); err != nil {
 			return fmt.Errorf("change setting %s: %w", edit.Key, err)
 		}
 	}

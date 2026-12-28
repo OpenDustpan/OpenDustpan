@@ -50,3 +50,25 @@ func TestFinishRetired(t *testing.T) {
 		return s.SetState(t.Context(), maintenance.StateNormal)
 	})
 }
+
+// TestFinishRevokedToken proves that the transaction that stores the answer
+// of a revoke with no change checks the fence, the namespace and the revocation
+// again, and passes in maintenance mode.
+func TestFinishRevokedToken(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	r := s.Runners()
+
+	runnertest.FinishRevokedToken(t, runnertest.Harness{
+		Pools: r, Members: r, Sessions: r, Domain: retiredDomain{Domain: nil, s: s},
+		Canceler: nil, Sweeps: r, SweepStarter: nil,
+		Records: s.Idempotency(idempotencytest.TestWrapper(t, 1)),
+	}, r.finishRevokedToken, func(on bool) error {
+		if on {
+			return s.SetState(t.Context(), maintenance.StateMaintenance)
+		}
+
+		return s.SetState(t.Context(), maintenance.StateNormal)
+	})
+}

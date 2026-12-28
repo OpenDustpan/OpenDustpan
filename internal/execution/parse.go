@@ -1,0 +1,506 @@
+package execution
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
+
+	"opendustpan.org/opendustpan/pkg/job"
+)
+
+// blockKey is the one key of a file.
+const blockKey = "execution"
+
+// imagePattern is an image reference with a digest. A tag can stand before the digest.
+// A reference with a tag alone does not match: a tag can move after the check.
+var imagePattern = regexp.MustCompile(`^[a-z0-9][A-Za-z0-9._-]*(:[0-9]{1,5})?(/[a-z0-9]+([._-]+[a-z0-9]+)*)*` +
+	`(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$`)
+
+// Parse decodes the text of a settings file: one YAML map with the one key execution. It
+// returns ErrLimit for a text above MaxBytes, before the decode, and ErrInvalid for a
+// text that is not a valid block.
+func Parse(text []byte) (Block, error) {
+	root, err := decode(text)
+	if err != nil {
+		return Block{}, err
+	}
+
+	var block *yaml.Node
+
+	err = eachField(root, "the file", func(key string, value *yaml.Node) error {
+		if key != blockKey {
+			return errUnknownField
+		}
+
+		block = value
+
+		return nil
+	})
+	if err != nil {
+		return Block{}, err
+	}
+
+	if block == nil {
+		return Block{}, fmt.Errorf("%w: the file has no key %q", ErrInvalid, blockKey)
+	}
+
+	return blockOf(block)
+}
+
+// ParseBlock decodes the text of a block without the key execution, as a profile holds
+// it. It returns the errors of Parse.
+func ParseBlock(text []byte) (Block, error) {
+	root, err := decode(text)
+	if err != nil {
+		return Block{}, err
+	}
+
+	return blockOf(root)
+}
+
+// decode reads the one YAML document of text and checks each node of it.
+func decode(text []byte) (*yaml.Node, error) {
+	if len(text) > MaxBytes {
+		return nil, fmt.Errorf("%w: it has %d bytes, the limit is %d", ErrLimit, len(text), MaxBytes)
+	}
+
+	if !utf8.Valid(text) {
+		return nil, fmt.Errorf("%w: it is not valid UTF-8", ErrInvalid)
+	}
+
+	dec := yaml.NewDecoder(bytes.NewReader(text))
+
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%w: it is empty", ErrInvalid)
+		}
+
+		return nil, fmt.Errorf("%w: it is not valid YAML: %w", ErrInvalid, err)
+	}
+
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%w: it holds more than one YAML document", ErrInvalid)
+	}
+
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
+		return nil, fmt.Errorf("%w: it must be a map", ErrInvalid)
+	}
+
+	if err := checkNode(doc.Content[0]); err != nil {
+		return nil, err
+	}
+
+	return doc.Content[0], nil
+}
+
+// isScalarTag reports whether a block can hold a value with this tag. A null is not one of
+// them: a key with no value could look like a setting that has an effect.
+func isScalarTag(tag string) bool {
+	return slices.Contains([]string{"!!str", "!!int", "!!float", "!!bool", "!!timestamp"}, tag)
+}
+
+// checkNode refuses, at any depth, an anchor, an alias, a merge key, a tag of another
+// type, a null and an expression.
+func checkNode(n *yaml.Node) error {
+	if n.Kind == yaml.AliasNode || n.Anchor != "" {
+		return invalidAt(n, "anchors and aliases are not allowed")
+	}
+
+	if err := checkTag(n); err != nil {
+		return err
+	}
+
+	if strings.Contains(n.Value, "${") {
+		return invalidAt(n, "expressions are not allowed: a block gives no secret to a command")
+	}
+
+	for _, c := range n.Content {
+		if err := checkNode(c); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// checkTag refuses a node whose type a block cannot hold.
+func checkTag(n *yaml.Node) error {
+	tag := n.ShortTag()
+
+	switch {
+	case n.Kind == yaml.ScalarNode && tag == "!!merge":
+		return invalidAt(n, "merge keys are not allowed")
+	case n.Kind == yaml.ScalarNode && !isScalarTag(tag):
+		return invalidAt(n, "a value must be a text, a number or a boolean: leave out a key that has no value")
+	case n.Kind == yaml.MappingNode && tag != "!!map", n.Kind == yaml.SequenceNode && tag != "!!seq":
+		return invalidAt(n, "tags are not allowed")
+	default:
+		return nil
+	}
+}
+
+// errUnknownField is what the function of eachField returns for a key that it does not
+// know. eachField then names the key and the line.
+var errUnknownField = errors.New("unknown field")
+
+// eachField calls set for each key of the map n. It refuses a node that is not a map, a
+// key that is not a text, a duplicate key and an unknown key.
+func eachField(n *yaml.Node, what string, set func(key string, value *yaml.Node) error) error {
+	if n.Kind != yaml.MappingNode {
+		return invalidAt(n, what+" must be a map")
+	}
+
+	seen := map[string]bool{}
+
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key, value := n.Content[i], n.Content[i+1]
+		if key.Kind != yaml.ScalarNode {
+			return invalidAt(key, "a key must be a text")
+		}
+
+		if seen[key.Value] {
+			return invalidAt(key, "the key "+quoted(key.Value)+" is there twice")
+		}
+
+		seen[key.Value] = true
+
+		err := set(key.Value, value)
+		if errors.Is(err, errUnknownField) {
+			return invalidAt(key, what+" has no field "+quoted(key.Value))
+		}
+
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func blockOf(n *yaml.Node) (Block, error) {
+	var b Block
+
+	err := eachField(n, "the block", func(key string, value *yaml.Node) error {
+		var err error
+
+		switch key {
+		case "image":
+			b.image, err = imageOf(value)
+		case "commands":
+			b.commands, err = commandsOf(value)
+		case "timeouts":
+			b.timeouts, err = timeoutsOf(value)
+		default:
+			err = errUnknownField
+		}
+
+		return err
+	})
+	if err != nil {
+		return Block{}, err
+	}
+
+	return b, nil
+}
+
+func imageOf(n *yaml.Node) (string, error) {
+	image, err := textOf(n, "image")
+	if err != nil {
+		return "", err
+	}
+
+	if len(image) > maxImage || !imagePattern.MatchString(image) {
+		return "", invalidAt(n, "image must be an image reference with a digest, for example "+
+			"registry.example/tofu@sha256: and 64 hexadecimal digits")
+	}
+
+	return image, nil
+}
+
+func commandsOf(n *yaml.Node) (map[job.Operation][]job.Step, error) {
+	out := map[job.Operation][]job.Step{}
+
+	err := eachField(n, "commands", func(key string, value *yaml.Node) error {
+		op := job.Operation(key)
+		if !op.Valid() {
+			return errUnknownField
+		}
+
+		steps, err := stepsOf(value)
+		if err != nil {
+			return err
+		}
+
+		if err := checkSteps(op, steps); err != nil {
+			return fmt.Errorf("%w: line %d: the commands of %s: %w", ErrInvalid, value.Line, op, err)
+		}
+
+		out[op] = job.MarkCustomSteps(steps)
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// checkSteps checks the steps of op with the rules of a job, and that they are for the
+// phases that a job of op has.
+func checkSteps(op job.Operation, steps []job.Step) error {
+	if err := job.ValidateSteps(steps); err != nil {
+		return fmt.Errorf("check the steps: %w", err)
+	}
+
+	phases, err := job.DefaultPhases(job.ExecutorRunner, op)
+	if err != nil {
+		return fmt.Errorf("find the phases: %w", err)
+	}
+
+	for i := range steps {
+		if !slices.Contains(phases, steps[i].Phase) {
+			return fmt.Errorf("%w: step %q is for the phase %s, which this operation does not have", ErrInvalid,
+				steps[i].Name, steps[i].Phase)
+		}
+	}
+
+	for _, p := range phases {
+		if !slices.ContainsFunc(steps, func(s job.Step) bool { return s.Phase == p }) {
+			return fmt.Errorf("%w: there is no step for the phase %s", ErrInvalid, p)
+		}
+	}
+
+	return nil
+}
+
+func stepsOf(n *yaml.Node) ([]job.Step, error) {
+	if n.Kind != yaml.SequenceNode {
+		return nil, invalidAt(n, "the commands of an operation must be a list")
+	}
+
+	out := make([]job.Step, 0, len(n.Content))
+
+	for _, c := range n.Content {
+		s, err := stepOf(c)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, s)
+	}
+
+	return out, nil
+}
+
+func stepOf(n *yaml.Node) (job.Step, error) {
+	var s job.Step
+
+	err := eachField(n, "a command", func(key string, value *yaml.Node) error {
+		var (
+			text string
+			err  error
+		)
+
+		switch key {
+		case "name":
+			s.Name, err = textOf(value, key)
+		case "role":
+			text, err = textOf(value, key)
+			s.Role = job.StepRole(text)
+		case "phase":
+			text, err = textOf(value, key)
+			s.Phase = job.PhaseKind(text)
+		case "args":
+			s.Args, err = textsOf(value, key)
+		case "env":
+			s.Env, err = envOf(value)
+		case "dir":
+			s.Dir, err = textOf(value, key)
+		case "timeout":
+			s.Timeout, err = durationOf(value, time.Nanosecond, job.MaxStepTimeout)
+		case "allowFailure":
+			s.AllowFailure, err = boolOf(value, key)
+		case "outputs":
+			s.Outputs, err = outputsOf(value)
+		default:
+			err = errUnknownField
+		}
+
+		return err
+	})
+	if err != nil {
+		return job.Step{}, err
+	}
+
+	return s, nil
+}
+
+func envOf(n *yaml.Node) (map[string]string, error) {
+	out := map[string]string{}
+
+	err := eachField(n, "env", func(key string, value *yaml.Node) error {
+		text, err := textOf(value, "a variable")
+		if err != nil {
+			return err
+		}
+
+		out[key] = text
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+func outputsOf(n *yaml.Node) ([]job.Output, error) {
+	if n.Kind != yaml.SequenceNode {
+		return nil, invalidAt(n, "outputs must be a list")
+	}
+
+	out := make([]job.Output, 0, len(n.Content))
+
+	for _, c := range n.Content {
+		var o job.Output
+
+		err := eachField(c, "an output", func(key string, value *yaml.Node) error {
+			text, err := textOf(value, key)
+			if err != nil {
+				return err
+			}
+
+			switch key {
+			case "kind":
+				o.Kind = job.OutputKind(text)
+			case "path":
+				o.Path = text
+			default:
+				return errUnknownField
+			}
+
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, o)
+	}
+
+	return out, nil
+}
+
+func timeoutsOf(n *yaml.Node) (map[job.PhaseKind]time.Duration, error) {
+	out := map[job.PhaseKind]time.Duration{}
+
+	err := eachField(n, "timeouts", func(key string, value *yaml.Node) error {
+		phase := job.PhaseKind(key)
+		if phase != job.PhasePlan && phase != job.PhaseApply {
+			return errUnknownField
+		}
+
+		d, err := durationOf(value, MinPhaseTimeout, MaxPhaseTimeout)
+		if err != nil {
+			return err
+		}
+
+		out[phase] = d
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+func textOf(n *yaml.Node, what string) (string, error) {
+	if n.Kind != yaml.ScalarNode {
+		return "", invalidAt(n, what+" must be a text")
+	}
+
+	return n.Value, nil
+}
+
+func textsOf(n *yaml.Node, what string) ([]string, error) {
+	if n.Kind != yaml.SequenceNode {
+		return nil, invalidAt(n, what+" must be a list")
+	}
+
+	out := make([]string, 0, len(n.Content))
+
+	for _, c := range n.Content {
+		text, err := textOf(c, "each value of "+what)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, text)
+	}
+
+	return out, nil
+}
+
+func boolOf(n *yaml.Node, what string) (bool, error) {
+	if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!bool" {
+		switch n.Value {
+		case "true":
+			return true, nil
+		case "false":
+			return false, nil
+		}
+	}
+
+	return false, invalidAt(n, what+" must be true or false")
+}
+
+// durationOf reads a duration such as 30m, from least to most.
+func durationOf(n *yaml.Node, least, most time.Duration) (time.Duration, error) {
+	text, err := textOf(n, "a timeout")
+	if err != nil {
+		return 0, err
+	}
+
+	d, err := time.ParseDuration(text)
+	if err != nil {
+		return 0, invalidAt(n, "a timeout must be a duration, for example 30m")
+	}
+
+	if d < least || d > most {
+		return 0, invalidAt(
+			n,
+			fmt.Sprintf("a timeout must be from %s to %s: leave it out for the default", least, most),
+		)
+	}
+
+	return d, nil
+}
+
+func invalidAt(n *yaml.Node, text string) error {
+	return fmt.Errorf("%w: line %d: %s", ErrInvalid, n.Line, text)
+}
+
+// quoted returns s in quotes for an error text, with a bound on its length.
+func quoted(s string) string {
+	const most = 64
+
+	if len(s) > most {
+		return fmt.Sprintf("%.64q (cut)", s)
+	}
+
+	return fmt.Sprintf("%q", s)
+}

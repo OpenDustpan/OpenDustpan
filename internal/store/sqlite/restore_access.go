@@ -213,7 +213,9 @@ func keptAccessRead(conn queryRunner) keptaccess.Read {
 
 		query := "SELECT " + strings.Join(quoted, ", ") + // #nosec G202 // Constant names of the check.
 			` FROM "` + q.Table + `"`
-		if q.Unset != "" {
+		if q.Table == backup.TablePreviewExemptions {
+			query += " WHERE revoked_at_ms = 0"
+		} else if q.Unset != "" {
 			query += ` WHERE "` + q.Unset + `" IS NULL`
 		}
 

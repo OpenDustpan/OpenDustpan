@@ -33,7 +33,7 @@ Before the first step of such a claim, the launcher SHALL run a forwarder in the
 - **THEN** the claim ends failed before any step starts with a message that names the path or the port.
 
 #### Scenario: Vsock port that is not valid
-- **WHEN** the forwarder gets a vsock port that is not a decimal number from 1024 to 4294967294, or a vsock port and a socket path
+- **WHEN** the forwarder gets a vsock port that is not a decimal number from 1024 to 1073741823 or from 2147483648 to 4294967294, or a vsock port and a socket path
 - **THEN** the forwarder does not start.
 
 ### Requirement: Isolation probe

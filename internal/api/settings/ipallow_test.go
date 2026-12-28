@@ -84,7 +84,8 @@ func newRefusalHandler(
 
 	svc, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: newMemStore(replay), Fences: fences{}, Connections: connections{}, Pools: pools{},
-		Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
+		PreMergeApply: false,
+		Now:           func() time.Time { return time.Unix(1_800_000_000, 0) },
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)
@@ -101,6 +102,7 @@ func newRefusalHandler(
 		AddressGate: nil,
 		Idempotency: idem, Records: replay,
 		Namespaces: namespaces, Units: fakeInventory{}, Service: svc, Suggestions: suggester{err: nil},
+		Collections:   newCollections(t, nil),
 		Authenticator: tokenAuthenticator{}, Authorizer: authz,
 		Audit: records, OnAuditFailure: nil,
 		DenialLimiter: limiter, Sessions: nil, Logger: slog.New(slog.DiscardHandler),

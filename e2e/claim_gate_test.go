@@ -169,6 +169,10 @@ func overlappingClaimRefused(t *testing.T, env *e2e.Env) {
 
 	base := disjointBase(ctx, t, env, &wsID)
 	runC, issuedC := secondJobToken(ctx, t, env)
+
+	storeClaimPlan(ctx, t, runA, claimPlanManaged)
+	storeClaimPlan(ctx, t, runC, claimPlanManaged)
+
 	path := "/runner/v1/workspaces/" + wsID + "/claims"
 	headers := map[string]string{"Dustpan-Release": claimsRelease, "Content-Type": "application/json"}
 
@@ -182,6 +186,9 @@ func overlappingClaimRefused(t *testing.T, env *e2e.Env) {
 		}, headers)
 	}
 
+	// Only a job that applies registers a claim.
+	env.AddApplyPhaseToJob(ctx, t, runA.job)
+	env.AddApplyPhaseToJob(ctx, t, runC.job)
 	register(issuedA.Token, runA.job, []string{"aws_instance.a", "aws_instance.b"}, http.StatusCreated, nil)
 	register(issuedC.Token, runC.job, []string{"aws_instance.b", "aws_instance.c"}, http.StatusConflict,
 		func(body string) error {
@@ -269,6 +276,17 @@ func findOverlapClaim(list *overlapListDoc, jobID, state string) *overlapClaimDo
 func secondJobToken(ctx context.Context, t *testing.T, env *e2e.Env) (*launched, protocol.CredentialsResponse) {
 	t.Helper()
 
+	return nextJobToken(ctx, t, env, "builder-2")
+}
+
+// nextJobToken starts one more plan job on the unit of the claim steps, runs it
+// on a new fake runner with the name runner, and returns the job token of its
+// first step.
+func nextJobToken(
+	ctx context.Context, t *testing.T, env *e2e.Env, runner string,
+) (*launched, protocol.CredentialsResponse) {
+	t.Helper()
+
 	var second jobDoc
 
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
@@ -282,7 +300,7 @@ func secondJobToken(ctx context.Context, t *testing.T, env *e2e.Env) (*launched,
 		},
 	})
 
-	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, second.PoolID, "builder-2")
+	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, second.PoolID, runner)
 
 	work := fake.Poll(ctx, t, pollWait)
 	if work == nil || work.Job != second.ID {

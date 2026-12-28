@@ -36,30 +36,20 @@ type LogClose struct {
 	Size    int64
 }
 
-// NewItemKeyFunc creates the item key of a new plan or log version in the
-// transaction tx of the store, under fence. secret.ItemSealer.NewItemKey has
-// this form. The store calls it in the write transaction that stores the item,
-// so the record of the key commits with the item row.
-type NewItemKeyFunc func(
-	ctx context.Context, tx secret.ItemKeyTx, ref secret.ItemRef, fence namespace.Fence,
-) (secret.ItemKey, error)
-
 // NewLog is the log version that chunk 0 of a step with no log creates. Log
-// holds its ID and times, and the store sets Log.ItemKey from the key that
-// NewKey creates for Ref in the write transaction.
+// holds its ID and times. Key is the prepared item key of the version, and the
+// store sets Log.ItemKey from the record that it stores.
 type NewLog struct {
-	Log    LogRef
-	Ref    secret.ItemRef
-	NewKey NewItemKeyFunc
+	Log LogRef
+	Key secret.PreparedItemKey
 }
 
 // NewPlan is the plan that ReservePlan records before its parts exist. Plan
-// holds its ID and times, and the store sets Plan.ItemKey from the key that
-// NewKey creates for Ref in the write transaction.
+// holds its ID and times. Key is the prepared item key of the plan, and the
+// store sets Plan.ItemKey from the record that it stores.
 type NewPlan struct {
-	Plan   PlanRef
-	Ref    secret.ItemRef
-	NewKey NewItemKeyFunc
+	Plan PlanRef
+	Key  secret.PreparedItemKey
 }
 
 // ChunkReserve is one chunk of a log, as the store records it before the
@@ -71,6 +61,9 @@ type ChunkReserve struct {
 	SHA256 string
 	Size   int64
 	Caps   *LogCaps
+	// Newest is the latest start of a request in a batch of a proxy log, or the zero
+	// time. The store compares it with the end of the phase for a late batch.
+	Newest time.Time
 }
 
 // ChunkRow is the stored record of one chunk of a log version. Confirmed is
@@ -104,6 +97,8 @@ type ChunkConfirm struct {
 	// chunk of a step log. The store adds them in the transaction that counts
 	// the chunk.
 	Counts proxyrecord.RecordCounts
+	// Newest is ChunkReserve.Newest of the chunk.
+	Newest time.Time
 }
 
 // ChunkPlan is what PlanChunk decides for a reserve of a chunk.
@@ -174,8 +169,12 @@ type RecordStore interface {
 	// ReserveLogChunk records the chunk c of the log of the step called step
 	// before its blob exists, and creates the log version newLog, with its item
 	// key, when this is chunk 0 of a step with no log (newLog is otherwise
-	// ignored). The key record commits in the same transaction. The
-	// rules are in PlanChunk. It returns the plan, which names the version.
+	// ignored). The key record commits in the same transaction, which reaches
+	// the database only. The rules are in PlanChunk. It returns the plan, which
+	// names the version. It returns ErrInvalid with secret.ErrInvalidItemRef
+	// when newLog.Key is not the key of the new version of the unit of the job,
+	// and secret.ErrItemKeyAttemptExpired when the deadline of the key passed
+	// before the commit.
 	ReserveLogChunk(ctx context.Context, pc PhaseClaim, step string, c ChunkReserve, newLog *NewLog) (ChunkPlan, error)
 	// ConfirmLogChunk marks the chunk c as stored, and counts it in
 	// LogRef.Chunks and LogRef.Size. The store keeps c.BlobKey and c.Stored,
@@ -198,6 +197,15 @@ type RecordStore interface {
 	// rules are in OpenProxyLogRecord. ReserveLogChunk and ConfirmLogChunk with
 	// the step ProxyLogStep then write its chunks.
 	OpenProxyLog(ctx context.Context, pc PhaseClaim, o ProxyLogOpen) error
+	// MarkProxyLog stores the end mark m of the proxy log of the claim pc. The rules
+	// are in MarkProxyLogRecord.
+	//
+	// MarkProxyLog, and ReserveLogChunk and ConfirmLogChunk with the step
+	// ProxyLogStep, also take the claim that ended the phase, with the rules of
+	// LateProxyKey and CheckLateRecords on the clock of the store. The confirm of a
+	// late chunk and a late mark append the entry of LateProxyEntry in their
+	// transaction.
+	MarkProxyLog(ctx context.Context, pc PhaseClaim, session string, m ProxyLogMark) error
 	// ReservePlan records the plan np before its parts exist, with its item key
 	// in the same transaction, and returns it. A reserved plan has no part and
 	// is not readable. It applies the checks of PutPlan: when the current state
@@ -206,8 +214,12 @@ type RecordStore interface {
 	// returns ErrInvalid for a phase that is not a plan phase, and ErrConflict
 	// for a phase that has a plan. A second reserve of the same plan ID by the
 	// same job, before the parts exist, checks the claim again and returns the
-	// reserved plan with no second item key. A reserve of the ID of a plan of
-	// another job, or of a plan that has parts, returns ErrConflict.
+	// reserved plan with no second item key: Plan.ItemKey is then not the ID of
+	// np.Key. A reserve of the ID of a plan of another job, or of a plan that
+	// has parts, returns ErrConflict. It returns ErrInvalid with
+	// secret.ErrInvalidItemRef when np.Key is not the key of the plan of the
+	// unit of the job, and secret.ErrItemKeyAttemptExpired when the deadline of
+	// np.Key passed before the commit.
 	ReservePlan(ctx context.Context, pc PhaseClaim, np *NewPlan) (PlanRef, error)
 	// PutPlan stores p, with its parts, as the plan of the plan phase of pc
 	// that ReservePlan recorded, with the state version of the phase, and
@@ -235,6 +247,9 @@ type StepKey struct {
 	Phase int
 	Token int64
 	Name  string
+	// LateAt is the time of a write to a proxy log after the end of its phase, as
+	// LateProxyKey sets it. It is the zero time for each other write.
+	LateAt time.Time
 }
 
 // stepWriteAllowed reports whether the phase at index phase of j may record
@@ -511,11 +526,17 @@ func openLogOf(j *Job, k StepKey) (*LogRef, error) {
 	}
 
 	log := *slot
-	if log != nil && !log.ClosedAt.IsZero() {
+	if log != nil && logClosed(log, k) {
 		return nil, fmt.Errorf("%w: the log of step %q is closed", ErrInvalid, k.Name)
 	}
 
 	return log, nil
+}
+
+// logClosed reports whether log takes no write with the key k. The end of the phase
+// closes a proxy log, and a late key is for such a log only.
+func logClosed(log *LogRef, k StepKey) bool {
+	return !log.ClosedAt.IsZero() && k.LateAt.IsZero()
 }
 
 // openWithNoLog reports whether the step k of j is open and has no log.
@@ -530,7 +551,7 @@ func openWithNoLog(j *Job, k StepKey) bool {
 // proxy log of the claim.
 func openLogSlot(p *Phase, k StepKey) **LogRef {
 	if k.Name == ProxyLogStep {
-		if l := openProxyLog(p, k.Token); l != nil {
+		if l := proxyLogFor(p, k); l != nil {
 			return &l.Log
 		}
 
@@ -577,6 +598,11 @@ func CreateLogRecord(j *Job, k StepKey, newLog *LogRef) error {
 	log := *newLog
 	*slot = &log
 
+	// The phase ended, so nothing closes this log later.
+	if !k.LateAt.IsZero() {
+		log.ClosedAt = k.LateAt
+	}
+
 	return nil
 }
 
@@ -590,7 +616,7 @@ func ConfirmChunkRecord(j *Job, k StepKey, version string, seq int, row ChunkRow
 	}
 
 	slot := openLogSlot(&j.Phases[k.Phase], k)
-	if slot == nil || *slot == nil || (*slot).ID != version || !(*slot).ClosedAt.IsZero() {
+	if slot == nil || *slot == nil || (*slot).ID != version || logClosed(*slot, k) {
 		return false, fmt.Errorf("%w: step %q has no open log %q under claim %d", ErrInvalid, k.Name, version, k.Token)
 	}
 

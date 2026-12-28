@@ -35,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -59,6 +60,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -348,8 +350,36 @@ type deltaCheckpointConfig struct {
 	CheckpointCutoffSizeBytes int `json:"checkpointCutoffSizeBytes"`
 }
 
+// schemaVersionCapability advertises the newest format version of a deployment
+// that the server keeps. The CLI reads it as deployment-schema-version. For a
+// server without it, the CLI writes version 3 and leaves out the features that
+// a CLI must know to read the state.
+const schemaVersionCapability = "deployment-schema-version"
+
+// schemaVersionConfig is the configuration of the format version capability as
+// the CLI reads it.
+type schemaVersionConfig struct {
+	Version int `json:"version"`
+}
+
+const (
+	// schemaVersionCapabilityVersion is the version of the capability itself.
+	schemaVersionCapabilityVersion = 1
+	// newestSchemaVersion is the newest format version of a deployment. The
+	// journal replay writes it too.
+	newestSchemaVersion = 4
+)
+
 func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	caps := []apiCapabilityConfig{{Capability: batchEncryptionCapability, Version: 0, Configuration: nil}}
+
+	if cfg, err := json.Marshal(schemaVersionConfig{Version: newestSchemaVersion}); err == nil {
+		caps = append(caps, apiCapabilityConfig{
+			Capability:    schemaVersionCapability,
+			Version:       schemaVersionCapabilityVersion,
+			Configuration: cfg,
+		})
+	}
 
 	if h.deltaCutoff > 0 {
 		cfg, err := json.Marshal(deltaCheckpointConfig{CheckpointCutoffSizeBytes: h.deltaCutoff})
@@ -1344,6 +1374,12 @@ func (h *Handler) writeAnswer(
 }
 
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok {
+		// The text and the arguments name the holder only to a caller that may
+		// see it.
+		err = holdername.Manual(ctx, manual)
+	}
+
 	f := classify(err)
 
 	if f.status == http.StatusInternalServerError {
@@ -1386,6 +1422,9 @@ func (h *Handler) logRefusal(ctx context.Context, err error) {
 // authorization of a request. ok is false for any other error.
 func classifyAuth(err error) (failure, bool) {
 	switch {
+	case errors.Is(err, session.ErrRequestUnrecorded):
+		return coded(http.StatusServiceUnavailable, problem.RequestUnrecordedMessage,
+			errcode.BreakGlassRequestUnrecorded), true
 	case errors.Is(err, identity.ErrRateLimited):
 		return coded(http.StatusTooManyRequests, "too many failed sign-ins from this address: try again later",
 			errcode.AuthRateLimited), true
@@ -1398,8 +1437,8 @@ func classifyAuth(err error) (failure, bool) {
 		return coded(http.StatusForbidden, err.Error(), errcode.UpdateConsoleSession), true
 	case errors.Is(err, errSessionSecrets):
 		return coded(http.StatusForbidden, err.Error(), errcode.SecretConsoleSession), true
-	case errors.Is(err, identity.ErrJobTokenPhase):
-		return coded(http.StatusForbidden, identity.JobTokenPhaseText, errcode.Forbidden(err)), true
+	case identity.JobTokenRefusalText(err) != "":
+		return coded(http.StatusForbidden, identity.JobTokenRefusalText(err), errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrDenied):
 		return coded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
 	}
@@ -1720,10 +1759,13 @@ func classifyUpdateState(err error) (failure, bool) {
 }
 
 // classifyAttempt maps the refusal of a write attempt that ran past its
-// deadline. The CLI sends the request again, and the new attempt has a new
-// start time. ok is false for any other error.
+// deadline. The CLI sends a checkpoint or a journal batch again, and the new
+// attempt has a new start time. It does not send the create of an update again. An
+// item key that passed its deadline can follow a commit of the create: then that
+// update never starts, and a new command makes another one. ok is false for any
+// other error.
 func classifyAttempt(err error) (failure, bool) {
-	if errors.Is(err, blob.ErrAttemptExpired) {
+	if errors.Is(err, blob.ErrAttemptExpired) || errors.Is(err, secret.ErrItemKeyAttemptExpired) {
 		return coded(http.StatusServiceUnavailable, blob.ErrAttemptExpired.Error()+": try again",
 			errcode.UpdateAttemptExpired), true
 	}

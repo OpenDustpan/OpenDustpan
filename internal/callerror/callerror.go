@@ -15,7 +15,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"syscall"
@@ -38,6 +40,9 @@ var (
 	// ErrContent reports a Content that the client could not read. The fault is on
 	// this side, not at the server.
 	ErrContent = errors.New("the client could not read the content to send")
+	// ErrProxyRefused reports a proxy that refused the CONNECT, see
+	// RefuseProxyStatus.
+	ErrProxyRefused = errors.New("the proxy refused the connection")
 )
 
 // ownError is an error that a caller of this package made from its own values.
@@ -63,6 +68,24 @@ func NotSent(path string) error {
 	path, _, _ = strings.Cut(path, "?")
 
 	return &ownError{kind: ErrNotSent, text: ErrNotSent.Error() + ": the path " + strconv.Quote(path)}
+}
+
+// RefuseProxyStatus is a hook for http.Transport.OnProxyConnectResponse. It returns
+// an ErrProxyRefused for each status other than 200, and the error names the number
+// only. With no hook, net/http makes an error of the status text of the proxy, which
+// can quote the request with the password of the proxy. Safe gives that error the
+// text Unknown, which does not say what the proxy answered.
+func RefuseProxyStatus(_ context.Context, _ *url.URL, _ *http.Request, answer *http.Response) error {
+	text := "the proxy refused the connection with the status " + strconv.Itoa(answer.StatusCode)
+
+	switch answer.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusProxyAuthRequired:
+		return &ownError{kind: ErrProxyRefused, text: text + ": check the user and the password of the proxy"}
+	default:
+		return &ownError{kind: ErrProxyRefused, text: text}
+	}
 }
 
 // Unknown is the text of a failure of no known class.
@@ -121,7 +144,7 @@ func classText(err error) string {
 		return own.text
 	}
 
-	for _, own := range []error{ErrRedirect, ErrTooLarge, ErrNotSent, ErrProxyClosed, ErrContent} {
+	for _, own := range []error{ErrRedirect, ErrTooLarge, ErrNotSent, ErrProxyClosed, ErrContent, ErrProxyRefused} {
 		if errors.Is(err, own) {
 			return own.Error()
 		}

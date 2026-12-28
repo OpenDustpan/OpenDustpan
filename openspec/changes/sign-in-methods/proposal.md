@@ -35,6 +35,7 @@ Evidence for the claims above:
 
 - Plain OAuth 2.0 takes the subject from `sub` only. The configurable subject claim goes away. A user-info answer without `sub` is refused with the audit reason `sign-in.subject-missing` (NEW code). The browser answer stays the generic answer of main (pull request 1).
 - CAS takes the subject from a named attribute only, and a CAS provider can be stored, listed and used for a browser sign-in (pull request 2).
+- `--cas-allowed-ranges` lets a connection reach a CAS server on a private network, in the same form as `--ldap-allowed-ranges`. The default allows public addresses only, and the provider API shows the effective ranges (pull request 2).
 - Trusted header keeps the `jwt` mode only: the `plain` mode goes away. It stays off by default, with a proxy list for each provider. A request from a peer outside the list gives 401 `sign-in.untrusted-proxy` and an audit entry with the TCP peer address. A header provider can be stored, listed and used for a browser sign-in (pull request 3).
 - Add the e2e matrix of the six methods, with MFA off (pull request 4).
 - Each create, change or delete of a sign-in provider (the claim mapping included) writes a WARN line with the injected logger after its audit entry. When the audit write fails, the change is refused with 500 and nothing changes (pull request 1).
@@ -139,6 +140,7 @@ Questions considered and answered:
 - Does the matrix run with MFA on? No. With MFA off no fresh step applies (ADR 301 decision 12); the MFA path belongs to another change.
 - Does the browser answer name the missing `sub`? No. The answer stays the generic answer of main; the code `sign-in.subject-missing` goes to the audit entry only.
 - Which change adds the alert for a change of a sign-in provider or a claim mapping? This change, because it owns the sign-in provider routes (lead, 2026-12-08).
+- Can a CAS server have a private address? Yes, inside a range of `--cas-allowed-ranges` (lead, 2026-12-22). The setting has the same parse and the same denied addresses as `--ldap-allowed-ranges` and `--git-host-allowed-ranges`.
 - Does this change need a new one-time ID store? No. Main has the sign-in request store and the used-ticket store. SAML needs a store of assertion IDs, and SAML is out of scope.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

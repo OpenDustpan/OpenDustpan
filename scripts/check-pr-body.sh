@@ -38,21 +38,25 @@ prose="$(awk '
   !fenced { print }
 ' "$body_file")"
 
+# grep reads the text from a here-string and not from a pipe. grep -q stops at
+# the first match. A writer of a pipe can then get SIGPIPE, and with pipefail a
+# body that matches fails.
+#
 # Defense in depth: this check does not rely on the fence handling above. A
 # line that names an issue must still match the whole pattern, and a closing
 # keyword without a number does not match.
-if printf '%s\n' "$prose" | grep -Eiq '(^|[^[:alnum:]_])(closes|fixes|resolves|part of)[[:space:]]+#[0-9]+'; then
+if grep -Eiq '(^|[^[:alnum:]_])(closes|fixes|resolves|part of)[[:space:]]+#[0-9]+' <<<"$prose"; then
   exit 0
 fi
 
 # "Issue: #N" counts only at the start of a line, and the number must end at a
 # character that is not a letter, a digit or an underscore. A reference to
 # another repository ("Issue: owner/repo#N") and "Issue: #" do not match.
-if printf '%s\n' "$prose" | grep -Eiq '^[[:space:]]*issue:[[:space:]]*#[0-9]+([^[:alnum:]_]|$)'; then
+if grep -Eiq '^[[:space:]]*issue:[[:space:]]*#[0-9]+([^[:alnum:]_]|$)' <<<"$prose"; then
   exit 0
 fi
 
-if printf '%s\n' "$prose" | grep -Eiq '^[[:space:]]*no issue[[:space:]]*([:-].*)?[[:space:]]*$'; then
+if grep -Eiq '^[[:space:]]*no issue[[:space:]]*([:-].*)?[[:space:]]*$' <<<"$prose"; then
   exit 0
 fi
 

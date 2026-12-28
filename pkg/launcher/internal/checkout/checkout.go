@@ -53,19 +53,19 @@ type Input struct {
 // above a limit gives ErrTooLarge. A limit of 0 allows nothing.
 type Limits struct {
 	// Pack is the size of the pack in bytes.
-	Pack int64
+	Pack int64 `json:"pack"`
 	// Bytes is the sum of the sizes of the files and links in bytes. The sum of
 	// all objects of the pack after decompression has the same limit.
-	Bytes int64
+	Bytes int64 `json:"bytes"`
 	// Entries is the number of files, links and directories.
-	Entries int
+	Entries int `json:"entries"`
 	// Objects is the number of objects of the pack.
-	Objects int
+	Objects int `json:"objects"`
 	// Delta is the size of the largest object that takes part in a delta, in
 	// bytes.
-	Delta int64
+	Delta int64 `json:"delta"`
 	// Tree is the size of the largest tree object in bytes.
-	Tree int64
+	Tree int64 `json:"tree"`
 }
 
 // The default limits.
@@ -94,9 +94,12 @@ func DefaultLimits() Limits {
 // An error of the file system during the write leaves a part of the files, and
 // the caller must not use them. ctx needs a deadline: the limits do not bound
 // the time that a hostile stream takes.
-func Write(ctx context.Context, in Input, dir *os.Root, l Limits) error {
+//
+// Write returns at most MaxNotes lines for the log of the job: each submodule and each Git
+// LFS file whose content is not in the pack. It returns none for a complete commit.
+func Write(ctx context.Context, in Input, dir *os.Root, l Limits) ([]string, error) {
 	if err := checkEmpty(dir); err != nil {
-		return err
+		return nil, err
 	}
 
 	s := in.Source
@@ -104,7 +107,7 @@ func Write(ctx context.Context, in Input, dir *os.Root, l Limits) error {
 	spool := &stopSpool{Writer: in.Spool, stop: ctx.Err, r: in.Spool}
 
 	if err := checkPack(s, data, l); err != nil {
-		return err
+		return nil, err
 	}
 
 	pack, err := gitpack.Read(
@@ -114,15 +117,19 @@ func Write(ctx context.Context, in Input, dir *os.Root, l Limits) error {
 		gitpack.Limits{Objects: l.Objects, Inflated: l.Bytes, Delta: l.Delta},
 	)
 	if err != nil {
-		return packError(err)
+		return nil, packError(err)
 	}
 
 	files, err := newPlan(pack, s, l)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return files.write(ctx, dir)
+	if err := files.write(ctx, dir); err != nil {
+		return nil, err
+	}
+
+	return files.missing(), nil
 }
 
 // checkEmpty returns an error when dir has an entry. A file that is already

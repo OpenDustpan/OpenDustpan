@@ -475,7 +475,7 @@ func (s *Store) fenceStagedFile(
 		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
-	conn, err := openFencedStaged(path)
+	conn, err := openFencedStaged(path, s.widePolicy())
 	if err != nil {
 		return backup.KeepAccessResult{}, err
 	}
@@ -498,8 +498,8 @@ func (s *Store) fenceStagedFile(
 // with one pooled connection, so ATTACH holds for the fence. The file must
 // exist. Each transaction of the connection begins IMMEDIATE: it takes the
 // write lock of each attached database at its start.
-func openFencedStaged(path string) (*sql.DB, error) {
-	return openStaged(path, "immediate")
+func openFencedStaged(path string, live widePolicy) (*sql.DB, error) {
+	return openStaged(path, "immediate", live)
 }
 
 // openStagedFirstPass opens the staged file at path as openFencedStaged
@@ -508,17 +508,36 @@ func openFencedStaged(path string) (*sql.DB, error) {
 // copy of the durable operations and steps writes only the staged file and
 // reads the attached live database, so the live database stays open for
 // the writes of the store, the renewal of the claim of the restore too.
-func openStagedFirstPass(path string) (*sql.DB, error) {
-	return openStaged(path, "deferred")
+func openStagedFirstPass(path string, live widePolicy) (*sql.DB, error) {
+	return openStaged(path, "deferred", live)
 }
 
 // openStaged opens the staged file at path with one pooled connection whose
 // transactions begin in the mode txlock. The driver translates its errors, as
 // for the connection of the store.
-func openStaged(path, txlock string) (*sql.DB, error) {
+//
+// SQLite opens each file of the connection through the private VFS, so the
+// rollback journal of the staged file is private to the owner. The attached
+// live database uses the same VFS. Its policy is live, because the operator can
+// allow a wide mode for the live database. The staged file has no such option,
+// so a wide staged file is refused here in each case.
+//
+// Both databases must not use a rollback journal at the same time: SQLite then
+// makes a super-journal for a commit, and the private VFS refuses that file. The
+// live database is always in WAL mode, because each connection of the store sets
+// this mode.
+func openStaged(path, txlock string, live widePolicy) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("fence staged namespaces: %w", err)
+	}
+
+	// Defense in depth: the other steps of the restore check the staged file
+	// too, and the VFS checks it when the policy of the live database is
+	// strict. This check stays so that no write goes to a wide staged file when
+	// the operator allows a wide live database. It does not rely on them.
+	if fileErr := checkPrivateFiles(databaseFiles(abs)...); fileErr != nil {
+		return nil, fmt.Errorf("fence staged namespaces: %w", fileErr)
 	}
 
 	query := url.Values{}
@@ -530,7 +549,12 @@ func openStaged(path, txlock string) (*sql.DB, error) {
 	query.Add("_pragma", "journal_mode(delete)")
 	query.Add("_pragma", "foreign_keys(on)")
 
-	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
+	dsn, err := withPrivateVFS(
+		(&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String(), live,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("fence staged namespaces: %w", err)
+	}
 
 	conn, err := openGuarded(dsn)
 	if err != nil {
@@ -604,7 +628,7 @@ func applyStagedFence(
 
 	kept := backup.KeepAccessResult{ExpiredUpdateLeases: expired, Runners: changes}
 
-	if err := deriveRestoredRows(ctx, tx, logger); err != nil {
+	if err := deriveRestoredRows(ctx, tx, logger, keep.restore); err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
@@ -703,15 +727,34 @@ func execCount(ctx context.Context, tx *sql.Tx, text string, args ...any) (int64
 	return count, nil
 }
 
-// releaseStagedLeases releases the locks of the workspaces and expires the
-// leases of the running updates that the staged file holds from before the
-// restore, in tx. It returns the count of the expired update leases.
+// releaseStagedLeases releases the locks of the workspaces, ends the upload
+// capabilities of the configuration versions and expires the leases of the
+// running updates that the staged file holds from before the restore, in tx. It
+// returns the count of the expired update leases.
 func releaseStagedLeases(ctx context.Context, tx *sql.Tx) (int64, error) {
 	if err := releaseStagedWorkspaceLocks(ctx, tx); err != nil {
 		return 0, err
 	}
 
+	if err := endStagedConfigUploads(ctx, tx); err != nil {
+		return 0, err
+	}
+
 	return expireStagedUpdateLeases(ctx, tx)
+}
+
+// endStagedConfigUploads ends the upload capability of every configuration
+// version of the staged file, in tx. A version that waits in the backup can
+// have taken a content after the backup. With its old end, the capability would
+// take a second content.
+func endStagedConfigUploads(ctx context.Context, tx *sql.Tx) error {
+	const end = `UPDATE main.configuration_versions SET upload_expires_at_ms = 0 WHERE upload_expires_at_ms <> 0`
+
+	if _, err := statementOf(end).exec(ctx, tx); err != nil {
+		return fmt.Errorf("end staged configuration uploads: %w", err)
+	}
+
+	return nil
 }
 
 // releaseStagedWorkspaceLocks releases every workspace lock of the staged
@@ -802,14 +845,21 @@ func deriveUnitState(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error
 }
 
 // deriveRestoredRows writes the rows that a restore derives from the
-// restored rows of the staged file, in tx: the state version of each unit and
-// the claim touches of the restore.
-func deriveRestoredRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error {
+// restored rows of the staged file, in tx: the state version of each unit, the
+// claim touches of the restore, and the end of each self-service revision in
+// flight.
+func deriveRestoredRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger, restore backup.RestoreID) error {
 	if err := deriveUnitState(ctx, tx, logger); err != nil {
 		return err
 	}
 
-	return deriveClaimTouches(ctx, tx)
+	if err := deriveClaimTouches(ctx, tx); err != nil {
+		return err
+	}
+
+	// The copy of the control tables is done, so an operation that this step
+	// starts stays.
+	return endRestoredSelfService(ctx, db.New(tx), restore)
 }
 
 // deriveClaimTouches records, in tx, one touch of every address for each
@@ -909,7 +959,7 @@ func (s *Store) liveBookkeeping(ctx context.Context) (bookkeeping, error) {
 // durableOperationColumns lists the columns of durable_operations.
 const durableOperationColumns = `id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, ` +
 	`last_error, claim_owner, claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, ` +
-	`updated_at_ms, required_labels`
+	`updated_at_ms, required_labels, avoid_owners, avoid_until_ms`
 
 // durableStepColumns lists every column of durable_steps, for the copy of the
 // control tables.
@@ -994,6 +1044,9 @@ var keepControlStatements = []string{
 	`DELETE FROM main.runner_nonces`,
 	`DELETE FROM main.maintenance_revocations`,
 	`DELETE FROM main.instance_versions`,
+	`DELETE FROM main.audit_signing_keys`,
+	`DELETE FROM main.bootstrap_tokens`,
+	`DELETE FROM main.bootstrap_token_hashing`,
 	`DELETE FROM main.store_checks`,
 	`DELETE FROM main.blob_delete_leases`,
 	`DELETE FROM main.name_locks`,
@@ -1048,6 +1101,12 @@ var keepControlStatements = []string{
 		`SELECT ` + revocationColumns + ` FROM live.maintenance_revocations`,
 	`INSERT INTO main.instance_versions (id, binary_version, started_at_ms) ` +
 		`SELECT id, binary_version, started_at_ms FROM live.instance_versions`,
+	`INSERT INTO main.audit_signing_keys (key_id, public_key, recorded_at_ms, recorded_by) ` +
+		`SELECT key_id, public_key, recorded_at_ms, recorded_by FROM live.audit_signing_keys`,
+	`INSERT INTO main.bootstrap_tokens (id, position, verifier, recorded_at_ms, recorded_by) ` +
+		`SELECT id, position, verifier, recorded_at_ms, recorded_by FROM live.bootstrap_tokens`,
+	`INSERT INTO main.bootstrap_token_hashing (id, salt, memory_kib, iterations, parallelism) ` +
+		`SELECT id, salt, memory_kib, iterations, parallelism FROM live.bootstrap_token_hashing`,
 	`INSERT INTO main.store_checks (id, target, state, requested_by, started_at_ms, ended_at_ms, error, report) ` +
 		`SELECT id, target, state, requested_by, started_at_ms, ended_at_ms, error, report FROM live.store_checks`,
 	`INSERT INTO main.blob_delete_leases (holder, expires_at_ms) ` +

@@ -3,12 +3,14 @@ package jobs_test
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -166,7 +168,7 @@ func (f *fakeJobs) Apply(context.Context, job.Change, namespace.Fence, []audit.E
 	return job.Job{}, errUnexpected
 }
 
-func (f *fakeJobs) SetVerification(context.Context, job.ID, job.Verification, namespace.Fence, []audit.Entry,
+func (f *fakeJobs) SetVerification(context.Context, job.ID, job.VerificationResult, namespace.Fence, []audit.Entry,
 ) error {
 	f.note("SetVerification")
 
@@ -498,24 +500,25 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 		},
 		State: job.StateRunning,
 		Wait:  job.WaitNone, WaitsFor: "",
-		Reason:         "",
-		Current:        1,
-		StartedBy:      "ada",
-		Source:         job.SourceSchedule,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "key-1",
-		RequestHash:    "",
-		Version:        3,
-		CreatedAt:      at,
-		UpdatedAt:      at.Add(time.Minute),
+		Reason:           "",
+		Current:          1,
+		StartedBy:        "ada",
+		Source:           job.SourceSchedule,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "key-1",
+		RequestHash:      "",
+		Version:          3,
+		CreatedAt:        at,
+		UpdatedAt:        at.Add(time.Minute),
 		Phases: []job.Phase{
 			{
 				ProxyLogs: nil,
@@ -561,6 +564,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						AllowSelf:  false,
 						Timeout:    0,
 						BindPlan:   true,
+						FreshAuth:  gate.NoFreshAuth(),
 						Users:      nil,
 						UserIDs:    nil,
 						UnitOwners: false,
@@ -568,7 +572,18 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				Approvals: nil, StartedAt: at, FinishedAt: at.Add(time.Second),
-				Refusals: 0,
+				Waits: 0,
+				Refusals: []job.Refusal{
+					{
+						Runner: "run-1", Reason: job.ReleaseImagePullFailed,
+						At:               time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC),
+						OthersFirstUntil: time.Date(2026, 12, 22, 12, 2, 0, 0, time.UTC),
+					},
+					{
+						Runner: "run-2", Reason: job.ReleaseLauncherExit,
+						At: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC), OthersFirstUntil: time.Time{},
+					},
+				},
 			},
 			{
 				ProxyLogs: nil,
@@ -589,7 +604,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				StartedAt: time.Time{}, FinishedAt: time.Time{},
-				Refusals: 0,
+				Refusals: nil,
+				Waits:    0,
 			},
 		},
 		StateChangedAt: time.Time{},
@@ -856,6 +872,9 @@ func TestJobDocument(t *testing.T) {
 		`"version":3`, `"source":"schedule"`, `"kind":"plan"`, `"kind":"apply"`, `"stateVersion":"sv-1"`, `"poolID":"pool-1"`,
 		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
 		`"name":"plan","role":"tool","phase":"plan","changesResources":false`,
+		`"refusals":[{"runner":"run-1","reason":"image-pull-failed","at":"2026-12-22T12:00:00Z",` +
+			`"othersFirstUntil":"2026-12-22T12:02:00Z"},` +
+			`{"runner":"run-2","reason":"launcher-exit","at":"2026-12-22T12:00:00Z"}]`, `"refusals":[]`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %s: %s", want, body)
@@ -1246,6 +1265,58 @@ func TestJobShowsOnlyAKnownCleanupMode(t *testing.T) {
 	}
 }
 
+// TestJobShowsOnlyTheIDAndTheReasonOfARefusal reads the refusals of a phase as a person who
+// can read the runners of the namespace, and as one who cannot. Both get the same answer:
+// the ID of the runner, as in the executor of the phase, and a known reason. A reason that
+// is a text of a runner does not reach the answer.
+//
+// Removal test: return the stored reason as it is, and the answer shows the text.
+func TestJobShowsOnlyTheIDAndTheReasonOfARefusal(t *testing.T) {
+	t.Parallel()
+
+	const hostText = "/srv/keys on build-host-7"
+
+	j := runningJob(t, testJob)
+	j.Phases[0].Executor = "run-1"
+	j.Phases[0].Refusals[1].Reason = hostText
+
+	readRunners := string(identity.ActionNamespaceReadRunners) + " acme"
+
+	for name, holds := range map[string][]string{
+		"with namespace:read-runners":    append(holdsBoth(), readRunners),
+		"without namespace:read-runners": holdsBoth(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := newHandler(t, newAuthorizer(holds...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), hostText) {
+				t.Fatalf("answer = %d %s, want 200 without the text of the runner", rec.Code, rec.Body.String())
+			}
+
+			var doc struct {
+				Phases []map[string]any `json:"phases"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+
+			want := []any{
+				map[string]any{
+					"runner": "run-1", "reason": "image-pull-failed", "at": "2026-12-22T12:00:00Z",
+					"othersFirstUntil": "2026-12-22T12:02:00Z",
+				},
+				map[string]any{"runner": "run-2", "reason": "", "at": "2026-12-22T12:00:00Z"},
+			}
+			if got := doc.Phases[0]; got["executor"] != "run-1" || !reflect.DeepEqual(got["refusals"], want) {
+				t.Fatalf("executor %v, refusals %v; want run-1 and %v", got["executor"], got["refusals"], want)
+			}
+		})
+	}
+}
+
 // jobDocumentWithMode returns the body of the job document of a job whose
 // first step has the cleanup mode mode.
 func jobDocumentWithMode(t *testing.T, mode job.CleanupMode) string {
@@ -1262,6 +1333,40 @@ func jobDocumentWithMode(t *testing.T, mode job.CleanupMode) string {
 	}
 
 	return rec.Body.String()
+}
+
+// TestJobDocumentTellsWhyAJobIsVerified checks the rule and the reason. A job with no
+// result yet has neither.
+func TestJobDocumentTellsWhyAJobIsVerified(t *testing.T) {
+	t.Parallel()
+
+	for state, tt := range map[job.Verification]struct {
+		note *job.VerificationNote
+		want string
+	}{
+		job.VerificationNone: {nil, `"updatedAt"`},
+		job.VerificationPending: {
+			nil, `"verification":"pending","verificationReason":"the server has no result yet; after 1 day`,
+		},
+		job.VerificationVerified: {
+			&job.VerificationNote{Rule: job.RuleMergeCommit, Reason: ""},
+			`"verification":"verified","verifiedBy":"merge-commit","version"`,
+		},
+		job.VerificationUnknown: {
+			&job.VerificationNote{Rule: "", Reason: "no answer"},
+			`"verification":"unknown","verificationReason":"no answer","version"`,
+		},
+	} {
+		j := runningJob(t, testJob)
+		j.Verification, j.VerificationNote = state, tt.note
+
+		handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+		rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tt.want) {
+			t.Errorf("%s: answer = %d %s, want %s in it", state, rec.Code, rec.Body.String(), tt.want)
+		}
+	}
 }
 
 // TestJobDocumentNamesTheCleanup checks the result of the cleanup of a write-back

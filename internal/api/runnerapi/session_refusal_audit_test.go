@@ -501,14 +501,17 @@ func jobSessionRoutes() []sessionRoute {
 				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-					HelperDenials: nil,
+					HelperDenials: nil, GitRefusals: nil,
 				})
 			},
 		},
 		{
 			name: "finish", status: http.StatusNoContent, call: "",
 			build: func(l *launcher) lcall {
-				return l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+				return l.post(
+					protocol.PathSessionFinish,
+					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+				)
 			},
 		},
 	}

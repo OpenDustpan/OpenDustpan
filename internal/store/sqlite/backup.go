@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/blobrefs"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -290,48 +291,83 @@ func (s *Store) FinishBackup(
 }
 
 // RecordBackupAttempt implements backup.Registry: it checks the fence f,
-// records its step and stores attempt on the running backup id, in one
-// transaction. A fence that is not the live claim records nothing.
+// records its step, stores attempt on the running backup id and appends
+// entries, in one transaction. A fence that is not the live claim records nothing.
 func (s *Store) RecordBackupAttempt(
-	ctx context.Context, f durable.StepFence, id backup.ID, attempt string,
+	ctx context.Context, f durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
 ) error {
+	// Defense in depth: the service passes valid entries; this check stays so
+	// that no caller appends another entry with an attempt. It does not rely
+	// on the service.
+	if err := validServerEntries(entries); err != nil {
+		return err
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	return s.inStepTx(ctx, func(ctx context.Context, _ *sql.Tx, q *db.Queries) error {
-		// The fence comes first: a stale claim changes nothing and learns
-		// nothing about the row.
-		if err := recordStep(ctx, q, f, nil); err != nil {
+		if err := recordAttempt(ctx, q, f, id, attempt); err != nil {
 			return err
 		}
 
-		// Defense in depth: the fence checked above is live, but it must
-		// belong to the operation of this backup. The service passes the
-		// right fence; this check stays so that no caller records a step of
-		// one backup under the claim of another operation.
-		if err := ownsBackup(ctx, q, f, id); err != nil {
-			return err
-		}
-
-		if err := backup.ValidAttempt(attempt); err != nil {
-			return err
-		}
-
-		if err := checkRecordRow(ctx, q, id, attempt); err != nil {
-			return err
-		}
-
-		n, err := q.RecordBackupAttempt(ctx, db.RecordBackupAttemptParams{Attempt: attempt, ID: id.String()})
-		if err != nil {
-			return fmt.Errorf("set the attempt of backup %s: %w", id, err)
-		}
-
-		if n == 0 {
-			return backup.ErrNotRunning
+		for i := range entries {
+			if _, err := appendAuditEntry(ctx, q, entries[i]); err != nil {
+				return err
+			}
 		}
 
 		return nil
 	})
+}
+
+// validServerEntries returns the error of the first entry that is not a valid
+// entry of the installation.
+func validServerEntries(entries []audit.Entry) error {
+	for i := range entries {
+		if err := validServerEntry(entries[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// recordAttempt checks the fence f, records its step and stores attempt on the
+// running backup id, on the transaction of q.
+func recordAttempt(ctx context.Context, q *db.Queries, f durable.StepFence, id backup.ID, attempt string) error {
+	// The fence comes first: a stale claim changes nothing and learns
+	// nothing about the row.
+	if err := recordStep(ctx, q, f, nil); err != nil {
+		return err
+	}
+
+	// Defense in depth: the fence checked above is live, but it must
+	// belong to the operation of this backup. The service passes the
+	// right fence; this check stays so that no caller records a step of
+	// one backup under the claim of another operation.
+	if err := ownsBackup(ctx, q, f, id); err != nil {
+		return err
+	}
+
+	if err := backup.ValidAttempt(attempt); err != nil {
+		return err
+	}
+
+	if err := checkRecordRow(ctx, q, id, attempt); err != nil {
+		return err
+	}
+
+	n, err := q.RecordBackupAttempt(ctx, db.RecordBackupAttemptParams{Attempt: attempt, ID: id.String()})
+	if err != nil {
+		return fmt.Errorf("set the attempt of backup %s: %w", id, err)
+	}
+
+	if n == 0 {
+		return backup.ErrNotRunning
+	}
+
+	return nil
 }
 
 // ownsBackup returns durable.ErrClaimLost unless the operation of f is the
@@ -1271,6 +1307,7 @@ func summarizeConn(ctx context.Context, conn *sql.DB) (backup.Summary, error) {
 	}
 
 	return backup.Summary{
+		LeftOutJobs:          backup.LeftOutJobs{Count: 0, Jobs: nil},
 		Dialect:              backup.DialectSQLite,
 		PrimaryInstallations: installations,
 		WrapperIDs:           wrappers,
@@ -1527,7 +1564,7 @@ func backupConflict(ctx context.Context, q *db.Queries, id backup.ID) error {
 
 // checkStagedFeatureRows checks the rows of the staged features that have rules
 // of their own: the drift results, the change orders, the unit settings, the registry, the Git host connections,
-// the notification sinks, the triggers, the self-service blueprints, the trust rules, the
+// the notification sinks, the triggers, the self-service blueprints and requests, the trust rules, the
 // agent records and sponsors, the break-glass reviews, the sweep targets and the sweeps.
 func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) error {
 	if err := checkStagedDriftAndChangeOrders(ctx, conn); err != nil {
@@ -1562,7 +1599,7 @@ func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Ti
 		return err
 	}
 
-	if err := checkStagedSelfServiceBlueprints(ctx, conn); err != nil {
+	if err := checkStagedSelfService(ctx, conn); err != nil {
 		return err
 	}
 

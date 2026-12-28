@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/store/jobcheck"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
@@ -64,12 +65,13 @@ func (s *Store) exportFiles(
 		}
 	}()
 
-	files, counts, err := backup.WritePortable(ctx, sink, sqliteReader(conn))
+	files, left, err := backup.WritePortable(ctx, sink, sqliteReader(conn), jobcheck.Checker{})
 	if err != nil {
 		return backup.Summary{}, nil, err
 	}
 
-	sum.RowCounts = counts
+	sum.RowCounts = backup.PortableRowCounts(files)
+	sum.LeftOutJobs = left
 
 	return sum, files, nil
 }

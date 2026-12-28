@@ -40,10 +40,7 @@ func (p *dispatchProbe) GetPrincipal(ctx context.Context, id string) (principal.
 	case "service replaced late":
 		rec.ID = "prn-canary"
 	case "service subject changed late":
-		rec.Subject = "CI-plan"
-		if rec.Validate() != nil {
-			p.trace += " invalid service"
-		}
+		rec.Subject = principal.NamespaceSubjectPrefix + "prn-canary"
 	case "display name changed late":
 		rec.DisplayName = "Renamed CI"
 	case "service read failed late":
@@ -222,11 +219,11 @@ func checkDispatchOutcome(t *testing.T, row trigger.Trigger, out []trigger.Outco
 		out[0].Err.Error() != trigger.ErrRunAs.Error() {
 		t.Fatal("want only a run-as refusal without a start or saver check")
 	}
-	unavailable := mode == "service read failed late" || strings.HasPrefix(mode, "lookup ") ||
-		strings.HasPrefix(mode, "grant failure ")
+	unavailable := mode == "read failure" || mode == "service read failed late" ||
+		strings.HasPrefix(mode, "lookup ") || strings.HasPrefix(mode, "grant failure ")
 	got := out[0].Err
 	if errors.Is(got, job.ErrCheckUnavailable) != unavailable || errors.Is(got, errGrantDown) {
-		t.Error("want an outage only for a failed service or grant check, without the store error")
+		t.Error("want an outage only for a failed trigger, service or grant check, without the store error")
 	}
 }
 

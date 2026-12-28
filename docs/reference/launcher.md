@@ -20,7 +20,7 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | `dustpan-launcher --help` or `dustpan-launcher -h` | Prints each mode and each flag with its default, and stops with exit code 0. `run --help` and `copy --help` print the same text. It needs no server and no handoff. |
 | `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711, and stops. The owner reads, writes and runs the copy. Every other user only runs it. The init container of a Kubernetes Job uses it. |
 | `dustpan-launcher proxy --listen <address>` or `dustpan-launcher proxy --listen-socket <path>` | Runs the job proxy of one claim outside the sandbox. It takes exactly one of the two flags. It refuses to run as root. Put the socket in a directory that only the user of the job proxy can enter. If the mode stops without a cleanup, delete the socket file before the next start on that path. |
-| `dustpan-launcher forward --listen <address> --socket <path>` or `dustpan-launcher forward --listen <address> --vsock-port <port>` | Runs the forwarder of a sandbox that has no network. It carries each connection from a loopback address to the job proxy, over a Unix socket or over a vsock port of the host. It takes exactly one of the two targets. The port is a number from 1024 to 4294967294. |
+| `dustpan-launcher forward --listen <address> --socket <path>` or `dustpan-launcher forward --listen <address> --vsock-port <port>` | Runs the forwarder of a sandbox that has no network. It carries each connection from a loopback address to the job proxy, over a Unix socket or over a vsock port of the host. It takes exactly one of the two targets. The port is a number from 1024 to 1073741823 or from 2147483648 to 4294967294. Firecracker reserves the ports between them for the connections that the host opens. |
 | `terraform-credentials-dustpan get <host>` | The credentials helper of OpenTofu. |
 | `git-credential-dustpan get` | The git credential helper of the git credential mode `forge`. |
 | `dustpan-sweep-helper pid1` or `dustpan-sweep-helper subreaper` | The sweep helper of a separate step user. The launcher starts it from `/proc/self/exe` as the step user. The binary refuses each other argument list. Do not start it by hand. |
@@ -29,7 +29,13 @@ The two helpers are links to the launcher binary. The launcher selects the
 helper from the name of the link. A helper asks the launcher of the step for
 a token over the Unix socket that `DUSTPAN_HELPER_SOCKET` names. The helper
 of OpenTofu writes `{"token": "..."}` for the host of the server and `{}` for
-other hosts. The git helper writes a token only for `https`. The helpers
+other hosts. The git helper writes a token only for `https`,
+and only for the repository of the job. It compares the path that git sends:
+the owner and the name, with an optional `.git` or `.git/info/lfs` and an
+optional `/` at the end. It ignores the letter case. It refuses a request for
+another repository, a request with no path and a path that is not valid. A
+refused request gets no token, and the helper stops with an error. Git sends
+the path only when `credential.useHttpPath` is `true`. The helpers
 refuse `store` and `forget` of OpenTofu, and ignore `store` and `erase` of
 git.
 
@@ -94,14 +100,21 @@ once, closes the pipe, and never writes the token to its output or to a log.
    15 minutes. For each call that the server refuses, the launcher logs the
    status and the code of the answer. It does not log the message of the
    answer, because a message can quote the token.
+   When the launcher is too old for the server, the log also has the releases
+   that the server accepts, for example `the server answered 426
+   version-unsupported, and accepts the releases 1.6.x to 1.8.x`. Install a
+   launcher of a release in the range. The launcher shows the range only when it
+   has exactly this form and at most 32 bytes.
    The log can hold the line `a library wrote a line to the default log, and
    this record leaves out its text`. Its `library_line` is a line of Go source, for
    example `transport.go:2668` when the server sends more bytes than its
    answer names. The launcher does not log these bytes, because they can hold
    a token.
    For a call that gets no valid answer, the log holds the call and the class of
-   the failure, for example `the answer is cut off`. When the class is
-   not known, the log says that the text of the error is left out.
+   the failure, for example `the answer is cut off`. When a proxy refuses the
+   connection, the log holds the status of its answer. For a 407, check the
+   user and the password in `HTTPS_PROXY`. When the class is not known, the log
+   says that the text of the error is left out.
 4. It renews the claim before the first step, and then at each third of the lease,
    at `POST /runner/v1/session/renew`.
 5. For each step, in order, it:
@@ -123,6 +136,80 @@ once, closes the pipe, and never writes the token to its output or to a log.
    on a step that allows a failure. The first step that fails stops the
    phase, and the finish names the step.
 
+After the last step of a destroy of OpenTofu that changes resources, the launcher runs
+`tofu state pull` with the environment and the credentials of the step, in the time that
+the step has left and for at most 5 minutes. It counts the managed resources and sends the
+count with the finish. The state can hold secret values in plain text. It stays in a file
+with no name in the work directory, and the log gets only the number:
+
+```text
+dustpan-launcher: runs ["tofu" "state" "pull"], and does not show its output
+dustpan-launcher: the launcher counted 0 managed resources in the state
+```
+
+The largest state is 32 MiB. When the launcher cannot count, the log says why, the step
+keeps its result and the finish has no count. When a process that `tofu state pull`
+started does not end, the step fails, as for a process of the step itself.
+
+The program runs in the `dir` of the step and with its `env`. It does not follow a step
+that reads the state in another place, for example with `tofu -chdir`, or with a script
+that changes the directory or sets `TF_WORKSPACE`. Such a destroy of an encrypted state
+ends `failed`. Set `dir` and `env` of the step in place of it.
+
+### The code of a job
+
+When the assignment names a commit, the launcher gets the code before the first
+step. When it names none, the steps run in an empty checkout directory, and
+the log of the launcher and the log of the first step say so. A phase
+that changes resources never runs with no code: the launcher ends it with the
+exit code 68.
+
+1. The launcher asks for the code at `GET /runner/v1/session/source`. While the
+   server still gets it from the Git host, the launcher asks again after the
+   time of `Retry-After`. The launcher has at most 10 minutes for this download
+   and the checkout together. When the time ends, the reason of the phase says
+   how much of it each part used.
+2. It writes the git pack to a file on the disk of the work directory. The file
+   has no name, so no step can open it.
+3. It compares the commit, the size and the SHA-256 of the pack with the
+   assignment and with the headers of the answer.
+4. It computes the ID of each object from its content, and checks each path,
+   mode and symbolic link that the commit reaches. Then it writes the files to
+   the checkout, with no `.git` directory. With a
+   step user, a child of the launcher does it as that user.
+5. It opens the directory of the code location in the checkout. The steps start
+   there. The directory of a step is relative to it. A directory that the commit
+   does not have, a file, a submodule, or a link that leads out of the checkout ends the phase
+   before the first step, with the exit code 68. A link to another directory of the
+   checkout is allowed. The steps then run in the directory to which it points.
+6. In a plan phase, it refuses code that has an entry at the path of an output.
+   It also refuses a link in a directory above the output. Otherwise the
+   repository could choose the file that becomes the plan of the phase. Delete or
+   rename the entry in the repository.
+
+The launcher renews its claim during this work. A cancel, a lost claim or a stop
+of the launcher ends it. After any error, no step starts, and the reason of the
+phase starts with `source:`. When the server cannot get the code, for example
+because the repository does not exist, the phase has the reason of the server.
+The log of the launcher then has only the status and the code `source-failed`.
+After an error, the launcher deletes the files that it wrote.
+With a step user it has five seconds for this, so many files can stay. It also
+keeps the directory when the child does not end. The log says that the directory
+stays. The launcher does not delete a file that was in the checkout before.
+
+| Limit | Value |
+| --- | --- |
+| The git pack | 2 GiB |
+| The objects of the pack after decompression, together | 8 GiB |
+| The files of the checkout, together | 8 GiB |
+| The files, links and directories of the checkout | 500,000 |
+| An object that takes part in a delta | 512 MiB |
+
+The work directory needs space for the pack, for the objects that the pack
+stores as deltas, and for the files. The process that writes the checkout holds
+one object of a delta in memory, with the delta itself. So a repository with
+large files that change often needs more memory than a small one.
+
 ### After a launcher restart
 
 The launcher keeps the state of each step in its work directory. When it
@@ -134,6 +221,14 @@ writes an audit record and a log line that name the step and the number of
 processes that may still run. This launcher release runs no sweep, so end
 those processes on the host. A step that was still starting is
 refused, and the launcher does not start it again.
+
+A phase that already has its code in the checkout does not continue after a
+restart, and no step starts. The launcher reports the phase as failed and ends
+with exit code 68. With a step user, it ends with exit code 67 and reports
+nothing. This is also so when all steps had ended. Read the state of the unit
+before you start the job again. When the claim is lost before the launcher has
+the new code, the launcher ends with exit code 69, and reports only the result
+of the earlier steps (see [The result after the lease](#the-result-after-the-lease)).
 
 ### The program and the environment of a step
 
@@ -161,6 +256,11 @@ credentials helper `dustpan` and holds no token. The launcher links itself as
 `.terraform.d/plugins/terraform-credentials-dustpan` in `HOME`, where OpenTofu
 looks for the helper. A step that sets `TF_CLI_CONFIG_FILE` itself fails
 before its program starts.
+
+Each step of an OpenTofu job, also a hook step, gets `TF_FORCE_LOCAL_BACKEND`
+with the value `1`. OpenTofu then runs in the step itself when the code has a
+`cloud` block. Without the variable, the step starts a second remote run. A step
+that sets the variable itself fails before its program starts.
 
 A step of the role `tool` of a Pulumi job gets these variables instead:
 
@@ -231,7 +331,8 @@ step. After the grace period it sends `SIGKILL`. The grace period is
 step. A step with no timeout has a timeout of 1 hour.
 
 When the claim ends under the launcher, the launcher sends `SIGKILL` to the process group at
-once, reports nothing more, and stops with the exit code 69.
+once, and stops with the exit code 69. It reports nothing more, except the result of a phase that
+changes resources (see "The result after the lease").
 
 ### The lease of the claim
 
@@ -254,6 +355,26 @@ On Linux, the time that the machine was suspended counts too.
 If your server is not available for longer, for example during an upgrade, set a
 longer `lease` on the runner pool. The longest lease is 10 minutes.
 
+#### The result after the lease
+
+When a step that changes resources began, the launcher still reports the result of the phase after
+the claim is lost. Without the result, nobody knows if the change was complete. The launcher sends
+only `POST /runner/v1/session/finish`, with `leaseLost: true`. It tries for 15 minutes, with at most
+30 seconds between two calls. An answer of the server ends the tries, except 429 and each 5xx. The log of
+the launcher says `the server took the result of the phase` or `the server did not take the result of
+the phase`. The exit code is 69 in both cases.
+
+The result is a success only when each step ended with success. A step that the
+launcher killed makes the result a failure, also with `allowFailure`. A source or
+a request for the run variables that failed before the claim was lost also makes the result a failure,
+with the same reason.
+
+After a destroy, a success also has the count of the resources when the launcher has one. No count
+starts after the claim is lost.
+
+While the claim is live, the launcher sends the normal finish of such a phase again until the server
+answers, for at most 15 minutes. For a phase that changes nothing, it stops after 4 retries.
+
 ## Exit codes
 
 The runner reads the exit code to decide what to do with the claim.
@@ -265,8 +386,8 @@ The runner reads the exit code to decide what to do with the claim.
 | 65 | No valid handoff token, or the session exchange failed. No step started. | Releases the claim. |
 | 66 | The server refused the release of the launcher. No step started. | Releases the claim. |
 | 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. Or, in the mode `forward`, the proxy socket does not answer or the address is in use. No step started. | Releases the claim. |
-| 68 | The source failed, and the launcher reported the failed phase. In this release, it means that the launcher cannot download a source (see below). | Lets the claim expire. |
-| 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
+| 68 | The launcher has no code for the steps, or a cancel or a stop ended the work on it. It reported the failed phase with the reason (see [The code of a job](#the-code-of-a-job)). No step started. | Lets the claim expire. |
+| 69 | The claim ended under the launcher. The server can still have the result of a change. | Deletes the Job or the sandbox. |
 | 70 | The launcher could not report the end of the phase, or could not renew the claim before the first step. | Lets the claim expire. |
 | 71 | An error in the launcher. | Lets the claim expire. |
 
@@ -276,9 +397,11 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
 
 A step of a plan phase can declare outputs: `plan-apply`, the plan file that
 the apply phase applies, and `plan-display`, the readable plan. An output has a
-path in the checkout. In place of a path, `plan-display` can have a program with
-its arguments. For OpenTofu, the server declares the file `tfplan` as
-`plan-apply`, and the program `tofu show -json tfplan` for `plan-display`.
+path that is relative to the directory of the code location, where the steps
+start. In place of a path, `plan-display` can have a program with its arguments.
+The program starts in that directory too. For OpenTofu, the server declares the
+file `tfplan` as `plan-apply`, and the program `tofu show -json tfplan` for
+`plan-display`.
 
 **In a plan phase**, the launcher uploads each declared output after the last
 step that declares one. It first runs the program of `plan-display`, and the
@@ -298,7 +421,7 @@ dustpan-launcher: the server stored the plan of the phase
 ```
 
 **In an apply phase**, the launcher writes `plan-apply` to the same path before
-the first step. The directory of the path must exist in the checkout. The file
+the first step. The directory of the path must exist in the code. The file
 has mode 0600, and the user of the steps owns it. When the launcher writes the
 file, the log of that step names the ID and the SHA-256 of the plan. Before each
 step, the launcher compares the size and the SHA-256 of the file with the values
@@ -330,9 +453,14 @@ reason too. In an apply phase, the launcher also records a refusal.
 | `the launcher did not read the complete output "<kind>"` | The output did not end in time after the program. | Start the job again. |
 | `this launcher release cannot upload output "<kind>"` | The step declares an unknown output. | Update the launcher. |
 | `the launcher could not store the plan of the phase: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. Or the checkout itself is a link. | Delete it from the source, or correct the step that made it. |
-| `the launcher could not store the plan of the phase: the server did not accept the call` | The upload failed. | Read the log of the launcher. |
+| `the launcher could not store the plan of the phase: the plan file could not be read` | The disk gave an error, or the file became shorter during the upload. | Read the log of the launcher. Make sure that no process of the step still writes to the file. |
+| `the launcher could not store the plan of the phase: the server did not accept the call` | The server refused the upload, for example because the file changed after the launcher made its hash. | Read the log of the launcher. It has the status and the code of the answer. |
+| `the launcher could not store the plan of the phase: the call to the server failed` | The launcher got no complete answer, or an answer 429 or 5xx. | Read the log of the launcher. Then do a check of the network and the proxy between the launcher and the server. |
 | `the launcher could not read the plan to apply: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. Or the checkout itself is a link. Or its directory does not exist, or the disk is full. | Delete it from the source, or correct the step that made it, the path or the disk. |
-| `the launcher could not read the plan to apply: the server did not accept the call` | The download failed. | Read the log of the launcher. |
+| `the launcher could not read the plan to apply: the plan file could not be read` | The checkout has a file at the path, and the disk gave an error or the file became shorter during the read. | Read the log of the launcher. Then start the job again. |
+| `the launcher could not read the plan to apply: the plan file does not exist` | Another process deleted the file after the launcher wrote it. | Make sure that no other process changes the checkout. Then start the job again. |
+| `the launcher could not read the plan to apply: the server did not accept the call` | The server refused the download. | Read the log of the launcher. It has the status and the code of the answer. |
+| `the launcher could not read the plan to apply: the call to the server failed` | The launcher got no complete answer, or an answer 429 or 5xx. | Read the log of the launcher. Then do a check of the network and the proxy between the launcher and the server. |
 | `the file "<path>" is not the plan of the plan phase` | The checkout holds another file at the path, or a step changed the plan. | Delete the file from the source, or correct the step. Then start the job again. |
 | `the server sent a plan with another SHA-256 than the plan of the plan phase` | The blob store or the connection changed the plan. | Start the job again. If it occurs again, do a check of the blob store. |
 
@@ -340,15 +468,62 @@ When the state changed after the start of the plan phase, the server stores no
 plan and fails the phase. This also applies to a job that only plans. The
 launcher ends with the exit code 69. Start the job again.
 
+## Run variables
+
+A job can hold run variables: the values that a person gives with `-var` or
+`-var-file`. The launcher asks the server for them before the first step,
+after the code of the job is in the checkout. When the code fails, the launcher
+does not ask for them. It writes them to the file `run.tfvars` in the directory of the step, on
+the memory volume, with mode 0600. It adds `-var-file=<path>` after the word
+`plan`. The file goes away when the step ends.
+
+Only a step of the role `tool` that runs `tofu plan` in a plan phase gets the
+file. `tofu init`, `tofu show` and a hook step do not get it. The program must be
+`tofu`, with or without a path. Only options such as `-chdir=<directory>` can be
+between the program and the word `plan`.
+
+The launcher masks the variables in the log of each step of the job. It masks the
+whole value as OpenTofu writes it, and each string in it. It also masks each line
+of a string with more than one line, and each string in a string that is a JSON
+object or list, because OpenTofu prints these parts one at a time. The mask has
+these limits:
+
+- A text of less than 4 bytes is not masked.
+- A number, `true`, `false` and `null` are not masked, also inside JSON.
+- The key of an object or a map is not masked when it is an OpenTofu identifier,
+  for example `password`. Do not use a secret as a key.
+- A value that a program divides is not masked, for example a value with spaces
+  in an error message that OpenTofu wraps to the width of the terminal.
+- A value that the code makes from a variable is not masked, for example an
+  encoded secret. The variables can also be in the plan that the job stores.
+- An old value that the state holds is not masked when the variable has a new
+  value.
+
+The phase fails and no step starts in these cases:
+
+| Reason in the phase | Cause |
+| --- | --- |
+| `the assignment has run variables and no step that runs tofu plan` | No step can take the variables. |
+| `run variables: ask for the run variables: ...` | The server did not give the variables. |
+| `run variables: check the run variables: ...` | A name or a value is not valid, or a limit is exceeded. The limits are 256 bytes for a name, 64 KiB for the file, 3840 texts to mask, and 64 KiB for one text. A string can give more than one text, and each of its lines gives one. The signs `<`, `>` and `&` can need six bytes each in a text to mask. A quote and a backslash can need four, and a new line three. |
+
+A reason can name a variable. It never holds a value.
+
 ## Not in this release
 
-- **Source.** The launcher does not download a source snapshot. A phase with
-  a source fails with the reason "this launcher release cannot download a
-  source snapshot", and the launcher stops with the exit code 68. The
-  contract of the launcher gives 68 to a source that failed its check or
-  its checkout. This release uses it also for a source that it cannot
-  download, because the runner does the same with the claim in both cases.
-  Each step runs in an empty checkout directory.
+- **Submodules and large files.** The launcher does not download the code of a
+  submodule or a Git LFS object. An assignment with one fails with the exit
+  code 68. When the source filter of the namespace leaves them out, the job
+  continues: a submodule is an empty directory, and a Git LFS file is its
+  pointer file. The log of the first step that starts names each one before the
+  program starts, with at most 50 paths. A plan that is made with missing files
+  can propose to delete resources, so read these lines before you approve it:
+
+  ```text
+  dustpan-launcher: the code of this job is not complete: 1 submodule(s) and 1 Git LFS file(s) have no content. [...]
+  dustpan-launcher: no content: submodule "modules/net"
+  dustpan-launcher: no content: Git LFS file "data/zones.json"
+  ```
 - **Credentials.** Before each step of the role `tool`, the launcher asks
   the server for the job token of the step and serves the helper socket in the
   directory of the step. The variable `DUSTPAN_HELPER_SOCKET` names the

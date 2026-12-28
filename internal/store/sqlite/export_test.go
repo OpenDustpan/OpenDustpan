@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -344,6 +344,29 @@ func SetItemKeyAttemptDeadline(s *Store, d time.Duration) {
 	}
 }
 
+// SeedItemKey stores the record of p with no item, for the suites that need a
+// record. It runs in the write transaction of the job stores, as the record of a
+// new plan does, so the fence and the attempt deadline bound it. It returns the
+// stored record, also with secret.ErrShredded.
+func (s *Store) SeedItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence,
+) (secret.ItemKey, error) {
+	var stored secret.ItemKey
+
+	err := jobRunner{s: s}.Write(ctx, fence, func(tx jobstore.Tx) error {
+		var createErr error
+
+		stored, createErr = tx.ItemKeys(fence).CreateItemKey(ctx, p)
+
+		return createErr
+	})
+	if err != nil && !errors.Is(err, secret.ErrShredded) {
+		return secret.ItemKey{}, err
+	}
+
+	return stored, err
+}
+
 // SetNowForTest replaces the clock of the item key attempt code of s.
 func SetNowForTest(s *Store, now func() time.Time) {
 	s.now = now
@@ -425,14 +448,5 @@ func TraceStatements(t *testing.T, s *Store, statements *[]string) {
 	})
 	if err = errors.Join(err, conn.Close()); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// AwaitWaitingWriter returns when a writer, as Close, waits for the lock of s
-// or holds it.
-func (s *Store) AwaitWaitingWriter() {
-	for s.mu.TryRLock() {
-		s.mu.RUnlock()
-		runtime.Gosched()
 	}
 }

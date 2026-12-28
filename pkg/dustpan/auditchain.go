@@ -938,32 +938,19 @@ func (c *auditChain) leaveForCancel(ctx context.Context, rec audit.ChainRecord) 
 		return rec, fmt.Errorf("leave maintenance mode: %w", err)
 	}
 
-	return c.clearMaintenanceNote(ctx)
+	// The leave cleared the stored note in its transaction. A write here could
+	// clear the note of another instance that entered maintenance mode since.
+	rec.EnteredMaintenance = false
+
+	return rec, nil
 }
 
 // noteMaintenance stores that the chain entered maintenance mode itself, and
-// changes no other field of the record that is stored at the write.
+// changes no other field of the record that is stored at the write. Only the
+// store clears the note: in the transaction that ends the stay.
 func (c *auditChain) noteMaintenance(ctx context.Context) (audit.ChainRecord, error) {
-	return c.changeMaintenanceNote(ctx, func(audit.ChainRecord) bool { return true })
-}
-
-// clearMaintenanceNote clears the note of noteMaintenance after this instance
-// left maintenance mode. A record with a wait keeps its note: another instance
-// set the wait after this one left, and the note can be of the maintenance mode
-// that the other instance entered for it.
-func (c *auditChain) clearMaintenanceNote(ctx context.Context) (audit.ChainRecord, error) {
-	return c.changeMaintenanceNote(ctx, func(rec audit.ChainRecord) bool {
-		return rec.Pending && rec.EnteredMaintenance
-	})
-}
-
-// changeMaintenanceNote stores the note that decide returns for the record that
-// is stored at the write.
-func (c *auditChain) changeMaintenanceNote(
-	ctx context.Context, decide func(rec audit.ChainRecord) bool,
-) (audit.ChainRecord, error) {
 	rec, err := audit.UpdateChainRecord(ctx, c.store, func(rec audit.ChainRecord) (audit.ChainRecord, error) {
-		rec.EnteredMaintenance = decide(rec)
+		rec.EnteredMaintenance = true
 
 		return rec, nil
 	})
@@ -994,7 +981,8 @@ func (c *auditChain) enterMaintenance(ctx context.Context) error {
 
 	_, err = c.maint.Enter(ctx, false)
 	if errors.Is(err, maintenance.ErrActiveWork) {
-		c.logger.WarnContext(ctx, "audit chain change found active work; maintenance mode starts at the approval")
+		c.logger.WarnContext(ctx, "audit chain change found active work; maintenance mode starts at the approval",
+			slog.Any("error", err))
 
 		return nil
 	}
@@ -1281,7 +1269,8 @@ func (c *auditChain) runMigrationStep(ctx context.Context, sc durable.StepContex
 // leaveAfterMigration leaves maintenance mode after a migration. It leaves
 // only when the chain entered maintenance mode itself, else it keeps the
 // maintenance mode of the operator. While a change waits, it changes nothing:
-// another instance can have entered maintenance mode for that change.
+// another instance can have entered maintenance mode for that change. The leave
+// clears the stored note.
 func (c *auditChain) leaveAfterMigration(ctx context.Context) error {
 	if c.maint == nil {
 		return nil
@@ -1298,10 +1287,6 @@ func (c *auditChain) leaveAfterMigration(ctx context.Context) error {
 
 	if err := c.maint.Leave(ctx); err != nil {
 		return fmt.Errorf("leave maintenance mode: %w", err)
-	}
-
-	if _, err := c.clearMaintenanceNote(ctx); err != nil {
-		return err
 	}
 
 	return nil

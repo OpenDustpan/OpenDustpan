@@ -373,25 +373,32 @@ func (s *Service) History(
 // Redeliver makes the stopped delivery id pending again. It returns
 // notify.ErrNotFound, ErrNotRedeliverable, ErrRedeliverTooSoon,
 // ErrRedeliverLimit, namespace.ErrNotFound or namespace.ErrFenced.
-func (s *Service) Redeliver(ctx context.Context, c *Caller, ns namespace.Name, id string) error {
+func (s *Service) Redeliver(
+	ctx context.Context, c *Caller, ns namespace.Name, id string,
+) (notify.Delivery, notify.Sink, error) {
+	var (
+		none   notify.Delivery
+		noSink notify.Sink
+	)
+
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
-		return err
+		return none, noSink, err
 	}
 
-	err = s.deliveries.Redeliver(ctx, id, s.now().UTC(), fence, s.entry(c, ns, actionRedeliver, id))
+	d, sink, err := s.deliveries.Redeliver(ctx, id, s.now().UTC(), fence, s.entry(c, ns, actionRedeliver, id))
 	switch {
 	case errors.Is(err, notify.ErrRedeliverLimit):
 		// The adapter records this refusal through the denial limiter.
-		return fmt.Errorf("redeliver %s: %w", id, errors.Join(ErrRedeliverLimit, err))
+		return none, noSink, fmt.Errorf("redeliver %s: %w", id, errors.Join(ErrRedeliverLimit, err))
 	case errors.Is(err, notify.ErrConflict):
-		return fmt.Errorf("redeliver %s: %w", id, errors.Join(ErrNotRedeliverable, err))
+		return none, noSink, fmt.Errorf("redeliver %s: %w", id, errors.Join(ErrNotRedeliverable, err))
 	case errors.Is(err, notify.ErrTooSoon):
-		return fmt.Errorf("redeliver %s: %w", id, errors.Join(ErrRedeliverTooSoon, err))
+		return none, noSink, fmt.Errorf("redeliver %s: %w", id, errors.Join(ErrRedeliverTooSoon, err))
 	case err != nil:
-		return fmt.Errorf("redeliver %s: %w", id, err)
+		return none, noSink, fmt.Errorf("redeliver %s: %w", id, err)
 	default:
-		return nil
+		return d, sink, nil
 	}
 }
 

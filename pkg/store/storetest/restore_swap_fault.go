@@ -109,7 +109,8 @@ func checkClaimTouchOfRestore(t *testing.T, s SwapFaultStore, seeded twoStateVer
 	t.Helper()
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: nil, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s, Versions: s, Deleted: nil, Manual: nil, Plans: nil, CheckApplyJob: nil,
+		Store: s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

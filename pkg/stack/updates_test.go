@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/stack/stacktest"
@@ -217,7 +218,7 @@ func (m *memUpdates) GetStack(_ context.Context, ref stack.Ref) (stack.Stack, er
 }
 
 func (m *memUpdates) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
+	_ context.Context, u stack.Update, key secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -231,14 +232,12 @@ func (m *memUpdates) CreateUpdate(
 		return stack.ErrNotFound
 	}
 
-	item, err := key.RefFor(u.Ref.Namespace, st.ID, u.ID)
+	item, err := stack.UpdateItem(u.Ref.Namespace, st.ID, u.ID)
 	if err != nil {
 		return err
 	}
 
-	// The fake has no transaction: a failed key stores no update. A sealer of
-	// the tests needs no transaction.
-	if _, err := key.NewKey(ctx, nil, item, fence); err != nil {
+	if err := key.CheckItem(item); err != nil {
 		return err
 	}
 
@@ -258,6 +257,12 @@ func (m *memUpdates) GetUpdate(ctx context.Context, _ stack.Ref, id stack.Update
 	u, ok := m.updates[id]
 	if !ok {
 		return stack.Update{}, stack.ErrUpdateNotFound
+	}
+
+	if m.dbNow != nil {
+		u.ReadAt = m.dbNow()
+	} else {
+		u.ReadAt = time.Now()
 	}
 
 	return m.withSize(u), nil
