@@ -492,6 +492,30 @@ func TestRestoreOfABlockNeedsOpen(t *testing.T) {
 	}
 }
 
+// TestExpiredProfileRestore reports a closed recovery window before checking
+// the right to restore the execution block. The caller must see no block.
+func TestExpiredProfileRestore(t *testing.T) {
+	t.Parallel()
+
+	f, id := deletedProfile(t, withPlan("curl"))
+	stored := f.m.profiles[id]
+	if stored == nil {
+		t.Fatal("missing deleted profile")
+	}
+
+	stored.purgeAfter = time.Time{}
+	before := len(f.m.entries[f.ns])
+	_, err := f.svc.Restore(t.Context(), actor("manager"), f.ns, id, "")
+	if !errors.Is(err, profile.ErrNotFound) {
+		t.Errorf("restore after the recovery window = %v, want not found", err)
+	}
+
+	all := f.m.entries[f.ns]
+	if len(all) != before+1 || all[len(all)-1].Outcome != audit.OutcomeFailure {
+		t.Errorf("%d new entries, want 1 with the outcome failure", len(all)-before)
+	}
+}
+
 // TestRestoreWithNoNewestBlock restores a deleted profile that has a block in an older
 // revision only. It needs no profile:open.
 func TestRestoreWithNoNewestBlock(t *testing.T) {

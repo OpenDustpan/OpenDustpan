@@ -129,7 +129,7 @@ func deletedProfileRow(ctx context.Context, q *db.Queries, nsID string, id profi
 
 // DeletedNewest implements profile.Store.
 func (p *Profiles) DeletedNewest(
-	ctx context.Context, ns namespace.Name, id profile.ID,
+	ctx context.Context, ns namespace.Name, id profile.ID, at time.Time,
 ) (profile.Profile, profile.Revision, error) {
 	var (
 		deleted profile.Profile
@@ -145,6 +145,10 @@ func (p *Profiles) DeletedNewest(
 		row, err := deletedProfileRow(ctx, q, nsID, id)
 		if err != nil {
 			return err
+		}
+
+		if row.PurgeAfterMs <= at.UnixMilli() {
+			return fmt.Errorf("%w: the recovery window of %s ended", profile.ErrNotFound, id)
 		}
 
 		deleted = profileOf(ns, row)

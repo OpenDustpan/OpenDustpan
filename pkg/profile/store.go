@@ -58,8 +58,9 @@ type Store interface {
 type Lifecycle interface {
 	// DeletedNewest reads the deleted profile id of ns and its newest
 	// revision. ErrNotFound for a profile that is live, unknown or purged.
-	// It does not check the recovery window: Restore does.
-	DeletedNewest(ctx context.Context, ns namespace.Name, id ID) (Profile, Revision, error)
+	// It also returns ErrNotFound if the recovery window ended at or before at.
+	// Restore checks the window again in its write transaction.
+	DeletedNewest(ctx context.Context, ns namespace.Name, id ID, at time.Time) (Profile, Revision, error)
 	// Delete is the soft delete of a live profile: its name is free at once,
 	// and its revisions, its reads and its data key stay until d.PurgeAfter.
 	// With d.Latest above 0 it returns ErrConflict when the newest revision

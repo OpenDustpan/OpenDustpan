@@ -159,7 +159,7 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 	deleted := "deleted"
 	e.Changes = []audit.Change{{Key: "state", Old: &deleted, New: "live", Layer: "", TakesEffect: ""}}
 
-	latest, err := s.checkRestoredBlock(ctx, a, ns, id)
+	latest, err := s.checkRestoredBlock(ctx, a, ns, id, e.At)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalid) {
 			return Profile{}, s.refuseLifecycle(ctx, e, fmt.Errorf("restore profile %s: %w", id, err))
@@ -218,8 +218,14 @@ func validateRestore(id ID, reason string) error {
 // restore puts the block in place as a rollback does, so it needs profile:open.
 // The store compares the number in the transaction of the restore, so another
 // block cannot come back with this check.
-func (s *Service) checkRestoredBlock(ctx context.Context, a *Actor, ns namespace.Name, id ID) (int, error) {
-	p, r, err := s.store.DeletedNewest(ctx, ns, id)
+func (s *Service) checkRestoredBlock(
+	ctx context.Context,
+	a *Actor,
+	ns namespace.Name,
+	id ID,
+	at time.Time,
+) (int, error) {
+	p, r, err := s.store.DeletedNewest(ctx, ns, id, at)
 	if err != nil {
 		return 0, fmt.Errorf("read the deleted profile %s: %w", id, err)
 	}

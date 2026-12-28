@@ -83,13 +83,13 @@ func (m *mem) liveReferrers(ns namespace.Name, id profile.ID) []profile.Referrer
 }
 
 func (m *mem) DeletedNewest(
-	_ context.Context, ns namespace.Name, id profile.ID,
+	_ context.Context, ns namespace.Name, id profile.ID, at time.Time,
 ) (profile.Profile, profile.Revision, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	p, ok := m.profiles[id]
-	if !ok || !p.deleted || p.Namespace != ns {
+	if !ok || !p.deleted || p.Namespace != ns || !at.Before(p.purgeAfter) {
 		return profile.Profile{}, profile.Revision{}, profile.ErrNotFound
 	}
 
