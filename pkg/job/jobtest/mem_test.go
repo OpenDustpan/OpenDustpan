@@ -458,9 +458,17 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	return m.appendAudit(&stored, e, key)
 }
 
-// sameStart reports whether b can be a retry of the start of a.
+// sameStart reports whether b can be a retry of the start of a. Two jobs with one hash can
+// have other steps and other evidence.
 func sameStart(a, b *job.Job) bool {
-	return job.SameEditStart(a, b) || reflect.DeepEqual(a.Spec, b.Spec) && a.RequestHash == b.RequestHash
+	x, y := a.Spec, b.Spec
+
+	if a.RequestHash != "" {
+		x, y = x.WithExecution(job.Execution{}), y.WithExecution(job.Execution{})
+		x.Steps, y.Steps = nil, nil
+	}
+
+	return job.SameEditStart(a, b) || reflect.DeepEqual(x, y) && a.RequestHash == b.RequestHash
 }
 
 // damagedBodyReason is the kind of the damage that DamageJobBody marks: the

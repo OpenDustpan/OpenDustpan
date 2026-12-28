@@ -93,6 +93,10 @@ func startReason(err error) string {
 		return ReasonFor(err)
 	}
 
+	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
+		return refused.AuditReason()
+	}
+
 	if gates, ok := errors.AsType[*job.GateError](err); ok {
 		ids := make([]string, 0, len(gates.Gates))
 		for i := range gates.Gates {

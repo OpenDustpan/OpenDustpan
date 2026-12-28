@@ -12,7 +12,7 @@ The system SHALL use the supported tool defaults and report their origins, and S
 #### Scenario: Image that no runner can use
 
 - **WHEN** the selected settings name an image and the runner starts no container for a phase
-- **THEN** the system must refuse the start, name the image and write an audit entry with the outcome denied
+- **THEN** the system must refuse the start, say that the block names an image and write an audit entry with the outcome denied
 
 ### Requirement: Resolution without a credential
 

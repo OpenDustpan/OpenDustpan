@@ -76,6 +76,7 @@ type Route struct {
 const (
 	unitSettingsPath = "/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/settings"
 	suggestionsPath  = unitSettingsPath + "/suggestions"
+	executionPath    = unitSettingsPath + "/execution"
 	defaultsPath     = "/api/dustpan/v1/namespaces/{namespace}/settings/unit-defaults"
 	collectionPath   = "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/settings/unit-defaults"
 	bulkPath         = "/api/dustpan/v1/namespaces/{namespace}/unit-settings/bulk-put"
@@ -86,7 +87,9 @@ const (
 func (h *Handler) buildRoutes() []Route {
 	read := []identity.Action{identity.ActionUnitRead}
 	manage := []identity.Action{identity.ActionUnitManage}
-	extra := []identity.Action{identity.ActionNamespaceUseGitHostConnection, identity.ActionUnitDefineSteps}
+	extra := []identity.Action{
+		identity.ActionNamespaceUseGitHostConnection, identity.ActionUnitDefineSteps, identity.ActionProfileRead,
+	}
 
 	return []Route{
 		{
@@ -99,11 +102,16 @@ func (h *Handler) buildRoutes() []Route {
 		},
 		{
 			Method: http.MethodDelete, Path: unitSettingsPath, Scope: ScopeAuthorized, Reads: read,
-			Actions: manage, Extra: nil, Keyed: true, Resolve: h.resolveUnit, Serve: h.deleteSettings,
+			Actions: manage, Extra: []identity.Action{identity.ActionUnitDefineSteps}, Keyed: true,
+			Resolve: h.resolveUnit, Serve: h.deleteSettings,
 		},
 		{
 			Method: http.MethodGet, Path: suggestionsPath, Scope: ScopeAuthorized, Reads: read, Actions: nil,
 			Extra: nil, Keyed: false, Resolve: h.resolveUnit, Serve: h.getSuggestions,
+		},
+		{
+			Method: http.MethodGet, Path: executionPath, Scope: ScopeAuthorized, Reads: read, Actions: nil,
+			Extra: nil, Keyed: false, Resolve: h.resolveUnit, Serve: h.getExecution,
 		},
 		{
 			Method: http.MethodGet, Path: defaultsPath, Scope: ScopeAuthorized, Reads: nil, Actions: nil,

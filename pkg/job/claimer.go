@@ -130,6 +130,9 @@ type DurableClaimer struct {
 	namespaces NamespaceReader
 	gates      GateGuard
 	applyGate  ApplyClaimGate
+	// revisions checks the profile revision that the execution settings of a
+	// job fixed. Nil refuses a job that fixed one.
+	revisions revisionCheck
 	// denialAudit receives the audit entry of a denied apply.
 	denialAudit DenialAuditor
 	// remaining counts the resources that a destroy left.
@@ -164,6 +167,13 @@ func WithClaimerLogger(logger *slog.Logger) ClaimerOption {
 			c.log = logger
 		}
 	}
+}
+
+// WithRevisionCheck gives the claimer the check of the profile revision that
+// the execution settings of a job fixed. Without it, the claimer fails each
+// phase of such a job.
+func WithRevisionCheck(check revisionCheck) ClaimerOption {
+	return func(c *DurableClaimer) { c.revisions = check }
 }
 
 // WithPollSkipCounter records the number of matching candidates after
@@ -220,6 +230,7 @@ func NewClaimer(
 		namespaces:  namespaces,
 		gates:       gates,
 		applyGate:   nil,
+		revisions:   nil,
 		denialAudit: nil,
 		remaining:   nil,
 		giveBacks:   nil,
@@ -1101,11 +1112,12 @@ func (c *DurableClaimer) claimOnce(
 		return none, false, c.endPhase(ctx, op.Claim, &j, fence, pe)
 	}
 
-	pe, refused, err := c.gateRefusal(ctx, op, &j)
+	pe, refused, err := c.claimRefusal(ctx, op, &j)
 	if err != nil {
-		// The guard could not read the gates. No claim runs without a read, and
-		// the phase stays unclaimed, so that a later poll reads the gates again.
-		return none, false, hold(op.Claim, j.ID, GiveBackGatesUnread, err)
+		// The server could not read the gates or the profile revision. No claim
+		// runs without a read, and the phase stays unclaimed, so that a later
+		// poll reads them again.
+		return none, false, hold(op.Claim, j.ID, unreadCode(err), err)
 	}
 
 	if refused {
@@ -1135,6 +1147,53 @@ const (
 // holds no text of the cause, which only the log shows.
 var errGatesUnread = errors.New(reasonGatesUnread)
 
+// errRevisionUnread is the error of a claim whose profile revision the server
+// cannot read. The log has the cause.
+var errRevisionUnread = errors.New("the server cannot read the profile revision of the job")
+
+// unreadCode returns the code of the give-back for err, an error of claimRefusal.
+func unreadCode(err error) string {
+	if errors.Is(err, errRevisionUnread) {
+		return GiveBackRevisionUnread
+	}
+
+	return GiveBackGatesUnread
+}
+
+// claimRefusal checks what can refuse the claim op of the current phase of j: the
+// gates of its unit, then the profile revision of its execution settings. It returns
+// true and the end of the phase for a refusal.
+func (c *DurableClaimer) claimRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
+	pe, refused, err := c.gateRefusal(ctx, op, j)
+	if err != nil || refused {
+		return pe, refused, err
+	}
+
+	return c.revisionRefusal(ctx, op, j)
+}
+
+// noPhaseEnd is the answer of a check that does not refuse the claim op.
+func noPhaseEnd(op *durable.Operation) phaseEnd {
+	return phaseEnd{
+		event: "", reason: "", delivery: nil, wait: WaitNone, entries: nil,
+		operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: "", Delay: 0, Avoid: nil, Failure: noFailure()},
+	}
+}
+
+// refusedPhase is the end of the phase of a refused claim op. The entry commits with it.
+func refusedPhase(op *durable.Operation, reason string, e audit.Entry) phaseEnd {
+	return phaseEnd{
+		event: EventPhaseFailed, reason: reason, delivery: nil, wait: WaitNone,
+		operation: OperationEnd{
+			Claim:   op.Claim,
+			Kind:    EndFail,
+			Refusal: "", Delay: 0, Avoid: nil,
+			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+		},
+		entries: []audit.Entry{e},
+	}
+}
+
 // gateRefusal checks the gates of the unit of j before the claim op runs its
 // phase. It returns true and the end of the phase, with the audit entry of
 // the refused claim, when an enforced gate covers the job, when the guard cannot answer, and when the claimer has no
@@ -1148,29 +1207,11 @@ var errGatesUnread = errors.New(reasonGatesUnread)
 // stored, still stops at the claim, and it does not rely on the start check.
 func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
 	reason, refused, err := c.gateReason(ctx, op, j)
-	if err != nil {
-		return phaseEnd{}, false, err
+	if err != nil || !refused {
+		return noPhaseEnd(op), false, err
 	}
 
-	if !refused {
-		return phaseEnd{
-			event: "", reason: "", delivery: nil, entries: nil, wait: WaitNone,
-			operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: "", Delay: 0, Avoid: nil, Failure: noFailure()},
-		}, false, nil
-	}
-
-	return phaseEnd{
-		event: EventPhaseFailed, reason: reason, delivery: nil, wait: WaitNone,
-		operation: OperationEnd{
-			Claim:   op.Claim,
-			Kind:    EndFail,
-			Refusal: "",
-			Delay:   0,
-			Avoid:   nil,
-			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
-		},
-		entries: []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)},
-	}, true, nil
+	return refusedPhase(op, reason, c.claimEntry(op, j, audit.OutcomeDenied, reason)), true, nil
 }
 
 // urlUserinfo matches the user information of a URL in a text: the part
@@ -1282,6 +1323,34 @@ func gatesReason(gates []EnforcedGate, j *Job) string {
 	}
 
 	return j.withPush(fmt.Sprintf("%s%s: %d", reasonGateCovers, ErrGateEnforced, len(gates)))
+}
+
+// revisionRefusal returns the end of the phase and true when the profile revision
+// that the execution settings of j fixed cannot be used any more. Each phase passes
+// here before its first step, so a revision that was retracted after the start never
+// runs. The job ends, because another claim would find the same revision. The audit
+// entry names the server as the subject, the source and the revision: no request of
+// a person asked for this end, and the runner that polled did nothing wrong. A store
+// that does not answer gives an error, and the job stays in the queue.
+func (c *DurableClaimer) revisionRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
+	err := checkRevisions(ctx, c.revisions, j)
+	if err == nil {
+		return noPhaseEnd(op), false, nil
+	}
+
+	refused, ok := errors.AsType[*ExecutionRefusedError](err)
+	if !ok {
+		c.log.ErrorContext(ctx, "the server cannot read the profile revision of the job",
+			slog.String("job", logText(string(j.ID))), slog.String("unit", logText(j.Spec.Unit.String())),
+			slog.String("error", logText(err.Error())))
+
+		return noPhaseEnd(op), false, errRevisionUnread
+	}
+
+	e := c.claimEntry(op, j, audit.OutcomeDenied, refused.AuditReason())
+	e.Subject, e.Version = history.ServerSubject, refused.Version
+
+	return refusedPhase(op, ReasonPlanRevision, e), true, nil
 }
 
 // endUnrunnable ends the claimed operation op of the job j, which cannot take
