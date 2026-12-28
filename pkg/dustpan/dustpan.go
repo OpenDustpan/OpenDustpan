@@ -86,6 +86,7 @@ import (
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/sourcesvc"
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/internal/tempadminwarnsvc"
 	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
@@ -822,6 +823,9 @@ type Server struct {
 	profilePurger profilePurger
 	// sourceFetches gets the code of the runner jobs.
 	sourceFetches sourceFetchRunners
+	// sourceSweeper deletes the old code of runner jobs: the schedule source.sweep.
+	// It is nil for a server that keeps no code.
+	sourceSweeper *sourcesvc.Sweeper
 	// supersededSweeper deletes the marked checkpoint blobs that a later save
 	// replaced: the schedule stack.superseded-checkpoint-sweep. It is nil
 	// without the update service.
@@ -1416,7 +1420,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		signInPruneEvery: signInRequestPruneEvery, lastAdminWarnings: workers.adminWarnings,
 		signInProviders: bindingOf(cfg, mount.signIn),
 		kind:            newKindState(cfg), instances: newInstanceState(cfg),
-		durable:      cfg.durableStore,
+		durable: cfg.durableStore, sourceSweeper: workers.sourceSweeper,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger, sourceFetches: workers.fetches,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
 		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews, reviewEnded: workers.reviewEnded,
@@ -1450,6 +1454,8 @@ type assembleWorkersOut struct {
 	notifier    notifyRunner
 	// fetches gets the code of the runner jobs.
 	fetches sourceFetchRunners
+	// sourceSweeper deletes the old code of the runner jobs.
+	sourceSweeper *sourcesvc.Sweeper
 	// purger purges the deleted profiles whose recovery window ended.
 	purger        profilePurger
 	warnings      *tokenwarnsvc.Service
@@ -1493,7 +1499,10 @@ func assembleWorkers(
 		reconciler:    reconciler,
 		sweeper:       artifactSweeper,
 		notifier:      nil,
-		fetches:       fetches,
+		fetches:       fetches, sourceSweeper: nil,
+	}
+	if sweepErr := out.setSourceSweeper(cfg, svc); sweepErr != nil {
+		return assembleWorkersOut{}, sweepErr
 	}
 	if writeBackErr := out.configureWriteBack(svc, cfg); writeBackErr != nil {
 		return assembleWorkersOut{}, writeBackErr

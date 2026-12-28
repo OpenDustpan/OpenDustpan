@@ -437,6 +437,7 @@ func refusedActionsWanted() []identity.Action {
 		"server:sweep-artifacts",
 		"server:sweep-blobs",
 		"server:sweep-checkpoints",
+		"server:sweep-source",
 		"token:manage-own",
 		"unit:define-steps",
 		"unit:delete-forced",
