@@ -195,7 +195,7 @@ func submit(
 func move(req *selfservice.Request, to selfservice.RevisionState) selfservice.RevisionChange {
 	c := selfservice.RevisionChange{
 		Ref: req.Ref, To: to, Job: "", JobVersion: 0, Reason: "", Failures: nil, Applied: nil, Unit: identity.Object{},
-		Number: req.Last, Version: req.Version,
+		Provision: nil, Number: req.Last, Version: req.Version,
 	}
 
 	if to == selfservice.StateApplied {
@@ -309,6 +309,10 @@ func Seed(t *testing.T, store selfservice.Store, fence namespace.Fence) selfserv
 
 	return req
 }
+
+// NewCreate returns the submission of a create of the request r in Ours, with one
+// audit entry. Two creates with different names do not touch the same request.
+func NewCreate(r string) *selfservice.Submission { return create(r) }
 
 // CheckRestored checks that store holds the request of Seed after a restore,
 // and that the restore ended its revision and kept its document.

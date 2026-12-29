@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -56,8 +57,11 @@ func reachReason(err error) string {
 // principal.reserved-subject for the refusal of a reserved subject or a
 // built-in principal, the code access.last-site-administrator for a change that would leave the
 // installation with no site administrator, the code
+// access.trust-decision-required for a grant that needs a decision on the trust
+// of its group, the code
 // principal.no-working-break-glass for a change that would leave too few
-// working break-glass accounts, and the reason of reachReason for any other
+// working break-glass accounts, the code break-glass.no-access-token for an
+// access token of a break-glass account, and the reason of reachReason for any other
 // error.
 func refusalReason(err error) string {
 	if code := disableFailureCode(err); code != "" {
@@ -71,8 +75,16 @@ func refusalReason(err error) string {
 		return errcode.AccessLastSiteAdministrator
 	}
 
+	if errors.Is(err, access.ErrNoTrustDecision) {
+		return errcode.AccessTrustDecisionRequired
+	}
+
 	if errors.Is(err, principal.ErrNoWorkingBreakGlass) {
 		return errcode.PrincipalNoWorkingBreakGlass
+	}
+
+	if errors.Is(err, accesstoken.ErrBreakGlassToken) {
+		return errcode.BreakGlassNoToken
 	}
 
 	if errors.Is(err, maintenance.ErrInMaintenance) {
@@ -83,7 +95,17 @@ func refusalReason(err error) string {
 		return errcode.NamespaceFenced
 	}
 
-	return reachReason(err)
+	if errors.Is(err, access.ErrProtectionUnreadable) {
+		return access.ErrProtectionUnreadable.Error()
+	}
+
+	if reason := reachReason(err); reason != "" || !errors.Is(err, access.ErrTrustDecisionDenied) {
+		return reason
+	}
+
+	reason, _ := trustRefusalReason(err)
+
+	return reason
 }
 
 // changeOutcome returns the outcome of the entry of a principal or group

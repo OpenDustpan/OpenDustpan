@@ -22,13 +22,16 @@ import (
 )
 
 // ActionFetch is the action of the audit entry of a refused fetch.
-const ActionFetch = "source:fetch"
+const ActionFetch = source.ActionFetch
 
 // The classes of a refusal, in the reason of its audit entry.
 const (
 	// ReasonAddressRefused: the outbound address rules refused the address
 	// of the repository, as it is written or as its name resolved.
 	ReasonAddressRefused = "address-refused"
+	// ReasonAPIAddressRefused: the outbound address rules refused the API
+	// address of the forge connection when the fetch asked for a token.
+	ReasonAPIAddressRefused = "api-address-refused"
 	// ReasonRedirect: the Git host answered with a redirect.
 	ReasonRedirect = "redirect"
 )
@@ -85,6 +88,13 @@ func (f *Fetcher) fail(ctx context.Context, r *source.Request, t target, err err
 	err = t.redact(err)
 
 	switch {
+	case errors.Is(err, forge.ErrAddressRefused):
+		// The address of the entry is the one of the repository. The text of
+		// err names no address.
+		f.refused(ctx, r, ReasonAPIAddressRefused, t.url)
+		f.logCause(ctx, r, t, err)
+
+		return err
 	case errors.Is(err, source.ErrFetchFailed):
 		return err
 	case errors.As(err, &write):

@@ -187,12 +187,15 @@ func TestRepeatsLock(t *testing.T) {
 	ofRestore.Lock = workspace.NewRestoreLock(releaseAt(), "rst-1", "job-a")
 	ofRestore.Lock.JobID = "job-a"
 	restored := ofRestore.Lock
+	ofToken := held
+	ofToken.Lock.TokenID = "tok-a"
 
 	cases := []struct {
 		name, holder, jobID, lockID string
 		w                           workspace.Workspace
 		want                        bool
 	}{
+		{name: "a lock with a token", holder: "bob", jobID: "", lockID: "lock-a", w: ofToken, want: false},
 		{name: "same lock ID and holder", holder: "bob", jobID: "", lockID: "lock-a", w: held, want: true},
 		{name: "another lock ID", holder: "bob", jobID: "", lockID: "lock-b", w: held, want: false},
 		{name: "another holder", holder: "alice", jobID: "", lockID: "lock-a", w: held, want: false},

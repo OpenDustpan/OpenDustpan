@@ -34,8 +34,8 @@ func namespacePrincipalGrantRow(id, role string, obj identity.Object, target str
 func namespacePrincipalRow(t *testing.T, src namespace.Store) map[string]any {
 	t.Helper()
 
-	row := DevPrincipalRow("prn-ci-acme", "ci-acme")
-	row["kind"] = "service"
+	row := DevPrincipalRow("prn-ci-acme", "namespace-principal:prn-ci-acme")
+	row["kind"], row["name"] = "service", "ci-acme"
 
 	ns, err := src.GetNamespace(t.Context(), "acme")
 	if err != nil {

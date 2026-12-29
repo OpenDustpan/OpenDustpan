@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/internal/selfservice/selfservicetest/requesttest"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/selfservicestore"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -102,8 +103,16 @@ func selfServiceStateWrite(
 			return fmt.Errorf("%w: transaction %T", errors.ErrUnsupported, tx)
 		}
 
-		err := publishUnitState(ctx, own.q, unitStateWrite{
-			kind: unitStateWriteState, nsName: w.Unit.Namespace().String(), unitID: w.Unit.UnitID(),
+		// The unit can be in another namespace than the fence. The publication locks the
+		// namespace of the unit itself, so such a write gets as far as the marker, and
+		// the test reaches the check of the marker.
+		locked, err := auditlock.Existing(ctx, own.q, w.Unit.Namespace())
+		if err != nil {
+			return err
+		}
+
+		err = publishUnitState(ctx, own.q, unitStateWrite{
+			locked: locked, kind: unitStateWriteState, nsName: w.Unit.Namespace().String(), unitID: w.Unit.UnitID(),
 			version: "sv-1", final: true, origin: identity.StateOrigin{Job: string(w.Job), Commit: ""}, atMs: 1,
 			exec: nil, schema: "", logger: nil,
 		})
@@ -111,7 +120,12 @@ func selfServiceStateWrite(
 			return err
 		}
 
-		applied, err = selfServiceMarker(own.q, fence).MarkApplied(ctx, w)
+		marker, err := selfServiceMarker(own.locked, fence)
+		if err != nil {
+			return err
+		}
+
+		applied, err = marker.MarkApplied(ctx, w)
 
 		return err
 	})
@@ -207,7 +221,7 @@ func TestSelfServiceRequestsUpdatesGuardTheirRow(t *testing.T) {
 	req := requesttest.Seed(t, h.Requests(nil), fence)
 
 	err := s.runTxHandle(t.Context(), func(tx pgx.Tx, q *db.Queries) error {
-		w := selfServiceTx{tx: tx, q: q, units: nil, fence: fence, starts: nil}
+		w := selfServiceTx{tx: tx, q: q, units: nil, locked: auditlock.Tx{}, fence: fence, starts: nil}
 
 		row, _, readErr := w.Request(t.Context(), req.Ref)
 		if readErr != nil {

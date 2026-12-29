@@ -48,6 +48,9 @@ const (
 	sinksPath = v1Prefix + "/namespaces/{namespace}/sinks"
 	sinkPath  = sinksPath + "/{sink_id}"
 	testPath  = sinkPath + "/test"
+
+	signingKeysPath = sinkPath + "/signing-keys"
+	signingKeyPath  = signingKeysPath + "/{key_id}"
 )
 
 // buildRoutes returns the route table. It is the single source of the
@@ -75,6 +78,14 @@ func (h *Handler) buildRoutes() []Route {
 			method: http.MethodPost, path: testPath, actions: manage, serve: h.test, answer: testedAnswer,
 			secret: nil,
 		}),
+		keyedRoute(keyedSpec{
+			method: http.MethodPost, path: signingKeysPath, actions: manage, serve: h.addSigningKey,
+			answer: signingKeyAnswer, secret: newestSigningKeyID,
+		}),
+		keyedRoute(keyedSpec{
+			method: http.MethodDelete, path: signingKeyPath, actions: manage, serve: h.deleteSigningKey,
+			answer: deletedAnswer, secret: nil,
+		}),
 		h.readRoute(subscriptionsPath, read, h.listSubscriptions),
 		keyedRoute(keyedSpec{
 			method: http.MethodPost, path: subscriptionsPath, actions: manage, serve: h.createSubscription,
@@ -92,7 +103,7 @@ func (h *Handler) buildRoutes() []Route {
 		h.readRoute(historyPath, read, h.history),
 		keyedRoute(keyedSpec{
 			method: http.MethodPost, path: redeliverPath, actions: manage, serve: h.redeliver,
-			answer: deletedAnswer, secret: nil,
+			answer: h.redeliveredAnswer, secret: nil,
 		}),
 	}
 }
@@ -209,7 +220,7 @@ func (h *Handler) kit() route.Guard {
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	steps := route.StepsOf(h.kit(), rt.Route, route.Self)
 	steps.Serve = func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
-		if route.Mutating(r.Method) && idempotent.Present(r) {
+		if route.Mutating(r) && idempotent.Present(r) {
 			h.serveKeyed(w, r, rt, p, obj)
 
 			return

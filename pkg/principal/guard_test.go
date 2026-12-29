@@ -67,6 +67,10 @@ func (fakeReach) GroupTrustCheck(_ context.Context, _ identity.Principal, _ stri
 	return func(_ context.Context, _ principal.GroupReads) error { return nil }
 }
 
+func (fakeReach) GroupOpenCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
+	return func(_ context.Context, _ principal.GroupReads) error { return nil }
+}
+
 func (fakeReach) GroupTrustEndCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
 	return func(_ context.Context, _ principal.GroupReads) error { return nil }
 }

@@ -30,7 +30,8 @@ var ErrCoverage = errors.New("backup column list and schema differ")
 // them too. A blob delete lease names a deleter that runs now, so the swap
 // keeps the live rows and the restore waits for them. The used CAS ticket
 // records stay too: a restore must not let a
-// ticket that a server used after the backup work again. The reservations
+// ticket that a server used after the backup work again. The records of used
+// SAML assertions stay for the same reason. The reservations
 // of TOTP attempts stay too. A restore that replaces access deletes only
 // the reservations of a person who has no factor in the restored data.
 // The schema holds every table of Tables, ControlTables, EmptiedTables and
@@ -46,6 +47,7 @@ var ControlTables = []string{
 	TableTOTPAttempts,
 	TableNameLocks,
 	TableNameLockKey,
+	TableUsedAssertions,
 	TableUsedTickets,
 	TableAuditChainCheck,
 	TableAuditChainMark,
@@ -54,6 +56,9 @@ var ControlTables = []string{
 	TableInstallation,
 	TableMaintenanceRevocations,
 	TableInstanceVersions,
+	TableAuditSigningKeys,
+	TableBootstrapTokens,
+	TableBootstrapTokenHashing,
 	TableStoreChecks,
 	TableBlobDeleteLeases,
 	"runner_claims",
@@ -124,6 +129,8 @@ var EmptiedTables = []string{
 	TableSessionKeys,
 	TableSourceSnapshotJobs,
 	TableSourceSnapshots,
+	// A wait refers to a refused claim and its holder. Neither survives a restore.
+	TableWorkspaceClaimWaits,
 	TableWorkspaceClaims,
 }
 

@@ -22,14 +22,27 @@ func TestProfileConformance(t *testing.T) {
 	profiletest.Run(t, func(t *testing.T) profiletest.Store {
 		t.Helper()
 
-		s, raw := openJobTokenStore(t, base)
-		world := &jobTokenWorld{s: s, raw: raw}
+		s, _ := openJobTokenStore(t, base)
 
 		wrapper := idempotencytest.TestWrapper(t, 1)
 
-		return profiletest.Store{
-			Profiles: s.Profiles(), Namespaces: s, Audit: s, Records: s.Idempotency(wrapper),
-			Sessions: s.ProfileSessions(), Keys: s,
+		return withAttachments(s, profiletest.Store{
+			Profiles:             s.Profiles(),
+			Namespaces:           s,
+			Audit:                s,
+			Records:              s.Idempotency(wrapper),
+			Sessions:             s.ProfileSessions(),
+			Keys:                 s,
+			Attachments:          nil,
+			PlaceUnit:            nil,
+			MoveUnit:             nil,
+			NewUnit:              nil,
+			DeleteUnit:           nil,
+			PurgeUnit:            nil,
+			RemakeCollection:     nil,
+			InsertAttachmentRow:  nil,
+			RunStatement:         nil,
+			DropAttachmentChecks: nil,
 			Remnants: func(t *testing.T, ns namespace.Name, id profile.ID) int {
 				t.Helper()
 
@@ -69,11 +82,8 @@ func TestProfileConformance(t *testing.T) {
 					t.Fatalf("change the stored label %s: %v", key, err)
 				}
 			},
-			NewUnit:    world.makeUnit,
-			DeleteUnit: world.deleteUnit,
-			PurgeUnit:  world.purgeUnit,
-			Collation:  otherCollation(s),
-		}
+			Collation: otherCollation(s),
+		})
 	})
 }
 

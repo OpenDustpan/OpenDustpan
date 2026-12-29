@@ -518,3 +518,48 @@ func TestJobCancelComparesTheJobAgain(t *testing.T) {
 		t.Fatalf("update = %s, %v, want %s", after.Status, readErr, stack.StatusRunning)
 	}
 }
+
+// TestJobCancelsNoUpdateThatDidNotStart cancels an update that no caller started
+// yet. It names no job, so the service refuses the job.
+func TestJobCancelsNoUpdateThatDidNotStart(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+	svc := withManualLocksAndStacks(t, f, nil, jobwritestest.AnyJob[stack.ID]{}, f.store)
+
+	u, err := svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	_, err = svc.Cancel(stack.WithJob(t.Context(), jobWriter), f.ref, u.ID)
+	if !errors.Is(err, stack.ErrJobNotOwn) || !errors.Is(err, stack.ErrJobWrite) {
+		t.Fatalf("cancel = %v, want ErrJobNotOwn that wraps ErrJobWrite", err)
+	}
+}
+
+// TestRefusedImportOfAJobEndsItsUpdate checks that a failed import ends
+// only its new update. The update of the person still holds the stack.
+func TestRefusedImportOfAJobEndsItsUpdate(t *testing.T) {
+	t.Parallel()
+	f := newUpdates(t)
+	svc := withManualLocksAndStacks(t, f, nil, jobwritestest.AnyJob[stack.ID]{}, f.store)
+	held, err := startPlan(t, svc, f, planOf(stack.KindUpdate, false))
+	if err != nil {
+		t.Fatalf("start the update of a person: %v", err)
+	}
+	_, err = svc.Import(stack.WithJob(t.Context(), jobWriter), f.ref, "alice", checkpoint(0, `{"imported":true}`))
+	if !errors.Is(err, stack.ErrUpdateConflict) || errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("import = %v, want only ErrUpdateConflict", err)
+	}
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	if len(f.store.updates) != 2 || f.store.updates[held.ID].Status != stack.StatusRunning {
+		t.Fatal("want two updates with the original still running")
+	}
+	for id, u := range f.store.updates {
+		if id != held.ID && (u.Status != stack.StatusCanceled || u.Kind != stack.KindImport || u.JobID != jobWriter) {
+			t.Errorf("second update = %s %s %s, want the canceled import of the job", u.Kind, u.Status, u.JobID)
+		}
+	}
+}

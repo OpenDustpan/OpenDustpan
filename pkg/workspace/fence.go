@@ -138,6 +138,7 @@ func (s *Service) buildFence(
 		FenceBy:         by,
 		UnlockedWrite:   false,
 		Origin:          originFrom(ctx),
+		attempt:         attemptFrom(ctx),
 		Received:        UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
 	}
 

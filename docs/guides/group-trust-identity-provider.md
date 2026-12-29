@@ -17,10 +17,15 @@ Trust gives the identity provider the right to hand out each right of the
 group. A person who can change the groups in the identity provider can then get
 the rights of this group.
 
-The trust stays when the rights of the group change. The server checks your reach
-only when you set the trust. If a person later gives the group a stronger role,
-the identity provider can hand out that role too. Before you give a role to a
-group, read `identityProviderTrust` and end the trust if you do not want this.
+The trust stays when the rights of the group change. A new grant on the
+installation, or on a principal of it, to a trusted group that is protected needs
+a new decision. See
+[Give a sensitive role to a group](roles-and-grants.md#give-a-sensitive-role-to-a-group).
+Three changes ask for no new decision: a change of a custom role that the group
+holds, a grant to a service principal that the group can act as, and a grant to
+the group in a namespace. Before you
+make such a change, read `identityProviderTrust` and end the trust if you do not
+want the identity provider to hand out the new rights.
 
 An add needs a mapping from a group name of the identity provider to the group.
 No route to write a mapping exists yet. See
@@ -41,7 +46,7 @@ The change needs these three things:
 Send the request with no body:
 
 ```sh
-curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PUT -H @- \
   https://dustpan.example.com/api/server/groups/grp-.../trust
 ```
 
@@ -66,7 +71,7 @@ trust.
 ## End the trust
 
 ```sh
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X DELETE -H @- \
   https://dustpan.example.com/api/server/groups/grp-.../trust
 ```
 
@@ -77,15 +82,63 @@ principal again. The right of the group to act as the principal counts for both.
 The members of the group stay. The server refuses the next add by the identity
 provider when the group is protected.
 
+## Trust the identity provider for every group
+
+Full sync trusts the identity provider for every group of the installation. The
+key is `principal.fullSync` in the settings of the installation. The default is
+`false`.
+
+While full sync is on:
+
+- The identity provider can add members to each protected group, also to the
+  group of the site administrators. No group needs its own trust.
+- Each removal by the identity provider is final. The server ends the membership
+  and does not suspend it. The server still keeps the last site administrator. It
+  does not change a membership that a person added, that is pinned or suspended,
+  or that comes from another provider.
+- The API still shows `identityProviderTrust` as `null` for a group that no person
+  trusted. Read `principal.fullSync` in the settings to see that full sync is on.
+
+Only a site administrator can change the setting. The caller must hold each
+action of the role `site-administrator`. When the setting `freshAuthEnabled` is
+on, the change also needs a fresh sign-in, to turn full sync on and to turn it
+off.
+
+Read the revision of the settings from the `ETag` header, then send it in
+`If-Match`:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -D - -o /dev/null -H @- \
+  https://dustpan.example.com/api/dustpan/v1/settings
+
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PATCH -H @- \
+  -H 'Content-Type: application/merge-patch+json' \
+  -H 'If-Match: "4"' -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"principal.fullSync": true}' \
+  https://dustpan.example.com/api/dustpan/v1/settings
+```
+
+To turn full sync off, send `false`. The members stay. A protected group that is
+not trusted refuses the next add again. A removal that was final stays final.
+
+A flag, an environment variable and the configuration file cannot set the key. A
+restore keeps the current value and never takes the value of the backup. After a
+restore to a new installation, full sync is off. Turn it on again if you need it.
+
 ## What trust does not change
 
+While full sync is on, these points are true too, except the point about a
+removal.
+
 - A closed group stays closed. When `closedToIdentityProvider` is `true`, the
-  server refuses each add by the identity provider, also for a trusted group.
+  server refuses each add by the identity provider, also for a trusted group. To
+  open a closed group again, the reach of the caller must cover the reach of the
+  group. For a protected group, the caller also needs `server:manage-sign-in`.
 - The reach of the member still counts. When the group can act as a service
   principal, the server adds a person only if the reach of the person covers
   the reach of that service principal.
 - A removal from a protected group still suspends the membership. It does not
-  end it.
+  end it. Full sync changes this.
 - A suspended membership stays suspended. When the identity provider names the
   group again, the server changes nothing and writes no entry.
 - A group that you delete and make again is a new group. It is not trusted.
@@ -98,6 +151,8 @@ provider when the group is protected.
 | The trust of a group changes | `server:manage-sign-in` | The group, the caller, the time, and the change `trustedFromIdentityProvider` with the old and the new value, `on` or `off` |
 | The server refuses a trust change | `server:manage-sign-in` | The caller and the outcome `denied` or `failure`. For a reach that does not cover the group, the reason names the missing actions. |
 | The identity provider adds a member because the group is trusted | `group-claim:add-member` | The group and the change `trustedBy` with the subject that marked the group |
+| Full sync changes | `server:manage-settings` | The caller, and the change `principal.fullSync` with the old and the new value |
+| The identity provider changes a protected group because full sync is on | `group-claim:add-member` or `group-claim:remove-member` | The group, the reason, and the change `fullSync` with the value `on` |
 | The server refuses an add | `group-claim:refuse-member` | The group and the reason |
 
 ## Errors

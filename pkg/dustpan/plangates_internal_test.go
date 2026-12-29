@@ -280,7 +280,7 @@ func wireGateService(t *testing.T, env *artifactEnv) {
 
 	env.cfg.installationKind = installation.KindDev
 
-	gates, err := newStateWriteGates(env.cfg, env.svc.namespaces)
+	gates, err := newStateWriteGates(env.cfg, env.svc.namespaces, env.cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("newStateWriteGates = %v, want a gate service", err)
 	}

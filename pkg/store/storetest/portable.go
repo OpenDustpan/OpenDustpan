@@ -65,6 +65,8 @@ func RunPortable(t *testing.T, newStore PortableFactory) {
 		{name: "peek refuses an unknown wrapper", test: testPortablePeekUnknownWrapper},
 		{name: "peek refuses a corrupt key file", test: testPortablePeekCorrupt},
 		{name: "peek returns one installation key without loading", test: testPortablePeekInstallationKey},
+		{name: "a backup names the wrapper of an item key", test: testPortableItemKeyWrapperIDs},
+		{name: "peek returns one item key record without loading", test: testPortablePeekItemKey},
 		{name: "the key check opens a backup with installation keys only", test: testPortableKeyOnlyInstallation},
 		{name: "the key check opens a backup with both kinds of keys", test: testPortableKeyBothKinds},
 		{name: "the key check refuses the wrong key of installation keys", test: testPortableKeyWrongKey},
@@ -445,7 +447,9 @@ func testPortableJournalBlob(t *testing.T, newStore PortableFactory) {
 
 	_, sum, _ := exportPortable(t, src)
 
-	want := []backup.BlobRef{{MD5: row.MD5, Key: string(row.BlobKey), Size: row.Size, Sealed: false}}
+	want := []backup.BlobRef{
+		updateKeyBlobRef(t, src, u), {MD5: row.MD5, Key: string(row.BlobKey), Size: row.Size, Sealed: false},
+	}
 	if !slices.EqualFunc(sum.Blobs, want, sameBlobRef) {
 		t.Fatalf("export blobs = %+v, want %+v", sum.Blobs, want)
 	}

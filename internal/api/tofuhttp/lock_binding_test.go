@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -23,7 +24,7 @@ import (
 // only one mark of a job token.
 type bindingAuth struct{}
 
-func (bindingAuth) AuthenticateToken(_ context.Context, raw string) (identity.Principal, error) {
+func (bindingAuth) AuthenticateToken(ctx context.Context, raw string) (identity.Principal, error) {
 	p := identity.Principal{
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 		Subject: "alice", DisplayName: "", Admin: true, TokenID: "", TokenExpiresAt: time.Time{},
@@ -38,6 +39,14 @@ func (bindingAuth) AuthenticateToken(_ context.Context, raw string) (identity.Pr
 	case "bind-job-a":
 		p.Credential = identity.CredentialJobToken
 		p.JobID = "job-a"
+		jobattempt.Bind(ctx, p.JobID, identity.NewJobAttempt("op-a", 1))
+	case "bind-job-no-attempt":
+		p.Credential = identity.CredentialJobToken
+		p.JobID = "job-a"
+	case "bind-job-other-attempt":
+		p.Credential = identity.CredentialJobToken
+		p.JobID = "job-a"
+		jobattempt.Bind(ctx, "job-b", identity.NewJobAttempt("op-b", 1))
 	case "bind-only-job-id":
 		p.JobID = "job-a"
 	case "bind-only-job-credential":
@@ -230,9 +239,66 @@ func TestStateWriteAuditsTheBindingRefusalOfTheService(t *testing.T) {
 	checkBindingDenial(t, entries)
 }
 
+// TestStateWriteAuditsTheRefusalOfAClaim makes the workspace service refuse a
+// write for a live claim. Each refusal writes one denied unit:write entry.
+func TestStateWriteAuditsTheRefusalOfAClaim(t *testing.T) {
+	t.Parallel()
+
+	held := &workspace.WholeUnitHeldError{Claim: "clm-1", Job: "job-a", Case: workspace.StrictDataSource}
+
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+		reason string
+	}{
+		"a strict claim holds the workspace": {held, http.StatusLocked, "an apply holds the workspace"},
+		"the base is superseded": {
+			workspace.ErrBaseSuperseded, http.StatusConflict,
+			"another version became current after the base of the claim",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			units := newFakeUnits(true)
+			units.ws.Lock = workspace.Lock{
+				LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "", JobID: "",
+			}
+			units.writeErr = tc.err
+			entries := newTestAudit()
+
+			h, err := tofuhttp.NewHandler(tofuhttp.Config{
+				Authenticator: bindingAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
+				Workspaces: units, Namespaces: fakeNamespaces{}, Audit: entries, Gate: nil, OnAuditFailure: nil,
+				DenialLimiter: nil, AddressGate: nil, StateGuard: newFakeGuard(gate.ResultAllow, nil),
+				Placer: testPlacer(),
+			})
+			if err != nil {
+				t.Fatalf("new handler: %v", err)
+			}
+
+			rec := do(h, http.MethodPost, unitPath+"?ID="+lockOne,
+				`{"version":4,"serial":1,"lineage":"L","outputs":{},"resources":[]}`, bearer("bind-token-a"))
+			if rec.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body)
+			}
+
+			checkDenial(t, entries, tc.reason)
+		})
+	}
+}
+
 // checkBindingDenial checks that the audit log holds one denied unit:write
 // entry with the reason of the binding of the lock.
 func checkBindingDenial(t *testing.T, entries *testAudit) {
+	t.Helper()
+
+	checkDenial(t, entries, "the lock was taken with another token or job")
+}
+
+// checkDenial checks that the audit log holds one denied unit:write entry with
+// the reason.
+func checkDenial(t *testing.T, entries *testAudit, reason string) {
 	t.Helper()
 
 	listing, err := entries.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
@@ -245,12 +311,56 @@ func checkBindingDenial(t *testing.T, entries *testAudit) {
 	for i := range listing.Entries {
 		e := &listing.Entries[i]
 		if e.Action == string(identity.ActionUnitWrite) && e.Outcome == audit.OutcomeDenied &&
-			strings.HasPrefix(e.Reason, "the lock was taken with another token or job") {
+			strings.HasPrefix(e.Reason, reason) {
 			denied++
 		}
 	}
 
 	if denied != 1 {
-		t.Fatalf("audit entries %+v, want one denied unit:write entry of the binding", listing.Entries)
+		t.Fatalf("audit entries %+v, want one denied unit:write entry with the reason %q", listing.Entries, reason)
+	}
+}
+
+// TestStateWriteOfAJobNeedsItsAttempt writes state from the job that holds the lock.
+// The workspace port accepts each write, so the handler is the only check. A request
+// with no attempt of the job gets 403, one denied unit:write entry and no write.
+func TestStateWriteOfAJobNeedsItsAttempt(t *testing.T) {
+	t.Parallel()
+
+	for caller, want := range map[string]int{
+		"bind-job-a":             http.StatusOK,
+		"bind-job-no-attempt":    http.StatusForbidden,
+		"bind-job-other-attempt": http.StatusForbidden,
+	} {
+		t.Run(caller, func(t *testing.T) {
+			t.Parallel()
+
+			units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil}
+			units.ws.Lock = workspace.Lock{
+				LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "", JobID: "job-a",
+			}
+			entries := newTestAudit()
+
+			rec := do(
+				newBindingHandler(t, units, newFakeGuard(gate.ResultAllow, nil), entries),
+				http.MethodPost,
+				unitPath+"?ID="+lockOne,
+				`{"version":4,"serial":1,"lineage":"L","outputs":{},"resources":[]}`,
+				bearer(caller),
+			)
+			if rec.Code != want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, want, rec.Body)
+			}
+
+			if want == http.StatusOK {
+				return
+			}
+
+			if units.writes != 0 {
+				t.Fatalf("%d writes, want none", units.writes)
+			}
+
+			checkDenial(t, entries, "the job may not write the state of the workspace")
+		})
 	}
 }

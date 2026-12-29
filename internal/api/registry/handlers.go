@@ -290,7 +290,8 @@ func (h *Handler) publish(w http.ResponseWriter, r *http.Request, p identity.Pri
 	}
 
 	req := service.PublishRequest{
-		Namespace: obj.Namespace(), Name: r.PathValue("name"), Version: r.PathValue("version"),
+		NamespaceID: publishID(r),
+		Namespace:   obj.Namespace(), Name: r.PathValue("name"), Version: r.PathValue("version"),
 		Protocols: body.Protocols, Files: make([]service.StagedFile, 0, len(body.Files)),
 	}
 

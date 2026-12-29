@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -75,7 +76,7 @@ func gateResult(id gate.ID, mode gate.Mode, matched, failed, skipped bool) gate.
 	return gate.PolicyResult{
 		Policy: gate.PolicyID{Scope: gate.NamespaceScope("acme"), ID: id}, Version: 3, Mode: mode,
 		Outcome: gate.OutcomeDeny, Matched: matched, Error: failed, Diagnostic: "secret-diagnostic",
-		Skipped: skipped, BrokenBy: "", Message: "message of " + string(id),
+		Final: false, Unanswered: false, Skipped: skipped, BrokenBy: "", Message: "message of " + string(id),
 	}
 }
 
@@ -260,5 +261,40 @@ func TestGetJobHasTheProxyRecordsNextToTheDecision(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(body, `"proxyRecords":{`) ||
 		!strings.Contains(body, `"decision":{`) {
 		t.Fatalf("answer = %d %s, want the proxy records and the decision", rec.Code, body)
+	}
+}
+
+// noDecisionRead fails the test if a job token reaches the record store.
+type noDecisionRead struct{ t *testing.T }
+
+func (r noDecisionRead) Get(context.Context, namespace.Name, gate.RecordID) (gate.Record, error) {
+	r.t.Error("a job token read a decision record")
+
+	return gate.Record{}, gate.ErrNotFound
+}
+
+// TestJobTokenGetsNoPlanDecision checks the separate read of the job by its
+// step even when the authorizer would allow the starter to read the gates.
+func TestJobTokenGetsNoPlanDecision(t *testing.T) {
+	t.Parallel()
+
+	var d job.PlanDecision
+
+	d.Record, d.Result, d.At, d.Plan.Plan = "gdr-abcdefghijklmnopqrst", gate.ResultDeny, time.Unix(1, 0).UTC(), "pln-1"
+	stored := runningJob(t, testJob)
+	stored.Phases[0].Decision = &d
+
+	cfg := handlerConfig(t, newAuthorizer(append(holdsBoth(), readGates())...), handlerDeps{
+		jobs: newFakeJobs(stored), units: nil, starter: nil, entries: nil, artifacts: nil, planReaders: nil,
+		logs: nil, cursors: nil,
+	})
+	cfg.Decisions = noDecisionRead{t: t}
+	token := jobPrincipals()["job token"]
+	token.JobID = testJob
+	rec := httptest.NewRecorder()
+	jobsapi.ServeJob(rec, jobRequest(t, http.MethodGet, testJob), serveConfig(t, cfg).Handler, token, &stored)
+
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"decision"`) {
+		t.Fatalf("answer = %d %s, want the job without the plan decision", rec.Code, rec.Body.String())
 	}
 }

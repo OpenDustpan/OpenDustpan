@@ -240,7 +240,7 @@ func restoreWithJobs(t *testing.T, run restoreRun) {
 
 	stage()
 	applyWithJobs(t, dst, run.kind)
-	checkRestoredJobs(t, dst, jobs)
+	checkJobsEndedByRestore(t, dst, jobs)
 	locks := checkRestoreLocks(t, dst, jobs)
 
 	// The reconcile dispatches what it finds queued.
@@ -649,8 +649,11 @@ func seedApplyClaim(t *testing.T, b JobBackup, ws string, id job.ID, fence names
 
 	err := store.WithClaims(t.Context(), workspace.ID(ws), fence, func(tx workspace.ClaimTx) error {
 		return tx.Insert(t.Context(), workspace.Claim{
-			ID: ident.NewID(workspace.ClaimIDPrefix), WorkspaceID: workspace.ID(ws), Base: "sv-1",
+			NoState:          false,
+			LastClientSerial: nil,
+			ID:               ident.NewID(workspace.ClaimIDPrefix), WorkspaceID: workspace.ID(ws), Base: "sv-1",
 			Addresses: []string{"aws_instance.a"}, Principal: "al", JobID: string(id), Trigger: "",
+			StrictCase: workspace.StrictDataSourceUnproven, RefusalCase: workspace.StrictNone, PlanID: "",
 			State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
 			StartedAt: time.Now().UTC().Truncate(time.Millisecond), EndedAt: time.Time{}, LeaseEndsAt: time.Time{},
 			RenewedAt: time.Time{},
@@ -831,9 +834,9 @@ func checkProxyLogs(t *testing.T, store jobEndStore, c *seededJob, got *job.Job)
 	}
 }
 
-// checkRestoredJobs checks the state, the reason, the mark and the audit entry
+// checkJobsEndedByRestore checks the state, the reason, the mark and the audit entry
 // of each job of the restored store b.
-func checkRestoredJobs(t *testing.T, b JobBackup, jobs []seededJob) {
+func checkJobsEndedByRestore(t *testing.T, b JobBackup, jobs []seededJob) {
 	t.Helper()
 
 	store, ok := b.Store.(jobEndStore)
@@ -952,7 +955,7 @@ func reconcileJobs(t *testing.T, b JobBackup) {
 		Store: b.Jobs, Principal: reconcilePrincipal(t), Authorizer: allowEveryAction{},
 		Namespaces: b.Namespaces, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
 		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, FreshGuard: freshstep.Guard{},
-		Batch: 0, Now: nil, Log: nil, DecidePlan: nil,
+		Batch: 0, Now: nil, Log: nil, Reviews: nil, DecidePlan: nil,
 	})
 	if err != nil {
 		t.Fatalf("new reconciler: %v", err)

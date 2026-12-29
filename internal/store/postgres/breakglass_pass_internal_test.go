@@ -77,6 +77,8 @@ func TestUseOfAChangedPassRowFails(t *testing.T) {
 	var facts gate.Facts
 
 	rec := gate.Record{
+		OnlyGateErrors: false, Access: nil,
+		SubjectID: "",
 		ID:        gate.NewRecordID(),
 		Point:     gate.PointStateWrite,
 		Change:    gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
@@ -92,6 +94,7 @@ func TestUseOfAChangedPassRowFails(t *testing.T) {
 		Units: []gate.UnitResult{
 			{
 				Unit:   gate.UnitRef{Object: unit},
+				UnitID: "",
 				Facts:  facts,
 				Digest: "",
 				Gates:  nil,

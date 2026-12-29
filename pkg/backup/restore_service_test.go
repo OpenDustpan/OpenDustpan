@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -185,6 +186,14 @@ func (l *restoreServiceLive) ExportPortable(
 	ctx context.Context, sink backup.PortableSink,
 ) (backup.Summary, []backup.PortableFile, error) {
 	return l.checks.ExportPortable(ctx, sink)
+}
+
+// VisitPortableItemKeys implements backup.KeyPeeker over the check store.
+func (l *restoreServiceLive) VisitPortableItemKeys(
+	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
+	visit func(ns namespace.ID, record secret.ItemKey),
+) error {
+	return l.checks.VisitPortableItemKeys(ctx, open, files, wrapperID, visit)
 }
 
 func (l *restoreServiceLive) PeekPortableKey(
@@ -686,6 +695,8 @@ type restoreServiceMaintenance struct {
 	state        maintenance.State
 	held         bool
 	cancelScript *cancelScript
+	// left are the jobs that an enter reports as still running.
+	left []string
 }
 
 // setEnterErr sets the injected enter error under the lock: Enter reads it on
@@ -771,7 +782,7 @@ func newRestoreServiceSetupOn(
 	order := &orderLog{mu: sync.Mutex{}, events: nil}
 	maint := &restoreServiceMaintenance{
 		mu: sync.Mutex{}, enterErr: nil, enters: 0, leaves: 0, order: order, state: maintenance.StateNormal,
-		held: false, cancelScript: nil,
+		held: false, cancelScript: nil, left: nil,
 	}
 	blobs := newMemStore()
 	live := newRestoreServiceLive(setup.live, regs)
@@ -1167,8 +1178,9 @@ func TestRestoreMutatedTargetCannotApply(t *testing.T) {
 		t.Fatalf("restore state = %q, want failed", row.State)
 	}
 
-	if row.Error != backup.ErrCorrupt.Error() {
-		t.Fatalf("restore error = %q, want %q", row.Error, backup.ErrCorrupt)
+	want := "the manifest of backup bkp-restore changed during the restore: " + backup.ErrCorrupt.Error()
+	if row.Error != want {
+		t.Fatalf("restore error = %q, want %q", row.Error, want)
 	}
 
 	if got := setup.live.counts(); got.applied != 0 || got.bumped != 0 {
@@ -1462,7 +1474,7 @@ func TestRestorePreservesPreBackupAcrossSwap(t *testing.T) {
 	backupRegs := newFakeRegistry()
 	maint := &restoreServiceMaintenance{
 		mu: sync.Mutex{}, enterErr: nil, enters: 0, leaves: 0, order: nil, state: maintenance.StateNormal, held: false,
-		cancelScript: nil,
+		cancelScript: nil, left: nil,
 	}
 	blobs := newMemStore()
 	live := newRestoreServiceLive(check.live, regs)
@@ -2250,8 +2262,10 @@ func noRunnerChanges() backup.RunnerChanges {
 // emptyReport returns a strip report that names no removal.
 func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
-		Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, Jobs: nil, Runners: nil, ErrorCode: "",
+		LeftOutJobs: nil,
+		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
+		PreBackupFound: nil, NotHeld: nil, UnprovenKey: nil, Runners: nil, ErrorCode: "",
+		Jobs: nil,
 	}
 }
 

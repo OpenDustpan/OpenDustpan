@@ -35,7 +35,17 @@ func reserveFirstChunk(t *testing.T, h RecorderHarness, a *job.Assignment) strin
 
 	const content = "x"
 
-	nl := newLogFor(t, h, a, h.Sealer.NewItemKey)
+	nl := newLogFor(t, h, a)
+
+	ns, err := h.Namespaces.GetNamespace(t.Context(), a.Claim.Fence.Namespace)
+	if err != nil {
+		t.Fatalf("GetNamespace = %v", err)
+	}
+
+	nl.Key, err = h.Sealer.PrepareItemKey(t.Context(), nl.Key.Ref(), ns)
+	if err != nil {
+		t.Fatalf("PrepareItemKey = %v", err)
+	}
 
 	plan, err := h.Records.ReserveLogChunk(
 		t.Context(),

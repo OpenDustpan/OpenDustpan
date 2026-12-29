@@ -3,6 +3,7 @@ package runnerapi_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -126,26 +127,30 @@ func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.J
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			ProxyLogs: nil, Refusals: nil,
-			Decision: nil,
+			Waits:     0,
+			HeldToken: 0,
+			Decision:  nil,
 		}},
-		Current:        0,
-		StartedBy:      "ada",
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "", Restored: nil,
-		StartedWith: "",
+		Current:          0,
+		StartedBy:        "ada",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
+		StartedWith:      "",
+		Restored:         nil,
 	}
 
 	if spec.operation != job.OperationPlan {
@@ -154,7 +159,13 @@ func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.J
 		j.Phases = append(j.Phases, apply)
 	}
 
-	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(spec.pool), Version: 1, Input: nil}
+	j.Spec = j.Spec.WithExecution(planLimit(t))
+	start := &durable.StartRequest{
+		Key:     job.PhaseKey(j.ID, 0),
+		Kind:    job.RunnerKind(spec.pool),
+		Version: job.PhaseVersion,
+		Input:   nil,
+	}
 
 	stored, created, err := e.store.jobs.Create(t.Context(), j, start, e.fence, nil)
 	if err != nil || !created {
@@ -162,6 +173,55 @@ func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.J
 	}
 
 	return stored
+}
+
+// The time limits of the phases of each job of dispatchJob and of each job of the session
+// tests. The limit of the apply is below the sum of the step timeouts of the session tests,
+// so it changes the deadline of the claim.
+const (
+	planTimeLimit  = 10 * time.Minute
+	applyTimeLimit = 2 * time.Minute
+)
+
+// testProfileID is the profile that gives the time limit.
+const testProfileID = "prf-default"
+
+// testRevisions is a revision check that knows only the revision of planExecution.
+type testRevisions struct{}
+
+// Usable checks the revision of the job.
+func (testRevisions) Usable(_ context.Context, ns namespace.Name, profileID string, revision int) error {
+	if ns.String() == "acme" && profileID == testProfileID && revision == 1 {
+		return nil
+	}
+
+	return &job.ExecutionRefusedError{
+		Reason: job.ExecutionPlanRevision, Source: job.SourceProfile, Version: "", Detail: "an unknown revision",
+	}
+}
+
+// planExecution returns evidence with both time limits, as a profile gives it.
+func planExecution() (job.Execution, error) {
+	e, err := job.NewExecution(job.DefaultOrigin(), map[job.PhaseKind]time.Duration{
+		job.PhasePlan: planTimeLimit, job.PhaseApply: applyTimeLimit,
+	},
+		job.ProfileOrigin(testProfileID, 1, "sha256:"+strings.Repeat("0a", 32)))
+	if err != nil {
+		return e, fmt.Errorf("evidence of the test: %w", err)
+	}
+
+	return e, nil
+}
+
+func planLimit(t *testing.T) job.Execution {
+	t.Helper()
+
+	e, err := planExecution()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return e
 }
 
 // TestPollGetsThePhaseOfAJob proves that a runner poll finds the phase of a
@@ -203,6 +263,10 @@ func pollGetsPhase(t *testing.T, open func(t *testing.T) stores) {
 		t.Fatalf("poll = %+v, want phase 0 of job %s with token 1 on operation %s", work, j.ID, j.Phases[0].Operation)
 	}
 
+	if want := runner.LimitsFor(j.Spec.Steps, planTimeLimit).Deadline; work.Deadline.Std() != want {
+		t.Errorf("deadline = %v, want %v from the time limit of the plan phase", work.Deadline.Std(), want)
+	}
+
 	checkRunning(t, e, j.ID, r.id)
 
 	if again := r.poll(0); again != nil {
@@ -228,7 +292,13 @@ func newJobEnv(t *testing.T, open func(t *testing.T) stores) *env {
 	t.Helper()
 
 	return newEnvWith(t, open, func(s stores) job.Claimer {
-		return job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{})
+		return job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			jobtest.NoGates{},
+			job.WithRevisionCheck(testRevisions{}),
+		)
 	})
 }
 
@@ -246,6 +316,9 @@ func (g *fixedGates) Enforced(context.Context, identity.Object) ([]job.EnforcedG
 
 	return g.enforced, g.err
 }
+
+// MissingParts implements job.GateGuard.
+func (*fixedGates) MissingParts() error { return nil }
 
 // fail makes err the next answer of the guard. A nil err ends the failure.
 func (g *fixedGates) fail(err error) {
@@ -284,7 +357,7 @@ func pollMeetsGates(t *testing.T, open func(t *testing.T) stores) {
 
 	guard := &fixedGates{mu: sync.Mutex{}, enforced: nil, err: nil}
 	e := newEnvWith(t, open, func(s stores) job.Claimer {
-		return job.NewClaimer(s.jobs, s.operations, s.namespaces, guard)
+		return job.NewClaimer(s.jobs, s.operations, s.namespaces, guard, job.WithRevisionCheck(testRevisions{}))
 	})
 	pool := e.createPool()
 	r := e.newRunner("builder-1")
@@ -402,9 +475,14 @@ func wantBlockedJob(t *testing.T, w *claimWorld, blocker string) {
 	t.Helper()
 
 	blocked := w.jobOf(t, "job-2")
-	if blocked.State != job.StateBlocked || blocked.Reason != job.BlockReason(blocker, "aws_instance.b") {
-		t.Fatalf("job job-2 = %s, reason %q; want blocked with reason %q",
-			blocked.State, blocked.Reason, job.BlockReason(blocker, "aws_instance.b"))
+	if blocked.State != job.StateBlocked ||
+		blocked.Reason != job.BlockReason(blocker, "aws_instance.b") {
+		t.Fatalf(
+			"job job-2 = %s, reason %q; want blocked with reason %q",
+			blocked.State,
+			blocked.Reason,
+			job.BlockReason(blocker, "aws_instance.b"),
+		)
 	}
 }
 
@@ -560,7 +638,14 @@ func pollKeepsPhaseOnGateReadError(t *testing.T, open func(t *testing.T) stores)
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	guard := &fixedGates{mu: sync.Mutex{}, enforced: nil, err: errGatesDown}
 	e := newEnvWith(t, open, func(s stores) job.Claimer {
-		return job.NewClaimer(s.jobs, s.operations, s.namespaces, guard, job.WithClaimerLogger(log))
+		return job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			guard,
+			job.WithRevisionCheck(testRevisions{}),
+			job.WithClaimerLogger(log),
+		)
 	})
 	pool := e.createPool()
 	r := e.newRunner("builder-1")
@@ -615,8 +700,14 @@ func checkPollSkipCounter(t *testing.T, open func(t *testing.T) stores) {
 
 	observed := metrics.NewServerMetrics("test", time.UnixMilli(1_700_000_000_000).UTC())
 	e := newEnvWith(t, open, func(s stores) job.Claimer {
-		return job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{},
-			job.WithPollSkipCounter(observed.AddRunnerPollSkippedJobs))
+		return job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			jobtest.NoGates{},
+			job.WithRevisionCheck(testRevisions{}),
+			job.WithPollSkipCounter(observed.AddRunnerPollSkippedJobs),
+		)
 	})
 	pool := e.createPool()
 	r := e.newRunner("builder-1")

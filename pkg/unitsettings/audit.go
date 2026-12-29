@@ -59,13 +59,39 @@ func DefaultsEntry(e audit.Entry, old, next NamespaceDefaults) audit.Entry {
 		out.Changes = append(out.Changes, change("pool", old.Pool, next.Pool))
 	}
 
-	if old.ApplyTiming != next.ApplyTiming {
-		out.Changes = append(out.Changes, change("applyTiming", string(old.ApplyTiming), string(next.ApplyTiming)))
+	out.Changes = append(out.Changes, old.timing().changes(next.timing())...)
+
+	return out
+}
+
+// CollectionDefaultsEntry returns e with the action
+// AuditActionCollectionDefaultsChanged and a change for each value that differs.
+func CollectionDefaultsEntry(e audit.Entry, old, next *CollectionDefaults) audit.Entry {
+	out := e
+	out.Action = AuditActionCollectionDefaultsChanged
+	out.Changes = append(append([]audit.Change(nil), e.Changes...), old.timing().changes(next.timing())...)
+
+	return out
+}
+
+// RemovedCollectionDefaults returns the changes that the audit entry of the delete of a
+// collection holds for its defaults old. A timing that is not set gives none.
+func RemovedCollectionDefaults(old *CollectionDefaults) []audit.Change {
+	return old.timing().changes(timingLevel{timing: "", forbids: false})
+}
+
+// changes returns the change of the apply timing from l to next, and of the override flag,
+// when they differ.
+func (l timingLevel) changes(next timingLevel) []audit.Change {
+	var out []audit.Change
+
+	if l.timing != next.timing {
+		out = append(out, change("applyTiming", string(l.timing), string(next.timing)))
 	}
 
-	if old.ForbidTimingOverride != next.ForbidTimingOverride {
-		out.Changes = append(out.Changes, change("applyTiming.allowOverride",
-			strconv.FormatBool(!old.ForbidTimingOverride), strconv.FormatBool(!next.ForbidTimingOverride)))
+	if l.forbids != next.forbids {
+		out = append(out, change("applyTiming.allowOverride", strconv.FormatBool(!l.forbids),
+			strconv.FormatBool(!next.forbids)))
 	}
 
 	return out
@@ -75,6 +101,12 @@ func DefaultsEntry(e audit.Entry, old, next NamespaceDefaults) audit.Entry {
 // namespace, the version and the time.
 func SameDefaults(a, b NamespaceDefaults) bool {
 	return a.Pool == b.Pool && a.ApplyTiming == b.ApplyTiming && a.ForbidTimingOverride == b.ForbidTimingOverride
+}
+
+// SameCollectionDefaults reports whether a and b hold the same values. It ignores the
+// collection, the version and the time.
+func SameCollectionDefaults(a, b *CollectionDefaults) bool {
+	return a.ApplyTiming == b.ApplyTiming && a.ForbidTimingOverride == b.ForbidTimingOverride
 }
 
 // Equal reports whether a and b hold the same fields. It ignores the unit, the
@@ -108,6 +140,8 @@ func auditFields(a, b *Settings) []audit.Change {
 		strconv.FormatBool(b.ReviewRequests.Enabled),
 	)
 	add("applyTiming", string(a.ApplyTiming), string(b.ApplyTiming))
+	add("execution.source", string(a.Execution.Source), string(b.Execution.Source))
+	add("execution.profile", a.Execution.Profile, b.Execution.Profile)
 	add("steps", stepsDigest(a.Steps), stepsDigest(b.Steps))
 
 	return out

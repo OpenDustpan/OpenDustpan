@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -24,7 +25,7 @@ type restoreJobTx struct {
 	tx pgx.Tx
 }
 
-var _ jobstore.RestoreTx = restoreJobTx{q: nil, tx: nil}
+var _ jobstore.RestoreTx = restoreJobTx{q: nil, locked: auditlock.Tx{}, tx: nil}
 
 // OpenJobs implements jobstore.RestoreTx.
 func (t restoreJobTx) OpenJobs(ctx context.Context, after job.ID, limit int) ([]jobstore.Row, error) {
@@ -80,10 +81,26 @@ WHERE id = $5 AND lock_holder <> $2`
 	return res.RowsAffected() > 0, nil
 }
 
+// UpdateJob locks the namespace of this job in the swap transaction. A
+// restore can end jobs from several namespaces in one transaction.
+func (t restoreJobTx) UpdateJob(ctx context.Context, r jobstore.Row, prev int64) (bool, error) {
+	locked, err := auditlock.Existing(ctx, t.q, r.Namespace)
+	if err != nil {
+		return false, err
+	}
+
+	return updateJobRow(ctx, locked, r, prev)
+}
+
 // AppendAudit implements jobstore.RestoreTx.
 func (t restoreJobTx) AppendAudit(ctx context.Context, entries []audit.Entry) error {
 	for i := range entries {
-		if _, err := appendAuditEntry(ctx, t.q, entries[i]); err != nil {
+		locked, err := auditlock.Existing(ctx, t.q, entries[i].Namespace)
+		if err != nil {
+			return err
+		}
+
+		if _, err := appendAuditEntry(ctx, locked, entries[i]); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 	}
@@ -107,7 +124,7 @@ func endRestoredJobs(ctx context.Context, tx pgx.Tx, live string, restore backup
 		return backup.JobChanges{}, pathErr
 	}
 
-	ended, err := jobstore.EndRestored(ctx, restoreJobTx{q: q, tx: tx}, restore.String())
+	ended, err := jobstore.EndRestored(ctx, restoreJobTx{q: q, locked: auditlock.Tx{}, tx: tx}, restore.String())
 	if err != nil {
 		return backup.JobChanges{}, fmt.Errorf("end the restored jobs: %w", err)
 	}
