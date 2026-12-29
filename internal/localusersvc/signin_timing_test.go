@@ -59,6 +59,7 @@ func countingService(t *testing.T, f *fixture, compares *atomic.Int64) *localuse
 		Subjects:      f.store,
 		Kind:          installation.KindProduction,
 		Now:           nil,
+		MFA:           nil,
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)

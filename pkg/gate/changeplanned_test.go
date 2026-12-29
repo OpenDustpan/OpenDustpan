@@ -1,9 +1,12 @@
 package gate_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -107,6 +110,7 @@ func newPlannedEnvWith(
 	t.Helper()
 
 	return plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		log:        slog.New(slog.DiscardHandler),
 		units:      units,
 		engineErr:  engineErr,
 		checkErr:   checkErr,
@@ -137,7 +141,8 @@ func (e plannedEnv) change(t *testing.T, units ...string) gate.Change {
 			Kind: gate.SourceForge, Ref: "refs/heads/main", Protected: true, Commit: "abc123", UpstreamUnit: "",
 		},
 		Author: "alice", Operation: gate.OperationApply, Units: objs, Holders: nil, PlanLock: false, BreakGlass: "",
-		Fence: e.fence, State: nil, PathSets: nil,
+		Caller: nil,
+		Fence:  e.fence, State: nil, PathSets: nil,
 	}
 }
 
@@ -485,6 +490,28 @@ func TestChangePlannedProducerFails(t *testing.T) {
 	}
 }
 
+// TestChangePlannedNamesTheStorageThatDidNotAnswer proves that the record of a denied
+// change says that the storage did not answer, and not that the facts do not exist.
+func TestChangePlannedNamesTheStorageThatDidNotAnswer(t *testing.T) {
+	t.Parallel()
+
+	silent := fakeProducer{group: gate.GroupPlan, fill: func(gate.Change, int, *gate.Facts) error {
+		return fmt.Errorf("%w: %w", gate.ErrFactsNoAnswer, errProducer)
+	}}
+
+	e := newPlannedEnv(t, nil, changeProducer(), silent)
+	e.putPlannedGate(t, newSWGate(atUnit, "g", "!context.plan.available", gate.OutcomeDeny, ""))
+
+	d, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+	rec := e.onlyRecord(t)
+	checkPlannedOutcome(t, d, err, rec, gate.ResultDeny)
+
+	text := strings.Join(rec.Warnings, "\n")
+	if !strings.Contains(text, "the plan storage did not answer") || strings.Contains(text, errProducer.Error()) {
+		t.Errorf("warnings of the record = %q, want the storage and not its error", rec.Warnings)
+	}
+}
+
 // checkProducerWarning checks that d warns about group and hides the cause.
 func checkProducerWarning(t *testing.T, d gate.Decision, group string) {
 	t.Helper()
@@ -515,8 +542,8 @@ func TestChangePlannedNeedsTheChangeFacts(t *testing.T) {
 				t.Fatalf("Evaluate() = %v, want ErrUnavailable that hides the cause", err)
 			}
 
-			if rs := e.plannedRecords(t); len(rs) != 0 {
-				t.Fatalf("got %d records, want none", len(rs))
+			if rec := e.onlyRecord(t); rec.Result != gate.ResultError {
+				t.Fatalf("result = %s, want %s", rec.Result, gate.ResultError)
 			}
 		})
 	}
@@ -617,8 +644,9 @@ func TestChangePlannedDocumentAboveTheLimit(t *testing.T) {
 	}}
 	e := newPlannedEnv(t, nil, changeProducer("region"), checks)
 
-	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrLimit) {
-		t.Fatalf("Evaluate() = %v, want ErrLimit", err)
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrLimit) ||
+		errors.Is(err, gate.ErrUnavailable) || !strings.Contains(err.Error(), string(gate.CauseDocumentLimit)) {
+		t.Fatalf("Evaluate() = %v, want ErrLimit and not ErrUnavailable, with the cause", err)
 	}
 }
 
@@ -799,7 +827,36 @@ func TestChangePlannedEndsWithTheContext(t *testing.T) {
 	}
 }
 
-// TestChangePlannedTwoObjectsWithOneID gives a unit the rule and the path set of
+// TestChangePlannedTwoPathSetsWithOneID gives a unit two path sets with one ID.
+// The refusal shows the cause, and the log names the path set and both scopes.
+func TestChangePlannedTwoPathSetsWithOneID(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+
+	e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.NewTextHandler(&logs, nil)),
+		units: plannedUnits(t), engineErr: nil, checkErr: nil, wrap: nil, kinds: fixedKind("production"),
+		producers: []gate.Producer{changeProducer(), pathProducer()}, breakGlass: nil, now: plannedNow,
+	})}
+	e.putPathSet(t, atUnit, "network")
+	e.putPathSet(t, atCollection, "network")
+
+	_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+	if !errors.Is(err, gate.ErrRuleFailed) || !strings.Contains(err.Error(), string(gate.CausePathSets)) {
+		t.Fatalf("Evaluate() = %v, want ErrRuleFailed with the cause", err)
+	}
+
+	for _, want := range []string{
+		"network", plannedScope(t, atCollection).String(), plannedScope(t, atUnit).String(),
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log = %s, want it to name %s", logs.String(), want)
+		}
+	}
+}
+
+// TestChangePlannedTwoObjectsWithOneID gives a unit the rule of
 // its own scope and of its collection. A choice between two rules could ask for
 // the weaker approval.
 func TestChangePlannedTwoObjectsWithOneID(t *testing.T) {
@@ -819,21 +876,6 @@ func TestChangePlannedTwoObjectsWithOneID(t *testing.T) {
 
 		if rec := e.onlyRecord(t); len(rec.Requirements) != 0 || rec.Result != gate.ResultError {
 			t.Fatalf("record = %+v, want an error and no requirement", rec)
-		}
-	})
-
-	t.Run("path set", func(t *testing.T) {
-		t.Parallel()
-
-		e := newPlannedEnv(t, nil, changeProducer(), pathProducer())
-		e.putPathSet(t, atUnit, "network")
-		e.putPathSet(t, atCollection, "network")
-
-		err := e.evaluateNoRecord(t.Context(), t, e.change(t, "web"))
-		if !errors.Is(err, gate.ErrRuleFailed) || !strings.Contains(err.Error(), "network") ||
-			!strings.Contains(err.Error(), plannedScope(t, atCollection).String()) ||
-			!strings.Contains(err.Error(), plannedScope(t, atUnit).String()) {
-			t.Fatalf("Evaluate() = %v, want ErrRuleFailed that names the path set and both scopes", err)
 		}
 	})
 
@@ -904,6 +946,7 @@ func TestChangePlannedApproverPolicy(t *testing.T) {
 	t.Parallel()
 
 	e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.DiscardHandler),
 		units: plannedUnits(t), engineErr: nil, checkErr: nil, kinds: fixedKind("production"),
 		wrap: func(st *sqlite.Store) gate.Store {
 			return approverStore{Store: st, approvers: users("dev:admin")}
@@ -919,16 +962,6 @@ func TestChangePlannedApproverPolicy(t *testing.T) {
 	if !ok || !errors.Is(err, gate.ErrDenied) ||
 		!strings.Contains(strings.Join(refusal.Messages, ""), "The change needs") {
 		t.Fatalf("Evaluate() = %#v, want a deny of the change", err)
-	}
-}
-
-func TestChangePlannedUnknownUnit(t *testing.T) {
-	t.Parallel()
-
-	e := newPlannedEnvWith(t, swUnknownUnits{plannedUnits(t)}, nil, nil, changeProducer())
-
-	if err := e.evaluateNoRecord(t.Context(), t, e.change(t, "other")); !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
 	}
 }
 
@@ -1038,6 +1071,46 @@ func TestChangePlannedMessageShowsNoUnknownCount(t *testing.T) {
 	refusal, ok := errors.AsType[*gate.RefusalError](err)
 	if !ok || !slices.Equal(refusal.Messages, []string{"Known: false. Destroys unavailable. By person."}) {
 		t.Fatalf("Evaluate() = %#v, want a message that shows no count", err)
+	}
+}
+
+// TestChangePlannedUnknownPlanIsNotNoChanges proves that a gate which names the
+// unknown plan holds a change whose plan the server cannot read: with no producer of
+// the plan facts, with a producer that gives no plan, and with one that fails. A count
+// of 0 in such facts never reads as a plan with no changes.
+func TestChangePlannedUnknownPlanIsNotNoChanges(t *testing.T) {
+	t.Parallel()
+
+	noPlan := fakeProducer{group: gate.GroupPlan, fill: func(gate.Change, int, *gate.Facts) error { return nil }}
+
+	for name, producers := range map[string][]gate.Producer{
+		"no producer":      {changeProducer()},
+		"no plan":          {changeProducer(), noPlan},
+		"a failed reading": {changeProducer(), failingProducer(gate.GroupPlan)},
+	} {
+		for _, tc := range []struct {
+			condition string
+			outcome   gate.Outcome
+			want      gate.Result
+		}{
+			{"!context.plan.available", gate.OutcomeDeny, gate.ResultDeny},
+			{"!context.plan.available || context.plan.destroy > 0", gate.OutcomeDeny, gate.ResultDeny},
+			{
+				"!context.plan.available || context.plan.destroy > 0", gate.ApprovalOutcome("two-eyes"),
+				gate.ResultAwaitingApproval,
+			},
+		} {
+			t.Run(name+"/"+string(tc.want)+"/"+tc.condition, func(t *testing.T) {
+				t.Parallel()
+
+				e := newPlannedEnv(t, nil, producers...)
+				e.putRule(t, atNamespace, 2, "bob")
+				e.putPlannedGate(t, newSWGate(atUnit, "g", tc.condition, tc.outcome, ""))
+
+				d, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+				checkPlannedOutcome(t, d, err, e.onlyRecord(t), tc.want)
+			})
+		}
 	}
 }
 
@@ -1182,6 +1255,32 @@ func TestNewServiceRefusesAProducerThatNeverRuns(t *testing.T) {
 
 			if _, err := newServiceWithProducers(producers); !errors.Is(err, gate.ErrInvalid) {
 				t.Fatalf("NewService() = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
+// TestChangePlannedSourceTrigger proves that the start of a run trigger reaches
+// the gates as its own source kind: a gate on schedule lets it through, and a
+// gate on trigger refuses it.
+func TestChangePlannedSourceTrigger(t *testing.T) {
+	t.Parallel()
+
+	for kind, denied := range map[string]bool{"schedule": false, "trigger": true} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnv(t, nil, changeProducer())
+			e.putPlannedGate(t, newSWGate(
+				atNamespace, "no-"+kind, `context.source.kind == "`+kind+`"`, gate.OutcomeDeny, "",
+			))
+
+			c := e.change(t, "web")
+			c.Source.Kind = gate.SourceTrigger
+
+			d, err := e.svc.Evaluate(t.Context(), c)
+			if (d.Result == gate.ResultAllow) == denied || errors.Is(err, gate.ErrDenied) != denied {
+				t.Fatalf("result = %q, %v, want denied %v", d.Result, err, denied)
 			}
 		})
 	}

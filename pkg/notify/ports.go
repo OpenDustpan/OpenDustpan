@@ -153,9 +153,10 @@ type Subscriptions interface {
 	// that keeps them in a table adds that table to the table list of
 	// backups, and deletes its rows with the namespace.
 	//
-	// A replace that changes the kind, the target or the secret refs of
-	// the sink also does these steps in its transaction, for each active
-	// subscription of the sink:
+	// A replace that sends to another place (see Sink.SendsElsewhere: a
+	// new target or URL, or a new access token of a chat sink) also does
+	// these steps in its transaction, for each active subscription of the
+	// sink:
 	//   - It sets State to SubscriptionStateSuspended, Reason to
 	//     ReasonSinkChanged, and increments the version of the
 	//     subscription.
@@ -163,12 +164,17 @@ type Subscriptions interface {
 	//     outbox of the scope, where sub is the subscription before the
 	//     suspend and v is the version of the sink that the write stores.
 	//
-	// In the same transaction, it sets each pending delivery of each
-	// subscription of the sink to DeliverySkipped and increments its
-	// version, so a delivery that was routed to the old place is never
-	// sent to the new one, and a holder of a claim gets ErrConflict at
-	// Record. A replace that changes only the name suspends and skips
-	// nothing.
+	// In the same transaction, it sets each pending delivery to the sink to
+	// DeliverySkipped and increments its version. The sink of the delivery
+	// decides: its subscription can send to another sink now, or it has none. So
+	// a delivery that was pending before the change is never sent to the new
+	// place, and a holder of its claim gets ErrConflict at ReadClaim and at
+	// Record. A replace that changes only the name, or only the signing
+	// keys of a webhook sink, suspends and skips nothing.
+	//
+	// A replace that adds or deletes a signing key of a webhook sink appends
+	// the notification s.SigningKeyNotice in its transaction, also when it
+	// sends to another place.
 	//
 	// It returns ErrInvalid for a sink that fails Validate, for secrets
 	// that fail s.ValidateSealed (an item sealed for another sink or
@@ -178,14 +184,6 @@ type Subscriptions interface {
 	// ErrNotFound when the stored sink s.ID is in another scope;
 	// ErrConflict; namespace.ErrFenced and namespace.ErrNotFound.
 	PutSink(ctx context.Context, s Sink, secrets []SealedSecret, fence namespace.Fence, e audit.Entry) error
-	// SinkSecrets returns the sealed secret items of the sink id in scope,
-	// in the order of its SecretRefs, each as PutSink got it. It never
-	// returns a plaintext value: the dispatcher opens the items with
-	// SinkSealer.Open just before a send, and keeps the values only in
-	// memory for that send. Only the dispatcher calls it; the API never
-	// answers a value. It returns ErrNotFound for an unknown sink or a
-	// sink of another scope.
-	SinkSecrets(ctx context.Context, scope Scope, id string) ([]SealedSecret, error)
 	// DeleteSink deletes the sink id. It returns ErrNotFound for an
 	// unknown sink or a sink of another scope than fence, ErrInUse while a
 	// subscription names it, namespace.ErrFenced and namespace.ErrNotFound.
@@ -397,7 +395,18 @@ type Deliveries interface {
 	// another scope fails. Only the dispatcher calls Enqueue, never a route
 	// that a caller outside the server can reach, so this difference tells a
 	// caller nothing. A refused call changes nothing.
-	Enqueue(ctx context.Context, fence namespace.Fence, ds []Delivery) error
+	//
+	// routed holds the subscriptions that the route of ds read. It returns
+	// ErrConflict when a stored subscription that ds names is not in routed, or
+	// has another version there. PutSink and PutSubscription give a new version,
+	// so a delivery that was routed before a change of the place is never stored
+	// after it. The dispatcher then routes the notification again. An adapter
+	// does this check in the transaction of the write, and a write of the
+	// subscription waits for that transaction.
+	// A delivery with no subscription is not checked, and neither is one whose
+	// subscription was deleted: no attempt sends a delivery without its
+	// subscription.
+	Enqueue(ctx context.Context, fence namespace.Fence, ds []Delivery, routed []Subscription) error
 	// DueScopes returns the scopes that hold a delivery that Claim can
 	// take at now, ordered by ID.
 	DueScopes(ctx context.Context, now time.Time) ([]Scope, error)
@@ -411,6 +420,25 @@ type Deliveries interface {
 	// It returns ErrInvalid for a request that fails Validate or a fence
 	// of another scope, namespace.ErrFenced and namespace.ErrNotFound.
 	Claim(ctx context.Context, fence namespace.Fence, req ClaimRequest) ([]Delivery, error)
+	// ReadClaim returns the sink of the claimed delivery d and the sealed secret
+	// items of the sink, in the order of its SecretRefs. The dispatcher calls it
+	// just before a send, and has no other read of the secret items. d is the
+	// delivery as Claim returned it, and now is the time of the read.
+	//
+	// The claim, the subscription, the sink and the items come from one
+	// snapshot. A PutSink that changes the place skips each pending delivery to
+	// the sink in its transaction. So a delivery that was pending before the
+	// change has no live claim after it, and never gets the new place. A
+	// delivery that was routed after the change, or that Redeliver makes pending
+	// after it, gets the new place, and only when the creator of its subscription
+	// approved it.
+	//
+	// It returns ErrInvalid for a claim with no owner or no time, ErrNotFound for
+	// an unknown delivery or a delivery of another scope, ErrConflict when the
+	// owner and the version of d are not the live claim of a pending delivery at
+	// now, ErrNoAccess when SendsFor is false for the stored subscription, and
+	// ErrPermanent when the sink is gone or the stored sink fails its checks.
+	ReadClaim(ctx context.Context, scope Scope, d Delivery, now time.Time) (Sink, []SealedSecret, error)
 	// Record stores the result a of an attempt and clears the claim. It
 	// changes only State, Attempts, NextAt, LastError and DeliveredAt:
 	// never CreatedAt, the scope, the notification, the subscription, the contact or
@@ -445,13 +473,15 @@ type Deliveries interface {
 	// another scope, as History does.
 	CountBefore(ctx context.Context, scope Scope, id string, after *DeliveryCursor, maxCount int) (int, error)
 	// Redeliver makes the delivery id pending again with no attempts and
-	// no claim, and appends e. Only a stopped delivery (delivered,
+	// no claim, and appends e. It adds the change "sink" to e, with the ID of
+	// the sink of the stored delivery, so the audit log tells where the
+	// delivery goes. It returns ErrInvalid for an e that has this change already. Only a stopped delivery (delivered,
 	// abandoned or skipped) can be sent again. now is the time of the
 	// call. A delivery of a subscription can be sent again only while the
 	// subscription exists, is active, sends to the sink of the delivery,
 	// and has the principal of the delivery as its CreatedBy. So a
 	// delivery from before a change of the sink or of the subscription
-	// never goes to the new place. It returns ErrRedeliverLimit when the
+	// never goes to a place that its creator did not approve. It returns ErrRedeliverLimit when the
 	// stored delivery has at least MaxAttempts manual redeliveries. The
 	// limit check comes before the too-soon check. It then appends no entry
 	// and changes no row. It returns ErrTooSoon, as a *TooSoonError with the
@@ -461,7 +491,14 @@ type Deliveries interface {
 	// ErrConflict for a pending delivery, which a claim can hold, and for a
 	// delivery whose subscription fails these conditions;
 	// namespace.ErrFenced and namespace.ErrNotFound.
-	Redeliver(ctx context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry) error
+	// The result is the stored delivery, pending and with no attempts, and its sink
+	// at the time of the write. Both come from the transaction of the write. A later
+	// change of the place skips the pending delivery, so it goes to the place of that
+	// sink or to no place. The sink is the zero Sink for a delivery to a contact, and
+	// when the sink is gone or fails its checks.
+	Redeliver(
+		ctx context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry,
+	) (Delivery, Sink, error)
 }
 
 // DeliveryCursor names one delivery of the history of a subscription: the

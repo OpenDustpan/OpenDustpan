@@ -103,10 +103,11 @@ func TestDescribeOperationsRefusesAHandlerThatHidesItsRoutes(t *testing.T) {
 // goodOperation returns a valid operation of the description.
 func goodOperation() apidesc.Operation {
 	return apidesc.Operation{
-		ID:     "getThing",
-		Method: "GET",
-		Path:   "/api/dustpan/v1/things",
-		Tags:   []string{"things"},
+		Description: "",
+		ID:          "getThing",
+		Method:      "GET",
+		Path:        "/api/dustpan/v1/things",
+		Tags:        []string{"things"},
 		Actions: []string{
 			"thing:read",
 		},
@@ -115,6 +116,7 @@ func goodOperation() apidesc.Operation {
 		IdempotencyKey:  false,
 		IfMatch:         false,
 		IfMatchRequired: false,
+		CreateOnly:      false,
 		ETag:            false,
 		Query:           nil,
 		Statuses:        []int{200},

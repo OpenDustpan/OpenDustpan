@@ -70,7 +70,7 @@ func TestApplierCoverCheckRefusesTheAdd(t *testing.T) {
 }
 
 // noneProtected answers that no group is protected.
-func noneProtected(_ context.Context, ids []string) (map[string]bool, error) {
+func noneProtected(_ context.Context, _ principal.GroupReads, ids []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		out[id] = false

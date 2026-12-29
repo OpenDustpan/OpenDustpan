@@ -13,8 +13,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
-// TestRegistryFilesTooLargeAnswer proves that the refusal of a backup at a
-// limit of the registry files answers a coded 422 whose arguments name the
+// TestRegistryFilesTooLargeAnswer proves that the refusal of a backup at the
+// limit of a registry file answers a coded 422 whose arguments name the
 // size and the limit, also when the refusal is wrapped.
 func TestRegistryFilesTooLargeAnswer(t *testing.T) {
 	t.Parallel()
@@ -28,22 +28,11 @@ func TestRegistryFilesTooLargeAnswer(t *testing.T) {
 		{
 			name: "one file above the file limit",
 			refusal: &backup.RegistryFilesTooLargeError{
-				Release: "acme/web", Version: "1.0.0", Limit: backup.RegistryFileLimitFile,
-				Size: backup.MaxRegistryFileBytes + 1, Total: backup.MaxRegistryFileBytes + 1,
-				Max: backup.MaxRegistryFileBytes,
+				Release: "acme/web", Version: "1.0.0",
+				Size: backup.MaxRegistryFileBytes + 1, Max: backup.MaxRegistryFileBytes,
 			},
 			wantSize:  backup.MaxRegistryFileBytes + 1,
 			wantLimit: backup.MaxRegistryFileBytes,
-		},
-		{
-			name: "namespace total above the namespace limit",
-			refusal: &backup.RegistryFilesTooLargeError{
-				Release: "acme/web", Version: "1.0.1", Limit: backup.RegistryFileLimitNamespace,
-				Size: 1, Total: backup.MaxRegistryFilesTotalBytes + 1,
-				Max: backup.MaxRegistryFilesTotalBytes,
-			},
-			wantSize:  backup.MaxRegistryFilesTotalBytes + 1,
-			wantLimit: backup.MaxRegistryFilesTotalBytes,
 		},
 	}
 
@@ -108,9 +97,8 @@ func TestRegistryFilesTooLargeAnswerCleansHostileNames(t *testing.T) {
 	t.Parallel()
 
 	refusal := &backup.RegistryFilesTooLargeError{
-		Release: "acme/web\r\nX-Evil: 1\x00", Version: "1.0.0\n", Limit: backup.RegistryFileLimitFile,
-		Size: backup.MaxRegistryFileBytes + 1, Total: backup.MaxRegistryFileBytes + 1,
-		Max: backup.MaxRegistryFileBytes,
+		Release: "acme/web\r\nX-Evil: 1\x00", Version: "1.0.0\n",
+		Size: backup.MaxRegistryFileBytes + 1, Max: backup.MaxRegistryFileBytes,
 	}
 
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/server/backups", http.NoBody)
@@ -132,9 +120,8 @@ func TestRegistryFilesTooLargeAnswerLimitsTheText(t *testing.T) {
 	const answerLimit = 600 // the text limit of a cause plus the fixed words
 
 	refusal := &backup.RegistryFilesTooLargeError{
-		Release: strings.Repeat("r", 100_000), Version: "1.0.0", Limit: backup.RegistryFileLimitFile,
-		Size: backup.MaxRegistryFileBytes + 1, Total: backup.MaxRegistryFileBytes + 1,
-		Max: backup.MaxRegistryFileBytes,
+		Release: strings.Repeat("r", 100_000), Version: "1.0.0",
+		Size: backup.MaxRegistryFileBytes + 1, Max: backup.MaxRegistryFileBytes,
 	}
 
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/server/backups", http.NoBody)

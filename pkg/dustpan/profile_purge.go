@@ -37,8 +37,9 @@ func noProfilePurger() profilePurger {
 // newProfilePurger returns the purge of the server, or the zero value, which
 // runs nothing, when the server keeps no profiles. It answers ErrMissingOption
 // when the purpose of the purge is not in the closed list: no purge runs
-// without its principal.
-func newProfilePurger(svc services, cfg *settings) (profilePurger, error) {
+// without its principal. onFailure counts the audit entry of a denied purge that
+// was not written.
+func newProfilePurger(svc services, cfg *settings, onFailure func()) (profilePurger, error) {
 	none := noProfilePurger()
 
 	if cfg.profiles.store == nil || cfg.profiles.sessions == nil {
@@ -58,11 +59,14 @@ func newProfilePurger(svc services, cfg *settings) (profilePurger, error) {
 	}
 
 	profiles, err := newProfileService(profileInputs{
-		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
+		store: cfg.profiles.store, openSessions: cfg.profiles.sessions,
+		attachments: cfg.profiles.attachments, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets, authenticator: cfg.authenticator,
 		authorizer: cfg.authorizer, sessions: nil, policies: nil, idempotency: nil, denialLimiter: nil,
-		onFailure: nil, logger: cfg.logger, now: cfg.now, retention: cfg.softDeleteRetention,
+		onFailure: onFailure, logger: cfg.logger, now: cfg.now, retention: cfg.softDeleteRetention,
 		addressGate: nil, notifier: outbox, fresh: freshPolicyOf(cfg),
+		// The purge saves no profile.
+		units: nil, deletedUnits: nil,
 	})
 	if err != nil {
 		return none, fmt.Errorf("profile purge: %w", err)

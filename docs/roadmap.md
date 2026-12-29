@@ -305,9 +305,8 @@ Pulumi CLI and OpenTofu version in the matrix, the suite does these steps:
 11. **CLI-driven remote execution.** A workspace with `execution-mode`
     `agent` runs `tofu plan` as a speculative plan on a runner. The CLI
     shows the log of the runner (ADR 254). `tofu apply` with remote
-    execution runs the apply on a runner. Design needed: ADR 254 serves
-    plans only, and the apply stays open in RFC 30. The step proves the
-    behavior that the design gives.
+    execution runs the apply on a runner, and the terminal waits while other
+    people approve (ADR 452).
 12. **Events and notifications.** A webhook sink with a subscription gets
     the notifications of a job start, a wait for an approval, a job end and
     a token expiry (ADR 53 decision 12). Each delivery has the signature of
@@ -337,7 +336,7 @@ workstations, with no runner.
 | server  | [RFC 114](rfc/0114-review-requests-and-change-orders.md) Review requests and change orders | review modes 2 and 4 | accepted (ADR 299, ADR 328) |
 | server  | [RFC 28](rfc/0028-stored-plans.md) Stored plans                             | all                             | accepted |
 | server  | [RFC 27](rfc/0027-pull-request-automation.md) Pull request automation       | all; first slice: a plan, one status, one summary comment; apply after the merge by default, pre-merge apply as an option | draft; owner direction 2026-10-30; design needed |
-| server  | [RFC 30](rfc/0030-opentofu-remote-execution.md) CLI-driven remote execution | all                             | accepted in part (ADR 254, plans); design needed for the apply |
+| server  | [RFC 30](rfc/0030-opentofu-remote-execution.md) CLI-driven remote execution | all                             | accepted (ADR 254 for plans, ADR 452 for the apply) |
 | server  | [RFC 23](rfc/0023-events-and-notifications.md) Events and notifications     | all                             | accepted |
 | server  | [RFC 15](rfc/0015-output-sharing.md) Output sharing                         | all                             | accepted |
 | server  | [RFC 24](rfc/0024-run-triggers-and-orchestration.md) Run triggers           | all                             | accepted |

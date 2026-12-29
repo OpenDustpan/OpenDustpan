@@ -19,7 +19,8 @@ func operationLabels() map[string]apidesc.Label {
 	// The blueprint document is the body of a draft write, and the draft of a
 	// read names the same type. The write parses it with the strict reader.
 	blueprint := apidesc.Typed[selfservice.Blueprint]("SelfServiceBlueprint", blueprintTypes()...)
-	version := apidesc.Typed[versionMetadata]("SelfServiceVersion")
+	version := apidesc.Typed[versionMetadata]("SelfServiceVersion",
+		apidesc.Named[versionWarning]("SelfServiceVersionWarning"))
 	draftDeclared := append(blueprintTypes(), apidesc.Named[selfservice.Blueprint]("SelfServiceBlueprint"))
 	draft := apidesc.Typed[draftResponse]("SelfServiceDraft", draftDeclared...)
 	write := apidesc.Typed[writeResponse]("SelfServiceDraftWrite")
@@ -29,7 +30,8 @@ func operationLabels() map[string]apidesc.Label {
 		apidesc.Pattern(http.MethodGet, BlueprintsPath): apidesc.Name("listBlueprints", tag).
 			On(apidesc.KindNamespace).
 			WithBodies(apidesc.NoBody, apidesc.Typed[listResponse]("SelfServiceVersionList",
-				apidesc.Named[versionMetadata]("SelfServiceVersion"))),
+				apidesc.Named[versionMetadata]("SelfServiceVersion"),
+				apidesc.Named[versionWarning]("SelfServiceVersionWarning"))),
 		apidesc.Pattern(http.MethodGet, DraftPath): apidesc.Name("getBlueprintDraft", tag).
 			On(apidesc.KindNamespace).
 			WithBodies(apidesc.NoBody, draft),

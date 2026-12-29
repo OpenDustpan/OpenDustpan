@@ -1,7 +1,9 @@
 package runnerpools
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,10 +11,15 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/idempotent"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/route"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // Scope names how a route is protected. Every route declares one explicitly
@@ -142,6 +149,11 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 			return
 		}
 
+		if rt.takesKey() && idempotent.Present(r) {
+			h.keyedControl(w, r, rt, c)
+			return
+		}
+
 		rt.Serve(w, r, c)
 	}
 }
@@ -152,14 +164,12 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 func (h *Handler) checkAuthorized(r *http.Request, rt Route, c *call) (*http.Request, error) {
 	ctx := r.Context()
 
-	p, session, err := h.authenticate(r)
+	p, caller, err := h.authenticate(r)
 	if err != nil {
 		return r, err
 	}
 
-	if session {
-		r = r.WithContext(sessionauth.WithSession(ctx))
-	}
+	r = r.WithContext(route.WithCaller(ctx, caller))
 
 	if addrErr := h.checkAddress(ctx, r, p); addrErr != nil {
 		return r, addrErr
@@ -208,14 +218,17 @@ func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.
 
 // authenticate resolves the "Authorization: token <t>" or the
 // "Authorization: Bearer <t>" header to a principal. A request with no
-// Authorization header uses the console session cookie, and the bool
-// reports that the cookie signed it in.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error) {
+// Authorization header uses the console session cookie, and the caller is
+// its session, nil for a token.
+func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionauth.Caller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		p, _, err := h.sessions.Authenticate(r)
+		p, caller, err := h.sessions.Authenticate(r)
+		if err != nil {
+			return identity.Principal{}, nil, err
+		}
 
-		return p, err == nil, err
+		return p, &caller, nil
 	}
 
 	raw, ok := strings.CutPrefix(header, tokenScheme)
@@ -224,12 +237,12 @@ func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error
 	}
 
 	if !ok || raw == "" {
-		return identity.Principal{}, false, identity.ErrUnauthenticated
+		return identity.Principal{}, nil, identity.ErrUnauthenticated
 	}
 
 	p, err := h.authn.AuthenticateToken(r.Context(), raw)
 
-	return p, false, err
+	return p, nil, err
 }
 
 // readBody reads the body of r up to limit bytes. A longer body is an
@@ -245,4 +258,160 @@ func readBody(r *http.Request, limit int64) ([]byte, error) {
 	}
 
 	return body, nil
+}
+
+func (rt Route) takesKey() bool {
+	_, ok := keySpecs()[rt.Method+" "+rt.Path]
+
+	return ok
+}
+
+// keySpec says how a route serves a request with the Idempotency-Key header.
+type keySpec struct {
+	// build makes the answer to store from the result of the write.
+	build func(result any) (idempotency.Answer, error)
+	// secretID is set when the answer holds a secret. The record then keeps
+	// the ID that it returns in place of the answer.
+	secretID func(result any) string
+	// reducing says that the route only reduces access: it is on the list of
+	// reducing routes.
+	reducing bool
+	// onRunner says that the path names a runner.
+	onRunner bool
+}
+
+// keySpecs returns the routes that take the Idempotency-Key header, by the
+// pattern of the route.
+func keySpecs() map[string]keySpec {
+	return map[string]keySpec{
+		apidesc.Pattern(http.MethodPost, poolsPath): {
+			build: poolAnswer(http.StatusCreated), secretID: nil, reducing: false, onRunner: false,
+		},
+		apidesc.Pattern(http.MethodPatch, poolPath): {
+			build: poolAnswer(http.StatusOK), secretID: nil, reducing: false, onRunner: false,
+		},
+		apidesc.Pattern(http.MethodDelete, poolPath): {
+			build: emptyAnswer, secretID: nil, reducing: false, onRunner: false,
+		},
+		apidesc.Pattern(http.MethodPost, joinTokensPath): {
+			build: joinTokenAnswer, secretID: joinTokenID, reducing: false, onRunner: false,
+		},
+		apidesc.Pattern(http.MethodPost, joinTokenPath): {
+			build: emptyAnswer, secretID: nil, reducing: true, onRunner: false,
+		},
+		apidesc.Pattern(http.MethodPost, drainPath): {
+			build: emptyAnswer, secretID: nil, reducing: false, onRunner: true,
+		},
+		apidesc.Pattern(http.MethodPost, retirePath): {
+			build: emptyAnswer, secretID: nil, reducing: true, onRunner: true,
+		},
+	}
+}
+
+// errStoreResult reports a store that passed a result of another type to the
+// function that makes the answer to store.
+var errStoreResult = errors.New("the store passed a result of another type")
+
+// emptyAnswer makes the answer of a write that answers 204 with no body.
+func emptyAnswer(any) (idempotency.Answer, error) {
+	return idempotency.Answer{Status: http.StatusNoContent, Headers: nil, Body: nil}, nil
+}
+
+// poolAnswer returns the function that makes the answer of a pool create or a
+// pool change. The body is the one that writeJSON sends. A pool holds no
+// secret: Helper names a program of the runner.
+func poolAnswer(status int) func(result any) (idempotency.Answer, error) {
+	return func(result any) (idempotency.Answer, error) {
+		p, ok := result.(runner.Pool)
+		if !ok {
+			return idempotency.Answer{}, errStoreResult
+		}
+
+		var body bytes.Buffer
+		if err := json.NewEncoder(&body).Encode(poolOut(&p)); err != nil {
+			return idempotency.Answer{}, fmt.Errorf("encode pool: %w", err)
+		}
+
+		return idempotency.Answer{
+			Status: status, Headers: map[string]string{"Content-Type": "application/json"}, Body: body.Bytes(),
+		}, nil
+	}
+}
+
+// joinTokenAnswer makes the answer of a join token create. It holds the status
+// only, because the answer to send holds the secret, which the server never
+// keeps.
+//
+// Defense in depth: the middleware also drops the body of a route with a
+// secretID. This function does not rely on that.
+func joinTokenAnswer(result any) (idempotency.Answer, error) {
+	if _, ok := result.(runner.JoinToken); !ok {
+		return idempotency.Answer{}, errStoreResult
+	}
+
+	return idempotency.Answer{Status: http.StatusCreated, Headers: nil, Body: nil}, nil
+}
+
+// joinTokenID returns the ID of the join token that the write made.
+func joinTokenID(result any) string {
+	t, ok := result.(runner.JoinToken)
+	if !ok {
+		return ""
+	}
+
+	return t.ID
+}
+
+// keyedControl serves a request with the Idempotency-Key header, after
+// authorization. The key of the record holds the principal and the path, which
+// names the namespace.
+//
+// Defense in depth: it checks that the namespace is writable and, when the path
+// names a runner, the membership of the runner. It does so before a replay,
+// which reaches no store write. The first request does not rely on these
+// checks: the handler of the route finds the object again, and the store checks
+// the fence and the namespace of the object in the transaction of the write.
+//
+// It does not look for the pool of the path: a replay of a delete or a rename
+// must give the first answer, and the pool or its old name is gone then.
+func (h *Handler) keyedControl(w http.ResponseWriter, r *http.Request, rt Route, c *call) {
+	ctx := r.Context()
+	spec := keySpecs()[rt.Method+" "+rt.Path]
+
+	if h.idem == nil {
+		h.writeError(ctx, w, rt.Scope, problem.BadRequest(errcode.RequestIdempotencyKeyUnsupported,
+			"this route does not take the Idempotency-Key header: send the request without it"))
+
+		return
+	}
+
+	if spec.onRunner {
+		if _, err := h.resolveRunner(r, c); err != nil {
+			h.writeError(ctx, w, rt.Scope, err)
+
+			return
+		}
+	}
+
+	if _, err := h.writable(r, c); err != nil {
+		h.writeError(ctx, w, rt.Scope, err)
+
+		return
+	}
+
+	handle := h.idem.Handle
+	if spec.reducing {
+		handle = h.idem.HandleReducing
+	}
+
+	// checkAuthorized already read the bounded body. Hash those same bytes.
+	r.Body = io.NopCloser(bytes.NewReader(c.body))
+
+	err := handle(w, r, idempotent.Call{
+		Principal: c.principal.Subject, Required: false, SecretAnswer: spec.secretID, Build: spec.build,
+		Serve: func(w http.ResponseWriter, r *http.Request) { rt.Serve(w, r, c) },
+	})
+	if err != nil {
+		h.writeError(ctx, w, rt.Scope, err)
+	}
 }

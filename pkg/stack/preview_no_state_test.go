@@ -2,6 +2,8 @@ package stack_test
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/pulumijournal"
@@ -74,13 +76,24 @@ func checkNoJournalOrCheckpoint(t *testing.T, f *buildFixture, s stack.Started) 
 	checkpointsBefore := len(f.store.checkpoints)
 	f.store.mu.Unlock()
 
+	// The start gives such an update no journal version. A row from another
+	// version can have one, and the service must then refuse the batch itself.
+	f.store.mu.Lock()
+	stored := f.store.updates[s.Update.ID]
+	stored.JournalVersion = 1
+	f.store.updates[s.Update.ID] = stored
+	f.store.mu.Unlock()
+
+	// The store refuses each save too, so the message shows that the service did.
+	const byService = "a preview does not save state"
+
 	batchErr := f.svc.AppendJournal(ctx, f.ref, s.Update.ID, s.Token, journalBatch(beginEntry(1, 1)))
-	if !errors.Is(batchErr, stack.ErrWrongUpdateState) {
+	if !errors.Is(batchErr, stack.ErrWrongUpdateState) || !strings.Contains(fmt.Sprint(batchErr), byService) {
 		t.Fatalf("journal batch: %v, want ErrWrongUpdateState", batchErr)
 	}
 
 	saveErr := f.svc.SaveCheckpoint(ctx, f.ref, s.Update.ID, s.Token, checkpoint(1, envelope("{}")))
-	if !errors.Is(saveErr, stack.ErrWrongUpdateState) {
+	if !errors.Is(saveErr, stack.ErrWrongUpdateState) || !strings.Contains(fmt.Sprint(saveErr), byService) {
 		t.Fatalf("checkpoint: %v, want ErrWrongUpdateState", saveErr)
 	}
 

@@ -23,7 +23,7 @@ func TestRestoreRefusalOfTheSignInPath(t *testing.T) {
 	cause := fmt.Errorf("apply staged data: check the sign-in path of the restored data: %w: %w",
 		localuser.ErrNoSignInPath, ErrCorrupt)
 
-	if got := sanitizeRestoreError(cause); got != localuser.ErrNoSignInPath.Error() {
+	if got := stableRestoreText(cause); got != localuser.ErrNoSignInPath.Error() {
 		t.Fatalf("stored text = %q, want the text of the rule", got)
 	}
 
@@ -59,7 +59,7 @@ func TestSwapDecisionCarriesTheSignInPath(t *testing.T) {
 		t.Fatalf("decision rule = %+v, want the rule of the configuration", d.Guard)
 	}
 
-	got, err := DecodeRestoreSwapDecision(EncodeRestoreSwap(KeepAccessResult{ExpiredUpdateLeases: 0}, d))
+	got, err := DecodeRestoreSwapDecision(EncodeRestoreSwap(noChanges(), d))
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}

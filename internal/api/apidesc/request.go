@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 )
 
 // FixCommand is the one command that writes the description again after a
@@ -146,10 +148,17 @@ func (q Query) Undeclared() []string {
 		return nil
 	}
 
+	return q.Except(q.declared...)
+}
+
+// Except returns the names of the query that are not in known, sorted. A route
+// that the description does not hold has no declared names, so its handler
+// names the ones that it reads.
+func (q Query) Except(known ...string) []string {
 	var out []string
 
 	for name := range q.values {
-		if !slices.Contains(q.declared, name) {
+		if !slices.Contains(known, name) {
 			out = append(out, name)
 		}
 	}
@@ -257,6 +266,10 @@ const SessionCookie = "__Host-dustpan_session"
 // authenticates nothing.
 const AccessCookie = "__Host-dustpan_access"
 
+// PendingCookie is the name of the sealed cookie of a password that waits for
+// its second factor. It gives no access.
+const PendingCookie = "__Host-dustpan_pending"
+
 // CSRFHeader is the name of the header that carries the CSRF value of a
 // console session on a request that can change state.
 const CSRFHeader = "X-Dustpan-Csrf"
@@ -272,6 +285,7 @@ var requestHeaders = map[string]string{
 	"Content-Type":    "the media type of the request body",
 	"Idempotency-Key": "the shared parameter IdempotencyKey",
 	"If-Match":        "the shared parameters IfMatch and IfMatchRequired",
+	"If-None-Match":   "the shared parameter IfNoneMatch",
 	CSRFHeader:        "the security scheme csrfHeader",
 	// The headers below change no answer of a route, or only name where the
 	// request comes from. The description has no place for them.
@@ -290,6 +304,10 @@ var requestHeaders = map[string]string{
 var requestCookies = map[string]string{
 	SessionCookie: "the security scheme sessionCookie",
 	AccessCookie:  "the security scheme accessCookie",
+	PendingCookie: "the security scheme pendingCookie",
+	// A client only sends back what the start of the sign-in set, as a browser
+	// does with each cookie.
+	signinchallenge.Cookie: "not described: set by the start of a passkey sign-in and sent back by the browser",
 }
 
 // RequestHeaders returns a copy of the list of the request headers that a

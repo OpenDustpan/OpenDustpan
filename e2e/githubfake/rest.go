@@ -50,7 +50,9 @@ func (f *Fake) handler() http.Handler {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", f.getPull)
 	mux.HandleFunc("PATCH /repos/{owner}/{repo}/pulls/{number}", f.patchPull)
 	mux.HandleFunc("DELETE /repos/{owner}/{repo}/git/refs/{ref...}", f.deleteRef)
-	mux.HandleFunc("POST /graphql", f.graphql)
+	mux.HandleFunc("POST "+graphqlPath, f.graphql)
+	mux.HandleFunc("GET /{owner}/{repo}/info/refs", f.answerGit)
+	mux.HandleFunc("POST /{owner}/{repo}/git-upload-pack", f.answerGit)
 	// GitHub answers a path that it does not have, and a method that a path does
 	// not have, with the same JSON 404. Without this pattern, the mux answers
 	// plain text 404 and 405.
@@ -490,44 +492,57 @@ func (f *Fake) compare(w http.ResponseWriter, r *http.Request) {
 		break
 	}
 
-	f.writeJSON(w, http.StatusOK, map[string]any{
+	answer := map[string]any{
 		"status": status, "ahead_by": aheadBy, "behind_by": behindBy,
-		"merge_base_commit": map[string]string{"sha": mergeBase}, "files": rp.changedBetween(mergeBase, head, r),
-	})
+		"merge_base_commit": map[string]string{"sha": mergeBase},
+	}
+
+	rp.addFiles(answer, mergeBase, head, r)
+	f.writeJSON(w, http.StatusOK, answer)
 }
 
-// changedBetween returns the page of the files that changed from the commit
+// addFiles adds the changed files to the answer of a compare call. The pages of the
+// call are pages of commits, and only the first has the files.
+func (r *repo) addFiles(answer map[string]any, mergeBase string, head *commit, req *http.Request) {
+	if pageOf(req.URL.Query().Get("page"), 1) == 1 {
+		answer["files"] = r.changedBetween(mergeBase, head)
+	}
+}
+
+// changedBetween returns the files that the answer lists, which changed from the commit
 // with the ID mergeBase to head. A merge base that the repository does not
 // have, for two lines of history that never meet, gives no file.
-func (r *repo) changedBetween(mergeBase string, head *commit, req *http.Request) []map[string]string {
+func (r *repo) changedBetween(mergeBase string, head *commit) []map[string]string {
 	mb := r.commits[mergeBase]
 	if mb == nil {
 		return []map[string]string{}
 	}
 
-	return pagedFiles(diffFiles(r, mb, head), req)
+	return firstFiles(diffFiles(r, mb, head))
 }
 
 // refPrefix starts the full name of a branch.
 const refPrefix = "refs/heads/"
 
-// getRef answers a branch, by the path "heads/<name>".
+// getRef answers a branch or a tag, by the path "heads/<name>" or "tags/<name>".
 func (f *Fake) getRef(w http.ResponseWriter, r *http.Request) {
 	rp, ok := f.repoOf(w, r, levelNameRead)
 	if !ok {
 		return
 	}
 
-	name, isBranch := strings.CutPrefix(r.PathValue("ref"), "heads/")
+	kind, name, _ := strings.Cut(r.PathValue("ref"), "/")
 
-	head, found := rp.branches[name]
-	if !isBranch || !found {
+	head, found := map[string]map[string]string{"heads": rp.branches, "tags": rp.tags}[kind][name]
+	if !found {
 		f.message(w, http.StatusNotFound, "Not Found")
 
 		return
 	}
 
-	f.writeJSON(w, http.StatusOK, wireRef{Ref: refPrefix + name, Object: wireRefObject{SHA: head, Type: "commit"}})
+	f.writeJSON(w, http.StatusOK, wireRef{
+		Ref: "refs/" + kind + "/" + name, Object: wireRefObject{SHA: head, Type: "commit"},
+	})
 }
 
 // collides reports whether a branch is on the path of name: GitHub cannot

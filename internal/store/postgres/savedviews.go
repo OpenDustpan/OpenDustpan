@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/viewstore"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -200,10 +201,10 @@ func (v savedViews) DeleteOwned(
 
 	var removed int
 
-	err := v.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err := v.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
 		var err error
 
-		removed, err = deleteOwnedViews(ctx, q, ns, owner, e)
+		removed, err = deleteOwnedViews(ctx, locked, ns, owner, e)
 
 		return err
 	})
@@ -216,7 +217,15 @@ func (v savedViews) DeleteOwned(
 
 // deleteOwnedViews deletes the views of owner in ns and appends one audit
 // entry for each, in the transaction of q.
-func deleteOwnedViews(ctx context.Context, q *db.Queries, ns namespace.Name, owner string, e audit.Entry) (int, error) {
+func deleteOwnedViews(
+	ctx context.Context,
+	locked auditlock.Tx,
+	ns namespace.Name,
+	owner string,
+	e audit.Entry,
+) (int, error) {
+	q := locked.Queries()
+
 	ids, err := q.ListSavedViewIDsOfOwner(ctx, db.ListSavedViewIDsOfOwnerParams{Namespace: ns.String(), Owner: owner})
 	if err != nil {
 		return 0, fmt.Errorf("select saved view IDs: %w", err)
@@ -237,7 +246,7 @@ func deleteOwnedViews(ctx context.Context, q *db.Queries, ns namespace.Name, own
 		entry := e
 		entry.ObjectID = id
 
-		if _, appendErr := appendAuditEntry(ctx, q, entry); appendErr != nil {
+		if _, appendErr := appendAuditEntry(ctx, locked, entry); appendErr != nil {
 			return 0, fmt.Errorf("append audit entry: %w", appendErr)
 		}
 

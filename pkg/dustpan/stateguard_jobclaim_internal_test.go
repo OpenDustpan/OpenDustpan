@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -46,7 +46,7 @@ func newClaimGuard(t *testing.T, jobs job.Store) *gateService {
 
 	cfg, nss := newClaimGuardSettings(t, jobs)
 
-	gates, err := newStateWriteGates(cfg, nss)
+	gates, err := newStateWriteGates(cfg, nss, cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("newStateWriteGates() = %v, %v", gates.svc, err)
 	}
@@ -79,6 +79,7 @@ func newClaimGuardWithSubjects(t *testing.T, subjects gate.SubjectSource) *gateS
 		Fences:     namespaceFences{namespaces: nss},
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: slog.Default(),
 		BreakGlass: nil,
+		Authorizer: nil,
 	})
 	if err != nil {
 		t.Fatalf("gate.NewService: %v", err)
@@ -95,7 +96,7 @@ func newClaimGuardSettings(t *testing.T, jobs job.Store) (*settings, *namespace.
 
 	ctx := t.Context()
 
-	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(ctx, sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -121,6 +122,7 @@ func newClaimGuardSettings(t *testing.T, jobs job.Store) (*settings, *namespace.
 	createClaimGuardWorkspace(t, st, ns.Fence(), "web")
 
 	cfg := new(settings)
+	cfg.authorizer = allowAllAuthorizer{}
 	cfg.namespaceStore, cfg.inventoryReader, cfg.now = st, st, time.Now
 	cfg.installationKind = installation.KindProduction
 	cfg.jobStore = jobs
@@ -173,9 +175,10 @@ func TestStateWriteGatesNoJobStoreAudited(t *testing.T) {
 	var reasons []string
 
 	out := admitter.Admit(t.Context(), stategate.Write{
-		Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
+		BreakGlass: "",
+		Principal:  p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 		Source: gate.SourceCLI, State: nil, StateErr: nil,
-	}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
+	}, func(_ context.Context, reason, _ string) { reasons = append(reasons, reason) })
 
 	if out.Allowed || out.Refusal == nil || out.Code != errcode.GateDenied ||
 		!errors.Is(out.Refusal, identity.ErrDenied) {
@@ -253,9 +256,10 @@ func TestStateWriteGatesJobClaimRefusalsAudited(t *testing.T) {
 			var reasons []string
 
 			out := admitter.Admit(t.Context(), stategate.Write{
-				Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
+				BreakGlass: "",
+				Principal:  p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 				Source: gate.SourceCLI, State: nil, StateErr: nil,
-			}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
+			}, func(_ context.Context, reason, _ string) { reasons = append(reasons, reason) })
 
 			if out.Allowed || out.Refusal == nil || out.Code != errcode.GateDenied ||
 				!errors.Is(out.Refusal, identity.ErrDenied) || !strings.Contains(out.Refusal.Error(), tt.want) {
@@ -354,9 +358,10 @@ func TestStateWriteGatesJobClaimSourceRefusalsAudited(t *testing.T) {
 			var reasons []string
 
 			out := admitter.Admit(t.Context(), stategate.Write{
-				Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
+				BreakGlass: "",
+				Principal:  p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 				Source: gate.SourceCLI, State: nil, StateErr: nil,
-			}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
+			}, func(_ context.Context, reason, _ string) { reasons = append(reasons, reason) })
 
 			if out.Allowed || out.Refusal == nil || out.Code != tt.code ||
 				errors.Is(out.Refusal, identity.ErrDenied) != tt.denied ||
@@ -418,7 +423,7 @@ func TestStateWriteGatesSeeTheJobClaim(t *testing.T) {
 			t.Parallel()
 
 			j := testPlanJob("job-1", tt.current)
-			j.Spec.Unit = web
+			j.Spec.Unit = web.WithUnitID("ws-claim-web")
 
 			svc := newClaimGuard(t, &claimGuardJobStore{Store: nil, j: j})
 

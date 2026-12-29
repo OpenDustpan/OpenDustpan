@@ -249,12 +249,15 @@ func CoverageAllowlist() []AllowEntry {
 		signInProviderAllowEntries(),
 		approvalRuleAllowEntries(),
 		gateObjectAllowEntries(),
+		pathSetAllowEntries(),
+		ownershipRuleAllowEntries(),
 		delegationAllowEntries(),
 		namespacePrincipalAllowEntries(),
 		auditSinkAllowEntries(),
 		manualLockAllowEntries(),
 		manualLockBulkAllowEntries(),
 		jobAllowEntries(),
+		jobActionAllowEntries(),
 		runnerAllowEntries(),
 		driftAllowEntries(),
 		changeOrderAllowEntries(),
@@ -355,16 +358,6 @@ func matchPattern(pattern, path string) bool {
 	}
 
 	return true
-}
-
-// SetOverrides is not used by this fake.
-func (coverageNamespaceStore) SetOverrides(
-	context.Context,
-	namespace.Name,
-	namespace.Overrides,
-	namespace.Fence,
-) error {
-	return nil
 }
 
 // allowRoutes builds the allow entries of routes that one test covers for one

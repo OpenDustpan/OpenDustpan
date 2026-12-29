@@ -303,15 +303,15 @@ A backup SHALL include a `registryFiles` object and write one entry per unique f
 
 ### Requirement: Require the registry file object
 
-The server SHALL refuse a missing or null `registryFiles` field before staging a restore. The SDK SHALL refuse a nil registry file section before writing any file.
+The server SHALL refuse a missing or null `registryFiles` field before staging a restore. The restore step that writes the registry files SHALL refuse such a manifest too, before it writes any file, and SHALL NOT rely on the first check.
 
 #### Scenario: Incomplete manifest
 - **WHEN** an operator checks a backup whose manifest omits the field or sets it to null
 - **THEN** the check returns ErrCorrupt and stages no data.
 
-#### Scenario: Direct restore
-- **WHEN** an embedder supplies a nil section
-- **THEN** the restore returns ErrCorrupt and writes no files.
+#### Scenario: Restore step without the object
+- **WHEN** the step that writes the registry files gets a manifest without the object
+- **THEN** the step returns ErrCorrupt and writes no file.
 
 ### Requirement: Flat read count of the state blob check
 

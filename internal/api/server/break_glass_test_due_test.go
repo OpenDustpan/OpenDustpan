@@ -197,7 +197,7 @@ func recordSignIn(t *testing.T, st *sqlite.Store, id string, at time.Time) {
 
 	ss := session.Session{
 		CreatedAt: at, LastSeenAt: at, AuthTime: at, EndedAt: time.Time{}, ID: session.NewID(),
-		PrincipalID: id, Provider: session.LocalProviderID, EndReason: "", SourceIP: "192.0.2.1",
+		PrincipalID: id, Provider: session.LocalProviderID, EndReason: "", SignInReason: "", SourceIP: "192.0.2.1",
 		UserAgent: "test", Generation: 0,
 	}
 
@@ -209,7 +209,7 @@ func recordSignIn(t *testing.T, st *sqlite.Store, id string, at time.Time) {
 		Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
 	}
 
-	if err := st.CreateSession(t.Context(), ss, sha256.Sum256([]byte(ss.ID)), e); err != nil {
+	if _, err := st.CreateSession(t.Context(), ss, sha256.Sum256([]byte(ss.ID)), e); err != nil {
 		t.Fatalf("record a sign-in of %s: %v", id, err)
 	}
 }

@@ -36,6 +36,7 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 	"oidc-client-id":                  "oidcProviders",
 	"oidc-scopes":                     "oidcProviders",
 	"oidc-no-auto-create":             "oidcProviders",
+	"cas-allowed-ranges":              "casAllowed",
 	"ldap-url":                        "ldapProviders",
 	"ldap-provider":                   "ldapProviders",
 	"ldap-display-name":               "ldapProviders",
@@ -81,8 +82,7 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 // decides which of the two it is.
 //
 // The worker component runs the job sweeps (the inactivity disable, the
-// deleted-object purge, the pruning of sign-in requests and of replay
-// records), the audit shipper and the audit chain check. A function that
+// deleted-object purge, the pruning of replay records), the audit shipper and the audit chain check. A function that
 // builds a service for the routes is "api" even though every process builds it.
 // The metrics route of a worker-only process takes the CORS rule, and the
 // request log of that process takes the client address rule, so buildMux and
@@ -119,13 +119,17 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// reads the switch that it locks.
 		"ipAllowlistStatic": "api",
 	},
-	// The ranges apply to the connections that the routes of a namespace make.
+	// The ranges apply to the connections that the routes of a namespace make, to the
+	// calls of the write-back jobs, to the fetch of the code of a job and to the
+	// operation that acts on the end of a review request. The worker component runs the
+	// last three.
 	"gitHost": {
-		"newGitHostService": "api", "newInstallationAPI": "api", "newJobPlanner": "api",
-		"newUnitSettingsHandler": "api", "gitHostRules": "api",
+		"newReviewEnded":    "all",
+		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
+		"newUnitSettingsHandler": "api", "sourceGitConfig": "all", "gitHostRules": "all",
 	},
 	"oidcProviders": {
-		"bindingOf":             "api",
+		"staticBinding":         "api",
 		"signInCondition":       "api",
 		"identityProviders":     "api",
 		"newProviderAdmin":      "api",
@@ -134,9 +138,15 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// the restore of the installation API and to the start of a process
 		// with the api component.
 		"signInPathOf": "api",
+		// The count of the site administrators applies to the writes of the
+		// API and of a sign-in. No other component has such a write. It must
+		// not get one with no facts: a password then counts beside a
+		// provider of the configuration.
+		"setSignInFacts": "api",
 	},
+	"casAllowed": {"newProviderAdmin": "api", "newSignIn": "api", "storedProvidersOf": "api"},
 	"ldapProviders": {
-		"bindingOf":         "api",
+		"staticBinding":     "api",
 		"signInCondition":   "api",
 		"identityProviders": "api",
 		"ldapIDs":           "api",
@@ -146,6 +156,11 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// the restore of the installation API and to the start of a process
 		// with the api component.
 		"signInPathOf": "api",
+		// The count of the site administrators applies to the writes of the
+		// API and of a sign-in. No other component has such a write. It must
+		// not get one with no facts: a password then counts beside a
+		// provider of the configuration.
+		"setSignInFacts": "api",
 	},
 	// The cache wraps the blob store that the purge of deleted objects also uses.
 	"blobCacheBytes":          {"wrapBlobCache": "all"},
@@ -155,11 +170,13 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"maxSecretBatchBytes":     {"newServices": "api"},
 	// The settings resource of the api component shows the bound of one state
 	// version as the bound of the read of the state facts.
-	"maxStateBytes":               {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
-	"passwordHashBudgetKiB":       {"newLocalUserService": "api"},
+	"maxStateBytes": {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
+	// Each start hashes its bootstrap admin tokens to compare them with the record
+	// of the installation, also a start with only the worker component.
+	"passwordHashBudgetKiB":       {"newAgreementStart": "all", "newLocalUserService": "api"},
 	"maxBodyBytesInFlight":        {"newAdapters": "api", "newPulumiHandler": "api"},
-	"maxPluginSpools":             {"newRegistryService": "api"},
-	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api"},
+	"maxPluginSpools":             {"newRegistryService": "api", "checkPluginSpools": "api"},
+	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api", "checkPluginSpools": "api"},
 	// The api component records the end of the retention of a delete in
 	// PurgeAfter. The worker component purges at that end.
 	"softDeleteRetention": {
@@ -182,19 +199,20 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// subscription service of the api component and the dispatcher of the
 	// worker component both read the units of a filter.
 	"sinks": {
-		"allHandlers":            "api",
-		"mountAPI":               "api",
-		"newSinksHandler":        "api",
-		"newNotifyDispatcher":    "worker",
-		"newNotifyWorker":        "worker",
-		"newSubscriptionService": "api",
-		"newProfileAPIs":         "api",
-		"removalAlertServiceOf":  "api",
-		"sinkSenders":            "api",
-		"lockWatchOf":            "worker",
-		"resolveFilterObjects":   "all",
-		"configureTokenWarnings": "worker",
-		"newProfilePurger":       "worker",
+		"allHandlers":                "api",
+		"mountAPI":                   "api",
+		"newSinksHandler":            "api",
+		"newNotifyDispatcher":        "worker",
+		"newNotifyWorker":            "worker",
+		"newSubscriptionService":     "api",
+		"newProfileAPIs":             "api",
+		"removalAlertServiceOf":      "api",
+		"sinkSenders":                "api",
+		"lockWatchOf":                "worker",
+		"resolveFilterObjects":       "all",
+		"configureTokenWarnings":     "worker",
+		"configureLastAdminWarnings": "worker",
+		"newProfilePurger":           "worker",
 	},
 }
 

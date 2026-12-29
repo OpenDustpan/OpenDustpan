@@ -23,6 +23,9 @@ func schemaOf(point DecisionPoint) SchemaVersion {
 // awaiting-approval and the requirements, and the caller puts the change into
 // the approval wait. The requirements are those of the approval rules that
 // the gates name. The caller adds those of the approval defaults.
+//
+// When the facts of a unit cannot be made, no gate decides, and the refusal
+// names a record with the result error and the cause.
 func (s *Service) evaluatePlanned(ctx context.Context, c Change, policy ApproverPolicy) (Decision, error) {
 	if err := checkPlannedChange(c); err != nil {
 		return Decision{}, err
@@ -30,7 +33,7 @@ func (s *Service) evaluatePlanned(ctx context.Context, c Change, policy Approver
 
 	run, err := s.newPlannedRun(ctx, c, policy)
 	if err != nil {
-		return Decision{}, err
+		return Decision{}, s.refuseWithoutFacts(ctx, c, err)
 	}
 
 	rec := run.record()
@@ -115,7 +118,7 @@ func checkPlannedValues(c Change) error {
 	}, c.Operation):
 		return fmt.Errorf("%w: the operation %q has no plan", ErrInvalid, c.Operation)
 	case !slices.Contains([]SourceKind{
-		SourceAPI, SourceCLI, SourceForge, SourceSelfService, SourceAgent, SourceSchedule,
+		SourceAPI, SourceCLI, SourceForge, SourceSelfService, SourceAgent, SourceSchedule, SourceTrigger,
 	}, c.Source.Kind):
 		return fmt.Errorf("%w: unknown source kind %q", ErrInvalid, c.Source.Kind)
 	case !slices.Contains([]PrincipalKind{PrincipalPerson, PrincipalService, PrincipalAgent}, c.Subject.Kind):
@@ -140,7 +143,10 @@ func (s *Service) newPlannedRun(ctx context.Context, c Change, policy ApproverPo
 
 	cfg, err := s.snapshot(ctx, scopes)
 	if err != nil {
-		return nil, fmt.Errorf("%w: gate configuration: %w", ErrUnavailable, err)
+		return nil, &factsError{
+			unit: eachUnit, cause: CauseGatesUnread,
+			err: fmt.Errorf("%w: gate configuration: %w", ErrUnavailable, err),
+		}
 	}
 
 	run := &gateRun{
@@ -177,26 +183,27 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 
 		coll, err := s.collectionOf(ctx, u)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, &factsError{unit: i, cause: unitCause(err), err: err}
 		}
 
 		chain, err := UnitChain(u, coll)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, &factsError{unit: i, cause: CauseOther, err: err}
 		}
 
 		// A unit that the source does not know fails closed: the gates never
 		// see it as a unit with no collection and no labels.
 		known, err := s.labelsOfKnown(ctx, u)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, &factsError{unit: i, cause: unitCause(err), err: err}
 		}
 
-		for _, sc := range chain {
-			if !slices.Contains(scopes, sc) {
-				scopes = append(scopes, sc)
-			}
+		id, err := s.stableIDOf(ctx, u)
+		if err != nil {
+			return nil, nil, &factsError{unit: i, cause: unitCause(err), err: err}
 		}
+
+		scopes = addScopes(scopes, chain)
 
 		var f Facts
 
@@ -205,7 +212,7 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 		f.Source = c.Source
 		f.Unit = UnitFacts{Tool: u.Tool(), Collection: coll.String(), Labels: known}
 		f.Operation = OperationFacts{Kind: c.Operation}
-		units = append(units, unitEval{unit: u, scopes: chain, facts: f, doc: nil, pathSets: nil})
+		units = append(units, unitEval{unit: u, id: id, scopes: chain, facts: f, doc: nil, pathSets: nil})
 	}
 
 	return units, scopes, nil
@@ -218,7 +225,7 @@ func (s *Service) plannedFacts(
 ) ([]string, error) {
 	held, err := pathSetsOf(sets, u.scopes)
 	if err != nil {
-		return nil, fmt.Errorf("path sets of %s: %w", u.unit, err)
+		return nil, &factsError{unit: i, cause: CausePathSets, err: fmt.Errorf("path sets of %s: %w", u.unit, err)}
 	}
 
 	u.pathSets = held
@@ -250,7 +257,9 @@ func (s *Service) plannedFacts(
 
 	doc, err := fitDocument(f)
 	if err != nil {
-		return nil, fmt.Errorf("fact document of %s: %w", u.unit, err)
+		return nil, &factsError{
+			unit: i, cause: documentCause(err), err: fmt.Errorf("fact document of %s: %w", u.unit, err),
+		}
 	}
 
 	u.doc = doc
@@ -306,7 +315,10 @@ func (s *Service) produceGroup(ctx context.Context, c Change, i int, g Group, f 
 	at := slices.IndexFunc(s.producers, func(p Producer) bool { return p != nil && p.Group() == g })
 	if at < 0 {
 		if !g.HasAvailable() && g != GroupExternalChecks {
-			return "", fmt.Errorf("%w: this server has no producer of the facts %s", ErrUnavailable, g)
+			return "", &factsError{
+				unit: i, cause: CauseNoProducer,
+				err: fmt.Errorf("%w: this server has no producer of the facts %s", ErrUnavailable, g),
+			}
 		}
 
 		return "", nil
@@ -334,10 +346,18 @@ func (s *Service) produceGroup(ctx context.Context, c Change, i int, g Group, f 
 		slog.String("error", cleanText(err.Error())))
 
 	if !g.HasAvailable() {
-		return "", fmt.Errorf("%w: the producer of the facts %s failed", ErrUnavailable, g)
+		return "", &factsError{
+			unit: i, cause: CauseProducerFailed,
+			err: fmt.Errorf("%w: the producer of the facts %s failed", ErrUnavailable, g),
+		}
 	}
 
-	return fmt.Sprintf("%s.* facts of %s are not available: the producer failed", g, c.Units[i]), nil
+	cause := "the producer failed"
+	if errors.Is(err, ErrFactsNoAnswer) {
+		cause = fmt.Sprintf("the %s storage did not answer", g)
+	}
+
+	return fmt.Sprintf("%s.* facts of %s are not available: %s", g, c.Units[i], cause), nil
 }
 
 // producedGroup is one group of facts that a producer made.

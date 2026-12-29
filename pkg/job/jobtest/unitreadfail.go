@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -32,8 +33,9 @@ type UnitReadFailure struct {
 }
 
 // RunUnitReadFailure proves that a start whose store cannot read the unit of
-// the job fails closed: the job service answers job.ErrInvalid, the store holds
-// no job, the error holds no text of the cause of the read, and the namespace of the fence
+// the job fails closed: the job service answers job.ErrInvalid and
+// job.ErrCheckUnavailable, the store holds no job, the error holds no text of the cause of the read, and the namespace
+// of the fence
 // holds one denial entry for the start.
 func RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) UnitReadFailure) {
 	t.Helper()
@@ -60,6 +62,7 @@ func RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) UnitReadFail
 	started, err := readFailStart(t, fx, unit, fence)
 
 	wantError(t, "Start with a failed read of the unit", err, job.ErrInvalid)
+	wantError(t, "Start with a failed read of the unit", err, job.ErrCheckUnavailable)
 
 	if started.ID != "" {
 		t.Fatalf("Start returned job %s, want no job", started.ID)
@@ -85,17 +88,23 @@ func readFailStart(
 
 	svc, err := job.NewService(job.ServiceConfig{
 		Store: fx.Harness.Jobs, Units: readFailUnits{unit: unit}, Planner: readFailPlanner{},
-		Executors:    []job.Executor{readFailExecutor{}},
-		Decider:      readFailDecider{},
-		Authorizer:   identity.AdminOnly{},
-		Gates:        readFailGates{},
-		Fences:       readFailFences{fence: fence},
-		Denials:      fx.Denials,
-		RefProtected: nil,
-		Freezes:      fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
+		Executors:     []job.Executor{readFailExecutor{}},
+		Decider:       readFailDecider{},
+		Authorizer:    identity.AdminOnly{},
+		FreshAccess:   access.WithRequestCache,
+		Reviews:       nil,
+		DeletedLimits: nil,
+		Gates:         readFailGates{},
+		Fences:        readFailFences{fence: fence},
+		Denials:       fx.Denials,
+		SourceLimit:   job.NewSourceLimit(),
+		RefProtected:  nil,
+		ResolveCommit: nil, SourceFilter: nil,
+		Freezes: fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
-		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
+		Execution: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService = %v", err)
@@ -192,8 +201,6 @@ func (readFailExecutor) Phases(_ context.Context, s job.Spec) ([]job.PhaseKind, 
 	return job.PhasesFor(job.ExecutorRunner, s.Operation, s.Purpose)
 }
 
-func (readFailExecutor) Abandon(context.Context, job.Job) error { return nil }
-
 // readFailDecider allows each start.
 type readFailDecider struct{}
 
@@ -207,6 +214,8 @@ type readFailGates struct{}
 func (readFailGates) Enforced(context.Context, identity.Object) ([]job.EnforcedGate, error) {
 	return nil, nil
 }
+
+func (readFailGates) MissingParts() error { return nil }
 
 // readFailFences gives the fence of the case.
 type readFailFences struct{ fence namespace.Fence }

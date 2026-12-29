@@ -1,14 +1,15 @@
 # Sign-in with a trusted header
 
 A trusted header lets a proxy in front of the server sign in a person. The
-proxy authenticates the person. Then it sends the identity of the person to
-the server in a request header. The server reads that header only from a
-proxy that you name, and only with a second proof that the proxy sent the
-request.
+proxy authenticates the person. Then it puts a signed token (a JWT) that names
+the person into a request header. The server reads that header only from a
+proxy that you name, and it checks the signature of the token.
 
-The server has the adapter of this sign-in method. A setting that turns a
-header provider on is not available yet. This guide tells what the method
-checks, so that you can prepare your proxy.
+The server accepts only a signed token. It has no mode that reads a name from
+a header with no signature.
+
+An administrator creates a header provider through the API. See
+[Create the provider](#create-the-provider).
 
 ## The two layers
 
@@ -18,9 +19,64 @@ forged header alone.
 1. **The peer.** The TCP peer of the connection must be in the proxy list of
    the provider. The server reads the peer from the connection, never from
    `X-Forwarded-For` or `Forwarded`.
-2. **The proxy proof.** In the `jwt` mode, the header holds a JWT that the
-   keys of the issuer sign. In the `plain` mode, the request also carries a
-   shared secret header.
+2. **The signature.** The header holds a JWT that a key of the issuer signed.
+   See [The checks of the token](#the-checks-of-the-token).
+
+## Create the provider
+
+Create the provider with `"mode": "header"`. This example is for Google Cloud
+IAP:
+
+```sh
+curl -X POST https://dustpan.example/api/server/sign-in-providers \
+  -H "Cookie: __Host-dustpan_session=$SESSION" \
+  -H "Origin: https://dustpan.example" \
+  -H "X-Dustpan-CSRF: $CSRF" \
+  -H "Content-Type: application/json" \
+  -d '{"id":"iap","mode":"header","displayName":"Google Cloud IAP",
+       "header":{"preset":"google-iap",
+                 "audience":"/projects/123456789/global/backendServices/987654321",
+                 "trustedProxies":["35.191.0.0/16","130.211.0.0/22"]}}'
+```
+
+The fields of `header`:
+
+| Field | Meaning |
+| --- | --- |
+| `preset` | `google-iap`, `aws-alb` or `custom`. The default is `custom`. |
+| `name` | The name of the header. A preset other than `custom` gives it. |
+| `issuer` | The issuer of the token. The preset `google-iap` gives it. |
+| `audience` | The audience of the token. Required, except for `aws-alb`, which has none. |
+| `keyURL` | The `https` URL of the keys. Each preset other than `custom` gives it. For `aws-alb` outside the standard partition of AWS, you set it. In that partition, another URL answers 400. |
+| `signerArn` | The ARN of the Application Load Balancer. Only for `aws-alb`, and required there. |
+| `clientID` | The client ID of the authenticate rule. Only for `aws-alb`, and optional. |
+| `trustedProxies` | 1 to 64 IP addresses or CIDR ranges. Required. |
+
+The rules:
+
+- The answer shows each effective value, also the values that the preset
+  gives. It also shows `algorithms`, the signature algorithms that the server
+  accepts. No request can set them.
+- The name of the header must start with `X-`, or be
+  `Cf-Access-Jwt-Assertion`. So it is never `Authorization` or `Cookie`. It also
+  cannot be a header that the server or a proxy reads for another purpose, for
+  example `X-Forwarded-For`. The server checks the name when you save the
+  provider and at each read.
+- A header provider has no `clientID`, no `clientSecret`, no `scopes` and no
+  `issuer` outside `header`. A request that has one of them answers 400.
+- `autoCreate` is true when absent: the first sign-in of a person makes the
+  principal. Set `"autoCreate": false` when an administrator must make each
+  principal first.
+- The server records the issuer, the key URL and the signer ARN of each
+  provider ID. A change of one of them answers 409, because another issuer
+  could then sign in as each person. Make a new provider ID instead. A load
+  balancer that you make again has a new ARN, so it needs a new provider ID.
+- The other rules are the same as for each stored provider. See
+  [Console sign-in](console-sign-in.md).
+
+A person starts the sign-in at `/api/server/sign-in/<provider ID>`, through
+the proxy. The server checks the token and opens the console session. It does
+not send the browser to an identity provider, because the proxy did that.
 
 ### The proxy list of the provider
 
@@ -30,22 +86,103 @@ server how to read the client address. A load balancer that forwards the
 client address is not always the proxy that authenticates a person.
 
 > **Warning:** Put only the proxy that authenticates persons in the list. A
-> peer in the list can send any identity in the plain mode, when it also
-> has the shared secret. Do not use a wide range such as a whole network of
-> a cluster. The server refuses a range of `/0`.
+> peer in the list can send again a token that it saw. Do not use a wide range
+> such as a whole network of a cluster. The server refuses a range of `/0` and
+> a range with host bits, such as `10.0.0.5/24`.
 
-An empty list turns the provider off.
+The list cannot be empty. To turn the provider off, set `"enabled": false`.
+
+The proxy list is a sensitive setting. Each change writes an audit entry with
+the old and the new list, and one WARN line in the log of the server.
 
 ### Removal of the headers
 
-The server removes the user header, the groups header and the secret
-header from each request whose peer is not in the proxy list. It does this
-before a handler reads the request. A client cannot send these headers
-through a path that does not go through the proxy.
+The server removes the header of each enabled header provider from a request,
+unless the connection comes from an address in the proxy list. It does this in
+front of each route, so no part of the server reads a header that a client
+forged. When two providers read the same header, a proxy of one of them is
+enough to keep it.
 
-## The jwt mode
+The removal reads the providers again after 10 seconds, so a new proxy can need
+10 seconds before a sign-in through it works. A sign-in refuses a removed proxy
+or a disabled provider at once.
 
-The proxy sends a signed JWT. The server checks these items:
+When the server cannot read the providers, it uses the last list that it read
+and writes a WARN line. A server that has never read them does not know which
+headers to remove. It answers 503 with the code
+`sign-in.providers-unavailable` to each request except the probes under
+`/health/`, and writes an ERROR line and an audit entry. It reads them again
+after 1 second, so it recovers without a restart. The 503 also stops `/metrics`.
+
+### A damaged provider
+
+A restore or a change of the database outside the API can leave a provider that
+the server cannot read or that its rules refuse. Only that provider is off: it
+signs nobody in, and the other providers and all tokens work. The server then
+removes its header and the header of each preset from every request, except from
+a proxy of a sound provider that reads the same header. It also does this for a
+damaged provider with `"enabled": false`. It writes an ERROR line and one audit
+entry with the reason.
+
+A damaged provider is not a way to sign in. While the setting
+`signIn.localPassword.enabled` is `false`, the server refuses each change that
+takes away the last sound provider. It also refuses to restore a backup that has
+this setting at `false` and only damaged providers. When the setting is empty (the
+default), the server does not refuse these changes, but the password sign-in stays
+off while an enabled damaged provider is there. So repair or
+disable the damaged provider before you disable the last sound one.
+
+A damaged provider does not turn the password sign-in on. It still counts as an
+identity provider of the installation, so damage alone never makes a password
+enough. When the damaged provider is the only one, an administrator has three
+ways in:
+
+1. A break-glass account signs in with its passkey.
+2. A local user with the role `site-administrator` signs in with a passkey.
+3. An operator on the server host makes a temporary administrator. The recovery
+   mode `none` and `DUSTPAN_DISABLE_HOST_RECOVERY` turn this way off. With
+   SQLite, stop the server first and start it again after the command:
+
+   ```sh
+   opendustpan host create-temp-admin --database "$DUSTPAN_DATABASE" \
+     --reason "The only sign-in provider is damaged" recovery-alice
+   ```
+
+   The command prints a token. See [Host recovery](host-recovery.md). An access
+   token never gives a fresh sign-in. So when the setting `freshAuthEnabled` is
+   on, the change of the provider answers 403 with `mfa.fresh-step-required`.
+   Then do these steps:
+
+   1. Start the server with `--fresh-auth-enabled=false`.
+   2. Repair the provider with the token.
+   3. Start the server without this option.
+
+   With this option, the server writes the WARN line `fresh authentication:
+   locked off` at each start. The audit entry of the start names the setting,
+   its value and its source.
+
+Each of them can repair the provider. The ERROR line and the audit entry name
+the command of the third way. Only the audit entry names the provider.
+
+No change repairs a damaged `mode`. Make a sound provider with another ID, then
+disable the damaged one. While `signIn.localPassword.enabled` is `false`, the
+server refuses to disable the damaged provider when no sound provider is there.
+It answers 409 with `local-user.no-sign-in-path`.
+
+The API gives the reason in `damage`, also when `enabled` is true. It names the
+settings that it cannot read in `unreadable`, for example
+`["header.trustedProxies"]`. Set each wrong setting again with a `PATCH`. If
+you do not need the provider, set `"enabled": false`. A `DELETE` works only when
+no person has a sign-in identity of the provider.
+
+A removed header writes a denied audit entry. Its reason starts with
+`sign-in.untrusted-proxy` and names the provider and the address of the
+connection. The server writes the first entry of each client and minute, and
+counts the others in the next entry.
+
+## The checks of the token
+
+The server checks these items:
 
 - The signature, with the keys of the issuer. The server reads the keys
   from the key URL through the egress rules. It follows no redirect of the
@@ -55,8 +192,8 @@ The proxy sends a signed JWT. The server checks these items:
   The server refuses `none` and each HMAC algorithm.
 - The issuer (`iss`) and the audience (`aud`).
 - The time. `exp` must be in the future and `iat` must not be in the
-  future, with 60 seconds of clock skew. The server refuses a token that
-  lives more than 24 hours.
+  future, with 60 seconds of clock skew. The server refuses a token whose
+  `exp` is more than 24 hours from now.
 - A header that names or holds a key (`jku`, `jwk`, `x5u`, `x5c`). The
   server refuses it. The key always comes from the key URL.
 
@@ -117,48 +254,46 @@ one load balancer has more than one rule with the same identity provider.
 You set the header, the JWKS URL, the issuer and the audience. The JWKS URL
 must be an `https` URL. The egress rules apply to it.
 
-## The plain mode
+## The names and the groups
 
-The proxy sends the subject in the user header and a shared secret in a
-second header. The server compares the secret in constant time. The secret
-has 32 to 1024 printable ASCII bytes.
+The subject of a person is `<provider ID>:<sub claim>`, for example
+`iap:accounts.google.com:1234`. It identifies the principal.
 
-The subject has 1 to 255 characters from this list: letters `A` to `Z` and
-`a` to `z`, digits, and `.`, `_`, `@`, `+`, `:` and `-`. The server refuses
-another character. It never changes the value to make it valid.
-
-## Groups
-
-Groups are off by default. In the jwt mode, you name a claim that holds a
-list of strings. In the plain mode, you name a header that holds a
-comma-separated list.
-
-- An empty header or an empty list is an empty list of groups.
-- A missing header or claim refuses the sign-in. A proxy that drops the
-  header must not remove each membership of the person.
-- More than 1000 groups refuse the sign-in.
+The provider has no setting for the groups of a person. A sign-in with a
+trusted header changes no group membership.
 
 ## Fresh authentication
 
-A proxy does not prove the time of the authentication. A step that needs a
-fresh authentication asks the person for a passkey, a TOTP code or an SSH
-signature that the person enrolled with the server.
+A proxy does not prove the time of the authentication. A start of the sign-in
+with `fresh=1` answers 400 with the code `sign-in.fresh-unsupported`.
 
 A sign-in through the proxy gives no fresh step, except for the steps
-that do not read the record of the access cookie yet. A person with no
-passkey gets 403 with `mfa.fresh-step-required` and the message `this change
-needs a fresh step with a factor, and this person has no factor`. Enroll a
-passkey with `POST /api/dustpan/v1/me/passkeys/register/begin` (see
+that do not read the record of the access cookie yet. For each other step, the
+person gets 403 with `mfa.fresh-step-required`. A passkey does not help this
+person, because only a local user or a break-glass account can sign in with
+one. Make the change as a local user with a passkey (see
 [Passkeys](passkeys.md)). See "Which sign-in gives a fresh step" in
 [Console sign-in](console-sign-in.md#which-sign-in-gives-a-fresh-step).
 
 ## Errors
 
-| Error | Cause |
+A request that did not come from an address in the proxy list gets 401 with the
+code `sign-in.untrusted-proxy`. Each other refusal gets 400 with `sign-in
+failed: start the sign-in again`. No session starts.
+
+The audit log holds one entry for each refusal. It names the reason and `peer`,
+the address of the connection. This address never comes from
+`X-Forwarded-For`.
+
+| Reason in the audit entry | Cause |
 | --- | --- |
-| `request does not come from a trusted proxy` | The peer is not in the proxy list, or the shared secret is missing or wrong. |
-| `sign-in input is not valid` | A header has the wrong form, comes twice, or has a character outside the allowlist. |
+| `sign-in.untrusted-proxy` | The connection does not come from an address in the proxy list. |
+| `request carries no sign-in assertion` | The request has no header with a token. |
+| `sign-in input is not valid` | The header comes twice, is too long, or has a character outside printable ASCII. |
 | `identity provider answer failed a check` | The JWT failed a check of its signature, algorithm, issuer, audience or time. |
 | `identity provider is not available` | The server could not read the keys of the issuer. |
-| `sign-in answer has no groups` | Groups are on and the request has no groups header or claim. |
-| `sign-in provider is disabled` | The provider is off, or its proxy list is empty. |
+| `sign-in provider is off` | An administrator disabled the provider during the sign-in. |
+
+A create or a change answers 400 for a key URL with the host `localhost`, or
+with a private, loopback, link-local or cloud metadata address. A key URL whose
+name resolves to such an address fails at the sign-in. No setting allows a private range for the key URL.

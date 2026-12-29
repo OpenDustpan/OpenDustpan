@@ -209,7 +209,8 @@ func TestMaintenanceGateInventory(t *testing.T) {
 
 // TestMaintenanceGateAnswersBeforeAuth proves the gate runs before
 // authentication on every tool adapter: without any token each one answers
-// the 503 refusal that names maintenance, not 401. The discovery document
+// the 503 refusal that names maintenance, not 401. The runner routes that pass
+// the gate have their own test. The discovery document
 // stays public in both states, so it is not in this list. Each subtest runs
 // its own server, so they run in parallel.
 func TestMaintenanceGateAnswersBeforeAuth(t *testing.T) {
@@ -437,9 +438,4 @@ func TestNewServerRequiresMaintenanceStore(t *testing.T) {
 	if !strings.Contains(err.Error(), "installation state") {
 		t.Fatalf("NewServer without the maintenance port: err = %v, want it to name the installation state", err)
 	}
-}
-
-// SetOverrides is not used by this fake.
-func (namespaceOnlyStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
 }
