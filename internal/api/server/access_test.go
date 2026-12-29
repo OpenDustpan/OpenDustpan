@@ -294,6 +294,17 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	return newAccessFixtureStore(t, parts, func(s access.Store) access.Store { return s })
 }
 
+// accessFixtureKeys enables keyed retries only for fixtures with a second factor.
+func accessFixtureKeys(t *testing.T, st *sqlite.Store, signIn *apiserver.SignIn) *idempotent.Middleware {
+	t.Helper()
+
+	if signIn.SecondFactor == nil {
+		return nil
+	}
+
+	return newHostMiddleware(t, st)
+}
+
 func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(access.Store) access.Store) accessFixture {
 	t.Helper()
 
@@ -442,11 +453,6 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		links = noGitHostLinks
 	}
 
-	var keys *idempotent.Middleware
-	if signIn.SecondFactor != nil {
-		keys = newHostMiddleware(t, st)
-	}
-
 	handler, err := newCheckedHandler(t, &apiserver.Config{
 		AddressGate:        nil,
 		Agent:              nil,
@@ -458,7 +464,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		GitHostLinks:       links(st),
 		Settings:           nil,
 		GitHost:            nil,
-		Idempotency:        keys,
+		Idempotency:        accessFixtureKeys(t, st, signIn),
 		Workers:            nil,
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},

@@ -334,19 +334,6 @@ func (g *Gate) HasFactor(ctx context.Context, personID string) (bool, error) {
 	}
 }
 
-func (g *Gate) bindPendingPasskey(ctx context.Context, base audit.Entry, cookie string) (Binding, error) {
-	binding, err := g.PendingBinding(ctx, base, cookie)
-	if err != nil {
-		return Binding{}, err
-	}
-
-	if g.cfg.Assertions == nil {
-		return Binding{}, g.refuse(ctx, base, binding.PersonID, "the server has no passkeys")
-	}
-
-	return binding, nil
-}
-
 // PendingBinding checks the seal, person, generation and factor lock before
 // looking up a keyed answer. A replay neither counts another attempt nor
 // asks the person to spend a one-use factor again.
@@ -365,6 +352,19 @@ func (g *Gate) PendingBinding(ctx context.Context, base audit.Entry, cookie stri
 	}
 
 	return bindingOf(&o), nil
+}
+
+func (g *Gate) bindPendingPasskey(ctx context.Context, base audit.Entry, cookie string) (Binding, error) {
+	binding, err := g.PendingBinding(ctx, base, cookie)
+	if err != nil {
+		return Binding{}, err
+	}
+
+	if g.cfg.Assertions == nil {
+		return Binding{}, g.refuse(ctx, base, binding.PersonID, "the server has no passkeys")
+	}
+
+	return binding, nil
 }
 
 // open returns the pending sign-in of cookie. The seal proves the person, the
