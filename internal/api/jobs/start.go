@@ -145,7 +145,7 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 		// The Git host reason is the last one: each other refusal names itself.
 		hostReason, _ := gitHostReason(err)
 		if denial, ok := refusal.Start(err, requestedAction(&req), req.Unit, hostReason); ok {
-			h.guard.Record(ctx, r, p, denial)
+			h.guard.RecordStart(r, p, denial)
 		}
 
 		h.writeError(ctx, w, err)

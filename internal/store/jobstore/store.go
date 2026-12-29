@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -178,22 +179,7 @@ func freshRequired(ctx context.Context, r FreshResolver, tx Tx) (bool, error) {
 func (s *Store) Create(ctx context.Context, j job.Job, d *durable.StartRequest, fence namespace.Fence,
 	e []audit.Entry,
 ) (job.Job, bool, error) {
-	if err := checkNewJob(&j, d, fence); err != nil {
-		return job.Job{}, false, err
-	}
-
-	if err := checkEntries(e, fence); err != nil {
-		return job.Job{}, false, err
-	}
-
-	for attempt := 1; ; attempt++ {
-		stored, created, err := s.createOnce(ctx, &j, d, fence, e)
-		if errors.Is(err, ErrKeyIndex) && attempt < createAttempts {
-			continue
-		}
-
-		return stored, created, err
-	}
+	return s.createJob(ctx, &createRequest{job: &j, dispatch: d, fetch: nil, fence: fence, entries: e})
 }
 
 // checkCreateNoneKind refuses an approval of a destroy with the authentication
@@ -668,13 +654,15 @@ func (s *Store) ListFreezes(
 	return out, nil
 }
 
-// createRequest is what one create stores: the job, its dispatch, the fence of
-// its namespace and its audit entries.
+// createRequest is what one create stores: the job, its dispatch, the request of
+// its source snapshot, the fence of its namespace and its audit entries.
 type createRequest struct {
 	job      *job.Job
 	dispatch *durable.StartRequest
-	fence    namespace.Fence
-	entries  []audit.Entry
+	// fetch is nil for a job with no source snapshot.
+	fetch   *source.Request
+	fence   namespace.Fence
+	entries []audit.Entry
 }
 
 // unitReadError keeps the refusal of an ordinary job start. A delivery can
@@ -715,6 +703,26 @@ func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Nam
 	return nil
 }
 
+// createJob checks req and stores its job.
+func (s *Store) createJob(ctx context.Context, req *createRequest) (job.Job, bool, error) {
+	if err := checkNewJob(req.job, req.dispatch, req.fence); err != nil {
+		return job.Job{}, false, err
+	}
+
+	if err := checkEntries(req.entries, req.fence); err != nil {
+		return job.Job{}, false, err
+	}
+
+	for attempt := 1; ; attempt++ {
+		stored, created, err := s.createOnce(ctx, req)
+		if errors.Is(err, ErrKeyIndex) && attempt < createAttempts {
+			continue
+		}
+
+		return stored, created, err
+	}
+}
+
 // readFresh is the freshFunc that reads the setting in tx with the resolver of
 // the store.
 func (s *Store) readFresh(ctx context.Context, tx Tx) (bool, error) {
@@ -736,16 +744,16 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 		return first, false, err
 	}
 
-	if unitErr := checkUnitNamespace(ctx, tx, j, req.fence.Namespace); unitErr != nil {
-		return job.Job{}, false, unitErr
-	}
-
-	if limitErr := checkLimits(ctx, tx, j.Spec.Unit.Namespace(), j.Spec.Unit.UnitID()); limitErr != nil {
-		return job.Job{}, false, limitErr
+	if newErr := checkNew(ctx, tx, j, req.fence.Namespace); newErr != nil {
+		return job.Job{}, false, newErr
 	}
 
 	if kindErr := checkCreateNoneKind(ctx, tx, j); kindErr != nil {
 		return job.Job{}, false, kindErr
+	}
+
+	if sourceErr := startSource(ctx, tx, req); sourceErr != nil {
+		return job.Job{}, false, sourceErr
 	}
 
 	stored := *j
@@ -778,6 +786,15 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	return stored, true, tx.AppendAudit(ctx, e)
 }
 
+// checkNew checks the unit and the limits of a new job j of the namespace ns.
+func checkNew(ctx context.Context, tx Tx, j *job.Job, ns namespace.Name) error {
+	if err := checkUnitNamespace(ctx, tx, j, ns); err != nil {
+		return err
+	}
+
+	return checkLimits(ctx, tx, j.Spec.Unit.Namespace(), j.Spec.Unit.UnitID())
+}
+
 // dispatchNew dispatches the first phase of the new job j. It counts the gates
 // of the phase, as the event of a dispatch does.
 func (s *Store) dispatchNew(ctx context.Context, tx Tx, j *job.Job, d *durable.StartRequest, now time.Time) error {
@@ -805,20 +822,18 @@ func (s *Store) dispatchNew(ctx context.Context, tx Tx, j *job.Job, d *durable.S
 	return nil
 }
 
-// createOnce stores j in one transaction, or returns the job that its
-// idempotency key already names. created is true for a new job.
-func (s *Store) createOnce(ctx context.Context, j *job.Job, d *durable.StartRequest, fence namespace.Fence,
-	e []audit.Entry,
-) (job.Job, bool, error) {
+// createOnce stores the job of req in one transaction, or returns the job that
+// its idempotency key already names. created is true for a new job.
+func (s *Store) createOnce(ctx context.Context, req *createRequest) (job.Job, bool, error) {
 	var (
 		out     job.Job
 		created bool
 	)
 
-	err := s.run.Write(ctx, fence, func(tx Tx) error {
+	err := s.run.Write(ctx, req.fence, func(tx Tx) error {
 		var err error
 
-		out, created, err = s.createIn(ctx, tx, &createRequest{job: j, dispatch: d, fence: fence, entries: e})
+		out, created, err = s.createIn(ctx, tx, req)
 
 		return err
 	})
@@ -1123,8 +1138,23 @@ func unitIDText(o identity.Object) string {
 	return id
 }
 
-// sameSpec reports whether two specs encode to the same JSON.
+// sameSpec reports whether two specs encode to the same JSON. When the server
+// resolved the commit of both from their ref, the commit does not count.
 func sameSpec(a, b *job.Spec) (bool, error) {
+	if a.RevisionSource().Resolved() && b.RevisionSource().Resolved() {
+		first, err := withoutResolved(a)
+		if err != nil {
+			return false, err
+		}
+
+		second, err := withoutResolved(b)
+		if err != nil {
+			return false, err
+		}
+
+		a, b = &first, &second
+	}
+
 	x, err := json.Marshal(encodeSpec(a))
 	if err != nil {
 		return false, fmt.Errorf("encode spec: %w", err)

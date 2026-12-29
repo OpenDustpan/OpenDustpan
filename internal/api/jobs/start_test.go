@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
@@ -588,6 +589,18 @@ func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 		},
 		{job.ErrFrozen, http.StatusConflict, "job.frozen", "freeze"},
 		{job.ErrLimit, http.StatusTooManyRequests, "job.limit", "too many"},
+		{
+			&job.RefNotFoundError{Repository: "acme/infra", Ref: "gone"}, http.StatusUnprocessableEntity,
+			"job.ref-not-found", "the connection finds no ref or commit",
+		},
+		{
+			&job.SourceUnavailableError{After: 0}, http.StatusServiceUnavailable, "job.source-unavailable",
+			"start the job again later",
+		},
+		{
+			&job.SourceLimitError{After: time.Minute}, http.StatusTooManyRequests, "job.source-limit",
+			"10 for a principal and 30 for a namespace",
+		},
 		{job.ErrKeyConflict, http.StatusUnprocessableEntity, "request.idempotency-key-reused", "key"},
 		{
 			&job.GateError{Gates: []job.EnforcedGate{
