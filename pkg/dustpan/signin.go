@@ -160,6 +160,8 @@ func newSignIn(
 		PasskeySignIn:       nil,
 		PasskeyBeginLimiter: nil,
 		PasskeyLimiter:      nil,
+		SecondFactor:        nil,
+		MFA:                 nil,
 		DevCode:             nil,
 		DevAdmin:            noDevAdmin,
 		OnDevRefused:        devRefusalAudit(cfg),

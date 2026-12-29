@@ -166,6 +166,7 @@ func (g *gateFixture) first(t *testing.T, id string) *mfasvc.FirstFactor {
 	return &mfasvc.FirstFactor{
 		AuthTime: g.clock.now(), PersonID: id, Provider: session.LocalProviderID,
 		Generation: st.Generation, SSOProviderExists: false, LocalPasswordSet: false,
+		Counts: nil,
 	}
 }
 
@@ -561,7 +562,7 @@ func TestSealedClaimsAloneGiveNoFullSession(t *testing.T) {
 		g.cfg.Sealer = fixedClaims{StateSealer: g.cfg.Sealer, claims: session.PendingClaims{
 			CreatedAt: at, ExpiresAt: at.Add(mfa.PendingLifetime), AuthTime: at, PrincipalID: alice,
 			Provider: session.LocalProviderID, Restriction: tc.restriction, Generation: tc.generation,
-			RefreshKey: session.Thumbprint{},
+			RefreshKey: session.Thumbprint{}, Counts: nil,
 		}}
 		g.rebuild(t)
 		g.wantRefused(t, name, "any", mfasvc.SecondFactorTOTP, g.code())
@@ -956,5 +957,30 @@ func TestPasskeySecondFactorIsBoundToThePendingSignIn(t *testing.T) {
 	got, err := finish(first)
 	if err != nil || got.Session.PrincipalID != alice {
 		t.Fatalf("passkey = %+v, %v", got.Session, err)
+	}
+}
+
+// TestPasskeyBinding checks the authority and stable identity used on keyed retries.
+func TestPasskeyBinding(t *testing.T) {
+	t.Parallel()
+	g := newGateFixture(t)
+	g.register(t, alice, "laptop")
+	cookie := g.pending(t)
+	bind := func(cookie string) (mfasvc.Binding, error) {
+		return g.gate.PasskeyBinding(t.Context(), g.entryBase(), cookie)
+	}
+	first, err := bind(cookie)
+	if err != nil || first.PersonID != alice || first.PendingID == "" || first.PendingID == cookie {
+		t.Fatalf("first binding did not identify this sign-in: %v", err)
+	}
+	if again, err := bind(cookie); err != nil || again != first {
+		t.Fatalf("binding changed: %v", err)
+	}
+	if other, err := bind(g.pending(t)); err != nil || other.PendingID == first.PendingID {
+		t.Fatalf("two pending sign-ins shared a binding: %v", err)
+	}
+	g.lock(t)
+	if _, err := bind(cookie); !errors.Is(err, mfasvc.ErrSecondFactorFailed) {
+		t.Fatalf("locked replay: %v", err)
 	}
 }

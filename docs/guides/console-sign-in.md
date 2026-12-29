@@ -236,8 +236,8 @@ The rules:
   provider while `signIn.localPassword.enabled` is `"false"`. The answer is
   409 with the code `local-user.no-sign-in-path`, the server changes
   nothing, and it writes an audit entry with the outcome `denied`. Else no
-  person could sign in. Set `signIn.localPassword.enabled` to `"true"` or
-  to `null` first, or add another identity provider. When the server
+  person could sign in. Set `signIn.localPassword.enabled` to `null` first,
+  or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
 - A rebind is for LDAP providers only. See
@@ -593,8 +593,8 @@ record in the fields `freshKind` and `freshAt`.
 | --- | --- |
 | A passkey with user verification | Yes. Only a local user or a break-glass account can sign in with a passkey. |
 | A password and a second factor | Yes, for each sign-in method. |
-| A new authentication at an OpenID Connect or CAS provider | Yes. |
-| A password alone, local or LDAP | Only for a person with no passkey, when there is no configured or enabled OpenID Connect, CAS, plain OAuth 2.0 or trusted-header provider. A damaged provider still counts. |
+| A new authentication at an OpenID Connect, SAML or CAS provider | Yes. |
+| A password alone, local or LDAP | Only for a person with no factor. A configured or enabled identity provider or a policy that requires a factor for all users rules this out. A damaged provider still counts. The policy requires a factor when both `mfa.enabled` and `mfa.requireForAll` are on. |
 | A plain OAuth 2.0 provider or the trusted header of a proxy | No. Make the change as a local user with a passkey. |
 | A dev sign-in, or a session renewed after a password change | No. |
 

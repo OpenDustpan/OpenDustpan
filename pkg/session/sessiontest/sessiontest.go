@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -53,6 +54,7 @@ func Run(t *testing.T, newStore Factory) {
 		name string
 	}{
 		{name: "session round trip", test: testRoundTrip},
+		{name: "a lost key rolls back the session", test: testLostSessionKey},
 		{name: "a session carries the session generation of its principal", test: testGenerationRules},
 		{name: "a session keeps the reason of its sign-in", test: testSignInReason},
 		{name: "a session that fails validation is ErrInvalid", test: testInvalidSession},
@@ -240,6 +242,34 @@ func equalSession(t *testing.T, got, want session.Session) {
 	if !same {
 		t.Fatalf("session = %+v, want %+v", got, want)
 	}
+}
+
+// testLostSessionKey has no pending record for the completion. Finishing
+// the request must roll back even a successfully inserted session.
+func testLostSessionKey(t *testing.T, s Store) {
+	t.Helper()
+
+	const noContent = 204
+
+	mustPerson(t, s, "prn-1")
+	ss := newSession("ses-1", "prn-1", at(1))
+	ref := idempotency.Ref{Principal: ss.PrincipalID, Method: "POST", Path: "/sign-in", Key: "attempt"}
+	c := idempotency.NewCompletion(ref, "lost", func(result any) (idempotency.Answer, error) {
+		if result != ss.ID {
+			t.Errorf("completion received %T instead of the session ID", result)
+		}
+
+		return idempotency.Answer{Status: noContent, Headers: nil, Body: nil}, nil
+	})
+
+	ctx := idempotency.WithCompletion(t.Context(), c)
+	_, err := s.CreateSession(ctx, ss, digest(1), entry(ss.ID, ss.CreatedAt))
+	if !errors.Is(err, idempotency.ErrLost) || c.Stored() {
+		t.Fatalf("CreateSession with a lost key: %v, stored %t", err, c.Stored())
+	}
+
+	wantNoSession(t, s, "lost key", ss.ID)
+	mustSession(t, s, ss, digest(1))
 }
 
 func testRoundTrip(t *testing.T, s Store) {
