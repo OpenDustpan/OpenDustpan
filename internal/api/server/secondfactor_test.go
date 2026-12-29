@@ -41,6 +41,10 @@ type fakeSecondFactor struct {
 	answers []mfasvc.FactorAnswer
 }
 
+func (f *fakeSecondFactor) PendingBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
+	return mfasvc.Binding{PersonID: "prn-1", PendingID: "psi-1"}, f.err
+}
+
 func (f *fakeSecondFactor) PasskeyBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
 	return mfasvc.Binding{PersonID: "prn-1", PendingID: "psi-1"}, f.err
 }

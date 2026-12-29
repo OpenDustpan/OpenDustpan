@@ -33,6 +33,8 @@ const secondFactorPasskeyPath = secondFactorPath + "/passkey-options"
 // SecondFactorService turns a pending sign-in into a session. *mfasvc.Gate
 // meets it.
 type SecondFactorService interface {
+	// PendingBinding checks the sealed sign-in before a keyed factor submission.
+	PendingBinding(ctx context.Context, base audit.Entry, cookie string) (mfasvc.Binding, error)
 	// PasskeyBinding validates the cookie and caller before any keyed replay.
 	PasskeyBinding(ctx context.Context, base audit.Entry, cookie string) (mfasvc.Binding, error)
 	// PasskeyOptions starts the passkey ceremony of the pending sign-in of
@@ -86,6 +88,7 @@ var (
 func secondFactorOperationLabels() map[string]apidesc.Label {
 	return map[string]apidesc.Label{
 		apidesc.Pattern(http.MethodPost, secondFactorPath): apidesc.Name("signInWithSecondFactor", tagSignIn).
+			WithKey().
 			WithBodies(
 				apidesc.Typed[secondFactorRequest]("SecondFactorRequest", passkeyJSONSchema()), apidesc.NoBody,
 			),
@@ -176,11 +179,37 @@ func pendingCookieOf(r *http.Request) string {
 // It answers 204 with the session cookie. Each refusal spends one unit of the
 // password budget of the source address and answers 401 with one text.
 func (h *Handler) secondFactor(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
-	ctx := r.Context()
-
 	if !h.admitSecondFactor(w, r, (*sessionauth.Checker).SignInFromBody) {
 		return
 	}
+
+	h.serveSecondFactor(w, r, secondFactorCall{
+		bind: h.signIn.secondFactor.PendingBinding, serve: h.finishSecondFactor,
+		build: sessionAnswer, objectID: sessionID,
+	})
+}
+
+// sessionAnswer builds only the status. The session and access cookies are
+// sent by finishSecondFactor on the first successful request alone.
+func sessionAnswer(result any) (idempotency.Answer, error) {
+	if sessionID(result) == "" {
+		return idempotency.Answer{}, session.ErrInvalid
+	}
+
+	return idempotency.Answer{Status: http.StatusNoContent, Headers: nil, Body: nil}, nil
+}
+
+func sessionID(result any) string {
+	id, ok := result.(string)
+	if !ok {
+		return ""
+	}
+
+	return id
+}
+
+func (h *Handler) finishSecondFactor(w http.ResponseWriter, r *http.Request, entry audit.Entry) {
+	ctx := r.Context()
 
 	var req secondFactorRequest
 	if err := textbody.Decode(w, r, maxPasskeyBody, &req); err != nil || !req.valid() {
@@ -189,8 +218,6 @@ func (h *Handler) secondFactor(w http.ResponseWriter, r *http.Request, _ identit
 
 		return
 	}
-
-	entry := signInEntry(r, secondFactorActor, session.ActionSignIn)
 
 	in, err := h.signIn.secondFactor.Finish(ctx, entry, pendingCookieOf(r), &mfasvc.FactorAnswer{
 		Method: mfasvc.SecondFactor(req.Method), Code: req.Code, Response: req.Response,
@@ -238,10 +265,29 @@ func (h *Handler) secondFactorPasskey(
 
 	h.signIn.passkeyBegins.Fail(ctx)
 
+	h.serveSecondFactor(w, r, secondFactorCall{
+		bind: h.signIn.secondFactor.PasskeyBinding, serve: h.startSecondFactorPasskey,
+		build: challengeAnswer, objectID: challengeID,
+	})
+}
+
+// secondFactorCall pairs each ceremony with its authority check and the
+// identifier of the object that the store can safely report on a retry.
+type secondFactorCall struct {
+	bind     func(context.Context, audit.Entry, string) (mfasvc.Binding, error)
+	serve    func(http.ResponseWriter, *http.Request, audit.Entry)
+	build    func(any) (idempotency.Answer, error)
+	objectID func(any) string
+}
+
+// serveSecondFactor scopes the key to the person and binds the request
+// fingerprint to this pending sign-in. The cookie is never a replay key.
+func (h *Handler) serveSecondFactor(w http.ResponseWriter, r *http.Request, call secondFactorCall) {
+	ctx := r.Context()
 	entry := signInEntry(r, secondFactorActor, session.ActionSignIn)
 
 	if !idempotent.Present(r) {
-		h.startSecondFactorPasskey(w, r, entry)
+		call.serve(w, r, entry)
 		return
 	}
 
@@ -250,7 +296,7 @@ func (h *Handler) secondFactorPasskey(
 		return
 	}
 
-	b, err := h.signIn.secondFactor.PasskeyBinding(ctx, entry, pendingCookieOf(r))
+	b, err := call.bind(ctx, entry, pendingCookieOf(r))
 	if err != nil {
 		h.answerSecondFactorError(ctx, w, err)
 		return
@@ -258,9 +304,9 @@ func (h *Handler) secondFactorPasskey(
 
 	err = h.idem.HandleObject(w, r, b.PendingID, idempotent.Call{
 		Principal: b.PersonID, Required: false,
-		Build: challengeAnswer, SecretAnswer: challengeID,
+		Build: call.build, SecretAnswer: call.objectID,
 		Serve: func(w http.ResponseWriter, r *http.Request) {
-			h.startSecondFactorPasskey(w, r, entry)
+			call.serve(w, r, entry)
 		},
 	})
 	if err != nil {
@@ -289,12 +335,6 @@ func challengeID(result any) string {
 func (h *Handler) startSecondFactorPasskey(w http.ResponseWriter, r *http.Request, entry audit.Entry) {
 	ctx := r.Context()
 	options, err := h.signIn.secondFactor.PasskeyOptions(ctx, entry, pendingCookieOf(r))
-	if errors.Is(err, idempotency.ErrLost) {
-		h.writeError(ctx, w, idempotent.Lost())
-
-		return
-	}
-
 	if err != nil {
 		h.answerSecondFactorError(ctx, w, err)
 
@@ -308,6 +348,12 @@ func (h *Handler) startSecondFactorPasskey(w http.ResponseWriter, r *http.Reques
 // entry. A store that cannot answer is no fault of the person, so the budget
 // of the address does not change.
 func (h *Handler) answerSecondFactorError(ctx context.Context, w http.ResponseWriter, err error) {
+	if errors.Is(err, idempotency.ErrLost) {
+		h.writeError(ctx, w, idempotent.Lost())
+
+		return
+	}
+
 	if errors.Is(err, mfa.ErrUnavailable) {
 		h.writeError(ctx, w, errSecondFactorUnavailable)
 

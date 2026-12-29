@@ -38204,6 +38204,11 @@
     "/api/dustpan/v1/sign-in/second-factor": {
       "post": {
         "operationId": "signInWithSecondFactor",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
