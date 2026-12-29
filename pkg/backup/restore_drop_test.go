@@ -122,6 +122,36 @@ func TestDropOldLiveSchemaRetriesOnHeldLock(t *testing.T) {
 	}
 }
 
+// TestRestoreFailedAfterSwapReportsHeldUnits checks a swap with no runner
+// or job changes. The holds are already live even though cleanup failed.
+func TestRestoreFailedAfterSwapReportsHeldUnits(t *testing.T) {
+	t.Parallel()
+
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
+	id := backup.MintRestoreID()
+	setup.live.dev.heldUnits = []string{"ws-1"}
+	setup.live.cleanupErr = backup.ErrRestoreBusy
+
+	if err := setup.service.Start(t.Context(), id, startRequestOf(setup.id)); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	waitCleanupTicks(t, setup, id)
+
+	if err := runRestoreTick(t.Context(), t, setup); err != nil {
+		t.Fatalf("last tick: %v", err)
+	}
+
+	row, err := setup.live.GetRestore(t.Context(), id)
+	if err != nil || row.State != backup.RestoreFailed {
+		t.Fatalf("restore: state %q, error %v, want failed", row.State, err)
+	}
+
+	if row.DevReport == nil || row.DevReport.MoreHeldUnits || !slices.Equal(row.DevReport.HeldUnits, []string{"ws-1"}) {
+		t.Fatalf("report = %+v, want only ws-1 held", row.DevReport)
+	}
+}
+
 // TestRestoreFailedAfterItsSwapReportsTheRunners proves that a restore that
 // fails after its swap reports the runners and the join tokens that came back
 // active, with the warning: its data is live, so an operator must check them.

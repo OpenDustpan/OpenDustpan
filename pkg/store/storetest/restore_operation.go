@@ -477,11 +477,21 @@ func testRestoreOpFencedWrites(t *testing.T, newStore RestoreFactory) {
 // devReport returns a dev report that names n removed principals.
 func devReport(n int64) backup.DevStripReport {
 	return backup.DevStripReport{
-		LeftOutJobs: nil,
-		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, UnprovenKey: nil, Runners: nil, ErrorCode: "",
-		Jobs:    nil,
-		Classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: n},
+		LeftOutJobs:     nil,
+		Principals:      nil,
+		OtherPrincipals: 0,
+		OtherCounts:     nil,
+		Approvers:       nil,
+		Warnings:        nil,
+		PreBackupFound:  nil,
+		NotHeld:         nil,
+		UnprovenKey:     nil,
+		HeldUnits:       nil,
+		MoreHeldUnits:   false,
+		Runners:         nil,
+		ErrorCode:       "",
+		Jobs:            nil,
+		Classes:         map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: n},
 	}
 }
 

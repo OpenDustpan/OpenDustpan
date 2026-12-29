@@ -1029,7 +1029,7 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	// line of the restore use these texts. The check does not rely on the store
 	// that wrote the record, or on the checks of the service that reads it.
 	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 ||
-		!knownHeldUnits(out.HeldUnits) || !out.Jobs.valid() || !out.Runners.valid() ||
+		!changehold.KnownUnitIDs(out.HeldUnits, MaxHeldUnits+1) || !out.Jobs.valid() || !out.Runners.valid() ||
 		!KnownSettingText(out.SettingBefore) || !KnownSettingText(out.SettingAfter) ||
 		!swapDecisionConsistent(SwapDecision{
 			KeepAccessTables: out.KeepAccessTables, Widened: out.Widened, KeepSettingKeys: out.KeepSettingKeys,
@@ -1040,26 +1040,6 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	}
 
 	return out, nil
-}
-
-// knownHeldUnits reports whether units can be the held units of a swap: not more
-// than the limit, and each one with the form of a stable ID.
-//
-// Defense in depth: the swap reads the IDs from checked rows. The record is read
-// from the database, and the audit entries of the restore use the IDs, so this
-// check does not rely on the swap.
-func knownHeldUnits(units []string) bool {
-	if len(units) > MaxHeldUnits+1 {
-		return false
-	}
-
-	for _, id := range units {
-		if !changehold.KnownUnitID(id) {
-			return false
-		}
-	}
-
-	return true
 }
 
 // MaxRestoreEvents bounds the audit events of one restore.

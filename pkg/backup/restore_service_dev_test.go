@@ -59,6 +59,8 @@ func dirtyReport() backup.DevStripReport {
 		NotHeld:        nil,
 		UnprovenKey:    nil,
 		Jobs:           nil,
+		HeldUnits:      nil,
+		MoreHeldUnits:  false,
 		Runners:        nil,
 		ErrorCode:      "",
 	}
@@ -552,6 +554,8 @@ func boundedRemovalReport() backup.DevStripReport {
 		NotHeld:        nil,
 		UnprovenKey:    nil,
 		Jobs:           nil,
+		HeldUnits:      nil,
+		MoreHeldUnits:  false,
 		Runners:        nil,
 		ErrorCode:      "",
 	}
@@ -723,8 +727,14 @@ func TestRestoreAuditsHeldUnits(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 
-	if row := waitRestoreEnd(t, setup.regs, id); row.State != backup.RestoreSucceeded {
+	row := waitRestoreEnd(t, setup.regs, id)
+	if row.State != backup.RestoreSucceeded {
 		t.Fatalf("state = %q (%s), want succeeded", row.State, row.Error)
+	}
+
+	if row.DevReport == nil || !row.DevReport.MoreHeldUnits ||
+		!slices.Equal(row.DevReport.HeldUnits, setup.live.dev.heldUnits[:backup.MaxHeldUnits]) {
+		t.Fatalf("report = %+v, want the first %d held units and a notice of more", row.DevReport, backup.MaxHeldUnits)
 	}
 
 	setup.live.mu.Lock()

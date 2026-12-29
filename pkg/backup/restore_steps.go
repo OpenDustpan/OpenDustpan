@@ -498,11 +498,9 @@ func (s *RestoreService) auditAfterSwap(
 	return nil
 }
 
-// addSwapChanges adds to end what the swap of op did with the jobs, the runners
-// and the join tokens, for a restore that fails after its swap: the restored
-// data is live, so an operator must see the changes that the restore cut and
-// the runners that are active again. A swap record that does not decode does
-// not stop the end of the restore.
+// addSwapChanges reports the held units and changes to jobs, runners and join
+// tokens when a restore fails after its swap. The restored data is already live.
+// A swap record that does not decode does not stop the end of the restore.
 func (s *RestoreService) addSwapChanges(
 	ctx context.Context, op durable.Operation, in restoreInput, end *RestoreEnd,
 ) {
@@ -516,13 +514,13 @@ func (s *RestoreService) addSwapChanges(
 
 	report, err := withSwapChanges(report, op)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "the job and runner changes of a failed restore could not be read",
+		s.logger.ErrorContext(ctx, "the changes of a failed restore could not be read",
 			slog.String("restore_id", in.ID.String()), slog.String("error", durable.ErrorClass(err)))
 
 		return
 	}
 
-	if report.Jobs != nil || report.Runners != nil {
+	if report.Jobs != nil || report.Runners != nil || len(report.HeldUnits) > 0 {
 		end.DevReport = &report
 	}
 }
@@ -2091,14 +2089,18 @@ func withPreBackupFindings(report DevStripReport, op durable.Operation) DevStrip
 	return report
 }
 
-// withSwapChanges returns report with what the swap of op did with the jobs, the
-// runners and the join tokens of the backup, and the warning of the runners and
-// the join tokens that an empty installation got back active.
+// withSwapChanges adds the held units and changes to jobs, runners and join
+// tokens to report. It warns when an empty installation got active runners
+// or open join tokens back from the backup.
 func withSwapChanges(report DevStripReport, op durable.Operation) (DevStripReport, error) {
 	kept, err := swapCountsOf(op)
 	if err != nil {
 		return DevStripReport{}, err
 	}
+
+	// The extra ID signals overflow. It is not part of the report.
+	report.HeldUnits = slices.Clone(kept.HeldUnits[:min(len(kept.HeldUnits), MaxHeldUnits)])
+	report.MoreHeldUnits = len(kept.HeldUnits) > MaxHeldUnits
 
 	if !kept.Jobs.Empty() {
 		report.Jobs = &kept.Jobs

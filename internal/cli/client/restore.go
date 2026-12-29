@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
@@ -211,8 +212,10 @@ type RestoreStatusResponse struct {
 	DevData     *RestoreDevData  `json:"devData"`
 	Jobs        *RestoredJobs    `json:"jobs"`
 	// LeftOutJobs names the ended jobs whose body the restored backup left out.
-	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs"`
-	Runners     *RestoredRunners    `json:"runners"`
+	LeftOutJobs   *backup.LeftOutJobs `json:"leftOutJobs"`
+	Runners       *RestoredRunners    `json:"runners"`
+	HeldUnits     []string            `json:"heldUnits"`
+	MoreHeldUnits bool                `json:"moreHeldUnits"`
 	// PreBackupFound is what the backup before the restore found at the live
 	// files, and NotHeld is what the restored backup holds no copy of.
 	PreBackupFound *LiveFindings `json:"preBackupFound"`
@@ -751,7 +754,35 @@ func writeRestoreReport(stdout io.Writer, doc RestoreStatusResponse, checkOnly b
 		}
 	}
 
+	if err := writeHeldUnits(stdout, doc); err != nil {
+		return err
+	}
+
 	return writeRestoredRunners(stdout, doc.Runners)
+}
+
+// writeHeldUnits prints only stable IDs, never arbitrary text from a server.
+func writeHeldUnits(stdout io.Writer, doc RestoreStatusResponse) error {
+	ids, more := doc.HeldUnits, doc.MoreHeldUnits
+
+	if !changehold.KnownUnitIDs(ids, backup.MaxHeldUnits) || (more && len(ids) != backup.MaxHeldUnits) {
+		return fmt.Errorf("%w: invalid list of held units", ErrRestoreRead)
+	}
+
+	if len(ids) == 0 {
+		return nil
+	}
+
+	text := "units with an open change hold: " + strings.Join(ids, ", ")
+	if more {
+		text += " (more held units omitted)"
+	}
+
+	if _, err := fmt.Fprintln(stdout, text); err != nil {
+		return fmt.Errorf("write held units: %w", err)
+	}
+
+	return nil
 }
 
 // writeRestoredRunners prints what the restore did with the runners and the

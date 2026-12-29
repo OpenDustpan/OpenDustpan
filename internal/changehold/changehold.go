@@ -142,6 +142,22 @@ func KnownUnitID(id string) bool {
 	return id != "" && len(id) <= maxUnitIDBytes && !strings.ContainsFunc(id, notInUnitID)
 }
 
+// KnownUnitIDs checks the bound and the form of every stable ID before
+// using a stored list in an audit entry or displaying it to an operator.
+func KnownUnitIDs(units []string, limit int) bool {
+	if len(units) > limit {
+		return false
+	}
+
+	for _, id := range units {
+		if !KnownUnitID(id) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // notInUnitID reports whether r is outside of the characters of a stable ID.
 func notInUnitID(r rune) bool {
 	return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_'

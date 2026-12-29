@@ -32,10 +32,21 @@ func TestRestoreAnswerCarriesTheErrorCode(t *testing.T) {
 	}
 
 	report := backup.DevStripReport{
-		LeftOutJobs: nil,
-		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, UnprovenKey: nil, Runners: nil, ErrorCode: backup.CodeLiveBlobsMissing,
-		Jobs: nil,
+		LeftOutJobs:     nil,
+		Principals:      nil,
+		OtherPrincipals: 0,
+		OtherCounts:     nil,
+		Classes:         nil,
+		Approvers:       nil,
+		Warnings:        nil,
+		PreBackupFound:  nil,
+		NotHeld:         nil,
+		UnprovenKey:     nil,
+		HeldUnits:       nil,
+		MoreHeldUnits:   false,
+		Runners:         nil,
+		ErrorCode:       backup.CodeLiveBlobsMissing,
+		Jobs:            nil,
 	}
 	record.DevReport = &report
 
@@ -59,10 +70,21 @@ func TestRestoreAnswerRefusesAHostileStoredCode(t *testing.T) {
 		"restore.made-up", "server.internal\r\nINFO forged", "<script>", "restore.live-blobs-damaged ",
 	} {
 		report := backup.DevStripReport{
-			LeftOutJobs: nil,
-			Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-			PreBackupFound: nil, NotHeld: nil, UnprovenKey: nil, Runners: nil, ErrorCode: stored,
-			Jobs: nil,
+			LeftOutJobs:     nil,
+			Principals:      nil,
+			OtherPrincipals: 0,
+			OtherCounts:     nil,
+			Classes:         nil,
+			Approvers:       nil,
+			Warnings:        nil,
+			PreBackupFound:  nil,
+			NotHeld:         nil,
+			UnprovenKey:     nil,
+			HeldUnits:       nil,
+			MoreHeldUnits:   false,
+			Runners:         nil,
+			ErrorCode:       stored,
+			Jobs:            nil,
 		}
 
 		var record backup.RestoreRecord

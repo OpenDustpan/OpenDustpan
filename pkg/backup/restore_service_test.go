@@ -2271,10 +2271,21 @@ func noRunnerChanges() backup.RunnerChanges {
 // emptyReport returns a strip report that names no removal.
 func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
-		LeftOutJobs: nil,
-		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, UnprovenKey: nil, Runners: nil, ErrorCode: "",
-		Jobs: nil,
+		LeftOutJobs:     nil,
+		Principals:      nil,
+		OtherPrincipals: 0,
+		OtherCounts:     nil,
+		Classes:         nil,
+		Approvers:       nil,
+		Warnings:        nil,
+		PreBackupFound:  nil,
+		NotHeld:         nil,
+		UnprovenKey:     nil,
+		HeldUnits:       nil,
+		MoreHeldUnits:   false,
+		Runners:         nil,
+		ErrorCode:       "",
+		Jobs:            nil,
 	}
 }
 

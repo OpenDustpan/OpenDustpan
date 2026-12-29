@@ -249,6 +249,10 @@ type DevStripReport struct {
 	// out. The job history keeps the line of each. It is nil for a backup with
 	// no such job. The restore service sets it.
 	LeftOutJobs *LeftOutJobs `json:"leftOutJobs,omitempty"`
+	// HeldUnits lists up to MaxHeldUnits stable unit IDs still held after the swap.
+	HeldUnits []string `json:"heldUnits,omitempty"`
+	// MoreHeldUnits reports that the list stopped before the last held unit.
+	MoreHeldUnits bool `json:"moreHeldUnits,omitempty"`
 	// Runners is what the restore changed in the runners and the join tokens
 	// of the backup, nil when it changed none and brought back none that an
 	// operator must check. The restore service sets it.

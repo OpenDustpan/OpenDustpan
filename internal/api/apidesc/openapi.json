@@ -4899,6 +4899,12 @@
           "errorCode": {
             "type": "string"
           },
+          "heldUnits": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -4913,6 +4919,9 @@
           },
           "missingBlobLimit": {
             "$ref": "#/components/schemas/MissingBlobLimit"
+          },
+          "moreHeldUnits": {
+            "type": "boolean"
           },
           "notHeld": {
             "$ref": "#/components/schemas/BlobFindings"
