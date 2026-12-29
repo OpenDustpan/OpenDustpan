@@ -562,7 +562,7 @@ func (r *Runner) endUnchecked(ctx context.Context, op Operation, err error, log 
 		return nil
 	case r.defers(err):
 		log.InfoContext(ctx, "durable operation deferred", slog.String("error", ErrorClass(err)))
-		r.release(ctx, op.Claim, log)
+		r.releaseDeferred(ctx, op.Claim, log)
 
 		return ErrDeferred
 	default:
@@ -917,7 +917,7 @@ func (r *Runner) complete(ctx context.Context, claim Claim, log *slog.Logger) {
 	r.end(wctx, log, "complete", err)
 }
 
-// releaseDeferred returns a claim after a deferred step. The same database
+// releaseDeferred returns a claim after a deferred step or expiry check. The same database
 // gap can prevent the release. Retry within one write timeout so a short gap
 // does not leave a running operation to expire. A lost answer is safe: the
 // store checks the same claim token on each call.

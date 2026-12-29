@@ -361,6 +361,10 @@ func (e stuckEnd) run(t *testing.T) {
 		t.Fatalf("RunOnce = %v with operation %+v after %d ends, want %s and no step", err, got, ended, e.state)
 	}
 
+	if e.state == durable.StatePending && (!errors.Is(err, durable.ErrDeferred) || got.Failures != 0) {
+		t.Fatalf("RunOnce = %v with %d failures, want ErrDeferred and no failure", err, got.Failures)
+	}
+
 	want := durable.StuckStepError{Step: "one", Expiries: durable.StuckStepLimit}.Error()
 	if e.state == durable.StateFailed && !strings.Contains(got.LastError, want) {
 		t.Fatalf("last error = %q, want %q", got.LastError, want)
@@ -401,6 +405,29 @@ func TestDeferredReleaseAcrossPromotion(t *testing.T) {
 			got.Failures != 0 || got.Expiries != 0 || store.calls != 2 {
 			t.Fatalf("RunOnce = %v, state %s, failures %d, expiries %d, releases %d",
 				err, got.State, got.Failures, got.Expiries, store.calls)
+		}
+	})
+}
+
+// TestExpiryRecheckReleaseAcrossPromotion holds the gap open through the
+// first release. The claim must return to pending before another expiry.
+func TestExpiryRecheckReleaseAcrossPromotion(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		mem := durabletest.NewMem().Store()
+		op := start(t, mem, "k")
+		expireClaims(t, mem, expiredHolder, 3)
+
+		release := &releaseGap{Store: mem, calls: 0, first: gapError()}
+		store := recheckStore{Store: release, before: gapError}
+		err := newTestRunner(t, store, "a", newRecorder().step("one", nil)).RunOnce(t.Context())
+		got := mustGet(t, mem, op.ID)
+
+		if !errors.Is(err, durable.ErrDeferred) || got.State != durable.StatePending ||
+			got.Failures != 0 || got.Expiries != 3 || release.calls != 2 {
+			t.Fatalf("RunOnce = %v, state %s, failures %d, expiries %d, releases %d",
+				err, got.State, got.Failures, got.Expiries, release.calls)
 		}
 	})
 }
