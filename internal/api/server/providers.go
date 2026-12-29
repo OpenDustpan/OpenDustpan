@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"slices"
 
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -235,6 +236,10 @@ func (h *Handler) signInProviderRoutes() []Route {
 		{
 			Method: http.MethodDelete, Path: signInProviderPath, Scope: ScopeAuthorized, Actions: manage,
 			Resolve: resolveServer, ActionsFor: nil, OpaqueDenial: false, Serve: h.deleteSignInProvider,
+		},
+		{
+			Method: http.MethodPost, Path: signInProviderRebindPath, Scope: ScopeAuthorized, Actions: manage,
+			Resolve: resolveServer, ActionsFor: nil, OpaqueDenial: false, Serve: h.rebindSignInProvider,
 		},
 	}
 }
@@ -796,6 +801,16 @@ func publicIssuer(issuer string) string {
 // message.
 func classifyProviders(err error) (failure, bool) {
 	switch {
+	case errors.Is(err, errProviderRebindBody):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.ProviderRebindInvalid), true
+	case errors.Is(err, session.ErrDirectoryURL):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.ProviderDirectoryURLInvalid), true
+	case errors.Is(err, dirrebind.ErrReason), errors.Is(err, audit.ErrInvalidReason):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.AuditReasonInvalid), true
+	case errors.Is(err, dirrebind.ErrNotDirectory):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderNotDirectory), true
+	case errors.Is(err, session.ErrProviderHasPeople):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderHasPeople), true
 	case errors.Is(err, errProviderCreateBody), errors.Is(err, errProviderChangeBody),
 		errors.Is(err, session.ErrInvalidProvider):
 		return fail(http.StatusBadRequest, err.Error()), true
