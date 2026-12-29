@@ -128,17 +128,11 @@ type Record struct {
 // Committed reports whether the record names its tar file.
 func (r *Record) Committed() bool { return r.Stored.Attempt != "" }
 
-// NewItemKeyFunc creates the item key of a new file set in the transaction tx.
-// secret.ItemSealer.NewItemKey has this form.
-type NewItemKeyFunc func(
-	ctx context.Context, tx secret.ItemKeyTx, ref secret.ItemRef, fence namespace.Fence,
-) (secret.ItemKey, error)
-
 // Reserve is the request of Store.Reserve.
 type Reserve struct {
 	CreatedAt time.Time
-	// NewKey makes the item key in the transaction of the record.
-	NewKey    NewItemKeyFunc
+	// Key is prepared before the transaction and recorded with the file set.
+	Key       secret.PreparedItemKey
 	Ref       Ref
 	CreatedBy string
 	TarSize   int64
@@ -148,8 +142,8 @@ type Reserve struct {
 
 // Validate returns ErrInvalid for a request that a store must refuse.
 func (r *Reserve) Validate() error {
-	if r.NewKey == nil {
-		return fmt.Errorf("%w: no item key function", ErrInvalid)
+	if r.Key.Ref().Item == "" {
+		return fmt.Errorf("%w: no prepared item key", ErrInvalid)
 	}
 
 	rec := Record{

@@ -54,7 +54,10 @@ const (
 	portColProject       = "project"
 	portColUnitID        = "unit_id"
 	portColItem          = "item"
+	portColUnitTool      = "unit_tool"
+	portColRequestID     = "request_id"
 	portColPrincipalID   = "principal_id"
+	portColOwnerID       = "owner_id"
 	portColDigest        = "digest"
 	portColSink          = "sink"
 	portColExpiresAtMs   = "expires_at_ms"
@@ -345,7 +348,7 @@ func portableSpec() []PortableTable {
 				{Name: portColTool, Kind: KindText},
 				{Name: portColProject, Kind: KindText},
 				{Name: "stack", Kind: KindText},
-				{Name: "collection_id", Kind: KindText},
+				{Name: portColCollectionID, Kind: KindText},
 				{Name: "created_by", Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 			},
@@ -439,14 +442,14 @@ func portableSpec() []PortableTable {
 		},
 		{
 			Table:   "gate_references",
-			OrderBy: []string{"ref_kind", "ref_id", portColNamespaceID, portColScopeKey, "owner_kind", "owner_id"},
+			OrderBy: []string{"ref_kind", "ref_id", portColNamespaceID, portColScopeKey, "owner_kind", portColOwnerID},
 			Columns: []Column{
 				{Name: "ref_kind", Kind: KindText},
 				{Name: "ref_id", Kind: KindText},
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: portColScopeKey, Kind: KindText},
 				{Name: "owner_kind", Kind: KindText},
-				{Name: "owner_id", Kind: KindText},
+				{Name: portColOwnerID, Kind: KindText},
 			},
 		},
 		{
@@ -536,6 +539,7 @@ func portableSpec() []PortableTable {
 				{Name: "parent_version_id", Kind: KindText},
 				{Name: "base_version_id", Kind: KindText},
 				{Name: "claim_id", Kind: KindText},
+				{Name: "origin_attempt", Kind: KindText},
 			},
 		},
 		{
@@ -551,7 +555,7 @@ func portableSpec() []PortableTable {
 				{Name: "upload_digest", Kind: KindBytes},
 				{Name: "upload_expires_at_ms", Kind: KindTime},
 				{Name: "uploaded_at_ms", Kind: KindTime},
-				{Name: "body_sha256", Kind: KindBytes},
+				{Name: "body_mac", Kind: KindBytes},
 				{Name: "file_set", Kind: KindText},
 				{Name: portColReason, Kind: KindText},
 			},
@@ -616,16 +620,18 @@ func portableSpec() []PortableTable {
 				{Name: "tool", Kind: KindText},
 				{Name: portColKind, Kind: KindText},
 				{Name: "outcome", Kind: KindText},
-				{Name: "request_id", Kind: KindText},
+				{Name: portColRequestID, Kind: KindText},
 				{Name: "prev_hash", Kind: KindText},
 				{Name: "hash", Kind: KindText},
 				{Name: "value_count", Kind: KindInteger},
 				{Name: "changes", Kind: KindText},
-				{Name: "object_id", Kind: KindText},
+				{Name: portColObjectIDOfLock, Kind: KindText},
 				{Name: "fence_version", Kind: KindInteger},
 				{Name: "principal_kind", Kind: KindText},
 				{Name: portColJobID, Kind: KindText},
 				{Name: portColReason, Kind: KindText},
+				{Name: "subject_name", Kind: KindText},
+				{Name: "subject_namespace", Kind: KindText},
 			},
 		},
 		{
@@ -645,6 +651,7 @@ func portableSpec() []PortableTable {
 				{Name: "last_sign_in_at_ms", Kind: KindTime},
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: "break_glass", Kind: KindBool},
+				{Name: portColName, Kind: KindText},
 			},
 		},
 		{
@@ -760,6 +767,7 @@ func portableSpec() []PortableTable {
 				{Name: "auth_time_ms", Kind: KindTime},
 				{Name: portColEndedAtMs, Kind: KindTime},
 				{Name: "end_reason", Kind: KindText},
+				{Name: "sign_in_reason", Kind: KindText},
 				{Name: "source_ip", Kind: KindText},
 				{Name: "user_agent", Kind: KindText},
 				{Name: "generation", Kind: KindInteger},
@@ -817,10 +825,19 @@ func portableSpec() []PortableTable {
 				{Name: "authorization_url", Kind: KindText},
 				{Name: "token_url", Kind: KindText},
 				{Name: "userinfo_url", Kind: KindText},
-				{Name: "subject_claim", Kind: KindText},
 				{Name: "name_claim", Kind: KindText},
 				{Name: "username_claim", Kind: KindText},
 				{Name: "email_claim", Kind: KindText},
+				{Name: "cas_server_url", Kind: KindText},
+				{Name: "cas_subject_attribute", Kind: KindText},
+				{Name: "header_preset", Kind: KindText},
+				{Name: "header_name", Kind: KindText},
+				{Name: "header_issuer", Kind: KindText},
+				{Name: "header_audience", Kind: KindText},
+				{Name: "header_key_url", Kind: KindText},
+				{Name: "header_signer_arn", Kind: KindText},
+				{Name: "header_client_id", Kind: KindText},
+				{Name: "header_trusted_proxies", Kind: KindText},
 			},
 		},
 		{
@@ -918,6 +935,21 @@ func portableSpec() []PortableTable {
 		portablePreferenceTables(),
 		portableForgeLinkTables(),
 		portableFirstAdministratorTables(),
+		[]PortableTable{{Table: TablePreviewExemptions, OrderBy: []string{"id"}, Columns: []Column{
+			{Name: "id", Kind: KindText},
+			{Name: "namespace_id", Kind: KindText},
+			{Name: portColUnitID, Kind: KindText},
+			{Name: portColRuleID, Kind: KindText},
+			{Name: portColRevision, Kind: KindText},
+			{Name: "class_id", Kind: KindText},
+			{Name: portColPrincipalID, Kind: KindText},
+			{Name: portColCreatorID, Kind: KindText},
+			{Name: portColReason, Kind: KindText},
+			{Name: portColCreatedAtMs, Kind: KindTime},
+			{Name: "expiry", Kind: KindText},
+			{Name: "end_ms", Kind: KindTime},
+			{Name: portColRevokedAtMs, Kind: KindTime},
+		}}},
 		portableLocalUserTables(),
 		portableMFATables(),
 		portableSavedViewTables(),
@@ -935,8 +967,10 @@ func portableSpec() []PortableTable {
 		portableRedactionTables(),
 		portableSettingTables(),
 		portableSelfServiceTables(),
+		portableSelfServiceRequestTables(),
 		portableQuotaTables(),
 		portableTrustRuleTables(),
+		portableClassificationTables(),
 		portableAgentRecordTables(),
 		portableUnmanagedTables(),
 		portableBreakGlassReviewTables(),
@@ -1020,3 +1054,5 @@ const portColConsumerNamespace = "consumer_namespace"
 // portColConsumerID is the column of the stable ID of the consumer of a sharing
 // rule.
 const portColConsumerID = "consumer_id"
+
+const portColCreatorID = "creator_id"

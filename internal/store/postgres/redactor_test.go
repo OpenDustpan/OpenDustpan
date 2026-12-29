@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // redactorRefusals drops every out-of-scope refusal. The cases of the redactor
@@ -55,7 +56,9 @@ type redactorFixture struct {
 	sealer secret.ItemSealer
 	blobs  *job.ArtifactBlobs
 	kind   secret.ItemKind
-	next   atomic.Int64
+	// proxy makes Seed store a proxy log and not a log of a step.
+	proxy bool
+	next  atomic.Int64
 }
 
 var _ historytest.RedactorFixture = (*redactorFixture)(nil)
@@ -83,6 +86,22 @@ func TestArtifactStoreRedactorConformance(t *testing.T) {
 			t.Helper()
 
 			return newRedactorFixture(t, base, secret.ItemKindJobLog)
+		})
+	})
+
+	// A proxy log has no older version. The end of the retention period redacts
+	// it through the same path.
+	t.Run("proxy logs", func(t *testing.T) {
+		t.Parallel()
+
+		situations := []historytest.Situation{historytest.SituationRunning, historytest.SituationCurrentLog}
+		historytest.RunRedactor(t, situations, func(t *testing.T) historytest.RedactorFixture {
+			t.Helper()
+
+			f := newRedactorFixture(t, base, secret.ItemKindJobLog)
+			f.proxy = true
+
+			return f
 		})
 	})
 }
@@ -144,6 +163,7 @@ func newRedactorFixture(t *testing.T, base string, kind secret.ItemKind) *redact
 		sealer:                sealer,
 		blobs:                 artifactBlobs,
 		kind:                  kind,
+		proxy:                 false,
 		next:                  atomic.Int64{},
 	}
 }
@@ -193,6 +213,12 @@ func (f *redactorFixture) Seed(
 	}
 
 	versions := redactorVersions(n, s, at)
+	if f.proxy {
+		f.SeedProxyLog(t, unit.Namespace, id, versions[0])
+
+		return job.LogItem(stored, versions[0].ID)
+	}
+
 	f.SeedJob(t, unit.Namespace, id, versions)
 
 	return job.LogItem(stored, versions[0].ID)
@@ -388,31 +414,12 @@ func newRetryRig(t *testing.T, base string) *retryRig {
 
 	r := &retryRig{
 		f: f, art: art, fence: fence, item: item, ref: ref,
-		key: retryKey(t, f, ref, fence), chunk: retryChunk(t, f, ref, ns.ID),
+		key: secrettest.StoreNewKey(t, f, f.sealer, ref, ns), chunk: retryChunk(t, f, ref, ns.ID),
 	}
 
 	r.seedJob(t)
 
 	return r
-}
-
-// retryKey makes the real item key of retryOld.
-func retryKey(t *testing.T, f *redactorFixture, ref secret.ItemRef, fence namespace.Fence) secret.ItemKey {
-	t.Helper()
-
-	var key secret.ItemKey
-
-	err := f.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		k, newErr := f.sealer.NewItemKey(t.Context(), tx, ref, fence)
-		key = k
-
-		return newErr
-	})
-	if err != nil {
-		t.Fatalf("new item key: %v", err)
-	}
-
-	return key
 }
 
 // retryChunk seals retrySecret with the item key of retryOld and writes it as

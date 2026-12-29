@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -39,7 +39,7 @@ func pruneNow() time.Time {
 func openRecordPruneStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -87,12 +87,26 @@ func putPruneRecord(
 // pruneRecord returns a record of the point of ns at time at with the ID id.
 func pruneRecord(id gate.RecordID, ns namespace.Name, point gate.DecisionPoint, at time.Time) gate.Record {
 	return gate.Record{
-		ID: id, Point: point,
-		Change:    gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
-		Namespace: ns, At: at,
-		Subject: "", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0},
-		PathSets: nil, Units: nil, Requirements: nil, Warnings: nil, AutoApply: false,
-		Controls: nil, BreakGlass: "", Result: "", Action: "", Count: 0, LastAt: time.Time{},
+		SubjectID:      "",
+		ID:             id,
+		Point:          point,
+		Change:         gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
+		Namespace:      ns,
+		At:             at,
+		Subject:        "",
+		Schema:         gate.SchemaVersion{Subject: "", Major: 0, Minor: 0},
+		PathSets:       nil,
+		Units:          nil,
+		Requirements:   nil,
+		Warnings:       nil,
+		AutoApply:      false,
+		Controls:       nil,
+		BreakGlass:     "",
+		Result:         "",
+		OnlyGateErrors: false, Access: nil,
+		Action: "",
+		Count:  0,
+		LastAt: time.Time{},
 	}
 }
 

@@ -337,6 +337,7 @@ func testRestoreStagingKeepsCheckpointBlobs(t *testing.T, newStore RestoreFactor
 	u := f.run(t, f.ref, "u1", mutating())
 
 	st := mustGetStack(t, ps.src, f.ref)
+	seedBackupKey(t, ps.src, mustGetNamespace(t, ps.src, f.ref.Namespace), st, updateKeyWrapper)
 
 	key, err := blob.ParseKey(
 		stackBlobPrefix(t, ps.src, f.ref.Namespace) + st.ID.String() + "/" + u.ID.String() + "/0-" + defaultAttempt,
@@ -355,7 +356,9 @@ func testRestoreStagingKeepsCheckpointBlobs(t *testing.T, newStore RestoreFactor
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	wantBlobs := []backup.BlobRef{{MD5: want.BlobMD5, Key: key.String(), Size: want.BlobSize, Sealed: false}}
+	wantBlobs := []backup.BlobRef{
+		updateKeyBlobRef(t, ps.src, u), {MD5: want.BlobMD5, Key: key.String(), Size: want.BlobSize, Sealed: false},
+	}
 	if !slices.EqualFunc(sum.Blobs, wantBlobs, sameBlobRef) {
 		t.Fatalf("export blobs = %+v, want %+v", sum.Blobs, wantBlobs)
 	}
@@ -456,9 +459,10 @@ func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 	}
 
 	// The restore deletes the pending sign-in of the seed and writes one audit
-	// entry for it.
+	// entry for it. The installation is empty, so the runners of the seed are
+	// active again, and one more entry says so.
 	wantRows[signInRequestTable] = 0
-	wantRows[auditEntryTable]++
+	wantRows[auditEntryTable] += 2
 
 	if !maps.Equal(sum2.RowCounts, wantRows) || !slices.EqualFunc(sum2.Blobs, sum.Blobs, sameBlobRef) {
 		t.Fatalf("restored summary rows = %v, want %v", sum2.RowCounts, wantRows)
@@ -518,7 +522,8 @@ func restoredTableNormalized(table string) bool {
 // normalizedRestoredRows returns the rows of a table with the normalization
 // that a restore applies: a workspace lock is released, and the
 // client-encryption bit of a state version is cleared. It takes out the audit
-// entry that a restore writes for the sessions that it ended.
+// entries that a restore writes for the sessions that it ended and for the
+// runners that it left active.
 func normalizedRestoredRows(table string, rows []map[string]any) []map[string]any {
 	switch table {
 	case "workspaces", "inventory":
@@ -527,7 +532,7 @@ func normalizedRestoredRows(table string, rows []map[string]any) []map[string]an
 		return clearClientEncryption(rows)
 	case auditEntryTable:
 		return slices.DeleteFunc(rows, func(row map[string]any) bool {
-			return row["action"] == backup.ActionEndedSessions
+			return row["action"] == backup.ActionEndedSessions || row["action"] == backup.ActionKeptRunnersActive
 		})
 	default:
 		return rows

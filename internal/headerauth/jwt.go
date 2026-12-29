@@ -54,11 +54,11 @@ func albHeaderMembers() []string {
 	return []string{"alg", "kid", "signer", "iss", "client", "exp", "typ"}
 }
 
-// algorithms returns the algorithm allowlist of the method: ES256 for a
-// preset; ES256, ES384, RS256 and stronger, and EdDSA for a custom issuer.
-// None of them is none or an HMAC algorithm.
-func (m *Method) algorithms() []string {
-	if m.preset != PresetCustom {
+// Algorithms returns the algorithm allowlist of the preset p: ES256 for a
+// known proxy; ES256, ES384, RS256 and stronger, and EdDSA for a custom issuer.
+// None of them is none or an HMAC algorithm. No setting changes the list.
+func Algorithms(p Preset) []string {
+	if p != PresetCustom {
 		return presetAlgorithms()
 	}
 
@@ -78,7 +78,7 @@ func (m *Method) verifyJWKS(ctx context.Context, raw string) (trustrule.Token, e
 		return trustrule.Token{}, answerError(err)
 	}
 
-	if !slices.Contains(m.algorithms(), h.Alg) {
+	if !slices.Contains(Algorithms(m.preset), h.Alg) {
 		return trustrule.Token{}, fmt.Errorf("%w: the algorithm %q is not allowed", session.ErrMethodAnswer, h.Alg)
 	}
 
@@ -96,7 +96,7 @@ func (m *Method) verifyJWKS(ctx context.Context, raw string) (trustrule.Token, e
 	// algorithm first, and trustrule.Verify refuses none and HMAC. This
 	// check stays so that a token that passed the narrower list of a
 	// preset by another path still fails.
-	if !slices.Contains(m.algorithms(), tok.Alg) {
+	if !slices.Contains(Algorithms(m.preset), tok.Alg) {
 		return trustrule.Token{}, fmt.Errorf("%w: the algorithm %q is not allowed", session.ErrMethodAnswer, tok.Alg)
 	}
 
@@ -288,7 +288,7 @@ func (m *Method) assertionOf(tok *trustrule.Token) (session.Assertion, error) {
 	// The subject is used byte for byte. It is never case-folded or
 	// normalized, so two subjects that only look the same stay two persons.
 	sub := tok.Subject()
-	if sub == "" || len(sub) > MaxSubject || !session.IsSafeText(sub) {
+	if sub == "" || len(sub) > session.MaxAssertionSubject || !session.IsSafeText(sub) {
 		return none, fmt.Errorf("%w: the sub claim is missing or not a valid subject", session.ErrMethodAnswer)
 	}
 
@@ -428,4 +428,15 @@ func ALBKeyURL(base, kid string) (string, error) {
 	// The escape changes no character of the allowlist. It stays so that
 	// the value is encoded where it is used.
 	return base + url.PathEscape(kid), nil
+}
+
+// printableASCII reports whether s holds only printable ASCII.
+func printableASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+
+	return true
 }

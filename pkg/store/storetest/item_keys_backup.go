@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // ItemKeyBackupRig is everything RunItemKeyBackup needs: a store that keeps
@@ -31,9 +32,8 @@ import (
 // operation. The type of Store does not show it, because that port is internal.
 type ItemKeyBackupRig struct {
 	Store interface {
-		namespace.Store
 		secret.KeyStore
-		secret.ItemKeyStore
+		secrettest.ItemKeyStore
 		history.RedactionLog
 	}
 	Backups  *backup.Service
@@ -46,7 +46,7 @@ type ItemKeyBackupRig struct {
 // redactions that shred them.
 type keyAndRedactionStore interface {
 	secret.KeyStore
-	secret.ItemKeyStore
+	secrettest.ItemKeyStore
 	history.RedactionLog
 	historyshredsvc.Log
 }
@@ -108,7 +108,7 @@ func RunItemKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 
 	in := ItemKeyBackupInput{Key: wrapper, Target: target}
 	source := newRig(t, in)
-	seed := seedItemKeyBackup(t, source, wrapper)
+	seed := seedItemKeyBackup(t, source, wrapper, seedDataAndItemKeys)
 	redaction := seedShredTries(t, source, seed.shreddedBlob)
 	backupID := backup.ID(ident.NewID("bkp-"))
 
@@ -154,10 +154,22 @@ type itemKeyBackupSeed struct {
 	binding, plain, sealedOfLive []byte
 }
 
-// seedItemKeyBackup writes a namespace, a data key, a live item key with sealed
-// content, and a shredded item key whose blob is gone, as a redaction leaves
-// them.
-func seedItemKeyBackup(t *testing.T, source *ItemKeyBackupRig, wrapper secret.Wrapper) itemKeyBackupSeed {
+// seedKeys says which kinds of keys seedItemKeyBackup makes.
+type seedKeys int
+
+const (
+	// seedDataAndItemKeys makes a data key and the item keys.
+	seedDataAndItemKeys seedKeys = iota
+	// seedItemKeysOnly makes the item keys and no data key.
+	seedItemKeysOnly
+)
+
+// seedItemKeyBackup writes a namespace, a data key when keys asks for one, a
+// live item key with sealed content, and a shredded item key whose blob is
+// gone, as a redaction leaves them.
+func seedItemKeyBackup(
+	t *testing.T, source *ItemKeyBackupRig, wrapper secret.Wrapper, keys seedKeys,
+) itemKeyBackupSeed {
 	t.Helper()
 
 	ctx := t.Context()
@@ -175,22 +187,8 @@ func seedItemKeyBackup(t *testing.T, source *ItemKeyBackupRig, wrapper secret.Wr
 		t.Fatalf("scope: %v", err)
 	}
 
-	// The restore proves the key-encryption key with a data key that the same
-	// wrapper wrapped, so the backup needs one next to the item keys.
-	namespaces, err := namespace.NewService(namespace.Config{Store: source.Store, Now: nil, Installation: "local"})
-	if err != nil {
-		t.Fatalf("namespace service: %v", err)
-	}
-
-	secrets, err := secret.NewService(secret.Config{
-		Keys: source.Store, Wrapper: wrapper, Namespaces: namespaces, Now: now, MaxBatchBytes: 0,
-	})
-	if err != nil {
-		t.Fatalf("secret service: %v", err)
-	}
-
-	if _, err = secrets.Encrypt(ctx, scope, [][]byte{[]byte("proof")}); err != nil {
-		t.Fatalf("make a data key: %v", err)
+	if keys == seedDataAndItemKeys {
+		seedDataKey(t, source, wrapper, scope)
 	}
 
 	sealer, blobs := itemKeySealerOf(t, source, wrapper)
@@ -307,6 +305,27 @@ func checkRestoredTries(t *testing.T, dest *ItemKeyBackupRig, want history.Redac
 	}
 }
 
+// seedDataKey makes the data key of scope, wrapped by wrapper.
+func seedDataKey(t *testing.T, source *ItemKeyBackupRig, wrapper secret.Wrapper, scope secret.Scope) {
+	t.Helper()
+
+	namespaces, err := namespace.NewService(namespace.Config{Store: source.Store, Now: nil, Installation: "local"})
+	if err != nil {
+		t.Fatalf("namespace service: %v", err)
+	}
+
+	secrets, err := secret.NewService(secret.Config{
+		Keys: source.Store, Wrapper: wrapper, Namespaces: namespaces, Now: now, MaxBatchBytes: 0,
+	})
+	if err != nil {
+		t.Fatalf("secret service: %v", err)
+	}
+
+	if _, err = secrets.Encrypt(t.Context(), scope, [][]byte{[]byte("proof")}); err != nil {
+		t.Fatalf("make a data key: %v", err)
+	}
+}
+
 // checkRestoredItemKeys proves that the content of the live item opens in the
 // restored store, and that the shredded key stays shredded with no blob.
 func checkRestoredItemKeys(t *testing.T, dest *ItemKeyBackupRig, wrapper secret.Wrapper, seed itemKeyBackupSeed) {
@@ -356,7 +375,8 @@ func itemKeySealerOf(
 	}
 
 	sealer, err := secret.NewItemKeySealer(secret.ItemSealerConfig{
-		Index: rig.Store, Blobs: blobs, Wrapper: wrapper, Namespaces: rig.Store, Now: now,
+		// The store checks the deadline of a prepared key on the real clock.
+		Index: rig.Store, Blobs: blobs, Wrapper: wrapper, Namespaces: rig.Store, Now: nil,
 	})
 	if err != nil {
 		t.Fatalf("sealer: %v", err)
@@ -389,25 +409,13 @@ func mustItemRef(t *testing.T, scope secret.Scope, item string) secret.ItemRef {
 	return ref
 }
 
-// newItemKeyIn makes the item key of ref in one fenced transaction.
+// newItemKeyIn makes the item key of ref and seeds its record.
 func newItemKeyIn(
 	t *testing.T, rig *ItemKeyBackupRig, sealer secret.ItemSealer, ns namespace.Namespace, ref secret.ItemRef,
 ) secret.ItemKey {
 	t.Helper()
 
-	var k secret.ItemKey
-
-	err := rig.Store.InItemKeyTx(t.Context(), ns.Fence(), func(tx secret.ItemKeyTx) error {
-		got, newErr := sealer.NewItemKey(t.Context(), tx, ref, ns.Fence())
-		k = got
-
-		return newErr
-	})
-	if err != nil {
-		t.Fatalf("new item key %s: %v", ref, err)
-	}
-
-	return k
+	return secrettest.StoreNewKey(t, rig.Store, sealer, ref, ns)
 }
 
 // itemKeyBlobKey returns the blob key of the wrapped key of k.

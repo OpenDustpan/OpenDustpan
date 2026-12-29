@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -59,10 +60,14 @@ type fakeUnits struct {
 	created int
 	// written counts the state writes that reached WriteState.
 	written int
+	// writeAttempts holds the job and the attempt of each state write.
+	writeAttempts []string
 	// lockJobs holds the job ID of each lock request.
 	lockJobs []string
 	// forced holds the audit entry template of each force-unlock.
 	forced []audit.Entry
+	// onForce, when set, runs at each force-unlock, and its error is the answer.
+	onForce func(ctx context.Context) error
 	// change and changeErr are what ReadWriteChange answers.
 	change    workspace.RollbackChange
 	changeErr error
@@ -91,20 +96,22 @@ func newFakeUnits(exists bool) *fakeUnits {
 			Overrides:   on, Origin: identity.StateOrigin{Job: "", Commit: ""},
 			InCollection: true,
 		},
-		exists:    exists,
-		hideOnce:  false,
-		createErr: nil,
-		writeErr:  nil,
-		lockErr:   nil,
-		admitErr:  nil,
-		created:   0,
-		written:   0,
-		lockJobs:  nil,
-		forced:    nil,
-		change:    workspace.RollbackChange{Current: "sv-1", Resources: 1, Removed: []string{}, Encrypted: false},
-		changeErr: nil,
-		expects:   nil,
-		maxState:  1 << 20,
+		exists:        exists,
+		hideOnce:      false,
+		createErr:     nil,
+		writeErr:      nil,
+		lockErr:       nil,
+		onForce:       nil,
+		admitErr:      nil,
+		created:       0,
+		written:       0,
+		writeAttempts: nil,
+		lockJobs:      nil,
+		forced:        nil,
+		change:        workspace.RollbackChange{Current: "sv-1", Resources: 1, Removed: []string{}, Encrypted: false},
+		changeErr:     nil,
+		expects:       nil,
+		maxState:      1 << 20,
 	}
 }
 
@@ -233,9 +240,15 @@ func (f *fakeUnits) RepeatsRelease(w workspace.Workspace, q workspace.ReleaseRep
 //
 //nolint:revive // The port takes the lock ID beside the caller, the allowance and the audit record.
 func (f *fakeUnits) ForceUnlockLock(
-	_ context.Context, _ workspace.ID, expect workspace.Lock, _ string, _ namespace.Overrides, _ func() error,
+	ctx context.Context, _ workspace.ID, expect workspace.Lock, _ string, _ namespace.Overrides, _ func() error,
 	entry audit.Entry,
 ) (workspace.Workspace, bool, error) {
+	if f.onForce != nil {
+		if err := f.onForce(ctx); err != nil {
+			return workspace.Workspace{}, false, err
+		}
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -267,10 +280,17 @@ func (f *fakeUnits) Open(context.Context, workspace.StateVersion) (io.ReadCloser
 
 // WriteState applies the lock rules of a streamed write, then drains the body.
 func (f *fakeUnits) WriteState(
-	_ context.Context, _ workspace.ID, in workspace.StreamInput, _ workspace.StreamAuthority, body io.Reader,
+	ctx context.Context, _ workspace.ID, in workspace.StreamInput, _ workspace.StreamAuthority, body io.Reader,
 ) (workspace.StateVersion, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	attempt, err := jobattempt.Of(ctx, workspace.JobFrom(ctx))
+	if err != nil {
+		attempt = identity.StoredJobAttempt("")
+	}
+
+	f.writeAttempts = append(f.writeAttempts, workspace.JobFrom(ctx)+" "+attempt.Reveal())
 
 	var none workspace.StateVersion
 
@@ -324,7 +344,7 @@ func (fakeNamespaces) Get(context.Context, namespace.Name) (namespace.Namespace,
 type tokenAuth struct{}
 
 // AuthenticateToken returns the principal of token.
-func (tokenAuth) AuthenticateToken(_ context.Context, token string) (identity.Principal, error) {
+func (tokenAuth) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
 	switch token {
 	case adminToken:
 		return identity.Principal{
@@ -344,6 +364,8 @@ func (tokenAuth) AuthenticateToken(_ context.Context, token string) (identity.Pr
 			// A principal that carries a job ID with another credential.
 			cred = identity.CredentialAccessToken
 		}
+
+		jobattempt.Bind(ctx, "job-1", identity.NewJobAttempt("op-1", 1))
 
 		return identity.Principal{
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},

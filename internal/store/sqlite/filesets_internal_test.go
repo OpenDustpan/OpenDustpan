@@ -149,3 +149,16 @@ func TestFileSetCommitThatChangesNoRowFails(t *testing.T) {
 		t.Errorf("commit that changes no row = %v, want ErrCorrupt", err)
 	}
 }
+
+// Layer: the insert count guards the key in the same transaction.
+func TestFileSetReserveRollsBackItsKey(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	const stmt = "CREATE TRIGGER lose_insert BEFORE INSERT ON file_sets BEGIN SELECT RAISE(IGNORE); END"
+	if _, err := s.conn.ExecContext(t.Context(), stmt); err != nil {
+		t.Fatalf("make the trigger: %v", err)
+	}
+
+	filesetstest.CheckReserveRollback(t, filesetstest.Fixture{Backend: s, Store: s.FileSets()}, filesetstore.ErrCorrupt)
+}

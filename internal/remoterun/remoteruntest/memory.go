@@ -83,7 +83,7 @@ func (b *MemoryBackend) CreateWorkspace(_ context.Context, w workspace.Workspace
 
 // DeleteWorkspace implements Backend.
 func (b *MemoryBackend) DeleteWorkspace(
-	_ context.Context, ref workspace.Ref, _ namespace.Fence, _ inventory.Deletion,
+	_ context.Context, ref workspace.Ref, _ workspace.DeleteGuard, _ namespace.Fence, _ inventory.Deletion,
 ) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()

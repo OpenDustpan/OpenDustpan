@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobexpiry"
+	"opendustpan.org/opendustpan/internal/jobexpiry/jobexpirytest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -16,6 +18,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // redactionStoreFixture is one SQLite store seen as the fixture of the
@@ -41,6 +45,80 @@ func TestRedactionStoreConformance(t *testing.T) {
 	})
 }
 
+func TestExpiryStoreConformance(t *testing.T) {
+	t.Parallel()
+
+	jobexpirytest.Run(t, func(t *testing.T) jobexpirytest.Fixture {
+		t.Helper()
+
+		s := open(t)
+
+		return &redactionStoreFixture{Store: s, jobs: s.Jobs()}
+	})
+}
+
+// TestBackupKeepsTheRetentionPeriods proves that the export and the restore of a
+// backup carry the end of the retention period of plans and log versions.
+func TestBackupKeepsTheRetentionPeriods(t *testing.T) {
+	t.Parallel()
+
+	s := open(t)
+
+	jobexpirytest.RunBackup(t, &redactionStoreFixture{Store: s, jobs: s.Jobs()}, func(t *testing.T) {
+		t.Helper()
+
+		files, sum, descs := storetest.PortableFiles(t, s)
+
+		_, err := s.StagePortable(
+			t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, s),
+		)
+		if err != nil {
+			t.Fatalf("stage the portable backup: %v", err)
+		}
+
+		if err = s.ApplyStaging(t.Context()); err != nil {
+			t.Fatalf("apply the staged backup: %v", err)
+		}
+	})
+}
+
+// TestBackupRefusesAWrongRetentionPeriod proves that a restore refuses a log version whose
+// row does not hold the end of the retention period that its job records.
+func TestBackupRefusesAWrongRetentionPeriod(t *testing.T) {
+	t.Parallel()
+
+	jobexpirytest.RunDamagedBackup(t, func(t *testing.T) jobexpirytest.Fixture {
+		t.Helper()
+
+		s := open(t)
+
+		return &redactionStoreFixture{Store: s, jobs: s.Jobs()}
+	}, func(t *testing.T, f jobexpirytest.Fixture, id string, endMs int64) error {
+		t.Helper()
+
+		fixture, ok := f.(*redactionStoreFixture)
+		if !ok {
+			t.Fatalf("fixture = %T", f)
+		}
+
+		s := fixture.Store
+		_, err := sqlite.DB(s).ExecContext(
+			t.Context(), `UPDATE job_logs SET expires_at_ms = ? WHERE id = ?`, endMs, id,
+		)
+		if err != nil {
+			t.Fatalf("set the end of %s: %v", id, err)
+		}
+
+		files, sum, descs := storetest.PortableFiles(t, s)
+
+		_, err = s.StagePortable(
+			t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, s),
+		)
+
+		return err
+	})
+}
+
 // ReserveLogVersion implements job.RedactionStore.
 func (f *redactionStoreFixture) ReserveLogVersion(ctx context.Context, p job.LogVersionReserve) (job.LogRef, error) {
 	return f.jobs.ReserveLogVersion(ctx, p)
@@ -49,6 +127,11 @@ func (f *redactionStoreFixture) ReserveLogVersion(ctx context.Context, p job.Log
 // CommitLogVersion implements job.RedactionStore.
 func (f *redactionStoreFixture) CommitLogVersion(ctx context.Context, c job.LogVersionCommit) (job.LogRef, error) {
 	return f.jobs.CommitLogVersion(ctx, c)
+}
+
+// ListExpired implements jobexpiry.Store.
+func (f *redactionStoreFixture) ListExpired(ctx context.Context, q jobexpiry.Query) ([]jobexpiry.Item, error) {
+	return f.jobs.ListExpired(ctx, q)
 }
 
 // RedactItem implements job.RedactionStore.
@@ -64,48 +147,19 @@ func (f *redactionStoreFixture) RedactItem(
 func (f *redactionStoreFixture) SeedJob(t *testing.T, ns namespace.Name, id job.ID, versions []job.LogRef) {
 	t.Helper()
 
-	ctx := t.Context()
+	j := seedJob(t, ns, id, versions)
+	f.seedVersions(t, ns, &j, versions)
+}
 
-	stored, err := f.GetNamespace(ctx, ns)
-	if err != nil {
-		t.Fatalf("get namespace %s: %v", ns, err)
-	}
+// SeedProxyLog implements jobtest.RedactionStoreFixture.
+func (f *redactionStoreFixture) SeedProxyLog(t *testing.T, ns namespace.Name, id job.ID, version job.LogRef) {
+	t.Helper()
 
-	fence := stored.Fence()
-	unit := history.Unit{Namespace: ns, Tool: "opentofu", ID: "unt-store"}
-	at := time.Date(2026, time.October, 17, 9, 0, 0, 0, time.UTC)
+	j := seedJob(t, ns, id, []job.LogRef{version})
+	j.Phases[0].Steps = nil
+	j.Phases[0].ProxyLogs = []job.ProxyLog{jobtest.SeededProxyLog(version)}
 
-	for i := range versions {
-		ref, refErr := job.LogItem(unit, versions[i].ID).KeyRef()
-		if refErr != nil {
-			t.Fatalf("key ref of %s: %v", versions[i].ID, refErr)
-		}
-
-		k := secret.ItemKey{
-			CreatedAt: at, ShreddedAt: time.Time{}, Ref: ref, ID: versions[i].ItemKey, WrapperID: "builtin-1",
-			Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
-		}
-		if _, keyErr := f.CreateItemKey(ctx, k, fence); keyErr != nil {
-			t.Fatalf("create item key of %s: %v", versions[i].ID, keyErr)
-		}
-	}
-
-	f.makeUnitLive(t, ns)
-
-	if _, created, createErr := f.jobs.Create(ctx, seedJob(t, ns, id, versions), nil, fence, nil); createErr != nil ||
-		!created {
-		t.Fatalf("create job %s: created %v, error %v", id, created, createErr)
-	}
-
-	for i := range versions {
-		insertErr := f.ExecForTest(ctx,
-			`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
-			 SELECT ?, n.id, ?, 0, 'plan', 1, 0 FROM namespaces AS n WHERE n.name = ?`,
-			versions[i].ID, string(id), ns.String())
-		if insertErr != nil {
-			t.Fatalf("insert log row of %s: %v", versions[i].ID, insertErr)
-		}
-	}
+	f.seedVersions(t, ns, &j, []job.LogRef{version})
 }
 
 // planRowBody is the JSON body of a plan row, with the field names that the job
@@ -133,6 +187,22 @@ type planRowParts struct {
 	Secret     bool   `json:"secret"`
 }
 
+// preparedWithID returns a prepared key of ref whose record has the ID id.
+func preparedWithID(t *testing.T, ref secret.ItemRef, id secret.ItemKeyID) secret.PreparedItemKey {
+	t.Helper()
+
+	p := secrettest.PreparedKey(t, ref)
+	k := p.Record()
+	k.ID = id
+
+	out, err := secret.NewPreparedItemKey(k, p.Started(), p.Deadline())
+	if err != nil {
+		t.Fatalf("prepare item key %s: %v", id, err)
+	}
+
+	return out
+}
+
 // SeedPlan implements jobtest.RedactionStoreFixture. It stores the job id with
 // one plan phase that holds plan, the plan row, and the item key record of the
 // plan.
@@ -156,11 +226,7 @@ func (f *redactionStoreFixture) SeedPlan(
 		t.Fatalf("key ref of %s: %v", plan.ID, err)
 	}
 
-	k := secret.ItemKey{
-		CreatedAt: plan.CreatedAt, ShreddedAt: time.Time{}, Ref: ref, ID: plan.ItemKey, WrapperID: "builtin-1",
-		Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
-	}
-	if _, keyErr := f.CreateItemKey(ctx, k, fence); keyErr != nil {
+	if _, keyErr := f.SeedItemKey(ctx, preparedWithID(t, ref, plan.ItemKey), fence); keyErr != nil {
 		t.Fatalf("create item key of %s: %v", plan.ID, keyErr)
 	}
 
@@ -195,9 +261,9 @@ func (f *redactionStoreFixture) SeedPlan(
 	}
 
 	insertErr := f.ExecForTest(ctx,
-		`INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms)
-		 SELECT ?, n.id, ?, ?, ? FROM namespaces AS n WHERE n.name = ?`,
-		plan.ID, string(id), string(raw), plan.CreatedAt.UnixMilli(), ns.String())
+		`INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
+		 SELECT ?, n.id, ?, ?, ?, ? FROM namespaces AS n WHERE n.name = ?`,
+		plan.ID, string(id), string(raw), plan.CreatedAt.UnixMilli(), plan.ExpiresAt.UnixMilli(), ns.String())
 	if insertErr != nil {
 		t.Fatalf("insert plan row of %s: %v", plan.ID, insertErr)
 	}
@@ -304,6 +370,66 @@ func (f *redactionStoreFixture) AuditEntries(ctx context.Context, ns namespace.N
 	slices.SortFunc(out, func(a, b audit.Entry) int { return int(a.Sequence - b.Sequence) })
 
 	return out, nil
+}
+
+// EndJob implements jobexpirytest.Fixture.
+func (f *redactionStoreFixture) EndJob(t *testing.T, id job.ID) {
+	t.Helper()
+
+	err := f.ExecForTest(t.Context(), `UPDATE jobs SET state = ? WHERE id = ?`, string(job.StateFailed), string(id))
+	if err != nil {
+		t.Fatalf("end the job %s: %v", id, err)
+	}
+}
+
+// seedVersions stores the job j, an item key record for each version, and the
+// lookup row of each version. The versions are of the step of j, or of its proxy
+// log when j has no step.
+func (f *redactionStoreFixture) seedVersions(t *testing.T, ns namespace.Name, j *job.Job, versions []job.LogRef) {
+	t.Helper()
+
+	step := job.ProxyLogStep
+	if len(j.Phases[0].Steps) > 0 {
+		step = j.Phases[0].Steps[0].Name
+	}
+
+	ctx := t.Context()
+
+	stored, err := f.GetNamespace(ctx, ns)
+	if err != nil {
+		t.Fatalf("get namespace %s: %v", ns, err)
+	}
+
+	fence := stored.Fence()
+	unit := history.Unit{Namespace: ns, Tool: "opentofu", ID: "unt-store"}
+
+	for i := range versions {
+		ref, refErr := job.LogItem(unit, versions[i].ID).KeyRef()
+		if refErr != nil {
+			t.Fatalf("key ref of %s: %v", versions[i].ID, refErr)
+		}
+
+		if _, keyErr := f.SeedItemKey(ctx, preparedWithID(t, ref, versions[i].ItemKey), fence); keyErr != nil {
+			t.Fatalf("create item key of %s: %v", versions[i].ID, keyErr)
+		}
+	}
+
+	f.makeUnitLive(t, ns)
+
+	if _, created, createErr := f.jobs.Create(ctx, *j, nil, fence, nil); createErr != nil ||
+		!created {
+		t.Fatalf("create job %s: created %v, error %v", j.ID, created, createErr)
+	}
+
+	for i := range versions {
+		insertErr := f.ExecForTest(ctx,
+			`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+			 SELECT ?, n.id, ?, 0, ?, 1, 0, ? FROM namespaces AS n WHERE n.name = ?`,
+			versions[i].ID, string(j.ID), step, versions[i].ExpiresAt.UnixMilli(), ns.String())
+		if insertErr != nil {
+			t.Fatalf("insert log row of %s: %v", versions[i].ID, insertErr)
+		}
+	}
 }
 
 // makeUnitLive makes the unit of the seeded jobs live in the inventory of the

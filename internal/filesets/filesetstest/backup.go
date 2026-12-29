@@ -109,7 +109,7 @@ func backupRestore(t *testing.T, w *world, b BackupBackend, apply func(context.C
 	fence.FailoverVersion++
 
 	// The reserve is in the backup, so its put can end after the restore.
-	if _, err = w.Commit(t.Context(), w.ref(unitOne, hashA), storedAs("tar-a"), fence); err != nil {
+	if _, err := w.Commit(t.Context(), w.ref(unitOne, hashA), storedAs("tar-a"), fence); err != nil {
 		t.Errorf("commit of a restored reserve: %v", err)
 	}
 }
@@ -147,7 +147,13 @@ func backupPurge(t *testing.T, w *world, b BackupBackend) {
 	deletion := inventory.Deletion{Entry: redactEntry(gone), PurgeAfter: now().Add(time.Hour)}
 	deletion.Entry.At = now()
 
-	if err := b.DeleteWorkspace(t.Context(), ref, w.acme.Fence(), deletion); err != nil {
+	checked, stateErr := workspace.NewCheckedState(unitOne, "", workspace.ResourcesNone)
+	if stateErr != nil {
+		t.Fatalf("checked state: %v", stateErr)
+	}
+
+	guard := workspace.DeleteGuard{State: checked, Mode: workspace.DeleteSafe}
+	if err := b.DeleteWorkspace(t.Context(), ref, guard, w.acme.Fence(), deletion); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 
@@ -160,8 +166,9 @@ func backupPurge(t *testing.T, w *world, b BackupBackend) {
 	for what, r := range map[string]filesets.Ref{
 		"new file set": w.ref(unitOne, hashB), "reserved file set": w.ref(unitOne, hashA),
 	} {
-		again := w.reserve()
+		again := w.reserve(t)
 		again.Ref = r
+		again.Key = preparedKey(t, r)
 
 		_, err := w.Reserve(t.Context(), again, w.acme.Fence())
 		wantErr(t, "reserve in a deleted workspace, "+what, err, filesets.ErrUnitNotFound)

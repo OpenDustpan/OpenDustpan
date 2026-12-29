@@ -139,7 +139,17 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 
 		stub.ID, stub.Spec.Unit = "job-abcdefghijklmnopqrst", unit
 
-		t := target{sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}
+		t := target{
+			sessionOwner: nil,
+			signIn:       nil,
+			proof:        nil,
+			ns:           ns,
+			job:          stub,
+			obj:          unit,
+			damaged:      true,
+			damagedState: job.StateRunning,
+			deletedUnit:  "",
+		}
 
 		rt.Serve(w, r, p, &t)
 
@@ -147,6 +157,39 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 	}
 
 	return false
+}
+
+// DamagedRow is what the resolver found for a damaged job: the object that authorizes a
+// request, the ID of the unit when it is deleted, and the state column.
+type DamagedRow struct {
+	Object  identity.Object
+	Deleted string
+	State   job.State
+}
+
+// WriteDamagedRefusal writes the answer of the wrapper for a damaged job
+// of row. It skips the sign-in, the checks of the
+// route and the resolver, so a test of it proves what the answer checks alone.
+func WriteDamagedRefusal(
+	ctx context.Context, h *Handler, w http.ResponseWriter, row DamagedRow,
+) {
+	var (
+		stub job.Job
+		ns   namespace.Namespace
+		p    identity.Principal
+	)
+
+	h.writeError(ctx, w, h.damagedRefusal(ctx, p, &target{
+		sessionOwner: nil,
+		signIn:       nil,
+		proof:        nil,
+		ns:           ns,
+		job:          stub,
+		obj:          row.Object,
+		damaged:      true,
+		damagedState: row.State,
+		deletedUnit:  row.Deleted,
+	}))
 }
 
 // DamagedRoutesAnswer is the answer of DamagedRoutes.

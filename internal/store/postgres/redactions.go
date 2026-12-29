@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/historyshredsvc"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -142,7 +143,7 @@ func (t *jobTx) ShredItemKey(ctx context.Context, ref secret.ItemRef, at time.Ti
 
 // AppendAuditEntry implements jobstore.RedactionTx.
 func (t *jobTx) AppendAuditEntry(ctx context.Context, e audit.Entry) (audit.Entry, error) {
-	return appendAuditEntry(ctx, t.q, e)
+	return appendAuditEntry(ctx, t.locked, e)
 }
 
 // GetRedaction implements history.RedactionLog.
@@ -278,10 +279,10 @@ func (s *Store) StartShred(
 
 	var out historyshredsvc.Try
 
-	err = s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err = s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
 		var startErr error
 
-		out, startErr = jobstore.StartShred(ctx, shredTx{q: q}, start, e, fence.Namespace)
+		out, startErr = jobstore.StartShred(ctx, shredTx{locked: locked}, start, e, fence.Namespace)
 
 		return startErr
 	})
@@ -305,8 +306,8 @@ func (s *Store) FinishShred(
 		return err
 	}
 
-	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		return jobstore.FinishShred(ctx, shredTx{q: q}, f, e, fence.Namespace)
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		return jobstore.FinishShred(ctx, shredTx{locked: locked}, f, e, fence.Namespace)
 	})
 }
 
@@ -323,8 +324,8 @@ func (s *Store) NoteShredFailure(
 		return err
 	}
 
-	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		return jobstore.NoteShredFailure(ctx, shredTx{q: q}, f, e, fence.Namespace)
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		return jobstore.NoteShredFailure(ctx, shredTx{locked: locked}, f, e, fence.Namespace)
 	})
 }
 
@@ -337,7 +338,9 @@ func (s *Store) RequeueShreds(ctx context.Context, names []string, fence namespa
 		return fmt.Errorf("%w: a requeued shred target has no name", history.ErrInvalidRedaction)
 	}
 
-	return s.inControlFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return s.inControlFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		for _, name := range names {
 			params := db.RequeueRedactionTargetParams{Ref: name, Namespace: fence.Namespace.String()}
 			if _, err := q.RequeueRedactionTarget(ctx, params); err != nil {
@@ -353,10 +356,10 @@ func (s *Store) RequeueShreds(ctx context.Context, names []string, fence namespa
 // holds the namespace row for update, because each write of a try appends an
 // audit entry. So two tries in one namespace run one after the other.
 type shredTx struct {
-	q *db.Queries
+	locked auditlock.Tx
 }
 
-var _ jobstore.ShredTx = shredTx{q: nil}
+var _ jobstore.ShredTx = shredTx{locked: auditlock.Tx{}}
 
 // ShredTarget implements jobstore.ShredTx.
 //
@@ -366,7 +369,8 @@ var _ jobstore.ShredTx = shredTx{q: nil}
 func (t shredTx) ShredTarget(
 	ctx context.Context, ns namespace.Name, id history.RedactionID, target string,
 ) (jobstore.RedactionTargetRow, string, error) {
-	keys, err := t.q.GetRedactionKeyBlobs(ctx, db.GetRedactionKeyBlobsParams{ID: string(id), Namespace: ns.String()})
+	keys, err := t.locked.Queries().
+		GetRedactionKeyBlobs(ctx, db.GetRedactionKeyBlobsParams{ID: string(id), Namespace: ns.String()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return jobstore.RedactionTargetRow{}, "", history.ErrRedactionNotFound
 	}
@@ -375,7 +379,8 @@ func (t shredTx) ShredTarget(
 		return jobstore.RedactionTargetRow{}, "", fmt.Errorf("select key blobs of a redaction: %w", err)
 	}
 
-	row, err := t.q.GetRedactionTarget(ctx, db.GetRedactionTargetParams{RedactionID: string(id), Ref: target})
+	row, err := t.locked.Queries().
+		GetRedactionTarget(ctx, db.GetRedactionTargetParams{RedactionID: string(id), Ref: target})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return jobstore.RedactionTargetRow{}, "", history.ErrTargetNotFound
 	}
@@ -391,7 +396,7 @@ func (t shredTx) ShredTarget(
 func (t shredTx) UpdateShredTarget(
 	ctx context.Context, id history.RedactionID, row jobstore.RedactionTargetRow,
 ) error {
-	n, err := t.q.UpdateRedactionTarget(ctx, db.UpdateRedactionTargetParams{
+	n, err := t.locked.Queries().UpdateRedactionTarget(ctx, db.UpdateRedactionTargetParams{
 		State: row.State, DoneAtMs: row.DoneAtMs, Attempts: row.Attempts, LastTryAtMs: row.LastTryAtMs,
 		NextTryAtMs: row.NextTryAtMs, Reason: row.Reason, Failures: row.Failures, ErasedCount: row.ErasedCount,
 		TryID: row.TryID, RedactionID: string(id), Ref: row.Ref,
@@ -409,7 +414,8 @@ func (t shredTx) UpdateShredTarget(
 
 // UpdateKeyBlobs implements jobstore.ShredTx.
 func (t shredTx) UpdateKeyBlobs(ctx context.Context, id history.RedactionID, keys string) error {
-	n, err := t.q.UpdateRedactionKeyBlobs(ctx, db.UpdateRedactionKeyBlobsParams{KeyBlobs: keys, ID: string(id)})
+	n, err := t.locked.Queries().
+		UpdateRedactionKeyBlobs(ctx, db.UpdateRedactionKeyBlobsParams{KeyBlobs: keys, ID: string(id)})
 	if err != nil {
 		return fmt.Errorf("update key blobs of a redaction: %w", err)
 	}
@@ -423,7 +429,7 @@ func (t shredTx) UpdateKeyBlobs(ctx context.Context, id history.RedactionID, key
 
 // AppendAuditEntry implements jobstore.ShredTx.
 func (t shredTx) AppendAuditEntry(ctx context.Context, e audit.Entry) (audit.Entry, error) {
-	return appendAuditEntry(ctx, t.q, e)
+	return appendAuditEntry(ctx, t.locked, e)
 }
 
 // redactionOfItem returns the record of item, or history.ErrRedactionNotFound.
