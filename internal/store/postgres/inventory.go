@@ -684,11 +684,12 @@ func (s *Store) GetDeletedUnitFacts(
 
 	q := s.queries.WithTx(tx)
 
-	if _, err = deletedUnit(ctx, q, ns, tool, unitID); err != nil {
+	entry, err := deletedUnit(ctx, q, ns, tool, unitID)
+	if err != nil {
 		return inventory.DeletedFacts{}, err
 	}
 
-	facts := inventory.DeletedFacts{Collection: "", Labels: map[string]string{}}
+	facts := inventory.DeletedFacts{Name: entry.Name, Collection: "", Labels: map[string]string{}}
 
 	name, err := q.GetUnitCollection(ctx, unitID)
 	switch {

@@ -137,13 +137,19 @@ func TestReconcileKeepsTheRefusalWhenTheWaitFails(t *testing.T) {
 	}
 }
 
+const (
+	refusedStart     = job.ReconcileName + ": dispatch refused: "
+	activeFreezeText = refusedStart + "a change freeze is active"
+	firstFreeze      = activeFreezeText + ": frz-1"
+)
+
 // guardCase is one pass over a queued job, with the parts of the reconciler that
 // the case changes.
 type guardCase struct {
 	name string
 	edit func(*job.ReconcilerConfig, *queuedStore)
 	// holds is the number of waits that the pass writes, and entries the reasons of
-	// its denied entries, each as a part of the text.
+	// its denied entries, in order.
 	holds   int
 	entries []string
 }
@@ -184,9 +190,13 @@ func guardPass(t *testing.T, tc guardCase, failed int) {
 			len(tc.entries))
 	}
 
-	for i, part := range tc.entries {
-		if e := s.denied[i]; e.Outcome != audit.OutcomeDenied || !strings.Contains(e.Reason, part) {
-			t.Errorf("entry = %s, %q; want a denied entry with %q", e.Outcome, e.Reason, part)
+	if s.applied.Load() != 0 {
+		t.Fatal("unexpected dispatch")
+	}
+
+	for i, reason := range tc.entries {
+		if e := s.denied[i]; e.Outcome != audit.OutcomeDenied || e.Reason != reason {
+			t.Errorf("entry = %s, %q; want a denied entry with %q", e.Outcome, e.Reason, reason)
 		}
 	}
 }
@@ -210,18 +220,20 @@ func frozenBy(s *queuedStore) freezingStore {
 func TestReconcileShowsNoWaitWithoutTheGrant(t *testing.T) {
 	t.Parallel()
 
-	const text = "the job does not show the wait: denied: "
+	const text = "; the job does not show the wait: denied: "
+	const denied = text + "housekeeping:job-reconcile may not job:reconcile"
+	const undecided = text + "the authorizer could not decide for housekeeping:job-reconcile and job:reconcile"
 
 	for _, tc := range []guardCase{
 		{"a freeze", func(c *job.ReconcilerConfig, s *queuedStore) {
 			c.Store, c.Authorizer = frozenBy(s), denyingAuthorizer{}
-		}, 0, []string{text}},
+		}, 0, []string{firstFreeze + denied}},
 		{"an authorizer that fails", func(c *job.ReconcilerConfig, s *queuedStore) {
 			c.Store, c.Authorizer = frozenBy(s), failingAuthorizer{}
-		}, 0, []string{"the authorizer could not decide"}},
+		}, 0, []string{firstFreeze + undecided}},
 		{"approval defaults that no one can read", func(c *job.ReconcilerConfig, _ *queuedStore) {
 			c.Recheck, c.Authorizer = nil, denyingAuthorizer{}
-		}, 0, []string{text}},
+		}, 0, []string{job.ReconcileName + ": cannot verify the approval defaults" + denied}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -243,14 +255,13 @@ func TestReconcileRecordsAFreezeOfTheStore(t *testing.T) {
 
 	guardPass(t, guardCase{"", func(c *job.ReconcilerConfig, s *queuedStore) {
 		c.Store = refusingStore{freezingStore: defaultsFixture(s), refusal: frozen}
-	}, 1, []string{"frz-1"}}, 0)
+	}, 1, []string{firstFreeze}}, 0)
 }
 
-// TestReconcileRecordsAFreezeOneTime checks that a job that shows the freeze gets no
-// second entry, and that another freeze and a failed read of the freezes do.
+// TestReconcileRecordsAFreezeEachPass checks both freeze gates with a visible wait.
 //
-// Removal test: remove the check of shows in denyFrozen.
-func TestReconcileRecordsAFreezeOneTime(t *testing.T) {
+// Removal test: skip denyFrozen when the job already shows the freeze.
+func TestReconcileRecordsAFreezeEachPass(t *testing.T) {
 	t.Parallel()
 
 	shows := func(s *queuedStore, freeze string) { s.queued.Wait, s.queued.WaitsFor = job.WaitFrozen, freeze }
@@ -259,37 +270,37 @@ func TestReconcileRecordsAFreezeOneTime(t *testing.T) {
 		{"the same freeze", func(c *job.ReconcilerConfig, s *queuedStore) {
 			shows(s, "frz-1")
 			c.Store = frozenBy(s)
-		}, 0, nil},
+		}, 0, []string{firstFreeze}},
 		{"the same freeze from the store", func(c *job.ReconcilerConfig, s *queuedStore) {
 			shows(s, "frz-1")
 
 			frozen := new(job.FrozenError)
 			frozen.Freeze = "frz-1"
 			c.Store = refusingStore{freezingStore: defaultsFixture(s), refusal: frozen}
-		}, 0, nil},
+		}, 0, []string{firstFreeze}},
 		{"another freeze", func(c *job.ReconcilerConfig, s *queuedStore) {
 			shows(s, "frz-0")
 			c.Store = frozenBy(s)
-		}, 1, []string{"frz-1"}},
+		}, 1, []string{firstFreeze}},
 		{"another freeze with no ID", func(c *job.ReconcilerConfig, s *queuedStore) {
 			shows(s, "frz-1")
 
 			c.Store = refusingStore{freezingStore: defaultsFixture(s), refusal: new(job.FrozenError)}
-		}, 0, []string{""}},
+		}, 0, []string{activeFreezeText}},
 		{"another freeze with an ID that is not valid", func(c *job.ReconcilerConfig, s *queuedStore) {
 			shows(s, "frz-1")
 
 			frozen := new(job.FrozenError)
 			frozen.Freeze = "a b"
 			c.Store = refusingStore{freezingStore: defaultsFixture(s), refusal: frozen}
-		}, 0, []string{""}},
+		}, 0, []string{activeFreezeText + ": a b"}},
 		{"a failed read", func(c *job.ReconcilerConfig, s *queuedStore) {
 			shows(s, "frz-1")
 
 			store := defaultsFixture(s)
 			store.err = errFreezeRead
 			c.Store = store
-		}, 0, []string{"could not be read"}},
+		}, 0, []string{refusedStart + "the change freezes could not be read, so the start is refused"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -306,5 +317,16 @@ func TestReconcileGoesOnWhenTheDenialFails(t *testing.T) {
 	guardPass(t, guardCase{"", func(c *job.ReconcilerConfig, s *queuedStore) {
 		s.denyErr = errHoldWrite
 		c.Store, c.Authorizer = frozenBy(s), denyingAuthorizer{}
+	}, 0, nil}, 1)
+}
+
+// TestReconcileFailsARepeatedDenial checks the audit write when the wait did not change.
+func TestReconcileFailsARepeatedDenial(t *testing.T) {
+	t.Parallel()
+
+	guardPass(t, guardCase{"", func(c *job.ReconcilerConfig, s *queuedStore) {
+		s.queued.Wait, s.queued.WaitsFor = job.WaitFrozen, "frz-1"
+		s.denyErr = errHoldWrite
+		c.Store = frozenBy(s)
 	}, 0, nil}, 1)
 }

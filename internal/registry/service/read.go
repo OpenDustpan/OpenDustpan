@@ -81,7 +81,7 @@ func (s *Service) checkNamespaceID(ctx context.Context, ns namespace.Name, id na
 	// Defense in depth: the resolver of the route finds the name of the ID. This
 	// check stays so that a namespace that took the name after that read is never
 	// served. It does not rely on the resolver.
-	if rec.ID != id {
+	if rec.Name != ns || rec.ID != id {
 		return ErrNamespaceMoved
 	}
 
@@ -100,6 +100,10 @@ func (s *Service) checkNamespaceID(ctx context.Context, ns namespace.Name, id na
 func (s *Service) ServableReleases(
 	ctx context.Context, ns namespace.Name, name string, id namespace.ID,
 ) ([]registry.Release, error) {
+	if err := s.checkNamespaceID(ctx, ns, id); err != nil {
+		return nil, err
+	}
+
 	// Both indexes read the committed file flags on each request.
 	all, err := s.providerReleases(ctx, ns, name, s.store.ListUnflagged)
 	if err != nil {
@@ -356,6 +360,10 @@ func (s *Service) ProviderFileFlags(ctx context.Context, ns namespace.Name, name
 func (s *Service) ServableRelease(
 	ctx context.Context, ns namespace.Name, name, version string, id namespace.ID,
 ) (registry.Release, error) {
+	if err := s.checkNamespaceID(ctx, ns, id); err != nil {
+		return registry.Release{}, err
+	}
+
 	rel, err := s.Release(ctx, ns, name, version)
 	if err != nil {
 		return registry.Release{}, err

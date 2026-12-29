@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/metrics"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
@@ -29,7 +30,7 @@ func newLabelTestServer(t *testing.T) *Server {
 func newLabelTestServerWith(t *testing.T, extra ...Option) *Server {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -61,7 +62,8 @@ func newLabelTestServerWith(t *testing.T, extra ...Option) *Server {
 		WithSecretWrapper(wrapper), WithWorkspaceStore(st), WithStateStore(st),
 		WithBlobStore(blobs), WithInventoryReader(st), WithAuthenticator(authn),
 		WithProfileStore(st.Profiles()), WithIssuerStore(st.Issuer()),
-		WithProfileSessions(st.ProfileSessions()), WithIssuerStore(st.Issuer()),
+		WithProfileSessions(st.ProfileSessions()),
+		WithProfileAttachments(st.ProfileAttachments()), WithIssuerStore(st.Issuer()),
 		WithRegistry(st.Registry(), st.RegistryKeys()), WithSinkStore(st.NotificationSinks()),
 		WithRunners(st.Runners()), WithGitHostStore(st.GitHost()),
 		WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
@@ -502,7 +504,7 @@ func TestRoutesRefuseLabelConflict(t *testing.T) {
 	// The root mux labels "/api/inventory/" as inventory.
 	conflicting.pulumi = listerStub{patterns: []string{"GET /api/inventory/"}}
 
-	_, err := routes(conflicting, cfg, srv.observed)
+	_, err := routes(&conflicting, cfg, srv.observed)
 	if !errors.Is(err, errLabelConflict) {
 		t.Fatalf("routes error = %v, want errLabelConflict", err)
 	}

@@ -62,6 +62,11 @@ func (h *Handler) checkFresh(r *http.Request) (string, error) {
 	// This check does not rely on the service or the store to ask for a fresh
 	// step. A nil policy requires the step.
 	err := h.freshGuard.Require(ctx, "")
+
+	if step, ok := errors.AsType[*sessionauth.FactorStepError](err); ok {
+		return step.Path, err
+	}
+
 	if !errors.Is(err, errReauthenticate) {
 		return "", err
 	}
@@ -92,12 +97,14 @@ func (h *Handler) freshCheck(ctx context.Context, _ string) error {
 		window = policy.FreshAuth
 	}
 
-	// A sign-in after now has a negative age and is refused like an old one.
-	if sessionauth.Fresh(h.sessions.Now(), in.At, window) {
-		return nil
+	// The check applies the rule of built-in MFA, and the age of the sign-in
+	// while built-in MFA is off.
+	err := h.sessions.CheckSignIn(ctx, in, window)
+	if errors.Is(err, sessionauth.ErrSignInStale) {
+		return errReauthenticate
 	}
 
-	return errReauthenticate
+	return err
 }
 
 // freshReveal wraps a route that needs a fresh authentication: an access token
@@ -119,12 +126,23 @@ func (h *Handler) freshReveal(serve RouteHandler) RouteHandler {
 
 		w.Header().Set("Cache-Control", noStoreValue)
 
-		h.appendRevealEntry(ctx, revealAuditEntry{
+		refused := revealAuditEntry{
 			request: r, principal: p, object: obj, version: r.PathValue("state_version_id"), path: "",
 			outcome: audit.OutcomeFailure,
-		})
+		}
+		if auditErr := h.appendRevealEntry(ctx, refused); auditErr != nil {
+			h.logger.WarnContext(ctx, "refused reveal has no audit entry")
+		}
+
+		_, factorStep := errors.AsType[*sessionauth.FactorStepError](err)
 
 		switch {
+		case factorStep:
+			// meta.reauthenticate holds the path that starts a new sign-in.
+			h.writeCoded(ctx, w, errorClass{
+				status: http.StatusForbidden, title: titleForbidden, detail: err.Error(),
+				code: errcode.MFAFreshStepRequired, args: nil,
+			}, path)
 		case errors.Is(err, errFreshStepRequired):
 			h.writeCoded(ctx, w, errorClass{
 				status: http.StatusForbidden, title: titleForbidden, detail: err.Error(),

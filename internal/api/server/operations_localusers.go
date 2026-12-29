@@ -11,6 +11,7 @@ import (
 func localUserOperationLabels() map[string]apidesc.Label {
 	return map[string]apidesc.Label{
 		apidesc.Pattern(http.MethodPost, localSignInPath): apidesc.Name("signInWithPassword", tagLocalUsers).
+			WithStatus(http.StatusAccepted, http.StatusNoContent).
 			WithBodies(apidesc.Typed[passwordSignInRequest]("PasswordSignInRequest"), apidesc.NoBody),
 		apidesc.Pattern(http.MethodPost, localUserRedeemPath): apidesc.Name("redeemLocalUserCode", tagLocalUsers).
 			WithBodies(apidesc.Typed[redeemRequest]("RedeemLocalUserCodeRequest"), apidesc.NoBody),

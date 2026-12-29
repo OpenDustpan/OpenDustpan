@@ -405,7 +405,8 @@ func runPluginDocs(t *testing.T, env *e2e.Env, blocks []string) {
 	ran := map[string]int{}
 
 	for _, block := range blocks {
-		for _, words := range shellCommands(t, block, docsVars{token: docsTokenPlaceholder, dir: run.dir}) {
+		text := inlineAuthorization(t, block)
+		for _, words := range shellCommands(t, text, docsVars{token: docsTokenPlaceholder, dir: run.dir}) {
 			req := parseCurl(t, words)
 			req.withToken(env.TokenA())
 			path := strings.TrimPrefix(req.url, base)

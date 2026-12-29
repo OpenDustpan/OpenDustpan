@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -39,6 +40,7 @@ type settingsItem struct {
 	Locked        bool   `json:"locked"`
 	DatabaseLayer bool   `json:"databaseLayer"`
 	Apply         string `json:"apply"`
+	IgnoredReason string `json:"ignoredReason"`
 
 	MayReduceSecurity bool `json:"mayReduceSecurity"`
 }
@@ -234,6 +236,26 @@ func TestWithSettingsAcceptsNoDeclaration(t *testing.T) {
 
 	if _, err := dustpan.NewServer(opts...); err != nil {
 		t.Fatalf("NewServer: %v", err)
+	}
+}
+
+// TestItemKeyOrphanGraceSetting proves that the settings resource shows the grace
+// period that the orphan cleanup of item keys uses, and refuses a change of it.
+func TestItemKeyOrphanGraceSetting(t *testing.T) {
+	t.Parallel()
+
+	ts := startSettingsServer(t, dustpan.DefaultDrainPeriod)
+	doc, etag := readSettings(t, ts.URL)
+
+	item := itemOf(t, doc, "itemKeys.orphanGrace")
+	if item.Value != "24h0m0s" || item.Value != secret.ItemKeyBlobGracePeriod.String() || item.Source != "default" ||
+		!item.Locked || item.DatabaseLayer {
+		t.Errorf("itemKeys.orphanGrace = %+v, want the locked value 24h0m0s", item)
+	}
+
+	status, body := patchSettings(t, ts.URL, etag, `{"itemKeys.orphanGrace":"1h0m0s"}`)
+	if status != http.StatusConflict || !strings.Contains(body, `"errorCode":"settings.static-only"`) {
+		t.Errorf("PATCH itemKeys.orphanGrace = %d %s, want 409 settings.static-only", status, body)
 	}
 }
 

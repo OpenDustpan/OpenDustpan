@@ -101,7 +101,7 @@ func (c *countedConn) Close() error {
 }
 
 // TestSessionListenerLimitsConnections checks that the job proxy never holds
-// more open connections than the limit, also when none sends a request, and
+// more open connections than the limit and one that waits, also when none sends a request, and
 // that a close, also a second one, frees one place.
 //
 // Guard under test: the slots of sessionListener. Without them, the peak is
@@ -135,8 +135,9 @@ func TestSessionListenerLimitsConnections(t *testing.T) {
 		closeQuiet(c)
 	}
 
-	if got := inner.peak.Load(); got > limit {
-		t.Errorf("open connections = %d, want at most %d", got, limit)
+	// One more connection can wait for its place.
+	if got := inner.peak.Load(); got > limit+1 {
+		t.Errorf("open connections = %d, want at most %d and one that waits", got, limit)
 	}
 
 	closeQuiet(l)
@@ -149,10 +150,9 @@ func TestSessionListenerCloseEndsTheWait(t *testing.T) {
 
 	l := runnerproxysvc.NewSessionListenerForTest(newPipeListener(2, nil), 1)
 
-	c, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The connection has a request, so the job proxy does not close it.
+	c := nextConn(t, l)
+	c.RequestBegan()
 
 	defer closeQuiet(c)
 
@@ -165,8 +165,28 @@ func TestSessionListenerCloseEndsTheWait(t *testing.T) {
 
 	closeQuiet(l)
 
-	if err = <-ended; !errors.Is(err, net.ErrClosed) {
+	if err := <-ended; !errors.Is(err, net.ErrClosed) {
 		t.Errorf("Accept after the close = %v, want net.ErrClosed", err)
+	}
+}
+
+// TestSessionListenerTakesNoneAfterTheClose checks that a closed listener gives no
+// connection, also when one still comes and a slot is free.
+//
+// Guard under test: the first check of closing in slot.
+func TestSessionListenerTakesNoneAfterTheClose(t *testing.T) {
+	t.Parallel()
+
+	inner := newPipeListener(1, nil)
+	l := runnerproxysvc.NewSessionListenerForTest(inner, 1)
+	closeQuiet(l)
+
+	if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Accept after the close = %v, want net.ErrClosed", err)
+	}
+
+	if got := inner.open.Load(); got != 0 {
+		t.Errorf("%d connections are open after the close, want 0", got)
 	}
 }
 
@@ -181,7 +201,8 @@ func TestServeGoesOnAfterATemporaryAcceptError(t *testing.T) {
 
 	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
 		TLS:        tlspolicy.Policy{},
-		Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Log: newLogBuf(), Resolver: nil,
+		Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Records: newSender(), Log: newLogBuf(),
+		Resolver: nil,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -233,8 +254,8 @@ func TestSessionListenerFailedAcceptKeepsNoSlot(t *testing.T) {
 // TestServeLimitsConnections checks the limit that Serve uses: more than the
 // 256 tunnels and TLS ends of the core.
 //
-// Guard under test: maxSessionConns in Serve. With a higher limit, connection
-// 513 opens while 512 are open.
+// Guard under test: maxSessionConns in Serve. With a higher limit, 513
+// connections stay open.
 func TestServeLimitsConnections(t *testing.T) {
 	t.Parallel()
 
@@ -244,36 +265,37 @@ func TestServeLimitsConnections(t *testing.T) {
 		t.Fatalf("limit = %d, want %d", got, limit)
 	}
 
-	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
-		TLS:        tlspolicy.Policy{},
-		Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Log: newLogBuf(), Resolver: nil,
+	synctest.Test(t, func(t *testing.T) {
+		srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
+			TLS:        tlspolicy.Policy{},
+			Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Records: newSender(), Log: newLogBuf(),
+			Resolver: nil,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		inner := newPipeListener(limit+1, nil)
+		inner.clients = make(chan net.Conn, limit+1)
+		served := make(chan error, 1)
+
+		go func() { served <- srv.Serve(inner, testCredential) }()
+
+		for range limit + 1 {
+			<-inner.clients
+		}
+
+		synctest.Wait()
+
+		// The last one takes the place of another one.
+		if got := inner.open.Load(); got != limit {
+			t.Errorf("open connections = %d, want %d", got, limit)
+		}
+
+		if err = errors.Join(srv.Close(), <-served); err != nil {
+			t.Errorf("the end of the job proxy = %v", err)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	inner := newPipeListener(limit+1, nil)
-	inner.clients = make(chan net.Conn, limit+1)
-	served := make(chan error, 1)
-
-	go func() { served <- srv.Serve(inner, testCredential) }()
-
-	first := <-inner.clients
-	for range limit - 1 {
-		<-inner.clients
-	}
-
-	// The end of one connection lets the last one in.
-	closeQuiet(first)
-	<-inner.clients
-
-	if got := inner.peak.Load(); got != limit {
-		t.Errorf("open connections = %d, want %d", got, limit)
-	}
-
-	if err = errors.Join(srv.Close(), <-served); err != nil {
-		t.Errorf("the end of the job proxy = %v", err)
-	}
 }
 
 // fakeWait waits for d on the fake clock of a synctest bubble.
@@ -395,7 +417,8 @@ func TestServeEndsSilentConnections(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
 			TLS:        tlspolicy.Policy{},
-			Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Log: newLogBuf(), Resolver: nil,
+			Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Records: newSender(), Log: newLogBuf(),
+			Resolver: nil,
 		})
 		if err != nil {
 			t.Fatal(err)

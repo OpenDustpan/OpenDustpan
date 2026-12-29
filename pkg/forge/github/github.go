@@ -181,7 +181,10 @@ func (o *Opener) Open( //nolint:ireturn // The port returns the Forge interface.
 		key:            nil,
 		mu:             sync.Mutex{},
 		readTokens:     map[string]readToken{},
+		turns:          map[string]*turn{},
+		stale:          false,
 		owner:          "",
+		ownerAt:        time.Time{},
 		contents:       contentsUnknown,
 		writes:         contentsUnknown,
 		pulls:          contentsUnknown,
@@ -230,7 +233,9 @@ func (o *Opener) baseURL(raw string) (string, error) {
 	return strings.TrimRight(raw, "/"), nil
 }
 
-// gitHub is a forge.Forge for one GitHub connection and one credential.
+// gitHub is a forge.Forge for one GitHub connection and one credential. It is
+// safe for concurrent use, and the service of the connections gives one gitHub
+// to several callers until it is stale (see Stale).
 type gitHub struct {
 	o              *Opener
 	key            *rsa.PrivateKey
@@ -244,17 +249,24 @@ type gitHub struct {
 	// mu guards the fields below. readTokens holds the installation tokens
 	// of an app connection for reads: a token reads one repository, and the
 	// adapter keeps it in memory only. owner is the login of the account of
-	// the installation. contents says whether the installation has the
-	// permission to read the contents, and writes whether it has the
-	// permission to write them. Check and the first read set them.
+	// the installation, which the adapter read at ownerAt. contents says
+	// whether the installation has the permission to read the contents, and
+	// writes whether it has the permission to write them. Only Check sets the
+	// permissions: a read by one caller never changes the Capabilities of
+	// another caller of the same gitHub.
 	mu         sync.Mutex
 	readTokens map[string]readToken
-	owner      string
-	contents   contentsAccess
-	writes     contentsAccess
-	pulls      contentsAccess
-	statuses   contentsAccess
-	issues     contentsAccess
+	// turns holds the signed calls that run now, by what they get. See shared.
+	turns map[string]*turn
+	// stale is true when no more callers may get this gitHub. See Stale.
+	stale    bool
+	owner    string
+	ownerAt  time.Time
+	contents contentsAccess
+	writes   contentsAccess
+	pulls    contentsAccess
+	statuses contentsAccess
+	issues   contentsAccess
 	// identity is the login that the connection commits as. FindCommit reads
 	// it once, see commitIdentity.
 	identity string

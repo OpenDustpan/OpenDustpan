@@ -1,25 +1,19 @@
 ## Context
 
-A plain OpenTofu run has no associated claim record. The server serializes it against runner jobs with the existing whole-unit lock, queues runner jobs behind it in FIFO order, shows the holder, and starts the queued job after release, expiry, or force-unlock.
+The target is docs/roadmap.md M8 item 6 and #4120. See proposal.md for the baseline and ADR check.
 
-## Decisions
+## ADR check
 
-1. **Plain run maps to strict lock.** Treat a TFE-compatible lock request with no associated claim record from the claim model as the strict case whole-unit lock with reason local-without-wrapper stored on the workspace lock record.
-2. **Reuse lock machinery, add reason only.** Reuse the existing workspace lock lifetime, holder check, force-unlock fence, last-release record, and a FIFO whole-unit lock queue. No change builds that queue: strict-case-takes-turns refuses a claim and ends its job as blocked (see "Open questions" of the proposal). Add no new TTL, and no new renewal rule; add only the reason field plus a REST read of the live holder and the wait record.
+See [the proposal](proposal.md#adr-check) for the decisions and amendments. Keep the existing state lock (26), fencing and forced permission (44, 239), whole-unit exclusion (302, 368) and actor identity (369). This slice adds no claim authority or job transition.
 
-## Structure
+## Agent decisions and tradeoffs
 
-Unexported field strictCause on the workspace lock record set only by constructor acquireStrictLock which requires proof of no associated claim record and a holder identity.
+- Follow the [TFE lock action](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/workspaces#lock-a-workspace). The TFE lock body supplies optional text. It cannot prove the identity of a program or confer a claim. At the stored access-token boundary use local-without-wrapper instead of caller text. This includes scripts with the same credential. Keep session, job and HTTP backend behavior separate. Use the existing subject and token binding. Never authorize, select a queue or infer claim ownership from the reason.
+- Keep the 409 words that go-tfe parses for client retry. Add errors[0].meta.lockID for a visible token-bound local holder with a server-shaped ID. Prefer the snapshot that refused the write. A subsequent read can race unlock or reacquisition. The ID is diagnostic only. A shared credential cannot distinguish two laptops on a later TFE unlock or declare. Follow [OpenTofu state locking guidance](https://opentofu.org/docs/language/state/locking/) and use distinct credentials. Avoid force-unlock while work can still write.
+- Keep membership, state gates, service checks and compare-and-swap on acquisition and retry. A repeated lock on a held workspace writes no new decision (internal/api/tfe/repeat_test.go). Preserve manual lock errors and job caller redaction. GET /api/v2/workspaces/{id} requires unit:read. POST /api/v2/workspaces/{id}/state-versions requires unit:write. Keep the existing override rules.
 
-## Risks
+## Remaining design and dependencies
 
-- A plain run that never unlocks blocks runner jobs in the queue until expiry or operator force-unlock.
-- History that omits the holder hides why a runner job waited.
+Own the live runner wait before claim acquisition. Persist position by namespace and unit with a stable tie break. Serialize enqueue, holder changes and admission against active claims in both stores. Reconcile missed wakeups after restart. On release, expiry and force-unlock automatically reconsider the head. Before continuation check current actor, authority, namespace, owner, claim and fence in the same admission boundary. Fail closed on read errors. Cover manual, scheduled, background and retry entry points. Never restart a terminal job. The separate strict-case-takes-turns change owns an automatic successor after a blocked claim.
 
-## Layers (defense in depth)
-
-| Layer | Guard | Hostile test |
-| --- | --- | --- |
-| HTTP handler | Handler looks up the associated claim record from the claim model and routes a lock with no associated claim to the strict whole-unit lock path with reason local-without-wrapper. | Send a lock with an associated claim and a lock with none; only the second takes the strict path. |
-| service | Service checks the active claim state and the active lock row in one fenced transaction before it grants a plain lock or queues a runner job behind a plain holder. | Race a plain lock against an active claim; the loser gets the conflict error and no row changes. |
-| port adapter | Store holds the holder identity and reason on the lock row and enforces holder match on unlock and upload. | Upload state with a different lock ID after expiry or fence; the store refuses it. |
+Do not infer expiry from a notification. Define a lease and renewal policy with fencing before enabling it. Persist holder interval, reason, end cause and wait evidence with the transition. None of these future transitions are enabled by the route slice.

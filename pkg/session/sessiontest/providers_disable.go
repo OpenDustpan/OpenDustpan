@@ -34,14 +34,14 @@ func testProviderDisableEndsSessions(t *testing.T, s Store) {
 	}
 
 	corp.Version, corp.UpdatedAt, corp.DisplayName = 2, at(6), "Corp SSO"
-	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(6)), nil); err != nil {
+	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(6)), nil, allowReach); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 
 	checkSessionActive(t, s, "ses-alice1", "ses-alice2", "ses-bob")
 
 	corp.Version, corp.UpdatedAt, corp.Enabled = 3, at(7), false
-	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7)), nil); err != nil {
+	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7)), nil, allowReach); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 
@@ -137,21 +137,21 @@ func testProviderSessionNeedsEnabled(t *testing.T, s Store) {
 	first := newSession("ses-first", "prn-alice", at(6))
 	first.Provider = "corp"
 
-	if err := s.CreateProviderSession(ctx, first, digest(1), entry(first.ID, at(6))); err != nil {
+	if _, err := s.CreateProviderSession(ctx, first, digest(1), entry(first.ID, at(6))); err != nil {
 		t.Fatalf("session of an enabled provider: %v", err)
 	}
 
 	checkSessionActive(t, s, "ses-first")
 
 	corp.Version, corp.UpdatedAt, corp.Enabled = 2, at(7), false
-	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7)), nil); err != nil {
+	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7)), nil, allowReach); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 
 	late := newSession("ses-late", "prn-alice", at(8))
 	late.Provider = "corp"
 
-	err := s.CreateProviderSession(ctx, late, digest(2), entry(late.ID, at(8)))
+	_, err := s.CreateProviderSession(ctx, late, digest(2), entry(late.ID, at(8)))
 	if !errors.Is(err, session.ErrProviderDisabled) {
 		t.Fatalf("session of a disabled provider = %v, want ErrProviderDisabled", err)
 	}
@@ -159,7 +159,7 @@ func testProviderSessionNeedsEnabled(t *testing.T, s Store) {
 	gone := newSession("ses-gone", "prn-alice", at(8))
 	gone.Provider = "gone"
 
-	err = s.CreateProviderSession(ctx, gone, digest(3), entry(gone.ID, at(8)))
+	_, err = s.CreateProviderSession(ctx, gone, digest(3), entry(gone.ID, at(8)))
 	if !errors.Is(err, session.ErrProviderNotFound) {
 		t.Fatalf("session of an unknown provider = %v, want ErrProviderNotFound", err)
 	}

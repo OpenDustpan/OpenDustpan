@@ -6,15 +6,25 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // queuedApply makes a job of the live workspace "network" that waits in the
 // queue at its apply phase.
 func queuedApply(t *testing.T, env *artifactEnv) job.Job {
+	t.Helper()
+
+	return queuedApplyWith(t, env, func(*job.Job) {})
+}
+
+// queuedApplyWith is queuedApply with a job that change edits before the store
+// gets it.
+func queuedApplyWith(t *testing.T, env *artifactEnv, change func(*job.Job)) job.Job {
 	t.Helper()
 
 	env.cfg.authorizer = allowAllAuthorizer{}
@@ -37,6 +47,8 @@ func queuedApply(t *testing.T, env *artifactEnv) job.Job {
 	j := artifactRouteJobValue(t, env.ns.Name, logRef)
 	j.Spec.Operation, j.Spec.Unit, j.Current = job.OperationApply, live, 1
 	j.Phases = append(j.Phases, phase)
+	j.StartedWith = identity.CredentialAccessToken
+	change(&j)
 
 	created, _, err := env.cfg.jobStore.Create(t.Context(), j, nil, env.ns.Fence(), nil)
 	if err != nil {
@@ -67,8 +79,13 @@ func TestReconcileEndsAnApplyOfADeletedUnit(t *testing.T) {
 
 	entry := nsChange(env.ns.CreatedAt, env.ns.Name, "delete")
 
-	err = env.store.DeleteWorkspace(t.Context(), workspace.Ref{Namespace: env.ns.Name, Name: name}, env.ns.Fence(),
-		inventory.Deletion{Entry: entry, PurgeAfter: env.ns.CreatedAt.Add(time.Hour)})
+	err = workspacetest.ForceDelete(
+		t.Context(),
+		env.store,
+		workspace.Ref{Namespace: env.ns.Name, Name: name},
+		env.ns.Fence(),
+		inventory.Deletion{Entry: entry, PurgeAfter: env.ns.CreatedAt.Add(time.Hour)},
+	)
 	if err != nil {
 		t.Fatalf("delete the workspace: %v", err)
 	}
@@ -101,7 +118,7 @@ func (f errorInventory) GetUnit(context.Context, string) (inventory.Entry, error
 }
 
 // TestQueuedMembershipEndsNoLiveUnit proves that only a missing unit counts as
-// gone. A failed read and a renamed unit must not end a job: the unit lives.
+// gone. A failed read must not end a job, and a renamed unit is a live unit.
 //
 // Removal test: return ErrUnitGone for each refusal of Collection.
 func TestQueuedMembershipEndsNoLiveUnit(t *testing.T) {
@@ -129,6 +146,10 @@ func TestQueuedMembershipEndsNoLiveUnit(t *testing.T) {
 			_, err := queuedMembership{reader: tt.reader}.Collection(t.Context(), tt.unit)
 			if err == nil || errors.Is(err, job.ErrUnitGone) != tt.gone {
 				t.Fatalf("Collection = %v, want ErrUnitGone = %v", err, tt.gone)
+			}
+
+			if errors.Is(err, gate.ErrNotFound) != (name == "renamed") {
+				t.Fatalf("Collection = %v, want only the renamed unit read as a unit with no collection", err)
 			}
 		})
 	}

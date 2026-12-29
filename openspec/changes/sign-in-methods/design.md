@@ -14,13 +14,13 @@ The sign-in service (internal/signinsvc) already runs one order for OIDC, plain 
    - The list is a sensitive setting with an alert (ADR 70 decision 22). Difference: no setting exists. Task 3.5 stores it as a sensitive provider setting.
    - A refused header gets an audit entry (ADR 321 decision 37). Difference: `Strip` (`internal/headerauth/headerauth.go:252`) removes the headers and writes nothing. Task 3.4 writes the entry.
    - A peer outside the list gives `session.ErrUntrustedSource`, which the service maps to a reason without a code (`internal/signinsvc/refuse.go:143-144`). Difference: the code `sign-in.untrusted-proxy` and the peer address. Task 3.3.
-3. **CAS subject.** The subject attribute becomes required. Main allows an empty attribute and then uses the CAS user (`internal/casauth/casauth.go:91-94`, `internal/casauth/assertion.go:98-104`). That is the one gap of the CAS adapter. The other gaps are wiring: settings, store, API, the stored-provider build and the ticket in the callback (`internal/api/server/signin.go:544`).
-4. **One-time IDs.** No new store. The sign-in request store and the used-ticket store of main cover the state and the CAS ticket, and both fail closed (`internal/api/server/signin.go:531-535`, `pkg/session/usedtickets.go:24-33`).
+3. **CAS subject.** The adapter requires the subject attribute. An empty attribute used to select the CAS user. Now `checkConfig` in `internal/casauth/casauth.go` refuses it. The wiring covers settings, the store, the API, the stored-provider build and the callback. In `internal/api/server/signin.go`, `parseCallback` reads the ticket only for a CAS provider.
+4. **One-time IDs.** No new store. The sealed sign-in cookie holds the state, and the used-ticket store of main covers the CAS ticket. Both fail closed (`internal/api/server/signin.go (parseCallback)`, `pkg/session/usedtickets.go (TicketStore)`). The wiring of CAS adds a schedule that prunes the used tickets.
 5. **Codes as audit reasons.** `sign-in.subject-missing` and `sign-in.untrusted-proxy` are catalog codes, and the service writes them as the reason of the audit entry, as `internal/signinsvc/service.go:684` does with a code. The browser answer of the OAuth and CAS callbacks stays the generic `errSignInFailed`.
 
 ## Structure
 
-- Provider settings: a `CASSettings` and a `HeaderSettings` next to `OAuthSettings` in `pkg/session`, checked by the provider validate. `OAuthSettings` loses the subject claim.
+- Provider settings: CAS fields and header fields on the provider types of `pkg/session`, checked by the provider validate. `OAuthSettings` loses the subject claim.
 - Binding of a subject: `pkg/session/provider.go:89` becomes `NormalizeEndpoint(p.UserinfoURL) + "#sub"`; CAS and header providers get their own fixed prefix, as LDAP has `ldap:`.
 - Store: the mode CHECK of `sign_in_providers` allows `cas` and `header`; the `subject_claim` column goes away; the new settings get columns. The baselines change in place, because no tag shipped a schema.
 - Build: `pkg/dustpan/storedproviders.go` builds a `casauth.Method` and a `headerauth.Method` from a stored provider.
@@ -36,9 +36,10 @@ The sign-in service (internal/signinsvc) already runs one order for OIDC, plain 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | Boundary check (adapter) | OAuth: subject from `sub` only. CAS: subject attribute required. Header: `jwt` mode only, peer in the list, IPv6 CIDR, X-Forwarded-For ignored. | TestPlainSubjectIsSubOnly, TestNewRefusesACASConfigWithoutASubjectAttribute, TestNewRefusesThePlainMode, TestAPeerInsideAnIPv6RangeIsTrusted, TestAForwardedForHeaderDoesNotMakeAPeerTrusted |
-| Boundary check (domain settings) | Provider validate refuses a CAS provider without a subject attribute and a header provider without a proxy list or with a plain mode. | TestValidateCASAndHeaderProviders |
+| Boundary check (domain settings) | Provider validate refuses a CAS provider without a subject attribute and a header provider without a proxy list or with a plain mode. | TestValidateCASProviders, TestValidateHeaderProviders |
 | Service use check | The service maps the missing subject and the untrusted proxy to a code and writes the peer address. | TestCompleteSubjectMissingReason, TestCompleteUntrustedProxyCodeAndPeer |
 | HTTP containment | Declared fields only (`claims.subject` refused), generic browser answer, 401 `sign-in.untrusted-proxy` for the header path, the ticket read from the query. | TestProviderRefusesASubjectClaim, TestCallbackSubjectMissingAnswersGeneric, TestHeaderSignInRefusals, TestCASCallbackRefusals |
+| Removal in front of the routes | A trusted header from an unlisted TCP peer reaches no handler, and the audit log records it. | TestStripRemovesForgedHeadersOfAnUntrustedPeer, TestForgedHeaderNeverReachesAHandler, TestTrustedHeaderThroughTheServer |
 | Fail closed | Off by default, empty list off, unknown mode refused, store error refuses. | TestAnEmptyProxyListTurnsTheProviderOff (exists), TestHeaderSignInRefusals |
 
 ## Diagrams
@@ -73,7 +74,7 @@ C->>R: GET /api/server/sign-in/{provider}
 R->>AZ: no action (ScopePublic)
 R->>H: startSignIn
 H->>Flogger: WarnContext
-H->>Fsessions: BeginRequest
+H->>Fsessions: NewRequest (sealed into the cookie)
 H-->>C: answer
 ```
 
@@ -88,7 +89,7 @@ participant Fsessions as sessions
 participant S as signinsvc
 C->>R: GET /api/server/sign-in/{provider}/callback
 R->>H: finishSignIn
-H->>Fsessions: TakeRequest (works once)
+H->>Fsessions: MatchRequest (request from the sealed cookie)
 H->>S: Complete
 H-->>C: session cookie, or 400 generic
 ```
@@ -132,7 +133,7 @@ flowchart LR
 | Proxy to server | S | A client forges the trusted header. | fail closed | Off by default; an empty list turns the provider off | TestAnEmptyProxyListTurnsTheProviderOff |
 | IdP to server | S | A provider answer names a person by a claim that can change. | boundary check | OAuth subject from `sub` only; CAS subject attribute required | TestPlainSubjectIsSubOnly |
 | IdP to server | S | A provider answer names a person by a claim that can change. | encode or contain | The API refuses `claims.subject`; display claims fill display fields only | TestProviderRefusesASubjectClaim |
-| IdP to server | S | A provider answer names a person by a claim that can change. | limit | A CAS provider without a subject attribute is not valid | TestValidateCASAndHeaderProviders |
+| IdP to server | S | A provider answer names a person by a claim that can change. | limit | A CAS provider without a subject attribute is not valid | TestValidateCASProviders |
 | IdP to server | S | A provider answer names a person by a claim that can change. | authorize at point of use | The binding uses the fixed `sub` | TestCompleteSubjectMissingReason |
 | IdP to server | S | A provider answer names a person by a claim that can change. | fail closed | No `sub` gives the generic answer and no session | TestCallbackSubjectMissingAnswersGeneric |
 | Proxy to server | R | A refused header sign-in leaves no record. | boundary check | Each refusal passes `record`, which writes the entry | TestCompleteUntrustedProxyCodeAndPeer |

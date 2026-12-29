@@ -47,6 +47,13 @@ func (h *Handler) proxyRoutes() []Route {
 			Actions: claim,
 			Serve:   h.upstreamCredential,
 		},
+		{
+			Method:  http.MethodPost,
+			Path:    protocol.PathProxyRecords,
+			Scope:   ScopeProxySessionKey,
+			Actions: claim,
+			Serve:   h.proxyRecords,
+		},
 	}
 }
 

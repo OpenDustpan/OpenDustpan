@@ -293,25 +293,28 @@ func (w *jobTokenWorld) makeJob(
 		},
 		State: job.StateQueued,
 		Wait:  job.WaitNone, WaitsFor: "",
-		Reason:         "",
-		Phases:         phases,
-		Current:        0,
-		StartedBy:      starter.Principal.Subject,
-		StartedByID:    starter.ID,
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
+		Reason:           "",
+		Phases:           phases,
+		Current:          0,
+		StartedBy:        starter.Principal.Subject,
+		StartedByID:      starter.ID,
+		StartedWith:      "",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		Restored:         nil,
 	}
 
 	stored, _, err := w.s.Jobs().Create(t.Context(), j, nil, namespace.Fence{
@@ -387,11 +390,12 @@ func (w *jobTokenWorld) takeover(t *testing.T, id job.ID) time.Time {
 }
 
 // setJobState sets the state of the job id.
-func (w *jobTokenWorld) setJobState(t *testing.T, id job.ID, state job.State) {
+func (w *jobTokenWorld) setJobState(t *testing.T, id job.ID, state job.State, at time.Time) {
 	t.Helper()
 
 	_, err := w.raw.ExecContext(
-		t.Context(), "UPDATE jobs SET state = ? WHERE id = ?", string(state), string(id),
+		t.Context(), "UPDATE jobs SET state = ?, state_changed_at_ms = ? WHERE id = ?",
+		string(state), at.UnixMilli(), string(id),
 	)
 	if err != nil {
 		t.Fatalf("set job state: %v", err)
