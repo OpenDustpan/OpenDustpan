@@ -145,27 +145,28 @@ func newSignIn(
 	}
 
 	in := &serverapi.SignIn{
-		Rebind:              nil,
-		Service:             nil,
-		Sessions:            sessions,
-		Limiter:             nil,
-		Stored:              nil,
-		CASAllowedRanges:    rangeTexts(cfg.casAllowed),
-		Admin:               nil,
-		Providers:           providers,
-		PasswordProviders:   nil,
-		Origins:             append([]string{origin}, cfg.allowedOrigins...),
-		PasswordLimiter:     nil,
-		Passkeys:            nil,
-		PasskeySignIn:       nil,
-		PasskeyBeginLimiter: nil,
-		PasskeyLimiter:      nil,
-		SecondFactor:        nil,
-		MFA:                 nil,
-		DevCode:             nil,
-		DevAdmin:            noDevAdmin,
-		OnDevRefused:        devRefusalAudit(cfg),
-		Sealer:              nil, StateSealer: nil, OnExchangeLimit: exchangeLimitHook(cfg),
+		Rebind:                   nil,
+		Service:                  nil,
+		Sessions:                 sessions,
+		Limiter:                  nil,
+		Stored:                   nil,
+		CASAllowedRanges:         rangeTexts(cfg.casAllowed),
+		Admin:                    nil,
+		Providers:                providers,
+		PasswordProviders:        nil,
+		Origins:                  append([]string{origin}, cfg.allowedOrigins...),
+		PasswordLimiter:          nil,
+		Passkeys:                 nil,
+		PasskeySignIn:            nil,
+		PasskeyBeginLimiter:      nil,
+		SecondFactorBeginLimiter: nil,
+		PasskeyLimiter:           nil,
+		SecondFactor:             nil,
+		MFA:                      nil,
+		DevCode:                  nil,
+		DevAdmin:                 noDevAdmin,
+		OnDevRefused:             devRefusalAudit(cfg),
+		Sealer:                   nil, StateSealer: nil, OnExchangeLimit: exchangeLimitHook(cfg),
 		ChallengeSealer: nil,
 		Switch:          cfg.providerBinds,
 	}
@@ -592,12 +593,12 @@ var errSignInUngated = errors.New(
 // checks of the handler. A nil limit means no failure limit, so with tokens
 // it refuses a missing gate, and the server does not start.
 func setSignInLimiters(gates signInGates, tokens *accesstoken.Service, in *serverapi.SignIn) error {
-	// Defense in depth: gatedAuthenticator makes all three gates when the
+	// Defense in depth: gatedAuthenticator makes all the gates when the
 	// store keeps tokens, and the assembly passes them here. This check stays
 	// so that a new order of the assembly or a new caller cannot start the
 	// sign-in routes with no failure limit.
 	if tokens != nil && (gates.signInGate == nil || gates.passwordGate == nil || gates.passkeyGate == nil ||
-		gates.passkeyBeginGate == nil) {
+		gates.passkeyBeginGate == nil || gates.secondFactorBeginGate == nil) {
 		return errSignInUngated
 	}
 
@@ -615,6 +616,10 @@ func setSignInLimiters(gates signInGates, tokens *accesstoken.Service, in *serve
 
 	if gates.passkeyBeginGate != nil {
 		in.PasskeyBeginLimiter = gates.passkeyBeginGate
+	}
+
+	if gates.secondFactorBeginGate != nil {
+		in.SecondFactorBeginLimiter = gates.secondFactorBeginGate
 	}
 
 	return nil

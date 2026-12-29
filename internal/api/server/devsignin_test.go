@@ -224,9 +224,9 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 			DevCode:             handlerCode,
 			DevAdmin:            devAdmin,
 			PasskeySignIn:       nil,
-			PasskeyBeginLimiter: nil,
-			PasskeyLimiter:      nil,
-			SecondFactor:        nil, MFA: nil,
+			PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
+			PasskeyLimiter: nil,
+			SecondFactor:   nil, MFA: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		InstallationKind:  parts.kind,
 		StateWriteGates:   parts.stateWrite,
@@ -280,7 +280,7 @@ func newDevDeps(t *testing.T, clock *envClock, code *devcode.Code, authz identit
 	return devDeps{
 		st: st, namespaces: namespaces, policies: policies, sessions: sessions, grants: grants,
 		principals: seedRoutePrincipals(t, st), tokens: seedRouteTokens(t, st), authz: authz,
-		limiter: &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false}, code: code,
+		limiter: &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}, code: code,
 	}
 }
 

@@ -65,16 +65,28 @@ func (c failureCount) AddNameFailure(ctx context.Context, f authgate.NameFailure
 	return none, nil
 }
 
+// gone returns a context that is done.
+func gone(t *testing.T) context.Context {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	return ctx
+}
+
 // TestRefusalOfAClientThatLeft checks that a refusal writes its entry when the
 // context of the request is done already.
 func TestRefusalOfAClientThatLeft(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	gone, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	_, err := f.svc.BeginAssertion(gone, anonymous(), mfa.CeremonySignIn, mfasvc.Binding{PersonID: "", PendingID: ""})
+	_, err := f.svc.BeginAssertion(
+		gone(t),
+		anonymous(),
+		mfa.CeremonySignIn,
+		mfasvc.Binding{PersonID: "", PendingID: ""},
+	)
 	f.wantRefusal(t, "refusal of a client that left", err, mfa.ErrInvalid, mfasvc.ActionCeremonyRefused)
 
 	if errors.Is(err, context.Canceled) {
@@ -103,6 +115,7 @@ func TestFailedAssertionOfAClientThatLeaves(t *testing.T) {
 	_, err := svc.FinishAssertion(ctx, st.a, st.kind, st.b, response)
 	f.wantRefusal(t, "client that leaves", err, mfa.ErrVerification, mfasvc.ActionCeremonyRefused)
 
+	svc.CountGlassFailures(t.Context())
 	if count.names[alice] != 1 {
 		t.Fatalf("failures of the account = %d, want 1", count.names[alice])
 	}
@@ -118,17 +131,34 @@ func TestSignInOfAClientThatLeft(t *testing.T) {
 	cred, _ := f.register(t, alice, "laptop")
 	response := f.assertion(t, signIn(), cred, same)
 
-	gone, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	svc := f.withRP(t, leavingRP{RelyingParty: counting(t, false), leave: cancel})
+	svc := f.withRP(t, leavingRP{RelyingParty: counting(t, false), leave: func() {}})
 	count := failureCount{NameLockCounter: nil, names: map[string]int{}}
 	svc.WatchBreakGlass(breakGlassPeople{}, count)
 
-	_, err := svc.FinishSignIn(gone, anonymous(), f.startOf(t, response), response)
+	_, err := svc.FinishSignIn(gone(t), anonymous(), endOf(f.startOf(t, response), response))
 	f.wantRefusal(t, "client that left", err, mfa.ErrVerification, mfasvc.ActionCeremonyRefused)
 
+	svc.CountGlassFailures(t.Context())
 	if errors.Is(err, mfa.ErrUnavailable) || count.names[alice] != 1 {
 		t.Fatalf("err = %v, failures = %d, want a failed check and 1", err, count.names[alice])
+	}
+}
+
+// TestSignInOutageIsNoFailureOfTheAccount ends a good sign-in while no store can
+// record it. The outage does not count for the break-glass account, so it raises
+// no false alert.
+func TestSignInOutageIsNoFailureOfTheAccount(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	cred, _ := f.register(t, alice, "laptop")
+	svc, _ := f.recording(t, counting(t, false), errReplayStore)
+	count := failureCount{NameLockCounter: nil, names: map[string]int{}}
+	svc.WatchBreakGlass(breakGlassPeople{}, count)
+
+	_, err := f.finishOn(t, svc, signIn(), f.assertion(t, signIn(), cred, same))
+	svc.CountGlassFailures(t.Context())
+	if !errors.Is(err, mfa.ErrUnavailable) || count.names[alice] != 0 {
+		t.Fatalf("err = %v, failures = %d, want an outage and 0", err, count.names[alice])
 	}
 }

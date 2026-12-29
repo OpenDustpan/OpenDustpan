@@ -108,7 +108,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"signInCondition":       "api",
 	},
 	"issuerBaseURL": {"checkSettings": "api", "newIssuerService": "api"},
-	"proxies":       {"routes": "all"},
+	"proxies": {
+		"routes": "all", "completeServerHandler": "api", "newInstallationAPI": "api",
+	},
 	"ipAllowlists": {
 		"checkTLSAndAllowlist": "api", "newPulumiHandler": "api",
 		"newAuthPorts": "api", "newTFEHandler": "api",

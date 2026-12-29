@@ -249,8 +249,8 @@ func (h *Handler) providerPasswordSignIn(
 	// names a fixed actor: a configured provider, or one actor for every
 	// other path value, so the caller cannot open new keys of the limiter.
 	if err := h.signIn.checker.SignInFromBody(r); err != nil {
-		actor := h.passwordProviderActor(r.PathValue("provider"))
-		h.writeError(ctx, w, h.refuseSignInOrigin(r, actor, err))
+		route := h.passwordProviderRoute(r.PathValue("provider"))
+		h.writeError(ctx, w, h.refuseSignInOrigin(r, route, err))
 
 		return
 	}
@@ -312,13 +312,13 @@ func (h *Handler) providerPasswordSignIn(
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// passwordProviderActor keeps unknown provider names out of the audit limiter keys.
-func (h *Handler) passwordProviderActor(id string) string {
+// passwordProviderRoute keeps unknown provider names out of the audit limiter keys.
+func (h *Handler) passwordProviderRoute(id string) signInRoute {
 	if p, ok := h.signIn.passwordProviders[id]; ok {
-		return "sign-in:" + p.ID
+		return providerSignInRoute(p.ID)
 	}
 
-	return otherProviderActor
+	return otherSignInRoute()
 }
 
 // answerPasswordError answers the error of a password sign-in. A refusal has

@@ -48,7 +48,16 @@ func (f *fixture) withRP(t *testing.T, rp mfa.RelyingParty) *mfasvc.Service {
 	t.Helper()
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: f.store, Used: f.store, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil,
+		Store:       f.store,
+		Used:        f.store,
+		Principals:  f.store,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       f.store,
+		Now:         f.clock.now,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
 		FreshWindow: testFreshWindow,
 	})
 	if err != nil {
@@ -139,6 +148,8 @@ func TestRegistrationRefusesEmptyIDs(t *testing.T) {
 			f.store,
 		},
 		Used:        f.store,
+		Principals:  f.store,
+		Lanes:       nil,
 		RP:          rp,
 		Audit:       f.store,
 		Now:         nil,
@@ -178,8 +189,9 @@ func TestRegistrationRefusesEmptyIDs(t *testing.T) {
 }
 
 // TestSuspendedPasskeyIsRefusedBeforeTheCheck uses a suspended passkey for a
-// sign-in. The service refuses it before the relying party checks the
-// response.
+// second factor and a sign-in. The service refuses both. The relying party checks
+// no response against the key of the passkey: the sign-in gets a check against
+// the decoy.
 func TestSuspendedPasskeyIsRefusedBeforeTheCheck(t *testing.T) {
 	t.Parallel()
 
@@ -196,16 +208,24 @@ func TestSuspendedPasskeyIsRefusedBeforeTheCheck(t *testing.T) {
 		t.Fatalf("use with counter 7: err = %v, want ErrCounterRegressed", err)
 	}
 
+	// The start of a second factor needs a passkey that is not suspended.
+	f.register(t, alice, "spare")
+
 	rp := counting(t, false)
 	svc := f.withRP(t, rp)
-	response = f.assertion(t, signIn(), cred, counter(50))
+	response = f.assertion(t, second("psi-1"), cred, counter(40))
 
-	_, err := f.finishOn(t, svc, signIn(), response)
-	f.wantRefusal(t, "sign-in with a suspended passkey", err, mfa.ErrSuspended, mfasvc.ActionCeremonyRefused)
+	_, err := f.finishOn(t, svc, second("psi-1"), response)
+	f.wantRefusal(t, "second factor with a suspended passkey", err, mfa.ErrSuspended, mfasvc.ActionCeremonyRefused)
 
 	if n := rp.assertions.Load(); n != 0 {
 		t.Fatalf("checks of the response = %d, want 0", n)
 	}
+
+	response = f.assertion(t, signIn(), cred, counter(50))
+
+	_, err = f.finishOn(t, svc, signIn(), response)
+	f.wantRefusal(t, "sign-in with a suspended passkey", err, mfa.ErrSuspended, mfasvc.ActionCeremonyRefused)
 }
 
 // TestUserVerificationIsCheckedAfterTheRelyingParty calls the check of the
