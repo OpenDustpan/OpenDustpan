@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
@@ -26,6 +27,14 @@ const secondFactorPath = "/api/dustpan/v1/sign-in/second-factor"
 // secondFactorActor is the actor of the audit entries of the route.
 const secondFactorActor = "sign-in:second-factor"
 
+// The refusals of the route that the limiter of the refusals records.
+const (
+	reasonSecondFactorBudget = "too many passkey starts of a second factor from this address"
+	secondFactorBudgetCode   = "sign-in:second-factor:budget"
+	reasonSecondFactorOutage = "the server cannot read the keys of the pending cookie"
+	secondFactorOutageCode   = "sign-in:second-factor:outage"
+)
+
 // secondFactorPasskeyPath is the path that starts the passkey ceremony of a
 // pending sign-in.
 const secondFactorPasskeyPath = secondFactorPath + "/passkey-options"
@@ -38,8 +47,11 @@ type SecondFactorService interface {
 	// PasskeyBinding validates the cookie and caller before any keyed replay.
 	PasskeyBinding(ctx context.Context, base audit.Entry, cookie string) (mfasvc.Binding, error)
 	// PasskeyOptions starts the passkey ceremony of the pending sign-in of
-	// cookie and returns the JSON of the request options.
-	PasskeyOptions(ctx context.Context, base audit.Entry, cookie string) ([]byte, error)
+	// cookie and returns the JSON of the request options. It calls spend one
+	// time, after the checks of the pending sign-in.
+	PasskeyOptions(
+		ctx context.Context, base audit.Entry, cookie string, spend func(context.Context) error,
+	) ([]byte, error)
 	// Finish checks the second factor and gives the session.
 	Finish(
 		ctx context.Context, base audit.Entry, cookie string, answer *mfasvc.FactorAnswer,
@@ -102,10 +114,11 @@ func secondFactorOperationLabels() map[string]apidesc.Label {
 }
 
 // secondFactorRoutes returns the routes of the second factor, or none when the
-// handler has no gate or no password budget: no route checks a code with no
-// limit.
+// handler has no gate or no budget: no route checks a code or starts a ceremony
+// with no limit.
 func (h *Handler) secondFactorRoutes() []Route {
-	if h.signIn == nil || h.signIn.secondFactor == nil || h.signIn.passwords == nil {
+	if h.signIn == nil || h.signIn.secondFactor == nil || h.signIn.passwords == nil ||
+		h.signIn.secondFactorBegins == nil {
 		return nil
 	}
 
@@ -153,7 +166,7 @@ func (h *Handler) admitSecondFactor(
 	// Defense in depth: the browser sends the pending cookie to this site only
 	// (SameSite=Strict). This check does not rely on the browser.
 	if err := ownSite(h.signIn.checker, r); err != nil {
-		h.writeError(ctx, w, h.refuseSignInOrigin(r, secondFactorActor, err))
+		h.writeError(ctx, w, h.refuseSignInOrigin(r, secondFactorSignInRoute(), err))
 
 		return false
 	}
@@ -223,7 +236,7 @@ func (h *Handler) finishSecondFactor(w http.ResponseWriter, r *http.Request, ent
 		Method: mfasvc.SecondFactor(req.Method), Code: req.Code, Response: req.Response,
 	})
 	if err != nil {
-		h.answerSecondFactorError(ctx, w, err)
+		h.answerSecondFactorError(w, r, err)
 
 		return
 	}
@@ -246,24 +259,14 @@ func secondFactorStep(f mfasvc.SecondFactor) sessionauth.SignInMethod {
 }
 
 // secondFactorPasskey answers 200 with the options of the passkey ceremony.
-// Each call writes a challenge row, so it spends one unit of the budget of the
-// passkey starts of the address.
+// Each start writes a challenge row, so it spends one unit of the budget of these
+// starts of the address. The budget has no part in the sign-in with a passkey.
 func (h *Handler) secondFactorPasskey(
 	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
 ) {
-	ctx := r.Context()
-
 	if !h.admitSecondFactor(w, r, (*sessionauth.Checker).SignInFromOrigin) {
 		return
 	}
-
-	if err := h.admitPasskeyStart(ctx); err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	h.signIn.passkeyBegins.Fail(ctx)
 
 	h.serveSecondFactor(w, r, secondFactorCall{
 		bind: h.signIn.secondFactor.PasskeyBinding, serve: h.startSecondFactorPasskey,
@@ -298,7 +301,7 @@ func (h *Handler) serveSecondFactor(w http.ResponseWriter, r *http.Request, call
 
 	b, err := call.bind(ctx, entry, pendingCookieOf(r))
 	if err != nil {
-		h.answerSecondFactorError(ctx, w, err)
+		h.answerSecondFactorError(w, r, err)
 		return
 	}
 
@@ -334,9 +337,9 @@ func challengeID(result any) string {
 
 func (h *Handler) startSecondFactorPasskey(w http.ResponseWriter, r *http.Request, entry audit.Entry) {
 	ctx := r.Context()
-	options, err := h.signIn.secondFactor.PasskeyOptions(ctx, entry, pendingCookieOf(r))
+	options, err := h.signIn.secondFactor.PasskeyOptions(ctx, entry, pendingCookieOf(r), h.spendSecondFactorStart)
 	if err != nil {
-		h.answerSecondFactorError(ctx, w, err)
+		h.answerSecondFactorError(w, r, err)
 
 		return
 	}
@@ -344,17 +347,51 @@ func (h *Handler) startSecondFactorPasskey(w http.ResponseWriter, r *http.Reques
 	h.writeJSON(ctx, w, http.StatusOK, json.RawMessage(options))
 }
 
+// spendSecondFactorStart uses one unit of the budget of the starts of a passkey
+// as a second factor. It refuses a start over the budget.
+//
+// Defense in depth: secondFactorRoutes mounts no route without the budget. The
+// nil check stays so that a change to the route table never serves a start with
+// no limit.
+func (h *Handler) spendSecondFactorStart(ctx context.Context) error {
+	if h.signIn == nil || h.signIn.secondFactorBegins == nil {
+		return identity.ErrRateLimited
+	}
+
+	if _, err := h.signIn.secondFactorBegins.Spend(ctx); err != nil {
+		return fmt.Errorf("second factor start budget: %w", err)
+	}
+
+	return nil
+}
+
 // answerSecondFactorError answers an error of the gate, which wrote the audit
-// entry. A store that cannot answer is no fault of the person, so the budget
-// of the address does not change.
-func (h *Handler) answerSecondFactorError(ctx context.Context, w http.ResponseWriter, err error) {
-	if errors.Is(err, idempotency.ErrLost) {
+// entry or returned mfasvc.ErrNotRecorded. A store that cannot answer and a start
+// over its budget are no wrong factor, so the password budget of the address does
+// not change.
+func (h *Handler) answerSecondFactorError(w http.ResponseWriter, r *http.Request, err error) {
+	ctx := r.Context()
+	limited := errors.Is(err, identity.ErrRateLimited)
+
+	if errors.Is(err, mfasvc.ErrNotRecorded) {
+		reason, code := reasonSecondFactorOutage, secondFactorOutageCode
+		if limited {
+			reason, code = reasonSecondFactorBudget, secondFactorBudgetCode
+		}
+
+		h.recordFreeRefusal(r, secondFactorActor, mfasvc.ActionSecondFactorRefused, reason, code)
+	}
+
+	switch {
+	case errors.Is(err, idempotency.ErrLost):
 		h.writeError(ctx, w, idempotent.Lost())
 
 		return
-	}
+	case limited:
+		h.writeError(ctx, w, err)
 
-	if errors.Is(err, mfa.ErrUnavailable) {
+		return
+	case errors.Is(err, mfa.ErrUnavailable):
 		h.writeError(ctx, w, errSecondFactorUnavailable)
 
 		return

@@ -126,6 +126,8 @@ func runReachCase(t *testing.T, row reachCase) {
 			calls: calls,
 		},
 		Used:        f.store,
+		Principals:  f.store,
+		Lanes:       nil,
 		RP:          nil,
 		Audit:       auditor,
 		Now:         f.clock.now,

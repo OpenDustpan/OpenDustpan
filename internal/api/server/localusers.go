@@ -461,7 +461,7 @@ func (h *Handler) passwordSignIn(w http.ResponseWriter, r *http.Request, _ ident
 	// Login CSRF: refuse a request of another site before the budget and
 	// before any store call. It spends nothing.
 	if err := h.signIn.checker.SignInFromBody(r); err != nil {
-		h.writeError(ctx, w, h.refuseSignInOrigin(r, passwordSignInAuditActor, err))
+		h.writeError(ctx, w, h.refuseSignInOrigin(r, passwordSignInRoute(), err))
 
 		return
 	}
