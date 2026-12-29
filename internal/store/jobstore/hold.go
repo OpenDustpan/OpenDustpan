@@ -32,11 +32,13 @@ func (s *Store) Hold(
 }
 
 // HoldPlan keeps the queued job at job.WaitPlanGates and appends the denied
-// entry e in one transaction. A job that has this wait stays as it is, with no
-// new entry. It returns job.ErrUnitGone and job.ErrPlanStale as the dispatch
+// entry e in one transaction. A job that has this wait with this holder stays as it
+// is, with no new entry. It returns job.ErrUnitGone and job.ErrPlanStale as the dispatch
 // does, so that such a job does not wait for the gates.
-func (s *Store) HoldPlan(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error {
-	if invalidHoldEntry(expected, e) {
+func (s *Store) HoldPlan(
+	ctx context.Context, expected *job.Job, h job.PlanHolder, fence namespace.Fence, e audit.Entry,
+) error {
+	if invalidHoldEntry(expected, e) || !h.Valid() {
 		return job.ErrInvalid
 	}
 
@@ -45,10 +47,7 @@ func (s *Store) HoldPlan(ctx context.Context, expected *job.Job, fence namespace
 			return false, err
 		}
 
-		held := cur.Wait == job.WaitPlanGates
-		cur.Wait, cur.WaitsFor = job.WaitPlanGates, ""
-
-		return !held, nil
+		return cur.HoldPlan(h), nil
 	})
 }
 

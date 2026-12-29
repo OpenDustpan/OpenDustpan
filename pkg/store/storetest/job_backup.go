@@ -113,6 +113,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 			UpdatedAt:        time.Time{},
 			StateChangedAt:   time.Time{},
 			StartedByID:      "",
+			StartedWith:      "",
 			Restored:         nil,
 		}
 

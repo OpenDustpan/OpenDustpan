@@ -103,6 +103,7 @@ func recordJob() *job.Job {
 		},
 		StateChangedAt: time.Time{},
 		StartedByID:    "", Restored: nil,
+		StartedWith: "",
 	}
 }
 
