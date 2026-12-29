@@ -26,19 +26,26 @@ import (
 // The approvers who count are the persons that a names as users, the persons
 // among the enabled members of the groups that a names, and the machines that a
 // names by ID. A disabled principal cannot approve, so it does not count. A
-// user name or a group never admits a service principal or a workload. When
-// fresh asks for a fresh authentication, a window of any length, a machine
-// cannot give it and does not count. A person who is in two of the groups
-// counts twice, so the check refuses a count only when even this upper bound is
-// below it. A group can get members later, but a count above its members now
+// user name or a group never admits a service principal or a workload.
+// A list with both a machine and a fresh window gives ErrInvalid before
+// any directory read. A person in two groups counts twice, so the check
+// refuses a count only when even this upper bound is below it.
+// A group can get members later, but a count above its members now
 // cannot be met now, and the error says how many people can approve.
 //
 // Defense in depth: ApprovalDefault.Validate and ApprovalRule.Validate check
 // the shape of the lists and the count; this check does not rely on them, and
 // they do not rely on it.
 func (s *ConfigService) checkApprovers(
-	ctx context.Context, a Approvers, count int, fresh FreshAuth,
+	ctx context.Context, requirement RequirementName, a Approvers, count int, fresh FreshAuth,
 ) (Approvers, error) {
+	// Check only on save. A restored requirement can contain both fields,
+	// and the matcher still has to read it and exclude the machine.
+	if fresh.Set && len(a.MachineIDs) != 0 {
+		return a, fmt.Errorf("%w: requirement %s cannot have both machineIds and freshAuthSeconds: "+
+			"remove the window or give the machine its own requirement", ErrInvalid, requirement)
+	}
+
 	// A malformed name must not reveal whether an earlier user exists.
 	for _, name := range a.Users {
 		if err := checkUserName(name); err != nil {
@@ -56,7 +63,7 @@ func (s *ConfigService) checkApprovers(
 		return a, err
 	}
 
-	if err := s.resolveMachines(ctx, a.MachineIDs, fresh, named); err != nil {
+	if err := s.resolveMachines(ctx, a.MachineIDs, named); err != nil {
 		return a, err
 	}
 
@@ -113,14 +120,13 @@ func (s *ConfigService) currentNames(ctx context.Context, a Approvers) (Approver
 }
 
 // resolveMachines checks that each ID names a principal that can approve with
-// an access token, and adds it to named, the set of the approvers by ID. A
-// requirement with a fresh window accepts no machine, so none counts for it.
+// an access token, and adds it to named, the set of the approvers by ID.
 //
 // Defense in depth: the job service checks the ID and the kind of a machine at
 // the approval. This check stays so that a rule never holds a name or an ID
 // that no one can use.
 func (s *ConfigService) resolveMachines(
-	ctx context.Context, ids []string, fresh FreshAuth, named map[string]struct{},
+	ctx context.Context, ids []string, named map[string]struct{},
 ) error {
 	for _, id := range ids {
 		if s.users == nil {
@@ -145,9 +151,7 @@ func (s *ConfigService) resolveMachines(
 		default:
 		}
 
-		if !fresh.Set {
-			named[id] = struct{}{}
-		}
+		named[id] = struct{}{}
 	}
 
 	return nil

@@ -129,9 +129,10 @@ The rules are:
 - A requirement that names machines only accepts no person. To let a person approve too,
   name users, groups or the unit owners in the same requirement.
 - A machine never approves a job that it started. No setting changes this.
-- A requirement with `freshAuthSeconds` accepts no machine, also while the setting
-  `freshAuthEnabled` is off. Remove the window, or name the machine in the default
-  of another scope that has no window.
+- The server refuses to save a requirement with both `machineIds` and
+  `freshAuthSeconds`, even when the window is 0 or `freshAuthEnabled` is off.
+  Remove the window or give the machine its own requirement. A rule from a
+  backup that has both fields accepts no machine approval.
 - A job token, the trust token of a workload and an agent never approve.
 - If you make a principal again with the same name, it has a new
   ID. Save the default again with the new ID.

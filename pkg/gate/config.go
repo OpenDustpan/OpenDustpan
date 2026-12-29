@@ -274,7 +274,7 @@ func (s *ConfigService) PutApprovalDefault(
 		return ApprovalDefault{}, err
 	}
 
-	approvers, err := s.checkApprovers(ctx, d.Approvers, d.Count, d.FreshAuth)
+	approvers, err := s.checkApprovers(ctx, ScopedDefaultRequirement(d.Scope), d.Approvers, d.Count, d.FreshAuth)
 	if err != nil {
 		return ApprovalDefault{}, err
 	}
@@ -386,7 +386,7 @@ func (s *ConfigService) PutApprovalRule(
 		return ApprovalRule{}, err
 	}
 
-	approvers, err := s.checkApprovers(ctx, r.Approvers, r.Count, r.FreshAuth)
+	approvers, err := s.checkApprovers(ctx, RuleRequirement(r.ID), r.Approvers, r.Count, r.FreshAuth)
 	if err != nil {
 		return ApprovalRule{}, err
 	}
