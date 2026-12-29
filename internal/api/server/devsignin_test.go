@@ -208,6 +208,8 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 			Service:             newTestSignInService(t, d.st, d.sessions, d.principals),
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),
+			StateSealer:         testStateSealer(),
+			OnExchangeLimit:     nil,
 			ChallengeSealer:     nil,
 			Switch:              nil,
 			Sessions:            d.sessions,
@@ -277,7 +279,7 @@ func newDevDeps(t *testing.T, clock *envClock, code *devcode.Code, authz identit
 	return devDeps{
 		st: st, namespaces: namespaces, policies: policies, sessions: sessions, grants: grants,
 		principals: seedRoutePrincipals(t, st), tokens: seedRouteTokens(t, st), authz: authz,
-		limiter: &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}, code: code,
+		limiter: &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false}, code: code,
 	}
 }
 
