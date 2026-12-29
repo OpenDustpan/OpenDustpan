@@ -308,7 +308,7 @@ func (s *RestoreService) endFailed(ctx context.Context, sc durable.StepContext, 
 			return err
 		}
 
-		text, finishErr = s.finishFailed(ctx, sc, in, cause, !held, swap)
+		text, finishErr = s.finishFailed(ctx, sc, in, failedRestore{cause: cause, swap: swap, leave: !held})
 		// If the swap committed after the read, the store wrote nothing.
 		// A second read sees the swap.
 		if !errors.Is(finishErr, ErrRestoreLiveChanged) {
@@ -353,19 +353,27 @@ func (s *RestoreService) prepareFailure(
 	return swap, s.recordFailure(ctx, *sc, failure)
 }
 
+// failedRestore holds the cause, the state of the swap and whether the
+// server permits the restore to leave maintenance mode.
+type failedRestore struct {
+	cause error
+	swap  swapState
+	leave bool
+}
+
 // finishFailed writes the end of the restore in that cause failed: the audit
 // entries of a restore that swapped, the cleanup and the row. It returns the error text
 // of the row and the error of the write. The error
 // is ErrRestoreLiveChanged when the text says that the live data did not change
 // and the store holds a record of the swap.
 func (s *RestoreService) finishFailed(
-	ctx context.Context, sc durable.StepContext, in restoreInput, cause error, leave bool, swap swapState,
+	ctx context.Context, sc durable.StepContext, in restoreInput, failure failedRestore,
 ) (string, error) {
-	op := sc.Operation
+	op, swap, cause := sc.Operation, failure.swap, failure.cause
 
 	end := RestoreEnd{
 		ID: in.ID, State: RestoreFailed, Error: failedRestoreText(op, in, swap, cause), EndedAt: s.now().UTC(),
-		DevReport: nil, LeaveMaintenance: leave,
+		DevReport: nil, LeaveMaintenance: failure.leave,
 		// A check records its swap step and changes no data.
 		LiveUnchanged: swap == swapNotDone && !in.CheckOnly,
 	}

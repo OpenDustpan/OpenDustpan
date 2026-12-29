@@ -69,7 +69,7 @@ func keptChain(t *testing.T) (*auditChain, keptState, audit.ChainRecord) {
 
 	maint, err := maintenance.NewService(maintenance.Config{
 		Store: keptState{Store: state}, Namespaces: new(namespace.Service), Stacks: new(stack.Service),
-		Updates: new(stack.Updates), Workspaces: new(workspace.Service), Hold: nil,
+		Updates: new(stack.Updates), Workspaces: new(workspace.Service), Jobs: nil, Hold: nil,
 	})
 	if err != nil {
 		t.Fatalf("maintenance service: %v", err)
