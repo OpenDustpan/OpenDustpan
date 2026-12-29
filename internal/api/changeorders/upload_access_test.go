@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -46,6 +47,8 @@ type accessSpy struct {
 	ws                                   workspace.Workspace
 	scope                                identity.Scope
 	trace, fail, deny, path, auth, extra string
+	keys                                 []string
+	key                                  idempotency.Key
 	leaveAt                              string
 	leave                                context.CancelFunc
 	logs                                 bytes.Buffer
@@ -189,6 +192,7 @@ func newAccessSpy(t *testing.T) *accessSpy {
 	t.Helper()
 	var s accessSpy
 	s.t = t
+	s.keys = []string{"upload-canary"}
 	s.path, s.auth = uploadPath, "Bearer tok-alice"
 	var err error
 	s.caller, err = tokenAuthenticator{}.AuthenticateToken(t.Context(), "tok-alice")
@@ -231,7 +235,7 @@ func (s *accessSpy) run() (changeorders.UploadTarget, bool, *httptest.ResponseRe
 	mux.HandleFunc(
 		"POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/uploaded-plans",
 		func(w http.ResponseWriter, r *http.Request) {
-			target, ok = access.Check(w, r)
+			target, s.key, ok = access.Check(w, r)
 		},
 	)
 	ctx, cancel := context.WithCancel(requestid.WithContext(s.t.Context(), uploadRequestID))
@@ -243,6 +247,9 @@ func (s *accessSpy) run() (changeorders.UploadTarget, bool, *httptest.ResponseRe
 	if s.extra != "" {
 		req.Header.Add("Authorization", s.extra)
 	}
+	for _, key := range s.keys {
+		req.Header.Add("Idempotency-Key", key)
+	}
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	return target, ok, rec
@@ -251,7 +258,14 @@ func (s *accessSpy) run() (changeorders.UploadTarget, bool, *httptest.ResponseRe
 func (s *accessSpy) setActor(subject string, kind principal.Kind, owner namespace.Name) {
 	s.person.Subject, s.person.Kind, s.person.Namespace = subject, kind, owner
 	s.caller.Subject, s.caller.Kind = subject, identity.Kind(kind)
+	if owner != "" && kind == principal.KindService {
+		s.person = s.person.WithStoredName("ci-deploy")
+	}
 }
+
+// ownedSubject is the subject of the stored principal of accessSpy when it is a
+// service principal of a namespace.
+const ownedSubject = principal.NamespaceSubjectPrefix + "prn-alice"
 
 func TestUploadAccess(t *testing.T) {
 	t.Parallel()
@@ -265,7 +279,7 @@ func TestUploadAccess(t *testing.T) {
 		{principal.DemoSubject, principal.KindPerson, ""},
 		{principal.DevAdminSubject, principal.KindPerson, ""},
 		{"service", principal.KindService, ""},
-		{"owned", principal.KindService, "acme"},
+		{ownedSubject, principal.KindService, "acme"},
 	} {
 		t.Run(tc.subject, func(t *testing.T) {
 			t.Parallel()
@@ -542,7 +556,27 @@ func uploadCases() []uploadCase {
 			s.setActor("workload", principal.KindWorkload, "")
 			s.caller.Kind = ""
 		}},
-		{"actor owner", "TP", forbidden, func(s *accessSpy) { s.setActor("owned", principal.KindService, "other") }},
+		{"actor owner", "TP", forbidden, func(s *accessSpy) {
+			s.setActor(ownedSubject, principal.KindService, "other")
+		}},
+		{"owned with a chosen subject", "TP", forbidden, func(s *accessSpy) {
+			s.setActor("owned", principal.KindService, "acme")
+		}},
+		{"owned with another ID", "TP", forbidden, func(s *accessSpy) {
+			s.setActor(principal.NamespaceSubjectPrefix+"prn-other", principal.KindService, "acme")
+		}},
+		{"owned subject with no owner", "TP", forbidden, func(s *accessSpy) {
+			s.setActor(ownedSubject, principal.KindService, "")
+		}},
+		{"owned subject of a person", "T", forbidden, func(s *accessSpy) {
+			s.setActor(ownedSubject, principal.KindPerson, "")
+		}},
+		{"owned subject with no ID", "T", forbidden, func(s *accessSpy) {
+			s.setActor(principal.NamespaceSubjectPrefix, principal.KindService, "acme")
+		}},
+		{"folded owned subject", "T", forbidden, func(s *accessSpy) {
+			s.setActor("NAMESPACE-PRINCIPAL:prn-alice", principal.KindService, "acme")
+		}},
 		{
 			"reserved agent",
 			"T",

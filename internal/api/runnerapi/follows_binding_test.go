@@ -23,6 +23,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -80,6 +82,7 @@ func (p *followsPlan) service(t *testing.T) string {
 	actor.ID, actor.Subject, actor.DisplayName = "prn-ci", "ci-plan", "CI"
 	actor.Namespace, actor.Kind, actor.Source = p.row.Unit.Namespace, principal.KindService, principal.SourceLocal
 	actor.CreatedAt, actor.UpdatedAt = followsNow(), followsNow()
+	actor = principaltest.AsNamespaceService(actor)
 	f, entry := storetest.GrantWrite(
 		t,
 		p.records,
@@ -195,7 +198,7 @@ func TestFollowsBindingCannotBeCleared(t *testing.T) {
 func TestFollowsBindingAtWrite(t *testing.T) {
 	t.Parallel()
 	for _, b := range backends() {
-		for _, mode := range []string{"revoked", "different row", "disabled", "clear"} {
+		for _, mode := range []string{"revoked", "different row", "disabled", "clear", "pool deleted"} {
 			t.Run(b.name+"/"+mode, func(t *testing.T) {
 				t.Parallel()
 				checkLateBinding(t, b, mode, trigger.KindFollows)
@@ -207,7 +210,7 @@ func TestFollowsBindingAtWrite(t *testing.T) {
 func TestScheduleBindingAtWrite(t *testing.T) {
 	t.Parallel()
 	for _, b := range backends() {
-		for _, mode := range []string{"revoked", "different row", "disabled", "clear", "replace", "reach", "saver"} {
+		for _, mode := range []string{"revoked", "different row", "disabled", "clear", "replace", "reach", "saver", "pool deleted"} {
 			t.Run(b.name+"/"+mode, func(t *testing.T) {
 				t.Parallel()
 				checkLateBinding(t, b, mode, trigger.KindSchedule)
@@ -292,10 +295,10 @@ func checkLateBinding(t *testing.T, b backend, mode string, kind trigger.Kind) {
 	}
 	called := false
 	p.Store = lateBinding{Store: p.Store, before: func(row *trigger.Trigger) {
-		called = true
-		if mode != "replace" {
+		if mode != "replace" && !called {
 			p.changeBinding(t, mode, row)
 		}
+		called = true
 	}}
 	m := p.manager(t, session.auth, check)
 	checkSelectionView(t, m, caller.Principal, p.row)
@@ -335,15 +338,42 @@ func (p *followsPlan) checkReplaceDenied(
 	}
 	var info trigger.RequestInfo
 	var zero trigger.Trigger
+	want := trigger.ErrRunAs
+	if mode == "pool deleted" {
+		// A trigger that is off needs no pool, so this save leaves it on.
+		in.Enabled = true
+		want = runner.ErrPoolRequired
+	}
 	got, err := m.Replace(ctx, caller, info, p.row.ID, in)
-	if !errors.Is(err, trigger.ErrRunAs) || got != zero || *called != (mode != "clear") {
+	if !errors.Is(err, want) || got != zero || *called != (mode != "clear") {
 		t.Fatal("wrong binding refusal or write stage")
 	}
 	p.checkUnchanged(t)
+	if mode == "pool deleted" {
+		p.checkTurnOff(t, m, caller, &in)
+	}
 	if mode == "revoked" {
 		want := p.row
 		want.RunAsID = ""
 		checkSelectionView(t, m, caller, want)
+	}
+}
+
+// checkTurnOff turns the bound trigger off after the last jobs pool is gone.
+func (p *followsPlan) checkTurnOff(
+	t *testing.T, m *trigger.Manager, caller identity.Principal, in *trigger.SaveInput,
+) {
+	t.Helper()
+	off := *in
+	off.Enabled = false
+	var info trigger.RequestInfo
+	got, err := m.Replace(t.Context(), caller, info, p.row.ID, off)
+	if err != nil {
+		t.Fatalf("turn off a bound trigger without a jobs pool = %v", err)
+	}
+	stored, err := p.Store.Get(t.Context(), p.row.Unit.Namespace, p.row.ID)
+	if err != nil || stored != got || stored.Enabled || stored.RunAsID != p.row.RunAsID || stored.RunAsID == "" {
+		t.Fatal("want the trigger off with the same run-as principal")
 	}
 }
 
@@ -405,6 +435,10 @@ func (p *followsPlan) changeBinding(t *testing.T, mode string, row *trigger.Trig
 		}
 	case "disabled":
 		p.disableActor(t)
+	case "pool deleted":
+		// The preflight read its own snapshot of the pools, so only the check
+		// of the write transaction can refuse this save.
+		deleteJobsPool(t, p)
 	case "different row":
 		row.ID = "trg-canary"
 	default:
@@ -540,5 +574,27 @@ func (p *followsPlan) saveScheduleHTTP(
 	stored, err := p.Store.Get(t.Context(), p.row.Unit.Namespace, p.row.ID)
 	if err != nil || stored != p.row {
 		t.Fatal("wrong stored schedule or saver")
+	}
+}
+
+// deleteJobsPool deletes the pool of the plan p in its own transaction. Each store
+// has its own type of pool store.
+func deleteJobsPool(t *testing.T, p *followsPlan) {
+	t.Helper()
+
+	var pools runner.PoolStore
+	switch s := p.records.(type) {
+	case *sqlite.Store:
+		pools = s.Runners()
+	case *postgres.Store:
+		pools = s.Runners()
+	default:
+		t.Fatalf("no runner pools for %T", s)
+	}
+
+	object := identity.NamespaceObject(p.row.Unit.Namespace)
+	f, e := storetest.GrantWrite(t, p.records, object, followsNow(), "runner-pool:test")
+	if err := pools.DeletePool(t.Context(), p.pool, f, []audit.Entry{e}); err != nil {
+		t.Fatal(err)
 	}
 }

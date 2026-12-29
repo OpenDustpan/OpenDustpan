@@ -1,6 +1,7 @@
 package tfe_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -28,7 +29,14 @@ import (
 func newDenialHandler(t *testing.T, refusal error, store audit.Store) *tfe.Handler {
 	t.Helper()
 
-	return newRefusingHandler(t, workspace.ErrNotLocked, refusal, store)
+	return newRefusingHandler(t, workspace.ErrNotLocked, refusal, store, slog.DiscardHandler)
+}
+
+// newLoggedRefusingHandler is newDenialHandler with its log in out.
+func newLoggedRefusingHandler(t *testing.T, refusal error, store audit.Store, out io.Writer) *tfe.Handler {
+	t.Helper()
+
+	return newRefusingHandler(t, workspace.ErrNotLocked, refusal, store, slog.NewTextHandler(out, nil))
 }
 
 // newDeclareHandler returns a handler whose workspace service refuses each
@@ -36,12 +44,14 @@ func newDenialHandler(t *testing.T, refusal error, store audit.Store) *tfe.Handl
 func newDeclareHandler(t *testing.T, refusal error, store audit.Store) *tfe.Handler {
 	t.Helper()
 
-	return newRefusingHandler(t, refusal, workspace.ErrUploadDenied, store)
+	return newRefusingHandler(t, refusal, workspace.ErrUploadDenied, store, slog.DiscardHandler)
 }
 
 // newRefusingHandler returns a handler whose workspace service refuses each
 // declare with declare and each upload with upload.
-func newRefusingHandler(t *testing.T, declare, upload error, store audit.Store) *tfe.Handler {
+func newRefusingHandler(
+	t *testing.T, declare, upload error, store audit.Store, log slog.Handler,
+) *tfe.Handler {
 	t.Helper()
 
 	service := writeWorkspaces{
@@ -66,7 +76,7 @@ func newRefusingHandler(t *testing.T, declare, upload error, store audit.Store) 
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     allowAll(),
 		AddressGate:    nil,
-		Logger:         slog.New(slog.DiscardHandler),
+		Logger:         slog.New(log),
 		Namespaces:     newTestNamespaces(t),
 		Workspaces:     service,
 		OutputChecker:  newTestOutputChecker(t, allowAll(), service),
@@ -270,5 +280,36 @@ func TestUploadUnderManualLockHidesTheLock(t *testing.T) {
 
 	if got := declare.Body.String(); !strings.Contains(got, "user-1") || !strings.Contains(got, "release freeze") {
 		t.Errorf("declare answers %s, want the holder and the reason", got)
+	}
+}
+
+// TestUploadUnderClaimOfAnotherJobHidesTheClaim sends an upload that the claim of
+// another job stopped. The upload URL is the only credential of the request, so the
+// answer holds nothing about the claim. The log line names the claim, its job and
+// its case for the operator.
+func TestUploadUnderClaimOfAnotherJobHidesTheClaim(t *testing.T) {
+	t.Parallel()
+
+	for _, held := range []*workspace.WholeUnitHeldError{
+		{Claim: "clm-hidden", Job: "job-hidden", Case: workspace.StrictDataSource},
+		{Claim: "clm-hidden", Job: "job-hidden", Case: workspace.StrictNone},
+	} {
+		t.Run("case "+string(held.Case), func(t *testing.T) {
+			t.Parallel()
+
+			var log bytes.Buffer
+
+			handler := newLoggedRefusingHandler(t, fmt.Errorf("finalize state: %w", held), newTestAudit(), &log)
+			rec := putDeniedUpload(t, handler)
+			checkJSONAPIError(t, rec, http.StatusLocked)
+
+			wantHidden(t, rec.Body.String(), "hidden", "data-source")
+
+			for _, want := range []string{"claim=clm-hidden", "job=job-hidden", "case=" + string(held.Case)} {
+				if !strings.Contains(log.String(), want) {
+					t.Errorf("log %s holds no %s", log.String(), want)
+				}
+			}
+		})
 	}
 }

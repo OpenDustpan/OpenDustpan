@@ -22,48 +22,49 @@ func jobTokenWriteRoutes() map[string]string {
 		stack  = "/api/stacks/{namespace}/{project}/{stack}"
 		update = stack + "/update/{update}"
 		guard  = "the state.write guard and the service refuse the job"
+		own    = "the handler and the service refuse a job that did not create the update, and the guard refuses the phase"
+		never  = "the handler and the service refuse each job"
 		lease  = "the start of each update that writes state is guarded, and a preview stores no checkpoint"
 		list   = "the action is not on the list of a plan"
 		none   = "it changes no unit"
 	)
 
 	return map[string]string{
-		"PATCH " + stack + "/tags":                                              "the handler and the service refuse each job",
-		"POST " + stack + "/update":                                             guard,
-		"POST " + stack + "/refresh":                                            guard,
-		"POST " + stack + "/destroy":                                            guard,
-		"POST " + stack + "/import":                                             guard,
-		"POST " + stack + "/restore/{version}":                                  guard,
-		"POST " + update:                                                        guard,
-		"POST " + update + "/cancel":                                            guard,
-		"POST " + stack + "/preview":                                            none,
-		"PATCH " + update + "/checkpoint":                                       lease,
-		"PATCH " + update + "/checkpointdelta":                                  lease,
-		"PATCH " + update + "/checkpointverbatim":                               lease,
-		"PATCH " + update + "/journalentries":                                   lease,
-		"POST " + update + "/complete":                                          lease,
-		"POST " + update + "/events/batch":                                      lease,
-		"POST " + update + "/renew_lease":                                       lease,
-		"POST " + stack + "/encrypt":                                            list,
-		"POST " + stack + "/batch-encrypt":                                      list,
-		"POST " + stack + "/decrypt":                                            none,
-		"POST " + stack + "/batch-decrypt":                                      none,
-		"POST " + stack + "/decrypt/log-decryption":                             none,
-		"POST " + stack + "/decrypt/log-batch-decryption":                       none,
-		"POST " + stack + "/state/{version}/reveal":                             none,
-		"POST /runner/v1/workspaces/{id}/claims":                                "a claim changes no state: the token reaches only its own job and unit, the body has limits and a job token cannot renew",
-		"POST /runner/v1/workspaces/{id}/claims/{claimID}/renew":                "a claim changes no state: the token reaches only its own job and unit, the body has limits and a job token cannot renew",
-		"POST /api/v2/workspaces/{id}/state-versions":                           guard,
-		"POST /api/v2/state-versions/{state_version_id}/actions/restore":        guard,
-		"PUT /api/v2/state-uploads/{id}/{token}":                                "only a declared version has an upload URL, and the declare is guarded",
-		"PUT /api/v2/json-state-uploads/{id}/{token}":                           "only a declared version has an upload URL, and the declare is guarded",
-		"POST /api/v2/state-versions/{state_version_id}/actions/reveal":         none,
-		"POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal": none,
-		"POST /api/v2/workspaces/{id}/actions/lock":                             "a plan takes the lock of its own run",
-		"POST /api/v2/workspaces/{id}/actions/unlock":                           "a job releases only its own lock",
-		"LOCK /tofu/state/{namespace}/{workspace}":                              "a plan takes the lock of its own run",
-		"UNLOCK /tofu/state/{namespace}/{workspace}":                            "a job releases only its own lock",
-		"POST /tofu/state/{namespace}/{workspace}":                              guard,
+		"PATCH " + stack + "/tags":                                       never,
+		"POST " + stack + "/update":                                      guard,
+		"POST " + stack + "/refresh":                                     guard,
+		"POST " + stack + "/destroy":                                     guard,
+		"POST " + stack + "/import":                                      guard,
+		"POST " + stack + "/restore/{version}":                           never,
+		"POST " + update:                                                 own,
+		"POST " + update + "/cancel":                                     own,
+		"POST " + stack + "/preview":                                     none,
+		"PATCH " + update + "/checkpoint":                                lease,
+		"PATCH " + update + "/checkpointdelta":                           lease,
+		"PATCH " + update + "/checkpointverbatim":                        lease,
+		"PATCH " + update + "/journalentries":                            lease,
+		"POST " + update + "/complete":                                   lease,
+		"POST " + update + "/events/batch":                               lease,
+		"POST " + update + "/renew_lease":                                lease,
+		"POST " + stack + "/encrypt":                                     list,
+		"POST " + stack + "/batch-encrypt":                               list,
+		"POST " + stack + "/decrypt":                                     none,
+		"POST " + stack + "/batch-decrypt":                               none,
+		"POST " + stack + "/decrypt/log-decryption":                      none,
+		"POST " + stack + "/decrypt/log-batch-decryption":                none,
+		"POST " + stack + "/state/{version}/reveal":                      none,
+		"POST /runner/v1/workspaces/{id}/claims":                         "a claim changes no state: the token reaches only its own job and unit, the body has limits and a job token cannot renew",
+		"POST /runner/v1/workspaces/{id}/claims/{claimID}/renew":         "a claim changes no state: the token reaches only its own job and unit, the body has limits and a job token cannot renew",
+		"POST /api/v2/workspaces/{id}/state-versions":                    guard,
+		"POST /api/v2/state-versions/{state_version_id}/actions/restore": never,
+		"PUT /api/v2/state-uploads/{id}/{token}":                         "only a declared version has an upload URL, and the declare is guarded",
+		"PUT /api/v2/json-state-uploads/{id}/{token}":                    "only a declared version has an upload URL, and the declare is guarded",
+		"POST /api/v2/state-versions/{state_version_id}/actions/reveal":  none,
+		"POST /api/v2/workspaces/{id}/actions/lock":                      "a plan takes the lock of its own run",
+		"POST /api/v2/workspaces/{id}/actions/unlock":                    "a job releases only its own lock",
+		"LOCK /tofu/state/{namespace}/{workspace}":                       "a plan takes the lock of its own run",
+		"UNLOCK /tofu/state/{namespace}/{workspace}":                     "a job releases only its own lock",
+		"POST /tofu/state/{namespace}/{workspace}":                       guard,
 	}
 }
 
@@ -103,8 +104,9 @@ func TestEachWriteRouteOfAJobTokenIsKnown(t *testing.T) {
 
 // TestJobTokenChangesNoControlOfItsUnit sends the requests that put a manual lock
 // on the unit of the job, remove it, give a role on the unit and change its
-// override switches. A person may do each one. The job token of this person gets
-// 403 in each phase, and each refusal writes a denied entry.
+// override switches. The starter of the job is an administrator of the namespace and may
+// do each one, and every route is open. So only the rule for the actions of a job token
+// refuses: 403 in each phase, and each refusal writes a denied entry.
 func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
 	t.Parallel()
 
@@ -125,6 +127,10 @@ func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
 			identity.ActionUnitManageAccess, http.StatusCreated,
 		},
 		{
+			"list of the grants", http.MethodGet, "/api/server/namespaces/acme/unit-grants?tool=opentofu&unit=web", "",
+			identity.ActionUnitManageAccess, http.StatusOK,
+		},
+		{
 			"override switches", http.MethodPut, "/api/v2/workspaces/{ws}/override-switches",
 			`{"allow-forced-writes":true,"allow-unlocked-writes":true}`,
 			identity.ActionUnitSetOverrides, http.StatusOK,
@@ -134,28 +140,51 @@ func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
 			t.Run(tc.name+"/"+phaseName, func(t *testing.T) {
 				t.Parallel()
 
-				e := setupJobTokenStateGate(t)
+				e := setupJobTokenGuards(t)
 				e.setPhase(t, "job-1", phase)
+				e.makeStarterAdmin(t)
 
 				req := gateReq{
 					method: tc.method, path: strings.ReplaceAll(tc.path, "{ws}", e.wsID), body: tc.body,
 					scheme: schemeBearer, user: "",
 				}
 
-				if status, body := e.send(t, e.token, req); status != http.StatusForbidden {
-					t.Errorf("answer to the job token = %d %s, want 403", status, body)
-				}
-
-				if got := e.deniedEntries(t, tc.action); got != 1 {
-					t.Errorf("denied %s entries = %d, want 1", tc.action, got)
-				}
-
-				// The control: the request is valid, so the refusal is the rule.
-				if status, body := e.send(t, adminToken, req); status != tc.want {
-					t.Errorf("answer to the person = %d %s, want %d", status, body, tc.want)
-				}
+				e.wantRefusedByTheRule(t, req, tc.action, tc.want)
 			})
 		}
+	}
+}
+
+// wantRefusedByTheRule sends req with the job token, and wants the 403 of the rule for the
+// actions of a job token and one denied entry for action. An administrator gets want.
+func (e gateEnv) wantRefusedByTheRule(t *testing.T, req gateReq, action identity.Action, want int) {
+	t.Helper()
+
+	status, body := e.send(t, e.token, req)
+	if status != http.StatusForbidden || !strings.Contains(body, identity.JobTokenPhaseText) {
+		t.Errorf("answer to the job token = %d %s, want 403 of the rule", status, body)
+	}
+
+	if got := e.deniedEntries(t, action); got != 1 {
+		t.Errorf("denied %s entries = %d, want 1", action, got)
+	}
+
+	// The control: the request is valid, so the refusal is the rule.
+	if status, body := e.send(t, adminToken, req); status != want {
+		t.Errorf("answer to the person = %d %s, want %d", status, body, want)
+	}
+}
+
+// makeStarterAdmin gives the starter of job-1 the role admin on the namespace.
+func (e gateEnv) makeStarterAdmin(t *testing.T) {
+	t.Helper()
+
+	req := gateReq{
+		method: http.MethodPost, path: "/api/server/namespaces/acme/grants",
+		body: `{"subject":"principal:prn-alice","role":"admin"}`, scheme: schemeBearer, user: "",
+	}
+	if status, body := e.send(t, adminToken, req); status != http.StatusCreated {
+		t.Fatalf("grant for the starter = %d %s, want 201", status, body)
 	}
 }
 
@@ -180,7 +209,7 @@ func TestJobTokenRemovesNoManualLock(t *testing.T) {
 			t.Run("opentofu/"+call.name+"/"+phaseName, func(t *testing.T) {
 				t.Parallel()
 
-				e := setupJobTokenStateGate(t)
+				e := setupJobTokenGuards(t)
 				e.setPhase(t, "job-1", phase)
 				e.wantLockStays(t, "?unit=opentofu:acme/web", call.method, call.path, call.action)
 			})
@@ -188,7 +217,7 @@ func TestJobTokenRemovesNoManualLock(t *testing.T) {
 			t.Run("pulumi/"+call.name+"/"+phaseName, func(t *testing.T) {
 				t.Parallel()
 
-				e := setupJobTokenStateGate(t)
+				e := setupJobTokenGuards(t)
 				e.bindJobToStack(t)
 				e.setPhase(t, "job-1", phase)
 				e.wantLockStays(t, "?unit=pulumi:acme/web/prod", call.method, call.path, call.action)
@@ -234,7 +263,7 @@ func TestJobTokenChangesNoTagsOfItsStack(t *testing.T) {
 		t.Run(phaseName, func(t *testing.T) {
 			t.Parallel()
 
-			e := setupJobTokenStateGate(t)
+			e := setupJobTokenGuards(t)
 			e.bindJobToStack(t)
 			e.setPhase(t, "job-1", phase)
 

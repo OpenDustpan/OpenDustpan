@@ -13,8 +13,8 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // planPartCases returns the cases of BeginPlan, PutPlanPart and CommitPlan, and
@@ -549,10 +549,10 @@ func testPartsOtherJob(t *testing.T, h RecorderHarness) {
 		t.Fatalf("BeginPlan = %v", err)
 	}
 
-	np := newPlanFor(t, h, b, recordingKey(nil))
+	np := newPlanFor(t, h, b)
 	np.Plan.ID = planA.ID
 	jobB := jobOf(t, h.Harness, b.Claim.Job)
-	np.Ref = itemKeyOf(t, &jobB, secret.ItemKindPlan, planA.ID)
+	np.Key = secrettest.PreparedKey(t, itemKeyOf(t, &jobB, secret.ItemKindPlan, planA.ID))
 
 	if _, err = h.Records.ReservePlan(t.Context(), b.Claim, np); !errors.Is(err, job.ErrConflict) {
 		t.Fatalf("ReservePlan of the plan of another job = %v, want ErrConflict", err)
@@ -583,24 +583,17 @@ func testReserveRepeat(t *testing.T, h RecorderHarness) {
 	f := setUp(t, h.Harness)
 	a := openPlan(t, h, f, "")
 
-	var keys int
-
-	counting := func(next job.NewItemKeyFunc) job.NewItemKeyFunc {
-		return func(ctx context.Context, tx secret.ItemKeyTx, ref secret.ItemRef, fence namespace.Fence) (secret.ItemKey, error) {
-			keys++
-
-			return next(ctx, tx, ref, fence)
-		}
-	}
-
-	np := newPlanFor(t, h, a, counting(recordingKey(nil)))
+	np := newPlanFor(t, h, a)
 
 	first, err := h.Records.ReservePlan(t.Context(), a.Claim, np)
 	if err != nil {
 		t.Fatalf("ReservePlan = %v", err)
 	}
 
-	second, err := h.Records.ReservePlan(t.Context(), a.Claim, np)
+	again := *np
+	again.Key = secrettest.PreparedKey(t, np.Key.Ref())
+
+	second, err := h.Records.ReservePlan(t.Context(), a.Claim, &again)
 	if err != nil {
 		t.Fatalf("second ReservePlan = %v", err)
 	}
@@ -612,8 +605,9 @@ func testReserveRepeat(t *testing.T, h RecorderHarness) {
 		t.Fatalf("second ReservePlan = %+v, want the first reserve %+v", second, first)
 	}
 
-	if keys != 1 {
-		t.Fatalf("item key functions called = %d, want 1: a repeat makes no second key", keys)
+	k, err := h.ItemKeys.GetItemKey(t.Context(), np.Key.Ref())
+	if err != nil || k.ID != np.Key.Record().ID {
+		t.Fatalf("record after the repeat = %+v, %v; want the first key %s", k, err, np.Key.Record().ID)
 	}
 }
 

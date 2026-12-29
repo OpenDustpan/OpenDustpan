@@ -43,6 +43,7 @@
 //	PATCH  /repos/{owner}/{repo}/issues/comments/{id}  the text of a comment of the same account
 //	POST   /repos/{owner}/{repo}/issues/comments/{id}/reactions a reaction: 201 when new, 200 when it exists
 //	GET    /repos/{owner}/{repo}/git/ref/heads/{name}  one branch
+//	GET    /repos/{owner}/{repo}/git/ref/tags/{name}   one tag
 //	POST   /repos/{owner}/{repo}/git/refs              a new branch at a commit
 //	GET    /repos/{owner}/{repo}/contents/{path}?ref=  a file, or a directory listing
 //	GET    /repos/{owner}/{repo}/git/blobs/{sha}       a blob
@@ -54,6 +55,8 @@
 //	PATCH  /repos/{owner}/{repo}/pulls/{number}        close a pull request
 //	DELETE /repos/{owner}/{repo}/git/refs/heads/{name} delete a branch
 //	POST   /graphql                                    the mutations createCommitOnBranch and updateRefs (delete)
+//	GET    /{owner}/{repo}.git/info/refs               the git protocol, for a repository of ServeGit
+//	POST   /{owner}/{repo}.git/git-upload-pack
 //
 // A call that the fake does not have answers 404. A test adds a call to the
 // fake before an adapter method needs it.
@@ -148,6 +151,7 @@ type Fake struct {
 	mu         sync.Mutex
 	repos      map[string]*repo
 	moved      map[string]string
+	git        map[string]http.Handler
 	tokens     map[string]*installationToken
 	requests   []Request
 	deliveries []Sent
@@ -176,6 +180,7 @@ func New(tb testing.TB, cfg Config) *Fake {
 	f.key, f.cfg = cfg.Key, cfg
 	f.repos, f.tokens = map[string]*repo{}, map[string]*installationToken{}
 	f.moved = map[string]string{}
+	f.git = map[string]http.Handler{}
 
 	f.srv = httptest.NewUnstartedServer(f.handler())
 	f.srv.Config.ErrorLog = log.New(io.Discard, "", 0) // A client that closes its connection is no news.
@@ -255,6 +260,14 @@ func (f *Fake) PrivateKeyPEM() string {
 	block := &pem.Block{Type: "RSA PRIVATE KEY", Headers: nil, Bytes: x509.MarshalPKCS1PrivateKey(f.key)}
 
 	return string(pem.EncodeToMemory(block))
+}
+
+// CurrentTime reads the clock that dates the commits without advancing it.
+func (f *Fake) CurrentTime() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.peek()
 }
 
 // now returns the next time of the clock. The caller holds the lock.

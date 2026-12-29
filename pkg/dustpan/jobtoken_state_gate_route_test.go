@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
@@ -178,6 +179,22 @@ func newJobTokenStateGateServer(
 // unlocked and forced writes are switched on.
 func setupJobTokenStateGate(t *testing.T) gateEnv {
 	t.Helper()
+
+	return setupJobGateWith(t)
+}
+
+// setupJobTokenGuards is setupJobTokenStateGate with a server that opens every
+// route to a job token. The list of routes is one layer. The tests of the guards
+// behind it use this server, so that each guard stops the request alone.
+func setupJobTokenGuards(t *testing.T) gateEnv {
+	t.Helper()
+
+	return setupJobGateWith(t, dustpan.WithEveryJobTokenRoute())
+}
+
+func setupJobGateWith(t *testing.T, extra ...dustpan.Option) gateEnv {
+	t.Helper()
+
 	return setupJobGate(t, func(st *sqlite.Store) (time.Time, []dustpan.Option) {
 		// Checkpoint writes need a start time close to the database clock.
 		now, err := st.DatabaseNow(t.Context())
@@ -185,14 +202,14 @@ func setupJobTokenStateGate(t *testing.T) gateEnv {
 			t.Fatalf("database now: %v", err)
 		}
 
-		return now.UTC().Truncate(time.Second), nil
+		return now.UTC().Truncate(time.Second), extra
 	})
 }
 
 func setupJobGate(t *testing.T, configure func(*sqlite.Store) (time.Time, []dustpan.Option)) gateEnv {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -446,6 +463,33 @@ func (e gateEnv) bindJobToStack(t *testing.T) {
 // the tests read.
 type gateUpdateStarted struct {
 	Token string `json:"token"`
+}
+
+// createByJob creates an update of kind of acme/web/prod with the job token of
+// job-1, as if the job were in its apply phase, and returns its ID. Then the job is
+// in the phase that it had before.
+func (e gateEnv) createByJob(t *testing.T, kind, body string) string {
+	t.Helper()
+
+	before := e.phaseOf(t)
+	e.setApplyPhase(t, "job-1")
+
+	id := e.createWith(t, e.token, kind, body)
+
+	e.jobs.update(t, "job-1", func(j *job.Job) { *j = before })
+
+	return id
+}
+
+// phaseOf returns job-1 as it is now, so that a test can put it back in its phase.
+func (e gateEnv) phaseOf(t *testing.T) job.Job {
+	t.Helper()
+
+	var now job.Job
+
+	e.jobs.update(t, "job-1", func(j *job.Job) { now = *j })
+
+	return now
 }
 
 // startStackUpdate creates and starts an update of acme/web/prod with the admin
@@ -722,7 +766,7 @@ func gateRoutes() []gateRoute {
 					scheme: schemeBearer, user: "",
 				}
 			},
-			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
+			planOnly: http.StatusForbidden, afterPlan: http.StatusForbidden,
 		},
 		{
 			name: "tfe delete",
@@ -769,7 +813,7 @@ func gateRoutes() []gateRoute {
 			req: func(*testing.T, gateEnv) gateReq {
 				return pulumiReq(http.MethodPost, "/restore/1", "")
 			},
-			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
+			planOnly: http.StatusForbidden, afterPlan: http.StatusForbidden,
 		},
 		pulumiCreateRoute("pulumi update create", "/update", `{}`, http.StatusForbidden),
 		pulumiCreateRoute("pulumi refresh create", "/refresh", `{}`, http.StatusForbidden),
@@ -780,14 +824,25 @@ func gateRoutes() []gateRoute {
 		{
 			name: "pulumi cancel",
 			prep: func(t *testing.T, e gateEnv) { t.Helper(); e.bindJobToStack(t) },
-			// The update starts here, after prep, because the request names
-			// its ID. It holds the stack when the job token cancels it.
+			// The job makes the update, because it cancels only its own. The
+			// update starts here, after prep, because the request names its ID. It
+			// holds the stack when the job token cancels it.
 			req: func(t *testing.T, e gateEnv) gateReq {
 				t.Helper()
 
-				u := e.startStackUpdate(t)
+				id := e.createByJob(t, "update", `{}`)
+				start := pulumiReq(http.MethodPost, "/update/"+id, `{}`)
 
-				return pulumiReq(http.MethodPost, "/update/"+u.id+"/cancel", "")
+				before := e.phaseOf(t)
+				e.setApplyPhase(t, "job-1")
+
+				if status, body := e.send(t, e.token, start); status != http.StatusOK {
+					t.Fatalf("start by the job = %d %s, want 200", status, body)
+				}
+
+				e.jobs.update(t, "job-1", func(j *job.Job) { *j = before })
+
+				return pulumiReq(http.MethodPost, "/update/"+id+"/cancel", "")
 			},
 			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
 		},
@@ -820,13 +875,19 @@ func TestJobTokenStateGatePlanOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			env := setupJobTokenStateGate(t)
+			env := setupJobTokenGuards(t)
 			tc.prep(t, env)
 
 			status, body := env.send(t, env.token, tc.req(t, env))
 
 			if refusedByTheRule(tc.name) {
 				checkRuleAnswer(t, status, body)
+
+				return
+			}
+
+			if refusedByOwnWork(tc.name) {
+				checkOwnWorkAnswer(t, status, body)
 
 				return
 			}
@@ -842,6 +903,24 @@ func refusedByTheRule(name string) bool {
 	return slices.Contains([]string{
 		"opentofu force unlock", "tfe force unlock", "tfe delete", "pulumi delete", "pulumi rename",
 	}, name)
+}
+
+// refusedByOwnWork reports whether no job makes the request of the route, in any
+// phase, although its action is on the list of a job. The handler refuses it before
+// the guard.
+func refusedByOwnWork(name string) bool {
+	return slices.Contains([]string{"tfe restore", "pulumi restore"}, name)
+}
+
+// checkOwnWorkAnswer fails the test when the answer is not the refusal of the
+// handler for a job.
+func checkOwnWorkAnswer(t *testing.T, status int, body string) {
+	t.Helper()
+
+	if status != http.StatusForbidden || strings.Contains(body, gateDeniedCode) ||
+		!strings.Contains(body, "access.denied") {
+		t.Fatalf("status %d, body %s, want the 403 of the handler for a job", status, body)
+	}
 }
 
 // checkRuleAnswer fails the test when the answer of the route is not the refusal
@@ -868,7 +947,7 @@ func TestJobTokenStateGateApplyPhase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			env := setupJobTokenStateGate(t)
+			env := setupJobTokenGuards(t)
 			tc.prep(t, env)
 			env.setApplyPhase(t, "job-1")
 
@@ -877,6 +956,8 @@ func TestJobTokenStateGateApplyPhase(t *testing.T) {
 			switch {
 			case refusedByTheRule(tc.name):
 				checkRuleAnswer(t, status, body)
+			case refusedByOwnWork(tc.name):
+				checkOwnWorkAnswer(t, status, body)
 			case tc.name == "opentofu unlocked state write":
 				// The unlocked write is an override, and no job token gets it.
 				if status != http.StatusForbidden || !strings.Contains(body, "not locked") {
@@ -940,7 +1021,7 @@ func TestJobTokenStateGateOtherUnit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			env := setupJobTokenStateGate(t)
+			env := setupJobTokenGuards(t)
 			env.seedWorkspace(t, "other")
 
 			if tc.apply {
@@ -1015,7 +1096,7 @@ func TestJobTokenStateGateEndedJob(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			env := setupJobTokenStateGate(t)
+			env := setupJobTokenGuards(t)
 			tc.prep(t, env)
 
 			r := tc.write

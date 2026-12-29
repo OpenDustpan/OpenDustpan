@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/fakecred"
-	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -65,8 +64,10 @@ func requireRefusedLookup(t *testing.T, warm int) {
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
-		},
-	})
+		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -84,8 +85,8 @@ func requireRefusedLookup(t *testing.T, warm int) {
 		t.Fatalf("lookup = %+v, %t, %v; want an error and no provider", got, ok, err)
 	}
 
-	if !errors.Is(err, oauth.ErrConfig) {
-		t.Errorf("lookup error = %v, want oauth.ErrConfig", err)
+	if !errors.Is(err, session.ErrMethodUnavailable) || !errors.Is(err, session.ErrInvalidProvider) {
+		t.Errorf("lookup error = %v, want ErrMethodUnavailable and ErrInvalidProvider", err)
 	}
 
 	if strings.Contains(err.Error(), "s3cr3t") || strings.Contains(err.Error(), "idp.example") {

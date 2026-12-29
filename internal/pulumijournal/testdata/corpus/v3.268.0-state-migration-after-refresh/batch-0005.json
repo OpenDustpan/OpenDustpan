@@ -1,0 +1,1 @@
+{"entries":[{"version":1,"kind":1,"sequenceID":7,"operationID":3,"removeOld":2,"removeNew":null,"state":{"urn":"urn:pulumi:dev::corpus::pulumi:providers:corpus::default","custom":true,"id":"57f0d8f5-7b7c-4a6c-a825-3b9a0965bd33","type":"pulumi:providers:corpus","created":"2026-12-27T06:21:54.266292705Z","modified":"2026-12-27T06:21:54.266292705Z"},"isRefresh":true}]}

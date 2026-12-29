@@ -138,7 +138,13 @@ func newTokenEnvWith(t *testing.T, o tokenEnvOptions, changes ...func(cfg *runne
 	lost := &atomic.Bool{}
 
 	e := newEnvServing(t, open, func(s stores, o *serveOptions) {
-		o.claimer = job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{})
+		o.claimer = job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			jobtest.NoGates{},
+			job.WithRevisionCheck(testRevisions{}),
+		)
 		o.jobs = s.jobs
 		o.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		o.authz = starterGrants{subject: "ada", lost: lost}
@@ -405,25 +411,31 @@ func planFixture(in credentialsJob) job.Job {
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			ProxyLogs: nil, Refusals: 0,
+			ProxyLogs: nil, Refusals: nil,
+			Waits:     0,
+			HeldToken: 0,
+			Decision:  nil,
 		}},
-		Current:        0,
-		StartedBy:      "ada",
-		StartedByID:    starterID,
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
+		Current:          0,
+		StartedBy:        "ada",
+		StartedByID:      starterID,
+		StartedWith:      "",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		Restored:         nil,
 	}
 }
 
@@ -855,6 +867,10 @@ func checkSessionRefusalLog(t *testing.T, s *tokenEnv, reason string) {
 	}
 
 	rec := records[0]
+	if !strings.Contains(rec, "level=DEBUG") {
+		t.Errorf("the record of a caller with no proof is not at DEBUG: %s", rec)
+	}
+
 	if !strings.Contains(rec, "reason="+reason) {
 		t.Errorf("the record names no reason %q: %s", reason, rec)
 	}

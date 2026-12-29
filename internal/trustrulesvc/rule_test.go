@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -53,7 +54,14 @@ func (f *failingStore) Update(
 // freshContext returns the context of a console session that signed in at
 // at: the request carries the session and the sign-in of the session.
 func freshContext(ctx context.Context, at time.Time) context.Context {
-	return sessionauth.WithSession(ctx, sessionauth.SignIn{At: at, Provider: "password"})
+	return sessionauth.WithSession(ctx, sessionauth.SignIn{
+		At: at, Provider: "password",
+		Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+		Owner: session.Owner{
+			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+			Kind: "", BreakGlass: false,
+		},
+	})
 }
 
 func fixtureWithStore(t *testing.T) (fixture, *failingStore, time.Time) {

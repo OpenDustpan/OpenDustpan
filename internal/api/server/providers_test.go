@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,11 +17,18 @@ import (
 	"time"
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/casauth"
+	"opendustpan.org/opendustpan/internal/castest"
+	"opendustpan.org/opendustpan/internal/egress/egresshttp"
+	"opendustpan.org/opendustpan/internal/headerauth"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
+	"opendustpan.org/opendustpan/internal/proxytest"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -48,6 +56,14 @@ type providerEnv struct {
 	stale *atomic.Bool
 	// admin is the provider admin of the handler.
 	admin *session.ProviderAdmin
+	// casTrust names the CAS server that the CAS providers can reach.
+	casTrust *casTrust
+}
+
+// casTrust holds the CAS server of a test, or nil with none.
+type casTrust struct {
+	server *castest.Server
+	proxy  *proxytest.Proxy
 }
 
 // testStored finds the enabled stored providers, as the server does, with
@@ -58,6 +74,9 @@ type testStored struct {
 	client *http.Client
 	now    func() time.Time
 	stale  *atomic.Bool
+	cas    *casTrust
+	// tickets records the used CAS tickets in the store of the environment.
+	tickets session.UsedTickets
 }
 
 func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInProvider, bool, error) {
@@ -70,6 +89,24 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 
 	if err != nil {
 		return none, false, err
+	}
+
+	if p.Mode == session.ModeCAS {
+		method, casErr := s.casMethod(&p)
+
+		return apiserver.SignInProvider{
+			Method: method, Header: nil, ID: id, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
+			AutoCreate: p.AutoCreate, Stored: true,
+		}, casErr == nil, casErr
+	}
+
+	if p.Mode == session.ModeHeader {
+		method, headerErr := s.headerMethod(&p)
+
+		return apiserver.SignInProvider{
+			Method: nil, Header: method, ID: id, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
+			AutoCreate: p.AutoCreate, Stored: true,
+		}, headerErr == nil, headerErr
 	}
 
 	clientSecret, err := s.admin.ClientSecret(ctx, p)
@@ -103,6 +140,7 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 
 	return apiserver.SignInProvider{
 		Method:      method,
+		Header:      nil,
 		ID:          id,
 		DisplayName: p.DisplayName,
 		Issuer:      "",
@@ -111,6 +149,44 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 		AutoCreate:  p.AutoCreate,
 		Stored:      true,
 	}, true, nil
+}
+
+// casMethod makes the CAS method of p, as the server does for the cas mode. It
+// trusts the certificate of the CAS server of the test. An environment with no
+// CAS server cannot make the method, as a server that refuses the settings.
+func (s testStored) casMethod(p *session.ProviderConfig) (*casauth.Method, error) {
+	if s.cas.server == nil {
+		return nil, fmt.Errorf("%w: the environment has no CAS server", session.ErrMethodUnavailable)
+	}
+
+	return casauth.New(casauth.Config{
+		TLS: tlspolicy.Policy{}, Enabled: func(context.Context) (bool, error) { return true, nil },
+		Tickets: s.tickets, Now: s.now, RootCAs: s.cas.server.RootCAs(), Resolver: nil,
+		ServerURL: p.CASServerURL, ExternalURL: signInBase, ProviderID: p.ID,
+		SubjectAttribute: p.CASSubjectAttribute, UserNameAttribute: "", NameAttribute: "", EmailAttribute: "",
+		GroupsAttribute: "", Rules: egress.Rules{Allow: nil, LoopbackForTests: true}, Timeout: 0,
+	})
+}
+
+// headerMethod makes the trusted header method of p, as the server does for the
+// header mode. It trusts the certificate of the key server of the test. The
+// provider is off in the method when a disable came after the lookup.
+func (s testStored) headerMethod(p *session.ProviderConfig) (*headerauth.Method, error) {
+	return headerauth.New(headerauth.Config{
+		HTTPClient: egresshttp.ClientWith(
+			egress.Rules{Allow: nil, LoopbackForTests: true},
+			egress.NoRedirect,
+			egress.HTTPSOnly,
+			egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: s.cas.proxy.RootCAs(), Resolver: nil},
+		),
+		Enabled: func(context.Context) (bool, error) { return p.Enabled, nil }, Now: s.now, ProviderID: p.ID,
+		Mode: headerauth.ModeJWT, TrustedProxies: p.HeaderTrustedProxies, UserHeader: p.HeaderName, KeyTimeout: 0,
+		JWT: headerauth.JWTConfig{
+			Preset: headerauth.Preset(p.HeaderPreset), Issuer: p.HeaderIssuer, Audience: p.HeaderAudience,
+			KeyURL: p.HeaderKeyURL, Region: "", SignerARN: p.HeaderSignerARN, ClientID: p.HeaderClientID,
+			GroupsClaim: "",
+		},
+	})
 }
 
 // plainClient makes the plain OAuth 2.0 client of p, as the server does
@@ -185,7 +261,7 @@ func newProviderEnvLockout(
 
 	var noFaults oauthtest.Faults
 
-	stale := &atomic.Bool{}
+	stale, trust := &atomic.Bool{}, &casTrust{server: nil, proxy: nil}
 
 	var admin *session.ProviderAdmin
 
@@ -229,26 +305,41 @@ func newProviderEnvLockout(
 				// A lockout env takes the providers of the configuration out of
 				// the sign-in, so its rule has none.
 				Guard: signinpath.New(lockout == nil, nil), Logger: slog.New(slog.DiscardHandler),
+				// The CAS server of a test is on a loopback address.
+				Egress:    egress.Rules{Allow: nil, LoopbackForTests: true},
+				PublicURL: signInBase, CASAllowed: nil,
 			})
 			if err != nil {
 				t.Fatalf("provider admin: %v", err)
 			}
 
-			return admin, testStored{admin: admin, client: beta.Client(), now: clock.Now, stale: stale}
+			tickets, err := session.NewStoreTickets(st, clock.Now)
+			if err != nil {
+				t.Fatalf("used tickets: %v", err)
+			}
+
+			return admin, testStored{
+				admin: admin, client: beta.Client(), now: clock.Now, stale: stale, cas: trust, tickets: tickets,
+			}
 		},
 	})
 
-	return providerEnv{signInEnv: e, beta: beta, hub: hub, stale: stale, admin: admin}
+	return providerEnv{signInEnv: e, beta: beta, hub: hub, stale: stale, admin: admin, casTrust: trust}
 }
 
 // adminDo sends a request as an administrator. A read uses the access token
 // of the administrator. A write uses a new console session, because an
-// access token never gives the fresh authentication that a write needs.
+// access token never gives the fresh authentication that a write needs. The
+// person of the session is a site administrator, unless the test gave the person
+// another role before.
 func (e providerEnv) adminDo(t *testing.T, method, target, body string) *httptest.ResponseRecorder {
 	t.Helper()
 
 	if method != http.MethodGet {
-		return e.sendWithSession(t, method, e.freshSignIn(t), target, body)
+		sess := e.freshSignIn(t)
+		e.ensureRole(t, sess)
+
+		return e.sendWithSession(t, method, sess, target, body)
 	}
 
 	req := httptest.NewRequestWithContext(t.Context(), method, target, strings.NewReader(body))
@@ -258,6 +349,29 @@ func (e providerEnv) adminDo(t *testing.T, method, target, body string) *httptes
 	e.handler.ServeHTTP(rec, req)
 
 	return rec
+}
+
+// ensureRole makes the person of the session sess a site administrator when the
+// person holds no grant. The create of a provider reads the grants of its caller
+// in the write, so the authorizer of the routes is not enough for it.
+func (e providerEnv) ensureRole(t *testing.T, sess *http.Cookie) {
+	t.Helper()
+
+	_, body := e.readSession(t, sess)
+
+	person, err := e.store.GetPrincipalBySubject(t.Context(), body.Subject)
+	if err != nil {
+		t.Fatalf("read the signed-in person: %v", err)
+	}
+
+	grants, err := e.store.GrantsOf(t.Context(), access.Subject{Kind: access.SubjectPrincipal, ID: person.ID})
+	if err != nil {
+		t.Fatalf("read the grants of the signed-in person: %v", err)
+	}
+
+	if len(grants) == 0 {
+		e.grantOnServer(t, person.ID, access.RoleSiteAdministrator)
+	}
 }
 
 // betaBody is the create body of the stored provider beta.
@@ -277,6 +391,8 @@ type providerDoc struct {
 	Enabled         bool       `json:"enabled"`
 	ClientSecretSet bool       `json:"clientSecretSet"`
 	IssuerRefused   bool       `json:"issuerRefused"`
+	Unreadable      []string   `json:"unreadable"`
+	Damage          string     `json:"damage"`
 	Mode            string     `json:"mode"`
 	UserinfoURL     string     `json:"userinfoURL"`
 	Claims          *claimsDoc `json:"claims"`
@@ -447,6 +563,8 @@ func (e providerEnv) signInSession(t *testing.T, idp *oauthtest.Provider, id str
 	if cb.Code != http.StatusSeeOther || sess == nil {
 		t.Fatalf("callback of %s = %d %s, want 303 with a session", id, cb.Code, cb.Body.String())
 	}
+
+	wantAccessCookie(t, e.handler, "sign-in with "+id, cb)
 
 	_, body := e.readSession(t, sess)
 
@@ -959,6 +1077,32 @@ func TestSignInPlainOAuthProviderNoAutoCreate(t *testing.T) {
 	}
 }
 
+// TestSignInPlainOAuthCallbackWorksOnce proves that a copy of the callback URL
+// and of the sign-in cookie of a plain OAuth 2.0 provider signs nobody in a
+// second time.
+func TestSignInPlainOAuthCallbackWorksOnce(t *testing.T) {
+	t.Parallel()
+
+	e := newProviderEnv(t)
+
+	rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", e.hubBody())
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	binding, back := e.authorizeWith(t, e.hub, "hub")
+	target := "/api/server/sign-in/hub/callback?" + back.Encode()
+
+	if first := e.get(t, target, binding); first.Code != http.StatusSeeOther {
+		t.Fatalf("first callback = %d %s, want 303", first.Code, first.Body.String())
+	}
+
+	second := e.get(t, target, binding)
+	if second.Code != http.StatusBadRequest || cookieOf(second, apiserver.SessionCookie) != nil {
+		t.Fatalf("second callback = %d %s, want 400 with no session", second.Code, second.Body.String())
+	}
+}
+
 // TestReservedProviderIDsAreRefused proves that the API stores no provider
 // whose ID starts a subject of the server, and that the sign-in routes find
 // none.
@@ -968,7 +1112,7 @@ func TestReservedProviderIDsAreRefused(t *testing.T) {
 	e := newProviderEnv(t)
 
 	for _, id := range []string{
-		session.DevProviderID, session.LocalProviderID, "housekeeping", "identity-provider", "scim-token", "sign-in",
+		session.DevProviderID, session.LocalProviderID, "housekeeping", "namespace-principal", "identity-provider", "scim-token", "sign-in",
 		"system", "token",
 	} {
 		body := `{"id":"` + id + `","mode":"oauth","displayName":"Reserved","clientID":"dustpan",` +

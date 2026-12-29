@@ -115,9 +115,9 @@ func (s *Store) RecordUse(ctx context.Context, u mfa.PasskeyUse, regressed audit
 
 // RemovePasskey implements mfa.PasskeyStore.
 func (s *Store) RemovePasskey(ctx context.Context, personID, id string, e audit.Entry) error {
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	return s.inAuditedTx(ctx, e, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 		return passkeystore.RemovePasskey(ctx, passkeyTx{q: q}, personID, id)
-	})
+	}))
 }
 
 // RotatePasskey implements mfa.PasskeyStore.
@@ -169,7 +169,15 @@ func (s *Store) CreateChallenge(ctx context.Context, c mfa.Challenge, d mfa.Dige
 	}
 
 	return s.inTx(ctx, func(q *db.Queries) error {
-		return passkeystore.CreateChallenge(ctx, passkeyTx{q: q}, c, d)
+		if err := passkeystore.CreateChallenge(ctx, passkeyTx{q: q}, c, d); err != nil {
+			return err
+		}
+
+		if c.Kind == mfa.CeremonySecondFactor {
+			return finishCompletion(ctx, q, d)
+		}
+
+		return nil
 	})
 }
 
@@ -273,6 +281,7 @@ func (t passkeyTx) CreatePrincipal(ctx context.Context, p principal.Principal) (
 		UpdatedAtMs: codec.Millis(p.UpdatedAt),
 		Namespace:   p.Namespace.String(),
 		BreakGlass:  p.BreakGlass,
+		Name:        p.Name(),
 	})
 
 	return n, passkeyErr(err)
@@ -353,40 +362,8 @@ func (t passkeyTx) CreateChallenge(ctx context.Context, r passkeystore.Challenge
 		PrincipalID: r.PrincipalID,
 		PendingID:   r.PendingID,
 		SessionID:   r.SessionID,
-		Source:      r.Source,
-		SourceGroup: r.SourceGroup,
 		CreatedAtMs: r.CreatedAtMs,
 		ExpiresAtMs: r.ExpiresAtMs,
-	})
-
-	return n, passkeyErr(err)
-}
-
-func (t passkeyTx) CountOpenChallenges(ctx context.Context, kind string, atMs int64) (int64, error) {
-	n, err := t.q.CountOpenPasskeyChallenges(ctx, db.CountOpenPasskeyChallengesParams{Kind: kind, ExpiresAtMs: atMs})
-
-	return n, passkeyErr(err)
-}
-
-func (t passkeyTx) CountOpenChallengesBySource(
-	ctx context.Context, kind, source string, atMs int64,
-) (int64, error) {
-	n, err := t.q.CountOpenPasskeyChallengesBySource(ctx, db.CountOpenPasskeyChallengesBySourceParams{
-		Kind: kind, Source: source, ExpiresAtMs: atMs,
-	})
-
-	return n, passkeyErr(err)
-}
-
-func (t passkeyTx) LockSignInChallenges(ctx context.Context) error {
-	return passkeyErr(t.q.LockPasskeySignInChallenges(ctx))
-}
-
-func (t passkeyTx) CountOpenChallengesBySourceGroup(
-	ctx context.Context, kind, group string, atMs int64,
-) (int64, error) {
-	n, err := t.q.CountOpenPasskeyChallengesBySourceGroup(ctx, db.CountOpenPasskeyChallengesBySourceGroupParams{
-		Kind: kind, SourceGroup: group, ExpiresAtMs: atMs,
 	})
 
 	return n, passkeyErr(err)
@@ -410,8 +387,6 @@ func (t passkeyTx) TakeChallenge(ctx context.Context, digest string) (passkeysto
 		PrincipalID: r.PrincipalID,
 		PendingID:   r.PendingID,
 		SessionID:   r.SessionID,
-		Source:      r.Source,
-		SourceGroup: r.SourceGroup,
 		CreatedAtMs: r.CreatedAtMs,
 		ExpiresAtMs: r.ExpiresAtMs,
 	}, nil

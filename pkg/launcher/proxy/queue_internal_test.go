@@ -21,7 +21,10 @@ const (
 	queueInterval = time.Second
 )
 
-var errQueueSink = errors.New("the sink is down")
+var (
+	errQueueSink = errors.New("the sink is down")
+	errStopped   = errors.New("the sink cannot tell about the stop")
+)
 
 // queueSink keeps the IDs of each batch and answers with err.
 type queueSink struct {
@@ -33,6 +36,16 @@ type queueSink struct {
 	// ends are the numbers that End got, and endErrs its next answers.
 	ends    []int64
 	endErrs []error
+	// onStop runs in Stopped, or is nil.
+	onStop func(err error) error
+}
+
+func (s *queueSink) Stopped(err error) error {
+	if s.onStop != nil {
+		return s.onStop(err)
+	}
+
+	return nil
 }
 
 func (s *queueSink) End(missing int64) error {
@@ -94,7 +107,7 @@ type queueEnv struct {
 func newQueueEnv(t *testing.T, size int, err error) *queueEnv {
 	t.Helper()
 
-	sink := &queueSink{mu: sync.Mutex{}, err: err, batches: nil, lateID: 0, ends: nil, endErrs: nil}
+	sink := &queueSink{mu: sync.Mutex{}, err: err, batches: nil, lateID: 0, ends: nil, endErrs: nil, onStop: nil}
 
 	return &queueEnv{
 		t: t, sink: sink, last: 0,
@@ -289,6 +302,72 @@ func TestQueueRefused(t *testing.T) {
 	})
 }
 
+// stop is one call of Stopped: its error, and the answer of the queue to a new request in it.
+type stop struct{ told, answer error }
+
+// stopsOf runs a queue whose sink answers first and, from the close on, last. It returns the
+// calls of Stopped.
+func stopsOf(t *testing.T, first, last error) []stop {
+	t.Helper()
+
+	var stops []stop
+
+	e := newQueueEnv(t, 10, first)
+	e.sink.onStop = func(err error) error {
+		stops = append(stops, stop{told: err, answer: e.q.reserve(1)})
+
+		return errStopped
+	}
+
+	e.put(1, "/a")
+	e.sink.answer(last)
+
+	// The close must name the error of the sink that could not tell about the stop.
+	if err := e.q.close(); !errors.Is(err, ErrRecordsLost) || errors.Is(err, errStopped) != (len(stops) > 0) {
+		t.Errorf("close = %v after %d calls of Stopped, want %v", err, len(stops), ErrRecordsLost)
+	}
+
+	return stops
+}
+
+// TestQueueStopsBeforeItTells checks that the queue refuses each new request when it tells the
+// sink about the stop, that it tells it once with the error of the sink, also in close, and
+// that it does not tell it about an error that is not final.
+//
+// Guard under test: the order of settle and Stopped in write.
+func TestQueueStopsBeforeItTells(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct{ first, last, want error }{
+		"refused":              {ErrRecordsRefused, ErrRecordsRefused, ErrRecordsRefused},
+		"the phase ended":      {ErrRecordsEnded, ErrRecordsEnded, ErrRecordsEnded},
+		"a late record":        {ErrRecordsLate, ErrRecordsLate, ErrRecordsRefused},
+		"refused in the close": {errQueueSink, ErrRecordsRefused, ErrClosed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				got := stopsOf(t, tt.first, tt.last)
+				if len(got) != 1 || !errors.Is(got[0].told, tt.last) || !errors.Is(got[0].answer, tt.want) {
+					t.Errorf(
+						"calls of Stopped = %v, want one with %v that gives a new request %v",
+						got,
+						tt.last,
+						tt.want,
+					)
+				}
+			})
+		})
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		if got := stopsOf(t, errQueueSink, errQueueSink); len(got) != 0 {
+			t.Errorf("calls of Stopped = %v after an error that is not final, want none", got)
+		}
+	})
+}
+
 // TestQueueFinalErrorLoss checks which records count as lost after a final error,
 // for a record that waits and for one that comes later.
 //
@@ -395,6 +474,13 @@ func TestQueueLateRequest(t *testing.T) {
 			e.sink.lateID = tt.lateID
 			e.sink.mu.Unlock()
 
+			stops := 0
+			e.sink.onStop = func(error) error {
+				stops++
+
+				return nil
+			}
+
 			e.addFour()
 
 			if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
@@ -402,6 +488,11 @@ func TestQueueLateRequest(t *testing.T) {
 			}
 
 			e.want(name, tt.batches...)
+
+			// A smaller batch can still pass, so only the last answer is a stop.
+			if stops != 1 {
+				t.Errorf("%s: %d calls of Stopped, want 1", name, stops)
+			}
 
 			if want := []int64{tt.missing}; !slices.Equal(e.sink.ends, want) {
 				t.Errorf("%s: end marks = %v, want %v", name, e.sink.ends, want)
@@ -582,6 +673,8 @@ func TestQueueHurryAgain(t *testing.T) {
 type slowSink struct{ wait func() }
 
 func (slowSink) End(int64) error { return nil }
+
+func (slowSink) Stopped(error) error { return nil }
 
 func (s slowSink) Write([]Record) error {
 	s.wait()
@@ -962,6 +1055,8 @@ func TestQueueCloseAfterALateRefusal(t *testing.T) {
 type refusingSink struct{ wait func() }
 
 func (refusingSink) End(int64) error { return nil }
+
+func (refusingSink) Stopped(error) error { return nil }
 
 func (s refusingSink) Write([]Record) error {
 	s.wait()

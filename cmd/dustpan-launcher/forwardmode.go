@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -39,54 +40,127 @@ const (
 	// its answer. A tool can keep such a connection open, and it would hold its
 	// slot. The job proxy has the same idle limit.
 	forwardIdle = 2 * time.Minute
+	// forwardStall is the time that new connections wait at the limit before the forwarder
+	// closes one that still writes to its step. It is far below the limit of a call of the
+	// launcher.
+	forwardStall = time.Second
+	// forwardCalm is the time without a wait at the limit after which forwardStall counts
+	// again.
+	forwardCalm = 10 * time.Second
 	// forwardAcceptWait is the wait after the first temporary accept error. Each
 	// further one in a series doubles it, up to forwardAcceptMax.
 	forwardAcceptWait = 5 * time.Millisecond
 	forwardAcceptMax  = time.Second
+	// vsockMinPort is the first vsock port that a process with no privilege can use
+	// on the host. vsockMaxPort is the last one: the next number means "any port".
+	vsockMinPort = 1024
+	vsockMaxPort = 1<<32 - 2
+	// vsockReservedMin and vsockReservedMax limit the ports that Firecracker keeps for
+	// the connections that the host opens. Firecracker 1.19 refuses a connection of a
+	// guest to one. An earlier release can mix it up with a connection of the host.
+	vsockReservedMin = 1 << 30
+	vsockReservedMax = 1<<31 - 1
 )
 
 // errForwarder reports a forwarder that cannot be made from its command line.
 var errForwarder = errors.New("the forwarder is not valid")
 
 // forwarder carries the connections of the steps from a loopback address in
-// the sandbox to the socket of the job proxy of the claim. It copies bytes and
-// reads none of them: the job proxy checks the session credential and applies
-// the rules. Only newForwarder makes one, so its address is always loopback.
+// the sandbox to the job proxy of the claim, over a Unix socket or a vsock port. It
+// copies bytes and reads none of them: the job proxy checks the session credential
+// and applies the rules. Only newForwarder and newVsockForwarder make one, so its
+// address is always loopback.
 type forwarder struct {
 	listen netip.AddrPort
-	socket string
+	// target names the way to the job proxy in the log.
+	target slog.Attr
+	// connect opens one connection to the job proxy.
+	connect func(ctx context.Context) (net.Conn, error)
 	// maxConns is the most connections at one time.
 	maxConns int
 	// drain is the longest time of a connection after one of its copies failed.
 	drain time.Duration
 	// idle is the longest silence of a step after the job proxy ended its side.
 	idle time.Duration
-	log  *slog.Logger
+	// stall is the time that new connections wait before a write to a step ends early.
+	stall time.Duration
+	log   *slog.Logger
 }
 
 // newForwarder checks the address and the path of a forwarder. The address is
 // a loopback IP literal and a port, and the path is absolute and clean.
 func newForwarder(listen, socket string, log *slog.Logger) (*forwarder, error) {
-	ap, err := netip.ParseAddrPort(listen)
+	ap, err := loopbackAddr(listen)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %q is not an IP address and a port", errForwarder, listen)
-	}
-
-	// Defense in depth: the sandbox has no interface but loopback. This check
-	// stays so that a sandbox that has another interface by a fault never
-	// offers the job proxy to a neighbor. It does not rely on the sandbox.
-	if !ap.Addr().IsLoopback() {
-		return nil, fmt.Errorf("%w: %q is not a loopback address", errForwarder, listen)
+		return nil, err
 	}
 
 	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket {
 		return nil, fmt.Errorf("%w: the socket %q is not an absolute path in its clean form", errForwarder, socket)
 	}
 
+	return forwarderTo(ap, slog.String("socket", socket), func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+
+		return d.DialContext(ctx, "unix", socket)
+	}, log), nil
+}
+
+// newVsockForwarder checks the address and the port of a forwarder that reaches the
+// job proxy over a vsock port of the host. The port is a decimal number from
+// vsockMinPort to vsockMaxPort that is not in the reserved range. No input selects
+// another machine than the host.
+func newVsockForwarder(listen, port string, log *slog.Logger) (*forwarder, error) {
+	ap, err := loopbackAddr(listen)
+	if err != nil {
+		return nil, err
+	}
+
+	n, err := strconv.ParseUint(port, 10, 32)
+	if err != nil || strconv.FormatUint(n, 10) != port || !vsockPortAllowed(n) {
+		return nil, fmt.Errorf(
+			"%w: the vsock port %q is not a number from %d to %d or from %d to %d",
+			errForwarder, port, vsockMinPort, vsockReservedMin-1, uint32(vsockReservedMax+1), uint32(vsockMaxPort),
+		)
+	}
+
+	vsockPort := uint32(n)
+
+	return forwarderTo(ap, slog.Uint64("vsock_port", n), func(ctx context.Context) (net.Conn, error) {
+		return dialVsock(ctx, vsockPort)
+	}, log), nil
+}
+
+// vsockPortAllowed reports whether a guest can reach the vsock port n of the host.
+func vsockPortAllowed(n uint64) bool {
+	return n >= vsockMinPort && n <= vsockMaxPort && (n < vsockReservedMin || n > vsockReservedMax)
+}
+
+// forwarderTo returns the forwarder from ap to the job proxy that connect reaches.
+func forwarderTo(
+	ap netip.AddrPort, target slog.Attr, connect func(ctx context.Context) (net.Conn, error), log *slog.Logger,
+) *forwarder {
 	return &forwarder{
-		listen: ap, socket: socket, maxConns: forwardMaxConns, drain: forwardDrain,
-		idle: forwardIdle, log: log,
-	}, nil
+		listen: ap, target: target, connect: connect, maxConns: forwardMaxConns, drain: forwardDrain,
+		idle: forwardIdle, stall: forwardStall, log: log,
+	}
+}
+
+// loopbackAddr parses the address that a forwarder listens on.
+func loopbackAddr(listen string) (netip.AddrPort, error) {
+	ap, err := netip.ParseAddrPort(listen)
+	if err != nil {
+		return netip.AddrPort{}, fmt.Errorf("%w: %q is not an IP address and a port", errForwarder, listen)
+	}
+
+	// Defense in depth: the sandbox has no interface but loopback. This check
+	// stays so that a sandbox that has another interface by a fault never
+	// offers the job proxy to a neighbor. It does not rely on the sandbox.
+	if !ap.Addr().IsLoopback() {
+		return netip.AddrPort{}, fmt.Errorf("%w: %q is not a loopback address", errForwarder, listen)
+	}
+
+	return ap, nil
 }
 
 // launchForward parses the command line of the forward mode and runs it until
@@ -99,7 +173,13 @@ func launchForward(argv []string, log *slog.Logger) launcher.ExitCode {
 		return launcher.ExitUsage
 	}
 
-	f, err := newForwarder(flags.Listen, flags.Socket, log)
+	var f *forwarder
+	if flags.VsockPort != "" {
+		f, err = newVsockForwarder(flags.Listen, flags.VsockPort, log)
+	} else {
+		f, err = newForwarder(flags.Listen, flags.Socket, log)
+	}
+
 	if err != nil {
 		log.Error("read the command line", slog.Any("error", err))
 
@@ -120,7 +200,7 @@ func (f *forwarder) run(ctx context.Context) launcher.ExitCode {
 	c, err := f.dial(ctx)
 	if err != nil {
 		f.log.ErrorContext(ctx, "the proxy socket does not answer, so no step runs",
-			slog.String("socket", f.socket), slog.Any("error", err))
+			f.target, slog.Any("error", err))
 
 		return launcher.ExitSandbox
 	}
@@ -145,7 +225,7 @@ func (f *forwarder) run(ctx context.Context) launcher.ExitCode {
 		ctx,
 		"the forwarder listens",
 		slog.String("addr", ln.Addr().String()),
-		slog.String("socket", f.socket),
+		f.target,
 	)
 
 	if err = f.serve(ctx, ln); err != nil {
@@ -162,9 +242,7 @@ func (f *forwarder) dial(ctx context.Context) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, forwardDialTimeout)
 	defer cancel()
 
-	var d net.Dialer
-
-	c, err := d.DialContext(ctx, "unix", f.socket)
+	c, err := f.connect(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the proxy socket: %w", err)
 	}
@@ -188,7 +266,7 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 	}()
 
 	slots := make(chan struct{}, f.maxConns)
-	stalled := newStalledConns()
+	stalled := newStalledConns(f.stall)
 	wait := forwardAcceptWait
 
 	for {
@@ -236,9 +314,10 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
-// slot takes a slot for a new connection. When none is free, it closes the connection that
-// does not move for the longest time: a step that keeps such connections open must not stop
-// the calls of the launcher. It returns false when ctx ends first.
+// slot takes a slot for a new connection. When none is free, it closes one that the job
+// proxy ended: a step that keeps such connections open must not stop the calls of the
+// launcher. When there is none, it waits for a short time and then closes the connection
+// whose write to its step goes on for the longest time. It returns false when ctx ends first.
 func (f *forwarder) slot(ctx context.Context, slots chan<- struct{}, stalled *stalledConns) bool {
 	for {
 		select {
@@ -248,20 +327,50 @@ func (f *forwarder) slot(ctx context.Context, slots chan<- struct{}, stalled *st
 		}
 
 		// The slot is free at once, so one new connection closes one other at most.
-		if c := stalled.oldest(); c != nil {
-			f.closeQuiet(ctx, c.step)
-			f.closeQuiet(ctx, c.up)
-			c.free()
+		if c := stalled.oldestEnded(); c != nil {
+			f.evict(ctx, c)
 
 			continue
+		}
+
+		wait := stalled.patience()
+		if wait <= 0 {
+			if c := stalled.oldestWrite(); c != nil {
+				f.log.WarnContext(ctx, "close a connection of a step that did not take its whole answer")
+				resetOnClose(c.step)
+				f.evict(ctx, c)
+
+				continue
+			}
+
+			wait = stalled.stall
 		}
 
 		select {
 		case slots <- struct{}{}:
 			return true
 		case <-stalled.added:
+		case <-time.After(wait):
 		case <-ctx.Done():
 			return false
+		}
+	}
+}
+
+// evict closes both sides of c and frees its slot.
+func (f *forwarder) evict(ctx context.Context, c *carried) {
+	f.closeQuiet(ctx, c.step)
+	f.closeQuiet(ctx, c.up)
+	c.free()
+}
+
+// resetOnClose makes the close of a TCP connection a reset. The step then sees an error, and
+// does not take a part of an answer for the whole one. A connection that is not TCP, or that
+// closed already, needs no reset.
+func resetOnClose(c net.Conn) {
+	if tc, ok := c.(interface{ SetLinger(sec int) error }); ok {
+		if err := tc.SetLinger(0); err != nil {
+			return
 		}
 	}
 }
@@ -342,8 +451,6 @@ func (f *forwarder) carry(ctx context.Context, c *carried, stalled *stalledConns
 		if copyHalf(client, up, bound) && client.arm() != nil {
 			closeBoth()
 		}
-
-		stalled.add(c)
 	})
 	wg.Wait()
 }

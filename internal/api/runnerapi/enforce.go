@@ -48,7 +48,8 @@ type routeHandler func(w http.ResponseWriter, r *http.Request, c *call)
 // its scope, and only then runs the handler.
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+		ctx := withCaller(r.Context())
+		r = r.WithContext(ctx)
 		c := new(call)
 
 		// Defense in depth: the handler of a credential path sets no cache
@@ -123,16 +124,27 @@ func (h *Handler) checkRelease(r *http.Request) error {
 		return fmt.Errorf("%w: the request has no %s header", runner.ErrInvalid, protocol.HeaderRelease)
 	}
 
+	_, err := h.clientRelease(protocol.HeaderRelease+" header", raw)
+
+	return err
+}
+
+// clientRelease parses the release raw that a client sent as what, and checks
+// it against the skew that this server accepts. The error never holds the text
+// of raw: it names the three numbers of a release that is outside the skew, and
+// leaves out its pre-release tag, which is free text of the client.
+func (h *Handler) clientRelease(what, raw string) (runner.Release, error) {
 	rel, err := runner.ParseRelease(raw)
 	if err != nil {
-		return fmt.Errorf("parse %s: %w", protocol.HeaderRelease, err)
+		return runner.Release{}, fmt.Errorf("%w: the %s is not major.minor.patch", runner.ErrInvalid, what)
 	}
 
-	if err = runner.CheckSkew(h.release, rel); err != nil {
-		return fmt.Errorf("check release: %w", err)
+	base := runner.Release{Major: rel.Major, Minor: rel.Minor, Patch: rel.Patch, Pre: ""}
+	if err = runner.CheckSkew(h.release, base); err != nil {
+		return runner.Release{}, fmt.Errorf("check the %s: %w", what, err)
 	}
 
-	return nil
+	return rel, nil
 }
 
 // claimedRunner returns the runner that a proof names. No signature is checked
@@ -190,6 +202,8 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 		return h.refuseRequest(r, requestRefusedProofKey, "", err)
 	}
 
+	markVerified(ctx)
+
 	// The proof verified, so the entries from here name the runner.
 	switch {
 	case !rn.RetiredAt.IsZero():
@@ -199,11 +213,11 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 	}
 
 	if rt.Path == protocol.PathPoll {
-		if err = h.pollNonce(r, proof, now); err != nil {
+		if err = h.pollNonce(r, proof); err != nil {
 			return h.refuseNonce(r, rn.ID, fmt.Errorf("poll nonce: %w", err))
 		}
 	} else if protocol.NeedsNonce(rt.Path) {
-		err = h.handoffs.UseNonce(ctx, proof.Subject, proof.Nonce, runner.NonceExpiry(proof), now)
+		err = h.handoffs.UseNonce(ctx, proof.Subject, proof.Nonce, runner.NonceExpiry(proof))
 		if err != nil {
 			return h.refuseNonce(r, rn.ID, fmt.Errorf("keep nonce: %w", err))
 		}

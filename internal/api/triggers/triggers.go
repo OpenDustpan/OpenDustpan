@@ -8,6 +8,7 @@
 package triggers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -304,7 +305,7 @@ func classifyRule(err error) (problem.Problem, bool) {
 		), true
 	}
 
-	return classifyJob(err)
+	return classifyExecution(err)
 }
 
 // classifyLocked maps the refusal of a manual lock. The arguments name the
@@ -317,15 +318,24 @@ func classifyLocked(manual *manuallock.LockedError) problem.Problem {
 		errcode.LockLocked, a, err)
 }
 
+// classifyExecution maps a refusal of the execution settings of the unit. Any other error
+// goes on to classifyJob.
+func classifyExecution(err error) (problem.Problem, bool) {
+	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
+		return problem.RefusedText(refused.Detail, http.StatusConflict,
+			cmp.Or(errcode.ExecutionCode(refused.Reason), errcode.ExecutionInvalid)), true
+	}
+
+	return classifyJob(err)
+}
+
 // classifyJob maps the refusals of the job service to a manual fire.
 func classifyJob(err error) (problem.Problem, bool) {
+	if p, ok := problem.UnitRefusal(err); ok {
+		return p, true
+	}
+
 	switch {
-	case errors.Is(err, job.ErrUnitOutsideFence):
-		// The text of this refusal can hold the text of a driver error. Send a
-		// fixed text. Defense in depth: this case does not rely on the store to
-		// keep driver text, a namespace name or a unit ID out of its error.
-		return problem.RefusedText("the unit is not a live unit of this namespace",
-			http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, runner.ErrPoolRequired):
@@ -350,7 +360,7 @@ func classifyJob(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusNotFound, errcode.TriggerNotFound), true
 	}
 
-	return problem.Pass()
+	return problem.JobCode(err)
 }
 
 func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, body any) {

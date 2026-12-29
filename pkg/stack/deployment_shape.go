@@ -48,6 +48,18 @@ var errDeploymentShape = errors.New("the deployment cannot be read")
 // that holds the deployment.
 const envelopeMember = "deployment"
 
+// featuresMember is the member of the versioned envelope of a sequenced save
+// that holds the features of the deployment.
+const featuresMember = "features"
+
+const (
+	// maxFeatures is the largest number of features of one deployment. The
+	// Pulumi CLI knows fewer than 10.
+	maxFeatures = 64
+	// maxFeatureBytes is the largest size of the name of one feature.
+	maxFeatureBytes = 128
+)
+
 // checkDeploymentShape returns an error that matches ErrInvalidUpdate when
 // deployment is not a JSON object, when a known member of it has the wrong
 // JSON type, when an entry of resources or pending_operations is not an
@@ -63,7 +75,10 @@ const envelopeMember = "deployment"
 // client with a defect could wipe the state of a stack without an error.
 //
 // The caller checks the size first, so the scan reads at most the size limit.
-func checkDeploymentShape(deployment []byte, seq int64) error {
+//
+// It returns the features that the envelope of a sequenced save names, and nil
+// for any other save.
+func checkDeploymentShape(deployment []byte, seq int64) ([]string, error) {
 	// The decoder reads a bytes.Buffer in place, so the scan does not copy
 	// the deployment.
 	//
@@ -78,10 +93,20 @@ func checkDeploymentShape(deployment []byte, seq int64) error {
 	check := checkDeploymentMember
 	hasDeployment := false
 
+	var features []string
+
 	if seq > 0 {
 		check = func(dec *jsontext.Decoder, name string) error {
 			if strings.EqualFold(name, envelopeMember) {
 				hasDeployment = true
+			}
+
+			// The CLI matches the name in any case, and the last member wins.
+			if strings.EqualFold(name, featuresMember) {
+				var err error
+				features, err = readFeatures(dec)
+
+				return err
 			}
 
 			return checkEnvelopeMember(dec, name)
@@ -89,15 +114,101 @@ func checkDeploymentShape(deployment []byte, seq int64) error {
 	}
 
 	if err := checkObjectMembers(dec, check); err != nil {
-		return err
+		return nil, err
 	}
 
 	if seq > 0 && !hasDeployment {
-		return deploymentShapeError("the envelope has no deployment member")
+		return nil, deploymentShapeError("the envelope has no deployment member")
 	}
 
 	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
-		return deploymentShapeError("data follows the JSON object")
+		return nil, deploymentShapeError("data follows the JSON object")
+	}
+
+	return features, nil
+}
+
+// ParseFeatures reads data, the JSON list of the features of a deployment. No
+// data and a null value are no list. It returns an error that matches
+// ErrInvalidUpdate when an entry is not a string, at the first entry over a
+// limit, and when other data follows the list.
+func ParseFeatures(data []byte) ([]string, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+
+	dec := jsontext.NewDecoder(bytes.NewBuffer(data))
+
+	features, err := readFeatures(dec)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return nil, deploymentShapeError("data follows the list of features")
+	}
+
+	return features, nil
+}
+
+// readFeatures reads the list of features that dec streams. A null value reads
+// as a missing member. It stops at the first entry over a limit.
+func readFeatures(dec *jsontext.Decoder) ([]string, error) {
+	tok, err := dec.ReadToken()
+
+	switch {
+	case err != nil:
+		return nil, deploymentShapeError("it is not valid JSON")
+	case tok.Kind() == jsontext.KindNull:
+		return nil, nil
+	case tok.Kind() != jsontext.KindBeginArray:
+		return nil, deploymentShapeError("the member features has the wrong type")
+	default:
+	}
+
+	var features []string
+
+	for {
+		tok, err = dec.ReadToken()
+
+		switch {
+		case err != nil:
+			return nil, deploymentShapeError("it is not valid JSON")
+		case tok.Kind() == jsontext.KindEndArray:
+			return features, nil
+		case tok.Kind() != jsontext.KindString:
+			return nil, deploymentShapeError(fmt.Sprintf("the entry %d of features is not a string", len(features)))
+		default:
+		}
+
+		features = append(features, tok.String())
+
+		if err := checkFeatures(features); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// checkFeatures refuses a list of features that is too long, and a name that is
+// empty, too long or holds a NUL character, which a database can refuse. It does not
+// refuse a name that it does not know: the CLI decides which features it reads.
+func checkFeatures(features []string) error {
+	if len(features) > maxFeatures {
+		return deploymentShapeError(fmt.Sprintf("it names more than %d features", maxFeatures))
+	}
+
+	for i, name := range features {
+		if name == "" {
+			return deploymentShapeError(fmt.Sprintf("the feature %d has no name", i))
+		}
+
+		if len(name) > maxFeatureBytes {
+			return deploymentShapeError(fmt.Sprintf("the feature %d has more than %d bytes", i, maxFeatureBytes))
+		}
+
+		if strings.ContainsRune(name, 0) {
+			return deploymentShapeError(fmt.Sprintf("the feature %d holds a NUL character", i))
+		}
 	}
 
 	return nil

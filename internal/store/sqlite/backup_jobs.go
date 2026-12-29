@@ -48,13 +48,16 @@ func sqliteJobBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
-			table:   "job_plans",
-			columns: []string{"id", backupColNamespaceID, backupColJobID, "body", backupColCreatedAtMs},
+			table: "job_plans",
+			columns: []string{
+				"id", backupColNamespaceID, backupColJobID, "body", backupColCreatedAtMs, backupColExpiresAtMs,
+			},
 		},
 		{
-			table: "job_logs",
+			table: jobLogsTable,
 			columns: []string{
 				"id", backupColNamespaceID, backupColJobID, "phase", "step", "token", backupColCreatedAtMs,
+				backupColExpiresAtMs,
 			},
 		},
 		{

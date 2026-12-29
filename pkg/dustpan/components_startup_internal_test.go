@@ -32,8 +32,8 @@ func TestApiOnlyStartLeavesTheMigrationPending(t *testing.T) {
 			chain, _, op := setupTakeoverChain(t)
 			chain.runsMigrations = tc.runs
 
-			if _, err := chain.startUpRecord(t.Context()); err != nil {
-				t.Fatalf("start-up record: %v", err)
+			if err := chain.drainAtStart(t.Context()); err != nil {
+				t.Fatalf("drain at start: %v", err)
 			}
 
 			got, err := chain.durableOps.Get(t.Context(), op.ID)
@@ -85,14 +85,63 @@ func TestWorkerOnlyStartBindsNoSignInProviders(t *testing.T) {
 			srv.components, srv.now = tc.set, time.Now
 			srv.signInProviders = providerBinding{
 				store: failingBindings{ProviderStore: nil},
+				binds: newProviderBinds(),
 				providers: []session.Provider{
-					{ID: "corp", Issuer: "", UserinfoURL: "", DirectoryURL: ""},
+					{
+						ID:                  "corp",
+						Issuer:              "",
+						UserinfoURL:         "",
+						DirectoryURL:        "",
+						CASServerURL:        "",
+						CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+					},
 				},
 			}
 
 			err := srv.bindSignInProviders(t.Context())
 			if ran := err != nil; ran != tc.want {
 				t.Fatalf("bind step error = %v, want an error = %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestSignInBindingsRefuseAnUnknownProvider proves that a sign-in with a
+// provider that is not in the configuration, or with a store that keeps no
+// providers, is refused, and that a failed bind keeps its error.
+func TestSignInBindingsRefuseAnUnknownProvider(t *testing.T) {
+	t.Parallel()
+
+	corp := providerBinding{
+		binds: nil, store: failingBindings{ProviderStore: nil},
+		providers: []session.Provider{
+			{
+				ID: "corp", Issuer: "", UserinfoURL: "",
+				CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+				DirectoryURL: "",
+			},
+		},
+	}
+
+	for _, tc := range []struct {
+		want    error
+		name    string
+		id      string
+		binding providerBinding
+	}{
+		{name: "another provider", id: "corp2", binding: corp, want: session.ErrProviderNotFound},
+		{
+			name: "no provider store", id: "corp", binding: providerBinding{store: nil, binds: nil, providers: nil},
+			want: session.ErrProviderNotFound,
+		},
+		{name: "a failed bind", id: "corp", binding: corp, want: errBindFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := signInBindings{now: time.Now, binding: tc.binding}.Bind(t.Context(), tc.id)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Bind(%q) = %v, want %v", tc.id, err, tc.want)
 			}
 		})
 	}

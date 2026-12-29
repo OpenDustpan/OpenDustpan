@@ -426,6 +426,14 @@ func (m *memAudit) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (
 	return e, nil
 }
 
+// namespaceEntries returns a copy of the entries of the namespaces.
+func (m *memAudit) namespaceEntries() []audit.Entry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return append([]audit.Entry(nil), m.entries...)
+}
+
 // serverEntries returns a copy of the entries of the installation scope.
 func (m *memAudit) serverEntries() []audit.Entry {
 	m.mu.Lock()
@@ -509,9 +517,12 @@ func configAudit(store *memStore, blobs blob.Store, ns nsStub, at time.Time, sin
 	v := pgpverify.Verifier{Now: func() time.Time { return at }}
 
 	return service.Config{
-		Grants:                      nil,
 		MaxPluginSpoolsPerPrincipal: 0,
 		PluginURLs:                  nil,
+		GrantNames:                  nil,
+		Grants:                      nil,
+		Principals:                  nil,
+		TempAdmins:                  nil,
 		Store:                       store,
 		Keys:                        store,
 		Verifier:                    v,
@@ -684,7 +695,8 @@ func (e *env) stage(t *testing.T, ns namespace.Name, s *set) service.PublishRequ
 	}
 
 	return service.PublishRequest{
-		Namespace: ns, Name: s.name, Version: s.version, Protocols: []string{"5.0"}, Files: files,
+		NamespaceID: "",
+		Namespace:   ns, Name: s.name, Version: s.version, Protocols: []string{"5.0"}, Files: files,
 	}
 }
 

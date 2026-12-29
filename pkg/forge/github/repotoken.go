@@ -26,11 +26,11 @@ const repoTokenMargin = time.Minute
 //
 // An app connection answers a new installation token for that repository
 // only, with the permission to read the contents and no other, and an expiry
-// of at most one hour from the call, with Scoped set. It never answers a
-// cached token: the caller may give the token to a runner and needs the full
-// life. It returns an error, and no token, when GitHub gives a token for more
-// repositories or with more permissions than the request, or a token that has
-// expired.
+// of at most one hour from the call, with Scoped set. It never answers a token
+// that another caller got: the caller may give the token to a runner, needs
+// the full life, and can revoke the token. It returns an error, and no token,
+// when GitHub gives a token for more repositories or with more permissions than
+// the request, or a token that has expired.
 //
 // A token connection answers its own token with Scoped not set, after one
 // read of the repository, so that a missing repository is forge.ErrNotFound
@@ -50,27 +50,14 @@ func (f *gitHub) RepoToken(ctx context.Context, repo string) (forge.Token, error
 		}
 
 		return forge.Token{
-			Username: repoTokenUser, Value: []byte(f.token), ExpiresAt: time.Time{}, Scoped: false,
+			Username: repoTokenUser, Value: []byte(f.token), ExpiresAt: time.Time{}, Scoped: false, Kept: false,
 		}, nil
 	}
 
 	started := f.o.now()
 
-	// Defense in depth: the token request names the repository, and GitHub
-	// refuses a repository that the installation cannot see. This check stays
-	// so that a connection never asks for a token for a repository of another
-	// account, whose name may equal the name of a repository of the
-	// installation. It does not rely on GitHub or on the caller.
-	owner, err := f.installationOwner(ctx)
-	if err != nil {
-		return forge.Token{}, err
-	}
-
-	if !strings.EqualFold(owner, r.owner) {
-		return forge.Token{}, fmt.Errorf(
-			"%w: the repository is not in the account of the installation",
-			forge.ErrNotFound,
-		)
+	if accountErr := f.requireAccount(ctx, r); accountErr != nil {
+		return forge.Token{}, accountErr
 	}
 
 	t, err := f.mintToken(ctx, r.name, levelRead)
@@ -98,7 +85,52 @@ func (f *gitHub) RepoToken(ctx context.Context, repo string) (forge.Token, error
 		Value:     []byte(t.value),
 		ExpiresAt: expires,
 		Scoped:    true,
+		Kept:      false,
 	}, nil
+}
+
+// SharedRepoToken returns the token that the server reads repo with. An app
+// connection answers the installation token of its other reads, which has the
+// permission to read the contents of that repository and no other. A token
+// connection answers its own token, after one read of the repository. Scoped is
+// never set: see forge.Tokens for the rule that keeps the token in the server.
+// Kept is set when this call did not ask GitHub for the token.
+func (f *gitHub) SharedRepoToken(ctx context.Context, repo string) (forge.Token, error) {
+	r, err := splitRepo(repo)
+	if err != nil {
+		return forge.Token{}, err
+	}
+
+	if f.auth != forge.AuthApp {
+		if _, readErr := f.repositoryID(ctx, r, f.token); readErr != nil {
+			return forge.Token{}, readErr
+		}
+	}
+
+	value, kept, err := f.keptBearer(ctx, r, levelRead)
+	if err != nil {
+		return forge.Token{}, err
+	}
+
+	return forge.Token{
+		Username: repoTokenUser, Value: []byte(value), ExpiresAt: time.Time{}, Scoped: false, Kept: kept,
+	}, nil
+}
+
+// DropSharedToken forgets t, unless the adapter has a newer token for repo.
+func (f *gitHub) DropSharedToken(repo string, t forge.Token) {
+	r, err := splitRepo(repo)
+	if err != nil {
+		return
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	key := tokenKey(r, levelRead)
+	if kept, found := f.readTokens[key]; found && kept.value == string(t.Value) {
+		delete(f.readTokens, key)
+	}
 }
 
 // The hosts of GitHub whose API has a host name of its own.

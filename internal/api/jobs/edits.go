@@ -15,7 +15,6 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/forge"
-	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
@@ -147,16 +146,6 @@ func withEdits(req job.StartRequest, b *startBody) job.StartRequest {
 	}
 
 	return req
-}
-
-// startActionOf returns the action of the start of req, which a refusal names
-// when the error names none.
-func startActionOf(req *job.StartRequest) identity.Action {
-	if req.Executor == job.ExecutorWriteBack {
-		return identity.ActionUnitWriteBack
-	}
-
-	return identity.ActionUnitRunPlan
 }
 
 // writeBackOf returns what the write-back job j changes, or nil for a different

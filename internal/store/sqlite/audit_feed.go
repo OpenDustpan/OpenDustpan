@@ -17,6 +17,9 @@ var _ audit.Feed = (*Store)(nil)
 // After implements audit.Feed: at most limit entries of ns above after,
 // oldest first.
 func (s *Store) After(ctx context.Context, ns namespace.Name, after int64, limit int) ([]audit.Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	rows, err := s.queries.ListAuditChainPage(ctx, db.ListAuditChainPageParams{
 		Namespace: ns.String(),
 		Sequence:  after,
@@ -28,7 +31,7 @@ func (s *Store) After(ctx context.Context, ns namespace.Name, after int64, limit
 
 	entries := make([]audit.Entry, 0, len(rows))
 	for i := range rows {
-		e, err := fromAuditRow(rows[i])
+		e, err := fromAuditRow(&rows[i])
 		if err != nil {
 			return nil, err
 		}
@@ -41,6 +44,9 @@ func (s *Store) After(ctx context.Context, ns namespace.Name, after int64, limit
 
 // SinkCursor implements audit.Feed. A sink with no row reads 0.
 func (s *Store) SinkCursor(ctx context.Context, sink string, ns namespace.Name) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	seq, err := s.queries.GetAuditSinkCursor(ctx, db.GetAuditSinkCursorParams{Sink: sink, Namespace: ns.String()})
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
@@ -70,6 +76,9 @@ func (s *Store) AdvanceSinkCursor(
 	sink string,
 	seq int64,
 ) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	inTx := func(fn func(q *db.Queries) error) error { return s.inMinimumFencedTx(ctx, fence, fn) }
 	if fence.Namespace == audit.ServerScope {
 		inTx = func(fn func(q *db.Queries) error) error { return s.inMinimumTx(ctx, fn) }

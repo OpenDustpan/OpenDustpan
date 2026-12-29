@@ -203,14 +203,21 @@ func (m racingMaintenance) EnterWith(
 	unit := "stack acme/web update enter-" + strconv.Itoa(int(n))
 
 	if err := opts.Writer.Check(ctx, unit); err != nil {
-		return maintenance.EnterResult{Canceled: nil}, fmt.Errorf("check before the cancel: %w", err)
+		return maintenance.EnterResult{
+			Entered:  false,
+			Canceled: nil,
+			Left:     nil,
+		}, fmt.Errorf(
+			"check before the cancel: %w",
+			err,
+		)
 	}
 
 	if _, err := m.inner.EnterWith(ctx, opts); err != nil {
-		return maintenance.EnterResult{Canceled: nil}, err
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 	}
 
-	return maintenance.EnterResult{Canceled: []string{unit}}, nil
+	return maintenance.EnterResult{Entered: false, Canceled: []string{unit}, Left: nil}, nil
 }
 
 // RecheckWith implements backup.RestoreMaintenance.
@@ -221,10 +228,17 @@ func (m racingMaintenance) RecheckWith(
 	unit := "stack acme/web update recheck-" + strconv.Itoa(int(n))
 
 	if err := opts.Writer.Check(ctx, unit); err != nil {
-		return maintenance.EnterResult{Canceled: nil}, fmt.Errorf("check before the cancel: %w", err)
+		return maintenance.EnterResult{
+			Entered:  false,
+			Canceled: nil,
+			Left:     nil,
+		}, fmt.Errorf(
+			"check before the cancel: %w",
+			err,
+		)
 	}
 
-	return maintenance.EnterResult{Canceled: []string{unit}}, nil
+	return maintenance.EnterResult{Entered: false, Canceled: []string{unit}, Left: nil}, nil
 }
 
 // LeaveWith implements backup.RestoreMaintenance.
@@ -475,7 +489,7 @@ func testFailureAfterSwapAudits(t *testing.T, newStore RestoreFactory) {
 	// The data is swapped, and the swap replaced the audit log: the end of
 	// the restore wrote its entry into the restored log, once.
 	if r.hasLater(t) {
-		t.Fatalf("namespace %s survived the swap", laterNamespace)
+		t.Fatalf("namespace %s survived the swap", r.later)
 	}
 
 	if n := r.restoreEntries(t, "restore "+id.String()+" of backup "); n != 1 {

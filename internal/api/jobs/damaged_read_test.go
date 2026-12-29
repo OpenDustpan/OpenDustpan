@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/tofuplan"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -53,8 +54,10 @@ func damagedReadRig(
 	store := newFakeJobs()
 	store.damaged = map[job.ID]fakeDamaged{
 		testJob: {
-			row: job.DamagedRow{ID: testJob, UnitID: unitID, Reason: damagedSecret, State: "", Version: 0},
-			ns:  ns,
+			row: job.DamagedRow{
+				ID: testJob, UnitID: unitID, Reason: damagedSecret, State: job.StateDispatched, Version: 0,
+			},
+			ns: ns,
 		},
 	}
 
@@ -91,8 +94,9 @@ func sendTo(t *testing.T, h http.Handler, method, path string) *httptest.Respons
 
 // TestDamagedJobAnswers409ForAReader proves that a caller who may read the
 // unit of a damaged job gets 409 with the code job.damaged and the fixed text,
-// on every route except cancel. The answer holds no text of the row, and the
-// job service is not called.
+// on every route except cancel. The answer names the unit of the inventory and
+// the state of the row. It holds no text of the row, and the job service is not
+// called.
 func TestDamagedJobAnswers409ForAReader(t *testing.T) {
 	t.Parallel()
 
@@ -116,14 +120,22 @@ func TestDamagedJobAnswers409ForAReader(t *testing.T) {
 	}
 }
 
-// checkDamagedBody checks the code and the text of the 409 answer, and that
-// the answer holds no value of the row.
+// aboutUnit is the errorArgs of the 409 for a damaged job.
+type aboutUnit struct {
+	State string       `json:"state"`
+	Unit  problem.Unit `json:"unit"`
+}
+
+// checkDamagedBody checks the code and the text of the 409 answer, that it
+// names the unit of the inventory and the state of the row, and that it holds
+// no text of the row.
 func checkDamagedBody(t *testing.T, body string) {
 	t.Helper()
 
 	var got struct {
-		ErrorCode string `json:"errorCode"`
-		Message   string `json:"message"`
+		ErrorCode string    `json:"errorCode"`
+		Message   string    `json:"message"`
+		ErrorArgs aboutUnit `json:"errorArgs"`
 	}
 
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
@@ -134,8 +146,16 @@ func checkDamagedBody(t *testing.T, body string) {
 		t.Errorf("answer = %q %q, want job.damaged %q", got.ErrorCode, got.Message, damagedText)
 	}
 
-	if strings.Contains(body, damagedSecret) || strings.Contains(body, testUnit) {
-		t.Errorf("body holds a value of the row: %s", body)
+	want := aboutUnit{
+		State: string(job.StateDispatched),
+		Unit:  problem.Unit{ID: testUnit, Tool: "OpenTofu", Name: "net-" + testUnit},
+	}
+	if got.ErrorArgs != want {
+		t.Errorf("errorArgs = %+v, want %+v, the unit of the inventory", got.ErrorArgs, want)
+	}
+
+	if strings.Contains(body, damagedSecret) {
+		t.Errorf("body holds the text of the row: %s", body)
 	}
 }
 
@@ -179,7 +199,6 @@ func hostileDamagedRows() []hostileDamaged {
 		callerRow("caller without any right", []string{"nothing"}),
 		callerRow("caller with job:read on another unit", readsUnits("unt-other")),
 		resolverRow("row of another namespace", "other", testUnit, unitsOf(testUnit)),
-		resolverRow("unit that does not exist", "acme", testUnit, unitsOf()),
 		resolverRow("no inventory", "acme", testUnit, nil),
 		resolverRow("unit ID with a byte that is not valid", "acme", "unt-bad;id", unitsOf("unt-bad;id")),
 		resolverRow("empty unit ID", "acme", "", unitsOf("")),
@@ -313,10 +332,22 @@ func TestDamagedJobHandlersRefuseWithoutTheWrapper(t *testing.T) {
 				t.Fatalf("status = %d %s, want %d", rec.Code, rec.Body.String(), http.StatusConflict)
 			}
 
+			checkNamesNoUnit(t, rec.Body.String())
+
 			if n := len(svc.called()); n != 0 {
 				t.Errorf("the service got %d calls, want 0", n)
 			}
 		})
+	}
+}
+
+// checkNamesNoUnit checks the answer of a handler that ran with no check of the
+// caller before it: it must not name the unit or the state.
+func checkNamesNoUnit(t *testing.T, body string) {
+	t.Helper()
+
+	if strings.Contains(body, testUnit) || strings.Contains(body, `"errorArgs"`) {
+		t.Errorf("the handler names the unit or the state with no check: %s", body)
 	}
 }
 

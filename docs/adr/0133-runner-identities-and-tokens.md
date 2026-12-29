@@ -8,6 +8,8 @@ Changed by:
 - ADR 204 extends: the open question on a token issuer, in part.
 - ADR 350 extends decision 2: the join token is the only way to add a runner, also for users who come from TFE agents.
 - ADR 439 changes decision 11: after the lease of the claim, the job session can still send one signed finish until the stored deadline.
+- ADR 450 changes decision 5: the clocks of the instances have no bound for the protection against a replay.
+- ADR 450 extends decision 9: a handoff token that replaces an earlier one writes an audit entry.
 
 ## Context
 

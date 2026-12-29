@@ -200,8 +200,17 @@ func triggerHarness(t *testing.T, starter trigger.Starter) triggertest.Harness {
 	}
 }
 
-func TestClaimDueAuditRollback(t *testing.T) {
+func TestClaimDueCounts(t *testing.T) {
 	t.Parallel()
+	var noSource graph.Unit
+
+	tr := triggerOf("s1", trigger.KindSchedule, graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"}, noSource)
+	storetest.CheckClaimCounts(t, triggerHarness, tr, triggerEntry())
+}
+
+func hourlyClaimStore(t *testing.T) (*sqlite.Store, namespace.Fence) {
+	t.Helper()
+
 	s := open(t)
 	fence := ensureNamespace(t, s, "acme")
 	unit := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"}
@@ -210,10 +219,28 @@ func TestClaimDueAuditRollback(t *testing.T) {
 	tr.Frequency = trigger.Frequency{Preset: "", Cron: "0 * * * *"}
 	putTrigger(t, s.Triggers(), fence, tr)
 
+	return s, fence
+}
+
+func TestClaimDueStoredSlot(t *testing.T) {
+	t.Parallel()
+
+	s, fence := hourlyClaimStore(t)
+	storetest.CheckClaimStoredSlot(t, s.Triggers(), fence, triggerEntry(), storetest.StoredSlotFixture{
+		SetSlot: func(slot time.Time) { setNextSlot(t, s, "acme", "s1", slot) },
+		Entries: func() []audit.Entry { return allAuditEntries(t, s, "acme") },
+	})
+}
+
+func TestClaimDueAuditRollback(t *testing.T) {
+	t.Parallel()
+
+	s, fence := hourlyClaimStore(t)
+
 	// Claim 01:00 UTC on the first day of the epoch. Only 02:00 (7200000 ms)
 	// in the same transaction can trip the audit fault.
 	slot := time.UnixMilli(time.Hour.Milliseconds()).UTC()
-	setNextSlot(t, s, "acme", tr.ID, slot)
+	setNextSlot(t, s, "acme", "s1", slot)
 	const arm = `CREATE TRIGGER refuse_claim BEFORE INSERT ON audit_entries
 WHEN NEW.namespace = 'acme' AND NEW.action = 'trigger:claim'
     AND EXISTS (SELECT 1 FROM triggers WHERE id = 's1' AND next_slot_ms = 7200000
@@ -260,6 +287,16 @@ func TestFollowerPutDeleteRace(t *testing.T) {
 	s := open(t)
 	ensureNamespace(t, s, "acme")
 	storetest.CheckFollowerPutDeleteRace(t, s, "acme", triggerEntry())
+}
+
+func TestSchedulePoolDeletion(t *testing.T) {
+	t.Parallel()
+	h := triggerHarness(t, triggertest.NewRecorder())
+	live, ok := h.Store.(*liveSources)
+	if !ok {
+		t.Fatal("expected live sources")
+	}
+	triggertest.CheckSchedulePoolDeletion(t, h, live.s.Runners())
 }
 
 func TestTriggerConformance(t *testing.T) {

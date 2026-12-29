@@ -40,7 +40,7 @@ func gated() []errcodetest.Adapter {
 			},
 			// OpenTofu fixes the plain text errors of the HTTP backend. The
 			// runner protocol has its own codes and its own versions.
-			Skip: []string{"writeMaintenanceHTTPBackend", "writeMaintenanceRunner"},
+			Skip: []string{"writeMaintenanceHTTPBackend", "writeMaintenanceRunner", "writeUnreadableHTTPBackend"},
 		},
 		api("inventory", nil, nil),
 		api("issuer", nil, nil),
@@ -65,6 +65,7 @@ func gated() []errcodetest.Adapter {
 				"classifyProtocol",
 				"classifyProtocolOther",
 				"classifyProxy",
+				"classifySource",
 				"claimRefused",
 				"classifyProtocolRest",
 				"recordsRefusalOf",
@@ -109,7 +110,9 @@ func notBodies() map[string]map[string]string {
 			"devCodeRequest":                  "the request body of the dev sign-in; code is the sign-in code",
 			"offerFirstAdministratorResponse": "the 201 answer of the offer; code is the one-time code, not an error code",
 			"redeemFirstAdministratorRequest": "the request body of the redeem; code is the one-time code, not an error code",
-			"restoreWarningJSON":              "a warning in the report of a restore that succeeded; it is no error answer",
+			"secondFactorRequest": "the request body of the second factor; code is the TOTP code or the " +
+				"recovery code, not an error code",
+			"restoreWarningJSON": "a warning in the report of a restore that succeeded; it is no error answer",
 			"getRestoreResponse": "the 200 row of a restore; errorCode repeats the catalog code that the restore " +
 				"stored when it ended, and a test checks that each such code is in the catalog",
 			"restoreSummaryJSON": "a 200 row of the list of restores; errorCode repeats the stored catalog code " +
@@ -170,6 +173,7 @@ func ungated() map[string]string {
 		"auditrequired": "a helper of the adapters; it writes no error answer",
 		"faultlog":      "a helper of the adapters; it writes the log line of a failure and no error answer",
 		"githubwebhook": "the intake of the Git host events; it answers 204 with no body for every request, so it has no error answer",
+		"holdername":    "a helper of the adapters; it writes no error answer",
 		"idempotent":    "a helper of the adapters; its errors reach the error writer of each adapter",
 		"refusal":       "a helper of the adapters; its errors reach the classify functions of each adapter",
 		"tofuhttp":      "the OpenTofu HTTP backend; OpenTofu fixes its error shapes, which have no code field",

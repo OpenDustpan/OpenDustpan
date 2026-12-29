@@ -432,13 +432,13 @@ func (h *Handler) bulkLockFailure(r *http.Request, p identity.Principal, unit bu
 		// The Authorizer failed inside the service after the check of the item
 		// passed. The item fails closed and writes one entry. An error of a
 		// canceled or expired context is in this case too. The check of the item
-		// in bulkItem treats it the same way: refusal.ReasonFor gives
-		// refusal.ReasonFailed for any error that is not identity.ErrDenied, and
+		// in bulkItem treats it the same way: refusal.ReasonFor gives the
+		// reason of refusal.FailureReason for any error that is not identity.ErrDenied, and
 		// no classifier maps a context error, so both layers answer 500.
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
 			Action:       identity.ActionUnitLock,
 			Object:       unit.obj,
-			Reason:       refusal.ReasonFailed,
+			Reason:       refusal.FailureReason(err),
 			ReasonWithin: nil,
 			Window:       0,
 		})
@@ -458,7 +458,7 @@ func (h *Handler) bulkFailure(r *http.Request, id string, err error) bulkResult 
 	// proved to be a code of the catalog with its arguments.
 	failure := problem.Body{
 		Message: pr.Message, Code: pr.Status, ErrorCode: errcode.ServerInternal, ErrorArgs: nil,
-		Reauthenticate: "", Units: nil, HeldLocks: nil,
+		Reauthenticate: "", Units: nil, HeldLocks: nil, Positions: nil,
 	}
 
 	if made, mErr := errcode.New(pr.Code, pr.Values...); mErr == nil {
@@ -524,7 +524,7 @@ func (h *Handler) beginBulkCall(r *http.Request, p identity.Principal, raw []byt
 		return nil, err
 	}
 
-	ref := idempotency.Ref{Principal: p.Subject, Method: r.Method, Path: r.URL.EscapedPath(), Key: callKey}
+	ref := idempotent.RefOf(r, p.Subject, callKey)
 
 	res, err := h.records.Begin(r.Context(), ref, raw, time.Time{})
 	if err != nil {
@@ -611,7 +611,7 @@ func (h *Handler) bulkItemKeyed(r *http.Request, p identity.Principal, unit bulk
 		return h.bulkFailure(r, id, fmt.Errorf("fingerprint item: %w", err))
 	}
 
-	ref := idempotency.Ref{Principal: p.Subject, Method: r.Method, Path: r.URL.EscapedPath(), Key: itemKey}
+	ref := idempotent.RefOf(r, p.Subject, itemKey)
 
 	res, err := h.records.Begin(ctx, ref, material, time.Time{})
 	if err != nil {

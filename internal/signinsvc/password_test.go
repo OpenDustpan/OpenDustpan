@@ -240,8 +240,10 @@ func newPasswordHarness(t *testing.T, keys signinsvc.NameKeys) passwordHarness {
 	w.principal.Subject = ldapID + ":sub-alice"
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		Bindings:   w,
 		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil,
-		Removals: nil, States: nil, Locks: locks, NameKeys: keys, Logger: slog.New(w.logs),
+		Removals: nil, States: w, SecondFactor: w.gate(), NextToSSO: w.nextToSSO, Locks: locks, NameKeys: keys,
+		Logger:         slog.New(w.logs),
 		OnAuditFailure: func() { w.auditFailed++ },
 	})
 	if err != nil {
@@ -673,8 +675,9 @@ func checkNoLockoutStore(t *testing.T) {
 	w := newWorld()
 
 	svc, err := signinsvc.New(signinsvc.Config{
-		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil,
+		Bindings: w, Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil,
 		Removals: nil, States: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs), OnAuditFailure: nil,
+		SecondFactor: nil, NextToSSO: nil,
 	})
 	if err != nil {
 		t.Fatalf("New() = %v", err)

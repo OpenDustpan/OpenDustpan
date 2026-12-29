@@ -131,8 +131,8 @@ func testJournalPut(t *testing.T, f fixture) {
 }
 
 // testJournalRefusals shows that the journal refuses a write without a running
-// update under the lease, a preview, an unknown stack, a stale fence and a blob key
-// that names another stack.
+// update under the lease, a preview, a dry run, an unknown stack, a stale fence
+// and a blob key that names another stack.
 func testJournalRefusals(t *testing.T, f fixture) {
 	t.Helper()
 
@@ -145,16 +145,17 @@ func testJournalRefusals(t *testing.T, f fixture) {
 		t.Fatalf("batch under another lease: err = %v, want ErrWrongUpdateState", err)
 	}
 
-	preview := f.run(
-		t,
-		f.ref,
-		"p1",
-		stack.Plan{Kind: stack.KindPreview, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
-	)
-	if _, err := f.s.PutJournalRow(t.Context(), journalRow(t, f.s, preview, 1, 1), f.fence); !errors.Is(
-		err, stack.ErrWrongUpdateState,
-	) {
-		t.Fatalf("batch of a preview: err = %v, want ErrWrongUpdateState", err)
+	for id, plan := range map[string]stack.Plan{"p1": preview(), "d1": dryRun()} {
+		// The update has a journal version, so only its plan refuses the batch.
+		noState := f.create(t, f.ref, id, plan)
+		noState.JournalVersion = 1
+		noState = f.start(t, noState)
+
+		if _, err := f.s.PutJournalRow(t.Context(), journalRow(t, f.s, noState, 1, 1), f.fence); !errors.Is(
+			err, stack.ErrWrongUpdateState,
+		) {
+			t.Fatalf("batch of the update %s, a preview or a dry run: err = %v, want ErrWrongUpdateState", id, err)
+		}
 	}
 
 	missing := journalRow(t, f.s, u, 1, 1)
@@ -1003,21 +1004,20 @@ func testJournalBuildIsolation(t *testing.T, f fixture) {
 	}
 }
 
-// testJournalBuildRefusals shows that a build refused for a preview or for a stale
-// sequence removes nothing from the journal.
+// testJournalBuildRefusals shows that a build refused for a preview, a dry run
+// or a stale sequence removes nothing from the journal.
 func testJournalBuildRefusals(t *testing.T, f fixture) {
 	t.Helper()
 
-	preview := f.run(
-		t,
-		f.other(t),
-		"p1",
-		stack.Plan{Kind: stack.KindPreview, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
-	)
-	if _, err := f.s.PutBuiltCheckpoint(t.Context(), f.checkpoint(t, preview, 0, "{}"), f.fence); !errors.Is(
-		err, stack.ErrWrongUpdateState,
-	) {
-		t.Fatalf("build of a preview: err = %v, want ErrWrongUpdateState", err)
+	other := f.other(t)
+
+	for id, plan := range map[string]stack.Plan{"p1": preview(), "d1": dryRun()} {
+		noState := f.run(t, other, id, plan)
+		if _, err := f.s.PutBuiltCheckpoint(t.Context(), f.checkpoint(t, noState, 0, "{}"), f.fence); !errors.Is(
+			err, stack.ErrWrongUpdateState,
+		) {
+			t.Fatalf("build of the update %s, a preview or a dry run: err = %v, want ErrWrongUpdateState", id, err)
+		}
 	}
 
 	u := f.runJournaled(t, f.ref, "u1")

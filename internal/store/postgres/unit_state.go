@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -47,8 +48,10 @@ func (k unitStateKind) valid() bool {
 // final version, the origin of the write and its time on the clock of the
 // store. A restore derive carries the transaction and the schema that it
 // writes in, and every write carries the logger that records a damaged job
-// row.
+// row. A write that makes a version final holds locked, the audit lock of its
+// namespace: it ends the claims of the jobs that it closes, with an entry each.
 type unitStateWrite struct {
+	locked  auditlock.Tx
 	kind    unitStateKind
 	nsName  string
 	unitID  string
@@ -64,7 +67,10 @@ type unitStateWrite struct {
 // unitStateTx carries the queries and the logger of a write of unit_state
 // through the helpers of the state write.
 type unitStateTx struct {
-	q      *db.Queries
+	q *db.Queries
+	// locked is the audit lock of a write that can make a version final, and the
+	// zero value in any other write.
+	locked auditlock.Tx
 	logger *slog.Logger
 }
 
@@ -109,7 +115,7 @@ func publishUnitState(ctx context.Context, q *db.Queries, w unitStateWrite) erro
 			return fmt.Errorf("publish unit state: %w", err)
 		}
 
-		return closePublishedState(ctx, q, w)
+		return closePublishedState(ctx, w)
 	case unitStateWriteEnd:
 		row, err := q.FinalizeUnitState(ctx, db.FinalizeUnitStateParams{
 			Namespace: w.nsName, UnitID: w.unitID, FinalCommit: w.origin.Commit, FinalJob: w.origin.Job,
@@ -118,7 +124,7 @@ func publishUnitState(ctx context.Context, q *db.Queries, w unitStateWrite) erro
 			return fmt.Errorf("finalize unit state: %w", err)
 		}
 
-		return closeAwaitingState(ctx, q, w.nsName, jobstore.FinalVersion{
+		return closeAwaitingState(ctx, w.locked, w.nsName, jobstore.FinalVersion{
 			UnitID: w.unitID, VersionID: row.VersionID, Commit: w.origin.Commit, Job: job.ID(w.origin.Job),
 			At: time.UnixMilli(row.FinalAtMs).UTC(),
 		})
@@ -134,7 +140,7 @@ func publishUnitState(ctx context.Context, q *db.Queries, w unitStateWrite) erro
 			return fmt.Errorf("finalize released unit state: %w", err)
 		}
 
-		return closeAwaitingState(ctx, q, w.nsName, jobstore.FinalVersion{
+		return closeAwaitingState(ctx, w.locked, w.nsName, jobstore.FinalVersion{
 			UnitID: w.unitID, VersionID: row.VersionID, Commit: w.origin.Commit, Job: job.ID(w.origin.Job),
 			At: time.UnixMilli(row.FinalAtMs).UTC(),
 		})
@@ -147,12 +153,12 @@ func publishUnitState(ctx context.Context, q *db.Queries, w unitStateWrite) erro
 
 // closePublishedState closes the jobs that wait for the version of a state
 // write, when the write makes it final.
-func closePublishedState(ctx context.Context, q *db.Queries, w unitStateWrite) error {
+func closePublishedState(ctx context.Context, w unitStateWrite) error {
 	if !w.final {
 		return nil
 	}
 
-	return closeAwaitingState(ctx, q, w.nsName, jobstore.FinalVersion{
+	return closeAwaitingState(ctx, w.locked, w.nsName, jobstore.FinalVersion{
 		UnitID: w.unitID, VersionID: w.version, Commit: w.origin.Commit, Job: job.ID(w.origin.Job),
 		At: time.UnixMilli(w.atMs).UTC(),
 	})
@@ -236,15 +242,19 @@ func resolveOriginCommit(ctx context.Context, q *db.Queries, logger *slog.Logger
 // of all restored units at once and one call per unit would not scale. A
 // restored version is not final: it predates the delivery of any waiting job,
 // so the final fields are empty.
+// Only restore sets restored_version_id. Later writes and finalization leave
+// it in place even when the current version changes.
 func restoreUnitState(ctx context.Context, tx pgx.Tx, live string) error {
 	if tx == nil {
 		return fmt.Errorf("%w: restore without a transaction", errUnitStateKind)
 	}
 
 	const (
-		columns = "unit_id, namespace_id, version_id, final_version_id, final_commit, final_job, final_at_ms"
-		update  = " ON CONFLICT (unit_id) DO UPDATE SET namespace_id = excluded.namespace_id," +
-			" version_id = excluded.version_id, final_version_id = excluded.final_version_id," +
+		columns = "unit_id, namespace_id, version_id, restored_version_id," +
+			" final_version_id, final_commit, final_job, final_at_ms"
+		update = " ON CONFLICT (unit_id) DO UPDATE SET namespace_id = excluded.namespace_id," +
+			" version_id = excluded.version_id, restored_version_id = excluded.restored_version_id," +
+			" final_version_id = excluded.final_version_id," +
 			" final_commit = excluded.final_commit, final_job = excluded.final_job," +
 			" final_at_ms = excluded.final_at_ms"
 	)
@@ -254,14 +264,14 @@ func restoreUnitState(ctx context.Context, tx pgx.Tx, live string) error {
 	workspaceVersion := "w.current_state_version_id"
 
 	workspaces := "INSERT INTO " + schema + ".unit_state (" + columns + ")" +
-		" SELECT w.id, n.id, " + workspaceVersion + ", '', '', '', 0" +
+		" SELECT w.id, n.id, " + workspaceVersion + ", " + workspaceVersion + ", '', '', '', 0" +
 		" FROM " + schema + ".workspaces AS w" +
 		" JOIN " + schema + ".namespaces AS n ON n.name = w.namespace" + update
 
 	version := "encode(c.digest, 'hex') || CASE WHEN c.invalid THEN ':invalid' ELSE '' END"
 
 	stacks := "INSERT INTO " + schema + ".unit_state (" + columns + ")" +
-		" SELECT c.stack_id, n.id, " + version + ", '', '', '', 0" +
+		" SELECT c.stack_id, n.id, " + version + ", " + version + ", '', '', '', 0" +
 		" FROM " + schema + ".checkpoints AS c" +
 		" JOIN " + schema + ".updates AS u ON u.stack_id = c.stack_id AND u.id = c.update_id" +
 		" JOIN " + schema + ".stacks AS st ON st.id = c.stack_id" +
@@ -281,8 +291,16 @@ func restoreUnitState(ctx context.Context, tx pgx.Tx, live string) error {
 
 // closeAwaitingState closes the jobs of the unit of the namespace nsName that
 // wait for the final state version v.
-func closeAwaitingState(ctx context.Context, q *db.Queries, nsName string, v jobstore.FinalVersion) error {
-	_, err := jobstore.CloseAwaiting(ctx, stateCloseTx{q: q}, namespace.Name(nsName), v, nil)
+func closeAwaitingState(ctx context.Context, locked auditlock.Tx, nsName string, v jobstore.FinalVersion) error {
+	// The check runs before the read, so that a final write with no lock fails
+	// also when no job waits.
+	if err := locked.Check(namespace.Name(nsName)); err != nil {
+		return fmt.Errorf("close the jobs that wait for the state version: %w", err)
+	}
+
+	tx := stateCloseTx{q: locked.Queries(), locked: locked}
+
+	_, err := jobstore.CloseAwaiting(ctx, tx, namespace.Name(nsName), v, nil)
 	if err != nil {
 		return fmt.Errorf("close the jobs that wait for the state version: %w", err)
 	}

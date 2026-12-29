@@ -29,7 +29,7 @@ cause: `no-public-url`, `public-url-not-usable`, `store-keeps-no-sessions` or
 [Console sign-in](console-sign-in.md#why-the-server-has-no-console-sign-in)):
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   https://dustpan.example/api/dustpan/v1/local-users/policy
 ```
 
@@ -49,9 +49,10 @@ While the password sign-in is off, the sign-in, the set-up of a password and
 a reset answer `403` with the error code `local-user.password-sign-in-off`.
 
 A password sign-in next to an identity provider needs a second factor. The
-server cannot ask for a second factor yet. So when you set the switch to
-`"true"` on an installation with an identity provider, each password sign-in
-answers `403` with the error code `local-user.second-factor-required`.
+server asks for it only while the setting `mfa.enabled` is `true`. While it is
+`false` on an installation with an identity provider, each password sign-in
+answers `403` with the error code `local-user.second-factor-required`. See
+[Ask for a second factor after a password](mfa.md).
 
 ## Make a local user
 
@@ -59,7 +60,7 @@ An administrator makes the user. The answer holds a one-use set-up code, and
 no password field:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"userName":"alice","displayName":"Alice Example","reason":"new team member"}' \
   https://dustpan.example/api/dustpan/v1/local-users
@@ -305,7 +306,7 @@ required. Without it, the answer is `404` with the error code
 `local-user.not-found`:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/local-users/locks?principal=prn-..."
 ```
 
@@ -317,12 +318,13 @@ The `scope` of a count is `password` for the count of one source, and
 `passwordname` for the count of every source, in lower case. The rule that
 `GET /api/dustpan/v1/local-users/policy` shows for the second count is named
 `passwordName`. A count of every source has an empty `source`, and an empty
-`lockedUntil` while it holds no lock.
+`lockedUntil` while it holds no lock. The scope `factor` is the count of the
+wrong second factors of the person ([Second factor](mfa.md#limits)).
 
-End every count and lock of the name, with a reason:
+End every count and lock of the name and of the second factors, with a reason:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"principal":"prn-...","reason":"the person called the help desk"}' \
   https://dustpan.example/api/dustpan/v1/local-users/unlock
 ```

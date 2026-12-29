@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -96,7 +97,7 @@ type completeUpdateRequest struct {
 type checkpointRequest struct {
 	IsInvalid  bool            `json:"isInvalid"`
 	Version    int             `json:"version"`
-	Features   []string        `json:"features,omitempty"`
+	Features   json.RawMessage `json:"features,omitempty"`
 	Deployment json.RawMessage `json:"deployment,omitempty"`
 }
 
@@ -126,16 +127,24 @@ type deltaCheckpointRequest struct {
 // The sequence number makes retried saves idempotent. A sequence number below
 // 1 answers 409 and saves nothing, so the CLI falls back to a full save.
 func (h *Handler) saveCheckpointVerbatim(w http.ResponseWriter, r *http.Request, call LeaseCall) {
+	serveBody(
+		h,
+		w,
+		r,
+		checkpointRoute(
+			h,
+			call.Starter,
+			func(w http.ResponseWriter, req *verbatimCheckpointRequest) {
+				h.storeCheckpointVerbatim(w, r, call, req)
+			},
+		),
+	)
+}
+
+func (h *Handler) storeCheckpointVerbatim(
+	w http.ResponseWriter, r *http.Request, call LeaseCall, req *verbatimCheckpointRequest,
+) {
 	ctx := r.Context()
-
-	var req verbatimCheckpointRequest
-
-	releaseHold, ok := h.decodeCheckpoint(w, r, &req)
-	if !ok {
-		return
-	}
-
-	defer releaseHold()
 
 	if req.SequenceNumber < 1 {
 		h.writeError(ctx, w, fmt.Errorf("%w: checkpoint sequence %d", stack.ErrInvalidDelta, req.SequenceNumber))
@@ -167,16 +176,22 @@ func (h *Handler) saveCheckpointVerbatim(w http.ResponseWriter, r *http.Request,
 // result is over the checkpoint size limit answers 409 too: the verbatim
 // fallback then meets the normal limit.
 func (h *Handler) saveCheckpointDelta(w http.ResponseWriter, r *http.Request, call LeaseCall) {
+	serveBody(
+		h,
+		w,
+		r,
+		checkpointRoute(
+			h,
+			call.Starter,
+			func(w http.ResponseWriter, req *deltaCheckpointRequest) { h.storeCheckpointDelta(w, r, call, req) },
+		),
+	)
+}
+
+func (h *Handler) storeCheckpointDelta(
+	w http.ResponseWriter, r *http.Request, call LeaseCall, req *deltaCheckpointRequest,
+) {
 	ctx := r.Context()
-
-	var req deltaCheckpointRequest
-
-	releaseHold, ok := h.decodeCheckpoint(w, r, &req)
-	if !ok {
-		return
-	}
-
-	defer releaseHold()
 
 	in := stack.DeltaInput{
 		SchemaVersion: req.Version,
@@ -200,7 +215,7 @@ func (h *Handler) saveCheckpointDelta(w http.ResponseWriter, r *http.Request, ca
 type importStackRequest struct {
 	Deployment json.RawMessage `json:"deployment,omitempty"`
 	Version    int             `json:"version,omitempty"`
-	Features   []string        `json:"features,omitempty"`
+	Features   json.RawMessage `json:"features,omitempty"`
 }
 
 // importStackResponse answers an import with the ID of the import update.
@@ -220,35 +235,48 @@ type updateResultEvent struct{}
 // the caller as the creator of the import update. The import meets the gates
 // of state.write with the operation kind state-import before the update starts.
 func (h *Handler) importStack(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
-	ctx := r.Context()
-
 	ref, ok := h.updateRef(w, r)
 	if !ok {
 		return
 	}
 
-	var req importStackRequest
+	serveBody(h, w, r, checkpointRoute(h, p.Subject, func(w http.ResponseWriter, req *importStackRequest) {
+		h.storeImport(w, r, importCall{principal: p, object: obj, ref: ref, req: req})
+	}))
+}
 
-	releaseHold, ok := h.decodeCheckpoint(w, r, &req)
-	if !ok {
+// importCall is one import with its decoded body.
+type importCall struct {
+	principal identity.Principal
+	object    identity.Object
+	ref       stack.Ref
+	req       *importStackRequest
+}
+
+func (h *Handler) storeImport(w http.ResponseWriter, r *http.Request, call importCall) {
+	ctx := r.Context()
+	p, obj, req := call.principal, call.object, call.req
+
+	if !h.guardStateWrite(w, r, p, obj, checkImport()) {
 		return
 	}
 
-	defer releaseHold()
+	features, err := stack.ParseFeatures(req.Features)
+	if err != nil {
+		h.writeStateError(w, r, p, obj, err)
+
+		return
+	}
 
 	in := stack.CheckpointInput{
-		Features:      req.Features,
+		Features:      features,
 		Deployment:    req.Deployment,
 		SchemaVersion: req.Version,
 		Sequence:      0,
 		Invalid:       false,
 	}
 
-	if !h.guardStateWrite(w, r, p, obj, checkImport()) {
-		return
-	}
-
-	u, err := h.updates.Import(ctx, ref, p.Subject, in)
+	u, err := h.updates.Import(ctx, call.ref, p.Subject, in)
 	if err != nil {
 		h.writeStateError(w, r, p, obj, err)
 
@@ -294,6 +322,17 @@ func (h *Handler) restoreStack(w http.ResponseWriter, r *http.Request, p identit
 		}
 
 		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// A job writes the state that its own run made, so no job makes an older state
+	// current, in any phase.
+	//
+	// Defense in depth: the stack service refuses a job too. This check does not
+	// rely on it, or on the rule of job tokens.
+	if p.ClaimsJob() {
+		h.writeStateError(w, r, p, obj, fmt.Errorf("restore %s: %w", ref, stack.ErrJobNotOwn))
 
 		return
 	}
@@ -355,8 +394,10 @@ type historyResponse struct {
 }
 
 // exportedDeployment is the stack's state as the CLI expects it: the schema
-// version and the opaque deployment.
+// version, the features that a CLI must know to read it, and the opaque
+// deployment.
 type exportedDeployment struct {
+	Features   []string        `json:"features,omitempty"`
 	Deployment json.RawMessage `json:"deployment,omitempty"`
 	Version    int             `json:"version,omitempty"`
 }
@@ -397,9 +438,9 @@ func (h *Handler) createUpdateHandler(kind stack.UpdateKind) RouteHandler {
 }
 
 // createUpdate records a new update without locking the stack. The update
-// records the subject of the caller as its creator. A create with a job token
-// that is not a preview or a dry run meets the job model and the gates of
-// state.write before the update exists.
+// records the subject of the caller as its creator. A create that is not a
+// preview or a dry run meets the gates of state.write with the operation kind
+// apply, refresh or destroy before the update exists.
 func (h *Handler) createUpdate(
 	w http.ResponseWriter, r *http.Request, kind stack.UpdateKind, p identity.Principal, obj identity.Object,
 ) {
@@ -425,8 +466,8 @@ func (h *Handler) createUpdate(
 		}
 	}
 
-	// The guard and the store read the same plan, so a create that meets no
-	// check as a dry run is a dry run in the store too.
+	// The gates and the store read the same plan, so a create that meets no
+	// gate as a dry run is a dry run in the store too.
 	plan := stack.Plan{
 		Kind: kind, DryRun: req.Options.DryRun, CreatedBy: p.Subject, RestoredFrom: 0,
 		// The commit is what the tool reported. It is never an authenticated
@@ -435,7 +476,7 @@ func (h *Handler) createUpdate(
 		GitHead: acceptedGitHead(req.Metadata.Environment[gitHeadKey]),
 	}
 
-	if !h.guardJobCreate(w, r, p, obj, plan) {
+	if !h.guardUpdate(w, r, p, obj, plan) {
 		return
 	}
 
@@ -570,8 +611,8 @@ func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request, call LeaseC
 // events repeat their sequence and are stored once.
 func (h *Handler) recordEvents(w http.ResponseWriter, r *http.Request, call LeaseCall) {
 	serveBody(h, w, r, bodyRoute[[]stack.Event]{
-		limit: maxEventBatchBytes, tooLarge: stack.ErrTooLarge, decode: decodeEvents,
-		use: func(events []stack.Event) { h.storeEvents(w, r, call, events) },
+		owner: call.Starter, limit: maxEventBatchBytes, tooLarge: stack.ErrTooLarge, decode: decodeEvents,
+		use: func(w http.ResponseWriter, events []stack.Event) { h.storeEvents(w, r, call, events) },
 	})
 }
 
@@ -689,6 +730,12 @@ func (h *Handler) cancelUpdate(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 
+	if p.ClaimsJob() {
+		if _, own := h.ownUpdate(w, r, p, obj); !own {
+			return
+		}
+	}
+
 	if !h.guardStateWrite(w, r, p, obj, checkCancel()) {
 		return
 	}
@@ -718,19 +765,32 @@ func (h *Handler) cancelUpdate(w http.ResponseWriter, r *http.Request, p identit
 // inside it, so a body just over the limit answers 413 here even when its
 // deployment alone would fit.
 func (h *Handler) saveCheckpoint(w http.ResponseWriter, r *http.Request, call LeaseCall) {
+	serveBody(
+		h,
+		w,
+		r,
+		checkpointRoute(
+			h,
+			call.Starter,
+			func(w http.ResponseWriter, req *checkpointRequest) { h.storeCheckpoint(w, r, call, req) },
+		),
+	)
+}
+
+func (h *Handler) storeCheckpoint(
+	w http.ResponseWriter, r *http.Request, call LeaseCall, req *checkpointRequest,
+) {
 	ctx := r.Context()
 
-	var req checkpointRequest
+	features, err := stack.ParseFeatures(req.Features)
+	if err != nil {
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
-	releaseHold, ok := h.decodeCheckpoint(w, r, &req)
-	if !ok {
 		return
 	}
 
-	defer releaseHold()
-
 	in := stack.CheckpointInput{
-		Features:      req.Features,
+		Features:      features,
 		Deployment:    req.Deployment,
 		SchemaVersion: req.Version,
 		Sequence:      0,
@@ -805,7 +865,7 @@ func (h *Handler) listHistory(w http.ResponseWriter, r *http.Request, _ identity
 			StartTime:       list[i].StartedAt.Unix(),
 			EndTime:         endTime(list[i]),
 			UpdateID:        list[i].ID.String(),
-			RequestedBy:     list[i].CreatedBy,
+			RequestedBy:     holdername.Name(ctx, list[i].CreatedBy, list[i].JobID),
 			CheckpointBytes: list[i].CheckpointBytes,
 			LeaseExpiresAt:  leaseExpiresAt(list[i]),
 			RestoredFrom:    list[i].RestoredFrom,
@@ -831,6 +891,7 @@ func (h *Handler) exportStack(w http.ResponseWriter, r *http.Request, _ identity
 	if err != nil {
 		if errors.Is(err, stack.ErrNoState) {
 			h.writeJSON(ctx, w, http.StatusOK, exportedDeployment{
+				Features:   nil,
 				Deployment: json.RawMessage(nullDeployment),
 				Version:    emptyDeploymentVersion,
 			})
@@ -844,6 +905,7 @@ func (h *Handler) exportStack(w http.ResponseWriter, r *http.Request, _ identity
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, exportedDeployment{
+		Features:   cp.Features,
 		Deployment: rebindSecretsProvider(cp.Deployment, ref),
 		Version:    cp.SchemaVersion,
 	})
@@ -878,6 +940,7 @@ func (h *Handler) exportStackVersion(
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, exportedDeployment{
+		Features:   cp.Features,
 		Deployment: rebindSecretsProvider(cp.Deployment, ref),
 		Version:    cp.SchemaVersion,
 	})

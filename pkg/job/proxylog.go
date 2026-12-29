@@ -283,6 +283,14 @@ func LateProxyKey(j *Job, c *PhaseClaim, now time.Time) (StepKey, error) {
 		return StepKey{}, lost
 	}
 
+	// Defense in depth: a restore ends the open proxy logs of the current phase, so
+	// they take no late record, and the handler refuses such a job too. This check
+	// stays so that the log of an earlier phase takes no record either. It relies on
+	// neither.
+	if j.EndedByRestore() {
+		return StepKey{}, lost
+	}
+
 	p := &j.Phases[c.Phase]
 	k := StepKey{Phase: c.Phase, Token: c.Claim.Token, Name: ProxyLogStep, LateAt: now}
 

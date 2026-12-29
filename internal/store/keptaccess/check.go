@@ -66,6 +66,14 @@ func Check(ctx context.Context, sides Sides) error {
 		return err
 	}
 
+	rows, err := read(
+		ctx,
+		sides.Live,
+		Query{Table: backup.TablePreviewExemptions, Columns: []string{"namespace_id", "unit_id"}, Unset: ""},
+	)
+	if err != nil {
+		return err
+	}
 	live, err := readLive(ctx, sides.Live)
 	if err != nil {
 		return err
@@ -78,6 +86,7 @@ func Check(ctx context.Context, sides Sides) error {
 
 	c := comparison{live: live, staged: staged, namespaces: map[string]backup.NamespaceMismatchError{}, objects: nil}
 
+	c.checkPreview(rows)
 	for name := range kept.names {
 		c.checkName(name)
 	}
@@ -145,7 +154,7 @@ func (r keptRefs) namespacesOf(column Column) (map[string]bool, bool, error) {
 		return r.names, true, nil
 	case NamespaceID:
 		return r.ids, true, nil
-	case NoRef, KeptRow, GrantObject:
+	case NoRef, KeptRow, GrantObject, PreviewTarget:
 		return map[string]bool{}, false, nil
 	default:
 		return nil, false, fmt.Errorf("check the kept access rows, column %s.%s has no kind: %w",
@@ -421,4 +430,14 @@ func (c *comparison) result() error {
 	slices.Sort(c.objects)
 
 	return &backup.AccessMismatchError{Namespaces: list, Objects: c.objects}
+}
+
+func (c *comparison) checkPreview(rows [][]*string) {
+	for _, row := range rows {
+		id, unit := text(row[0]), text(row[1])
+		name := c.staged.nameOf[id]
+		if id == "" || unit == "" || name == "" || c.staged.units[unit] != name {
+			c.objects = append(c.objects, "preview exemption has no matching unit in its namespace")
+		}
+	}
 }

@@ -29,7 +29,7 @@ The examples use these values:
 The `phase` is `plan`, `apply` or `deliver`.
 
 ```
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/proxy-records?phase=plan"
 ```
 
@@ -101,7 +101,7 @@ A page has 100 records. The query value `limit` changes that, up to 1000. When
 `more` is `true`, send the `last` value as `after`:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/proxy-records?phase=plan&after=2"
 ```
 
