@@ -39,6 +39,9 @@ type decisionResponse struct {
 	// failed. The answer has no list when the caller may not read the gates, and when the
 	// server cannot read the decision record.
 	Gates []decisionGateResponse `json:"gates,omitzero"`
+	// Unchecked names each gate in enforce mode that did not match and could not check facts,
+	// because the server does not know them. The same callers get it.
+	Unchecked []uncheckedGateResponse `json:"unchecked,omitempty"`
 	// Cause says why no gate decided, for example because a fact has no source.
 	Cause string `json:"cause,omitempty"`
 }
@@ -63,6 +66,15 @@ type decisionGateResponse struct {
 	Message string `json:"message,omitempty"`
 }
 
+// uncheckedGateResponse is one gate that could not check facts of the change.
+type uncheckedGateResponse struct {
+	ID      string `json:"id"`
+	Policy  string `json:"policy"`
+	Version int64  `json:"version"`
+	// Note says which facts the server does not know.
+	Note string `json:"note"`
+}
+
 // decisionOf returns the answer for d, or nil for a phase with no valid decision.
 func decisionOf(d *job.PlanDecision) *decisionResponse {
 	// Defense in depth: the store validates a decision before it keeps it. This
@@ -82,6 +94,7 @@ func decisionOf(d *job.PlanDecision) *decisionResponse {
 		StartAction:      "",
 		Start:            nil,
 		Gates:            nil,
+		Unchecked:        nil,
 		Cause:            "",
 	}
 	if next, again := d.NextEvaluation(); again {
@@ -173,8 +186,8 @@ func (h *Handler) decisionRecord(ctx context.Context, j *job.Job, id gate.Record
 	return rec, true
 }
 
-// fillDecision adds each gate of rec in enforce mode that matched or failed, and
-// the cause of rec.
+// fillDecision adds each gate of rec in enforce mode that matched, failed or could
+// not check facts, and the cause of rec.
 func fillDecision(out *decisionResponse, rec *gate.Record) {
 	out.Gates = []decisionGateResponse{}
 
@@ -186,6 +199,12 @@ func fillDecision(out *decisionResponse, rec *gate.Record) {
 
 		for k := range u.Gates {
 			g := &u.Gates[k]
+			if g.Mode == gate.ModeEnforce && g.Note != "" {
+				out.Unchecked = append(out.Unchecked, uncheckedGateResponse{
+					ID: string(g.Policy.ID), Policy: g.Policy.String(), Version: g.Version, Note: g.Note,
+				})
+			}
+
 			// A gate in evaluate mode and a skipped error change no result.
 			if g.Mode != gate.ModeEnforce || g.Skipped || (!g.Matched && !g.Error) {
 				continue

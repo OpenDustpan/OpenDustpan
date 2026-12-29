@@ -387,6 +387,58 @@ func runPrincipalGroupsAreParents(t *testing.T, e gate.Engine) {
 	wantMatched(t, &a[1], "namespace/acme/sre-only")
 }
 
+func runUnknownFactsAreNamed(t *testing.T, e gate.Engine) {
+	t.Helper()
+
+	fx := newFixtures()
+	schema := plannedSchema()
+	knownOnly := gatePolicy(
+		pid(fx.acme, "known-only"), pointPlanned, "context.plan.available && context.plan.destroy > 0", "",
+	)
+	unknownToo := gatePolicy(
+		pid(fx.acme, "unknown-too"), pointPlanned, "!context.plan.available || context.plan.destroy > 0", "",
+	)
+
+	a := evaluate(t, e, gate.PolicySet{Schema: schema, Policies: []gate.Policy{knownOnly, unknownToo}},
+		factsRequest(t, "unknown", string(pointPlanned), plannedFacts(func(f *gate.Facts) {
+			f.Plan = gate.PlanFacts{Available: false, Add: 0, Change: 0, Replace: 0, Destroy: 0, ResourceTypes: nil}
+		})),
+		factsRequest(t, "known", string(pointPlanned), plannedFacts(nil)))
+	wantMatched(t, &a[0], "namespace/acme/unknown-too")
+
+	for id, groups := range a[0].Unchecked {
+		if id != knownOnly.ID || !slices.Equal(groups, []gate.Group{gate.GroupPlan}) {
+			t.Errorf("unchecked %s = %v, want only the plan of the gate known-only", id, groups)
+		}
+	}
+
+	if len(a[1].Unchecked) != 0 {
+		t.Errorf("unchecked = %+v for a known plan, want none", a[1].Unchecked)
+	}
+
+	// An engine that cannot tell gives no group.
+	if got, err := e.NeededGroups(t.Context(), schema, knownOnly); err != nil ||
+		(len(got) != 0 && !slices.Equal(got, []gate.Group{gate.GroupPlan})) {
+		t.Errorf("NeededGroups(known-only) = %v, %v, want the plan or none", got, err)
+	}
+
+	if got, err := e.NeededGroups(t.Context(), schema, unknownToo); err != nil || len(got) != 0 {
+		t.Errorf("NeededGroups(unknown-too) = %v, %v, want none", got, err)
+	}
+
+	broken := gatePolicy(pid(fx.acme, "broken"), pointPlanned, "context.nothing > 0", "")
+	if _, err := e.NeededGroups(t.Context(), schema, broken); !errors.Is(err, gate.ErrInvalid) {
+		t.Errorf("NeededGroups(broken) = %v, want ErrInvalid", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := e.NeededGroups(ctx, schema, knownOnly); !errors.Is(err, context.Canceled) {
+		t.Errorf("NeededGroups() = %v, want context.Canceled", err)
+	}
+}
+
 func runSourceKindTrigger(t *testing.T, e gate.Engine) {
 	t.Helper()
 
@@ -850,6 +902,7 @@ func engineRunners() map[string]engineRunner {
 		"matched-ids-keep-scope":                runMatchedIDsKeepScope,
 		"builtin-id":                            runBuiltinID,
 		"principal-groups-are-parents":          runPrincipalGroupsAreParents,
+		"unknown-facts-are-named":               runUnknownFactsAreNamed,
 		"source-kind-trigger":                   runSourceKindTrigger,
 		"path-set-attributes":                   runPathSetAttributes,
 		"error-is-diagnostic":                   runErrorIsDiagnostic,

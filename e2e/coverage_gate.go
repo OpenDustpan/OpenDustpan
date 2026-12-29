@@ -56,6 +56,10 @@ func (coverageGateConfig) Gate(context.Context, gate.Scope, gate.ID) (gate.Gate,
 	return gate.Gate{}, gate.ErrNotFound
 }
 
+func (coverageGateConfig) GateWarnings(context.Context, gate.Gate) ([]string, error) {
+	return nil, nil
+}
+
 func (coverageGateConfig) PutGate(context.Context, gate.Gate, int64, string, audit.Entry) (gate.Gate, error) {
 	return gate.Gate{}, gate.ErrNotFound
 }

@@ -50,12 +50,20 @@ If the server cannot read the stored plan completely, then the server SHALL set 
 
 ### Requirement: The unknown is visible
 
-When a gate reads a group of facts that is not available and does not match, the server SHALL name the gate and the group in the decision and in the record.
+When a gate does not match, and other values of a group of facts that is not available could make it match, the server SHALL name the gate and the group in the record and in the answer of the job.
 
 #### Scenario: Count gate and unknown plan
 - **WHEN** a gate with the condition `context.plan.available && context.plan.destroy > 0` gets an unknown plan
-- **THEN** the decision and the record say that the gate did not check the plan, because the plan is unknown
+- **THEN** the record and the answer of the job say that the gate did not check the plan
+
+#### Scenario: Gate that another fact stops
+- **WHEN** a gate reads an unknown plan, and its condition also needs a source that the change does not have
+- **THEN** the record has no note at the gate
 
 #### Scenario: Save of a gate that cannot match
 - **WHEN** a person saves a `deny` gate whose condition cannot match while the plan is unknown
 - **THEN** the server stores the gate, and the answer warns about it
+
+#### Scenario: Caller who may not read the gates
+- **WHEN** a caller without `namespace:read-gates` reads the job
+- **THEN** the answer names no gate that did not check the plan

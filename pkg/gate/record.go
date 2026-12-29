@@ -70,6 +70,9 @@ type PolicyResult struct {
 	BrokenBy string `json:"brokenBy"`
 	// Message is the rendered message of a matched gate.
 	Message string `json:"message"`
+	// Note says which facts a gate that did not match could not check, because
+	// the server does not know them. It is empty for each other gate.
+	Note string `json:"note,omitempty"`
 }
 
 // UnitResult is the evaluation of one unit.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func gateResult(id gate.ID, mode gate.Mode, matched, failed, skipped bool) gate.
 	return gate.PolicyResult{
 		Policy: gate.PolicyID{Scope: gate.NamespaceScope("acme"), ID: id}, Version: 3, Mode: mode,
 		Outcome: gate.OutcomeDeny, Matched: matched, Error: failed, Diagnostic: "secret-diagnostic",
-		Final: false, Unanswered: false, Skipped: skipped, BrokenBy: "", Message: "message of " + string(id),
+		Final: false, Unanswered: false, Skipped: skipped, BrokenBy: "", Message: "message of " + string(id), Note: "",
 	}
 }
 
@@ -94,6 +95,7 @@ func recordOfJob() gate.Record {
 		gateResult("skipped", gate.ModeEnforce, false, true, true),
 		gateResult("no-match", gate.ModeEnforce, false, false, false),
 	}
+	unit.Gates[2].Note, unit.Gates[4].Note = "note of evaluate", "note of no-match"
 	rec.Namespace, rec.Units = "acme", []gate.UnitResult{unit}
 	rec.Change = gate.ChangeRef{Kind: gate.ChangeJob, ID: testJob}
 
@@ -113,6 +115,15 @@ type decisionDoc struct {
 	Record string         `json:"record"`
 	Cause  string         `json:"cause"`
 	Gates  []decisionGate `json:"gates"`
+	// Unchecked holds the gates that could not check facts.
+	Unchecked []uncheckedGate `json:"unchecked"`
+}
+
+type uncheckedGate struct {
+	ID      string `json:"id"`
+	Policy  string `json:"policy"`
+	Version int64  `json:"version"`
+	Note    string `json:"note"`
 }
 
 type decisionGate struct {
@@ -172,6 +183,13 @@ func TestGetJobNamesTheGatesOfTheDecision(t *testing.T) {
 	t.Parallel()
 
 	doc, body := getDecision(t, fakeRecords{rec: recordOfJob(), err: nil}, append(holdsBoth(), readGates())...)
+
+	unchecked := []uncheckedGate{
+		{ID: "no-match", Policy: "namespace/acme/no-match", Version: 3, Note: "note of no-match"},
+	}
+	if got := doc.Phases[0].Decision.Unchecked; !slices.Equal(got, unchecked) {
+		t.Errorf("unchecked = %+v, want %+v", got, unchecked)
+	}
 
 	gates := doc.Phases[0].Decision.Gates
 	if len(gates) != 2 || gates[0].ID != "matched" || gates[0].Failed || gates[1].ID != "failed" ||
@@ -233,7 +251,9 @@ func TestGetJobHidesTheGates(t *testing.T) {
 			t.Parallel()
 
 			doc, body := getDecision(t, tc.records, tc.holds...)
-			if d := doc.Phases[0].Decision; d.Gates != nil || d.Cause != "" || strings.Contains(body, "message of") {
+			if d := doc.Phases[0].Decision; d.Gates != nil || d.Cause != "" || d.Unchecked != nil ||
+				strings.Contains(body, "message of") ||
+				strings.Contains(body, "note of") {
 				t.Fatalf("answer = %s, want no list of gates", body)
 			}
 		})
