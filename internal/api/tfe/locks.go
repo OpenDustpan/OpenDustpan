@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/holdername"
@@ -35,7 +36,7 @@ type lockRequestAttributes struct {
 
 // lockRequestBody is the body of a lock request: the reason in
 // data.attributes. Every other field is ignored. An empty or malformed body
-// locks with an empty reason.
+// supplies no client reason.
 type lockRequestBody struct {
 	Data lockRequestData `json:"data"`
 }
@@ -57,25 +58,54 @@ func lockReason(body []byte) string {
 
 // lockConflictDetail reports a held lock in the words go-tfe parses: the
 // phrase "is locked by User" followed by the holder.
+//
+// The lock of a restore has no owner who can release it, so its detail also
+// says what a person does.
 func lockConflictDetail(id workspace.ID, holder string) string {
+	if holder == workspace.RestoreLockHolder {
+		return fmt.Sprintf("Workspace %s is locked by User %s. A job from before a restore gave no result. "+
+			"Examine the resources of the workspace, then use force-unlock.", id, holder)
+	}
+
 	return fmt.Sprintf("Workspace %s is locked by User %s", id, holder)
 }
 
-// refusingHolder returns the holder of the lock that refused err, as the caller
-// of ctx may see it. The domain names that lock in its refusal, as the refusing
-// revision held it. A refusal without one, such as a lost compare-and-swap of the
-// store, reads the workspace again.
-func (h *Handler) refusingHolder(ctx context.Context, id workspace.ID, err error) string {
-	if lock, ok := workspace.RefusingLock(err); ok {
-		return holdername.Name(ctx, lock.Holder, lock.JobID)
+const localLockReason = "local-without-wrapper"
+
+var localLockID = regexp.MustCompile("^lock-[a-z2-7]{20}$")
+
+func acquisitionReason(p identity.Principal, body []byte) string {
+	if p.TokenID != "" && !p.ClaimsJob() && (p.Credential == "" || p.Credential == identity.CredentialAccessToken) {
+		return localLockReason
 	}
 
-	_, name, err := h.lockHolder(ctx, id)
-	if err != nil {
+	return lockReason(body)
+}
+
+// Prefer the refusing revision. A later read can see a different holder.
+func (h *Handler) refusingHolder(ctx context.Context, id workspace.ID, err error) string {
+	if lock, ok := workspace.RefusingLock(err); ok {
+		return lockHolderName(ctx, lock)
+	}
+
+	ws, readErr := h.workspaces.GetByID(ctx, id)
+	if readErr != nil || !ws.Lock.Locked() {
 		return ""
 	}
 
-	return name
+	return lockHolderName(ctx, ws.Lock)
+}
+
+// Keep the detail that go-tfe parses. The ID is diagnostic only.
+func (h *Handler) writeHeldLock(ctx context.Context, w http.ResponseWriter, id workspace.ID, lock workspace.Lock) {
+	class := lockConflict(id, lockHolderName(ctx, lock))
+	var meta jsonAPIErrorMeta
+	if holdername.Shown(ctx) && lock.Locked() && lock.TokenID != "" && lock.JobID == "" &&
+		lock.Reason == localLockReason && !lock.LockedAt.IsZero() && localLockID.MatchString(lock.ID) {
+		meta.LockID = lock.ID
+	}
+
+	h.writeCodedMeta(ctx, w, class, meta)
 }
 
 // lockConflict returns the 409 of a workspace whose lock holder is another
@@ -87,20 +117,25 @@ func lockConflict(id workspace.ID, holder string) errorClass {
 	}
 }
 
-// lockHolder returns the stored workspace and the holder of its lock, as the
-// caller of ctx may see it. The holder is "" when the workspace is unlocked. It
-// returns the read error, and no workspace, when the workspace cannot be read.
-func (h *Handler) lockHolder(ctx context.Context, id workspace.ID) (workspace.Workspace, string, error) {
-	ws, err := h.workspaces.GetByID(ctx, id)
-	if err != nil {
-		return workspace.Workspace{}, "", err
+// jobLockRefusal returns the 403 of an ordinary unlock by a job that
+// the lock does not name. The detail names the holder and says who ends the
+// lock. A wait does not help the job, so the answer is no lock conflict.
+func jobLockRefusal(id workspace.ID, holder string) errorClass {
+	return errorClass{
+		status: http.StatusForbidden, title: titleForbidden,
+		detail: lockConflictDetail(id, holder) + ". " + tofuunit.JobUnlockText,
+		code:   errcode.AccessDenied, args: nil,
+	}
+}
+
+// lockHolderName returns the holder of l as the caller of ctx may see it. The lock of
+// a restore names no person, so each caller sees that a restore set it.
+func lockHolderName(ctx context.Context, l workspace.Lock) string {
+	if l.SetByRestore() {
+		return l.Holder
 	}
 
-	if !ws.Lock.Locked() {
-		return ws, "", nil
-	}
-
-	return ws, holdername.Name(ctx, ws.Lock.Holder, ws.Lock.JobID), nil
+	return holdername.Name(ctx, l.Holder, l.JobID)
 }
 
 // requireEnabled returns an error that matches tofuunit.ErrPlacementOff when
@@ -195,7 +230,7 @@ func (h *Handler) lockWorkspace(
 		return
 	}
 
-	reason := lockReason(body)
+	reason := acquisitionReason(p, body)
 
 	// A held lock refuses the call with 409 whatever the gates say, and a CLI
 	// that waits under -lock-timeout retries it. The answer comes from this
@@ -203,15 +238,15 @@ func (h *Handler) lockWorkspace(
 	// held. If the holder unlocks after the read, the caller gets 409 and
 	// retries, so no call takes the lock without the gates. A retry writes no
 	// new decision record.
-	ws, holder, err := h.lockHolder(ctx, id)
+	ws, err := h.lockTarget(ctx, id, obj)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	if holder != "" {
-		h.writeClassError(ctx, w, lockConflict(id, holder))
+	if ws.Lock.Locked() {
+		h.writeHeldLock(ctx, w, id, ws.Lock)
 
 		return
 	}
@@ -229,15 +264,15 @@ func (h *Handler) lockWorkspace(
 
 	// The compare-and-swap was lost. Read the holder again: a held lock ends the
 	// call with 409, and a free lock goes through the gates again.
-	ws, holder, err = h.lockHolder(ctx, id)
+	ws, err = h.lockTarget(ctx, id, obj)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	if holder != "" {
-		h.writeClassError(ctx, w, lockConflict(id, holder))
+	if ws.Lock.Locked() {
+		h.writeHeldLock(ctx, w, id, ws.Lock)
 
 		return
 	}
@@ -252,7 +287,22 @@ func (h *Handler) lockWorkspace(
 		return
 	}
 
-	h.writeLockRefusal(ctx, w, id, workspace.ErrConcurrentModification)
+	h.writeLockRefusal(ctx, c, workspace.ErrConcurrentModification)
+}
+
+// Do not return a holder or attempt a write for a different unit.
+func (h *Handler) lockTarget(ctx context.Context, id workspace.ID, obj identity.Object) (workspace.Workspace, error) {
+	ws, err := h.workspaces.GetByID(ctx, id)
+	if err != nil {
+		return workspace.Workspace{}, err
+	}
+
+	current, err := unitObject(ws.Ref)
+	if err != nil || current != obj || ws.ID != id {
+		return workspace.Workspace{}, workspace.ErrNotFound
+	}
+
+	return ws, nil
 }
 
 // lockCall holds the parts of one lock request.
@@ -289,7 +339,7 @@ func (h *Handler) lockOnce(ctx context.Context, c lockCall) bool {
 	case err == nil:
 		h.writeWorkspace(ctx, c.w, http.StatusOK, c.p, locked)
 	case errors.Is(err, workspace.ErrLocked):
-		h.writeLockRefusal(ctx, c.w, c.id, err)
+		h.writeLockRefusal(ctx, c, err)
 	case errors.Is(err, workspace.ErrConcurrentModification):
 		return true
 	default:
@@ -304,14 +354,26 @@ func (h *Handler) lockOnce(ctx context.Context, c lockCall) bool {
 // answers lock.locked and names the object, the holder and the reason in its
 // own words. A lock of a tool answers workspace.locked, with the words that
 // go-tfe parses.
-func (h *Handler) writeLockRefusal(ctx context.Context, w http.ResponseWriter, id workspace.ID, err error) {
+func (h *Handler) writeLockRefusal(ctx context.Context, c lockCall, err error) {
 	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok {
-		h.writeManualLock(ctx, w, manual)
+		h.writeManualLock(ctx, c.w, manual)
 
 		return
 	}
 
-	h.writeClassError(ctx, w, lockConflict(id, h.refusingHolder(ctx, id, err)))
+	lock, ok := workspace.RefusingLock(err)
+	if !ok {
+		ws, readErr := h.lockTarget(ctx, c.id, c.obj)
+		if readErr != nil {
+			h.writeError(ctx, c.w, readErr)
+
+			return
+		}
+
+		lock = ws.Lock
+	}
+
+	h.writeHeldLock(ctx, c.w, c.id, lock)
 }
 
 // unlockWorkspace serves POST /api/v2/workspaces/{id}/actions/unlock. The
@@ -319,13 +381,17 @@ func (h *Handler) writeLockRefusal(ctx context.Context, w http.ResponseWriter, i
 // holding "is locked by User" and the holder. On an unlocked workspace, an
 // unlock by the holder of the last normal release answers success with no
 // change, because OpenTofu sends an unlock again when its answer is lost. The
-// workspace service applies that rule: the protocol sends no lock ID, so the
-// handler has no check of its own to make before it.
+// workspace service applies that rule. A job token ends only a lock that names
+// its job: each other lock answers 403, from the read of the handler.
 func (h *Handler) unlockWorkspace(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 	id := workspace.ID(r.PathValue("id"))
+
+	if p.ClaimsJob() && !h.permitJobUnlock(w, r, p, obj) {
+		return
+	}
 
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
@@ -333,17 +399,7 @@ func (h *Handler) unlockWorkspace(
 		workspace.WithLockToken(workspace.WithJob(ctx, p.JobMark()), p.TokenID), id, p.Subject,
 	)
 	if err != nil {
-		if errors.Is(err, workspace.ErrLockTokenMismatch) {
-			h.recordLockBindingDenied(r, p, obj)
-		}
-
-		if errors.Is(err, workspace.ErrLockedByOther) {
-			h.writeClassError(ctx, w, lockConflict(id, h.refusingHolder(ctx, id, err)))
-
-			return
-		}
-
-		h.writeError(ctx, w, err)
+		h.refuseUnlock(w, r, p, obj, err)
 
 		return
 	}
@@ -351,10 +407,69 @@ func (h *Handler) unlockWorkspace(
 	h.writeWorkspace(ctx, w, http.StatusOK, p, unlocked)
 }
 
+// permitJobUnlock reports whether the lock of the workspace lets the job token p
+// send its unlock to the service. A lock that does not name the job of p answers
+// 403 with one denied entry. A failed read answers its error. A free workspace
+// passes, because the service answers it.
+//
+// Defense in depth: the workspace service refuses this unlock too. This check
+// does not rely on that refusal.
+func (h *Handler) permitJobUnlock(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	ctx := r.Context()
+	id := workspace.ID(r.PathValue("id"))
+
+	ws, err := h.lockTarget(ctx, id, obj)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return false
+	}
+
+	if ws.Lock.Locked() && (p.JobTokenID() == "" || !ws.Lock.TakenBy("", p.JobTokenID())) {
+		h.recordLockBindingDenied(r, p, obj)
+		h.writeClassError(ctx, w, jobLockRefusal(id, lockHolderName(ctx, ws.Lock)))
+
+		return false
+	}
+
+	return true
+}
+
+// refuseUnlock answers an unlock that the service refused with err. A lock that
+// another token or job took also gets the denied entry, and a job then reads
+// who ends the lock.
+func (h *Handler) refuseUnlock(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, err error,
+) {
+	ctx := r.Context()
+	id := workspace.ID(r.PathValue("id"))
+	otherBinding := errors.Is(err, workspace.ErrLockTokenMismatch)
+
+	if otherBinding {
+		h.recordLockBindingDenied(r, p, obj)
+	} else if lock, ok := workspace.RefusingLock(err); ok && lock.SetByRestore() {
+		h.guard.Record(ctx, r, p, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj,
+			Reason: "a restore set the lock: only a force-unlock ends it", ReasonWithin: nil, Window: 0,
+		})
+	}
+
+	switch {
+	case otherBinding && p.ClaimsJob():
+		h.writeClassError(ctx, w, jobLockRefusal(id, h.refusingHolder(ctx, id, err)))
+	case errors.Is(err, workspace.ErrLockedByOther):
+		h.writeClassError(ctx, w, lockConflict(id, h.refusingHolder(ctx, id, err)))
+	default:
+		h.writeError(ctx, w, err)
+	}
+}
+
 // recordLockBindingDenied writes the denied entry of an unlock or a state
 // write by a token or a job that did not take the lock. A failed audit write
 // is logged and counted by the recorder, and the call stays refused. The
-// caller reads the refusal as a lock conflict and can run force-unlock.
+// caller gets a lock conflict, or 403 for an unlock by another job.
 func (h *Handler) recordLockBindingDenied(r *http.Request, p identity.Principal, obj identity.Object) {
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
 		Action: identity.ActionUnitWrite, Object: obj, Reason: "the lock was taken with another token or job",
@@ -469,6 +584,7 @@ func (h *Handler) forceUnlockWorkspace(
 
 	allow, err := h.rules().Allowance(ctx, p, ws, obj)
 	if err != nil {
+		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -480,9 +596,7 @@ func (h *Handler) forceUnlockWorkspace(
 
 	// An unfenced release is an override. Its audit entry is written before the
 	// release, and a failed entry stops it (ADR 41, decision 5).
-	record := func() error {
-		return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "")
-	}
+	record := func() error { return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "") }
 
 	expect := workspace.Lock{
 		LockedAt: time.Time{},

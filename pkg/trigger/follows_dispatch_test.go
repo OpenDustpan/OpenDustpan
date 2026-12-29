@@ -40,10 +40,7 @@ func (p *dispatchProbe) GetPrincipal(ctx context.Context, id string) (principal.
 	case "service replaced late":
 		rec.ID = "prn-canary"
 	case "service subject changed late":
-		rec.Subject = "CI-plan"
-		if rec.Validate() != nil {
-			p.trace += " invalid service"
-		}
+		rec.Subject = principal.NamespaceSubjectPrefix + "prn-canary"
 	case "display name changed late":
 		rec.DisplayName = "Renamed CI"
 	case "service read failed late":

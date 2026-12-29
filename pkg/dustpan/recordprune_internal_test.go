@@ -87,12 +87,26 @@ func putPruneRecord(
 // pruneRecord returns a record of the point of ns at time at with the ID id.
 func pruneRecord(id gate.RecordID, ns namespace.Name, point gate.DecisionPoint, at time.Time) gate.Record {
 	return gate.Record{
-		ID: id, Point: point,
-		Change:    gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
-		Namespace: ns, At: at,
-		Subject: "", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0},
-		PathSets: nil, Units: nil, Requirements: nil, Warnings: nil, AutoApply: false,
-		Controls: nil, BreakGlass: "", Result: "", Action: "", Count: 0, LastAt: time.Time{},
+		SubjectID:      "",
+		ID:             id,
+		Point:          point,
+		Change:         gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
+		Namespace:      ns,
+		At:             at,
+		Subject:        "",
+		Schema:         gate.SchemaVersion{Subject: "", Major: 0, Minor: 0},
+		PathSets:       nil,
+		Units:          nil,
+		Requirements:   nil,
+		Warnings:       nil,
+		AutoApply:      false,
+		Controls:       nil,
+		BreakGlass:     "",
+		Result:         "",
+		OnlyGateErrors: false, Access: nil,
+		Action: "",
+		Count:  0,
+		LastAt: time.Time{},
 	}
 }
 
@@ -161,7 +175,7 @@ func retentionItem(value string) setting.Item {
 	return setting.Item{
 		Key: gate.RetentionKey, Level: setting.LevelInstallation, Kind: setting.KindInt, Value: value,
 		Default: "0", Source: setting.SourceDatabase, Locked: false, LockedBy: "",
-		DatabaseValue: "", HasDatabaseValue: false, Shadowed: false, Apply: setting.ApplyLive,
+		DatabaseValue: "", HasDatabaseValue: false, Ignored: "", Shadowed: false, Apply: setting.ApplyLive,
 		Secret: false, Set: true, Database: true, ReducesSecurity: true, Doc: "",
 	}
 }

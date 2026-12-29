@@ -132,6 +132,9 @@ type KeepAccessResult struct {
 	// swap expired. Those updates stay running and keep their stack locked
 	// until an operator cancels them.
 	ExpiredUpdateLeases int64
+	// Jobs counts the jobs that the swap ended, because they had not ended in
+	// the backup and could change real resources or the code in git.
+	Jobs JobChanges
 	// Runners is what the swap changed in the runners and the join tokens of
 	// the backup.
 	Runners RunnerChanges

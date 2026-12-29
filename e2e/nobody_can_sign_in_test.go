@@ -112,6 +112,18 @@ func recoveryCases() []recoveryCase {
 		{store: lite, name: "provider works, fresh on", fresh: true, env: sso, run: (*recoveryRun).lostGrant},
 		{store: lite, name: "provider broken, fresh on", fresh: true, env: sso, run: (*recoveryRun).brokenProvider},
 		{store: lite, name: "stored provider", fresh: false, env: local, run: (*recoveryRun).brokenStoredProvider},
+		{
+			store: lite, name: "stored provider of the last administrator", fresh: false, env: local,
+			run: (*recoveryRun).lastStoredProvider,
+		},
+		{
+			store: lite, name: "provider in wrong hands, maintenance mode", fresh: false, env: local,
+			run: (*recoveryRun).hostileProvider,
+		},
+		{
+			store: lite, name: "provider in wrong hands, no password sign-in", fresh: false, env: local,
+			run: (*recoveryRun).hostileProviderWithNoPassword,
+		},
 		{store: pg, name: "password, fresh off", fresh: false, env: local, run: (*recoveryRun).lostPassword},
 		{store: pg, name: "provider broken, fresh on", fresh: true, env: sso, run: (*recoveryRun).brokenProvider},
 	}
@@ -1009,8 +1021,8 @@ func (r *recoveryRun) deletesFiles(t *testing.T) {
 }
 
 // brokenStoredProvider runs the row of a broken provider that an administrator
-// made with the API: step 3 disables it and step 8 enables it. The test
-// provider does not answer, so the run has no sign-in of its administrator.
+// made with the API: step 3 disables it. No person of it is an administrator, so
+// step 8 cannot enable it.
 // The temporary administrator ends before the clean-up, so the session of the
 // new user does it.
 func (r *recoveryRun) brokenStoredProvider(t *testing.T) {
@@ -1033,9 +1045,154 @@ func (r *recoveryRun) brokenStoredProvider(t *testing.T) {
 	r.passes(t, pageStep("3", "enabled: false").with("<provider>", e2e.StoredSignInProvider), `"enabled": false`)
 	r.newAdministrator(t)
 
+	// No person of the provider is an administrator, so the provider would lock
+	// out the new administrator.
+	r.fails(t, pageStep("8", "enabled: true").with("<provider>", e2e.StoredSignInProvider),
+		"access.last-site-administrator")
+	r.endedCleanUp(t, user)
+}
+
+// call sends one request with the bootstrap admin token and returns the answer.
+func (r *recoveryRun) call(t *testing.T, method, path, body string, want int) string {
+	t.Helper()
+
+	status, answer, err := r.env.ServerAPIStatus(t.Context(), method, path, body)
+	if err != nil || status != want {
+		t.Fatalf("%s %s = %d, %v: %s, want %d", method, path, status, err, answer, want)
+	}
+
+	return answer
+}
+
+// storedProviderPath is the route of the provider that the cases store.
+const storedProviderPath = "/api/server/sign-in-providers/" + e2e.StoredSignInProvider
+
+// storedAdministrator stores a provider and makes one of its people the only
+// site administrator who can sign in. It returns the ID of the person.
+func (r *recoveryRun) storedAdministrator(t *testing.T) string {
+	t.Helper()
+
+	body := strings.TrimSuffix(storedProviderBody("http://127.0.0.1:1"), "}")
+	r.call(t, http.MethodPost, "/api/server/sign-in-providers", body+`,"enabled":false}`, http.StatusCreated)
+
+	subject := e2e.StoredSignInProvider + ":erin"
+	r.call(t, http.MethodPost, "/api/server/principals",
+		`{"kind":"person","subject":"`+subject+`","displayName":"Erin Example"}`, http.StatusCreated)
+
+	id := r.principalOf(t, subject)
+	r.call(t, http.MethodPost, "/api/server/grants",
+		`{"subject":"principal:`+id+`","role":"site-administrator"}`, http.StatusCreated)
+	r.call(t, http.MethodPatch, storedProviderPath, `{"version":1,"enabled":true}`, http.StatusOK)
+
+	return id
+}
+
+// disablesLastProvider runs the disable of step 3 with its warning.
+func (r *recoveryRun) disablesLastProvider(t *testing.T) {
+	t.Helper()
+
+	r.passes(t, pageStep("3", "enabled: false").with("<provider>", e2e.StoredSignInProvider),
+		`"enabled": false`, "no site administrator whose role has no end can sign in now")
+}
+
+// lastStoredProvider runs the row of a broken stored provider while its person
+// is the last site administrator who can sign in. Only the temporary
+// administrator can disable the provider: the bootstrap admin token cannot.
+func (r *recoveryRun) lastStoredProvider(t *testing.T) {
+	t.Helper()
+
+	r.storedAdministrator(t)
+	r.temporaryAdministrator(t)
+
+	answer := r.call(t, http.MethodPatch, storedProviderPath, `{"version":2,"enabled":false}`, http.StatusConflict)
+	if !strings.Contains(answer, "access.last-site-administrator") {
+		t.Fatalf("disable with the bootstrap admin token = %s, want access.last-site-administrator", answer)
+	}
+
+	r.newUser(t)
+	r.disablesLastProvider(t)
+	r.newAdministrator(t)
+
 	r.passes(t, pageStep("8", "enabled: true").with("<provider>", e2e.StoredSignInProvider), `"enabled": true`)
 	r.refused(t, recoveryAdmin, "local-user.password-sign-in-off")
-	r.endedCleanUp(t, user)
+}
+
+// hostileProvider runs the part "A provider in wrong hands" on a server in
+// maintenance mode. The server stays in the mode until the provider and its
+// person are off.
+func (r *recoveryRun) hostileProvider(t *testing.T) {
+	t.Helper()
+
+	id := r.storedAdministrator(t)
+	r.call(t, http.MethodPost, "/api/dustpan/v1/maintenance/enter", "", http.StatusOK)
+
+	r.temporaryAdministrator(t)
+	r.disablesLastProvider(t)
+	r.disablesPerson(t, id)
+	r.passes(t, pageStep("3", "maintenance/leave"), `"state": "normal"`)
+	r.recoversFromHostile(t)
+}
+
+// hostileProviderWithNoPassword is hostileProvider while the password sign-in
+// is off. The server refuses the disable of the last provider, and maintenance
+// mode refuses the change of the setting, so the server leaves the mode first.
+func (r *recoveryRun) hostileProviderWithNoPassword(t *testing.T) {
+	t.Helper()
+
+	id := r.storedAdministrator(t)
+	r.setPasswordSignInOff(t)
+	r.call(t, http.MethodPost, "/api/dustpan/v1/maintenance/enter", "", http.StatusOK)
+
+	r.temporaryAdministrator(t)
+
+	disable := pageStep("3", "enabled: false").with("<provider>", e2e.StoredSignInProvider)
+
+	r.fails(t, disable, "local-user.no-sign-in-path")
+	r.fails(t, pageStep("3", "REVISION="), "maintenance.in-maintenance")
+	r.passes(t, pageStep("3", "maintenance/leave"), `"state": "normal"`)
+	r.passes(t, pageStep("3", "REVISION="), `"value": "true"`)
+	r.disablesLastProvider(t)
+	r.disablesPerson(t, id)
+	r.recoversFromHostile(t)
+}
+
+// setPasswordSignInOff sets the password sign-in to "false".
+func (r *recoveryRun) setPasswordSignInOff(t *testing.T) {
+	t.Helper()
+
+	_, tag := passkeysReadFreshAuth(t, r.env)
+
+	resp, err := r.env.ServerAPIStatusKeyed(t.Context(), e2e.TypedRequest{
+		Token: r.env.AdminToken(), Method: http.MethodPatch, Path: installSettingsRoute,
+		ContentType: "application/merge-patch+json", Body: `{"signIn.localPassword.enabled":"false"}`, IfMatch: tag,
+	}, e2e.NewIdempotencyKey())
+	if err != nil || resp.Status != http.StatusOK {
+		t.Fatalf("turn the password sign-in off = %d, %v: %s", resp.Status, err, resp.Body)
+	}
+}
+
+// disablesPerson lists the people of the provider and disables the person.
+func (r *recoveryRun) disablesPerson(t *testing.T, id string) {
+	t.Helper()
+
+	r.passes(t, pageStep("3", "?prefix=<provider>:").with("<provider>", e2e.StoredSignInProvider),
+		`"id": "`+id+`"`, `"disabledAt": null`)
+	r.passes(t, pageStep("3", "/disable").with("<principal ID>", id), `"disabledAt": "20`)
+}
+
+// recoversFromHostile makes the new administrator, and proves that nobody can
+// enable the provider while its person is off.
+func (r *recoveryRun) recoversFromHostile(t *testing.T) {
+	t.Helper()
+
+	r.newUser(t)
+	r.newAdministrator(t)
+	r.checkAuditLog(t)
+
+	// The person is off, so nobody of the provider can sign in, and the
+	// provider would lock the new administrator out.
+	r.fails(t, pageStep("8", "enabled: true").with("<provider>", e2e.StoredSignInProvider),
+		"access.last-site-administrator")
 }
 
 // endedCleanUp is the end of step 8 after the temporary administrator ended:
@@ -1077,7 +1234,7 @@ func (r *recoveryRun) endedCleanUp(t *testing.T, user localPerson) {
 	r.fails(t, pageStep("8", "The new user stays."), "You sent the deletion of the new user")
 	r.fails(t, pageStep("8", "rm -r"), "The new user of step 4 still exists.")
 
-	next := r.otherPerson(t)
+	next := signInAlice(t, localClient{env: r.env, browser: r.env.BrowserClient(t)}).principal
 	r.passes(t, pageStep("7", `"principal:<principal ID>"`).with("<principal ID>", next).afterEnd(),
 		`"role": "site-administrator"`)
 	r.passes(t, pageStep("8", deleteNewUser).afterEnd(), "The new user is deleted.")
@@ -1087,22 +1244,4 @@ func (r *recoveryRun) endedCleanUp(t *testing.T, user localPerson) {
 		func(p e2eHostPrincipal) bool { return p.ID == user.Principal || p.Subject == "recovery-temp" }) {
 		t.Fatal("an account of the recovery is still there")
 	}
-}
-
-// otherPerson makes a person with no role and returns the principal ID.
-func (r *recoveryRun) otherPerson(t *testing.T) string {
-	t.Helper()
-
-	status, answer, err := r.env.ServerAPIStatus(t.Context(), http.MethodPost, "/api/dustpan/v1/local-users",
-		`{"userName":"dana","displayName":"Dana Example","reason":"e2e"}`)
-	if err != nil || status != http.StatusCreated {
-		t.Fatalf("make another person = %d, %v: %s", status, err, answer)
-	}
-
-	var p localPerson
-	if err := json.Unmarshal([]byte(answer), &p); err != nil || p.Principal == "" {
-		t.Fatalf("decode the other person: %v", err)
-	}
-
-	return p.Principal
 }

@@ -36,7 +36,7 @@ func (txMemberStore) GetPrincipal(_ context.Context, id string) (Principal, erro
 	return Principal{
 		CreatedAt: time.Unix(0, 0), UpdatedAt: time.Unix(0, 0), DisabledAt: time.Time{}, ID: id,
 		Subject: "alice", DisplayName: "", Kind: KindPerson, Source: SourceLocal,
-		Namespace: "", GroupCount: 0, BreakGlass: false,
+		Namespace: "", GroupCount: 0, BreakGlass: false, name: "",
 	}, nil
 }
 

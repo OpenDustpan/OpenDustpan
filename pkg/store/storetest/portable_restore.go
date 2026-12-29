@@ -337,6 +337,7 @@ func testRestoreStagingKeepsCheckpointBlobs(t *testing.T, newStore RestoreFactor
 	u := f.run(t, f.ref, "u1", mutating())
 
 	st := mustGetStack(t, ps.src, f.ref)
+	seedBackupKey(t, ps.src, mustGetNamespace(t, ps.src, f.ref.Namespace), st, updateKeyWrapper)
 
 	key, err := blob.ParseKey(
 		stackBlobPrefix(t, ps.src, f.ref.Namespace) + st.ID.String() + "/" + u.ID.String() + "/0-" + defaultAttempt,
@@ -355,7 +356,9 @@ func testRestoreStagingKeepsCheckpointBlobs(t *testing.T, newStore RestoreFactor
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	wantBlobs := []backup.BlobRef{{MD5: want.BlobMD5, Key: key.String(), Size: want.BlobSize, Sealed: false}}
+	wantBlobs := []backup.BlobRef{
+		updateKeyBlobRef(t, ps.src, u), {MD5: want.BlobMD5, Key: key.String(), Size: want.BlobSize, Sealed: false},
+	}
 	if !slices.EqualFunc(sum.Blobs, wantBlobs, sameBlobRef) {
 		t.Fatalf("export blobs = %+v, want %+v", sum.Blobs, wantBlobs)
 	}
@@ -408,10 +411,10 @@ func testRestoreJournalBlob(t *testing.T, newStore RestoreFactory) {
 
 // testRestoreRoundTrip restores a portable export and exports the restored
 // store again: every table holds the rows it held, and every table file except
-// the namespaces file, the audit sink cursors, the sign-in requests and the
+// the namespaces file, the audit sink cursors and the
 // tables that a restore normalizes is byte-identical. The namespaces file
 // changes, because the apply moves every namespace to a new failover version.
-// The apply resets the audit sink cursors and deletes the sign-in requests, so
+// The apply resets the audit sink cursors, so
 // the restored store holds none.
 func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
@@ -455,11 +458,8 @@ func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 		wantRows[sinkCursorTable] = 0
 	}
 
-	// The restore deletes the pending sign-in of the seed and writes one audit
-	// entry for it. The installation is empty, so the runners of the seed are
-	// active again, and one more entry says so.
-	wantRows[signInRequestTable] = 0
-	wantRows[auditEntryTable] += 2
+	// The installation is empty, so the runners are active again.
+	wantRows[auditEntryTable]++
 
 	if !maps.Equal(sum2.RowCounts, wantRows) || !slices.EqualFunc(sum2.Blobs, sum.Blobs, sameBlobRef) {
 		t.Fatalf("restored summary rows = %v, want %v", sum2.RowCounts, wantRows)
@@ -470,8 +470,8 @@ func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 }
 
 // requireTablesRestored proves that every table of the second export holds the
-// rows of the first export. The namespaces table, the sink cursors and the
-// sign-in requests differ by design. A table whose rows a restore normalizes is
+// rows of the first export. The namespaces table and the sink cursors
+// differ by design. A table whose rows a restore normalizes is
 // compared with the normalization applied to both sides.
 func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 	t.Helper()
@@ -479,7 +479,7 @@ func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 	for _, table := range backup.Tables {
 		path := backup.PortablePath(table)
 
-		if table == "namespaces" || table == sinkCursorTable || table == signInRequestTable {
+		if table == "namespaces" || table == sinkCursorTable {
 			continue
 		}
 
@@ -579,10 +579,6 @@ func checkRestoredSuspendedMember(t *testing.T, dst RestoreStore) {
 // sinkCursorTable is the table of the audit sink cursors, which the apply
 // of a restore empties.
 const sinkCursorTable = "audit_sink_cursors"
-
-// signInRequestTable is the table of the pending sign-ins, which the apply of a
-// restore empties.
-const signInRequestTable = "sign_in_requests"
 
 // auditEntryTable is the table of the audit log, to which the apply of a
 // restore appends the entry of the ended sessions.

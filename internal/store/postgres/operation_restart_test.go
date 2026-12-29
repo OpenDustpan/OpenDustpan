@@ -27,12 +27,12 @@ func TestOperationRestart(t *testing.T) {
 		return storetest.RestartWorld{
 			Durable:   s.DurableOperationsPort(),
 			Subscribe: s.DurableOperations().SubscribeStarts,
-			Restart: func(ctx context.Context, id durable.ID) error {
+			Restart: func(ctx context.Context, id durable.ID, last int64) error {
 				return postgres.JobWrite(
 					ctx,
 					s,
 					fence,
-					func(tx jobstore.Tx) error { return tx.RestartOperation(ctx, id) },
+					func(tx jobstore.Tx) error { return tx.RestartOperation(ctx, id, last) },
 				)
 			},
 		}

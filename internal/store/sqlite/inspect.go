@@ -9,10 +9,13 @@ import (
 )
 
 // AppliedMigrations returns the rows of schema_migrations ordered by
-// version. It opens nothing, migrates nothing and takes no lock. A database
+// version. It opens nothing, migrates nothing and takes no write lock. A database
 // with no schema_migrations table reports nothing. The installation API
 // answers them for `opendustpan upgrade check`.
 func (s *Store) AppliedMigrations(ctx context.Context) ([]schema.AppliedMigration, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	var exists int64
 
 	err := statementOf(

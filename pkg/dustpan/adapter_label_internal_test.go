@@ -62,7 +62,8 @@ func newLabelTestServerWith(t *testing.T, extra ...Option) *Server {
 		WithSecretWrapper(wrapper), WithWorkspaceStore(st), WithStateStore(st),
 		WithBlobStore(blobs), WithInventoryReader(st), WithAuthenticator(authn),
 		WithProfileStore(st.Profiles()), WithIssuerStore(st.Issuer()),
-		WithProfileSessions(st.ProfileSessions()), WithIssuerStore(st.Issuer()),
+		WithProfileSessions(st.ProfileSessions()),
+		WithProfileAttachments(st.ProfileAttachments()), WithIssuerStore(st.Issuer()),
 		WithRegistry(st.Registry(), st.RegistryKeys()), WithSinkStore(st.NotificationSinks()),
 		WithRunners(st.Runners()), WithGitHostStore(st.GitHost()),
 		WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
@@ -503,7 +504,7 @@ func TestRoutesRefuseLabelConflict(t *testing.T) {
 	// The root mux labels "/api/inventory/" as inventory.
 	conflicting.pulumi = listerStub{patterns: []string{"GET /api/inventory/"}}
 
-	_, err := routes(conflicting, cfg, srv.observed)
+	_, err := routes(&conflicting, cfg, srv.observed)
 	if !errors.Is(err, errLabelConflict) {
 		t.Fatalf("routes error = %v, want errLabelConflict", err)
 	}

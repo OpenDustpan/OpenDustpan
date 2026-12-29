@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -42,6 +43,17 @@ func TestUploadRoutes_ScopeUnchanged(t *testing.T) {
 	}
 }
 
+// checkUnsavedStateSteps checks that the answer names each step to save the state of
+// an apply. A refused state is in no stored version, and the workspace stays locked.
+func checkUnsavedStateSteps(t *testing.T, body string) {
+	t.Helper()
+	for _, step := range []string{"keep errored.tfstate", "tofu force-unlock", "tofu import"} {
+		if !strings.Contains(body, step) {
+			t.Fatalf("the answer does not name the step %q: %s", step, body)
+		}
+	}
+}
+
 func TestUploadRoute_MergeRefusalAudit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -60,6 +72,9 @@ func TestUploadRoute_MergeRefusalAudit(t *testing.T) {
 			rec := putDeniedUpload(t, newDenialHandler(t, tc.err, store))
 			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
 				t.Fatalf("got %d %s", rec.Code, rec.Body)
+			}
+			if tc.status == http.StatusConflict {
+				checkUnsavedStateSteps(t, rec.Body.String())
 			}
 			entries := deniedEntries(store)
 			if len(entries) != 1 || entries[0].Subject != "tester" || entries[0].Namespace != "acme" ||
@@ -221,6 +236,14 @@ type claimMergeEnv struct {
 
 func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 	t.Helper()
+
+	return newClaimEnv(t, claimplantest.Managed, "a", "b")
+}
+
+// newClaimEnv is newClaimMergeEnv with the plans that the registry reads and
+// one accepted claim for each name: job-<name> on aws_instance.<name>.
+func newClaimEnv(t *testing.T, plans claimplantest.Plans, names ...string) claimMergeEnv {
+	t.Helper()
 	ctx := t.Context()
 	store := sealedTestStore(t)
 	namespaces := sealedTestNamespaces(t, store)
@@ -245,19 +268,21 @@ func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 	}
 	registry, err := workspace.NewClaimRegistry(
 		workspace.ClaimRegistryConfig{
-			Workspaces: store,
-			Versions:   store,
-			Deleted:    nil,
-			Manual:     nil,
-			Store:      store,
-			Now:        nil,
-			Lease:      0,
+			Workspaces:    store,
+			Versions:      store,
+			Deleted:       nil,
+			Manual:        nil,
+			Plans:         plans,
+			CheckApplyJob: anyApplyJob,
+			Store:         store,
+			Now:           nil,
+			Lease:         0,
 		},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"a", "b"} {
+	for _, name := range names {
 		var entry audit.Entry
 		entry.Namespace = "acme"
 		entry.Subject = "tester"
@@ -307,12 +332,17 @@ func (e claimMergeEnv) body(name string) string {
 }
 
 // createAs sends the create of a state version with content and the bearer
-// token bearer, and returns the answer.
+// token bearer, and returns the answer. The create declares serial 6 for content
+// of serial 6, and serial 5 for all other content.
 func (e claimMergeEnv) createAs(t *testing.T, bearer, content string) *httptest.ResponseRecorder {
 	t.Helper()
 	e.lockFor(t, map[string]string{"token-job": "job-b", "token-job-a": "job-a"}[bearer])
+	serial := `"serial":5`
+	if strings.Contains(content, `"serial":6`) {
+		serial = `"serial":6`
+	}
 	req := createStateRequest(t, "/api/v2/workspaces/"+e.ws.String()+"/state-versions",
-		strings.Replace(sealedCreateBody(content), `"serial":4`, `"serial":5`, 1))
+		strings.Replace(sealedCreateBody(content), `"serial":4`, serial, 1))
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	rec := httptest.NewRecorder()
 	e.handler.ServeHTTP(rec, req)
@@ -754,7 +784,9 @@ func checkRefusedMerge(t *testing.T, store *sqlite.Store, fence namespace.Fence,
 	sv.ClientEncrypted = workspace.NewClientEncrypted(false)
 	sv.FinalizedAt = sv.CreatedAt.Add(time.Second)
 	sv.Status = workspace.StatusFinalized
-	commit := workspace.ClaimFinalize{Expect: workspace.StateVersionID(base), ClaimID: claimID, Now: time.Time{}}
+	commit := workspace.ClaimFinalize{
+		Expect: workspace.StateVersionID(base), ClaimID: claimID, Now: time.Time{}, Addresses: nil, AllAddresses: false,
+	}
 	if err = store.FinalizeStateVersionForClaim(ctx, sv, fence, commit); !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("invalid audit = %v", err)
 	}
@@ -824,3 +856,6 @@ func checkEndedClaim(t *testing.T, svc *workspace.Service, id workspace.ID, rele
 		t.Fatal("ended claim changed state")
 	}
 }
+
+// anyApplyJob lets each job register a claim.
+func anyApplyJob(context.Context, string, workspace.ID) error { return nil }

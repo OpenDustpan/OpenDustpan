@@ -14,10 +14,11 @@ import (
 
 // Rollback saves the document of the revision to as a new revision on top of
 // the revision base that the caller read. It is a save: it needs
-// profile:write, the document must pass the checks of a new text, its reads must
-// still resolve, and a routing
-// change against the newest revision also needs profile:open. A refusal of
-// profile:open writes an audit entry with the outcome denied. The revision to
+// profile:write, the document must pass the checks of a new text, and its reads
+// must still resolve. A routing change against the newest revision also needs
+// profile:open, a change of a flag also needs profile:manage, and each source of
+// the revision to that still exists needs unit:read-outputs. A refusal of one of
+// these three writes an audit entry with the outcome denied. The revision to
 // must not be retracted and must not be the newest revision. The reason of the
 // new revision and of its audit entry is a.By.Reason.
 func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int) (Profile, Revision, error) {
@@ -33,14 +34,17 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		)
 	}
 
-	old, err := s.openable(ctx, p, to)
+	old, err := s.openable(ctx, a, p, to)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
 	// The stored text can be older than a rule for new texts. The caller may not have
 	// profile:read, so the answer names no part of the document.
-	if old.doc.checkNewText(p.Namespace) != nil {
+	named, textErr := old.doc.checkNewText(p.Namespace)
+	if textErr != nil {
+		s.recordStored(ctx, a, p, to, textErr)
+
 		return Profile{}, Revision{}, fmt.Errorf(
 			"%w: the document of revision %d breaks a rule for new documents: save a corrected document",
 			ErrInvalid,
@@ -51,10 +55,15 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 	reads, err := s.resolveReads(
 		ctx,
 		a,
-		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: old.doc, before: prev.reads},
+		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: old.doc, before: prev.reads, rev: to},
 	)
 	if err != nil {
 		return Profile{}, Revision{}, s.hideReads(ctx, a, p, to, err)
+	}
+
+	unitsErr := s.checkStoredUnits(ctx, a, unitsJob{ns: p.Namespace, id: p.ID, name: p.Name, rev: to}, named, old.units)
+	if unitsErr != nil {
+		return Profile{}, Revision{}, unitsErr
 	}
 
 	return s.commit(ctx, a, p, pending{
@@ -64,6 +73,7 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		units:    old.units,
 		changes:  []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
 		rollback: true,
+		rev:      to,
 	})
 }
 
@@ -85,7 +95,7 @@ func (s *Service) hideReads(ctx context.Context, a *Actor, p Profile, number int
 	}
 
 	// A denial and a check that cannot answer both hide err.
-	return fmt.Errorf("the reads of revision %d do not pass the checks of a save: %w", number, readErr)
+	return &HiddenReadsError{Revision: number, err: readErr}
 }
 
 // Retract marks revision number of a profile as retracted: nobody opens it,
@@ -137,7 +147,7 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 	if len(moving) > 0 {
 		flags, err = s.checkMove(ctx, a, p, number, replacement)
 	} else {
-		_, err = s.openable(ctx, p, replacement)
+		_, err = s.openable(ctx, a, p, replacement)
 	}
 
 	if err != nil {

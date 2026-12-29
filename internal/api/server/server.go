@@ -208,6 +208,10 @@ type Config struct {
 	// store keeps none: the instance routes are not mounted. Both SQL adapters
 	// keep them.
 	Instances installation.InstanceStore
+	// Agreement is the record that each start compares its signing key and its
+	// bootstrap admin tokens with. Nil means the store keeps none: the routes
+	// of the record are not mounted. Both SQL adapters keep it.
+	Agreement *Agreement
 	// StoreChecks runs the deep checks of the blob store. Nil means the server
 	// has none: the store check routes are not mounted.
 	StoreChecks *storecheck.Service
@@ -312,13 +316,15 @@ type Handler struct {
 	auditSinks     AuditSinkSource
 	workers        WorkerSource
 	signIn         *signInState
-	consoleSignIn  consolesignin.Condition
-	kind           installation.Kind
-	stateWrite     stategate.Effective
-	preferences    *preferences.Service
-	gitHostLinks   *forgelinksvc.Service
-	localUsers     *localusersvc.Service
-	firstAdmin     FirstAdministratorService
+	// headers are the trusted headers of the enabled header providers.
+	headers       *headerRuleCache
+	consoleSignIn consolesignin.Condition
+	kind          installation.Kind
+	stateWrite    stategate.Effective
+	preferences   *preferences.Service
+	gitHostLinks  *forgelinksvc.Service
+	localUsers    *localusersvc.Service
+	firstAdmin    FirstAdministratorService
 	// passkeys is the passkey service of the console sign-in. With no
 	// sign-in there is no service.
 	passkeys      PasskeyService
@@ -327,6 +333,7 @@ type Handler struct {
 	gitHost       *forge.Service
 	idem          *idempotent.Middleware
 	instances     installation.InstanceStore
+	agreement     *Agreement
 	storeChecks   *storecheck.Service
 	cursors       secret.Wrapper
 	proxyRules    *jobproxysvc.Service
@@ -354,6 +361,10 @@ func NewHandler(cfg *Config) (*Handler, error) {
 	// sign-in with no sealer fails at the start, never later with no cookie.
 	if cfg.SignIn != nil && cfg.SignIn.Sealer == nil {
 		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
+	}
+
+	if cfg.SignIn != nil && cfg.SignIn.StateSealer == nil {
+		return nil, fmt.Errorf("%w: sign-in sealer of the request cookie", ErrMissingDependency)
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -426,20 +437,25 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		preferences:      cfg.Preferences,
 		localUsers:       cfg.LocalUsers,
 		firstAdmin:       cfg.FirstAdministrator,
-		passkeys:         nil, passkeyBegins: newBeginLimiter(),
+		passkeys:         nil,
+		passkeyBegins:    newBeginLimiter(),
 
 		lockRecorder:      cfg.LockRecorder,
 		namespaceRecorder: cfg.NamespaceRecorder,
 
-		settings:  cfg.Settings,
-		gitHost:   cfg.GitHost,
-		idem:      cfg.Idempotency,
-		instances: cfg.Instances, storeChecks: cfg.StoreChecks, cursors: cfg.Cursors,
-		proxyRules: cfg.ProxyRules,
-		agent:      cfg.Agent,
-		freshGuard: newFreshGuard(freshstep.PolicyFunc(nil)),
-		mux:        newPatternMux(),
-		routes:     nil,
+		settings:    cfg.Settings,
+		gitHost:     cfg.GitHost,
+		idem:        cfg.Idempotency,
+		instances:   cfg.Instances,
+		agreement:   cfg.Agreement,
+		storeChecks: cfg.StoreChecks,
+		cursors:     cfg.Cursors,
+		proxyRules:  cfg.ProxyRules,
+		agent:       cfg.Agent,
+		freshGuard:  newFreshGuard(freshstep.PolicyFunc(nil)),
+		mux:         newPatternMux(),
+		headers:     newHeaderRuleCache(),
+		routes:      nil,
 	}
 
 	if h.now == nil {
@@ -584,11 +600,12 @@ func (c *notFoundWriter) Write(p []byte) (int, error) {
 // authenticate resolves the caller of r: the "Authorization: Bearer
 // <token>" header, or, for a request with no Authorization header, the
 // console session cookie. A request with both uses the header and ignores
-// the cookie. The session is nil for a caller with a token.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionCaller, error) {
+// the cookie. The session is nil for a caller with a token. scope is the
+// scope of the route.
+func (h *Handler) authenticate(r *http.Request, scope Scope) (identity.Principal, *sessionCaller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		return h.authenticateSession(r)
+		return h.authenticateSession(r, scope)
 	}
 
 	raw, ok := strings.CutPrefix(header, bearerScheme)
@@ -683,6 +700,7 @@ func problemFor(err error) (problem.Problem, bool) {
 		// bug is in the server and not in the request, so the writer answers
 		// the internal error.
 		p := problem.New(coded.status, coded.code, coded.message, coded.args...)
+		p.RetryAfter = retryAfter(err)
 		p.NoSignIn = errors.Is(err, errNoFactorStep)
 
 		return p, true
@@ -713,12 +731,17 @@ func forbiddenCode(f failure, err error) string {
 }
 
 // retryAfter returns the wait that the answer to err names in Retry-After: a
-// refusal of maintenance mode names maintenanceRetryAfter, any other error 0.
+// refusal of maintenance mode names maintenanceRetryAfter, a busy identity
+// provider exchangeRetryAfter, any other error 0.
 // A failure with its own wait, for example the refusal of a drain, names that
 // wait through failure.retryAfter.
 func retryAfter(err error) time.Duration {
 	if errors.Is(err, maintenance.ErrInMaintenance) || errors.Is(err, maintenance.ErrBusy) {
 		return maintenanceRetryAfter
+	}
+
+	if errors.Is(err, errSignInBusy) {
+		return exchangeRetryAfter
 	}
 
 	return 0
@@ -745,10 +768,21 @@ func deniedFailure(err error) (failure, bool) {
 // cause.
 func keepDenied(err error) (problem.Problem, bool) {
 	switch {
+	case errors.Is(err, access.ErrProviderReach):
+		// The refusal wraps ErrEscalation too, whose text is about a grant.
+		return keptForbidden(err, access.ErrProviderReach.Error()), true
+	case errors.Is(err, access.ErrProviderReachUnknown):
+		return keptForbidden(err, access.ErrProviderReachUnknown.Error()), true
 	case errors.Is(err, access.ErrEscalation):
 		// checkMoveGrant in pkg/access wraps this refusal in identity.ErrDenied
-		// when a grant of a move target gives more than the caller holds.
-		return keptForbidden(err, access.ErrEscalation.Error()), true
+		// when a grant of a move target gives more than the caller holds. The
+		// check of a member add wraps it too, and its text names the disabled
+		// principals that count.
+		return keptForbidden(err, access.RefusalText(err)), true
+	case errors.Is(err, access.ErrProtectionUnreadable):
+		// The refusal wraps the failed read, which may hold driver detail. The
+		// text is the text of the sentinel.
+		return keptForbidden(err, access.ErrProtectionUnreadable.Error()), true
 	case errors.Is(err, accesstoken.ErrReachExceeded):
 		// The token service wraps this refusal in identity.ErrDenied. Its text
 		// names the principal and the actions of the principal that the caller
@@ -792,7 +826,7 @@ func classify(err error) failure {
 	for _, try := range []func(error) (failure, bool){
 		classifyDisable, classifyStoreCheck, classifyChainChanged, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
 		classifyGateConfig, classifyProxyRules, classifySessionPolicy, classifySignIn, classifyProviders,
-		classifyGitHost, classifyInstance, classifyAgent, classifyRequest,
+		classifyGitHost, classifyInstance, classifyAgreement, classifyAgent, classifyRequest,
 	} {
 		if f, ok := try(err); ok {
 			return f
@@ -810,7 +844,7 @@ func classifyRequest(err error) (failure, bool) {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.Unauthenticated(err)), true
 	case errors.Is(err, identity.ErrDenied):
-		return failCoded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
+		return failCoded(http.StatusForbidden, errcode.ForbiddenText(err, "forbidden"), errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrInvalidObject):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestInvalidObject), true
 	case errors.Is(err, errInvalidBody):
@@ -929,7 +963,7 @@ func classifyNamespace(err error) (failure, bool) {
 
 // classifyMaintenance maps the maintenance errors to their status and
 // message: an invalid state value answers 400, active work answers 409
-// naming each update and run, a leave while a change of the audit chain
+// naming each update, run and job, a leave while a change of the audit chain
 // holds maintenance mode answers 409, a refused approval of an audit chain
 // change answers 409 or, without a fresh MFA step or when a service
 // principal approves turning the chain off, 403, an approval while the
@@ -1029,7 +1063,7 @@ func uncheckedArgs(err error) []errcode.Value {
 }
 
 // activeWorkArgs returns the arguments of maintenance.active-work: the number
-// of units with active work and the number of units that a forced enter
+// of units and jobs with active work and the number of units that a forced enter
 // canceled. An error that does not carry the units gives zero for both.
 func activeWorkArgs(err error) []errcode.Value {
 	var work, canceled int
@@ -1045,8 +1079,8 @@ func activeWorkArgs(err error) []errcode.Value {
 }
 
 // registryFilesRefusal returns the text and the arguments of the answer to a
-// backup that the limits of the registry files refused: the size that passed
-// the limit, in bytes, and the limit. An error that carries no size gives zero
+// backup that the limit of a registry file refused: the size of the file, in
+// bytes, and the limit. An error that carries no size gives zero
 // for both.
 func registryFilesRefusal(err error) (string, []errcode.Value) {
 	refused, ok := errors.AsType[*backup.RegistryFilesTooLargeError](err)
@@ -1057,16 +1091,11 @@ func registryFilesRefusal(err error) (string, []errcode.Value) {
 		}
 	}
 
-	size := refused.Size
-	if refused.Limit == backup.RegistryFileLimitNamespace {
-		size = refused.Total
-	}
-
 	// Defense in depth: the refusal text holds names of a release and a
 	// version, which a publisher chose. Clean stays so that no control
 	// character reaches the answer, also when another layer lets one pass.
 	return denials.Clean(refused.Error(), maxCauseBytes), []errcode.Value{
-		errcode.Quantity("size", size),
+		errcode.Quantity("size", refused.Size),
 		errcode.Quantity("limit", refused.Max),
 	}
 }

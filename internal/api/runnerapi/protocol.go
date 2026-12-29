@@ -41,9 +41,11 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 
 	req, joining, hash := parsed.request, parsed.joining, parsed.hash
 
-	tok, pool, err := h.members.LookupJoin(ctx, hash)
+	now := h.now()
+
+	tok, pool, err := h.usableJoin(r, hash, now)
 	if err != nil {
-		h.writeError(ctx, w, h.refuseJoin(r, joinStoreReason(err), "", err))
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -70,7 +72,9 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	now := h.now()
+	// Defense in depth: Join checks the use and the expiry of the token again, in the
+	// transaction that marks it used. That check does not rely on usableJoin, which
+	// two joins at the same time can both pass.
 	joined, err := h.members.Join(ctx, runner.Joining{TokenSHA256: hash, Request: joining, At: now}, ns.Fence(),
 		func(j *runner.Joined) []audit.Entry { return []audit.Entry{h.joinEntry(r, &tok, &pool, j, now)} })
 	if err != nil {
@@ -86,6 +90,29 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 		Lease:       protocol.FromStd(pool.EffectiveLease()),
 		Concurrency: pool.EffectiveConcurrency(),
 	})
+}
+
+// usableJoin returns the join token with the hash and its pool, when the token can
+// register a runner at now, and marks the caller as verified. A used, revoked or
+// expired token proves nothing, so its refusal comes before the mark.
+func (h *Handler) usableJoin(r *http.Request, hash string, now time.Time) (runner.JoinToken, runner.Pool, error) {
+	var (
+		noToken runner.JoinToken
+		noPool  runner.Pool
+	)
+
+	tok, pool, err := h.members.LookupJoin(r.Context(), hash)
+	if err != nil {
+		return noToken, noPool, h.refuseJoin(r, joinStoreReason(err), "", err)
+	}
+
+	if err = tok.CheckUse(now); err != nil {
+		return noToken, noPool, h.refuseJoin(r, joinStoreReason(err), tok.ID, fmt.Errorf("check join token: %w", err))
+	}
+
+	markVerified(r.Context())
+
+	return tok, pool, nil
 }
 
 // parsedJoin is a checked join: the request, the request as the domain
@@ -115,9 +142,9 @@ func (h *Handler) parseJoin(r *http.Request, body []byte) (parsedJoin, error) {
 	// Defense in depth: checkProtocol parses the same header for each route;
 	// this check stays so that a caller that skips checkProtocol cannot store a
 	// runner with no release.
-	rel, err := runner.ParseRelease(r.Header.Get(protocol.HeaderRelease))
+	rel, err := h.clientRelease(protocol.HeaderRelease+" header", r.Header.Get(protocol.HeaderRelease))
 	if err != nil {
-		return none, h.refuseJoin(r, requestRefusedRelease, "", fmt.Errorf("parse release: %w", err))
+		return none, h.refuseJoin(r, requestRefusedRelease, "", err)
 	}
 
 	joining := runner.JoinRequest{
@@ -589,7 +616,7 @@ func (h *Handler) claimPhase(
 		return none, false, nil
 	}
 
-	limits := runner.LimitsFor(a.Job.Spec.Steps)
+	limits := runner.LimitsFor(a.Job.Spec.Steps, phaseTimeLimit(&a.Job, claim.Phase))
 
 	if err = h.handoffs.RecordClaim(ctx, claim.Claim, string(claim.Job), claim.Phase); err != nil {
 		// Nothing else knows the claim, so release it now. Its lease would
@@ -758,11 +785,20 @@ func (h *Handler) issueHandoff(w http.ResponseWriter, r *http.Request, c *call, 
 		UsedAt:    time.Time{},
 	}
 
-	if err = h.handoffs.IssueHandoffToken(ctx, tok, claim); err != nil {
+	replaced, err := h.handoffs.IssueHandoffToken(ctx, tok, claim)
+	if err != nil {
 		h.recordHandoffClaimRefusal(ctx, r, err, &c.runner)
 		h.writeError(ctx, w, err)
 
 		return
+	}
+
+	if replaced.State != "" {
+		if err = h.recordHandoffReplacement(r, &c.runner, &tok, replaced); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, protocol.HandoffResponse{HandoffToken: secret, ExpiresAt: tok.ExpiresAt})
@@ -980,4 +1016,17 @@ func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 
 	return hex.EncodeToString(sum[:])
+}
+
+// phaseTimeLimit returns the time limit of the phase with the index phase of j, or zero for
+// none. A phase that the job does not have gets none here: the session of the launcher
+// refuses it.
+func phaseTimeLimit(j *job.Job, phase int) time.Duration {
+	if phase < 0 || phase >= len(j.Phases) {
+		return 0
+	}
+
+	execution := j.Spec.Execution()
+
+	return execution.Timeout(j.Phases[phase].Kind)
 }

@@ -7,10 +7,12 @@ start of a job and fixes them in the job. A later change of the settings does
 not change a job that exists.
 
 Each unit has at most one settings record. A namespace has defaults for the
-runner pool only. The default Git host connection belongs to the
+runner pool and the apply timing. A collection has a default for the apply timing.
+The default Git host connection belongs to the
 [Git host connections](git-host-api.md) of the namespace. There is no merge by
 field across levels: a field comes from the record of the unit, or from the next
-level, or from a built-in value. Each answer shows the effective value of each
+level, or from a built-in value. A namespace or a collection that forbids overrides
+of the apply timing is the one exception. Each answer shows the effective value of each
 field and its origin.
 
 ## Paths
@@ -25,26 +27,35 @@ workspace.
 | `GET /namespaces/{namespace}/units/{unit_id}/settings` | `namespace:read`, `unit:read` | The settings, the effective values and the version |
 | `PUT /namespaces/{namespace}/units/{unit_id}/settings` | `namespace:read`, `unit:read`, `unit:manage`, and the extra actions below | The stored settings |
 | `DELETE /namespaces/{namespace}/units/{unit_id}/settings` | `namespace:read`, `unit:read`, `unit:manage` | Status 204 |
+| `GET /namespaces/{namespace}/units/{unit_id}/settings/execution` | `namespace:read`, `unit:read` | The execution settings that a start would use now |
 | `GET /namespaces/{namespace}/units/{unit_id}/settings/suggestions` | `namespace:read`, `unit:read` | The suggestions for the code location |
 | `GET /namespaces/{namespace}/settings/unit-defaults` | `namespace:read` | The unit defaults of the namespace |
 | `PUT /namespaces/{namespace}/settings/unit-defaults` | `namespace:read`, `namespace:admin` | The stored unit defaults |
+| `GET /namespaces/{namespace}/collections/{collection}/settings/unit-defaults` | `namespace:read`, `collection:read` | The unit defaults of the collection |
+| `PUT /namespaces/{namespace}/collections/{collection}/settings/unit-defaults` | `namespace:read`, `collection:read`, `collection:set-unit-defaults` | The stored unit defaults |
 | `POST /namespaces/{namespace}/unit-settings/bulk-put` | `namespace:read`, and the actions of a `PUT` for each unit | One result for each unit |
 
-The server checks the actions in this order. A caller who lacks `namespace:read`
-or `unit:read` gets 404, the same answer as for an object that does not exist.
-This holds for a namespace or a unit that does not exist, a unit of another
+The server checks the actions in this order. A caller who lacks `namespace:read`,
+`unit:read` or `collection:read` gets 404, the same answer as for an object that does
+not exist. This holds for a namespace, a unit or a collection that does not exist, a unit of another
 namespace than the path, a deleted unit, and an ID that is not valid. A caller
 who lacks another action gets 403, and the server writes an audit entry of the
 refusal.
 
-A `PUT` needs two more actions when its body asks for them:
+A `PUT` needs more actions when its body asks for them:
 
 | Action | When |
 | --- | --- |
 | `namespace:use-git-host-connection` on the namespace | The body names a connection that the record did not name, or the effective connection changes. |
-| `unit:define-steps` on the unit | The body changes the custom steps. |
+| `unit:define-steps` on the unit | The body changes the custom steps, or the source or the profile of the execution settings. |
+| `profile:read` on the profile | The body selects a profile that the record did not select. |
 
-The built-in role `maintainer` holds `namespace:use-git-host-connection`.
+A `DELETE` of settings that have custom steps or select a profile needs
+`unit:define-steps` too, because the unit then runs other commands.
+
+The built-in role `maintainer` holds `namespace:use-git-host-connection` and
+`collection:set-unit-defaults`. The action `collection:update` does not include
+`collection:set-unit-defaults`.
 The role `admin` holds every action of the data family. It holds `namespace:use-git-host-connection` and `unit:define-steps`.
 
 The server checks `namespace:use-git-host-connection` on the namespace for now,
@@ -54,7 +65,7 @@ action on the namespace.
 
 ## Idempotency-Key
 
-`PUT` and `DELETE` of the settings, `PUT` of the unit defaults and the bulk call
+`PUT` and `DELETE` of the settings, each `PUT` of unit defaults and the bulk call
 take the optional header `Idempotency-Key`. A client that retries a call after a
 time-out sends the same key and the same request. The key has 1 to 255 printable
 ASCII characters. The server keeps the record of a key for 24 hours.
@@ -66,8 +77,12 @@ ASCII characters. The server keeps the record of a key for 24 hours.
 - Before it answers, a replay checks the actions again. A caller who lost an
   action gets 403 and not the stored answer. With a key, a `PUT` of the settings
   needs `namespace:use-git-host-connection` for each connection that the body
-  names, and `unit:define-steps` when the body sets steps. A replay cannot
+  names, and `unit:define-steps` when the body sets steps or an execution source.
+  It needs `profile:read` on the profile that the body names. A replay cannot
   compare the body with the record that the first request changed.
+- A replay of a `DELETE` checks `unit:manage` only. The first request deleted the
+  record, so the server cannot tell if it had steps or an execution source. The
+  stored answer has no content.
 - This rule has a cost. A caller who holds `unit:manage` but not
   `namespace:use-git-host-connection` cannot send a `PUT` with a key that names
   a connection, also when the record already names that connection. The same
@@ -123,7 +138,10 @@ The answer has the header `ETag` with the version in quotes, for example `"3"`.
 | `writeBack.delivery` | `review-request` or `direct-push` | `review-request` |
 | `writeBack.files` | The config files of the unit that a write-back can edit, at most 16 | The default file of the tool: `Pulumi.<stack>.yaml` for a stack, `<workspace>.auto.tfvars.json` for a workspace |
 | `reviewRequests.enabled` | `true` to turn pull request automation on | `false` |
+| `applyTiming` | `post-merge`. The server refuses `pre-merge` until it can apply before the merge. See [Apply timing](#apply-timing). | The apply timing of the collection, else the one of the namespace, else `post-merge` |
 | `steps` | The custom steps | None: the default steps of the tool |
+| `execution.source` | `default` or `profile`: where the commands and the time limits of the jobs come from | `default` |
+| `execution.profile` | The ID of the profile, for the source `profile` only | None |
 
 A step has `name`, `role`, `phase`, `args`, `env`, `dir`, `timeoutSeconds`,
 `allowFailure` and `outputs`. The server sets whether a step changes
@@ -134,6 +152,7 @@ resources, so the body has no field for it.
 | Origin | Meaning |
 | --- | --- |
 | `unit` | The record of the unit sets the field. |
+| `collection-default` | The defaults of the collection of the unit give the field. Only the apply timing can have this origin. |
 | `namespace-default` | The defaults of the namespace give the field. |
 | `built-in-default` | No level sets the field, and the server gives its built-in value. An empty value means that nothing sets the field. |
 
@@ -147,20 +166,68 @@ settings. The job lists the values that it took from the settings in its
 `defaulted` field. A connection of another namespace gets the same refusal as a
 connection that does not exist.
 
+### Apply timing
+
+The apply timing says when an apply of a review request can run. `post-merge`
+applies after the merge, from the default branch. `pre-merge` can apply before
+the merge, from the branch of the review request.
+
+**The apply timing starts nothing yet.** The server cannot apply from a review
+request, before the merge or after it. The API accepts `post-merge` only. A write of
+`pre-merge` fails with 422 and the code `unit-settings.apply-timing-unavailable`, for
+a unit, a collection and a namespace, and changes nothing. So a person cannot store a value
+that has no effect now and that a later version of the server then uses.
+
+A restored backup can hold `pre-merge`. The API then shows it as the effective value,
+and the server still starts nothing. The next write of these settings must send
+`post-merge` or an empty value.
+
+A namespace and a collection each have a default, and each can forbid overrides of
+it. The server uses the first line of this table that applies:
+
+| Order | Condition | Effective value | Origin |
+| --- | --- | --- | --- |
+| 1 | The namespace forbids overrides | The value of the namespace | `namespace-default` |
+| 2 | The collection of the unit forbids overrides | The value of the collection | `collection-default` |
+| 3 | The record of the unit has a value | The value of the unit | `unit` |
+| 4 | The collection of the unit has a value | The value of the collection | `collection-default` |
+| 5 | The namespace has a value | The value of the namespace | `namespace-default` |
+| 6 | No level has a value | `post-merge` | `built-in-default` |
+
+A unit that is in no collection has no value on the lines 2 and 4.
+
+The rules below need a second value, so they apply when a later version of the server
+accepts `pre-merge`.
+
+When a level forbids overrides, a write of another value on a level below it fails with
+409 and the code `unit-settings.apply-timing-forbidden`. The message and the argument
+`level` name the level that forbids it.
+
+A level can start to forbid overrides after a level below it has another value. That
+value stays stored, and the server does not use it. A write of other fields can keep it.
+When the overrides are allowed again, the server uses the value again.
+
+#### Move a unit to another collection
+
+The server finds the collection of a unit at each read. After a move, the next read shows
+the effective value and the origin from the new collection. The move changes no settings:
+the record of the unit keeps its value and its version. The audit entry of the move names
+both collections.
+
 ## Read
 
 `GET .../settings` answers 200 for a unit with no record too. It then has
-`version` 0, and every field comes from the namespace or from the built-in
-value.
+`version` 0, and every field comes from the collection, from the namespace or from
+the built-in value.
 
 ## Store
 
 `PUT .../settings` replaces the whole record. The body is one JSON object of at
 most 256 KiB with the fields `executor`, `pool`, `codeLocation`, `writeBack`,
-`reviewRequests` and `steps`. A field that is not in the list fails the request
+`reviewRequests`, `applyTiming`, `steps` and `execution`. A field that is not in the list fails the request
 with 400. A body of `null`, a body that is not one object, and an object that
 names a key two times also fail with 400 and the code `request.body-invalid`.
-The same rule applies to the body of the unit defaults and of the bulk call.
+The same rule applies to the bodies of the unit defaults and of the bulk call.
 A body cannot set the unit, the version or the time.
 
 The request must have the header `If-Match` with the version that the caller
@@ -185,8 +252,12 @@ code `unit-settings.invalid` for each of these:
 - a `repository` URL with a user name, a password, a query or a fragment,
 - a `repository` URL whose host is not a DNS name: an IP address such as
   `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, or `localhost`,
-- a value of `executor` or `delivery` that is not in the list,
+- a value of `executor`, `delivery` or `applyTiming` that is not in the list,
 - more than 16 files, or a file in the list twice,
+- an `execution` with no `source`, with a `source` that is not in the list, or
+  with a `profile` that does not agree with the source,
+- a body with no `execution` for a unit that has a source. Send the source
+  again, or send `{"source": "default"}` to go back to the default steps,
 - a step that does not pass the rules of a custom step, for example a variable
   name that carries a credential.
 
@@ -197,6 +268,7 @@ A write also fails with 422 in these cases:
 | `unit-settings.connection-unknown` | The namespace has no connection with this ID. |
 | `unit-settings.connection-lacks-capability` | The connection cannot do what the settings use it for. Write-back needs `files`, `compare` and `commit`, and a review request adds `review`. Pull request automation needs `events`. A connection with no push access has neither `commit` nor `review`. |
 | `unit-settings.pool-unknown` | The namespace has no runner pool for jobs with this ID. |
+| `unit-settings.profile-unknown` | The namespace has no profile with this ID. |
 
 The check of the capabilities reads the push flag of the connection. It makes no
 call to the Git host.
@@ -209,8 +281,51 @@ and never an argument of a step.
 ## Reset
 
 `DELETE .../settings` deletes the record at the version of `If-Match`. Every
-field then comes from the namespace or from the built-in value. It answers 404
-for a unit with no record. The audit entry has the action `unit-settings-reset`.
+field then comes from the collection, from the namespace or from the built-in value. It
+answers 404 for a unit with no record. The audit entry has the action
+`unit-settings-reset`.
+
+## Execution settings
+
+The execution settings give the commands and the time limits of the jobs of a
+unit on a runner. The source `default` gives the default steps of the tool. The
+source `profile` gives the [execution block](profiles-api.md) of one profile. A
+unit selects its source. The server never searches for another one.
+
+Each start reads the newest revision of the profile, and the job keeps that
+revision. A later revision does not change a job that started. When someone
+retracts the revision or deletes the profile before a runner takes the job, the
+job fails and its reason says so. Start a new job then. A drift check always has
+the default steps.
+
+`GET .../settings/execution` answers what a start would use now:
+
+| Field | Content |
+| --- | --- |
+| `source` | `default` or `profile` |
+| `profile` | The ID of the profile, or an empty text |
+| `revision` | The revision that a start would use, or 0 |
+| `revisionOrigin` | `newest-revision` for a profile, or an empty text |
+| `digest` | The SHA-256 digest of the block, or an empty text |
+| `refusal` | The `reason` and the `message` of the refusal that a start would get, or `null` |
+| `block` | The `image`, the `commands` of each operation and `timeoutsSeconds` of each phase, or `null` |
+| `blockWithheld` | `true` when the caller does not have `profile:read` on the profile. `block` is then `null`. |
+
+A source that a start cannot use stops the start with status 409. The server
+never uses the default steps in its place, and it writes an audit entry with the
+outcome denied:
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `execution.source-missing` | The profile does not exist, or it has no execution block. | Select another source in the settings of the unit, or add a block to the profile. |
+| `execution.stored-steps` | The unit stores custom steps and selects a profile. | Put the steps in the profile. Then save the settings of the unit with no `steps`. |
+| `execution.invalid` | The block or its document is not valid. | Save a new revision of the profile. |
+| `execution.limit` | The block is larger than 64 KiB. | Save a smaller block. |
+| `execution.image-unsupported` | The block names an image, and no runner of this version starts a container. | Save the block with no `image`. |
+| `execution.plan-revision` | The revision that the job kept cannot be used any more. | Start a new plan. |
+
+A retry of a start with the same `Idempotency-Key` answers the first job, also
+when the profile changed after the start.
 
 ## Suggestions
 
@@ -223,12 +338,67 @@ of updates. The server keeps none yet, so the list is empty for every unit.
 
 ## Unit defaults
 
-`GET .../settings/unit-defaults` answers `namespace`, `pool`, `version` and
-`updatedAt`, with the header `ETag`. `PUT` replaces the default pool. It has the
-same `If-Match` rules as the settings, and its body is `{"pool": "<pool ID>"}`
-or `{"pool": ""}` for none. The pool must run jobs in the same namespace. The
-change applies to the jobs that start later, and it changes no record of a unit.
-The audit entry has the action `unit-defaults-changed`.
+`GET .../settings/unit-defaults` answers `namespace`, `pool`, `applyTiming`,
+`version` and `updatedAt`, with the header `ETag`. `PUT` replaces all the defaults.
+It has the same `If-Match` rules as the settings. An example of its body:
+
+```json
+{"pool": "rp-0123456789abcdef", "applyTiming": {"value": "post-merge", "allowOverride": false}}
+```
+
+| Field | Content |
+| --- | --- |
+| `pool` | The ID of a pool that runs jobs in the same namespace, or an empty text for none |
+| `applyTiming.value` | `post-merge`, or an empty text for none. The server refuses `pre-merge` for now. |
+| `applyTiming.allowOverride` | `false` to forbid another apply timing in a collection and in a unit, `true` to allow it |
+
+The body must have each of these fields. A body without one of them, or with `null`
+for one, fails with 400 and the code `unit-settings.invalid`, and changes nothing. So
+no write clears a default without notice. Read the defaults first, and send each value
+that must stay.
+
+A `false` for `allowOverride` with an empty `value` fails with 400. A change of the pool
+applies to the jobs that start later. No change of the defaults changes a record of a
+unit. The audit entry has
+the action `unit-defaults-changed`, with the old and the new value of each default
+that changed.
+
+## Unit defaults of a collection
+
+`GET .../collections/{collection}/settings/unit-defaults` answers 200 for a collection
+that never set its defaults too, with `version` 0:
+
+```json
+{
+  "namespace": "acme",
+  "collectionID": "col-0123456789abcdefghij",
+  "collection": "payments",
+  "applyTiming": {"value": "", "allowOverride": true},
+  "effective": {"applyTiming": {"value": "post-merge", "origin": "built-in-default"}},
+  "version": 0,
+  "updatedAt": ""
+}
+```
+
+`effective` is the value for a unit of the collection whose record has no value.
+
+`PUT` replaces the defaults. It has the same `If-Match` rules as the settings, and the
+same rules for `applyTiming` as the defaults of the namespace. The body has no other
+field:
+
+```json
+{"applyTiming": {"value": "post-merge", "allowOverride": false}}
+```
+
+The audit entry has the action `collection-unit-defaults-changed`, with the old and the
+new value of each default that changed.
+
+An `Idempotency-Key` belongs to one collection. After a collection is deleted and made
+again with the same name, a request with the key of a write on the deleted collection
+fails with 422 and the code `request.idempotency-key-reused`. Send a new key.
+
+The delete of a collection also deletes its defaults, and the audit entry of the delete
+holds the deleted values. A new collection with the same name starts with no defaults.
 
 ## Bulk call
 
@@ -271,9 +441,12 @@ of this API:
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `unit-settings.not-found` | 404 | The namespace or the unit does not exist, the caller cannot read it, or a reset found no record. |
+| `unit-settings.not-found` | 404 | The namespace, the unit or the collection does not exist, the caller cannot read it, or a reset found no record. |
 | `unit-settings.invalid` | 400 | A field of the settings is not valid. |
+| `unit-settings.apply-timing-forbidden` | 409 | The namespace or the collection forbids an apply timing that differs from its own. |
+| `unit-settings.apply-timing-unavailable` | 422 | The server cannot apply before the merge yet, so it refuses `pre-merge`. |
 | `unit-settings.bulk-size` | 400 | A bulk call names no unit, or more than 100. |
 | `unit-settings.connection-unknown` | 422 | The namespace has no connection with this ID. |
 | `unit-settings.connection-lacks-capability` | 422 | The connection cannot do what the settings use it for. |
 | `unit-settings.pool-unknown` | 422 | The namespace has no runner pool for jobs with this ID. |
+| `unit-settings.profile-unknown` | 422 | The namespace has no profile with this ID. |

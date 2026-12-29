@@ -55,6 +55,16 @@ func NewServerSinkForTest(t *testing.T, log io.Writer, sender RecordSender) Sink
 	return (&serverSink{blocked: blocked, sender: sender, seq: 0}).Write
 }
 
+// StoppedForTest tells the sink that sends the records to the server that err stopped it.
+func StoppedForTest(log io.Writer, err error) error {
+	blocked, berr := NewBlockedLog(log)
+	if berr != nil {
+		return berr
+	}
+
+	return (&serverSink{blocked: blocked, sender: nil, seq: 0}).Stopped(err)
+}
+
 // NewLogSinkForTest returns the sink that writes the blocked lines.
 func NewLogSinkForTest(t *testing.T, log io.Writer) SinkForTest {
 	t.Helper()

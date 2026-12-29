@@ -107,7 +107,12 @@ func (h *Handler) limitSource(
 		return noSource, gone
 	}
 
-	if !h.manager.CanRead(ctx, p, source) {
+	ok, err := h.manager.CanRead(ctx, p, source)
+	if err != nil {
+		return noSource, fmt.Errorf("check the read of the source: %w", err)
+	}
+
+	if !ok {
 		return noSource, &trigger.DeniedError{
 			Action: identity.ActionUnitRead, Object: obj.WithUnitID(e.UnitID), Cause: nil,
 		}

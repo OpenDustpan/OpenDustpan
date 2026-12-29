@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // person returns an authenticated principal with the subject.
@@ -776,7 +777,7 @@ func TestRawScopeIsCleanedInTheKey(t *testing.T) {
 		t.Fatalf("pending = %+v, want one key", pending)
 	}
 
-	scope := pending[0].Key.Scope
+	scope := pending[0].Key.Scope.String()
 	if strings.ContainsAny(scope, "\r\n\x1b\u202e") || len(scope) > 255 {
 		t.Fatalf("scope in the key = %q (%d bytes), want it cleaned and at most 255 bytes", scope, len(scope))
 	}
@@ -838,7 +839,14 @@ func TestChannelOfTheRequest(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", http.NoBody)
 			if tc.session {
 				req = req.WithContext(
-					sessionauth.WithSession(req.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""}),
+					sessionauth.WithSession(req.Context(), sessionauth.SignIn{
+						At: time.Time{}, Provider: "",
+						Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+						Owner: session.Owner{
+							ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+							Kind: "", BreakGlass: false,
+						},
+					}),
 				)
 			}
 

@@ -53,7 +53,8 @@ var (
 	// receiver that does not answer. The dispatcher tries it again.
 	ErrTemporary = errors.New("delivery failed for now")
 	// ErrNoAccess reports a delivery whose principal can no longer read
-	// the notification, or whose contact is gone. The dispatcher skips it.
+	// the notification, whose contact is gone, or whose subscription no longer
+	// sends it. The dispatcher skips it.
 	ErrNoAccess = errors.New("the principal of the delivery can no longer read the notification")
 	// ErrTooSoon reports a redeliver of a delivery that stopped less than
 	// the retry schedule waits.
@@ -113,6 +114,9 @@ const (
 	IncidentResolved      Type = "incident.resolved"
 	LockHeldTooLong       Type = "lock.held-too-long"
 	SubscriptionSuspended Type = "subscription.suspended"
+	// SigningKeyChanged reports a signing key that a person added to a webhook
+	// sink or deleted from it. It goes to the administrators of the scope.
+	SigningKeyChanged Type = "sink.signing-key-changed"
 	// IssuerKeyNext reports a new next key of the OIDC issuer of a
 	// namespace, with the time when it becomes active.
 	IssuerKeyNext Type = "issuer.key-next"
@@ -126,6 +130,10 @@ const (
 	// second factors of a person, after failed attempts. It goes to the
 	// administrators of the installation.
 	SignInLocked Type = "sign-in.locked"
+	// SignInProviderRebound reports that a caller bound an LDAP sign-in
+	// provider to another directory, so that its people sign in there. It
+	// goes to the administrators of the installation.
+	SignInProviderRebound Type = "sign-in-provider.rebound"
 	// MembershipMassRemoval reports that one source removed members from
 	// groups at a rate that crossed the removal alert limits. It goes to
 	// the administrators of the installation.
@@ -151,8 +159,8 @@ const (
 	// TokenExpiryWarning is a personal notice for the owner of an access token.
 	TokenExpiryWarning = Type("token.expiry-warning")
 	// LastSiteAdministratorExpiring reports a temporary administrator that
-	// expires soon, when no other site administrator exists. It goes to the
-	// administrators of the installation.
+	// expires soon, when no other site administrator can sign in after that.
+	// It goes to the administrators of the installation.
 	LastSiteAdministratorExpiring Type = "site-administrator.last-expiring"
 	// ServiceTokenExpiryWarning reports, in the scope of a namespace, that an
 	// access token of a service principal of the namespace expires soon.
@@ -171,8 +179,9 @@ func Types() []Type {
 		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled, BreakGlassDeleted,
 		OnCallHandoff, OnCallSyncFailed, CostEstimated, BudgetThreshold,
 		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldTooLong, SubscriptionSuspended,
+		SigningKeyChanged,
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
-		SignInLocked,
+		SignInLocked, SignInProviderRebound,
 		MembershipMassRemoval,
 		ProfileDeleted, ProfileRestored,
 		ProfileTagChanged, ProfileLabelChanged, ProfileRevisionRetracted, TokenExpiryWarning,

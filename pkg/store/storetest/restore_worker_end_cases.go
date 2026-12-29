@@ -264,7 +264,13 @@ func testTakeoverEndsFailed(t *testing.T, newStore RestoreFactory, at endCommit)
 	id, b := r.stopAfter(t, at, 0, func(context.Context) error { return errHookCorrupt })
 
 	r.driveToEnd(t, b, id)
-	r.mustFailedAfterSwap(t, id, backup.ErrCorrupt.Error(), maintenance.StateMaintenance)
+	row, err := r.st.GetRestore(t.Context(), id)
+	if err != nil {
+		t.Fatalf("get restore %s: %v", id, err)
+	}
+
+	want := backup.AfterSwapErrorText(r.backupID, row.PreBackupID, backup.ErrCorrupt)
+	r.mustFailedAfterSwap(t, id, want, maintenance.StateMaintenance)
 
 	failed := "restore " + id.String() + " of backup "
 	if n := r.restoreEntries(t, failed); n != 1 {
@@ -311,7 +317,7 @@ func (r *workerRig) mustFailedAfterSwap(t *testing.T, id backup.RestoreID, text 
 	}
 
 	if r.hasLater(t) {
-		t.Fatalf("namespace %s survived the swap of restore %s", laterNamespace, id)
+		t.Fatalf("namespace %s survived the swap of restore %s", r.later, id)
 	}
 
 	mustState(t, r.st, state)

@@ -42,6 +42,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -115,6 +116,7 @@ type Inner interface {
 	workspace.StateAtReader
 	workspace.Store
 	workspace.StateStore
+	workspace.StateOwners
 	inventory.Reader
 	inventory.DeletedReader
 	inventory.ExpiredDeleted
@@ -143,9 +145,6 @@ var (
 	_ inventory.SweepLocker = (*Store)(nil)
 )
 
-// Unwrap implements storetest.Unwrapper: it returns the store that s wraps.
-func (s *Store) Unwrap() any { return s.inner }
-
 // New returns a Store over inner that applies faults in order.
 func New(inner Inner, faults ...Fault) (*Store, error) {
 	if inner == nil {
@@ -160,6 +159,9 @@ func New(inner Inner, faults ...Fault) (*Store, error) {
 		calls:           map[string]int{},
 	}, nil
 }
+
+// Unwrap implements storetest.Unwrapper: it returns the store that s wraps.
+func (s *Store) Unwrap() any { return s.inner }
 
 // Calls returns how many times method ran through the wrapper, whether a
 // fault fired or not. Tests assert it to prove a fault fired.
@@ -337,7 +339,7 @@ func (s *Store) RenameStack(
 
 // CreateUpdate persists a new update, unless a fault fires first.
 func (s *Store) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
+	ctx context.Context, u stack.Update, key secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	if err := s.before(ctx, "CreateUpdate"); err != nil {
 		return err
@@ -690,14 +692,14 @@ func (s *Store) GetWorkspace(ctx context.Context, ref workspace.Ref) (workspace.
 	return s.inner.GetWorkspace(ctx, ref)
 }
 
-// GetWorkspacesByID returns the workspaces with the given IDs, unless a fault
-// fires first.
-func (s *Store) GetWorkspacesByID(ctx context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
-	if err := s.before(ctx, "GetWorkspacesByID"); err != nil {
+// ListStateOwners returns the owners of state versions with the given IDs,
+// unless a fault fires first.
+func (s *Store) ListStateOwners(ctx context.Context, ids []workspace.ID) ([]workspace.StateOwner, error) {
+	if err := s.before(ctx, "ListStateOwners"); err != nil {
 		return nil, err
 	}
 
-	return s.inner.GetWorkspacesByID(ctx, ids)
+	return s.inner.ListStateOwners(ctx, ids)
 }
 
 // GetWorkspaceByID returns the workspace with id, unless a fault fires first.
@@ -763,13 +765,14 @@ func (s *Store) SaveWorkspaceRecording(
 // DeleteWorkspace soft-deletes the workspace called ref, unless a fault
 // fires first.
 func (s *Store) DeleteWorkspace(
-	ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion,
+	ctx context.Context, ref workspace.Ref, guard workspace.DeleteGuard, fence namespace.Fence,
+	d inventory.Deletion,
 ) error {
 	if err := s.before(ctx, "DeleteWorkspace"); err != nil {
 		return err
 	}
 
-	return s.inner.DeleteWorkspace(ctx, ref, fence, d)
+	return s.inner.DeleteWorkspace(ctx, ref, guard, fence, d)
 }
 
 // RestoreWorkspace brings back a deleted workspace, unless a fault fires
@@ -846,6 +849,18 @@ func (s *Store) GetStateVersion(
 	}
 
 	return s.inner.GetStateVersion(ctx, id)
+}
+
+// LatestStateVersionOfClaim returns the last version of a claim, unless a fault
+// fires first.
+func (s *Store) LatestStateVersionOfClaim(
+	ctx context.Context, ws workspace.ID, claimID string,
+) (workspace.StateVersion, error) {
+	if err := s.before(ctx, "LatestStateVersionOfClaim"); err != nil {
+		return workspace.StateVersion{}, err
+	}
+
+	return s.inner.LatestStateVersionOfClaim(ctx, ws, claimID)
 }
 
 // GetStateVersions returns the state versions with the given IDs, unless a

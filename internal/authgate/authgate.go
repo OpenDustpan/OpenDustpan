@@ -64,10 +64,6 @@ const (
 	// ipv6PrefixBits is the part of an IPv6 address that names one source:
 	// a /64 is the smallest network that one site usually gets.
 	ipv6PrefixBits = 64
-	// ipv6GroupBits is the part of an IPv6 address that names one site group:
-	// a /48 is the allocation that RFC 6177 advises for an end site, and it
-	// holds 65,536 ranges of /64.
-	ipv6GroupBits = 48
 )
 
 // ErrLimited reports a request over the waiting cap of its source. It wraps
@@ -366,36 +362,6 @@ func SourceKey(source string) string {
 	return prefix.String()
 }
 
-// SourceGroupKey returns the key of the site group of the address source: the
-// /48 of an IPv6 address, because one site can use every /64 range of its /48.
-// An IPv4 address, a text that is not an address and a text with the scope
-// separator give the same key as SourceKey.
-func SourceGroupKey(source string) string {
-	// Defense in depth: the counter key adds the scope in front of the source
-	// with a separator, and this check keeps a source from forging another
-	// scope. It does not rely on the scope check of New.
-	if strings.Contains(source, scopeSeparator) {
-		return unknownSource
-	}
-
-	addr, err := netip.ParseAddr(source)
-	if err != nil {
-		return source
-	}
-
-	addr = addr.Unmap()
-	if addr.Is4() {
-		return addr.String()
-	}
-
-	prefix, err := addr.Prefix(ipv6GroupBits)
-	if err != nil {
-		return source
-	}
-
-	return prefix.String()
-}
-
 // AuthenticateToken implements identity.Authenticator. A token that the
 // request resolved before gets the same answer with no lookup. Every other
 // token is looked up, after the penalty when its source is over the budget.
@@ -445,6 +411,55 @@ func (g *Gate) Fail(ctx context.Context) {
 	}
 
 	g.spend(ctx, req.source)
+}
+
+// Unit is one unit of the budget of a source that a step in progress holds. The
+// step calls Fail when it fails, and Release when it ends.
+type Unit struct {
+	fail    func()
+	release func()
+}
+
+// NewUnit returns a Unit that calls fail and release.
+func NewUnit(fail, release func()) *Unit {
+	return &Unit{fail: fail, release: release}
+}
+
+// Fail counts the step as a failure, so its unit stays spent. A step calls it at
+// most once, before Release.
+func (u *Unit) Fail() { u.fail() }
+
+// Release gives the unit back, unless Fail counted it. A step defers it, so a
+// panic gives the unit back too.
+func (u *Unit) Release() { u.release() }
+
+// Take admits the request in ctx as Admit does, and takes one unit of the budget
+// of its source first, so concurrent steps count while they run. Over the budget,
+// a Gate from New lets at most MaxWaiting requests of a source wait, and each goes
+// on after the penalty without a unit. So the rate stays bounded and is not zero.
+// A Gate from NewRefusing refuses them. A step that calls another service, such as
+// the callback of a sign-in, uses it in place of Admit and Fail. It returns the
+// errors of Admit. With no request in ctx, the unit counts nothing.
+func (g *Gate) Take(ctx context.Context) (*Unit, error) {
+	req, ok := ctx.Value(key{}).(*request)
+	if !ok || req == nil {
+		return NewUnit(func() {}, func() {}), nil
+	}
+
+	held, err := g.waitTurn(ctx, req.source, takeUnit)
+	if err != nil {
+		return nil, err
+	}
+
+	if held == nil {
+		// The step waited the penalty and took no unit.
+		return NewUnit(func() { g.spend(ctx, req.source) }, func() {}), nil
+	}
+
+	return NewUnit(func() {
+		g.keep(held)
+		g.countShared(ctx, req.source)
+	}, func() { g.giveBack(held) }), nil
 }
 
 // recall returns the answer that the request kept for digest, or nil.

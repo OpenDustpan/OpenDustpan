@@ -25,16 +25,20 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // jobDomain makes the rows that the job stores need, on the real
@@ -227,7 +231,7 @@ func (d *jobDomain) RemoveUnit(ctx context.Context, fence namespace.Fence, unit 
 			return fmt.Errorf("workspace name: %w", err)
 		}
 		ref := workspace.Ref{Namespace: unit.Namespace(), Name: name}
-		if err = d.s.DeleteWorkspace(ctx, ref, fence, deletion); err != nil {
+		if err = workspacetest.ForceDelete(ctx, d.s, ref, fence, deletion); err != nil {
 			return fmt.Errorf("delete workspace: %w", err)
 		}
 
@@ -580,6 +584,49 @@ func allowApplyClaimer(
 	return c
 }
 
+// jobHarness returns the harness of the suite of job.Store over s.
+func jobHarness(t *testing.T, s *postgres.Store) jobtest.Harness {
+	t.Helper()
+
+	j := s.Jobs()
+	setFreshSettingOff(t, j)
+
+	ops := s.DurableOperationsPort()
+	d := &jobDomain{s: s}
+
+	return jobtest.Harness{
+		Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+		Claimer: allowApplyClaimer(t, j, ops, s),
+		Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
+		KeyRecords: s.Idempotency(idempotencytest.TestWrapper(t, 1)),
+		FailAudit: func(t *testing.T) {
+			t.Helper()
+
+			// The trigger fails each insert into the audit log, so the append
+			// of a create fails after the insert of the job.
+			for _, q := range []string{
+				`CREATE FUNCTION fail_audit() RETURNS trigger LANGUAGE plpgsql AS
+$$ BEGIN RAISE EXCEPTION 'forced audit failure'; END $$`,
+				`CREATE TRIGGER fail_audit BEFORE INSERT ON audit_entries
+FOR EACH ROW EXECUTE FUNCTION fail_audit()`,
+			} {
+				if _, err := postgres.Pool(s).Exec(t.Context(), q); err != nil {
+					t.Fatalf("create the audit fault: %v", err)
+				}
+			}
+		},
+		AgeJob: func(t *testing.T, id job.ID, by time.Duration) {
+			t.Helper()
+
+			_, err := postgres.Pool(s).Exec(t.Context(),
+				`UPDATE jobs SET created_at_ms = created_at_ms - $1 WHERE id = $2`, by.Milliseconds(), string(id))
+			if err != nil {
+				t.Fatalf("age job %s: %v", id, err)
+			}
+		},
+	}
+}
+
 func TestJobConformance(t *testing.T) {
 	t.Parallel()
 
@@ -592,42 +639,42 @@ func TestJobConformance(t *testing.T) {
 		t.Helper()
 
 		s := open(t, base)
+		return jobHarness(t, s)
+	})
+}
+
+// TestJobMaintenanceRace runs the race of a claim and the start of maintenance
+// mode with two instances on one PostgreSQL database.
+func TestJobMaintenanceRace(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL maintenance race", envURL)
+	}
+
+	jobtest.RunMaintenanceRace(t, func(t *testing.T) (jobtest.Harness, job.Store, maintenance.Store) {
+		t.Helper()
+
+		schemaURL := isolatedURL(t, base)
+		s, other := openURL(t, schemaURL), openURL(t, schemaURL)
+
 		j := s.Jobs()
 		setFreshSettingOff(t, j)
 
 		ops := s.DurableOperationsPort()
 		d := &jobDomain{s: s}
 
-		return jobtest.Harness{
+		h := jobtest.Harness{
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
 			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
-			FailAudit: func(t *testing.T) {
-				t.Helper()
-
-				// The trigger fails each insert into the audit log, so the append
-				// of a create fails after the insert of the job.
-				for _, q := range []string{
-					`CREATE FUNCTION fail_audit() RETURNS trigger LANGUAGE plpgsql AS
-$$ BEGIN RAISE EXCEPTION 'forced audit failure'; END $$`,
-					`CREATE TRIGGER fail_audit BEFORE INSERT ON audit_entries
-FOR EACH ROW EXECUTE FUNCTION fail_audit()`,
-				} {
-					if _, err := postgres.Pool(s).Exec(t.Context(), q); err != nil {
-						t.Fatalf("create the audit fault: %v", err)
-					}
-				}
-			},
-			AgeJob: func(t *testing.T, id job.ID, by time.Duration) {
-				t.Helper()
-
-				_, err := postgres.Pool(s).Exec(t.Context(),
-					`UPDATE jobs SET created_at_ms = created_at_ms - $1 WHERE id = $2`, by.Milliseconds(), string(id))
-				if err != nil {
-					t.Fatalf("age job %s: %v", id, err)
-				}
-			},
+			FailAudit: nil, AgeJob: nil, KeyRecords: nil,
 		}
+
+		entering := other.Jobs()
+
+		return h, entering, other
 	})
 }
 
@@ -658,7 +705,7 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 				Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 				Claimer: allowApplyClaimer(t, j, ops, s),
 				Domain:  d, WriteState: d.WriteState(),
-				FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil,
+				FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil, KeyRecords: nil,
 			},
 			Denials: s,
 			FailUnitRead: func(t *testing.T) string {
@@ -775,7 +822,22 @@ func TestRecorderConformance(t *testing.T) {
 	jobtest.RunRecorder(t, func(t *testing.T) jobtest.RecorderHarness {
 		t.Helper()
 
-		return newRecorderHarness(t, base).h
+		r := newRecorderHarness(t, base)
+		r.h.OnStored = func(t *testing.T, item history.ItemRef, expiresAt time.Time) {
+			t.Helper()
+
+			table := map[secret.ItemKind]string{secret.ItemKindPlan: "job_plans", secret.ItemKindJobLog: "job_logs"}
+
+			var got int64
+
+			err := postgres.Pool(r.store).QueryRow(t.Context(),
+				`SELECT expires_at_ms FROM `+table[item.Kind]+` WHERE id = $1`, item.Item).Scan(&got)
+			if err != nil || got != expiresAt.UnixMilli() {
+				t.Fatalf("end of the period of %s = %d, %v, want %d", item.Item, got, err, expiresAt.UnixMilli())
+			}
+		}
+
+		return r.h
 	})
 }
 
@@ -853,7 +915,7 @@ func newRecorderHarnessOf(
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
 			Domain:  d, WriteState: d.WriteState(),
-			FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil,
+			FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil, KeyRecords: nil,
 		},
 		Records:  j,
 		ItemKeys: s,
@@ -910,6 +972,30 @@ func TestJobRestoreIsReconciled(t *testing.T) {
 
 		return storetest.JobBackup{Store: src, Jobs: src.Jobs(), Domain: &jobDomain{s: src}, Namespaces: src},
 			storetest.JobBackup{Store: dst, Jobs: dst.Jobs(), Domain: &jobDomain{s: dst}, Namespaces: dst}
+	})
+}
+
+// TestJobRestoreEnds proves that no job of a backup changes real resources
+// after a restore without a new act of a person.
+func TestJobRestoreEnds(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL test of the restored jobs", envURL)
+	}
+
+	storetest.RunJobRestoreEnd(t, func(t *testing.T) storetest.JobBackup {
+		t.Helper()
+
+		s := open(t, base)
+
+		return storetest.JobBackup{
+			Store:      &backupStore{Store: s, url: "", t: t},
+			Jobs:       s.Jobs(),
+			Domain:     &jobDomain{s: s},
+			Namespaces: s,
+		}
 	})
 }
 

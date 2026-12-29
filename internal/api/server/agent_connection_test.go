@@ -118,6 +118,7 @@ func newAgentFixture(t *testing.T, authz identity.Authorizer) agentFixture {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,

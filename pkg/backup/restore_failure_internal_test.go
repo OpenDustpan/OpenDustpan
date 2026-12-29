@@ -46,7 +46,7 @@ func TestRecordedRestoreFailureOfABadRecord(t *testing.T) {
 				t.Fatal("the record is not read as a failure")
 			}
 
-			if sanitizeRestoreError(failure) != tc.text || string(restoreErrorCode(failure)) != tc.code {
+			if stableRestoreText(failure) != tc.text || string(restoreErrorCode(failure)) != tc.code {
 				t.Fatalf("failure = %q with the code %q, want %q with %q", failure.Text, failure.Code, tc.text, tc.code)
 			}
 		})

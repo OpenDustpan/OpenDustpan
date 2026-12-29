@@ -69,6 +69,9 @@ type GateObjects interface {
 	// PutGate checks and stores g, and returns it with its new version.
 	// reason is the reason of a change that makes a final gate weaker.
 	PutGate(ctx context.Context, g gate.Gate, prev int64, reason string, e audit.Entry) (gate.Gate, error)
+	// GateWarnings returns what the author of g must know: the facts without which a
+	// deny or an approval gate cannot match.
+	GateWarnings(ctx context.Context, g gate.Gate) ([]string, error)
 	// DeleteGate removes the gate ref at its version.
 	DeleteGate(ctx context.Context, ref gate.ObjectRef, reason string, e audit.Entry) error
 }
@@ -821,7 +824,7 @@ func (h *Handler) approversAnswer(ctx context.Context, p identity.Principal, a g
 		return err
 	}
 
-	if h.authz.Authorize(ctx, p, identity.ActionServerReadPrincipals, identity.ServerObject()) == nil {
+	if identity.Probe(ctx, h.authz, p, identity.ActionServerReadPrincipals, identity.ServerObject()) == nil {
 		return err
 	}
 

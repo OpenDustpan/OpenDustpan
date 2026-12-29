@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/internal/selfservicesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -38,10 +39,11 @@ const draftJSON = `{
 }`
 
 var (
-	errAuthorizer = errors.New("authorizer unavailable")
-	errEvaluator  = errors.New("evaluator unavailable")
-	errStore      = errors.New("blueprint store unavailable")
-	errAudit      = errors.New("audit store unavailable")
+	errAuthorizer  = errors.New("authorizer unavailable")
+	errEvaluator   = errors.New("evaluator unavailable")
+	errStore       = errors.New("blueprint store unavailable")
+	errAudit       = errors.New("audit store unavailable")
+	errCollections = errors.New("collection store unavailable")
 )
 
 type compilation struct {
@@ -81,10 +83,12 @@ type authorization struct {
 }
 
 type authorizer struct {
-	err       error
-	onlyRead  bool
-	blueprint string
-	calls     []authorization
+	err error
+	// collection is the error for each collection.
+	collection error
+	onlyRead   bool
+	blueprint  string
+	calls      []authorization
 }
 
 func (a *authorizer) Authorize(
@@ -93,6 +97,10 @@ func (a *authorizer) Authorize(
 	a.calls = append(a.calls, authorization{principal: p, action: action, object: object})
 	if a.err != nil {
 		return a.err
+	}
+
+	if object.Kind == selfservice.ObjectCollection {
+		return a.collection
 	}
 
 	if (a.onlyRead && action != selfservice.ActionBlueprintRead) ||
@@ -116,6 +124,26 @@ type fences struct {
 
 func (f *fences) Fence(context.Context, namespace.Name) (namespace.Fence, error) {
 	return f.value, f.err
+}
+
+// collections has the collection databases with the ID col-databases.
+type collections struct {
+	err   error
+	calls []string
+}
+
+func (c *collections) CollectionName(_ context.Context, ns namespace.Name, id string) (collection.Name, error) {
+	c.calls = append(c.calls, id)
+
+	if c.err != nil {
+		return "", c.err
+	}
+
+	if ns != "payments" || id != collectionID {
+		return "", fmt.Errorf("test collection: %w", collection.ErrNotFound)
+	}
+
+	return "databases", nil
 }
 
 type auditor struct {
@@ -246,15 +274,16 @@ func (s *store) called(method string) error {
 }
 
 type fixture struct {
-	service    *selfservicesvc.Blueprints
-	store      *store
-	authorizer *authorizer
-	evaluator  *evaluator
-	clock      *clock
-	audit      *auditor
-	fences     *fences
-	principal  identity.Principal
-	ref        selfservice.BlueprintRef
+	service     *selfservicesvc.Blueprints
+	store       *store
+	authorizer  *authorizer
+	evaluator   *evaluator
+	clock       *clock
+	audit       *auditor
+	fences      *fences
+	collections *collections
+	principal   identity.Principal
+	ref         selfservice.BlueprintRef
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -266,6 +295,7 @@ func newFixture(t *testing.T) *fixture {
 	f.evaluator = new(evaluator)
 	f.audit = new(auditor)
 	f.fences = new(fences)
+	f.collections = new(collections)
 	f.clock = &clock{at: time.Unix(1_790_000_000, 0).UTC()}
 	f.ref = selfservice.BlueprintRef{Namespace: "payments", Name: "a"}
 	f.principal.Subject, f.principal.TokenID, f.principal.Kind = "platform", "token-1", identity.KindPerson
@@ -290,7 +320,7 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) config() selfservicesvc.Config {
 	return selfservicesvc.Config{
 		Store: f.store, Authorizer: f.authorizer, Evaluator: f.evaluator,
-		Clock: f.clock, Audit: f.audit, Fences: f.fences,
+		Clock: f.clock, Audit: f.audit, Fences: f.fences, Collections: f.collections,
 	}
 }
 
@@ -326,7 +356,9 @@ func checkEntry(t *testing.T, f *fixture, entry audit.Entry, outcome audit.Outco
 	}
 	if entry.Outcome != outcome || entry.Subject != f.principal.Subject || entry.TokenID != f.principal.TokenID ||
 		entry.PrincipalKind != string(f.principal.Kind) || entry.Namespace != f.ref.Namespace ||
-		!entry.At.Equal(f.clock.at) || entry.ValueCount != nil || len(entry.Changes) != 0 {
+		!entry.At.Equal(
+			f.clock.at,
+		) || entry.ValueCount != nil || (len(entry.Changes) != 0 && f.store.draft.CollectionID == "") {
 		t.Fatalf("audit metadata = %+v", entry)
 	}
 }
@@ -368,6 +400,8 @@ func TestNewRequiresDependencies(t *testing.T) {
 		{"typed audit", func(c *selfservicesvc.Config) { c.Audit = (*auditor)(nil) }},
 		{"fences", func(c *selfservicesvc.Config) { c.Fences = nil }},
 		{"typed fences", func(c *selfservicesvc.Config) { c.Fences = (*fences)(nil) }},
+		{"collections", func(c *selfservicesvc.Config) { c.Collections = nil }},
+		{"typed collections", func(c *selfservicesvc.Config) { c.Collections = (*collections)(nil) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -476,7 +510,7 @@ func checkDraftResult(t *testing.T, f *fixture) {
 func checkVersionResult(t *testing.T, f *fixture) {
 	t.Helper()
 	got, err := f.service.ReadVersion(t.Context(), f.principal, f.ref, 1)
-	if err != nil || !reflect.DeepEqual(got, f.store.published) || f.store.number != 1 {
+	if err != nil || !reflect.DeepEqual(got.Version, f.store.published) || f.store.number != 1 {
 		t.Fatalf("ReadVersion() = %v, %v", got, err)
 	}
 }
@@ -563,7 +597,7 @@ func TestPublish(t *testing.T) {
 	want := original
 	want.ExprVersion = selfservice.ExprVersionName(f.evaluator.Version())
 	checkPublication(t, f, &want)
-	if !reflect.DeepEqual(f.store.draft, original) || !reflect.DeepEqual(got, f.store.published) ||
+	if !reflect.DeepEqual(f.store.draft, original) || !reflect.DeepEqual(got.Version, f.store.published) ||
 		!reflect.DeepEqual(f.evaluator.calls, expectedCompilations()) {
 		t.Fatal("publication differs from the checked stored draft")
 	}
@@ -701,7 +735,7 @@ func TestReadVersionDenied(t *testing.T) {
 	f.authorizer.err = identity.ErrDenied
 	got, err := f.service.ReadVersion(t.Context(), f.principal, f.ref, 1)
 	checkFailure(t, f, err, selfservice.ErrNotFound, audit.OutcomeDenied)
-	var zero selfservice.Version
+	var zero selfservicesvc.VersionInfo
 	if len(f.store.calls) != 0 || !reflect.DeepEqual(got, zero) || errors.Is(err, identity.ErrDenied) {
 		t.Fatal("denied version read reached the store or disclosed data")
 	}

@@ -806,8 +806,8 @@ func leaveUnchecked(ctx context.Context, q *db.Queries, id backup.RestoreID) err
 	return clearUnchecked(ctx, q)
 }
 
-// swapStep is the record of the swap step of one restore.
-type swapStep struct {
+// restoreSwapRecord is the record of the swap step of one restore.
+type restoreSwapRecord struct {
 	at      stepAt
 	fence   durable.StepFence
 	restore backup.RestoreID
@@ -816,7 +816,7 @@ type swapStep struct {
 
 // recordSwap records the swap step s and marks the data of its restore as not
 // checked, in the transaction of q that makes the data live.
-func recordSwap(ctx context.Context, q *db.Queries, s swapStep) error {
+func recordSwap(ctx context.Context, q *db.Queries, s restoreSwapRecord) error {
 	if err := markUnchecked(ctx, q, s.restore); err != nil {
 		return err
 	}
@@ -985,6 +985,10 @@ func (s *Store) FinishRestore(
 			return err
 		}
 
+		if err := refuseSwappedEnd(ctx, q, f, end); err != nil {
+			return err
+		}
+
 		row, err := runningRestore(ctx, q, end.ID)
 		if err != nil {
 			return err
@@ -1008,6 +1012,29 @@ func (s *Store) FinishRestore(
 	}
 
 	return out, nil
+}
+
+// refuseSwappedEnd refuses the end of a restore that says that the live data
+// did not change, when the operation of f has a record of the swap. The caller
+// checked f in the transaction of q, so it holds the lock of the operation row,
+// and a swap that still commits ended before this read.
+func refuseSwappedEnd(ctx context.Context, q *db.Queries, f durable.StepFence, end backup.RestoreEnd) error {
+	if !end.LiveUnchanged {
+		return nil
+	}
+
+	swapped, err := q.DurableStepExists(ctx, db.DurableStepExistsParams{
+		OperationID: string(f.Operation), Name: backup.RestoreStepSwap,
+	})
+	if err != nil {
+		return fmt.Errorf("read the swap record of restore %s: %w", end.ID, err)
+	}
+
+	if swapped {
+		return backup.ErrRestoreLiveChanged
+	}
+
+	return nil
 }
 
 // closeRestore ends the running restore end.ID in the transaction of q. With
@@ -1169,7 +1196,7 @@ func (s *Store) FailEndedRestores(
 
 		record, ended, err := s.failEndedRestore(ctx, backup.RestoreEnd{
 			ID: rows[i].ID, State: backup.RestoreFailed, Error: "", EndedAt: endedAt, DevReport: nil,
-			LeaveMaintenance: leave,
+			LeaveMaintenance: leave, LiveUnchanged: false,
 		})
 		if err != nil {
 			return failed, err
@@ -1181,21 +1208,6 @@ func (s *Store) FailEndedRestores(
 	}
 
 	return failed, nil
-}
-
-// endedRestoreText returns the error text of a restore whose operation is in
-// state, and false while the operation has not ended canceled or failed.
-func endedRestoreText(state string) (string, bool, error) {
-	switch durable.State(state) {
-	case durable.StateCanceled:
-		return backup.RestoreCanceledText, true, nil
-	case durable.StateFailed:
-		return backup.RestoreStoppedText, true, nil
-	case durable.StatePending, durable.StateRunning, durable.StateSucceeded:
-		return "", false, nil
-	default:
-		return "", false, fmt.Errorf("%w: state %q", errUnknownDurableState, state)
-	}
 }
 
 // failEndedRestore marks the running restore end.ID failed when its operation
@@ -1237,9 +1249,18 @@ func (s *Store) failEndedRestoreIn(
 		return none, false, fmt.Errorf("select the operation of restore %s: %w", id, err)
 	}
 
-	text, ended, err := endedRestoreText(op.State)
-	if err != nil || !ended {
-		return none, false, err
+	loaded, err := withSteps(ctx, q, op)
+	if err != nil {
+		return none, false, fmt.Errorf("read the operation of restore %s: %w", id, err)
+	}
+
+	text, ended, err := backup.EndedRestoreText(loaded)
+	if err != nil {
+		return none, false, fmt.Errorf("end restore %s: %w", id, err)
+	}
+
+	if !ended {
+		return none, false, nil
 	}
 
 	row, err := runningRestore(ctx, q, id)
@@ -1408,7 +1429,7 @@ func (s *Store) ApplyRestoreArea(
 				return recordErr
 			}
 
-			return recordSwap(ctx, q, swapStep{
+			return recordSwap(ctx, q, restoreSwapRecord{
 				at: stepAt{row: row, now: now}, fence: f, restore: a.Restore,
 				result: backup.EncodeRestoreSwap(kept, recorded),
 			})

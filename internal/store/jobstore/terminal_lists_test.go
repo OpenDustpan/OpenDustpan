@@ -22,7 +22,7 @@ func TestTerminalStateListsInSQL(t *testing.T) {
 
 	for _, dialect := range []string{"sqlite", "postgres"} {
 		for file, least := range map[string]int{
-			"queries.sql": 5, "inventory_query.go": 1, "migrations/0168_baseline.sql": 1,
+			"queries.sql": 6, "inventory_query.go": 1, "migrations/0168_baseline.sql": 1,
 		} {
 			path := dialect + "/" + file
 
@@ -52,7 +52,7 @@ func endStateLists(t *testing.T, path string) [][]job.State {
 	}
 
 	list := regexp.MustCompile(
-		`(?:j\.state NOT IN \(|INDEX jobs_open ON jobs[^;]*?(?:NOT IN \(|ALL \(ARRAY\[))([^)\]]*)`,
+		`(?:j\.state NOT IN \(|ListExpiredJobPlans :many[^;]*?j\.state IN \(|INDEX jobs_open ON jobs[^;]*?(?:NOT IN \(|ALL \(ARRAY\[))([^)\]]*)`,
 	)
 	value := regexp.MustCompile(`'([^']*)'`)
 

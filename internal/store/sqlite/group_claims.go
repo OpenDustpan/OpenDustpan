@@ -200,7 +200,7 @@ func (r claimRunner) InTx(ctx context.Context, e audit.Entry, fn func(groupclaim
 	defer r.s.mu.RUnlock()
 
 	return r.s.inTx(ctx, func(q *db.Queries) error {
-		return fn(claimTx{q: q, facts: r.s.signInFacts})
+		return fn(claimTx{q: q, facts: r.s.facts()})
 	})
 }
 
@@ -246,6 +246,24 @@ type claimTx struct {
 
 	// facts are the sign-in facts of the store (see SetSignInFacts).
 	facts signinpath.Facts
+}
+
+// FullSync implements groupclaims.Tx. No stored value means off. A change of the
+// setting and this transaction take the same lock first, so the value is the
+// last committed one.
+func (t claimTx) FullSync(ctx context.Context) (bool, error) {
+	value, err := t.q.GetSettingValue(ctx, db.GetSettingValueParams{
+		ScopeID: serverScopeID, Key: principal.SettingFullSync,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("select the full sync setting: %w", err)
+	}
+
+	return principal.FullSyncOn(value), nil
 }
 
 // Memberships implements groupclaims.Tx.
