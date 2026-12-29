@@ -70,8 +70,17 @@ func guardedServiceOn(
 	t.Helper()
 
 	return guardedServiceWith(t, mfasvc.Config{
-		Store: store, Used: f.store, RP: nil, Audit: f.store, Now: f.clock.now, Log: nil,
-		Authorizer: authz, Reach: reach, FreshWindow: testFreshWindow,
+		Store:       store,
+		Used:        f.store,
+		Principals:  f.store,
+		Lanes:       nil,
+		RP:          nil,
+		Audit:       f.store,
+		Now:         f.clock.now,
+		Log:         nil,
+		Authorizer:  authz,
+		Reach:       reach,
+		FreshWindow: testFreshWindow,
 	})
 }
 
