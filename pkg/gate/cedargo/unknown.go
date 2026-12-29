@@ -41,7 +41,7 @@ func groupsRead(p *xast.Policy) []gate.Group {
 
 	for _, c := range p.Conditions {
 		xast.Inspect(xast.NewNode(c.Body), func(n xast.IsNode) bool {
-			if g, ok := contextGroup(n); ok && g.HasAvailable() && !slices.Contains(out, g) {
+			if g, ok := readGroup(n); ok && g.HasAvailable() && !slices.Contains(out, g) {
 				out = append(out, g)
 			}
 
@@ -52,6 +52,39 @@ func groupsRead(p *xast.Policy) []gate.Group {
 	slices.Sort(out)
 
 	return out
+}
+
+// readGroup also recognizes a whole group in a partially evaluated if. Cedar
+// can replace context in context.plan with the record of facts. Count only the
+// field being read, and only if it still holds the variable set by openGroups.
+func readGroup(n xast.IsNode) (gate.Group, bool) {
+	if g, ok := contextGroup(n); ok {
+		return g, true
+	}
+
+	acc, ok := n.(xast.NodeTypeAccess)
+	if !ok {
+		return "", false
+	}
+
+	value, ok := acc.Arg.(xast.NodeValue)
+	if !ok {
+		return "", false
+	}
+
+	facts, ok := value.Value.(types.Record)
+	if !ok {
+		return "", false
+	}
+
+	field, ok := facts.Get(acc.Value)
+	if !ok {
+		return "", false
+	}
+
+	name, ok := eval.ToVariable(field)
+
+	return gate.Group(name), ok && name == acc.Value
 }
 
 // groupsNeeded returns the groups with a flag without which the gate p cannot match:

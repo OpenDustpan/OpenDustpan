@@ -260,3 +260,26 @@ func costRequest() gate.Request {
 		Resource: identity.NamespaceObject("acme"), Facts: &facts, Access: nil,
 	}
 }
+
+// TestUncheckedNamesBothUnknownGroups needs both the cost and the plan. A known
+// source decides the first part. The paths no longer matter, but the branches
+// still use the whole plan.
+func TestUncheckedNamesBothUnknownGroups(t *testing.T) {
+	t.Parallel()
+
+	const condition = "(!context.source.protected || context.plan.available || context.paths.available) && " +
+		"context.cost.available && (if context.cost.available then context.plan else context.plan).destroy > 0"
+
+	req := costRequest()
+	req.Facts.Cost.Available = false
+
+	answers, err := cedargo.New().Evaluate(t.Context(), knownCost(condition), []gate.Request{req})
+	if err != nil || len(answers) != 1 {
+		t.Fatalf("Evaluate = %v, %v", answers, err)
+	}
+
+	want := []gate.Group{gate.GroupCost, gate.GroupPlan}
+	if got := answers[0].Unchecked[knownCostID()]; !slices.Equal(got, want) {
+		t.Errorf("unchecked groups = %v, want %v", got, want)
+	}
+}
