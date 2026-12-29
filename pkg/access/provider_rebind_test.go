@@ -54,7 +54,9 @@ func directoryPerson(t *testing.T, f *fixture) access.Subject {
 	return directoryPersonNamed(t, f, "zoe")
 }
 
-// directoryPersonNamed stores the person name with a subject of corp-ldap.
+// directoryPersonNamed stores an account that an administrator made before
+// the provider existed. A person who already signed in through LDAP would
+// trigger the lost-binding refusal before the store checks the caller's reach.
 func directoryPersonNamed(t *testing.T, f *fixture, name string) access.Subject {
 	t.Helper()
 
@@ -63,13 +65,32 @@ func directoryPersonNamed(t *testing.T, f *fixture, name string) access.Subject 
 
 	err := f.store.CreatePrincipal(t.Context(), principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: "corp-ldap:" + name, DisplayName: "",
-		Kind: principal.KindPerson, Source: principal.SourceLDAP, Namespace: "", GroupCount: 0, BreakGlass: false,
+		Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: false,
 	}, storetest.ServerChange(at, principal.Ref(id)))
 	if err != nil {
 		t.Fatalf("create the person %q: %v", name, err)
 	}
 
 	return prn(name)
+}
+
+// TestProviderRebindRefusesALostDirectory verifies that even a caller with
+// full reach cannot create an OpenID Connect provider over LDAP accounts
+// whose directory record was lost.
+func TestProviderRebindRefusesALostDirectory(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	ldapDirectoryPerson(t, f)
+
+	if err := rebindAs(t, f, admin()); !errors.Is(err, session.ErrProviderHasPeople) {
+		t.Fatalf("create over a lost directory = %v, want ErrProviderHasPeople", err)
+	}
+
+	_, err := f.store.GetProviderConfig(t.Context(), "corp-ldap")
+	if !errors.Is(err, session.ErrProviderNotFound) {
+		t.Fatalf("provider after the refusal = %v, want ErrProviderNotFound", err)
+	}
 }
 
 // TestProviderRebindNeedsTheReachOfThePeople proves that a caller creates a

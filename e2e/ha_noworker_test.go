@@ -67,7 +67,7 @@ func haNoWorker(t *testing.T, env *e2e.Env) {
 	cluster.SetComponents("api")
 	cluster.StartAll(ctx, t)
 
-	haWaitNoWorker(ctx, t, env, cluster.Size())
+	waitWorkerReports(ctx, t, env, workerReports{count: cluster.Size(), stuck: true})
 
 	// The sign-in is recent when the requests start.
 	routes := haNoWorkerRoutes(env, env.FreshAdminSession(ctx, t))
@@ -197,39 +197,48 @@ func haCheckNoBackupRuns(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}
 }
 
-// haWaitNoWorker waits until the last size answers of the worker report, which
-// the proxy gives to the instances in turn, all say that the worker is stuck.
-func haWaitNoWorker(ctx context.Context, t *testing.T, env *e2e.Env, size int) {
+type workerReports struct {
+	count int
+	stuck bool
+}
+
+// waitWorkerReports waits for consecutive reports with the expected worker
+// status. The proxy of a cluster sends the requests to each instance in turn.
+func waitWorkerReports(ctx context.Context, t *testing.T, env *e2e.Env, want workerReports) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(ctx, haNoWorkerWait)
 	defer cancel()
 
-	for stuck := 0; stuck < size; {
+	for matches := 0; matches < want.count; {
 		status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/dustpan/v1/worker", "")
 		if err != nil || status != http.StatusOK {
 			t.Fatalf("GET worker answers %d: %v (%s)", status, err, body)
 		}
 
 		var report struct {
-			Stuck bool `json:"stuck"`
+			Stuck *bool `json:"stuck"`
 		}
 
 		if err := json.Unmarshal([]byte(body), &report); err != nil {
 			t.Fatalf("decode %q: %v", body, err)
 		}
 
-		if report.Stuck {
-			stuck++
+		if report.Stuck == nil {
+			t.Fatalf("worker report lacks stuck: %s", body)
+		}
+
+		if *report.Stuck == want.stuck {
+			matches++
 
 			continue
 		}
 
-		stuck = 0
+		matches = 0
 
 		select {
 		case <-ctx.Done():
-			t.Fatalf("the instances do not count the worker as absent: %v (%s)", ctx.Err(), body)
+			t.Fatalf("waiting for worker stuck=%t: %v (%s)", want.stuck, ctx.Err(), body)
 		case <-time.After(haPollEvery):
 		}
 	}
