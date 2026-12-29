@@ -301,8 +301,10 @@ grants, groups, roles, namespaces and policies, and a write in this time
 would be lost. Reads of the installation API, the maintenance routes and the
 backup and restore routes stay available. The server leaves maintenance mode
 after the checks of the restored data passed, and after a failure or a cancel
-before the swap. A maintenance mode that an operator entered before the restore
-stays. If the restore fails after the swap and the restored data did not pass
+before the swap. If an earlier restore left the live data unchecked, a failure
+or a cancel before the next swap keeps the installation in maintenance mode.
+Maintenance mode also stays on if an operator entered it before the restore.
+If the restore fails after the swap and the restored data did not pass
 its checks, the installation stays in maintenance mode: see
 [A restore that failed after the swap](#a-restore-that-failed-after-the-swap).
 The server does not enter
