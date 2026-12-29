@@ -130,7 +130,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"newUnitSettingsHandler": "api", "sourceGitConfig": "all", "gitHostRules": "all",
 	},
 	"oidcProviders": {
-		"bindingOf":             "api",
+		"staticBinding":         "api",
 		"signInCondition":       "api",
 		"identityProviders":     "api",
 		"newProviderAdmin":      "api",
@@ -147,7 +147,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	},
 	"casAllowed": {"newProviderAdmin": "api", "newSignIn": "api", "storedProvidersOf": "api"},
 	"ldapProviders": {
-		"bindingOf":         "api",
+		"staticBinding":     "api",
 		"signInCondition":   "api",
 		"identityProviders": "api",
 		"ldapIDs":           "api",

@@ -29,10 +29,13 @@ const (
 	jobSourceRoot = "code-of-the-root"
 	// jobSourceExit is the end of a claim whose launcher got no code.
 	jobSourceExit = "ended: exit code 68,"
+	// jobSourceGone is the reason of a job whose code a restore did not bring back.
+	jobSourceGone = "the source of this job is not on the server; start the job again"
 )
 
 // jobSourceDoc is the part of a job document that the steps read.
 type jobSourceDoc struct {
+	Reason   string            `json:"reason"`
 	State    string            `json:"state"`
 	Location jobSourceLocation `json:"location"`
 	Phases   []jobSourcePhase  `json:"phases"`
@@ -109,6 +112,7 @@ func TestJobSourceOpenTofu(t *testing.T) {
 					w.plansPinnedCommit(t)
 					w.checksDrift(t)
 					w.runsNoStepWithoutCode(t)
+					w.runsNoStepAfterRestore(t)
 				})
 			}
 		})
@@ -325,14 +329,7 @@ func (w *jobSourceWorld) runsNoStepWithoutCode(t *testing.T) {
 	id := w.start(t)
 	w.wantCommit(t, id, gone)
 	realRunWaitState(t, w.env, id, "failed")
-
-	for _, phase := range w.read(t, id).Phases {
-		for _, step := range phase.Steps {
-			if step.StartedAt != nil {
-				t.Fatalf("the step %s ran with no code of the commit %s", step.Name, gone)
-			}
-		}
-	}
+	w.wantNoStep(t, id, gone)
 
 	// The runner sees the end of the launcher after the server has the report.
 	if err := w.runner.Stop(); err != nil {
@@ -341,5 +338,62 @@ func (w *jobSourceWorld) runsNoStepWithoutCode(t *testing.T) {
 
 	if out := w.runner.Output(); !strings.Contains(out, jobSourceExit) {
 		t.Fatalf("no launcher ended with the exit code 68:\n%s", out)
+	}
+}
+
+// wantNoStep fails if a step of the job id, which names commit, started.
+func (w *jobSourceWorld) wantNoStep(t *testing.T, id, commit string) {
+	t.Helper()
+
+	for _, phase := range w.read(t, id).Phases {
+		for _, step := range phase.Steps {
+			if step.StartedAt != nil {
+				t.Fatalf("the step %s ran with no code of the commit %s", step.Name, commit)
+			}
+		}
+	}
+}
+
+// runsNoStepAfterRestore proves that a job that waited for a runner during a restore
+// ends as failed with the reason, and that a new start of the same commit gets its
+// code again. A backup has no source snapshot.
+func (w *jobSourceWorld) runsNoStepAfterRestore(t *testing.T) {
+	t.Helper()
+
+	ctx := t.Context()
+	const input = "code-before-the-restore"
+
+	commit := w.commit(t, input)
+
+	// The runner of the steps before stopped, so the job waits.
+	waiting := w.start(t)
+	w.wantCommit(t, waiting, commit)
+
+	backupID := haStartBackup(ctx, t, w.env)
+	waitBackupSucceeded(ctx, t, w.env, backupID)
+	waitRestoreSucceeded(ctx, t, w.env, startRestoreAs(ctx, t, w.env, w.env.AdminToken(), backupID))
+
+	w.wantCommit(t, waiting, commit)
+
+	w.config.Join.Name = "host-2"
+	w.runner = w.env.StartMachineRunner(ctx, t, w.config)
+
+	realRunWaitState(t, w.env, waiting, "failed")
+	w.wantNoStep(t, waiting, commit)
+
+	doc := w.read(t, waiting)
+	if doc.State != "failed" || !strings.Contains(doc.Reason, jobSourceGone) {
+		t.Fatalf("restored job: state %q, reason %q, want failed with %q", doc.State, doc.Reason, jobSourceGone)
+	}
+
+	// A restore can leave the API with an old worker heartbeat. Wait for
+	// the worker report that admits starts before sending the next job.
+	waitWorkerReports(ctx, t, w.env, workerReports{count: 1, stuck: false})
+
+	again := w.start(t)
+	w.wantCommit(t, again, commit)
+	realRunWait(t, w.env, again)
+	if !strings.Contains(realRunLog(t, w.env, again), input) {
+		t.Fatalf("the new plan did not read the code of commit %s", commit)
 	}
 }

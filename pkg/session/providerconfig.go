@@ -652,8 +652,10 @@ type ProviderConfigStore interface {
 	// BindProviders in the same transaction, so a refused create binds nothing.
 	// It returns ErrProviderExists when the ID is in use, ErrIssuerChanged when
 	// the ID has another binding, and ErrInvalidProvider for a provider that
-	// fails Validate. An ID can have people before it has a provider, and p
-	// decides who signs in as them. So the same transaction runs reach before
+	// fails Validate. If the ID has no binding and people already signed
+	// in with its prefix, it returns ErrProviderHasPeople. An administrator
+	// can also make accounts before the first sign-in. The provider decides
+	// who signs in as them. So the same transaction runs reach before
 	// the write, with its reads r and with each principal and each group that
 	// gives the people of the ID their reach. An error of reach refuses the
 	// create. A nil reach refuses it with an error that matches
