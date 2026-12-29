@@ -250,6 +250,13 @@ func (p postgresPair) restartReadOnly(t *testing.T) {
 func TestHAPostgresPair(t *testing.T) {
 	t.Parallel()
 
+	t.Run("stale_primary", testStalePrimary)
+	t.Run("replication", testPairReplication)
+}
+
+func testPairReplication(t *testing.T) {
+	t.Parallel()
+
 	p := newPostgresPair(t)
 	p.primary.exec(t, "CREATE TABLE marker (n integer PRIMARY KEY)")
 	p.primary.exec(t, "INSERT INTO marker VALUES (1)")

@@ -4,7 +4,9 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -51,4 +53,96 @@ func TestHASilentDatabase(t *testing.T) {
 
 	env.StartDatabase(t)
 	haWaitReadiness(ctx, t, cluster, http.StatusOK)
+}
+
+// testStalePrimary checks ADR 298 step 9b. Only instance zero follows the
+// stale route. Its calls bypass the HTTP proxy so another instance cannot
+// answer for it.
+func testStalePrimary(t *testing.T) {
+	t.Parallel()
+
+	const instances = 3
+
+	n, err := e2e.Instances()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n < instances {
+		t.Skip("run make e2e-ha with E2E_INSTANCES=3")
+	}
+
+	ctx := t.Context()
+	pair := newPostgresPair(t)
+	env, routes := e2e.NewFailoverEnv(ctx, t, pair.primary.url(), instances)
+	cluster := env.HA(t)
+	haWaitReadiness(ctx, t, cluster, http.StatusOK)
+	before := cluster.IDs(0)
+
+	pair.promote(t)
+	routes.Others.ReconnectAt(pair.standby.port)
+	routes.First.ReconnectAt(pair.standby.port)
+	haWaitReadiness(ctx, t, cluster, http.StatusOK)
+
+	pair.restartReadOnly(t)
+	routes.First.ReconnectAt(pair.primary.port)
+	waitForReadOnly(t, cluster)
+	checkNamespaceWrite(t, env, 0, "staleroute", http.StatusServiceUnavailable)
+	checkNamespaceWrite(t, env, 1, "goodroute", http.StatusCreated)
+
+	// The default pool health check period is ten seconds. Restore only
+	// the route for new connections, leaving the server to recover itself.
+	const healthPeriod = 10 * time.Second
+	recovery, cancel := context.WithTimeout(ctx, healthPeriod)
+	defer cancel()
+
+	routes.First.PointAt(pair.standby.port)
+	haWaitReadiness(recovery, t, cluster, http.StatusOK)
+	checkNamespaceWrite(t, env, 0, "staleroute", http.StatusCreated)
+
+	if after := cluster.IDs(0); len(before) != 1 || !slices.Equal(before, after) {
+		t.Fatalf("instance zero changed processes or has no ID: before %v, after %v", before, after)
+	}
+}
+
+func waitForReadOnly(t *testing.T, cluster *e2e.HACluster) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), haOutageReady)
+	defer cancel()
+
+	for {
+		resp, err := cluster.Send(ctx, 0, e2e.InstanceRequest{
+			Method: http.MethodGet, Path: "/health/ready", Header: nil, Body: "",
+		})
+		var health struct {
+			Failed []string `json:"failed"`
+		}
+		if err == nil && resp.Status == http.StatusServiceUnavailable &&
+			json.Unmarshal([]byte(resp.Body), &health) == nil && slices.Contains(health.Failed, "store-read-only") {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("instance zero did not report store-read-only: status %d, failed %v, error %v",
+				resp.Status, health.Failed, err)
+		case <-time.After(haPollEvery):
+		}
+	}
+}
+
+func checkNamespaceWrite(t *testing.T, env *e2e.Env, i int, name string, want int) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), haSilentLimit)
+	defer cancel()
+
+	resp, err := env.HA(t).Send(ctx, i, e2e.InstanceRequest{
+		Method: http.MethodPost, Path: "/api/server/namespaces",
+		Header: http.Header{"Authorization": {"Bearer " + env.TokenA()}, "Content-Type": {"application/json"}},
+		Body:   `{"name":"` + name + `"}`,
+	})
+	if err != nil || resp.Status != want {
+		t.Fatalf("instance %d: create namespace: status %d, error %v, want %d", i, resp.Status, err, want)
+	}
 }

@@ -1391,12 +1391,27 @@ func newHABinaryEnv(ctx context.Context, in envInput, n int) *Env {
 		tb.Fatalf("E2E_INSTANCES above 1 needs PostgreSQL: SQLite holds one instance only")
 	}
 
+	_, dbProxy := binaryDatabase(ctx, tb, in.store, in.dir)
+
+	return startHAWithProxies(ctx, in, n, dbProxy, nil)
+}
+
+// startHAWithProxies uses the common database proxy for every instance except
+// instance zero when first is set.
+func startHAWithProxies(ctx context.Context, in envInput, n int, dbProxy, first *DBProxy) *Env {
+	tb := in.tb
+	tb.Helper()
+
 	bin := serverBinary(ctx, tb, in.dir)
-	dbURL, dbProxy := binaryDatabase(ctx, tb, in.store, in.dir)
+	dbURL := dbProxy.URL()
 	setup := newBlobSetup(ctx, tb, in.dir)
 	cfg := binaryBackendConfig(in, bin, dbURL, setup, writeBackendCert(tb, in.dir))
 
 	cluster := registerHACluster(tb, cfg, n)
+	if first != nil {
+		cluster.instances[0].dbURL = first.URL()
+	}
+
 	proxy := reserveHAProxy(tb, in.rec, in.journalRefuser, in.journalCap, cluster)
 	reserved := &recordingProxy{server: proxy, target: &url.URL{}}
 	signIn := binarySignInSetup(tb, in, reserved, &cfg)

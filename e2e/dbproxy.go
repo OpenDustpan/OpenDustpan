@@ -216,6 +216,24 @@ func (p *DBProxy) Resume() {
 	p.releaseLocked()
 }
 
+// PointAt sends new connections to the given port of the local
+// PostgreSQL pair without disturbing live connections.
+func (p *DBProxy) PointAt(port string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.target = net.JoinHostPort("127.0.0.1", port)
+}
+
+// ReconnectAt forces the pool to reconnect to a different PostgreSQL server.
+func (p *DBProxy) ReconnectAt(port string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.target = net.JoinHostPort("127.0.0.1", port)
+	p.dropConnsLocked()
+}
+
 // releaseLocked wakes both directions of every held connection.
 func (p *DBProxy) releaseLocked() {
 	if p.held != nil {
@@ -251,10 +269,11 @@ func (p *DBProxy) serve(ctx context.Context, listener net.Listener) {
 			continue
 		}
 
+		target := p.target
 		p.conns[client] = struct{}{}
 		p.mu.Unlock()
 
-		go p.forward(ctx, client)
+		go p.forward(ctx, client, target)
 	}
 }
 
@@ -294,7 +313,7 @@ func (r proxyReader) Read(buf []byte) (int, error) {
 
 // forward dials the database and copies both directions until one side ends.
 // It removes both connections from the tracked set when done.
-func (p *DBProxy) forward(ctx context.Context, client net.Conn) {
+func (p *DBProxy) forward(ctx context.Context, client net.Conn, target string) {
 	defer func() {
 		p.mu.Lock()
 		delete(p.conns, client)
@@ -302,7 +321,7 @@ func (p *DBProxy) forward(ctx context.Context, client net.Conn) {
 		_ = client.Close() //nolint:errcheck // The forwarding ends; the result is not checked.
 	}()
 
-	upstream, err := dialDatabase(ctx, p.target)
+	upstream, err := dialDatabase(ctx, target)
 	if err != nil {
 		return
 	}
@@ -412,4 +431,28 @@ func (e *Env) SkipStep(name, reason string) {
 		Passed:   false,
 		Skipped:  true,
 	})
+}
+
+// FailoverRoutes lets instance zero use a stale route while its peers
+// reach the promoted standby.
+type FailoverRoutes struct {
+	First  *DBProxy
+	Others *DBProxy
+}
+
+// NewFailoverEnv starts the HA cluster on a disposable PostgreSQL pair.
+// Its directory goes away with the pair, so cleanup never needs a connection
+// to the original primary. The first proxy serves instance zero only.
+func NewFailoverEnv(ctx context.Context, tb testing.TB, base string, n int) (*Env, FailoverRoutes) {
+	tb.Helper()
+
+	schema := randomSchema(tb)
+	createSchema(ctx, tb, base, schema)
+	direct := schemaURL(tb, base, schema)
+	first, _ := startDBProxy(ctx, tb, direct)
+	others, _ := startDBProxy(ctx, tb, direct)
+
+	in := defaultEnvInput(tb, NoCLI(), StorePostgres)
+
+	return startHAWithProxies(ctx, in, n, others, first), FailoverRoutes{First: first, Others: others}
 }
