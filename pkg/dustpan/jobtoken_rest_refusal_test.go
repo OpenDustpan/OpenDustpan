@@ -188,9 +188,11 @@ func (s *jobTokenServer) putState(t *testing.T, name, state string) {
 	}
 }
 
-// unitObject returns the unit of the workspace name with its stable unit ID.
-func (s *jobTokenServer) unitObject(t *testing.T, name string) identity.Object {
+// networkUnit returns the network workspace with its stable unit ID.
+func (s *jobTokenServer) networkUnit(t *testing.T) identity.Object {
 	t.Helper()
+
+	const name = "network"
 
 	entries, err := s.st.ListUnits(t.Context(), "acme")
 	if err != nil {
@@ -405,7 +407,7 @@ func (s *jobTokenServer) issueJobToken(t *testing.T) (string, *session.Session) 
 	r := s.join(t, pool)
 
 	s.newJobStarter(t)
-	s.dispatchJob(t, pool, s.unitObject(t, "network"))
+	s.dispatchJob(t, pool, s.networkUnit(t))
 
 	status, body := s.call(t, r, protocol.PathPoll, protocol.PollRequest{
 		Wait: protocol.FromStd(2 * time.Second), AssignmentVersion: runner.AssignmentVersion,

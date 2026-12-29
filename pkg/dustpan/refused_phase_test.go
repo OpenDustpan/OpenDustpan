@@ -25,7 +25,7 @@ func TestServerGivesARefusedPhaseToAnotherRunner(t *testing.T) {
 	s.createCollection(t)
 	s.putState(t, "network", `{"version":4,"serial":1,"lineage":"l0","outputs":{},"resources":[]}`)
 	s.newJobStarter(t)
-	s.dispatchJob(t, pool, s.unitObject(t, "network"))
+	s.dispatchJob(t, pool, s.networkUnit(t))
 
 	operation := s.pollOnce(t, first)
 	if operation == "" {

@@ -198,7 +198,6 @@ func TestPasskeySignInOverTheBudgetIsRecorded(t *testing.T) {
 		starts             bool
 	}{
 		{name: "starts", target: signInBeginTarget, body: "", starts: true},
-		{name: "failures at the start", target: signInBeginTarget, body: "", starts: false},
 		{name: "failures at the end", target: signInFinishTarget, body: "{}", starts: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,7 +295,7 @@ func TestPasskeySignInOfAGoodClientThatLeft(t *testing.T) {
 }
 
 // TestPasskeySignInInvalidReasonIsNoFlood sends many ends with an invalid
-// reason and no start. They spend no unit of a budget, so the limiter of the
+// reason, each with its own start. They spend no unit of a budget, so the limiter of the
 // refusals bounds the entries: one for each address in the window.
 func TestPasskeySignInInvalidReasonIsNoFlood(t *testing.T) {
 	t.Parallel()
@@ -305,7 +304,13 @@ func TestPasskeySignInInvalidReasonIsNoFlood(t *testing.T) {
 	mark := lastSequence(serverEntries(t, e.f.store))
 	body := signInFinishBody(t, []byte("{}"), "\u200b")
 
-	e.sendMany(t, signInFinishTarget, body, http.StatusBadRequest, errcode.MFABreakGlassReasonRequired)
+	for _, e.remote = range []string{"198.51.100.7:4000", "203.0.113.9:4000"} {
+		for range 20 {
+			e.begin(t)
+			want(t, "invalid reason", e.post(t, signInFinishTarget, body, nil), http.StatusBadRequest,
+				errcode.MFABreakGlassReasonRequired)
+		}
+	}
 
 	n := len(entriesAfter(serverEntries(t, e.f.store), mark))
 	if n != 2 || e.freeRefusals(t, mark, "reason not valid") != 2 {
@@ -352,19 +357,23 @@ func TestPasskeySignInBreakGlassLimitOfAClientThatLeft(t *testing.T) {
 func TestPasskeySignInRefusalsKeepTheirOwnEntry(t *testing.T) {
 	t.Parallel()
 
+	sealer := &downSealer{Sealer: nil, seal: false, open: false}
 	e := newPasskeySignInEnvWith(t, func(in *apiserver.SignIn, _ *sqlite.Store) {
-		in.ChallengeSealer = downSealer{Sealer: in.ChallengeSealer, seal: false, open: true}
+		sealer.Sealer = in.ChallengeSealer
+		in.ChallengeSealer = sealer
 	})
 	cookie, body := e.goodFinish(t)
 	mark := lastSequence(serverEntries(t, e.f.store))
 
+	sealer.open = false
 	want(t, "invalid reason", e.post(t, signInFinishTarget, signInFinishBody(t, []byte("{}"), "\u200b"), nil),
 		http.StatusBadRequest, errcode.MFABreakGlassReasonRequired)
 
+	sealer.open = true
 	e.cookie = cookie
 	want(t, "outage", e.post(t, signInFinishTarget, body, nil), http.StatusServiceUnavailable, errcode.MFAUnavailable)
 
-	e.failures.refuse = true
+	sealer.open, e.failures.refuse = false, true
 	want(t, "budget", e.post(t, signInFinishTarget, body, nil), http.StatusTooManyRequests, "")
 
 	got := []int{
@@ -373,5 +382,101 @@ func TestPasskeySignInRefusalsKeepTheirOwnEntry(t *testing.T) {
 	}
 	if !slices.Equal(got, []int{1, 1, 1}) {
 		t.Errorf("entries of the invalid reason, the outage and the budget = %v, want 1 each", got)
+	}
+}
+
+// TestPasskeySignInCountEntryNamesTheCause sends many refusals of each cause that
+// shares entries. The entry with the count names the code of its own cause, so an
+// administrator can tell an outage from a flood.
+func TestPasskeySignInCountEntryNamesTheCause(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, body, action, object string
+		status                     int
+		spent, down                bool
+	}{
+		{
+			name: "spent budget", body: "{}", action: string(session.ActionSignIn),
+			object: "installation/server:sign-in:passkey:budget", status: http.StatusTooManyRequests, spent: true, down: false,
+		},
+		{
+			name: "invalid reason", body: signInFinishBody(t, []byte("{}"), "\u200b"), action: "passkey.sign-in-refused",
+			object: "installation/server:sign-in:passkey:reason", status: http.StatusBadRequest, spent: false, down: false,
+		},
+		{
+			name: "outage", body: "{}", action: "passkey.sign-in-refused",
+			object: "installation/server:sign-in:passkey:cookie", status: http.StatusServiceUnavailable, spent: false, down: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPasskeySignInEnvWith(t, func(in *apiserver.SignIn, _ *sqlite.Store) {
+				in.ChallengeSealer = downSealer{Sealer: in.ChallengeSealer, seal: false, open: tc.down}
+			})
+			e.failures.refuse = tc.spent
+			mark := lastSequence(serverEntries(t, e.f.store))
+
+			for range 3 {
+				if !tc.spent {
+					e.begin(t)
+				}
+
+				want(t, tc.name, e.post(t, signInFinishTarget, tc.body, nil), tc.status, "")
+			}
+
+			e.f.handler.FlushRefusals(t.Context())
+
+			got := entriesAfter(serverEntries(t, e.f.store), mark)
+			if len(got) != 2 || got[0].Action != tc.action || got[0].Object != tc.object ||
+				!strings.HasPrefix(got[0].Reason, "2 further refusals") {
+				t.Fatalf("entries = %+v, want one refusal and then a count of 2 for %s", got, tc.object)
+			}
+		})
+	}
+}
+
+// TestPasskeySignInStartOutageIsNoFlood sends many starts while the key ring
+// cannot seal. The address gets one entry, with the cause.
+func TestPasskeySignInStartOutageIsNoFlood(t *testing.T) {
+	t.Parallel()
+
+	e := newPasskeySignInEnvWith(t, func(in *apiserver.SignIn, _ *sqlite.Store) {
+		in.ChallengeSealer = downSealer{Sealer: in.ChallengeSealer, seal: true, open: false}
+	})
+	mark := lastSequence(serverEntries(t, e.f.store))
+
+	for range 20 {
+		want(t, "start", e.post(t, signInBeginTarget, "", nil), http.StatusServiceUnavailable, errcode.MFAUnavailable)
+	}
+
+	n := len(entriesAfter(serverEntries(t, e.f.store), mark))
+	if n != 1 || e.freeRefusals(t, mark, "challenge cannot be made or sealed") != 1 {
+		t.Errorf("entries = %d, want one with the cause", n)
+	}
+}
+
+// TestPasskeySignInOfADisabledPersonIsNoFlood sends many good responses of a
+// disabled person from an address with a spent failure budget. They get the
+// answer of a failed sign-in and make one entry.
+func TestPasskeySignInOfADisabledPersonIsNoFlood(t *testing.T) {
+	t.Parallel()
+
+	e := newPasskeySignInEnv(t)
+	if err := e.f.store.DisablePrincipal(t.Context(), "prn-lena", disableEntry()); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+
+	e.failures.refuse = true
+	mark := lastSequence(serverEntries(t, e.f.store))
+
+	for range 10 {
+		want(t, "disabled person", e.signIn(t, e.lena, "", nil, nil), http.StatusUnauthorized, errcode.MFASignInFailed)
+	}
+
+	n := len(entriesAfter(serverEntries(t, e.f.store), mark))
+	if n != 1 || e.freeRefusals(t, mark, "no failure budget left") != 1 {
+		t.Errorf("entries = %d, want one for all the refusals", n)
 	}
 }
