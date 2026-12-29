@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -91,31 +90,32 @@ func boundSink(sink backup.PortableSink, bound time.Duration) backup.PortableSin
 			return nil, err
 		}
 
-		return &boundWriter{out: out, bound: bound, stalled: atomic.Bool{}}, nil
+		return &boundWriter{out: out, bound: bound}, nil
 	}
 }
 
 // boundWriter is one file of boundSink.
 type boundWriter struct {
-	out     io.WriteCloser
-	bound   time.Duration
-	stalled atomic.Bool
+	out   io.WriteCloser
+	bound time.Duration
 }
 
 // Write writes p to the file. It aborts the file at the bound.
 func (w *boundWriter) Write(p []byte) (int, error) {
-	defer w.watch().Stop()
+	timer, done := w.watch()
+	defer timer.Stop() // Stop the timer even if the target panics.
 
 	n, err := w.out.Write(p)
 
-	return n, w.reason(err)
+	return n, w.finish(timer, done, err)
 }
 
 // Close finishes the file. It aborts the file at the bound.
 func (w *boundWriter) Close() error {
-	defer w.watch().Stop()
+	timer, done := w.watch()
+	defer timer.Stop() // Stop the timer even if the target panics.
 
-	return w.reason(w.out.Close())
+	return w.finish(timer, done, w.out.Close())
 }
 
 // Abort ends the file with err, so that the target keeps nothing for it.
@@ -133,20 +133,26 @@ func (w *boundWriter) Abort(err error) {
 	}
 }
 
-// watch aborts the file when the bound passes before the Stop of the result.
-func (w *boundWriter) watch() *time.Timer {
-	return time.AfterFunc(w.bound, func() {
-		w.stalled.Store(true)
+// watch starts a timer for one call and signals when the abort finishes.
+func (w *boundWriter) watch() (*time.Timer, <-chan struct{}) {
+	done := make(chan struct{})
+	timer := time.AfterFunc(w.bound, func() {
 		w.Abort(errSinkStalled)
+		close(done)
 	})
+
+	return timer, done
 }
 
-// reason returns the error of a call of the file. After an abort at the bound,
-// it names the bound in place of the canceled call.
-func (w *boundWriter) reason(err error) error {
-	if err != nil && w.stalled.Load() {
-		return fmt.Errorf("%w (bound %s)", errSinkStalled, w.bound)
+// finish returns the call's error unless the timer fired. The target may
+// already be discarding the file, even if the call reports success. Wait
+// for the abort before handing the file back to the caller.
+func (w *boundWriter) finish(timer *time.Timer, done <-chan struct{}, err error) error {
+	if timer.Stop() {
+		return err
 	}
 
-	return err
+	<-done
+
+	return fmt.Errorf("%w (bound %s)", errSinkStalled, w.bound)
 }

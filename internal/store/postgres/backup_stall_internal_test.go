@@ -2,11 +2,13 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/pgtest"
@@ -154,4 +156,74 @@ func runStalledBackup(t *testing.T, s *Store, target blob.Store) (backup.Record,
 	}
 
 	return row, list[0]
+}
+
+// lateSink reports success as soon as its abort starts. The abort still has
+// work to do before the caller can clean up the file.
+type lateSink struct {
+	aborting chan struct{}
+	finished chan struct{}
+}
+
+func (s *lateSink) Write(p []byte) (int, error) {
+	<-s.aborting
+
+	return len(p), nil
+}
+
+func (s *lateSink) Close() error {
+	<-s.aborting
+
+	return nil
+}
+
+func (s *lateSink) Abort(error) {
+	close(s.aborting)
+	<-time.NewTimer(time.Second).C
+	close(s.finished)
+}
+
+// TestBackupRejectsLateSuccess checks both ways a target can acknowledge a
+// file after the timer has already started to discard it.
+func TestBackupRejectsLateSuccess(t *testing.T) {
+	t.Parallel()
+
+	for _, op := range []string{"write", "close"} {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				checkLateSuccess(t, op)
+			})
+		})
+	}
+}
+
+// checkLateSuccess runs one call against a sink that returns during abort.
+func checkLateSuccess(t *testing.T, op string) {
+	t.Helper()
+
+	out := &lateSink{aborting: make(chan struct{}), finished: make(chan struct{})}
+	sink := boundSink(func(string) (io.WriteCloser, error) { return out, nil }, time.Second)
+	w, err := sink("table")
+	if err != nil {
+		t.Fatalf("open table: %v", err)
+	}
+
+	if op == "write" {
+		_, err = w.Write([]byte("row"))
+	} else {
+		err = w.Close()
+	}
+
+	if !errors.Is(err, errSinkStalled) {
+		t.Errorf("%s returned %v, want a stalled target", op, err)
+	}
+
+	select {
+	case <-out.finished:
+	default:
+		t.Errorf("%s returned before the abort finished", op)
+		<-out.finished
+	}
 }
