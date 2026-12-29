@@ -147,7 +147,7 @@ func succeededScript(sqlSize int64) backupScript {
 				State:       "succeeded",
 				Error:       "",
 				ExpiryCount: nil,
-				Manifest:    &backupManifest{SQLSize: sqlSize, RegistryFiles: nil},
+				Manifest:    &backupManifest{SQLSize: sqlSize, RegistryFiles: nil, LeftOutJobs: nil},
 			},
 		},
 	}

@@ -22,19 +22,21 @@ type brokenAuditStore struct {
 	broken *atomic.Bool
 }
 
-func (s brokenAuditStore) CreateProviderConfig(ctx context.Context, p session.ProviderConfig, e audit.Entry) error {
-	return s.ProviderConfigStore.CreateProviderConfig(ctx, p, s.entry(e))
+func (s brokenAuditStore) CreateProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, reach reachCheck,
+) error {
+	return s.ProviderConfigStore.CreateProviderConfig(ctx, p, s.entry(e), reach)
 }
 
 func (s brokenAuditStore) UpdateProviderConfig(
-	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard, reach reachCheck,
 ) error {
-	return s.ProviderConfigStore.UpdateProviderConfig(ctx, p, s.entry(e), guard)
+	return s.ProviderConfigStore.UpdateProviderConfig(ctx, p, s.entry(e), guard, reach)
 }
 
 func (s brokenAuditStore) DisableProviderConfig(
 	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
-) error {
+) (bool, error) {
 	return s.ProviderConfigStore.DisableProviderConfig(ctx, p, s.entry(e), guard)
 }
 

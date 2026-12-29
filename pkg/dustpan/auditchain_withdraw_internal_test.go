@@ -110,7 +110,7 @@ func newWithdrawRace(t *testing.T, st namespace.Store) withdrawRace {
 
 	maint, err := maintenance.NewService(maintenance.Config{
 		Store: states, Namespaces: new(namespace.Service), Stacks: new(stack.Service),
-		Updates: new(stack.Updates), Workspaces: new(workspace.Service), Hold: on.held,
+		Updates: new(stack.Updates), Workspaces: new(workspace.Service), Jobs: nil, Hold: on.held,
 	})
 	if err != nil {
 		t.Fatalf("new maintenance service: %v", err)

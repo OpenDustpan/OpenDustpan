@@ -159,3 +159,26 @@ func TestTestRefusesALegacyHostOfEachKind(t *testing.T) {
 		})
 	}
 }
+
+// TestKeysOfAStoredSinkNeedAHostThatPasses proves that a change of the keys of
+// a sink with an old host names the URL as the cause and writes nothing.
+func TestKeysOfAStoredSinkNeedAHostThatPasses(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, nil)
+	s := legacyHook(t, f)
+	puts := f.store.puts
+
+	if _, err := f.svc.AddSigningKey(t.Context(), f.caller, shop, s.ID); !errors.Is(err, notify.ErrNoURL) {
+		t.Errorf("AddSigningKey = %v, want ErrNoURL", err)
+	}
+
+	err := f.svc.DeleteSigningKey(t.Context(), f.caller, shop, s.ID, firstKey(t, s))
+	if !errors.Is(err, notify.ErrNoURL) {
+		t.Errorf("DeleteSigningKey = %v, want ErrNoURL", err)
+	}
+
+	if f.store.puts != puts {
+		t.Error("a refused change of a key wrote the sink")
+	}
+}

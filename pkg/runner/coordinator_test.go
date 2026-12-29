@@ -54,9 +54,26 @@ func TestLimitsFor(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		if got := runner.LimitsFor(tc.steps); got != tc.want {
+		if got := runner.LimitsFor(tc.steps, 0); got != tc.want {
 			t.Errorf("%s: LimitsFor = %+v, want %+v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestLimitsForAPhaseLimit checks that the time limit of a phase lowers the deadline of
+// the launcher, keeps the grace period of the step, and never raises the deadline.
+func TestLimitsForAPhaseLimit(t *testing.T) {
+	t.Parallel()
+
+	steps := []job.Step{step("init", time.Minute, false), step("apply", 2*time.Hour, true)}
+	fixed := runner.StartAllowance + runner.ReportTime
+
+	if got, want := runner.LimitsFor(steps, time.Hour).Deadline, fixed+time.Hour+runner.GraceChanges; got != want {
+		t.Errorf("deadline = %v, want %v", got, want)
+	}
+
+	if got, want := runner.LimitsFor(steps, 24*time.Hour), runner.LimitsFor(steps, 0); got != want {
+		t.Errorf("limits with a long limit = %+v, want %+v", got, want)
 	}
 }
 
@@ -155,6 +172,7 @@ func TestEveryEventHasAnAuditRule(t *testing.T) {
 		runner.EventRunnerRetired,
 		runner.EventCredentialsIssued,
 		runner.EventHandoffRefused,
+		runner.EventHandoffReplaced,
 		runner.EventClaimRefused,
 		runner.EventClaimReleased,
 		runner.EventPoolProxySettingsChanged,

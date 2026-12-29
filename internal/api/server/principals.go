@@ -100,7 +100,10 @@ type principalResponse struct {
 	DisabledAt  *string `json:"disabledAt"`
 	// Namespace is empty for a principal of the installation, and names the
 	// namespace of a service principal of a namespace.
-	Namespace  string `json:"namespace"`
+	Namespace string `json:"namespace"`
+	// Name is the short name of a service principal of a namespace, unique in
+	// that namespace. It is empty for each other principal.
+	Name       string `json:"name"`
 	GroupCount int64  `json:"groupCount"`
 	// TemporaryAdministrator and TemporaryExpiresAt name a working
 	// temporary administrator and its fixed expiry. A true flag with a null
@@ -378,6 +381,7 @@ func principalOf(p principal.Principal) principalResponse {
 		UpdatedAt:              wireTime(p.UpdatedAt),
 		DisabledAt:             optionalWireTime(p.DisabledAt),
 		Namespace:              p.Namespace.String(),
+		Name:                   p.Name(),
 		GroupCount:             p.GroupCount,
 		TemporaryAdministrator: false,
 		TemporaryExpiresAt:     nil,
@@ -1203,7 +1207,7 @@ func (h *Handler) readableCeilingGrants(
 			continue
 		}
 
-		err := h.authz.Authorize(ctx, caller, action, grants[i].Object)
+		err := identity.Probe(ctx, h.authz, caller, action, grants[i].Object)
 		if errors.Is(err, identity.ErrDenied) {
 			continue
 		}
@@ -1633,7 +1637,18 @@ func (h *Handler) changeGroup(
 		return failed(object), hidden
 	}
 
-	g, err := svc.UpdateGroup(r.Context(), e, caller, r.PathValue("id"), principal.GroupUpdate{
+	ctx := h.withFreshness(r.Context())
+
+	if req.ClosedToIdentityProvider != nil && !*req.ClosedToIdentityProvider {
+		// Defense in depth: the principal service asks for the same step before
+		// it opens a group; this check stays so that a stale session gets the
+		// code that asks for a new sign-in, and it does not rely on the service.
+		if stale := requireFresh(r.WithContext(ctx)); stale != nil {
+			return failed(object), stale
+		}
+	}
+
+	g, err := svc.UpdateGroup(ctx, e, caller, r.PathValue("id"), principal.GroupUpdate{
 		Name:                     req.Name,
 		Description:              req.Description,
 		ClosedToIdentityProvider: req.ClosedToIdentityProvider,

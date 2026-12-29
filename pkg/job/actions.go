@@ -116,7 +116,7 @@ func StartRequirements(spec Spec, bg *BreakGlass) ([]Requirement, error) {
 // server takes the
 // default pool and the code location of the unit.
 func RequestRequirements(req *StartRequest, unit identity.Object) []Requirement {
-	var reqs []Requirement
+	reqs := []Requirement{}
 
 	if req.Pool != "" {
 		reqs = append(reqs, Requirement{

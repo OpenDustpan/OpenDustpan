@@ -566,7 +566,7 @@ func handoffOfJob(t *testing.T, h Harness, jobID string) handoff {
 
 	tok, secret := handoffToken(t, c, r.ID, now)
 
-	if err = h.Sessions.IssueHandoffToken(t.Context(), tok, c); err != nil {
+	if _, err = h.Sessions.IssueHandoffToken(t.Context(), tok, c); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -746,7 +746,7 @@ func testHandoffTokenClaim(t *testing.T, h Harness) {
 
 	tok, _ := handoffToken(t, sweep, r.ID, now)
 
-	err = h.Sessions.IssueHandoffToken(t.Context(), tok, sweep)
+	_, err = h.Sessions.IssueHandoffToken(t.Context(), tok, sweep)
 	wantErr(t, "IssueHandoffToken for a kind of the other purpose", err, runner.ErrInvalid)
 
 	c, err := h.Domain.ClaimLease(t.Context(), job.RunnerKind(f.pool.ID), r.ID, longLease)
@@ -760,7 +760,7 @@ func testHandoffTokenClaim(t *testing.T, h Harness) {
 
 	tok.Operation, tok.Token = string(c.Operation), c.Token
 
-	err = h.Sessions.IssueHandoffToken(t.Context(), tok, c)
+	_, err = h.Sessions.IssueHandoffToken(t.Context(), tok, c)
 	wantErr(t, "IssueHandoffToken for a claim that a takeover replaced", err, runner.ErrClaimLost)
 }
 
@@ -816,7 +816,7 @@ func bothSessions(t *testing.T, h Harness, l *handoff) claimSessions {
 	tok := l.tok
 	tok.Kind, tok.SHA256 = runner.SessionKindProxy, hash(secret)
 
-	if err := h.Sessions.IssueHandoffToken(t.Context(), tok, l.c); err != nil {
+	if _, err := h.Sessions.IssueHandoffToken(t.Context(), tok, l.c); err != nil {
 		t.Fatalf("IssueHandoffToken of kind proxy: %v", err)
 	}
 
@@ -969,7 +969,7 @@ func testRejoinNeedsOffline(t *testing.T, h Harness) {
 
 	tok, _ := handoffToken(t, c, first.ID, offline)
 
-	err = h.Sessions.IssueHandoffToken(t.Context(), tok, c)
+	_, err = h.Sessions.IssueHandoffToken(t.Context(), tok, c)
 	wantErr(t, "IssueHandoffToken for a claim of the old key", err, runner.ErrClaimLost)
 }
 
@@ -1014,7 +1014,7 @@ func testHandoffTokenOwner(t *testing.T, h Harness) {
 
 	stolen, _ := handoffToken(t, c, other.ID, now)
 
-	err = h.Sessions.IssueHandoffToken(t.Context(), stolen, c)
+	_, err = h.Sessions.IssueHandoffToken(t.Context(), stolen, c)
 	if !errors.Is(err, runner.ErrClaimLost) && !errors.Is(err, runner.ErrNotFound) {
 		t.Fatalf("IssueHandoffToken for the claim of another runner = %v, want ErrClaimLost or ErrNotFound", err)
 	}
@@ -1022,7 +1022,7 @@ func testHandoffTokenOwner(t *testing.T, h Harness) {
 	asOwner := c
 	asOwner.Owner = other.ID
 
-	err = h.Sessions.IssueHandoffToken(t.Context(), stolen, asOwner)
+	_, err = h.Sessions.IssueHandoffToken(t.Context(), stolen, asOwner)
 	if !errors.Is(err, runner.ErrClaimLost) && !errors.Is(err, runner.ErrNotFound) {
 		t.Fatalf("IssueHandoffToken with a claim that names another owner = %v, want ErrClaimLost or ErrNotFound", err)
 	}
@@ -1047,13 +1047,30 @@ func testHandoffTokenReplace(t *testing.T, h Harness) {
 		ExpiresAt: time.Time{},
 	}
 
+	replace := func(old, next runner.HandoffToken, want runner.HandoffTokenState) {
+		t.Helper()
+
+		got, err := h.Sessions.IssueHandoffToken(t.Context(), next, c)
+		if err != nil {
+			t.Fatalf("IssueHandoffToken again: %v", err)
+		}
+
+		if got.State != want || !got.ExpiresAt.Equal(old.ExpiresAt) {
+			t.Fatalf("replacement = %+v, want the state %q and the expiry %v", got, want, old.ExpiresAt)
+		}
+	}
+
+	second := l.tok
+	second.SHA256 = hash(runner.HandoffTokenPrefix + randomHex(t))
+	second.IssuedAt = l.tok.ExpiresAt.Add(-time.Millisecond)
+	second.ExpiresAt = now.Add(runner.HandoffTokenTTL / 2)
+	replace(l.tok, second, runner.HandoffTokenGood)
+
 	secret := runner.HandoffTokenPrefix + randomHex(t)
 	next := l.tok
 	next.SHA256 = hash(secret)
-
-	if err := h.Sessions.IssueHandoffToken(t.Context(), next, c); err != nil {
-		t.Fatalf("IssueHandoffToken again: %v", err)
-	}
+	next.IssuedAt = second.ExpiresAt
+	replace(second, next, runner.HandoffTokenExpired)
 
 	_, err := h.Sessions.OpenSession(
 		t.Context(),
@@ -1076,7 +1093,7 @@ func testHandoffTokenReplace(t *testing.T, h Harness) {
 	late := next
 	late.SHA256 = hash(runner.HandoffTokenPrefix + randomHex(t))
 
-	err = h.Sessions.IssueHandoffToken(t.Context(), late, c)
+	_, err = h.Sessions.IssueHandoffToken(t.Context(), late, c)
 	wantErr(t, "IssueHandoffToken for a claim with a session", err, runner.ErrConflict)
 }
 
@@ -1099,7 +1116,7 @@ func testSessionKindOwn(t *testing.T, h Harness) {
 	proxy.Kind = runner.SessionKindProxy
 	proxy.SHA256 = hash(proxySecret)
 
-	if err := h.Sessions.IssueHandoffToken(t.Context(), proxy, c); err != nil {
+	if _, err := h.Sessions.IssueHandoffToken(t.Context(), proxy, c); err != nil {
 		t.Fatalf("IssueHandoffToken of kind proxy for a claim with a launcher token: %v", err)
 	}
 
@@ -1176,7 +1193,7 @@ func testSessionKindOnePerKind(t *testing.T, h Harness) {
 	proxy.Kind = runner.SessionKindProxy
 	proxy.SHA256 = hash(proxySecret)
 
-	if err = h.Sessions.IssueHandoffToken(t.Context(), proxy, c); err != nil {
+	if _, err = h.Sessions.IssueHandoffToken(t.Context(), proxy, c); err != nil {
 		t.Fatalf("IssueHandoffToken of kind proxy for a claim with a launcher session: %v", err)
 	}
 
@@ -1193,7 +1210,7 @@ func testSessionKindOnePerKind(t *testing.T, h Harness) {
 	again := proxy
 	again.SHA256 = hash(runner.HandoffTokenPrefix + randomHex(t))
 
-	err = h.Sessions.IssueHandoffToken(t.Context(), again, c)
+	_, err = h.Sessions.IssueHandoffToken(t.Context(), again, c)
 	wantErr(t, "IssueHandoffToken of kind proxy for a claim with a proxy session", err, runner.ErrConflict)
 
 	_, err = h.Sessions.OpenSession(
@@ -1205,36 +1222,74 @@ func testSessionKindOnePerKind(t *testing.T, h Harness) {
 	wantErr(t, "a second proxy OpenSession for the claim", err, runner.ErrTokenUsed)
 }
 
+// testNonce uses the time of the machine, because the clock of the store
+// decides. No case passes a time to the store.
 func testNonce(t *testing.T, h Harness) {
 	t.Helper()
 
 	nonce := randomHex(t)
-	expires := now.Add(runner.NonceTTL)
+	expires := time.Now().Add(runner.NonceTTL)
+	use := func(subject, nonce string, expires time.Time) error {
+		return h.Sessions.UseNonce(t.Context(), subject, nonce, expires)
+	}
 
-	if err := h.Sessions.UseNonce(t.Context(), "rn-1", nonce, expires, now); err != nil {
+	if err := use("rn-1", nonce, expires); err != nil {
 		t.Fatalf("UseNonce: %v", err)
 	}
 
-	err := h.Sessions.UseNonce(t.Context(), "rn-1", nonce, expires, now.Add(time.Second))
-	wantErr(t, "UseNonce of a nonce that the store holds", err, runner.ErrReplay)
+	wantErr(t, "UseNonce of a nonce that the store holds", use("rn-1", nonce, expires), runner.ErrReplay)
 
-	if err = h.Sessions.UseNonce(t.Context(), "rn-2", nonce, expires, now); err != nil {
+	if err := use("rn-2", nonce, expires); err != nil {
 		t.Fatalf("UseNonce of the nonce for another subject: %v", err)
 	}
 
-	if err = h.Sessions.UseNonce(t.Context(), "rn-1", randomHex(t), expires, now); err != nil {
+	if err := use("rn-1", randomHex(t), expires); err != nil {
 		t.Fatalf("UseNonce of another nonce: %v", err)
 	}
+}
 
-	err = h.Sessions.UseNonce(t.Context(), "rn-1", nonce, expires, now.Add(runner.ProofWindow))
-	wantErr(t, "UseNonce at the end of the proof window", err, runner.ErrReplay)
+// testNonceClocks gives the store the proofs of three instances: one with the
+// clock of the store, one 10 minutes ahead and one 10 minutes behind. Each
+// instance accepts proofs with a time near its own clock.
+func testNonceClocks(t *testing.T, h Harness) {
+	t.Helper()
 
-	err = h.Sessions.UseNonce(t.Context(), "rn-1", nonce, expires, expires)
-	wantErr(t, "UseNonce at the expiry", err, runner.ErrReplay)
+	const skew = 10 * time.Minute
 
-	err = h.Sessions.UseNonce(t.Context(), "rn-1", nonce, expires.Add(runner.NonceTTL), expires.Add(time.Millisecond))
-	if err != nil {
-		t.Fatalf("UseNonce after the expiry: %v", err)
+	uses := map[string]func(nonce string, at time.Time) error{
+		"UseNonce": func(nonce string, at time.Time) error {
+			return h.Sessions.UseNonce(t.Context(), "rn-1", nonce, at.Add(runner.NonceTTL))
+		},
+	}
+
+	if s, ok := h.Sessions.(runner.ConditionalNonceStore); ok {
+		uses["UseNonceIf"] = func(nonce string, at time.Time) error {
+			p := runner.Proof{Subject: "rn-1", Nonce: nonce, At: at, Signature: nil}
+
+			return s.UseNonceIf(t.Context(), p, runner.NonceExpiry(p), func() bool { return true })
+		}
+	}
+
+	for name, use := range uses {
+		at, nonce := time.Now(), randomHex(t)
+
+		if err := use(nonce, at); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		// The write of the instance that is ahead deletes no nonce early.
+		if err := use(randomHex(t), at.Add(skew)); err != nil {
+			t.Fatalf("%s of an instance that is ahead: %v", name, err)
+		}
+
+		wantErr(t, name+" again after a write of an instance that is ahead", use(nonce, at), runner.ErrReplay)
+
+		// The store may have deleted the nonce of an old proof, so it refuses
+		// the proof each time, and keeps no nonce for it.
+		old := randomHex(t)
+		for range 2 {
+			wantErr(t, name+" of an instance that is behind", use(old, at.Add(-skew)), runner.ErrProofStale)
+		}
 	}
 }
 
@@ -1280,7 +1335,7 @@ func testRejoinKeepsSessions(t *testing.T, h Harness) {
 	}
 
 	tok, _ := handoffToken(t, waiting, r.ID, now)
-	if err = h.Sessions.IssueHandoffToken(t.Context(), tok, waiting); err != nil {
+	if _, err = h.Sessions.IssueHandoffToken(t.Context(), tok, waiting); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -1335,7 +1390,7 @@ func testRunnerRenew(t *testing.T, h Harness) {
 	}
 
 	late, _ := handoffToken(t, c, r.ID, now.Add(runner.MaxSessionWait-time.Minute))
-	if err = h.Sessions.IssueHandoffToken(t.Context(), late, c); err != nil {
+	if _, err = h.Sessions.IssueHandoffToken(t.Context(), late, c); err != nil {
 		t.Fatalf("IssueHandoffToken near the session wait limit: %v", err)
 	}
 
@@ -1384,7 +1439,7 @@ func testRunnerRenew(t *testing.T, h Harness) {
 	}
 
 	tok, _ := handoffToken(t, renewed, r.ID, start.Add(runner.MaxSessionWait-time.Minute))
-	if err = h.Sessions.IssueHandoffToken(t.Context(), tok, renewed); err != nil {
+	if _, err = h.Sessions.IssueHandoffToken(t.Context(), tok, renewed); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -1705,7 +1760,7 @@ func testSessionNearWaitLimit(t *testing.T, h Harness) {
 	limit := now.Add(runner.MaxSessionWait)
 
 	tok, _ := handoffToken(t, c, r.ID, limit.Add(-time.Minute))
-	if err := h.Sessions.IssueHandoffToken(t.Context(), tok, c); err != nil {
+	if _, err := h.Sessions.IssueHandoffToken(t.Context(), tok, c); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -1732,12 +1787,12 @@ func testSessionNearWaitLimit(t *testing.T, h Harness) {
 	}
 
 	first, _ := handoffToken(t, slow, r.ID, now)
-	if err = h.Sessions.IssueHandoffToken(t.Context(), first, slow); err != nil {
+	if _, err = h.Sessions.IssueHandoffToken(t.Context(), first, slow); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
 	next, _ := handoffToken(t, slow, r.ID, limit.Add(-time.Minute))
-	if err = h.Sessions.IssueHandoffToken(t.Context(), next, slow); err != nil {
+	if _, err = h.Sessions.IssueHandoffToken(t.Context(), next, slow); err != nil {
 		t.Fatalf("IssueHandoffToken again: %v", err)
 	}
 
@@ -1825,7 +1880,7 @@ func recordClaimIsOnce(t *testing.T, h Harness, in recordedClaim) {
 	}
 
 	tok, secret := handoffToken(t, c, r.ID, hi)
-	if err := h.Sessions.IssueHandoffToken(t.Context(), tok, c); err != nil {
+	if _, err := h.Sessions.IssueHandoffToken(t.Context(), tok, c); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -1914,7 +1969,7 @@ func testClaimLeasePasses(t *testing.T, h Harness) {
 	at := bracket(t, h, waiting, "job-1", 0).hi
 
 	tok, secret := handoffToken(t, waiting, r.ID, at)
-	if err = h.Sessions.IssueHandoffToken(t.Context(), tok, waiting); err != nil {
+	if _, err = h.Sessions.IssueHandoffToken(t.Context(), tok, waiting); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -1926,7 +1981,7 @@ func testClaimLeasePasses(t *testing.T, h Harness) {
 	bracket(t, h, withSession, "job-2", 0)
 
 	open, openSecret := handoffToken(t, withSession, r.ID, at)
-	if err = h.Sessions.IssueHandoffToken(t.Context(), open, withSession); err != nil {
+	if _, err = h.Sessions.IssueHandoffToken(t.Context(), open, withSession); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -1949,7 +2004,7 @@ func testClaimLeasePasses(t *testing.T, h Harness) {
 
 	late, _ := handoffToken(t, waiting, r.ID, time.Now())
 
-	err = h.Sessions.IssueHandoffToken(t.Context(), late, waiting)
+	_, err = h.Sessions.IssueHandoffToken(t.Context(), late, waiting)
 	wantErr(t, "IssueHandoffToken after the lease passed", err, runner.ErrClaimLost)
 
 	_, err = h.Sessions.OpenSession(
@@ -2230,20 +2285,29 @@ func testSessionOfDeletedRunner(t *testing.T, h Harness) {
 
 func testConditionalNonce(t *testing.T, h Harness) {
 	t.Helper()
+
 	s, ok := h.Sessions.(runner.ConditionalNonceStore)
 	if !ok {
 		t.Skip("store has no conditional nonce admission")
 	}
-	proof := runner.Proof{Subject: "rn-1", Nonce: randomHex(t), At: now, Signature: nil}
+
+	at := time.Now()
+	proof := runner.Proof{Subject: "rn-1", Nonce: randomHex(t), At: at, Signature: nil}
+	stale := runner.Proof{Subject: "rn-1", Nonce: randomHex(t), At: at.Add(-10 * time.Minute), Signature: nil}
 	calls := 0
-	use := func(accept bool) error {
-		return s.UseNonceIf(t.Context(), proof, runner.NonceExpiry(proof), now, func() bool { calls++; return accept })
+	use := func(p runner.Proof, accept bool) error {
+		return s.UseNonceIf(t.Context(), p, runner.NonceExpiry(p), func() bool { calls++; return accept })
 	}
-	wantErr(t, "refused poll", use(false), runner.ErrLimit)
-	if err := use(true); err != nil {
+
+	wantErr(t, "refused poll", use(proof, false), runner.ErrLimit)
+
+	if err := use(proof, true); err != nil {
 		t.Fatalf("refusal kept nonce: %v", err)
 	}
-	wantErr(t, "replayed poll", use(false), runner.ErrReplay)
+
+	wantErr(t, "replayed poll", use(proof, false), runner.ErrReplay)
+	wantErr(t, "stale poll", use(stale, true), runner.ErrProofStale)
+
 	if calls != 2 {
 		t.Fatalf("admission ran %d times, want twice", calls)
 	}

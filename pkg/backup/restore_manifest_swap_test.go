@@ -2,6 +2,7 @@ package backup_test
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -113,8 +114,8 @@ func runSwappedManifestRestore(t *testing.T, from int) {
 		t.Fatalf("restore state = %q, want failed", row.State)
 	}
 
-	if row.Error != backup.ErrCorrupt.Error() {
-		t.Fatalf("restore error = %q, want %q", row.Error, backup.ErrCorrupt)
+	if !strings.HasSuffix(row.Error, backup.ErrCorrupt.Error()) {
+		t.Fatalf("restore error = %q, want the end %q", row.Error, backup.ErrCorrupt)
 	}
 
 	if got := setup.live.counts(); got.applied != 0 || got.bumped != 0 {

@@ -260,6 +260,31 @@ func (a albClock) signIn(t *testing.T, kid string) error {
 	return err
 }
 
+// Layer 1: the check of the header refuses a key ID outside the allowlist before
+// it looks at another member. The token has a wrong signer too, so without this
+// check the answer is the refusal of the signer.
+func TestTheALBHeaderCheckRefusesAHostileKeyIDFirst(t *testing.T) {
+	t.Parallel()
+
+	a := newALBClock(t)
+
+	for _, kid := range []string{"", "../key-1", "key-1/x", "key-1?x", "key-1#x", "a b", "a\n"} {
+		shape := jwtShapes(jwtSetup{preset: headerauth.PresetAWSALB, alg: es256, claim: ""})
+		h := shape.header()
+		h["kid"], h["signer"] = kid, "another signer"
+		raw := encodeToken(t, a.keys[keyID], h, shape.claims(alice()), base64.URLEncoding)
+
+		_, err := a.method.FromRequest(t.Context(), facts(map[string][]string{headerauth.AWSALBHeader: {raw}}))
+		if !errors.Is(err, session.ErrMethodInput) {
+			t.Errorf("key ID %q = %v, want %v", kid, err, session.ErrMethodInput)
+		}
+	}
+
+	if got := len(a.ks.requests()); got != 0 {
+		t.Fatalf("the key URL got %d requests, want 0", got)
+	}
+}
+
 // Layer 3: a stream of tokens with random key IDs, one in each
 // KeyRetryAfter less one second, does not stop the sign-in with the key in
 // use, also after KeyMaxAge.

@@ -280,7 +280,11 @@ type Limits struct {
 // is the sum of the timeout (job.DefaultStepTimeout for zero) and the grace
 // period of each step, plus StartAllowance and ReportTime. The grace is the
 // largest grace period of the steps, plus ReportTime.
-func LimitsFor(steps []job.Step) Limits {
+//
+// limit is the time limit of the phase (job.Execution.Timeout), or zero for none. The
+// launcher stops the running step at that limit, so the deadline is at most the limit and
+// the largest grace period, plus StartAllowance and ReportTime.
+func LimitsFor(steps []job.Step, limit time.Duration) Limits {
 	var deadline time.Duration
 
 	maxGrace := GraceOther
@@ -296,6 +300,10 @@ func LimitsFor(steps []job.Step) Limits {
 		g := GraceFor(s)
 		deadline += t + g
 		maxGrace = max(maxGrace, g)
+	}
+
+	if limit > 0 {
+		deadline = min(deadline, limit+maxGrace)
 	}
 
 	return Limits{Deadline: StartAllowance + deadline + ReportTime, Grace: maxGrace + ReportTime}

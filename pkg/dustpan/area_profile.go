@@ -11,15 +11,19 @@ import (
 	profileapi "opendustpan.org/opendustpan/internal/api/profile"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/expr"
+	"opendustpan.org/opendustpan/internal/profileattachsvc"
 	"opendustpan.org/opendustpan/internal/profilediff"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -32,12 +36,15 @@ type profileSettings struct {
 	// sessions keeps the open sessions. It is set with the store: without
 	// it the server serves no profile route.
 	sessions profile.Sessions
+	// attachments keeps the profile attachments. It is set with the store:
+	// without it the server does not start.
+	attachments profile.Attachments
 }
 
 // defaultProfileSettings returns the profile settings before any option
 // runs: no store.
 func defaultProfileSettings() profileSettings {
-	return profileSettings{store: nil, sessions: nil}
+	return profileSettings{store: nil, sessions: nil, attachments: nil}
 }
 
 // WithProfileStore sets the store of profiles. It is optional: without it the
@@ -52,6 +59,12 @@ func WithProfileSessions(st profile.Sessions) Option {
 	return func(o *settings) { o.profiles.sessions = st }
 }
 
+// WithProfileAttachments sets the store of profile attachments. A server with
+// a profile store needs it: without it New returns ErrMissingOption.
+func WithProfileAttachments(st profile.Attachments) Option {
+	return func(o *settings) { o.profiles.attachments = st }
+}
+
 // profileInputs holds the values that newProfileHandler reads. The
 // assembly fills each field; the profile area reads no other value.
 type profileInputs struct {
@@ -61,6 +74,8 @@ type profileInputs struct {
 	// openSessions keeps the open sessions, or is nil: then the server
 	// serves no profile route.
 	openSessions profile.Sessions
+	// attachments keeps the profile attachments.
+	attachments profile.Attachments
 	// entries is the namespace store. It must keep audit entries too.
 	entries    namespace.Store
 	namespaces *namespace.Service
@@ -110,6 +125,10 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 		return nil, fmt.Errorf("%w: profile sessions", ErrMissingOption)
 	}
 
+	if in.attachments == nil {
+		return nil, fmt.Errorf("%w: profile attachments", ErrMissingOption)
+	}
+
 	profiles, err := newProfileService(in)
 	if err != nil {
 		return nil, err
@@ -131,7 +150,13 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 		return nil, fmt.Errorf("profile diff service: %w", err)
 	}
 
+	attachments, err := newProfileAttachments(in, profiles, entries)
+	if err != nil {
+		return nil, err
+	}
+
 	handler, err := profileapi.NewHandler(profileapi.Config{
+		Attachments:   attachments,
 		Diffs:         diffs,
 		AddressGate:   in.addressGate,
 		Idempotency:   in.idempotency,
@@ -158,6 +183,43 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 	return handler, nil
 }
 
+// attachmentStores is what the attachments read from the namespace store: the
+// stable IDs of the units, the collections and the principals.
+type attachmentStores interface {
+	access.Units
+	collection.Store
+	principal.Store
+}
+
+// newProfileAttachments builds the service that attaches profiles to objects.
+func newProfileAttachments(
+	in profileInputs, profiles *profile.Service, entries audit.Store,
+) (*profileattachsvc.Service, error) {
+	stores, ok := in.entries.(attachmentStores)
+	if !ok {
+		return nil, fmt.Errorf(
+			"profile attachments need a namespace store with unit IDs, collections and principals: %w",
+			ErrMissingOption,
+		)
+	}
+
+	objects, err := profileattachsvc.NewStoreObjects(stores, stores)
+	if err != nil {
+		return nil, fmt.Errorf("profile attachment objects: %w", err)
+	}
+
+	svc, err := profileattachsvc.New(profileattachsvc.Config{
+		Attachments: in.attachments, Profiles: in.store, Reads: profiles, Objects: objects,
+		Principals: jobGroups{principals: stores}, Namespaces: in.entries, Audit: entries,
+		Authorizer: in.authorizer, Now: in.now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("profile attachment service: %w", err)
+	}
+
+	return svc, nil
+}
+
 // newProfileService builds the profile service of the inputs in. The store and
 // the sessions are set.
 func newProfileService(in profileInputs) (*profile.Service, error) {
@@ -174,7 +236,7 @@ func newProfileService(in profileInputs) (*profile.Service, error) {
 		return nil, fmt.Errorf("profile expression engine: %w", err)
 	}
 
-	opts := []profile.Option{profile.WithFreshPolicy(in.fresh)}
+	opts := []profile.Option{profile.WithFreshPolicy(in.fresh), profile.WithLostRefusalCount(in.onFailure)}
 	if in.units != nil {
 		opts = append(opts, profile.WithUnits(profileUnits{units: in.units, deleted: in.deletedUnits}))
 	}

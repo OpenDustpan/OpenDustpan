@@ -13,6 +13,8 @@ const (
 	OriginUnit Origin = "unit"
 	// OriginNamespaceDefault is a value of the defaults of the namespace.
 	OriginNamespaceDefault Origin = "namespace-default"
+	// OriginCollectionDefault is a value of the defaults of the collection.
+	OriginCollectionDefault Origin = "collection-default"
 	// OriginBuiltIn is a value that the code of the server gives when no level
 	// above sets the field.
 	OriginBuiltIn Origin = "built-in-default"
@@ -39,6 +41,10 @@ type Effective struct {
 	ReviewRequests Field[bool]
 	ApplyTiming    Field[ApplyTiming]
 	Steps          Field[[]job.Step]
+	// ExecutionSource is job.SourceDefault when the record selects none.
+	ExecutionSource Field[job.ExecutionSource]
+	// ExecutionProfile is the ID of the profile of job.SourceProfile, or empty.
+	ExecutionProfile Field[string]
 }
 
 // Context is what Resolve needs from outside this package. The caller reads it
@@ -59,15 +65,16 @@ type Context struct {
 const RootDirectory = "."
 
 // Resolve returns the effective value of each field of the unit. s is the
-// record of the unit, or nil for a unit with no record. d are the defaults of
-// the namespace. There is no merge by field across levels: the record gives a
+// record of the unit, or nil for a unit with no record. l are the levels above
+// the unit. There is no merge by field across levels: the record gives a
 // field when it sets the field, the defaults give the pool, the connection and the
 // apply timing when the record does not, and the built-in value gives the rest. The
-// apply timing of a namespace that forbids overrides wins over the record.
+// apply timing of a namespace or a collection that forbids overrides wins over the
+// record.
 //
 // The built-in executor is runner when the namespace has a runner pool for
 // jobs, and write-back when it has none.
-func Resolve(s *Settings, d NamespaceDefaults, c Context) Effective {
+func Resolve(s *Settings, l *Levels, c Context) Effective {
 	if s == nil {
 		var none Settings
 
@@ -76,7 +83,7 @@ func Resolve(s *Settings, d NamespaceDefaults, c Context) Effective {
 
 	e := Effective{
 		Executor:   Field[job.ExecutorKind]{Value: job.ExecutorWriteBack, Origin: OriginBuiltIn},
-		Pool:       pickDefault(s.Pool, d.Pool, ""),
+		Pool:       pickDefault(s.Pool, l.Namespace.Pool, ""),
 		Connection: pickDefault(s.CodeLocation.Connection, c.DefaultConnection, ""),
 		Repository: pick(s.CodeLocation.Repository, ""),
 		Ref:        pick(s.CodeLocation.Ref, ""),
@@ -87,8 +94,11 @@ func Resolve(s *Settings, d NamespaceDefaults, c Context) Effective {
 		Delivery:       Field[job.Delivery]{Value: job.DeliveryReviewRequest, Origin: OriginBuiltIn},
 		Files:          Field[[]string]{Value: c.DefaultFiles, Origin: OriginBuiltIn},
 		ReviewRequests: Field[bool]{Value: false, Origin: OriginBuiltIn},
-		ApplyTiming:    resolveTiming(s.ApplyTiming, d),
+		ApplyTiming:    resolveTiming(s.ApplyTiming, l),
 		Steps:          Field[[]job.Step]{Value: nil, Origin: OriginBuiltIn},
+
+		ExecutionSource:  Field[job.ExecutionSource]{Value: job.SourceDefault, Origin: OriginBuiltIn},
+		ExecutionProfile: pick(s.Execution.Profile, ""),
 	}
 
 	if c.HasJobPool {
@@ -113,6 +123,10 @@ func Resolve(s *Settings, d NamespaceDefaults, c Context) Effective {
 
 	if len(s.Steps) > 0 {
 		e.Steps = Field[[]job.Step]{Value: s.Steps, Origin: OriginUnit}
+	}
+
+	if s.Execution.Source != "" {
+		e.ExecutionSource = Field[job.ExecutionSource]{Value: s.Execution.Source, Origin: OriginUnit}
 	}
 
 	return e

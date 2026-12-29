@@ -14,15 +14,18 @@ import (
 // Writer saves triggers. A store must enforce all write paths so that a
 // caller cannot save a service binding through an unchecked write.
 type Writer interface {
-	// PutSchedule is the manager's unbound schedule write. Like PutBound
-	// for schedules, it requires a jobs pool in the same namespace in the
-	// fenced transaction. Without one it returns runner.ErrPoolRequired
-	// and writes nothing. Put remains available for storage-only writes.
-	PutSchedule(ctx context.Context, row Trigger, fence namespace.Fence, entry audit.Entry) error
+	// PutWithPool is the manager's unbound write of each kind. Like PutBound,
+	// it requires a jobs pool in the same namespace in the fenced transaction
+	// when row is on. Without one it returns runner.ErrPoolRequired and writes
+	// nothing. A row that is off starts no job, so it needs no pool. PutWithPool
+	// refuses a nonempty RunAsID with ErrRunAs. Put remains available for
+	// storage-only writes.
+	PutWithPool(ctx context.Context, row Trigger, fence namespace.Fence, entry audit.Entry) error
 
 	// PutBound calls binding.Check with the reads of the write transaction
 	// under the grant lock. A missing or stale binding returns ErrRunAs and
-	// writes nothing. All other checks and errors are the same as for Put.
+	// writes nothing. It checks the jobs pool as PutWithPool does. All other
+	// checks and errors are the same as for Put.
 	PutBound(ctx context.Context, row Trigger, fence namespace.Fence, entry audit.Entry, binding Binding) error
 
 	// Put refuses a nonempty RunAsID with ErrRunAs.

@@ -1,6 +1,7 @@
 package profile_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,7 +46,12 @@ func TestSourceRefusalKeepsItsCause(t *testing.T) {
 				`"errorCode":"access.denied","errorArgs":{"action":"unit:read-outputs","objectKind":"unit"}}`,
 		},
 		"a refused flag too": {
-			[]error{profile.ErrFlagChange, missing},
+			[]error{&profile.FlagError{Changes: []string{"values.a"}}, missing},
+			`{"message":"p: you need the action unit:read-outputs on this stack or workspace","code":403,` +
+				`"errorCode":"access.denied","errorArgs":{"action":"unit:read-outputs","objectKind":"unit"}}`,
+		},
+		"a refused routing too": {
+			[]error{&profile.RoutingError{Changes: []string{"backend"}, MissingIDs: nil}, missing},
 			`{"message":"p: you need the action unit:read-outputs on this stack or workspace","code":403,` +
 				`"errorCode":"access.denied","errorArgs":{"action":"unit:read-outputs","objectKind":"unit"}}`,
 		},
@@ -67,6 +73,43 @@ func TestSourceRefusalKeepsItsCause(t *testing.T) {
 
 			rec := httptest.NewRecorder()
 			profileapi.WriteError(t.Context(), rec, sourceRefusalError{causes: tc.causes})
+
+			if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusForbidden || got != tc.want {
+				t.Errorf("answer = %d %s, want 403 %s", rec.Code, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestHiddenReadsKeepTheirCause gives each cause of a 403 to the refused reads of a
+// rollback. A denial with a code of its own keeps its answer.
+func TestHiddenReadsKeepTheirCause(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		cause error
+		want  string
+	}{
+		"a missing action": {
+			identity.ErrDenied,
+			`{"message":"the reads of revision 2 do not pass the checks of a save: this message leaves out names, ` +
+				`because they need the action profile:read","code":403,"errorCode":"access.denied"}`,
+		},
+		"a job token": {
+			errors.Join(identity.ErrDenied, identity.ErrJobTokenPhase),
+			`{"message":"forbidden: ` + identity.JobTokenRefusalText(identity.ErrJobTokenPhase) +
+				`","code":403,"errorCode":"access.denied"}`,
+		},
+		"an address": {
+			errors.Join(identity.ErrDenied, ipallow.ErrAddressNotAllowed),
+			`{"message":"forbidden","code":403,"errorCode":"access.ip-not-allowed"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			rec := httptest.NewRecorder()
+			profileapi.WriteError(t.Context(), rec, errors.Join(&profile.HiddenReadsError{Revision: 2}, tc.cause))
 
 			if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusForbidden || got != tc.want {
 				t.Errorf("answer = %d %s, want 403 %s", rec.Code, got, tc.want)

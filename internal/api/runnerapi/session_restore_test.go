@@ -103,12 +103,12 @@ func newLateMarks() *lateMarks {
 	return &lateMarks{SessionStore: nil, kept: atomic.Int64{}, stopped: atomic.Pointer[time.Time]{}}
 }
 
-func (m *lateMarks) UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error {
+func (m *lateMarks) UseNonce(ctx context.Context, subject, nonce string, expires time.Time) error {
 	if strings.HasPrefix(nonce, "late:") {
 		m.kept.Add(1)
 	}
 
-	return m.SessionStore.UseNonce(ctx, subject, nonce, expires, now)
+	return m.SessionStore.UseNonce(ctx, subject, nonce, expires)
 }
 
 // CheckHandoffToken passes the check to the wrapped store.
@@ -230,12 +230,20 @@ func sendLateReportsOverTheRate(t *testing.T, b backend, tc lateCase) {
 	at := s.clock.now()
 	marks.stopped.Store(&at)
 
-	status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}))
+	status, body := l.do(
+		l.post(
+			protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
+		),
+	)
 	checkLateAnswer(t, s, tc, status, body)
 
 	for range tries {
 		status, body = l.do(
-			l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}),
+			l.post(
+				protocol.PathSessionFinish,
+				protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
+			),
 		)
 	}
 
@@ -253,7 +261,7 @@ func lateStepEnd() protocol.StepEnd {
 	return protocol.StepEnd{
 		ExitCode: 7, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 }
 
@@ -286,7 +294,7 @@ func TestLateReportAfterARestore(t *testing.T) {
 				s, l, log := restoredSession(t, b, tc)
 
 				status, body := l.do(l.post(protocol.PathSessionFinish,
-					protocol.Finish{Succeeded: true, Message: secretMessage}))
+					protocol.Finish{Succeeded: true, Message: secretMessage, ResourcesLeft: nil, LeaseLost: false}))
 				checkLateAnswer(t, s, tc, status, body)
 
 				entries := log.entriesOf("runner.finish.refused")
@@ -333,7 +341,12 @@ func sendLateReportsTwice(t *testing.T, b backend, tc lateCase) {
 	}
 
 	for range 2 {
-		status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}))
+		status, body := l.do(
+			l.post(
+				protocol.PathSessionFinish,
+				protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
+			),
+		)
 		checkLateAnswer(t, s, tc, status, body)
 	}
 
@@ -422,7 +435,10 @@ func TestForgedLateReportKeepsNoResult(t *testing.T) {
 			_, l, log := restoredSession(t, b, lateCases()[1])
 			_, other := newKeyPair(t)
 
-			c := l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+			c := l.post(
+				protocol.PathSessionFinish,
+				protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+			)
 			c.key = other
 
 			if status, body := l.do(c); status < http.StatusBadRequest {

@@ -44,13 +44,13 @@ type pairedWrites struct {
 	ready chan struct{}
 }
 
-func (p *pairedWrites) Put(ctx context.Context, tr trigger.Trigger, f namespace.Fence, e audit.Entry) error {
+func (p *pairedWrites) PutWithPool(ctx context.Context, tr trigger.Trigger, f namespace.Fence, e audit.Entry) error {
 	if p.calls.Add(1) == 2 {
 		close(p.ready)
 	}
 	select {
 	case <-p.ready:
-		return p.Store.Put(ctx, tr, f, e)
+		return p.Store.PutWithPool(ctx, tr, f, e)
 	case <-ctx.Done():
 		return fmt.Errorf("wait for both saves: %w", ctx.Err())
 	}

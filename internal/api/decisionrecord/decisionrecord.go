@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
@@ -23,8 +24,10 @@ import (
 
 // Config holds the dependencies of a Handler.
 type Config struct {
-	Namespaces    *namespace.Service
-	Records       Records
+	Namespaces *namespace.Service
+	Records    Records
+	// Passes issues the break-glass passes. Required.
+	Passes        Passes
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
 	// AddressGate checks the client address against the IP allowlist of
@@ -44,23 +47,28 @@ type Config struct {
 	// Sessions checks the console session cookie of a request with no
 	// Authorization header. Nil accepts access tokens only.
 	Sessions *sessionauth.Checker
-	Logger   *slog.Logger
+	// Idempotency serves the Idempotency-Key header of the issue of a pass. Nil
+	// makes a request with the header answer 400.
+	Idempotency *idempotent.Middleware
+	Logger      *slog.Logger
 }
 
-// Handler serves the decision record read API under /api/dustpan/v1/.
+// Handler serves the decision record API under /api/dustpan/v1/.
 type Handler struct {
 	addresses  route.AddressChecker
 	namespaces *namespace.Service
 	svc        *Service
+	passes     Passes
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
 	guard      *refusal.Recorder
+	idem       *idempotent.Middleware
 	logger     *slog.Logger
 	mux        *route.Mux
 	routes     []Route
 }
 
-// NewHandler returns a Handler. Every Config field except Sessions,
+// NewHandler returns a Handler. Every Config field except Sessions, Idempotency,
 // OnAuditFailure and DenialLimiter is required.
 func NewHandler(cfg Config) (*Handler, error) {
 	switch {
@@ -70,6 +78,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: namespace service", ErrMissingDependency)
 	case cfg.Records == nil:
 		return nil, fmt.Errorf("%w: records", ErrMissingDependency)
+	case cfg.Passes == nil:
+		return nil, fmt.Errorf("%w: break-glass passes", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -91,9 +101,11 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h := &Handler{
 		namespaces: cfg.Namespaces,
 		svc:        svc,
+		passes:     cfg.Passes,
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("decision-records"),
+		idem:       cfg.Idempotency,
 		addresses:  cfg.AddressGate,
 		logger:     cfg.Logger,
 		mux:        route.NewMux(),

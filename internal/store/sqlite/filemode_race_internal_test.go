@@ -432,7 +432,7 @@ func TestStagedOpenRefusesAWideStagedFile(t *testing.T) {
 }
 
 // Without the option of the operator, each of the two steps that write the
-// staged file refuses a live database that became wide after the start. Each
+// staged file or its work copy refuses a live database that became wide after the start. Each
 // step runs alone here, as if the other one did not check.
 func TestRestoreStepsRefuseAWideLiveDatabase(t *testing.T) {
 	t.Parallel()
@@ -444,7 +444,12 @@ func TestRestoreStepsRefuseAWideLiveDatabase(t *testing.T) {
 		{name: "first pass", step: func(
 			ctx context.Context, st *Store, staged storetest.StagedArea, path string,
 		) error {
-			return st.copyDurableFirstPass(ctx, staged.Swap, staged.Area, path)
+			work, err := st.workCopy(ctx, path)
+			if err != nil {
+				return err
+			}
+
+			return st.copyDurableFirstPass(ctx, staged.Swap, staged.Area, path, work)
 		}},
 		{name: "fence", step: func(
 			ctx context.Context, st *Store, _ storetest.StagedArea, path string,

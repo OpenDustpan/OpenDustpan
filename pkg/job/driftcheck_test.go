@@ -378,6 +378,7 @@ func TestScheduledDriftCheckNeverWaitsForApproval(t *testing.T) {
 					AllowSelf:  false,
 					Timeout:    0,
 					BindPlan:   true,
+					FreshAuth:  gate.NoFreshAuth(),
 					Users:      nil,
 					UserIDs:    nil,
 					UnitOwners: false,

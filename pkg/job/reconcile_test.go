@@ -41,6 +41,7 @@ func (stubNamespaces) GetNamespace(context.Context, namespace.Name) (namespace.N
 // reconcilerConfig returns a valid config that change then edits.
 func reconcilerConfig(change func(*job.ReconcilerConfig)) job.ReconcilerConfig {
 	cfg := job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: nil,
 		Store:   stubStore{Store: nil}, Principal: principal.Housekeeping(reconcilePurpose()), Authorizer: allowAll{},
 		Namespaces: stubNamespaces{}, QueueTimeout: 0, DispatchTimeout: 0,

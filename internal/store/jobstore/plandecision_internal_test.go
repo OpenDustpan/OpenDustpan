@@ -1,12 +1,15 @@
 package jobstore
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/manuallock"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // TestClaimRefusesAnUndecidedApply sends a dispatched apply job, as a restore
@@ -51,7 +54,13 @@ func TestClaimRefusesAnUndecidedApply(t *testing.T) {
 			j.Phases[1].Kind, j.Phases[1].Decision = job.PhaseApply, tc.decision
 			c.Executor = "runner-1"
 
-			err := claim(t.Context(), nil, &j, &c, at)
+			// Only an allowed plan may reach the lock and freeze reads.
+			var tx Tx
+			if tc.want == nil {
+				tx = unlockedClaimTx{Tx: nil}
+			}
+
+			err := claim(t.Context(), tx, &j, &c, at)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("claim = %v, want %v", err, tc.want)
 			}
@@ -61,4 +70,15 @@ func TestClaimRefusesAnUndecidedApply(t *testing.T) {
 			}
 		})
 	}
+}
+
+// unlockedClaimTx lets an allowed claim see no lock or freeze.
+type unlockedClaimTx struct{ Tx }
+
+func (unlockedClaimTx) CoveringLocks(context.Context, namespace.Name, string) ([]manuallock.Lock, error) {
+	return nil, nil
+}
+
+func (unlockedClaimTx) ActiveFreeze(context.Context, namespace.Name, time.Time) (string, bool, error) {
+	return "", false, nil
 }
