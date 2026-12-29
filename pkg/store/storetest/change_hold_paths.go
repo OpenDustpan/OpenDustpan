@@ -191,8 +191,15 @@ func workspaceHoldPaths() []holdPath {
 
 				ns, ws := holdWorkspace(t, w)
 
+				checked, err := workspace.NewCheckedState(ws.ID, "", workspace.ResourcesNone)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				guard := workspace.DeleteGuard{State: checked, Mode: workspace.DeleteSafe}
+
 				return ws.ID.String(), func() error {
-					return w.Workspaces.DeleteWorkspace(t.Context(), ws.Ref, ns.Fence(), inventory.Deletion{
+					return w.Workspaces.DeleteWorkspace(t.Context(), ws.Ref, guard, ns.Fence(), inventory.Deletion{
 						Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt(),
 					})
 				}
@@ -336,6 +343,7 @@ func prepareHoldClaim(t *testing.T, w ChangeHoldWorld) (string, func() error) {
 
 	ns, ws := holdWorkspace(t, w)
 	claim := workspace.Claim{
+		NoState: false, StrictCase: "", RefusalCase: "", PlanID: "", LastClientSerial: nil,
 		ID: "clm-new", WorkspaceID: ws.ID, Base: "sv-base", Addresses: []string{"null_resource.a"}, Principal: "al",
 		JobID: "", Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
 		StartedAt: now(), EndedAt: time.Time{}, LeaseEndsAt: now().Add(time.Hour), RenewedAt: time.Time{},

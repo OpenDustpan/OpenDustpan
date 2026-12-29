@@ -47,6 +47,11 @@ type abandonWorld struct {
 	fence namespace.Fence
 	unit  identity.Object
 	conn  string
+	// committed, when it is set, runs in deliver after the commit and before the
+	// server records it.
+	committed func()
+	// beforeRecord runs between the open of the review request and its record.
+	beforeRecord func()
 }
 
 // abandonEntry returns an audit entry of the test for object.
@@ -230,7 +235,7 @@ func (w *abandonWorld) connect(t *testing.T) {
 
 	_, err = forges.PutRegistration(ctx, e, forge.KindGitHub, forge.RegistrationInput{
 		AppID: w.fake.AppID(), BaseURL: w.fake.URL(), PrivateKey: []byte(w.fake.PrivateKeyPEM()),
-		EventSecret: []byte(strings.Repeat("0123456789abcdef", 2)),
+		EventSecret: []byte(eventSecret()),
 	}, 0)
 	if err != nil {
 		t.Fatalf("register the app: %v", err)
@@ -307,11 +312,19 @@ func (w *abandonWorld) deliver(t *testing.T) (job.ID, string) {
 		t.Fatalf("commit: %v", err)
 	}
 
+	if w.committed != nil {
+		w.committed()
+	}
+
 	review, err := host.OpenReview(ctx, abandonRepo, forge.ReviewRequest{
 		Branch: branch, Target: "main", Title: "Set size", Body: "A test.",
 	})
 	if err != nil {
 		t.Fatalf("open the review request: %v", err)
+	}
+
+	if w.beforeRecord != nil {
+		w.beforeRecord()
 	}
 
 	err = records.Delivered(ctx, claim, job.DeliveryResult{
@@ -322,7 +335,8 @@ func (w *abandonWorld) deliver(t *testing.T) (job.ID, string) {
 		t.Fatalf("record the delivery: %v", err)
 	}
 
-	if err = w.cfg.jobClaimer(noGates{}).Finish(ctx, claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	success := job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil}
+	if err = w.cfg.jobClaimer(noGates{}).Finish(ctx, claim, success); err != nil {
 		t.Fatalf("finish the phase: %v", err)
 	}
 
@@ -372,6 +386,8 @@ type noGates struct{}
 func (noGates) Enforced(context.Context, identity.Object) ([]job.EnforcedGate, error) {
 	return nil, nil
 }
+
+func (noGates) MissingParts() error { return nil }
 
 // abandonAnswer is the part of a job answer that the test reads.
 type abandonAnswer struct {
@@ -535,6 +551,22 @@ func TestAbandonNeedsItsGrant(t *testing.T) {
 	w := newAbandonWorld(t)
 	id, branch := w.deliver(t)
 
+	w.revokeCleanup(t)
+	w.request(t, http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+string(id)+"/cancel", "{}", http.StatusOK)
+
+	if got := w.cleaned(t, id, job.CleanupKept); !strings.Contains(got.Cleanup.Reason, "may not job:clean-up") {
+		t.Fatalf("reason = %q", got.Cleanup.Reason)
+	}
+
+	if _, err := w.fake.Head(abandonRepo, branch); err != nil {
+		t.Fatalf("the branch is gone: %v", err)
+	}
+}
+
+// revokeCleanup revokes the grant of the cleanup in the namespace.
+func (w *abandonWorld) revokeCleanup(t *testing.T) {
+	t.Helper()
+
 	var grants struct {
 		Grants []abandonGrant `json:"grants"`
 	}
@@ -557,14 +589,7 @@ func TestAbandonNeedsItsGrant(t *testing.T) {
 	if revoked != 1 {
 		t.Fatalf("the namespace has %d grants of the cleanup, want 1: %s", revoked, body)
 	}
-
-	w.request(t, http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+string(id)+"/cancel", "{}", http.StatusOK)
-
-	if got := w.cleaned(t, id, job.CleanupKept); !strings.Contains(got.Cleanup.Reason, "may not job:clean-up") {
-		t.Fatalf("reason = %q", got.Cleanup.Reason)
-	}
-
-	if _, err := w.fake.Head(abandonRepo, branch); err != nil {
-		t.Fatalf("the branch is gone: %v", err)
-	}
 }
+
+// eventSecret returns the event secret of the app.
+func eventSecret() string { return strings.Repeat("0123456789abcdef", 2) }

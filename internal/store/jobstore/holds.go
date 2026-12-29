@@ -44,7 +44,7 @@ func beginHold(ctx context.Context, tx Tx, b begunStep) error {
 // settleHold ends or opens the hold of the phase that the change a ends, in the
 // transaction tx. A phase that began no change has no hold.
 func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
-	cur, next, end := a.cur, a.next, a.change.End
+	cur, next, end := a.cur, a.next, a.req.change.End
 
 	leaves := end != nil || next.Current != cur.Current || next.State.Terminal()
 	if !leaves || cur.Current >= len(cur.Phases) {
@@ -58,7 +58,7 @@ func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 
 	key := holdKey(cur, cur.Current)
 
-	if end != nil && end.Reported && changes.ended {
+	if end != nil && end.Reported && !end.LeaseLost && changes.ended {
 		// A hold that already opened stays open: ConfirmHold does not match it.
 		_, err := tx.ConfirmHold(ctx, key, end.Claim.Token, now)
 
@@ -78,6 +78,8 @@ func openCode(cur *job.Job, end *job.OperationEnd) changehold.OpenCode {
 		return changehold.OpenCanceled
 	case end == nil:
 		return changehold.OpenReconciled
+	case end.LeaseLost:
+		return changehold.OpenLeaseLost
 	case end.Reported:
 		return changehold.OpenStepNotEnded
 	case beganUnder(cur, end.Claim.Token):

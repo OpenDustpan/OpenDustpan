@@ -64,7 +64,7 @@ func runAgentConnectionDocs(ctx context.Context, t *testing.T, env *e2e.Env) {
 		{"read the formats", "/api/agent/formats", "200"},
 		{"read the allowlist", "\"$SERVER/api/server/egress-allowlist\"", "200"},
 		{"replace the allowlist", "models.example.com", "200"},
-		{"disconnect", "-X DELETE -H \"Authorization: Bearer $TOKEN\" \"$SERVER/api/agent/connection\"", "404"},
+		{"disconnect", "-X DELETE -H @- \"$SERVER/api/agent/connection\"", "404"},
 		{"delete the item", "\"$SERVER/api/agent/secrets/itm-abc1\"", "204"},
 	}
 
@@ -102,8 +102,8 @@ func runAgentConnectionDocs(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}
 }
 
-// agentDocsCommands returns each fenced block of the page that starts with
-// curl, in the order of the page.
+// agentDocsCommands returns each fenced block of the page that gives a token
+// to curl, in the order of the page.
 func agentDocsCommands(t *testing.T) []string {
 	t.Helper()
 
@@ -122,7 +122,7 @@ func agentDocsCommands(t *testing.T) []string {
 	parts := strings.Split(string(data), "```")
 	for i := 1; i < len(parts); i += 2 {
 		block := strings.TrimSpace(parts[i])
-		if strings.HasPrefix(block, "curl ") {
+		if strings.HasPrefix(block, "printf 'Authorization: ") {
 			out = append(out, block)
 		}
 	}

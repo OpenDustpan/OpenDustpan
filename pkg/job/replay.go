@@ -19,11 +19,24 @@ func SameEditStart(first, next *Job) bool {
 		first.RequestHash == next.RequestHash && first.Spec.Unit.UnitID() == next.Spec.Unit.UnitID()
 }
 
-// replay returns the job that the idempotency key of a start with edits already
-// names, and false when it names none. It runs after the authorization and
-// before the planner, which reads the settings and the Git host: a retry gives
-// the same job also while the Git host is down. It returns ErrKeyConflict when
-// the key names the job of another request.
+// sameStart reports whether next is a retry of the start of first. The hash of the
+// request and the stable ID of the unit decide. The settings of the unit and of
+// its namespace can change between a start and its retry, so the spec does not.
+func sameStart(first, next *Job) bool {
+	if len(first.Spec.Edits) > 0 || len(next.Spec.Edits) > 0 {
+		return SameEditStart(first, next)
+	}
+
+	return next.RequestHash != "" && first.RequestHash == next.RequestHash &&
+		first.Spec.Unit.UnitID() == next.Spec.Unit.UnitID()
+}
+
+// replay returns the job that the idempotency key of a start already names, and
+// false when it names none. It runs after the authorization and before the
+// planner, which reads the settings and the Git host, and before the read of the
+// execution settings: a retry gives the same job also while the Git host is down,
+// or after the profile of the unit changed or went away. It returns
+// ErrKeyConflict when the key names the job of another request.
 //
 // Defense in depth: the store compares the key again in the transaction of the
 // create. This lookup does not rely on it, and two requests at the same time
@@ -33,13 +46,14 @@ func (s *service) replay(
 ) (Job, bool, error) {
 	var none, next Job
 
-	if len(req.Edits) == 0 || req.IdempotencyKey == "" {
+	if req.IdempotencyKey == "" {
 		return none, false, nil
 	}
 
 	first, found, err := s.store.JobOfKey(ctx, unit.Namespace(), scopedKey(a.Principal.Subject, req.IdempotencyKey))
 	if err != nil {
-		return none, false, fmt.Errorf("find the job of the idempotency key: %w", err)
+		return none, false, s.checkRefusal(ctx, origin.follows,
+			fmt.Errorf("find the job of the idempotency key: %w", err))
 	}
 
 	if !found {
@@ -48,14 +62,34 @@ func (s *service) replay(
 
 	next.Spec.Unit, next.Spec.Edits = unit, req.Edits
 	next.RequestHash = requestHash(origin.source, req, origin.starterID)
-	if !SameEditStart(&first, &next) {
+	if !sameStart(&first, &next) {
+		return none, false, ErrKeyConflict
+	}
+
+	// A restored row can keep the hash of the request after its owner or its
+	// target changed. Defense in depth: startRequest compares the job again, and
+	// this check does not rely on it. It comes first, so the actions below are
+	// those of a job of this trigger.
+	if f := origin.follows; f != nil && !f.matches(&first) {
+		return none, false, ErrKeyConflict
+	}
+
+	// The key and the hash hold the subject of the caller. A new principal with that
+	// subject must not get the job of the old one.
+	starterID, err := s.creationID(ctx, a, origin)
+	if err != nil {
+		return none, false, err
+	}
+
+	if first.StartedByID != starterID {
 		return none, false, ErrKeyConflict
 	}
 
 	// Defense in depth: preAuthorize ran, and it accepts the start action of
 	// any executor. This check asks for the actions of the job itself, so a
-	// caller who lost them gets no answer with the job.
-	if err := s.authorize(ctx, a, &first.Spec, req); err != nil {
+	// caller who lost them gets no answer with the job. The fresh access makes
+	// it read the roles and the groups again, also when the request keeps old ones.
+	if err := s.checkStartWrite(ctx, a, req, &first, origin); err != nil {
 		return none, false, err
 	}
 

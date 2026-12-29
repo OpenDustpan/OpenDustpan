@@ -9,8 +9,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// ReservationID identifies a reservation. Self-service uses the revision
-// that the reservation holds a unit for: <request ID>/<revision>.
+// ReservationID identifies a reservation. Self-service makes a random one, and
+// the revision that the reservation holds a unit for keeps it.
 type ReservationID string
 
 // ReservationState is where a reservation is in its life.

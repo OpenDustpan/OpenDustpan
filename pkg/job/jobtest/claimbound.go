@@ -22,9 +22,16 @@ func claimBoundCases() []suiteCase {
 			"claim: a claim that expires during a cancel ends the job, and frees the unit when no change began",
 			testExpiryDuringCancel,
 		},
+		{"claim: a late result does not decide the end of a canceled job", testLateResultOfCancel},
 		{"claim: the audit entry of a claim has the time of the injected clock", testClaimClock},
 	}
 }
+
+// noChangeBegan and changeBegan are the names of the two cases of a canceled job.
+const (
+	noChangeBegan = "no change began"
+	changeBegan   = "a change began"
+)
 
 // runnerThree is the owner of the third claim of a phase.
 const runnerThree = "runner-3"
@@ -186,8 +193,8 @@ func testExpiryDuringCancel(t *testing.T, h Harness) {
 		changed bool
 		state   job.State
 	}{
-		{"no change began", false, job.StateCanceled},
-		{"a change began", true, job.StateFailed},
+		{noChangeBegan, false, job.StateCanceled},
+		{changeBegan, true, job.StateFailed},
 	}
 
 	for i, tc := range tests {

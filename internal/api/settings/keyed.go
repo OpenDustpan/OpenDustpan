@@ -43,6 +43,11 @@ func defaultsAnswer(d *unitsettings.NamespaceDefaults) (idempotency.Answer, erro
 	return jsonAnswer(defaultsOf(d), d.Version)
 }
 
+// collectionAnswer makes the answer of a write of the unit defaults of a collection.
+func collectionAnswer(l *unitsettings.Levels) (idempotency.Answer, error) {
+	return jsonAnswer(collectionOf(l), l.Collection.Version)
+}
+
 // deletedAnswer is the answer of a reset: 204 with no body.
 func deletedAnswer() idempotency.Answer {
 	return idempotency.Answer{Status: http.StatusNoContent, Headers: nil, Body: nil}
@@ -223,7 +228,7 @@ func (h *Handler) beginBulk(r *http.Request, p identity.Principal, raw []byte) (
 		return nil, err
 	}
 
-	ref := idempotency.Ref{Principal: p.Subject, Method: r.Method, Path: r.URL.EscapedPath(), Key: callKey}
+	ref := idempotent.RefOf(r, p.Subject, callKey)
 
 	res, err := h.records.Begin(r.Context(), ref, raw, time.Time{})
 	if err != nil {
@@ -323,7 +328,7 @@ func (h *Handler) bulkItemKeyed(r *http.Request, p identity.Principal, ns *targe
 		return h.bulkFailure(r, item.ID, fmt.Errorf("fingerprint item: %w", err))
 	}
 
-	ref := idempotency.Ref{Principal: p.Subject, Method: r.Method, Path: r.URL.EscapedPath(), Key: itemKey}
+	ref := idempotent.RefOf(r, p.Subject, itemKey)
 
 	res, err := h.records.Begin(ctx, ref, material, time.Time{})
 	if err != nil {

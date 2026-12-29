@@ -20,7 +20,7 @@ const MinMaskLen = 4
 // its size computable without overflow.
 const (
 	// MaxMaskValues is the most secret values that one masker holds.
-	MaxMaskValues = 256
+	MaxMaskValues = 4096
 	// MaxMaskLen is the longest secret value that a masker holds.
 	MaxMaskLen = 64 << 10
 	// pieceSize is the most bytes of a call of Mask that the masker
@@ -54,8 +54,11 @@ type Emit func(masked []byte) error
 type StreamMasker struct {
 	mu  sync.Mutex
 	out Emit
-	// hidden are the values to replace with MaskText, longest first.
-	hidden  [][]byte
+	// hidden are the values to replace with MaskText, by their first byte, longest
+	// first. The index keeps the work for each byte small with many values.
+	hidden [math.MaxUint8 + 1][][]byte
+	// count is the number of the values in hidden.
+	count   int
 	pending []byte
 	// covered is the number of bytes at the start of pending that a value before
 	// them hides. MaskText for them is already in the stream.
@@ -67,7 +70,15 @@ var _ Masker = (*StreamMasker)(nil)
 
 // NewMasker returns a masker that sends the masked stream to out.
 func NewMasker(out Emit) *StreamMasker {
-	return &StreamMasker{mu: sync.Mutex{}, out: out, hidden: nil, pending: nil, covered: 0, closed: false}
+	return &StreamMasker{
+		mu:      sync.Mutex{},
+		out:     out,
+		hidden:  [math.MaxUint8 + 1][][]byte{},
+		count:   0,
+		pending: nil,
+		covered: 0,
+		closed:  false,
+	}
 }
 
 // Add adds a secret value. A value shorter than MinMaskLen is not masked.
@@ -85,18 +96,21 @@ func (m *StreamMasker) Add(value []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if slices.ContainsFunc(m.hidden, func(h []byte) bool { return bytes.Equal(h, value) }) {
+	same := m.hidden[value[0]]
+	if slices.ContainsFunc(same, func(h []byte) bool { return bytes.Equal(h, value) }) {
 		return nil
 	}
 
-	if len(m.hidden) >= MaxMaskValues {
+	if m.count >= MaxMaskValues {
 		return fmt.Errorf("%w: more than %d values", ErrMaskerFull, MaxMaskValues)
 	}
 
-	m.hidden = append(m.hidden, bytes.Clone(value))
+	same = append(same, bytes.Clone(value))
 	// The longest value is tried first, so matchAt returns the length of the
 	// longest match.
-	slices.SortFunc(m.hidden, func(a, b []byte) int { return len(b) - len(a) })
+	slices.SortFunc(same, func(a, b []byte) int { return len(b) - len(a) })
+	m.hidden[value[0]] = same
+	m.count++
 
 	return nil
 }
@@ -215,9 +229,10 @@ func (m *StreamMasker) maskBuffer(buf []byte, hold func(rest []byte) bool) ([]by
 	return out, len(buf)
 }
 
-// matchAt returns the length of the longest secret value at the start of b, or 0.
+// matchAt returns the length of the longest secret value at the start of b, or 0. b
+// is not empty.
 func (m *StreamMasker) matchAt(b []byte) int {
-	for _, h := range m.hidden {
+	for _, h := range m.hidden[b[0]] {
 		if bytes.HasPrefix(b, h) {
 			return len(h)
 		}
@@ -227,9 +242,9 @@ func (m *StreamMasker) matchAt(b []byte) int {
 }
 
 // couldStart reports whether b, all of the rest of a write, is the start of
-// a secret value that a later write could complete.
+// a secret value that a later write could complete. b is not empty.
 func (m *StreamMasker) couldStart(b []byte) bool {
-	for _, h := range m.hidden {
+	for _, h := range m.hidden[b[0]] {
 		if len(b) < len(h) && bytes.HasPrefix(h, b) {
 			return true
 		}

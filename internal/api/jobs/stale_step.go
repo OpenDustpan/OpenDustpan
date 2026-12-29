@@ -15,7 +15,11 @@ const (
 	destroyFreshMessage    = "Destroy approval needs a fresh step. Sign in again with a passkey. " + enrollFactorText
 	confirmFreshMessage    = "This confirmation needs a fresh step. Sign in again with a passkey. " + enrollFactorText
 	confirmProviderMessage = "This confirmation needs a fresh step. Sign in again at the identity provider."
-	enrollFactorText       = "With no factor, open the factor enrollment page. Use an email code, a Git host key, or an " +
+	windowFreshMessage     = "The approval needs a newer fresh step. Sign in again with a passkey, then approve again. " +
+		"Read freshAuthSeconds of each gate in the job document. " + enrollFactorText
+	windowProviderMessage = "The approval needs a newer fresh step. Sign in again at the identity provider, then approve " +
+		"again. Read freshAuthSeconds of each gate in the job document."
+	enrollFactorText = "With no factor, open the factor enrollment page. Use an email code, a Git host key, or an " +
 		"administrator code."
 )
 
@@ -42,11 +46,12 @@ func staleStepOf(err error) staleStepError {
 	return staleStepError{message: destroyFreshMessage, path: ""}
 }
 
-// approvalStepError adds the path of the step to the refusal of the approval
-// of a destroy. The path is the passkey sign-in for every session: only a
-// factor counts here, so a new sign-in at an identity provider or with a
-// password alone gets the same refusal again.
-func approvalStepError(err error, t *target) error {
+// approvalStepError adds the path of the step to the refusal of an approval. The
+// approval of a destroy counts only a factor, so its path is the passkey sign-in
+// for every session: a new sign-in at an identity provider or with a password
+// alone gets the same refusal again. The window of a requirement accepts the step
+// of an identity provider too.
+func approvalStepError(ctx context.Context, err error, t *target) error {
 	if !errors.Is(err, job.ErrAuthStale) {
 		return err
 	}
@@ -54,6 +59,20 @@ func approvalStepError(err error, t *target) error {
 	stale := staleStepError{message: destroyFreshMessage, path: ""}
 	if t.signIn != nil {
 		stale.path = sessionauth.FactorSignInPath
+	}
+
+	if !errors.Is(err, job.ErrStepWindow) {
+		return stale
+	}
+
+	stale.message = windowFreshMessage
+
+	if t.signIn != nil && t.job.Spec.Operation != job.OperationDestroy {
+		stale.path = t.signIn.StepPath(ctx)
+	}
+
+	if stale.path != sessionauth.FactorSignInPath && stale.path != "" {
+		stale.message = windowProviderMessage
 	}
 
 	return stale

@@ -18,8 +18,7 @@ const jobActionsAgent = "opendustpan-e2e-job-actions"
 // TestJobActions starts a plan job through the start route and cancels it with
 // the job cancel route, on a server of each store. It also sends the requests
 // that the cancel, confirm and redact routes refuse before they write anything.
-// The approve route has no step here: a job that waits for approval cannot be
-// reached through the start route, which starts plan jobs only.
+// The approve route has no step here: a plan job waits for no approval.
 func TestJobActions(t *testing.T) {
 	t.Parallel()
 
@@ -84,7 +83,7 @@ func jobActionsScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 		Want: http.StatusBadRequest, Scheme: "token", Check: codeCheck("request.body-invalid"),
 	})
 
-	for _, route := range []string{"/cancel", "/confirmations", "/log-redactions"} {
+	for _, route := range []string{"/apply-starts", "/cancel", "/confirmations", "/log-redactions"} {
 		env.APIStepA(ctx, t, e2e.APIStepSpec{
 			UserAgent: jobActionsAgent, Name: "a request on a job that does not exist: " + route,
 			Method: http.MethodPost, Path: jobPath(e2e.Namespace, "job-doesnotexistdoesnot") + route, Body: `{}`,
@@ -93,6 +92,33 @@ func jobActionsScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}
 
 	path := jobPath(e2e.Namespace, started.ID)
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobActionsAgent,
+		Name:      "refuse the bootstrap administrator, who is no person, at the start of an apply",
+		Method:    http.MethodPost,
+		Path:      path + "/apply-starts",
+		Body:      `{"decision":"gdr-abcdefghijklmnopqrst"}`,
+		Want:      http.StatusForbidden,
+		Scheme:    "",
+		Check:     codeCheck("job.person-needed"),
+	})
+
+	// The key reaches the service: a server that keeps no answers refuses it with 400,
+	// and a refusal keeps no answer.
+	for range 2 {
+		env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
+			UserAgent: jobActionsAgent,
+			Name:      "refuse the start of an apply with an Idempotency-Key",
+			Method:    http.MethodPost,
+			Path:      path + "/apply-starts",
+			Body:      `{"decision":"gdr-abcdefghijklmnopqrst"}`,
+			Want:      http.StatusForbidden,
+			Scheme:    "",
+			Check:     codeCheck("job.person-needed"),
+		}, map[string]string{"Idempotency-Key": "e2e-apply-start-1"})
+	}
+
 	checkCanceled := func(body string) error {
 		var doc jobDoc
 		if err := json.Unmarshal([]byte(body), &doc); err != nil {

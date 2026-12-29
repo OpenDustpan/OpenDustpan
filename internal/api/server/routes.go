@@ -25,6 +25,11 @@ const (
 	// ScopeAuthorized needs a signed-in principal and the Authorizer to allow
 	// every declared action on the resolved object before the handler runs.
 	ScopeAuthorized
+	// ScopeSignOut is ScopeAuthorized for the route that ends the session of
+	// the caller. Only that route may use it: a break-glass session passes with
+	// no audit entry of the request, because the end of the session writes its
+	// own entry.
+	ScopeSignOut
 )
 
 // ObjectResolver returns the authorization object for a request: the
@@ -126,10 +131,10 @@ func (h *Handler) buildRoutes() []Route {
 	routes = append(routes, h.passkeySignInRoutes()...)
 	routes = append(routes, h.auditSinkRoutes()...)
 	routes = append(routes, h.checkpointRoutes()...)
-	routes = append(routes, h.instanceRoutes()...)
+	routes = append(routes, slices.Concat(h.instanceRoutes(), h.agreementRoutes())...)
 	routes = append(routes, h.storeCheckRoutes()...)
 	routes = append(routes, h.signInRoutes()...)
-	routes = append(routes, h.directorySignInRoutes()...)
+	routes = append(routes, slices.Concat(h.directorySignInRoutes(), h.secondFactorRoutes())...)
 	routes = append(routes, h.devSignInRoutes()...)
 	routes = append(routes, h.capabilitiesRoutes()...)
 	routes = append(routes, h.openAPIRoutes()...)
@@ -312,7 +317,7 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 	switch route.Scope {
 	case ScopePublic:
 		return h.enforcePublic(route)
-	case ScopeAuthorized:
+	case ScopeAuthorized, ScopeSignOut:
 		return h.enforceAuthorized(route)
 	}
 
@@ -368,7 +373,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
-		p, caller, err := h.authenticate(r)
+		p, caller, err := h.authenticate(r, route.Scope)
 		if err != nil {
 			h.writeError(ctx, w, err)
 

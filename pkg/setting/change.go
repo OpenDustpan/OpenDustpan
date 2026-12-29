@@ -2,6 +2,7 @@ package setting
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -110,16 +111,45 @@ func lookupStatic(scope Scope, static Static, key string) *StaticValue {
 // effectiveOf returns the setting d of scope for the database values in
 // values and the static layer.
 func effectiveOf(d Declaration, scope Scope, static Static, values map[string]string) Item {
-	var stored *string
+	var (
+		stored  *string
+		ignored string
+	)
 
 	// A stored value that the declaration refuses, for example after a
 	// downgrade or a restore from another version, is not read: the setting
 	// has its default, as if no value were stored.
-	if value, ok := values[d.Key]; ok && d.CheckValue(value) == nil {
-		stored = &value
+	if value, ok := values[d.Key]; ok {
+		ignored = ignoredReason(d, value)
+		if ignored == "" {
+			stored = &value
+		}
 	}
 
-	return Effective(d, stored, lookupStatic(scope, static, d.Key))
+	item := Effective(d, stored, lookupStatic(scope, static, d.Key))
+	item.Ignored = ignored
+
+	return item
+}
+
+// ignoredReason returns why the server does not read value, the stored value of
+// d, or an empty text when it reads it. A secret has no
+// database layer, so no reason comes from the check of a secret.
+func ignoredReason(d Declaration, value string) string {
+	if !d.Database {
+		return "only the static layer can set this key"
+	}
+
+	err := d.CheckValue(value)
+	if err == nil {
+		return ""
+	}
+
+	if keyErr, ok := errors.AsType[*KeyError](err); ok && keyErr.Reason != "" {
+		return keyErr.Reason
+	}
+
+	return "the value is not valid"
 }
 
 // Read builds the resource of scope from what a store holds.

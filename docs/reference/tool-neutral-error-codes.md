@@ -22,6 +22,8 @@ fields:
 - `errorArgs` holds the arguments of the code. An answer with the header
   `Retry-After` has the argument `retryAfterSeconds`, the same number of
   seconds.
+- `positions` holds the positions of the entries of a list in the request that
+  the server refuses. The first entry is 1.
 - `reauthenticate` holds the path that starts a new sign-in, for the refusal
   of a sign-in that is too old.
 
@@ -39,11 +41,14 @@ pairs.
 | 400 | `request.invalid-query` | The server cannot read a part of the query |
 | 400 | `namespace.invalid-name` | The name of the namespace is not valid |
 | 400 | `instance.invalid-id` | The instance ID of a `DELETE /api/server/instances/{id}` request has a character that is not allowed, or a wrong length |
+| 400 | `agreement.invalid-id` | The ID of a `DELETE /api/dustpan/v1/audit-signing-keys/{id}` or `DELETE /api/dustpan/v1/bootstrap-tokens/{id}` request does not have the form of such an ID |
 | 401 | `auth.unauthenticated` | The request has no valid token and no valid session |
 | 401 | `session.ended-by-time` | The console session ended because of its idle limit or its maximum length, and for no other cause |
 | 403 | `access.denied`, `access.ip-not-allowed`, `session.csrf`, `session.other-site` | See the error codes of a 403 answer |
 | 404 | `namespace.not-found` | No namespace with this name |
 | 404 | `instance.not-found` | No instance version row has this ID |
+| 404 | `agreement.not-found` | No recorded audit signing key or bootstrap admin token has this ID |
+| 409 | `agreement.key-in-use` | The server that answers signs its audit checkpoints with this key. Start each instance with `--audit-checkpoints=false` and without `--audit-signing-key-file` and `--audit-verify-keys-file`, then delete the key |
 | 400 | `storecheck.invalid-target` | The target of a store check is not `blobs` or `backup` |
 | 404 | `storecheck.not-found` | No store check has this ID, or the ID has a form that the server never makes |
 | 409 | `storecheck.running` | Another store check runs. One check runs at a time |
@@ -76,6 +81,7 @@ pairs.
 | 400 | `audit.reason-invalid` | The reason is not valid |
 | 403 | `view.not-person` | The caller is not a person: sign in as a person to use saved views |
 | 403 | `gate.denied`, `gate.limited` | A gate or an access limit refused a state write |
+| 403 | `gate.limit-principal` | An access limit covers the object, and the server cannot evaluate a limit for this kind of principal yet |
 | 404 | `unit.not-found` | No unit, no unit that the caller may read, or the unit is not in the collection |
 | 404 | `unit.deleted-not-found` | No deleted unit with this name |
 | 404 | `collection.not-found` | No collection with this name |

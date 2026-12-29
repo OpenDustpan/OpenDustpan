@@ -21,7 +21,7 @@ var _ gate.Store = (*Store)(nil)
 func (s *Store) Gates() gate.Objects[gate.Gate] { return s.gate.Gates() }
 
 // AccessLimits implements gate.Store.
-func (s *Store) AccessLimits() gate.Objects[gate.AccessLimit] { return s.gate.AccessLimits() }
+func (s *Store) AccessLimits() gate.CheckedObjects[gate.AccessLimit] { return s.gate.AccessLimits() }
 
 // ApprovalRules implements gate.Store.
 func (s *Store) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.gate.ApprovalRules() }
@@ -66,6 +66,11 @@ func (s *Store) Snapshot(ctx context.Context, scopes []gate.Scope) (gate.Config,
 	return s.gate.Snapshot(ctx, scopes)
 }
 
+// HasAccessLimits implements gate.Store.
+func (s *Store) HasAccessLimits(ctx context.Context) (bool, error) {
+	return s.gate.HasAccessLimits(ctx)
+}
+
 // gateRunner opens the transactions of the gate store.
 type gateRunner struct {
 	s *Store
@@ -103,6 +108,19 @@ func (r gateRunner) Write(
 	}
 
 	return r.s.inFencedAuditedTxThen(ctx, fence, &e, run, last)
+}
+
+// HasKind implements gatestore.Runner.
+func (r gateRunner) HasKind(ctx context.Context, kind string) (bool, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+
+	found, err := r.s.queries.HasGateObjectOfKind(ctx, kind)
+	if err != nil {
+		return false, fmt.Errorf("select whether a gate object of the kind exists: %w", err)
+	}
+
+	return found, nil
 }
 
 // WriteCounted implements gatestore.Runner.
@@ -448,9 +466,17 @@ func (t *gateTx) InsertPass(ctx context.Context, ns namespace.Name, p gatestore.
 	}
 
 	err = t.q.InsertGateBreakGlassPass(ctx, db.InsertGateBreakGlassPassParams{
-		ID: p.ID, NamespaceID: nsID, Holder: p.Holder, UnitID: p.UnitID, OperationKind: p.Kind,
-		RecordID: p.Record, Reason: p.Reason, IssuedAtMs: p.IssuedAtMs,
-		ExpiresAtMs: p.IssuedAtMs + gate.BreakGlassPassWindow.Milliseconds(),
+		ID:              p.ID,
+		NamespaceID:     nsID,
+		Holder:          p.Holder,
+		UnitID:          p.UnitID,
+		OperationKind:   p.Kind,
+		RecordID:        p.Record,
+		Reason:          p.Reason,
+		IssuedAtMs:      p.IssuedAtMs,
+		ExpiresAtMs:     p.IssuedAtMs + gate.BreakGlassPassWindow.Milliseconds(),
+		FinalGates:      sqliteBool(p.FinalGates).column(),
+		UnansweredGates: sqliteBool(p.Unanswered).column(),
 	})
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: the break-glass pass ID %s is used", gate.ErrConflict, p.ID)
@@ -485,7 +511,8 @@ func (t *gateTx) UsePass(ctx context.Context, ns namespace.Name, u gatestore.Pas
 
 	return gatestore.PassRow{
 		ID: row.ID, Holder: row.Holder, UnitID: row.UnitID, Kind: row.OperationKind, Record: row.RecordID,
-		Reason: row.Reason, IssuedAtMs: row.IssuedAtMs,
+		Reason: row.Reason, IssuedAtMs: row.IssuedAtMs, FinalGates: row.FinalGates != 0,
+		Unanswered: row.UnansweredGates != 0,
 	}, true, nil
 }
 

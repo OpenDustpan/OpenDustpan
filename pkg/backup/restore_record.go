@@ -132,6 +132,9 @@ type KeepAccessResult struct {
 	// the order of the ID. It has at most MaxHeldUnits entries and one more: the
 	// extra entry says that more units have a hold.
 	HeldUnits []string
+	// Jobs counts the jobs that the swap ended, because they had not ended in
+	// the backup and could change real resources or the code in git.
+	Jobs JobChanges
 	// Runners is what the swap changed in the runners and the join tokens of
 	// the backup.
 	Runners RunnerChanges

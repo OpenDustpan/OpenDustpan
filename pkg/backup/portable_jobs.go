@@ -6,12 +6,15 @@ const (
 	portColPhase = "phase"
 )
 
+// portTableJobs is the name of the table of jobs.
+const portTableJobs = "jobs"
+
 // portableJobTables is the portable description of the tables of jobs and
 // change freezes, in the order of Tables.
 func portableJobTables() []PortableTable {
 	return []PortableTable{
 		{
-			Table:   "jobs",
+			Table:   portTableJobs,
 			OrderBy: []string{portColSeq},
 			Columns: []Column{
 				{Name: "id", Kind: KindText},
@@ -60,6 +63,7 @@ func portableJobArtifactTables() []PortableTable {
 				{Name: portColJobID, Kind: KindText},
 				{Name: portColBody, Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
+				{Name: portColExpiresAtMs, Kind: KindTime},
 			},
 		},
 		{
@@ -73,6 +77,7 @@ func portableJobArtifactTables() []PortableTable {
 				{Name: "step", Kind: KindText},
 				{Name: "token", Kind: KindInteger},
 				{Name: portColCreatedAtMs, Kind: KindTime},
+				{Name: portColExpiresAtMs, Kind: KindTime},
 			},
 		},
 		{

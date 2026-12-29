@@ -38,7 +38,10 @@ func emptyPhase(k job.PhaseKind) job.Phase {
 		Approvals:    nil,
 		StartedAt:    time.Time{},
 		FinishedAt:   time.Time{},
-		Refusals:     0,
+		Refusals:     nil,
+		Waits:        0,
+		HeldToken:    0,
+		Decision:     nil,
 	}
 }
 
@@ -54,23 +57,24 @@ func recordJob() *job.Job {
 		State:       job.StateRunning,
 		Current:     0,
 		Wait:        job.WaitNone, WaitsFor: "",
-		Reason:         "",
-		StartedBy:      "",
-		Source:         "",
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		Trigger:        nil,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
+		Reason:           "",
+		StartedBy:        "",
+		Source:           "",
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		Trigger:          nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
 		Spec: job.Spec{
 			Unit:      identity.Object{},
 			Operation: job.OperationApply,
@@ -98,7 +102,8 @@ func recordJob() *job.Job {
 			emptyPhase(job.PhaseDeliver),
 		},
 		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		StartedByID:    "", Restored: nil,
+		StartedWith: "",
 	}
 }
 
@@ -375,8 +380,11 @@ func TestPlanChunk(t *testing.T) {
 		1: {SHA256: sum("b"), Size: 1, Confirmed: false, BlobKey: ""},
 	}
 
-	//nolint:unparam // The signature is the one that PlanChunk takes.
-	lookup := func(_ string, seq int) (job.ChunkRow, bool, error) {
+	lookup := func(version string, seq int) (job.ChunkRow, bool, error) {
+		if version != logID {
+			return job.ChunkRow{}, false, errLookup
+		}
+
 		r, ok := rows[seq]
 
 		return r, ok, nil
@@ -879,7 +887,7 @@ func TestVerificationValid(t *testing.T) {
 
 	for result, want := range map[job.Verification]bool{
 		job.VerificationNone: true, job.VerificationPending: true, job.VerificationVerified: true,
-		job.VerificationUnverified: true, "done": false, "VERIFIED": false,
+		job.VerificationUnverified: true, job.VerificationUnknown: true, "done": false, "VERIFIED": false,
 	} {
 		if got := result.Valid(); got != want {
 			t.Errorf("Verification(%q).Valid() = %t, want %t", result, got, want)

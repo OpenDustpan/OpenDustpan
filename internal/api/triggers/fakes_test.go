@@ -178,13 +178,15 @@ type fakeStore struct {
 	writes   int
 	// putErr, when set, is the error of each Put, as a store refusal.
 	putErr error
+	// onPut, when set, runs after each stored trigger.
+	onPut func()
 }
 
 func newStore() *fakeStore {
-	return &fakeStore{mu: sync.Mutex{}, triggers: map[trigger.ID]trigger.Trigger{}, writes: 0, putErr: nil}
+	return &fakeStore{mu: sync.Mutex{}, triggers: map[trigger.ID]trigger.Trigger{}, writes: 0, putErr: nil, onPut: nil}
 }
 
-func (s *fakeStore) PutSchedule(ctx context.Context, t trigger.Trigger, f namespace.Fence, e audit.Entry) error {
+func (s *fakeStore) PutWithPool(ctx context.Context, t trigger.Trigger, f namespace.Fence, e audit.Entry) error {
 	return s.Put(ctx, t, f, e)
 }
 
@@ -210,6 +212,9 @@ func (s *fakeStore) Put(_ context.Context, t trigger.Trigger, _ namespace.Fence,
 
 	s.triggers[t.ID] = t
 	s.writes++
+	if s.onPut != nil {
+		s.onPut()
+	}
 
 	return nil
 }
@@ -537,7 +542,7 @@ func newRigGuarded(
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
 		Pools:   r.pools,
 		Records: nil, Tokens: nil,
-		Store: r.store, Dispatcher: r.disp, Authorizer: authz, Savers: r.savers, Units: unitsPort{inv: r.inv},
+		Store: r.store, Dispatcher: r.disp, Authorizer: authz, Savers: r.savers, Units: unitsPort{inv: &r.inv},
 		Fences: fences{}, Limits: r.managerLimits, Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
 		NewID: func() trigger.ID {
 			n++

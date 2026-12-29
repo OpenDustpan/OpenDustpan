@@ -116,7 +116,28 @@ func freshRoutes() []freshRoute {
 		freshOwnRoutes(createBeta, ownToken, seedDefault, seedRule, principalTokens),
 		freshAccessRoutes(freshAdministrator, makeRole, grantBody),
 		freshOtherRoutes(),
+		freshAgreementRoutes(),
 	)
+}
+
+// freshAgreementRoutes lists the deletes of the record that each start compares
+// itself with. A delete removes a comparison.
+func freshAgreementRoutes() []freshRoute {
+	seedKey := func(t *testing.T, e providerEnv) string {
+		t.Helper()
+
+		return signingKeysRoute + "/" + seedAgreement(t, e.store).key
+	}
+	seedToken := func(t *testing.T, e providerEnv) string {
+		t.Helper()
+
+		return adminRecordsRoute + "/" + seedAgreement(t, e.store).token
+	}
+
+	return []freshRoute{
+		{seedKey, "delete recorded signing key", http.MethodDelete, "", "", http.StatusNoContent},
+		{seedToken, "delete recorded token", http.MethodDelete, "", "", http.StatusNoContent},
+	}
 }
 
 // makeFreshGroup is the setup of a group route: it makes the person of the
@@ -281,6 +302,9 @@ func freshOwnRoutes(
 			`{"version":1,"enabled":false}`, http.StatusOK,
 		},
 		{
+			freshLDAPProvider, "rebind provider", http.MethodPost, rebindPath, rebindBody, http.StatusOK,
+		},
+		{
 			createBeta, "delete provider", http.MethodDelete, "/api/server/sign-in-providers/beta", "",
 			http.StatusNoContent,
 		},
@@ -347,6 +371,8 @@ func checkFreshAuthRoute(t *testing.T, route freshRoute) {
 
 	body, path := route.body, route.path
 	if route.name == "create provider" {
+		e.makeSiteAdministrator(t)
+
 		body = e.betaBody()
 	}
 
@@ -885,5 +911,18 @@ func TestFreshAuthFailsClosedWhenThePolicyReadFails(t *testing.T) {
 func freshAdministrator(t *testing.T, e providerEnv) string {
 	t.Helper()
 	e.makeSiteAdministrator(t)
+	return ""
+}
+
+// freshLDAPProvider records the directory of corp-ldap, and makes the test
+// person a site administrator.
+func freshLDAPProvider(t *testing.T, e providerEnv) string {
+	t.Helper()
+	e.makeSiteAdministrator(t)
+
+	if _, err := e.store.BindProvider(t.Context(), "corp-ldap", oldBinding, e.clock.Now()); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+
 	return ""
 }

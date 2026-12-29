@@ -257,12 +257,12 @@ func confirmedHolds() []holdCase {
 		{"success", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 			t.Helper()
 			runSteps(t, h, a, 0)
-			finishPhase(t, h, a, true)
+			finishPhase(t, h, a, true, false)
 		}, confirmed},
 		{"failure with an exit code of the tool", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 			t.Helper()
 			runSteps(t, h, a, 1)
-			finishPhase(t, h, a, false)
+			finishPhase(t, h, a, false, false)
 		}, confirmed},
 	}
 }
@@ -272,20 +272,38 @@ func openHolds() []holdCase {
 	opened := func(code string) []holdRow { return []holdRow{{Phase: 0, OpenCode: code, EndKind: ""}} }
 
 	return []holdCase{
+		{
+			"success after the launcher lost its lease",
+			func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
+				t.Helper()
+				runSteps(t, h, a, 0)
+				finishPhase(t, h, a, true, true)
+			},
+			opened("lease-lost-reported"),
+		},
+		{
+			"failure after the launcher lost its lease",
+			func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
+				t.Helper()
+				runSteps(t, h, a, 1)
+				finishPhase(t, h, a, false, true)
+			},
+			opened("lease-lost-reported"),
+		},
 		{"failure after a signal", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 			t.Helper()
 			runSteps(t, h, a, killedExit)
-			finishPhase(t, h, a, false)
+			finishPhase(t, h, a, false, false)
 		}, opened("step-not-ended")},
 		{"failure with no exit code", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 			t.Helper()
 			runSteps(t, h, a, -1)
-			finishPhase(t, h, a, false)
+			finishPhase(t, h, a, false, false)
 		}, opened("step-not-ended")},
 		{"failure with no end of the step", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 			t.Helper()
 			runSteps(t, h, a, noEnd)
-			finishPhase(t, h, a, false)
+			finishPhase(t, h, a, false, false)
 		}, opened("step-not-ended")},
 		{"the runner gives the phase back", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 			t.Helper()
@@ -324,7 +342,7 @@ func openSuccesses() []holdCase {
 			"success " + name, func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 				t.Helper()
 				runSteps(t, h, a, exit)
-				finishPhase(t, h, a, true)
+				finishPhase(t, h, a, true, false)
 
 				if j := jobOf(t, h.Harness, a.Claim.Job); j.State != job.StateSucceeded {
 					t.Errorf("job = %s, want %s", j.State, job.StateSucceeded)
@@ -379,10 +397,11 @@ func runSteps(t *testing.T, h RecorderHarness, a *job.Assignment, exit int) {
 }
 
 // finishPhase reports the result of the phase of a.
-func finishPhase(t *testing.T, h RecorderHarness, a *job.Assignment, succeeded bool) {
+func finishPhase(t *testing.T, h RecorderHarness, a *job.Assignment, succeeded, leaseLost bool) {
 	t.Helper()
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: succeeded, Message: ""}); err != nil {
+	result := job.Outcome{Succeeded: succeeded, LeaseLost: leaseLost, Message: "", ResourcesLeft: nil}
+	if err := h.Claimer.Finish(t.Context(), a.Claim, result); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 }

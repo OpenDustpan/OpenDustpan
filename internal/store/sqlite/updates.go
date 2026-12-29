@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -33,7 +34,7 @@ var (
 
 // CreateUpdate implements stack.UpdateStore.
 func (s *Store) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
+	ctx context.Context, u stack.Update, key secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -54,9 +55,17 @@ func (s *Store) CreateUpdate(
 		// The reference names the stack that this transaction resolved, so
 		// a rename of the stack cannot give the key of the update to
 		// another stack.
-		item, keyErr := key.RefFor(u.Ref.Namespace, stack.ID(stackID), u.ID)
+		item, keyErr := stack.UpdateItem(u.Ref.Namespace, stack.ID(stackID), u.ID)
 		if keyErr != nil {
 			return keyErr
+		}
+
+		// Defense in depth: the service prepares the key for the same update.
+		// This check stays so that a key of another item, or of a stack of the
+		// same name that was deleted, never commits with this row. It does not
+		// rely on the service.
+		if keyErr = key.CheckItem(item); keyErr != nil {
+			return fmt.Errorf("item key of update %s: %w", u.ID, keyErr)
 		}
 
 		row, rowErr := codec.ToUpdateRow(u, stack.ID(stackID))
@@ -101,7 +110,7 @@ func (s *Store) CreateUpdate(
 
 		// The record of the item key commits with the update row: a failed
 		// key write rolls the update back.
-		if _, err := key.NewKey(ctx, itemKeyTx{q: q, fence: fence, attempt: attempt}, item, fence); err != nil {
+		if _, err := (itemKeyTx{q: q, fence: fence, attempt: attempt}).CreateItemKey(ctx, key); err != nil {
 			return fmt.Errorf("item key of update %s: %w", u.ID, err)
 		}
 
@@ -130,7 +139,16 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 		return stack.Update{}, fmt.Errorf("select update: %w", err)
 	}
 
-	return codec.FromUpdateRow(fromUpdateRow(row), ref)
+	// The columns of the row are those of an active update and the clock.
+	return codec.FromUpdateRow(fromUpdateRow(db.ActiveUpdateRow{
+		StackID: row.StackID, ID: row.ID, Kind: row.Kind, DryRun: row.DryRun, Status: row.Status,
+		Version: row.Version, Revision: row.Revision, LeaseDigest: row.LeaseDigest,
+		LeaseExpiresAtMs: row.LeaseExpiresAtMs, CreatedAtMs: row.CreatedAtMs, StartedAtMs: row.StartedAtMs,
+		EndedAtMs: row.EndedAtMs, CreatedBy: row.CreatedBy, RestoredFrom: row.RestoredFrom,
+		JournalVersion: row.JournalVersion, TokenID: row.TokenID, JobID: row.JobID,
+		JobOperation: row.JobOperation, JobClaim: row.JobClaim, JobFence: row.JobFence,
+		GitHead: row.GitHead, CliVersion: row.CliVersion, CheckpointBytes: row.CheckpointBytes,
+	}, row.ReadAtMs), ref)
 }
 
 // StartUpdate implements stack.UpdateStore. The write lock taken when the
@@ -390,7 +408,7 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 		return stack.Update{}, fmt.Errorf("select active update: %w", err)
 	}
 
-	return codec.FromUpdateRow(fromUpdateRow(db.GetUpdateRow(row)), ref)
+	return codec.FromUpdateRow(fromUpdateRow(row, 0), ref)
 }
 
 // ActiveUpdatesInNamespace implements stack.UpdateStore. One statement reads
@@ -438,6 +456,7 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 			CLIVersion:       row.CliVersion,
 			JournalVersion:   row.JournalVersion,
 			CheckpointBytes:  row.CheckpointBytes,
+			ReadAtMs:         0, // A list decides no lease, and a zero time ends a lease.
 		}, ref)
 		if err != nil {
 			return nil, err
@@ -489,7 +508,7 @@ func (s *Store) ListUpdates(ctx context.Context, ref stack.Ref, page stack.Page)
 
 	converted := make([]codec.UpdateRow, 0, len(rows))
 	for i := range rows {
-		converted = append(converted, fromUpdateRow(db.GetUpdateRow(rows[i])))
+		converted = append(converted, fromUpdateRow(db.ActiveUpdateRow(rows[i]), 0))
 	}
 
 	return codec.FromUpdateRows(converted, ref)
@@ -1423,10 +1442,10 @@ func markSuperseded(
 }
 
 // fromUpdateRow converts a join row with the history fields and the
-// checkpoint size into a codec row. The GetUpdate, ActiveUpdate and
-// ListUpdates queries share one column list, so their row types convert to
-// each other.
-func fromUpdateRow(row db.GetUpdateRow) codec.UpdateRow {
+// checkpoint size into a codec row. The ActiveUpdate and ListUpdates queries
+// share one column list, so their row types convert to each other. readAtMs is
+// the clock of the database at the read, or 0 for a query that reads no clock.
+func fromUpdateRow(row db.ActiveUpdateRow, readAtMs int64) codec.UpdateRow {
 	return codec.UpdateRow{
 		StackID:          row.StackID,
 		ID:               row.ID,
@@ -1451,6 +1470,7 @@ func fromUpdateRow(row db.GetUpdateRow) codec.UpdateRow {
 		JournalVersion:   row.JournalVersion,
 		CLIVersion:       row.CliVersion,
 		CheckpointBytes:  row.CheckpointBytes,
+		ReadAtMs:         readAtMs,
 	}
 }
 

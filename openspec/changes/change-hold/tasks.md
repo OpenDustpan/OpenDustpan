@@ -10,7 +10,7 @@
 - [x] 1.2 SECURITY. Add the function that says if a row blocks, with hostile cases: missing job, damaged row, claim ended before the job, clock at the end of the lease, a live job that holds only a claim. Check: each guard has a test that fails without it.
 - [ ] 1.3 SECURITY. Refuse on each path of the table in `design.md`. Check: one table test for all paths and both stores, the test of the list of routes, and a race of a new lock and the opening of a hold.
 - [ ] 1.4 Concurrent applies: a runner job and a claim of the local wrapper, because the index `jobs_one_change` allows one changing job for each unit. Check: the wrapper claim that was live before the hold saves its state, and a new claim is refused.
-- [ ] 1.5 Needs `launcher-late-result` on main. Read `leaseLost` in the runner API. Check: a finish with it and with success keeps the hold.
+- [x] 1.5 Read `leaseLost` from the signed finish in the runner API. Keep the hold on success or failure, even with a live claim and an exit code of the tool. Check: `TestFinishReportsLostLease` and `TestChangeHoldConformance`.
 - [ ] 1.6 SECURITY. Add the schedule `change-hold.open`. Check: a job whose runner died, with no other runner, gets one event and one audit entry, and so does a damaged job.
 - [x] 1.7 SECURITY. Keep the hold after a success in which a changing step has the exit code -1 or 137. Check: a phase with a step that may fail.
 - [ ] 1.8 A drift check never ends a hold. Check: a drift check that succeeds on a held unit.

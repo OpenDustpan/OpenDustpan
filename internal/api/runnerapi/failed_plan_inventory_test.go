@@ -27,7 +27,13 @@ func TestFailedPlanInventory(t *testing.T) {
 			pool := e.createPool()
 			unit := unitOf(t, e.store, e.fence, "network")
 			j := dispatchPlan(t, e, pool, unit)
-			c := job.NewClaimer(e.store.jobs, e.store.operations, e.store.namespaces, jobtest.NoGates{})
+			c := job.NewClaimer(
+				e.store.jobs,
+				e.store.operations,
+				e.store.namespaces,
+				jobtest.NoGates{},
+				job.WithRevisionCheck(testRevisions{}),
+			)
 			const owner = "runner-1"
 			a, err := c.Claim(t.Context(), job.ClaimRequest{
 				Owner: owner, Kinds: []durable.Kind{job.RunnerKind(pool)}, MaxVersions: nil,
@@ -40,7 +46,8 @@ func TestFailedPlanInventory(t *testing.T) {
 			checkPlanInventory(t, reader, e.fence.Namespace, unit.UnitID(),
 				inventory.StateSince{State: inventory.StateRunning, Since: a.Job.StateChangedAt})
 
-			if err = c.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "plan failed"}); err != nil {
+			failed := job.Outcome{LeaseLost: false, Succeeded: false, Message: "plan failed", ResourcesLeft: nil}
+			if err = c.Finish(t.Context(), a.Claim, failed); err != nil {
 				t.Fatalf("Finish: %v", err)
 			}
 			got, err := e.store.jobs.Get(t.Context(), j.ID)

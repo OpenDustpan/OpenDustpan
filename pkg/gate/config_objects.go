@@ -222,6 +222,11 @@ func (s *ConfigService) PutAccessLimit(
 		return AccessLimit{}, err
 	}
 
+	others, err := s.checkNoLockout(ctx, l, caller)
+	if err != nil {
+		return AccessLimit{}, err
+	}
+
 	object := l.Scope.Key() + "/access-limits/" + string(l.ID)
 
 	fence, entry, err := s.prepare(ctx, l.Scope, e, object, writeSetAccessLimit)
@@ -231,7 +236,7 @@ func (s *ConfigService) PutAccessLimit(
 
 	entry.Changes = putChanges("access-limit/"+string(l.ID), prev)
 
-	version, err := s.store.AccessLimits().Put(ctx, l, prev, fence, entry)
+	version, err := s.store.AccessLimits().PutChecked(ctx, l, CheckedWrite{Prev: prev, Others: others}, fence, entry)
 	if err != nil {
 		return AccessLimit{}, fmt.Errorf("store the access limit: %w", err)
 	}
@@ -306,7 +311,7 @@ func (s *ConfigService) deleteObject(ctx context.Context, ref ObjectRef, e audit
 // checkGate type-checks g against the fact schema of its decision point, and
 // returns g with the engine and the schema that it passed.
 func (s *ConfigService) checkGate(ctx context.Context, g Gate) (Gate, error) {
-	version := SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}
+	version := saveSchema(&g)
 
 	reads, err := s.checkGateReads(ctx, version, gatePolicy(&g))
 	if err != nil {
@@ -320,6 +325,11 @@ func (s *ConfigService) checkGate(ctx context.Context, g Gate) (Gate, error) {
 	g.Reads = reads
 
 	return g, nil
+}
+
+// saveSchema returns the version of the fact schema against which a save checks g.
+func saveSchema(g *Gate) SchemaVersion {
+	return SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}
 }
 
 // checkPolicy asks the engine to check p, and returns a *CheckError for a

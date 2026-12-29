@@ -154,22 +154,8 @@ func passkeyCases() []passkeyCase {
 		},
 		{name: "a challenge works once", test: testChallengeOnce},
 		{
-			name: "a sign-in challenge over the cap of open ones stores no row, and the cap counts sign-ins only",
-			test: testSignInChallengeCap,
-		},
-		{
-			name: "a source over its cap of open sign-in challenges stores no row, and another source still works",
-			test: testSignInSourceCap,
-		},
-		{name: "a challenge with a hostile source fails with ErrInvalid", test: testChallengeSourceChecks},
-		{
-			name: "a site group over its cap of open sign-in challenges stores no row, and another group still works",
-			test: testSourceGroupCap,
-		},
-		{
-			name: "starts of one source at the same time: exactly the cap succeeds and the others get " +
-				"ErrSourceChallengeLimit",
-			test: testSourceCapRace,
+			name: "a sign-in challenge fails with ErrInvalid and stores nothing, however many starts there are",
+			test: testSignInChallengeRefused,
 		},
 		{
 			name: "a challenge after its expiry fails with ErrNotFound, also on a second take",
@@ -1762,26 +1748,6 @@ func digest(n int) mfa.Digest {
 	return mfa.DigestOf([]byte("challenge " + strconv.Itoa(n)))
 }
 
-// defaultSource is the source of a sign-in challenge that challengeOf makes.
-// The fill of the installation uses other sources, so this one has room.
-const defaultSource = "192.0.2.1"
-
-// challengeFrom returns a sign-in challenge from the source that starts at
-// second sec.
-// Its site group is its source, so that each source is its own group.
-func challengeFrom(source string, sec int) mfa.Challenge {
-	return challengeIn(source, source, sec)
-}
-
-// challengeIn returns a sign-in challenge from the source in the site group
-// that starts at second sec.
-func challengeIn(source, group string, sec int) mfa.Challenge {
-	c := challengeOf(mfa.CeremonySignIn, sec)
-	c.Source, c.SourceGroup = source, group
-
-	return c
-}
-
 // challengeOf returns a challenge of the kind k that starts at second sec.
 func challengeOf(k mfa.Ceremony, sec int) mfa.Challenge {
 	c := mfa.Challenge{
@@ -1791,13 +1757,6 @@ func challengeOf(k mfa.Ceremony, sec int) mfa.Challenge {
 		PersonID:  "",
 		PendingID: "",
 		SessionID: "",
-		Source:    "",
-
-		SourceGroup: "",
-	}
-
-	if k == mfa.CeremonySignIn {
-		c.Source, c.SourceGroup = defaultSource, defaultSource
 	}
 
 	if k == mfa.CeremonyRegister || k == mfa.CeremonyFresh {
@@ -1811,252 +1770,28 @@ func challengeOf(k mfa.Ceremony, sec int) mfa.Challenge {
 	return c
 }
 
-// testSignInChallengeCap fills the installation with the most open sign-in
-// challenges. The next sign-in challenge is refused with ErrChallengeLimit and
-// stores no row. A challenge of another kind still works. When one open
-// challenge ends, a new sign-in challenge works again, and a challenge that
-// expired does not count.
-func testSignInChallengeCap(t *testing.T, s PasskeyStore) {
+// testSignInChallengeRefused checks that the store holds no challenge of a
+// passkey sign-in. The start of a sign-in needs no account, so a row for each
+// start would let many addresses fill the table.
+func testSignInChallengeRefused(t *testing.T, s PasskeyStore) {
 	t.Helper()
 
-	ctx := t.Context()
+	withPerson := challengeOf(mfa.CeremonySignIn, 0)
+	withPerson.PersonID, withPerson.SessionID = "prn-1", "ses-1"
 
-	// Many sources, each one under its own count, fill the installation.
-	for i := range mfa.MaxOpenSignInChallenges {
-		source := "10.0." + strconv.Itoa(i/mfa.MaxOpenSignInChallengesPerSource)
+	for i, c := range []mfa.Challenge{challengeOf(mfa.CeremonySignIn, 0), withPerson} {
+		err := s.CreateChallenge(t.Context(), c, digest(i))
+		wantErr(t, fmt.Sprintf("sign-in challenge %d", i), err, mfa.ErrInvalid)
 
-		if err := s.CreateChallenge(ctx, challengeFrom(source, 0), digest(i)); err != nil {
-			t.Fatalf("sign-in challenge %d: %v", i, err)
-		}
-	}
-
-	over := digest(mfa.MaxOpenSignInChallenges)
-
-	err := s.CreateChallenge(ctx, challengeOf(mfa.CeremonySignIn, 1), over)
-	if !errors.Is(err, mfa.ErrChallengeLimit) || !errors.Is(err, mfa.ErrUnavailable) {
-		t.Fatalf("sign-in challenge over the cap = %v, want ErrChallengeLimit", err)
-	}
-
-	if _, err := s.TakeChallenge(ctx, over, at(2)); !errors.Is(err, mfa.ErrNotFound) {
-		t.Fatalf("take of the refused challenge = %v, want ErrNotFound: the refusal stored a row", err)
-	}
-
-	if err := s.CreateChallenge(ctx, challengeOf(mfa.CeremonyFresh, 1), digest(-1)); err != nil {
-		t.Fatalf("fresh challenge at the cap: %v", err)
-	}
-
-	if _, err := s.TakeChallenge(ctx, digest(0), at(2)); err != nil {
-		t.Fatalf("take of an open challenge: %v", err)
-	}
-
-	if err := s.CreateChallenge(ctx, challengeOf(mfa.CeremonySignIn, 1), over); err != nil {
-		t.Fatalf("sign-in challenge after one ended: %v", err)
-	}
-
-	// Every challenge expired after their lifetime, so a new one works.
-	late := int(mfa.ChallengeExpiry(at(0)).Sub(at(0)).Seconds()) + 5
-	lateDigest := digest(mfa.MaxOpenSignInChallenges + 1)
-
-	if err := s.CreateChallenge(ctx, challengeOf(mfa.CeremonySignIn, late), lateDigest); err != nil {
-		t.Fatalf("sign-in challenge after the others expired: %v", err)
-	}
-}
-
-// testSignInSourceCap fills one source with the most open sign-in challenges
-// that one source can hold. The next challenge of that source is refused with
-// ErrSourceChallengeLimit, which is not ErrChallengeLimit, and stores no row.
-// Another source, and a challenge of another kind, still work.
-func testSignInSourceCap(t *testing.T, s PasskeyStore) {
-	t.Helper()
-
-	ctx := t.Context()
-	flood := "198.51.100.7"
-
-	for i := range mfa.MaxOpenSignInChallengesPerSource {
-		if err := s.CreateChallenge(ctx, challengeFrom(flood, 0), digest(i)); err != nil {
-			t.Fatalf("sign-in challenge %d: %v", i, err)
-		}
-	}
-
-	over := digest(mfa.MaxOpenSignInChallengesPerSource)
-
-	err := s.CreateChallenge(ctx, challengeFrom(flood, 1), over)
-	if !errors.Is(err, mfa.ErrSourceChallengeLimit) || errors.Is(err, mfa.ErrChallengeLimit) ||
-		errors.Is(err, mfa.ErrUnavailable) {
-		t.Fatalf("challenge over the count of a source = %v, want ErrSourceChallengeLimit", err)
-	}
-
-	if _, err := s.TakeChallenge(ctx, over, at(2)); !errors.Is(err, mfa.ErrNotFound) {
-		t.Fatalf("take of the refused challenge = %v, want ErrNotFound: the refusal stored a row", err)
-	}
-
-	for i, other := range []string{"198.51.100.8", "2001:db8:0:1::/64"} {
-		if err := s.CreateChallenge(ctx, challengeFrom(other, 1), digest(100+i)); err != nil {
-			t.Fatalf("challenge of another source %s: %v", other, err)
-		}
-	}
-
-	if err := s.CreateChallenge(ctx, challengeOf(mfa.CeremonyFresh, 1), digest(-1)); err != nil {
-		t.Fatalf("fresh challenge while a source is at its count: %v", err)
-	}
-
-	testSourceRecovers(t, s, flood, over)
-}
-
-// testSourceGroupCap fills one site group (the /48 of an IPv6 address) with
-// the most open sign-in challenges that one group can hold, from several
-// sources (the /64 ranges) that each stay under their own count. The next
-// challenge of the group is refused with ErrSourceChallengeLimit, from a new
-// source too, and stores no row. Another group still works, and the group
-// works again when one challenge ends.
-func testSourceGroupCap(t *testing.T, s PasskeyStore) {
-	t.Helper()
-
-	ctx := t.Context()
-	group := "2001:db8::/48"
-	perGroup := mfa.MaxOpenSignInChallengesPerSourceGroup
-	n := 0
-
-	for n < perGroup {
-		source := "2001:db8:0:" + strconv.Itoa(n/mfa.MaxOpenSignInChallengesPerSource) + "::/64"
-
-		if err := s.CreateChallenge(ctx, challengeIn(source, group, 0), digest(n)); err != nil {
-			t.Fatalf("challenge %d of the group: %v", n, err)
-		}
-
-		n++
-	}
-
-	over := digest(n)
-
-	err := s.CreateChallenge(ctx, challengeIn("2001:db8:0:ffff::/64", group, 1), over)
-	if !errors.Is(err, mfa.ErrSourceChallengeLimit) || errors.Is(err, mfa.ErrUnavailable) {
-		t.Fatalf("challenge over the count of a group = %v, want ErrSourceChallengeLimit", err)
-	}
-
-	if _, err := s.TakeChallenge(ctx, over, at(2)); !errors.Is(err, mfa.ErrNotFound) {
-		t.Fatalf("take of the refused challenge = %v, want ErrNotFound: the refusal stored a row", err)
-	}
-
-	if err := s.CreateChallenge(ctx, challengeIn("2001:db9:0:1::/64", "2001:db9::/48", 1), digest(n+1)); err != nil {
-		t.Fatalf("challenge of another group: %v", err)
-	}
-
-	if _, err := s.TakeChallenge(ctx, digest(0), at(2)); err != nil {
-		t.Fatalf("take of an open challenge: %v", err)
-	}
-
-	if err := s.CreateChallenge(ctx, challengeIn("2001:db8:0:ffff::/64", group, 2), over); err != nil {
-		t.Fatalf("challenge after one of the group ended: %v", err)
-	}
-}
-
-// testSourceCapRace sends twice the count of one source at the same time. The
-// count and the insert of a start are one step, so exactly the count succeeds
-// and each other start gets ErrSourceChallengeLimit. The same step covers the
-// total of the installation.
-func testSourceCapRace(t *testing.T, s PasskeyStore) {
-	t.Helper()
-
-	const sends = 2 * mfa.MaxOpenSignInChallengesPerSource
-
-	var (
-		wg      sync.WaitGroup
-		mu      sync.Mutex
-		ok      int
-		refused int
-		other   []error
-	)
-
-	for i := range sends {
-		wg.Go(func() {
-			err := s.CreateChallenge(t.Context(), challengeFrom("198.51.100.7", 0), digest(i))
-
-			mu.Lock()
-			defer mu.Unlock()
-
-			switch {
-			case err == nil:
-				ok++
-			case errors.Is(err, mfa.ErrSourceChallengeLimit):
-				refused++
-			default:
-				other = append(other, err)
-			}
-		})
-	}
-
-	wg.Wait()
-
-	if ok != mfa.MaxOpenSignInChallengesPerSource || refused != sends-ok || len(other) != 0 {
-		t.Fatalf("%d starts at the same time: %d ok, %d refused, other errors %v; want exactly %d ok",
-			sends, ok, refused, other, mfa.MaxOpenSignInChallengesPerSource)
-	}
-}
-
-// testSourceRecovers checks that a source at its count works again after one
-// of its challenges ends, and after all of them expire.
-func testSourceRecovers(t *testing.T, s PasskeyStore, flood string, over mfa.Digest) {
-	t.Helper()
-
-	ctx := t.Context()
-
-	if _, err := s.TakeChallenge(ctx, digest(0), at(2)); err != nil {
-		t.Fatalf("take of an open challenge: %v", err)
-	}
-
-	if err := s.CreateChallenge(ctx, challengeFrom(flood, 2), over); err != nil {
-		t.Fatalf("challenge after one of the source ended: %v", err)
-	}
-
-	late := int(mfa.ChallengeExpiry(at(0)).Sub(at(0)).Seconds()) + 5
-	if err := s.CreateChallenge(ctx, challengeFrom(flood, late), digest(200)); err != nil {
-		t.Fatalf("challenge after the others of the source expired: %v", err)
-	}
-}
-
-// testChallengeSourceChecks sends a hostile source to the store alone. A
-// sign-in without a source, a source on another kind, a source with a control
-// character or a source over the length is refused with ErrInvalid and stores
-// no row.
-func testChallengeSourceChecks(t *testing.T, s PasskeyStore) {
-	t.Helper()
-
-	onFresh := challengeOf(mfa.CeremonyFresh, 0)
-	onFresh.Source, onFresh.SourceGroup = "198.51.100.7", "198.51.100.7"
-
-	onFreshGroup := challengeOf(mfa.CeremonyFresh, 0)
-	onFreshGroup.SourceGroup = "198.51.100.7"
-
-	cases := [...]struct {
-		name string
-		c    mfa.Challenge
-	}{
-		{"sign-in without a source", challengeFrom("", 0)},
-		{"source with a line break", challengeFrom("198.51.100.7\r\nX: 1", 0)},
-		{"source with a non-ASCII character", challengeFrom("198.51.100.\u00e9", 0)},
-		{"source over the length", challengeFrom(strings.Repeat("a", mfa.MaxSourceBytes+1), 0)},
-		{"source on a fresh challenge", onFresh},
-		{"source group on a fresh challenge", onFreshGroup},
-		{"sign-in without a source group", challengeIn("198.51.100.7", "", 0)},
-		{"source group with a line break", challengeIn("198.51.100.7", "198.51.100.7\r\nX: 1", 0)},
-		{"source group over the length", challengeIn("198.51.100.7", strings.Repeat("a", mfa.MaxSourceBytes+1), 0)},
-	}
-
-	for i := range cases {
-		err := s.CreateChallenge(t.Context(), cases[i].c, digest(i))
-		wantErr(t, cases[i].name, err, mfa.ErrInvalid)
-
-		if _, err := s.TakeChallenge(t.Context(), digest(i), at(1)); !errors.Is(err, mfa.ErrNotFound) {
-			t.Fatalf("%s: take = %v, want ErrNotFound: the refusal stored a row", cases[i].name, err)
-		}
+		_, err = s.TakeChallenge(t.Context(), digest(i), at(1))
+		wantErr(t, fmt.Sprintf("take of sign-in challenge %d", i), err, mfa.ErrNotFound)
 	}
 }
 
 func testChallengeOnce(t *testing.T, s PasskeyStore) {
 	t.Helper()
 
-	kinds := []mfa.Ceremony{mfa.CeremonyRegister, mfa.CeremonySignIn, mfa.CeremonySecondFactor, mfa.CeremonyFresh}
+	kinds := []mfa.Ceremony{mfa.CeremonyRegister, mfa.CeremonySecondFactor, mfa.CeremonyFresh}
 
 	for i, k := range kinds {
 		c := challengeOf(k, 0)
@@ -2081,7 +1816,7 @@ func testChallengeOnce(t *testing.T, s PasskeyStore) {
 func testChallengeExpired(t *testing.T, s PasskeyStore) {
 	t.Helper()
 
-	c := challengeOf(mfa.CeremonySignIn, 0)
+	c := challengeOf(mfa.CeremonySecondFactor, 0)
 	if err := s.CreateChallenge(t.Context(), c, digest(1)); err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -2164,18 +1899,12 @@ func testChallengeInvalid(t *testing.T, s PasskeyStore) {
 		_, err = s.TakeChallenge(t.Context(), digest(i), at(1))
 		wantErr(t, c.name+": take", err, mfa.ErrNotFound)
 	}
-
-	signIn := challengeOf(mfa.CeremonySignIn, 0)
-	signIn.PersonID = "prn-1"
-
-	err := s.CreateChallenge(t.Context(), signIn, digest(99))
-	wantErr(t, "sign-in with a person", err, mfa.ErrInvalid)
 }
 
 func testChallengeTaken(t *testing.T, s PasskeyStore) {
 	t.Helper()
 
-	if err := s.CreateChallenge(t.Context(), challengeOf(mfa.CeremonySignIn, 0), digest(1)); err != nil {
+	if err := s.CreateChallenge(t.Context(), challengeOf(mfa.CeremonySecondFactor, 0), digest(1)); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -2183,7 +1912,7 @@ func testChallengeTaken(t *testing.T, s PasskeyStore) {
 	wantErr(t, "create with a digest that is taken", err, mfa.ErrAlreadyExists)
 
 	got, err := s.TakeChallenge(t.Context(), digest(1), at(2))
-	if err != nil || got.Kind != mfa.CeremonySignIn {
+	if err != nil || got.Kind != mfa.CeremonySecondFactor {
 		t.Fatalf("take = %+v, %v; want the first challenge", got, err)
 	}
 }

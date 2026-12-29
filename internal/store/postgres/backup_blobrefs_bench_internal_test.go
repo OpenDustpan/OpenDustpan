@@ -44,8 +44,8 @@ func seedChunks(tb testing.TB, s *Store, n int) {
 	stmts := []string{
 		`INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
 		VALUES ('bench', 'inst', 1, 0, 'ns-bench')`,
-		fmt.Sprintf(`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
-		SELECT format('jlv-%%s', lpad(i::text, 20, '0')), 'ns-bench', 'job-bench', 0, 'step', 1, 0
+		fmt.Sprintf(`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+		SELECT format('jlv-%%s', lpad(i::text, 20, '0')), 'ns-bench', 'job-bench', 0, 'step', 1, 0, 0
 		FROM generate_series(0, %d) AS i`, benchLogs-1),
 		fmt.Sprintf(`INSERT INTO job_log_chunks (log_id, seq, namespace_id, sha256, size, confirmed, stored_size,
 			stored_md5, blob_key)

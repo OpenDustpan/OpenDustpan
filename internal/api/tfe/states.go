@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -336,10 +338,10 @@ func (h *Handler) stateVersionDocument(
 			Size:               sv.Size,
 			ResourcesProcessed: true,
 			TerraformVersion:   "",
-			Holder:             sv.Holder,
+			Holder:             holdername.Name(r.Context(), sv.Holder, sv.Origin.Job),
 			Force:              sv.Force,
 			RestoredFrom:       sv.RestoredFrom.String(),
-			FenceBy:            sv.FenceBy,
+			FenceBy:            holdername.Name(r.Context(), sv.FenceBy, ""),
 			UnlockedWrite:      sv.UnlockedWrite,
 			ClientEncrypted:    encrypted,
 		},
@@ -422,8 +424,8 @@ func (h *Handler) readStateVersion(
 // content. The CLI sends its token, so this is a normal authorized route,
 // not a capability. It writes one audit entry before it sends a byte, of the
 // kind reveal for a person and tool-operation for any other caller. A failed
-// append answers 500 with no content, so a download without its entry never
-// reaches the CLI.
+// append answers no content, so a download without its entry never reaches the
+// CLI. The status is 503 when the store did not answer, else 500.
 func (h *Handler) downloadState(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -451,7 +453,7 @@ func (h *Handler) downloadState(
 
 	if err := h.appendDownloadAudit(r, p, obj, sv.ID.String()); err != nil {
 		h.failAudit(ctx)
-		h.writeInternal(ctx, w)
+		h.writeError(ctx, w, problem.AuditLost(err))
 
 		return
 	}
@@ -481,6 +483,10 @@ func (h *Handler) restoreStateVersion(
 	ctx := r.Context()
 	from := workspace.StateVersionID(r.PathValue("state_version_id"))
 
+	if h.refuseJobRestore(w, r, p, obj) {
+		return
+	}
+
 	src, err := h.workspaces.ReadState(ctx, from)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -507,24 +513,9 @@ func (h *Handler) restoreStateVersion(
 	if err != nil {
 		h.recordChangedRestore(r, p, obj, want.Current, err)
 		h.recordLockBindingRefusal(r, p, obj, err)
+		h.recordClaimRefusal(r, p, obj, err)
 
-		if errors.Is(err, workspace.ErrLockedByOther) {
-			holder := h.refusingHolder(ctx, src.Workspace, err)
-			if holder == "" {
-				h.writeClassError(ctx, w, errorClass{
-					status: http.StatusConflict, title: titleConflict, detail: err.Error(),
-					code: errcode.WorkspaceLocked, args: nil,
-				})
-
-				return
-			}
-
-			h.writeClassError(ctx, w, lockConflict(src.Workspace, holder))
-
-			return
-		}
-
-		h.writeError(ctx, w, err)
+		h.writeRestoreError(ctx, w, src.Workspace, err)
 
 		return
 	}
@@ -549,6 +540,38 @@ func (h *Handler) restoreStateVersion(
 		Data: doc,
 		Meta: restoreMeta{Message: restoreMessage},
 	})
+}
+
+// writeRestoreError answers the error of a restore of the workspace id. A lock of
+// another caller answers 409, with the holder as the caller of ctx may see it.
+func (h *Handler) writeRestoreError(ctx context.Context, w http.ResponseWriter, id workspace.ID, err error) {
+	if errors.Is(err, workspace.ErrLockedByOther) {
+		h.writeHeldRestore(ctx, w, id, err)
+
+		return
+	}
+
+	h.writeError(ctx, w, err)
+}
+
+// refuseJobRestore answers 403 and writes the denied entry when p has any mark of a
+// job token. It reports whether it answered. A job writes the state that its own run
+// made, so no job makes an older version current, in any phase.
+//
+// Defense in depth: the workspace service refuses a job too. This check does not
+// rely on it, or on the rule of job tokens.
+func (h *Handler) refuseJobRestore(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	if !p.ClaimsJob() {
+		return false
+	}
+
+	err := fmt.Errorf("%w: a job restores no older state version", workspace.ErrJobWrite)
+	h.recordLockBindingRefusal(r, p, obj, err)
+	h.writeError(r.Context(), w, err)
+
+	return true
 }
 
 // refuseRestoreLockOfOtherToken reads the workspace id and answers as
@@ -637,8 +660,8 @@ func (h *Handler) readCurrentOutputs(
 // unit:read-secrets for a sensitive output. The read of an older state version
 // needs unit:read, and unit:read-secrets for a sensitive output. A sensitive output writes one audit entry of
 // the kind tool-operation with the value path of the output before it
-// answers: a failed append answers 500 with no value (ADR 41 decision 5). A
-// non-sensitive output writes no entry.
+// answers: a failed append answers no value, with 503 when the store did not
+// answer, else 500. A non-sensitive output writes no entry.
 func (h *Handler) readStateOutput(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -720,7 +743,7 @@ func (h *Handler) writeStateOutput(w http.ResponseWriter, r *http.Request, p ide
 		err = h.appendToolOperationAudit(r, p, f.obj, f.version.ID.String(), "/outputs/"+attributes.Name)
 		if err != nil {
 			h.failAudit(ctx)
-			h.writeInternal(ctx, w)
+			h.writeError(ctx, w, problem.AuditLost(err))
 
 			return
 		}
@@ -993,6 +1016,27 @@ func (h *Handler) rollbackState(
 	}, nil
 }
 
+// writeHeldRestore answers 409 for a restore that the lock of another principal
+// refuses with err. It names the holder as the caller of ctx may see it.
+func (h *Handler) writeHeldRestore(ctx context.Context, w http.ResponseWriter, id workspace.ID, err error) {
+	if name := h.refusingHolder(ctx, id, err); name != "" {
+		h.writeClassError(ctx, w, lockConflict(id, name))
+
+		return
+	}
+
+	// The text of the error can name a holder that no lock names, so only a caller
+	// that may see a holder gets it.
+	detail := workspace.ErrLockedByOther.Error()
+	if holdername.Shown(ctx) {
+		detail = err.Error()
+	}
+
+	h.writeClassError(ctx, w, errorClass{
+		status: http.StatusConflict, title: titleConflict, detail: detail, code: errcode.WorkspaceLocked, args: nil,
+	})
+}
+
 // restoreVersion restores the version from, with the template want.Entry of
 // the audit entry of the restore. An empty want.Current restores with no check
 // of the current version (the gates are off). A set want.Current restores only
@@ -1051,6 +1095,19 @@ func (h *Handler) guardRestore(
 	record, ok := h.admitStateWrite(w, r, p, obj, check)
 
 	return expect, record, ok
+}
+
+// recordClaimRefusal writes the denied unit:write entry of a restore that a live
+// claim of a runner job refuses. Each other error writes nothing here.
+func (h *Handler) recordClaimRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	if !errors.Is(err, workspace.ErrWholeUnitLocked) {
+		return
+	}
+
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "an apply holds the workspace",
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // recordChangedRestore writes the denied audit entry of a restore that found

@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"go.uber.org/goleak"
+
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 )
 
 // groupSchemaPrefixEnv names the variable that holds the start of the name of
@@ -18,9 +20,10 @@ import (
 const groupSchemaPrefixEnv = "DUSTPAN_TEST_GROUP_SCHEMA_PREFIX"
 
 // TestMain fails the package when a test leaves a goroutine running, or a
-// group directory schema on the PostgreSQL server.
+// group directory schema on the PostgreSQL server. It also makes the SQLite
+// template that the tests copy.
 func TestMain(m *testing.M) {
-	goleak.VerifyTestMain(schemaCheck{m: m})
+	goleak.VerifyTestMain(sqlitetest.Main{Tests: schemaCheck{m: m}})
 }
 
 // schemaCheck runs the tests and then lists the schemas that the group

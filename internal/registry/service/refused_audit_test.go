@@ -589,7 +589,8 @@ func runModuleRefusedCase(t *testing.T, tc moduleRefusedCase) {
 	}
 
 	_, err = e.svc.PublishModule(t.Context(), e.caller, service.ModulePublishRequest{
-		Namespace: acme, Name: "vpc", System: "aws", Version: refusedVersion, Upload: staged.Token,
+		NamespaceID: "",
+		Namespace:   acme, Name: "vpc", System: "aws", Version: refusedVersion, Upload: staged.Token,
 	})
 
 	if !errors.Is(err, tc.want) {
