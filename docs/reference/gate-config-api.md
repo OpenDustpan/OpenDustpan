@@ -138,8 +138,10 @@ At `change.planned`, `context.source.kind` says how the job started:
 | `schedule` | A schedule |
 | `trigger` | The change of another unit that this unit follows |
 
-A condition on `schedule` does not cover `trigger`. To hold each start without
-a person, name each value:
+A condition on `schedule` does not cover `trigger`. A person and a service
+token can both start a job through the API, so `api` alone cannot tell you
+who started it. This condition matches starts from schedules, changes to
+followed units, pushes and agents:
 
 ```cedar
 ["schedule", "trigger", "forge", "agent"].contains(context.source.kind)
