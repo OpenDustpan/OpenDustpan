@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/devsignin"
 	"opendustpan.org/opendustpan/internal/instance"
@@ -292,7 +293,11 @@ func (r *devRun) run(ctx context.Context) error {
 
 	r.logger = app.logger
 
+	// The lines of the default logger go to the log of dev while it runs.
+	defaultlog.Redirect(r.logger)
+
 	defer closeAppLog(ctx, &app, r.stderr)
+	defer redirectDefaultLog()
 	defer r.openLog() // A run that fails before the banner still shows its log.
 
 	if delErr := r.deleteStaleAddr(envParent); delErr != nil {

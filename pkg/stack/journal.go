@@ -64,3 +64,16 @@ type ReplayLimit = struct {
 	Count int64
 	Limit int64
 }
+
+// baseFeaturesReplayer is a JournalReplayer that takes the features of the base
+// checkpoint. The build gives them to a replayer that implements it. A replayer
+// without the method can lose a feature that no resource shows, such as the
+// byte strings inside a secret.
+type baseFeaturesReplayer interface {
+	JournalReplayer
+
+	// WithBaseFeatures returns the replay of a replayer that keeps those of
+	// features that it cannot compute from the resources of the base. It does
+	// not change the receiver.
+	WithBaseFeatures(features []string) struct{ JournalReplayer }
+}

@@ -6,7 +6,7 @@
 
 - [x] 1.1 Check the manual start route with `TestStartResolvesFromSettings` in `pkg/dustpan/jobservice_internal_test.go` (#5681). A start uses the stored location and pool. Unauthorized overrides return 403 and a missing location returns 422. Neither creates a job. A manual lock returns 201 and queues the job with wait reason `locked` and no dispatch (ADR 213, decision 10).
   - [ ] Test how the planner resolves and snapshots the stable profile ID and stored steps. Check that a removed profile stops the start and that a scheduled start uses the stored inputs.
-- [ ] 1.2 Write failing read-check tests for run-as principal loss and manual-fire intersection in the existing file pkg/trigger/readcheck_test.go: extend it in place and add new tests for the new behavior only. Check: TestTriggerOutputReadDeniesAfterGrantLoss fails on main (main lacks NEW `TestTriggerOutputReadDeniesAfterGrantLoss`; the nearest test on main is pkg/trigger/readcheck_test.go:32)
+- [x] 1.2 Extend `pkg/trigger/readcheck_test.go` to check the next read after grant or run-as principal loss. `TestTriggerOutputReadDeniesAfterGrantLoss` removes each manual caller and saver grant separately. `TestFollowsReadLosesRunAs` checks the bound service with `CheckFollowsGrants` only. Neither test starts a job. Both pass with the existing guards and fail when the corresponding guards are removed. Check: `go test -p 2 ./pkg/trigger -run '^(TestTriggerOutputReadDeniesAfterGrantLoss|TestFollowsReadLosesRunAs)$'`.
 - [x] 1.3 Write a failing role test for the role mapping in pkg/access/planner_role_test.go. Check: TestJobActionsInBuiltInRoles fails on main (main lacks NEW `TestJobActionsInBuiltInRoles`; the nearest test on main is pkg/access/planner_role_test.go:13)
 
 ## 2. Build
@@ -22,6 +22,8 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 BLOCKED by the missing e2e helper for the trigger fire route and the job-token output read: add the e2e step against the real binary after the helper exists. Check: BLOCKED by the e2e helper.
+- [ ] 4.1 Complete the binary test of job-token output reads for trigger starts.
+  - [x] For a manual fire, `TestManualTriggerJobOutputs` passed on SQLite and PostgreSQL with `E2E_SERVER=binary`. The job token reads the shared outputs. In separate cases, revoke only the saver's grant or only the caller's grant. The next request gets the same 404 as an unknown unit and one denied audit entry. Restore the grant and read the same state with the same token.
+  - [ ] Automatic starts remain outside this proof. The inventory output route refuses jobs with `job.SourceTrigger` before it resolves the producer. A manual fire of a schedule does not test an automatic start.
 - [ ] 4.2 Write the docs page docs/guides/unit-settings-pool.md (NEW) and the usability check from the page alone. Check: make docs-lint.
 - [ ] 4.3 Run the full check. Check: make check with zero findings. Confirmed by: CI (the agent runs the fast checks only).

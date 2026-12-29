@@ -71,8 +71,8 @@ func newGuardFixture(t *testing.T, deny ...identity.Action) guardFixture {
 	}
 
 	svc, err := service.New(service.Config{
-		Grants: nil,
-		Store:  store.Registry(), Keys: store.RegistryKeys(), Verifier: pgpverify.Verifier{Now: nil},
+		Grants: nil, GrantNames: nil, Principals: nil, TempAdmins: nil,
+		Store: store.Registry(), Keys: store.RegistryKeys(), Verifier: pgpverify.Verifier{Now: nil},
 		Inspector: pgpverify.Verifier{Now: nil}, Blobs: blobs, Namespaces: store,
 		Authorizer: testAuthz{deny: denied}, Audit: store,
 		ServerAudit:                 store,
@@ -92,11 +92,19 @@ func newGuardFixture(t *testing.T, deny ...identity.Action) guardFixture {
 	}
 
 	handler, err := apiregistry.NewHandler(apiregistry.Config{
-		Grants:      nil,
-		AddressGate: nil,
-		Service:     svc, Authenticator: testAuthn{}, Authorizer: testAuthz{deny: denied},
-		Audit: store, Namespaces: namespaces, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,
-		Idempotency: nil, Logger: slog.New(slog.DiscardHandler),
+		Grants:         nil,
+		AddressGate:    nil,
+		Service:        svc,
+		Authenticator:  testAuthn{},
+		Authorizer:     testAuthz{deny: denied},
+		Audit:          store,
+		Namespaces:     namespaces,
+		NamespaceIDs:   store.Issuer(),
+		OnAuditFailure: nil,
+		DenialLimiter:  nil,
+		Sessions:       nil,
+		Idempotency:    nil,
+		Logger:         slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

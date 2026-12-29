@@ -75,6 +75,8 @@ type CheckBackupAnswer struct {
 	ID          string `json:"id"`
 	Complete    bool   `json:"complete"`
 	Error       string `json:"error"`
+	// LeftOutJobs names the ended jobs whose body the backup left out.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs"`
 	// NotHeld is what the backup found missing or damaged and holds no copy
 	// of. Only a backup before a restore can have it.
 	NotHeld *LiveFindings `json:"notHeld"`
@@ -162,7 +164,7 @@ func writeCheckVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) er
 		return fmt.Errorf("write output: %w", err)
 	}
 
-	return nil
+	return writeLeftOutJobs(stdout, answer.LeftOutJobs)
 }
 
 // ErrBackupNotFull reports a backup before a restore that holds no copy of
@@ -179,6 +181,10 @@ func writeNotHeldVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) 
 	}
 
 	if err := writeLiveFindings(stdout, heldBy(id, "the backup"), answer.NotHeld); err != nil {
+		return err
+	}
+
+	if err := writeLeftOutJobs(stdout, answer.LeftOutJobs); err != nil {
 		return err
 	}
 

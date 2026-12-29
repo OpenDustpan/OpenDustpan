@@ -275,6 +275,66 @@ func readerCases() []readerCase {
 			want:    false, wantErr: nil, wantActor: "alice", wantReason: reasonUnitScope,
 		},
 		{
+			// The principal reads the namespace only: the collection check refuses.
+			name:       "a collection with namespace read and no collection read",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz:      stubAuthz{allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil},
+			denials:    stubDenials{entries: nil, err: nil},
+			n:          lockNotification(shop, "shop/payments"),
+			want:       false, wantErr: nil, wantActor: "alice", wantReason: reasonNoGrant,
+		},
+		{
+			name:       "a collection of another namespace",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz: stubAuthz{
+				allow: map[string]bool{"alice|namespace:read|shop": true, "alice|collection:read|other/payments": true},
+				err:   nil,
+			},
+			denials: stubDenials{entries: nil, err: nil},
+			n:       lockNotification(shop, "other/payments"),
+			want:    false, wantErr: nil, wantActor: "alice", wantReason: reasonCollectionScope,
+		},
+		{
+			name:       "a lock on an object that does not parse",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz:      stubAuthz{allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil},
+			denials:    stubDenials{entries: nil, err: nil},
+			n:          lockNotification(shop, "shop/pay\nments"),
+			want:       false, wantErr: nil, wantActor: "alice", wantReason: reasonLockObject,
+		},
+		{
+			name:       "a collection with no ID",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz: stubAuthz{
+				allow: map[string]bool{"alice|namespace:read|shop": true, "alice|collection:read|shop/payments": true},
+				err:   nil,
+			},
+			denials: stubDenials{entries: nil, err: nil},
+			n:       withoutObjectID(lockNotification(shop, "shop/payments")),
+			want:    false, wantErr: nil, wantActor: "alice", wantReason: reasonCollectionNoID,
+		},
+		{
+			name:       "a collection that the principal can read",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz: stubAuthz{
+				allow: map[string]bool{"alice|namespace:read|shop": true, "alice|collection:read|shop/payments": true},
+				err:   nil,
+			},
+			denials: stubDenials{entries: nil, err: nil},
+			n:       lockNotification(shop, "shop/payments"),
+			want:    true, wantErr: nil, wantActor: "", wantReason: "",
+		},
+		{
 			name:       "a unit notification that the principal can read",
 			id:         "",
 			principals: stubPrincipals{p: alice, err: nil},
@@ -294,6 +354,21 @@ func readerCases() []readerCase {
 	}
 }
 
+// lockNotification returns the notification of a lock on object.
+func lockNotification(scope notify.Scope, object string) notify.Notification {
+	n := readerNotification(scope, object)
+	n.Type = notify.LockHeldTooLong
+
+	return n
+}
+
+// withoutObjectID returns n with no stable ID of its object.
+func withoutObjectID(n notify.Notification) notify.Notification {
+	n.ObjectID = ""
+
+	return n
+}
+
 // canReadID returns the principal ID that a case passes to CanRead.
 func canReadID(tc *readerCase) string {
 	if tc.id == "" {
@@ -308,6 +383,7 @@ func newCaseReader(tc *readerCase, denials *stubDenials) *notifyReader {
 	denials.err = tc.denials.err
 
 	return &notifyReader{
+		units:      nil,
 		principals: tc.principals, namespaces: tc.namespaces, authz: tc.authz, denials: denials,
 	}
 }
@@ -629,6 +705,7 @@ func TestCanReadFollowsTheUnitOfTheEvent(t *testing.T) {
 
 			denials := &stubDenials{entries: nil, err: nil}
 			r := &notifyReader{
+				units:      nil,
 				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
 				authz: reusedNameAuthz{stubAuthz{
 					allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil,
@@ -698,6 +775,7 @@ func TestCanReadJobNotification(t *testing.T) {
 
 			denials := &stubDenials{entries: nil, err: nil}
 			r := &notifyReader{
+				units:      nil,
 				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
 				authz: stubAuthz{allow: allow, err: nil}, denials: denials,
 			}
@@ -777,6 +855,7 @@ func TestCanReadJobReadCheck(t *testing.T) {
 
 			denials := &stubDenials{entries: nil, err: nil}
 			r := &notifyReader{
+				units:      nil,
 				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
 				authz: tc.authz, denials: denials,
 			}
@@ -834,6 +913,7 @@ func TestScopeRefusalAsksForBothScopeActions(t *testing.T) {
 
 			denials := &stubDenials{entries: nil, err: nil}
 			r := &notifyReader{
+				units:      nil,
 				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
 				authz: stubAuthz{allow: tc.allow, err: nil}, denials: denials,
 			}
@@ -879,6 +959,7 @@ func TestReaderNamesTheAllowlist(t *testing.T) {
 	shop := notify.NewNamespaceScope("ns-shop-2", "shop")
 	denials := &stubDenials{entries: nil, err: nil}
 	r := &notifyReader{
+		units:      nil,
 		principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
 		authz: gate, denials: denials,
 	}

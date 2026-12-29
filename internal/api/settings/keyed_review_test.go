@@ -161,7 +161,8 @@ func TestKeyedWriteWithTwoKeyHeadersIsRefused(t *testing.T) {
 	for _, tc := range []struct{ name, method, path, body string }{
 		{"put settings", http.MethodPut, settingsPath, validBody},
 		{"delete settings", http.MethodDelete, settingsPath, ""},
-		{"put defaults", http.MethodPut, defaultsPath, `{"pool":"` + poolJobs + `"}`},
+		{"put defaults", http.MethodPut, defaultsPath, poolDefaults(poolJobs)},
+		{"put collection defaults", http.MethodPut, collectionPath, timingBody("post-merge", true)},
 		{"bulk", http.MethodPost, bulkPath, bulkBody(validBody)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -196,8 +197,12 @@ func TestKeyedReplayAfterALostActionIsRefused(t *testing.T) {
 	}{
 		{"delete settings", http.MethodDelete, settingsPath, "", `"1"`, "unit:manage " + netObject, true},
 		{
-			"put defaults", http.MethodPut, defaultsPath, `{"pool":"` + poolJobs + `"}`, `"0"`,
+			"put defaults", http.MethodPut, defaultsPath, poolDefaults(poolJobs), `"0"`,
 			"namespace:admin acme", false,
+		},
+		{
+			"put collection defaults", http.MethodPut, collectionPath, timingBody("post-merge", true), `"0"`,
+			"collection:set-unit-defaults " + collectionObject, false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

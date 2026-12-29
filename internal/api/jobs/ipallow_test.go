@@ -68,7 +68,9 @@ func newRefusalHandler(
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		Idempotency: nil,
 		Edits:       nil,
+		Decisions:   nil,
 		AddressGate: nil,
 		Principals:  nil,
 		Namespaces:  namespaces,
@@ -386,7 +388,9 @@ func TestAddressGateRefusesWithNoNamespaceRead(t *testing.T) {
 	store := newFakeJobs(runningJob(t, testJob))
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		Idempotency: nil,
 		Edits:       nil,
+		Decisions:   nil,
 		Principals:  nil,
 		AddressGate: refusedAddresses{},
 		Namespaces:  namespaces, Jobs: store, Units: nil, Artifacts: nil, PlanReaders: nil, PlanRevealers: nil,

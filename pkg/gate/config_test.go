@@ -170,6 +170,8 @@ func newConfigService(t *testing.T) (*gate.ConfigService, *recordingStore) {
 		Users:       fakeUsers{},
 		Engine:      nil,
 		LimitGroups: allowReach,
+		Managers:    callerManages{},
+		Fresh:       nil,
 		Now:         configNow,
 	})
 	if err != nil {
@@ -466,6 +468,8 @@ func TestNewConfigServiceNeedsPorts(t *testing.T) {
 			Users:       nil,
 			Engine:      nil,
 			LimitGroups: nil,
+			Managers:    nil,
+			Fresh:       nil,
 			Now:         nil,
 		},
 	)
@@ -483,6 +487,8 @@ func TestNewConfigServiceNeedsPorts(t *testing.T) {
 			Users:       nil,
 			Engine:      nil,
 			LimitGroups: nil,
+			Managers:    nil,
+			Fresh:       nil,
 			Now:         nil,
 		},
 	)
@@ -498,6 +504,8 @@ func TestNewConfigServiceNeedsPorts(t *testing.T) {
 			Users:       nil,
 			Engine:      nil,
 			LimitGroups: nil,
+			Managers:    nil,
+			Fresh:       nil,
 			Now:         nil,
 		},
 	)

@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress/plainconn"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -46,12 +47,14 @@ func SettingDeclarations() []setting.Declaration {
 	var out []setting.Declaration
 
 	held := localuser.SettingDeclarations()
+	held = append(held, mfa.SettingDeclarations()...)
 	held = append(held, session.SettingDeclarations()...)
 	held = append(held, access.SettingDeclarations()...)
 	held = append(held, ipallow.SettingDeclarations()...)
 	held = append(held, plainconn.SettingDeclarations()...)
 	held = append(held, providernet.SettingDeclarations()...)
 	held = append(held, principal.RemovalAlertSettingDeclarations()...)
+	held = append(held, principal.FullSyncSettingDeclarations()...)
 	held = append(held, principal.BreakGlassTestSettingDeclarations()...)
 	held = append(held, tempadmin.SessionLimitSettingDeclarations()...)
 	held = append(held, backup.RestoreAccessSettingDeclarations()...)

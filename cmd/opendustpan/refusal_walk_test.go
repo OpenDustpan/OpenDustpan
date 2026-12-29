@@ -139,7 +139,11 @@ func badValues(s *cli.Setting) []string {
 		out = badSinks()
 	case "allowed-origins":
 		out = append(out, "https://a.example,https://"+usageCanary+"/x")
-	case "trusted-proxies", "git-host-allowed-ranges", "audit-sink-allowed-ranges", "ldap-allowed-ranges":
+	case "trusted-proxies",
+		"git-host-allowed-ranges",
+		"cas-allowed-ranges",
+		"audit-sink-allowed-ranges",
+		"ldap-allowed-ranges":
 		out = append(out, "10.0.0.0/8,"+usageCanary)
 	case "tls12-destinations":
 		out = append(out, "a.example:636,*."+usageCanary+":636")

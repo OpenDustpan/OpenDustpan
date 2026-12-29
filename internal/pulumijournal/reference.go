@@ -13,8 +13,8 @@
 // limitations under the License.
 //
 // This file is derived from sdk/go/common/providers/reference.go of
-// pulumi/pulumi at commit 128d3f2ec94e147915a6a928fdf7449d561d560e (tag
-// v3.268.0). It ports these functions: UnknownID, validateURN, NewReference,
+// pulumi/pulumi at commit 7642fa4892ea3fea59d47b1d54c40b87c85d41e2 (tag
+// v3.283.0). It ports these functions: UnknownID, validateURN, NewReference,
 // ParseReference, Reference.URN, Reference.ID and Reference.String. The port
 // returns an error where upstream asserts (contract.AssertNoErrorf), so it
 // never panics.

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -150,7 +151,10 @@ func buildManualWorld(t *testing.T, phase fixedPhase, reader lockReader) *manual
 	}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: service, Now: nil, Lease: 0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: service,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Now:           nil, Lease: 0,
 		Store: &lockAfterPreCheck{ClaimStore: s, put: put, armed: armed},
 	})
 	if err != nil {

@@ -144,3 +144,12 @@ The system SHALL ignore proposed rules and withhold write credentials in every m
 
 - **WHEN** a proposed command runs `run --all apply -auto-approve`, `state rm` or `force-unlock` in a preview
 - **THEN** the backend must refuse each state write, force unlock and state operation of that token, allow only the lock of its own plan and write an audit entry with the outcome denied
+
+### Requirement: Proposed file that is not valid
+
+The system SHALL refuse a proposed settings file that the checks of `operation-settings` do not accept.
+
+#### Scenario: Proposed file with another field
+
+- **WHEN** a proposed file has a field other than the image, the commands and the timeouts, is above the size limit or is a symbolic link
+- **THEN** the system must refuse the preview, not use a trusted value as a silent replacement and write an audit entry with the outcome denied

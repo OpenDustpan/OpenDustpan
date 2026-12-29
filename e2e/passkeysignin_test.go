@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -165,6 +166,7 @@ func runPasskeySignInOnStore(t *testing.T, env *e2e.Env, tofu, pulumi e2e.Instal
 type passwordlessUser struct {
 	PrincipalID string `json:"principal"`
 	Subject     string `json:"subject"`
+	SetUpCode   string `json:"setUpCode"`
 }
 
 // makePasswordlessUser makes the namespace and the local user pat, who has no
@@ -300,11 +302,18 @@ func runBreakGlassPasskeyOnStore(t *testing.T, env *e2e.Env) {
 
 	checkBreakGlassLimitSetting(t, env)
 
+	// Built-in MFA asks a break-glass account for nothing more than its passkey.
+	turnMFAOn(t, env)
+
 	const reason = "the identity provider is down"
 
 	body := p.finishBody(t, webauthntest.For(p.begin(t)), reason)
 	p.finish(t, body).want(t, "break-glass sign-in", http.StatusNoContent, "")
-	p.readSession(t, "break-glass:ana")
+	csrf := p.readSession(t, "break-glass:ana")
+
+	// A token would outlive the session, so the account gets none.
+	p.send(t, http.MethodPost, "/api/dustpan/v1/me/tokens", `{"name":"laptop"}`, asBrowser(csrf)).
+		want(t, "make a token as a break-glass account", http.StatusForbidden, "break-glass.no-access-token")
 
 	entries, notes := env.ServerRecords(ctx, t)
 
@@ -319,7 +328,45 @@ func runBreakGlassPasskeyOnStore(t *testing.T, env *e2e.Env) {
 		t.Fatalf("no sign-in entry of break-glass:ana with the reason %q in %d entries", reason, len(entries))
 	}
 
+	checkBreakGlassRequestEntries(t, entries, alerts[0].Attributes["session"], reason)
 	checkBreakGlassTestShown(t, env, ids[0], ids[1])
+}
+
+// checkBreakGlassRequestEntries checks that each request after the sign-in has
+// its own audit entry, with the session, the reason and the route: the read of
+// the session and the refused token. The refused read before the sign-in had no
+// session, so it has none.
+func checkBreakGlassRequestEntries(t *testing.T, entries []audit.Entry, sessionID, reason string) {
+	t.Helper()
+
+	found := map[string]int{"GET /api/server/session": 0, "POST /api/dustpan/v1/me/tokens": 0}
+
+	for i := range entries {
+		e := &entries[i]
+		if e.Action != "session:break-glass-request" {
+			continue
+		}
+
+		if e.Outcome != audit.OutcomeSuccess || e.Subject != "break-glass:ana" || e.Reason != reason ||
+			!strings.HasSuffix(e.Object, sessionID) {
+			t.Fatalf("entry of a request = %+v, want one of the session %s with the reason", *e, sessionID)
+		}
+
+		route := ""
+
+		for _, c := range e.Changes {
+			if c.Key == "route" {
+				route = c.New
+			}
+		}
+
+		found[route]++
+	}
+
+	want := map[string]int{"GET /api/server/session": 1, "POST /api/dustpan/v1/me/tokens": 1}
+	if !maps.Equal(found, want) {
+		t.Fatalf("entries of the requests of the session = %v, want %v", found, want)
+	}
 }
 
 // breakGlassTestDoc is the part of an account of the list of the

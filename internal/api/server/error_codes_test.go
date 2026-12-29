@@ -30,7 +30,11 @@ var errUnclassified = errors.New("disk on fire")
 func TestWriteErrorCodes(t *testing.T) {
 	t.Parallel()
 
-	active := &maintenance.ActiveWorkError{Work: []string{"pulumi/acme/web/prod", "opentofu/acme/net"}, Canceled: nil}
+	active := &maintenance.ActiveWorkError{
+		Work:     []string{"pulumi/acme/web/prod", "opentofu/acme/net"},
+		HasJobs:  false,
+		Canceled: nil,
+	}
 
 	tests := []writeErrorRow{
 		{"unauthenticated", identity.ErrUnauthenticated, http.StatusUnauthorized, errcode.AuthUnauthenticated, nil, ""},
@@ -111,6 +115,15 @@ func TestWriteErrorCodes(t *testing.T) {
 			"removal alert unrecorded", signinsvc.ErrRemovalAlertUnrecorded, http.StatusServiceUnavailable,
 			errcode.PrincipalRemovalAlertUnrecorded, nil,
 			"the removal alert and its audit entry could not be written",
+		},
+		{
+			"audit chain changed first", audit.ErrChainRecordChanged, http.StatusConflict,
+			errcode.AuditChainChanged, nil, audit.ErrChainRecordChanged.Error(),
+		},
+		{
+			"audit chain changed first and the mode stays",
+			errors.Join(audit.ErrChainRecordChanged, maintenance.ErrUnavailable), http.StatusConflict,
+			errcode.AuditChainChanged, nil, "",
 		},
 		{"unclassified", errUnclassified, http.StatusInternalServerError, errcode.ServerInternal, nil, ""},
 	}
@@ -203,6 +216,7 @@ func TestEnterErrorCodes(t *testing.T) {
 
 	active := &maintenance.ActiveWorkError{
 		Work:     []string{"pulumi/acme/web/prod"},
+		HasJobs:  false,
 		Canceled: []string{"opentofu/acme/net", "opentofu/acme/dns"},
 	}
 

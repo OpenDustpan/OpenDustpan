@@ -18,7 +18,7 @@ func TestReservedProviderIDConstraint(t *testing.T) {
 VALUES (?, 'https://idp.example', 'd', 'c', x'', '', 1, 1, 1, 1, 1)`
 
 	for _, id := range []string{
-		"housekeeping", "identity-provider", "local", "scim-token", "sign-in", "system", "token",
+		"housekeeping", "identity-provider", "local", "namespace-principal", "scim-token", "sign-in", "system", "token",
 	} {
 		_, err := s.conn.ExecContext(t.Context(), insert, id)
 		if err == nil || !strings.Contains(err.Error(), "sign_in_providers_reserved_id") {

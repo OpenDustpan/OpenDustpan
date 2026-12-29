@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/session"
@@ -52,21 +53,33 @@ func ToSessionPolicyRow(p session.Policy) SessionPolicyRow {
 }
 
 // ProviderConfigRow is the column representation of a sign-in provider.
-// Scopes is a JSON list.
+// Scopes and HeaderTrustedProxies are JSON lists. The CAS fields and the Header
+// fields are empty for a provider of another mode, and ClientSecret is empty,
+// never nil, for a provider with no client.
 type ProviderConfigRow struct {
-	ProviderID   string
-	Mode         string
-	Issuer       string
-	DisplayName  string
-	ClientID     string
-	Scopes       string
-	ClientSecret []byte
-	OAuth        session.OAuthSettings
-	CreatedAtMs  int64
-	UpdatedAtMs  int64
-	Version      int64
-	AutoCreate   bool
-	Enabled      bool
+	ProviderID           string
+	Mode                 string
+	Issuer               string
+	DisplayName          string
+	ClientID             string
+	Scopes               string
+	ClientSecret         []byte
+	OAuth                session.OAuthSettings
+	CASServerURL         string
+	CASSubjectAttribute  string
+	HeaderPreset         string
+	HeaderName           string
+	HeaderIssuer         string
+	HeaderAudience       string
+	HeaderKeyURL         string
+	HeaderSignerARN      string
+	HeaderClientID       string
+	HeaderTrustedProxies string
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	Version              int64
+	AutoCreate           bool
+	Enabled              bool
 }
 
 // ToProviderConfigRow converts a provider into its columns.
@@ -81,26 +94,62 @@ func ToProviderConfigRow(p session.ProviderConfig) (ProviderConfigRow, error) {
 		return ProviderConfigRow{}, fmt.Errorf("encode the scopes of sign-in provider %s: %w", p.ID, err)
 	}
 
+	list := p.HeaderTrustedProxies
+	if list == nil {
+		list = []netip.Prefix{}
+	}
+
+	proxies, err := json.Marshal(list)
+	if err != nil {
+		return ProviderConfigRow{}, fmt.Errorf("encode the trusted proxies of sign-in provider %s: %w", p.ID, err)
+	}
+
+	// The column is NOT NULL, and a driver writes a nil slice as NULL.
+	clientSecret := p.SealedSecret
+	if clientSecret == nil {
+		clientSecret = []byte{}
+	}
+
 	return ProviderConfigRow{
 		ProviderID: p.ID, Mode: string(p.Mode), Issuer: p.Issuer, DisplayName: p.DisplayName, ClientID: p.ClientID,
-		Scopes: string(data), ClientSecret: p.SealedSecret, OAuth: p.OAuth, CreatedAtMs: Millis(p.CreatedAt),
+		Scopes: string(data), ClientSecret: clientSecret, OAuth: p.OAuth, CASServerURL: p.CASServerURL,
+		CASSubjectAttribute: p.CASSubjectAttribute,
+		HeaderPreset:        p.HeaderPreset, HeaderName: p.HeaderName, HeaderIssuer: p.HeaderIssuer,
+		HeaderAudience: p.HeaderAudience, HeaderKeyURL: p.HeaderKeyURL, HeaderSignerARN: p.HeaderSignerARN,
+		HeaderClientID: p.HeaderClientID, HeaderTrustedProxies: string(proxies), CreatedAtMs: Millis(p.CreatedAt),
 		UpdatedAtMs: Millis(p.UpdatedAt), Version: p.Version, AutoCreate: p.AutoCreate, Enabled: p.Enabled,
 	}, nil
 }
 
-// FromProviderConfigRow converts a row into the provider.
-func FromProviderConfigRow(row ProviderConfigRow) (session.ProviderConfig, error) {
+// FromProviderConfigRow converts a row into the provider. A list that does not
+// decode is empty, and its name is in Unreadable, which refuses each sign-in.
+func FromProviderConfigRow(row ProviderConfigRow) session.ProviderConfig {
+	var unreadable []string
+
 	scopes := []string{}
-	if err := json.Unmarshal([]byte(row.Scopes), &scopes); err != nil {
-		return session.ProviderConfig{}, fmt.Errorf("decode the scopes of sign-in provider %s: %w", row.ProviderID, err)
+	if err := json.Unmarshal([]byte(row.Scopes), &scopes); err != nil || scopes == nil {
+		scopes, unreadable = []string{}, append(unreadable, session.SettingScopes)
+	}
+
+	// One entry that is not a CIDR range drops the whole list, so a changed row
+	// never gives a shorter or a wider list.
+	var proxies []netip.Prefix
+	if err := json.Unmarshal([]byte(row.HeaderTrustedProxies), &proxies); err != nil || proxies == nil {
+		proxies, unreadable = nil, append(unreadable, session.SettingTrustedProxies)
 	}
 
 	return session.ProviderConfig{
 		CreatedAt: FromMillis(row.CreatedAtMs), UpdatedAt: FromMillis(row.UpdatedAtMs), ID: row.ProviderID,
 		Mode: session.ProviderMode(row.Mode), Issuer: row.Issuer, DisplayName: row.DisplayName, ClientID: row.ClientID,
-		SealedSecret: bytes.Clone(row.ClientSecret), Scopes: scopes, OAuth: row.OAuth, Version: row.Version,
+		SealedSecret: bytes.Clone(row.ClientSecret), Scopes: scopes, OAuth: row.OAuth, CASServerURL: row.CASServerURL,
+		CASSubjectAttribute: row.CASSubjectAttribute,
+		HeaderPreset:        row.HeaderPreset, HeaderName: row.HeaderName, HeaderIssuer: row.HeaderIssuer,
+		HeaderAudience: row.HeaderAudience, HeaderKeyURL: row.HeaderKeyURL, HeaderSignerARN: row.HeaderSignerARN,
+		HeaderClientID: row.HeaderClientID, HeaderTrustedProxies: proxies,
+		Unreadable: unreadable,
+		Version:    row.Version,
 		AutoCreate: row.AutoCreate, Enabled: row.Enabled,
-	}, nil
+	}
 }
 
 // FromSessionAccountsRow converts the account columns of the access token

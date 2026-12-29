@@ -437,8 +437,59 @@ func (fx *triggersFixture) savesAndReads(ctx context.Context, t *testing.T) trig
 	})
 
 	fx.readsAndReplaces(ctx, t, first, follows)
+	fx.savesPaths(ctx, t)
 
 	return first
+}
+
+// savesPaths saves a review-request-push trigger with and without a paths
+// filter. The answer shows the paths that the trigger watches in both cases, and
+// the level that gave them.
+func (fx *triggersFixture) savesPaths(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	var push triggerDoc
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "save a push trigger with no paths", Method: http.MethodPost, Path: fx.triggers(fx.webID),
+		Body: `{"kind":"review-request-push"}`, Want: http.StatusCreated,
+		Check: func(body string) error {
+			if err := decodeTrigger(&push)(body); err != nil {
+				return err
+			}
+
+			return inDoc(`"paths":["."]`, `"pathsOrigin":"built-in-default"`)(body)
+		},
+	})
+
+	path := fx.triggers(fx.webID) + "/" + push.ID
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "refuse a path outside the repository", Method: http.MethodPut, Path: path,
+		Body: `{"kind":"review-request-push","paths":["../other"]}`, Want: http.StatusBadRequest,
+		Check: inDoc(`"errorCode":"trigger.invalid"`, `../other`),
+	})
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "set the paths of the push trigger", Method: http.MethodPut, Path: path,
+		Body: `{"kind":"review-request-push","paths":["modules/**","net"]}`, Want: http.StatusOK,
+		Check: inDoc(`"paths":["modules/**","net"]`, `"pathsOrigin":"trigger"`),
+	})
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "read the paths of the push trigger", Method: http.MethodGet, Path: path, Body: "",
+		Want: http.StatusOK, Check: inDoc(`"paths":["modules/**","net"]`, `"pathsOrigin":"trigger"`),
+	})
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "delete the push trigger", Method: http.MethodDelete, Path: path, Body: "",
+		Want: http.StatusNoContent, Check: nil,
+	})
 }
 
 // checkFirst checks the schedule trigger that the first save answered.
@@ -597,6 +648,26 @@ func (fx *triggersFixture) checkFireJobs(ctx context.Context, t *testing.T, name
 	})
 }
 
+// turnsOffWithoutAPool turns the trigger off after the last jobs pool is gone,
+// and reads the refusal when the person tries to turn it on.
+func (fx *triggersFixture) turnsOffWithoutAPool(ctx context.Context, t *testing.T, first triggerDoc) {
+	t.Helper()
+	one := fx.triggers(fx.webID) + "/" + first.ID
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "turn the trigger off without a jobs pool", Method: http.MethodPut, Path: one,
+		Body: `{"kind":"schedule","frequency":{"preset":"weekly"},"enabled":false}`, Want: http.StatusOK,
+		Check: inDoc(`"enabled":false`),
+	})
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "turn the trigger on without a jobs pool", Method: http.MethodPut, Path: one,
+		Body: `{"kind":"schedule","frequency":{"preset":"weekly"}}`, Want: http.StatusConflict,
+		Check: inDoc(`"errorCode":"runner.pool-required"`, `"feature":"schedule-triggers"`),
+	})
+}
+
 // firesATrigger fires the trigger by hand and reads the job.
 func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, first triggerDoc) {
 	t.Helper()
@@ -630,7 +701,15 @@ func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, firs
 	})
 	fx.checkPoolDenial(ctx, t, "unit:run-plan", "a trigger fired")
 	fx.checkFireJobs(ctx, t, "the refused fire stored no job")
+	fx.turnsOffWithoutAPool(ctx, t, first)
 	fx.createJobsPool(ctx, t)
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "turn the trigger on with a jobs pool", Method: http.MethodPut,
+		Path: fx.triggers(fx.webID) + "/" + first.ID,
+		Body: `{"kind":"schedule","frequency":{"preset":"weekly"}}`, Want: http.StatusOK,
+		Check: inDoc(`"enabled":true`),
+	})
 
 	// The extra action of a location is outside the actions of a role today, so
 	// the bootstrap administrator names the location.
@@ -868,7 +947,7 @@ func (fx *triggersFixture) writesAuditEntries(ctx context.Context, t *testing.T)
 		}
 	}
 
-	if saves < 4 || deletes != 1 {
-		t.Fatalf("the namespace log holds %d saves and %d deletes of triggers, want at least 4 and 1", saves, deletes)
+	if saves < 6 || deletes != 2 {
+		t.Fatalf("the namespace log holds %d saves and %d deletes of triggers, want at least 6 and 2", saves, deletes)
 	}
 }

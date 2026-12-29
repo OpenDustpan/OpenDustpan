@@ -3,7 +3,10 @@ package session_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
@@ -18,6 +22,8 @@ import (
 // memProviderConfigs is a ProviderConfigStore in memory. inUse lists the
 // provider IDs that have principals.
 type memProviderConfigs struct {
+	// binder keeps the issuer of each provider ID.
+	binder    *memoryProviders
 	providers map[string]session.ProviderConfig
 	entries   []audit.Entry
 	inUse     []string
@@ -29,17 +35,28 @@ type memProviderConfigs struct {
 
 func newMemProviderConfigs() *memProviderConfigs {
 	return &memProviderConfigs{
+		binder:    &memoryProviders{err: nil, issuers: map[string]string{}},
 		providers: map[string]session.ProviderConfig{}, entries: nil, inUse: nil, disables: 0, paths: nil,
 	}
 }
 
-func (m *memProviderConfigs) CreateProviderConfig(_ context.Context, p session.ProviderConfig, e audit.Entry) error {
+func (m *memProviderConfigs) CreateProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, reach reachCheck,
+) error {
+	if err := m.reached(ctx, reach); err != nil {
+		return err
+	}
+
 	if err := p.Validate(); err != nil {
 		return err
 	}
 
 	if _, ok := m.providers[p.ID]; ok {
 		return session.ErrProviderExists
+	}
+
+	if err := m.bind(ctx, p); err != nil {
+		return err
 	}
 
 	m.providers[p.ID] = p
@@ -69,7 +86,7 @@ func (m *memProviderConfigs) ListProviderConfigs(_ context.Context) ([]session.P
 }
 
 func (m *memProviderConfigs) UpdateProviderConfig(
-	_ context.Context, p session.ProviderConfig, e audit.Entry, path setting.Guard,
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, path setting.Guard, reach reachCheck,
 ) error {
 	m.paths = append(m.paths, path)
 	old, ok := m.providers[p.ID]
@@ -81,6 +98,16 @@ func (m *memProviderConfigs) UpdateProviderConfig(
 		return session.ErrProviderChanged
 	}
 
+	if p.NeedsReach(old) {
+		if err := m.reached(ctx, reach); err != nil {
+			return err
+		}
+	}
+
+	if err := m.bind(ctx, p); err != nil {
+		return err
+	}
+
 	p.CreatedAt = old.CreatedAt
 	m.providers[p.ID] = p
 	m.entries = append(m.entries, e)
@@ -90,16 +117,16 @@ func (m *memProviderConfigs) UpdateProviderConfig(
 
 func (m *memProviderConfigs) DisableProviderConfig(
 	_ context.Context, p session.ProviderConfig, e audit.Entry, path setting.Guard,
-) error {
+) (bool, error) {
 	id, version, updatedAt := p.ID, p.Version-1, p.UpdatedAt
 	m.paths = append(m.paths, path)
 	old, ok := m.providers[id]
 
 	switch {
 	case !ok:
-		return session.ErrProviderNotFound
+		return false, session.ErrProviderNotFound
 	case old.Version != version:
-		return session.ErrProviderChanged
+		return false, session.ErrProviderChanged
 	}
 
 	old.Enabled, old.UpdatedAt, old.Version = false, updatedAt, version+1
@@ -107,7 +134,7 @@ func (m *memProviderConfigs) DisableProviderConfig(
 	m.entries = append(m.entries, e)
 	m.disables++
 
-	return nil
+	return false, nil
 }
 
 func (m *memProviderConfigs) DeleteProviderConfig(
@@ -119,13 +146,18 @@ func (m *memProviderConfigs) DeleteProviderConfig(
 	}
 
 	if slices.Contains(m.inUse, id) {
-		return session.ErrProviderInUse
+		return session.InUse(id, 2)
 	}
 
 	delete(m.providers, id)
 	m.entries = append(m.entries, e)
 
 	return nil
+}
+
+// bind binds the ID of p, as the transaction of a real store does.
+func (m *memProviderConfigs) bind(ctx context.Context, p session.ProviderConfig) error {
+	return session.BindProviders(ctx, m.binder, []session.Provider{p.Binding()}, p.UpdatedAt)
 }
 
 var errOtherScope = errors.New("value of another scope")
@@ -167,18 +199,19 @@ func newAdminFixture(t *testing.T, static ...string) adminFixture {
 	t.Helper()
 
 	store := newMemProviderConfigs()
-	binder := &memoryProviders{err: nil, issuers: map[string]string{}}
 	at := time.Date(2026, time.October, 16, 9, 0, 0, 0, time.UTC)
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: store, Binder: binder, Secrets: xorSealer{}, Now: func() time.Time { return at }, Static: static,
-		Guard: nil,
+		Store: store, Secrets: xorSealer{}, Now: func() time.Time { return at }, Static: static,
+		Guard: nil, Logger: slog.New(slog.DiscardHandler),
+		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
+		PublicURL: "https://dustpan.example", CASAllowed: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
 	}
 
-	return adminFixture{admin: admin, store: store, binder: binder}
+	return adminFixture{admin: admin, store: store, binder: store.binder}
 }
 
 // sessionCallerEntry is the entry of a caller with a console session.
@@ -198,9 +231,20 @@ func sessionCallerEntry() audit.Entry {
 
 func corpInput() session.ProviderInput {
 	return session.ProviderInput{
-		ID: "corp", Mode: "", Issuer: "https://idp.example/", DisplayName: "Corp", ClientID: "dustpan",
-		ClientSecret: "client-secret-value", Scopes: []string{"profile", "email", "profile"}, OAuth: noOAuth(),
-		AutoCreate: true, Enabled: true,
+		ID:                  "corp",
+		Mode:                "",
+		Issuer:              "https://idp.example/",
+		DisplayName:         "Corp",
+		ClientID:            "dustpan",
+		ClientSecret:        "client-secret-value",
+		Scopes:              []string{"profile", "email", "profile"},
+		OAuth:               noOAuth(),
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		AutoCreate: true,
+		Enabled:    true,
 	}
 }
 
@@ -218,7 +262,7 @@ func TestProviderAdminCreate(t *testing.T) {
 
 	f := newAdminFixture(t)
 
-	p, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput())
+	p, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -268,7 +312,7 @@ func TestProviderAdminCreateRefusals(t *testing.T) {
 
 	f := newAdminFixture(t, "corp")
 
-	_, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput())
+	_, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach)
 	if !errors.Is(err, session.ErrProviderStatic) || !strings.Contains(err.Error(), "so change it there") {
 		t.Fatalf("create of a static ID = %v, want ErrProviderStatic", err)
 	}
@@ -277,14 +321,16 @@ func TestProviderAdminCreateRefusals(t *testing.T) {
 	other.ID = "beta"
 	f.binder.issuers["beta"] = "https://old.example"
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), other); !errors.Is(err, session.ErrIssuerChanged) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), other, allowReach)
+	if !errors.Is(err, session.ErrIssuerChanged) {
 		t.Fatalf("create of an ID with another bound issuer = %v, want ErrIssuerChanged", err)
 	}
 
 	bad := corpInput()
 	bad.ID, bad.ClientSecret = "gamma", ""
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), bad); !errors.Is(err, session.ErrInvalidProvider) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("create with no secret = %v, want ErrInvalidProvider", err)
 	}
 
@@ -292,14 +338,16 @@ func TestProviderAdminCreateRefusals(t *testing.T) {
 	bad = corpInput()
 	bad.ID = session.DevProviderID
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), bad); !errors.Is(err, session.ErrInvalidProvider) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("create with the reserved ID = %v, want ErrInvalidProvider", err)
 	}
 
 	bad = corpInput()
 	bad.ID, bad.Issuer = "delta", "not a url"
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), bad); !errors.Is(err, session.ErrInvalidProvider) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("create with a bad issuer = %v, want ErrInvalidProvider", err)
 	}
 
@@ -314,16 +362,28 @@ func TestProviderAdminUpdate(t *testing.T) {
 	ctx := t.Context()
 	f := newAdminFixture(t)
 
-	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput()); err != nil {
+	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput(), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
 	name, secret, disabled := "Corp SSO", "new-secret", false
 
-	p, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", session.ProviderChange{
-		Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: &secret, Scopes: nil,
-		OAuth: noOAuthChange(), AutoCreate: nil, Enabled: &disabled, Version: 1,
-	})
+	p, _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", session.ProviderChange{
+		Mode:                nil,
+		Issuer:              nil,
+		DisplayName:         &name,
+		ClientID:            nil,
+		ClientSecret:        &secret,
+		Scopes:              nil,
+		OAuth:               noOAuthChange(),
+		CASServerURL:        nil,
+		CASSubjectAttribute: nil,
+		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+		AutoCreate: nil,
+		Enabled:    &disabled,
+		Version:    1,
+	}, allowReach)
 	if err != nil || p.Version != 2 || p.DisplayName != name || p.Enabled {
 		t.Fatalf("update = %+v, %v; want version 2, the new name, disabled", p, err)
 	}
@@ -335,10 +395,29 @@ func TestProviderAdminUpdate(t *testing.T) {
 	checkUpdateEntry(t, f.store.entries[1], name)
 
 	stale := session.ProviderChange{
-		Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
-		OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: 1,
+		Mode:                 nil,
+		Issuer:               nil,
+		DisplayName:          &name,
+		ClientID:             nil,
+		ClientSecret:         nil,
+		Scopes:               nil,
+		OAuth:                noOAuthChange(),
+		CASServerURL:         nil,
+		CASSubjectAttribute:  nil,
+		HeaderPreset:         nil,
+		HeaderName:           nil,
+		HeaderIssuer:         nil,
+		HeaderAudience:       nil,
+		HeaderKeyURL:         nil,
+		HeaderSignerARN:      nil,
+		HeaderClientID:       nil,
+		HeaderTrustedProxies: nil,
+		AutoCreate:           nil,
+		Enabled:              nil,
+		Version:              1,
 	}
-	if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", stale); !errors.Is(err, session.ErrProviderChanged) {
+	_, _, err = f.admin.Update(ctx, sessionCallerEntry(), "corp", stale, allowReach)
+	if !errors.Is(err, session.ErrProviderChanged) {
 		t.Fatalf("update of version 1 = %v, want ErrProviderChanged", err)
 	}
 
@@ -350,11 +429,23 @@ func TestProviderAdminUpdate(t *testing.T) {
 	}{{&same, nil}, {&moved, session.ErrIssuerChanged}} {
 		current := f.store.providers["corp"].Version
 		c := session.ProviderChange{
-			Mode: nil, Issuer: tc.issuer, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-			OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: current,
+			Mode:                nil,
+			Issuer:              tc.issuer,
+			DisplayName:         nil,
+			ClientID:            nil,
+			ClientSecret:        nil,
+			Scopes:              nil,
+			OAuth:               noOAuthChange(),
+			CASServerURL:        nil,
+			CASSubjectAttribute: nil,
+			HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+			AutoCreate: nil,
+			Enabled:    nil,
+			Version:    current,
 		}
 
-		if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", c); !errors.Is(err, tc.want) {
+		if _, _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", c, allowReach); !errors.Is(err, tc.want) {
 			t.Errorf("update to the issuer %s = %v, want %v", *tc.issuer, err, tc.want)
 		}
 	}
@@ -385,7 +476,7 @@ func TestProviderAdminDelete(t *testing.T) {
 	ctx := t.Context()
 	f := newAdminFixture(t, "static")
 
-	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput()); err != nil {
+	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput(), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -396,7 +487,7 @@ func TestProviderAdminDelete(t *testing.T) {
 		t.Fatal("delete of a provider with principals succeeded, want ErrProviderInUse")
 	}
 
-	want := `sign-in provider "corp" has principals, so disable it with PATCH and "enabled": false instead of a delete`
+	want := `sign-in provider "corp" has 2 principals, so disable it with PATCH and "enabled": false instead of a delete`
 	if !errors.Is(err, session.ErrProviderInUse) || err.Error() != want {
 		t.Fatalf("delete of a provider with principals = %v, want %q", err, want)
 	}
@@ -433,21 +524,22 @@ func TestProviderAdminCreateWithNoKeyBindsNothing(t *testing.T) {
 	t.Parallel()
 
 	store := newMemProviderConfigs()
-	binder := &memoryProviders{err: nil, issuers: map[string]string{}}
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: store, Binder: binder, Secrets: failSealer{}, Now: time.Now, Static: nil,
-		Guard: nil,
+		Store: store, Secrets: failSealer{}, Now: time.Now, Static: nil,
+		Guard: nil, Logger: slog.New(slog.DiscardHandler),
+		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
+		PublicURL: "https://dustpan.example", CASAllowed: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
 	}
 
-	if _, err := admin.Create(t.Context(), sessionCallerEntry(), corpInput()); !errors.Is(err, errNoKey) {
+	if _, err := admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach); !errors.Is(err, errNoKey) {
 		t.Fatalf("create with no key-encryption key = %v, want the seal error", err)
 	}
 
-	if issuer, ok := binder.issuers["corp"]; ok {
+	if issuer, ok := store.binder.issuers["corp"]; ok {
 		t.Fatalf("a failed create bound the issuer %q to corp, want no binding", issuer)
 	}
 
@@ -466,7 +558,7 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 	ctx := t.Context()
 	f := newAdminFixture(t)
 
-	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput()); err != nil {
+	if _, err := f.admin.Create(ctx, sessionCallerEntry(), corpInput(), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -480,32 +572,80 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 		{
 			name: "disable only",
 			change: session.ProviderChange{
-				Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-				OAuth: noOAuthChange(), AutoCreate: nil, Enabled: &off, Version: 0,
+				Mode:                nil,
+				Issuer:              nil,
+				DisplayName:         nil,
+				ClientID:            nil,
+				ClientSecret:        nil,
+				Scopes:              nil,
+				OAuth:               noOAuthChange(),
+				CASServerURL:        nil,
+				CASSubjectAttribute: nil,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &off,
+				Version:    0,
 			},
 			wantNarrowed: true,
 		},
 		{
 			name: "disable and rename",
 			change: session.ProviderChange{
-				Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
-				OAuth: noOAuthChange(), AutoCreate: nil, Enabled: &off, Version: 0,
+				Mode:                nil,
+				Issuer:              nil,
+				DisplayName:         &name,
+				ClientID:            nil,
+				ClientSecret:        nil,
+				Scopes:              nil,
+				OAuth:               noOAuthChange(),
+				CASServerURL:        nil,
+				CASSubjectAttribute: nil,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &off,
+				Version:    0,
 			},
 			wantNarrowed: false,
 		},
 		{
 			name: "disable and a new secret",
 			change: session.ProviderChange{
-				Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: &secret, Scopes: nil,
-				OAuth: noOAuthChange(), AutoCreate: nil, Enabled: &off, Version: 0,
+				Mode:                nil,
+				Issuer:              nil,
+				DisplayName:         nil,
+				ClientID:            nil,
+				ClientSecret:        &secret,
+				Scopes:              nil,
+				OAuth:               noOAuthChange(),
+				CASServerURL:        nil,
+				CASSubjectAttribute: nil,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &off,
+				Version:    0,
 			},
 			wantNarrowed: false,
 		},
 		{
 			name: "enable",
 			change: session.ProviderChange{
-				Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-				OAuth: noOAuthChange(), AutoCreate: nil, Enabled: &on, Version: 0,
+				Mode:                nil,
+				Issuer:              nil,
+				DisplayName:         nil,
+				ClientID:            nil,
+				ClientSecret:        nil,
+				Scopes:              nil,
+				OAuth:               noOAuthChange(),
+				CASServerURL:        nil,
+				CASSubjectAttribute: nil,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &on,
+				Version:    0,
 			},
 			wantNarrowed: false,
 		},
@@ -521,7 +661,7 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 
 		tc.change.Version = stored.Version
 
-		if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", tc.change); err != nil {
+		if _, _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", tc.change, allowReach); err != nil {
 			t.Fatalf("%s: update: %v", tc.name, err)
 		}
 
@@ -543,14 +683,16 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 	path := signinpath.New(true, nil)
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: store, Binder: &memoryProviders{err: nil, issuers: map[string]string{}}, Secrets: xorSealer{},
-		Now: time.Now, Static: nil, Guard: path,
+		Store: store, Secrets: xorSealer{},
+		Now: time.Now, Static: nil, Guard: path, Logger: slog.New(slog.DiscardHandler),
+		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
+		PublicURL: "https://dustpan.example", CASAllowed: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
 	}
 
-	if _, err := admin.Create(ctx, sessionCallerEntry(), corpInput()); err != nil {
+	if _, err := admin.Create(ctx, sessionCallerEntry(), corpInput(), allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -559,14 +701,18 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 	for _, c := range []session.ProviderChange{
 		{
 			Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
-			OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: 1,
+			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil,
+			HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: nil, Version: 1,
 		},
 		{
 			Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-			OAuth: noOAuthChange(), AutoCreate: nil, Enabled: &off, Version: 2,
+			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil,
+			HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: &off, Version: 2,
 		},
 	} {
-		if _, err := admin.Update(ctx, sessionCallerEntry(), "corp", c); err != nil {
+		if _, _, err := admin.Update(ctx, sessionCallerEntry(), "corp", c, allowReach); err != nil {
 			t.Fatalf("update: %v", err)
 		}
 	}
@@ -583,5 +729,302 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 		if got != path {
 			t.Fatalf("rule %d = %+v, want the rule of the configuration", i, got)
 		}
+	}
+}
+
+// errAuditWrite is the error of a store write whose audit entry failed.
+var errAuditWrite = errors.New("audit write failed")
+
+// auditFailingConfigs is a store in memory whose writes fail as a transaction
+// does whose audit entry cannot be written: they change nothing. While fail is
+// false it is the store in memory.
+type auditFailingConfigs struct {
+	*memProviderConfigs
+
+	fail bool
+}
+
+func (s *auditFailingConfigs) CreateProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, reach reachCheck,
+) error {
+	if s.fail {
+		return errAuditWrite
+	}
+
+	return s.memProviderConfigs.CreateProviderConfig(ctx, p, e, reach)
+}
+
+func (s *auditFailingConfigs) UpdateProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard, reach reachCheck,
+) error {
+	if s.fail {
+		return errAuditWrite
+	}
+
+	return s.memProviderConfigs.UpdateProviderConfig(ctx, p, e, guard, reach)
+}
+
+func (s *auditFailingConfigs) DisableProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
+) (bool, error) {
+	if s.fail {
+		return false, errAuditWrite
+	}
+
+	return s.memProviderConfigs.DisableProviderConfig(ctx, p, e, guard)
+}
+
+func (s *auditFailingConfigs) DeleteProviderConfig(
+	ctx context.Context, id string, e audit.Entry, guard setting.Guard,
+) error {
+	if s.fail {
+		return errAuditWrite
+	}
+
+	return s.memProviderConfigs.DeleteProviderConfig(ctx, id, e, guard)
+}
+
+// alertLine is one line of the logger of a provider admin.
+type alertLine struct {
+	Level    string   `json:"level"`
+	Msg      string   `json:"msg"`
+	Provider string   `json:"provider"`
+	Change   string   `json:"change"`
+	Keys     []string `json:"keys"`
+}
+
+// takeAlerts returns the lines of buf and empties it. It fails when a line
+// holds a client secret of the test.
+func takeAlerts(t *testing.T, buf *bytes.Buffer) []alertLine {
+	t.Helper()
+
+	text := buf.String()
+	buf.Reset()
+
+	if strings.Contains(text, "client-secret-value") || strings.Contains(text, "new-secret") {
+		t.Fatalf("a log line holds a client secret: %s", text)
+	}
+
+	var out []alertLine
+
+	for line := range strings.Lines(text) {
+		var a alertLine
+		if err := json.Unmarshal([]byte(line), &a); err != nil {
+			t.Fatalf("decode the log line %q: %v", line, err)
+		}
+
+		out = append(out, a)
+	}
+
+	return out
+}
+
+// checkAlert fails unless lines is one WARN line about corp with the change
+// kind and a changed key.
+func checkAlert(t *testing.T, lines []alertLine, kind, key string) {
+	t.Helper()
+
+	if len(lines) != 1 {
+		t.Fatalf("%s wrote %d log lines, want 1: %+v", kind, len(lines), lines)
+	}
+
+	a := lines[0]
+	if a.Level != "WARN" || a.Msg != "sign-in provider changed" || a.Provider != "corp" || a.Change != kind {
+		t.Fatalf("%s wrote %+v, want one WARN line with the provider ID and the change kind", kind, a)
+	}
+
+	if key != "" && !slices.Contains(a.Keys, key) {
+		t.Fatalf("%s wrote the keys %v, want %q in them", kind, a.Keys, key)
+	}
+}
+
+// alertFixture is a provider admin whose store can fail its writes and whose
+// logger writes to buf.
+type alertFixture struct {
+	admin *session.ProviderAdmin
+	store *auditFailingConfigs
+	buf   *bytes.Buffer
+}
+
+func newAlertFixture(t *testing.T) alertFixture {
+	t.Helper()
+
+	buf := &bytes.Buffer{}
+	store := &auditFailingConfigs{memProviderConfigs: newMemProviderConfigs(), fail: false}
+
+	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
+		Store: store, Secrets: xorSealer{},
+		Now: time.Now, Static: nil, Guard: nil, Logger: slog.New(slog.NewJSONHandler(buf, nil)),
+		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
+		PublicURL: "https://dustpan.example", CASAllowed: nil,
+	})
+	if err != nil {
+		t.Fatalf("provider admin: %v", err)
+	}
+
+	return alertFixture{admin: admin, store: store, buf: buf}
+}
+
+// TestProviderChangeAlert proves that each create, change, disable and delete
+// of a stored provider writes one WARN line with the provider ID, the change
+// kind and the changed keys, and no client secret. When the store write with
+// the audit entry fails, the call returns the error, writes no line, and the
+// provider stays as it was.
+func TestProviderChangeAlert(t *testing.T) {
+	t.Parallel()
+
+	f := newAlertFixture(t)
+
+	f.store.fail = true
+
+	_, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach)
+	if !errors.Is(err, errAuditWrite) {
+		t.Fatalf("create with a failed audit write = %v, want the error of the write", err)
+	}
+
+	if got := takeAlerts(t, f.buf); len(got) != 0 || len(f.store.providers) != 0 {
+		t.Fatalf("a failed create wrote %+v and stored %d providers, want none", got, len(f.store.providers))
+	}
+
+	f.store.fail = false
+
+	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	checkAlert(t, takeAlerts(t, f.buf), "create", "issuer")
+	f.checkChangeAlerts(t)
+	f.checkDeleteAlerts(t)
+}
+
+// checkChangeAlerts proves the alert of a change and of a disable of corp.
+func (f alertFixture) checkChangeAlerts(t *testing.T) {
+	t.Helper()
+
+	name, secret, off := "Corp SSO", "new-secret", false
+	none := session.ProviderChange{
+		Mode:                 nil,
+		Issuer:               nil,
+		DisplayName:          nil,
+		ClientID:             nil,
+		ClientSecret:         nil,
+		Scopes:               nil,
+		OAuth:                noOAuthChange(),
+		CASServerURL:         nil,
+		CASSubjectAttribute:  nil,
+		HeaderPreset:         nil,
+		HeaderName:           nil,
+		HeaderIssuer:         nil,
+		HeaderAudience:       nil,
+		HeaderKeyURL:         nil,
+		HeaderSignerARN:      nil,
+		HeaderClientID:       nil,
+		HeaderTrustedProxies: nil,
+		AutoCreate:           nil,
+		Enabled:              nil,
+		Version:              0,
+	}
+
+	rename := none
+	rename.DisplayName, rename.ClientSecret = &name, &secret
+
+	disable := none
+	disable.Enabled = &off
+
+	for key, c := range map[string]*session.ProviderChange{"displayName": &rename, "enabled": &disable} {
+		before := f.store.providers["corp"]
+		c.Version = before.Version
+		f.store.fail = true
+
+		_, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", *c, allowReach)
+		if !errors.Is(err, errAuditWrite) {
+			t.Fatalf("change with a failed audit write = %v, want the error of the write", err)
+		}
+
+		if got := takeAlerts(t, f.buf); len(got) != 0 || !reflect.DeepEqual(f.store.providers["corp"], before) {
+			t.Fatalf("a failed change wrote %+v or changed the provider", got)
+		}
+
+		f.store.fail = false
+
+		if _, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", *c, allowReach); err != nil {
+			t.Fatalf("change: %v", err)
+		}
+
+		checkAlert(t, takeAlerts(t, f.buf), "change", key)
+	}
+}
+
+// checkDeleteAlerts proves the alert of a delete of corp.
+func (f alertFixture) checkDeleteAlerts(t *testing.T) {
+	t.Helper()
+
+	f.store.fail = true
+
+	if err := f.admin.Delete(t.Context(), sessionCallerEntry(), "corp"); !errors.Is(err, errAuditWrite) {
+		t.Fatalf("delete with a failed audit write = %v, want the error of the write", err)
+	}
+
+	if got := takeAlerts(t, f.buf); len(got) != 0 || len(f.store.providers) != 1 {
+		t.Fatalf("a failed delete wrote %+v and left %d providers, want none and 1", got, len(f.store.providers))
+	}
+
+	f.store.fail = false
+
+	if err := f.admin.Delete(t.Context(), sessionCallerEntry(), "corp"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	checkAlert(t, takeAlerts(t, f.buf), "delete", "")
+}
+
+// TestNewProviderAdminNeedsALogger proves that a provider admin with no logger
+// is refused: without one, a change of a provider would raise no alert.
+func TestNewProviderAdminNeedsALogger(t *testing.T) {
+	t.Parallel()
+
+	_, err := session.NewProviderAdmin(session.ProviderAdminConfig{
+		Store:   newMemProviderConfigs(),
+		Secrets: xorSealer{}, Now: time.Now, Static: nil, Guard: nil, Logger: nil,
+		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
+		PublicURL: "https://dustpan.example", CASAllowed: nil,
+	})
+	if !errors.Is(err, session.ErrMissingDependency) {
+		t.Fatalf("provider admin with no logger = %v, want ErrMissingDependency", err)
+	}
+}
+
+// TestProviderAdminRepairsAnUnreadableList proves that a change of another
+// setting leaves a damaged provider refused, and that a new value of the damaged
+// list repairs it.
+func TestProviderAdminRepairsAnUnreadableList(t *testing.T) {
+	t.Parallel()
+
+	f := newAdminFixture(t)
+
+	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	p := f.store.providers["corp"]
+	p.Scopes, p.Unreadable = []string{}, []string{session.SettingScopes}
+	f.store.providers["corp"] = p
+
+	name, scopes := "Corp SSO", []string{"email"}
+
+	var c session.ProviderChange
+
+	c.Version, c.DisplayName = 1, &name
+
+	_, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) || !strings.Contains(err.Error(), "scopes") {
+		t.Fatalf("change of the name only = %v, want ErrInvalidProvider that names the scopes", err)
+	}
+
+	c.Scopes = &scopes
+
+	got, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
+	if err != nil || !got.CanSignIn() {
+		t.Fatalf("change with new scopes = %+v, %v; want a provider that can sign in", got, err)
 	}
 }

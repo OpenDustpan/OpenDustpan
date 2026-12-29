@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -55,6 +56,7 @@ func TestSDKAnswersCarryACode(t *testing.T) {
 					draining:    atomic.Bool{},
 					streamStop:  nil,
 					drainPeriod: 0,
+					notes:       pingNotes{mu: sync.Mutex{}, last: nil},
 				}).ServeOne(
 					w,
 					r,

@@ -30,8 +30,10 @@ const (
 )
 
 // readTokenSkew is how long before its expiry the adapter stops to use an
-// installation token for reads.
-const readTokenSkew = time.Minute
+// installation token. Callers share the tokens, so a method that makes several
+// requests can start with an old one: the token must live until its last
+// request. It is less than readTokenFallback.
+const readTokenSkew = 4 * time.Minute
 
 // readTokenFallback is the life that the adapter assumes for an installation
 // token when GitHub gives no usable expiry.
@@ -94,6 +96,116 @@ func (f *gitHub) Head(ctx context.Context, repo, ref string) (forge.Commit, erro
 	}
 
 	return forge.Commit{ID: c.SHA, Time: c.Commit.Committer.Date.UTC()}, nil
+}
+
+// BranchHead returns the commit ID at the head of the branch with exactly this
+// name. A tag, a commit ID and a revision expression are not branches: they
+// give forge.ErrNotFound, also when Head finds a commit for them.
+func (f *gitHub) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	r, err := splitRepo(repo)
+	if err != nil {
+		return "", err
+	}
+
+	if refErr := validateRef(branch); refErr != nil {
+		return "", refErr
+	}
+
+	bearer, err := f.readBearer(ctx, r)
+	if err != nil {
+		return "", err
+	}
+
+	head, err := f.headOfBranch(ctx, r, bearer, branch, f.notFound)
+	if err != nil {
+		return "", f.forget(r, err)
+	}
+
+	return head, nil
+}
+
+// maxTagDepth is the most annotated tags that TagCommit follows. A tag of a tag is
+// rare.
+const maxTagDepth = 5
+
+// The types of the object of a tag that TagCommit reads.
+const (
+	objectCommit = "commit"
+	objectTag    = "tag"
+)
+
+// TagCommit returns the commit ID of the tag with exactly this name. A branch, a
+// commit ID, a pull request and a revision expression are not tags: they give
+// forge.ErrNotFound, also when Head finds a commit for them.
+func (f *gitHub) TagCommit(ctx context.Context, repo, tag string) (string, error) {
+	r, err := splitRepo(repo)
+	if err != nil {
+		return "", err
+	}
+
+	if refErr := validateRef(tag); refErr != nil {
+		return "", refErr
+	}
+
+	bearer, err := f.readBearer(ctx, r)
+	if err != nil {
+		return "", err
+	}
+
+	at, err := f.refOf(ctx, r, bearer, "/git/ref/tags/"+escapePath(tag))
+	if err != nil {
+		return "", f.forget(r, err)
+	}
+
+	if at.Ref != "refs/tags/"+tag {
+		return "", forge.Unavailable(0, "GitHub gave an answer for another ref")
+	}
+
+	return f.peel(ctx, r, bearer, at.Object)
+}
+
+// peel follows the annotated tags from obj to their commit.
+func (f *gitHub) peel(ctx context.Context, r repoName, bearer string, obj refObject) (string, error) {
+	for range maxTagDepth {
+		// The ID of a tag object has the form of a commit ID. It goes into the path
+		// of the next call.
+		if forge.ValidateCommitID(obj.SHA) != nil {
+			return "", forge.Unavailable(0, "GitHub gave an answer with no commit")
+		}
+
+		switch obj.Type {
+		case objectCommit:
+			return obj.SHA, nil
+		case objectTag:
+			next, err := f.refOf(ctx, r, bearer, "/git/tags/"+obj.SHA)
+			if err != nil {
+				return "", f.forget(r, err)
+			}
+
+			obj = next.Object
+		default:
+			return "", fmt.Errorf("%w: the tag does not point to a commit", forge.ErrNotFound)
+		}
+	}
+
+	return "", fmt.Errorf("%w: the tag has too many levels", forge.ErrNotFound)
+}
+
+// refOf reads the answer for a ref or for a tag object at path of the repository.
+func (f *gitHub) refOf(ctx context.Context, r repoName, bearer, path string) (refAnswer, error) {
+	var out refAnswer
+
+	resp, err := f.send(ctx, call{
+		method: http.MethodGet, path: r.path() + path, bearer: bearer, body: nil, status: f.notFound, oversize: nil,
+		target: "",
+	})
+	if err != nil {
+		return out, err
+	}
+
+	err = decode(resp.body, &out)
+
+	return out, err
 }
 
 // commitAnswer is the part of the commit answer that Head reads.
@@ -321,6 +433,11 @@ func hasErrorCode(body []byte, code string) bool {
 // (ErrRefused, because the push is what the installation does not allow).
 func (f *gitHub) mintStatus(level string) func(response) error {
 	return func(r response) error {
+		// The installation was removed or suspended. A rate limit is not that.
+		if r.status == http.StatusNotFound || r.status == http.StatusForbidden && !limited(r.header) {
+			f.markStale()
+		}
+
 		if r.status != http.StatusUnprocessableEntity {
 			return f.notFound(r)
 		}
@@ -418,44 +535,56 @@ func tokenKey(r repoName, level string) string {
 }
 
 // bearer returns the credential for an access to the repository r at level.
+// The credential serves many callers, so it never leaves the server.
 func (f *gitHub) bearer(ctx context.Context, r repoName, level string) (string, error) {
+	value, _, err := f.keptBearer(ctx, r, level)
+
+	return value, err
+}
+
+// keptBearer is bearer. It also reports whether the credential is an
+// installation token that this call did not ask GitHub for.
+func (f *gitHub) keptBearer(ctx context.Context, r repoName, level string) (string, bool, error) {
 	if f.auth != forge.AuthApp {
-		return f.token, nil
+		return f.token, false, nil
 	}
 
-	key := tokenKey(r, level)
+	key, asked := tokenKey(r, level), false
 
-	f.mu.Lock()
-	t, found := f.readTokens[key]
-	f.mu.Unlock()
+	value, err := f.shared(ctx, key, func() (string, bool) { return f.keptToken(key) }, func() (string, error) {
+		asked = true
 
-	if found && t.expires.Sub(f.o.now()) > readTokenSkew {
+		if err := f.requireAccount(ctx, r); err != nil {
+			return "", err
+		}
+
+		t, err := f.mintToken(ctx, r.name, level)
+		if err != nil {
+			return "", err
+		}
+
+		f.mu.Lock()
+		f.keepReadToken(key, t)
+		f.mu.Unlock()
+
 		return t.value, nil
-	}
+	})
 
-	// Defense in depth: the token request names the repository, and GitHub
-	// refuses a repository that the installation cannot see. This check stays
-	// so that a connection never asks for a repository of another account,
-	// also when the app of the connection is installed there.
-	owner, err := f.installationOwner(ctx)
-	if err != nil {
-		return "", err
-	}
+	return value, !asked, err
+}
 
-	if !strings.EqualFold(owner, r.owner) {
-		return "", fmt.Errorf("%w: the repository is not in the account of the installation", forge.ErrNotFound)
-	}
-
-	t, err = f.mintToken(ctx, r.name, level)
-	if err != nil {
-		return "", err
-	}
-
+// keptToken returns the token under key, and whether there is one that lives
+// longer than readTokenSkew.
+func (f *gitHub) keptToken(key string) (string, bool) {
 	f.mu.Lock()
-	f.keepReadToken(key, t)
-	f.mu.Unlock()
+	defer f.mu.Unlock()
 
-	return t.value, nil
+	t, found := f.readTokens[key]
+	if !found || t.expires.Sub(f.o.now()) <= readTokenSkew {
+		return "", false
+	}
+
+	return t.value, true
 }
 
 // keepReadToken stores t under key and keeps the number of tokens at
@@ -487,14 +616,12 @@ func (f *gitHub) dropReadToken() {
 // installationOwner returns the login of the account of the installation. It
 // reads the installation once, unless Check read it.
 func (f *gitHub) installationOwner(ctx context.Context) (string, error) {
-	f.mu.Lock()
-	owner := f.owner
-	f.mu.Unlock()
+	// No token has an empty key, so the turn of the owner has it.
+	return f.shared(ctx, "", f.keptOwner, func() (string, error) { return f.readOwner(ctx) })
+}
 
-	if owner != "" {
-		return owner, nil
-	}
-
+// readOwner reads the installation and keeps the login of its account.
+func (f *gitHub) readOwner(ctx context.Context) (string, error) {
 	jwt, err := signJWT(f.key, f.appID, f.o.now())
 	if err != nil {
 		return "", err
@@ -519,7 +646,9 @@ func (f *gitHub) installationOwner(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	f.learn(acct.Login, inst.Permissions)
+	f.mu.Lock()
+	f.owner, f.ownerAt = acct.Login, f.o.now()
+	f.mu.Unlock()
 
 	return acct.Login, nil
 }
