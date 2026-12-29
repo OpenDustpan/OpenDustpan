@@ -769,6 +769,10 @@ func TestMatchRequestRefusesHostileClaims(t *testing.T) {
 			c.Request.CreatedAt = c.Request.CreatedAt.Add(-session.RequestLifetime)
 			c.Request.ExpiresAt = c.Request.ExpiresAt.Add(-session.RequestLifetime)
 		},
+		"a sign-in that has not started yet": func(c *session.RequestClaims) {
+			c.Request.CreatedAt = c.Request.CreatedAt.Add(time.Hour)
+			c.Request.ExpiresAt = c.Request.ExpiresAt.Add(time.Hour)
+		},
 		"a lifetime over the limit": func(c *session.RequestClaims) {
 			c.Request.ExpiresAt = c.Request.ExpiresAt.Add(time.Millisecond)
 		},

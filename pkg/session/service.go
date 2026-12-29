@@ -344,7 +344,8 @@ func (s *Sessions) MatchRequest(c RequestClaims, state Secret, provider string) 
 	// the start validates each request before the seal. These checks stay so
 	// that a sealer that omits them, or a cookie that other code sealed, gives
 	// no long life and no return path to another host.
-	if !now.Before(r.ExpiresAt) || r.ExpiresAt.Sub(r.CreatedAt) > RequestLifetime || r.Validate() != nil {
+	if now.Before(r.CreatedAt) || !now.Before(r.ExpiresAt) ||
+		r.ExpiresAt.Sub(r.CreatedAt) > RequestLifetime || r.Validate() != nil {
 		return Request{}, fmt.Errorf("%w: the sign-in request expired or is not valid", ErrNotFound)
 	}
 

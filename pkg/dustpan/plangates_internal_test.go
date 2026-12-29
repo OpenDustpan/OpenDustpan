@@ -194,7 +194,6 @@ func TestPlanGatesRefuseHostileJobs(t *testing.T) {
 		"deleted starter":          func(j *job.Job) { j.StartedByID = "prn-gone" },
 		"same subject, other ID":   func(j *job.Job) { j.StartedByID = "" },
 		"unknown source":           func(j *job.Job) { j.Source = "root" },
-		"trigger":                  func(j *job.Job) { j.Source = job.SourceTrigger },
 		"apply with no plan phase": func(j *job.Job) { j.Phases[0].Kind = job.PhaseApply },
 		"operation with no apply":  func(j *job.Job) { j.Spec.Operation = job.OperationPlan },
 		"unknown operation":        func(j *job.Job) { j.Spec.Operation = "wipe" },
@@ -323,7 +322,7 @@ func TestPlanGatesFactsOfTheJob(t *testing.T) {
 
 	for source, want := range map[job.SourceKind]gate.SourceKind{
 		job.SourceAPI: "api", job.SourceAgent: "agent", job.SourceForge: "forge",
-		job.SourceSelfService: "self-service", job.SourceSchedule: "schedule",
+		job.SourceSelfService: "self-service", job.SourceSchedule: "schedule", job.SourceTrigger: "trigger",
 	} {
 		j := plannedJob(t)
 		j.Source = source
