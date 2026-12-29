@@ -225,11 +225,11 @@ type Fence struct {
 type Store interface {
 	// CreateNamespace persists ns. It returns ErrInvalidID if ns.ID fails
 	// ParseID, and ErrAlreadyExists if the name or the ID is taken. It returns
-	// a VersionTooLowError if ns.FailoverVersion is below the highest version
-	// that the installation used, which a restore stores. A store
-	// never changes the ID of a namespace. A purge of a namespace deletes its
-	// row. A later namespace of the same name has a new ID, so it gets no row
-	// that holds the ID of the purged one.
+	// a VersionTooLowError if ns.FailoverVersion is below the version
+	// stored by the last restore. A store never changes a namespace ID.
+	// Only a restore can remove a namespace today. A future purge must
+	// preserve the old version before deleting the row and prevent its
+	// reuse. A new ID alone cannot do this because Fence uses the name.
 	CreateNamespace(ctx context.Context, ns Namespace) error
 	// GetNamespace returns the namespace called name, or ErrNotFound.
 	GetNamespace(ctx context.Context, name Name) (Namespace, error)
@@ -376,7 +376,7 @@ func NewService(cfg Config) (*Service, error) {
 }
 
 // VersionTooLowError reports a new namespace with a failover version below the
-// highest one that the installation used. A process from before a restore can
+// floor set by the last restore. A process from before a restore can
 // hold such a version, so a namespace that takes it again would accept the
 // writes of that process.
 type VersionTooLowError struct {
@@ -449,8 +449,8 @@ func (s *Service) New(name Name) (Namespace, error) {
 }
 
 // Create creates a namespace whose primary installation is the service's
-// installation. Its failover version is 1, or the highest version that the
-// installation used when a restore ran before.
+// installation. Its failover version is the floor set by the last restore,
+// or 1 if there was no restore.
 func (s *Service) Create(ctx context.Context, name Name) (Namespace, error) {
 	ns, err := s.CreateWith(ctx, name, s.store.CreateNamespace)
 	if err != nil {

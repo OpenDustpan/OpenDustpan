@@ -332,13 +332,18 @@ maintenance mode. A server that starts in maintenance mode after a restore has
 no session key until the mode ends: see
 [Session keys](session-keys.md#after-a-restore).
 
-The restore gives every namespace a new failover version. The number is above
-each version in the backup and above each version that this installation used,
-so it can increase by more than one. A namespace that you make after the
-restore starts at this number and not at 1. The restore refuses a backup with a
-failover version that no installation can reach, and the error names the
-version. Leases,
-update tokens, locks and upload capabilities from before the restore stop
+The restore gives every namespace the same new failover version. It adds
+one to the highest of the live versions, the versions in the backup and
+the number that the last restore stored. A new namespace starts at this
+number. For example, if the first restore has no namespace in the live
+database or the backup, the next namespace starts at version 1. If you
+restore that empty backup again, the server deletes the namespace and
+stores version 2. A new namespace with the same name starts at version 2,
+so the server refuses a write that still holds version 1.
+
+The restore refuses a backup with a version above both 2^40 and the highest
+version of the installation. The error names the version. Leases, update
+tokens, locks and upload capabilities from before the restore stop
 working, so no client can write data from before the restore into the
 restored data. The restore also releases every OpenTofu workspace lock that
 the backup holds, except a lock that an earlier restore set. A client that holds
@@ -780,8 +785,10 @@ access tables did not change. The entry that the
 server writes when it accepts the start says `requested`, with the outcome
 `success`, because it records the accepted request only. A restore that fails
 after the swap writes an entry with the outcome `failure` and the text
-`failed after the swap`. The server increments the failover version of every namespace after
-a restore that stopped with no end, also after a cancel.
+`failed after the swap`. When the server recovers a restore that stopped
+without a final record, it adds one to each live failover version if the
+restore could have changed the installation. This check also applies to a
+cancel. A check of a backup alone does not change the versions.
 
 ### A backup that changes during a restore
 

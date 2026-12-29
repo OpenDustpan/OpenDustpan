@@ -50,6 +50,10 @@ func restoreFenceCases() []restoreFenceCase {
 			test: testRestoreFencesFirstVersionOfLostStore,
 		},
 		{
+			name: "an empty backup fences the first namespace when it removes it",
+			test: testEmptyBackupFencesFirstNamespace,
+		},
+		{
 			name: "a restore with no namespace does not let an earlier version come back",
 			test: testRestoreAfterEmptyRestore,
 		},
@@ -437,6 +441,25 @@ func (r *fenceRig) service(t *testing.T) *namespace.Service {
 	}
 
 	return svc
+}
+
+// testEmptyBackupFencesFirstNamespace starts with no version in either
+// database. The second restore removes the only row that holds the name.
+// A write from that namespace must fail after the name returns.
+func testEmptyBackupFencesFirstNamespace(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newFenceRig(t, newStore)
+	empty := r.backup(t)
+
+	r.restore(t, empty)
+	r.create(t, "acme")
+	r.wantVersion(t, "acme", 1)
+
+	r.restore(t, empty)
+	r.create(t, "acme")
+	r.wantVersion(t, "acme", 2)
+	r.check(t)
 }
 
 // testRestoreAfterEmptyRestore restores a backup with no namespace, makes a
