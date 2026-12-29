@@ -1057,6 +1057,7 @@ func redactJobOn(unit identity.Object) job.Job {
 			StateVersion: "", Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			ProxyLogs: nil, Refusals: nil, Waits: 0,
 			HeldToken: 0,
+			Decision:  nil,
 		}},
 		Current:          0,
 		StartedBy:        "someone",

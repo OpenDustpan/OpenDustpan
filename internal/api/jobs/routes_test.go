@@ -589,6 +589,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						At: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC), OthersFirstUntil: time.Time{},
 					},
 				},
+				Decision: nil,
 			},
 			{
 				ProxyLogs: nil,
@@ -612,6 +613,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 				Refusals:  nil,
 				Waits:     0,
 				HeldToken: 0,
+				Decision:  nil,
 			},
 		},
 		StateChangedAt: time.Time{},

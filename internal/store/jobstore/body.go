@@ -244,6 +244,14 @@ type bindingBody struct {
 	StateVersion  string `json:"stateVersion"`
 }
 
+// decisionBody is the stored form of job.PlanDecision.
+type decisionBody struct {
+	Record string      `json:"record"`
+	Result string      `json:"result"`
+	Plan   bindingBody `json:"plan"`
+	At     time.Time   `json:"at"`
+}
+
 type approvalBody struct {
 	Gate    string       `json:"gate"`
 	For     []string     `json:"for"`
@@ -279,6 +287,7 @@ type phaseBody struct {
 	Plan         *planBody      `json:"plan"`
 	Gates        []gateBody     `json:"gates"`
 	Approvals    []approvalBody `json:"approvals"`
+	Decision     *decisionBody  `json:"decision,omitempty"`
 	StartedAt    time.Time      `json:"startedAt"`
 	FinishedAt   time.Time      `json:"finishedAt"`
 }
@@ -683,6 +692,24 @@ func decodeBinding(b *bindingBody) *job.PlanBinding {
 	return &p
 }
 
+func encodeDecision(d *job.PlanDecision) *decisionBody {
+	if d == nil {
+		return nil
+	}
+
+	return &decisionBody{Record: string(d.Record), Result: string(d.Result), Plan: bindingBody(d.Plan), At: d.At}
+}
+
+func decodeDecision(b *decisionBody) *job.PlanDecision {
+	if b == nil {
+		return nil
+	}
+
+	return &job.PlanDecision{
+		Record: gate.RecordID(b.Record), Result: gate.Result(b.Result), Plan: job.PlanBinding(b.Plan), At: b.At,
+	}
+}
+
 func encodePhase(p *job.Phase) phaseBody {
 	out := phaseBody{
 		Kind: string(
@@ -700,6 +727,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		Plan:         encodePlan(p.Plan),
 		Gates:        nil,
 		Approvals:    nil,
+		Decision:     encodeDecision(p.Decision),
 		StartedAt:    p.StartedAt,
 		FinishedAt:   p.FinishedAt,
 	}
@@ -802,6 +830,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
 		ProxyLogs:    decodeProxyLogs(b.ProxyLogs),
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
+		Decision:   decodeDecision(b.Decision),
 		FinishedAt: b.FinishedAt,
 		Refusals:   nil,
 		Waits:      b.Waits,

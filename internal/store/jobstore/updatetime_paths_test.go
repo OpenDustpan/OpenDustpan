@@ -59,6 +59,7 @@ func testPhase(kind job.PhaseKind, op string) job.Phase {
 		Refusals:  nil,
 		Waits:     0,
 		HeldToken: 0,
+		Decision:  nil,
 	}
 }
 

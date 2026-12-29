@@ -2,6 +2,7 @@ package jobstore
 
 import (
 	"context"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -23,6 +24,43 @@ func (s *Store) Hold(
 		return err
 	}
 
+	return s.changeQueued(ctx, expected, fence, e, func(_ Tx, cur *job.Job, _ time.Time) (bool, error) {
+		cur.Wait, cur.WaitsFor = h.Reason, h.For
+
+		return true, nil
+	})
+}
+
+// HoldPlan keeps the queued job at job.WaitPlanGates and appends the denied
+// entry e in one transaction. A job that has this wait stays as it is, with no
+// new entry. It returns job.ErrUnitGone and job.ErrPlanStale as the dispatch
+// does, so that such a job does not wait for the gates.
+func (s *Store) HoldPlan(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error {
+	if invalidHoldEntry(expected, e) {
+		return job.ErrInvalid
+	}
+
+	return s.changeQueued(ctx, expected, fence, e, func(tx Tx, cur *job.Job, _ time.Time) (bool, error) {
+		if err := checkStoredPlan(ctx, tx, cur); err != nil {
+			return false, err
+		}
+
+		held := cur.Wait == job.WaitPlanGates
+		cur.Wait, cur.WaitsFor = job.WaitPlanGates, ""
+
+		return !held, nil
+	})
+}
+
+// queuedEdit changes the queued job cur at the time now. It reports false when
+// there is nothing to write.
+type queuedEdit func(tx Tx, cur *job.Job, now time.Time) (bool, error)
+
+// changeQueued makes edit on the queued job expected and appends e, in one
+// transaction. An edit with nothing to write appends nothing.
+func (s *Store) changeQueued(
+	ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry, edit queuedEdit,
+) error {
 	entries := []audit.Entry{e}
 	if err := checkEntries(entries, fence); err != nil {
 		return err
@@ -41,16 +79,20 @@ func (s *Store) Hold(
 			return job.ErrConflict
 		}
 
-		if unitErr := checkUnitNamespace(ctx, tx, &cur, fence.Namespace); unitErr != nil {
-			return unitErr
-		}
-
 		now, err := tx.Now(ctx)
 		if err != nil {
 			return err
 		}
 
-		cur.Wait, cur.WaitsFor = h.Reason, h.For
+		write, err := edit(tx, &cur, now)
+		if err != nil || !write {
+			return err
+		}
+
+		if unitErr := checkUnitNamespace(ctx, tx, &cur, fence.Namespace); unitErr != nil {
+			return unitErr
+		}
+
 		cur.UpdatedAt = nextUpdateAt(now, cur.UpdatedAt)
 		cur.Version++
 
