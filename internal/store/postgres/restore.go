@@ -434,7 +434,7 @@ type swapNames struct {
 func (s *Store) finishSwap(
 	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames, kept *backup.KeepAccessResult,
 ) error {
-	live, previous, staging := names.live, names.previous, names.staging
+	live, previous := names.live, names.previous
 
 	if err := keepChainState(ctx, tx, live, previous); err != nil {
 		return err
@@ -460,22 +460,8 @@ func (s *Store) finishSwap(
 		return versionErr
 	}
 
-	// The drop stays in the swap transaction. It waits for each statement in
-	// flight that still reads an old table, so no statement reads the old
-	// tables after the swap commits. A restore that runs as a durable
-	// operation keeps the old schema for its cleanup step instead.
-	if names.drop {
-		if _, err := statementOf("DROP SCHEMA "+pgIdent(previous)+" CASCADE").exec(ctx, tx); err != nil {
-			return fmt.Errorf("drop previous schema: %w", err)
-		}
-	}
-
-	stmt := statementOf(
-		"DROP SCHEMA IF EXISTS " + pgIdent(staging+"_control") + " CASCADE",
-	)
-
-	if _, err := stmt.exec(ctx, tx); err != nil {
-		return fmt.Errorf("drop staging control schema: %w", err)
+	if err := dropSwapSchemas(ctx, tx, names); err != nil {
+		return err
 	}
 
 	if err := fenceRestored(ctx, tx, live, version, kept); err != nil {
@@ -496,6 +482,31 @@ func (s *Store) finishSwap(
 	}
 
 	kept.Jobs = ended
+
+	return nil
+}
+
+// dropSwapSchemas drops the old data when the restore has no cleanup step
+// and always drops the temporary control schema. The caller has already
+// read the old namespaces to set the failover version.
+func dropSwapSchemas(ctx context.Context, tx pgx.Tx, names swapNames) error {
+	// The drop stays in the swap transaction. It waits for each statement in
+	// flight that still reads an old table, so no statement reads the old
+	// tables after the swap commits. A restore that runs as a durable
+	// operation keeps the old schema for its cleanup step instead.
+	if names.drop {
+		if _, err := statementOf("DROP SCHEMA "+pgIdent(names.previous)+" CASCADE").exec(ctx, tx); err != nil {
+			return fmt.Errorf("drop previous schema: %w", err)
+		}
+	}
+
+	stmt := statementOf(
+		"DROP SCHEMA IF EXISTS " + pgIdent(names.staging+"_control") + " CASCADE",
+	)
+
+	if _, err := stmt.exec(ctx, tx); err != nil {
+		return fmt.Errorf("drop staging control schema: %w", err)
+	}
 
 	return nil
 }

@@ -83,7 +83,7 @@ func auditTables() []string {
 //   - a table of the backup that is not an access table is equal in both,
 //   - a derived table is equal in both and holds rows,
 //   - an emptied table is empty in both,
-//   - a control table holds the rows from before the swap in both,
+//   - a control table keeps its rows in both, with only the version floor raised,
 //   - the audit chain state is equal in both.
 func testRestoreKindsLeaveTheSameData(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
@@ -118,10 +118,10 @@ func testRestoreKindsLeaveTheSameData(t *testing.T, newStore RestoreFactory) {
 			t.Fatalf("stage the backup: %v", err)
 		}
 
-		before := dumpTables(t, s, backup.ControlTables)
+		want := restoredControlRows(t, s)
 
 		ApplyStagedAs(t, s, kind)
-		checkRestoredTables(t, s, kind, before)
+		checkRestoredTables(t, s, kind, want)
 
 		after = append(after, dumpTables(t, s, sameInEachKind()))
 	}
@@ -175,10 +175,43 @@ func dumpTables(t *testing.T, s any, tables []string) tableDump {
 	return out
 }
 
+// restoredControlRows builds the expected rows before the swap. The fresh
+// target has floor zero and the backup has namespaces at version one. Ask
+// the store to render the installation row with the expected floor of two
+// in its own dump format, then put the target back at zero for the test.
+func restoredControlRows(t *testing.T, s RestoreStore) tableDump {
+	t.Helper()
+
+	writer, ok := s.(rawExecer)
+	if !ok {
+		t.Fatal("the store cannot set the test installation floor")
+	}
+
+	before := dumpTables(t, s, backup.ControlTables)
+	const raiseFloor = "UPDATE installation SET failover_version_floor = 2 WHERE id = 1"
+	if err := writer.ExecForTest(t.Context(), raiseFloor); err != nil {
+		t.Fatalf("set the expected installation floor: %v", err)
+	}
+
+	want := dumpTables(t, s, []string{backup.TableInstallation})
+	const resetFloor = "UPDATE installation SET failover_version_floor = 0 WHERE id = 1"
+	if err := writer.ExecForTest(t.Context(), resetFloor); err != nil {
+		t.Fatalf("reset the installation floor: %v", err)
+	}
+
+	row := want[backup.TableInstallation]
+	if len(row) != 1 || slices.Equal(row, before[backup.TableInstallation]) {
+		t.Fatal("expected one installation row with a different version floor")
+	}
+
+	before[backup.TableInstallation] = row
+
+	return before
+}
+
 // checkRestoredTables checks the derived, the emptied and the control tables of
-// s after a restore of kind. before holds the control tables from before the
-// swap.
-func checkRestoredTables(t *testing.T, s RestoreStore, kind RestoreKind, before tableDump) {
+// s after a restore of kind. want holds the expected control tables.
+func checkRestoredTables(t *testing.T, s RestoreStore, kind RestoreKind, want tableDump) {
 	t.Helper()
 
 	for table, rows := range dumpTables(t, s, backup.DerivedTables()) {
@@ -194,9 +227,9 @@ func checkRestoredTables(t *testing.T, s RestoreStore, kind RestoreKind, before 
 	}
 
 	for table, rows := range dumpTables(t, s, backup.ControlTables) {
-		if !slices.Equal(rows, before[table]) {
-			t.Errorf("%s: control table %s = %q, want the rows from before the swap %q",
-				kind.Name, table, rows, before[table])
+		if !slices.Equal(rows, want[table]) {
+			t.Errorf("%s: control table %s = %q, want %q",
+				kind.Name, table, rows, want[table])
 		}
 	}
 }
