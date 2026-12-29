@@ -5,7 +5,9 @@ package errcode
 const (
 	// UpdateAttemptExpired is a write of a checkpoint or of a journal batch
 	// whose attempt ran past its deadline before its commit. The attempt does
-	// not count, and a new attempt can succeed.
+	// not count, and a new attempt can succeed. It is also the create of an
+	// update whose item key ran past its deadline. A new attempt makes another
+	// update. An update of the first attempt, if one exists, never starts.
 	UpdateAttemptExpired = "update.attempt-expired"
 	// UpdateCheckpointConflict is a checkpoint that differs from the one saved
 	// with the same sequence number.

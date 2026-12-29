@@ -13,6 +13,11 @@ import (
 // know.
 var errUnknownKind = errors.New("a stored row has an unknown kind")
 
+// HasAccessLimits implements gate.Store.
+func (s *Store) HasAccessLimits(ctx context.Context) (bool, error) {
+	return s.run.HasKind(ctx, KindAccessLimit)
+}
+
 // Snapshot implements gate.Store. One read transaction serves every scope, so
 // the answer is one snapshot of the configuration.
 func (s *Store) Snapshot(ctx context.Context, scopes []gate.Scope) (gate.Config, error) {

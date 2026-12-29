@@ -55,6 +55,7 @@ type revealFixture struct {
 	stacks  *stack.Service
 	store   *recordingStackStore
 	ref     stack.Ref
+	keys    *memSecretKeys
 }
 
 // revealDoc is the wire shape of a reveal answer in tests.
@@ -97,7 +98,14 @@ func newRevealFixtureWithSessions(
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: stores, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       stores,
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -112,6 +120,7 @@ func newRevealFixtureWithSessions(
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            mem.resolving(stacks),
 		Tokens:             nil,
 		Checkpoints:        mem,
@@ -136,8 +145,10 @@ func newRevealFixtureWithSessions(
 		t.Fatalf("key wrapper: %v", err)
 	}
 
+	keys := &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}, getErr: nil}
+
 	secrets, err := secret.NewService(secret.Config{
-		Keys:          &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}},
+		Keys:          keys,
 		Wrapper:       wrapper,
 		Namespaces:    namespaces,
 		Now:           nil,
@@ -180,7 +191,7 @@ func newRevealFixtureWithSessions(
 	}
 
 	return revealFixture{
-		handler: handler, updates: updates, secrets: secrets, stacks: stacks, store: stores, ref: ref,
+		handler: handler, updates: updates, secrets: secrets, stacks: stacks, store: stores, ref: ref, keys: keys,
 	}
 }
 

@@ -805,6 +805,7 @@ func newSequencedDeleteFixtureWithLimit(t *testing.T, limit int) sequencedDelete
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            mem,
 		Tokens:             nil,
 		Checkpoints:        mem,
@@ -1100,11 +1101,6 @@ func TestStartWithJournalVersionKeepsIt(t *testing.T) {
 	if startedPlain.Update.JournalVersion != 0 {
 		t.Fatalf("Start journal version = %d, want 0", startedPlain.Update.JournalVersion)
 	}
-}
-
-// SetOverrides is not used by this fake.
-func (*memNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
 }
 
 // deleteEntry returns the audit entry that the tests pass to a delete. The

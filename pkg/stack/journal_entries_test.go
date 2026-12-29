@@ -648,6 +648,25 @@ func TestJournalAppendDeletesBlobOnVerifierRefusal(t *testing.T) {
 	}
 }
 
+// TestJournalAppendDeletesBlobOfAnEndedJob checks that the writer deletes the
+// blob of a batch that the store refuses because the job ended.
+func TestJournalAppendDeletesBlobOfAnEndedJob(t *testing.T) {
+	t.Parallel()
+
+	blobs, rows := newFakeBlobs(), newFakeRows()
+	rows.err = stack.ErrJobClaimEnded
+	entries := newEntries(t, blobs, rows, allowAll{})
+
+	err := entries.Append(t.Context(), journalBatchFor(batchBody(1)), fence())
+	if !errors.Is(err, stack.ErrJobClaimEnded) {
+		t.Fatalf("err = %v, want ErrJobClaimEnded", err)
+	}
+
+	if strings.Join(blobs.calls, ",") != "put,delete" {
+		t.Fatalf("blob calls = %v, want put then delete", blobs.calls)
+	}
+}
+
 // TestKnownOperationIDs checks that the stored arrays are read in order, and that a
 // value that is not an array is an error.
 func TestKnownOperationIDs(t *testing.T) {

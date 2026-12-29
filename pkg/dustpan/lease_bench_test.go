@@ -123,7 +123,14 @@ func benchLeaseCheck(b *testing.B, s leaseStores) {
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: s.stacks, Namespaces: nsSvc, Now: now, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       s.stacks,
+			Namespaces:  nsSvc,
+			Now:         now,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		b.Fatalf("stack service: %v", err)
@@ -136,7 +143,8 @@ func benchLeaseCheck(b *testing.B, s leaseStores) {
 		CheckpointSweep: stacktest.CheckpointSweep(b),
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          secrettest.NewMemorySealer(),
-		ManualLocks:     nil, BlobGuard: blobguardtest.None{},
+		ManualLocks:     nil,
+		JobWrites:       nil, BlobGuard: blobguardtest.None{},
 		Updates: s.updates, Checkpoints: s.checkpoints, Events: s.events, Namespaces: nsSvc,
 		Stacks: stacks, Blobs: blobs, Tokens: nil, Now: now, Logger: nil, MaxCheckpointBytes: 0, Journal: nil,
 		Replayer: nil, Refusals: stacktest.NewRefusals(), OnDeleteWait: nil,

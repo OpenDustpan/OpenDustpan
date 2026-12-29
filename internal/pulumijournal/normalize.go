@@ -13,12 +13,12 @@
 // limitations under the License.
 //
 // This file is derived from the following code of pulumi/pulumi at commit
-// 128d3f2ec94e147915a6a928fdf7449d561d560e (tag v3.268.0):
+// 7642fa4892ea3fea59d47b1d54c40b87c85d41e2 (tag v3.283.0):
 //
 //   - sdk/go/common/apitype/core.go: (*DeploymentV3).NormalizeURNReferences,
-//     lines 196 to 279: the alias map, fixURN, fixProvider, the rewrite of the
+//     lines 199 to 282: the alias map, fixURN, fixProvider, the rewrite of the
 //     links of each resource and the snippet references. pkg/backend/journal.go
-//     calls it at line 507, on the DeploymentV3 that the journal builds.
+//     calls it at line 509, on the DeploymentV3 that the journal builds.
 //
 // OpenDustpan changed the input and the output: the functions work on the link
 // index (linkFields) of the update, not on a DeploymentV3. Upstream asserts on a
@@ -156,7 +156,7 @@ func aliasChild(aliased map[string]string, state *linkFields) error {
 // before they are rewritten (linkFields.clone).
 //
 // The steps and their order follow upstream DeploymentV3.NormalizeURNReferences
-// (sdk/go/common/apitype/core.go, lines 196 to 279, commit 128d3f2). Upstream
+// (sdk/go/common/apitype/core.go, lines 199 to 282, commit 7642fa4). Upstream
 // calls fixURN on the empty URN of a parent, a deletedWith or a viewOf too, and it
 // keeps the empty entries of the dependencies. replaceWith is not rewritten, because
 // upstream does not have that member in its normalization.

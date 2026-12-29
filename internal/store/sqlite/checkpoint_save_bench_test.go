@@ -174,12 +174,14 @@ func (f *benchSaveFixture) startBenchUpdate(b *testing.B, id string) stack.Updat
 	ctx := b.Context()
 
 	u := stack.Update{
+		JobClaim:        stack.JobClaim{Operation: "", Token: 0, Fence: 0},
 		TokenID:         "",
 		JournalVersion:  0,
 		CLIVersion:      "",
 		CreatedAt:       time.Now().UTC(),
 		StartedAt:       time.Time{},
 		EndedAt:         time.Time{},
+		ReadAt:          time.Time{},
 		Lease:           stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:              stack.UpdateID(id),
 		Kind:            stack.KindUpdate,
@@ -195,7 +197,7 @@ func (f *benchSaveFixture) startBenchUpdate(b *testing.B, id string) stack.Updat
 		EndReason: "",
 	}
 
-	if err := f.store.CreateUpdate(ctx, u, storetest.UnrecordedKey(), f.fence); err != nil {
+	if err := f.store.CreateUpdate(ctx, u, storetest.UpdateKey(b, f.store, u), f.fence); err != nil {
 		b.Fatalf("create update %s: %v", id, err)
 	}
 

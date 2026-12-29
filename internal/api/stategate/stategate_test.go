@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -79,7 +80,7 @@ type recorder struct {
 }
 
 // record implements stategate.Recorder.
-func (r *recorder) record(_ context.Context, reason string) {
+func (r *recorder) record(_ context.Context, reason, _ string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -126,7 +127,8 @@ func write(t *testing.T, op gate.OperationKind, p identity.Principal) stategate.
 	}
 
 	return stategate.Write{
-		Principal: p, Unit: unit, Operation: op, Action: identity.ActionUnitWrite, Source: gate.SourceCLI,
+		BreakGlass: "",
+		Principal:  p, Unit: unit, Operation: op, Action: identity.ActionUnitWrite, Source: gate.SourceCLI,
 		State: nil, StateErr: nil,
 	}
 }
@@ -352,24 +354,54 @@ func TestAdmitRefusesEachGuardError(t *testing.T) {
 	}
 }
 
+// unrecorded returns the error of the gate service when the gates refused with
+// refused and the store then failed to write the decision record with lost.
+func unrecorded(refused, lost error) error {
+	return &gate.RefusalError{
+		Err: fmt.Errorf("%w: write the decision record: %w", gate.ErrUnavailable, &gate.UnrecordedRefusalError{
+			Refusal: &gate.RefusalError{Err: refused, Record: "", Messages: nil, Job: nil}, Err: lost,
+		}),
+		Record: "", Messages: nil, Job: nil,
+	}
+}
+
 // TestAdmitAnswersAStoreFaultAsUnavailable checks that a store that cannot
-// take the decision record is not a refusal that the client must keep, and
-// that its refusal is still recorded.
+// take the decision record is not a refusal that the client must keep. A lost
+// store gives an audit entry with a reason that names the outage. When the gates
+// refused the write and only the record is lost, the entry names the refusal.
 func TestAdmitAnswersAStoreFaultAsUnavailable(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name string
-		err  error
+		name   string
+		err    error
+		reason string
 	}{
-		{"namespace unavailable", fmt.Errorf("fence: %w", namespace.ErrUnavailable)},
-		{"binary below minimum", schema.ErrBinaryBelowMinimum},
+		{"namespace unavailable", fmt.Errorf("fence: %w", namespace.ErrUnavailable), stategate.StoreLostReason},
+		{"binary below minimum", schema.ErrBinaryBelowMinimum, "the store cannot take the decision record"},
 		{
 			"inside a refusal",
 			&gate.RefusalError{
 				Err: fmt.Errorf("%w: %w", gate.ErrUnavailable, namespace.ErrUnavailable), Record: "", Messages: nil,
 				Job: nil,
-			},
+			}, stategate.StoreLostReason,
+		},
+		{
+			"a denial with a lost record", unrecorded(gate.ErrDenied, namespace.ErrUnavailable),
+			"state.write refused with gate.denied" + stategate.UnrecordedText,
+		},
+		{
+			"a gate in error with a lost record", unrecorded(gate.ErrRuleFailed, namespace.ErrUnavailable),
+			"state.write refused with gate.rule-failed" + stategate.UnrecordedText,
+		},
+		{
+			"a denial below the minimum", unrecorded(gate.ErrDenied, schema.ErrBinaryBelowMinimum),
+			"state.write refused with gate.denied" + stategate.UnrecordedText,
+		},
+		{
+			"gates that could not decide, with a lost record",
+			unrecorded(fmt.Errorf("%w: %w", gate.ErrUnavailable, namespace.ErrUnavailable), namespace.ErrUnavailable),
+			stategate.StoreLostReason,
 		},
 	}
 
@@ -386,10 +418,69 @@ func TestAdmitAnswersAStoreFaultAsUnavailable(t *testing.T) {
 				t.Fatalf("outcome = %+v, want Unavailable with %v", out, tc.err)
 			}
 
-			if got := rec.entries(); len(got) != 1 {
-				t.Fatalf("audit entries = %q, want one", got)
+			if got := rec.entries(); !slices.Equal(got, []string{tc.reason}) {
+				t.Fatalf("audit entries = %q, want %q", got, tc.reason)
 			}
 		})
+	}
+}
+
+// TestAdmitNamesTheRefusalWhenTheRecordFails checks a denial of the gates
+// whose decision record fails with an error that is no outage. The write stays
+// refused as a guard that could not decide, and the one audit entry names the
+// denial.
+func TestAdmitNamesTheRefusalWhenTheRecordFails(t *testing.T) {
+	t.Parallel()
+
+	for _, failure := range []error{namespace.ErrFenced, io.ErrShortWrite} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			t.Parallel()
+
+			guard := &fakeGuard{
+				mu: sync.Mutex{}, decision: decision(gate.ResultAllow, ""),
+				err: unrecorded(gate.ErrDenied, failure), got: nil,
+			}
+			rec := &recorder{mu: sync.Mutex{}, reasons: nil}
+
+			out := newAdmitter(t, guard).Admit(t.Context(), write(t, gate.OperationLock, principal("", "")), rec.record)
+
+			if out.Allowed || out.Unavailable != nil || out.Refusal == nil || out.Code != errcode.GateUnavailable {
+				t.Fatalf("outcome = %+v, want a refusal with %q", out, errcode.GateUnavailable)
+			}
+
+			want := []string{"state.write refused with gate.denied" + stategate.UnrecordedText}
+			if got := rec.entries(); !slices.Equal(got, want) {
+				t.Fatalf("audit entries = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestAdmitAnswersALostStateReadAsUnavailable sends a write whose state the
+// adapter could not read because the store was lost. The write does not go on,
+// the guard is not asked, and the audit entry names the outage.
+func TestAdmitAnswersALostStateReadAsUnavailable(t *testing.T) {
+	t.Parallel()
+
+	guard := &fakeGuard{mu: sync.Mutex{}, decision: decision(gate.ResultAllow, ""), err: nil, got: nil}
+	rec := &recorder{mu: sync.Mutex{}, reasons: nil}
+
+	w := write(t, gate.OperationLock, principal("", ""))
+	w.State = nil
+	w.StateErr = fmt.Errorf("read the state: %w", namespace.ErrUnavailable)
+
+	out := newAdmitter(t, guard).Admit(t.Context(), w, rec.record)
+
+	if out.Allowed || out.Refusal != nil || !errors.Is(out.Unavailable, namespace.ErrUnavailable) {
+		t.Fatalf("outcome = %+v, want Unavailable", out)
+	}
+
+	if asked := guard.asked(); len(asked) != 0 {
+		t.Fatalf("the guard got %d questions, want none", len(asked))
+	}
+
+	if got := rec.entries(); !slices.Equal(got, []string{stategate.StoreLostReason}) {
+		t.Fatalf("audit entries = %q, want the outage", got)
 	}
 }
 
@@ -635,6 +726,203 @@ func TestStateWriteCarriesTheStateChange(t *testing.T) {
 
 	if got := stategate.StateWrite(w); got.State != w.State {
 		t.Fatalf("StateWrite().State = %+v, want %+v", got.State, w.State)
+	}
+}
+
+// TestPassOfNeverChoosesAValue proves that a request with the header two times
+// gives a text that is not a pass ID, so that the gate service refuses it. A
+// proxy or a client cannot hide one value behind another.
+func TestPassOfNeverChoosesAValue(t *testing.T) {
+	t.Parallel()
+
+	const (
+		one = "bgp-a1b2c3d4e5f6g7h8i9j0"
+		two = "bgp-k1l2m3n4o5p6q7r8s9t0"
+	)
+
+	cases := []struct {
+		name   string
+		values []string
+		want   string
+		valid  bool
+	}{
+		{"no header", nil, "", false},
+		{"an empty value", []string{""}, "", false},
+		{"one pass", []string{one}, one, true},
+		{"two passes", []string{one, two}, one + "," + two, false},
+		{"the same pass two times", []string{one, one}, one + "," + one, false},
+		{"a pass and an empty value", []string{one, ""}, one + ",", false},
+		{"an empty value and a pass", []string{"", one}, "," + one, false},
+		{"a pass with a space", []string{" " + one}, " " + one, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := stategate.PassOf(tc.values)
+			if got != tc.want {
+				t.Errorf("PassOf(%q) = %q, want %q", tc.values, got, tc.want)
+			}
+
+			if err := gate.CheckPassID(got); (err == nil) != tc.valid {
+				t.Errorf("CheckPassID(%q) = %v, want valid %v", got, err, tc.valid)
+			}
+
+			w := write(t, gate.OperationLock, principal(identity.CredentialAccessToken, ""))
+			w.BreakGlass = got
+
+			if sent := stategate.StateWrite(w).BreakGlass; sent != got {
+				t.Errorf("StateWrite().BreakGlass = %q, want %q", sent, got)
+			}
+		})
+	}
+}
+
+// TestPassThatALostStoreCannotCheck proves that the audit entry names the pass
+// when the store is lost at the check of the pass. The answer stays the one of
+// a lost store.
+func TestPassThatALostStoreCannotCheck(t *testing.T) {
+	t.Parallel()
+
+	guard := &fakeGuard{
+		mu: sync.Mutex{}, decision: decision("", ""), got: nil,
+		err: &gate.RefusalError{
+			Err:    fmt.Errorf("%w: %w: %w", gate.ErrUnavailable, gate.ErrPassRefused, namespace.ErrUnavailable),
+			Record: "", Messages: nil, Job: nil,
+		},
+	}
+
+	var reason, cause string
+
+	out := newAdmitter(t, guard).Admit(t.Context(),
+		write(t, gate.OperationLock, principal(identity.CredentialAccessToken, "")),
+		func(_ context.Context, r, c string) { reason, cause = r, c })
+
+	if out.Allowed || !errors.Is(out.Unavailable, namespace.ErrUnavailable) {
+		t.Errorf("Admit = %+v, want a refusal of a lost store", out)
+	}
+
+	if reason != "the store is unavailable, so the write is refused; it is not known whether the break-glass pass is used" ||
+		cause != "store-unavailable"+stategate.CausePassRefused {
+		t.Errorf("entry = %q with the cause %q, want the pass in both", reason, cause)
+	}
+}
+
+// TestRefusedPassWithALostRecord proves that the audit entry names the refused
+// pass also when the store does not take the decision record of the refusal.
+func TestRefusedPassWithALostRecord(t *testing.T) {
+	t.Parallel()
+
+	guard := &fakeGuard{
+		mu: sync.Mutex{}, decision: decision("", ""), got: nil,
+		err: &gate.RefusalError{
+			Err: fmt.Errorf("%w: write the decision record: %w", gate.ErrUnavailable, &gate.UnrecordedRefusalError{
+				Refusal: &gate.RefusalError{
+					Err: fmt.Errorf(
+						"%w: %w",
+						gate.ErrRuleFailed,
+						gate.ErrPassRefused,
+					),
+					Record:   "",
+					Messages: nil,
+					Job:      nil,
+				},
+				Err: namespace.ErrUnavailable,
+			}),
+			Record: "", Messages: nil, Job: nil,
+		},
+	}
+
+	var reason, cause string
+
+	out := newAdmitter(t, guard).Admit(t.Context(),
+		write(t, gate.OperationLock, principal(identity.CredentialAccessToken, "")),
+		func(_ context.Context, r, c string) { reason, cause = r, c })
+
+	if out.Allowed || !errors.Is(out.Unavailable, namespace.ErrUnavailable) {
+		t.Errorf("Admit = %+v, want a refusal of a lost store", out)
+	}
+
+	want := "state.write refused with gate.rule-failed, and the break-glass pass of the request was refused" +
+		stategate.UnrecordedText
+	if reason != want || !strings.HasSuffix(cause, stategate.CausePassRefused+stategate.CauseUnrecorded) {
+		t.Errorf("entry = %q with the cause %q, want %q and the cause of a refused pass", reason, cause, want)
+	}
+}
+
+// TestRefusedPassIsInTheAuditEntry proves that a write with a pass that was
+// not valid differs from a plain refusal of a gate in error. The refusal keeps
+// its code.
+func TestRefusedPassIsInTheAuditEntry(t *testing.T) {
+	t.Parallel()
+
+	const plain = "state.write refused with gate.rule-failed"
+
+	for want, err := range map[string]error{
+		plain: gate.ErrRuleFailed,
+		plain + ", and the break-glass pass of the request was refused": fmt.Errorf(
+			"%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused,
+		),
+	} {
+		rec := &recorder{mu: sync.Mutex{}, reasons: nil}
+		guard := &fakeGuard{
+			mu: sync.Mutex{}, decision: decision("", ""), got: nil,
+			err: &gate.RefusalError{Err: err, Record: "", Messages: nil, Job: nil},
+		}
+		out := newAdmitter(t, guard).Admit(t.Context(),
+			write(t, gate.OperationLock, principal(identity.CredentialAccessToken, "")), rec.record)
+
+		if out.Allowed || out.Code != "gate.rule-failed" {
+			t.Errorf("Admit = %+v, want gate.rule-failed", out)
+		}
+
+		if got := rec.entries(); len(got) != 1 || got[0] != want {
+			t.Errorf("entries = %q, want %q", got, want)
+		}
+	}
+}
+
+// TestEachRefusalCauseIsItsOwn proves that refusals of different causes give
+// the recorder different causes, so that the limiter never hides one of them
+// behind another. Each one has a cause that is not empty.
+func TestEachRefusalCauseIsItsOwn(t *testing.T) {
+	t.Parallel()
+
+	refusal := func(err error) error { return &gate.RefusalError{Err: err, Record: "", Messages: nil, Job: nil} }
+	seen := map[string]string{}
+
+	for name, err := range map[string]error{
+		"a deny":                refusal(gate.ErrDenied),
+		"an access limit":       refusal(gate.ErrLimited),
+		"a gate in error":       refusal(gate.ErrRuleFailed),
+		"an engine that failed": refusal(gate.ErrUnavailable),
+		"a store that is lost":  fmt.Errorf("write the record: %w", namespace.ErrUnavailable),
+		"a store lost at a pass": refusal(
+			fmt.Errorf("%w: %w: %w", gate.ErrUnavailable, gate.ErrPassRefused, namespace.ErrUnavailable),
+		),
+		"a refused pass": refusal(fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused)),
+		"a deny with a lost record": &gate.UnrecordedRefusalError{
+			Refusal: &gate.RefusalError{Err: gate.ErrDenied, Record: "", Messages: nil, Job: nil}, Err: errStateDown,
+		},
+		"a pass that is no ID": refusal(fmt.Errorf("%w: %w", gate.ErrInvalid, gate.ErrPassRefused)),
+	} {
+		guard := &fakeGuard{mu: sync.Mutex{}, decision: decision("", ""), got: nil, err: err}
+
+		var got string
+
+		out := newAdmitter(t, guard).Admit(t.Context(),
+			write(t, gate.OperationLock, principal(identity.CredentialAccessToken, "")),
+			func(_ context.Context, _, cause string) { got = cause })
+		if out.Allowed || got == "" {
+			t.Errorf("%s: allowed %v with the cause %q, want a refusal with a cause", name, out.Allowed, got)
+		}
+
+		if other, ok := seen[got]; ok {
+			t.Errorf("%s and %s have the cause %q", name, other, got)
+		}
+
+		seen[got] = name
 	}
 }
 

@@ -87,7 +87,7 @@ func TestUpdateStartWithAJobToken(t *testing.T) {
 	guard := newStateGuard("", refusal())
 	f := jobFixture(t, guard)
 
-	if status, body := sendStartOf(t, f, stack.KindUpdate, "tester"); status != http.StatusForbidden {
+	if status, body := sendStartWith(t, f, stack.KindUpdate, "tester", "job-1"); status != http.StatusForbidden {
 		t.Fatalf("answer = %d %s, want 403", status, body)
 	}
 
@@ -108,6 +108,26 @@ func TestUpdateStartWithAJobToken(t *testing.T) {
 			len(guard.checks()),
 		)
 	}
+}
+
+// TestJobCannotStartPersonalUpdate checks ownership before the gates. The
+// update and the job have the same subject.
+func TestJobCannotStartPersonalUpdate(t *testing.T) {
+	t.Parallel()
+
+	guard := newStateGuard(gate.ResultAllow, nil)
+	f := jobFixture(t, guard)
+	status, body := sendStartOf(t, f, "tester")
+	if status != http.StatusForbidden || len(guard.checks()) != 0 {
+		t.Fatalf(
+			"start of a personal update = %d %s after %d checks, want 403 before the gates",
+			status,
+			body,
+			len(guard.checks()),
+		)
+	}
+
+	checkEnd(t, f, stack.StatusNotStarted)
 }
 
 // TestUpdateStartRefusal proves that only a decision of the gates about the
@@ -153,7 +173,7 @@ func TestUpdateStartRefusal(t *testing.T) {
 
 			f := guardedFixture(t, newStateGuard("", tc.err))
 
-			status, body := sendStartOf(t, f, stack.KindUpdate, tc.creator)
+			status, body := sendStartOf(t, f, tc.creator)
 			if status != http.StatusForbidden || !strings.Contains(body, tc.code) || strings.Contains(body, `"token"`) {
 				t.Fatalf("answer = %d %s, want 403 with %s and no lease", status, body, tc.code)
 			}
@@ -199,7 +219,7 @@ func (tc movedGates) check(t *testing.T) {
 	f := guardedFixture(t, guard)
 	f.mem.gatesMoved = tc.moved
 
-	status, body := sendStart(t, f, stack.KindUpdate)
+	status, body := sendStartOf(t, f, "")
 	if status != tc.status || len(guard.checks()) != tc.checks {
 		t.Fatalf("answer = %d %s after %d checks, want %d after %d",
 			status, body, len(guard.checks()), tc.status, tc.checks)
@@ -227,7 +247,7 @@ func (tc movedGates) check(t *testing.T) {
 
 // TestUpdateStartLifetime starts an update 24 hours after its create. The answer
 // names the code, the gates write no record, and the audit log has the refusal
-// and the end. A job token ends no update of a person.
+// and the end. A job token does not end even its own expired update.
 func TestUpdateStartLifetime(t *testing.T) {
 	t.Parallel()
 
@@ -235,21 +255,26 @@ func TestUpdateStartLifetime(t *testing.T) {
 
 	t.Run("a person", func(t *testing.T) {
 		t.Parallel()
-		startExpired(t, guardedFixture(t, guard()), stack.StatusCanceled)
+		startExpired(t, guardedFixture(t, guard()), "", stack.StatusCanceled)
 	})
 
 	t.Run("a job token", func(t *testing.T) {
 		t.Parallel()
-		startExpired(t, jobFixture(t, guard()), stack.StatusNotStarted)
+		startExpired(t, jobFixture(t, guard()), "job-1", stack.StatusNotStarted)
 	})
 }
 
 // startExpired starts an update of f that waited too long and checks that the
 // update has the status want after the refusal.
-func startExpired(t *testing.T, f updateFixture, want stack.UpdateStatus) {
+func startExpired(t *testing.T, f updateFixture, job string, want stack.UpdateStatus) {
 	t.Helper()
 
-	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
+	ctx := t.Context()
+	if job != "" {
+		ctx = stack.WithJob(ctx, job)
+	}
+
+	u, err := f.updates.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "alice", RestoredFrom: 0, GitHead: "", GateBasis: "",
 	})
 	if err != nil {
@@ -288,7 +313,7 @@ func TestUpdateStartWithNoRevision(t *testing.T) {
 		guard.decision.Revision = ""
 		f := guardedFixture(t, guard)
 
-		status, body := sendStart(t, f, stack.KindUpdate)
+		status, body := sendStartOf(t, f, "")
 		if status != http.StatusForbidden || !strings.Contains(body, "gate.unavailable") {
 			t.Fatalf("answer = %d %s, want 403 with gate.unavailable", status, body)
 		}
@@ -302,7 +327,7 @@ func TestUpdateStartWithNoRevision(t *testing.T) {
 		t.Parallel()
 
 		f := guardedFixture(t, stategate.Off("test"))
-		if status, body := sendStart(t, f, stack.KindUpdate); status != http.StatusOK {
+		if status, body := sendStartOf(t, f, ""); status != http.StatusOK {
 			t.Fatalf("answer = %d %s, want 200", status, body)
 		}
 	})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -113,6 +114,9 @@ type guardedRoute struct {
 	run     func(t *testing.T, guard stategate.Guard) routeRun
 }
 
+// glassID is the break-glass pass that each guarded request presents.
+const glassID = "bgp-a1b2c3d4e5f6g7h8i9j0"
+
 // stackPattern is the path of one stack in the route table.
 const stackPattern = "/api/stacks/{namespace}/{project}/{stack}"
 
@@ -158,7 +162,15 @@ func guardedFixture(t *testing.T, guard stategate.Guard) updateFixture {
 	t.Helper()
 
 	return newUpdateFixtureWithAuthenticator(t, allowAll(), tokenAuthenticator{}, fixtureOptions{
-		manual: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: guard, placer: nil, placement: nil,
+		manual:    nil,
+		jobs:      nil,
+		checker:   nil,
+		limit:     0,
+		cutoff:    0,
+		replayer:  nil,
+		guard:     guard,
+		placer:    nil,
+		placement: nil,
 	})
 }
 
@@ -258,6 +270,7 @@ func runStackRoute(t *testing.T, guard stategate.Guard, sr stackRequest) routeRu
 
 	req := httptest.NewRequestWithContext(t.Context(), method, target, strings.NewReader(body))
 	req.Header.Set("Authorization", "token test-token")
+	req.Header.Set(stategate.BreakGlassHeader, glassID)
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -330,6 +343,10 @@ func checkGuardSaw(t *testing.T, rt guardedRoute, seen []gate.StateWrite) {
 		c.Unit.String() != "pulumi:acme/web/prod" || c.Principal.Subject != "tester" {
 		t.Errorf("check = %+v, want operation %q, action %q, source cli, unit pulumi:acme/web/prod",
 			c, rt.op, rt.action)
+	}
+
+	if c.BreakGlass != glassID {
+		t.Errorf("check pass = %q, want the pass of the header", c.BreakGlass)
 	}
 
 	// The server does not read a Pulumi state for the gates: the state facts
@@ -494,7 +511,12 @@ func newHandlerWithGuard(t *testing.T, guard stategate.Guard) (*pulumi.Handler, 
 
 	stacks, err := stack.NewService(
 		stack.Config{
-			Store: stubStackStore{}, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
+			Store:       stubStackStore{},
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
 		},
 	)
 	if err != nil {
@@ -515,6 +537,10 @@ func newHandlerWithGuard(t *testing.T, guard stategate.Guard) (*pulumi.Handler, 
 // updateCycle is the reason of the routes of the update cycle after the create.
 // The update met state.write at its create, and a preview or a dry run saves no
 // state.
+//
+// A job token meets the job model at the create and the start of an update
+// that changes the stack: TestJobTokenUpdateCreateMeetsTheGate and
+// TestJobTokenStartMeetsTheGate in pkg/dustpan cover it.
 const updateCycle = "the update cycle: the update met state.write at its create"
 
 // routesWithNoStateWrite returns the routes of the Pulumi API that are not GET
@@ -524,7 +550,7 @@ func routesWithNoStateWrite() map[string]string {
 
 	return map[string]string{
 		"POST /api/stacks/{namespace}/{project}":                        "creates a stack with no state",
-		"PATCH " + stackPattern + "/tags":                               "changes the tags of the stack, " + noState,
+		"PATCH " + stackPattern + "/tags":                               "changes the tags of the stack, a job token meets the job model, " + noState,
 		"POST " + stackPattern + "/encrypt":                             "encrypts a value, " + noState,
 		"POST " + stackPattern + "/batch-encrypt":                       "encrypts values, " + noState,
 		"POST " + stackPattern + "/decrypt":                             "decrypts a value, " + noState,
@@ -575,6 +601,41 @@ func TestEveryWriteRouteMeetsTheGates(t *testing.T) {
 	}
 }
 
+// TestRefusedPassHasItsOwnEntry proves that a plain refusal just before does
+// not hide a refused break-glass pass: the limiter of the audit log keeps one
+// key for each of the two.
+func TestRefusedPassHasItsOwnEntry(t *testing.T) {
+	t.Parallel()
+
+	plain := &gate.RefusalError{Err: gate.ErrRuleFailed, Record: "", Messages: []string{"A gate failed."}, Job: nil}
+	pass := &gate.RefusalError{
+		Err:    fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused),
+		Record: "", Messages: []string{"A gate failed."}, Job: nil,
+	}
+
+	guard := newStateGuard(gate.ResultError, plain)
+	f := guardedFixture(t, guard)
+	entries := f.audit
+
+	write := func() {
+		f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod/import",
+			`{"version":3,"deployment":{"resources":[]}}`))
+	}
+
+	write()
+	guard.err = pass
+	write()
+	write()
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	if len(entries.entries) != 2 || strings.Contains(entries.entries[0].Reason, "break-glass pass") ||
+		!strings.Contains(entries.entries[1].Reason, "the break-glass pass of the request was refused") {
+		t.Fatalf("audit entries = %+v, want a plain refusal and then a refused pass", entries.entries)
+	}
+}
+
 // jobAuthenticator authenticates each token as the token of a job.
 type jobAuthenticator struct {
 	tokenAuthenticator
@@ -598,14 +659,23 @@ func jobFixture(t *testing.T, guard stategate.Guard) updateFixture {
 	return claimFixture(t, guard, identity.CredentialJobToken, "job-1")
 }
 
-// claimFixture is jobFixture for a principal with credential and job.
+// claimFixture is jobFixture for a principal with credential and job. The stack
+// service lets each job write, so the handler is the only check.
 func claimFixture(t *testing.T, guard stategate.Guard, credential identity.Credential, job string) updateFixture {
 	t.Helper()
 
 	auth := jobAuthenticator{tokenAuthenticator: tokenAuthenticator{}, credential: credential, job: job}
 
 	return newUpdateFixtureWithAuthenticator(t, allowAll(), auth, fixtureOptions{
-		manual: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: guard, placer: nil, placement: nil,
+		manual:    nil,
+		jobs:      anyJob{},
+		checker:   nil,
+		limit:     0,
+		cutoff:    0,
+		replayer:  nil,
+		guard:     guard,
+		placer:    nil,
+		placement: nil,
 	})
 }
 
@@ -618,7 +688,7 @@ func TestJobTokenStartFailsClosedOnAFailedRead(t *testing.T) {
 	guard := newStateGuard(gate.ResultAllow, nil)
 	f := jobFixture(t, guard)
 
-	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
+	u, err := f.updates.Create(stack.WithJob(t.Context(), "job-1"), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
 		GateBasis: "",
 	})

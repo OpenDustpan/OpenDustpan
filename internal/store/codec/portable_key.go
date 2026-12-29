@@ -42,50 +42,21 @@ type keyTable struct {
 func (k keyTable) peek(
 	ctx context.Context, open backup.PortableOpener, file backup.PortableFile, wrapperID string,
 ) (secret.WrappedKey, error) {
-	name, convert := k.name, k.convert
-
 	var none secret.WrappedKey
 
-	table, ok := portableTableSpec(name)
-	if !ok {
-		return none, fmt.Errorf("portable spec holds no %s table: %w", name, backup.ErrCoverage)
-	}
-
-	columns := make(map[string]int, len(table.Columns))
-	for i, column := range table.Columns {
-		columns[column.Name] = i
-	}
-
-	var (
-		found bool
-		key   secret.WrappedKey
-	)
-
-	err := backup.ReadPortableTable(ctx, open, file, table, func(values []any) error {
-		if found || values[columns["wrapper_id"]] != wrapperID {
-			return nil
-		}
-
-		converted, err := convert(values, columns)
-		if err != nil {
-			return err
-		}
-
-		key = converted
-		found = true
-
-		return nil
+	row, found, err := firstPortableRow(ctx, open, file, k.name, func(row portableRow) bool {
+		return row.value(colWrapperID) == wrapperID
 	})
 	if err != nil {
-		return none, fmt.Errorf("read backup data key: %w", err)
+		return none, err
 	}
 
 	if !found {
 		return none, fmt.Errorf("%s of the backup holds no data key of wrapper %q: %w",
-			name, wrapperID, backup.ErrNoDataKey)
+			k.name, wrapperID, backup.ErrNoDataKey)
 	}
 
-	return key, nil
+	return k.convert(row.values, row.columns)
 }
 
 // portableTableSpec returns the portable description of the table name.

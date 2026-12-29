@@ -3,6 +3,7 @@ package pulumi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -112,7 +113,7 @@ func (h *Handler) guardStart(
 
 	ctx := r.Context()
 
-	out := h.admit.AdmitStart(ctx, stateWriteOf(p, obj, check), u.GateBasis, h.denialOf(r, p, obj, check))
+	out := h.admit.AdmitStart(ctx, stateWriteOf(r, p, obj, check), u.GateBasis, h.denialOf(r, p, obj, check))
 	if !h.writeOutcome(ctx, w, out) {
 		// Another person than the creator can meet a gate that lets the creator
 		// pass. So the refusal of another person leaves the update.
@@ -221,6 +222,12 @@ func (h *Handler) unexpiredUpdate(
 		return stack.Update{}, err
 	}
 
+	// Another job can have the same subject. Match the job before the
+	// lifetime check, even for previews and dry runs.
+	if claimsJobToken(p) && (p.JobTokenID() == "" || u.JobID != p.JobTokenID()) {
+		return stack.Update{}, fmt.Errorf("%w: update %s", stack.ErrJobNotOwn, s.id)
+	}
+
 	err = h.updates.RefuseExpired(u)
 	if errors.Is(err, stack.ErrUpdateExpired) {
 		h.endUnstarted(r, p, obj, u, expiredReason)
@@ -272,6 +279,37 @@ const (
 	// planAsks means that the update meets the gates.
 	planAsks
 )
+
+// ownUpdate reads the update of the path for a job. It returns true when this job
+// made the update. When it returns false, the answer and the denied entry are
+// written. The person who started the job, and another job of this person, have the
+// subject of p too, so the check compares the job and never the subject.
+//
+// Defense in depth: the stack service compares the job too. This check does not
+// rely on it, on the state guard or on the rule of job tokens.
+func (h *Handler) ownUpdate(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) (stack.Update, bool) {
+	var none stack.Update
+
+	ref, id, ok := h.updateTarget(w, r)
+	if !ok {
+		return none, false
+	}
+
+	u, err := h.updates.Get(r.Context(), ref, id)
+	if err == nil && (p.JobTokenID() == "" || u.JobID != p.JobTokenID()) {
+		err = fmt.Errorf("%w: update %s", stack.ErrJobNotOwn, id)
+	}
+
+	if err != nil {
+		h.writeStateError(w, r, p, obj, err)
+
+		return none, false
+	}
+
+	return u, true
+}
 
 // checkPlan returns what the update plan writes, and whether its create and its
 // start ask the gates.
@@ -364,17 +402,18 @@ func (h *Handler) guardStateWrite(
 func (h *Handler) admitStateWrite(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, check stateCheck,
 ) (stategate.Outcome, bool) {
-	out := h.admit.Admit(r.Context(), stateWriteOf(p, obj, check), h.denialOf(r, p, obj, check))
+	out := h.admit.Admit(r.Context(), stateWriteOf(r, p, obj, check), h.denialOf(r, p, obj, check))
 
 	return out, h.writeOutcome(r.Context(), w, out)
 }
 
 // stateWriteOf returns the question for the gates. The facts of the group state
 // stay not available: the server gives no fact that it did not read.
-func stateWriteOf(p identity.Principal, obj identity.Object, check stateCheck) stategate.Write {
+func stateWriteOf(r *http.Request, p identity.Principal, obj identity.Object, check stateCheck) stategate.Write {
 	return stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
 		State: nil, StateErr: nil,
+		BreakGlass: stategate.PassOf(r.Header.Values(stategate.BreakGlassHeader)),
 	}
 }
 
@@ -382,10 +421,10 @@ func stateWriteOf(p identity.Principal, obj identity.Object, check stateCheck) s
 func (h *Handler) denialOf(
 	r *http.Request, p identity.Principal, obj identity.Object, check stateCheck,
 ) stategate.Recorder {
-	return func(ctx context.Context, reason string) {
-		h.guard.Record(ctx, r, p, refusal.Denial{
+	return func(ctx context.Context, reason, cause string) {
+		h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
-		})
+		}, refusal.KeyHint{Code: cause, ByClient: false})
 	}
 }
 

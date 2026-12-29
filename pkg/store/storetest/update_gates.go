@@ -141,7 +141,14 @@ func putStartGate(t *testing.T, gates gate.Objects[gate.Gate], scope gate.Scope,
 func testUnstartedEndAppends(t *testing.T, f fixture) {
 	t.Helper()
 
-	u := f.create(t, f.ref, "u1", mutating())
+	// A job can create the update but never start it. There is no claim to
+	// check when a person later ends the expired update.
+	plan := mutating()
+	u := newUpdate(f.ref, "u1", plan, plan.CreatedBy, plan.RestoredFrom)
+	u.JobID = "unstarted-job"
+	if err := f.s.CreateUpdate(t.Context(), u, UpdateKey(t, f.s, u), f.fence); err != nil {
+		t.Fatalf("create job update: %v", err)
+	}
 
 	st, err := f.s.GetStack(t.Context(), f.ref)
 	if err != nil {
@@ -187,6 +194,18 @@ func testUnstartedEndAppends(t *testing.T, f fixture) {
 	}
 
 	assertUpdate(t, f, done)
+
+	// A caller cannot pretend a running update never started.
+	running := f.run(t, f.ref, "u2", plan)
+	forged := ended(running, stack.StatusCanceled)
+	forged.StartedAt, forged.EndReason = u.StartedAt, done.EndReason
+	e := entry()
+	e.At, e.Changes[0].New = forged.EndedAt, running.ID.String()
+	if err = f.s.SaveUpdateWithEntry(t.Context(), forged, f.fence, e); !errors.Is(err, stack.ErrWrongUpdateState) {
+		t.Fatalf("end a running update as unstarted: %v, want ErrWrongUpdateState", err)
+	}
+
+	assertUpdate(t, f, running)
 
 	if got := len(listAudit(t, f.s, f.ref.Namespace)); got != before+1 {
 		t.Fatalf("%d audit entries after the end, want %d", got, before+1)

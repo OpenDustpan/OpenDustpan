@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -33,6 +34,12 @@ import (
 //     atomic per stack.
 //   - Checkpoint and event writes lock the update row FOR SHARE, so a cancel,
 //     which updates that row, waits for them, and they see its result after.
+//   - The writes of an update that a job started then lock the row of the job
+//     and the row of its operation FOR SHARE, in that order. A cancel of the
+//     job, a takeover and a move to another phase update one of these rows, so
+//     they wait for the write. A write of a job first takes the namespace row
+//     FOR UPDATE, so it never holds the row of the job while it waits for the
+//     namespace.
 //
 // The foreign-key checks of those writes take FOR KEY SHARE on the stack,
 // which NO KEY UPDATE does not block.
@@ -45,7 +52,7 @@ var (
 
 // CreateUpdate implements stack.UpdateStore.
 func (s *Store) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
+	ctx context.Context, u stack.Update, key secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	attempt := s.newAttempt(ctx)
 
@@ -58,9 +65,17 @@ func (s *Store) CreateUpdate(
 		// The reference names the stack that this transaction resolved, so
 		// a rename of the stack cannot give the key of the update to
 		// another stack.
-		item, keyErr := key.RefFor(u.Ref.Namespace, stack.ID(stackID), u.ID)
+		item, keyErr := stack.UpdateItem(u.Ref.Namespace, stack.ID(stackID), u.ID)
 		if keyErr != nil {
 			return keyErr
+		}
+
+		// Defense in depth: the service prepares the key for the same update.
+		// This check stays so that a key of another item, or of a stack of the
+		// same name that was deleted, never commits with this row. It does not
+		// rely on the service.
+		if keyErr = key.CheckItem(item); keyErr != nil {
+			return fmt.Errorf("item key of update %s: %w", u.ID, keyErr)
 		}
 
 		row, rowErr := codec.ToUpdateRow(u, stack.ID(stackID))
@@ -85,10 +100,12 @@ func (s *Store) CreateUpdate(
 			RestoredFrom:     row.RestoredFrom,
 			TokenID:          row.TokenID,
 			JobID:            row.JobID,
+			JobOperation:     row.JobOperation,
+			JobClaim:         row.JobClaim,
+			JobFence:         row.JobFence,
 			GitHead:          row.GitHead,
 			CliVersion:       row.CLIVersion,
-			GateBasis:        row.GateBasis,
-			EndReason:        row.EndReason,
+			GateBasis:        row.GateBasis, EndReason: row.EndReason,
 		})
 		if err != nil {
 			if isForeignKeyViolation(err) {
@@ -103,7 +120,7 @@ func (s *Store) CreateUpdate(
 
 		// The record of the item key commits with the update row: a failed
 		// key write rolls the update back.
-		if _, err := key.NewKey(ctx, itemKeyTx{q: q, fence: fence, attempt: attempt}, item, fence); err != nil {
+		if _, err := (itemKeyTx{q: q, fence: fence, attempt: attempt}).CreateItemKey(ctx, key); err != nil {
 			return fmt.Errorf("item key of update %s: %w", u.ID, err)
 		}
 
@@ -141,11 +158,39 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 		return stack.Update{}, fmt.Errorf("select update: %w", readConflict(err))
 	}
 
-	return fromUpdateRow(row, ref)
+	// The columns of the row are those of an active update and the clock.
+	return fromUpdateRow(db.ActiveUpdateRow{
+		StackID:          row.StackID,
+		ID:               row.ID,
+		Kind:             row.Kind,
+		DryRun:           row.DryRun,
+		Status:           row.Status,
+		Version:          row.Version,
+		Revision:         row.Revision,
+		LeaseDigest:      row.LeaseDigest,
+		LeaseExpiresAtMs: row.LeaseExpiresAtMs,
+		CreatedAtMs:      row.CreatedAtMs,
+		StartedAtMs:      row.StartedAtMs,
+		EndedAtMs:        row.EndedAtMs,
+		CreatedBy:        row.CreatedBy,
+		RestoredFrom:     row.RestoredFrom,
+		JournalVersion:   row.JournalVersion,
+		TokenID:          row.TokenID,
+		JobID:            row.JobID,
+		JobOperation:     row.JobOperation,
+		JobClaim:         row.JobClaim,
+		JobFence:         row.JobFence,
+		GitHead:          row.GitHead,
+		CliVersion:       row.CliVersion,
+		GateBasis:        row.GateBasis,
+		EndReason:        row.EndReason,
+		CheckpointBytes:  row.CheckpointBytes,
+	}, row.ReadAtMs, ref)
 }
 
-// fromUpdateRow returns the update of row, which belongs to the stack ref.
-func fromUpdateRow(row db.GetUpdateRow, ref stack.Ref) (stack.Update, error) {
+// fromUpdateRow returns the update of ref that row holds. readAtMs is the clock
+// of the database at the read, or 0 for a list, which reads no clock.
+func fromUpdateRow(row db.ActiveUpdateRow, readAtMs int64, ref stack.Ref) (stack.Update, error) {
 	return codec.FromUpdateRow(codec.UpdateRow{
 		StackID:          row.StackID,
 		ID:               row.ID,
@@ -163,12 +208,15 @@ func fromUpdateRow(row db.GetUpdateRow, ref stack.Ref) (stack.Update, error) {
 		RestoredFrom:     row.RestoredFrom,
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
+		JobOperation:     row.JobOperation,
+		JobClaim:         row.JobClaim,
+		JobFence:         row.JobFence,
 		GitHead:          row.GitHead,
 		CLIVersion:       row.CliVersion,
-		GateBasis:        row.GateBasis,
-		EndReason:        row.EndReason,
-		JournalVersion:   row.JournalVersion,
-		CheckpointBytes:  row.CheckpointBytes,
+		GateBasis:        row.GateBasis, EndReason: row.EndReason,
+		JournalVersion:  row.JournalVersion,
+		CheckpointBytes: row.CheckpointBytes,
+		ReadAtMs:        readAtMs,
 	}, ref)
 }
 
@@ -189,11 +237,15 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 				u.Ref.Namespace, u.Ref.Project, u.Ref.Stack, collection.ErrNoCollection)
 		}
 
-		u.Version = locked.Version
-		if u.Mutates() {
-			if u.Version, err = startVersion(ctx, q, u.Ref, locked.ID); err != nil {
-				return err
-			}
+		// The claim comes from the store and never from the caller: the writes
+		// of the update check the claim that this read finds.
+		u.JobClaim, err = bindJobClaim(ctx, q, locked.ID, u.JobID)
+		if err != nil {
+			return err
+		}
+
+		if u.Version, err = startVersion(ctx, q, u, locked.ID, locked.Version); err != nil {
+			return err
 		}
 
 		if err := saveUpdate(ctx, q, u, locked.ID); err != nil {
@@ -211,14 +263,21 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 	return u, nil
 }
 
-// startVersion returns the state version of a mutating update that starts now,
-// or the refusal of a manual lock, of changed gates or of a running update.
-func startVersion(ctx context.Context, q *db.Queries, ref stack.Ref, stackID string) (int64, error) {
-	if err := refuseStartUnderManualLock(ctx, q, ref); err != nil {
+// startVersion returns the version of the update u that starts on the stack
+// stackID, which is at version current: a new version for a mutating update,
+// which a manual lock refuses, and current for any other update.
+func startVersion(
+	ctx context.Context, q *db.Queries, u stack.Update, stackID string, current int64,
+) (int64, error) {
+	if !u.Mutates() {
+		return current, nil
+	}
+
+	if err := refuseStartUnderManualLock(ctx, q, u.Ref); err != nil {
 		return 0, err
 	}
 
-	if err := refuseStartAfterGateChange(ctx, q, ref); err != nil {
+	if err := refuseStartAfterGateChange(ctx, q, u.Ref); err != nil {
 		return 0, err
 	}
 
@@ -294,33 +353,75 @@ func refuseStartUnderManualLock(ctx context.Context, q *db.Queries, ref stack.Re
 // stack version moves and the inventory entry moves with it, in the same
 // transaction.
 func (s *Store) SaveUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		return s.saveUpdateTx(ctx, q, u, nil)
-	})
+	return s.inUpdateSaveTx(ctx, fence, updateSave{u: u, restore: nil, leased: false})
 }
 
-// SaveUpdateWithEntry implements stack.UpdateStore. It saves u as SaveUpdate
-// does and appends the audit entry e of the restore u in the same
-// transaction, after it checks e against u and the stack ID that the
-// transaction locked.
+// SaveLeasedUpdate implements stack.UpdateStore.
+func (s *Store) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	return s.inUpdateSaveTx(ctx, fence, updateSave{u: u, restore: nil, leased: true})
+}
+
+// SaveUpdateWithEntry implements stack.UpdateStore. It appends the audit
+// entry of a restore or a cancellation before start in the same transaction.
 func (s *Store) SaveUpdateWithEntry(ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry) error {
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		return s.saveUpdateTx(ctx, q, u, &e)
+	return s.inFencedAuditedTxWith(ctx, fence, &e, func(locked auditlock.Tx) error {
+		tx := unitStateTx{q: locked.Queries(), locked: locked, logger: s.logger}
+
+		return saveUpdateTx(ctx, tx, updateSave{u: u, restore: &e, leased: true})
 	})
 }
 
-// saveUpdateTx saves u in the transaction of q. When end is set, it is the
-// audit entry of the end of u, and the save refuses it unless it fits u and
-// the locked stack.
-func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, u stack.Update, end *audit.Entry) error {
+// updateSave is one save of a transition. restore holds the audit entry
+// for an audited end. leased requires checking the claim for started updates.
+type updateSave struct {
+	restore *audit.Entry
+	u       stack.Update
+	leased  bool
+}
+
+// endsMutating reports whether the save ends a mutating update that has a
+// version. Such a save makes the current state version of the stack final.
+func (u updateSave) endsMutating() bool {
+	return u.u.Mutates() && u.u.Status.Terminal() && u.u.Version != 0
+}
+
+// inUpdateSaveTx runs saveUpdateTx in one fenced transaction. The save that ends
+// a mutating update closes the jobs that wait for the state version, which can
+// append audit entries, so it holds the audit lock from its first statement.
+// Any other save keeps the shared lock and does not hold up the other writes of
+// the namespace.
+func (s *Store) inUpdateSaveTx(ctx context.Context, fence namespace.Fence, save updateSave) error {
+	if save.endsMutating() {
+		return s.inSharedAppendTx(ctx, fence, func(locked auditlock.Tx) error {
+			return saveUpdateTx(ctx, unitStateTx{q: locked.Queries(), locked: locked, logger: s.logger}, save)
+		})
+	}
+
+	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+		return saveUpdateTx(ctx, unitStateTx{q: q, locked: auditlock.Tx{}, logger: s.logger}, save)
+	})
+}
+
+// saveUpdateTx saves an update in the transaction tx. It refuses a restore
+// whose audit entry does not fit the update and the locked stack, and a leased
+// save of an update whose job lost its claim.
+func saveUpdateTx(ctx context.Context, tx unitStateTx, save updateSave) error {
+	q, u, restore := tx.q, save.u, save.restore
+
 	locked, err := lockStack(ctx, q, u.Ref)
 	if err != nil {
 		return err
 	}
 
-	if end != nil {
-		if entryErr := stack.CheckEndEntry(u, stack.ID(locked.ID), *end); entryErr != nil {
+	if restore != nil {
+		if entryErr := stack.CheckEndEntry(u, stack.ID(locked.ID), *restore); entryErr != nil {
 			return entryErr
+		}
+	}
+
+	if save.leased {
+		if jobErr := checkSaveOwner(ctx, q, locked.ID, save); jobErr != nil {
+			return jobErr
 		}
 	}
 
@@ -332,18 +433,20 @@ func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, u stack.Update,
 		return journalErr
 	}
 
-	if !u.Mutates() || !u.Status.Terminal() || u.Version == 0 {
+	if !save.endsMutating() {
 		return nil
 	}
 
-	return endMutatingUpdate(ctx, q, s.logger, u, locked.ID)
+	return endMutatingUpdate(ctx, tx, u, locked.ID)
 }
 
 // endMutatingUpdate moves the stack version and the inventory entry of the
 // stack stackID to the end of the mutating update u, releases the stack lock,
 // and appends the change log row. The change log row comes last, after every
 // other lock.
-func endMutatingUpdate(ctx context.Context, q *db.Queries, logger *slog.Logger, u stack.Update, stackID string) error {
+func endMutatingUpdate(ctx context.Context, tx unitStateTx, u stack.Update, stackID string) error {
+	q := tx.q
+
 	err := q.SetStackVersion(ctx, db.SetStackVersionParams{
 		Version:     u.Version,
 		UpdatedAtMs: codec.Millis(u.EndedAt),
@@ -370,10 +473,11 @@ func endMutatingUpdate(ctx context.Context, q *db.Queries, logger *slog.Logger, 
 	// The origin is the one of the update: the job whose token started it and
 	// the commit it reported.
 	pubErr := publishUnitState(ctx, q, unitStateWrite{
+		locked: tx.locked,
 		exec:   nil,
 		schema: "",
 		kind:   unitStateWriteEnd, nsName: u.Ref.Namespace.String(), unitID: stackID,
-		version: "", final: false, origin: u.Origin(), atMs: 0, logger: logger,
+		version: "", final: false, origin: u.Origin(), atMs: 0, logger: tx.logger,
 	})
 	if pubErr != nil {
 		return pubErr
@@ -398,7 +502,7 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 		return stack.Update{}, fmt.Errorf("select active update: %w", readConflict(err))
 	}
 
-	return fromUpdateRow(db.GetUpdateRow(row), ref)
+	return fromUpdateRow(row, 0, ref)
 }
 
 // ActiveUpdatesInNamespace implements stack.UpdateStore. One statement reads
@@ -412,36 +516,37 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 	out := make([]stack.Update, 0, len(rows))
 
 	for i := range rows {
-		row := rows[i]
-
-		ref, err := stack.ParseRef(ns.String(), row.Project, row.StackName)
+		ref, err := stack.ParseRef(ns.String(), rows[i].Project, rows[i].StackName)
 		if err != nil {
-			return nil, fmt.Errorf("decode stack of update %s: %w", row.ID, err)
+			return nil, fmt.Errorf("decode stack of update %s: %w", rows[i].ID, err)
 		}
 
 		u, err := codec.FromUpdateRow(codec.UpdateRow{
-			StackID:          row.StackID,
-			ID:               row.ID,
-			Kind:             row.Kind,
-			Status:           row.Status,
-			LeaseDigest:      row.LeaseDigest,
-			Version:          row.Version,
-			Revision:         row.Revision,
-			LeaseExpiresAtMs: row.LeaseExpiresAtMs,
-			CreatedAtMs:      row.CreatedAtMs,
-			StartedAtMs:      row.StartedAtMs,
-			EndedAtMs:        row.EndedAtMs,
-			DryRun:           row.DryRun,
-			CreatedBy:        row.CreatedBy,
-			RestoredFrom:     row.RestoredFrom,
-			TokenID:          row.TokenID,
-			JobID:            row.JobID,
-			GitHead:          row.GitHead,
-			CLIVersion:       row.CliVersion,
-			GateBasis:        row.GateBasis,
-			EndReason:        row.EndReason,
-			JournalVersion:   row.JournalVersion,
-			CheckpointBytes:  row.CheckpointBytes,
+			StackID:          rows[i].StackID,
+			ID:               rows[i].ID,
+			Kind:             rows[i].Kind,
+			Status:           rows[i].Status,
+			LeaseDigest:      rows[i].LeaseDigest,
+			Version:          rows[i].Version,
+			Revision:         rows[i].Revision,
+			LeaseExpiresAtMs: rows[i].LeaseExpiresAtMs,
+			CreatedAtMs:      rows[i].CreatedAtMs,
+			StartedAtMs:      rows[i].StartedAtMs,
+			EndedAtMs:        rows[i].EndedAtMs,
+			DryRun:           rows[i].DryRun,
+			CreatedBy:        rows[i].CreatedBy,
+			RestoredFrom:     rows[i].RestoredFrom,
+			TokenID:          rows[i].TokenID,
+			JobID:            rows[i].JobID,
+			JobOperation:     rows[i].JobOperation,
+			JobClaim:         rows[i].JobClaim,
+			JobFence:         rows[i].JobFence,
+			GitHead:          rows[i].GitHead,
+			CLIVersion:       rows[i].CliVersion,
+			GateBasis:        rows[i].GateBasis, EndReason: rows[i].EndReason,
+			JournalVersion:  rows[i].JournalVersion,
+			CheckpointBytes: rows[i].CheckpointBytes,
+			ReadAtMs:        0, // A list decides no lease, and a zero time ends a lease.
 		}, ref)
 		if err != nil {
 			return nil, err
@@ -504,35 +609,18 @@ func listUpdatesWith(ctx context.Context, q *db.Queries, ref stack.Ref, page sta
 		return nil, fmt.Errorf("select updates: %w", err)
 	}
 
-	converted := make([]codec.UpdateRow, 0, len(rows))
+	updates := make([]stack.Update, 0, len(rows))
+
 	for i := range rows {
-		converted = append(converted, codec.UpdateRow{
-			StackID:          rows[i].StackID,
-			ID:               rows[i].ID,
-			Kind:             rows[i].Kind,
-			Status:           rows[i].Status,
-			LeaseDigest:      rows[i].LeaseDigest,
-			Version:          rows[i].Version,
-			Revision:         rows[i].Revision,
-			LeaseExpiresAtMs: rows[i].LeaseExpiresAtMs,
-			CreatedAtMs:      rows[i].CreatedAtMs,
-			StartedAtMs:      rows[i].StartedAtMs,
-			EndedAtMs:        rows[i].EndedAtMs,
-			DryRun:           rows[i].DryRun,
-			CreatedBy:        rows[i].CreatedBy,
-			RestoredFrom:     rows[i].RestoredFrom,
-			TokenID:          rows[i].TokenID,
-			JobID:            rows[i].JobID,
-			GitHead:          rows[i].GitHead,
-			CLIVersion:       rows[i].CliVersion,
-			GateBasis:        rows[i].GateBasis,
-			EndReason:        rows[i].EndReason,
-			JournalVersion:   rows[i].JournalVersion,
-			CheckpointBytes:  rows[i].CheckpointBytes,
-		})
+		u, err := fromUpdateRow(db.ActiveUpdateRow(rows[i]), 0, ref)
+		if err != nil {
+			return nil, err
+		}
+
+		updates = append(updates, u)
 	}
 
-	return codec.FromUpdateRows(converted, ref)
+	return updates, nil
 }
 
 // PutCheckpoint implements stack.CheckpointStore. The row keeps the blob key
@@ -560,7 +648,13 @@ func (s *Store) PutCheckpoint(ctx context.Context, cp stack.Checkpoint, fence na
 
 		var writeErr error
 
-		known, writeErr = s.writeCheckpoint(ctx, unitStateTx{q: q, logger: s.logger}, cp, stackID, row)
+		known, writeErr = s.writeCheckpoint(
+			ctx,
+			unitStateTx{q: q, locked: auditlock.Tx{}, logger: s.logger},
+			cp,
+			stackID,
+			row,
+		)
 
 		return writeErr
 	})
@@ -588,7 +682,7 @@ func checkCheckpointKey(ctx context.Context, q *db.Queries, stackID string, cp s
 }
 
 // writeCheckpoint writes the checkpoint row of a save. It checks the key, the
-// lease and the kind of the update, compares the sequence of cp with the row
+// lease, the kind and the job of the update, compares the sequence of cp with the row
 // of its update when the input carries one, marks the blob of the row that the
 // write replaces, and upserts the row. It returns whether the write is a
 // replay of the stored checkpoint.
@@ -603,8 +697,13 @@ func checkCheckpointKey(ctx context.Context, q *db.Queries, stackID string, cp s
 func (s *Store) writeCheckpoint(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, stackID string, row codec.CheckpointRow,
 ) (bool, error) {
-	if err := checkCheckpointWrite(ctx, tx, cp, stackID, row); err != nil {
+	by, err := checkCheckpointWrite(ctx, tx, cp, stackID, row)
+	if err != nil {
 		return false, err
+	}
+
+	if jobErr := checkUpdateJob(ctx, tx.q, stackID, by); jobErr != nil {
+		return false, jobErr
 	}
 
 	// A save without a sequence number replaces the row of its update without
@@ -632,7 +731,10 @@ func (s *Store) writeCheckpoint(
 func (s *Store) writeBuiltCheckpoint(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, stackID string, row codec.CheckpointRow,
 ) (bool, error) {
-	if err := checkCheckpointWrite(ctx, tx, cp, stackID, row); err != nil {
+	// This write does not check the job that started the update: the built
+	// checkpoint holds only batches that the store accepted while the claim of
+	// the job lived, and a cancel by a person builds it after the job ended.
+	if _, err := checkCheckpointWrite(ctx, tx, cp, stackID, row); err != nil {
 		return false, err
 	}
 
@@ -649,19 +751,22 @@ func (s *Store) writeBuiltCheckpoint(
 }
 
 // checkCheckpointWrite checks the key, the lease and the kind of the update of
-// a checkpoint write.
+// a checkpoint write. It returns the job that started the update.
 func checkCheckpointWrite(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, stackID string, row codec.CheckpointRow,
-) error {
+) (updateJob, error) {
+	none := updateJob{id: "", claim: stack.JobClaim{Operation: "", Token: 0, Fence: 0}}
+
 	if keyErr := checkCheckpointKey(ctx, tx.q, stackID, cp); keyErr != nil {
-		return keyErr
+		return none, keyErr
 	}
 
-	if leaseErr := checkLease(ctx, tx.q, stackID, cp.Update, row.LeaseDigest); leaseErr != nil {
-		return leaseErr
+	by, leaseErr := readLease(ctx, tx.q, stackID, cp.Update, row.LeaseDigest)
+	if leaseErr != nil {
+		return none, leaseErr
 	}
 
-	return checkMutates(ctx, tx.q, stackID, cp.Update)
+	return by, checkMutates(ctx, tx.q, stackID, cp.Update)
 }
 
 // sequenceWrite compares the sequence of cp with the row of its update and
@@ -788,6 +893,7 @@ func publishCheckpointState(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, row codec.CheckpointRow, atMs int64,
 ) error {
 	return publishUnitState(ctx, tx.q, unitStateWrite{
+		locked:  tx.locked,
 		exec:    nil,
 		schema:  "",
 		kind:    unitStateWriteState,
@@ -1112,7 +1218,7 @@ func (s *Store) AppendEvents(ctx context.Context, batch stack.EventBatch, fence 
 			return err
 		}
 
-		leaseErr := checkLease(ctx, q, stackID, batch.Update, codec.EncodeDigest(batch.Lease))
+		leaseErr := checkJobLease(ctx, q, stackID, batch.Update, codec.EncodeDigest(batch.Lease))
 		if leaseErr != nil {
 			return leaseErr
 		}
@@ -1323,8 +1429,10 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 		JournalVersion:   row.JournalVersion,
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
+		JobOperation:     row.JobOperation,
+		JobClaim:         row.JobClaim,
+		JobFence:         row.JobFence,
 		CliVersion:       row.CLIVersion,
-
 		EndReason:        row.EndReason,
 		StackID:          row.StackID,
 		ID:               row.ID,
@@ -1350,24 +1458,30 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 	}
 }
 
-// checkLease locks the update FOR SHARE and returns ErrWrongUpdateState
-// unless it runs under lease.
-func checkLease(ctx context.Context, q *db.Queries, stackID string, id stack.UpdateID, lease []byte) error {
+// readLease locks the update FOR SHARE and returns the job that started it. It
+// returns ErrWrongUpdateState unless the update runs under lease.
+func readLease(
+	ctx context.Context, q *db.Queries, stackID string, id stack.UpdateID, lease []byte,
+) (updateJob, error) {
+	none := updateJob{id: "", claim: stack.JobClaim{Operation: "", Token: 0, Fence: 0}}
+
 	row, err := q.GetUpdateLeaseForShare(ctx, db.GetUpdateLeaseForShareParams{StackID: stackID, ID: id.String()})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return stack.ErrWrongUpdateState
+		return none, stack.ErrWrongUpdateState
 	}
 
 	if err != nil {
-		return fmt.Errorf("read update lease: %w", err)
+		return none, fmt.Errorf("read update lease: %w", err)
 	}
 
 	running := stack.UpdateStatus(row.Status) == stack.StatusRunning
 	if !running || len(lease) == 0 || !bytes.Equal(row.LeaseDigest, lease) {
-		return stack.ErrWrongUpdateState
+		return none, stack.ErrWrongUpdateState
 	}
 
-	return nil
+	return updateJob{
+		id: row.JobID, claim: stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim, Fence: row.JobFence},
+	}, nil
 }
 
 // checkMutates locks the update FOR SHARE and returns ErrWrongUpdateState

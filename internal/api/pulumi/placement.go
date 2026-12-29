@@ -202,6 +202,15 @@ func (h *Handler) writeStateError(
 		})
 	}
 
+	// The guard of the route refuses such a job first. This entry records a
+	// refusal of the stack service when the guard did not run.
+	if errors.Is(err, stack.ErrJobWrite) {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj,
+			Reason: "the job may not write the stack", ReasonWithin: nil, Window: 0,
+		})
+	}
+
 	// Defense in depth: the start handler stores only a version that passes
 	// stack.ValidCLIVersion, so this refusal is not expected. It is audited
 	// so that a new caller that skips that check still leaves a record.
@@ -216,6 +225,15 @@ func (h *Handler) writeStateError(
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
 			Action: identity.ActionUnitWrite, Object: obj,
 			Reason: "update " + expiredReason, ReasonWithin: nil, Window: 0,
+		})
+	}
+
+	// The claim of the job ended after the authentication of the request. The
+	// store refuses the start in its transaction.
+	if errors.Is(err, stack.ErrJobNotLive) {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj,
+			Reason: "the job has no live claim on the stack", ReasonWithin: nil, Window: 0,
 		})
 	}
 

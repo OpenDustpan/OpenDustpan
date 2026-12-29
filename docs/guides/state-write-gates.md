@@ -69,7 +69,7 @@ These steps use the namespace `dev` of `opendustpan dev` and a Pulumi stack
    takes the scheme `token`:
 
    ```sh
-   curl -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+   printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
      -d '{"stackName":"prod"}' http://127.0.0.1:8080/api/stacks/dev/web
    ```
 
@@ -94,14 +94,14 @@ These steps use the namespace `dev` of `opendustpan dev` and a Pulumi stack
    `gate.denied`, the rule and the ID of the decision record:
 
    ```sh
-   curl -X DELETE -H "Authorization: token $TOKEN" \
+   printf 'Authorization: token %s\n' "$TOKEN" | curl -X DELETE -H @- \
      http://127.0.0.1:8080/api/stacks/dev/web/prod
    ```
 
 5. List the gates with the token, to find the gate that refused the write:
 
    ```sh
-   curl -H "Authorization: Bearer $TOKEN" \
+   printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
      http://127.0.0.1:8080/api/dustpan/v1/namespaces/dev/gates
    ```
 
@@ -148,8 +148,61 @@ decision can take the lock of its plan, but it cannot write state under that
 lock. The server reads the job when the job token writes a state version or
 declares one, also under a lock, and answers `403` with the code `gate.denied`.
 No gate runs again. A phase that passed the apply decision writes under its
-lock, also while a cancel of the job runs. The TFE-compatible API gives an
-upload URL for a declared version. The upload does not read the job again.
+lock, also while a cancel of the job runs. A canceled job takes no new lock. See
+[What the job can still do](job-cancel.md#what-the-job-can-still-do). The
+TFE-compatible API gives an upload URL for a declared version. The server reads
+the job again when the body of the upload ends, and it refuses the upload of a
+job that ended. The answer is `403`, or `409` with the code `claim.ended` when
+the claim of the job ended first.
+
+The same rule holds for a Pulumi stack. A phase that did not pass the apply
+decision can create, start and complete a preview. The server refuses the
+create and the start of an update, a refresh or a destroy. So such a phase gets
+no lease that writes a checkpoint.
+
+An apply job cannot restore an older version. It can import a deployment, and the
+content of this import can be old. The gates check the import as each other write.
+
+A job token never changes the tags of a stack or a manual lock, in any phase. It
+also never changes a grant, even when the person who started the job is an
+administrator. The server answers `403` with the code `access.denied`, and the
+audit entry of the refusal has the ID of the job.
+
+A job acts only on what it started itself, in each phase:
+
+- It starts and cancels only a Pulumi update that it created itself. The update of
+  the person who started the job is not its own. The update of another job of that
+  person is not its own.
+- It writes state only under a lock that it took itself. Under a lock of that
+  person, the write gets the answer of a locked workspace.
+- It never restores an older state version. A person does this.
+
+For an update or a restore, the server answers `403` with the code `access.denied`
+and writes a denied `unit:write` entry to the audit log.
+
+The text of a `403` for a job token says that the job token is the reason. It
+names the action when an action is missing. The job token has a short list of
+actions, and not the rights of the person who started the job. Do such a step
+outside the job, with your own access token.
+
+A job token acts as the person who started the job. The server also compares
+the job. Only the job that took the lock can release it with a job token.
+Knowing the lock ID does not change this.
+
+- An ordinary unlock through the TFE-compatible API of a lock that does not
+  name the job gets 403 with the code `access.denied`. The answer names
+  the job that holds the lock or `another-principal` in place of a person.
+  The audit log records a denied `unit:write` entry.
+- An `UNLOCK` of such a lock through the HTTP backend is a force-unlock,
+  even with the lock ID of the holder. The answer is 403 and the audit log
+  records a denied `unit:write-forced` entry. The command `tofu force-unlock`
+  shows the status code.
+- The [routes of a job token](job-token-routes.md) exclude a force-unlock
+  through the TFE-compatible API. The server answers 403 with the code
+  `access.denied` and records a denied `caller:use-route` entry for the job.
+
+For either API, a person with the right to end the lock must check the
+resources and release the lock outside the job.
 
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
@@ -172,9 +225,10 @@ took the lock releases it when the run ends. If that run stopped, a principal
 with `unit:write-forced` runs `tofu force-unlock`. Then the other token takes a
 new lock and writes under it.
 
-A lock that the server cannot tie to a token or a job, for example one that a
-session, the bootstrap token or the HTTP backend took, binds only the
-principal. Each state version of that principal under it meets the check, with
+The HTTP backend stores the ID of the job too when a job token takes the lock.
+A lock that the server cannot tie to a token or a job binds only the principal.
+Examples are a lock that a session or the bootstrap token took, and a lock that
+an access token took through the HTTP backend. Each state version of that principal under it meets the check, with
 the access limit of the token that writes.
 
 A lock that a tool holds when you save a new gate was taken under the old
@@ -252,6 +306,12 @@ When the gates change while the server checks the start, the server checks again
 After three such changes, it answers `503` with the code `gate.unavailable`, and
 the update did not start. Run the command again.
 
+A job token can use only a fixed list of actions on the unit of its job. The
+list is shorter before the phase passed the apply decision (see
+[Jobs and agents](../reference/code-rules.md#jobs-and-agents)). The server
+answers `403` with the code `access.denied` to each other action before it
+reads a gate.
+
 A write with the token of a job is refused with `403`, unless it is one of two
 writes. The first is the lock or lease of the plan of a phase that did not pass
 the apply decision. The second is a write to a unit of its own job by a phase
@@ -261,9 +321,36 @@ job does not hold. Such a denial runs no gate and writes no decision record.
 
 This rule also holds for the create of a Pulumi update, refresh or destroy. A
 job in its plan phase can create a preview or a dry run only. The start of an
-update with a job token meets the same check again, because another principal can
-have created the update. So a job token meets the gates two times, and the server
-writes a decision record for each.
+update with a job token meets the same check again, because the phase of the job
+or the gates can change after the create. So a job token meets the gates two
+times, and the server writes a decision record for each. The decision `allow` in a record is the
+decision of the gate, not a proof that the update ran: a later check, for example
+of a manual lock, can still refuse the start.
+
+A job can cancel only its own Pulumi update. If a job tries to cancel the
+update of a person or of another job, the server answers `403` and writes a
+denied audit entry with the job ID. Use your own access token outside the job
+to cancel that update. A job that is itself being canceled cannot use
+`pulumi cancel`.
+
+The lease of a Pulumi update that a job token started ends with the phase of
+the job. The start stores the claim of that phase in the update. Each later
+request with the lease (a renewal, a checkpoint, a journal batch, events and
+the end) needs the same claim: the job is not ended, it is still in that
+phase, no other runner took the phase, and the claim did not expire. Else the
+server answers `401` and changes nothing. It writes the log line `lease refused:
+job of update ended` and a `denied` audit entry with the job, the update and the
+kind of the request: `renewal`, `checkpoint`, `journal`, `events` or `end`. The
+server counts equal refusals in a short time in one entry. This rule holds for a
+preview too. The start itself answers `401`, with a `denied` audit entry, when
+the job has no live claim. A restore of a backup ends the lease too, because it
+starts a new failover version of the namespace.
+
+An `apply` whose lease ended this way may have changed resources that the state
+does not hold. The update keeps the stack locked, and the server never ends it on
+its own. Compare the resources with the state first. Then run `pulumi cancel` with
+your own token to release the stack. The lease of an update that a person started
+does not change.
 
 A write with a job token that one of these two rules allows then meets the
 gates of `state.write`, as the write of a person does. The server writes a
@@ -272,8 +359,14 @@ refuses it, also the lock of the plan. A job token cannot use a break-glass
 pass.
 
 The server cannot evaluate a gate for a job yet. So an enforced gate at
-`state.write` refuses the start of a job on its unit, and it also refuses each
-claim of a phase of a job that started before someone saved the gate. The refused
+`state.write` or `change.propose` refuses the start of a job on its unit. An enforced
+gate at `change.planned` or `change.apply` refuses only a job that changes resources.
+A start with `edits` makes a commit in Git and changes no resource. So a gate at
+`change.planned` or `change.apply` does not stop that commit. Use a gate at `change.propose` to stop it.
+The server starts no apply and no destroy yet, so a start of one gets 422
+`job.no-source` before the server reads the gates. The gates that refuse the start of
+a job also refuse each claim of a phase of that job, when someone saved the gate after
+the start. The refused
 claim fails the job, with a reason that names the gate, and writes a denied
 `runner:claim` audit entry. The job does not wait for the gate to go. To run
 the change, a person deletes the gate and starts a new run. A gate in evaluate
@@ -341,10 +434,10 @@ conflict. The read of the body has bounds: the size of one state version, a
 depth of 100, 100000 resource instances and 30 seconds. The settings
 `gates.stateFacts.maxBytes`, `gates.stateFacts.maxDepth`,
 `gates.stateFacts.maxInstances` and `gates.stateFacts.readTimeout` show them.
-A state over a bound is refused with the code `gate.limit`. A state that the
-server cannot read is refused with the code `gate.unavailable`. OpenTofu shows
-each refusal as `403`, and the text says that resources may exist that no
-stored state records.
+A state over the bound of size, depth or instances is refused with the code
+`gate.limit`. A state that the server cannot read, or cannot read in 30 seconds,
+is refused with the code `gate.unavailable`. OpenTofu shows each refusal as
+`403`, and the text says that resources may exist that no stored state records.
 The body and the current state that the server reads count against the
 memory limit of the bodies in flight (`--max-body-bytes-in-flight`), as the
 body of any other write does. When that limit is full, the server answers
@@ -423,6 +516,45 @@ server shows the ID of each principal and group in its API. The server knows the
 session. A session of a break-glass account is outside the access limits, and
 an access token of that account is not.
 
+An access limit covers each object in its scope. A limit of the installation
+covers every object of the server. A limit of a namespace covers the namespace
+and its profiles, collections and units. The server checks the limits after the
+grants, on each API that checks a grant.
+
+The server cannot evaluate a limit yet for a start that the server makes as a
+service principal of the namespace (the run-as principal of a trigger), and for
+an agent. A limit that covers the unit refuses both, with the code
+`gate.limit-principal`. The text of the limit does not matter. The message names
+the limit, and the refusal has a decision record. This stays so until a limit can
+name these principals. To let them continue, put the limit on a scope that does
+not hold their units.
+
+The housekeeping principals of the server are service principals with an access
+token as their credential. A limit of the installation that forbids an action to
+every service, or to every principal outside a group, also stops the housekeeping
+that needs the action. Each stopped run writes a `denied` entry in the audit log.
+To keep it going, let the limit name the principals or the actions that you mean.
+
+After its last look at a write-back job, the server does not repeat a cleanup that
+a limit stopped. The branch and its review request stay, also when the limit no
+longer exists. The `cleanup` object of the job then has the state `kept` and the
+reason. Close the review request, if there is one, and delete the branch on the
+Git host.
+
+A job keeps the limits of the person who started it: the server checks them again
+before it gives the job its token. A session of a break-glass account can start a
+job under a limit that matches the account. The job then gets no token, because
+the check has no session of the account.
+
+The server refuses an action when it cannot read the limits, also when no limit
+exists. A unit that the inventory does not know yet, for example a unit that the
+request makes, has no collection. Only the limits of the installation and of the
+namespace cover it.
+
+A list can show an object that a limit forbids to read. A list of one namespace
+checks the limits for that namespace, and not for each object in it. A list across
+namespaces does not check the limits for each namespace.
+
 The access-limit context also carries the token claims of the run when the
 request uses a job token: `context.ref`, `context.refProtected` and
 `context.eventSource`. For a call that does not use a job token, or for a job
@@ -435,6 +567,13 @@ came from a protected ref:
 forbid(principal, action == OpenDustpan::Action::"unit:write", resource)
 when { context.principal.credential == "job-token" && not context.refProtected };
 ```
+
+**Before you save a limit that takes `unit:write` from jobs, wait for the running
+jobs, or cancel them and wait for their end.** The limit also holds for a job
+that applies at this time, and for the last state write of a canceled job. The
+server refuses that write, so the state can miss resources that the job created.
+A Pulumi update that started before the limit writes with its own lease, so the
+limit does not stop its writes.
 
 A limit can test the group of the principal: `principal in
 OpenDustpan::Group::"grp-..."`. The right side of that test must name a group: one
@@ -451,6 +590,49 @@ checks each save of a limit, whatever the route. The save refuses a
 limit that names a group ID that no group has, with `422` and the code
 `gate.invalid`. A principal with no record, for example the bootstrap
 administrator, has no ID: its subject is the ID that a limit names.
+
+### A limit must leave a person who can delete it
+
+The save refuses a limit that leaves nobody who can manage the gates of its
+scope, with `422` and the code `gate.invalid`. The action is
+`installation:manage-gates` for a limit of the installation and
+`namespace:manage-gates` for a limit of a namespace. The server checks two
+things:
+
+- The limit alone does not refuse the action to every person with a sign-in of
+  the last 5 minutes. `forbid (principal, action, resource);` does, and a limit
+  on every session does too. The server tries a person in no group, in each
+  group that the limit names, in all of them, and in all but one.
+  `context.authAgeSeconds < 900` lets a person in for the 5 minutes, and
+  `context.authAgeSeconds < 60` does not, so the server refuses it.
+- One person who holds the action through a grant can still use it, with this
+  limit and the limits that are stored. A disabled person, a break-glass account
+  and a temporary administrator do not count. When no person holds the action,
+  the server checks the caller with its own credential, and refuses the limit of
+  a temporary administrator. An access token has no recent sign-in. So on a new
+  installation, give a person the role `site-administrator` before you save a
+  limit on `context.authAgeSeconds`. The server asks about at most 500 persons.
+
+To pass the check, name the actions that the limit forbids, or except a group
+that has an administrator:
+
+```text
+forbid (principal, action, resource)
+unless { principal in OpenDustpan::Group::"grp-..." };
+```
+
+A limit of a namespace, a collection or a unit cannot name
+`installation:manage-gates`, because it never holds for the installation.
+
+When another limit changes during the save, the save answers `409` with the code
+`gate.version-conflict` and stores nothing. Send it again.
+
+The server checks this at the save only. A later change can still leave nobody,
+for example when the last administrator leaves the group. The server also does
+not check that a person can sign in: a person with a role counts, also with no
+password and no identity provider. If no one can delete a limit, sign in with a
+[break-glass account](break-glass-accounts.md): its session is outside the access
+limits, so it can delete the limit.
 
 ## What a refusal looks like
 
@@ -492,6 +674,18 @@ Writes to opentofu are frozen. (error gate.denied, decision record gdr-yzimt6xg4
 A refused state version with no lock starts with this sentence: "The server
 refused this state version, so resources may exist that no stored state
 records."
+
+When this occurs at the end of `tofu apply`, OpenTofu writes the new state to
+`errored.tfstate` in the working directory. Keep this file. Do not run `tofu
+apply` again first. When the cause of the refusal is gone, run:
+
+```sh
+tofu state push errored.tfstate
+```
+
+A write with no lock is also refused when the server does not get the whole
+state in 30 seconds. To upload a large state on a slow connection, use the lock.
+Do not set `-lock=false`.
 
 OpenTofu does not print the body of a 403 from the HTTP backend. It prints one
 of these texts:
@@ -578,15 +772,16 @@ a gate in error, and 503 when the engine does not answer.
 | Error code | Meaning |
 | --- | --- |
 | `gate.denied` | A gate in `enforce` mode denies the write, or an approval outcome matched. |
-| `gate.limited` | An access limit forbids the call. |
+| `gate.limited` | An access limit forbids the call. The message names the limit and the decision record, on each API. The ID of a limit holds its scope. So a caller with a grant only on a unit can see the name of its collection. |
+| `gate.limit-principal` | An access limit covers the object, and the server cannot evaluate a limit for this kind of principal yet. |
 | `gate.rule-failed` | A gate gave an error, or its message cannot render. |
 | `gate.unavailable` | The policy engine did not answer. |
 
 ## Facts that the server fixes when a job starts
 
 The server fixes some facts of a job at the start and keeps them in the job
-record. One fact is `refProtected`. It is `true` when the ref of the code
-location of the job is an exact entry of `protectedBranches` in the source
+record. One fact is `refProtected`. It is `true` when the code location of the job
+has a Git host connection and its ref is an exact entry of `protectedBranches` in the source
 filter of the namespace. The ref can come from the start body or from the
 settings of the unit.
 
@@ -598,10 +793,17 @@ settings of the unit.
 - A branch name is exact. The entry `release/1` does not match `release/10` or
   `release/1/x`, and a glob such as `release/*` is not a valid entry. The
   match is case-sensitive.
+- A location with no `connection` never counts as protected, also when the `ref` has
+  the name of a protected branch. The server has no Git host to ask what the `ref`
+  names, so the `ref` is only a text of the caller.
 - A pinned revision never counts as protected. A start that names a `revision`
   in the location gets `"refProtected":false`, also when the `ref` is a
   protected branch, because the runner checks out the commit and not the
   branch.
+- A commit that the server got from a protected branch keeps
+  `"refProtected":true`. The server checks that the `ref` is the name of a
+  branch. A tag with the name of a protected branch refuses the start with `422`
+  and the code `job.ref-not-found`.
 - If the server cannot read the filter, it refuses the start with `503`, the
   code `job.source-filter-unavailable` and the text `Source filter of
   <namespace> is not available. Retry the start.` It does not start a job as
@@ -609,16 +811,17 @@ settings of the unit.
 - The job answer always shows the field: `"refProtected":true` for a job from
   a protected ref, and `"refProtected":false` for every other job.
 
-To try it, you need the workspace `net` and the runner pool `ci` in the
-namespace. If one is missing, the start is refused with its own error. Set one
+To try it, you need the workspace `net`, the runner pool `ci` and a Git host
+connection in the namespace. `$CONNECTION` is the ID of the connection. The
+repository `acme/infra` has the branches `main` and `feature/x`. If one is missing, the start is refused with its own error. Set one
 protected branch, start two jobs and read the answer of each:
 
 ```sh
-curl -X PUT -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X PUT -H @- -H "Content-Type: application/json" \
   -d '{"submodules":[],"largeFiles":[],"failOnDenied":false,"protectedBranches":["main"]}' \
   http://127.0.0.1:8080/api/dustpan/v1/namespaces/$NAMESPACE/source-filter
-curl -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
-  -d '{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":"ci","location":{"repository":"acme/infra","ref":"main","directory":"net"},"reason":"check"}' \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
+  -d '{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":"ci","location":{"connection":"'"$CONNECTION"'","repository":"acme/infra","ref":"main","directory":"net"},"reason":"check"}' \
   http://127.0.0.1:8080/api/dustpan/v1/namespaces/$NAMESPACE/jobs
 ```
 
@@ -641,6 +844,8 @@ answer shows `"refProtected":true`. The second answer shows
   `onError: skip`. The decision record then shows each of these gates with
   `error` and `skipped`. When the engine does answer about some of the gates,
   each of these answers decides as usual.
+- A person can get a [break-glass pass](gate-break-glass.md) for a write that the
+  server refused because the engine did not answer.
 - The server fails closed for each other fault, also when each gate has
   `onError: skip`: a store error, an unknown value, a policy engine whose answer
   is not valid, and a read of the state that fails. A state that the client
@@ -663,7 +868,7 @@ The capabilities document shows the effective value of the gates to a
 signed-in caller with the action `caller:read`:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" https://dustpan.example.com/api/dustpan/v1/capabilities
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- https://dustpan.example.com/api/dustpan/v1/capabilities
 ```
 
 ```json
@@ -749,12 +954,14 @@ still in the audit log. Retry the write after the server recovers.
 ## Limits of this version
 
 - The [gate configuration API](../reference/gate-config-api.md) stores gates and
-  access limits for a namespace, a collection and a unit. It has no route for
-  ownership rules or path sets yet.
+  access limits for a namespace, a collection and a unit. It stores path sets, and a gate at `state.write`
+  cannot read one. It stores ownership rules, and the server does not evaluate them yet.
 - A route reads one decision record by its ID (see
   [Read a decision record](decision-records.md)). The answer is `404` with the
   code `gate.not-found` for an ID that you cannot read.
-- A break-glass for a gate in error is not reachable yet. No route issues a
-  pass, so the write stays refused. Read the gate with
+- A person can pass a gate in error one time (see
+  [Pass a gate in error with a break-glass](gate-break-glass.md)). The `cloud`
+  block of OpenTofu and the Pulumi CLI cannot send the header of the pass. For
+  them, read the gate with
   `GET /api/dustpan/v1/namespaces/{namespace}/gates/{id}` and save it again.
 - An approval default does not apply at `state.write`.

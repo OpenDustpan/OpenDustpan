@@ -223,19 +223,28 @@ func sendCreate(t *testing.T, f updateFixture, kind stack.UpdateKind) (int, stri
 	return f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/"+f.ref.String()+"/"+string(kind), `{}`))
 }
 
-// sendStart sends the start of an update that already exists.
+// sendStart sends the start of an update that the job made before.
 func sendStart(t *testing.T, f updateFixture, kind stack.UpdateKind) (int, string) {
 	t.Helper()
 
-	return sendStartOf(t, f, kind, "")
+	return sendStartWith(t, f, kind, "", "job-1")
 }
 
 // sendStartOf creates an update of the person creator and starts it as the
 // caller of accessRequest.
-func sendStartOf(t *testing.T, f updateFixture, kind stack.UpdateKind, creator string) (int, string) {
+func sendStartOf(t *testing.T, f updateFixture, creator string) (int, string) {
 	t.Helper()
 
-	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
+	return sendStartWith(t, f, stack.KindUpdate, creator, "")
+}
+
+func sendStartWith(t *testing.T, f updateFixture, kind stack.UpdateKind, creator, job string) (int, string) {
+	t.Helper()
+	ctx := t.Context()
+	if job != "" {
+		ctx = stack.WithJob(ctx, job)
+	}
+	u, err := f.updates.Create(ctx, f.ref, stack.Plan{
 		Kind: kind, DryRun: false, CreatedBy: creator, RestoredFrom: 0, GitHead: "",
 		GateBasis: "",
 	})

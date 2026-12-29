@@ -2,6 +2,7 @@ package stack
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/md5" //nolint:gosec // The backup manifest records MD5 of stored bytes, for integrity, not security.
@@ -48,20 +49,51 @@ const (
 	maxPageSize     = 100
 )
 
+// LeaseStore persists the changes that the holder of the lease of an update asks
+// for, and makes the check of the job that started the update.
+type LeaseStore interface {
+	// SaveLeasedUpdate works as SaveUpdate for a change that the holder of the
+	// lease of u asks for: a renewal or an end. For an update that a job
+	// started it makes the check of CheckJobClaim on the stored update in the
+	// same transaction, and returns ErrJobClaimEnded, and writes nothing, when
+	// the check fails.
+	SaveLeasedUpdate(ctx context.Context, u Update, fence namespace.Fence) error
+	// CheckJobClaim returns nil when the job u.JobID still has the claim
+	// u.JobClaim: the job is of the stack of u and its state allows a live job
+	// token, the operation of its current phase is the one of the claim and
+	// runs, and the claim has the same claim token and did not expire on the
+	// clock of the database. Else it returns ErrJobClaimEnded, also for a job
+	// that the store does not know. It returns nil for a u with no JobID.
+	CheckJobClaim(ctx context.Context, u Update) error
+	// SaveUpdateWithEntry works as SaveLeasedUpdate for a succeeded restore.
+	// For cancellation before start it checks that the stored update has
+	// not started, since no job claim is bound until the start.
+	// It appends the audit entry e of that end in the same transaction. It
+	// returns audit.ErrInvalidEntry, and writes nothing, if e fails
+	// validation, names another namespace than fence, or is not the entry of
+	// the end of u (CheckEndEntry) of the stack that the transaction
+	// resolves. Every error of SaveUpdate keeps its meaning.
+	SaveUpdateWithEntry(ctx context.Context, u Update, fence namespace.Fence, e audit.Entry) error
+}
+
 // UpdateStore persists updates. Writes carry the namespace fence and fail with
 // namespace.ErrFenced if it is stale.
 type UpdateStore interface {
 	// CreateUpdate persists a new, not-started u with its CreatedBy and
-	// RestoredFrom as given, and calls key.NewKey in the same transaction with
-	// the reference that key.RefFor builds from the stack ID that the
-	// transaction resolves, so the record of the item key of u commits with the
-	// update row. It returns ErrNotFound if the stack does not exist,
-	// ErrInvalidUpdateKey when key.RefFor refuses key, and the error of
-	// key.NewKey. On every error it stores nothing.
-	CreateUpdate(ctx context.Context, u Update, key UpdateKey, fence namespace.Fence) error
+	// RestoredFrom as given, and the record of its item key in the same
+	// transaction. Every update has an item key, a preview too: it seals the
+	// payload of each event. The caller prepares key before the call, and the
+	// transaction reaches the database only. It returns ErrNotFound if the
+	// stack does not exist, secret.ErrInvalidItemRef when key is not the key
+	// that UpdateItem names for the stack ID that the transaction resolves,
+	// secret.ErrItemKeyAttemptExpired when the deadline of key passed before
+	// the commit, and secret.ErrShredded when the stored key of the item is
+	// shredded. On every error it stores nothing.
+	CreateUpdate(ctx context.Context, u Update, key secret.PreparedItemKey, fence namespace.Fence) error
 	// GetUpdate returns the update with its CreatedBy, RestoredFrom and
 	// CheckpointBytes, or ErrUpdateNotFound. CheckpointBytes is the size in
-	// bytes of the checkpoint the update saved, or 0 when it saved none.
+	// bytes of the checkpoint the update saved, or 0 when it saved none. ReadAt
+	// is the clock of the store, read in the statement that reads the row.
 	GetUpdate(ctx context.Context, ref Ref, id UpdateID) (Update, error)
 	// StartUpdate persists the started u and returns it with Version assigned:
 	// one more than the highest version of any update of the stack if
@@ -78,20 +110,23 @@ type UpdateStore interface {
 	// has another one in the transaction of the start.
 	// Any u fails with ErrConcurrentModification unless the store holds
 	// u.Revision-1. It keeps the CreatedBy and RestoredFrom of u.
+	//
+	// For a u with a JobID it reads the claim that the job has now, in the same
+	// transaction, and stores it as the JobClaim of u; it ignores the JobClaim
+	// that the caller gives. It returns ErrJobNotLive when the store does not
+	// know the job, when the job is of another stack, or when the job has no
+	// live claim (CheckJobClaim).
 	StartUpdate(ctx context.Context, u Update, fence namespace.Fence) (Update, error)
 	// SaveUpdate persists a transition of u if the store holds u.Revision-1,
 	// else returns ErrConcurrentModification. When a started mutating update
 	// ends, the stack's Version becomes u.Version in the same transaction.
 	// It keeps the CreatedBy and RestoredFrom of u.
+	//
+	// It does not check the job that started u, because the caller is not the
+	// holder of the lease: a person cancels an update whose job ended with it.
+	// A change that the holder of the lease asks for uses SaveLeasedUpdate.
 	SaveUpdate(ctx context.Context, u Update, fence namespace.Fence) error
-	// SaveUpdateWithEntry works as SaveUpdate for the update u, which is a
-	// succeeded restore or an update that ends as canceled before its start.
-	// It appends the audit entry e of that end in the same transaction. It
-	// returns audit.ErrInvalidEntry, and writes nothing, if e fails
-	// validation, names another namespace than fence, or is not the entry of
-	// the end of u (CheckEndEntry) of the stack that the transaction
-	// resolves. Every error of SaveUpdate keeps its meaning.
-	SaveUpdateWithEntry(ctx context.Context, u Update, fence namespace.Fence, e audit.Entry) error
+	LeaseStore
 	// ActiveUpdate returns the stack's running update that Mutates, or ErrUpdateNotFound.
 	ActiveUpdate(ctx context.Context, ref Ref) (Update, error)
 	// ActiveUpdatesInNamespace returns the running updates that Mutate of
@@ -162,7 +197,10 @@ type CheckpointStore interface {
 	// PutCheckpoint saves cp as the state of update cp.Update, in the same
 	// transaction as checking that update cp.Update is still running under
 	// lease cp.Lease; otherwise it returns ErrWrongUpdateState, so a write
-	// authorized before a cancel cannot land after it. It returns
+	// authorized before a cancel cannot land after it. For an update that a job
+	// started it also makes the check of UpdateStore.CheckJobClaim on the stored
+	// update in that transaction, and returns ErrJobClaimEnded when the check
+	// fails. It returns
 	// ErrWrongUpdateState when the update is a preview or a dry run, which
 	// never saves state. For cp.Sequence > 0 the same transaction decides
 	// which write wins: if the update's last checkpoint has the same sequence
@@ -229,7 +267,9 @@ type CheckpointStore interface {
 type EventStore interface {
 	// AppendEvents stores the batch's events, in the same transaction as
 	// checking that the update is still running under batch.Lease; otherwise
-	// it returns ErrWrongUpdateState. An event whose sequence is already stored
+	// it returns ErrWrongUpdateState. For an update that a job started it also
+	// makes the check of UpdateStore.CheckJobClaim on the stored update in that
+	// transaction, and returns ErrJobClaimEnded when the check fails. An event whose sequence is already stored
 	// for the update is skipped, so retries are harmless.
 	AppendEvents(ctx context.Context, batch EventBatch, fence namespace.Fence) error
 	// ListEvents returns up to limit events with Sequence greater than after,
@@ -287,6 +327,10 @@ type UpdatesConfig struct {
 	// ManualLocks refuses the start of a mutating update on a stack that a
 	// manual lock covers. Nil turns the check off.
 	ManualLocks ManualLocks
+	// JobWrites answers whether the job of a job token may write the state of
+	// a stack. Nil refuses the start of each mutating update that names a job:
+	// the service fails closed. A start that names no job never asks it.
+	JobWrites jobWrites
 	// Sealer creates the item key of each update and seals the payload of
 	// each event of the update with it. Required: no event is stored as the
 	// CLI sent it.
@@ -354,6 +398,7 @@ type Updates struct {
 	journal        *JournalEntries
 	replayer       JournalReplayer
 	manual         ManualLocks
+	jobWrites      jobWrites
 	guard          blobguard.Leases
 	onDeleteWait   blobguard.WaitCounter
 	sealer         secret.ItemSealer
@@ -431,6 +476,7 @@ func buildUpdates(cfg *UpdatesConfig, access blobAccess) *Updates {
 		journal:        cfg.Journal,
 		replayer:       cfg.Replayer,
 		manual:         cfg.ManualLocks,
+		jobWrites:      cfg.JobWrites,
 		guard:          cfg.BlobGuard,
 		onDeleteWait:   cfg.OnDeleteWait,
 		sealer:         cfg.Sealer,
@@ -483,9 +529,15 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		return Update{}, err
 	}
 
-	fence, err := s.fence(ctx, ref)
+	ns, err := s.writable(ctx, ref)
 	if err != nil {
 		return Update{}, err
+	}
+
+	// The reference of the item key holds the stable ID of the stack.
+	st, err := s.stacks.GetStack(ctx, ref)
+	if err != nil {
+		return Update{}, fmt.Errorf("create %s update of %s: %w", plan.Kind, ref, err)
 	}
 
 	u := Update{
@@ -494,6 +546,7 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		CreatedAt:      s.clock(),
 		StartedAt:      time.Time{},
 		EndedAt:        time.Time{},
+		ReadAt:         time.Time{},
 		Lease:          Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:             UpdateID(ident.NewID("")),
 		Kind:           plan.Kind,
@@ -504,8 +557,11 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		Revision:       1,
 		// Sizes come from the checkpoint rows on read.
 		CreatedBy: plan.CreatedBy,
-		// The job whose token starts the update comes later, with the start.
-		JobID: "",
+		// The job that makes the update is the only job that may start or cancel
+		// it. The start replaces the value with the job that starts it, and sets
+		// the claim of that job.
+		JobID:    JobFrom(ctx),
+		JobClaim: JobClaim{Operation: "", Token: 0, Fence: 0},
 		// GitHead comes from the body of the create: no later request of the
 		// update carries it.
 		GitHead:   plan.GitHead,
@@ -517,12 +573,51 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		CheckpointBytes: 0,
 	}
 
-	key := UpdateKey{NewKey: s.sealer.NewItemKey}
-	if err := s.updates.CreateUpdate(ctx, u, key, fence); err != nil {
+	item, err := UpdateItem(ref.Namespace, st.ID, u.ID)
+	if err != nil {
+		return Update{}, fmt.Errorf("create %s update of %s: %w", plan.Kind, ref, err)
+	}
+
+	// The wrapped key goes to the blob store before the transaction, so a slow
+	// blob store never holds the namespace. The update ID is new, so a create
+	// that succeeds used this key.
+	key, err := s.sealer.PrepareItemKey(ctx, item, ns)
+	if err != nil {
+		return Update{}, fmt.Errorf("create %s update of %s: %w", plan.Kind, ref, err)
+	}
+
+	if err := s.updates.CreateUpdate(ctx, u, key, ns.Fence()); err != nil {
+		// After an error that does not prove a rollback the commit can be
+		// unknown, so the blob stays. Nothing deletes it now.
+		if createRefused(err) {
+			s.sealer.DiscardItemKey(ctx, key)
+		}
+
+		if errors.Is(err, secret.ErrInvalidItemRef) {
+			// The transaction resolved another stack ID: the stack was deleted
+			// and made again after the read above.
+			err = fmt.Errorf("%w: the stack was made again: %w", ErrConcurrentModification, err)
+		}
+
 		return Update{}, fmt.Errorf("create %s update of %s: %w", plan.Kind, ref, err)
 	}
 
 	return u, nil
+}
+
+// createRefused reports whether err from CreateUpdate proves that the store did not
+// commit the update. Only the errors that the store returns before it commits do.
+func createRefused(err error) bool {
+	for _, target := range []error{
+		namespace.ErrFenced, namespace.ErrNotFound, namespace.ErrInMaintenance, ErrNotFound,
+		secret.ErrInvalidItemRef, secret.ErrShredded, blob.ErrAttemptExpired,
+	} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // Start starts the update and hands out its lease. A mutating update fails
@@ -650,12 +745,14 @@ func (s *Updates) StartBy(
 		return Started{}, err
 	}
 
-	now := s.clock()
-
 	// Defense in depth: the store refuses the start under a manual lock in the
 	// transaction of the start, and sees a lock that commits after this check.
 	// This check stays so that the refusal does not rely on the store.
 	pass := time.Time{}
+
+	if jobErr := s.refuseJobStart(ctx, ref, &u, cmp.Or(by.JobID, JobFrom(ctx))); jobErr != nil {
+		return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, jobErr)
+	}
 
 	if u.Mutates() {
 		if pass, err = s.checkManualLock(ctx, ref, by.JobID); err != nil {
@@ -663,7 +760,7 @@ func (s *Updates) StartBy(
 		}
 	}
 
-	u, err = u.start(now, Lease{ExpiresAt: now.Add(DefaultLease), Digest: tok.Digest()})
+	u, err = u.start(tok.Digest())
 	if err != nil {
 		return Started{}, err
 	}
@@ -682,7 +779,7 @@ func (s *Updates) StartBy(
 
 	u.JournalVersion = journalVersion
 	u.TokenID = by.TokenID
-	u.JobID = by.JobID
+	u.JobID = cmp.Or(by.JobID, JobFrom(ctx))
 	u.CLIVersion = by.CLIVersion
 
 	// The pass and the gate revision always come from this service: they
@@ -738,7 +835,7 @@ func (s *Updates) EndUnstarted(
 		return Update{}, fmt.Errorf("end update %s of %s before its start: %w", id, ref, err)
 	}
 
-	if u, err = u.endUnstarted(s.clock(), reason); err != nil {
+	if u, err = u.endUnstarted(reason); err != nil {
 		return Update{}, err
 	}
 
@@ -749,10 +846,10 @@ func (s *Updates) EndUnstarted(
 	return u, nil
 }
 
-// Renew extends the update's lease to d from now.
+// Renew extends the update's lease to d from now, on the clock of the database.
 func (s *Updates) Renew(ctx context.Context, ref Ref, id UpdateID, tok token.Token, d time.Duration) (Update, error) {
-	return s.leaseTransition(ctx, ref, id, tok, func(u Update, now time.Time) (Update, error) {
-		return u.renew(tok, now, d)
+	return s.leaseTransition(ctx, ref, id, tok, func(u Update) (Update, error) {
+		return u.renew(tok, d)
 	})
 }
 
@@ -769,7 +866,8 @@ func (s *Updates) Complete(
 // Cancel ends the update without its lease, as `pulumi cancel` does. It is the
 // only way to release a stack whose client vanished. A journaled update
 // builds and stores its checkpoint first, with unfinished operations as
-// pending operations. A failed build keeps the journal and ends nothing.
+// pending operations. A failed build keeps the journal and ends nothing. It
+// returns ErrJobWrite when ctx names a job that may not write the stack.
 func (s *Updates) Cancel(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
 	return s.cancelJournaled(ctx, ref, id)
 }
@@ -808,7 +906,8 @@ type checkpointSave struct {
 func (s *Updates) SaveCheckpoint(
 	ctx context.Context, ref Ref, id UpdateID, tok token.Token, in CheckpointInput,
 ) error {
-	if err := s.validate(in); err != nil {
+	in, err := s.validate(in)
+	if err != nil {
 		return err
 	}
 
@@ -1054,7 +1153,8 @@ func (s *Updates) AppendJournal(ctx context.Context, ref Ref, id UpdateID, tok t
 // starts, only this call holds its lease, so it is always ended, even when ctx
 // is canceled: otherwise the stack would stay locked until `pulumi cancel`.
 func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in CheckpointInput) (Update, error) {
-	if err := s.validate(in); err != nil {
+	in, err := s.validate(in)
+	if err != nil {
 		return Update{}, err
 	}
 
@@ -1107,6 +1207,12 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 // audit.ErrInvalidEntry before any update exists. A restore that ends failed
 // writes no entry.
 func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject string, e audit.Entry) (Update, error) {
+	// Defense in depth: the adapter refuses a job too. This check stays so that a
+	// new caller cannot let a job make an older state current.
+	if JobFrom(ctx) != "" {
+		return Update{}, fmt.Errorf("restore %s: %w", ref, ErrJobNotOwn)
+	}
+
 	in, stackID, err := s.restoreInput(ctx, ref, version)
 	if err != nil {
 		return Update{}, err
@@ -1290,23 +1396,24 @@ func (s *Updates) Get(ctx context.Context, ref Ref, id UpdateID) (Update, error)
 	return u, nil
 }
 
-// CheckLease reports whether tok is the lease token of the update. It reads
+// CheckLease returns the subject that started the update, when tok is the lease
+// token of the update. The subject is empty when the update has none. It reads
 // the update with Get and matches tok against the stored digest, as the
 // complete retry does. It ignores the expiry and the status: the digest stays
 // after the update ends, so the check only proves that the caller holds the
 // token of this update. It writes nothing. An unknown update returns the same
 // error that Get returns.
-func (s *Updates) CheckLease(ctx context.Context, ref Ref, id UpdateID, tok token.Token) error {
+func (s *Updates) CheckLease(ctx context.Context, ref Ref, id UpdateID, tok token.Token) (string, error) {
 	u, err := s.Get(ctx, ref, id)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if !u.Lease.Digest.Matches(tok) {
-		return fmt.Errorf("update %s of %s: %w", id, ref, ErrLeaseInvalid)
+		return "", fmt.Errorf("update %s of %s: %w", id, ref, ErrLeaseInvalid)
 	}
 
-	return nil
+	return u.CreatedBy, nil
 }
 
 // Active returns the stack's running mutating update, or ErrUpdateNotFound.
@@ -1412,10 +1519,12 @@ func (s *Updates) updateItem(ctx context.Context, ref Ref, id UpdateID) (secret.
 }
 
 // leaseGet reads one update for a lease request. A token-started update must
-// still pass the access token check. The lease token tok is checked against
+// still pass the access token check, and the job that started an update must
+// still have the claim that it had at the start. The lease token tok is checked against
 // the digest of the update first: the access token check can revoke a service
 // token and writes an audit entry, so only a caller that holds the lease may
-// start it, and a caller with a wrong lease learns nothing of the maker.
+// start it, and a caller with a wrong lease learns nothing of the maker or of
+// the job.
 //
 // Defense in depth: the callers check tok again, with the expiry and the
 // status, after this read. Those checks stay so that a new caller of
@@ -1428,7 +1537,7 @@ func (s *Updates) leaseGet(ctx context.Context, ref Ref, id UpdateID, tok token.
 		return Update{}, err
 	}
 
-	if u.TokenID == "" {
+	if u.TokenID == "" && u.JobID == "" {
 		return u, nil
 	}
 
@@ -1436,15 +1545,37 @@ func (s *Updates) leaseGet(ctx context.Context, ref Ref, id UpdateID, tok token.
 		return Update{}, fmt.Errorf("update %s of %s: %w", id, ref, ErrLeaseInvalid)
 	}
 
-	if s.tokens == nil {
-		return Update{}, fmt.Errorf("%w: update %s", ErrAccessTokenUnchecked, id)
+	if err := s.checkStartToken(ctx, u); err != nil {
+		return Update{}, err
 	}
 
-	if err := s.tokens.CheckActive(ctx, u.TokenID); err != nil {
-		return Update{}, fmt.Errorf("access token of update %s: %w", id, err)
+	// Defense in depth: the store checks the claim again in the transaction of
+	// each write that a lease holder makes. This check stays so that a request
+	// of a job that ended writes no blob, and it does not rely on the store
+	// transaction.
+	if err := s.updates.CheckJobClaim(ctx, u); err != nil {
+		return Update{}, fmt.Errorf("job of update %s of %s: %w", id, ref, err)
 	}
 
 	return u, nil
+}
+
+// checkStartToken checks the access token that started u. An update that no
+// access token started passes.
+func (s *Updates) checkStartToken(ctx context.Context, u Update) error {
+	if u.TokenID == "" {
+		return nil
+	}
+
+	if s.tokens == nil {
+		return fmt.Errorf("%w: update %s", ErrAccessTokenUnchecked, u.ID)
+	}
+
+	if err := s.tokens.CheckActive(ctx, u.TokenID); err != nil {
+		return fmt.Errorf("access token of update %s: %w", u.ID, err)
+	}
+
+	return nil
 }
 
 // storeNewCheckpoint writes the blob of save under the key of its attempt,
@@ -1940,19 +2071,35 @@ func (s *Updates) gunzipCheckpoint(raw io.ReadCloser) ([]byte, error) {
 	return gunzipBytes(gave, s.maxCheckpoints)
 }
 
-// validate checks a checkpoint's input without touching any store.
-func (s *Updates) validate(in CheckpointInput) error {
+// validate checks a checkpoint's input without touching any store, and returns
+// it with its features. A sequenced save names them in its envelope, so the row
+// of each save holds them in the same place.
+func (s *Updates) validate(in CheckpointInput) (CheckpointInput, error) {
 	switch {
 	case in.SchemaVersion < 1:
-		return fmt.Errorf("%w: deployment schema version %d", ErrInvalidUpdate, in.SchemaVersion)
+		return in, fmt.Errorf("%w: deployment schema version %d", ErrInvalidUpdate, in.SchemaVersion)
 	case in.Sequence < 0:
-		return fmt.Errorf("%w: checkpoint sequence %d", ErrInvalidUpdate, in.Sequence)
+		return in, fmt.Errorf("%w: checkpoint sequence %d", ErrInvalidUpdate, in.Sequence)
 	case len(in.Deployment) > s.maxCheckpoints:
-		return fmt.Errorf("%w: checkpoint of %d bytes, limit %d", ErrTooLarge, len(in.Deployment), s.maxCheckpoints)
+		return in, fmt.Errorf("%w: checkpoint of %d bytes, limit %d", ErrTooLarge, len(in.Deployment), s.maxCheckpoints)
 	default:
-		// The size is within the limit, so the scan of the shape is bounded.
-		return checkDeploymentShape(in.Deployment, in.Sequence)
 	}
+
+	if err := checkFeatures(in.Features); err != nil {
+		return in, err
+	}
+
+	// The size is within the limit, so the scan of the shape is bounded.
+	features, err := checkDeploymentShape(in.Deployment, in.Sequence)
+	if err != nil {
+		return in, err
+	}
+
+	if in.Sequence > 0 {
+		in.Features = features
+	}
+
+	return in, nil
 }
 
 // restoreInput returns the checkpoint input that restores version of ref: a
@@ -1986,7 +2133,9 @@ func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (Che
 		Invalid:       inner.Invalid,
 	}
 
-	return in, src.StackID, s.validate(in)
+	in, err = s.validate(in)
+
+	return in, src.StackID, err
 }
 
 // transition applies change to the stored update and saves the result. The
@@ -1998,28 +2147,30 @@ func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (Che
 // change that moves it on.
 type transitionOp struct {
 	read   func(context.Context, Ref, UpdateID) (Update, error)
-	change func(Update, time.Time) (Update, error)
-	// entry, when set, builds the audit entry that the save of the changed
-	// update appends in its transaction.
-	entry func(Update) audit.Entry
+	change func(Update) (Update, error)
+	// save writes the changed update. A lease request saves with
+	// SaveLeasedUpdate, and a cancel, which needs no lease, with SaveUpdate.
+	save func(context.Context, Update, namespace.Fence) error
 }
 
 func (s *Updates) transition(
-	ctx context.Context, ref Ref, id UpdateID, change func(Update, time.Time) (Update, error),
+	ctx context.Context, ref Ref, id UpdateID, change func(Update) (Update, error),
 ) (Update, error) {
-	return s.transitionFrom(ctx, ref, id, transitionOp{read: s.Get, change: change, entry: nil})
+	return s.transitionFrom(ctx, ref, id, transitionOp{read: s.Get, change: change, save: s.updates.SaveUpdate})
 }
 
 // leaseTransition is transition for a lease request: the update it changes
-// must still pass the access token check of leaseGet.
+// must still pass the access token check and the job check of leaseGet.
 func (s *Updates) leaseTransition(
-	ctx context.Context, ref Ref, id UpdateID, tok token.Token, change func(Update, time.Time) (Update, error),
+	ctx context.Context, ref Ref, id UpdateID, tok token.Token, change func(Update) (Update, error),
 ) (Update, error) {
 	read := func(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
 		return s.leaseGet(ctx, ref, id, tok)
 	}
 
-	return s.transitionFrom(ctx, ref, id, transitionOp{read: read, change: change, entry: nil})
+	return s.transitionFrom(ctx, ref, id, transitionOp{
+		read: read, change: change, save: s.updates.SaveLeasedUpdate,
+	})
 }
 
 func (s *Updates) transitionFrom(ctx context.Context, ref Ref, id UpdateID, op transitionOp) (Update, error) {
@@ -2046,7 +2197,7 @@ func (s *Updates) applyOnce(
 
 	before := u.Revision
 
-	u, err = op.change(u, s.clock())
+	u, err = op.change(u)
 	if err != nil {
 		return Update{}, fmt.Errorf("update %s of %s: %w", id, ref, err)
 	}
@@ -2056,23 +2207,11 @@ func (s *Updates) applyOnce(
 		return u, nil
 	}
 
-	if err := s.saveTransition(ctx, u, fence, op.entry); err != nil {
+	if err := op.save(ctx, u, fence); err != nil {
 		return Update{}, fmt.Errorf("save update %s of %s: %w", id, ref, err)
 	}
 
 	return u, nil
-}
-
-// saveTransition saves the changed update u, with the audit entry that entry
-// builds when entry is set.
-func (s *Updates) saveTransition(
-	ctx context.Context, u Update, fence namespace.Fence, entry func(Update) audit.Entry,
-) error {
-	if entry == nil {
-		return s.updates.SaveUpdate(ctx, u, fence)
-	}
-
-	return s.updates.SaveUpdateWithEntry(ctx, u, fence, entry(u))
 }
 
 // authorized loads a running update and checks tok against its lease.
@@ -2103,7 +2242,7 @@ func (s *Updates) authorizedIn(
 		return Update{}, namespace.Namespace{}, err
 	}
 
-	if err := u.authorize(tok, s.clock()); err != nil {
+	if err := u.authorize(tok); err != nil {
 		return Update{}, namespace.Namespace{}, fmt.Errorf("update %s of %s: %w", id, ref, err)
 	}
 
@@ -2256,7 +2395,7 @@ func (s *Updates) completeJournaled(
 		return Update{}, err
 	}
 
-	if _, err := u.complete(tok, s.clock(), status); err != nil {
+	if _, err := u.complete(tok, status); err != nil {
 		return Update{}, fmt.Errorf("update %s of %s: %w", id, ref, err)
 	}
 
@@ -2270,8 +2409,8 @@ func (s *Updates) completeJournaled(
 		return Update{}, err
 	}
 
-	return s.leaseTransition(ctx, ref, id, tok, func(u Update, now time.Time) (Update, error) {
-		return u.complete(tok, now, status)
+	return s.leaseTransition(ctx, ref, id, tok, func(u Update) (Update, error) {
+		return u.complete(tok, status)
 	})
 }
 
@@ -2290,7 +2429,7 @@ func (s *Updates) completeAudited(
 		return Update{}, err
 	}
 
-	if _, err := u.complete(tok, s.clock(), StatusSucceeded); err != nil {
+	if _, err := u.complete(tok, StatusSucceeded); err != nil {
 		return Update{}, fmt.Errorf("update %s of %s: %w", id, ref, err)
 	}
 
@@ -2308,28 +2447,67 @@ func (s *Updates) completeAudited(
 
 	return s.transitionFrom(ctx, ref, id, transitionOp{
 		read: read,
-		change: func(u Update, now time.Time) (Update, error) {
-			return u.complete(tok, now, StatusSucceeded)
+		change: func(u Update) (Update, error) {
+			return u.complete(tok, StatusSucceeded)
 		},
-		entry: entry,
+		// The holder of the lease of the restore makes this save, so the store
+		// checks the job as SaveLeasedUpdate does.
+		save: func(ctx context.Context, u Update, fence namespace.Fence) error {
+			return s.updates.SaveUpdateWithEntry(ctx, u, fence, entry(u))
+		},
 	})
+}
+
+// refuseJobStart returns an error that matches ErrJobWrite when the job jobID may
+// not start the update u of the stack ref: another caller made the update, or the
+// update writes state and the job may not write the stack. It returns nil when
+// jobID is empty.
+//
+// Defense in depth: the adapter compares the job too. This check stays so that a
+// new caller cannot start the update of another job.
+func (s *Updates) refuseJobStart(ctx context.Context, ref Ref, u *Update, jobID string) error {
+	if err := refuseUpdateOfOther(u, jobID); err != nil {
+		return err
+	}
+
+	if !u.Mutates() {
+		return nil
+	}
+
+	return refuseJobWrite(ctx, s.jobWrites, s.stacks, ref, jobID)
 }
 
 // cancelJournaled ends the update without its lease, building the checkpoint
 // of a journaled update first. A missing update fails here, like the
 // transition would.
 func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
+	if err := refuseJobWrite(ctx, s.jobWrites, s.stacks, ref, JobFrom(ctx)); err != nil {
+		return Update{}, err
+	}
+
 	u, err := s.Get(ctx, ref, id)
 	if err != nil {
 		return Update{}, err
+	}
+
+	// Defense in depth: the adapter compares the job too. This check stays so that
+	// a new caller cannot cancel the update of another job.
+	if err := refuseUpdateOfOther(&u, JobFrom(ctx)); err != nil {
+		return Update{}, fmt.Errorf("cancel update %s of %s: %w", id, ref, err)
 	}
 
 	if err := s.buildBeforeEnd(ctx, ref, id, u); err != nil {
 		return Update{}, err
 	}
 
-	return s.transition(ctx, ref, id, func(u Update, now time.Time) (Update, error) {
-		return u.cancel(now)
+	return s.transition(ctx, ref, id, func(u Update) (Update, error) {
+		// A start between the read above and this one can give the update to
+		// another caller, so the check runs again on the row that ends.
+		if err := refuseUpdateOfOther(&u, JobFrom(ctx)); err != nil {
+			return Update{}, fmt.Errorf("cancel update %s of %s: %w", id, ref, err)
+		}
+
+		return u.cancel()
 	})
 }
 

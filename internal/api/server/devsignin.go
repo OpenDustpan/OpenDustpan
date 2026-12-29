@@ -112,7 +112,7 @@ func (h *Handler) devCodeSignIn(w http.ResponseWriter, r *http.Request, _ identi
 
 	sess, secret, err := h.signIn.sessions.Start(ctx, e, session.Start{
 		AuthTime: h.signIn.sessions.Now(), PrincipalID: p.ID, Provider: devProvider, SourceIP: e.SourceIP,
-		UserAgent: e.UserAgent, Generation: 0, Stored: false, Alert: nil,
+		UserAgent: e.UserAgent, Generation: 0, Stored: false, Reason: "", Alert: nil,
 	})
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -149,10 +149,8 @@ func (h *Handler) admitDevCode(r *http.Request) error {
 	// Defense in depth: the route is mounted only on the kind dev, and the
 	// code is a secret of the token file. This check stays so that a page of
 	// another site never signs a browser in, even with a code that leaked.
-	if !h.signIn.checker.SignInFromBody(r) {
-		h.recordOtherSiteSignIn(ctx, r, devCodeAuditActor)
-
-		return errDevCode
+	if err := h.signIn.checker.SignInFromBody(r); err != nil {
+		return h.refuseSignInOrigin(r, devCodeSignInRoute(), err)
 	}
 
 	if err := h.admitSignIn(ctx); err != nil {

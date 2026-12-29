@@ -38,7 +38,7 @@ func TestBasisOfCoversEachInput(t *testing.T) {
 		c.Subject.PrincipalID, c.Subject.GroupIDs = in.principal, in.groups
 
 		b, err := basisOf(c, &unitEval{
-			unit: unit, scopes: nil, facts: facts, doc: in.facts, pathSets: nil,
+			unit: unit, id: "", scopes: nil, facts: facts, doc: in.facts, pathSets: nil,
 		}, in.revision, in.engine)
 		if err != nil {
 			t.Fatal(err)

@@ -3,10 +3,12 @@ package triggertest
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -27,7 +29,7 @@ func caseUpstreamPool(t *testing.T, h Harness, rec *Recorder) {
 	if len(entries) != 1 {
 		t.Fatalf("got %d refusals, want one", len(entries))
 	}
-	if entries[0].Reason != "trigger.run-as-denied" || entries[0].Version != event.Version {
+	if entries[0].Reason != runAsDenied || entries[0].Version != event.Version {
 		t.Fatal("wrong automatic refusal")
 	}
 }
@@ -56,8 +58,13 @@ func caseUpstreamPoolDenied(t *testing.T, h Harness, rec *Recorder) {
 	}
 }
 
+const (
+	scheduleSubject    = "system"
+	scheduleTriggerKey = "trigger"
+)
+
 // caseScheduledPool checks that a due schedule slot gets the run-as refusal
-// before any pool check: a schedule trigger has no run-as principal, so the
+// before any pool check: this trigger names no run-as principal, so the
 // starter is not called and the entry is the entry of the run-as refusal.
 func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 	t.Helper()
@@ -69,18 +76,26 @@ func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 	)
 	rec.FailFor(a, fmt.Errorf("private planner detail: %w", runner.ErrPoolRequired))
 	id, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	wantErr(t, "scheduled", err, trigger.ErrRunAs)
-	if errors.Is(err, runner.ErrPoolRequired) {
-		t.Fatalf("scheduled = %v, want the run-as refusal and not the pool refusal", err)
+	if !errors.Is(err, trigger.ErrRunAs) || errors.Is(err, runner.ErrPoolRequired) ||
+		err.Error() != trigger.ErrRunAs.Error() {
+		t.Fatal("want only the run-as refusal")
 	}
-	if id != "" || len(rec.Starts()) != 0 {
-		t.Fatalf("unexpected start: %q", id)
+	if id != "" || rec.startCalls() != 0 || len(rec.Starts()) != 0 {
+		t.Fatal("a refused slot must return no job and make no start attempt")
 	}
-	entries := h.Doubles.Refusals(acme)
-	if len(entries) != 1 {
-		t.Fatalf("got %d refusals, want one", len(entries))
+
+	var want audit.Entry
+	want.At, want.Namespace, want.Subject = at(0), acme, scheduleSubject
+	want.Action, want.Object, want.ObjectID = string(trigger.StartAction), a.String(), a.ID
+	want.Channel, want.Kind = audit.ChannelAPI, audit.KindChange
+	want.Outcome, want.Reason = audit.OutcomeDenied, runAsDenied
+	want.Changes = []audit.Change{{Key: scheduleTriggerKey, Old: nil, New: "s1", Layer: "", TakesEffect: ""}}
+
+	h.Doubles.mu.Lock()
+	defer h.Doubles.mu.Unlock()
+	if !reflect.DeepEqual(h.Doubles.audited, map[namespace.Name][]audit.Entry{acme: {want}}) {
+		t.Fatal("want only the exact run-as denial for the scheduled trigger")
 	}
-	checkScheduleRefusal(t, entries[0], "s1")
 }
 
 // checkScheduleRefusal checks the audit entry of a refused schedule start: a
@@ -88,12 +103,12 @@ func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 // run-as refusal, that names the trigger.
 func checkScheduleRefusal(t *testing.T, e audit.Entry, id trigger.ID) {
 	t.Helper()
-	if e.Reason != "trigger.run-as-denied" || e.Outcome != audit.OutcomeDenied ||
-		e.Subject != "system" || e.Action != string(trigger.StartAction) || e.Version != "" {
+	if e.Reason != runAsDenied || e.Outcome != audit.OutcomeDenied ||
+		e.Subject != scheduleSubject || e.Action != string(trigger.StartAction) || e.Version != "" {
 		t.Fatalf("incorrect schedule refusal: %+v", e)
 	}
 	for _, change := range e.Changes {
-		if change.Key == "trigger" && change.New == string(id) {
+		if change.Key == scheduleTriggerKey && change.New == string(id) {
 			return
 		}
 	}

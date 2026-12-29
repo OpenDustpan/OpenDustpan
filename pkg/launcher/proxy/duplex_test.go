@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -144,6 +145,108 @@ func TestClientClosesAfterTheAnswer(t *testing.T) {
 		if rec.Reason != proxy.ReasonNone {
 			t.Fatalf("record = %+v, want no reason for a complete answer", rec)
 		}
+	}
+}
+
+// TestClientClosesBeforeTheEnd checks the record of a complete answer when the client
+// closes and the host did not end the answer yet. The host waits for that close, so the
+// order of the two ends is fixed.
+//
+// Guard under test: the use of answer in exchange.
+func TestClientClosesBeforeTheEnd(t *testing.T) {
+	t.Parallel()
+
+	for _, size := range []int{0, 4096} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			t.Parallel()
+
+			e := newEnv(t, withRules(func(port int) string {
+				return strings.Replace(defaultRules(port), `,"credential":"tok"`, "", 1)
+			}), withHandler(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", strconv.Itoa(size))
+				write(w, strings.Repeat("x", size))
+				flush(w)
+				<-r.Context().Done()
+			}))
+
+			readAndClose(t, e, int64(size))
+
+			if !poll(t, func() bool { return len(e.sink.requestRecords()) == 1 }) {
+				t.Fatal("the sink holds no record of the request")
+			}
+
+			if rec := e.sink.requestRecords()[0]; rec.Reason != proxy.ReasonNone {
+				t.Errorf("record = %+v, want no reason for a complete answer", rec)
+			}
+		})
+	}
+}
+
+// TestClientClosesBeforeTheScanEnds checks that an answer with a scan for a credential
+// is not complete when the client closes before the host ends it. The scan holds back the
+// last bytes until that end, so the client does not have them.
+//
+// Guard under test: the check for a scan in exchange.
+func TestClientClosesBeforeTheScanEnds(t *testing.T) {
+	t.Parallel()
+
+	const (
+		repeats = 20
+		size    = 99
+	)
+
+	e := newEnv(t, withHandler(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(size))
+		write(w, strings.Repeat("x", size))
+		flush(w)
+		<-r.Context().Done()
+	}))
+
+	for range repeats {
+		readAndClose(t, e, 1)
+	}
+
+	if !poll(t, func() bool { return len(e.sink.requestRecords()) == repeats }) {
+		t.Fatalf("the sink holds %d records of requests, want %d", len(e.sink.requestRecords()), repeats)
+	}
+
+	for _, rec := range e.sink.requestRecords() {
+		if rec.Reason != proxy.ReasonUpstreamFailed {
+			t.Fatalf("record = %+v, want %q for an answer that the client did not get", rec, proxy.ReasonUpstreamFailed)
+		}
+	}
+}
+
+// TestUploadAfterASizedAnswer checks that the host still gets the whole upload after it
+// sent all bytes of an answer whose size is known.
+//
+// Guard under test: answerReader.Read waits for the end of the host.
+func TestUploadAfterASizedAnswer(t *testing.T) {
+	t.Parallel()
+
+	const size = 1 << 20
+
+	got := make(chan int64, 1)
+	e := newPipeEnv(t, withHandler(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "3")
+		write(w, "end")
+		flush(w)
+
+		n, err := io.Copy(io.Discard, r.Body)
+		if err != nil {
+			n = -1
+		}
+
+		got <- n
+	}))
+
+	body := unsized{strings.NewReader(strings.Repeat("u", size))}
+	if answer := upload(t, e.client(t, http2), e.base()+"/v1/items", body); answer != "end" {
+		t.Errorf("the client got %q, want the whole answer", answer)
+	}
+
+	if n := <-got; n != size {
+		t.Errorf("the host got %d bytes, want %d", n, size)
 	}
 }
 
