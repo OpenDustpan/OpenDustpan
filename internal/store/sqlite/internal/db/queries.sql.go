@@ -2362,6 +2362,36 @@ func (q *Queries) CountProviderMembersOfGroup(ctx context.Context, groupID strin
 	return count, err
 }
 
+const countProviderPrincipals = `-- name: CountProviderPrincipals :one
+SELECT COUNT(*) AS total,
+  CAST(COALESCE(SUM(CASE WHEN source = 'ldap' THEN 1 ELSE 0 END), 0) AS INTEGER) AS directory,
+  CAST(COALESCE(SUM(CASE WHEN source NOT IN ('ldap', 'local') THEN 1 ELSE 0 END), 0) AS INTEGER) AS other,
+  CAST(COALESCE(SUM(CASE WHEN source <> 'local' OR last_sign_in_at_ms IS NOT NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS signed_in
+FROM principals WHERE substr(subject, 1, length(?1)) = ?1
+`
+
+type CountProviderPrincipalsRow struct {
+	Total     int64
+	Directory int64
+	Other     int64
+	SignedIn  int64
+}
+
+// Counts the principals with the prefix "<provider ID>:" by where they came
+// from. The compare is exact, and deleted principals count, as in
+// CountPrincipalsWithSubjectPrefix.
+func (q *Queries) CountProviderPrincipals(ctx context.Context, prefix interface{}) (CountProviderPrincipalsRow, error) {
+	row := q.db.QueryRowContext(ctx, countProviderPrincipals, prefix)
+	var i CountProviderPrincipalsRow
+	err := row.Scan(
+		&i.Total,
+		&i.Directory,
+		&i.Other,
+		&i.SignedIn,
+	)
+	return i, err
+}
+
 const countPurgedImport = `-- name: CountPurgedImport :one
 SELECT COUNT(*)
 FROM imports_purged
@@ -4006,40 +4036,6 @@ func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProv
 		arg.HeaderSignerArn,
 		arg.HeaderClientID,
 		arg.HeaderTrustedProxies,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const createSignInRequest = `-- name: CreateSignInRequest :execrows
-INSERT INTO sign_in_requests (digest, provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT DO NOTHING
-`
-
-type CreateSignInRequestParams struct {
-	Digest      string
-	Provider    string
-	Nonce       string
-	Verifier    string
-	ReturnPath  string
-	CreatedAtMs int64
-	ExpiresAtMs int64
-	MaxAgeMs    sql.NullInt64
-}
-
-func (q *Queries) CreateSignInRequest(ctx context.Context, arg CreateSignInRequestParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, createSignInRequest,
-		arg.Digest,
-		arg.Provider,
-		arg.Nonce,
-		arg.Verifier,
-		arg.ReturnPath,
-		arg.CreatedAtMs,
-		arg.ExpiresAtMs,
-		arg.MaxAgeMs,
 	)
 	if err != nil {
 		return 0, err
@@ -31135,6 +31131,18 @@ func (q *Queries) LockDueFollowsDelivery(ctx context.Context, arg LockDueFollows
 	return i, err
 }
 
+const lockOIDCProviderIssuer = `-- name: LockOIDCProviderIssuer :one
+SELECT issuer FROM oidc_providers WHERE provider_id = ?
+`
+
+// The read of a rebind. The write transaction makes two rebinds run one after the other.
+func (q *Queries) LockOIDCProviderIssuer(ctx context.Context, providerID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, lockOIDCProviderIssuer, providerID)
+	var issuer string
+	err := row.Scan(&issuer)
+	return issuer, err
+}
+
 const lockTOTPFactor = `-- name: LockTOTPFactor :execrows
 UPDATE mfa_totp_factors SET locked_until_ms = ?1 WHERE id = ?2 AND pending = 0
 `
@@ -32322,18 +32330,6 @@ DELETE FROM sign_in_failures WHERE window_end_ms <= ?
 // Deletes every window that ended at or before threshold_ms.
 func (q *Queries) PruneSignInFailures(ctx context.Context, windowEndMs int64) (int64, error) {
 	result, err := q.db.ExecContext(ctx, pruneSignInFailures, windowEndMs)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const pruneSignInRequests = `-- name: PruneSignInRequests :execrows
-DELETE FROM sign_in_requests WHERE expires_at_ms <= ?
-`
-
-func (q *Queries) PruneSignInRequests(ctx context.Context, expiresAtMs int64) (int64, error) {
-	result, err := q.db.ExecContext(ctx, pruneSignInRequests, expiresAtMs)
 	if err != nil {
 		return 0, err
 	}
@@ -35577,6 +35573,23 @@ func (q *Queries) SetNotificationSequence(ctx context.Context, arg SetNotificati
 	return err
 }
 
+const setOIDCProviderIssuer = `-- name: SetOIDCProviderIssuer :exec
+INSERT INTO oidc_providers (provider_id, issuer, created_at_ms) VALUES (?, ?, ?)
+ON CONFLICT (provider_id) DO UPDATE SET issuer = excluded.issuer
+`
+
+type SetOIDCProviderIssuerParams struct {
+	ProviderID  string
+	Issuer      string
+	CreatedAtMs int64
+}
+
+// A rebind replaces the record of an LDAP provider, or writes a lost one.
+func (q *Queries) SetOIDCProviderIssuer(ctx context.Context, arg SetOIDCProviderIssuerParams) error {
+	_, err := q.db.ExecContext(ctx, setOIDCProviderIssuer, arg.ProviderID, arg.Issuer, arg.CreatedAtMs)
+	return err
+}
+
 const setPendingContentKey = `-- name: SetPendingContentKey :execrows
 UPDATE state_versions
 SET content_key = ?
@@ -36446,36 +36459,6 @@ func (q *Queries) TakePasskeyChallenge(ctx context.Context, digest string) (Pass
 		&i.SessionID,
 		&i.CreatedAtMs,
 		&i.ExpiresAtMs,
-	)
-	return i, err
-}
-
-const takeSignInRequest = `-- name: TakeSignInRequest :one
-DELETE FROM sign_in_requests WHERE digest = ?
-RETURNING provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms
-`
-
-type TakeSignInRequestRow struct {
-	Provider    string
-	Nonce       string
-	Verifier    string
-	ReturnPath  string
-	CreatedAtMs int64
-	ExpiresAtMs int64
-	MaxAgeMs    sql.NullInt64
-}
-
-func (q *Queries) TakeSignInRequest(ctx context.Context, digest string) (TakeSignInRequestRow, error) {
-	row := q.db.QueryRowContext(ctx, takeSignInRequest, digest)
-	var i TakeSignInRequestRow
-	err := row.Scan(
-		&i.Provider,
-		&i.Nonce,
-		&i.Verifier,
-		&i.ReturnPath,
-		&i.CreatedAtMs,
-		&i.ExpiresAtMs,
-		&i.MaxAgeMs,
 	)
 	return i, err
 }

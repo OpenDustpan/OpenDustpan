@@ -84,7 +84,7 @@ func allowedTables() []string {
 		"principals",
 		"sessions",
 		"sign_in_providers",
-		"sign_in_requests",
+
 		"temp_admins",
 		"trust_rules",
 	}

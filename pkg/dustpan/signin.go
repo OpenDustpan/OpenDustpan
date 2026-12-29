@@ -15,6 +15,7 @@ import (
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
@@ -144,6 +145,7 @@ func newSignIn(
 	}
 
 	in := &serverapi.SignIn{
+		Rebind:              nil,
 		Service:             nil,
 		Sessions:            sessions,
 		Limiter:             nil,
@@ -161,9 +163,9 @@ func newSignIn(
 		DevCode:             nil,
 		DevAdmin:            noDevAdmin,
 		OnDevRefused:        devRefusalAudit(cfg),
-		Sealer:              nil,
-		ChallengeSealer:     nil,
-		Switch:              cfg.providerBinds,
+		Sealer:              nil, StateSealer: nil, OnExchangeLimit: exchangeLimitHook(cfg),
+		ChallengeSealer: nil,
+		Switch:          cfg.providerBinds,
 	}
 
 	if cfg.devSignIn != nil {
@@ -175,16 +177,31 @@ func newSignIn(
 	}
 
 	if stored {
-		admin, adminErr := newProviderAdmin(cfg, stores, base)
-		if adminErr != nil {
-			return nil, adminErr
+		if err := setStoredProviders(cfg, stores, base, in); err != nil {
+			return nil, err
 		}
-
-		in.Admin = admin
-		in.Stored = storedProvidersOf(cfg, admin, base)
 	}
 
 	return in, nil
+}
+
+// setStoredProviders gives in the management of the providers of the API,
+// with the rebind of a directory.
+func setStoredProviders(cfg *settings, stores providerStores, base string, in *serverapi.SignIn) error {
+	admin, err := newProviderAdmin(cfg, stores, base)
+	if err != nil {
+		return err
+	}
+
+	rebind, err := dirrebind.NewService(stores, cfg.now)
+	if err != nil {
+		return fmt.Errorf("sign-in provider rebind service: %w", err)
+	}
+
+	in.Admin, in.Rebind = admin, rebind
+	in.Stored = storedProvidersOf(cfg, admin, base)
+
+	return nil
 }
 
 // newSignInSessions returns the session service of the console sign-in
@@ -237,6 +254,16 @@ func staticSignInProviders(cfg *settings, base string) ([]serverapi.SignInProvid
 	return providers, nil
 }
 
+// exchangeLimitHook counts each sign-in callback that meets the limit of the token
+// requests. A server with no metrics counts nothing.
+func exchangeLimitHook(cfg *settings) func(serverapi.ExchangeLimit) {
+	return func(l serverapi.ExchangeLimit) {
+		if cfg.observed != nil {
+			cfg.observed.IncSignInExchangeLimit(string(l))
+		}
+	}
+}
+
 // newConsoleSignIn builds the session policy service and the console
 // sign-in of cfg, and sets the session cookie check of cfg for the APIs
 // other than the installation API. A session applies the account
@@ -257,14 +284,14 @@ func newConsoleSignIn(
 	}
 
 	if signIn != nil {
-		// The sign-in seals the access cookie with the ring. A store with no
+		// The sign-in seals the access cookie and the request cookie with the ring. A store with no
 		// session key ring cannot carry a console sign-in.
 		if ring == nil {
 			return nil, nil, fmt.Errorf("%w: the console sign-in needs the session key ring of the store",
 				errSignInSetup)
 		}
 
-		signIn.Sealer = ring.Sealer()
+		signIn.Sealer, signIn.StateSealer = ring.Sealer(), ring.StateSealer()
 		signIn.ChallengeSealer = ring.StateSealer()
 	}
 
@@ -313,8 +340,18 @@ type providerBinding struct {
 // the store keeps the providers, else the zero value. newSignIn already
 // refused a store that keeps no sessions; both SQL adapters keep both.
 func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
+	if signIn == nil {
+		return providerBinding{store: nil, binds: nil, providers: nil}
+	}
+
+	return staticBinding(cfg)
+}
+
+// staticBinding returns the provider binding of the configuration cfg, or the
+// zero value when the store does not keep the providers.
+func staticBinding(cfg *settings) providerBinding {
 	store, ok := cfg.namespaceStore.(session.ProviderStore)
-	if signIn == nil || !ok {
+	if !ok {
 		return providerBinding{store: nil, binds: nil, providers: nil}
 	}
 
@@ -337,6 +374,31 @@ func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
 	return providerBinding{store: store, binds: cfg.providerBinds, providers: providers}
 }
 
+// signInBindings implements signinsvc.Bindings over the providers of the
+// configuration.
+type signInBindings struct {
+	now     func() time.Time
+	binding providerBinding
+}
+
+// Bind implements signinsvc.Bindings. It does for one provider what the start
+// does for each. A provider that is not in the configuration, and a store that
+// keeps no providers, get session.ErrProviderNotFound.
+func (b signInBindings) Bind(ctx context.Context, id string) error {
+	for i := range b.binding.providers {
+		if b.binding.providers[i].ID == id {
+			return session.BindProviders(
+				ctx,
+				b.binding.store,
+				[]session.Provider{b.binding.providers[i]},
+				b.now().UTC(),
+			)
+		}
+	}
+
+	return fmt.Errorf("%w: %q is not in the configuration", session.ErrProviderNotFound, id)
+}
+
 // tokenInactivity applies the account inactivity rule of the access token
 // policy to the owner of a console session, so that a session does not
 // keep an account alive that the token lookup and the sweep would end. The
@@ -354,21 +416,21 @@ func (tokenInactivity) AccountInactive(o session.Owner, p session.AccountPolicy,
 	}, now)
 }
 
-// signInRequestPruneEvery is the period of the deletion of the expired
-// sign-in requests: one lifetime of a request.
-const signInRequestPruneEvery = session.RequestLifetime
+// usedTicketPruneEvery is the period of the deletion of the expired
+// records of used CAS tickets and passkey responses.
+const usedTicketPruneEvery = session.RequestLifetime
 
-// pruneSignInRequests deletes the expired sign-in requests once each
+// pruneUsedTickets deletes the expired sign-in responses once each
 // signInPruneEvery, until ctx is done. A failed run logs no error
 // text, which may hold driver detail, and the next run tries again.
-func (s *Server) pruneSignInRequests(ctx context.Context) {
-	if s.signInRequests == nil {
+func (s *Server) pruneUsedTickets(ctx context.Context) {
+	if s.usedTickets == nil {
 		return
 	}
 
 	every := s.signInPruneEvery
 	if every <= 0 {
-		every = signInRequestPruneEvery
+		every = usedTicketPruneEvery
 	}
 
 	ticker := time.NewTicker(every)
@@ -379,24 +441,8 @@ func (s *Server) pruneSignInRequests(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.pruneSignInRequestsOnce(ctx)
+			s.pruneUsedTicketsOnce(ctx)
 		}
-	}
-}
-
-// pruneSignInRequestsOnce deletes the expired sign-in requests and the
-// expired records of used CAS tickets once.
-func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
-	s.pruneUsedTicketsOnce(ctx)
-
-	n, err := s.signInRequests.PruneRequests(ctx)
-
-	switch {
-	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
-		s.logger.WarnContext(ctx, "prune of the expired sign-in requests failed")
-	case n > 0:
-		s.logger.InfoContext(ctx, "pruned the expired sign-in requests", slog.Int64("requests", n))
-	default:
 	}
 }
 

@@ -1063,6 +1063,12 @@ restore writes one entry in `@server` with the action
 handoff tokens, the count of the dropped job sessions and the ID of each
 runner. It never names a token value or a session secret.
 
+A backup does not hold the code that the server got from a Git host for the
+jobs. A job with a commit that waits for a runner after the restore has no code.
+When a runner takes it, no step runs. The job fails with the reason
+`the source of this job is not on the server; start the job again`. Start these
+jobs again. The server then gets the code from the Git host again.
+
 The server records only the revocations of the current stay in maintenance mode. A
 new enter starts a new stay. A revocation that you made in normal
 operation, or in an earlier stay, belongs to the data that the restore
@@ -1087,7 +1093,7 @@ Three layers stop that:
   ```
 
   A check-only restore gets the same refusal. A dev installation restores a dev backup as before. A dev installation also restores a production backup. The answer then carries the warning `production-backup-into-dev`: a restore puts the tokens of the backup into a dev data directory and ends its sessions.
-- A restore into a production installation deletes the dev data from the staged data before it swaps, whatever the manifest says. The manifest is not signed, so the staged data decides. The restore deletes the people with the subject prefix `dev:` in any letter case, and their grants, group memberships, sessions, tokens and open sign-in requests. It deletes the sign-in provider with the ID `dev`. It deletes the dev subjects from the approvers of approval rules, approval defaults and ownership rules. A backup that holds such data and is not allowed is refused, and the live data stays as it was.
+- A restore into a production installation deletes the dev data from the staged data before it swaps, whatever the manifest says. The manifest is not signed, so the staged data decides. The restore deletes the people with the subject prefix `dev:` in any letter case, and their grants, group memberships, sessions and tokens. It deletes the sign-in provider with the ID `dev`. It deletes the dev subjects from the approvers of approval rules, approval defaults and ownership rules. A backup that holds such data and is not allowed is refused, and the live data stays as it was.
 - A production server refuses a session or a token of a person with the prefix `dev:`.
 
 To restore a dev backup into a production installation, start the server with the flag `--unsafe-allow-restoring-dev-installation-backups-into-production`. The flag has no environment variable and no configuration file key, and no API sets it. The server writes one warning to the log at each start with the flag. The restore then goes on and deletes the dev data. The answer of the restore carries the warning `dev-backup-into-production`:

@@ -446,7 +446,8 @@ func CompleteSignInForTest(
 	}
 
 	h.completeSignIn(w, r, &provider, &signInOutcome{
-		err: nil, returnPath: returnPath, peer: netip.Addr{}, assertion: a,
+		unit: nil,
+		err:  nil, returnPath: returnPath, peer: netip.Addr{}, assertion: a,
 	})
 
 	return nil

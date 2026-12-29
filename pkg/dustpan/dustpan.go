@@ -774,10 +774,6 @@ type Server struct {
 	// historyExpiry redacts the plans and the job logs whose retention period
 	// ended on a schedule, or is nil when the server keeps none.
 	historyExpiry *historyExpirySweeper
-	// signInRequests deletes the expired sign-in requests on a schedule, or
-	// is nil with no console sign-in. signInPruneEvery is the period of
-	// that schedule.
-	signInRequests *session.Sessions
 	// usedTickets holds the used CAS tickets, which the same schedule prunes,
 	// or is nil when the store keeps none.
 	usedTickets      *usedTicketStore
@@ -1461,8 +1457,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		shipper:       parts.shipper,
 		beforeServe:   cfg.beforeServe,
 		deleted:       svc.deleted, claimSweeper: svc.claimSweeper,
-		signInRequests: mount.signInSessions(), usedTickets: ticketStoreOf(cfg),
-		signInPruneEvery: signInRequestPruneEvery, lastAdminWarnings: workers.adminWarnings,
+		usedTickets:      ticketStoreOf(cfg),
+		signInPruneEvery: usedTicketPruneEvery, lastAdminWarnings: workers.adminWarnings,
 		signInProviders: bindingOf(cfg, mount.signIn),
 		kind:            newKindState(cfg), instances: newInstanceState(cfg),
 		durable: cfg.durableStore, sourceSweeper: workers.sourceSweeper,
@@ -1702,16 +1698,6 @@ type adapters struct {
 	// gitHostWebhook takes the deliveries of the webhook of a Git host. It is
 	// nil when no Git host store is set.
 	gitHostWebhook http.Handler
-}
-
-// signInSessions returns the session service of the console sign-in, or
-// nil with no sign-in.
-func (a *adapters) signInSessions() *session.Sessions {
-	if a.signIn == nil {
-		return nil
-	}
-
-	return a.signIn.Sessions
 }
 
 // newAdapters builds every HTTP adapter from the services and settings.
