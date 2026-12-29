@@ -60,6 +60,8 @@ type fakeLimiter struct {
 	mu       sync.Mutex
 	failures int
 	refuse   bool
+	// slow makes Spend answer that the request was slowed.
+	slow bool
 }
 
 func (l *fakeLimiter) Admit(context.Context) error {
@@ -90,6 +92,22 @@ func (l *fakeLimiter) Fail(context.Context) {
 	defer l.mu.Unlock()
 
 	l.failures++
+}
+
+// Spend is Admit and Fail in one step, as the budgets of the passkey sign-in
+// use it.
+func (l *fakeLimiter) Spend(ctx context.Context) (bool, error) {
+	if err := l.Admit(ctx); err != nil {
+		return false, err
+	}
+
+	if l.slow {
+		return true, nil
+	}
+
+	l.Fail(ctx)
+
+	return false, nil
 }
 
 func (l *fakeLimiter) count() int {
@@ -346,7 +364,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		t.Fatalf("sessions: %v", err)
 	}
 
-	limiter := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false}
+	limiter := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 	principals := principalsOf(t, st, opts)
 
 	policyRoutes := policies
@@ -400,10 +418,11 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Limiter:         limiter,
 		PasswordLimiter: nil,
 		Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
-		Stored:            stored,
-		Admin:             admin,
-		Rebind:            newRebindService(t, st, clock),
-		PasswordProviders: nil, Origins: []string{signInBase, consoleOrigin},
+		SecondFactorBeginLimiter: nil,
+		Stored:                   stored,
+		Admin:                    admin,
+		Rebind:                   newRebindService(t, st, clock),
+		PasswordProviders:        nil, Origins: []string{signInBase, consoleOrigin},
 		Providers: []apiserver.SignInProvider{
 			{
 				Method: hostileMethod(
@@ -420,7 +439,8 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 				Stored:      false,
 			},
 		},
-		SecondFactor: nil, MFA: nil,
+		SecondFactor: nil,
+		MFA:          nil,
 	}
 
 	settings := lockoutSettings(t, st, signIn, opts.lockout)
@@ -1636,7 +1656,7 @@ func TestSignInProviderDown(t *testing.T) {
 		t.Fatalf("sessions: %v", err)
 	}
 
-	limiter := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false}
+	limiter := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
 	principals, err := principal.NewService(principal.Config{
 		TempAdmins: nil,
@@ -1703,6 +1723,7 @@ func TestSignInProviderDown(t *testing.T) {
 			PasswordProviders: nil, Origins: nil,
 			PasswordLimiter: nil,
 			Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
+			SecondFactorBeginLimiter: nil,
 			Providers: []apiserver.SignInProvider{
 				{
 					Method: redirectMethod(
@@ -1721,7 +1742,8 @@ func TestSignInProviderDown(t *testing.T) {
 					Stored:      false,
 				},
 			},
-			SecondFactor: nil, MFA: nil,
+			SecondFactor: nil,
+			MFA:          nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,

@@ -54,8 +54,17 @@ func newRoutePasskeys(t *testing.T, st *sqlite.Store) *mfasvc.Service {
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: st, Used: st, RP: rp, Audit: st, Now: nil, Log: slog.New(slog.DiscardHandler),
-		Authorizer: nil, Reach: nil, FreshWindow: testFreshWindow,
+		Store:       st,
+		Used:        st,
+		Principals:  st,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       st,
+		Now:         nil,
+		Log:         slog.New(slog.DiscardHandler),
+		Authorizer:  nil,
+		Reach:       nil,
+		FreshWindow: testFreshWindow,
 	})
 	if err != nil {
 		t.Fatalf("passkey service: %v", err)
@@ -77,8 +86,17 @@ func newRoutePasskeysGuarded(
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: st, Used: st, RP: rp, Audit: st, Now: nil, Log: slog.New(slog.DiscardHandler),
-		Authorizer: authz, Reach: reach, FreshWindow: testFreshWindow,
+		Store:       st,
+		Used:        st,
+		Principals:  st,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       st,
+		Now:         nil,
+		Log:         slog.New(slog.DiscardHandler),
+		Authorizer:  authz,
+		Reach:       reach,
+		FreshWindow: testFreshWindow,
 	})
 	if err != nil {
 		t.Fatalf("passkey service: %v", err)
