@@ -127,7 +127,7 @@ func newSecondFactorEnv(t *testing.T, err error) secondFactorEnv {
 	gate := &fakeSecondFactor{
 		store: nil, mu: sync.Mutex{}, err: err, factor: mfasvc.SecondFactorTOTP, cookies: nil, answers: nil, now: nil,
 	}
-	begins := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	begins := newPasskeyLimiter()
 
 	var sealer session.Sealer
 
