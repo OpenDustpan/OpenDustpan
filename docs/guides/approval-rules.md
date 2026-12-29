@@ -154,6 +154,27 @@ Do this for each collection and unit that has a default, too. The job document s
 `machineIds` for each gate, and `machine` for each approval. The audit entry of an
 approval has the changes `credential`, `machine` and `machineId`, and the ID of the token.
 
+## An apply that waits for the gates
+
+When a runner job has a plan phase and an apply phase, the server asks the gates
+of `change.planned` about the stored plan before the apply starts:
+
+| Result of the gates | What the job does |
+| --- | --- |
+| `allow` | The apply starts after its approvals. |
+| `warn` | The apply waits for a person who [starts it](../reference/jobs-api.md#start-an-apply-after-a-warn). The CLI has no command for that yet. |
+| `awaiting-approval` | The apply waits, because this version cannot turn the approval of a gate into an approval of the job. Cancel the job. |
+| `deny` | The job ends. |
+| `error` | A gate or a fact gave no answer. The apply waits, and the server asks the gates again at the time `nextEvaluationAt` of the job. |
+
+This version has no source for the facts `context.change`, so each evaluation of a
+job ends with `error`, and no apply after a plan phase starts yet.
+
+Use `deny` for a plan that must not run, `warn` for a plan that a person must look
+at, and an approval default for a plan that other people must approve. The job shows
+the wait `plan-gates` and the ID of the decision record. See
+[the job document](../reference/jobs-api.md#phases).
+
 ## A plan whose state changed
 
 An apply refuses a plan whose state changed after the plan. This holds for an

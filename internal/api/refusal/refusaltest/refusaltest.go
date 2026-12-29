@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -41,7 +42,7 @@ func startCases(unit identity.Object) []startCase {
 	use := job.ActionNamespaceUseGitHostConnection
 	gates := &job.GateError{Gates: []job.EnforcedGate{{Scope: "s", ID: "no-plans", Point: "p"}}}
 
-	return []startCase{
+	return append([]startCase{
 		{"a denied action", &job.DeniedError{Action: use, Object: ns, Err: nil}, refusal.ReasonPolicy, use, ns},
 		{
 			"a denied action on another namespace",
@@ -89,10 +90,6 @@ func startCases(unit identity.Object) []startCase {
 			"the approval defaults need more than a job enforces", plan, unit,
 		},
 		{
-			"a source filter that cannot be read", job.ErrSourceFilterUnavailable,
-			"the server cannot read the source filter", plan, unit,
-		},
-		{
 			"a limit of an apply", &job.StartRefusalError{
 				Action: identity.ActionUnitRunApply, Object: unit, Err: job.ErrLimit,
 			}, "too many open jobs", identity.ActionUnitRunApply, unit,
@@ -104,6 +101,34 @@ func startCases(unit identity.Object) []startCase {
 		},
 		{"a request that is not valid", job.ErrInvalid, "", "", unit},
 		{"a failure of the server", errServer, "", "", unit},
+	}, sourceStartCases(unit)...)
+}
+
+// sourceStartCases covers refusals while resolving the code of the job.
+func sourceStartCases(unit identity.Object) []startCase {
+	const plan = identity.ActionUnitRunPlan
+
+	return []startCase{
+		{
+			"a source filter that cannot be read", job.ErrSourceFilterUnavailable,
+			"the server cannot read the source filter", plan, unit,
+		},
+		{
+			"a ref that does not exist", &job.RefNotFoundError{Repository: secret, Ref: secret},
+			"the connection does not find the ref, the commit or the repository", plan, unit,
+		},
+		{
+			"a Git host that does not answer", &job.SourceUnavailableError{After: time.Minute},
+			"the Git host did not give the commit", plan, unit,
+		},
+		{
+			"a source that is not available", job.ErrSourceUnavailable,
+			"the Git host did not give the commit", plan, unit,
+		},
+		{
+			"too many starts with no job", &job.SourceLimitError{After: time.Minute},
+			"too many starts asked the Git host and made no job", plan, unit,
+		},
 	}
 }
 

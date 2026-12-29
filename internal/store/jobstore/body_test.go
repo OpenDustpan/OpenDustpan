@@ -143,6 +143,10 @@ func fullJob(t *testing.T) job.Job {
 			},
 			Waits:     0,
 			HeldToken: 0,
+			Decision: &job.PlanDecision{
+				Record: "gdr-1", Result: gate.ResultWarn, Plan: binding, At: at,
+				Start: &job.PlanStart{Decision: "gdr-1", Subject: "ada", PrincipalID: "prn-1", At: at},
+			},
 		}},
 		Current:    1,
 		StartedBy:  "ada",
@@ -169,6 +173,7 @@ func fullJob(t *testing.T) job.Job {
 		UpdatedAt:        at,
 		StateChangedAt:   time.Time{},
 		StartedByID:      "prn-alice",
+		StartedWith:      identity.CredentialSession,
 		Restored:         nil,
 	}
 }
@@ -470,6 +475,9 @@ func TestBodyRefusesDamagedEnumValues(t *testing.T) {
 		{"refusal runner", `"runner":"run-1"`, `"runner":"run\r\n1"`, "run\r\n1"},
 		{"refusal runner", `"runner":"run-1"`, `"runner":"` + strings.Repeat("r", 65) + `"`, strings.Repeat("r", 65)},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"alice"`, "alice"},
+		{"ID of the person", `"principalID":"prn-1"`, `"principalID":"<b>"`, "<b>"},
+		{"ID of the person", `"principalID":"prn-1"`, `"principalID":""`, ""},
+		{"start credential", `"startedWith":"session"`, `"startedWith":"root"`, "root"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-a b"`, "prn-a b"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-"`, "prn-"},
 		{"waitsFor", `"startedByID":"prn-alice"`, `"waitsFor":"<b>"`, "<b>"},

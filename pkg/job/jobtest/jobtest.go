@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -71,6 +72,10 @@ type Harness struct {
 	// no notifications leaves it nil, and the cases of the notifications of a
 	// job do not run.
 	Outbox notify.Outbox
+	// KeyRecords holds the replay records of the Idempotency-Key header of the same
+	// database. A harness whose database keeps none leaves it nil, and the cases of
+	// a start with a key do not run.
+	KeyRecords idempotency.Store
 }
 
 // StateWriter writes the state of a unit through the store of its tool. The
@@ -293,8 +298,8 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a running job whose operation fails ends failed at the reconcile", testRunningOperationFails},
 		{"the confirmation gate and a confirmation are stored", testConfirmationStored},
 		{"list filters by unit and state, newest first", testList},
-	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), activeJobCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
-		missingNamespaceCases(), inventoryCases(), cancelCases(),
+	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), activeJobCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), planDecisionCases(), approveCases(), damagedCases(), claimerCases(),
+		missingNamespaceCases(), inventoryCases(), cancelCases(), sourceCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases(),
 		executionSourceCases(), destroyResultCases())
 
@@ -364,6 +369,7 @@ func testBlockedTerminal(t *testing.T, h Harness) {
 // stateVersionCases returns the cases that need a state version of a unit.
 func stateVersionCases() []suiteCase {
 	return []suiteCase{
+		{"a plan decision and a hold refuse a plan of an older state version", testPlanWritesOldVersion},
 		{"a stale fence on a state version closes nothing", testObserveStaleFence},
 		{"only a final state version closes the delivered jobs of its unit", testFinalStateVersionCloses},
 		{"a review request closes after its merge, and then verifies", testMergeAndVerify},
@@ -410,6 +416,9 @@ type suiteCase struct {
 
 // mainRef is the ref of the code location that the cases share.
 const mainRef = "main"
+
+// fixtureCommit is the full ID of the commit of a job.
+const fixtureCommit = "0123456789abcdef0123456789abcdef01234567"
 
 // fixture is a namespace with one OpenTofu unit.
 type fixture struct {
@@ -477,6 +486,7 @@ func newJob(unit identity.Object, op job.Operation, key string) *job.Job {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
 		Restored:         nil,
 	}
 
@@ -495,7 +505,8 @@ func spec(unit identity.Object, op job.Operation) job.Spec {
 		Purpose:   "",
 		Executor:  job.ExecutorRunner,
 		Location: job.Location{
-			Connection: "github", Repository: "acme/infra", Ref: mainRef, Directory: "network", Revision: "abc123",
+			Connection: "github", Repository: "acme/infra", Ref: mainRef, Directory: "network",
+			Revision: fixtureCommit,
 		},
 		LocationSource: job.LocationSourceRequest,
 		Steps: []job.Step{{

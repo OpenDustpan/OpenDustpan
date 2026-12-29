@@ -38,7 +38,13 @@ func newRestoredCopy(t *testing.T) *restoredCopy {
 
 	var c restoredCopy
 
-	c.first = newBackupWorld(t, WithBackupTarget(target, "dir:test"))
+	// Delivery starts a background review read on the source. It can reach
+	// the shared Git host during the restore and look like a call from the
+	// copy. Only the copy should run that watcher in this test.
+	c.first = newWriteBackWorld(t, func(srv *Server) {
+		srv.writeBackExecutor, srv.writeBackReviews = nil, nil
+	}, WithBackupTarget(target, "dir:test"))
+	c.first.startBackupWorker(t)
 
 	var backupID string
 
@@ -47,8 +53,9 @@ func newRestoredCopy(t *testing.T) *restoredCopy {
 	}
 	c.id, c.branch = c.first.deliver(t)
 
-	c.second = newBackupWorld(t,
+	c.second = newWriteBackWorld(t, func(srv *Server) { srv.writeBackExecutor = nil },
 		WithBackupTarget(target, "dir:test"), WithGitHostRootCAs(c.first.fake.CertPool()))
+	c.second.startBackupWorker(t)
 
 	c.second.request(t, http.MethodPost, "/api/dustpan/v1/maintenance/enter", "{}", http.StatusOK)
 	c.first.fake.ResetRequests()
@@ -66,11 +73,10 @@ func newRestoredCopy(t *testing.T) *restoredCopy {
 	return &c
 }
 
-// newBackupWorld starts a server that also runs backups and restores.
-func newBackupWorld(t *testing.T, opts ...Option) *abandonWorld {
+// startBackupWorker runs backups and restores until the test ends.
+func (w *abandonWorld) startBackupWorker(t *testing.T) {
 	t.Helper()
 
-	w := newWriteBackWorld(t, func(srv *Server) { srv.writeBackExecutor = nil }, opts...)
 	ctx, cancel := context.WithCancel(t.Context())
 	wait := w.srv.startBackupWorker(ctx)
 
@@ -78,8 +84,6 @@ func newBackupWorld(t *testing.T, opts ...Option) *abandonWorld {
 		cancel()
 		wait()
 	})
-
-	return w
 }
 
 // background starts a backup or a restore, waits for its end and returns its ID.

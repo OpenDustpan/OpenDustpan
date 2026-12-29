@@ -81,6 +81,11 @@ var ErrAccessUnchecked = errors.New("the access check could not run")
 // that names the missing actions of the principal carries no mark.
 var ErrReachUnchecked = errors.New("the reach check could not run")
 
+// ErrFreshUnchecked marks the refusal of a write whose fresh step check could
+// not run, for example because the session policy or the MFA policy cannot be
+// read. The error that carries it also wraps the error of the check.
+var ErrFreshUnchecked = errors.New("the check of the fresh step could not run")
+
 // Namespaces gives the namespace of a read, and the namespace of a write
 // with its current fence. *namespace.Service meets it.
 type Namespaces interface {
@@ -181,11 +186,20 @@ type Service struct {
 	// freshGuard says if a write needs a fresh authentication, and runs
 	// checkFresh when it does.
 	freshGuard freshstep.Guard
+	// signInCheck says if a sign-in gives a fresh step. Nil lets the age of
+	// the sign-in decide.
+	signInCheck SignInCheck
 }
+
+// SignInCheck returns nil when the sign-in in gives a fresh step under window,
+// and sessionauth.ErrSignInStale when its age is over window. Any other error
+// refuses the step.
+type SignInCheck func(ctx context.Context, in sessionauth.SignIn, window time.Duration) error
 
 // options holds the values that the options of NewService set.
 type options struct {
 	freshPolicy freshstep.Policy
+	signInCheck SignInCheck
 }
 
 // Option changes a Service that NewService makes.
@@ -197,19 +211,30 @@ func WithFreshPolicy(p freshstep.Policy) Option {
 	return func(o *options) { o.freshPolicy = p }
 }
 
-// newFreshGuard runs opts and returns the fresh step guard of their policy
-// with the check check. A nil policy requires a step (fail closed).
-func newFreshGuard(
-	opts []Option, check func(ctx context.Context, subject string) error,
-) (freshstep.Guard, error) {
-	o := options{freshPolicy: nil}
+// WithSignInCheck sets the check of the sign-in of a write: the session check
+// of the server, which holds the rule of built-in MFA. With no check, or a nil
+// check, the age of the sign-in decides.
+func WithSignInCheck(check SignInCheck) Option {
+	return func(o *options) { o.signInCheck = check }
+}
+
+// optionsOf runs opts. It skips a nil option.
+func optionsOf(opts []Option) options {
+	o := options{freshPolicy: nil, signInCheck: nil}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&o)
 		}
 	}
 
-	policy := o.freshPolicy
+	return o
+}
+
+// newFreshGuard returns the fresh step guard of policy with the check check. A
+// nil policy requires a step (fail closed).
+func newFreshGuard(
+	policy freshstep.Policy, check func(ctx context.Context, subject string) error,
+) (freshstep.Guard, error) {
 	if policy == nil {
 		policy = freshstep.PolicyFunc(nil)
 	}
@@ -256,10 +281,13 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		store: cfg.Store, bundles: cfg.Bundles, sessions: cfg.Sessions, namespaces: cfg.Namespaces,
 		principals: cfg.Principals, authz: cfg.Authorizer,
 		reach: cfg.Reach, ownIssuer: cfg.OwnIssuer, ownURLs: own, checkURL: checkURL, now: now,
-		freshGuard: freshstep.Guard{},
+		freshGuard: freshstep.Guard{}, signInCheck: nil,
 	}
 
-	guard, err := newFreshGuard(opts, s.checkFresh)
+	o := optionsOf(opts)
+	s.signInCheck = o.signInCheck
+
+	guard, err := newFreshGuard(o.freshPolicy, s.checkFresh)
 	if err != nil {
 		return nil, err
 	}
@@ -716,10 +744,8 @@ func (s *Service) bundleEntry(e audit.Entry, ns namespace.Name, id trustrule.Bun
 // otherwise runs checkFresh, which reads the sign-in from ctx and needs no
 // subject.
 //
-// Defense in depth: the handler wraps the routes in a session check too, and
-// the service repeats it, so a new caller of the service cannot skip the
-// check when the handler changes. This guard does not rely on the handler or
-// on the store.
+// The HTTP handler has no fresh check of its own, so this guard is the check of
+// each write. It does not rely on the handler or on the store.
 func requireFresh(ctx context.Context, guard freshstep.Guard) error {
 	return guard.Require(ctx, "")
 }
@@ -729,7 +755,9 @@ func requireFresh(ctx context.Context, guard freshstep.Guard) error {
 // console session that signed in recently enough. A request with no console
 // session, for example one with an access token only, gives
 // ErrFreshRequired, and a session with an old sign-in gives ErrStaleToken.
-// Any other error fails closed.
+// While built-in MFA is on, a sign-in whose factor does not count gives a
+// *sessionauth.FactorStepError. Any other error fails closed, with
+// ErrFreshUnchecked.
 func (s *Service) checkFresh(ctx context.Context, _ string) error {
 	in, ok := sessionauth.SignInFrom(ctx)
 	if !ok || !sessionauth.FromSession(ctx) {
@@ -741,10 +769,23 @@ func (s *Service) checkFresh(ctx context.Context, _ string) error {
 	if s.sessions != nil {
 		policy, err := s.sessions.Policy(ctx)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", ErrFreshUnchecked, err)
 		}
 
 		window = policy.FreshAuth
+	}
+
+	if s.signInCheck != nil {
+		err := s.signInCheck(ctx, in, window)
+		if errors.Is(err, sessionauth.ErrSignInStale) {
+			return ErrStaleToken
+		}
+
+		if _, ok := errors.AsType[*sessionauth.FactorStepError](err); ok || err == nil {
+			return err
+		}
+
+		return fmt.Errorf("%w: %w", ErrFreshUnchecked, err)
 	}
 
 	// A sign-in after now has a negative age and is refused like an old one.

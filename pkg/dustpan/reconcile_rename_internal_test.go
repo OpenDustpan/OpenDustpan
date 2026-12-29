@@ -89,7 +89,8 @@ func newRenameEnv(t *testing.T, st *BuiltinStore) *renameEnv {
 	return &renameEnv{store: st, cfg: cfg, svc: svc, ns: ns, unit: seedStack(t, st, ns, renameOld, renameID)}
 }
 
-// create stores a queued apply job of the stack, with a stored plan.
+// create stores a queued apply job of the stack, with a stored plan that the gates
+// allowed.
 func (e *renameEnv) create(t *testing.T) job.Job {
 	t.Helper()
 
@@ -112,6 +113,12 @@ func (e *renameEnv) create(t *testing.T) job.Job {
 		},
 		CreatedAt: made, ExpiresAt: made.Add(time.Hour), RedactedAt: time.Time{},
 	}
+
+	var allowed job.PlanDecision
+
+	allowed.Record, allowed.Result = gate.NewRecordID(), gate.ResultAllow
+	allowed.Plan, allowed.At = j.Phases[0].Plan.Binding(), made
+	j.Phases[1].Decision = &allowed
 
 	created, _, err := e.cfg.jobStore.Create(t.Context(), j, nil, e.ns.Fence(), nil)
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/webauthntest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -166,6 +167,7 @@ func (g *gateFixture) first(t *testing.T, id string) *mfasvc.FirstFactor {
 	return &mfasvc.FirstFactor{
 		AuthTime: g.clock.now(), PersonID: id, Provider: session.LocalProviderID,
 		Generation: st.Generation, SSOProviderExists: false, LocalPasswordSet: false,
+		Counts: nil,
 	}
 }
 
@@ -561,7 +563,7 @@ func TestSealedClaimsAloneGiveNoFullSession(t *testing.T) {
 		g.cfg.Sealer = fixedClaims{StateSealer: g.cfg.Sealer, claims: session.PendingClaims{
 			CreatedAt: at, ExpiresAt: at.Add(mfa.PendingLifetime), AuthTime: at, PrincipalID: alice,
 			Provider: session.LocalProviderID, Restriction: tc.restriction, Generation: tc.generation,
-			RefreshKey: session.Thumbprint{},
+			RefreshKey: session.Thumbprint{}, Counts: nil,
 		}}
 		g.rebuild(t)
 		g.wantRefused(t, name, "any", mfasvc.SecondFactorTOTP, g.code())
@@ -956,5 +958,87 @@ func TestPasskeySecondFactorIsBoundToThePendingSignIn(t *testing.T) {
 	got, err := finish(first)
 	if err != nil || got.Session.PrincipalID != alice {
 		t.Fatalf("passkey = %+v, %v", got.Session, err)
+	}
+}
+
+// goneClient closes the connection of the client before each append, and
+// appends with the context of the call.
+type goneClient struct {
+	mfasvc.Auditor
+
+	leave context.CancelFunc
+}
+
+func (c goneClient) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	c.leave()
+
+	return c.Auditor.AppendServer(ctx, e)
+}
+
+// TestClosedConnectionKeepsThePasskeyRefusal checks that a client that goes
+// away after the check of a passkey cannot stop the entry of the refusal.
+func TestClosedConnectionKeepsThePasskeyRefusal(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	rp, err := gowebauthn.New(externalURL)
+	if err != nil {
+		t.Fatalf("relying party: %v", err)
+	}
+
+	cred, _ := f.register(t, alice, "laptop")
+	st := second("psi-1")
+	response := f.assertion(t, st, cred, webauthntest.Ceremony.WithBadSignature)
+	before := len(f.entries(t, mfasvc.ActionCeremonyRefused))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	svc, err := mfasvc.New(mfasvc.Config{
+		Store:       f.store,
+		Used:        f.store,
+		RP:          rp,
+		Audit:       goneClient{Auditor: f.store, leave: cancel},
+		Now:         f.clock.now,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
+		FreshWindow: nil,
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+
+	_, err = svc.FinishAssertion(ctx, st.a, st.kind, st.b, response)
+
+	got := len(f.entries(t, mfasvc.ActionCeremonyRefused)) - before
+	if !errors.Is(err, mfa.ErrVerification) || got != 1 {
+		t.Fatalf("err = %v with %d new entries; want ErrVerification and 1", err, got)
+	}
+}
+
+// TestPasskeyBinding checks the authority and stable identity used on keyed retries.
+func TestPasskeyBinding(t *testing.T) {
+	t.Parallel()
+	g := newGateFixture(t)
+	g.register(t, alice, "laptop")
+	cookie := g.pending(t)
+	bind := func(cookie string) (mfasvc.Binding, error) {
+		return g.gate.PasskeyBinding(t.Context(), g.entryBase(), cookie)
+	}
+	first, err := bind(cookie)
+	if err != nil || first.PersonID != alice || first.PendingID == "" || first.PendingID == cookie {
+		t.Fatalf("first binding did not identify this sign-in: %v", err)
+	}
+	if again, err := bind(cookie); err != nil || again != first {
+		t.Fatalf("binding changed: %v", err)
+	}
+	if other, err := bind(g.pending(t)); err != nil || other.PendingID == first.PendingID {
+		t.Fatalf("two pending sign-ins shared a binding: %v", err)
+	}
+	g.lock(t)
+	if _, err := bind(cookie); !errors.Is(err, mfasvc.ErrSecondFactorFailed) {
+		t.Fatalf("locked replay: %v", err)
 	}
 }

@@ -3,8 +3,8 @@
 The passkeys of a person are the WebAuthn credentials that the person added to
 the own account. This page describes the four routes that start and end the
 add of a passkey, list the passkeys and remove one. It also describes the two
-public routes that sign a person in with a passkey. The console uses these
-routes. A script can use them too. For the steps, see
+public routes that sign a person in with a passkey, and the two that take the
+second factor after a password. The console uses these routes. A script can use them too. For the steps, see
 [Add and remove a passkey](../guides/passkeys.md).
 
 The paths of the API start with `/api/dustpan/v1`.
@@ -246,6 +246,54 @@ verification, a user handle of another person, a counter that did not grow, a
 suspended passkey, a disabled person, and a person that is not a local user and
 not a break-glass account. A counter that did not grow also suspends the
 passkey.
+
+## Give the second factor
+
+A password sign-in that needs a second factor answers 202 with the cookie
+`__Host-dustpan_pending`. Two public routes take that cookie. They are present
+only when the server has a sign-in with a password.
+
+| Method and path | Answer |
+| --- | --- |
+| `POST /sign-in/second-factor/passkey-options` | 200 with the request options |
+| `POST /sign-in/second-factor` | 204 with the session cookie |
+
+Both routes accept the optional header `Idempotency-Key`. Use a new random
+key for each request. To retry a request, send the same key, pending cookie
+and body on the same route. The server checks the pending sign-in and the
+factor lock again.
+
+After a success, a retry answers 409 with
+`request.idempotency-key-replayed-secret` and the ID of the challenge or
+session. The server never sends the challenge or the session cookie again.
+It does not use a second code or start another session. If you lost the
+session cookie, sign in again.
+
+`POST /sign-in/second-factor/passkey-options` takes no body. The challenge is
+bound to the pending sign-in: a response to another challenge gives no session.
+
+`POST /sign-in/second-factor` takes this body. A field that the method does not
+name gives 401:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `method` | string | `passkey`, `totp` or `recovery-code` |
+| `response` | object | For `passkey`: the credential that the browser made from the request options |
+| `code` | string | For `totp`: the 6 digits. For `recovery-code`: the code |
+
+| Status | Error code | Cause |
+| --- | --- | --- |
+| 400 | `request.idempotency-key-invalid` | The key is empty, exceeds 255 characters or has a character outside printable ASCII |
+| 401 | `mfa.second-factor-failed` | The factor or the pending sign-in is not valid. The audit log has the cause |
+| 403 | `sign-in.other-site` | The request comes from another site |
+| 409 | `request.idempotency-key-in-progress` | The first request with this key is still in progress |
+| 409 | `request.idempotency-key-replayed-secret` | The first request succeeded. The answer gives only the object ID |
+| 415 | `request.content-type-unsupported` | The finish needs the media type `application/json` |
+| 422 | `request.idempotency-key-reused` | The same person used this key on this route with another body or another pending sign-in |
+| 429 | `auth.rate-limited` | The source address used its budget. The header `Retry-After` has whole seconds |
+| 503 | `mfa.unavailable` | A store cannot answer. The sign-in gets no session |
+
+For the steps, see [Ask for a second factor after a password](../guides/mfa.md).
 
 ## Errors
 

@@ -195,6 +195,9 @@ type settings struct {
 	// denialLimiter is the one limiter of the audit entries of refused requests.
 	// Every adapter gets it, so its bound on keys holds for the whole server.
 	denialLimiter *denylimit.Limiter
+	// sourceLimit is the one limit of the starts that asked the Git host and made
+	// no job. Every job service of the server gets it.
+	sourceLimit func(principal string, ns namespace.Name, now time.Time) (giveBack func(), err error)
 	// jobTokenRoutes are the patterns of the routes that a job token may call. No
 	// option changes them.
 	jobTokenRoutes []string
@@ -365,6 +368,11 @@ type settings struct {
 	// audit and Pulumi APIs. newAdapters sets it before it builds them; nil
 	// means no console sign-in.
 	sessionCookies *sessionauth.Checker
+	// mfaLockoutAllowed lets the settings take mfa.requireForAll, and
+	// mfa.enabled with a password sign-in that is set to "true". No option of
+	// the package sets it: only a test does, to drive the gate. False, the zero
+	// value, refuses both.
+	mfaLockoutAllowed bool
 	// consoleSignIn is the condition that decides whether the server has a
 	// console sign-in. newAdapters sets it with sessionCookies. Empty before
 	// that, which is off.
@@ -771,10 +779,6 @@ type Server struct {
 	// historyExpiry redacts the plans and the job logs whose retention period
 	// ended on a schedule, or is nil when the server keeps none.
 	historyExpiry *historyExpirySweeper
-	// signInRequests deletes the expired sign-in requests on a schedule, or
-	// is nil with no console sign-in. signInPruneEvery is the period of
-	// that schedule.
-	signInRequests *session.Sessions
 	// usedTickets holds the used CAS tickets, which the same schedule prunes,
 	// or is nil when the store keeps none.
 	usedTickets      *usedTicketStore
@@ -880,6 +884,8 @@ type Server struct {
 	// signInPath is what the start needs to check that a sign-in path
 	// remains when the static layer turns the password sign-in off.
 	signInPath signInPathStart
+	// storedSettings is what the start needs to check the stored settings.
+	storedSettings storedSettingsStart
 	// notifyDispatcher routes the notification outbox to deliveries.
 	notifyDispatcher notifyRunner
 	tokenWarnings    *tokenwarnsvc.Service
@@ -952,6 +958,7 @@ func defaultSettings() *settings {
 	return &settings{
 		accessLimits:             stateWriteGates{svc: nil, guard: nil},
 		denialLimiter:            defaultDenialLimiter(),
+		sourceLimit:              job.NewSourceLimit(),
 		jobTokenRoutes:           jobTokenRoutes(),
 		jobTokenGateRoutes:       jobTokenRoutes(),
 		giveBackCounter:          claimdenial.New(nil),
@@ -1029,6 +1036,7 @@ func defaultSettings() *settings {
 		signInRoots:                 nil,
 		signInHTTPClient:            nil,
 		sessionCookies:              nil,
+		mfaLockoutAllowed:           false,
 		consoleSignIn:               "",
 		version:                     "",
 		maxCheckpointBytes:          0,
@@ -1457,8 +1465,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		shipper:       parts.shipper,
 		beforeServe:   cfg.beforeServe,
 		deleted:       svc.deleted, claimSweeper: svc.claimSweeper,
-		signInRequests: mount.signInSessions(), usedTickets: ticketStoreOf(cfg),
-		signInPruneEvery: signInRequestPruneEvery, lastAdminWarnings: workers.adminWarnings,
+		usedTickets:      ticketStoreOf(cfg),
+		signInPruneEvery: usedTicketPruneEvery, lastAdminWarnings: workers.adminWarnings,
 		signInProviders: bindingOf(cfg, mount.signIn),
 		kind:            newKindState(cfg), instances: newInstanceState(cfg),
 		durable: cfg.durableStore, sourceSweeper: workers.sourceSweeper,
@@ -1470,8 +1478,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
-		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
-		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
+		components: cfg.components, nameLocks: nameLocksOf(cfg), storedSettings: newStoredSettingsStart(cfg),
+		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery, closeBuiltin: nil,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
 		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
 	}
@@ -1698,16 +1706,6 @@ type adapters struct {
 	// gitHostWebhook takes the deliveries of the webhook of a Git host. It is
 	// nil when no Git host store is set.
 	gitHostWebhook http.Handler
-}
-
-// signInSessions returns the session service of the console sign-in, or
-// nil with no sign-in.
-func (a *adapters) signInSessions() *session.Sessions {
-	if a.signIn == nil {
-		return nil
-	}
-
-	return a.signIn.Sessions
 }
 
 // newAdapters builds every HTTP adapter from the services and settings.
@@ -3885,6 +3883,12 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		return none, err
 	}
 
+	// Each API shares this check of the session, so one rule covers the reveal of
+	// a secret on each of them and the access token service.
+	if cfg.sessionCookies != nil {
+		cfg.sessionCookies.SetStepRule(serverAPI.StepRule)
+	}
+
 	return installationParts{
 		handler: serverAPI, restores: restores, storeChecks: checks, webhook: svc.gitHost.webhook,
 	}, nil
@@ -4424,13 +4428,15 @@ var errTokenAuditStore = errors.New("access token audit: the store has no server
 // token service. It returns nil only when the context carries a console
 // session whose sign-in is inside the token freshness window of the session
 // policy. A request with no console session, for example one with an access
-// token, a sign-in after now, and a window of 0 are refused.
+// token, a sign-in after now, and a window of 0 are refused. cookies gives the
+// session check of the server, which holds the rule of built-in MFA, or nil for
+// a server with no console sign-in.
 //
 // Defense in depth: the token handler runs its own check of the request
 // session first. This check stays so that a new caller of the service cannot
 // skip the step, and it does not rely on the handler.
 func tokenFreshCheck(
-	policies *session.Policies, now func() time.Time, logger *slog.Logger,
+	policies *session.Policies, cookies func() *sessionauth.Checker, now func() time.Time, logger *slog.Logger,
 ) func(ctx context.Context, subject string) error {
 	if now == nil {
 		now = time.Now
@@ -4442,7 +4448,19 @@ func tokenFreshCheck(
 			return errTokenFreshStep
 		}
 
-		if !sessionauth.Fresh(now(), in.At, freshnessWindowOf(ctx, policies, logger)) {
+		window := freshnessWindowOf(ctx, policies, logger)
+
+		// While built-in MFA is on, its rule decides, and not the age of the
+		// sign-in alone. An error of the rule refuses the step.
+		if checker := cookies(); checker != nil {
+			if err := checker.CheckSignIn(ctx, in, window); err != nil {
+				return fmt.Errorf("%w: %w", errTokenFreshStep, err)
+			}
+
+			return nil
+		}
+
+		if !sessionauth.Fresh(now(), in.At, window) {
 			return errTokenFreshStep
 		}
 

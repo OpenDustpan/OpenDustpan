@@ -78,32 +78,36 @@ func (s *service) creationID(ctx context.Context, a Actor, origin startOrigin) (
 }
 
 // checkStartWrite checks the current grants before each create, including
-// the retry without dispatch. Defense in depth: the earlier checks protect
-// reads. A grant can change while the policy runs.
+// the retry without dispatch, and before a retry gets the job j of its key.
+// Defense in depth: the earlier checks protect reads. A grant can change while
+// the policy runs or the Git host answers, so the check covers each start.
 func (s *service) checkStartWrite(ctx context.Context, a Actor, req *StartRequest, j *Job, origin startOrigin) error {
-	if !origin.bound {
-		return nil
-	}
-	// A new principal with the same subject must not authorize the job
-	// of the old principal. A starter without a record keeps the empty ID.
+	// Defense in depth: the request can keep the roles and the groups that it read
+	// before the call to the Git host. The new cache makes this check read them
+	// again, one time for all its actions. It does not rely on a route or a trigger
+	// that clears the cache, so a new caller cannot skip it.
+	ctx = s.freshAccess(ctx)
 	needs, err := StartRequirements(j.Spec, req.BreakGlass)
 	if err != nil {
 		return err
 	}
+	needs = append(needs, RequestRequirements(req, j.Spec.Unit)...)
 	if f := origin.follows; f != nil {
-		needs = append(needs, RequestRequirements(req, j.Spec.Unit)...)
 		if err = s.authorizeAll(ctx, a, needs); err != nil {
 			return s.followsRefusal(ctx, f, err)
 		}
 		return s.verifyFollows(ctx, a, f)
 	}
-	id, err := s.starterIDOf(ctx, a)
-	if err != nil {
-		return err
+	if origin.bound {
+		// A new principal with the same subject must not authorize the job
+		// of the old principal. A starter without a record keeps the empty ID.
+		id, err := s.starterIDOf(ctx, a)
+		if err != nil {
+			return err
+		}
+		if id != j.StartedByID {
+			return &identity.DeniedError{Subject: a.Principal.Subject, Action: needs[0].Action, Object: j.Spec.Unit}
+		}
 	}
-	if id != j.StartedByID {
-		return &identity.DeniedError{Subject: a.Principal.Subject, Action: needs[0].Action, Object: j.Spec.Unit}
-	}
-	needs = append(needs, RequestRequirements(req, j.Spec.Unit)...)
 	return s.authorizeAll(ctx, a, needs)
 }

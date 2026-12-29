@@ -313,13 +313,6 @@ func signInColumns() []Column {
 			none(timeText, "created_at_ms", "last_seen_at_ms", "auth_time_ms", "ended_at_ms"),
 		),
 		table(
-			backup.TableSignInRequests,
-			kept(backup.TableOIDCProviders, "provider"),
-			none(ownData, "digest", "nonce", "verifier", "max_age_ms"),
-			none("a path of the console that the browser opens after the sign-in; it gives no access", "return_path"),
-			none(timeText, "created_at_ms", "expires_at_ms"),
-		),
-		table(
 			backup.TableSessionPolicy,
 			none("the fixed ID of the only row", "id"),
 			none(ownData, "idle_ms", "max_length_ms", "token_freshness_ms"),

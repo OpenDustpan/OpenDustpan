@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/jobexpiry"
+	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -242,6 +243,10 @@ type Tx interface {
 	// StartOperation starts the durable operation of req with the rules of
 	// durable.Store.Start, and returns its ID.
 	StartOperation(ctx context.Context, req *durable.StartRequest) (string, error)
+	// BeginSource applies the rules of source.Store.Begin in this transaction,
+	// so that a job, its link and the fetch commit together. The isolation of a
+	// PostgreSQL transaction must be READ COMMITTED.
+	BeginSource(ctx context.Context, r *source.Request, id job.ID, fence namespace.Fence) (source.Snapshot, bool, error)
 	// RestartOperation makes the succeeded operation id pending again, for the
 	// next run of its phase. The claim token stays, so the next claim gets a
 	// larger one and no earlier claim is live again. It removes the recorded
@@ -274,6 +279,11 @@ type Tx interface {
 
 	// AppendAudit appends the entries to the audit chain of the namespace.
 	AppendAudit(ctx context.Context, e []audit.Entry) error
+	// FinishCompletion stores the answer of the idempotency.Completion that ctx
+	// carries, for the result of the write. It must be the last step of the
+	// transaction. A context with no Completion changes nothing. It returns
+	// idempotency.ErrLost when the pending record of the request is not in place.
+	FinishCompletion(ctx context.Context, result any) error
 
 	ArtifactTx
 	RedactionTx

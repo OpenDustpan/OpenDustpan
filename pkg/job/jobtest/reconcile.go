@@ -113,6 +113,13 @@ func reconcilerWithGuard(
 	return r
 }
 
+// reconcilerConfig sets up the job store with no approval defaults and gates that allow each plan.
+func reconcilerConfig(t *testing.T, h Harness, jobs job.Store) job.ReconcilerConfig {
+	t.Helper()
+
+	return reconcilerConfigOf(t, h, jobs, 0, freshstep.Guard{})
+}
+
 // reconcilerConfigOf is the configuration of reconcilerWithGuard.
 func reconcilerConfigOf(
 	t *testing.T, h Harness, jobs job.Store, ahead time.Duration, g freshstep.Guard,
@@ -124,6 +131,7 @@ func reconcilerConfigOf(
 		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
 		},
+		DecidePlan:      gatesWith(gate.ResultAllow),
 		Store:           jobs,
 		Principal:       HousekeepingPrincipal(t, "job-reconcile"),
 		Authorizer:      AllowAll{},
@@ -648,6 +656,7 @@ func windowReconcile(t *testing.T, h Harness, fresh bool, d ...job.Gate) job.Rec
 		MaxPlanAge:      0,
 		Approvers:       approverPolicy(),
 		FreshGuard:      guard,
+		DecidePlan:      gatesWith(gate.ResultAllow),
 		Batch:           0,
 		Now:             time.Now,
 		Log:             nil,
@@ -1628,6 +1637,7 @@ func testQueuedDefaults(t *testing.T, h Harness) {
 		Authorizer:      AllowAll{},
 		Now:             func() time.Time { return q.CreatedAt },
 		Recheck:         func(context.Context, *job.Job) (job.Decision, error) { return d, readErr },
+		DecidePlan:      nil,
 	}
 	r, err := job.NewReconciler(cfg)
 	if err != nil {

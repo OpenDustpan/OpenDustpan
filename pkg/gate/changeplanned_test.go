@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -498,6 +499,28 @@ func TestChangePlannedProducerFails(t *testing.T) {
 				t.Fatalf("paths = %+v, want one false entry for each path set", f.Paths)
 			}
 		})
+	}
+}
+
+// TestChangePlannedNamesTheStorageThatDidNotAnswer proves that the record of a denied
+// change says that the storage did not answer, and not that the facts do not exist.
+func TestChangePlannedNamesTheStorageThatDidNotAnswer(t *testing.T) {
+	t.Parallel()
+
+	silent := fakeProducer{group: gate.GroupPlan, fill: func(gate.Change, int, *gate.Facts) error {
+		return fmt.Errorf("%w: %w", gate.ErrFactsNoAnswer, errProducer)
+	}}
+
+	e := newPlannedEnv(t, nil, changeProducer(), silent)
+	e.putPlannedGate(t, newSWGate(atUnit, "g", "!context.plan.available", gate.OutcomeDeny, ""))
+
+	d, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+	rec := e.onlyRecord(t)
+	checkPlannedOutcome(t, d, err, rec, gate.ResultDeny)
+
+	text := strings.Join(rec.Warnings, "\n")
+	if !strings.Contains(text, "the plan storage did not answer") || strings.Contains(text, errProducer.Error()) {
+		t.Errorf("warnings of the record = %q, want the storage and not its error", rec.Warnings)
 	}
 }
 
@@ -1063,6 +1086,46 @@ func TestChangePlannedMessageShowsNoUnknownCount(t *testing.T) {
 	}
 }
 
+// TestChangePlannedUnknownPlanIsNotNoChanges proves that a gate which names the
+// unknown plan holds a change whose plan the server cannot read: with no producer of
+// the plan facts, with a producer that gives no plan, and with one that fails. A count
+// of 0 in such facts never reads as a plan with no changes.
+func TestChangePlannedUnknownPlanIsNotNoChanges(t *testing.T) {
+	t.Parallel()
+
+	noPlan := fakeProducer{group: gate.GroupPlan, fill: func(gate.Change, int, *gate.Facts) error { return nil }}
+
+	for name, producers := range map[string][]gate.Producer{
+		"no producer":      {changeProducer()},
+		"no plan":          {changeProducer(), noPlan},
+		"a failed reading": {changeProducer(), failingProducer(gate.GroupPlan)},
+	} {
+		for _, tc := range []struct {
+			condition string
+			outcome   gate.Outcome
+			want      gate.Result
+		}{
+			{"!context.plan.available", gate.OutcomeDeny, gate.ResultDeny},
+			{"!context.plan.available || context.plan.destroy > 0", gate.OutcomeDeny, gate.ResultDeny},
+			{
+				"!context.plan.available || context.plan.destroy > 0", gate.ApprovalOutcome("two-eyes"),
+				gate.ResultAwaitingApproval,
+			},
+		} {
+			t.Run(name+"/"+string(tc.want)+"/"+tc.condition, func(t *testing.T) {
+				t.Parallel()
+
+				e := newPlannedEnv(t, nil, producers...)
+				e.putRule(t, atNamespace, 2, "bob")
+				e.putPlannedGate(t, newSWGate(atUnit, "g", tc.condition, tc.outcome, ""))
+
+				d, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+				checkPlannedOutcome(t, d, err, e.onlyRecord(t), tc.want)
+			})
+		}
+	}
+}
+
 // TestChangePlannedProducerCannotChangeTheInput has a producer that writes into
 // each slice that it gets.
 func TestChangePlannedProducerCannotChangeTheInput(t *testing.T) {
@@ -1204,6 +1267,32 @@ func TestNewServiceRefusesAProducerThatNeverRuns(t *testing.T) {
 
 			if _, err := newServiceWithProducers(producers); !errors.Is(err, gate.ErrInvalid) {
 				t.Fatalf("NewService() = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
+// TestChangePlannedSourceTrigger proves that the start of a run trigger reaches
+// the gates as its own source kind: a gate on schedule lets it through, and a
+// gate on trigger refuses it.
+func TestChangePlannedSourceTrigger(t *testing.T) {
+	t.Parallel()
+
+	for kind, denied := range map[string]bool{"schedule": false, "trigger": true} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnv(t, nil, changeProducer())
+			e.putPlannedGate(t, newSWGate(
+				atNamespace, "no-"+kind, `context.source.kind == "`+kind+`"`, gate.OutcomeDeny, "",
+			))
+
+			c := e.change(t, "web")
+			c.Source.Kind = gate.SourceTrigger
+
+			d, err := e.svc.Evaluate(t.Context(), c)
+			if (d.Result == gate.ResultAllow) == denied || errors.Is(err, gate.ErrDenied) != denied {
+				t.Fatalf("result = %q, %v, want denied %v", d.Result, err, denied)
 			}
 		})
 	}

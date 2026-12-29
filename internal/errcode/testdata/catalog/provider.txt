@@ -1,0 +1,4 @@
+provider.directory-url-invalid
+provider.has-people
+provider.not-directory
+provider.rebind-invalid
