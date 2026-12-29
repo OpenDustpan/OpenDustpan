@@ -88,6 +88,7 @@ docs/reference/blob-write-benchmark-record.md
 docs/reference/configuration.md
 docs/reference/gate-config-api.md
 docs/reference/inventory-api.md
+docs/reference/jobs-api.md
 docs/reference/preferences-api.md
 docs/reference/profiles-api.md
 docs/reference/runner-api.md

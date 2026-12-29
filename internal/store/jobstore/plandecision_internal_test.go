@@ -25,7 +25,7 @@ func TestClaimRefusesAnUndecidedApply(t *testing.T) {
 	plan.ID, plan.StateVersion = "pln-1", "7"
 
 	decision := func(result gate.Result, plan job.PlanBinding) *job.PlanDecision {
-		return &job.PlanDecision{Record: gate.NewRecordID(), Result: result, Plan: plan, At: at}
+		return &job.PlanDecision{Record: gate.NewRecordID(), Result: result, Plan: plan, At: at, Start: nil}
 	}
 
 	other := plan.Binding()

@@ -17,6 +17,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/admit"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
@@ -77,6 +78,10 @@ type Config struct {
 	// the gates in the read of one job. Nil names none: a server that keeps no
 	// gates has no record.
 	Decisions DecisionRecords
+	// Idempotency keeps the answers of the routes that take the Idempotency-Key
+	// header, except the start of a job, whose store keeps the key. Nil refuses a
+	// key on such a route.
+	Idempotency *idempotent.Middleware
 	// Principals checks the stable ID of the requester on each confirmation verdict.
 	Principals job.PrincipalIDs
 	// Freezes creates, ends and lists the change freezes of a namespace. Nil
@@ -158,6 +163,7 @@ type Handler struct {
 	starter     job.Starter
 	edits       EditViewer
 	decisions   DecisionRecords
+	idem        *idempotent.Middleware
 	principals  job.PrincipalIDs
 	freezes     job.FreezeStore
 	workers     admit.Source
@@ -214,7 +220,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		streams:     nil, cursors: cfg.Cursors,
 		approvers: cfg.Approvers,
 		edits:     cfg.Edits, starter: cfg.Starter, principals: cfg.Principals, decisions: cfg.Decisions,
-		freezes:    cfg.Freezes,
+		idem: cfg.Idempotency, freezes: cfg.Freezes,
 		workers:    cfg.Workers,
 		pools:      cfg.Pools,
 		runners:    cfg.Runners,
@@ -451,8 +457,8 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 	return classifyJobHold(err)
 }
 
-// classifyJobHold maps a freeze, a limit and a Git host that hold a job back, and a
-// start with no code. An error that no case knows goes on to classifyApproval.
+// classifyJobHold maps a freeze, a limit, a Git host and a start that needs
+// code or a person. An error that no case knows goes on to classifyApproval.
 func classifyJobHold(err error) (problem.Problem, bool) {
 	if p, ok := problem.JobCode(err); ok {
 		return p, true
@@ -461,6 +467,8 @@ func classifyJobHold(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, job.ErrFrozen), errors.Is(err, job.ErrFreezeActive):
 		return problem.Refused(err, http.StatusConflict, errcode.JobFrozen), true
+	case errors.Is(err, job.ErrPersonNeeded):
+		return problem.Refused(err, http.StatusForbidden, errcode.JobPersonNeeded), true
 	case errors.Is(err, job.ErrLimit):
 		return problem.Refused(err, http.StatusTooManyRequests, errcode.JobLimit), true
 	}

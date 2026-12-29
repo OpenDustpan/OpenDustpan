@@ -279,6 +279,11 @@ type Tx interface {
 
 	// AppendAudit appends the entries to the audit chain of the namespace.
 	AppendAudit(ctx context.Context, e []audit.Entry) error
+	// FinishCompletion stores the answer of the idempotency.Completion that ctx
+	// carries, for the result of the write. It must be the last step of the
+	// transaction. A context with no Completion changes nothing. It returns
+	// idempotency.ErrLost when the pending record of the request is not in place.
+	FinishCompletion(ctx context.Context, result any) error
 
 	ArtifactTx
 	RedactionTx

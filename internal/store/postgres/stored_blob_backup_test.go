@@ -93,7 +93,7 @@ func newStoredBlobRig(base string) storetest.StoredBlobBackupFactory {
 					WriteState: nil,
 					FailAudit:  nil,
 					AgeJob:     nil,
-					Outbox:     nil,
+					Outbox:     nil, KeyRecords: nil,
 				},
 				Records: jobs, ItemKeys: st.Store, Blobs: live, Wrapper: in.Key,
 			}),

@@ -707,6 +707,11 @@ func (t *jobTx) AppendAudit(ctx context.Context, entries []audit.Entry) error {
 	return nil
 }
 
+// FinishCompletion implements jobstore.Tx.
+func (t *jobTx) FinishCompletion(ctx context.Context, result any) error {
+	return finishCompletion(ctx, t.q, result)
+}
+
 // zeroRow returns the row that a lookup answers when it finds none.
 func zeroRow() jobstore.Row {
 	return jobstore.Row{

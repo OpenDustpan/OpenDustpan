@@ -526,6 +526,20 @@ records `unit:write` with outcome `denied` in the audit log.
   the code `access.denied` and writes an audit entry with the outcome
   `denied` and the reason `only the person who started the job can confirm
   it`, with the route suffix.
+<!-- code-rule: job.ErrPersonNeeded -->
+- Only a person can start an apply after a `warn` of the gates. The person acts
+  with a session or an access token of their own. A service, an agent, a job, a
+  CI token and the bootstrap administrator token cannot start it, whatever grant
+  they hold. A person with no active record, for example a disabled one, cannot
+  start it. On a production installation, a user of the development sign-in
+  cannot start it either. The service tests the start action first. A caller
+  without it, and each job token, gets 403 with the code `access.denied`. Each
+  other refusal of this rule answers 403 with the code `job.person-needed`. It
+  writes an audit entry with the start action of the job, the outcome `denied`
+  and the reason `only a person can start an apply after a warn`, with the
+  route suffix. The reconcile tests the development sign-in again before it
+  dispatches the apply. If it refuses the start there, the job waits with the
+  reason `plan-gates`.
 <!-- code-rule: workspace.ErrClaimNoApply -->
 - Only a job with an apply phase registers an apply claim. A claim reserves
   resources for an apply, so the claim of a job that only plans would block the
