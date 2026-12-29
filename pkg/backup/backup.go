@@ -63,6 +63,9 @@ const (
 	TableAuditChainMark  = "audit_chain_mark"
 	TableNameLocks       = "name_locks"
 	TableNameLockKey     = "name_lock_key"
+	// TableUsedAssertions holds the records of the SAML assertions that a server
+	// used. It is a control table, so a restore keeps the live rows.
+	TableUsedAssertions = "used_assertions"
 	// TableUsedTickets holds the records of the CAS tickets that a server used.
 	// A restore keeps the live rows: a backup that brought back older rows
 	// would let a ticket that a server used after the backup work again.
@@ -141,6 +144,8 @@ const (
 	// touched, for the stale-base check of an apply claim. A restore leaves
 	// it empty: it describes the running installation.
 	TableWorkspaceClaimTouches = "workspace_claim_touches"
+	// TableWorkspaceClaimWaits holds transient registration intent alongside claims.
+	TableWorkspaceClaimWaits = "workspace_claim_waits"
 	// TableWorkspaceClaims holds the apply claims of runner jobs. A claim is
 	// a lease of a job that runs now, so a backup leaves it out and a restore
 	// leaves it empty: a restored claim would block a workspace for a job
@@ -245,7 +250,6 @@ var Tables = []string{
 	TableTempAdmins,
 	TableAccessTokens,
 	TableSessions,
-	TableSignInRequests,
 	TableOIDCProviders,
 	TableInstallationSecretKeys,
 	TableSignInProviders,
@@ -337,6 +341,8 @@ var Tables = []string{
 	TableTrustRules,
 	TableTrustBundles,
 	TableTrustBundleVersions,
+	TableServiceClassificationRules,
+	TableExternalPrincipals,
 	TableAgentRecord,
 	TableAgentSponsor,
 	"unmanaged_targets",

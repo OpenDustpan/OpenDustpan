@@ -263,6 +263,7 @@ func driveArtifactSweep(t *testing.T, w blobWaitWorld) {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
 		Restored:         nil,
 	}
 

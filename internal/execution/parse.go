@@ -61,6 +61,17 @@ func Parse(text []byte) (Block, error) {
 	return blockOf(block)
 }
 
+// ParseBlock decodes the text of a block with no key execution, as Encode writes it. It
+// returns the errors of Parse.
+func ParseBlock(text []byte) (Block, error) {
+	root, err := decode(text)
+	if err != nil {
+		return Block{}, err
+	}
+
+	return blockOf(root)
+}
+
 // ParseNode decodes the value of the key execution of a larger document, such as a
 // profile. The limit counts the block as the YAML encoder writes it, so the other parts
 // of the document and the spacing of the block do not count. It returns the errors of
@@ -505,7 +516,7 @@ func timeoutsOf(n *yaml.Node) (map[job.PhaseKind]time.Duration, error) {
 			return errUnknownField
 		}
 
-		d, err := durationOf(value, MinPhaseTimeout, MaxPhaseTimeout)
+		d, err := durationOf(value, job.MinPhaseTimeout, job.MaxPhaseTimeout)
 		if err != nil {
 			return err
 		}

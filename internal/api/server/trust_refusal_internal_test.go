@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -33,12 +35,21 @@ func TestAFailedProtectionReadShowsNoCause(t *testing.T) {
 }
 
 // TestTrustRefusalReason proves that a decision that lacks the action and one
-// that lacks the reach have their own reason and their own key of the entry.
+// that lacks the reach, and one that an access limit refuses, have their own reason and their own key of the entry.
 func TestTrustRefusalReason(t *testing.T) {
 	t.Parallel()
 
 	action, actionCause := trustRefusalReason(fmt.Errorf("%w: %w", access.ErrTrustDecisionDenied, identity.ErrDenied))
 	reach, reachCause := trustRefusalReason(fmt.Errorf("%w: %w", access.ErrTrustDecisionDenied, access.ErrEscalation))
+
+	limited, limitCause := trustRefusalReason(
+		fmt.Errorf("%w: %w: %w", access.ErrTrustDecisionDenied, identity.ErrDenied,
+			&gate.RefusalError{Err: gate.ErrLimited, Record: "", Messages: nil, Job: nil}),
+	)
+
+	if !strings.Contains(limited, "gate.limited") || limitCause == actionCause || limitCause == reachCause {
+		t.Fatalf("reason of a limit = %q, cause = %+v", limited, limitCause)
+	}
 
 	if action != reasonTrustDecision || reach != reasonTrustReach || actionCause == reachCause {
 		t.Fatalf("reasons = %q %q, causes = %+v %+v", action, reach, actionCause, reachCause)

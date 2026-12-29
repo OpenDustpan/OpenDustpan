@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/jobexpiry"
+	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -27,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // ErrHolderIndex is what a Tx returns from InsertJob or UpdateJob when the
@@ -211,6 +213,13 @@ type Tx interface {
 	// covers the unit, and ErrUnitNotInInventory when the inventory holds no
 	// such unit.
 	CoveringLocks(ctx context.Context, ns namespace.Name, unitID string) ([]manuallock.Lock, error)
+	// WithUnitClaims locks the claims of the live workspace with the stable ID
+	// unitID for this transaction, checks fence, and calls fn with them. It
+	// returns the error of fn, and workspace.ErrNotFound for a workspace that is
+	// gone.
+	WithUnitClaims(
+		ctx context.Context, fence namespace.Fence, unitID string, fn func(tx workspace.ClaimTx) error,
+	) error
 	// StateVersion returns the current state version of the unit of the
 	// namespace ns, or empty.
 	StateVersion(ctx context.Context, ns namespace.Name, unitID string) (string, error)
@@ -234,6 +243,10 @@ type Tx interface {
 	// StartOperation starts the durable operation of req with the rules of
 	// durable.Store.Start, and returns its ID.
 	StartOperation(ctx context.Context, req *durable.StartRequest) (string, error)
+	// BeginSource applies the rules of source.Store.Begin in this transaction,
+	// so that a job, its link and the fetch commit together. The isolation of a
+	// PostgreSQL transaction must be READ COMMITTED.
+	BeginSource(ctx context.Context, r *source.Request, id job.ID, fence namespace.Fence) (source.Snapshot, bool, error)
 	// RestartOperation makes the succeeded operation id pending again, for the
 	// next run of its phase. The claim token stays, so the next claim gets a
 	// larger one and no earlier claim is live again. It removes the recorded
@@ -266,6 +279,11 @@ type Tx interface {
 
 	// AppendAudit appends the entries to the audit chain of the namespace.
 	AppendAudit(ctx context.Context, e []audit.Entry) error
+	// FinishCompletion stores the answer of the idempotency.Completion that ctx
+	// carries, for the result of the write. It must be the last step of the
+	// transaction. A context with no Completion changes nothing. It returns
+	// idempotency.ErrLost when the pending record of the request is not in place.
+	FinishCompletion(ctx context.Context, result any) error
 
 	ArtifactTx
 	RedactionTx

@@ -66,6 +66,7 @@ func RunDevData(t *testing.T, newStore DevDataFactory) {
 		{name: "detect changes nothing and remove proves the staging area clean", test: testDevStripModes},
 		{name: "the swap refuses dev data by itself", test: testDevSwapRefuses},
 		{name: "the swap of a dev installation takes dev data", test: testDevSwapDevInstallation},
+		{name: "a dev installation refuses external values of a dev principal", test: testDevExternalPrincipal},
 		{name: "the swap refuses when it cannot read the live kind", test: testDevSwapUnreadableKind},
 		{
 			name: "a swap that keeps access keeps the live temp admins and takes no staged row",
@@ -462,6 +463,7 @@ func devStripBaseCases() []devStripCase {
 				out = out.with(t, "local_users", DevLocalUserRow("lus-dev", "prn-dev"))
 				out = out.with(t, "principal_session_generations", DevSessionGenerationRow("prn-dev"))
 				out = out.with(t, "passkeys", DevPasskeyRow("pky-dev", "prn-dev"))
+				out = out.with(t, "external_principals", DevExternalPrincipalRow("prn-dev"))
 				out = out.with(t, "principal_groups", DevGroupRow("grp-1"))
 
 				return out.with(t, "group_members", DevMemberRow("grp-1", "prn-dev"))
@@ -471,11 +473,13 @@ func devStripBaseCases() []devStripCase {
 				backup.RemovedAccessTokens: 1, backup.RemovedGroupMembers: 1, backup.RemovedPreferences: 1,
 				backup.RemovedForgeLinks: 1, backup.RemovedForgeLinkRequests: 1,
 				backup.RemovedLocalUsers: 1, backup.RemovedSessionGenerations: 1, backup.RemovedPasskeys: 1,
+				backup.RemovedExternalPrincipals: 1,
 			},
 			principals: map[string]map[backup.DevRemovalClass]int64{
 				"dev:admin": {
 					backup.RemovedGrants: 1, backup.RemovedSessions: 1, backup.RemovedAccessTokens: 1,
-					backup.RemovedGroupMembers: 1, backup.RemovedPreferences: 1, backup.RemovedForgeLinks: 1,
+					backup.RemovedExternalPrincipals: 1,
+					backup.RemovedGroupMembers:       1, backup.RemovedPreferences: 1, backup.RemovedForgeLinks: 1,
 					backup.RemovedForgeLinkRequests: 1, backup.RemovedLocalUsers: 1,
 					backup.RemovedSessionGenerations: 1, backup.RemovedPasskeys: 1,
 				},
@@ -507,18 +511,15 @@ func devStripBaseCases() []devStripCase {
 			},
 		},
 		{
-			name: "a provider with the reserved ID, its issuer record and its sign-in requests",
+			name: "a provider with the reserved ID and its issuer record",
 			add: func(t *testing.T, e *devExport) *devExport {
 				t.Helper()
 
 				out := e.with(t, "sign_in_providers", DevProviderRow("dev"), DevProviderRow("google"))
-				out = out.with(t, "oidc_providers", DevIssuerRow("dev"), DevIssuerRow("DEV"), DevIssuerRow("google"))
 
-				return out.with(t, "sign_in_requests",
-					DevSignInRequestRow("req-1", "dev"), DevSignInRequestRow("req-2", "Dev"),
-					DevSignInRequestRow("req-3", "google"))
+				return out.with(t, "oidc_providers", DevIssuerRow("dev"), DevIssuerRow("DEV"), DevIssuerRow("google"))
 			},
-			classes: map[backup.DevRemovalClass]int64{backup.RemovedProviders: 3, backup.RemovedSignInRequests: 2},
+			classes: map[backup.DevRemovalClass]int64{backup.RemovedProviders: 3},
 		},
 		{
 			name: "a session of the reserved provider for a person who is not a dev person",
@@ -1370,11 +1371,6 @@ func devSwapCases() []struct {
 
 			return e.with(t, "sign_in_providers", DevProviderRow("dev"))
 		}},
-		{name: "a sign-in request of the reserved provider", add: func(t *testing.T, e *devExport) *devExport {
-			t.Helper()
-
-			return e.with(t, "sign_in_requests", DevSignInRequestRow("req-1", "dev"))
-		}},
 		{name: "a grant whose text subject names a dev principal", add: func(t *testing.T, e *devExport) *devExport {
 			t.Helper()
 
@@ -1576,6 +1572,31 @@ func testDevSwapDevInstallation(t *testing.T, env *devEnv) {
 
 	if !slices.Contains(column(tableRows(t, dst, "principals"), "subject"), "dev:admin") {
 		t.Fatal("the dev installation lost dev:admin in a restore of a dev backup")
+	}
+}
+
+// testDevExternalPrincipal stages a dev principal with external values, which no
+// sign-in gives. A production installation takes them into the staging area, and
+// its swap refuses them when no strip ran. No strip runs on a dev installation,
+// so its stage refuses them.
+func testDevExternalPrincipal(t *testing.T, env *devEnv) {
+	t.Helper()
+
+	export := env.export(t).with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+	export = export.with(t, "external_principals", DevExternalPrincipalRow("prn-dev"))
+
+	production := env.newStore(t, installation.KindProduction)
+	export.mustStage(t, production)
+
+	if err := production.ApplyStaging(t.Context()); !errors.Is(err, backup.ErrDevBackupRefused) {
+		t.Errorf("swap of a production installation with no strip = %v, want ErrDevBackupRefused", err)
+	}
+
+	opts := backup.StageOptions{BackupKind: installation.KindDev, AllowDev: false, RestoreAt: restoreAt()}
+
+	_, err := export.stage(t, env.newStore(t, installation.KindDev), opts)
+	if !errors.Is(err, backup.ErrCorrupt) {
+		t.Errorf("stage of a dev installation = %v, want ErrCorrupt", err)
 	}
 }
 
@@ -1784,6 +1805,7 @@ func testDevRecordReport(t *testing.T, env *devEnv) {
 		Warnings:       []backup.RestoreWarningCode{backup.WarnDevBackupIntoProduction},
 		PreBackupFound: nil,
 		NotHeld:        nil,
+		UnprovenKey:    nil,
 		Jobs:           nil,
 		Runners: &backup.RunnerChanges{
 			RetiredRunners: 1, KeptRunnerKeys: 2, DrainingRunners: 6, EndedJoinTokens: 3,

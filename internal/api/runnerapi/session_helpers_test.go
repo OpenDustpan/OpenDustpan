@@ -304,12 +304,20 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		LocationSource: "", Steps: steps, Pool: "", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
 		RefProtected: false,
 	}
+
+	execution, err := planExecution()
+	if err != nil {
+		return job.Job{}, err
+	}
+
+	spec = spec.WithExecution(execution)
 	phase := job.Phase{
 		Kind: job.PhasePlan, Operation: string(id), Claims: 1, Executor: "", Steps: records, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 		ProxyLogs: nil, Refusals: nil,
 		Waits:     0,
 		HeldToken: 0,
+		Decision:  nil,
 		Earlier:   nil,
 	}
 
@@ -340,6 +348,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
 		Intent:           nil,
 		Cleanup:          nil,
 		Restored:         nil,
@@ -450,6 +459,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 			ProxyLogs: nil, Refusals: nil,
 			Waits:     0,
 			HeldToken: 0,
+			Decision:  nil,
 			Earlier:   nil,
 		}
 	}
@@ -504,6 +514,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
 		Intent:           nil,
 		Cleanup:          nil,
 		Restored:         nil,

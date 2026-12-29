@@ -124,13 +124,94 @@ The example gate in version 1 uses `evaluate` mode. It matches at
 `change.planned` when the plan summary is unavailable for review.
 The pack has no approval rule.
 
+## The source of a change
+
+At `change.planned`, `context.source.kind` says how the job started:
+
+| Value | The job started from |
+| --- | --- |
+| `api` | A call of the API |
+| `cli` | A command-line client. No runner job has this value. |
+| `forge` | A push to a Git host |
+| `self-service` | A self-service order |
+| `agent` | An agent |
+| `schedule` | A schedule |
+| `trigger` | The change of another unit that this unit follows |
+
+A condition on `schedule` does not cover `trigger`. A person and a service
+token can both start a job through the API, so `api` alone cannot tell you
+who started it. This condition matches starts from schedules, changes to
+followed units, pushes and agents:
+
+```cedar
+["schedule", "trigger", "forge", "agent"].contains(context.source.kind)
+```
+
+## The counts of a plan
+
+At `change.planned`, the group `context.plan` describes the stored plan that the
+job applies:
+
+| Fact | Meaning |
+| --- | --- |
+| `context.plan.available` | `true` when the server read the whole plan. When it is `false`, each count is 0 and says nothing about the plan. |
+| `context.plan.add` | The resources that the plan creates |
+| `context.plan.change` | The resources that the plan updates, imports, moves, or takes out of the state and keeps |
+| `context.plan.replace` | The resources that the plan deletes and creates again. They are not in `destroy`. |
+| `context.plan.destroy` | The resources that the plan deletes |
+| `context.plan.resourceTypes` | The types of all these resources |
+
+A plan can also change only outputs, or only record a drift of the resources. The
+facts have no count for these. So a count of 0 everywhere does not mean that the plan
+changes nothing.
+
+To hold a plan that deletes something, and also a plan that the server cannot read,
+use this condition:
+
+```cedar
+!context.plan.available || context.plan.destroy > 0 || context.plan.replace > 0
+```
+
+A condition such as `context.plan.available && context.plan.destroy > 0` does not match
+a plan that the server cannot read. Use it only when such a plan may go on. The
+answer of the save warns about it. When such a gate then lets an unknown plan go on,
+the decision record has a `note` at the gate: `The gate did not check the plan,
+because the server does not know these facts.` The job shows the same text under `unchecked`.
+
+The plan is unknown when the runner stored no readable part (`plan-display`), when a
+person redacted the plan, when the plan is larger than 64 MiB, or when it holds
+something that the server does not know. It is also unknown when the server has no
+key for the content of the plan.
+
+The server tries again when the storage of the plans gives an error. After three
+errors, or after one minute with no answer, the plan is unknown too. The warning in
+the decision record then says that the plan storage did not answer. To try again,
+start a new job.
+
+For an unknown plan, the decision warns that the `plan` facts are not available. If
+no gate decides against the plan, the apply waits for a person who
+[starts it](jobs-api.md#start-an-apply-after-a-warn). This version has no source for
+the facts `context.change`, so today each such evaluation ends with the result
+`error` before the server reads the plan.
+
+The readable part of a Pulumi plan is the output of
+`pulumi preview --json --show-sames --show-replacement-steps`. Without these flags,
+the output leaves out some changes, and the server cannot see that they are missing.
+
+The counts come from the readable part that the runner stored. The server cannot
+compare that part with the plan file that the runner applies. So a gate on counts
+trusts the runner.
+
 ## Install a starter pack
 
 `POST /namespaces/{namespace}/gate-packs/{id}/install` needs
 `namespace:manage-gates` on the namespace. It takes no body. It adds the gate of
 the pack to the namespace in `evaluate` mode, and a gate in that mode refuses
-no change. The server does not evaluate gates at `change.planned` for a job yet,
-so the gate of the pack `change-plan` writes no decision record in this version.
+no change. The server evaluates gates at `change.planned` for the stored plan of a
+runner job, before the apply. The decision record shows if the gate matched.
+This version has no source for the facts `context.change`. So each evaluation at
+`change.planned` of a job ends with the result `error`, and the record names no
+gate.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
@@ -386,6 +467,11 @@ names both.
 An answer also holds `id`, `version`, and `checkedWith`: the `engine` and the
 `schema` that the gate passed when the server saved it. An answer shows the
 effective `mode` and `onError`, also when the request left them empty.
+
+The answer of a save can hold `warnings`. The server stored the gate, but a change
+passes it while the server does not know some facts, for example the plan. Each
+warning names the flag, such as `context.plan.available`. Only a gate that denies or
+needs an approval gives this warning. Do not send `warnings` in a request.
 
 The server checks the condition and the `unless` clause against the fact schema
 of the decision point before it stores the gate. A gate that does not parse, that

@@ -116,6 +116,46 @@ When a job stores its plan, the server SHALL evaluate change.planned before the 
 - **WHEN** a gate adds an approval requirement at change.planned
 - **THEN** the change returns to approval wait
 
+#### Scenario: No decision, no apply
+- **WHEN** the gates give no decision for the stored plan, for example because no part of the server evaluates them, no decision record exists, or they decide another plan
+- **THEN** the job stays queued with the wait `plan-gates`, the audit log gets a denied entry, no apply phase starts, and the server asks the gates again at its next check
+
+#### Scenario: Decision that does not allow
+- **WHEN** the decision for the stored plan is a warn, an open approval or an error
+- **THEN** the job stays queued with the wait `plan-gates`, the job document names the decision record and its result, and no apply phase starts
+
+#### Scenario: Person starts the apply after a warn
+- **WHEN** a person with the start action of the job starts the apply and names the decision record of the warn
+- **THEN** the job keeps the person, the time and the decision record, the audit log gets an entry that names them, and the apply phase starts when its approvals are there
+
+#### Scenario: Start that does not count
+- **WHEN** a service, an agent, a job token, a CI token or a caller of no known kind asks for the start, or the start names another decision record, or the decision is not a warn
+- **THEN** the server refuses the start and the job waits as before
+
+#### Scenario: New plan after a start
+- **WHEN** a person started the apply after a warn and the job plans again
+- **THEN** the job drops the start, and the gates decide the new plan
+
+#### Scenario: Reader of a job without the right to read gates
+- **WHEN** a caller who may read a job and may not read the gates of its namespace reads the job
+- **THEN** the answer has the result and the ID of the decision record, and names no gate and no cause
+
+#### Scenario: Gates get a plan once
+- **WHEN** the stored plan has the decision warn or awaiting-approval
+- **THEN** the server does not ask the gates again for this plan. After an error it asks them again when 10 minutes passed
+
+#### Scenario: Starter of a job
+- **WHEN** the starter of the job is deleted or disabled, another principal has its subject now, or the job names no credential of its start
+- **THEN** the gates get no change, and the job waits
+
+#### Scenario: One decision for each plan
+- **WHEN** the gates allowed the stored plan and the job plans again
+- **THEN** the decision goes away with the old plan, and the server asks the gates for the new plan
+
+#### Scenario: Stored apply with no decision
+- **WHEN** a job that a restore or another version stored has a dispatched apply phase with no allowing decision for its plan
+- **THEN** the claim ends the phase as failed with a denied audit entry, and no runner gets it
+
 ### Requirement: Apply before Pulumi update
 
 When a Pulumi job reaches the update phase, the server SHALL evaluate change.apply with the facts of that moment.

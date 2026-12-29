@@ -25,6 +25,9 @@ const (
 	reasonStartUnsupported    = "the server cannot start this job"
 	reasonStartUnavailable    = "the approval defaults need more than a job enforces"
 	reasonStartNoSourceFilter = "the server cannot read the source filter"
+	reasonStartRefNotFound    = "the connection does not find the ref, the commit or the repository"
+	reasonStartNoCommit       = "the Git host did not give the commit"
+	reasonStartSourceLimit    = "too many starts asked the Git host and made no job"
 	reasonStartNoSource       = "the server cannot give the code of the job to a runner"
 	reasonStartNoClaim        = "the server cannot check the claim on the resources of the job"
 	reasonStartRepository     = "the repository of the code location is not valid"
@@ -54,6 +57,29 @@ func Start(err error, start identity.Action, unit identity.Object, other string)
 
 	return Denial{Action: action, Object: object, Reason: reason, ReasonWithin: nil, Window: 0},
 		reason != "" && !recorded
+}
+
+// RecordStart writes denial, the entry that Start gave for a refused start of p.
+// A refusal by the Git host or by the limit of such starts has a limiter key of
+// its own: a caller who repeats one of them gets one entry and a count, and it
+// hides no other refusal of the same window.
+func (r *Recorder) RecordStart(req *http.Request, p identity.Principal, denial Denial) {
+	r.RecordKeyed(req.Context(), req, p, denial, KeyHint{Code: startCode(denial.Reason), ByClient: false})
+}
+
+// startCode returns the code of the limiter key of a refusal with reason, or
+// empty for a refusal that shares the key of the start action.
+func startCode(reason string) string {
+	switch reason {
+	case reasonStartRefNotFound:
+		return errcode.JobRefNotFound
+	case reasonStartNoCommit:
+		return errcode.JobSourceUnavailable
+	case reasonStartSourceLimit:
+		return errcode.JobSourceLimit
+	default:
+		return ""
+	}
 }
 
 // CheckRepository refuses the repository of the code location of a start on unit
@@ -90,7 +116,11 @@ func startReason(err error) string {
 	// specific refusal names the policy, and the entry never names the state of
 	// an object that the caller has no right on.
 	if errors.Is(err, identity.ErrDenied) {
-		return ReasonPolicy
+		return ReasonFor(err)
+	}
+
+	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
+		return refused.AuditReason()
 	}
 
 	if gates, ok := errors.AsType[*job.GateError](err); ok {
@@ -120,6 +150,9 @@ func startReason(err error) string {
 		{job.ErrNoFreezeStore, reasonStartNoFreeze},
 		{gate.ErrUnavailable, reasonStartUnavailable},
 		{job.ErrSourceFilterUnavailable, reasonStartNoSourceFilter},
+		{job.ErrRefNotFound, reasonStartRefNotFound},
+		{job.ErrSourceUnavailable, reasonStartNoCommit},
+		{job.ErrSourceLimit, reasonStartSourceLimit},
 	} {
 		if errors.Is(err, known.err) {
 			return known.reason

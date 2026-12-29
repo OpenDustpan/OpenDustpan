@@ -183,6 +183,15 @@ func DevLocalUserRow(id, principalID string) map[string]any {
 	}
 }
 
+// DevExternalPrincipalRow returns an external_principals row with no
+// classification.
+func DevExternalPrincipalRow(principalID string) map[string]any {
+	return map[string]any{
+		"principal_id": principalID, "username": "demo", "classification_rule_id": "", "classified_at_ms": 0,
+		"classified_by": "", "owner_id": "",
+	}
+}
+
 // DevSessionGenerationRow returns a principal_session_generations row.
 func DevSessionGenerationRow(principalID string) map[string]any {
 	return map[string]any{"principal_id": principalID, "generation": 3}
@@ -221,14 +230,6 @@ func DevMemberRow(groupID, principalID string) map[string]any {
 	return map[string]any{
 		"group_id": groupID, "principal_id": principalID, "added_at_ms": 1, "removed_at_ms": nil,
 		"source": "local", "source_id": "", "state": "active", "suspended_at_ms": 0, "pinned": false,
-	}
-}
-
-// DevSignInRequestRow returns a sign_in_requests row.
-func DevSignInRequestRow(digest, provider string) map[string]any {
-	return map[string]any{
-		"digest": digest, "provider": provider, "nonce": "n", "verifier": "v", "return_path": "/",
-		"created_at_ms": 1, "expires_at_ms": 4_000_000_000_000, "max_age_ms": nil,
 	}
 }
 

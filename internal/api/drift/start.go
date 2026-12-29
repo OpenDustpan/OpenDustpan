@@ -117,7 +117,7 @@ func (h *Handler) startCheck(w http.ResponseWriter, r *http.Request, p identity.
 		// refusal of the Authorizer: a policy, an agent mode, a freeze, a
 		// limit and a gate refuse the person too.
 		if denial, ok := refusal.Start(err, identity.ActionUnitRunPlan, t.obj, ""); ok {
-			h.guard.Record(ctx, r, p, denial)
+			h.guard.RecordStart(r, p, denial)
 		}
 
 		h.writeError(ctx, w, err)

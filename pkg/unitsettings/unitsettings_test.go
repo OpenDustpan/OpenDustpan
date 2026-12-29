@@ -58,9 +58,10 @@ func validSettings(t *testing.T) unitsettings.Settings {
 	t.Helper()
 
 	return unitsettings.Settings{
-		Unit:     testUnit(t),
-		Executor: job.ExecutorRunner,
-		Pool:     testPool,
+		Execution: unitsettings.Execution{Source: "", Profile: ""},
+		Unit:      testUnit(t),
+		Executor:  job.ExecutorRunner,
+		Pool:      testPool,
 		CodeLocation: unitsettings.CodeLocation{
 			Connection: testConnection, Repository: "acme/infra", Ref: refMain, Directory: "stacks/prod",
 		},

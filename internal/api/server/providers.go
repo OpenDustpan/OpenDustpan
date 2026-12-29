@@ -21,7 +21,9 @@ import (
 	"net/url"
 	"slices"
 
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -103,6 +105,9 @@ type providerResponse struct {
 	CAS              *providerCAS    `json:"cas,omitempty"`
 	Header           *providerHeader `json:"header,omitempty"`
 	LDAP             *providerLDAP   `json:"ldap,omitempty"`
+	// Warnings says what the caller must do after the change. Only the answer
+	// of a change can have it.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // providerCAS holds the settings of a provider in the cas mode: the base URL
@@ -122,6 +127,11 @@ type providerCASChange struct {
 	ServerURL        *string `json:"serverURL"`
 	SubjectAttribute *string `json:"subjectAttribute"`
 }
+
+// warningNoAdministratorLeft is the warning of a disable after which no site
+// administrator whose role has no end can sign in.
+const warningNoAdministratorLeft = "no site administrator whose role has no end can sign in now. " +
+	"Make a new site administrator before the temporary access ends"
 
 // providerClaims is the claim mapping of a provider in the oauth mode: the
 // names of the claims of the user-info answer that give the display name. The
@@ -226,6 +236,10 @@ func (h *Handler) signInProviderRoutes() []Route {
 		{
 			Method: http.MethodDelete, Path: signInProviderPath, Scope: ScopeAuthorized, Actions: manage,
 			Resolve: resolveServer, ActionsFor: nil, OpaqueDenial: false, Serve: h.deleteSignInProvider,
+		},
+		{
+			Method: http.MethodPost, Path: signInProviderRebindPath, Scope: ScopeAuthorized, Actions: manage,
+			Resolve: resolveServer, ActionsFor: nil, OpaqueDenial: false, Serve: h.rebindSignInProvider,
 		},
 	}
 }
@@ -391,46 +405,52 @@ func (h *Handler) changeSignInProvider(
 	ctx := r.Context()
 	id := r.PathValue("id")
 
-	p, err := h.changeProvider(w, r, caller, id)
+	p, noneLeft, err := h.changeProvider(w, r, caller, id)
 	if err != nil {
 		h.failProviderChange(w, r, caller, id, err)
 
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, h.storedProviderOf(&p))
+	answer := h.storedProviderOf(&p)
+	if noneLeft {
+		answer.Warnings = []string{warningNoAdministratorLeft}
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, answer)
 }
 
 // changeProvider checks the freshness of a console session, decodes the
-// body of r and changes the provider id.
+// body of r and changes the provider id. The second result is that of
+// session.ProviderAdmin.Update.
 func (h *Handler) changeProvider(
 	w http.ResponseWriter, r *http.Request, caller identity.Principal, id string,
-) (session.ProviderConfig, error) {
+) (session.ProviderConfig, bool, error) {
 	if err := h.checkFreshAuth(r); err != nil {
-		return session.ProviderConfig{}, err
+		return session.ProviderConfig{}, false, err
 	}
 
 	var req providerChangeRequest
 
 	if err := decodeChange(w, r, &req, errProviderChangeBody, req.empty); err != nil {
-		return session.ProviderConfig{}, err
+		return session.ProviderConfig{}, false, err
 	}
 
 	if req.Mode == nil || session.ProviderMode(*req.Mode) == session.ModeOIDC {
 		if err := checkProviderIssuer(req.Issuer); err != nil {
-			return session.ProviderConfig{}, err
+			return session.ProviderConfig{}, false, err
 		}
 	}
 
 	if req.Enabled != nil && !*req.Enabled {
 		if err := h.checkProviderRemovalLockout(r.Context(), id); err != nil {
-			return session.ProviderConfig{}, err
+			return session.ProviderConfig{}, false, err
 		}
 	}
 
 	proxies, err := req.Header.proxies()
 	if err != nil {
-		return session.ProviderConfig{}, err
+		return session.ProviderConfig{}, false, err
 	}
 
 	header := req.Header.orEmpty()
@@ -445,14 +465,14 @@ func (h *Handler) changeProvider(
 		AutoCreate: req.AutoCreate, Enabled: req.Enabled, Version: *req.Version,
 	}
 
-	p, err := h.signIn.admin.Update(
+	p, noneLeft, err := h.signIn.admin.Update(
 		r.Context(), callerEntry(r, caller, identity.ActionServerManageSignIn), id, c, h.providerReach(r, caller),
 	)
 	if err != nil {
-		return session.ProviderConfig{}, err
+		return session.ProviderConfig{}, false, err
 	}
 
-	return p, nil
+	return p, noneLeft, nil
 }
 
 // providerReach returns the check that a create or a change of the provider runs for
@@ -527,14 +547,11 @@ func (h *Handler) failProviderChange(
 
 	err = providerLockoutError(err)
 
-	outcome, reason := audit.OutcomeFailure, ""
-	if isProviderLockout(err) {
+	outcome, reason := audit.OutcomeFailure, providerLockoutReason(err)
+	if reason != "" {
 		// The server refused the change on a rule, or could not check the
 		// rule, so the entry says denied and names the rule by its error code.
-		outcome, reason = audit.OutcomeDenied, errcode.LocalUserNoSignInPath
-		if errors.Is(err, errSignInPathUnknown) {
-			reason = errcode.LocalUserUnavailable
-		}
+		outcome = audit.OutcomeDenied
 	}
 
 	if errors.Is(err, identity.ErrDenied) {
@@ -553,13 +570,16 @@ func (h *Handler) failProviderChange(
 	h.writeError(r.Context(), w, err)
 }
 
-// providerLockoutError returns the refusal of the rule of a sign-in path for
-// an error of the store, and err as it is for any other error. The
-// transaction of a disable or a delete applies the rule after the write.
+// providerLockoutError returns the refusal of the rule of a sign-in path, or
+// of the rule of the last site administrator, for an error of the store, and
+// err as it is for any other error. The transaction of the change applies each
+// rule after the write.
 func providerLockoutError(err error) error {
 	switch {
 	case errors.Is(err, localuser.ErrNoSignInPath):
 		return errProviderNoSignInPath
+	case errors.Is(err, access.ErrLastSiteAdministrator):
+		return errLastAdministratorSignIn
 	case errors.Is(err, localuser.ErrSignInPathUnavailable):
 		return errSignInPathUnknown
 	default:
@@ -600,6 +620,7 @@ func (h *Handler) storedProviderOf(p *session.ProviderConfig) providerResponse {
 		CAS:              nil,
 		Header:           headerOf(p),
 		LDAP:             nil,
+		Warnings:         nil,
 	}
 
 	if err := p.Validate(); err != nil {
@@ -750,6 +771,7 @@ func staticProviderOf(p SignInProvider, off ProviderOffReason) providerResponse 
 		CAS:              nil,
 		Header:           nil,
 		LDAP:             nil,
+		Warnings:         nil,
 	}
 }
 
@@ -779,6 +801,16 @@ func publicIssuer(issuer string) string {
 // message.
 func classifyProviders(err error) (failure, bool) {
 	switch {
+	case errors.Is(err, errProviderRebindBody):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.ProviderRebindInvalid), true
+	case errors.Is(err, session.ErrDirectoryURL):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.ProviderDirectoryURLInvalid), true
+	case errors.Is(err, dirrebind.ErrReason), errors.Is(err, audit.ErrInvalidReason):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.AuditReasonInvalid), true
+	case errors.Is(err, dirrebind.ErrNotDirectory):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderNotDirectory), true
+	case errors.Is(err, session.ErrProviderHasPeople):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderHasPeople), true
 	case errors.Is(err, errProviderCreateBody), errors.Is(err, errProviderChangeBody),
 		errors.Is(err, session.ErrInvalidProvider):
 		return fail(http.StatusBadRequest, err.Error()), true

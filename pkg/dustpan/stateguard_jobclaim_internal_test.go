@@ -46,7 +46,7 @@ func newClaimGuard(t *testing.T, jobs job.Store) *gateService {
 
 	cfg, nss := newClaimGuardSettings(t, jobs)
 
-	gates, err := newStateWriteGates(cfg, nss)
+	gates, err := newStateWriteGates(cfg, nss, cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("newStateWriteGates() = %v, %v", gates.svc, err)
 	}

@@ -61,6 +61,10 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 		return gate.Subject{}, fmt.Errorf("%w: job 42 is canceled", identity.ErrDenied)
 	}
 
+	if p.Subject == "nameless" {
+		return gate.Subject{}, fmt.Errorf("%w: %w: an agent", identity.ErrDenied, gate.ErrPrincipalUnsupported)
+	}
+
 	s := gate.Subject{
 		ID:                p.Subject,
 		PrincipalID:       "",
@@ -85,27 +89,10 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 		s.Kind, s.Credential = gate.PrincipalService, gate.CredentialTrustToken
 	case "runner", "runner-apply", "runner-plan", "runner-other":
 		s.Kind, s.Credential = gate.PrincipalService, gate.CredentialJobToken
-
-		held, err := identity.UnitObject("opentofu", "acme", map[string]string{
-			"runner-apply": "web", "runner-plan": "web", "runner-other": "db",
-		}[p.Subject])
-		if p.Subject != "runner" && err == nil {
-			s.Job = &gate.JobClaim{
-				Job:          "42",
-				Phase:        "apply",
-				PassedApply:  p.Subject != "runner-plan",
-				Units:        []identity.Object{withTestID(held)},
-				Ref:          "",
-				RefProtected: false,
-				EventSource:  "",
-			}
-		}
+		s.Job = swRunnerClaim(p.Subject)
 	case "mixed":
 		// A subject source with a fault: a job claim with another credential.
-		s.Job = &gate.JobClaim{
-			Job: "42", Phase: "apply", PassedApply: true, Units: []identity.Object{withTestID(p42Unit())},
-			Ref: "", RefProtected: false, EventSource: "",
-		}
+		s.Job = swJobClaim("web", true)
 	case "glass":
 		s.BreakGlassAccount = true
 	case "stale":
@@ -116,14 +103,31 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 	return s, nil
 }
 
-// p42Unit is the unit that the job 42 of the test subjects holds.
-func p42Unit() identity.Object {
-	obj, err := identity.UnitObject("opentofu", "acme", "web")
+// swRunnerClaim is the claim of the runner subject. "runner" has none.
+func swRunnerClaim(subject string) *gate.JobClaim {
+	switch subject {
+	case "runner-apply":
+		return swJobClaim("web", true)
+	case "runner-plan":
+		return swJobClaim("web", false)
+	case "runner-other":
+		return swJobClaim("db", true)
+	default:
+		return nil
+	}
+}
+
+// swJobClaim is the claim of the job 42, which holds the unit name.
+func swJobClaim(name string, passedApply bool) *gate.JobClaim {
+	held, err := identity.UnitObject("opentofu", "acme", name)
 	if err != nil {
 		panic(err)
 	}
 
-	return obj
+	return &gate.JobClaim{
+		Job: "42", Phase: "apply", PassedApply: passedApply, Units: []identity.Object{withTestID(held)},
+		Ref: "", RefProtected: false, EventSource: "",
+	}
 }
 
 // swFences gives the fence of the namespaces of the test service.
@@ -316,8 +320,10 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 	svc, err := gate.NewService(gate.ServiceConfig{
 		Store: gates,
 		Engine: swEngine{
-			Engine: cedargo.New(cedargo.WithAccessActions("unit:write", "unit:read")),
-			fail:   engineErr, failCheck: setup.checkErr,
+			Engine: cedargo.New(cedargo.WithAccessActions(
+				"unit:write", "unit:read", "namespace:read", "caller:read",
+			)),
+			fail: engineErr, failCheck: setup.checkErr,
 		},
 		Producers:  setup.producers,
 		Units:      units,
@@ -807,19 +813,19 @@ func TestEngineAnswerIsRefused(t *testing.T) {
 	for name, answers := range map[string][]gate.Answer{
 		"no answer for the request": {},
 		"a match of an unknown gate": {
-			{RequestID: web, Matched: []gate.PolicyID{ghost}, Diagnostics: nil, StateIndependent: nil},
+			{RequestID: web, Matched: []gate.PolicyID{ghost}, Diagnostics: nil, StateIndependent: nil, Unchecked: nil},
 		},
 		"a diagnostic of an unknown gate": {
 			{
-				RequestID: web, Matched: nil, StateIndependent: nil,
+				RequestID: web, Matched: nil, StateIndependent: nil, Unchecked: nil,
 				Diagnostics: []gate.Diagnostic{{Policy: ghost, Message: "x"}},
 			},
 		},
 		"an unknown gate that needs no state": {
-			{RequestID: web, Matched: nil, Diagnostics: nil, StateIndependent: []gate.PolicyID{ghost}},
+			{RequestID: web, Matched: nil, Diagnostics: nil, StateIndependent: []gate.PolicyID{ghost}, Unchecked: nil},
 		},
 		"another request ID": {
-			{RequestID: "opentofu:acme/other", Matched: nil, Diagnostics: nil, StateIndependent: nil},
+			{RequestID: "opentofu:acme/other", Matched: nil, Diagnostics: nil, StateIndependent: nil, Unchecked: nil},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

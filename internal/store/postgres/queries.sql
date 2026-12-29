@@ -1526,16 +1526,28 @@ WHERE workspace_id = $1;
 INSERT INTO state_versions (
     id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
     force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-    restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job
+    restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, origin_attempt
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
 );
+
+-- name: GetLatestStateVersionOfClaim :one
+-- The last version that a merge committed under the claim. The finalize time
+-- orders the commits of a workspace, and each merge has the next serial.
+SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
+       force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id, origin_attempt
+FROM state_versions
+WHERE workspace_id = $1 AND claim_id = $2 AND claim_id <> '' AND status = 'finalized'
+ORDER BY finalized_at_ms DESC, serial DESC
+LIMIT 1;
 
 -- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE id = $1;
 
@@ -1543,7 +1555,7 @@ WHERE id = $1;
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE id = ANY(@ids::text[]);
 
@@ -1580,7 +1592,7 @@ ORDER BY v.finalized_at_ms DESC, v.id DESC LIMIT 100;
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -1660,7 +1672,7 @@ WHERE w.id = $1;
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
        restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
-       parent_version_id, base_version_id, claim_id
+       parent_version_id, base_version_id, claim_id, origin_attempt
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'pending' AND upload_expires_at_ms < $2
 ORDER BY upload_expires_at_ms ASC, id ASC;
@@ -1693,7 +1705,7 @@ SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
        sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size,
-       sv.parent_version_id, sv.base_version_id, sv.claim_id
+       sv.parent_version_id, sv.base_version_id, sv.claim_id, sv.origin_attempt
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = $1;
@@ -2203,11 +2215,14 @@ FROM namespaces
 ORDER BY primary_installation;
 
 -- name: BackupWrapperIDs :many
--- The wrapper IDs of the namespace keys and of the installation keys, so the
--- restore check finds the key-encryption key of each.
+-- The wrapper IDs of the namespace keys, of the installation keys and of the
+-- item keys that are not shredded, so the restore check finds the
+-- key-encryption key of each.
 SELECT wrapper_id FROM secret_keys
 UNION
 SELECT wrapper_id FROM installation_secret_keys
+UNION
+SELECT wrapper_id FROM item_keys WHERE shredded_at_ms = 0
 ORDER BY wrapper_id;
 
 -- name: BackupBlobs :many
@@ -2478,6 +2493,150 @@ SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.upd
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.subject COLLATE "C" = @subject::text AND p.deleted_at_ms IS NULL
 LIMIT 2;
+
+-- name: ClearExternalClassification :execrows
+-- Removes the classification and the owner, and keeps the username, so that a
+-- later sign-in with the same username is no rename.
+UPDATE external_principals SET classification_rule_id = '', classified_at_ms = 0, classified_by = '', owner_id = ''
+WHERE principal_id = @id AND classification_rule_id <> '';
+
+-- name: CountClassificationKeeps :one
+-- Counts what a classification of a person keeps: the active memberships, the
+-- current grants to the principal, the saved triggers that use the rights of
+-- the principal, and the open jobs that the principal started. An executor
+-- holds a running job. Each other open job waits.
+SELECT
+  (SELECT COUNT(*) FROM group_members m
+    WHERE m.principal_id = @id::text AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_groups,
+  (SELECT COUNT(*) FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = @id::text AND g.revoked_at_ms IS NULL
+      AND (g.expires_at_ms IS NULL OR g.expires_at_ms > @at_ms::bigint)) AS held_grants,
+  (SELECT COUNT(*) FROM triggers tr WHERE tr.last_saver_id = @id::text AND tr.run_as_id = '') AS saved_triggers,
+  (SELECT COUNT(*) FROM jobs j
+    WHERE j.state IN ('running', 'canceling') AND j.body::jsonb ->> 'startedByID' = @id::text) AS running_jobs,
+  (SELECT COUNT(*) FROM jobs j
+    WHERE j.state IN ('queued', 'awaiting-approval', 'dispatched', 'awaiting-state')
+      AND j.body::jsonb ->> 'startedByID' = @id::text) AS waiting_jobs;
+
+-- name: CountSignInFactors :one
+-- Counts the passkeys and the one-time code factors that work for a person.
+SELECT ((SELECT COUNT(*) FROM passkeys k WHERE k.principal_id = @id::text AND k.suspended_at_ms = 0)
+  + (SELECT COUNT(*) FROM mfa_totp_factors f WHERE f.person_id = @id::text AND NOT f.pending AND NOT f.disabled))::bigint AS factors;
+
+-- name: DeleteExternalPrincipal :execrows
+-- Removes the external values of a principal whose row the server cannot read.
+DELETE FROM external_principals WHERE principal_id = @id;
+
+-- name: EndSessionsOfPrincipal :execrows
+UPDATE sessions SET ended_at_ms = @at_ms::bigint, end_reason = @end_reason
+WHERE principal_id = @id AND ended_at_ms IS NULL;
+
+-- name: GetExternalPrincipal :one
+-- Reads a principal of the installation with its external values.
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  (p.last_sign_in_at_ms IS NOT NULL)::boolean AS signed_in,
+  (EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id))::boolean AS temp_admin,
+  (x.principal_id IS NOT NULL)::boolean AS has_account,
+  COALESCE(x.username, '') AS username, COALESCE(x.classification_rule_id, '') AS classification_rule_id,
+  COALESCE(x.classified_at_ms, 0) AS classified_at_ms, COALESCE(x.classified_by, '') AS classified_by,
+  COALESCE(x.owner_id, '') AS owner_id
+FROM principals p LEFT JOIN external_principals x ON x.principal_id = p.id
+WHERE p.id = @id AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL;
+
+-- name: GetExternalPrincipalBySubject :one
+-- Reads a principal of the installation with its external values, by the
+-- subject. No query finds a principal by its username.
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  (p.last_sign_in_at_ms IS NOT NULL)::boolean AS signed_in,
+  (EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id))::boolean AS temp_admin,
+  (x.principal_id IS NOT NULL)::boolean AS has_account,
+  COALESCE(x.username, '') AS username, COALESCE(x.classification_rule_id, '') AS classification_rule_id,
+  COALESCE(x.classified_at_ms, 0) AS classified_at_ms, COALESCE(x.classified_by, '') AS classified_by,
+  COALESCE(x.owner_id, '') AS owner_id
+FROM principals p LEFT JOIN external_principals x ON x.principal_id = p.id
+WHERE p.subject COLLATE "C" = @subject::text AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL;
+
+-- name: ListAgentsWithNoActiveSponsor :many
+-- Reads the agents of the sponsor whose other sponsors are all disabled,
+-- deleted or no persons.
+SELECT a.principal_id FROM agent_sponsor a
+JOIN principals g ON g.id = a.principal_id AND g.deleted_at_ms IS NULL
+WHERE a.sponsor_id = @id AND NOT EXISTS (
+  SELECT 1 FROM agent_sponsor o JOIN principals s ON s.id = o.sponsor_id
+  WHERE o.principal_id = a.principal_id AND o.sponsor_id <> a.sponsor_id AND s.kind = 'person'
+    AND s.deleted_at_ms IS NULL AND s.disabled_at_ms IS NULL)
+ORDER BY a.principal_id COLLATE "C";
+
+-- name: ListExternalPrincipals :many
+-- Reads one page of the persons of the installation, and of the principals with
+-- external values, in the order of the ID. A rule never changes a break-glass
+-- account, a temporary administrator or a principal that the server makes, so
+-- the page leaves them out.
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  (p.last_sign_in_at_ms IS NOT NULL)::boolean AS signed_in,
+  (EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id))::boolean AS temp_admin,
+  (x.principal_id IS NOT NULL)::boolean AS has_account,
+  COALESCE(x.username, '') AS username, COALESCE(x.classification_rule_id, '') AS classification_rule_id,
+  COALESCE(x.classified_at_ms, 0) AS classified_at_ms, COALESCE(x.classified_by, '') AS classified_by,
+  COALESCE(x.owner_id, '') AS owner_id
+FROM principals p LEFT JOIN external_principals x ON x.principal_id = p.id
+WHERE p.id > @after AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL
+  AND (p.kind = 'person' OR x.principal_id IS NOT NULL)
+  AND NOT p.break_glass AND p.source <> 'builtin'
+  AND NOT EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id)
+ORDER BY p.id
+LIMIT @row_limit;
+
+-- name: MakePrincipalPerson :execrows
+-- Makes a classified principal a person. Defense in depth: the caller reads the
+-- classification first. The conditions stay so that this statement alone never
+-- changes a service principal that no rule classified.
+UPDATE principals SET kind = 'person', updated_at_ms = @at_ms::bigint
+WHERE principals.id = @id AND principals.kind = 'service' AND principals.deleted_at_ms IS NULL
+  AND principals.namespace_id IS NULL AND NOT principals.break_glass
+  AND EXISTS (SELECT 1 FROM external_principals x
+    WHERE x.principal_id = principals.id AND x.classification_rule_id <> '');
+
+-- name: MakePrincipalService :execrows
+-- Makes a person with a stored classification a service principal. Defense in
+-- depth: the caller refuses a break-glass account and a temporary administrator
+-- first. The conditions stay so that this statement alone never changes one.
+UPDATE principals SET kind = 'service', updated_at_ms = @at_ms::bigint
+WHERE principals.id = @id AND principals.kind = 'person' AND principals.deleted_at_ms IS NULL
+  AND principals.namespace_id IS NULL AND NOT principals.break_glass AND principals.source <> 'builtin'
+  AND NOT EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = principals.id)
+  AND EXISTS (SELECT 1 FROM external_principals x
+    WHERE x.principal_id = principals.id AND x.classification_rule_id <> '');
+
+-- name: PutExternalClassification :execrows
+-- Stores the username and the rule that classifies a principal. It never
+-- changes a stored classification.
+INSERT INTO external_principals (principal_id, username, classification_rule_id, classified_at_ms, classified_by, owner_id)
+SELECT p.id, @username::text, @rule_id::text, @at_ms::bigint, @classified_by::text, ''
+FROM principals p WHERE p.id = @id AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL
+ON CONFLICT (principal_id) DO UPDATE SET username = excluded.username,
+  classification_rule_id = excluded.classification_rule_id, classified_at_ms = excluded.classified_at_ms,
+  classified_by = excluded.classified_by
+WHERE external_principals.classification_rule_id = '';
+
+-- name: PutExternalUsername :execrows
+-- Stores the last username of an account. It keeps the classification and the
+-- owner.
+INSERT INTO external_principals (principal_id, username, classification_rule_id, classified_at_ms, classified_by, owner_id)
+SELECT p.id, @username::text, '', 0, '', ''
+FROM principals p WHERE p.id = @id AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL
+ON CONFLICT (principal_id) DO UPDATE SET username = excluded.username;
+
+-- name: SetExternalOwner :execrows
+-- Stores the owner of a classified principal, and of no other one.
+UPDATE external_principals SET owner_id = @owner_id
+WHERE principal_id = @id AND classification_rule_id <> '';
 
 -- name: ListPrincipals :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
@@ -3846,13 +4005,14 @@ SELECT id, subject, role, object FROM grants
 WHERE target = $1 AND revoked_at_ms IS NULL
 ORDER BY id;
 
--- name: CreateSession :execrows
+-- name: CreateSession :one
 -- A session needs a person principal that exists and is not disabled. A
 -- taken ID or digest inserts nothing.
 -- The session stores the session generation of its principal. A
 -- generation of 0 takes the stored generation in this statement. Another
 -- generation must be the stored one, so a sign-in that read its generation
--- before a password write or a reset inserts nothing.
+-- before a password write or a reset inserts nothing. The answer is the
+-- generation that the session has now.
 INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, sign_in_reason, source_ip, user_agent, generation)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('digest'), sqlc.arg('provider'), sqlc.arg('created_at_ms')::bigint,
   sqlc.arg('created_at_ms')::bigint, sqlc.arg('auth_time_ms')::bigint, sqlc.arg('sign_in_reason'), sqlc.arg('source_ip'), sqlc.arg('user_agent'),
@@ -3861,7 +4021,8 @@ FROM principals p
 LEFT JOIN principal_session_generations g ON g.principal_id = p.id
 WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.kind = 'person'
   AND (sqlc.arg('generation')::bigint = 0 OR COALESCE(g.generation, 1) = sqlc.arg('generation')::bigint)
-ON CONFLICT DO NOTHING;
+ON CONFLICT DO NOTHING
+RETURNING generation;
 
 -- name: GetSessionPrincipal :one
 -- The kind and the disable time of a principal that exists, so a refused
@@ -3941,23 +4102,25 @@ WHERE id = sqlc.arg('id') AND ended_at_ms IS NULL;
 -- name: CountSession :one
 SELECT COUNT(*) FROM sessions WHERE id = $1;
 
--- name: CreateSignInRequest :execrows
-INSERT INTO sign_in_requests (digest, provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+-- name: DeleteEndedAssertion :execrows
+DELETE FROM used_assertions
+WHERE provider_id = sqlc.arg(provider_id) AND assertion_digest = sqlc.arg(digest) AND until_ms <= sqlc.arg(until_ms);
+
+-- name: InsertUsedAssertion :execrows
+INSERT INTO used_assertions (provider_id, assertion_digest, until_ms)
+VALUES (sqlc.arg(provider_id), sqlc.arg(digest), sqlc.arg(until_ms))
 ON CONFLICT DO NOTHING;
 
--- name: TakeSignInRequest :one
-DELETE FROM sign_in_requests WHERE digest = $1
-RETURNING provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms;
-
--- name: PruneSignInRequests :execrows
-DELETE FROM sign_in_requests WHERE expires_at_ms <= $1;
+-- name: PruneUsedAssertions :execrows
+DELETE FROM used_assertions WHERE until_ms <= $1;
 
 -- name: DeleteEndedTicket :execrows
-DELETE FROM used_tickets WHERE provider_id = $1 AND ticket_digest = $2 AND until_ms <= $3;
+DELETE FROM used_tickets
+WHERE provider_id = sqlc.arg(provider_id) AND ticket_digest = sqlc.arg(digest) AND until_ms <= sqlc.arg(until_ms);
 
 -- name: InsertTicket :execrows
-INSERT INTO used_tickets (provider_id, ticket_digest, until_ms) VALUES ($1, $2, $3)
+INSERT INTO used_tickets (provider_id, ticket_digest, until_ms)
+VALUES (sqlc.arg(provider_id), sqlc.arg(digest), sqlc.arg(until_ms))
 ON CONFLICT DO NOTHING;
 
 -- name: PruneUsedTickets :execrows
@@ -4020,6 +4183,27 @@ FROM temp_admins t
 JOIN principals p ON p.id = t.principal_id
 WHERE p.subject = $1 AND p.deleted_at_ms IS NULL
 LIMIT 2;
+
+-- name: CountTempAdminCallers :one
+-- Answers 1 when the subject is a temporary administrator that did not end,
+-- and the token is a live access token of the same person. Defense in depth:
+-- the authentication refuses an ended person and an ended token too, and the
+-- route checks the role; the query reads all of it again in the transaction of
+-- the change and does not rely on them. The role must be a grant to the person
+-- itself, as the host command makes it.
+SELECT COUNT(*)
+FROM temp_admins t
+JOIN principals p ON p.id = t.principal_id
+JOIN access_tokens a ON a.principal_id = p.id
+WHERE p.subject = sqlc.arg('subject')::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND t.ended_at_ms IS NULL AND t.expires_at_ms > sqlc.arg('at_ms')::bigint
+  AND a.id = sqlc.arg('token_id')::text AND a.revoked_at_ms IS NULL AND a.disabled_at_ms IS NULL
+  AND a.expires_at_ms > sqlc.arg('at_ms')::bigint
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = p.id AND g.role = sqlc.arg('role')::text
+      AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.condition IS NULL
+      AND (g.expires_at_ms IS NULL OR g.expires_at_ms > sqlc.arg('at_ms')::bigint));
 
 -- name: ListLastSiteAdministratorExpiries :many
 -- The records of temporary administrators that end after now and at or before
@@ -4258,6 +4442,15 @@ WHERE pg.deleted_at_ms IS NULL
       WHERE m.group_id = pg.id AND m.removed_at_ms IS NULL AND p.deleted_at_ms IS NULL
         AND starts_with(p.subject, sqlc.arg('prefix'))))
 ORDER BY pg.id;
+
+-- name: LockOIDCProviderIssuer :one
+-- The read of a rebind. The row lock makes two rebinds run one after the other.
+SELECT issuer FROM oidc_providers WHERE provider_id = $1 FOR UPDATE;
+
+-- name: SetOIDCProviderIssuer :exec
+-- A rebind replaces the record of an LDAP provider, or writes a lost one.
+INSERT INTO oidc_providers (provider_id, issuer, created_at_ms) VALUES ($1, $2, $3)
+ON CONFLICT (provider_id) DO UPDATE SET issuer = excluded.issuer;
 
 -- name: CancelAgentPendingProbes :exec
 UPDATE agent_probes SET state = 'canceled'
@@ -4514,6 +4707,16 @@ WHERE ended_at_ms IS NULL
 -- The prefix is "<provider ID>:". The compare is exact, with no pattern
 -- and no case folding. Deleted principals count too.
 SELECT COUNT(*) FROM principals WHERE starts_with(subject, sqlc.arg('prefix'));
+
+-- name: CountProviderPrincipals :one
+-- Counts the principals with the prefix "<provider ID>:" by where they came
+-- from. The compare is exact, and deleted principals count, as in
+-- CountPrincipalsWithSubjectPrefix.
+SELECT COUNT(*) AS total,
+  COALESCE(SUM(CASE WHEN source = 'ldap' THEN 1 ELSE 0 END), 0)::bigint AS directory,
+  COALESCE(SUM(CASE WHEN source NOT IN ('ldap', 'local') THEN 1 ELSE 0 END), 0)::bigint AS other,
+  COALESCE(SUM(CASE WHEN source <> 'local' OR last_sign_in_at_ms IS NOT NULL THEN 1 ELSE 0 END), 0)::bigint AS signed_in
+FROM principals WHERE starts_with(subject, sqlc.arg('prefix'));
 
 -- Durable operations. Every time comes from the database clock, read with
 -- clock_timestamp() when the statement runs, so neither the clock of an
@@ -5169,6 +5372,10 @@ FROM gate_objects
 WHERE kind = sqlc.arg(kind)
 ORDER BY scope_key COLLATE "C", id COLLATE "C";
 
+-- name: HasGateObjectOfKind :one
+-- Whether any scope holds an object of one kind.
+SELECT EXISTS (SELECT 1 FROM gate_objects WHERE kind = sqlc.arg(kind)) AS found;
+
 -- name: ListGateObjectsOfScope :many
 -- Every object and setting of one scope, ordered by kind and ID.
 SELECT kind, id, version, body
@@ -5418,6 +5625,9 @@ SELECT id FROM workspaces WHERE id = $1 AND namespace = $2;
 -- name: DeleteWorkspaceClaimTouches :exec
 DELETE FROM workspace_claim_touches WHERE workspace_id = $1;
 
+-- name: DeleteWorkspaceClaimWaits :exec
+DELETE FROM workspace_claim_waits WHERE workspace_id = $1;
+
 -- name: DeleteWorkspaceClaims :exec
 DELETE FROM workspace_claims WHERE workspace_id = $1;
 
@@ -5427,8 +5637,9 @@ UPDATE workspace_claims SET state = 'ended', ended_at_ms = $1 WHERE id = $2 AND 
 
 -- name: GetLiveStrictClaimOfWorkspace :one
 -- The first live claim of the workspace that takes turns. No row means that no
--- such claim holds the workspace.
-SELECT id, job_id, strict_case FROM workspace_claims
+-- such claim holds the workspace. last_client_serial is -1 before the first
+-- write of the job.
+SELECT id, job_id, strict_case, last_client_serial FROM workspace_claims
 WHERE workspace_id = sqlc.arg(workspace_id) AND strict_case <> '' AND state = 'accepted'
   AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > sqlc.arg(now_ms))
 ORDER BY seq LIMIT 1;
@@ -5437,13 +5648,22 @@ ORDER BY seq LIMIT 1;
 -- The ID of the claim when it is live for the state version: it is on the
 -- workspace of the version, its job is the origin job of the version and is
 -- not empty, it is accepted, and it has no lease or a lease that ends after
--- now_ms. Any other claim gives no row. The claim row stays locked FOR SHARE
--- until the end of the transaction, so an end of the claim waits for it.
-SELECT c.id, c.base, c.job_id, v.holder
+-- now_ms. Any other claim gives no row. client_serial is the serial that the
+-- client declared: the version is still pending. last_client_serial is -1
+-- before the first upload of the claim, and base_serial is -1 when the base is
+-- not a finalized version of the workspace.
+-- Defense in depth: this transaction holds the namespace row FOR UPDATE. Each
+-- other write of a claim takes that row FOR UPDATE or FOR SHARE, so it waits
+-- for this transaction. The lock of the claim row does not rely on that lock.
+-- It stays so that a writer that does not take the namespace row still waits
+-- for this transaction, which records the client serial.
+SELECT c.id, c.base, c.job_id, v.holder, v.serial AS client_serial, v.force, c.last_client_serial,
+       CAST(COALESCE(b.serial, -1) AS BIGINT) AS base_serial
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
+LEFT JOIN state_versions AS b ON b.id = c.base AND b.workspace_id = c.workspace_id AND b.status = 'finalized'
 WHERE c.id = sqlc.arg(claim_id) AND v.id = sqlc.arg(version_id) AND c.job_id <> '' AND c.state = 'accepted'
   AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms))
-FOR SHARE OF c;
+FOR NO KEY UPDATE OF c;
 
 -- name: GetWorkspaceCurrentVersionID :one
 -- The ID of the current state version of a workspace, or empty for none. The
@@ -5455,14 +5675,14 @@ SELECT current_state_version_id FROM workspaces WHERE id = $1;
 -- claim lock of the workspace, and the unique key refuses a repeat.
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id
+    lease_ends_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id, no_state
 )
 VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id),
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = sqlc.arg(workspace_id)),
     sqlc.arg(base), sqlc.arg(addresses), sqlc.arg(principal), sqlc.arg(job_id), sqlc.arg(trigger_name),
     sqlc.arg(state), sqlc.arg(started_at_ms), 0, sqlc.arg(lease_ends_at_ms), sqlc.arg(blocker_id),
-    sqlc.arg(overlap_address), sqlc.arg(strict_case), sqlc.arg(refusal_case), sqlc.arg(plan_id)
+    sqlc.arg(overlap_address), sqlc.arg(strict_case), sqlc.arg(refusal_case), sqlc.arg(plan_id), sqlc.arg(no_state)
 );
 
 -- name: InsertWorkspaceClaimTouch :exec
@@ -5472,6 +5692,12 @@ VALUES (
     (SELECT COALESCE(MAX(t.seq), 0) + 1 FROM workspace_claim_touches AS t WHERE t.workspace_id = sqlc.arg(workspace_id)),
     sqlc.arg(version_id), sqlc.arg(addresses), sqlc.arg(finalized_at_ms), sqlc.arg(all_addresses)
 );
+
+-- name: InsertWorkspaceClaimWait :execrows
+INSERT INTO workspace_claim_waits (
+    workspace_id, seq, namespace_id, job_id, claim_id, plan_id, holder_id,
+    principal, trigger_name, strict_case, holder_case, successor_id
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
 
 -- name: GetDeletedWorkspaceRefByID :one
 -- The reference of a soft-deleted workspace: its namespace, its name and the
@@ -5483,7 +5709,9 @@ SELECT id, namespace, name, deleted_name FROM workspaces WHERE id = $1 AND delet
 -- The accepted claims of one namespace whose lease ended before the time now,
 -- oldest lease first, at most max_rows, with the name of their workspace. A
 -- claim with no lease (lease_ends_at_ms of 0) is never listed.
-SELECT c.id, c.workspace_id, c.job_id, w.name
+-- A deleted workspace gives the name that it had.
+SELECT c.id, c.workspace_id, c.job_id,
+       CAST(CASE WHEN w.deleted_at_ms IS NULL THEN w.name ELSE w.deleted_name END AS TEXT) AS name
 FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.state = 'accepted' AND c.job_id = '' AND c.lease_ends_at_ms > 0 AND c.lease_ends_at_ms < sqlc.arg(now_ms)
   AND w.namespace = sqlc.arg(namespace)
@@ -5493,7 +5721,9 @@ LIMIT sqlc.arg(max_rows)::bigint;
 -- name: ListJobWorkspaceClaims :many
 -- The accepted claims of one job in one namespace, with the name of their
 -- workspace.
-SELECT c.id, c.workspace_id, c.job_id, w.name
+-- A deleted workspace gives the name that it had.
+SELECT c.id, c.workspace_id, c.job_id,
+       CAST(CASE WHEN w.deleted_at_ms IS NULL THEN w.name ELSE w.deleted_name END AS TEXT) AS name
 FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.job_id = sqlc.arg(job_id) AND c.state = 'accepted' AND w.namespace = sqlc.arg(namespace)
 ORDER BY c.workspace_id, c.seq;
@@ -5542,9 +5772,14 @@ FOR SHARE OF j;
 -- name: ListWorkspaceClaimTouches :many
 SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = $1 ORDER BY seq;
 
+-- name: ListWorkspaceClaimWaits :many
+SELECT workspace_id, seq, namespace_id, job_id, claim_id, plan_id, holder_id,
+    principal, trigger_name, strict_case, holder_case, successor_id
+FROM workspace_claim_waits WHERE workspace_id = $1 ORDER BY seq;
+
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id
+       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id, no_state
 FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq;
 
 -- name: LockWorkspaceForClaims :one
@@ -5553,6 +5788,15 @@ FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq;
 SELECT id FROM workspaces WHERE id = $1 AND namespace = $2 AND deleted_at_ms IS NULL
 FOR UPDATE;
 
+-- name: RecordWorkspaceClaimSerial :execrows
+-- Records the client serial of the upload that commits under an accepted claim,
+-- or of a direct write of the job of a strict claim.
+-- Defense in depth: the read of the live claim refuses a claim that is not
+-- accepted. The state clause does not rely on that read. It stays so that no
+-- caller can change a claim that ended.
+UPDATE workspace_claims SET last_client_serial = sqlc.arg(client_serial)
+WHERE id = sqlc.arg(id) AND state = 'accepted';
+
 -- name: RenewWorkspaceClaim :one
 -- Extends the lease of one accepted claim of one principal that has a lease
 -- and whose lease has not ended, and records the time of the renewal. It matches no row for any other claim.
@@ -5560,7 +5804,8 @@ UPDATE workspace_claims SET lease_ends_at_ms = sqlc.arg(lease_ends_at_ms), renew
 WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND principal = sqlc.arg(principal)
   AND state = 'accepted' AND lease_ends_at_ms > sqlc.arg(now_ms)
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id;
+          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id,
+          no_state;
 
 -- name: AdvanceWorkspaceBlameCursor :execrows
 -- Moves the blame cursor of a workspace up to an ordinal. It changes nothing,
@@ -5854,9 +6099,11 @@ INSERT INTO runner_claims (operation_id, token, claimed_at_ms, job_id, phase)
 VALUES (sqlc.arg(operation_id), sqlc.arg(token), sqlc.arg(claimed_at_ms), sqlc.arg(job_id), sqlc.arg(phase))
 ON CONFLICT (operation_id, token) DO NOTHING;
 
--- name: DeleteRunnerHandoffTokensOfClaim :exec
+-- name: DeleteRunnerHandoffTokenOfClaim :one
+-- A claim has one token of each kind at most.
 DELETE FROM runner_handoff_tokens
-WHERE operation_id = sqlc.arg(operation_id) AND token = sqlc.arg(token) AND kind = sqlc.arg(kind);
+WHERE operation_id = sqlc.arg(operation_id) AND token = sqlc.arg(token) AND kind = sqlc.arg(kind)
+RETURNING expires_at_ms, used_at_ms;
 
 -- name: InsertRunnerHandoffToken :exec
 INSERT INTO runner_handoff_tokens (sha256, operation_id, token, runner_id, kind, issued_at_ms, expires_at_ms, used_at_ms)
@@ -5894,13 +6141,15 @@ WHERE s.id = sqlc.arg(id);
 -- name: DeleteExpiredRunnerNonces :exec
 DELETE FROM runner_nonces WHERE expires_at_ms < sqlc.arg(before_ms);
 
--- name: UseRunnerNonce :execrows
--- Keeps the nonce until its expiry. It changes nothing, and so returns 0
--- rows, when the store holds the nonce. The caller deletes the nonces whose
--- expiry passed first, in the same transaction.
+-- name: UseRunnerNonce :one
+-- Keeps the nonce until its expiry. It changes nothing, and so returns no
+-- row, when the store holds the nonce. Else it returns the time of the
+-- database clock in Unix milliseconds, read after the insert: an insert that
+-- waited for a delete of the same nonce gets a later time than the delete.
 INSERT INTO runner_nonces (subject, nonce, expires_at_ms)
 VALUES (sqlc.arg(subject), sqlc.arg(nonce), sqlc.arg(expires_at_ms))
-ON CONFLICT (subject, nonce) DO NOTHING;
+ON CONFLICT (subject, nonce) DO NOTHING
+RETURNING FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms;
 
 -- name: InsertProfile :exec
 -- A new live profile in the namespace with the stable ID namespace_id.
@@ -8172,6 +8421,14 @@ WHERE n.name = sqlc.arg(namespace) AND k.scope_id = sqlc.arg(scope_id) AND k.id 
 ORDER BY k.id
 LIMIT sqlc.arg(max_rows)::bigint;
 
+-- name: ListItemKeyBlobNames :many
+-- One statement reads the namespace and its records. No row means that the
+-- namespace is missing. A row with an empty ID means that no record matches.
+SELECT COALESCE(k.id, '') AS id, COALESCE(k.blob_version, 0) AS blob_version, COALESCE(k.blob_attempt, '') AS blob_attempt
+FROM namespaces AS n
+LEFT JOIN item_keys AS k ON k.namespace_id = n.id AND k.id = ANY(sqlc.arg(ids)::text[])
+WHERE n.id = sqlc.arg(namespace_id);
+
 -- name: ListItemKeyWrapperIDs :many
 SELECT DISTINCT wrapper_id
 FROM item_keys
@@ -8555,6 +8812,16 @@ SELECT key, value
 FROM settings
 WHERE scope_id = sqlc.arg(scope_id)
 ORDER BY key;
+
+-- name: ListSettingsWithState :many
+-- The database values of one scope in key order, each with the revision and the
+-- digest of the static layer of the scope. One statement, so the values and the
+-- revision are of one moment. A scope with no value gives one row with no key.
+SELECT s.key, s.value, st.revision, st.static_digest
+FROM (SELECT 1 AS one) AS o
+LEFT JOIN settings_state AS st ON st.scope_id = sqlc.arg(scope_id)
+LEFT JOIN settings AS s ON s.scope_id = sqlc.arg(scope_id)
+ORDER BY s.key;
 
 -- name: GetSettingValue :one
 -- The database value of one key of one scope. No row means no database value.
@@ -9244,6 +9511,40 @@ SELECT DISTINCT issuer_url FROM issuer_settings WHERE issuer_url <> '' ORDER BY 
 -- the settings. No row, or another URL, writes nothing.
 UPDATE issuer_settings SET copy_check = sqlc.arg(copy_check)
 WHERE namespace_id = sqlc.arg(namespace_id) AND issuer_url = sqlc.arg(issuer_url);
+
+-- name: DeleteServiceClassificationRule :execrows
+DELETE FROM service_classification_rules WHERE id = @id AND revision = @revision;
+
+-- name: GetServiceClassificationRule :one
+SELECT id, glob, existing_principals, owner_id, created_by, created_at_ms, updated_at_ms, revision
+FROM service_classification_rules WHERE id = @id;
+
+-- name: InsertServiceClassificationRule :execrows
+INSERT INTO service_classification_rules (id, glob, existing_principals, owner_id, created_by, created_at_ms, updated_at_ms, revision)
+VALUES (@id, @glob, @existing_principals, @owner_id, @created_by, @created_at_ms, @updated_at_ms, @revision)
+ON CONFLICT DO NOTHING;
+
+-- name: ListServiceClassificationRules :many
+SELECT id, glob, existing_principals, owner_id, created_by, created_at_ms, updated_at_ms, revision
+FROM service_classification_rules ORDER BY created_at_ms, id COLLATE "C";
+
+-- name: LockServiceClassification :execrows
+-- Orders the rule writes and the sign-ins that make a principal or store
+-- another username. The key holds the search path, as in LockServerAuditScope,
+-- so the lock works with no rule too. The caller holds the lock of the server
+-- audit scope first, in each path, so two paths never wait for each other. A
+-- NULL key takes no lock and gives no row.
+SELECT pg_advisory_xact_lock(k.key)
+FROM (
+    SELECT hashtextextended(NULLIF(current_setting('search_path'), '') || ':service classification', 0) AS key
+) AS k
+WHERE k.key IS NOT NULL;
+
+-- name: UpdateServiceClassificationRule :execrows
+-- The creator and the creation time never change.
+UPDATE service_classification_rules SET glob = @glob, existing_principals = @existing_principals,
+  owner_id = @owner_id, updated_at_ms = @updated_at_ms, revision = @revision
+WHERE id = @id AND revision = @stored_revision;
 
 -- name: InsertTrustRule :execrows
 -- The caller checks the fence and the principal in the same transaction. A

@@ -61,6 +61,7 @@ namespace has no static layer.
       "locked": false,
       "lockedBy": "",
       "shadowed": false,
+      "ignoredReason": "",
       "databaseValue": "high-contrast",
       "apply": "live",
       "secret": false,
@@ -86,6 +87,7 @@ The settings are in key order.
 | `locked` | `true` when the API cannot set the key |
 | `lockedBy` | Why the key is locked: the flag, the variable or the file key that sets it. For a setting that only the static layer can set, it says so. |
 | `shadowed` | `true` when the key is locked and the database layer also holds a value. The static value wins. |
+| `ignoredReason` | Why the server does not read the stored value, or an empty string. For example, another version stored a value that this version refuses. The key then has its static value or its default. When the key has a database layer, send `null` to delete the stored value. |
 | `databaseValue` | The value in the database layer, or `null` |
 | `apply` | `live` when a new value takes effect with no restart. `restart` when it takes effect at the next start. |
 | `secret` | `true` when the value is a secret |
@@ -274,6 +276,16 @@ answers 409 with `settings.static-only`.
 | `gates.stateFacts.maxDepth` | `int` | `100` | `restart` | The deepest nesting of a written state that the server reads for the state facts. A deeper state is refused. |
 | `gates.stateFacts.maxInstances` | `int` | `100000` | `restart` | The most resource instances in one state that the server counts for the state facts. A state with more is refused. |
 | `gates.stateFacts.readTimeout` | `string` | `30s` | `restart` | The longest time that the server reads the body of a written state for the state facts. |
+
+### Grace period of item key blobs
+
+The [orphan cleanup of item keys](../guides/s3-blobs.md#item-key-blobs-and-clocks)
+uses a fixed time. The server declares it as a read-only setting. The source is
+`default`, and a `PATCH` answers 409 with `settings.static-only`.
+
+| Key | Kind | Default | Apply | Meaning |
+| --- | --- | --- | --- | --- |
+| `itemKeys.orphanGrace` | `string` | `24h0m0s` | `restart` | How old an item key blob with no record must be before the schedule `secret.item-key-cleanup` deletes it. |
 
 ### Bounds of a PostgreSQL store
 

@@ -1,6 +1,7 @@
 package access
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -67,6 +68,15 @@ type decidedInput struct {
 	decision *bool
 }
 
+// moreActions returns the actions that in needs beside the action of a grant.
+func (in decidedInput) moreActions() []identity.Action {
+	if in.decision == nil {
+		return nil
+	}
+
+	return []identity.Action{identity.ActionServerManageSignIn}
+}
+
 // grantedRole returns the role of the grant in, after the check of its trust
 // decision.
 func (s *Service) grantedRole(ctx context.Context, granter identity.Principal, in decidedInput) (Role, error) {
@@ -125,6 +135,10 @@ func (s *Service) trustDecisionCheck(
 	w.snapshotReach(ctx)
 	s = &w
 
+	// The route asks for server:manage-access only, so no other layer asks the
+	// limits for the action of the decision.
+	limit := s.decisionLimit(ctx, granter, decision)
+
 	return func(ctx context.Context, r GrantReads) error {
 		reads, ok := r.(ReachReads)
 		if !ok {
@@ -148,8 +162,22 @@ func (s *Service) trustDecisionCheck(
 			return nil
 		}
 
-		return s.mayDecide(ctx, granter, grantedReads{ReachReads: reads, grant: g}, decisionTarget(decision))
+		after := grantedReads{ReachReads: reads, grant: g}
+
+		return cmp.Or(
+			trustDecisionRefusal(g.Subject.ID, limit), s.mayDecide(ctx, granter, after, decisionTarget(decision)),
+		)
 	}
+}
+
+// decisionLimit returns the refusal of the access limits for a decision on the
+// trust of a group, or nil. No decision asks for nothing.
+func (s *Service) decisionLimit(ctx context.Context, granter identity.Principal, decision *bool) error {
+	if decision == nil {
+		return nil
+	}
+
+	return s.installationLimit(ctx, granter, identity.ActionServerManageSignIn)
 }
 
 // decisionTarget returns how the check of decision reads the reach of the group.
@@ -188,16 +216,22 @@ func (s *Service) mayDecide(
 		err = w.coverGroup(ctx, granter, after.grant.Subject.ID, groupTarget{reach: group.reach, read: read})
 	}
 
-	if errors.Is(err, identity.ErrDenied) || errors.Is(err, ErrEscalation) {
-		return fmt.Errorf("%w %q: %w", ErrTrustDecisionDenied, after.grant.Subject.ID, err)
+	return trustDecisionRefusal(after.grant.Subject.ID, err)
+}
+
+// trustDecisionRefusal gives cause the meaning that it has for a decision on the
+// trust of the group groupID. A nil cause is no refusal.
+func trustDecisionRefusal(groupID string, cause error) error {
+	if cause == nil {
+		return nil
 	}
 
-	if err != nil {
-		// A failed read refuses the write, and says nothing about the caller.
-		return fmt.Errorf("check the decision on the trust of the group %q: %w", after.grant.Subject.ID, err)
+	if errors.Is(cause, identity.ErrDenied) || errors.Is(cause, ErrEscalation) {
+		return fmt.Errorf("%w %q: %w", ErrTrustDecisionDenied, groupID, cause)
 	}
 
-	return nil
+	// A failed read refuses the write, and says nothing about the caller.
+	return fmt.Errorf("check the decision on the trust of the group %q: %w", groupID, cause)
 }
 
 // needsNoDecision returns ErrNoTrustDecision when g needs a decision. trust is

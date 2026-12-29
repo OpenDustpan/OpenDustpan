@@ -56,6 +56,7 @@ const (
 	portColUnitTool      = "unit_tool"
 	portColRequestID     = "request_id"
 	portColPrincipalID   = "principal_id"
+	portColOwnerID       = "owner_id"
 	portColDigest        = "digest"
 	portColSink          = "sink"
 	portColExpiresAtMs   = "expires_at_ms"
@@ -440,14 +441,14 @@ func portableSpec() []PortableTable {
 		},
 		{
 			Table:   "gate_references",
-			OrderBy: []string{"ref_kind", "ref_id", portColNamespaceID, portColScopeKey, "owner_kind", "owner_id"},
+			OrderBy: []string{"ref_kind", "ref_id", portColNamespaceID, portColScopeKey, "owner_kind", portColOwnerID},
 			Columns: []Column{
 				{Name: "ref_kind", Kind: KindText},
 				{Name: "ref_id", Kind: KindText},
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: portColScopeKey, Kind: KindText},
 				{Name: "owner_kind", Kind: KindText},
-				{Name: "owner_id", Kind: KindText},
+				{Name: portColOwnerID, Kind: KindText},
 			},
 		},
 		{
@@ -537,6 +538,7 @@ func portableSpec() []PortableTable {
 				{Name: "parent_version_id", Kind: KindText},
 				{Name: "base_version_id", Kind: KindText},
 				{Name: "claim_id", Kind: KindText},
+				{Name: "origin_attempt", Kind: KindText},
 			},
 		},
 		{
@@ -752,20 +754,6 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   TableSignInRequests,
-			OrderBy: []string{portColDigest},
-			Columns: []Column{
-				{Name: portColDigest, Kind: KindText},
-				{Name: "provider", Kind: KindText},
-				{Name: "nonce", Kind: KindText},
-				{Name: "verifier", Kind: KindText},
-				{Name: "return_path", Kind: KindText},
-				{Name: portColCreatedAtMs, Kind: KindTime},
-				{Name: portColExpiresAtMs, Kind: KindTime},
-				{Name: "max_age_ms", Kind: KindInteger},
-			},
-		},
-		{
 			Table:   TableOIDCProviders,
 			OrderBy: []string{portColProviderID},
 			Columns: []Column{
@@ -948,6 +936,7 @@ func portableSpec() []PortableTable {
 		portableSelfServiceRequestTables(),
 		portableQuotaTables(),
 		portableTrustRuleTables(),
+		portableClassificationTables(),
 		portableAgentRecordTables(),
 		portableUnmanagedTables(),
 		portableBreakGlassReviewTables(),

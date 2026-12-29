@@ -120,10 +120,6 @@ const (
 	RemovedForgeLinks DevRemovalClass = "git-host-links"
 	// RemovedForgeLinkRequests counts the link requests of a removed principal.
 	RemovedForgeLinkRequests DevRemovalClass = "git-host-link-requests"
-	// RemovedSignInRequests counts open sign-in requests that name the
-	// reserved provider ID. A sign-in request holds no principal, so the class
-	// has no principal.
-	RemovedSignInRequests DevRemovalClass = "sign-in-requests"
 	// RemovedProviders counts sign-in providers and issuer records with the
 	// reserved provider ID.
 	RemovedProviders DevRemovalClass = "providers"
@@ -153,6 +149,9 @@ const (
 	// sponsor row whose agent, sponsor or adder the strip removes. A record
 	// says who answers for an agent, so it goes with the person.
 	RemovedAgentRecords DevRemovalClass = "agent-records"
+	// RemovedExternalPrincipals counts the external values of a removed
+	// principal: the last username, the classification and the owner.
+	RemovedExternalPrincipals DevRemovalClass = "external-principals"
 	// RemovedApprovers counts dev subjects removed from Approvers.Users of
 	// approval rules, approval defaults and ownership rules. The rule stays.
 	// A rule that loses its last approver gets Users with the value
@@ -162,10 +161,10 @@ const (
 	RemovedApprovers DevRemovalClass = "approvers"
 	// RemovedDangling counts grants, group memberships, sessions, tokens,
 	// preferences, trust rules, local user records, session generations,
-	// passkeys, TOTP factors and agent records that name a principal
-	// that does not exist, or a subject with the reserved prefix and no
-	// principal row. Data that was already wrong
-	// before the restore is in this class.
+	// passkeys, TOTP factors, external values and agent records that name a
+	// principal that does not exist, or a subject with the reserved prefix and
+	// no principal row. Data that was already wrong before the restore is in
+	// this class.
 	RemovedDangling DevRemovalClass = "dangling"
 )
 
@@ -186,8 +185,8 @@ type DevRemoval struct {
 	// owns: RemovedGrants, RemovedGroupMembers, RemovedSessions,
 	// RemovedAccessTokens, RemovedPreferences, RemovedForgeLinks,
 	// RemovedForgeLinkRequests, RemovedTempAdmins, RemovedTrustRules,
-	// RemovedLocalUsers, RemovedSessionGenerations, RemovedPasskeys and
-	// RemovedTOTPFactors. The other classes are not in it.
+	// RemovedLocalUsers, RemovedSessionGenerations, RemovedPasskeys,
+	// RemovedTOTPFactors and RemovedExternalPrincipals. The other classes are not in it.
 	Counts map[DevRemovalClass]int64 `json:"counts"`
 }
 
@@ -238,6 +237,10 @@ type DevStripReport struct {
 	// keys as they are. It is nil for a backup with no such blob. The restore
 	// service sets it.
 	NotHeld *BlobFindings `json:"notHeld,omitempty"`
+	// UnprovenKey is the key-encryption key that the restore could not prove,
+	// because the backup holds no copy of any key that it wraps. It is nil when
+	// the restore proved the key. The restore service sets it.
+	UnprovenKey *UnprovenKey `json:"unprovenKey,omitempty"`
 	// Jobs is what the swap did with the jobs of the backup. It is nil when the
 	// swap ended no job and no workspace stays locked. The restore service sets
 	// it.
@@ -351,6 +354,10 @@ const (
 	// and that backup found them missing or damaged. The restore leaves those
 	// live keys as they are.
 	WarnBlobsNotHeld RestoreWarningCode = "blobs-not-held"
+	// WarnKeyNotProven says that the restore could not open a key of the backup
+	// with the key of the server, because the backup holds no copy of any key
+	// that it wraps. The IDs match.
+	WarnKeyNotProven RestoreWarningCode = "key-not-proven"
 	// WarnJobsLeftOut says that the restored backup left out the body of ended
 	// jobs that the server of the backup could not read.
 	WarnJobsLeftOut RestoreWarningCode = "jobs-left-out"

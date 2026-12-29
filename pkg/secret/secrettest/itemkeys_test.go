@@ -263,6 +263,75 @@ func (m *memItemKeys) ListItemKeyWrapperIDs(context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// UnnamedItemKeyBlobs implements secret.ItemKeyBlobRecords.
+func (m *memItemKeys) UnnamedItemKeyBlobs(
+	_ context.Context, ns namespace.ID, blobs []secret.ItemKeyBlob,
+) ([]secret.ItemKeyBlob, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if len(blobs) > secret.MaxItemKeyBlobPage {
+		return nil, secret.ErrInvalidItemRef
+	}
+
+	var name namespace.Name
+
+	for i := range m.namespaces {
+		if m.namespaces[i].ID == ns {
+			name = m.namespaces[i].Name
+		}
+	}
+
+	if name == "" {
+		return nil, namespace.ErrNotFound
+	}
+
+	named := map[secret.ItemKeyBlob]bool{}
+
+	for ref := range m.keys {
+		k := m.keys[ref]
+		if ref.Scope.Namespace == name {
+			part := secret.ItemKeyBlob{Namespace: ns, ID: k.ID, Attempt: k.Blob.Attempt, Version: k.Blob.Version}
+			named[part] = true
+		}
+	}
+
+	var unnamed []secret.ItemKeyBlob
+
+	for _, b := range blobs {
+		if b.Namespace != ns {
+			return nil, secret.ErrInvalidItemRef
+		}
+
+		if !named[b] {
+			unnamed = append(unnamed, b)
+		}
+	}
+
+	return unnamed, nil
+}
+
+// TestItemKeyBlobRecordsSuite runs the suite of the records over the in-memory
+// records.
+func TestItemKeyBlobRecordsSuite(t *testing.T) {
+	t.Parallel()
+	secrettest.RunItemKeyBlobRecords(t, func(*testing.T) *memItemKeys {
+		return newMemItemKeys(time.Now)
+	})
+}
+
+// RollBackItemKey inserts the prepared key and returns cause to abort the transaction.
+func (m *memItemKeys) RollBackItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence, cause error,
+) error {
+	return m.runItemKeyTx(ctx, fence, func(tx memItemKeyTx) error {
+		if _, err := tx.CreateItemKey(ctx, p); err != nil {
+			return err
+		}
+		return cause
+	})
+}
+
 // runItemKeyTx runs fn on a copy of the records and keeps the copy only when fn
 // returns nil before the attempt deadline, so a failed or late function leaves
 // no record.

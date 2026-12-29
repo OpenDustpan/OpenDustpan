@@ -161,6 +161,24 @@ func principalColumns() []Column {
 			none(timeText, "updated_at_ms"),
 		),
 		table(
+			backup.TableServiceClassificationRules,
+			none(ownID, "id"),
+			none("a pattern of the usernames of a sign-in provider, not a reference", "glob"),
+			none(ownData, "existing_principals", "revision"),
+			kept(backup.TablePrincipals, "owner_id"),
+			none(byText, "created_by"),
+			none(timeText, "created_at_ms", "updated_at_ms"),
+		),
+		table(
+			backup.TableExternalPrincipals,
+			kept(backup.TablePrincipals, "principal_id", "owner_id"),
+			none(external, "username"),
+			none("the rule that classified the principal, which can be deleted; no decision reads that rule",
+				"classification_rule_id"),
+			none(byText, "classified_by"),
+			none(timeText, "classified_at_ms"),
+		),
+		table(
 			backup.TablePreviewExemptions,
 			none(ownID, "id"),
 			refs(PreviewTarget, "the unit in its namespace", "namespace_id", "unit_id"),
@@ -293,13 +311,6 @@ func signInColumns() []Column {
 			kept(backup.TableOIDCProviders, "provider"),
 			none(ownData, "digest", "end_reason", "source_ip", "user_agent", "generation", "sign_in_reason"),
 			none(timeText, "created_at_ms", "last_seen_at_ms", "auth_time_ms", "ended_at_ms"),
-		),
-		table(
-			backup.TableSignInRequests,
-			kept(backup.TableOIDCProviders, "provider"),
-			none(ownData, "digest", "nonce", "verifier", "max_age_ms"),
-			none("a path of the console that the browser opens after the sign-in; it gives no access", "return_path"),
-			none(timeText, "created_at_ms", "expires_at_ms"),
 		),
 		table(
 			backup.TableSessionPolicy,

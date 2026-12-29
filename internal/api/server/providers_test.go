@@ -564,6 +564,8 @@ func (e providerEnv) signInSession(t *testing.T, idp *oauthtest.Provider, id str
 		t.Fatalf("callback of %s = %d %s, want 303 with a session", id, cb.Code, cb.Body.String())
 	}
 
+	wantAccessCookie(t, e.handler, "sign-in with "+id, cb)
+
 	_, body := e.readSession(t, sess)
 
 	return body.Subject, sess
@@ -1072,6 +1074,32 @@ func TestSignInPlainOAuthProviderNoAutoCreate(t *testing.T) {
 	rec = e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", e.betaBody())
 	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"autoCreate":true`) {
 		t.Fatalf("create of an OpenID provider = %d %s, want autoCreate true", rec.Code, rec.Body.String())
+	}
+}
+
+// TestSignInPlainOAuthCallbackWorksOnce proves that a copy of the callback URL
+// and of the sign-in cookie of a plain OAuth 2.0 provider signs nobody in a
+// second time.
+func TestSignInPlainOAuthCallbackWorksOnce(t *testing.T) {
+	t.Parallel()
+
+	e := newProviderEnv(t)
+
+	rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", e.hubBody())
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	binding, back := e.authorizeWith(t, e.hub, "hub")
+	target := "/api/server/sign-in/hub/callback?" + back.Encode()
+
+	if first := e.get(t, target, binding); first.Code != http.StatusSeeOther {
+		t.Fatalf("first callback = %d %s, want 303", first.Code, first.Body.String())
+	}
+
+	second := e.get(t, target, binding)
+	if second.Code != http.StatusBadRequest || cookieOf(second, apiserver.SessionCookie) != nil {
+		t.Fatalf("second callback = %d %s, want 400 with no session", second.Code, second.Body.String())
 	}
 }
 

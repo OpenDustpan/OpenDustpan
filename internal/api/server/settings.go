@@ -61,6 +61,7 @@ type settingBody struct {
 	LockedBy        string       `json:"lockedBy"`
 	Shadowed        bool         `json:"shadowed"`
 	DatabaseValue   settingValue `json:"databaseValue"`
+	Ignored         string       `json:"ignoredReason"`
 	Apply           string       `json:"apply"`
 	Secret          bool         `json:"secret"`
 	Set             bool         `json:"set"`
@@ -215,7 +216,7 @@ func settingOf(item *setting.Item) settingBody {
 	body := settingBody{
 		Key: item.Key, Scope: string(item.Level), Kind: string(item.Kind), Value: nil, Default: nil,
 		Source: string(item.Source), Locked: item.Locked, LockedBy: item.LockedBy, Shadowed: item.Shadowed,
-		DatabaseValue: nil, Apply: string(item.Apply), Secret: item.Secret, Set: item.Set,
+		DatabaseValue: nil, Ignored: item.Ignored, Apply: string(item.Apply), Secret: item.Secret, Set: item.Set,
 		DatabaseLayer: item.Database, ReducesSecurity: item.ReducesSecurity, Description: item.Doc,
 	}
 
@@ -592,7 +593,7 @@ func (h *Handler) hiddenSettings(ctx context.Context, p identity.Principal, obj 
 	hidden := make(map[string]bool)
 
 	for key, action := range settingExtraActions(scope.Level()) {
-		if h.authz == nil || h.authz.Authorize(ctx, p, action, target) != nil {
+		if h.authz == nil || identity.Probe(ctx, h.authz, p, action, target) != nil {
 			hidden[key] = true
 		}
 	}
@@ -817,6 +818,8 @@ func settingsChangeError(err error) error {
 	switch {
 	case errors.Is(err, localuser.ErrNoSignInPath):
 		return errNoSignInPath
+	case errors.Is(err, access.ErrLastSiteAdministrator):
+		return errLastAdministratorSignIn
 	case errors.Is(err, localuser.ErrSignInPathUnavailable):
 		return errSignInPathUnknown
 	case errors.Is(err, setting.ErrFreshStepRequired):

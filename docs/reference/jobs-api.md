@@ -40,8 +40,9 @@ access token or a console session.
 | `POST /namespaces/{namespace}/jobs` | `namespace:read` on the namespace, and the action for the operation on the stack or workspace in the body | The new job, with status 201 |
 | `GET /namespaces/{namespace}/jobs/{job_id}/edits` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and one of `job:approve` and `unit:write-back` on it | The old and the new values of the edits |
 | `POST /namespaces/{namespace}/jobs/{job_id}/approvals` | `namespace:read` on the namespace, and `job:read` and `job:approve` on the stack or workspace of the job | The job after the verdict, with status 201 |
+| `POST /namespaces/{namespace}/jobs/{job_id}/apply-starts` | `namespace:read` on the namespace, and `job:read` and the start action of the job on the stack or workspace of the job | The job after the start, with status 201 |
 | `GET /namespaces/{namespace}/jobs` | `namespace:read` on the namespace. The server also checks `job:read` on the stack or workspace of each job | A page of jobs, newest first |
-| `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job | One job |
+| `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job. A job token needs only `job:read`, for its own job | One job |
 | `GET /namespaces/{namespace}/jobs/{job_id}/logs/{phase}` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-logs` on the same object | The log of the phase, as a stream |
 | `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-plans` on the same object | What the stored plan of the job changes, with masked values |
 | `GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` | The same actions as for the log | A page of the requests that the steps of a phase sent through the job proxy |
@@ -77,7 +78,7 @@ steps or the profile of a job. The server sets them.
 | `unit` | `tool` (`opentofu`) and `name`: the workspace to plan. The name has no control character. A start with the tool `pulumi` fails with 422 and the code `job.unsupported`. |
 | `operation` | `plan`. The server checks the action for `apply`, `destroy` and `refresh` before it refuses them with 422. The code is `job.no-source` for `apply` and `destroy` with no `edits`, and `job.unsupported` for `refresh`. An unknown operation gives 400 `job.invalid`. |
 | `pool` | Optional. The name of a runner pool of the namespace. The pool runs jobs, not sweeps. With no pool, the server uses the only pool of the namespace that runs jobs. With no such pool, the start fails with 409 `runner.pool-required`. With more than one and no selection, it fails with 422 `job.unsupported`. A request that names a pool also needs `namespace:manage-runners` on the namespace. |
-| `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a commit ID. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A request that names a `connection` also needs `namespace:use-git-host-connection`. A caller without a permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. A request that names another one gets the same 403 as a refused workspace. The server checks `namespace:use-git-host-connection` on the namespace, not on one connection. |
+| `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a full commit ID of 40 or 64 lowercase hex digits. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A request that names a `connection` also needs `namespace:use-git-host-connection`. A caller without a permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. A request that names another one gets the same 403 as a refused workspace. The server checks `namespace:use-git-host-connection` on the namespace, not on one connection. With a `connection`, the server [fixes the commit of the job](#the-commit-of-a-job) at the start. |
 | `requiredLabels` | Optional. An object of label keys and string values, for example `{"gpu": "a100"}`. A runner of the pool claims the job only when the runner has each label with the same value. The runner can have more labels. The server sets no default label: a request without the field requires no label. A key has 1 to 63 characters: lowercase letters, digits, `.`, `_` and `-`. A key starts and ends with a letter or a digit. A value has 1 to 63 characters: letters, digits, `.`, `_` and `-`. A request has at most 32 labels. A field that is `null` or is not an object fails with 400 and the code `job.invalid`. So does a value that is not a string. So does a key or a value that breaks these rules. The error does not repeat the value. The audit entry of the start has the change `required-labels` with the pairs in key order, for example `gpu=a100,zone=b`. |
 | `edits` | Optional. A list of changes of the config files of the stack or workspace. With this field, the job is a write-back: the server commits the changes to git. See [Edit config values](#edit-config-values). |
 | `reason` | Optional text for the audit entry. It has at most 500 characters and no control character. |
@@ -129,15 +130,21 @@ reason. Each refusal of a start by a caller who may read the namespace writes
 an entry of the refusal: a refused action, the policy, the agent mode, a
 change freeze, the limit of open jobs, an enforced gate, a start that the
 server cannot do, a start with edits that the Git host refuses or that is above
-the limit of edits in one minute, and a code location whose repository the server refuses. The
+the limit of edits in one minute, a code location whose repository the server
+refuses, a source filter that the server cannot read, a ref that does not exist,
+a Git host that does not give the commit and the [limit of the starts that make
+no job](#limit-of-the-starts-that-make-no-job). The
 entry of a refused location has the action of the requested operation, the stack or
 workspace and the reason "the repository of the code location is not valid".
 It does not hold the repository. Another request that is not valid writes no
 entry of a refusal.
-A start that fails because the Git host does not answer (503) writes no entry
-of a refusal.
+A start with `edits` that fails because the Git host does not answer (503) writes
+no entry of a refusal.
 For one caller, one action and one namespace, the server writes the first
-entry of each window and counts the others.
+entry of each window and counts the others. A ref that does not exist, a Git host
+that does not give the commit and the limit of the starts that make no job have an
+entry of their own in each window. These entries do not hold the repository, the
+ref or the commit of the request.
 
 The job starts with the source kind `api`. The source kind `schedule` and the
 other kinds are for features of the server that start jobs. No request of the
@@ -148,6 +155,76 @@ workspace, the plan steps are `tofu init -input=false` and
 `tofu plan -input=false -out=tfplan`. They change no resource. For a Pulumi
 stack, the server starts only a job with `edits` in this version. A job starts with
 no profile, so a runner gives it no secrets of a profile.
+
+### The commit of a job
+
+A ref can point to another commit after the start of a job. When the location
+names a `connection`, the server asks the Git host for the commit before it
+makes the job, and keeps the commit in `location.revision` of the job. The plan
+and the apply of the job then use one commit.
+
+The server asks the Git host only after each other check of the start passed. It
+waits at most 10 seconds. A start with `edits` is different: the server reads the
+branch when it plans the job, and that commit is the commit of the job.
+
+The field `location.revisionSource` of the job says how the server got the
+commit:
+
+| Value | Meaning |
+| --- | --- |
+| `branch` | The commit is the head of the branch with exactly the name in `ref`. |
+| `ref` | The `ref` is the name of a tag, and no branch has that name. |
+| `request` | The request named the commit in `revision`. The Git host has the commit. The server does not check that a branch of the repository holds it. |
+| `server` | The server chose the commit for the job, for example as the base commit of edits. |
+
+A location with no `connection` keeps the `ref`, and the server asks no Git
+host. Such a location cannot name a `revision` for a job on a runner, because the
+server gets the code of a commit only through a connection. The answer is 422 with
+the code `job.unsupported`. A server that does not get code from a Git host gives
+the same answer to a location with a `connection`.
+
+The server finds a `ref` only by the exact name of a branch or a tag. It does not
+find the ref of a pull request, such as `pull/7/head`.
+
+A `ref` cannot be a commit ID or a part of one. Give the commit in `revision`.
+A `ref` with the name of a protected branch must be a branch. In both cases,
+the answer is 422 with the code `job.ref-not-found`.
+
+The audit entry of the start names the `commit` and the `commit-source`. The
+value `source-snapshot` is `linked` when the server gets the code of the job
+from the Git host. If not, it is `none: the server does not get the code of
+this job`. Only a job that does not run on a runner has this value.
+
+### Limit of the starts that make no job
+
+Each call to a Git host uses a budget that all namespaces share. So the server
+limits the starts that asked the Git host and made no job:
+
+| Count | Limit in 60 seconds |
+| --- | --- |
+| Starts of one caller, in all namespaces | 10 |
+| Starts of all callers in one namespace | 30 |
+
+A start that makes a job does not stay in the count. It counts only while it runs,
+so one caller can have at most 10 starts at the same time that ask the Git host. A
+start with no `connection` never counts. A start that the server refuses after the
+question to the Git host stays in the count, for example a start that the limit
+`job.limit` refuses. A retry that gets the job of its `Idempotency-Key` after the
+question stays in the count too, because it made no job. A start with `edits`
+never counts here: it has the limit of the code `job.too-many-edits`.
+
+The jobs API, the drift checks and the triggers share the two counts:
+
+- A caller at its limit gets 429 in every namespace.
+- A namespace at its limit gives 429 to each of its callers, also to one who made no
+  failed start. Three callers together can cause this. Starts in the other
+  namespaces continue.
+- A block ends at most 60 seconds after the starts that caused it. New failed
+  starts can cause it again.
+
+At a limit, the server does not ask the Git host. The answer is 429 with the code
+`job.source-limit`, and the header `Retry-After` has the time to wait. No setting
+changes the limits. Each server process has its own counts, and a restart sets them to zero.
 
 ### Edit config values
 
@@ -281,13 +358,17 @@ job can stay longer than 14 days.
 Send the header `Idempotency-Key` with 1 to 255 printable ASCII characters.
 Two starts with the same key and the same body, from one caller, give one job.
 The second answer has the same status and the header `Idempotent-Replayed:
-true`. The server compares the whole request: the workspace, the operation,
-the pool name, the required labels, the location, the edits and the reason. The
-same key with another request fails
+true`. A retry starts nothing. The server checks the start actions of the caller
+again and gives the first job, also when the settings of the workspace or a
+profile changed since then. The server compares the whole request: the
+workspace, the operation, the pool name, the required labels, the location, the
+edits and the reason. The same key with another request fails
 with 422 and the code `request.idempotency-key-reused`. A key belongs to its
 caller: the same string from another caller makes another job. A key names its
 job for 24 hours from the start of the job. After that, the same key starts a
-new job. [Job-start idempotency](job-start-idempotency.md) has the retention
+new job. A retry gives the same job with the same commit, also after the branch
+moved. A retry needs the permissions that the first job needs: a caller who lost one
+of them gets 403 and not the job. [Job-start idempotency](job-start-idempotency.md) has the retention
 and the retry steps.
 
 ### Answers
@@ -308,13 +389,17 @@ The `errorCode` is a stable code for a program.
 | 403 | `access.denied` | The caller lacks the action for the operation, or lacks `namespace:manage-runners` for a pool, `unit:define-steps` for a location or `namespace:use-git-host-connection` for a connection. The connection of the location is not usable. |
 | 403 | `access.ip-not-allowed` | The client address is outside the IP allowlist of the namespace |
 | 403 | `gate.limited` | An access limit forbids the start |
+| 403 | `gate.limit-principal` | An access limit covers the unit, and the server cannot evaluate a limit for this kind of principal yet |
 | 403 | `gate.rule-failed` | An access limit failed to evaluate, so the start is refused |
 | 403 | `job.policy-denied` | The policy refused the start. A job token cannot start a job, even when it holds the start grants. |
 | 503 | `gate.unavailable` | An approval default lacks approver IDs, sets `freshAuthSeconds` to 0, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
 | 503 | `job.check-unavailable` | The server cannot read the unit. The server made no job, and its log has the cause. Another failed read can give another code. Send the request again. |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
+| 422 | `job.ref-not-found` | The connection does not find the ref, the commit or the repository of the location. The server makes no job. Check the names and the access of the connection |
+| 503 | `job.source-unavailable` | The Git host did not give the commit. The server makes no job. Start the job again after the time in the header `Retry-After` |
+| 429 | `job.source-limit` | Too many starts of the caller or of the namespace asked the Git host and [made no job](#limit-of-the-starts-that-make-no-job). Start the job again after the time in the header `Retry-After` |
 | 503 | `job.git-host-unavailable` | The Git host did not answer at the start of a write-back. The server made no job. Retry the start. |
-| 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
+| 503 | `git-host.app-budget-spent` | Only for a start with `edits`: the GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
 | 403 | `job.gate-enforced` | An enforced gate covers the workspace at a decision point that the job meets, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |
@@ -432,6 +517,66 @@ The answer is the job document with status 201 and the header `ETag`.
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 413 | `request.body-too-large` | The body has more than 16 KiB |
 | 422 | `job.invalid` | The verdict is not `approve` or `reject`, the comment is not valid, or a text of `planBinding` is too long |
+
+## Start an apply after a warn
+
+When a gate gives the result `warn` for a stored plan, the job waits with
+`plan-gates`. A person reads the plan and the decision, and then starts the
+apply:
+
+```sh
+curl -X POST -H "Authorization: Bearer $DUSTPAN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"decision":"gdr-4kd9q2m7xw1ztr8bnhyc"}' \
+  "$DUSTPAN_URL/api/dustpan/v1/namespaces/acme/jobs/job-4kd9q2m7xw1ztr8bnhyc/apply-starts"
+```
+
+`decision` is the `record` of the `decision` of the apply phase. The caller needs
+the action that starts such a job: `unit:run-apply`, or `unit:run-destroy` for a
+destroy. The field `startAction` names it. The person who started the job can
+start the apply too.
+
+This version has no source for the facts `context.change`, so each evaluation of a
+job ends with `error` and no job waits for this start yet.
+
+Only a person can do this, with a console session or an access token of their
+own. An agent principal, a service, a job and a CI token cannot, and the
+bootstrap administrator token cannot. The server cannot see which program uses an
+access token: a program with the access token of a person starts the apply as that
+person.
+
+The route takes the `Idempotency-Key` header. A repeat with the same key and the
+same body gets the answer that the server stored with the start, with the header
+`Idempotent-Replayed: true`, and starts nothing. A repeat needs `job:read` only. The
+answer is the job as the start stored it, so read the job for its state now. The
+server keeps the answer for 24 hours. After a 403 or a 409, you can send the
+request again with the same key.
+
+The start does not replace an approval. A job with approvals waits for them after
+the start. The start holds for this plan only: when the job plans again, the gates
+decide the new plan, and the start is gone. As with an approval, the start
+still counts when the person is disabled later. The audit log names the person and the
+decision record.
+
+A refusal with the code `access.denied`, `job.person-needed`, `job.plan-changed` or
+`job.plan-stale` adds one entry with the outcome `denied` to the audit log. A request
+that is not valid, a job that does not wait, and a version conflict add none.
+
+| Status | Code | Reason |
+| --- | --- | --- |
+| 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header is not one valid key |
+| 400 | `request.idempotency-key-unavailable` | The server keeps no `Idempotency-Key` records: send the request without the header |
+| 403 | `access.denied` | The caller lacks the start action on the unit |
+| 403 | `job.person-needed` | The caller is not a person, or the server finds no active record of them. A user of the development sign-in gets this code on a production installation too |
+| 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
+| 409 | `job.wrong-state` | The job does not wait for a person after a `warn`, it ended, or its stack or workspace is deleted |
+| 409 | `job.plan-changed` | The job has another decision now: read the job again |
+| 409 | `job.plan-stale` | The state changed after the plan, or the server redacted the plan |
+| 409 | `job.conflict` | The job changed while the request ran: read the job again |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `request.idempotency-key-in-progress` | The first request with this `Idempotency-Key` has not ended: send it again later |
+| 409 | `request.idempotency-key-lost` | A newer request took the `Idempotency-Key`. The server stored nothing |
+| 422 | `job.invalid` | `decision` is not the ID of a decision record |
+| 422 | `request.idempotency-key-reused` | The `Idempotency-Key` was used with another request |
 
 ## List jobs
 
@@ -688,7 +833,10 @@ runs each tick. The schedule does these steps in this order:
    approval goes to `awaiting-approval`. A job whose plan is stale goes back to
    its plan phase. A job whose stack or workspace was deleted ends `failed`, and
    the `reason` says so. A restore of the stack or workspace does not bring the
-   job back: start a new job. A job that still waits for a busy workspace, a change freeze
+   job back: start a new job. An apply job with a stored plan needs the decision of
+   the gates first: a `deny` ends it `failed`, and with no decision it stays `queued`
+   with the wait `plan-gates`. An `error`, open approvals and a `warn` that no person
+   answered hold it in the same way. A job that still waits for a busy workspace, a change freeze
    or a manual lock stays `queued`. Its fields `wait` and `waitsFor` then show
    what holds it. The server updates these fields only when the reason or the
    holder changes. Each time a freeze stops dispatch, the server writes one
@@ -771,28 +919,29 @@ launcher gets an error and can send the end of the phase again.
 | `operation` | `plan`, `apply`, `destroy` or `refresh` |
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
-| `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. Or `git-host-budget`: a `dispatched` write-back job waits for its share of the calls to the Git host, and the server takes it again after the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
-| `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
+| `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked`, `approval-defaults` or `plan-gates`. Or `git-host-budget`: a `dispatched` write-back job waits for its share of the calls to the Git host, and the server takes it again after the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. `plan-gates` means that no gate decision lets the apply of the stored plan start. The apply phase does not start. The `decision` of the apply phase names the decision record that says why. After a `warn` the job waits for a person who [starts the apply](#start-an-apply-after-a-warn). A start by a user of the development sign-in does not count on a production installation: cancel such a job. After `awaiting-approval` it waits, because the server cannot continue such a job yet. Cancel it, or change the program and start a new job. After an `error` the server asks the gates again after 10 minutes. With no `decision` it asks them at its next check. That does not help when the principal that started the job is deleted, disabled, replaced or an agent. It also does not help when the job names no credential that the gates know. `waitsFor` and the audit entry of the job then say so. Start a new job. The field is not there when nothing holds the job. |
+| `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. For `plan-gates` it is `starter` when the gates cannot get the principal that started the job, and `credential` when they do not know the credential of the start. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
 | `reason` | Why a job that ended did end, or why a job that plans again did so. For a `canceling` job, it says who canceled the job. It can also say that an approval default added a requirement. The field is not there for a job that is `dispatched` or `running`. |
-| `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
+| `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `revisionSource` says [how the server got the commit](#the-commit-of-a-job). The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
 | `poolID` | The ID of the runner pool of a runner job. The field stays when the pool no longer exists. |
 | `profile` | The name of the profile that gives the secrets to a runner job. The field is not there when the job has no profile. |
 | `defaulted` | The values that the request did not give and that the server took by a rule. A `pool` comes from the only pool of the namespace that runs jobs. A `location` and a `profile` come from the settings of the unit. The connection of a defaulted location can come from the default connection of the namespace. The list holds `pool`, `location` or `profile`, in that order. The field is not there when the request gave every value. The server fixes the list when the job starts. A later change of the settings changes neither the values nor the list. |
 | `requiredLabels` | The labels that a runner must have to claim a phase of the job, as the start request gave them. The field is always there. It is the empty object `{}` for a job that requires no label. |
+| `execution` | Where the steps and the time limits of a runner job came from: `stepsOrigin`, `timeouts` and `timeoutsOrigin`. An origin has the `source` `default`, for the default of the tool, or `profile`. For a profile it also has `profile` (the ID), `revision` and `digest`. `timeouts` has the longest time for all steps of a phase, for example `{"plan": "1h0m0s"}`, and it is `{}` when no phase has a limit of its own. The limit counts from the start of the steps on a runner. A phase that another runner takes after a lost claim runs its steps again with a new limit. The launcher stops the running step at the limit, starts no other step, and the job fails. The start fixes these values. The field is not there for a write-back job. The [execution settings](unit-settings-api.md#execution-settings) of the unit give them. |
 | `steps` | The steps of a runner job. Each step has `name`, `role`, `phase` and `changesResources`. |
 | `phases` | The phases of the job, in order (see below) |
 | `current` | The index of the phase that runs or runs next. It equals the number of phases after the last phase. |
-| `startedBy`, `agent`, `agentMode` | Who started the job, and the agent that acted for them |
+| `startedBy`, `agent`, `agentMode` | Who started the job, and the agent that acted for them. A job token does not get these fields. See [Routes of a job token](../guides/job-token-routes.md) |
 | `source` | Where the start came from: `api`, `agent`, `self-service`, `forge`, `schedule` or `trigger` |
 | `breakGlass` | `reason` and `freeze`, when the job started through an active change freeze |
 | `trigger` | `id` of the trigger that started the job, and `saver`, the subject of its last saver at the start. The field is not there when no trigger started the job. See the [triggers guide](../guides/run-triggers.md). |
-| `writeBack` | For a write-back job: `delivery` (`review-request` or `direct-push`), `chosenBy` (`unit-settings`, or `request` for a job of Self-service), `files` and `editsPath`. Each file has its `path` and its `keys` in order. The field has no value of an edit. |
-| `notice` | In the answer to the start of a write-back only: the values go into git in plain text. |
+| `writeBack` | For a write-back job: `delivery` (`review-request` or `direct-push`), `chosenBy` (`unit-settings`, or `request` for a job of Self-service), `files` and `editsPath`. Each file has its `path` and its `keys` in order. The field has no value of an edit. A job token does not get this field. |
+| `notice` | In the answer to the start of a write-back only: the values go into git in plain text. A job token does not get this field. |
 | `delivery` | The result of the deliver phase of a write-back job. `mergedAt` is the time at which a person merged the review request. See [The review request of a write-back](#the-review-request-of-a-write-back). |
-| `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
+| `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. A job token does not get this field. |
 | `closed` | The state version that ended a write-back job |
-| `tokenLimit` | What the job token can do in the current phase. `actions` lists the actions on the unit of the job. `startupReads` lists the reads that the tool makes at its start for the organization of the job, for example `entitlement-set` (OpenTofu) and `user` and `default-organization` (the Pulumi CLI). The grants of the person who started the job still apply. The field is there only while the token can work: in the states `dispatched`, `running` and `canceling` of a runner job. A job that waits for an approval has no field, because its next phase has no token yet. |
+| `tokenLimit` | What the job token can do in the current phase. `actions` lists the actions on the unit of the job. `startupReads` lists the reads that the tool makes at its start for the organization of the job, for example `entitlement-set` (OpenTofu) and `user` and `default-organization` (the Pulumi CLI). The grants of the person who started the job and the [access limits](../guides/state-write-gates.md) still apply, and the field does not show them. The field is there only while the token can work: in the states `dispatched`, `running` and `canceling` of a runner job. A job that waits for an approval has no field, because its next phase has no token yet. |
 | `verification` | Whether the state version came from a commit with the change of a write-back job: `pending`, `verified`, `unverified` or `unknown`, after the job closed. See [The verification of a write-back](#the-verification-of-a-write-back). |
 | `verifiedBy` | For a `verified` job, the rule that answered: `delivered-commit`, `merge-commit` or `content` |
 | `verificationReason` | For a `pending`, `unverified` or `unknown` job, the reason |
@@ -861,12 +1010,13 @@ job waits for it. There is nothing to cancel. To check the change yourself, see
 | `kind` | `plan`, `apply` or `deliver` |
 | `claims` | How many claims the phase had. A takeover adds one. |
 | `executor` | The runner or the instance that holds or held the last claim |
-| `refusals` | The claims that a runner refused, the oldest first: `runner`, `reason`, `at` and `othersFirstUntil`. The third refusal fails the phase. Until `othersFirstUntil`, all runners that refused the phase leave it to another runner. A refusal has no `othersFirstUntil` when no other runner could take the phase. A later refusal ends the time of the earlier ones. A new run of the plan phase, for a plan that is stale, starts with an empty list. |
+| `refusals` | The claims that a runner refused, the oldest first: `runner`, `reason`, `at` and `othersFirstUntil`. The third refusal fails the phase. Until `othersFirstUntil`, all runners that refused the phase leave it to another runner. A refusal has no `othersFirstUntil` when no other runner could take the phase. A later refusal ends the time of the earlier ones. A new run of the plan phase, for a plan that is stale, starts with an empty list. A job token always gets an empty list for its own job. |
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
 | `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. Its `exitCode` is `null`: the step still runs, or its runner stopped before it reported the end. |
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. A later claim of a plan phase drops the plan of the earlier claim from the phase and stores its own plan. The audit entry `runner:claim` names the plan that the claim dropped. |
 | `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `unitOwners`, `allowSelf`, `bindPlan`, `freshAuthSeconds` (`null` for none) and `freshAuthEnforced` |
 | `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |
+| `decision` | For an apply phase after a plan phase: the decision of the gates of `change.planned` for the stored plan. `record` is the ID of the decision record, `result` is `allow`, `warn`, `awaiting-approval`, `deny` or `error`, and `at` is the time. After an `error`, `nextEvaluationAt` is the first time at which the server asks the gates again. While the job waits for a person after a `warn`, `startAction` is the action that this person needs on the stack or workspace. After the start, `start` has the `subject`, the `principalID` and the time `at` of the start. The field is not there before the first decision. The read of one job also gives `gates`, each gate in `enforce` mode that matched or failed, and `cause`, why no gate decided. Each gate has `id`, `policy` (its scope and its ID), `version`, `outcome` and `failed`. Only a gate with a nonempty message has `message`. `unchecked` names each gate in `enforce` mode that did not match and could not check facts, because the server does not know them. Each entry has `id`, `policy`, `version` and `note`. Only callers with `namespace:read-gates` on the namespace get `gates`, `cause` and `unchecked`. The list of jobs never has these fields. An empty `gates` list means that no such gate exists in the record. With no `gates` field, the caller cannot read the gates, or the server cannot read the record. |
 | `startedAt`, `finishedAt` | Times in RFC 3339 format. A field is not there until the event happened. |
 | `earlierAttempts` | The attempts of a plan phase that a stale plan ended, the oldest first. The field is not there when the phase did not run again. An attempt has `executor`, `stateVersion`, `plan` (the ID of its plan), `startedAt`, `finishedAt`, `reason` (why the job planned again), `replacedAt` (when it did so), `claims` and `steps`. The stored plan can be gone after its retention ends. `claims` and `steps` are totals from the first attempt to the end of this one. The `steps` list of the phase holds the records of all attempts in order. If `steps` is 2 and then 4, the third and the fourth record belong to the second attempt. `proxyRecords` covers the connection records of all attempts. The other fields of the phase describe the attempt that goes on. Until its first claim, `executor` still names the runner of the attempt before. |
 

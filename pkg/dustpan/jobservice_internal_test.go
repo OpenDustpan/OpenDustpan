@@ -1268,7 +1268,7 @@ func TestNewJobServiceNeedsTheDenialAuditor(t *testing.T) {
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	_, gates, err := newCollectionAndGateServices(cfg, namespaces)
+	gates, err := newStateWriteGates(cfg, namespaces, cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("gate service: %v, %v", gates.svc, err)
 	}
@@ -1621,7 +1621,8 @@ func plannerLocation(conn, repo, ref, dir string) job.Location {
 
 func unitRecord(pool string, loc job.Location) *unitsettings.Settings {
 	return &unitsettings.Settings{
-		Unit: identity.Object{}, Executor: "", Pool: pool,
+		Execution: unitsettings.Execution{Source: "", Profile: ""},
+		Unit:      identity.Object{}, Executor: "", Pool: pool,
 		CodeLocation: unitsettings.CodeLocation{
 			Connection: loc.Connection, Repository: loc.Repository, Ref: loc.Ref, Directory: loc.Directory,
 		},

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
@@ -150,12 +151,12 @@ func TestStartRouteIsDeclared(t *testing.T) {
 		t.Fatalf("POST with no token = %d, want 401", rec.Code)
 	}
 
+	declared := []string{"", "/approvals", "/apply-starts", "/cancel", "/confirmations", "/log-redactions"}
+
 	for _, pattern := range with.RegisteredPatterns() {
-		if strings.HasPrefix(pattern, "POST") && pattern != "POST "+jobsURLPattern &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/approvals" &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/cancel" &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/confirmations" &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/log-redactions" {
+		path, isPost := strings.CutPrefix(pattern, "POST "+jobsURLPattern)
+		if strings.HasPrefix(pattern, "POST") &&
+			(!isPost || !slices.Contains(declared, strings.TrimPrefix(path, "/{job_id}"))) {
 			t.Errorf("served pattern %q is not the declared route", pattern)
 		}
 	}
@@ -588,6 +589,18 @@ func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 		},
 		{job.ErrFrozen, http.StatusConflict, "job.frozen", "freeze"},
 		{job.ErrLimit, http.StatusTooManyRequests, "job.limit", "too many"},
+		{
+			&job.RefNotFoundError{Repository: "acme/infra", Ref: "gone"}, http.StatusUnprocessableEntity,
+			"job.ref-not-found", "the connection finds no ref or commit",
+		},
+		{
+			&job.SourceUnavailableError{After: 0}, http.StatusServiceUnavailable, "job.source-unavailable",
+			"start the job again later",
+		},
+		{
+			&job.SourceLimitError{After: time.Minute}, http.StatusTooManyRequests, "job.source-limit",
+			"10 for a principal and 30 for a namespace",
+		},
 		{job.ErrKeyConflict, http.StatusUnprocessableEntity, "request.idempotency-key-reused", "key"},
 		{
 			&job.GateError{Gates: []job.EnforcedGate{
@@ -965,6 +978,46 @@ func TestStartWritesNoSecondDenialForARecordedRefusal(t *testing.T) {
 
 	if len(entries.entries) != 0 {
 		t.Fatalf("audit entries = %d, want none: the service wrote the denial", len(entries.entries))
+	}
+}
+
+// TestStartWritesTheDenialOfTheExecutionSettings proves that a refusal of the execution
+// settings gets its entry from the handler when the service could not write it, and no
+// second entry when the service wrote it.
+func TestStartWritesTheDenialOfTheExecutionSettings(t *testing.T) {
+	t.Parallel()
+
+	refused := &job.ExecutionRefusedError{
+		Reason: job.ExecutionSourceMissing, Source: job.SourceProfile, Version: "", Detail: "the profile is gone",
+	}
+
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{
+		"not recorded": {fmt.Errorf("%w; the denial entry is not written: %w", refused, errDriver), 1},
+		"recorded":     {&job.DenialRecordedError{Err: refused}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			starter := newFakeStarter(t)
+			starter.err = tc.err
+			entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
+
+			if rec := post(t, h, testToken, goodBody); rec.Code != http.StatusConflict {
+				t.Fatalf("status = %d %s, want 409", rec.Code, rec.Body.String())
+			}
+
+			if len(entries.entries) != tc.want {
+				t.Fatalf("audit entries = %d, want %d", len(entries.entries), tc.want)
+			}
+
+			if tc.want == 1 && !strings.HasPrefix(entries.entries[0].Reason, refused.AuditReason()) {
+				t.Errorf("reason = %q, want %q", entries.entries[0].Reason, refused.AuditReason())
+			}
+		})
 	}
 }
 

@@ -377,6 +377,11 @@ type signInServiceInputs struct {
 	sessions *session.Sessions
 	audit    audit.ServerStore
 	logger   *slog.Logger
+	// secondFactor stands between a correct password and a session. nil means
+	// that the server has no built-in MFA.
+	secondFactor signinsvc.SecondFactor
+	// nextToSSO reports the password sign-in next to an SSO provider.
+	nextToSSO func(ctx context.Context) (bool, error)
 	// onAuditFailure is called when the audit entry of a refused sign-in is
 	// not written. nil means no call.
 	onAuditFailure func()
@@ -386,6 +391,8 @@ type signInServiceInputs struct {
 	// protected gives the protected-group check of a group claim sync. nil
 	// makes every group protected.
 	protected groupclaims.ProtectedGroups
+	// bindings keeps the records of the providers of the configuration.
+	bindings signinsvc.Bindings
 	// cover gives the cover check of each add of a group claim sync. nil
 	// refuses each add.
 	cover groupclaims.CoverCheck
@@ -464,6 +471,9 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 	}
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		SecondFactor:   in.secondFactor,
+		NextToSSO:      in.nextToSSO,
+		Bindings:       in.bindings,
 		Principals:     in.principals,
 		Disabler:       records,
 		Generations:    generations,

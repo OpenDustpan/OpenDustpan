@@ -75,6 +75,8 @@ import (
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/githostevent"
 	"opendustpan.org/opendustpan/internal/issuersvc"
+	"opendustpan.org/opendustpan/internal/itemkeycleanup"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/jobunits"
@@ -187,9 +189,22 @@ const (
 
 // settings collects every option before NewServer validates them.
 type settings struct {
+	// accessLimits asks for the access limits alone. NewServer sets it with the
+	// chain of authorizer. Empty before that, and for a store with no gates.
+	accessLimits stateWriteGates
 	// denialLimiter is the one limiter of the audit entries of refused requests.
 	// Every adapter gets it, so its bound on keys holds for the whole server.
 	denialLimiter *denylimit.Limiter
+	// sourceLimit is the one limit of the starts that asked the Git host and made
+	// no job. Every job service of the server gets it.
+	sourceLimit func(principal string, ns namespace.Name, now time.Time) (giveBack func(), err error)
+	// jobTokenRoutes are the patterns of the routes that a job token may call. No
+	// option changes them.
+	jobTokenRoutes []string
+	// jobTokenGateRoutes are the patterns of the gate in front of the handlers. They
+	// are the same list. Each layer has its own field, so that a test can open one
+	// layer and show that the other one stops the request.
+	jobTokenGateRoutes []string
 	// giveBackCounter counts the claim give-backs on read errors of the
 	// built-in claimer. It is the one of the server, so the flush at shutdown
 	// writes the counts that no entry carries yet.
@@ -353,6 +368,11 @@ type settings struct {
 	// audit and Pulumi APIs. newAdapters sets it before it builds them; nil
 	// means no console sign-in.
 	sessionCookies *sessionauth.Checker
+	// mfaLockoutAllowed lets the settings take mfa.requireForAll, and
+	// mfa.enabled with a password sign-in that is set to "true". No option of
+	// the package sets it: only a test does, to drive the gate. False, the zero
+	// value, refuses both.
+	mfaLockoutAllowed bool
 	// consoleSignIn is the condition that decides whether the server has a
 	// console sign-in. newAdapters sets it with sessionCookies. Empty before
 	// that, which is off.
@@ -759,10 +779,6 @@ type Server struct {
 	// historyExpiry redacts the plans and the job logs whose retention period
 	// ended on a schedule, or is nil when the server keeps none.
 	historyExpiry *historyExpirySweeper
-	// signInRequests deletes the expired sign-in requests on a schedule, or
-	// is nil with no console sign-in. signInPruneEvery is the period of
-	// that schedule.
-	signInRequests *session.Sessions
 	// usedTickets holds the used CAS tickets, which the same schedule prunes,
 	// or is nil when the store keeps none.
 	usedTickets      *usedTicketStore
@@ -824,6 +840,9 @@ type Server struct {
 	// profilePurger purges the deleted profiles whose recovery window ended.
 	// Its zero value runs nothing: the server keeps no profiles.
 	profilePurger profilePurger
+	// itemKeyCleaner deletes the item key blobs that no record names. It is nil
+	// without the ports that it needs.
+	itemKeyCleaner *itemkeycleanup.Cleaner
 	// sourceFetches gets the code of the runner jobs.
 	sourceFetches sourceFetchRunners
 	// sourceSweeper deletes the old code of runner jobs: the schedule source.sweep.
@@ -865,6 +884,8 @@ type Server struct {
 	// signInPath is what the start needs to check that a sign-in path
 	// remains when the static layer turns the password sign-in off.
 	signInPath signInPathStart
+	// storedSettings is what the start needs to check the stored settings.
+	storedSettings storedSettingsStart
 	// notifyDispatcher routes the notification outbox to deliveries.
 	notifyDispatcher notifyRunner
 	tokenWarnings    *tokenwarnsvc.Service
@@ -935,7 +956,11 @@ type services struct {
 //nolint:funlen // One literal that names every field of settings (exhaustruct); its length is the field count.
 func defaultSettings() *settings {
 	return &settings{
+		accessLimits:             stateWriteGates{svc: nil, guard: nil},
 		denialLimiter:            defaultDenialLimiter(),
+		sourceLimit:              job.NewSourceLimit(),
+		jobTokenRoutes:           jobTokenRoutes(),
+		jobTokenGateRoutes:       jobTokenRoutes(),
 		giveBackCounter:          claimdenial.New(nil),
 		allowlistLimiter:         defaultDenialLimiter(),
 		breakGlassLimitLimiter:   defaultDenialLimiter(),
@@ -1011,6 +1036,7 @@ func defaultSettings() *settings {
 		signInRoots:                 nil,
 		signInHTTPClient:            nil,
 		sessionCookies:              nil,
+		mfaLockoutAllowed:           false,
 		consoleSignIn:               "",
 		version:                     "",
 		maxCheckpointBytes:          0,
@@ -1144,6 +1170,8 @@ func buildServer(cfg *settings) (*Server, error) {
 	}
 
 	cfg.authenticator, cfg.authorizer = ports.authenticator, ports.authorizer
+	cfg.accessLimits = ports.stateWrite
+	limitIdentityServices(ports.stateWrite, grants, tokens)
 
 	svc, err := newServices(cfg, tokens, ports.authorizer)
 	if err != nil {
@@ -1152,7 +1180,7 @@ func buildServer(cfg *settings) (*Server, error) {
 
 	svc.tokens, svc.access = tokens, grants
 
-	err = svc.addCollectionServices(cfg)
+	err = svc.addCollectionServices(cfg, ports.stateWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -1199,11 +1227,13 @@ type earlyParts struct {
 }
 
 // authPorts holds what newAuthPorts builds: the authenticator and the
-// authorizer of the adapters, and the failure gates of the console sign-in.
+// authorizer of the adapters, the failure gates of the console sign-in, and the
+// state.write gates, whose service checks the access limits of the authorizer.
 type authPorts struct {
 	authenticator identity.Authenticator
 	authorizer    identity.Authorizer
 	gates         signInGates
+	stateWrite    stateWriteGates
 }
 
 // newAuthPorts builds the authenticator chain and the authorizer chain of the
@@ -1218,9 +1248,10 @@ type authPorts struct {
 //  4. the refusal of the subjects of namespace service principals.
 //
 // The authorizer chain, from the inside out, is the configured authorizer,
-// the self actions, the namespace service rule, the IP allowlist gate and,
-// when the server issues job tokens, the rule of job tokens and then the rule of
-// canceling jobs. The statements here have this order.
+// the self actions, the namespace service rule, the IP allowlist gate, the rule
+// of job tokens and their routes and then the rule of canceling jobs when the server issues job
+// tokens, and the access limits when the store keeps gates. The statements here
+// have this order.
 func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error) {
 	var none authPorts
 
@@ -1261,12 +1292,23 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 		}
 
 		// A cancel ends each right of a job token but the last state write, the
-		// unlock and the encryption while the apply step runs. The rule is the
-		// outermost one, so no other rule can give a right back.
+		// unlock and the encryption while the apply step runs. No rule that can give
+		// a right wraps this one: the access limits below only take rights away.
 		authz = jobcancel.Rule{
-			Next: identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
+			Next: jobRouteRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
 		}
 	}
+
+	// The access limits come last, after every rule that can refuse: a limit
+	// only takes away what the rest of the chain allows. The access service and
+	// the access token service hold the grants alone, and
+	// limitIdentityServices gives them the limits.
+	limited, err := limitedChain(cfg, authz)
+	if err != nil {
+		return none, err
+	}
+
+	authz, stateWrite := limited.authz, limited.gates
 
 	marks, marked, err := tempAdminDecorator(authn, authz, cfg.namespaceStore, cfg.now, cfg.logger)
 	if err != nil {
@@ -1290,7 +1332,7 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 		authn = principal.RefuseNamespaceServiceSubjects(authn)
 	}
 
-	return authPorts{authenticator: authn, authorizer: authz, gates: gates}, nil
+	return authPorts{authenticator: authn, authorizer: authz, gates: gates, stateWrite: stateWrite}, nil
 }
 
 // jobTokenPorts returns the service of the job tokens and the reader of the
@@ -1423,20 +1465,21 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		shipper:       parts.shipper,
 		beforeServe:   cfg.beforeServe,
 		deleted:       svc.deleted, claimSweeper: svc.claimSweeper,
-		signInRequests: mount.signInSessions(), usedTickets: ticketStoreOf(cfg),
-		signInPruneEvery: signInRequestPruneEvery, lastAdminWarnings: workers.adminWarnings,
+		usedTickets:      ticketStoreOf(cfg),
+		signInPruneEvery: usedTicketPruneEvery, lastAdminWarnings: workers.adminWarnings,
 		signInProviders: bindingOf(cfg, mount.signIn),
 		kind:            newKindState(cfg), instances: newInstanceState(cfg),
 		durable: cfg.durableStore, sourceSweeper: workers.sourceSweeper,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger, sourceFetches: workers.fetches,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
 		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews, reviewEnded: workers.reviewEnded,
+		itemKeyCleaner:    workers.itemKeys,
 		supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
-		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
-		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
+		components: cfg.components, nameLocks: nameLocksOf(cfg), storedSettings: newStoredSettingsStart(cfg),
+		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery, closeBuiltin: nil,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
 		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
 	}
@@ -1464,7 +1507,9 @@ type assembleWorkersOut struct {
 	// sourceSweeper deletes the old code of the runner jobs.
 	sourceSweeper *sourcesvc.Sweeper
 	// purger purges the deleted profiles whose recovery window ended.
-	purger        profilePurger
+	purger profilePurger
+	// itemKeys deletes the item key blobs that no record names.
+	itemKeys      *itemkeycleanup.Cleaner
 	warnings      *tokenwarnsvc.Service
 	adminWarnings *tempadminwarnsvc.Service
 }
@@ -1489,6 +1534,11 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
+	itemKeys, _, err := newItemKeyCleaner(svc, cfg)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
 	fetches, err := newSourceFetchRunners(cfg, svc, observed)
 	if err != nil {
 		return assembleWorkersOut{}, err
@@ -1500,6 +1550,7 @@ func assembleWorkers(
 		reviewEnded:   nil,
 		executor:      nil,
 		purger:        purger,
+		itemKeys:      itemKeys,
 		warnings:      nil,
 		adminWarnings: nil,
 		flush:         flushDenials,
@@ -1634,10 +1685,12 @@ type adapters struct {
 	// handlers.
 	neutralHandlers
 
-	pulumi   http.Handler
-	tfe      http.Handler
-	tofuHTTP http.Handler
-	server   http.Handler
+	// jobRoutes refuses a job token on a route that is not for it.
+	jobRoutes jobRouteGate
+	pulumi    http.Handler
+	tfe       http.Handler
+	tofuHTTP  http.Handler
+	server    http.Handler
 	// removeForged removes the forged trusted headers in front of a handler.
 	removeForged func(http.Handler) http.Handler
 	ready        *readiness
@@ -1653,16 +1706,6 @@ type adapters struct {
 	// gitHostWebhook takes the deliveries of the webhook of a Git host. It is
 	// nil when no Git host store is set.
 	gitHostWebhook http.Handler
-}
-
-// signInSessions returns the session service of the console sign-in, or
-// nil with no sign-in.
-func (a adapters) signInSessions() *session.Sessions {
-	if a.signIn == nil {
-		return nil
-	}
-
-	return a.signIn.Sessions
 }
 
 // newAdapters builds every HTTP adapter from the services and settings.
@@ -1722,7 +1765,9 @@ func newAdapters(
 
 	mounted := adapters{
 		neutralHandlers: neutral,
-		pulumi:          api, tfe: tfeAPI, tofuHTTP: tofuHTTPAPI,
+		// gatedRoutes builds the gate.
+		jobRoutes: closedJobRouteGate(cfg.logger),
+		pulumi:    api, tfe: tfeAPI, tofuHTTP: tofuHTTPAPI,
 		server: parts.handler, removeForged: parts.handler.RemoveUntrustedHeaders,
 		ready:       newReadiness(cfg, observed, chain),
 		maintenance: watcher,
@@ -3838,6 +3883,12 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		return none, err
 	}
 
+	// Each API shares this check of the session, so one rule covers the reveal of
+	// a secret on each of them and the access token service.
+	if cfg.sessionCookies != nil {
+		cfg.sessionCookies.SetStepRule(serverAPI.StepRule)
+	}
+
 	return installationParts{
 		handler: serverAPI, restores: restores, storeChecks: checks, webhook: svc.gitHost.webhook,
 	}, nil
@@ -4159,13 +4210,15 @@ func newCollectionService(cfg *settings) (*collection.Service, error) {
 // placement rule service. A custom store without placement rules gets no
 // placement service, so its placement routes are not served and the rest of the
 // API works as before.
-func (s *services) addCollectionServices(cfg *settings) error {
+func (s *services) addCollectionServices(cfg *settings, gates stateWriteGates) error {
 	var err error
 
-	s.collections, s.stateWrite, err = newCollectionAndGateServices(cfg, s.namespaces)
+	s.collections, err = newCollectionService(cfg)
 	if err != nil {
 		return err
 	}
+
+	s.stateWrite = gates
 
 	s.gates = s.stateWrite.svc
 
@@ -4271,6 +4324,12 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 		return nil, fmt.Errorf("access service: %w", err)
 	}
 
+	// Nil for the service that newIdentityServices makes before the limits
+	// exist: limitIdentityServices gives it the limits.
+	if cfg.accessLimits.svc != nil {
+		svc.SetAccessLimits(cfg.accessLimits.svc)
+	}
+
 	fresh, err := tokenFreshGuardOf(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("access service freshness: %w", err)
@@ -4369,13 +4428,15 @@ var errTokenAuditStore = errors.New("access token audit: the store has no server
 // token service. It returns nil only when the context carries a console
 // session whose sign-in is inside the token freshness window of the session
 // policy. A request with no console session, for example one with an access
-// token, a sign-in after now, and a window of 0 are refused.
+// token, a sign-in after now, and a window of 0 are refused. cookies gives the
+// session check of the server, which holds the rule of built-in MFA, or nil for
+// a server with no console sign-in.
 //
 // Defense in depth: the token handler runs its own check of the request
 // session first. This check stays so that a new caller of the service cannot
 // skip the step, and it does not rely on the handler.
 func tokenFreshCheck(
-	policies *session.Policies, now func() time.Time, logger *slog.Logger,
+	policies *session.Policies, cookies func() *sessionauth.Checker, now func() time.Time, logger *slog.Logger,
 ) func(ctx context.Context, subject string) error {
 	if now == nil {
 		now = time.Now
@@ -4387,7 +4448,19 @@ func tokenFreshCheck(
 			return errTokenFreshStep
 		}
 
-		if !sessionauth.Fresh(now(), in.At, freshnessWindowOf(ctx, policies, logger)) {
+		window := freshnessWindowOf(ctx, policies, logger)
+
+		// While built-in MFA is on, its rule decides, and not the age of the
+		// sign-in alone. An error of the rule refuses the step.
+		if checker := cookies(); checker != nil {
+			if err := checker.CheckSignIn(ctx, in, window); err != nil {
+				return fmt.Errorf("%w: %w", errTokenFreshStep, err)
+			}
+
+			return nil
+		}
+
+		if !sessionauth.Fresh(now(), in.At, window) {
 			return errTokenFreshStep
 		}
 
@@ -4606,6 +4679,7 @@ func withRequestLog(
 		// taken once here and used for the gauge, the counter and the log, so
 		// one request has one label, also when the adapter finds no route.
 		adapter := metered.startAdapter(r)
+		r = callers.jobRoutes.marked.mark(r)
 		if metered.observed != nil {
 			metered.observed.IncInFlight(adapter)
 			defer metered.observed.DecInFlight(adapter)
@@ -4613,7 +4687,7 @@ func withRequestLog(
 
 		start := time.Now()
 
-		if !admitted.refused {
+		if !admitted.refused && !callers.jobRoutes.refuses(wrapped, r, admitted.caller) {
 			next.ServeHTTP(wrapped, r)
 		}
 
@@ -4635,10 +4709,7 @@ func withRequestLog(
 		}
 
 		attrs = appendClientIP(attrs, resolved)
-
-		if admitted.signedIn {
-			attrs = append(attrs, slog.String("subject", admitted.caller.Subject))
-		}
+		attrs = admitted.appendSubject(attrs)
 
 		level := slog.LevelInfo
 		if debugRoute(r.Pattern) {
@@ -4655,7 +4726,7 @@ func withSignInState(ctx context.Context, addr netip.Addr) context.Context {
 	ctx = authgate.WithRequest(ctx, gateSource(addr))
 	// The gate answers the adapter from memory, so the check of the durable
 	// claim must have its place before the first authentication.
-	ctx = jobclaim.WithRequest(ctx)
+	ctx = jobattempt.WithRequest(jobclaim.WithRequest(ctx))
 
 	// The request log and the adapter resolve the token separately. The scope
 	// keeps one sign-in entry of a temporary administrator for the request.
@@ -4830,7 +4901,7 @@ func backendBasicAuth(root *rootMux, backend http.Handler) func(*http.Request) b
 
 // mountOpenTofuAPI mounts the TFE-compatible API and the OpenTofu http
 // backend. Both are refused in maintenance mode like the other tool adapters.
-func mountOpenTofuAPI(mux *rootMux, a adapters, cfg *settings) {
+func mountOpenTofuAPI(mux *rootMux, a *adapters, cfg *settings) {
 	mux.Handle(
 		"/api/v2/", metrics.AdapterOpenTofu,
 		withCORS(withMaintenance(a.tfe, a.maintenance, shapeTFE, cfg.logger), cfg.allowedOrigins),
@@ -4846,7 +4917,7 @@ func mountOpenTofuAPI(mux *rootMux, a adapters, cfg *settings) {
 // mountAPI mounts the handlers of the api component on mux: the tool APIs,
 // the installation API, the runner protocol, service discovery and the
 // console files.
-func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
+func mountAPI(mux *rootMux, a *adapters, cfg *settings) error {
 	// /api/inventory/, /api/v2/ and /api/server/ are more specific than
 	// /api/, so the inventory restore, purge and move routes, the OpenTofu
 	// routes and the installation routes reach their own adapters while every
@@ -4959,12 +5030,12 @@ func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
 // mountAgentAPI mounts the routes of the model connection. They live on the
 // installation API, under their own prefix next to /api/server/, and they
 // stay available in maintenance mode like the rest of it.
-func mountAgentAPI(mux *rootMux, a adapters, cfg *settings) {
+func mountAgentAPI(mux *rootMux, a *adapters, cfg *settings) {
 	mux.Handle("/api/agent/", metrics.AdapterServer, withCORS(withJSONMethodNotAllowed(a.server), cfg.allowedOrigins))
 }
 
 // mountTofuRegistry mounts the OpenTofu registry protocol routes on mux.
-func mountTofuRegistry(mux *rootMux, a adapters, cfg *settings) {
+func mountTofuRegistry(mux *rootMux, a *adapters, cfg *settings) {
 	// The provider registry protocol of OpenTofu lives outside /api/, at the
 	// path that service discovery names. The handler answers 404 for every path
 	// of it when no registry is set. It is refused in maintenance mode like the
@@ -4990,7 +5061,7 @@ func mountTofuRegistry(mux *rootMux, a adapters, cfg *settings) {
 
 // buildMux builds the root mux: the handlers of the api component, when the
 // process runs it, and the probes and the metrics route.
-func buildMux(a adapters, cfg *settings) (*rootMux, error) {
+func buildMux(a *adapters, cfg *settings) (*rootMux, error) {
 	mux := newRootMux()
 	// Defense in depth: gateComponents answers 404 for a process without the
 	// api component, and this mount is a second layer that does not rely on
@@ -5031,7 +5102,7 @@ type routeHandlers struct {
 }
 
 // routes builds the handlers of the server.
-func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHandlers, error) {
+func routes(a *adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHandlers, error) {
 	mux, err := buildMux(a, cfg)
 	if err != nil {
 		return routeHandlers{}, err
@@ -5060,7 +5131,10 @@ func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHa
 	return routeHandlers{
 		served: withMisuseReporter(apidesc.NewReporter(cfg.logger), withRequestCache(withRequestLog(
 			gateComponents(gated, cfg.components), addr, cfg.logger,
-			requestCaller{authn: cfg.authenticator, allow: allow, acceptsBasic: backendBasicAuth(mux, a.tofuHTTP)},
+			requestCaller{
+				authn: cfg.authenticator, allow: allow, acceptsBasic: backendBasicAuth(mux, a.tofuHTTP),
+				jobRoutes: a.jobRoutes,
+			},
 			requestMetrics{observed: observed, root: mux, labels: labels},
 		))),
 		ungated: gated,

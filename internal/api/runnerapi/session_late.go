@@ -308,7 +308,7 @@ func (h *Handler) firstLate(ctx context.Context, id string, rep lateReport) bool
 
 	// The nonces of the proofs are in the same table. A proof signs its nonce,
 	// so only the session itself could use this text for one.
-	err := h.handoffs.UseNonce(ctx, id, "late:"+path.Join(string(rep.action), rep.step), now.Add(lateReportOnce), now)
+	err := h.handoffs.UseNonce(ctx, id, "late:"+path.Join(string(rep.action), rep.step), now.Add(lateReportOnce))
 	if errors.Is(err, runner.ErrReplay) {
 		return false
 	}

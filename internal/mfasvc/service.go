@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinchallenge"
@@ -54,6 +55,9 @@ const (
 // unknownObject is the audit object of a ceremony that names no passkey that
 // the service found.
 const unknownObject = "passkey:unknown"
+
+// causeKey is the key of the change that names the cause of a refusal.
+const causeKey = "cause"
 
 // Object returns the audit object of the passkey id.
 func Object(id string) string {
@@ -366,10 +370,7 @@ func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b
 			"no passkey to assert", err)
 	}
 
-	c, err := s.newChallenge(ctx, &mfa.Challenge{
-		CreatedAt: time.Time{}, ExpiresAt: time.Time{}, Kind: k, PersonID: personID, PendingID: pendingID,
-		SessionID: sessionID,
-	})
+	c, err := randomChallenge()
 	if err != nil {
 		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "challenge cannot be stored", err)
 	}
@@ -378,6 +379,16 @@ func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b
 	if err != nil {
 		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "request options cannot be made",
 			err)
+	}
+
+	// Build the options before committing the challenge and its keyed result.
+	at := s.now()
+	challenge := mfa.Challenge{
+		CreatedAt: at, ExpiresAt: mfa.ChallengeExpiry(at), Kind: k, PersonID: personID, PendingID: pendingID,
+		SessionID: sessionID,
+	}
+	if err := s.store.CreateChallenge(ctx, challenge, mfa.DigestOf(c)); err != nil {
+		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "challenge cannot be stored", err)
 	}
 
 	return options, nil
@@ -990,7 +1001,8 @@ func (s *Service) checkManagePrincipals(ctx context.Context, a *Actor, refused, 
 
 // checkFreshSignIn refuses a caller whose console session has no sign-in in
 // the window: a zero time, a sign-in older than the window, and a sign-in
-// after now all refuse. The HTTP adapter checks the same session; this check
+// after now all refuse, and so does an actor whose fresh step did not count
+// (Actor.Fresh), for example a sign-in with a recovery code. The HTTP adapter checks the same session; this check
 // does not rely on it. The window is the fresh-authentication window of the session
 // policy, passed through Config.FreshWindow; no second window exists. With no
 // window wired, or a window of 0, no sign-in is fresh: this fails closed. The
@@ -1001,7 +1013,7 @@ func (s *Service) checkFreshSignIn(ctx context.Context, a *Actor, refused, objec
 		window = s.freshWindow(ctx)
 	}
 
-	if sessionauth.Fresh(s.now(), a.SignedInAt, window) {
+	if a.Fresh && sessionauth.Fresh(s.now(), a.SignedInAt, window) {
 		return nil
 	}
 
@@ -1116,11 +1128,17 @@ func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause
 	}
 
 	e := s.entry(base, tg.action, tg.object, kind, outcome)
-	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
 	// A client that goes away cannot stop the entry of its own refusal.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
 	defer cancel()
+
+	if errors.Is(err, access.ErrLastSiteAdministrator) {
+		// The provider and the settings routes write the same reason, so one
+		// search finds each refusal of the rule.
+		e.Reason = errcode.AccessLastSiteAdministrator
+	}
 
 	if _, appendErr := s.audit.AppendServer(ctx, e); appendErr != nil {
 		s.log.ErrorContext(ctx, "append the audit entry of a passkey refusal", slog.String("action", tg.action),

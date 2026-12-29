@@ -7,9 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // oidcProvider returns a valid provider with the ID id.
@@ -205,9 +208,54 @@ func TestStartRefusesAnotherLDAPDirectory(t *testing.T) {
 		t.Fatalf("start with another URL = %v, want ErrIssuerChanged", err)
 	}
 
-	for _, want := range []string{`"corp-ldap"`, `"ldaps://ldap.example.org"`, `"ldaps://ldap.other.example"`} {
+	for _, want := range []string{
+		`"corp-ldap"`, `"ldaps://ldap.example.org"`, `"ldaps://ldap.other.example"`,
+		"POST /api/server/sign-in-providers/corp-ldap/rebind",
+	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("start with another URL = %q, want it to name %s", err, want)
 		}
+	}
+}
+
+// TestStartRefusesALostLDAPRecord proves that a start stops when a person of
+// an LDAP provider exists and the record of its directory does not, and that a
+// rebind lets the server start again.
+func TestStartRefusesALostLDAPRecord(t *testing.T) {
+	t.Parallel()
+
+	st := openAuditStore(t)
+	at := time.Unix(1, 0)
+
+	err := st.CreatePrincipal(t.Context(), principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-zoe", Subject: "corp-ldap:zoe",
+		DisplayName: "", Kind: principal.KindPerson, Source: principal.SourceLDAP, Namespace: "", GroupCount: 0,
+		BreakGlass: false,
+	}, storetest.ServerChange(at, principal.Ref("prn-zoe")))
+	if err != nil {
+		t.Fatalf("create the person: %v", err)
+	}
+
+	err = ldapBindServer(t, st, "ldaps://ldap.example.org").Start(t.Context())
+	if err == nil || !errors.Is(err, session.ErrBindingLost) {
+		t.Fatalf("start with a lost record = %v, want ErrBindingLost", err)
+	}
+
+	if want := "POST /api/server/sign-in-providers/corp-ldap/rebind"; !strings.Contains(err.Error(), want) {
+		t.Errorf("start with a lost record = %q, want it to name %s", err, want)
+	}
+
+	r, err := dirrebind.New("corp-ldap", "ldaps://ldap.example.org", "lost record", at)
+	if err != nil {
+		t.Fatalf("new rebind: %v", err)
+	}
+
+	allow := func(context.Context, principal.GroupReads, []string, []string) error { return nil }
+	if _, err := st.RebindDirectory(t.Context(), r, storetest.ServerChange(at, "x"), allow); err != nil {
+		t.Fatalf("rebind: %v", err)
+	}
+
+	if err := ldapBindServer(t, st, "ldaps://ldap.example.org").Start(t.Context()); err != nil {
+		t.Fatalf("start after the rebind: %v", err)
 	}
 }

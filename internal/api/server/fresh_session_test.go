@@ -212,10 +212,13 @@ func (s storeSessions) seedTester(t *testing.T) {
 // signIn returns the sign-in configuration that reads these sessions.
 func (s storeSessions) signIn() *apiserver.SignIn {
 	return &apiserver.SignIn{
+		Rebind:              nil,
 		CASAllowedRanges:    nil,
 		Service:             s.service,
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),
+		StateSealer:         testStateSealer(),
+		OnExchangeLimit:     nil,
 		ChallengeSealer:     nil,
 		Switch:              nil,
 		DevCode:             nil,
@@ -232,6 +235,7 @@ func (s storeSessions) signIn() *apiserver.SignIn {
 		PasskeySignIn:       nil,
 		PasskeyBeginLimiter: nil,
 		PasskeyLimiter:      nil,
+		SecondFactor:        nil, MFA: nil,
 	}
 }
 

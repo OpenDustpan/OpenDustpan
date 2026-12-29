@@ -185,10 +185,21 @@ suffix" for each reason that gets this text.
   - The person of the dev sign-in of `opendustpan dev` never counts.
   - Each other person needs the identity provider that the subject names: a
     provider of the configuration, or an enabled stored provider.
+  This rule also covers a change that takes only the way to sign in: the
+  create, the change and the disable of a stored provider, the removal of a
+  passkey, and a change of the installation settings. For these changes, the
+  audit entry has the outcome `denied`.
+  One caller has an exception: a temporary administrator that did not end, with
+  its own live access token, can disable a stored provider. The change can hold
+  nothing else. The audit entry then has the outcome `success` and the reason
+  `sign-in-provider.no-administrator-left`, and the answer has a warning. This is
+  the way back when the provider is broken or in wrong hands. In maintenance mode
+  the exception holds too.
 - In both cases, the server answers 409 with the code
   `access.last-site-administrator` and changes nothing. The store counts the
   administrators in the same transaction as the change. The store does not
   refuse a change when the count is already 0 before the change. The refusal
+  of the end of a principal, a membership, a group or a grant
   writes an audit entry with the outcome `failure` and the reason
   `access.last-site-administrator`
   ([Delete a principal](../guides/principals-and-groups.md#delete-a-principal)).
@@ -223,8 +234,8 @@ suffix" for each reason that gets this text.
     restore replays it with the same rule. It writes the audit entry in the
     same transaction.
   - The server warns before a temporary administrator expires as the last site
-    administrator who can sign in. A job on a schedule looks for such an expiry each 5 minutes,
-    from 30 minutes before it. Each time, it writes one audit entry
+    administrator who can sign in. A job on a schedule looks for such an
+    expiry each 5 minutes, from 30 minutes before it. Each time, it writes one audit entry
     `temp-admin:expiry-warning`. The first time, it also records one
     notification `site-administrator.last-expiring`. The job runs as the
     service principal `housekeeping:temp-admin-expiry`, with its stored grant.
@@ -425,11 +436,21 @@ records `unit:write` with outcome `denied` in the audit log.
   accepted claim. A Pulumi job needs no claim. After the apply decision, the list also has
   `unit:encrypt`, and the job can write state. A job never changes the tags of a
   stack, in any phase. A job also never puts or ends a manual
-  lock. The
+  lock. A job cannot force the release of a workspace lock, even its own. The
   reason: a plan runs code of the unit before a person approves a change, and
   no job can approve itself, start a job, give access or change the settings of
   its unit. The server answers 403 with the code
   `access.denied` and writes an audit entry with the outcome `denied`.
+- A job token can call only a fixed list of routes. [Routes of a job
+  token](../guides/job-token-routes.md) has the list. The server answers 403 with the
+  code `access.denied` on each other route, before the route does any work. The audit
+  entry has the action `caller:use-route` and the outcome `denied`, and its reason
+  names the route. The reason for the rule: an action such as `unit:read` opens more
+  routes than a run needs, and a new route is closed to a job until a change opens it.
+- A job token can read the document of its own job, and of no other job. The document
+  has no login, no approver group, no comment and no reason, because a step of a plan
+  can read it. For another job, the server answers the 404 of an unknown job and writes
+  an audit entry with the outcome `denied`.
 - A job token can also read the entitlement set of the organization of its job,
   because OpenTofu with a `cloud` block reads it at its start. The person who
   started the job must still have a grant that opens the namespace. The answer
@@ -505,6 +526,20 @@ records `unit:write` with outcome `denied` in the audit log.
   the code `access.denied` and writes an audit entry with the outcome
   `denied` and the reason `only the person who started the job can confirm
   it`, with the route suffix.
+<!-- code-rule: job.ErrPersonNeeded -->
+- Only a person can start an apply after a `warn` of the gates. The person acts
+  with a session or an access token of their own. A service, an agent, a job, a
+  CI token and the bootstrap administrator token cannot start it, whatever grant
+  they hold. A person with no active record, for example a disabled one, cannot
+  start it. On a production installation, a user of the development sign-in
+  cannot start it either. The service tests the start action first. A caller
+  without it, and each job token, gets 403 with the code `access.denied`. Each
+  other refusal of this rule answers 403 with the code `job.person-needed`. It
+  writes an audit entry with the start action of the job, the outcome `denied`
+  and the reason `only a person can start an apply after a warn`, with the
+  route suffix. The reconcile tests the development sign-in again before it
+  dispatches the apply. If it refuses the start there, the job waits with the
+  reason `plan-gates`.
 <!-- code-rule: workspace.ErrClaimNoApply -->
 - Only a job with an apply phase registers an apply claim. A claim reserves
   resources for an apply, so the claim of a job that only plans would block the
@@ -547,6 +582,13 @@ records `unit:write` with outcome `denied` in the audit log.
   must always end with the job blocked. The reason of a blocked job holds only
   printable ASCII of the address, cut at 64 characters.
 
+- The server refuses a start on a Git host connection after 10 starts of one caller,
+  or 30 starts in one namespace, asked the Git host in 60 seconds and made no job.
+  A person sees 429 with the code `job.source-limit` and the wait in the header
+  `Retry-After`. The audit log has one denied entry with the reason `too many
+  starts asked the Git host and made no job`, with the route suffix
+  ([Limit of the starts that make no job](jobs-api.md#limit-of-the-starts-that-make-no-job)).
+  <!-- code-rule: job.ErrSourceLimit -->
 - A restore ends each open apply, destroy and write-back of the backup, except a
   write-back that waits for its state version. No grant and no setting changes
   this. The reason: a person can have canceled the job after the backup, and the
@@ -560,8 +602,8 @@ records `unit:write` with outcome `denied` in the audit log.
   workspace and gave no result, so a person must examine the resources first
   ([Restore](../guides/backup-restore-upgrade.md)).
 - A job cannot end the lock that a restore sets, also not with a force-unlock and
-  a grant of `unit:write-forced`. The server refuses the call as it refuses an unlock
-  by another holder. A person with that action ends the lock.
+  a grant of `unit:write-forced`. The server refuses a forced release by a job
+  before it reads the lock. A person with that action ends the lock.
 
 ## IP allowlists
 

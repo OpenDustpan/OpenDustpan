@@ -139,7 +139,7 @@ func TestProviderAdminRefusesACASServerAddress(t *testing.T) {
 
 			change.Version, change.CASServerURL = p.Version, &serverURL
 
-			_, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change, allowReach)
+			_, _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change, allowReach)
 			requireEgressRefusal(t, "change", err)
 		})
 	}
@@ -166,7 +166,7 @@ func TestProviderAdminDisablesARefusedCASServer(t *testing.T) {
 
 	disable.Version, disable.Enabled = p.Version, &off
 
-	if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, disable, allowReach); err != nil {
+	if _, _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, disable, allowReach); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 }

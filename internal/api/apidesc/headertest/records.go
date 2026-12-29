@@ -82,6 +82,7 @@ func emptyAnswers() []string {
 		"deleteUnitOwnershipRule",
 		"deleteUnitPathSet",
 		"deleteView",
+		"detachProfile",
 		"drainRunner",
 		"removeRegistryKey",
 		"resetUnitSettings",
@@ -103,6 +104,7 @@ func emptyAnswers() []string {
 func fullAnswers() []string {
 	return []string{
 		"addRegistryKey",
+		"attachProfile",
 		"bulkLockUnits",
 		"bulkReplaceUnitSettings",
 		"bulkUnlockUnits",
@@ -122,6 +124,7 @@ func fullAnswers() []string {
 		"putGitHostApp",
 		"putGitHostInstallation",
 		"putProfileTag",
+		"reauthorizeProfileAttachment",
 		"redeliverNotification",
 		"replaceCollectionSharingRule",
 		"replaceNamespaceSharingRule",
@@ -158,6 +161,7 @@ func fullAnswers() []string {
 		"setUnitOwnershipRule",
 		"setUnitPathSet",
 		"startJob",
+		"startJobApply",
 		"testNotificationSink",
 		"updateNamespaceIPAllowlist",
 		"updateNamespaceSettings",
@@ -169,12 +173,14 @@ func fullAnswers() []string {
 }
 
 // objectIDAnswers returns the operations whose answer the record does not keep.
-// The answers of these hold a signing key, a token or the values of a profile,
+// The answers of these hold a signing key, a token, a passkey challenge,
+// session cookies or the values of a profile,
 // except createView: a view belongs to one person, and it can hold a label
 // value that names something private.
 func objectIDAnswers() []string {
 	return []string{
 		"addNotificationSinkSigningKey",
+		"beginSecondFactorPasskey",
 		"createNotificationSink",
 		"createOwnToken",
 		"createRunnerJoinToken",
@@ -182,6 +188,7 @@ func objectIDAnswers() []string {
 		"issueBreakGlassPass",
 		"openProfile",
 		"rotateOwnToken",
+		"signInWithSecondFactor",
 	}
 }
 

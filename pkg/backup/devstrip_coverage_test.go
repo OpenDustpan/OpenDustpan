@@ -73,6 +73,19 @@ var devColumnDecisions = map[string]devDecision{
 	"principal_session_generations.principal_id": {
 		strip: true, reason: "session generation of a removed principal",
 	},
+	"external_principals.principal_id":  {strip: true, reason: "external values of a removed principal"},
+	"external_principals.username":      {strip: false, reason: "name of the account, removed with its row"},
+	"external_principals.classified_by": {strip: false, reason: "history text of who classified the principal"},
+	"external_principals.owner_id": {
+		strip: false, reason: "label of who answers for the principal; it gives no access",
+	},
+	"service_classification_rules.owner_id": {
+		strip: false, reason: "label of who answers for the rule; it gives no access",
+	},
+	"service_classification_rules.created_by": {strip: false, reason: "history text of who made the rule"},
+	"service_classification_rules.existing_principals": {
+		strip: false, reason: "a choice of the last write, not a principal",
+	},
 	"passkeys.principal_id":           {strip: true, reason: "passkey of a removed principal"},
 	"mfa_totp_factors.person_id":      {strip: true, reason: "TOTP factor of a removed principal"},
 	"trust_rules.created_by":          {strip: false, reason: "history text of who made the trust rule"},
@@ -468,6 +481,14 @@ var devJobFieldDecisions = map[string]devDecision{
 	"Approval.Agent":  {strip: false, reason: "name of an agent, not of a person; an agent verdict never counts"},
 	"Approval.Auth":   {strip: false, reason: "kind of fresh authentication, not a subject"},
 	"Approval.AuthAt": {strip: false, reason: "time of a fresh authentication, not a subject"},
+	"PlanStart.Subject": {
+		strip:  false,
+		reason: "history text of who started the apply after a warn; the reconcile counts no start that CountsAsSignature refuses",
+	},
+	"PlanStart.PrincipalID": {
+		strip:  false,
+		reason: "ID of that person; the reconcile counts no start that CountsAsSignature refuses",
+	},
 	"ProxyLog.Owner": {
 		strip:  false,
 		reason: "history text of the runner that held the claim, not of a person; it gives no access",

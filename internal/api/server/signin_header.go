@@ -57,7 +57,8 @@ func (h *Handler) headerSignIn(w http.ResponseWriter, r *http.Request, provider 
 	}
 
 	h.completeSignIn(w, r, provider, &signInOutcome{
-		err: methodErr, assertion: assertion, peer: facts.Peer, returnPath: returnPath,
+		unit: nil,
+		err:  methodErr, assertion: assertion, peer: facts.Peer, returnPath: returnPath,
 	})
 }
 

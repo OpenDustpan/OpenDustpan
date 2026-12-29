@@ -425,7 +425,7 @@ func approvalRefusalReason(err error) (string, bool) {
 		// is not a refusal of policy.
 		return refusal.FailureReason(err), true
 	case errors.Is(err, identity.ErrDenied):
-		return refusal.ReasonPolicy, true
+		return refusal.ReasonFor(err), true
 	case errors.Is(err, job.ErrAgentDenied):
 		return reasonAgentDenied, true
 	case errors.Is(err, job.ErrSelfApproval):

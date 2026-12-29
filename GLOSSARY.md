@@ -417,7 +417,7 @@ The server task that purges each deleted unit whose retention period ended. It r
 _Avoid_: Retention sweep, sweep (that is the Sweep feature), garbage collection, reaper
 
 **Orphan cleanup**:
-The task that deletes a key blob with no record (ADR 151 decision 22). It waits a grace period of 24 hours from the write of the blob. So it never deletes the key blob of an item whose transaction has not ended.
+The task that deletes a key blob with no record (ADR 151 decision 22). It waits a grace period of 24 hours from the write of the blob. So it never deletes the key blob of an item whose transaction has not ended. The schedule `secret.item-key-cleanup` runs it as the housekeeping principal `housekeeping:item-key-cleanup`.
 _Avoid_: Orphan sweep, sweep (that is the Sweep feature)
 
 **Attempt deadline**:

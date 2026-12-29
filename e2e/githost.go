@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/x509"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -31,9 +32,22 @@ const e2eCheckBudget = 1000
 // with it, and knows one installation. It makes no call to the real GitHub.
 type GitHostFake struct {
 	fake *githubfake.Fake
+	// worker makes the environment of the fake run a worker too.
+	worker bool
 	// loops makes the server run its background work, for example the delivery of an
 	// edit.
 	loops bool
+}
+
+// NewGitHostFakeWithWorker starts a fake whose environment also runs a worker. The
+// fake keeps the real time, as the worker does: the worker refuses a token that is
+// about to expire.
+func NewGitHostFakeWithWorker(tb testing.TB) *GitHostFake {
+	tb.Helper()
+
+	fake := NewGitHostFakeInRealTime(tb)
+	fake.worker = true
+	return fake
 }
 
 // NewGitHostFake starts the fake. It stops when the test ends.
@@ -70,7 +84,7 @@ func NewGitHostFakeInRealTime(tb testing.TB) *GitHostFake {
 func startGitHostFake(tb testing.TB, permissions map[string]string, now func() time.Time) *GitHostFake {
 	tb.Helper()
 
-	return &GitHostFake{loops: false, fake: githubfake.New(tb, githubfake.Config{
+	return &GitHostFake{worker: false, loops: false, fake: githubfake.New(tb, githubfake.Config{
 		AppID:          "",
 		AppSlug:        "",
 		InstallationID: "",
@@ -144,16 +158,53 @@ func NewEnvWithGitHost(ctx context.Context, tb testing.TB, store Store, fake *Gi
 	return NewEnvWithGitHostAndCLI(ctx, tb, NoCLI(), store, fake)
 }
 
-// NewEnvWithGitHostAndCLI is NewEnvWithGitHost for steps that also run the CLI cli.
+// NewEnvWithGitHostAndCLI starts a server as NewEnvWithGitHost does, for the tool
+// cli. With a fake of NewGitHostFakeWithWorker, a second server with the worker
+// component runs on the same stores, as in an installation with split components.
+// So the operations of the server run: the worker gets the code of a job.
 func NewEnvWithGitHostAndCLI(ctx context.Context, tb testing.TB, cli Install, store Store, fake *GitHostFake) *Env {
 	tb.Helper()
 
 	gitHostFakes.Store(tb, fake)
 	tb.Cleanup(func() { gitHostFakes.Delete(tb) })
 
-	// The writes of the registration and of an installation need a console
-	// session with a recent sign-in.
 	return NewEnvWithRealTimeSignIn(ctx, tb, cli, store)
+}
+
+// startGitHostWorker runs a server with the options opts and the worker component
+// alone until the test ends, when the fake of tb asks for one.
+func startGitHostWorker(ctx context.Context, tb testing.TB, opts []dustpan.Option) {
+	tb.Helper()
+
+	v, found := gitHostFakes.Load(tb)
+	if fake := fakeOf(v); !found || fake == nil || !fake.worker {
+		return
+	}
+
+	parts, err := dustpan.ParseComponents(string(dustpan.ComponentWorker))
+	if err != nil {
+		tb.Fatalf("parse components: %v", err)
+	}
+
+	srv, err := dustpan.NewServer(slices.Concat(opts, []dustpan.Option{
+		dustpan.WithComponents(parts), dustpan.WithListenAddr("127.0.0.1:0"),
+	})...)
+	if err != nil {
+		tb.Fatalf("new worker: %v", err)
+	}
+
+	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan error, 1)
+
+	go func() { done <- srv.Run(runCtx) }()
+
+	tb.Cleanup(func() {
+		stop()
+
+		if runErr := <-done; runErr != nil {
+			tb.Errorf("run the worker: %v", runErr)
+		}
+	})
 }
 
 // gitHostOptions returns the options that make the Git host store of the

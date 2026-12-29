@@ -683,21 +683,17 @@ func settleStagedAccess(
 	return changes, endStagedSessions(ctx, tx, restore)
 }
 
-// endStagedSessions ends every console session of the staged file, in tx, and
-// deletes every sign-in request, also the request of a signed-in person that
-// proves the sign-in again. It appends one audit entry when it changed a row.
-// The rows of a backup can hold a session that ended later, or a request that
-// was used later, so none from before the restore stays. It runs after the
-// replay of the revocations, which keeps the time and the reason of an earlier
-// end.
+// endStagedSessions ends each console session in the restore transaction
+// and records one audit entry if it changed a row. It runs after replay of
+// the revocations, so the time and reason of an earlier end survive.
+// The restore drops the session key ring that opened sign-in cookies.
 //
 // Defense in depth: the replay ends the sessions that were revoked in this
 // stay in maintenance mode, and the empty session key ring ends the access
 // cookies. This end stays and does not rely on them.
 func endStagedSessions(ctx context.Context, tx *sql.Tx, restore backup.RestoreID) error {
 	const (
-		end    = `UPDATE main.sessions SET ended_at_ms = ?, end_reason = ? WHERE ended_at_ms IS NULL`
-		forget = `DELETE FROM main.sign_in_requests`
+		end = `UPDATE main.sessions SET ended_at_ms = ?, end_reason = ? WHERE ended_at_ms IS NULL`
 	)
 
 	q := db.New(tx)
@@ -712,16 +708,11 @@ func endStagedSessions(ctx context.Context, tx *sql.Tx, restore backup.RestoreID
 		return fmt.Errorf("end restored sessions: %w", err)
 	}
 
-	pending, err := execCount(ctx, tx, forget)
-	if err != nil {
-		return fmt.Errorf("delete restored sign-in requests: %w", err)
-	}
-
-	if sessions == 0 && pending == 0 {
+	if sessions == 0 {
 		return nil
 	}
 
-	entry := backup.EndedSessionsEntry(restore, sessions, pending, codec.FromMillis(nowMs))
+	entry := backup.EndedSessionsEntry(restore, sessions, 0, codec.FromMillis(nowMs))
 	if _, err := appendAuditEntry(ctx, q, entry); err != nil {
 		return fmt.Errorf("append ended sessions entry: %w", err)
 	}
@@ -1075,6 +1066,7 @@ var keepControlStatements = []string{
 	`DELETE FROM main.blob_delete_leases`,
 	`DELETE FROM main.name_locks`,
 	`DELETE FROM main.name_lock_key`,
+	`DELETE FROM main.used_assertions`,
 	`DELETE FROM main.used_tickets`,
 	`INSERT INTO main.durable_operations (` + durableOperationColumns + `) ` +
 		`SELECT ` + qualifiedColumns(durableOperationColumns, "l") + ` FROM live.durable_operations AS l ` +
@@ -1137,6 +1129,8 @@ var keepControlStatements = []string{
 		`SELECT holder, expires_at_ms FROM live.blob_delete_leases`,
 	`INSERT INTO main.name_locks (` + nameLockColumns + `) SELECT ` + nameLockColumns + ` FROM live.name_locks`,
 	`INSERT INTO main.name_lock_key (id, key) SELECT id, key FROM live.name_lock_key`,
+	`INSERT INTO main.used_assertions (provider_id, assertion_digest, until_ms) ` +
+		`SELECT provider_id, assertion_digest, until_ms FROM live.used_assertions`,
 	`INSERT INTO main.used_tickets (provider_id, ticket_digest, until_ms) ` +
 		`SELECT provider_id, ticket_digest, until_ms FROM live.used_tickets`,
 }

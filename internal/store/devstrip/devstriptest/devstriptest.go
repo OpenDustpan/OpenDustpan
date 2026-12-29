@@ -67,6 +67,7 @@ func allowedTables() []string {
 		"access_tokens",
 		"agent_record",
 		"agent_sponsor",
+		"external_principals",
 		"forge_account_links",
 		"forge_link_requests",
 		"gate_objects",
@@ -83,7 +84,7 @@ func allowedTables() []string {
 		"principals",
 		"sessions",
 		"sign_in_providers",
-		"sign_in_requests",
+
 		"temp_admins",
 		"trust_rules",
 	}

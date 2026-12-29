@@ -80,8 +80,28 @@ type specBody struct {
 	// job whose request gave every value, and both decode to no list.
 	Defaulted    []string `json:"defaulted,omitempty"`
 	RefProtected bool     `json:"refProtected,omitempty"`
+	// RevisionSource is absent from a body of a job with no commit.
+	RevisionSource string `json:"revisionSource,omitempty"`
 	// RequiredLabels is absent from a body of a job that requires no label.
 	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
+	// Execution is absent from a body of a job whose steps and time limits are
+	// the defaults of the tool.
+	Execution *executionBody `json:"execution,omitempty"`
+}
+
+// executionBody is the stored form of job.Execution.
+type executionBody struct {
+	Steps          originBody       `json:"steps"`
+	TimeoutNanos   map[string]int64 `json:"timeoutNanos,omitempty"`
+	TimeoutsOrigin originBody       `json:"timeoutsOrigin"`
+}
+
+// originBody is the stored form of job.Origin.
+type originBody struct {
+	Source    string `json:"source"`
+	ProfileID string `json:"profileID,omitempty"`
+	Revision  int    `json:"revision,omitempty"`
+	Digest    string `json:"digest,omitempty"`
 }
 
 type logBody struct {
@@ -224,6 +244,23 @@ type bindingBody struct {
 	StateVersion  string `json:"stateVersion"`
 }
 
+// decisionBody is the stored form of job.PlanDecision.
+type decisionBody struct {
+	Record string      `json:"record"`
+	Result string      `json:"result"`
+	Plan   bindingBody `json:"plan"`
+	At     time.Time   `json:"at"`
+	Start  *startBody  `json:"start,omitempty"`
+}
+
+// startBody is the stored form of job.PlanStart.
+type startBody struct {
+	Decision    string    `json:"decision"`
+	Subject     string    `json:"subject"`
+	PrincipalID string    `json:"principalID"`
+	At          time.Time `json:"at"`
+}
+
 type approvalBody struct {
 	Gate    string       `json:"gate"`
 	For     []string     `json:"for"`
@@ -259,6 +296,7 @@ type phaseBody struct {
 	Plan         *planBody      `json:"plan"`
 	Gates        []gateBody     `json:"gates"`
 	Approvals    []approvalBody `json:"approvals"`
+	Decision     *decisionBody  `json:"decision,omitempty"`
 	StartedAt    time.Time      `json:"startedAt"`
 	FinishedAt   time.Time      `json:"finishedAt"`
 	// EarlierAttempts is absent from a phase that no replan ran again.
@@ -330,6 +368,7 @@ type jobBody struct {
 	Phases           []phaseBody           `json:"phases"`
 	StartedBy        string                `json:"startedBy"`
 	StartedByID      string                `json:"startedByID,omitempty"`
+	StartedWith      string                `json:"startedWith,omitempty"`
 	Source           string                `json:"source"`
 	Agent            string                `json:"agent"`
 	AgentMode        string                `json:"agentMode"`
@@ -384,7 +423,9 @@ func encodeSpec(s *job.Spec) specBody {
 		Location: locationBody(s.Location), LocationSource: string(s.LocationSource), Steps: nil, Pool: s.Pool,
 		Profile: s.Profile, Edits: nil, Delivery: string(s.Delivery), Defaulted: slices.Clone(s.Defaulted),
 		RefProtected:   s.RefProtected,
+		RevisionSource: string(s.RevisionSource()),
 		RequiredLabels: s.RequiredLabels(),
+		Execution:      encodeExecution(s.Execution()),
 	}
 
 	for i := range s.Steps {
@@ -407,6 +448,61 @@ func encodeSpec(s *job.Spec) specBody {
 	}
 
 	return out
+}
+
+// encodeExecution returns the stored form of e, or nil for the defaults of the tool.
+func encodeExecution(e job.Execution) *executionBody {
+	if e.StepsOrigin() == job.DefaultOrigin() && e.TimeoutsOrigin() == job.DefaultOrigin() {
+		return nil
+	}
+
+	out := &executionBody{
+		Steps: encodeOrigin(e.StepsOrigin()), TimeoutNanos: nil, TimeoutsOrigin: encodeOrigin(e.TimeoutsOrigin()),
+	}
+
+	for phase, d := range e.Timeouts() {
+		if out.TimeoutNanos == nil {
+			out.TimeoutNanos = map[string]int64{}
+		}
+
+		out.TimeoutNanos[string(phase)] = int64(d)
+	}
+
+	return out
+}
+
+func encodeOrigin(o job.Origin) originBody {
+	return originBody{Source: string(o.Source), ProfileID: o.ProfileID, Revision: o.Revision, Digest: o.Digest}
+}
+
+func decodeOrigin(b originBody) job.Origin {
+	return job.Origin{
+		Source: job.ExecutionSource(b.Source), ProfileID: b.ProfileID, Revision: b.Revision, Digest: b.Digest,
+	}
+}
+
+// decodeExecution returns the evidence of b. A stored row is untrusted, so it passes the
+// checks of a new one.
+//
+// Defense in depth: job.NewExecution checked the evidence when the job started. This check
+// stays so that a row that a restore or another version wrote cannot give a job a time
+// limit or an origin that no start makes.
+func decodeExecution(b *executionBody) (job.Execution, error) {
+	if b == nil {
+		return job.Execution{}, nil
+	}
+
+	timeouts := make(map[job.PhaseKind]time.Duration, len(b.TimeoutNanos))
+	for phase, n := range b.TimeoutNanos {
+		timeouts[job.PhaseKind(phase)] = time.Duration(n)
+	}
+
+	e, err := job.NewExecution(decodeOrigin(b.Steps), timeouts, decodeOrigin(b.TimeoutsOrigin))
+	if err != nil {
+		return job.Execution{}, fmt.Errorf("%w: %w: execution", errBodyValue, ErrDamaged)
+	}
+
+	return e, nil
 }
 
 func decodeSpec(b *specBody) (job.Spec, error) {
@@ -434,6 +530,21 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 	if err != nil {
 		return job.Spec{}, fmt.Errorf("%w: required labels", errBodyValue)
 	}
+
+	// Defense in depth: the service sets the source of the commit. This check
+	// stays so that a row that a restore or another version wrote cannot give a
+	// source to a commit that is not a full commit ID.
+	out, err = out.WithRevisionSource(job.RevisionSource(b.RevisionSource))
+	if err != nil {
+		return job.Spec{}, fmt.Errorf("%w: the source of the commit", errBodyValue)
+	}
+
+	e, err := decodeExecution(b.Execution)
+	if err != nil {
+		return job.Spec{}, err
+	}
+
+	out = out.WithExecution(e)
 
 	for i := range b.Steps {
 		sb := &b.Steps[i]
@@ -606,6 +717,41 @@ func decodeBinding(b *bindingBody) *job.PlanBinding {
 	return &p
 }
 
+func encodeDecision(d *job.PlanDecision) *decisionBody {
+	if d == nil {
+		return nil
+	}
+
+	out := &decisionBody{
+		Record: string(d.Record), Result: string(d.Result), Plan: bindingBody(d.Plan), At: d.At, Start: nil,
+	}
+	if s := d.Start; s != nil {
+		out.Start = &startBody{
+			Decision: string(s.Decision), Subject: s.Subject, PrincipalID: s.PrincipalID, At: s.At,
+		}
+	}
+
+	return out
+}
+
+func decodeDecision(b *decisionBody) *job.PlanDecision {
+	if b == nil {
+		return nil
+	}
+
+	out := &job.PlanDecision{
+		Record: gate.RecordID(b.Record), Result: gate.Result(b.Result), Plan: job.PlanBinding(b.Plan), At: b.At,
+		Start: nil,
+	}
+	if s := b.Start; s != nil {
+		out.Start = &job.PlanStart{
+			Decision: gate.RecordID(s.Decision), Subject: s.Subject, PrincipalID: s.PrincipalID, At: s.At,
+		}
+	}
+
+	return out
+}
+
 func encodePhase(p *job.Phase) phaseBody {
 	out := phaseBody{
 		Kind: string(
@@ -623,6 +769,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		Plan:         encodePlan(p.Plan),
 		Gates:        nil,
 		Approvals:    nil,
+		Decision:     encodeDecision(p.Decision),
 		StartedAt:    p.StartedAt,
 		FinishedAt:   p.FinishedAt,
 
@@ -785,6 +932,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
 		ProxyLogs:    decodeProxyLogs(b.ProxyLogs),
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
+		Decision:   decodeDecision(b.Decision),
 		FinishedAt: b.FinishedAt,
 		Refusals:   nil,
 		Waits:      b.Waits,
@@ -956,6 +1104,7 @@ func encodeBody(j *job.Job) (string, error) {
 		Phases:           nil,
 		StartedBy:        j.StartedBy,
 		StartedByID:      j.StartedByID,
+		StartedWith:      string(j.StartedWith),
 		Source:           string(j.Source),
 		Agent:            j.Agent,
 		AgentMode:        string(j.AgentMode),
@@ -1078,10 +1227,8 @@ func checkEnums(b *jobBody, sentinel error) error {
 		return fmt.Errorf("verification: %w", sentinel)
 	}
 
-	// The credentials path reads the starter of the job by this ID. An ID of
-	// another form names no principal that this server makes.
-	if b.StartedByID != "" && !principal.ValidID(b.StartedByID) {
-		return fmt.Errorf("starter ID: %w", sentinel)
+	if err := checkStarters(b, sentinel); err != nil {
+		return err
 	}
 
 	// Defense in depth: Hold checks the holder too. This check stays so that a
@@ -1102,6 +1249,40 @@ func checkEnums(b *jobBody, sentinel error) error {
 	}
 
 	return nil
+}
+
+// checkStarters returns an error that wraps sentinel for an ID or a credential of
+// a start in b that no start writes. The error never has the value.
+func checkStarters(b *jobBody, sentinel error) error {
+	// The credentials path reads the starter of the job by this ID. An ID of
+	// another form names no principal that this server makes.
+	if b.StartedByID != "" && !principal.ValidID(b.StartedByID) {
+		return fmt.Errorf("starter ID: %w", sentinel)
+	}
+
+	// The job document shows this ID, so a restored row cannot put other text there.
+	for i := range b.Phases {
+		d := b.Phases[i].Decision
+		if d != nil && d.Start != nil && !principal.ValidID(d.Start.PrincipalID) {
+			return fmt.Errorf("ID of the person who started the apply: %w", sentinel)
+		}
+	}
+
+	// The gates read this kind as a fact. A restore cannot give them a kind that
+	// no start writes.
+	if b.StartedWith != "" && !knownCredential(identity.Credential(b.StartedWith)) {
+		return fmt.Errorf("start credential: %w", sentinel)
+	}
+
+	return nil
+}
+
+// knownCredential reports whether c is a kind of credential that a start can have.
+func knownCredential(c identity.Credential) bool {
+	return slices.Contains([]identity.Credential{
+		identity.CredentialSession, identity.CredentialAccessToken, identity.CredentialJobToken,
+		identity.CredentialTrustToken, identity.CredentialServer,
+	}, c)
 }
 
 // maxRefusalRunnerLen is the maximum length of the ID of the runner of a refusal.
@@ -1249,6 +1430,7 @@ func decodeBody(body string, j *job.Job) error {
 	}
 
 	j.StartedByID = b.StartedByID
+	j.StartedWith = identity.Credential(b.StartedWith)
 	j.Source = job.SourceKind(b.Source)
 	j.Closed, j.Verification = closed, job.Verification(b.Verification)
 	j.RequestHash = b.RequestHash

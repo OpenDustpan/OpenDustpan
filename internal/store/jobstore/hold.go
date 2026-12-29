@@ -2,6 +2,7 @@ package jobstore
 
 import (
 	"context"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -23,6 +24,43 @@ func (s *Store) Hold(
 		return err
 	}
 
+	return s.changeQueued(ctx, expected, fence, e, func(_ Tx, cur *job.Job, _ time.Time) (bool, error) {
+		cur.Wait, cur.WaitsFor = h.Reason, h.For
+
+		return true, nil
+	})
+}
+
+// HoldPlan keeps the queued job at job.WaitPlanGates and appends the denied
+// entry e in one transaction. A job that has this wait with this holder stays as it
+// is, with no new entry. It returns job.ErrUnitGone and job.ErrPlanStale as the dispatch
+// does, so that such a job does not wait for the gates.
+func (s *Store) HoldPlan(
+	ctx context.Context, expected *job.Job, h job.PlanHolder, fence namespace.Fence, e audit.Entry,
+) error {
+	if invalidHoldEntry(expected, e) || !h.Valid() {
+		return job.ErrInvalid
+	}
+
+	return s.changeQueued(ctx, expected, fence, e, func(tx Tx, cur *job.Job, _ time.Time) (bool, error) {
+		if err := checkStoredPlan(ctx, tx, cur); err != nil {
+			return false, err
+		}
+
+		return cur.HoldPlan(h), nil
+	})
+}
+
+// queuedEdit changes the queued job cur at the time now. It reports false when
+// there is nothing to write.
+type queuedEdit func(tx Tx, cur *job.Job, now time.Time) (bool, error)
+
+// changeQueued makes edit on the queued job expected and appends e, in one
+// transaction. An edit with nothing to write appends nothing. The last step
+// finishes the idempotency.Completion of ctx with the stored job.
+func (s *Store) changeQueued(
+	ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry, edit queuedEdit,
+) error {
 	entries := []audit.Entry{e}
 	if err := checkEntries(entries, fence); err != nil {
 		return err
@@ -41,25 +79,40 @@ func (s *Store) Hold(
 			return job.ErrConflict
 		}
 
-		if unitErr := checkUnitNamespace(ctx, tx, &cur, fence.Namespace); unitErr != nil {
-			return unitErr
-		}
-
 		now, err := tx.Now(ctx)
 		if err != nil {
 			return err
 		}
 
-		cur.Wait, cur.WaitsFor = h.Reason, h.For
-		cur.UpdatedAt = nextUpdateAt(now, cur.UpdatedAt)
-		cur.Version++
-
-		if updateErr := update(ctx, tx, &cur, expected.Version); updateErr != nil {
-			return updateErr
+		write, err := edit(tx, &cur, now)
+		if err != nil || !write {
+			return err
 		}
 
-		return tx.AppendAudit(ctx, entries)
+		if unitErr := checkUnitNamespace(ctx, tx, &cur, fence.Namespace); unitErr != nil {
+			return unitErr
+		}
+
+		cur.UpdatedAt = nextUpdateAt(now, cur.UpdatedAt)
+
+		return storeQueued(ctx, tx, &cur, expected.Version, entries)
 	})
+}
+
+// storeQueued writes the next version of the changed job cur, whose stored version is
+// prev, with entries. Its last step finishes the idempotency.Completion of ctx.
+func storeQueued(ctx context.Context, tx Tx, cur *job.Job, prev int64, entries []audit.Entry) error {
+	cur.Version++
+
+	if err := update(ctx, tx, cur, prev); err != nil {
+		return err
+	}
+
+	if err := tx.AppendAudit(ctx, entries); err != nil {
+		return err
+	}
+
+	return tx.FinishCompletion(ctx, *cur)
 }
 
 // invalidHoldEntry reports whether e is not the denied entry of a refused

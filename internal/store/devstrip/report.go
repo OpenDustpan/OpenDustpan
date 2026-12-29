@@ -22,6 +22,7 @@ func newReporter() *reporter {
 		Warnings:        nil,
 		PreBackupFound:  nil,
 		NotHeld:         nil,
+		UnprovenKey:     nil,
 		LeftOutJobs:     nil,
 		Jobs:            nil,
 		Runners:         nil,
@@ -197,8 +198,7 @@ func groupCounts(ctx context.Context, q Querier, c class, args []any) (map[strin
 	return counts, nil
 }
 
-// remove removes the dev principals, the providers with the reserved ID and
-// the sign-in requests that name it.
+// remove removes the dev principals and the providers with the reserved ID.
 func (r *reporter) remove(ctx context.Context, q Querier, d Dialect) error {
 	steps := []struct {
 		class backup.DevRemovalClass
@@ -209,7 +209,6 @@ func (r *reporter) remove(ctx context.Context, q Querier, d Dialect) error {
 		{class: backup.RemovedPrincipals, table: "principals", where: d.matchSubject(), skip: true},
 		{class: backup.RemovedProviders, table: "sign_in_providers", where: d.provider("provider_id"), skip: false},
 		{class: backup.RemovedProviders, table: "oidc_providers", where: d.provider("provider_id"), skip: false},
-		{class: backup.RemovedSignInRequests, table: "sign_in_requests", where: d.provider("provider"), skip: false},
 	}
 
 	for _, step := range steps {
@@ -228,7 +227,8 @@ func (r *reporter) remove(ctx context.Context, q Querier, d Dialect) error {
 
 // dangling removes the rows that name a principal that the strip removes:
 // grants, group memberships, sessions, access tokens, preferences, trust
-// rules, local users, session generations, passkeys and the TOTP factors of
+// rules, local users, session generations, passkeys, the values of the external
+// principals (RemovedExternalPrincipals) and the TOTP factors of
 // the table mfa_totp_factors (RemovedTOTPFactors). The foreign keys of
 // the staged data may be wrong already, so the strip does not rely on them.
 //
@@ -291,6 +291,7 @@ WHERE NOT (kind = 'agent' AND id NOT IN (SELECT principal_id FROM agent_record))
 		{table: backup.TableSessionGenerations, where: "principal_id " + gone},
 		{table: backup.TablePasskeys, where: "principal_id " + gone},
 		{table: backup.TableTOTPFactors, where: "person_id " + gone},
+		{table: backup.TableExternalPrincipals, where: "principal_id " + gone},
 		{table: "job_tokens", where: "starter_id " + gone},
 		{
 			// The agent principal goes last: the steps above remove the rows

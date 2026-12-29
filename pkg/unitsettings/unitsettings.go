@@ -85,6 +85,9 @@ type Settings struct {
 	// ApplyTiming is empty, post-merge or pre-merge. The namespace can forbid a
 	// value that differs from its own (CheckOverride).
 	ApplyTiming ApplyTiming `json:"applyTiming,omitempty"`
+	// Execution selects what gives the steps and the time limits of the jobs of
+	// the unit.
+	Execution Execution `json:"execution,omitzero"`
 	// Steps are the custom steps of the unit. No step means the default steps
 	// of the tool. The server marks the steps with job.MarkCustomSteps at
 	// the start of a job, so ChangesResources is false here.
@@ -130,10 +133,14 @@ func CanonicalDirectory(dir string) string {
 }
 
 // Canonical returns a copy of s in its stored form: the directory is
-// CanonicalDirectory of the directory of s.
+// CanonicalDirectory of the directory of s, and the default source is empty.
 func (s *Settings) Canonical() Settings {
 	c := *s
 	c.CodeLocation.Directory = CanonicalDirectory(s.CodeLocation.Directory)
+
+	if c.Execution.Source == job.SourceDefault {
+		c.Execution.Source = ""
+	}
 
 	return c
 }
@@ -153,6 +160,18 @@ type WriteBack struct {
 type ReviewRequests struct {
 	// Enabled turns the automation on. It is off by default.
 	Enabled bool `json:"enabled,omitempty"`
+}
+
+// Execution is the selector of the execution settings: where the steps and the
+// time limits of the jobs of a unit come from. It holds no step and no revision.
+type Execution struct {
+	// Source is empty for the default of the tool, or job.SourceProfile. A write
+	// accepts job.SourceDefault for the default too, and stores it as empty.
+	Source job.ExecutionSource `json:"source,omitempty"`
+	// Profile is the stable ID of the profile whose execution block the jobs
+	// use. It is set for job.SourceProfile only. Each start reads the newest
+	// revision of the profile.
+	Profile string `json:"profile,omitempty"`
 }
 
 // NamespaceDefaults are the defaults above the unit: the runner pool and the apply

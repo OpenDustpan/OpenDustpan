@@ -90,6 +90,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 					Refusals:     nil,
 					Waits:        0,
 					HeldToken:    0,
+					Decision:     nil,
 					Earlier:      nil,
 				},
 			},
@@ -113,6 +114,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 			UpdatedAt:        time.Time{},
 			StateChangedAt:   time.Time{},
 			StartedByID:      "",
+			StartedWith:      "",
 			Restored:         nil,
 		}
 

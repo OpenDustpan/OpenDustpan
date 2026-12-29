@@ -380,6 +380,7 @@ func (s *jobTokenServer) dispatchJob(t *testing.T, pool string, unit identity.Ob
 		ProxyLogs: nil, Refusals: nil,
 		Waits:     0,
 		HeldToken: 0,
+		Decision:  nil,
 		Earlier:   nil,
 	}}
 	j.StartedBy, j.StartedByID = "ada", "prn-ada"

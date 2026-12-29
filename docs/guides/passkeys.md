@@ -8,8 +8,9 @@ and with the API.
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
 A local user or a break-glass account can also sign in with a passkey. See
-[Sign in with a passkey](#sign-in-with-a-passkey). The server does not ask for
-a passkey as a second factor yet. The page
+[Sign in with a passkey](#sign-in-with-a-passkey). With built-in MFA on, the
+server asks for a passkey after a password. See
+[Ask for a second factor after a password](mfa.md). The page
 [Passkeys API](../reference/passkeys-api.md) lists the routes.
 
 ## What you need
@@ -250,6 +251,10 @@ The server refuses a removal in these cases:
 - The passkey is the last sign-in credential of a local user that has no
   password, or of a break-glass account. The answer is 409 with the error code
   `local-user.last-credential`. Set a password or add a second passkey first.
+- After the removal, no site administrator could sign in. This is so when an
+  identity provider exists, because the password of a local user then does not
+  work. The answer is 409 with the error code
+  `access.last-site-administrator`. Add a second passkey first.
 - The person is the demo user of a dev installation. The answer is 409 with
   the error code `local-user.demo-fixed`. A default `dev` has no passkey
   routes (see [Passkeys and dev](#passkeys-and-dev)), so this answer does not

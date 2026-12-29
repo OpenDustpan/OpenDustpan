@@ -80,6 +80,10 @@ var warningTexts = map[RestoreWarningCode]string{
 	WarnRunnersActive: "This installation was empty, so the runners and the open join tokens of the backup are active " +
 		"again, also each one that ended after the backup. Retire each runner and revoke each join token that must " +
 		"not work.",
+	WarnKeyNotProven: "The restore could not try the key-encryption key of this server on a key of this backup. It " +
+		"compared only the ID of the key. Open the events of an old update, an old plan or an old job log to check " +
+		"the key. Do this before you delete another copy of the key or an older backup. The answer names the key " +
+		"and the number of item keys.",
 }
 
 // WarningFor returns the warning of code, and false for an unknown code.
@@ -224,6 +228,7 @@ func emptyDevReport() DevStripReport {
 		Warnings:        nil,
 		PreBackupFound:  nil,
 		NotHeld:         nil,
+		UnprovenKey:     nil,
 		LeftOutJobs:     nil,
 		Jobs:            nil,
 		Runners:         nil,
@@ -284,7 +289,7 @@ func devAuditObjects(id RestoreID, backupID ID, report DevStripReport) []string 
 	}
 
 	for _, class := range []DevRemovalClass{
-		RemovedProviders, RemovedSignInRequests, RemovedApprovers, RemovedDangling,
+		RemovedProviders, RemovedApprovers, RemovedDangling,
 	} {
 		if n := report.Classes[class]; n > 0 {
 			out = append(out, prefix+strconv.FormatInt(n, 10)+" "+string(class)+approverNames(class, report))
@@ -368,13 +373,12 @@ func (s *RestoreService) startDevCheck(ctx context.Context, id ID) ([]RestoreWar
 	run, err := s.devKinds(
 		ctx,
 		pinnedManifest{
-			sqlSize:  0,
-			sqlSHA:   "",
-			schema:   0,
-			dialect:  "",
-			kind:     manifest.InstallationKind,
-			wrappers: nil,
-			digest:   "",
+			sqlSize: 0,
+			sqlSHA:  "",
+			schema:  0,
+			dialect: "",
+			kind:    manifest.InstallationKind,
+			digest:  "",
 		},
 	)
 	if err != nil {

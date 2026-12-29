@@ -5051,6 +5051,18 @@ decisions:
   accepted_artifact: "docs/adr/0449-a-namespace-service-principal-has-its-id-as-subject.md"
   evidence:
   - "docs/adr/0449-a-namespace-service-principal-has-its-id-as-subject.md"
+- id: "adr-0450"
+  title: "ADR 450: The clock of the database decides on the nonce of a runner proof"
+  decision: "1. **One clock (lead).** The store reads the clock of the database one time in the transaction that keeps the nonce. It reads the clock after the insert of the nonce. No caller passes a time to `runner.SessionStore.UseNonce`.\n2. **A proof after its nonce expiry is refused (lead).** The nonce expiry stays 2 minutes after the time of the proof (`runner.NonceExpiry`). When it passed on the clock of the database, the store refuses the proof with `runner.ErrProofStale` and keeps no nonce. The answer is 401 `bad-proof`.\n3. **The delete uses the same time (lead).** The store then deletes the nonces whose expiry passed at the time of decision 1. If a nonce is gone, a later use reads a later time, so decision 2 refuses its proof.\n4. **The proof window stays (lead).** Each instance still refuses a proof more than 60 seconds from its own clock. This is a separate layer, and neither layer relies on the other.\n5. **A refused nonce writes a denied entry (lead).** A replay or a stale proof of a verified runner writes the action `runner.request.refused` with the reason `nonce-replay` or `proof-stale`. A session exchange writes `runner.session.refused`, as before, and has the new reason `proof-stale`.\n6. **A replaced handoff token writes an entry (lead).** The entry `handoff-replaced` names the runner, the operation, the kind of the session, and the state and the expiry of the earlier token. The state is `good`, `expired` or `used`. The entry never holds a token or its hash."
+  reason: "Four paths of the runner protocol are not safe to repeat: the rotation, the poll, the handoff and the session exchange. The server keeps the nonce of each proof on these paths, and refuses the same nonce again."
+  scope:
+  - "docs/adr/0450-the-clock-of-the-database-decides-on-the-nonce-of-a-runner-proof.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0450-the-clock-of-the-database-decides-on-the-nonce-of-a-runner-proof.md"
+  evidence:
+  - "docs/adr/0450-the-clock-of-the-database-decides-on-the-nonce-of-a-runner-proof.md"
 - id: "adr-0451"
   title: "ADR 451: An open through a job session takes the job from the live claim"
   decision: "1. **The source of the job (owner, 2026-12-22).** For a read of outputs inside one namespace by an open of a profile: - When the request authenticates with a job session, the server takes the job from the live claim of that session. - When the request authenticates with a job token, the server takes the job from the job-ID claim of the token, as before. - The server accepts no other source for the job.\n2. **A job open (owner, 2026-12-22).** An open through a job session is a job open. Each rule of ADR 203 for a job open applies to it. A direct open has no job, and keeps its rules.\n3. **The checker reads the claim.** The route gives the `Checker` the claim, and never a job ID. The `Checker` reads the live claim and its job again, without the help of the route. It denies when the claim is not live, the job is not live, or the job runs another operation. The claim does not authenticate a caller. The proof of the session key at the route does that.\n4. **A claim that ends during the open.** The server checks the claim and the job again after the open. When one of them is not live, no value leaves the server. The issue of the job token makes this check. A renewal of credentials (ADR 203 decision 7) issues no job token, so it makes the check itself.\nDecisions 3 and 4 are the rules of option A in RFC 148."
@@ -5111,6 +5123,18 @@ decisions:
   accepted_artifact: "docs/adr/0464-a-job-canceled-before-a-change-ends-canceled.md"
   evidence:
   - "docs/adr/0464-a-job-canceled-before-a-change-ends-canceled.md"
+- id: "adr-0469"
+  title: "ADR 469: The limit of 1 hour of a SAML assertion includes the clock skew of 2 minutes"
+  decision: "1. **The limit (PM).** The server refuses an assertion with no `NotOnOrAfter`, or with a `NotOnOrAfter` more than 1 hour and the clock skew of 2 minutes after the receipt.\n2. **The record (PM).** The record of a used assertion refuses a second use until the `NotOnOrAfter` and the clock skew. A record must outlive the last time at which the server accepts the assertion. If it ends earlier, a copy of the assertion signs in again in the time between.\n\nLater changes, from the status line of ADR 469: A decision of the lead (PM). ADR 321 marks the decision that this ADR changes \"(PM)\" too."
+  reason: "ADR 321 decision 15 refuses an assertion whose `NotOnOrAfter` is more than 1 hour after the receipt. Some identity providers can issue assertions of exactly 1 hour. When the clock of such a provider is ahead of the clock of the server by some seconds, the `NotOnOrAfter` is more than 1 hour after the receipt. The server then refuses each sign-in."
+  scope:
+  - "docs/adr/0469-the-limit-of-1-hour-of-a-saml-assertion-includes-the-clock-skew.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0469-the-limit-of-1-hour-of-a-saml-assertion-includes-the-clock-skew.md"
+  evidence:
+  - "docs/adr/0469-the-limit-of-1-hour-of-a-saml-assertion-includes-the-clock-skew.md"
 - id: "adr-0470"
   title: "ADR 470: A data role on the installation protects its group"
   decision: "1. **A data role on the installation protects its group (owner, 2026-11-13).** A group is protected when its reach holds a data action on the installation. The same role on one namespace does not protect the group.\n2. **A role that only reads does not protect (lead, 2026-12-23).** This is a reading of decision 1. The reason of the owner is about write access. The data actions of `viewer` and `auditor` do not protect a group. This list is fixed in the code. Each other data action protects. `unit:read-secrets` protects, because it reads each secret value. The actions that read plans, logs and settings protect too.\n3. **A new data action protects by default (lead, 2026-12-23).** A test fails until somebody decides whether the new action is on the list of decision 2."

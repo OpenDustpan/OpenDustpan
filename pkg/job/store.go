@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -48,7 +49,7 @@ type Change struct {
 	MergedAt time.Time
 	// Approval is set when the change records an approval.
 	Approval *Approval
-	// End is set on EventRelease, EventHold, EventPhaseFailed, EventPhaseDone,
+	// End is set on EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone,
 	// EventLastPhaseDone and EventDelivered of a claimed phase: the store
 	// ends the durable operation of the claim in the transaction of the
 	// change, and so the end and the event commit together or not at all.
@@ -195,7 +196,7 @@ func (c *Change) ValidateClaim() error {
 // give back a claimed phase.
 func AllowsEnd(ev Event) bool {
 	switch ev { //nolint:exhaustive // Every other event ends no claim.
-	case EventRelease, EventHold, EventPhaseFailed, EventPhaseDone, EventLastPhaseDone, EventDelivered:
+	case EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone, EventLastPhaseDone, EventDelivered:
 		return true
 	default:
 		return false
@@ -297,6 +298,72 @@ type defaultStore interface {
 	Hold(ctx context.Context, expected *Job, h WaitHold, fence namespace.Fence, e audit.Entry) error
 }
 
+// planDecisionStore persists the decision of the gates for a stored plan.
+type planDecisionStore interface {
+	// DecidePlan stores d as the decision of the queued apply phase and appends
+	// e in one transaction. It sets d.At and clears the wait reason, and it does
+	// not change the state. The outcome of e is success for an allow, else denied.
+	// It returns ErrConflict for a stale job or a job that is not queued,
+	// ErrNotFound outside the fence, and ErrInvalid for the errors of
+	// QueuedPlanDecision and for an entry that does not describe d. It returns
+	// ErrUnitGone when the unit is not in the inventory, and ErrPlanStale when
+	// the plan read another state version than the current one or was redacted.
+	DecidePlan(ctx context.Context, expected *Job, d PlanDecision, fence namespace.Fence, e audit.Entry) error
+	// HoldPlan works as Hold, with the wait reason WaitPlanGates and the holder h.
+	// It writes nothing when that is no news for the job (Job.HoldPlan). It
+	// returns ErrInvalid for an unknown holder, and ErrUnitGone and ErrPlanStale as
+	// DecidePlan does.
+	HoldPlan(ctx context.Context, expected *Job, h PlanHolder, fence namespace.Fence, e audit.Entry) error
+	// StartPlan stores the start of a person in the decision of the queued apply
+	// phase, sets start.At, clears the wait and appends the success entry e, in
+	// one transaction. It returns the errors of QueuedPlanStart, ErrConflict for a
+	// stale job, ErrNotFound outside the fence, ErrInvalid for an incomplete start
+	// or an entry that does not describe it, and ErrUnitGone and ErrPlanStale as
+	// DecidePlan does. As the last step of the transaction it finishes the
+	// idempotency.Completion of ctx, with the stored Job as the result.
+	StartPlan(ctx context.Context, expected *Job, start PlanStart, fence namespace.Fence, e audit.Entry) error
+}
+
+// StartStore stores the job of a start, and finds the job of a retry.
+type StartStore interface {
+	Lookup
+
+	// Create persists j as queued with its wait reason j.Wait, with e, and
+	// returns it. When dispatch is not nil, the job starts dispatched and
+	// the store starts the durable operation in the same transaction, with
+	// the checks of a dispatch in Apply: ErrLocked, ErrUnitGone, ErrUnitBusy
+	// and ErrFrozen, and ErrTransition for a gate that is not open. Such an error
+	// stores nothing. Service.Start then calls
+	// Create again with no dispatch and j.Wait set to WaitLocked for
+	// ErrLocked or WaitUnitBusy for ErrUnitBusy, and the reconcile schedule
+	// dispatches the job when the unit is free. A create with no dispatch
+	// stores the job whatever manual lock covers the unit: the lock stops
+	// the dispatch, not the queue. A second create with the
+	// key of j returns the first job and created false, when the spec is
+	// equal, or for a job with edits when SameEditStart is true. A key names
+	// its job for 24 hours from the creation of that job: a later create with
+	// the same key stores a new job. It returns
+	// ErrKeyConflict when the key names a live job with another spec, and
+	// a *LimitError, which wraps ErrLimit, when the unit has MaxOpenPerUnit
+	// jobs that are not terminal, or the namespace MaxOpenPerNamespace. When
+	// both are full, it names the unit. It returns
+	// ErrInvalid with ErrUnitOutsideFence when the unit ID names no live unit
+	// of the namespace of fence. When the store cannot read the unit, the error
+	// also matches ErrCheckUnavailable and holds no text of the driver.
+	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
+		e []audit.Entry) (stored Job, created bool, err error)
+	// CreateWithSource is Store.Create for a job whose code the server fetches.
+	// In the transaction of the job it links the job to the live source
+	// snapshot of its connection, repository, commit and filter, and starts
+	// the fetch of a snapshot that it had to make. When the key of the job names a
+	// job already, it links nothing and starts no fetch. It returns ErrInvalid
+	// when the location has no connection, no repository or no full commit ID,
+	// and ErrSourceUnavailable when other writes kept it from a live snapshot.
+	// On every error it stores nothing: no job, no snapshot, no link and no
+	// operation. It does not change w.
+	CreateWithSource(ctx context.Context, w *SourceWrite) (stored Job, created bool, err error)
+}
+
 // Store is the persistence port for jobs. Each SQL store adapter implements
 // it in its own SQL and runs the conformance suite in package jobtest.
 //
@@ -317,33 +384,12 @@ type defaultStore interface {
 // Every method that writes returns namespace.ErrFenced for a stale fence,
 // and changes nothing on an error: its audit entries roll back with it.
 type Store interface {
+	StartStore
 	ResultStore
-	Lookup
 
-	// Create persists j as queued with its wait reason j.Wait, with e, and
-	// returns it. When dispatch is not nil, the job starts dispatched and
-	// the store starts the durable operation in the same transaction, with
-	// the checks of a dispatch in Apply: ErrLocked, ErrUnitGone, ErrUnitBusy
-	// and ErrFrozen, and ErrTransition for a gate that is not open. Such an error
-	// stores nothing. Service.Start then calls
-	// Create again with no dispatch and j.Wait set to WaitLocked for
-	// ErrLocked or WaitUnitBusy for ErrUnitBusy, and the reconcile schedule
-	// dispatches the job when the unit is free. A create with no dispatch
-	// stores the job whatever manual lock covers the unit: the lock stops
-	// the dispatch, not the queue. A second create with the
-	// key of j returns the first job and created false, when the spec is
-	// equal, or for a job with edits when SameEditStart is true. A key names its job for 24 hours from the creation of
-	// that job:
-	// a later create with the same key stores a new job. It returns
-	// ErrKeyConflict when the key names a live job with another spec, and
-	// a *LimitError, which wraps ErrLimit, when the unit has MaxOpenPerUnit
-	// jobs that are not terminal, or the namespace MaxOpenPerNamespace. When
-	// both are full, it names the unit. It returns
-	// ErrInvalid with ErrUnitOutsideFence when the unit ID names no live unit
-	// of the namespace of fence. When the store cannot read the unit, the error
-	// also matches ErrCheckUnavailable and holds no text of the driver.
-	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
-		e []audit.Entry) (stored Job, created bool, err error)
+	// Get returns the job id, or ErrNotFound. It returns an error that wraps
+	// ErrDamaged for a row whose body does not decode.
+	Get(ctx context.Context, id ID) (Job, error)
 	// List returns the jobs that f selects, newest first, in a Page. A row
 	// that does not decode is in Page.Damaged, with its job ID, its unit ID
 	// and the kind of the damage, and is not in Page.Jobs: one damaged row
@@ -412,7 +458,10 @@ type Store interface {
 	//     approval of the apply phase, the current state version of the
 	//     unit and c.PlanNotBefore. A plan phase that stored no plan is
 	//     ErrPlanStale too. ErrPlanStale leaves the job queued, and the
-	//     caller applies EventReplan.
+	//     caller applies EventReplan. Then the error of CheckPlanDecision:
+	//     ErrPlanUndecided, ErrPlanDenied or ErrPlanHeld.
+	//   - EventClaim of an apply phase after a plan phase: the error of
+	//     CheckPlanDecision, also for a job that is already dispatched.
 	//   - EventClaim of a plan phase: it sets Phase.StateVersion to the
 	//     current state version of the unit, at each claim. It also clears
 	//     the plan of an earlier claim of the phase, which a takeover or a
@@ -423,6 +472,13 @@ type Store interface {
 	//     applies EventHold, or EventPhaseFailed after ErrUnitGone. The claim
 	//     of a plan phase meets none of them, and so does the claim of a
 	//     deliver phase that began its commit.
+	//   - EventClaim of an apply phase of an OpenTofu workspace: the store claims
+	//     the whole workspace for the job in the same transaction, for the plan
+	//     of the plan phase before it and the state version that the plan read.
+	//     It is a UnitHeldError while another holder has a live claim or the lock
+	//     of the workspace, and ErrPlanStale, as in EventDispatch, for another
+	//     current state version. The caller applies EventBlocked after the first
+	//     and EventHold after the second. A takeover keeps the claim.
 	//   - EventHold of a phase that changes resources, with c.End of the kind
 	//     EndComplete: it counts the claim, keeps its token in
 	//     Phase.HeldToken and clears the operation of the phase, so that the
@@ -430,12 +486,13 @@ type Store interface {
 	//     another phase, with no end, and when a claim of the phase began a
 	//     change.
 	//   - EventReplan: Current moves back to the plan phase before it, and
-	//     the plan and the refusals of that phase and the approvals of the
-	//     next phase are cleared. The old plan stays as a history item until its
-	//     retention ends. The phase keeps the record of the old attempt in
-	//     Phase.Earlier. The next EventDispatch of the plan phase starts
-	//     its ended operation again, and the claim token goes on, so no
-	//     claim of the run before is live and no step record is replaced.
+	//     the plan and the refusals of that phase, and the approvals and the
+	//     plan decision of the next phase, are cleared. The old plan stays as a
+	//     history item until its retention ends. The phase keeps the record
+	//     of the old attempt in Phase.Earlier. The next EventDispatch of the
+	//     plan phase starts its ended operation again, and the claim token
+	//     goes on, so no claim of the run before is live and no step record
+	//     is replaced.
 	//     The dispatch of another phase that had a claim is ErrInvalid,
 	//     unless EventHold stopped its last claim. Its operation then runs
 	//     again only when no later claim took it.
@@ -647,6 +704,14 @@ type Service interface {
 	// no agent and the requester; it needs no fresh authentication and no
 	// plan binding.
 	Confirm(ctx context.Context, a Actor, id ID, v Verdict, plan PlanBinding) (Job, error)
+	// StartAfterWarn records that a person starts the apply of the job id after
+	// the gates gave the warn of the decision record. It needs the start action of
+	// the job on its unit. It returns ErrPersonNeeded for a service, an agent, a job
+	// token and a CI token, ErrPlanChanged when the job has another decision,
+	// ErrPlanStale for a plan that is no longer current, ErrTransition for a job
+	// that does not wait for this start, and ErrFinished for a job that ended.
+	// The approvals of the job still hold.
+	StartAfterWarn(ctx context.Context, a Actor, id ID, record gate.RecordID) (Job, error)
 	// RedactLog replaces each match of subs in the log version with the ID
 	// version, of the job id, writes the result as the next version with
 	// ArtifactStore.ReplaceLog, and then redacts version through

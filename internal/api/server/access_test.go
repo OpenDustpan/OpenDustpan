@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
@@ -293,6 +294,17 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	return newAccessFixtureStore(t, parts, func(s access.Store) access.Store { return s })
 }
 
+// accessFixtureKeys enables keyed retries only for fixtures with a second factor.
+func accessFixtureKeys(t *testing.T, st *sqlite.Store, signIn *apiserver.SignIn) *idempotent.Middleware {
+	t.Helper()
+
+	if signIn.SecondFactor == nil {
+		return nil
+	}
+
+	return newHostMiddleware(t, st)
+}
+
 func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(access.Store) access.Store) accessFixture {
 	t.Helper()
 
@@ -406,13 +418,16 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		t.Fatalf("sessions: %v", err)
 	}
 
-	passwords := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	passwords := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false}
 
 	signIn := &apiserver.SignIn{
+		Rebind:              nil,
 		CASAllowedRanges:    nil,
 		Service:             newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),
+		StateSealer:         testStateSealer(),
+		OnExchangeLimit:     nil,
 		ChallengeSealer:     nil,
 		Switch:              nil,
 		DevCode:             nil,
@@ -429,6 +444,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		PasskeySignIn:       nil,
 		PasskeyBeginLimiter: nil,
 		PasskeyLimiter:      nil,
+		SecondFactor:        nil, MFA: nil,
 	}
 	if parts.tweak != nil {
 		parts.tweak(signIn, st)
@@ -450,7 +466,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		GitHostLinks:       links(st),
 		Settings:           nil,
 		GitHost:            nil,
-		Idempotency:        nil,
+		Idempotency:        accessFixtureKeys(t, st, signIn),
 		Workers:            nil,
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},

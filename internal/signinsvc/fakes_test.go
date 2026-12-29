@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -28,6 +29,16 @@ func testNow() time.Time { return time.Date(2026, time.November, 5, 12, 0, 0, 0,
 
 // world holds the fake ports of one test and what they saw.
 type world struct {
+	// second is the answer of the second-factor gate, and firsts are the
+	// passwords that it got.
+	second    mfasvc.PendingSignIn
+	secondErr error
+	firsts    []mfasvc.FirstFactor
+	ssoNext   bool
+	ssoErr    error
+	stateErr  error
+	onState   func()
+
 	mu sync.Mutex
 
 	// What the ports answer.
@@ -41,11 +52,13 @@ type world struct {
 	groupsErr      error
 	groupsResult   principal.GroupClaimResult
 	removalsErr    error
+	bindErr        error
 	withGroupsPort bool
 	withRemovals   bool
 
 	// What the ports saw.
 	signInInputs []principal.SignInInput
+	bound        []string
 	disabled     []string
 	bumped       []string
 	starts       []session.Start
@@ -104,6 +117,33 @@ func (h *capturedLog) text() string {
 	return b.String()
 }
 
+// PrincipalState implements signinsvc.States: each person has the generation 5.
+func (w *world) PrincipalState(context.Context, string) (session.PrincipalState, error) {
+	if w.onState != nil {
+		w.onState()
+	}
+
+	var st session.PrincipalState
+
+	st.Generation = 5
+
+	return st, w.stateErr
+}
+
+// fakeGate is the second-factor gate over a world.
+type fakeGate struct{ w *world }
+
+func (g fakeGate) Begin(
+	_ context.Context, _ audit.Entry, f *mfasvc.FirstFactor,
+) (mfasvc.PendingSignIn, error) {
+	g.w.mu.Lock()
+	defer g.w.mu.Unlock()
+
+	g.w.firsts = append(g.w.firsts, *f)
+
+	return g.w.second, g.w.secondErr
+}
+
 // newWorld returns the fake ports of a test. By default the principal prn-1
 // exists and each port answers.
 func newWorld() *world {
@@ -117,6 +157,15 @@ func newWorld() *world {
 	}
 
 	return &w
+}
+
+func (w *world) Bind(_ context.Context, id string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.bound = append(w.bound, id)
+
+	return w.bindErr
 }
 
 func (w *world) SignInPrincipal(
@@ -161,6 +210,9 @@ func (w *world) BumpGeneration(
 	return 2, nil
 }
 
+// storedGeneration is the session generation that the store holds for the person.
+const storedGeneration = 6
+
 func (w *world) Start(ctx context.Context, e audit.Entry, in session.Start) (session.Session, session.Secret, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -182,10 +234,16 @@ func (w *world) Start(ctx context.Context, e audit.Entry, in session.Start) (ses
 		return session.Session{}, session.Secret{}, err
 	}
 
+	// As a store does: a start with no generation gets the stored one.
+	generation := in.Generation
+	if generation == 0 {
+		generation = storedGeneration
+	}
+
 	return session.Session{
 		CreatedAt: testNow(), LastSeenAt: testNow(), AuthTime: in.AuthTime, EndedAt: time.Time{}, ID: "ses-1",
 		PrincipalID: in.PrincipalID, Provider: in.Provider, EndReason: "", SignInReason: "", SourceIP: in.SourceIP,
-		UserAgent: in.UserAgent, Generation: in.Generation,
+		UserAgent: in.UserAgent, Generation: generation,
 	}, secret, nil
 }
 
@@ -236,6 +294,10 @@ func (w *world) Record(_ context.Context, source principal.RemovalSource, groupI
 	return nil
 }
 
+func (w *world) gate() fakeGate { return fakeGate{w: w} }
+
+func (w *world) nextToSSO(context.Context) (bool, error) { return w.ssoNext, w.ssoErr }
+
 // service returns a Service over the fakes of w.
 func (w *world) service(t *testing.T) *signinsvc.Service {
 	t.Helper()
@@ -251,8 +313,21 @@ func (w *world) service(t *testing.T) *signinsvc.Service {
 	}
 
 	svc, err := signinsvc.New(signinsvc.Config{
-		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: groups,
-		Removals: removals, States: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
+		Bindings:       w,
+		Principals:     w,
+		Disabler:       w,
+		Generations:    w,
+		Sessions:       w,
+		Audit:          w,
+		TempAdmins:     w,
+		Groups:         groups,
+		Removals:       removals,
+		States:         w,
+		SecondFactor:   w.gate(),
+		NextToSSO:      nil,
+		Locks:          nil,
+		NameKeys:       nil,
+		Logger:         slog.New(w.logs),
 		OnAuditFailure: func() { w.auditFailed++ },
 	})
 	if err != nil {

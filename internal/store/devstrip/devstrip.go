@@ -161,6 +161,10 @@ var classes = []class{
 	// The factor table names the principal in person_id, not in principal_id.
 	{name: backup.RemovedTOTPFactors, table: backup.TableTOTPFactors, link: "person_id", only: "", extra: nil},
 	{
+		name: backup.RemovedExternalPrincipals, table: backup.TableExternalPrincipals, link: colPrincipalID,
+		only: "", extra: nil,
+	},
+	{
 		name: backup.RemovedAgentRecords, table: backup.TableAgentSponsor, link: colPrincipalID, only: "",
 		extra: func(d Dialect) string {
 			return "sponsor_id IN " + d.devPrincipals() + " OR added_by IN " + d.devPrincipals() +
@@ -259,7 +263,6 @@ func Count(ctx context.Context, q Querier, d Dialect) (int64, error) {
 		"SELECT COUNT(*) FROM principals WHERE "+d.matchSubject(),
 		"SELECT COUNT(*) FROM sign_in_providers WHERE "+d.provider("provider_id"),
 		"SELECT COUNT(*) FROM oidc_providers WHERE "+d.provider("provider_id"),
-		"SELECT COUNT(*) FROM sign_in_requests WHERE "+d.provider("provider"),
 	)
 
 	for _, c := range classes {

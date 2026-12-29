@@ -89,7 +89,7 @@ func TestStoredProvidersHeader(t *testing.T) {
 	list := []netip.Prefix{netip.MustParsePrefix("10.0.0.6/32")}
 	c.Version, c.HeaderTrustedProxies = 1, &list
 
-	if _, err := f.admin.Update(t.Context(), adminEntry(), "iap", c, allowReach); err != nil {
+	if _, _, err := f.admin.Update(t.Context(), adminEntry(), "iap", c, allowReach); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 

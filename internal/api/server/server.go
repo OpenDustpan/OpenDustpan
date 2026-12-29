@@ -363,6 +363,10 @@ func NewHandler(cfg *Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
 	}
 
+	if cfg.SignIn != nil && cfg.SignIn.StateSealer == nil {
+		return nil, fmt.Errorf("%w: sign-in sealer of the request cookie", ErrMissingDependency)
+	}
+
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -696,6 +700,7 @@ func problemFor(err error) (problem.Problem, bool) {
 		// bug is in the server and not in the request, so the writer answers
 		// the internal error.
 		p := problem.New(coded.status, coded.code, coded.message, coded.args...)
+		p.RetryAfter = retryAfter(err)
 		p.NoSignIn = errors.Is(err, errNoFactorStep)
 
 		return p, true
@@ -726,12 +731,17 @@ func forbiddenCode(f failure, err error) string {
 }
 
 // retryAfter returns the wait that the answer to err names in Retry-After: a
-// refusal of maintenance mode names maintenanceRetryAfter, any other error 0.
+// refusal of maintenance mode names maintenanceRetryAfter, a busy identity
+// provider exchangeRetryAfter, any other error 0.
 // A failure with its own wait, for example the refusal of a drain, names that
 // wait through failure.retryAfter.
 func retryAfter(err error) time.Duration {
 	if errors.Is(err, maintenance.ErrInMaintenance) || errors.Is(err, maintenance.ErrBusy) {
 		return maintenanceRetryAfter
+	}
+
+	if errors.Is(err, errSignInBusy) {
+		return exchangeRetryAfter
 	}
 
 	return 0
@@ -834,7 +844,7 @@ func classifyRequest(err error) (failure, bool) {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.Unauthenticated(err)), true
 	case errors.Is(err, identity.ErrDenied):
-		return failCoded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
+		return failCoded(http.StatusForbidden, errcode.ForbiddenText(err, "forbidden"), errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrInvalidObject):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestInvalidObject), true
 	case errors.Is(err, errInvalidBody):

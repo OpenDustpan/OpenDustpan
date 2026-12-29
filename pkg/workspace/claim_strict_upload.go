@@ -154,7 +154,7 @@ func strictDocument(cm claimMerge, docs mergeDocs, upload map[string]any) (map[s
 
 	v := mergeViews{
 		base: base.managed, cur: base.managed, upload: up.managed,
-		allowed: claimAddresses(cm.claim), changed: map[string]struct{}{}, merged: merged,
+		allowed: claimAddresses(cm.claim), changed: map[string]struct{}{}, merged: merged, again: false,
 	}
 
 	for _, set := range []map[string]map[string]any{base.managed, up.managed} {
