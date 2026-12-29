@@ -209,7 +209,7 @@ func recordSignIn(t *testing.T, st *sqlite.Store, id string, at time.Time) {
 		Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
 	}
 
-	if err := st.CreateSession(t.Context(), ss, sha256.Sum256([]byte(ss.ID)), e); err != nil {
+	if _, err := st.CreateSession(t.Context(), ss, sha256.Sum256([]byte(ss.ID)), e); err != nil {
 		t.Fatalf("record a sign-in of %s: %v", id, err)
 	}
 }

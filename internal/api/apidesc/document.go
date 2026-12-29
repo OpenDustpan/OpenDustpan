@@ -331,8 +331,9 @@ func errorSchemaObject(codes []string) object {
 			keyMessage:   object{keyType: typeString, keyDescription: "A text for a person."},
 			keyErrorCode: errorCode,
 			keyErrorArgs: object{
-				keyType:                typeObject,
-				keyDescription:         "The arguments of the text of the error.",
+				keyType: typeObject,
+				keyDescription: "The arguments of the text of the error. The code job.damaged can have unit " +
+					"(id, tool, name, and deleted for a deleted one) and state, for a caller who may read the job.",
 				"additionalProperties": true,
 			},
 		},
@@ -380,9 +381,9 @@ func failureSchema(variants []ErrorVariant) string {
 	return errorSchema
 }
 
-// operationObject returns the operation object of one operation. failure is
-// the name of the schema of its default answer.
-func operationObject(op Operation, failure string) object {
+// operationParameters returns the parameters of one operation: the path, the
+// query and the headers.
+func operationParameters(op Operation) []any {
 	params := pathParameters(op.Path)
 
 	for _, p := range sortedQuery(op.Query) {
@@ -404,6 +405,14 @@ func operationObject(op Operation, failure string) object {
 	if op.CreateOnly {
 		params = append(params, object{keyRef: refParameters + ifNoneMatchName})
 	}
+
+	return params
+}
+
+// operationObject returns the operation object of one operation. failure is
+// the name of the schema of its default answer.
+func operationObject(op Operation, failure string) object {
+	params := operationParameters(op)
 
 	success := object{keyDescription: "The request succeeded."}
 	if response := op.bodies().Response; response.kind == bodyTyped {
@@ -430,6 +439,10 @@ func operationObject(op Operation, failure string) object {
 		"tags":        stringsAsAny(op.Tags),
 		actionsKey:    actionList(op),
 		"responses":   responses,
+	}
+
+	if op.Description != "" {
+		out[keyDescription] = op.Description
 	}
 
 	if len(params) > 0 {

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
@@ -30,6 +31,9 @@ type Harness struct {
 	// adapter that serves the setting and no rule runs those cases. An
 	// adapter that serves Store gives Store here too.
 	Settings outputshare.Settings
+	// Records keeps the replay records of the Idempotency-Key header in the same
+	// database as Store. It is required with Store.
+	Records idempotency.Store
 	// Checker decides each read. It reads the attachments and the latest
 	// states through Attachments and States.
 	Checker outputshare.Checker
@@ -92,8 +96,8 @@ type Harness struct {
 	// when encrypted is true, and returns its ID as State.ID names it.
 	SaveState func(t *testing.T, unit outputshare.Placement, encrypted bool) string
 	// SaveOutputs is an optional hook: it saves a new latest state of the
-	// unit that holds the root outputs OutputPlainName, OutputSecretName and
-	// OutputNestedName, and returns its ID as State.ID names it. A case of
+	// unit that holds the root outputs OutputPlainName, OutputSecretName,
+	// OutputNestedName and OutputShapeName, and returns its ID as State.ID names it. A case of
 	// the Outputs port skips when it is nil.
 	SaveOutputs func(t *testing.T, unit outputshare.Placement) string
 	// DeleteUnit is an optional hook: it deletes the unit, also when the

@@ -73,7 +73,7 @@ func endRevision(ctx context.Context, tx RequestTx, r *InFlightRow, restore stri
 		Failures: []selfservice.Failure{{
 			Input: "", Code: selfservice.FailureRestored, Message: selfservice.RestoredMessage,
 		}},
-		Applied: nil, Unit: identity.Object{}, Number: int(r.Number), Version: r.Version,
+		Applied: nil, Provision: nil, Unit: identity.Object{}, Number: int(r.Number), Version: r.Version,
 	})
 	if err != nil {
 		return err

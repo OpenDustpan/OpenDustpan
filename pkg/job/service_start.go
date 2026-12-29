@@ -25,7 +25,8 @@ import (
 // missingPort reports whether cfg lacks a required port.
 func (c *ServiceConfig) missingPort() bool {
 	return c.Store == nil || c.Units == nil || c.Planner == nil || c.Decider == nil || c.Authorizer == nil ||
-		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || len(c.Executors) == 0
+		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || c.SourceLimit == nil ||
+		c.FreshAccess == nil || len(c.Executors) == 0
 }
 
 // indexExecutors returns the executors by kind. It returns ErrInvalid for a
@@ -497,11 +498,22 @@ func (gateReadError) Unwrap() error { return ErrGateEnforced }
 func (gateReadError) Is(target error) bool { return target == ErrCheckUnavailable }
 
 // checkGates returns an error that wraps ErrGateEnforced when an enforced
-// gate at change.propose or state.write covers unit. Defense in depth: the
+// gate covers the unit of the job. Defense in depth: the
 // gate service refuses the writes of state with these gates too. This check
 // stays so that a job never starts on a unit whose gate nobody evaluates at
 // the start, and it fails closed when the guard cannot answer.
-func (s *service) checkGates(ctx context.Context, unit identity.Object) error {
+//
+// It also refuses a job that needs a part that this server does not have. The
+// claim of each phase asks the same question and does not rely on this check.
+func (s *service) checkGates(ctx context.Context, unit identity.Object, spec *Spec) error {
+	changes := spec.ChangesResources()
+
+	if changes {
+		if err := s.gates.MissingParts(); err != nil {
+			return fmt.Errorf("start %s: %w", spec.Operation, err)
+		}
+	}
+
 	enforced, err := s.gates.Enforced(ctx, unit)
 	if err != nil {
 		// The text of the cause may hold detail of a driver. The log keeps it
@@ -510,6 +522,10 @@ func (s *service) checkGates(ctx context.Context, unit identity.Object) error {
 			slog.String("error", err.Error()))
 
 		return gateReadError{}
+	}
+
+	if !changes {
+		enforced = gatesOfPlan(enforced)
 	}
 
 	if len(enforced) > 0 {
@@ -618,16 +634,10 @@ func (s *service) create(
 		return Job{}, false, err
 	}
 
-	j := s.newJob(a, &decided{
+	return s.startCoded(ctx, a, origin, &codedStart{
 		source: source, req: req, spec: spec, kinds: kinds, gates: gates, bg: bg, starterID: starterID,
+		fence: fence, policyVersion: decision.PolicyVersion,
 	})
-
-	e, err := s.entry(a, req, &j, decision.PolicyVersion)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	return s.persist(ctx, &j, fence, e, func() error { return s.checkStartWrite(ctx, a, req, &j, origin) })
 }
 
 // checkGates refuses a set of approval gates of one phase that the matching
@@ -743,26 +753,28 @@ func (s *service) newJob(a Actor, c *decided) Job {
 			[]Phase,
 			len(c.kinds),
 		),
-		Current:        0,
-		StartedBy:      a.Principal.Subject,
-		StartedByID:    c.starterID,
-		StartedWith:    startCredential(a.Principal),
-		Source:         c.source,
-		Agent:          string(a.Agent),
-		AgentMode:      a.Mode,
-		BreakGlass:     c.bg,
-		Trigger:        copyTrigger(c.req.Trigger),
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   VerificationNone,
-		IdempotencyKey: scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
-		RequestHash:    requestHash(c.source, c.req, c.starterID),
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{}, Restored: nil,
+		Current:          0,
+		StartedBy:        a.Principal.Subject,
+		StartedByID:      c.starterID,
+		StartedWith:      startCredential(a.Principal),
+		Source:           c.source,
+		Agent:            string(a.Agent),
+		AgentMode:        a.Mode,
+		BreakGlass:       c.bg,
+		Trigger:          copyTrigger(c.req.Trigger),
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
+		RequestHash:      requestHash(c.source, c.req, c.starterID),
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		Restored:         nil,
 	}
 
 	for i, k := range c.kinds {
@@ -1020,10 +1032,11 @@ func startChanges(j *Job, policyVersion string) []audit.Change {
 func (s *service) persist(
 	ctx context.Context,
 	j *Job,
-	fence namespace.Fence,
+	w *startWrite,
 	e audit.Entry,
-	checkWrite func() error,
 ) (Job, bool, error) {
+	fence, checkWrite := w.fence, w.check
+
 	// Defense in depth: the store refuses a clear of an expired key with no
 	// audit entry too, and it validates the entry of the start; this check
 	// stays so that a new caller cannot create a job with no record.
@@ -1054,14 +1067,14 @@ func (s *service) persist(
 		return Job{}, false, err
 	}
 
-	stored, isNew, err := s.store.Create(ctx, *j, dispatch, fence, entries)
+	stored, isNew, err := s.storeStart(ctx, j, dispatch, w, entries)
 	if wait := waitOf(dispatch, err); wait != WaitNone {
 		j.Wait = wait
 		if checkErr := checkWrite(); checkErr != nil {
 			return Job{}, false, checkErr
 		}
 
-		stored, isNew, err = s.store.Create(ctx, *j, nil, fence, entries)
+		stored, isNew, err = s.storeStart(ctx, j, nil, w, entries)
 	}
 
 	if err == nil {
@@ -1076,6 +1089,8 @@ func (s *service) persist(
 		if appendErr := s.recordRefusal(ctx, fence, e, refusedStartReason(err)); appendErr != nil {
 			return Job{}, false, unrecordedRefusal(err)
 		}
+
+		return Job{}, false, &DenialRecordedError{Err: fmt.Errorf("create job: %w", err)}
 	}
 
 	return Job{}, false, s.recordFrozen(ctx, fence, e, fmt.Errorf("create job: %w", err))

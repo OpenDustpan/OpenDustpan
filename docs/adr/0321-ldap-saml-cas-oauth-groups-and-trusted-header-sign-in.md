@@ -9,6 +9,7 @@ Changed by:
 - ADR 397 changes decision 29: a CAS provider needs a subject attribute.
 - ADR 397 changes decision 36: the trusted header has no plain mode.
 - ADR 397 extends decision 7: an OAuth 2.0 provider takes the subject from `sub` only.
+- ADR 469 changes decision 15: the limit of 1 hour includes the clock skew, and a record lives until the skew after the `NotOnOrAfter`.
 
 
 Changes:

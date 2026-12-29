@@ -85,8 +85,8 @@ func ClaimsOf(s session.Session, how SignInMethod, now time.Time) session.Claims
 
 // BindFact returns the fact of the access claims c when c belongs to the
 // stored session m at now: the same stored session ID (in SignInID), the
-// same principal, the same sign-in time, the same generation when the claims
-// name one, an expiry after now, and a fact that is complete. It returns the
+// same principal, the same sign-in time, the same generation, which is never
+// 0, an expiry after now, and a fact that is complete. It returns the
 // zero FreshFact otherwise. The stored session authenticates only while its
 // generation is the stored one, so a bump ends the fact with the session.
 func BindFact(c session.AccessClaims, m session.Match, now time.Time) FreshFact {
@@ -107,7 +107,7 @@ func boundTo(c *session.AccessClaims, m *session.Match, now time.Time) bool {
 		return false
 	case c.SignInID == "" || c.SignInID != m.Session.ID:
 		return false
-	case c.Generation != 0 && (c.Generation != m.Session.Generation || c.Generation != m.Generation):
+	case c.Generation == 0 || c.Generation != m.Session.Generation || c.Generation != m.Generation:
 		return false
 	case c.SignInAt.IsZero() || !c.SignInAt.Equal(wireMilli(m.Session.CreatedAt)):
 		return false

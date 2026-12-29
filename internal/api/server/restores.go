@@ -142,6 +142,13 @@ type listRestoresResponse struct {
 	Restores []restoreSummaryJSON `json:"restores"`
 }
 
+// unprovenKeyJSON is a key-encryption key that a restore could not prove, with
+// the count of the item keys that it wraps.
+type unprovenKeyJSON struct {
+	WrapperID string `json:"wrapperID"`
+	ItemKeys  int64  `json:"itemKeys"`
+}
+
 // getRestoreResponse answers one restore: its row and, when the restore
 // succeeded, the manifest of the restored backup.
 type getRestoreResponse struct {
@@ -167,9 +174,16 @@ type getRestoreResponse struct {
 	// NotHeld is set when the restored backup holds no copy of some blobs
 	// that its data names. The restore leaves those live keys as they are.
 	NotHeld *blobFindingsJSON `json:"notHeld,omitempty"`
+	// UnprovenKey is set when the restore could not open a key of the backup
+	// with the key-encryption key of the server, because the backup holds no
+	// copy of any key that it wraps.
+	UnprovenKey *unprovenKeyJSON `json:"unprovenKey,omitempty"`
 	// Jobs is set when the restore ended a job of the backup or keeps a
 	// workspace locked.
 	Jobs *restoredJobsJSON `json:"jobs,omitempty"`
+	// LeftOutJobs is set when the restored backup left out the body of ended
+	// jobs, because the server of the backup could not read it.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs,omitempty"`
 	// Runners is set when the restore changed a runner or a join token of the
 	// backup, or brought back active ones into an empty installation.
 	Runners *restoredRunnersJSON `json:"runners,omitempty"`
@@ -476,11 +490,36 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 		return
 	}
 
-	cleanup, err := cleanupOf(record)
+	doc, err := restoreAnswerOf(record)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
+	}
+
+	if record.State != backup.RestoreSucceeded {
+		h.writeJSON(ctx, w, http.StatusOK, doc)
+
+		return
+	}
+
+	manifest, err := h.restores.ReadManifest(ctx, record.BackupID)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	doc.Manifest = &manifest
+
+	h.writeJSON(ctx, w, http.StatusOK, doc)
+}
+
+// restoreAnswerOf renders one restore row with no manifest.
+func restoreAnswerOf(record backup.RestoreRecord) (getRestoreResponse, error) {
+	cleanup, err := cleanupOf(record)
+	if err != nil {
+		return getRestoreResponse{}, err
 	}
 
 	doc := getRestoreResponse{
@@ -500,6 +539,8 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 		PreBackupFound:   preBackupFoundOf(record),
 		NotHeld:          notHeldOf(record),
 		Jobs:             restoredJobsOf(record),
+		LeftOutJobs:      leftOutJobsOf(record),
+		UnprovenKey:      unprovenKeyOf(record),
 		Runners:          restoredRunnersOf(record),
 		MissingBlobLimit: missingBlobLimit(),
 		Cleanup:          cleanup,
@@ -513,22 +554,7 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 		doc.EndedAt = formatBackupTime(record.EndedAt)
 	}
 
-	if record.State != backup.RestoreSucceeded {
-		h.writeJSON(ctx, w, http.StatusOK, doc)
-
-		return
-	}
-
-	manifest, err := h.restores.ReadManifest(ctx, record.BackupID)
-	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	doc.Manifest = &manifest
-
-	h.writeJSON(ctx, w, http.StatusOK, doc)
+	return doc, nil
 }
 
 // summarizeRestore renders one restore row for the list.
@@ -654,6 +680,18 @@ func notHeldOf(record backup.RestoreRecord) *blobFindingsJSON {
 	return findingsJSON(record.DevReport.NotHeld)
 }
 
+// unprovenKeyOf renders the key-encryption key that the restore of record could
+// not prove, or nil when it proved the key.
+func unprovenKeyOf(record backup.RestoreRecord) *unprovenKeyJSON {
+	if record.DevReport == nil || record.DevReport.UnprovenKey == nil {
+		return nil
+	}
+
+	key := record.DevReport.UnprovenKey
+
+	return &unprovenKeyJSON{WrapperID: key.WrapperID, ItemKeys: key.ItemKeys}
+}
+
 // restoredJobsOf renders what the restore of record did with the jobs of the
 // backup, or nil when it ended no job and keeps no workspace locked.
 func restoredJobsOf(record backup.RestoreRecord) *restoredJobsJSON {
@@ -664,6 +702,16 @@ func restoredJobsOf(record backup.RestoreRecord) *restoredJobsJSON {
 	out := restoredJobsJSON(*record.DevReport.Jobs)
 
 	return &out
+}
+
+// leftOutJobsOf returns the ended jobs whose body the restored backup of record
+// left out, or nil when it left out none.
+func leftOutJobsOf(record backup.RestoreRecord) *backup.LeftOutJobs {
+	if record.DevReport == nil || record.DevReport.LeftOutJobs == nil {
+		return nil
+	}
+
+	return record.DevReport.LeftOutJobs.Pointer()
 }
 
 // restoredRunnersOf renders what the restore of record did with the runners and

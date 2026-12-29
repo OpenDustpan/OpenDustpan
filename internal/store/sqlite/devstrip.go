@@ -23,15 +23,15 @@ var sqliteDevDialect = devstrip.Dialect{
 	Left4: func(expr string) string { return "substr(" + expr + ", 1, 4)" },
 }
 
-// checkStageKind reads the live kind from this database and applies
-// backup.CheckStageKind.
-func (s *Store) checkStageKind(ctx context.Context, opts backup.StageOptions) error {
+// checkStageKind reads the live kind from this database, applies
+// backup.CheckStageKind and returns the kind.
+func (s *Store) checkStageKind(ctx context.Context, opts backup.StageOptions) (installation.Kind, error) {
 	live, err := s.ReadKind(ctx)
 	if err != nil {
-		return fmt.Errorf("stage portable backup: %w", err)
+		return "", fmt.Errorf("stage portable backup: %w", err)
 	}
 
-	return backup.CheckStageKind(opts, live)
+	return live, backup.CheckStageKind(opts, live)
 }
 
 // sqlTxQuerier adapts a transaction to devstrip.Querier.

@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
@@ -132,6 +133,9 @@ func RunCoverConcurrent(t *testing.T, newStore CoverConcurrentFactory) {
 			name: "the audit entry of a unit purge keeps its object ID and changes",
 			test: testPurgeUnitAuditEntryPreserved,
 		},
+		{name: "the trust state of a group counts the members of an identity provider", test: testGroupTrustState},
+		{name: "a grant and its trust decision commit together", test: testGrantWithTrust},
+		{name: "a refused grant writes no trust decision", test: testGrantWithTrustRefused},
 	}
 
 	for _, tc := range cases {
@@ -622,11 +626,11 @@ func (c *coverConcurrent) setupLockWait(t *testing.T) lockWaitState {
 
 // coverNamespacePrincipal returns a service principal of the namespace ns.
 func coverNamespacePrincipal(id, subject string, ns namespace.Name) principal.Principal {
-	return principal.Principal{
+	return principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: now(), UpdatedAt: now(), DisabledAt: time.Time{},
 		ID: id, Subject: subject, DisplayName: subject, Kind: principal.KindService,
 		Source: principal.SourceLocal, Namespace: ns, GroupCount: 0, BreakGlass: false,
-	}
+	})
 }
 
 // coverCollection returns the collection name of ns with the stable ID id.

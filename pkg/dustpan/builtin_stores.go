@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/savedview"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -431,6 +432,11 @@ func claimerOptions(cfg *settings, st any) []job.ClaimerOption {
 		opts = append(opts, job.WithPollSkipCounter(cfg.observed.AddRunnerPollSkippedJobs))
 	}
 
+	// Without the reader, the claimer fails a job that fixed a profile revision.
+	if execution, ok, err := newExecutionSettings(cfg); err == nil && ok {
+		opts = append(opts, job.WithRevisionCheck(execution))
+	}
+
 	// A claim that gives a phase back on a read error writes a denied entry
 	// through the denial limiter. The built-in stores keep the installation
 	// scope; a store that does not leaves the give-back without an entry.
@@ -443,7 +449,9 @@ func claimerOptions(cfg *settings, st any) []job.ClaimerOption {
 	return opts
 }
 
-func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store, limits trigger.LimitReader) []Option {
+func sharedStoreOptions(
+	cfg *settings, st builtinStore, jobs job.Store, limits trigger.LimitReader, attachments profile.Attachments,
+) []Option {
 	return []Option{
 		WithNamespaceStore(st),
 		WithStackStore(st),
@@ -468,12 +476,14 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store, limits t
 		WithSinkStore(st.NotificationSinks()),
 		WithInstallationKindStore(st),
 		WithInstanceStore(st),
+		WithProfileAttachments(attachments),
+		WithAgreementStore(st),
 	}
 }
 
 // sqliteStoreOptions returns the store options of the built-in SQLite store.
 func sqliteStoreOptions(cfg *settings, st *sqlite.Store) []Option {
-	return append(sharedStoreOptions(cfg, st, st.Jobs(), st.TriggerLimits()),
+	return append(sharedStoreOptions(cfg, st, st.Jobs(), st.TriggerLimits(), st.ProfileAttachments()),
 		WithDurableStore(st.DurableOperations()),
 		WithRunners(st.Runners()),
 		WithScanStore(st.UnmanagedScans()),
@@ -493,7 +503,7 @@ func sqliteStoreOptions(cfg *settings, st *sqlite.Store) []Option {
 // postgresStoreOptions returns the store options of the built-in PostgreSQL
 // store.
 func postgresStoreOptions(cfg *settings, st *postgres.Store) []Option {
-	return append(sharedStoreOptions(cfg, st, st.Jobs(), st.TriggerLimits()),
+	return append(sharedStoreOptions(cfg, st, st.Jobs(), st.TriggerLimits(), st.ProfileAttachments()),
 		WithDurableStore(st.DurableOperations()),
 		WithRunners(st.Runners()),
 		WithScanStore(st.UnmanagedScans()),

@@ -84,8 +84,8 @@ one line ending at the end of the file.
 The issuer must use HTTPS. It must have no user information, no query and
 no fragment. The server refuses the start with such an issuer, and it does not
 change the issuer. The IDs `dev`, `housekeeping`,
-`identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses
-them for `--oidc-provider` and `--ldap-provider` at start. The server reads the
+`identity-provider`, `local`, `namespace-principal`, `scim-token`, `sign-in`,
+`system` and `token` are reserved: the server refuses them for `--oidc-provider` and `--ldap-provider` at start. The server reads the
 discovery document of the
 provider at the first sign-in, not at start. So the server starts while the
 provider is down. When the provider does not answer, the start of a
@@ -134,6 +134,14 @@ examples send the session cookie, the `csrfToken` value of `GET
 /api/server/session` and the `Origin` header, as the console does. A write
 with the session cookie and no `Origin` header is refused.
 
+Before you add the first provider, make sure that an administrator can still
+sign in after it. Beside an identity provider, the server refuses each password
+sign-in. So do one of these first:
+
+- [Add a passkey](passkeys.md) to your own local user. This is the short way.
+- Create the provider with `"enabled": false`, and follow the steps for an
+  installation with no passkey routes, in the rules below.
+
 ```sh
 curl -X POST https://dustpan.example/api/server/sign-in-providers \
   -H "Cookie: __Host-dustpan_session=$SESSION" \
@@ -148,8 +156,8 @@ curl -X POST https://dustpan.example/api/server/sign-in-providers \
 | --- | --- |
 | `GET /api/server/sign-in-providers` | `server:read-tokens` |
 | `GET /api/server/sign-in-providers/{id}` | `server:read-tokens` |
-| `POST /api/server/sign-in-providers` | `server:manage-sign-in` |
-| `PATCH /api/server/sign-in-providers/{id}` | `server:manage-sign-in` |
+| `POST /api/server/sign-in-providers` | `server:manage-sign-in`, and the reach of each person of the ID |
+| `PATCH /api/server/sign-in-providers/{id}` | `server:manage-sign-in`, and for some changes the reach of each person |
 | `DELETE /api/server/sign-in-providers/{id}` | `server:manage-sign-in` |
 
 The rules:
@@ -168,11 +176,38 @@ The rules:
   has another version, the change answers 409. Read the provider again
   and send the change again.
 - A change applies at the next sign-in, with no restart.
+- Whoever controls an identity provider can sign in as each person of its
+  provider ID. So a create needs more than `server:manage-sign-in` when the ID
+  has people or mapped groups. You must also hold each action that these people
+  and groups hold. A disabled person counts, because a person can enable it
+  again. An ID with no people and no mapped group needs
+  `server:manage-sign-in` only.
+- A site administrator holds each action while
+  `access.installationGrantsReachNamespaces` is `true`, the default. With
+  `false`, a site administrator holds no action inside a namespace. The change
+  then answers 403 when a person of the provider has a role in a namespace.
+  See [Grants on the installation and namespaces](roles-and-grants.md#grants-on-the-installation-and-namespaces).
+- The rule does not protect a person with no role and no group. A holder of
+  `server:manage-sign-in` can create a provider for the ID of such a person and
+  sign in as that person.
+- The same rule applies to a `PATCH` that can change who signs in. These
+  changes are a new `issuer`, `clientID`, `clientSecret`, `scopes`,
+  `authorizationURL`, `tokenURL` or `userinfoURL`, and `enabled` or
+  `autoCreate` from `false` to `true`. A change of `displayName` or `claims`,
+  and a change of `enabled` or `autoCreate` to `false`, need
+  `server:manage-sign-in` only.
+- When you do not hold these actions, the answer is 403 and the server stores
+  nothing. The audit entry has the outcome `denied` and names the missing
+  actions. Ask a person who holds them to make the change, or use the bootstrap
+  administrator token.
+- A restore changes the providers and their records only when the caller holds
+  `server:restore-access`, or when `restore.replace-access-tables` is `true`.
+  Any other restore keeps the current ones.
 - The issuer must be an `https` URL, with no user name or password, no query
   and no fragment. The server accepts an `http` URL only on a loopback host,
   for tests. The IDs `dev`, `housekeeping`,
-  `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token`
-  are reserved: the server refuses them.
+  `identity-provider`, `local`, `namespace-principal`, `scim-token`,
+  `sign-in`, `system` and `token` are reserved: the server refuses them.
 - The server does not read the discovery document of a new provider. The
   first sign-in through a provider with a bad issuer answers 502.
 - At a sign-in, the server reads the discovery document from the issuer.
@@ -183,6 +218,11 @@ The rules:
   `issuerRefused: true` for it. That provider cannot sign a person in.
   Disable it with `"enabled": false`, which works with any stored value,
   and make a new provider with a new ID for the issuer.
+- A stored provider that the server cannot read or that its rules refuse is
+  damaged. Only this provider is off. The answer gives the reason in `damage`,
+  and names a list that the server cannot read in `unreadable`: `scopes` or
+  `header.trustedProxies`. Set the wrong setting again with a `PATCH`, or
+  disable or delete the provider.
 - Disable a provider with `"enabled": false`. A disabled provider answers
   404 at the start of a sign-in. The disable also ends every active
   session of a person with a subject of the provider, and its audit entry
@@ -198,6 +238,38 @@ The rules:
   to `null` first, or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
+- The server refuses a change after which no site administrator whose role has
+  no end could sign in. Two changes can cause this:
+  - You disable the provider of the last site administrator that can sign in.
+  - You add or enable a provider while each site administrator signs in with a
+    password only. Beside an identity provider, the server refuses each
+    password sign-in.
+
+  The answer is 409 with the code `access.last-site-administrator`. The server
+  changes nothing and writes an audit entry with the outcome `denied`. First
+  add a [passkey](passkeys.md) to a site administrator that is a local user.
+  You can also add a break-glass account with a passkey and give it the role.
+  Then send the change again.
+
+  An installation can have no passkey routes, for example when the host of its
+  public URL is an IP address. Then add the first provider in these steps:
+  1. Create the provider with `"enabled": false`.
+  2. Create a person with the subject `<provider ID>:<subject at the provider>`
+     ([Principals and groups](principals-and-groups.md)).
+  3. Give the person the role `site-administrator` with no end.
+  4. Enable the provider with `"enabled": true`.
+
+  Check the issuer, the client ID and the client secret before step 4. The
+  server cannot check them before the first sign-in.
+
+  The rule applies in maintenance mode too, and maintenance mode refuses a new
+  passkey and a new account. Leave maintenance mode first, then do the steps.
+
+  One caller has an exception: a temporary administrator of the host command can
+  disable such a provider, and change nothing else of it. The answer then has a
+  text in `warnings`, and the audit entry has the reason
+  `sign-in-provider.no-administrator-left`. Use it when the provider is broken or
+  in wrong hands ([Nobody can sign in](nobody-can-sign-in.md)).
 - A change from a console session needs a sign-in inside the token
   freshness window, as a new token does.
 - Each create, change or delete of a provider writes an audit entry, and
@@ -274,11 +346,11 @@ the provider.
 
 Thus a sign-in through a plain OAuth 2.0 provider gives no fresh step,
 except for the steps that do not read the record of the access cookie yet.
-A person of such a provider does a fresh step with a passkey that the
-person enrolled with the server (see [Passkeys](passkeys.md)). A person
-with no passkey cannot do a change that needs a fresh step: the change
-answers 403 with `mfa.fresh-step-required`, and the message names the route
-that enrolls a passkey. See "Which sign-in gives a fresh step".
+A person of such a provider cannot make a change that needs a fresh step yet:
+the change answers 403 with `mfa.fresh-step-required`. A passkey does not help
+this person, because only a local user or a break-glass account can sign in
+with one. Make the change as a local user with a passkey (see
+[Passkeys](passkeys.md)). See "Which sign-in gives a fresh step".
 
 ## Keep the provider ID
 
@@ -291,7 +363,15 @@ grant.
 The issuer is not part of the subject. So the server records the issuer
 of each provider ID at its first start. A later start that gives a
 recorded provider ID another issuer stops before it serves, and the
-error names the provider ID and both issuers. The server compares the
+error names the provider ID and both issuers. In maintenance mode, the
+server records nothing. A provider with no recorded issuer then stays
+off, and the server starts. A sign-in through it answers 503, and the
+list of the sign-in providers shows `"enabled": false` with
+`"offReason": "issuer-not-recorded"`. The server records the issuer and
+turns the provider on within 10 seconds after the mode ends. If another
+instance recorded another issuer first, the provider stays off with the
+reason `issuer-changed`: correct the issuer and restart the server. The
+server compares the
 issuers with a lowercase scheme and host and with no trailing slash, so
 `https://IdP.example/` and `https://idp.example` are the same issuer.
 
@@ -448,11 +528,11 @@ and the person has none, no new sign-in helps, and the message says how to
 enroll a passkey. The answer then has no `reauthenticate` field, except for the
 approval or the confirmation of a job, which names the sign-in with a passkey.
 
-A person with a passkey, who did not sign in through an OpenID, SAML or CAS
-provider, gets the `reauthenticate` field
-`/api/dustpan/v1/sign-in/passkey/begin`: a new password or a new plain OAuth
-2.0 sign-in gives no fresh step, so the person signs in again with the
-passkey.
+For a person with a passkey who did not sign in through OpenID Connect or
+CAS, the server can return `/api/dustpan/v1/sign-in/passkey/begin` in
+`reauthenticate`. Only a local user or a break-glass account can sign in
+with a passkey. For an LDAP, plain OAuth 2.0 or trusted-header account, see
+[Which method fits](choose-sign-in.md#which-method-fits).
 
 The same rule holds for these changes:
 
@@ -485,11 +565,11 @@ record in the fields `freshKind` and `freshAt`.
 
 | Sign-in of the session | Gives a fresh step |
 | --- | --- |
-| A passkey with user verification | Yes, for each sign-in method. |
+| A passkey with user verification | Yes. Only a local user or a break-glass account can sign in with a passkey. |
 | A password and a second factor | Yes, for each sign-in method. |
-| A new authentication at an OpenID, SAML or CAS provider | Yes. |
-| A password alone, local or LDAP | Only for a person with no passkey, when the installation has no identity provider and `mfa.requireForAll` is off. |
-| A plain OAuth 2.0 provider or the trusted header of a proxy | No. Do the step with a passkey. |
+| A new authentication at an OpenID Connect or CAS provider | Yes. |
+| A password alone, local or LDAP | Only for a person with no passkey, when there is no configured or enabled OpenID Connect, CAS, plain OAuth 2.0 or trusted-header provider. A damaged provider still counts. |
+| A plain OAuth 2.0 provider or the trusted header of a proxy | No. Make the change as a local user with a passkey. |
 | A dev sign-in, or a session renewed after a password change | No. |
 
 An agent never does a fresh step.
@@ -504,8 +584,8 @@ through the trusted header.
 
 A person who has no step that counts gets 403 with `mfa.fresh-step-required`
 and the message `this change needs a fresh step with a factor, and this
-person has no factor`. Enroll a passkey with
-`POST /api/dustpan/v1/me/passkeys/register/begin`, then sign in with it.
+person has no factor`. A local user enrolls a passkey with
+`POST /api/dustpan/v1/me/passkeys/register/begin`, then signs in with it.
 
 An access token answers 403 with `mfa.fresh-step-required`. A session with an
 old sign-in, and a session under a window of 0, answer 403 with

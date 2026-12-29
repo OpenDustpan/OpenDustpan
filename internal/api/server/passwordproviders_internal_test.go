@@ -28,6 +28,7 @@ func TestPasswordProvidersRefuseReservedIDs(t *testing.T) {
 		{id: session.LocalProviderID, ok: false},
 		{id: "housekeeping", ok: false},
 		{id: "identity-provider", ok: false},
+		{id: "namespace-principal", ok: false},
 		{id: "scim-token", ok: false},
 		{id: "sign-in", ok: false},
 		{id: "system", ok: false},

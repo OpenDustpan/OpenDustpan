@@ -109,7 +109,7 @@ func (g planGates) change(ctx context.Context, j *job.Job, fence namespace.Fence
 		Point: gate.PointChangePlanned, Namespace: j.Spec.Unit.Namespace(),
 		Ref: gate.ChangeRef{Kind: gate.ChangeJob, ID: string(j.ID)}, Subject: subject, Source: source,
 		Author: subject.ID, Operation: operation, Units: []identity.Object{j.Spec.Unit}, Holders: nil,
-		PlanLock: false, BreakGlass: "", Fence: fence, State: nil, PathSets: nil,
+		PlanLock: false, BreakGlass: "", Caller: nil, Fence: fence, State: nil, PathSets: nil,
 	}, nil
 }
 

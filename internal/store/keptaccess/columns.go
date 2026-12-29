@@ -31,6 +31,8 @@ const (
 	// GrantObject holds the object of a grant. The check reads its namespace
 	// as NamespaceName, and its unit, collection or profile by stable ID.
 	GrantObject
+	// PreviewTarget binds a unit to a stable namespace ID.
+	PreviewTarget
 )
 
 // Column is one column of a kept table.
@@ -134,7 +136,7 @@ func principalColumns() []Column {
 		table(
 			backup.TablePrincipals,
 			none(ownID, "id"),
-			none(ownData, "subject", "display_name", "kind", "source", "break_glass"),
+			none(ownData, "subject", "name", "display_name", "kind", "source", "break_glass"),
 			none(timeText, "created_at_ms", "updated_at_ms", "deleted_at_ms", "disabled_at_ms", "last_active_at_ms",
 				"last_sign_in_at_ms"),
 			refs(NamespaceID, "the namespace that owns the principal", "namespace_id"),
@@ -157,6 +159,32 @@ func principalColumns() []Column {
 			none("the display settings of a person, such as the theme and the time zone; no field names an entity",
 				"document"),
 			none(timeText, "updated_at_ms"),
+		),
+		table(
+			backup.TableServiceClassificationRules,
+			none(ownID, "id"),
+			none("a pattern of the usernames of a sign-in provider, not a reference", "glob"),
+			none(ownData, "existing_principals", "revision"),
+			kept(backup.TablePrincipals, "owner_id"),
+			none(byText, "created_by"),
+			none(timeText, "created_at_ms", "updated_at_ms"),
+		),
+		table(
+			backup.TableExternalPrincipals,
+			kept(backup.TablePrincipals, "principal_id", "owner_id"),
+			none(external, "username"),
+			none("the rule that classified the principal, which can be deleted; no decision reads that rule",
+				"classification_rule_id"),
+			none(byText, "classified_by"),
+			none(timeText, "classified_at_ms"),
+		),
+		table(
+			backup.TablePreviewExemptions,
+			none(ownID, "id"),
+			refs(PreviewTarget, "the unit in its namespace", "namespace_id", "unit_id"),
+			kept(backup.TablePrincipals, "principal_id", "creator_id"),
+			none(timeText, "created_at_ms", "end_ms", "revoked_at_ms"),
+			none(ownData, "rule_id", "revision", "class_id", "reason", "expiry"),
 		),
 		table(
 			backup.TableFirstAdministrator,
@@ -306,9 +334,25 @@ func signInColumns() []Column {
 		table(
 			backup.TableSignInProviders,
 			none(ownID, "provider_id"),
-			none(external, "issuer", "client_id", "authorization_url", "token_url", "userinfo_url"),
-			none(ownData, "display_name", "client_secret", "scopes", "auto_create", "enabled", "version", "mode",
-				"name_claim", "username_claim", "email_claim"),
+			none(external, "issuer", "client_id", "authorization_url", "token_url", "userinfo_url",
+				"cas_server_url", "cas_subject_attribute", "header_issuer", "header_audience", "header_key_url",
+				"header_signer_arn", "header_client_id"),
+			none(
+				ownData,
+				"display_name",
+				"client_secret",
+				"scopes",
+				"auto_create",
+				"enabled",
+				"version",
+				"mode",
+				"name_claim",
+				"username_claim",
+				"email_claim",
+				"header_preset",
+				"header_name",
+				"header_trusted_proxies",
+			),
 			none(timeText, "created_at_ms", "updated_at_ms"),
 		),
 		table(

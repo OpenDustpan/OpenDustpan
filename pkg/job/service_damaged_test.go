@@ -2,6 +2,7 @@ package job_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -65,9 +66,13 @@ func TestServiceCancelsADamagedJob(t *testing.T) {
 		t.Fatalf("Cancel of a damaged job = %v", err)
 	}
 
-	if got.ID != damagedID || got.State != job.StateCanceled || got.Spec.Unit.String() != r.unit.String() {
-		t.Errorf("Cancel = %s in state %s on %s, want %s canceled on the unit", got.ID, got.State, got.Spec.Unit,
+	if got.ID != damagedID || got.State != job.StateFailed || got.Spec.Unit.String() != r.unit.String() {
+		t.Errorf("Cancel = %s in state %s on %s, want %s failed on the unit", got.ID, got.State, got.Spec.Unit,
 			damagedID)
+	}
+
+	if got.Reason != job.ReasonDamagedCancel {
+		t.Errorf("Cancel answers the reason %q, want %q", got.Reason, job.ReasonDamagedCancel)
 	}
 
 	// The answer names the version that the store wrote, not version 0.
@@ -109,6 +114,12 @@ func checkDamagedCancel(t *testing.T, r *rig) {
 	}
 
 	checkEventOld(t, e.Changes, job.StateRunning)
+
+	if !slices.ContainsFunc(e.Changes, func(c audit.Change) bool {
+		return c.Key == "state" && c.New == string(job.StateFailed)
+	}) {
+		t.Errorf("the entry has the changes %+v, want the state failed", e.Changes)
+	}
 }
 
 // checkEventOld checks that the event change of a cancel entry has the stored

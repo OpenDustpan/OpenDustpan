@@ -3,10 +3,12 @@ package trigger
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -47,9 +49,10 @@ func newTestRecords() testRecords {
 	saver.ID, saver.Subject, saver.DisplayName = testSaverID, "user:ada", "Ada"
 	saver.Kind, saver.Source = principal.KindPerson, principal.SourceLocal
 	saver.CreatedAt, saver.UpdatedAt = at, at
-	service.ID, service.Subject, service.DisplayName = testServiceID, "ci-plan", "CI"
+	service.ID, service.Subject, service.DisplayName = testServiceID, principal.NamespaceSubjectPrefix+testServiceID, "CI"
 	service.Namespace, service.Kind, service.Source = "acme", principal.KindService, principal.SourceLocal
 	service.CreatedAt, service.UpdatedAt = at, at
+	service = service.WithStoredName("ci-plan")
 
 	return testRecords{
 		ReachReads: nil,
@@ -148,5 +151,52 @@ func TestRunAsKind(t *testing.T) {
 	row.RunAsID = ""
 	if err := row.Validate(); err != nil {
 		t.Fatalf("review-request-push with no run-as principal: %v", err)
+	}
+}
+
+// allowingRecords is testRecords with an authorizer that allows each action.
+type allowingRecords struct {
+	identity.Authorizer
+	testRecords
+}
+
+func (allowingRecords) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return nil
+}
+
+// testUnits answers the object of each unit.
+type testUnits struct{ Units }
+
+func (testUnits) Object(_ context.Context, u graph.Unit) (identity.Object, error) {
+	obj, err := identity.UnitObject(u.Tool, u.Namespace, u.ID)
+	if err != nil {
+		return identity.Object{}, fmt.Errorf("unit object: %w", err)
+	}
+
+	return obj.WithUnitID(u.ID), nil
+}
+
+// TestCheckServiceAlone sends the check another subject than the one of the
+// stored service, as if actorOf had returned it.
+func TestCheckServiceAlone(t *testing.T) {
+	t.Parallel()
+
+	row, records := testBoundRow(), newTestRecords()
+	row.Source.Namespace, row.Source.Tool, row.Source.ID = "acme", "pulumi", "b"
+
+	var d dispatcher
+	d.units = testUnits{Units: nil}
+	d.follows = allowingRecords{Authorizer: nil, testRecords: records}
+
+	own := principal.NamespaceSubjectPrefix + testServiceID
+	for subject, want := range map[string]error{
+		own: nil, principal.NamespaceSubjectPrefix + "prn-other": ErrRunAs, "ci-plan": ErrRunAs, "": ErrRunAs,
+	} {
+		var service identity.Principal
+		service.Subject = subject
+
+		if err := d.checkService(t.Context(), &row, service); !errors.Is(err, want) {
+			t.Errorf("checkService with the subject %q = %v, want %v", subject, err, want)
+		}
 	}
 }

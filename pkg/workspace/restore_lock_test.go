@@ -39,8 +39,8 @@ func lockAsRestore(t *testing.T, f fixture) workspace.Lock {
 
 // TestNobodyHoldsTheLockOfARestore calls the service as a caller that passed
 // each other layer: it has the reserved subject, it is the job that the lock
-// names, and it names the ID of the lock. The service refuses the holder by its
-// name, so each call fails and the lock stays.
+// names, and it names the ID of the lock. The service refuses a forced release by any job
+// and refuses the other calls by the name of the holder. The lock stays.
 func TestNobodyHoldsTheLockOfARestore(t *testing.T) {
 	t.Parallel()
 
@@ -109,7 +109,11 @@ func TestNobodyHoldsTheLockOfARestore(t *testing.T) {
 			ctx := workspace.WithLockToken(workspace.WithJob(t.Context(), restoreLockJob), "")
 
 			err := call(ctx, t, f, lock)
-			if !errors.Is(err, workspace.ErrLockedByOther) && !errors.Is(err, workspace.ErrLocked) {
+			if name == "force-unlock by the old job" {
+				if !errors.Is(err, workspace.ErrJobWrite) {
+					t.Fatalf("forced release = %v, want ErrJobWrite", err)
+				}
+			} else if !errors.Is(err, workspace.ErrLockedByOther) && !errors.Is(err, workspace.ErrLocked) {
 				t.Fatalf("%s = %v, want a refusal that names the lock", name, err)
 			}
 

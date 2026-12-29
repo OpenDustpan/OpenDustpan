@@ -129,6 +129,7 @@ func lockReader(t *testing.T, note notify.Notification, authz stableIDAuthz) loc
 
 	denials := &stubDenials{entries: nil, err: nil}
 	r := &notifyReader{
+		units:      nil,
 		principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
 		authz: authz, denials: denials,
 	}

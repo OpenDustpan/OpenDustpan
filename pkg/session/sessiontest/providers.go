@@ -3,6 +3,7 @@ package sessiontest
 import (
 	"bytes"
 	"errors"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -44,10 +45,13 @@ func newProviderConfig(id string) session.ProviderConfig {
 		ClientID:     "dustpan-" + id,
 		SealedSecret: []byte("sealed secret of " + id),
 		Scopes:       []string{"profile", "email"},
-		OAuth:        noOAuth(),
-		Version:      1,
-		AutoCreate:   true,
-		Enabled:      true,
+		OAuth:        noOAuth(), CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		Unreadable: nil,
+		Version:    1,
+		AutoCreate: true,
+		Enabled:    true,
 	}
 }
 
@@ -62,10 +66,20 @@ func equalProviderConfig(t *testing.T, got, want session.ProviderConfig) {
 	}
 }
 
-// sameProviderMode reports whether got and want have the same mode and
-// OAuth settings.
+// sameProviderMode reports whether got and want have the same mode and the same
+// settings of the mode.
 func sameProviderMode(got, want session.ProviderConfig) bool {
-	return got.Mode == want.Mode && got.OAuth == want.OAuth
+	return got.Mode == want.Mode && got.OAuth == want.OAuth && got.CASServerURL == want.CASServerURL &&
+		got.CASSubjectAttribute == want.CASSubjectAttribute && sameProviderHeader(got, want)
+}
+
+// sameProviderHeader reports whether got and want have the same settings of a
+// trusted header.
+func sameProviderHeader(got, want session.ProviderConfig) bool {
+	return got.HeaderPreset == want.HeaderPreset && got.HeaderName == want.HeaderName &&
+		got.HeaderIssuer == want.HeaderIssuer && got.HeaderAudience == want.HeaderAudience &&
+		got.HeaderKeyURL == want.HeaderKeyURL && got.HeaderSignerARN == want.HeaderSignerARN &&
+		got.HeaderClientID == want.HeaderClientID && slices.Equal(got.HeaderTrustedProxies, want.HeaderTrustedProxies)
 }
 
 // sameProviderTimes reports whether got and want have the same creation
@@ -107,7 +121,7 @@ func testProviderOAuthRoundTrip(t *testing.T, s Store) {
 	equalProviderConfig(t, got, hub)
 
 	hub.Version, hub.UpdatedAt, hub.OAuth.NameClaim = 2, at(6), "display_name"
-	updateErr := s.UpdateProviderConfig(ctx, hub, providerEntry("hub", at(6)), nil)
+	updateErr := s.UpdateProviderConfig(ctx, hub, providerEntry("hub", at(6)), nil, allowReach)
 	if updateErr != nil {
 		t.Fatalf("update: %v", updateErr)
 	}
@@ -120,10 +134,129 @@ func testProviderOAuthRoundTrip(t *testing.T, s Store) {
 	equalProviderConfig(t, list[0], hub)
 }
 
+// testProviderCASRoundTrip proves that a provider in the CAS mode keeps its CAS
+// settings, and stays with no client ID and no client secret, through a
+// create, an update and a list. A create with no subject attribute stores
+// nothing.
+func testProviderCASRoundTrip(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+	campus := newProviderConfig("campus")
+	campus.Mode, campus.Issuer, campus.ClientID = session.ModeCAS, "", ""
+	campus.SealedSecret, campus.Scopes = nil, []string{}
+	campus.CASServerURL, campus.CASSubjectAttribute = "https://cas.example/cas", ""
+
+	err := s.CreateProviderConfig(ctx, campus, providerEntry("campus", at(5)), allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) {
+		t.Fatalf("create with no subject attribute = %v, want ErrInvalidProvider", err)
+	}
+
+	if _, getErr := s.GetProviderConfig(ctx, "campus"); !errors.Is(getErr, session.ErrProviderNotFound) {
+		t.Fatalf("get after a refused create = %v, want ErrProviderNotFound", getErr)
+	}
+
+	campus.CASServerURL, campus.CASSubjectAttribute = "https://cas.example/cas", "employeeNumber"
+	mustCreateProvider(t, s, campus)
+
+	got, err := s.GetProviderConfig(ctx, "campus")
+	if err != nil {
+		t.Fatalf("get provider: %v", err)
+	}
+
+	equalProviderConfig(t, got, campus)
+
+	campus.Version, campus.UpdatedAt, campus.DisplayName = 2, at(6), "Campus"
+	campus.CASServerURL, campus.CASSubjectAttribute = "https://cas.example/cas/", "employeeNumber"
+
+	updateErr := s.UpdateProviderConfig(ctx, campus, providerEntry("campus", at(6)), nil, allowReach)
+	if updateErr != nil {
+		t.Fatalf("update: %v", updateErr)
+	}
+
+	list, err := s.ListProviderConfigs(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %+v, %v; want campus", list, err)
+	}
+
+	equalProviderConfig(t, list[0], campus)
+}
+
+// testProviderHeaderRoundTrip proves that a provider in the header mode keeps
+// each of its settings, with the order of its proxies, through a create, an
+// update and a list. A create with no proxy stores nothing, and an update to
+// another issuer is refused.
+func testProviderHeaderRoundTrip(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+	iap := newProviderConfig("iap")
+	iap.Mode, iap.Issuer, iap.ClientID = session.ModeHeader, "", ""
+	iap.SealedSecret, iap.Scopes = nil, []string{}
+	iap.HeaderPreset, iap.HeaderName = session.HeaderPresetAWSALB, "X-Amzn-Oidc-Data"
+	iap.HeaderIssuer, iap.HeaderClientID = "https://idp.example", "app"
+	iap.HeaderKeyURL = "https://public-keys.auth.elb.eu-west-1.amazonaws.com/"
+	iap.HeaderSignerARN = "arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/app/test/50dc6c495c0c9188"
+
+	err := s.CreateProviderConfig(ctx, iap, providerEntry("iap", at(5)), allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) {
+		t.Fatalf("create with no proxy = %v, want ErrInvalidProvider", err)
+	}
+
+	if _, getErr := s.GetProviderConfig(ctx, "iap"); !errors.Is(getErr, session.ErrProviderNotFound) {
+		t.Fatalf("get after a refused create = %v, want ErrProviderNotFound", getErr)
+	}
+
+	iap.HeaderTrustedProxies = []netip.Prefix{
+		netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("10.0.0.5/32"),
+	}
+	mustCreateProvider(t, s, iap)
+
+	got, err := s.GetProviderConfig(ctx, "iap")
+	if err != nil {
+		t.Fatalf("get provider: %v", err)
+	}
+
+	equalProviderConfig(t, got, iap)
+
+	moved := iap
+	moved.Version, moved.UpdatedAt = 2, at(6)
+	moved.HeaderIssuer = "https://other.example"
+
+	err = s.UpdateProviderConfig(ctx, moved, providerEntry("iap", at(6)), nil, allowReach)
+	if !errors.Is(err, session.ErrIssuerChanged) {
+		t.Fatalf("update to another issuer = %v, want ErrIssuerChanged", err)
+	}
+
+	iap.Version, iap.UpdatedAt = 2, at(6)
+	iap.HeaderClientID = "other-app"
+	iap.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+
+	if err = s.UpdateProviderConfig(ctx, iap, providerEntry("iap", at(6)), nil, allowReach); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	custom := newProviderConfig("proxy")
+	custom.Mode, custom.Issuer, custom.ClientID = session.ModeHeader, "", ""
+	custom.SealedSecret, custom.Scopes = nil, []string{}
+	custom.HeaderPreset, custom.HeaderName, custom.HeaderAudience = session.HeaderPresetCustom, "X-Auth-Token", "dustpan"
+	custom.HeaderIssuer, custom.HeaderKeyURL = "proxy.example", "https://proxy.example/jwks.json"
+	custom.HeaderTrustedProxies = iap.HeaderTrustedProxies
+	mustCreateProvider(t, s, custom)
+
+	list, err := s.ListProviderConfigs(ctx)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("list = %+v, %v; want iap and proxy", list, err)
+	}
+
+	equalProviderConfig(t, list[0], iap)
+	equalProviderConfig(t, list[1], custom)
+}
+
 func mustCreateProvider(t *testing.T, s Store, p session.ProviderConfig) {
 	t.Helper()
 
-	if err := s.CreateProviderConfig(t.Context(), p, providerEntry(p.ID, p.CreatedAt)); err != nil {
+	if err := s.CreateProviderConfig(t.Context(), p, providerEntry(p.ID, p.CreatedAt), allowReach); err != nil {
 		t.Fatalf("create provider %s: %v", p.ID, err)
 	}
 }
@@ -159,7 +292,7 @@ func testProviderRoundTrip(t *testing.T, s Store) {
 
 	equalProviderConfig(t, list[0], beta)
 
-	if err := s.CreateProviderConfig(ctx, beta, providerEntry("beta", at(6))); !errors.Is(
+	if err := s.CreateProviderConfig(ctx, beta, providerEntry("beta", at(6)), allowReach); !errors.Is(
 		err, session.ErrProviderExists,
 	) {
 		t.Fatalf("second create = %v, want ErrProviderExists", err)
@@ -176,7 +309,7 @@ func testProviderRefusesInvalid(t *testing.T, s Store) {
 	bad := newProviderConfig("corp")
 	bad.SealedSecret = nil
 
-	if err := s.CreateProviderConfig(t.Context(), bad, providerEntry("corp", at(5))); !errors.Is(
+	if err := s.CreateProviderConfig(t.Context(), bad, providerEntry("corp", at(5)), allowReach); !errors.Is(
 		err, session.ErrInvalidProvider,
 	) {
 		t.Fatalf("create with no secret = %v, want ErrInvalidProvider", err)
@@ -187,12 +320,11 @@ func testProviderRefusesInvalid(t *testing.T, s Store) {
 	}
 
 	for _, id := range []string{
-		session.DevProviderID, session.LocalProviderID, "housekeeping", "identity-provider", "scim-token", "sign-in",
+		session.DevProviderID, session.LocalProviderID, "housekeeping", "namespace-principal", "identity-provider", "scim-token", "sign-in",
 		"system", "token",
 	} {
-		if err := s.CreateProviderConfig(t.Context(), newProviderConfig(id), providerEntry(id, at(5))); !errors.Is(
-			err, session.ErrInvalidProvider,
-		) {
+		err := s.CreateProviderConfig(t.Context(), newProviderConfig(id), providerEntry(id, at(5)), allowReach)
+		if !errors.Is(err, session.ErrInvalidProvider) {
 			t.Errorf("create with the reserved ID %q = %v, want ErrInvalidProvider", id, err)
 		}
 	}
@@ -217,7 +349,7 @@ func testProviderUpdate(t *testing.T, s Store) {
 	changed.Enabled = false
 	changed.Version = 2
 
-	if err := s.UpdateProviderConfig(ctx, changed, providerEntry("corp", at(7)), nil); err != nil {
+	if err := s.UpdateProviderConfig(ctx, changed, providerEntry("corp", at(7)), nil, allowReach); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
@@ -233,7 +365,7 @@ func testProviderUpdate(t *testing.T, s Store) {
 	stale := changed
 	stale.DisplayName = "Stale"
 
-	staleErr := s.UpdateProviderConfig(ctx, stale, providerEntry("corp", at(8)), nil)
+	staleErr := s.UpdateProviderConfig(ctx, stale, providerEntry("corp", at(8)), nil, allowReach)
 	if !errors.Is(staleErr, session.ErrProviderChanged) {
 		t.Fatalf("update of a read version = %v, want ErrProviderChanged", staleErr)
 	}
@@ -246,7 +378,7 @@ func testProviderUpdate(t *testing.T, s Store) {
 	missing := newProviderConfig("none")
 	missing.Version = 2
 
-	if err := s.UpdateProviderConfig(ctx, missing, providerEntry("none", at(8)), nil); !errors.Is(
+	if err := s.UpdateProviderConfig(ctx, missing, providerEntry("none", at(8)), nil, allowReach); !errors.Is(
 		err, session.ErrProviderNotFound,
 	) {
 		t.Fatalf("update of an unknown provider = %v, want ErrProviderNotFound", err)
@@ -330,7 +462,12 @@ func testRefusedProviderCreateBindsNothing(t *testing.T, s Store) {
 	bad := providerEntry("corp", at(5))
 	bad.Action = ""
 
-	wantErr(t, "create with a refused entry", s.CreateProviderConfig(ctx, wrong, bad), audit.ErrInvalidEntry)
+	wantErr(
+		t,
+		"create with a refused entry",
+		s.CreateProviderConfig(ctx, wrong, bad, allowReach),
+		audit.ErrInvalidEntry,
+	)
 	mustCreateProvider(t, s, newProviderConfig("corp"))
 
 	if err := s.DeleteProviderConfig(ctx, "corp", providerEntry("corp", at(7)), nil); err != nil {
@@ -339,7 +476,7 @@ func testRefusedProviderCreateBindsNothing(t *testing.T, s Store) {
 
 	// The binding of a deleted provider stays, so its ID keeps its people.
 	wantErr(t, "create with the ID of a deleted provider and another issuer",
-		s.CreateProviderConfig(ctx, wrong, providerEntry("corp", at(8))), session.ErrIssuerChanged)
+		s.CreateProviderConfig(ctx, wrong, providerEntry("corp", at(8)), allowReach), session.ErrIssuerChanged)
 }
 
 // testProviderWriteKeepsIssuer proves that a create and an update that the bound
@@ -354,8 +491,17 @@ func testProviderWriteKeepsIssuer(t *testing.T, s Store) {
 		t.Fatalf("bind = %q, %v", recorded, err)
 	}
 
-	wantErr(t, "create with another issuer",
-		s.CreateProviderConfig(ctx, newProviderConfig("corp"), providerEntry("corp", at(5))), session.ErrIssuerChanged)
+	wantErr(
+		t,
+		"create with another issuer",
+		s.CreateProviderConfig(
+			ctx,
+			newProviderConfig("corp"),
+			providerEntry("corp", at(5)),
+			allowReach,
+		),
+		session.ErrIssuerChanged,
+	)
 
 	_, err = s.GetProviderConfig(ctx, "corp")
 	wantErr(t, "provider of the refused create", err, session.ErrProviderNotFound)
@@ -374,7 +520,7 @@ func testProviderWriteKeepsIssuer(t *testing.T, s Store) {
 	moved := beta
 	moved.Issuer, moved.Version = "https://moved.example", 2
 	wantErr(t, "update to another issuer",
-		s.UpdateProviderConfig(ctx, moved, providerEntry("beta", at(7)), nil), session.ErrIssuerChanged)
+		s.UpdateProviderConfig(ctx, moved, providerEntry("beta", at(7)), nil, allowReach), session.ErrIssuerChanged)
 
 	got, err := s.GetProviderConfig(ctx, "beta")
 	if err != nil {
@@ -416,11 +562,11 @@ func testProviderChangeAppendsEntry(t *testing.T, s Store) {
 	mustCreateProvider(t, s, corp)
 
 	corp.Version, corp.UpdatedAt = 2, at(6)
-	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(6)), nil); err != nil {
+	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(6)), nil, allowReach); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
-	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7)), nil); !errors.Is(
+	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7)), nil, allowReach); !errors.Is(
 		err, session.ErrProviderChanged,
 	) {
 		t.Fatalf("stale update = %v, want ErrProviderChanged", err)
