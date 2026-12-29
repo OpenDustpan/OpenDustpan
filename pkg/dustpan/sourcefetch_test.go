@@ -1,21 +1,17 @@
 package dustpan_test
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
-	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +47,7 @@ type fetchWorld struct {
 	fake       *githubfake.Fake
 	dir        string
 	blobs      *fs.Store
+	blobDir    string
 	opts       []dustpan.Option
 	connection string
 	repository string
@@ -58,7 +55,7 @@ type fetchWorld struct {
 }
 
 // newFetchWorld returns the world, with a worker that does not run yet. It skips the test on a machine with no git.
-func newFetchWorld(t *testing.T) *fetchWorld {
+func newFetchWorld(t *testing.T, extra ...func(s *sqlite.Store) dustpan.Option) *fetchWorld {
 	t.Helper()
 
 	if _, err := exec.LookPath("git"); err != nil {
@@ -66,7 +63,7 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 	}
 
 	w := &fetchWorld{
-		jobTokenServer: nil, dir: t.TempDir(), connection: "", job: "", blobs: nil, opts: nil,
+		jobTokenServer: nil, dir: t.TempDir(), connection: "", job: "", blobs: nil, blobDir: "", opts: nil,
 		repository: fetchRepo,
 		fake: githubfake.New(t, githubfake.Config{
 			AppID: "", InstallationID: "", AppSlug: "", Owner: githubfake.Account{ID: 0, Login: ""},
@@ -79,7 +76,7 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 		t.Fatal(err)
 	}
 
-	if err := w.fake.ServeGit(fetchRepo, gitBackend{root: w.dir}); err != nil {
+	if err := w.fake.ServeGit(fetchRepo, githubfake.GitBackend{Root: w.dir}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -90,7 +87,9 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 
 	runGit(t, repo, exec.CommandContext(t.Context(), "git", "init", "--quiet", "--bare", "--initial-branch=main", "."))
 
-	blobs, err := fs.Open(filepath.Join(t.TempDir(), "blobs"))
+	w.blobDir = filepath.Join(t.TempDir(), "blobs")
+
+	blobs, err := fs.Open(w.blobDir)
 	if err != nil {
 		t.Fatalf("open blob store: %v", err)
 	}
@@ -112,7 +111,7 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 		}
 	}
 
-	w.jobTokenServer = newJobTokenServer(t,
+	w.jobTokenServer = newJobTokenServer(t, append([]func(s *sqlite.Store) dustpan.Option{
 		with(func(s *sqlite.Store) dustpan.Option { return dustpan.WithNamespaceStore(s) }),
 		with(func(*sqlite.Store) dustpan.Option { return dustpan.WithInstallation(installationName) }),
 		with(func(*sqlite.Store) dustpan.Option { return dustpan.WithSecretWrapper(testWrapper(t)) }),
@@ -123,8 +122,9 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 		func(*sqlite.Store) dustpan.Option { return dustpan.WithBlobStore(blobs) },
 		func(*sqlite.Store) dustpan.Option { return dustpan.WithListenAddr("127.0.0.1:0") },
 		func(s *sqlite.Store) dustpan.Option { return dustpan.WithIssuerStore(s.Issuer()) },
+		func(s *sqlite.Store) dustpan.Option { return dustpan.WithSourceFilters(s.SourceFilters()) },
 		func(s *sqlite.Store) dustpan.Option { return dustpan.SourceSnapshotsOption(s.SourceSnapshots()) },
-	)
+	}, extra...)...)
 
 	w.connect(t)
 
@@ -244,62 +244,6 @@ func (w *fetchWorld) push(t *testing.T, files map[string]string) string {
 	}
 
 	return strings.TrimSpace(runGit(t, repo, exec.CommandContext(ctx, "git", "rev-parse", "HEAD")))
-}
-
-// gitBackend serves the bare repositories under root with "git http-backend", so that a
-// client talks to git itself. It runs the program for one request, as a CGI program: the request goes
-// in through the environment and the input, and the output is the header and the
-// body of the answer.
-type gitBackend struct{ root string }
-
-// ServeHTTP implements http.Handler.
-func (b gitBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var out bytes.Buffer
-
-	cmd := exec.CommandContext(r.Context(), "git", "http-backend")
-	cmd.Stdin = r.Body
-	cmd.Stdout = &out
-	cmd.Env = append(os.Environ(),
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_PROJECT_ROOT="+b.root, "GIT_HTTP_EXPORT_ALL=1", "GATEWAY_INTERFACE=CGI/1.1",
-		"REQUEST_METHOD="+r.Method, "PATH_INFO="+r.URL.Path, "QUERY_STRING="+r.URL.RawQuery,
-		"CONTENT_TYPE="+r.Header.Get("Content-Type"), "CONTENT_LENGTH="+strconv.FormatInt(r.ContentLength, 10),
-		"HTTP_GIT_PROTOCOL="+r.Header.Get("Git-Protocol"), "REMOTE_ADDR=127.0.0.1",
-	)
-
-	// git ends with an error status after a refusal that it wrote to the answer, so
-	// only a program with no output is a fault.
-	if err := cmd.Run(); err != nil && out.Len() == 0 {
-		w.WriteHeader(http.StatusInternalServerError)
-
-		return
-	}
-
-	answer := bufio.NewReader(&out)
-
-	header, err := textproto.NewReader(answer).ReadMIMEHeader()
-	if err != nil {
-		w.WriteHeader(http.StatusBadGateway)
-
-		return
-	}
-
-	status := http.StatusOK
-
-	// The header Status of a CGI answer starts with the status code.
-	if code, _, _ := strings.Cut(header.Get("Status"), " "); code != "" {
-		if status, err = strconv.Atoi(code); err != nil {
-			status = http.StatusBadGateway
-		}
-	}
-
-	header.Del("Status")
-	maps.Copy(w.Header(), header)
-	w.WriteHeader(status)
-
-	if _, err = io.Copy(w, answer); err != nil {
-		return // The client closed its connection.
-	}
 }
 
 // runGit runs cmd in dir with a fixed identity and no configuration of the machine.

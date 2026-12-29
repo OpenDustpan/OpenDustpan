@@ -138,6 +138,7 @@ func StoreCases() []StoreCase {
 
 	return slices.Concat(
 		objectCases(&fx),
+		checkedCases(&fx),
 		objectRuleCases(&fx),
 		ownershipAndPathCases(&fx),
 		unitCases(&fx),
@@ -857,6 +858,12 @@ func settingsCases(fx *fixtures) []StoreCase {
 			Checks: "A setting write with a stale fence returns namespace.ErrFenced and changes nothing.",
 		},
 		{
+			Name: "has-access-limits", Port: PortStore, Method: gate.Store.HasAccessLimits, Kinds: nil,
+			Scopes: []gate.Scope{fx.installation, fx.acme, fx.webProd}, Policies: nil, Want: nil,
+			Checks: "HasAccessLimits is false for a store with no limit and for a store with a gate only, true while " +
+				"any scope holds a limit, and false again after the last limit is gone.",
+		},
+		{
 			Name:     "snapshot-chain-in-order",
 			Port:     PortStore,
 			Method:   gate.Store.Snapshot,
@@ -1320,6 +1327,30 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Policies: []gate.PolicyID{pid(fx.acme, "no-agent-destroy"), pid(fx.acme, "membership-no-group")},
 			Want:     gate.ErrLimitMembership,
 			Checks:   "CheckLimitMembership returns nil for a limit whose membership test of principal names a group, and an error that wraps ErrLimitMembership for one that names another value.",
+		},
+		{
+			Name:     "limit-principals-each-principal",
+			Method:   gate.Engine.LimitPrincipals,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "names-of-a-limit")},
+			Want:     nil,
+			Checks:   "LimitPrincipals returns each principal that the scope and the clauses of a limit name, sorted and once, and an error for a text that does not parse.",
+		},
+		{
+			Name:     "limit-groups-each-group",
+			Method:   gate.Engine.LimitGroups,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "names-of-a-limit")},
+			Want:     nil,
+			Checks:   "LimitGroups returns each group that the scope and the clauses of a limit name, sorted and once, and an error for a text that does not parse.",
+		},
+		{
+			Name:     "limit-actions-each-action",
+			Method:   gate.Engine.LimitActions,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "names-of-a-limit")},
+			Want:     nil,
+			Checks:   "LimitActions returns each action that the scope and the clauses of a limit name, sorted and once, and an error for a text that does not parse.",
 		},
 		{
 			Name:     "check-unusable-schema",

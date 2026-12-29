@@ -47,6 +47,12 @@ type GroupReach interface {
 	// that wraps identity.ErrDenied or access.ErrEscalation, also when it
 	// cannot read what it needs.
 	GroupTrustCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
+	// GroupOpenCheck returns the check that a change by caller that opens the
+	// closed group groupID to the identity provider runs in its write
+	// transaction: the reach of caller covers the reach of the group, and for
+	// a protected group caller also holds server:manage-sign-in on the
+	// installation. The check refuses as the check of GroupTrustCheck does.
+	GroupOpenCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
 	// GroupTrustEndCheck returns the check of a change that ends the trust of
 	// the group groupID. It has the rules of GroupTrustCheck, but a disabled
 	// principal gives the group nothing: the change takes a right away.
@@ -207,7 +213,7 @@ func (s *Service) CreatePrincipal(ctx context.Context, e audit.Entry, in Input) 
 		DisplayName: displayName,
 		Kind:        in.Kind,
 		Source:      SourceLocal,
-		Namespace:   "", GroupCount: 0, BreakGlass: false,
+		Namespace:   "", GroupCount: 0, BreakGlass: false, name: "",
 	}
 
 	// Validate refuses the reserved subject dusty, the sign-in methods of an
@@ -602,7 +608,8 @@ type GroupUpdate struct {
 // UpdateGroup applies c to the group with the ID id, with the entry e, and
 // returns the stored group. A change of the switch ClosedToIdentityProvider
 // records the new value in the reason of the entry. A change of the name or
-// the description keeps its entry.
+// the description keeps its entry. A change that opens a closed group needs a
+// fresh authentication and the check of GroupReach.GroupOpenCheck.
 //
 // A rename moves the members of the group from its old name to its new
 // name, so an access limit that names either name can lift for them: the
@@ -620,27 +627,20 @@ func (s *Service) UpdateGroup(
 		return Group{}, fmt.Errorf("update group %q: %w", id, err)
 	}
 
-	old := g.Name
+	old, entry := g.Name, change(e, s.Now(), GroupRef(id))
 
-	if c.Name != nil {
-		g.Name = *c.Name
-	}
+	// The switch is the only stop for the identity provider in a group that is
+	// trusted, or while full sync is on. So a caller that opens the group
+	// needs what a caller that adds its members needs.
+	var openCheck MemberCheck
 
-	if c.Description != nil {
-		g.Description = *c.Description
-	}
-
-	entry := change(e, s.Now(), GroupRef(id))
-
-	if c.ClosedToIdentityProvider != nil && *c.ClosedToIdentityProvider != g.ClosedToIdentityProvider {
-		g.ClosedToIdentityProvider = *c.ClosedToIdentityProvider
-
-		entry.Reason = identityProviderMembersOn
-		if g.ClosedToIdentityProvider {
-			entry.Reason = identityProviderMembersOff
+	if c.opens(g) {
+		if openCheck, err = s.openCheck(ctx, caller, id); err != nil {
+			return Group{}, fmt.Errorf("update group %q: %w", id, err)
 		}
 	}
 
+	entry.Reason = c.apply(&g, entry.Reason)
 	g.UpdatedAt = entry.At
 
 	if err := g.Validate(); err != nil {
@@ -653,11 +653,39 @@ func (s *Service) UpdateGroup(
 		}
 	}
 
-	if err := s.store.UpdateGroup(ctx, g, entry); err != nil {
+	if err := s.store.UpdateGroup(ctx, g, entry, openCheck); err != nil {
 		return Group{}, fmt.Errorf("update group %q: %w", id, err)
 	}
 
 	return g, nil
+}
+
+// opens reports whether c opens the closed group g to the identity provider.
+func (c GroupUpdate) opens(g Group) bool {
+	return g.ClosedToIdentityProvider && c.ClosedToIdentityProvider != nil && !*c.ClosedToIdentityProvider
+}
+
+// apply sets the fields of c in g. It returns the reason of the audit entry:
+// the new value of the switch when c changes it, and reason when it does not.
+func (c GroupUpdate) apply(g *Group, reason string) string {
+	if c.Name != nil {
+		g.Name = *c.Name
+	}
+
+	if c.Description != nil {
+		g.Description = *c.Description
+	}
+
+	if c.ClosedToIdentityProvider == nil || *c.ClosedToIdentityProvider == g.ClosedToIdentityProvider {
+		return reason
+	}
+
+	g.ClosedToIdentityProvider = *c.ClosedToIdentityProvider
+	if g.ClosedToIdentityProvider {
+		return identityProviderMembersOff
+	}
+
+	return identityProviderMembersOn
 }
 
 // The reasons of the audit entry of a change of the switch that closes a
@@ -901,6 +929,14 @@ func (s *Service) SignInPrincipal(ctx context.Context, e audit.Entry, in SignInI
 		return Principal{}, false, err
 	}
 
+	// Defense in depth: Validate and the store refuse the prefix of the service
+	// principals of a namespace too, but only for a principal that this call
+	// makes. This check runs before the read, so a provider with the ID
+	// namespace-principal never reaches such a principal.
+	if err := refuseNamespaceSubject(in.Subject); err != nil {
+		return Principal{}, false, err
+	}
+
 	// Defense in depth: validation and the store check new records only.
 	// Refuse the reserved subject before a lookup can return an existing row.
 	// A provider puts its ID and a colon before each subject, so a provider
@@ -936,7 +972,7 @@ func (s *Service) NewLocalPerson(userID, displayName string) (Principal, error) 
 		DisplayName: displayName,
 		Kind:        KindPerson,
 		Source:      SourceLocal,
-		Namespace:   "", GroupCount: 0, BreakGlass: false,
+		Namespace:   "", GroupCount: 0, BreakGlass: false, name: "",
 	}
 
 	if err := p.ValidateLocalPerson(userID); err != nil {
@@ -999,7 +1035,7 @@ func (s *Service) signIn(
 		DisplayName: signInDisplayName(in),
 		Kind:        KindPerson,
 		Source:      in.Source,
-		Namespace:   "", GroupCount: 0, BreakGlass: false,
+		Namespace:   "", GroupCount: 0, BreakGlass: false, name: "",
 	}
 
 	if validErr := validate(p); validErr != nil {
@@ -1345,7 +1381,7 @@ func (s *Service) applyStoredPrincipalChange(
 	if c.DisplayName != nil {
 		p.DisplayName = *c.DisplayName
 		if p.DisplayName == "" {
-			p.DisplayName = p.Subject
+			p.DisplayName = p.ListKey()
 		}
 	}
 
@@ -1441,4 +1477,19 @@ func (s *Service) loadGuardedPrincipal(
 	}
 
 	return p, nil
+}
+
+// openCheck returns the check of the write that opens the closed group id to
+// the identity provider, after a fresh authentication. A Service without
+// WithGroupTrust refuses with ErrNoGroupTrust.
+func (s *Service) openCheck(ctx context.Context, caller identity.Principal, id string) (MemberCheck, error) {
+	if s.trust.reach == nil || s.trust.fresh.IsZero() {
+		return nil, ErrNoGroupTrust
+	}
+
+	if err := s.trust.fresh.Require(ctx, caller.Subject); err != nil {
+		return nil, err
+	}
+
+	return s.trust.reach.GroupOpenCheck(ctx, caller, id), nil
 }

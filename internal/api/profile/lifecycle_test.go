@@ -74,6 +74,28 @@ func TestDeleteListRestoreAndRead(t *testing.T) {
 	}
 }
 
+// TestRestoreOfABlock restores a profile with an execution block. The answer to a
+// caller without profile:open names the block and the action.
+func TestRestoreOfABlock(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	p := f.create(t, "exec", minimalDoc+"execution: { timeouts: { plan: 1h } }\n")
+	wantCode(t, "delete", f.do(t, send("admin", http.MethodDelete, base+"/"+p.ID, "")), http.StatusNoContent)
+
+	got := f.do(t, send("manageonly", http.MethodPost, base+"/"+p.ID+"/restore", ""))
+	wantCode(t, "restore without profile:open", got, http.StatusForbidden)
+
+	for _, want := range []string{"profile.routing-change-needs-open", "execution", "profile:open"} {
+		if !strings.Contains(got.body, want) {
+			t.Errorf("body = %s, want %q in it", got.body, want)
+		}
+	}
+
+	wantCode(t, "restore with profile:open",
+		f.do(t, send("admin", http.MethodPost, base+"/"+p.ID+"/restore", "")), http.StatusOK)
+}
+
 // TestLifecycleAnswers is the hostile table of the HTTP layer for the delete,
 // the restore and the settings: each refusal answers its status and its error
 // code, and names what helps.

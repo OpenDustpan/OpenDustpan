@@ -123,10 +123,11 @@ func newDeletedGuard(t *testing.T) deletedGuard {
 	w := seedDeletedWorkspace(t, st, n)
 
 	cfg := new(settings)
+	cfg.authorizer = allowAllAuthorizer{}
 	cfg.namespaceStore, cfg.inventoryReader, cfg.now = st, st, time.Now
 	cfg.installationKind = installation.KindProduction
 
-	gates, err := newStateWriteGates(cfg, nss)
+	gates, err := newStateWriteGates(cfg, nss, cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("newStateWriteGates() = %v, %v", gates.svc, err)
 	}

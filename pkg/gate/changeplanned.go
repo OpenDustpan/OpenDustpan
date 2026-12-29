@@ -198,11 +198,12 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 			return nil, nil, &factsError{unit: i, cause: unitCause(err), err: err}
 		}
 
-		for _, sc := range chain {
-			if !slices.Contains(scopes, sc) {
-				scopes = append(scopes, sc)
-			}
+		id, err := s.stableIDOf(ctx, u)
+		if err != nil {
+			return nil, nil, &factsError{unit: i, cause: unitCause(err), err: err}
 		}
+
+		scopes = addScopes(scopes, chain)
 
 		var f Facts
 
@@ -211,7 +212,7 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 		f.Source = c.Source
 		f.Unit = UnitFacts{Tool: u.Tool(), Collection: coll.String(), Labels: known}
 		f.Operation = OperationFacts{Kind: c.Operation}
-		units = append(units, unitEval{unit: u, scopes: chain, facts: f, doc: nil, pathSets: nil})
+		units = append(units, unitEval{unit: u, id: id, scopes: chain, facts: f, doc: nil, pathSets: nil})
 	}
 
 	return units, scopes, nil

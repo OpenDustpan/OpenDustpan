@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -63,33 +64,35 @@ func startHealthServer(t *testing.T, args ...string) (string, func()) {
 
 	var logs lockedBuffer
 
+	// The answer of a probe names only the check that failed. The log shows
+	// what the server did, and the reason of a failed chain gate check.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("server log:\n%s", logs.String())
+		}
+	})
+
 	done := make(chan error, 1)
 
 	go func() {
 		done <- serve(ctx, args, &logs)
 	}()
 
-	ticker := time.NewTicker(serveStartPoll)
-	defer ticker.Stop()
+	var addr string
 
-	timeout := time.NewTimer(serveStartTimeout)
-	defer timeout.Stop()
+	waitForServe(t, &logs, done, func(text string) bool {
+		var ok bool
 
-	for {
-		select {
-		case <-ticker.C:
-			if addr, ok := listeningAddrFromLogs(logs.String()); ok {
-				return addr, func() {
-					cancel()
+		addr, ok = listeningAddrFromLogs(text)
 
-					if err := <-done; err != nil {
-						t.Errorf("serve: %v", err)
-					}
-				}
-			}
-		case <-timeout.C:
-			cancel()
-			t.Fatal("server did not start in time")
+		return ok
+	})
+
+	return addr, func() {
+		cancel()
+
+		if err := <-done; err != nil {
+			t.Errorf("serve: %v", err)
 		}
 	}
 }
@@ -461,6 +464,40 @@ func TestHealthAgainstServer(t *testing.T) {
 	healthTLSServerWithoutCert(t)
 }
 
+// healthWhenReady runs health as runHealthCommand does, and again while the
+// server answers 503 or does not answer in time, for at most
+// serveStartTimeout. A server opens many database connections right after its
+// start, which needs much processor time. On a busy machine, the first
+// readiness check can then pass its own limit of 2 seconds. Each other error
+// ends the wait at once.
+func healthWhenReady(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+
+	timeout := time.NewTimer(serveStartTimeout)
+	defer timeout.Stop()
+
+	for {
+		out, err := runHealthCommand(t, args...)
+		if !notReadyYet(err) && !errors.Is(err, context.DeadlineExceeded) {
+			return out, err
+		}
+
+		select {
+		case <-timeout.C:
+			return out, err
+		case <-time.After(serveStartPoll):
+		}
+	}
+}
+
+// notReadyYet reports whether err is the 503 answer of a server that is not
+// ready. errHealthNotReady stands for each answer that is no success, so the
+// status decides.
+func notReadyYet(err error) bool {
+	return err != nil && errors.Is(err, errHealthNotReady) &&
+		strings.Contains(err.Error(), fmt.Sprintf(" answered %d ", http.StatusServiceUnavailable))
+}
+
 // healthReadyPlainServer proves health exits 0 against a running server
 // over plain HTTP.
 func healthReadyPlainServer(t *testing.T) {
@@ -473,7 +510,7 @@ func healthReadyPlainServer(t *testing.T) {
 	addr, stop := startHealthServer(t, "--database", db, "--listen", "127.0.0.1:0")
 	defer stop()
 
-	out, err := runHealthCommand(t, "--listen", addr)
+	out, err := healthWhenReady(t, "--listen", addr)
 	if err != nil {
 		t.Fatalf("health of a running server: %v", err)
 	}
@@ -506,7 +543,7 @@ func healthReadyTLSServer(t *testing.T) {
 	)
 	defer stop()
 
-	out, err := runHealthCommand(t, "--listen", addr, "--tls-cert", cert)
+	out, err := healthWhenReady(t, "--listen", addr, "--tls-cert", cert)
 	if err != nil {
 		t.Fatalf("health of a running TLS server: %v", err)
 	}

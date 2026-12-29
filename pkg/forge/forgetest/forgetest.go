@@ -159,6 +159,9 @@ type Fixture interface { //nolint:interfacebloat // One fixture changes the repo
 	// secret. The kind may be one that the port does not name, to test
 	// ErrUnsupported.
 	Event(ctx context.Context, kind forge.EventKind, secret []byte) (forge.EventRequest, error)
+	// EndedReviewEvent returns a request of the kind EventReview for a review
+	// request that closed, and that merged first when merged is true.
+	EndedReviewEvent(ctx context.Context, merged bool, secret []byte) (forge.EventRequest, error)
 	// RawEvent returns a request of kind as the forge sends it, with the body
 	// that the case gives, signed with secret. The body may be one that the
 	// forge never sends, for example text that is not JSON.
@@ -223,6 +226,8 @@ func cases() []testCase {
 		{"head of a branch answers its commit", forge.CapFiles, caseHeadBranch},
 		{"head of a tag answers its commit", forge.CapFiles, caseHeadTag},
 		{"head of a missing ref is not found", forge.CapFiles, caseHeadMissing},
+		{"branch head answers the commit of a branch only", forge.CapFiles, caseBranchHead},
+		{"tag commit answers the commit of a tag only", forge.CapFiles, caseTagCommit},
 		{"read a file at a commit answers its content and blob ID", forge.CapFiles, caseReadFile},
 		{"read a missing file is not found", forge.CapFiles, caseReadMissingFile},
 		{"read a file at a missing commit is not found", forge.CapFiles, caseReadMissingCommit},
@@ -437,6 +442,7 @@ func cases() []testCase {
 		// Events.
 		{"parse ping event", forge.CapEvents, caseEventPing},
 		{"parse review event with a valid signature", forge.CapEvents, caseEventReview},
+		{"parse review event says whether the review request ended", forge.CapEvents, caseEventEnded},
 		{"parse event with no secret or an empty secret fails", forge.CapEvents, caseEventNoSecret},
 		{"parse event with a wrong signature fails", forge.CapEvents, caseEventWrongSignature},
 		{"parse event with a changed body is a signature error", forge.CapEvents, caseEventChangedBody},

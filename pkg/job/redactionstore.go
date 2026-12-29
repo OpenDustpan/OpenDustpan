@@ -22,11 +22,9 @@ type LogVersionReserve struct {
 	From string
 	// ID is the ID of the new version. It has the prefix LogVersionIDPrefix.
 	ID string
-	// Ref is the item key reference of the new version. NewKey makes its item
-	// key in the write transaction, so the key record commits with the version
-	// row.
-	Ref    secret.ItemRef
-	NewKey NewItemKeyFunc
+	// Key is the prepared item key of the new version. Its record commits with
+	// the version row.
+	Key secret.PreparedItemKey
 }
 
 // LogVersionCommit is the request of RedactionStore.CommitLogVersion: the
@@ -62,7 +60,7 @@ type LogVersionCommit struct {
 type RedactionStore interface {
 	// ReserveLogVersion writes the version row of the next log of the step that
 	// holds p.From (open, not current) and its item key record, in one fenced
-	// transaction. NewKey makes the item key in that transaction. The call does
+	// transaction. The transaction reaches the database only. The call does
 	// not change the current log of the step. The job read does not show the
 	// reserved version: it is not in StepRecord.Log and not in StepRecord.Earlier.
 	// A reserved version that no commit follows stays unnamed, and the current
@@ -81,13 +79,16 @@ type RedactionStore interface {
 	//   - ErrNotFound for an unknown job, a job of another namespace, or p.From
 	//     that is not a version of the job,
 	//   - ErrInvalid when p.ID has no prefix of a log version, p.ID is p.From, or
-	//     p.Ref does not name the version p.ID of the unit of the job,
+	//     p.Key is not the key of the version p.ID of the unit of the job (with
+	//     secret.ErrInvalidItemRef),
 	//   - ErrConflict when p.From is neither the current version of the step nor
 	//     the version that the current version replaces, or when p.ID is
 	//     reserved or stored already (the store does not make its key again),
 	//   - history.ErrInProgress when p.From is open,
 	//   - history.ErrRedacted when p.From is redacted,
-	//   - secret.ErrShredded when the item key that NewKey makes is shredded.
+	//   - secret.ErrItemKeyAttemptExpired when the deadline of p.Key passed
+	//     before the commit,
+	//   - secret.ErrShredded when the stored item key of p.ID is shredded.
 	ReserveLogVersion(ctx context.Context, p LogVersionReserve) (LogRef, error)
 	// CommitLogVersion confirms the chunk rows of the reserved version c.Next
 	// and moves the current log of the step to the earlier versions of the step.

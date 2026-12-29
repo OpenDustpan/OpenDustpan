@@ -92,6 +92,21 @@ type memStore struct {
 	// claimSource holds the claims that FinalizeStateVersionForClaim checks,
 	// as the claims table of a SQL store. Nil means that no claim is live.
 	claimSource *workspace.MemoryClaimStore
+	// failTouch makes each commit of a merge that has a touch fail with it and write
+	// nothing, as a store that cannot write the touch would.
+	failTouch error
+	// claimOf holds the claim of each version that FinalizeStateVersionForClaim
+	// committed, in the order of the commits.
+	claimOf []claimedVersion
+	// latestOfClaim, when set, changes each answer of LatestStateVersionOfClaim, as
+	// a store that fails or returns a wrong version would.
+	latestOfClaim func(workspace.StateVersion) (workspace.StateVersion, error)
+}
+
+// claimedVersion is a version that a merge committed under a claim.
+type claimedVersion struct {
+	version workspace.StateVersionID
+	claim   string
 }
 
 type memInventoryKey struct {
@@ -144,6 +159,9 @@ func newMemStore() *memStore {
 		afterGetByID:   nil,
 		getByIDCalls:   0,
 		claimSource:    nil,
+		failTouch:      nil,
+		claimOf:        nil,
+		latestOfClaim:  nil,
 	}
 }
 
@@ -422,17 +440,27 @@ func (m *memStore) GetWorkspaceByID(_ context.Context, id workspace.ID) (workspa
 	return w, nil
 }
 
-func (m *memStore) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+// ListStateOwners implements workspace.StateOwners: it also returns the deleted
+// workspaces.
+func (m *memStore) ListStateOwners(_ context.Context, ids []workspace.ID) ([]workspace.StateOwner, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	out := make([]workspace.Workspace, 0, len(ids))
+	out := make([]workspace.StateOwner, 0, len(ids))
 
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
-		if w, ok := m.workspaces[id]; ok {
-			_, w.InCollection = m.placements[id]
-			out = append(out, w)
+		w, live := m.workspaces[id]
+		if !live {
+			w = m.removed[id]
 		}
+
+		if w.ID == "" {
+			continue
+		}
+
+		out = append(out, workspace.StateOwner{
+			ID: w.ID, Namespace: w.Ref.Namespace, NamespaceID: w.NamespaceID, Name: w.Ref.Name, Deleted: !live,
+		})
 	}
 
 	return out, nil
@@ -907,33 +935,126 @@ func (m *memStore) FinalizeStateVersionForClaim(
 ) error {
 	m.runBeforeFinalize(sv)
 
-	if err := memClaimLive(ctx, m, sv.ID, c); err != nil {
+	claim, err := memClaimLive(ctx, m, sv.ID, c)
+	if err != nil {
 		return err
 	}
 
-	return memFinalize(m, sv, fence, &c.Expect)
+	serial, err := memClientSerial(m, sv.ID, &claim)
+	if err != nil {
+		return err
+	}
+
+	// The touch is checked before the commit, because the memory store has no
+	// transaction to roll back.
+	_, touched, err := c.Touch(sv.ID, sv.FinalizedAt)
+	if err == nil && touched {
+		err = m.failTouch
+	}
+	if err != nil {
+		return err
+	}
+
+	if err := memFinalize(m, sv, fence, &c.Expect); err != nil {
+		return err
+	}
+
+	if touched {
+		if err := touchCommitted(ctx, m, sv.ID, fence, c); err != nil {
+			return err
+		}
+	}
+
+	if err := m.claimSource.RecordClientSerial(claim.WorkspaceID, claim.ID, serial); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.claimOf = append(m.claimOf, claimedVersion{version: sv.ID, claim: c.ClaimID})
+
+	return nil
 }
 
-// memClaimLive returns ErrClaimEnded unless the claim of c is on the
+// touchCommitted records the touch of c for the committed version id, with the
+// finalize time that the store holds.
+func touchCommitted(
+	ctx context.Context, m *memStore, id workspace.StateVersionID, fence namespace.Fence, c workspace.ClaimFinalize,
+) error {
+	m.mu.Lock()
+	stored, source := m.versions[id], m.claimSource
+	m.mu.Unlock()
+
+	touch, _, err := c.Touch(id, stored.FinalizedAt)
+	if err != nil {
+		return err
+	}
+
+	return source.AddClaimTouch(ctx, fence, stored.Workspace, touch)
+}
+
+func (m *memStore) LatestStateVersionOfClaim(
+	_ context.Context, ws workspace.ID, claimID string,
+) (workspace.StateVersion, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, c := range slices.Backward(m.claimOf) {
+		if sv := m.versions[c.version]; claimID != "" && c.claim == claimID && sv.Workspace == ws {
+			if m.latestOfClaim != nil {
+				return m.latestOfClaim(sv)
+			}
+
+			return sv, nil
+		}
+	}
+
+	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
+}
+
+// memClientSerial returns the client serial of the pending version id after
+// the check of the SQL adapters against the claim.
+func memClientSerial(m *memStore, id workspace.StateVersionID, claim *workspace.Claim) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	stored := m.versions[id]
+	if stored.Force {
+		return stored.Serial, nil
+	}
+
+	var baseSerial *int64
+	if base, ok := m.versions[claim.Base]; ok && base.Workspace == claim.WorkspaceID &&
+		base.Status == workspace.StatusFinalized {
+		baseSerial = &base.Serial
+	}
+
+	return stored.Serial, workspace.CheckClientSerial(claim.ID, stored.Serial, claim.LastClientSerial, baseSerial)
+}
+
+// memClaimLive returns the claim of c, or ErrClaimEnded unless it is on the
 // workspace of the stored version id, belongs to its origin job, is accepted,
 // and has no lease or a lease that ends after c.Now.
-func memClaimLive(ctx context.Context, m *memStore, id workspace.StateVersionID, c workspace.ClaimFinalize) error {
+func memClaimLive(
+	ctx context.Context, m *memStore, id workspace.StateVersionID, c workspace.ClaimFinalize,
+) (workspace.Claim, error) {
 	m.mu.Lock()
 	stored, ok := m.versions[id]
 	source := m.claimSource
 	m.mu.Unlock()
 
 	if !ok {
-		return workspace.ErrStateVersionNotFound
+		return workspace.Claim{}, workspace.ErrStateVersionNotFound
 	}
 
 	if source == nil {
-		return fmt.Errorf("%w: the store holds no claims", workspace.ErrClaimEnded)
+		return workspace.Claim{}, fmt.Errorf("%w: the store holds no claims", workspace.ErrClaimEnded)
 	}
 
 	claims, err := source.ListClaims(ctx, stored.Workspace)
 	if err != nil {
-		return err
+		return workspace.Claim{}, err
 	}
 
 	for i := range claims {
@@ -945,11 +1066,11 @@ func memClaimLive(ctx context.Context, m *memStore, id workspace.StateVersionID,
 		live := stored.Origin.Job != "" && cl.JobID == stored.Origin.Job && cl.State == workspace.ClaimAccepted &&
 			(cl.LeaseEndsAt.IsZero() || cl.LeaseEndsAt.After(c.Now))
 		if live {
-			return nil
+			return *cl, nil
 		}
 	}
 
-	return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
+	return workspace.Claim{}, fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
 }
 
 // memFinalize finalizes sv, and checks the current version when expect is set.
@@ -1371,6 +1492,18 @@ type fixture struct {
 	sealKeyID  string
 }
 
+// states returns the opener that the backup uses over the fixture.
+func (f fixture) states(t *testing.T) *workspace.BackupStates {
+	t.Helper()
+
+	states, err := f.svc.ForBackup(f.store)
+	if err != nil {
+		t.Fatalf("backup states: %v", err)
+	}
+
+	return states
+}
+
 // setNamespaceOverrides sets the override switches of the namespace of the
 // fixture in its store, as the SQL adapters do for the namespace API.
 func (f fixture) setNamespaceOverrides(ctx context.Context, ov namespace.Overrides) error {
@@ -1525,6 +1658,12 @@ func newFixtureClaims(
 	secrets := newMemSealer(t, namespaces)
 	refusals := workspacetest.NewRefusals()
 	claims := workspace.NewMemoryClaimStore(store)
+	claims.SetCurrentVersions(func(_ context.Context, ws workspace.ID) workspace.StateVersionID {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+
+		return store.current[ws]
+	})
 	store.claimSource = claims
 
 	var used workspace.ClaimStore = claims
@@ -5711,7 +5850,7 @@ func plantForeignBlob(t *testing.T, f fixture, sv workspace.StateVersion, foreig
 func assertForeignKeyDenied(t *testing.T, f fixture, foreign blob.Key) {
 	t.Helper()
 
-	foreignReader, foreignErr := f.svc.OpenStateBlob(t.Context(), foreign)
+	foreignReader, foreignErr := f.states(t).OpenStateBlob(t.Context(), foreign)
 	if errors.Is(foreignErr, workspace.ErrStateVersionNotFound) {
 		return
 	}
@@ -5733,7 +5872,7 @@ func assertForeignKeyDenied(t *testing.T, f fixture, foreign blob.Key) {
 func assertVersionKeyOpens(t *testing.T, f fixture, sv workspace.StateVersion, content string) {
 	t.Helper()
 
-	opened, openErr := f.svc.OpenStateBlob(t.Context(), sv.Content)
+	opened, openErr := f.states(t).OpenStateBlob(t.Context(), sv.Content)
 	if openErr != nil {
 		t.Fatalf("open of the version key: %v", openErr)
 	}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -37,6 +38,7 @@ type denialWriter interface {
 // The display name is a label for people and the object of a grant, never the
 // stored key of a notification.
 type notifyReader struct {
+	units      inventory.Reader
 	principals principalGetter
 	namespaces namespaceGetter
 	authz      identity.Authorizer
@@ -104,6 +106,7 @@ func newNotifyReader(
 	}
 
 	return &notifyReader{
+		units:      nil,
 		principals: principals, namespaces: namespaces, authz: authz, denials: denials,
 	}, nil
 }
@@ -119,6 +122,10 @@ func newNotifyReader(
 // or of the denial writer, gives false and the error, so the caller sends
 // nothing. Each refusal writes one denial entry.
 func (r *notifyReader) CanRead(ctx context.Context, id string, n notify.Notification) (bool, error) {
+	if n.Type == "trigger.delivery-delayed" {
+		return r.canReadDelayed(ctx, id, n)
+	}
+
 	who, live, err := r.readScope(ctx, id, n)
 	if errors.Is(err, errRefused) {
 		return false, nil

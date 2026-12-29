@@ -1,5 +1,5 @@
 ---
-version: 8
+version: 9
 ---
 
 Issue: #1214.
@@ -33,7 +33,8 @@ Evidence for the claims above:
 
 - Enforce at most 20 triggers per unit and at most 50 followers per source at trigger.Store.Put, read at each save
 - Refuse a follows cycle at save with serialized per-namespace writes and name the loop path in order
-- Refuse at run time a stored chain of follows triggers that is a cycle or deeper than 10, with one audit entry and one log line
+- Record depth in each started job origin. A manual fire resets depth to zero.
+- Refuse an automatic start for a stored cycle or when either job depth or the longest stored path exceeds 10. Record one audit entry and one log line per refusal.
 - Ship the docs page for trigger limits and the depth guard
 
 Out of scope:
@@ -45,7 +46,6 @@ Out of scope:
 Depends on:
 
 - write-state-version-unit-state-1
-- write-state-version-unit-state-follows-trigger-start
 - `write-state-version-unit-state-follows-trigger-start` (the part before it in the split)
 
 ## Usability
@@ -61,8 +61,8 @@ Each fact names its file, line and function on main. The change specifies only t
 
 - Unit state is written only in publishUnitState inside the fenced transaction. It closes awaiting jobs with jobstore.CloseAwaiting. No observer port exists. (`internal/store/sqlite/unit_state.go:97`)
 - Trigger cycle error code exists. (`internal/errcode/catalog_trigger.go:7`)
-- Trigger invalid error code exists. (`internal/errcode/catalog_trigger.go:13`)
-- A followers query test exists in the trigger store suite. (`internal/store/triggerstore/triggerstore_test.go:198`)
+- Trigger invalid error code exists. (`internal/errcode/catalog_trigger.go:15`)
+- The TestFollowersOf query test exists in the trigger store suite. (`internal/store/triggerstore/triggerstore_test.go:333`)
 
 ## ADR check
 
@@ -97,7 +97,7 @@ Questions considered and answered:
 - How are cycles refused? ADR 267 decisions 7, 10 and 17: refuse at save, serialize writes of a namespace, name the loop in order.
 - Which status does a cycle refusal have? 409 with `trigger.cycle`. ADR 267 names no status. Main answers 409 (`internal/api/triggers/serve.go`), the golden tests and `e2e/trigger_caps_test.go` require it, and `docs/guides/run-triggers.md` documents it. A cap refusal keeps 422 with `trigger.invalid`. The earlier text of this change said 422 for a cycle; main settles it.
 - When can the depth guard run? Only when a follows trigger starts a plan with no person. Main refuses each such start with `trigger.run-as-denied` until jobs and output reads act as the run-as principal of the trigger (ADR 369 decision 7, ADR 370; the `job-service-unit-settings-pool` and `run-triggers` changes build that). The depth tasks wait for that work. The save-time limits ship without them.
-- Does a job carry a depth? No (decision of the project lead, 2026-12-21). A trigger starts plans only, so a count in the job never goes above 1. The guard reads the stored rows, as ADR 267 decision 17 says.
+- Does a job carry depth? Yes, under this proposal. Issue [#1214](https://github.com/OpenDustpan/OpenDustpan/issues/1214) and revision `8e4836437` require job provenance. Version 8 recorded a contrary project lead decision on 2026-12-21 because plans alone do not propagate state. This agent proposal retains the stored graph check and restores the counter. It has no new owner approval.
 - Where does depth 10 come from? The pack roadmap scope fixes it. ADR 267 decision 17 names only the guard.
 - Does this change need an observer port for state writes? No. The PM decision says publishUnitState is the one write path, and this change adds no observer.
 

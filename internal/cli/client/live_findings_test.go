@@ -107,7 +107,8 @@ func TestBackupCheckNamesTheLostFiles(t *testing.T) {
 	t.Setenv(client.AdminTokenEnvVar, "test-token")
 
 	srv := serveJSON(t, map[string]string{
-		"GET /api/dustpan/v1/backups/bkp-pre/check": `{"id":"bkp-pre","complete":false,"notHeld":` + lostFilesJSON + `}`,
+		"GET /api/dustpan/v1/backups/bkp-pre/check": `{"id":"bkp-pre","complete":false,"notHeld":` + lostFilesJSON +
+			`,"leftOutJobs":{"count":1,"jobs":[{"id":"job-dmg1","unit":"pulumi:acme/web/prod","reason":"left out"}]}}`,
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -122,4 +123,9 @@ func TestBackupCheckNamesTheLostFiles(t *testing.T) {
 	}
 
 	mustPrintLostFiles(t, stdout.String(), "bkp-pre")
+
+	// The backup can leave out jobs too, and the check names both.
+	if !strings.Contains(stdout.String(), "job-dmg1") {
+		t.Fatalf("output %q does not name the job that the backup left out", stdout.String())
+	}
 }

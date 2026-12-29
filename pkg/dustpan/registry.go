@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/pgpverify"
 )
@@ -115,7 +116,7 @@ func newRegistryService(
 		namer = grants.access.Authorizer()
 	}
 
-	svc, err := service.New(service.Config{
+	config := service.Config{
 		Store:                       cfg.registry.releases,
 		Keys:                        cfg.registry.keys,
 		Verifier:                    verifier,
@@ -137,7 +138,13 @@ func newRegistryService(
 		MaxPluginSpools:             cfg.maxPluginSpools,
 		MaxPluginSpoolsPerPrincipal: cfg.maxPluginSpoolsPerPrincipal,
 		PluginURLs:                  signer,
-	})
+		// bindPluginIssuers sets these two.
+		Principals: nil,
+		TempAdmins: nil,
+	}
+	bindPluginIssuers(cfg, &config)
+
+	svc, err := service.New(config)
 	if err != nil {
 		return nil, fmt.Errorf("registry service: %w", err)
 	}
@@ -189,7 +196,7 @@ func newRegistryHandler(
 		AddressGate: routeAddressGate(cfg),
 		Service:     regSvc, Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
 		Grants: grants,
-		Audit:  entries, Namespaces: svc.namespaces,
+		Audit:  entries, Namespaces: svc.namespaces, NamespaceIDs: cfg.issuerStore,
 		OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter, Sessions: cfg.sessionCookies,
 		Idempotency: idem, Logger: cfg.logger,
 	})
@@ -257,14 +264,34 @@ func newRegistryProtocol(
 	}, nil
 }
 
+// bindPluginIssuers sets the readers of the records of the principals that a
+// plugin download URL is bound to. pluginSignerOf returns no signer when the
+// store keeps no principals. A store that keeps no temporary administrators
+// gives no reader of them: there is no end to check.
+func bindPluginIssuers(cfg *settings, config *service.Config) {
+	principals, ok := cfg.namespaceStore.(principal.Store)
+	if !ok {
+		return
+	}
+
+	config.Principals = principals
+
+	if tempAdmins, keeps := cfg.namespaceStore.(service.TempAdminReader); keeps {
+		config.TempAdmins = tempAdmins
+	}
+}
+
 // pluginSignerOf returns the signer of the plugin download URLs over the
 // purpose keys of ring. With no ring it returns no signer: the lookup and the
 // signed download then answer 503. A ring whose versions retire before a URL
 // ends stops the start.
+//
+// A URL is bound to the ID of the principal record of its issuer. A store with
+// no principals has no such ID, so it gets no signer either.
 func pluginSignerOf(cfg *settings, ring *sessionkeysvc.Ring) (*pluginurl.Signer, error) {
 	var none *pluginurl.Signer
 
-	if ring == nil {
+	if _, ok := cfg.namespaceStore.(principal.Store); !ok || ring == nil {
 		return none, nil
 	}
 

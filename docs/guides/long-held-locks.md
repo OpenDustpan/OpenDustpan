@@ -22,6 +22,22 @@ server does not remove the lock. To remove it, use `tofu force-unlock`,
 The examples use a token in `$TOKEN`, the host `dustpan.example.com` and the
 namespace `dev`.
 
+## Identify a local OpenTofu lock
+
+When you use a stored access token to lock a workspace through the TFE API,
+the server sets the reason to `local-without-wrapper`. This replaces the reason
+in the request. A script that uses the same type of token gets the same label.
+
+Read `GET /api/v2/workspaces/{id}` to see the lock. Check `lock-holder`,
+`lock-id` and `lock-reason` in the workspace attributes. If another local
+caller tries to lock the workspace, the server returns HTTP 409. The detail
+names the holder. For a current local lock, `errors[0].meta.lockID` gives the
+lock ID. A job token cannot see that ID in the error.
+
+Use a separate token for each client. The lock ID in the error does not give
+permission to unlock. Check that the holder has stopped before you force an
+unlock.
+
 ## When the notification comes
 
 The server runs the check once each minute. One instance runs each check,
@@ -81,7 +97,7 @@ duration from `1m0s` to `720h0m0s`, for example `90m` or `2h0m0s`. The default
 is `1h0m0s`. Read the effective value and its source:
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/dev/settings
 ```
 
@@ -90,7 +106,7 @@ The item `lock.heldTooLongLimit` shows the value `1h0m0s` and the source
 the limit to 2 hours, send the revision in `If-Match`:
 
 ```sh
-curl -si -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H "If-Match: $ETAG" -H "Idempotency-Key: $(uuidgen)" \
   -d '{"lock.heldTooLongLimit":"2h"}' \
@@ -112,7 +128,7 @@ matches it. To send only this type to a destination, make a subscription with
 the type in its filter:
 
 ```sh
-curl -si -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -X POST -H @- \
   -H "Content-Type: application/json" -H "Idempotency-Key: $(uuidgen)" \
   -d '{"sink":"snk-...","filter":{"types":["lock.held-too-long"]}}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/dev/subscriptions
@@ -122,7 +138,7 @@ Then read the deliveries of the subscription to see each notification that the
 server sent:
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/dev/subscriptions/sub-.../deliveries
 ```
 

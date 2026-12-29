@@ -46,7 +46,7 @@ func TestGateServiceHasTheProducers(t *testing.T) {
 		t.Fatal("the store keeps no gates")
 	}
 
-	parts, err := gateServiceParts(env.cfg, env.svc.namespaces, store)
+	parts, err := gateServiceParts(env.cfg, env.svc.namespaces, store, env.cfg.authorizer)
 	if err != nil || len(parts.Producers) != 1 || parts.Producers[0].Group() != gate.GroupPlan {
 		t.Fatalf("gateServiceParts = %v, %v, want the producer of the plan facts", parts.Producers, err)
 	}

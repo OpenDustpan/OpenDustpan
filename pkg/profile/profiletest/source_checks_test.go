@@ -1,10 +1,15 @@
 package profiletest_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -32,18 +37,20 @@ type memUnits struct {
 }
 
 func (u memUnits) Unit(_ context.Context, ref identity.Object) (identity.Object, error) {
-	return u.find(func(o identity.Object) bool {
-		return o.String() == ref.String() && !u.m.deletedUnits[o.UnitID()]
+	return u.find(func(unit *memUnit) bool {
+		return unit.object.String() == ref.String() && !unit.deleted
 	})
 }
 
 func (u memUnits) StoredUnit(_ context.Context, stored identity.Object) (identity.Object, error) {
-	return u.find(func(o identity.Object) bool {
+	return u.find(func(unit *memUnit) bool {
+		o := unit.object
+
 		return o.UnitID() == stored.UnitID() && o.Namespace() == stored.Namespace() && o.Tool() == stored.Tool()
 	})
 }
 
-func (u memUnits) find(match func(identity.Object) bool) (identity.Object, error) {
+func (u memUnits) find(match func(*memUnit) bool) (identity.Object, error) {
 	if u.err != nil {
 		return identity.Object{}, u.err
 	}
@@ -52,8 +59,8 @@ func (u memUnits) find(match func(identity.Object) bool) (identity.Object, error
 	defer u.m.mu.Unlock()
 
 	for id := range u.m.units {
-		if o := u.m.units[id]; match(o) {
-			return o, nil
+		if unit := u.m.units[id]; unit != nil && match(unit) {
+			return unit.object, nil
 		}
 	}
 
@@ -357,18 +364,46 @@ func TestSaveUnitOutputsHidesASource(t *testing.T) {
 	}
 }
 
-// TestUnitOutputsRefusalNeedsItsEntry shows that a refusal with no audit entry
-// answers as a fault of the audit log, and not as the refusal.
-func TestUnitOutputsRefusalNeedsItsEntry(t *testing.T) {
+// TestUnitOutputsRefusalHidesTheFaultOfItsEntry refuses a save and a rollback of a
+// block that reads a source, while the audit store is down. The answer is the
+// same refusal as with a working store, and the server logs and counts the lost entry.
+func TestUnitOutputsRefusalHidesTheFaultOfItsEntry(t *testing.T) {
 	t.Parallel()
 
 	f := newSourceFixture(t)
+	old := f.storeRevision(t, unitReadOf(goodUnit, "[a]"), profile.UnitRead{Block: "net", Key: "core", Unit: f.network})
+	newest := f.storeRevision(t, importDoc())
+
+	logs, lost := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}, &atomic.Int64{}
+	f.svc = rebuildOpenService(t, f.openFixture, func(c *profile.Config) {
+		c.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	}, profile.WithUnits(memUnits{m: f.m, err: nil}), profile.WithLostRefusalCount(func() { lost.Add(1) }))
+
+	refuse := func() [2]error {
+		_, save := saveAs(t, f.openFixture, "author", "app", unitReadOf(goodUnit, "[a]"))
+		_, rollback := f.rollback(t, newest, old)
+
+		return [2]error{save, rollback}
+	}
+
+	// The save names a source that nobody can see, and the rollback has a stored one
+	// that the caller cannot read.
+	sentinels, want := [2]error{profile.ErrUnknownObject, identity.ErrDenied}, refuse()
+
 	f.m.failAppend = true
 
-	_, err := saveAs(t, f.openFixture, "author", "app", unitReadOf(goodUnit, "[a]"))
-	if !errors.Is(err, errAppend) || errors.Is(err, profile.ErrUnknownObject) {
-		t.Errorf("error = %v, want only the error of the audit log", err)
+	for i, got := range refuse() {
+		if !errors.Is(want[i], sentinels[i]) || got == nil || got.Error() != want[i].Error() ||
+			errors.Is(got, errAppend) {
+			t.Errorf("answer %d = %v, want only %v", i, got, want[i])
+		}
 	}
+
+	if n := lost.Load(); n != 2 {
+		t.Errorf("lost entries = %d, want 2", n)
+	}
+
+	checkWarning(t, logs.String())
 }
 
 // vanishingNamespace is a finder that finds no unit and deletes the namespace.
@@ -382,9 +417,9 @@ func (v vanishingNamespace) Unit(ctx context.Context, ref identity.Object) (iden
 	return v.memUnits.Unit(ctx, ref)
 }
 
-// TestUnitOutputsRefusalNeedsItsFence shows the same for a namespace that goes
-// away before the entry.
-func TestUnitOutputsRefusalNeedsItsFence(t *testing.T) {
+// TestUnitOutputsRefusalHidesTheFaultOfItsFence shows the same for a namespace that
+// goes away before the entry.
+func TestUnitOutputsRefusalHidesTheFaultOfItsFence(t *testing.T) {
 	t.Parallel()
 
 	f := newSourceFixture(t)
@@ -392,8 +427,8 @@ func TestUnitOutputsRefusalNeedsItsFence(t *testing.T) {
 	f.build(t, grantsFunc(f.grants), profile.WithUnits(vanishingNamespace{memUnits{m: f.m, err: nil}}))
 
 	_, err := saveAs(t, f.openFixture, "author", "app", unitReadOf(goodUnit, "[a]"))
-	if !errors.Is(err, namespace.ErrNotFound) || errors.Is(err, profile.ErrUnknownObject) {
-		t.Errorf("error = %v, want only the error of the namespace", err)
+	if !errors.Is(err, profile.ErrUnknownObject) || errors.Is(err, namespace.ErrNotFound) {
+		t.Errorf("error = %v, want only the refusal", err)
 	}
 }
 
@@ -448,7 +483,12 @@ func (f *sourceFixture) renameNetwork(t *testing.T) {
 		t.Fatalf("unit reference: %v", err)
 	}
 
-	f.m.units[f.network.UnitID()] = renamed.WithUnitID(f.network.UnitID())
+	unit := f.m.units[f.network.UnitID()]
+	if unit == nil {
+		t.Fatalf("the store has no unit %s", f.network)
+	}
+
+	unit.object = renamed.WithUnitID(f.network.UnitID())
 }
 
 // TestRollbackUnitOutputs rolls back to a revision with one stored source. The
@@ -550,6 +590,17 @@ func TestRollbackUnitOutputs(t *testing.T) {
 	}
 }
 
+// checkStoredEntry checks that the last entry says that the text of revision number is
+// not valid.
+func checkStoredEntry(t *testing.T, f openFixture, name string, number int) {
+	t.Helper()
+
+	e := lastEntry(t, f)
+	if e.Version != strconv.Itoa(number) || e.Reason != "refused: the document or one of its reads is not valid" {
+		t.Errorf("%s: entry with version %q and reason %q, want revision %d", name, e.Version, e.Reason, number)
+	}
+}
+
 // TestRollbackRefusesATextWithNoSource rolls back to revisions whose stored
 // sources are not those of the text, as a save of an older server wrote them.
 func TestRollbackRefusesATextWithNoSource(t *testing.T) {
@@ -598,10 +649,13 @@ func TestRollbackRefusesATextWithNoSource(t *testing.T) {
 			continue
 		}
 
-		// A text that a save refuses writes no entry, as a save does.
+		// The caller did not send the text, so the refusal has an entry too.
 		if badText[name] {
-			if n := len(f.m.entries[f.ns]); n != before || !strings.Contains(err.Error(), "a rule for new documents") {
-				t.Errorf("%s: %d new audit entries and the error %v, want none and the rule", name, n-before, err)
+			checkStoredEntry(t, f.openFixture, name, old)
+
+			n := len(f.m.entries[f.ns])
+			if n != before+1 || !strings.Contains(err.Error(), "a rule for new documents") {
+				t.Errorf("%s: %d new audit entries and the error %v, want one and the rule", name, n-before, err)
 			}
 
 			continue
