@@ -2,16 +2,19 @@ package server
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -30,6 +33,8 @@ const secondFactorPasskeyPath = secondFactorPath + "/passkey-options"
 // SecondFactorService turns a pending sign-in into a session. *mfasvc.Gate
 // meets it.
 type SecondFactorService interface {
+	// PasskeyBinding validates the cookie and caller before any keyed replay.
+	PasskeyBinding(ctx context.Context, base audit.Entry, cookie string) (mfasvc.Binding, error)
 	// PasskeyOptions starts the passkey ceremony of the pending sign-in of
 	// cookie and returns the JSON of the request options.
 	PasskeyOptions(ctx context.Context, base audit.Entry, cookie string) ([]byte, error)
@@ -85,7 +90,7 @@ func secondFactorOperationLabels() map[string]apidesc.Label {
 				apidesc.Typed[secondFactorRequest]("SecondFactorRequest", passkeyJSONSchema()), apidesc.NoBody,
 			),
 		apidesc.Pattern(http.MethodPost, secondFactorPasskeyPath): apidesc.
-			Name("beginSecondFactorPasskey", tagSignIn).
+			Name("beginSecondFactorPasskey", tagSignIn).WithKey().
 			WithBodies(
 				apidesc.NoBody,
 				apidesc.Typed[passkeyRequestOptions]("PasskeyRequestOptions", passkeyJSONSchema()),
@@ -235,7 +240,57 @@ func (h *Handler) secondFactorPasskey(
 
 	entry := signInEntry(r, secondFactorActor, session.ActionSignIn)
 
+	if !idempotent.Present(r) {
+		h.startSecondFactorPasskey(w, r, entry)
+		return
+	}
+
+	if h.idem == nil {
+		h.writeError(ctx, w, errOwnTokenKeyOff)
+		return
+	}
+
+	b, err := h.signIn.secondFactor.PasskeyBinding(ctx, entry, pendingCookieOf(r))
+	if err != nil {
+		h.answerSecondFactorError(ctx, w, err)
+		return
+	}
+
+	err = h.idem.HandleObject(w, r, b.PendingID, idempotent.Call{
+		Principal: b.PersonID, Required: false,
+		Build: challengeAnswer, SecretAnswer: challengeID,
+		Serve: func(w http.ResponseWriter, r *http.Request) {
+			h.startSecondFactorPasskey(w, r, entry)
+		},
+	})
+	if err != nil {
+		h.writeError(ctx, w, err)
+	}
+}
+
+// challengeAnswer keeps only the identifier of the newly stored challenge.
+func challengeAnswer(result any) (idempotency.Answer, error) {
+	if _, ok := result.(mfa.Digest); !ok {
+		return idempotency.Answer{}, mfa.ErrInvalid
+	}
+
+	return idempotency.Answer{Status: http.StatusOK, Headers: nil, Body: nil}, nil
+}
+
+func challengeID(result any) string {
+	digest, _ := result.(mfa.Digest)
+	return hex.EncodeToString(digest[:])
+}
+
+func (h *Handler) startSecondFactorPasskey(w http.ResponseWriter, r *http.Request, entry audit.Entry) {
+	ctx := r.Context()
 	options, err := h.signIn.secondFactor.PasskeyOptions(ctx, entry, pendingCookieOf(r))
+	if errors.Is(err, idempotency.ErrLost) {
+		h.writeError(ctx, w, idempotent.Lost())
+
+		return
+	}
+
 	if err != nil {
 		h.answerSecondFactorError(ctx, w, err)
 

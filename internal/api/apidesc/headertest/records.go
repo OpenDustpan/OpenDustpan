@@ -178,6 +178,7 @@ func fullAnswers() []string {
 func objectIDAnswers() []string {
 	return []string{
 		"addNotificationSinkSigningKey",
+		"beginSecondFactorPasskey",
 		"createNotificationSink",
 		"createOwnToken",
 		"createRunnerJoinToken",

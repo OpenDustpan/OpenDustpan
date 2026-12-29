@@ -32,6 +32,7 @@ var errGateBroken = errors.New("the gate is broken")
 // fakeSecondFactor is a gate that answers err, or a session. It keeps the
 // cookie and the answer of each call.
 type fakeSecondFactor struct {
+	store   *sqlite.Store
 	now     func() time.Time
 	mu      sync.Mutex
 	err     error
@@ -40,11 +41,26 @@ type fakeSecondFactor struct {
 	answers []mfasvc.FactorAnswer
 }
 
-func (f *fakeSecondFactor) PasskeyOptions(_ context.Context, _ audit.Entry, cookie string) ([]byte, error) {
+func (f *fakeSecondFactor) PasskeyBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
+	return mfasvc.Binding{PersonID: "prn-1", PendingID: "psi-1"}, f.err
+}
+
+func (f *fakeSecondFactor) PasskeyOptions(ctx context.Context, _ audit.Entry, cookie string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.cookies = append(f.cookies, cookie)
+
+	if f.store != nil {
+		now := f.now()
+		err := f.store.CreateChallenge(ctx, mfa.Challenge{
+			Kind: mfa.CeremonySecondFactor, CreatedAt: now, ExpiresAt: mfa.ChallengeExpiry(now),
+			PersonID: "prn-1", PendingID: "psi-1", SessionID: "",
+		}, mfa.DigestOf([]byte("test-challenge")))
+		if err != nil {
+			return nil, fmt.Errorf("create challenge: %w", err)
+		}
+	}
 
 	return []byte(`{"publicKey":{}}`), f.err
 }
@@ -105,7 +121,7 @@ func newSecondFactorEnv(t *testing.T, err error) secondFactorEnv {
 	t.Helper()
 
 	gate := &fakeSecondFactor{
-		mu: sync.Mutex{}, err: err, factor: mfasvc.SecondFactorTOTP, cookies: nil, answers: nil, now: nil,
+		store: nil, mu: sync.Mutex{}, err: err, factor: mfasvc.SecondFactorTOTP, cookies: nil, answers: nil, now: nil,
 	}
 	begins := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
 
@@ -395,4 +411,38 @@ func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecord
 	}
 
 	return step
+}
+
+// TestKeyedSecondFactorPasskey checks a real challenge write and its replay record.
+func TestKeyedSecondFactorPasskey(t *testing.T) {
+	t.Parallel()
+
+	e := newSecondFactorEnv(t, nil)
+	e.gate.store = e.store
+	send := func(key string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, secondFactorPasskey, nil)
+		r.Header.Set("Origin", signInBase)
+		r.Header.Set("Cookie", session.PendingCookie+"=sealed")
+		r.Header.Set("Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		e.handler.ServeHTTP(rec, r)
+		return rec
+	}
+
+	if rec := send(""); rec.Code != http.StatusBadRequest || e.gate.calls() != 0 {
+		t.Fatalf("invalid key: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send("one"); rec.Code != http.StatusOK {
+		t.Fatalf("first: %d %s", rec.Code, rec.Body)
+	}
+	rec := send("one")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "request.idempotency-key-replayed-secret") ||
+		strings.Contains(rec.Body.String(), "publicKey") || e.gate.calls() != 1 {
+		t.Fatalf("replay: %d %s, %d calls", rec.Code, rec.Body, e.gate.calls())
+	}
+
+	e.gate.err = errGateBroken
+	if rec := send("one"); rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "publicKey") {
+		t.Fatalf("lost authority: %d %s", rec.Code, rec.Body)
+	}
 }

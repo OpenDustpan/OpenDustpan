@@ -38239,6 +38239,11 @@
     "/api/dustpan/v1/sign-in/second-factor/passkey-options": {
       "post": {
         "operationId": "beginSecondFactorPasskey",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "responses": {
           "200": {
             "content": {

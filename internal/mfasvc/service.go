@@ -370,10 +370,7 @@ func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b
 			"no passkey to assert", err)
 	}
 
-	c, err := s.newChallenge(ctx, &mfa.Challenge{
-		CreatedAt: time.Time{}, ExpiresAt: time.Time{}, Kind: k, PersonID: personID, PendingID: pendingID,
-		SessionID: sessionID,
-	})
+	c, err := randomChallenge()
 	if err != nil {
 		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "challenge cannot be stored", err)
 	}
@@ -382,6 +379,16 @@ func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b
 	if err != nil {
 		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "request options cannot be made",
 			err)
+	}
+
+	// Build the options before committing the challenge and its keyed result.
+	at := s.now()
+	challenge := mfa.Challenge{
+		CreatedAt: at, ExpiresAt: mfa.ChallengeExpiry(at), Kind: k, PersonID: personID, PendingID: pendingID,
+		SessionID: sessionID,
+	}
+	if err := s.store.CreateChallenge(ctx, challenge, mfa.DigestOf(c)); err != nil {
+		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "challenge cannot be stored", err)
 	}
 
 	return options, nil

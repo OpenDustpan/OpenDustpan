@@ -436,6 +436,10 @@ func coverageSignIn(
 // test calls no route.
 type coverageSecondFactor struct{}
 
+func (coverageSecondFactor) PasskeyBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
+	return mfasvc.Binding{}, mfa.ErrUnavailable
+}
+
 func (coverageSecondFactor) PasskeyOptions(context.Context, audit.Entry, string) ([]byte, error) {
 	return nil, mfa.ErrUnavailable
 }

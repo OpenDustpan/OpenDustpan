@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
@@ -441,6 +442,11 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		links = noGitHostLinks
 	}
 
+	var keys *idempotent.Middleware
+	if signIn.SecondFactor != nil {
+		keys = newHostMiddleware(t, st)
+	}
+
 	handler, err := newCheckedHandler(t, &apiserver.Config{
 		AddressGate:        nil,
 		Agent:              nil,
@@ -452,7 +458,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		GitHostLinks:       links(st),
 		Settings:           nil,
 		GitHost:            nil,
-		Idempotency:        nil,
+		Idempotency:        keys,
 		Workers:            nil,
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
