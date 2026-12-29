@@ -63,8 +63,9 @@ const maxPlanRetryAhead = 24 * time.Hour
 
 // askAgain reports whether the gates get the plan of j again: their last
 // evaluation ended in an error, and the time of the next one is there. A warn and
-// open approvals keep their first decision, because the facts of the plan stay. A
-// time a day ahead, for example of a restored row, does not hold the job.
+// open approvals keep their first decision: a person answers it. The producer of the
+// plan facts tries a storage fault again before the decision. A time a day ahead, for
+// example of a restored row, does not hold the job.
 func (run *reconcileRun) askAgain(j *Job) bool {
 	d := j.Phases[j.Current].Decision
 

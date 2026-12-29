@@ -117,6 +117,7 @@ func errorGate(scope gate.Scope, id gate.ID, final bool) gate.PolicyResult {
 		Skipped:    false,
 		BrokenBy:   "",
 		Message:    "",
+		Note:       "",
 	}
 }
 

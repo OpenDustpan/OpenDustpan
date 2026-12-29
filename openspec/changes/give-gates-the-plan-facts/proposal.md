@@ -13,7 +13,7 @@ The path of the administrator:
 
 | Error | What the person sees | The call that helps |
 | --- | --- | --- |
-| The plan has no readable part | The decision has the result `warn` and names the facts that are not available | `GET /api/dustpan/v1/namespaces/{namespace}/gate-decisions/{id}` |
+| The plan has no readable part | The decision has the result `warn` and names the facts that are not available | `GET /api/dustpan/v1/namespaces/{namespace}/decision-records/{id}` |
 | A gate denies the plan | The job is `failed` and its reason names the decision record | The same call |
 
 Evidence:
@@ -27,7 +27,7 @@ Part of #1033.
 
 - The server reads the readable part of the stored plan of a job and fills `plan.available`, `add`, `change`, `replace`, `destroy` and `resourceTypes`. It uses the readers of the plan summary of the jobs API, so a person and a gate see the same changes.
 - A plan that is missing, redacted, damaged, too large or not completely readable gives `available` with the value `false` and a warning. It never gives a count.
-- The decision and the record name each gate that read a group that is not available and did not match.
+- The record and the answer of the job name each gate that did not match, and that could match when the server knew a group of facts.
 - The answer of a save warns about a `deny` or an approval gate that cannot match while a group is not available.
 
 Out of scope:
