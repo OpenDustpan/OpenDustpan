@@ -78,7 +78,7 @@ func stalePlanRunsAgain(t *testing.T, env *e2e.Env) {
 		read = base.id
 	})
 	if !ok {
-		t.Skip("verified the missing-part refusal, the stale plan cannot run until task 2.1c is unblocked")
+		t.Skip("verified the refusal: the runner needs job source and resource claim checks before it can replan")
 	}
 
 	run := &launched{env: env, job: c.job, handoff: c.handoff, launcher: env.OpenSession(ctx, t, c.handoff)}
