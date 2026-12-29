@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
@@ -30,7 +31,9 @@ func (s *Store) checkTxMinimum(ctx context.Context, tx pgx.Tx) error {
 	var minimums []string
 
 	if err := statementOf(`SELECT `+minimumsSQL).queryRow(ctx, tx).Scan(&minimums); err != nil {
-		return fmt.Errorf("read schema minimum postgres database: %w", maintenance.ErrUnavailable)
+		return fmt.Errorf(
+			"read schema minimum postgres database: %w", storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+		)
 	}
 
 	return checkWriteMinimum(minimums, s.binaryVersion)
@@ -67,7 +70,9 @@ func (s *Store) CheckBinaryMinimum(ctx context.Context) error {
 	var minimums []string
 
 	if err := statementOf(`SELECT `+minimumsSQL).queryRow(ctx, s.reads).Scan(&minimums); err != nil {
-		return fmt.Errorf("read schema minimum postgres database: %w", maintenance.ErrUnavailable)
+		return fmt.Errorf(
+			"read schema minimum postgres database: %w", storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+		)
 	}
 
 	return checkWriteMinimum(minimums, s.binaryVersion)

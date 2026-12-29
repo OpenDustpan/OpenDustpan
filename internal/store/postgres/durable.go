@@ -455,7 +455,8 @@ func insertStep(ctx context.Context, q *db.Queries, at stepAt, f durable.StepFen
 		return fmt.Errorf("insert step: %w", err)
 	}
 
-	if err := q.TouchDurableOperation(ctx, db.TouchDurableOperationParams{NowMs: now, ID: row.ID}); err != nil {
+	touch := db.TouchDurableOperationStepParams{NowMs: now, ID: row.ID, FailedStep: durable.StepFailed}
+	if err := q.TouchDurableOperationStep(ctx, touch); err != nil {
 		return fmt.Errorf("touch operation: %w", err)
 	}
 
@@ -521,6 +522,104 @@ func (d *DurableOperations) GiveBack(ctx context.Context, c durable.Claim) error
 	err := d.end(ctx, c, giveBackEnd, d.store.inControlTx)
 	if err != nil {
 		return fmt.Errorf("give back durable operation %s: %w", c.Operation, err)
+	}
+
+	return nil
+}
+
+// RecheckExpiries implements durable.Store. It locks the operation row, so no
+// other write of the holder runs between the check and the new count.
+func (d *DurableOperations) RecheckExpiries(ctx context.Context, c durable.Claim) (durable.ExpiryCounts, error) {
+	var counts durable.ExpiryCounts
+
+	err := d.store.inMinimumTx(ctx, func(q *db.Queries) error {
+		row, now, err := lockLive(ctx, q, c.Operation, c.Token)
+		if err != nil {
+			return err
+		}
+
+		refuted, err := q.DeleteRefutedDurableExpiries(ctx, row.ID)
+		if err != nil {
+			return fmt.Errorf("delete the refuted expiries: %w", err)
+		}
+
+		living, err := livingExpiries(ctx, q, row.ID, refuted)
+		if err != nil {
+			return err
+		}
+
+		gone := int64(len(refuted))
+		counts = durable.ExpiryCounts{Expiries: int(row.Expiries - gone), Living: int(row.LivingExpiries + living)}
+
+		if gone == 0 {
+			return nil
+		}
+
+		err = q.TakeBackDurableExpiries(ctx, db.TakeBackDurableExpiriesParams{
+			Refuted: gone, Living: living, NowMs: now, ID: row.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("take back the refuted expiries: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return durable.ExpiryCounts{}, fmt.Errorf("check the expiries of durable operation %s: %w", c.Operation, err)
+	}
+
+	return counts, nil
+}
+
+// livingExpiries returns how many of the refuted expiries, in Unix
+// milliseconds, are after the last recorded step of operation id: the living
+// expiries of the step that did not end.
+func livingExpiries(ctx context.Context, q *db.Queries, id string, refuted []int64) (int64, error) {
+	if len(refuted) == 0 {
+		return 0, nil
+	}
+
+	last, err := q.LastDurableStepAt(ctx, id)
+	if err != nil {
+		return 0, fmt.Errorf("read the last step: %w", err)
+	}
+
+	var living int64
+
+	for _, at := range refuted {
+		if at > last {
+			living++
+		}
+	}
+
+	return living, nil
+}
+
+// FailStuck implements durable.Store. The transaction takes the lock of the
+// server audit log before the row, as every writer of an entry of the
+// installation does.
+func (d *DurableOperations) FailStuck(ctx context.Context, c durable.Claim, stuck durable.StuckStepError) error {
+	if err := stuck.Validate(); err != nil {
+		return fmt.Errorf("fail durable operation %s: %w", c.Operation, err)
+	}
+
+	err := runServerAuditTx(ctx, d.store.inMinimumTx, func(tx serverAuditTx) error {
+		row, now, err := lockLive(ctx, tx.q, c.Operation, c.Token)
+		if err != nil {
+			return err
+		}
+
+		end := failEnd(durable.Failure{Message: stuck.Error(), Final: true, RetryAfter: 0})
+		if endErr := endClaim(ctx, tx.q, c, end); endErr != nil || row.CancelRequested {
+			return endErr
+		}
+
+		_, err = appendServerEntry(ctx, tx, codec.StuckStepEntry(durable.Kind(row.Kind), c.Operation, stuck, now))
+
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("fail durable operation %s: %w", c.Operation, err)
 	}
 
 	return nil
@@ -658,6 +757,10 @@ func restartDurable(
 
 	if err = q.DeleteDurableSteps(ctx, row.ID); err != nil {
 		return "", false, fmt.Errorf("delete the steps of the operation: %w", err)
+	}
+
+	if err = q.DeleteDurableExpiries(ctx, row.ID); err != nil {
+		return "", false, fmt.Errorf("delete the expiries of the operation: %w", err)
 	}
 
 	now, err := q.DatabaseNowMs(ctx)
@@ -913,12 +1016,26 @@ func withSteps(ctx context.Context, q *db.Queries, row db.DurableOperation) (dur
 // belong to it, in the order of steps.
 func operationFromRow(row db.DurableOperation, steps []db.DurableStep) durable.Operation {
 	op := durable.Operation{
-		ID: durable.ID(row.ID), Key: row.StartKey, Kind: durable.Kind(row.Kind), Version: int(row.Version),
-		Input: slices.Clone(row.Input),
-		State: durable.State(row.State), Steps: nil, Attempt: int(row.Attempt), Failures: int(row.Failures),
-		Expiries: int(row.Expiries), DeadlineReleases: int(row.DeadlineReleases), LastError: row.LastError,
-		Claim: claimFromRow(row), CancelRequested: row.CancelRequested, NotBefore: codec.FromMillis(row.NotBeforeMs),
-		CreatedAt: codec.FromMillis(row.CreatedAtMs), UpdatedAt: codec.FromMillis(row.UpdatedAtMs),
+		ID:       durable.ID(row.ID),
+		Key:      row.StartKey,
+		Kind:     durable.Kind(row.Kind),
+		Version:  int(row.Version),
+		Input:    slices.Clone(row.Input),
+		State:    durable.State(row.State),
+		Steps:    nil,
+		Attempt:  int(row.Attempt),
+		Failures: int(row.Failures),
+		Expiries: int(
+			row.Expiries,
+		),
+		LivingExpiries:   int(row.LivingExpiries),
+		DeadlineReleases: int(row.DeadlineReleases),
+		LastError:        row.LastError,
+		Claim:            claimFromRow(row),
+		CancelRequested:  row.CancelRequested,
+		NotBefore:        codec.FromMillis(row.NotBeforeMs),
+		CreatedAt:        codec.FromMillis(row.CreatedAtMs),
+		UpdatedAt:        codec.FromMillis(row.UpdatedAtMs),
 	}
 
 	for i := range steps {

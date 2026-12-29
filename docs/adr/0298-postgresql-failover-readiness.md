@@ -462,6 +462,19 @@ Sources:
       did not crash. The store checks this at the takeover, and again
       before `ErrExpiryLimit` ends an operation. The implementation tests
       both cases: a gap does not count, a crash does.
+    - **A step that does not end has its own limit of 20 (lead,
+      2026-12-22).** The store counts the expiries since the last recorded
+      step whose holder wrote a heartbeat after the expiry. A recorded step
+      sets the count to 0. The limit covers a step that returns late, after
+      its lease ended. It does not cover a step that never returns, or a step
+      that hangs while its renewals succeed: a restart of the process ends
+      these. One long database gap gives one such expiry, because
+      no instance claims while the database is away. At 20 the operation
+      fails with its own code and text: the step, the count, and that the
+      process lived but the step did not end. The server writes an audit
+      entry. The count is shown next to the count of the expiries. A restore
+      after its swap keeps its own rule: it ends with the clear state "data
+      not checked", and never as succeeded.
     - The rule needs one stable owner for each process. Today
       `durableOwner()` makes a new ID on each call when the instance ID is
       empty, which fails safe (each gap counts), and `auditChainOwner()`

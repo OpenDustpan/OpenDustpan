@@ -131,6 +131,7 @@ func RunBackup(t *testing.T, newStore BackupFactory) {
 		{name: "a worker takes a claimed start after its claim expires", test: testBackupStartClaimedTakeover},
 		{name: "the status of a row with no operation has no expiry", test: testBackupStatusNoOperation},
 		{name: "the status counts one expiry after a takeover", test: testBackupStatusExpiry},
+		{name: "the status counts a living expiry after a holder that lived", test: testBackupStatusLiving},
 		{name: "the status counts no expiry after a release", test: testBackupStatusRelease},
 		{name: "the status of an unknown backup is not found", test: testBackupStatusUnknown},
 		{name: "a start with an invalid request stores no row", test: testBackupStartInvalid},
