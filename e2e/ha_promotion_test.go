@@ -114,7 +114,7 @@ func blockBackupRead(t *testing.T, env *e2e.Env) (string, haBackupOperation) {
 }
 
 // checkPromotedBackup checks the same operation on the new primary. Another
-// claim increments attempt. Only failures and expiries consume the limits.
+// claim can increase the attempt count. No retry limit should be closer.
 func checkPromotedBackup(t *testing.T, env *e2e.Env, backupID, operationID string, deadline time.Time) {
 	t.Helper()
 
@@ -122,14 +122,18 @@ func checkPromotedBackup(t *testing.T, env *e2e.Env, backupID, operationID strin
 	haWaitBackupSucceeded(ctx, t, env, backupID, deadline)
 	conn := haConnect(ctx, t, env)
 	op := haWaitBackupOperationEnd(ctx, t, conn, backupID, operationID)
-	var failures int64
-	row := conn.QueryRow(ctx, "SELECT failures FROM durable_operations WHERE id = $1", operationID)
-	if err := row.Scan(&failures); err != nil {
-		t.Fatalf("read the failure count after promotion: %v", err)
+	var failures, living, releases int64
+	row := conn.QueryRow(
+		ctx,
+		"SELECT failures, living_expiries, deadline_releases FROM durable_operations WHERE id = $1",
+		operationID,
+	)
+	if err := row.Scan(&failures, &living, &releases); err != nil {
+		t.Fatalf("read the retry counts after promotion: %v", err)
 	}
-	if op.state != "succeeded" || op.expiries != 0 || failures != 0 {
-		t.Fatalf("backup operation %s: state %s, expiries %d, failures %d, want succeeded with both counts zero",
-			op.id, op.state, op.expiries, failures)
+	if op.state != "succeeded" || op.expiries != 0 || failures != 0 || living != 0 || releases != 0 {
+		t.Fatalf("backup operation %s: state %s, expiries %d, failures %d, living expiries %d, deadline releases %d, "+
+			"want succeeded with all counts zero", op.id, op.state, op.expiries, failures, living, releases)
 	}
 }
 
