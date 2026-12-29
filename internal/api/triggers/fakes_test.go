@@ -186,7 +186,7 @@ func newStore() *fakeStore {
 	return &fakeStore{mu: sync.Mutex{}, triggers: map[trigger.ID]trigger.Trigger{}, writes: 0, putErr: nil, onPut: nil}
 }
 
-func (s *fakeStore) PutSchedule(ctx context.Context, t trigger.Trigger, f namespace.Fence, e audit.Entry) error {
+func (s *fakeStore) PutWithPool(ctx context.Context, t trigger.Trigger, f namespace.Fence, e audit.Entry) error {
 	return s.Put(ctx, t, f, e)
 }
 

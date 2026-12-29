@@ -33,6 +33,10 @@ func (s *Store) CreateAgentHMACKey(ctx context.Context, sealed []byte, at time.T
 	if len(sealed) == 0 || at.IsZero() {
 		return agent.ErrHMACKeyInvalid
 	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	err := s.inTx(ctx, func(q *db.Queries) error {
 		n, err := q.InsertAgentHMACKey(ctx, sealed)
 		if err != nil || n == 0 {

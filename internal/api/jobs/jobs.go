@@ -5,6 +5,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -347,7 +348,7 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errNotFound), errors.Is(err, namespace.ErrNotFound), errors.Is(err, job.ErrNotFound):
 		return problem.New(http.StatusNotFound, errcode.JobNotFound, errNotFound.Error()), true
 	case errors.Is(err, errDamaged):
-		return problem.New(http.StatusConflict, errcode.JobDamaged, damagedText), true
+		return withDamagedUnit(problem.New(http.StatusConflict, errcode.JobDamaged, damagedText), err), true
 	case errors.Is(err, errTooManyStreams):
 		return problem.New(http.StatusTooManyRequests, errcode.JobLimit, errTooManyStreams.Error()), true
 	case errors.Is(err, errLogNotAvailable):
@@ -386,14 +387,31 @@ func classifyStart(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.RequestIdempotencyKeyReused), true
 	case errors.Is(err, namespace.ErrFenced):
 		return problem.Refused(err, http.StatusConflict, errcode.NamespaceFenced), true
+	// Both are an ErrUnsupported, so they come before classifyJobRefusal. The
+	// text names each missing part. The code names the first one.
+	case errors.Is(err, job.ErrNoSource):
+		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobNoSource), true
+	case errors.Is(err, job.ErrNoResourceClaim):
+		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobNoResourceClaim), true
 	default:
 		// Before classifyJobRefusal: an UnmatchedError is a job.ErrInvalid too.
 		if p, ok := classifyRedaction(err); ok {
 			return p, true
 		}
 
-		return classifyJobRefusal(err)
+		return classifyExecution(err)
 	}
+}
+
+// classifyExecution maps a refusal of the execution settings of the unit. Any other error
+// goes on to classifyJobRefusal.
+func classifyExecution(err error) (problem.Problem, bool) {
+	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
+		return problem.RefusedText(refused.Detail, http.StatusConflict,
+			cmp.Or(errcode.ExecutionCode(refused.Reason), errcode.ExecutionInvalid)), true
+	}
+
+	return classifyJobRefusal(err)
 }
 
 // classifyJobRefusal maps the refusals that the rules of a job give. An error
@@ -417,10 +435,6 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		// start fails closed, and the text names the requirement to change.
 		return problem.RefusedText(problem.Detail(err, gate.ErrUnavailable),
 			http.StatusServiceUnavailable, errcode.GateUnavailable), true
-	case errors.Is(err, job.ErrSourceFilterUnavailable):
-		// The text is fixed: the port error can hold driver text.
-		return problem.RefusedText(sourceFilterText(err),
-			http.StatusServiceUnavailable, errcode.JobSourceFilterUnavailable), true
 	case errors.Is(err, job.ErrPolicyDenied):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobPolicyDenied), true
 	case errors.Is(err, job.ErrGateEnforced):
@@ -437,9 +451,13 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 	return classifyJobHold(err)
 }
 
-// classifyJobHold maps a freeze, a limit and a Git host that hold a job back. An error
-// that no case knows goes on to classifyApproval.
+// classifyJobHold maps a freeze, a limit and a Git host that hold a job back, and a
+// start with no code. An error that no case knows goes on to classifyApproval.
 func classifyJobHold(err error) (problem.Problem, bool) {
+	if p, ok := problem.JobCode(err); ok {
+		return p, true
+	}
+
 	switch {
 	case errors.Is(err, job.ErrFrozen), errors.Is(err, job.ErrFreezeActive):
 		return problem.Refused(err, http.StatusConflict, errcode.JobFrozen), true
@@ -452,16 +470,6 @@ func classifyJobHold(err error) (problem.Problem, bool) {
 	}
 
 	return classifyApproval(err)
-}
-
-// sourceFilterText returns the text of a start whose source filter the
-// service could not read. It names the namespace and never the port error.
-func sourceFilterText(err error) string {
-	if e, ok := errors.AsType[*job.SourceFilterError](err); ok {
-		return e.Text()
-	}
-
-	return "Source filter is not available. Retry the start."
 }
 
 func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, body any) {

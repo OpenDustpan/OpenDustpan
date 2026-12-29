@@ -64,7 +64,8 @@ func NamespaceSettingDeclarations() []setting.Declaration {
 			// widens it.
 			ReducesSecurity: namespaceListReducesSecurity,
 			Doc: fmt.Sprintf("The list of the namespace: at most %d CIDRs or addresses, joined with a comma. "+
-				"Delete the value to remove the list.", MaxEntries),
+				"Delete the value to remove the list. While the list is active, the server does not "+
+				"redact its plans and job logs at the end of their retention period.", MaxEntries),
 			Limit: MaxListBytes,
 		},
 	}

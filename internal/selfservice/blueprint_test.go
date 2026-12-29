@@ -291,6 +291,16 @@ func TestBlueprintValidate(t *testing.T) {
 		{"a source principal that is not an ID", func(b *selfservice.Blueprint) {
 			b.SourcePrincipal = "a/b"
 		}, selfservice.ErrInvalid},
+		{"a collection ID", func(b *selfservice.Blueprint) { b.CollectionID = "col-databases" }, nil},
+		{"a collection name", func(b *selfservice.Blueprint) {
+			b.CollectionID = "databases"
+		}, selfservice.ErrInvalid},
+		{"SQL text as a collection ID", func(b *selfservice.Blueprint) {
+			b.CollectionID = "col-a' OR '1'='1"
+		}, selfservice.ErrInvalid},
+		{"a line feed in the collection ID", func(b *selfservice.Blueprint) {
+			b.CollectionID = "col-a\nb"
+		}, selfservice.ErrInvalid},
 	}
 
 	for _, tc := range cases {

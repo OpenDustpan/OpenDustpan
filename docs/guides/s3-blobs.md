@@ -122,20 +122,46 @@ A larger object fails with an error that names the limit.
 Each write of the key of a history item puts a blob under a new key, and the
 record of the key names that blob. A write that does not commit within 30
 minutes from the start of its transaction rolls back. The blob of a write
-that rolled back stays in the store until a cleanup deletes it.
+that rolled back stays in the store until the orphan cleanup deletes it.
 
-A cleanup counts a key blob that no record names as garbage only 1 hour after
-the blob store wrote it. The blob store gives this time, so the rule allows a
-difference of at most 15 minutes between the clock of the server and the
-clock of the blob store. Keep both clocks in step, for example with NTP.
+The schedule `secret.item-key-cleanup` runs the cleanup each 6 hours, on one
+instance. It deletes a key blob that no record names 24 hours after the blob
+store wrote it. You cannot change this time. The setting
+[`itemKeys.orphanGrace`](../reference/settings-api.md#grace-period-of-item-key-blobs)
+shows it. One run deletes at most 1,000 blobs in each namespace, and the next
+run goes on.
+
+- The cleanup deletes no key blob while a backup or a restore runs. The metric
+  `dustpan_blob_deletes_waiting_total` counts each wait.
+- The principal `housekeeping:item-key-cleanup` runs it, with a grant on each
+  namespace. Without the grant, the blobs of that namespace stay.
+- **The cleanup does not work in a namespace with an active IP allowlist.** The
+  server has no client address for its own runs, so the allowlist refuses them.
+  The denied entry in the audit log says so.
+- Before each batch of at most 100 deletes, the cleanup writes one entry to the
+  audit log of the namespace. The entry has the number of blobs to delete. If
+  the batch then deletes fewer blobs, a second entry has the number of deleted
+  blobs. The numbers include the old clock probes that the next paragraphs
+  describe. A run that finds nothing writes no entry.
+
+**Give each installation its own bucket or its own prefix.** Do not start a
+server on a copy of a database with the bucket and the prefix of the original.
+The copy has no record of the keys that the original wrote after the copy. The
+copy then counts these keys as orphans and deletes them after 24 hours, and
+nobody can read their items again.
+
+The age of a blob counts from the clock of the database to the time of the write
+that the blob store gives. The rule allows a difference of at most 15 minutes
+between these two clocks, and of at most 2 minutes between the clocks of the
+server and the database. Keep all clocks in step, for example with NTP.
 
 Each cleanup run measures the difference first. It writes an empty probe
 object, `item-keys/clock-probe-<20 letters and digits>`, in the directory of
 the namespace, reads the time that the blob store gives it, and deletes it.
-If the two clocks differ by more than 15 minutes, ahead or behind, or if a key
-blob has a time more than 15 minutes ahead of the server clock, the cleanup
+If two clocks differ by more than the limit, ahead or behind, or if a key blob
+has a time more than 15 minutes ahead of the database clock, the cleanup
 deletes no key blob of that namespace in that run. A probe that a failed
-delete left is deleted by a later run, 1 hour after it was written.
+delete left is deleted by a later run, 24 hours after it was written.
 
 ## Check the store
 

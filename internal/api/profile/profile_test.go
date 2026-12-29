@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -57,7 +58,11 @@ const (
 func grantsOf(subject string) []identity.Action {
 	switch subject {
 	case "admin":
-		return []identity.Action{read, write, open, manage}
+		return []identity.Action{
+			read, write, open, manage, identity.ActionProfileAttach, identity.ActionUnitManage,
+		}
+	case "bootstrap":
+		return []identity.Action{identity.ActionProfileAttach, open, identity.ActionUnitManage}
 	case "writer":
 		return []identity.Action{read, write}
 	case "reader":
@@ -124,19 +129,30 @@ type fixture struct {
 	clock  *testClock
 	// sessionReads counts the reads of the open session store.
 	sessionReads *atomic.Int64
+	// sessionsBroken makes each read of the open session store fail.
+	sessionsBroken *atomic.Bool
 }
 
-// countingSessions counts the reads of an open session store.
+// errSessionStore is the fault of countingSessions.
+var errSessionStore = errors.New("session store fault with hunter2")
+
+// countingSessions counts the reads of an open session store, and fails each read
+// while broken is true.
 type countingSessions struct {
 	profile.Sessions
 
-	reads *atomic.Int64
+	reads  *atomic.Int64
+	broken *atomic.Bool
 }
 
 func (c countingSessions) Get(
 	ctx context.Context, ns namespace.Name, id string, owner profile.SessionOwner, now time.Time,
 ) (profile.Session, error) {
 	c.reads.Add(1)
+
+	if c.broken.Load() {
+		return profile.Session{}, errSessionStore
+	}
 
 	return c.Sessions.Get(ctx, ns, id, owner, now)
 }
@@ -272,7 +288,9 @@ func newFixtureParts(t *testing.T) fixtureParts {
 		t.Fatalf("secret service: %v", err)
 	}
 
-	return fixtureParts{store: store, namespaces: namespaces, secrets: secrets, authz: nil, denied: nil}
+	return fixtureParts{
+		store: store, namespaces: namespaces, secrets: secrets, authz: nil, denied: nil, audit: store,
+	}
 }
 
 // fixtureParts holds what buildFixtureOn builds the service and the handler
@@ -284,6 +302,8 @@ type fixtureParts struct {
 	secrets    *secret.Service
 	authz      identity.Authorizer
 	denied     map[identity.Action]bool
+	// audit is the audit store of the service.
+	audit audit.Store
 }
 
 // buildFixtureOn builds the service and the handler over parts.
@@ -295,11 +315,11 @@ func buildFixtureOn(
 
 	store, namespaces, secrets, authz, denied := parts.store, parts.namespaces, parts.secrets, parts.authz, parts.denied
 
-	reads := &atomic.Int64{}
+	reads, broken := &atomic.Int64{}, &atomic.Bool{}
 
 	svc, err := profile.NewService(profile.Config{
-		Store: store.Profiles(), Namespaces: store, Sealer: secrets, Audit: store, Authorizer: authz,
-		Sessions:  countingSessions{Sessions: store.ProfileSessions(), reads: reads},
+		Store: store.Profiles(), Namespaces: store, Sealer: secrets, Audit: parts.audit, Authorizer: authz,
+		Sessions:  countingSessions{Sessions: store.ProfileSessions(), reads: reads, broken: broken},
 		Evaluator: testEvaluator(t), Notifier: nil, Now: nil, Retention: 0, Logger: nil,
 	})
 	if err != nil {
@@ -322,6 +342,7 @@ func buildFixtureOn(
 		OnAuditFailure: nil,
 		Profiles:       svc,
 		Diffs:          diffs,
+		Attachments:    testAttachments(t, store, store, svc, authz),
 		Opens:          nil,
 		Authenticator:  testAuthn{},
 		Authorizer:     authz,
@@ -348,7 +369,7 @@ func buildFixtureOn(
 		denied:  denied,
 		clock:   clock,
 
-		sessionReads: reads,
+		sessionReads: reads, sessionsBroken: broken,
 	}
 }
 
@@ -966,7 +987,14 @@ func TestAuthentication(t *testing.T) {
 // routeTarget fills the path values of a route.
 func routeTarget(rt apiprofile.Route) string {
 	return strings.NewReplacer(
-		"{namespace}", "acme", "{profile}", "prf-aaaaaaaaaaaaaaaaaaaa", "{revision}", "1",
+		"{namespace}",
+		"acme",
+		"{profile}",
+		"prf-aaaaaaaaaaaaaaaaaaaa",
+		"{revision}",
+		"1",
+		"{attachment}",
+		"pat-aaaaaaaaaaaaaaaaaaaa",
 	).Replace(rt.Path)
 }
 
@@ -1125,6 +1153,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		OnAuditFailure: nil,
 		Profiles:       nil,
 		Diffs:          nil,
+		Attachments:    nil,
 		Opens:          nil,
 		Authenticator:  nil,
 		Authorizer:     nil,

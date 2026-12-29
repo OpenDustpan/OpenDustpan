@@ -24,6 +24,9 @@ func probeOf(method, target, body, etag string) headertest.Scenario {
 			t.Fatalf("seed the record = %d: %s", rec.Code, rec.Body.String())
 		}
 
+		wantStatus(t, r.call(t, http.MethodPut, collectionPath, timingBody("post-merge", true), ifMatch(`"0"`)),
+			http.StatusOK, "")
+
 		rec := r.call(t, http.MethodPut, defaultsPath, poolDefaults(poolJobs), ifMatch(`"0"`))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("seed the defaults = %d: %s", rec.Code, rec.Body.String())
@@ -58,12 +61,15 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 	changed := `{"pool":"` + poolJobs + `","codeLocation":{"repository":"acme/other"}}`
 
 	scenarios := map[string]headertest.Scenario{
-		"getUnitSettings":            probeOf(http.MethodGet, settingsPath, "", `"1"`),
-		"replaceUnitSettings":        probeOf(http.MethodPut, settingsPath, changed, `"1"`),
-		"resetUnitSettings":          probeOf(http.MethodDelete, settingsPath, "", `"1"`),
-		"getUnitSettingsSuggestions": probeOf(http.MethodGet, suggestionsPath, "", ""),
-		"getUnitDefaults":            probeOf(http.MethodGet, defaultsPath, "", `"1"`),
-		"replaceUnitDefaults":        probeOf(http.MethodPut, defaultsPath, poolDefaults(""), `"1"`),
+		"getUnitSettings":               probeOf(http.MethodGet, settingsPath, "", `"1"`),
+		"replaceUnitSettings":           probeOf(http.MethodPut, settingsPath, changed, `"1"`),
+		"resetUnitSettings":             probeOf(http.MethodDelete, settingsPath, "", `"1"`),
+		"getUnitSettingsSuggestions":    probeOf(http.MethodGet, suggestionsPath, "", ""),
+		"getUnitDefaults":               probeOf(http.MethodGet, defaultsPath, "", `"1"`),
+		"replaceUnitDefaults":           probeOf(http.MethodPut, defaultsPath, poolDefaults(""), `"1"`),
+		"getCollectionUnitDefaults":     probeOf(http.MethodGet, collectionPath, "", `"1"`),
+		"replaceCollectionUnitDefaults": probeOf(http.MethodPut, collectionPath, timingBody("", true), `"1"`),
+		"getUnitExecution":              probeOf(http.MethodGet, executionPath, "", ""),
 		"bulkReplaceUnitSettings": probeOf(http.MethodPost, bulkPath,
 			`{"units":[{"id":"`+netID+`","version":1}],"settings":`+changed+`}`, ""),
 	}

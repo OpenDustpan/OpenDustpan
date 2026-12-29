@@ -66,9 +66,10 @@ func roleHolderScenario(t *testing.T, env *e2e.Env) {
 		publish   = `{"draftVersion": 1}`
 	)
 
-	step("the viewer cannot write a draft", viewer, http.MethodPut, pgBase+"/draft", pgDraft, http.StatusForbidden)
+	draft := fmt.Sprintf(pgDraft, "")
+	step("the viewer cannot write a draft", viewer, http.MethodPut, pgBase+"/draft", draft, http.StatusForbidden)
 	step("the operator sees no blueprint", operator, http.MethodGet, blueprintListPath, "", http.StatusNotFound)
-	step("the namespace admin writes a draft", admin, http.MethodPut, pgBase+"/draft", pgDraft, http.StatusOK)
+	step("the namespace admin writes a draft", admin, http.MethodPut, pgBase+"/draft", draft, http.StatusOK)
 	step("the viewer cannot publish", viewer, http.MethodPost, pgBase+"/versions", publish, http.StatusForbidden)
 	step("the namespace admin publishes", admin, http.MethodPost, pgBase+"/versions", publish, http.StatusCreated)
 	step("the viewer lists the blueprints", viewer, http.MethodGet, blueprintListPath, "", http.StatusOK)

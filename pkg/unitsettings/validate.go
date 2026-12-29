@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -17,6 +18,8 @@ const (
 	placeholderRepository = "acme/infra"
 	placeholderRef        = "main"
 	maxPoolLen            = 64
+	maxProfileIDLen       = 64
+	profileIDPrefix       = "prf-"
 )
 
 // Validate returns an error that wraps ErrInvalid for settings that the
@@ -29,6 +32,8 @@ const (
 //     job.Location.Validate, and the directory and each file as a path of a
 //     write-back (no path outside the directory, no CI configuration),
 //   - at most MaxFiles files, each unique, and
+//   - the execution source: empty or a known value, with a profile ID for the
+//     source profile only,
 //   - the steps with job.ValidateSteps, with ChangesResources false.
 //
 // Validate refuses a value and never changes it. The error never holds the
@@ -70,7 +75,29 @@ func (s *Settings) validateFields() error {
 		return err
 	}
 
+	if err := s.Execution.validate(); err != nil {
+		return err
+	}
+
 	return validateSteps(s.Steps)
+}
+
+// validate checks the selector of the execution settings.
+func (x Execution) validate() error {
+	switch x.Source {
+	case "", job.SourceDefault:
+		if x.Profile != "" {
+			return fmt.Errorf("%w: execution.profile is for the source %q only", ErrInvalid, job.SourceProfile)
+		}
+	case job.SourceProfile:
+		if !strings.HasPrefix(x.Profile, profileIDPrefix) || !ident.ValidSlug(x.Profile, maxProfileIDLen) {
+			return fmt.Errorf("%w: execution.profile must be the ID of a profile", ErrInvalid)
+		}
+	default:
+		return fmt.Errorf("%w: execution.source must be %q or %q", ErrInvalid, job.SourceDefault, job.SourceProfile)
+	}
+
+	return nil
 }
 
 // CheckPool returns an error that wraps ErrInvalid for a pool that is neither

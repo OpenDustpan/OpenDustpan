@@ -32,6 +32,12 @@ const Tool = "opentofu"
 // values are "api".
 const ChannelHeader = "Dustpan-Channel"
 
+// JobUnlockText tells a job why it cannot end a lock that does not name it,
+// and who can. The TFE-compatible API puts it next to the safe
+// holder name.
+const JobUnlockText = "A job token ends only a lock that names its job. " +
+	"A person ends this lock with `tofu force-unlock`, outside the job."
+
 // Object returns the authorization object of the workspace ref.
 func Object(ref workspace.Ref) (identity.Object, error) {
 	return identity.UnitObject(Tool, ref.Namespace, ref.Name.String())
@@ -173,9 +179,8 @@ func (u Rules) RecordOverrideRefusal(
 }
 
 // RecordJobUnlockRefusal writes the denied entry of a force-unlock that the
-// workspace service refused because of the job of the caller. The rule of job
-// tokens and the guard refuse such a call first, so this entry records a refusal
-// of the service alone. It does nothing for any other error.
+// handler or workspace service refused because of the job of the caller.
+// It runs only if the guard did not record a refusal. It does nothing for any other error.
 func (u Rules) RecordJobUnlockRefusal(
 	ctx context.Context, r *http.Request, p identity.Principal, obj identity.Object, err error,
 ) {

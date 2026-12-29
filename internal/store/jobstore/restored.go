@@ -168,7 +168,7 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 
 	// The state of the backup does not hold what the job did. So the next change
 	// must wait for a person. A write-back changes the code in git and no state.
-	if _, began := j.ChangeBegan(); began && j.Spec.Executor != job.ExecutorWriteBack {
+	if _, began := j.RestoreChangeStep(); began && j.Spec.Executor != job.ExecutorWriteBack {
 		if err := lockRestored(ctx, tx, r, &e, restore); err != nil {
 			return "", err
 		}

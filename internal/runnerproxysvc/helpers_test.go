@@ -45,11 +45,21 @@ const (
 type logBuf struct {
 	mu sync.Mutex
 	b  bytes.Buffer
+	// before runs with each text before the log has it, or is nil.
+	before func(text string)
 }
 
-func newLogBuf() *logBuf { return &logBuf{mu: sync.Mutex{}, b: bytes.Buffer{}} }
+func newLogBuf() *logBuf { return &logBuf{mu: sync.Mutex{}, b: bytes.Buffer{}, before: nil} }
 
 func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	before := l.before
+	l.mu.Unlock()
+
+	if before != nil {
+		before(string(p))
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -59,6 +69,14 @@ func (l *logBuf) Write(p []byte) (int, error) {
 	}
 
 	return n, nil
+}
+
+// runBefore sets the function that runs with each text before the log has it.
+func (l *logBuf) runBefore(f func(text string)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.before = f
 }
 
 func (l *logBuf) text() string {

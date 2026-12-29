@@ -121,7 +121,14 @@ func VerifyPluginRoles(ctx context.Context, s *Service, c *Caller, rec namespace
 	}
 
 	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: "aws-extra", System: ""}
-	req := PublishRequest{Namespace: rec.Name, Name: "aws-extra", Version: "1.0.0", Protocols: nil, Files: staged}
+	req := PublishRequest{
+		NamespaceID: "",
+		Namespace:   rec.Name,
+		Name:        "aws-extra",
+		Version:     "1.0.0",
+		Protocols:   nil,
+		Files:       staged,
+	}
 
 	_, err = s.verifyPlugin(ctx, c, publishing{view: view, req: req, addr: addr, files: files, rec: rec})
 

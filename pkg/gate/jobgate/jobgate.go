@@ -62,7 +62,7 @@ const PolicyVersion = "approval-defaults"
 // collection and the unit of the job. A plan phase gets none.
 //
 // It returns an error, and so the start fails, when a requirement needs more
-// than this version enforces: a fresh authentication window,
+// than this version enforces: a fresh authentication window of 0,
 // groups or users with no IDs, or an unless body. The number of
 // requirements has no check here: a unit has one default for each of the
 // namespace, the collection and the unit, so the defaults give at most three
@@ -190,9 +190,11 @@ func gatesOf(reqs []gate.Requirement, chain []gate.Scope) ([]job.Gate, error) {
 		case len(r.Approvers.UserIDs) != len(r.Approvers.Users) || slices.Contains(r.Approvers.UserIDs, ""):
 			return nil, fmt.Errorf("%w: the requirement %s has incomplete user IDs. Save the approval default again",
 				gate.ErrUnavailable, r.Name)
-		case r.FreshAuth.Set:
-			return nil, fmt.Errorf("%w: the requirement %s asks for a fresh authentication, and a job "+
-				"approval does not enforce it; remove freshAuthSeconds", gate.ErrUnavailable, r.Name)
+		// A window of 0 asks for a step that is used once. No approval can
+		// prove that, so the job would wait until it expires.
+		case r.FreshAuth.Set && r.FreshAuth.Seconds == 0:
+			return nil, fmt.Errorf("%w: the requirement %s asks for a new sign-in at each approval, and a job "+
+				"approval does not enforce it; set freshAuthSeconds to 60 to 900", gate.ErrUnavailable, r.Name)
 		}
 
 		if len(r.Approvers.GroupIDs) != len(r.Approvers.Groups) {
@@ -212,6 +214,7 @@ func gatesOf(reqs []gate.Requirement, chain []gate.Scope) ([]job.Gate, error) {
 			Groups:     r.Approvers.Groups,
 			GroupIDs:   r.Approvers.GroupIDs,
 			AllowSelf:  r.AuthorMayApprove,
+			FreshAuth:  r.FreshAuth,
 			Timeout:    time.Duration(r.TimeoutSeconds) * time.Second,
 			BindPlan:   false,
 			Users:      r.Approvers.Users,

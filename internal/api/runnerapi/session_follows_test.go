@@ -148,7 +148,7 @@ func (p *followsPlan) Plan(_ context.Context, unit identity.Object, req *job.Sta
 		Repository: "acme/infra",
 		Ref:        "main",
 		Directory:  "network",
-		Revision:   "abc1234",
+		Revision:   "0123456789abcdef0123456789abcdef01234567",
 	}
 	var step job.Step
 	step.Name, step.Role, step.Phase, step.Args = "plan", job.RoleTool, job.PhasePlan, []string{"tofu", "plan"}
@@ -177,6 +177,8 @@ func (p *followsPlan) wire(t *testing.T, e *env, auth identity.Authorizer, mode 
 	cfg.Store, cfg.Units, cfg.Planner, cfg.Decider = e.store.jobs, p, p, decider
 	cfg.Executors, cfg.Authorizer, cfg.Gates = []job.Executor{executor}, auth, jobtest.NoGates{}
 	cfg.Fences, cfg.Denials, cfg.Principals = p, p.records, dustpan.NewJobApprovalReaders(p.records).Principals
+	cfg.SourceLimit = job.NewSourceLimit()
+	cfg.FreshAccess = access.WithRequestCache
 	cfg.Now, cfg.Log = followsNow, slog.New(slog.DiscardHandler)
 	jobs, err := job.NewService(cfg)
 	if err != nil {
@@ -381,7 +383,13 @@ func newFollowsSession(t *testing.T, b backend) *followsSession {
 			t.Fatal(err)
 		}
 		o.authz, o.jobs = auth, s.jobs
-		o.claimer = job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{})
+		o.claimer = job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			jobtest.NoGates{},
+			job.WithRevisionCheck(testRevisions{}),
+		)
 		o.mutate = func(cfg *runnerapi.Config) {
 			if cfg.Now == nil {
 				t.Fatal("missing runner clock")
@@ -598,7 +606,7 @@ func (p *followsPlan) refusalCase(t *testing.T, e *env, mode string) followsDeni
 	t.Helper()
 	ns := p.row.Unit.Namespace
 	want := trigger.ErrRunAs
-	subject := "ci-plan"
+	subject := principal.NamespaceSubjectPrefix + "prn-ci"
 	reason := "trigger.run-as-denied"
 	sources, finals := 0, 1
 	switch mode {
@@ -653,7 +661,7 @@ func checkActorMetadata(t *testing.T, e *audit.Entry, reason string) {
 		return
 	}
 	kind := ""
-	if e.Subject == "ci-plan" {
+	if e.Subject == principal.NamespaceSubjectPrefix+"prn-ci" {
 		kind = string(identity.KindService)
 	}
 	if len(e.Changes) != 1 || e.PrincipalKind != kind || e.TokenID != "" ||
