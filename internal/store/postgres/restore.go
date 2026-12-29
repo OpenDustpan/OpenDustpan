@@ -447,15 +447,7 @@ func (s *Store) finishSwap(
 
 	kept.Runners = changes
 
-	// The merge reads the old schema, so it comes before the drop.
-	held, err := mergeChangeHolds(ctx, tx, live, previous)
-	if err != nil {
-		return err
-	}
-
-	kept.HeldUnits = held
-
-	if err := keepRestoreLocks(ctx, tx, live, previous); err != nil {
+	if err := keepRestoreHoldsAndLocks(ctx, tx, live, previous, kept); err != nil {
 		return err
 	}
 
@@ -497,6 +489,21 @@ func (s *Store) finishSwap(
 	kept.Jobs = ended
 
 	return nil
+}
+
+// keepRestoreHoldsAndLocks reads the holds and locks from the previous
+// schema before the swap drops it. It records the units still held in kept.
+func keepRestoreHoldsAndLocks(
+	ctx context.Context, tx pgx.Tx, live, previous string, kept *backup.KeepAccessResult,
+) error {
+	held, err := mergeChangeHolds(ctx, tx, live, previous)
+	if err != nil {
+		return err
+	}
+
+	kept.HeldUnits = held
+
+	return keepRestoreLocks(ctx, tx, live, previous)
 }
 
 // deriveRestored writes, in tx, the rows of the restored schema live that come
