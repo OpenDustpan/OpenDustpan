@@ -92,6 +92,29 @@ func (l *warnLimiter) evictOldest() {
 	}
 }
 
+// noteUntrustedForwarder keeps the request r when it has a forwarding header from
+// a peer that is not a trusted proxy, and writes at most one warning in an hour.
+// The line holds the peer only, never a header value. The text says "may",
+// because each client can send such a header.
+func (a requestAddr) noteUntrustedForwarder(ctx context.Context, r *http.Request, logger *slog.Logger) {
+	if a.untrusted == nil || !a.resolver.UntrustedForwarder(r) {
+		return
+	}
+
+	peer := clientip.Peer(r)
+	if !a.untrusted.Note(peer, a.warns.clock()) || logger == nil {
+		return
+	}
+
+	logger.WarnContext(
+		ctx,
+		"a request has a forwarding header, but its peer is not a trusted proxy: "+
+			"if the peer is your reverse proxy, the server may see all clients as one address; "+
+			"add the peer to --trusted-proxies",
+		slog.String("peer", peer.String()),
+	)
+}
+
 // warnMissingHeader writes one rate-limited warning when a trusted peer sent
 // no forwarding header and the client address is unknown. The line holds the
 // peer and the header name only, never a header value.

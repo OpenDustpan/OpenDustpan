@@ -414,8 +414,9 @@ func newServiceBackedHandlerAt(
 			StateSealer:     testStateSealer(),
 			OnExchangeLimit: nil,
 			Sessions:        sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
-			PasswordLimiter: &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false},
+			PasswordLimiter: &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false},
 			Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
+			SecondFactorBeginLimiter: nil,
 			Providers: []apiserver.SignInProvider{
 				{
 					Method:      redirectMethod(t, stubOIDC{}, testProvider, time.Now),
@@ -431,7 +432,8 @@ func newServiceBackedHandlerAt(
 			},
 			DevCode:      devCode,
 			DevAdmin:     bootstrapAdmin,
-			SecondFactor: nil, MFA: nil,
+			SecondFactor: nil,
+			MFA:          nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   fakeEpochs{},
 		DenialLimiter:      nil,
