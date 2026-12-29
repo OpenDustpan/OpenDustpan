@@ -79,7 +79,7 @@ func classifyView(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusBadRequest, errcode.ViewInvalid, err.Error()), true
 	case errors.Is(err, errViewBody):
 		return problem.New(http.StatusBadRequest, errcode.RequestBodyInvalid, err.Error()), true
-	case errors.Is(err, errViewIdempotencyKey):
+	case errors.Is(err, errIdempotencyKeyOff):
 		return problem.New(http.StatusBadRequest, errcode.RequestIdempotencyKeyUnavailable, err.Error()), true
 	case errors.Is(err, savedview.ErrExists):
 		return problem.New(http.StatusConflict, errcode.ViewAlreadyExists, err.Error()), true
@@ -101,7 +101,7 @@ var (
 		"%w: this route takes the pageSize and pageToken query values only: the view holds the filters",
 		errInvalidQuery,
 	)
-	errViewIdempotencyKey = errors.New(
+	errIdempotencyKeyOff = errors.New(
 		"the Idempotency-Key header is not available on this server: send the request without it",
 	)
 )
@@ -242,7 +242,7 @@ func (h *Handler) viewCaller(
 	// An allowlist: only the kind "person" passes. The bootstrap token, a
 	// service, a workload, a namespace principal, a job, a runner and a kind
 	// that the server does not know all fail the same way.
-	if p.Kind != identity.KindPerson || p.JobID != "" || p.Subject == "" {
+	if p.Kind != identity.KindPerson || p.ClaimsJob() || p.Subject == "" {
 		return refuse("the caller is not a person")
 	}
 
@@ -607,20 +607,6 @@ type keyedCall struct {
 // answers 409 with the ID. The key belongs to the ID of the principal, and not
 // to the subject, so a new principal with the same subject cannot replay it.
 func (h *Handler) keyed(w http.ResponseWriter, r *http.Request, c *savedview.Caller, call keyedCall) {
-	ctx := r.Context()
-
-	if !idempotent.Present(r) {
-		call.serve(w, r)
-
-		return
-	}
-
-	if h.views.idem == nil {
-		h.writeError(ctx, w, errViewIdempotencyKey)
-
-		return
-	}
-
 	in := idempotent.Call{
 		Principal: c.Owner, Build: call.build, SecretAnswer: nil, Required: false, Serve: call.serve,
 	}
@@ -629,8 +615,27 @@ func (h *Handler) keyed(w http.ResponseWriter, r *http.Request, c *savedview.Cal
 		in.SecretAnswer = viewIDOf
 	}
 
-	if err := h.views.idem.Handle(w, r, in); err != nil {
-		h.writeError(ctx, w, err)
+	h.serveKeyed(w, r, h.views.idem, in)
+}
+
+// serveKeyed runs c.Serve, inside idem when the request has the Idempotency-Key
+// header. With a nil idem, such a request answers 400. The caller has
+// authorized the request already: a replay never skips that check.
+func (h *Handler) serveKeyed(w http.ResponseWriter, r *http.Request, idem *idempotent.Middleware, c idempotent.Call) {
+	if !idempotent.Present(r) {
+		c.Serve(w, r)
+
+		return
+	}
+
+	if idem == nil {
+		h.writeError(r.Context(), w, errIdempotencyKeyOff)
+
+		return
+	}
+
+	if err := idem.Handle(w, r, c); err != nil {
+		h.writeError(r.Context(), w, err)
 	}
 }
 

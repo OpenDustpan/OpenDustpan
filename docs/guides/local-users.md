@@ -29,7 +29,7 @@ cause: `no-public-url`, `public-url-not-usable`, `store-keeps-no-sessions` or
 [Console sign-in](console-sign-in.md#why-the-server-has-no-console-sign-in)):
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   https://dustpan.example/api/dustpan/v1/local-users/policy
 ```
 
@@ -49,9 +49,10 @@ While the password sign-in is off, the sign-in, the set-up of a password and
 a reset answer `403` with the error code `local-user.password-sign-in-off`.
 
 A password sign-in next to an identity provider needs a second factor. The
-server cannot ask for a second factor yet. So when you set the switch to
-`"true"` on an installation with an identity provider, each password sign-in
-answers `403` with the error code `local-user.second-factor-required`.
+server asks for it only while the setting `mfa.enabled` is `true`. While it is
+`false` on an installation with an identity provider, each password sign-in
+answers `403` with the error code `local-user.second-factor-required`. See
+[Ask for a second factor after a password](mfa.md).
 
 ## Make a local user
 
@@ -59,7 +60,7 @@ An administrator makes the user. The answer holds a one-use set-up code, and
 no password field:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"userName":"alice","displayName":"Alice Example","reason":"new team member"}' \
   https://dustpan.example/api/dustpan/v1/local-users
@@ -202,8 +203,12 @@ another site cannot sign your browser in to an account of the attacker. The
 request must have the media type `application/json`. When the browser sends
 an `Origin` header, it must be one of the allowed origins of the console.
 When the browser sends `Sec-Fetch-Site`, it must not be `cross-site`. A
-request that fails this check gets the same `401` answer before the server
-reads the store, and spends no unit of the password budget. A client that is
+request from another site gets `403` with the code `sign-in.other-site`. Open
+the server at its public URL then. A request with another media type gets
+`415` with the code `request.content-type-unsupported`. The server gives both
+answers before it reads the store, and they spend no unit of the password
+budget. The log of the server and the audit entry `session:sign-in` name the
+public URL. A client that is
 not a browser, for example curl, sends neither header and passes with the
 JSON media type.
 
@@ -301,7 +306,7 @@ required. Without it, the answer is `404` with the error code
 `local-user.not-found`:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/local-users/locks?principal=prn-..."
 ```
 
@@ -313,12 +318,13 @@ The `scope` of a count is `password` for the count of one source, and
 `passwordname` for the count of every source, in lower case. The rule that
 `GET /api/dustpan/v1/local-users/policy` shows for the second count is named
 `passwordName`. A count of every source has an empty `source`, and an empty
-`lockedUntil` while it holds no lock.
+`lockedUntil` while it holds no lock. The scope `factor` is the count of the
+wrong second factors of the person ([Second factor](mfa.md#limits)).
 
-End every count and lock of the name, with a reason:
+End every count and lock of the name and of the second factors, with a reason:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"principal":"prn-...","reason":"the person called the help desk"}' \
   https://dustpan.example/api/dustpan/v1/local-users/unlock
 ```
@@ -465,7 +471,7 @@ another backup.
 To get access back after a lock-out, a break-glass account signs in with a
 passkey and not with the password sign-in, so its console session can set the
 key back to `"true"` (see [Keep a break-glass account](break-glass-accounts.md)).
-With no break-glass account, use [Host recovery](host-recovery.md).
+With no break-glass account, use [Nobody can sign in](nobody-can-sign-in.md).
 
 `password.minLength` is a JSON number, for example `{"password.minLength": 20}`.
 The other values are JSON strings or booleans as the table shows. The

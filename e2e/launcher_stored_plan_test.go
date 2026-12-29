@@ -23,9 +23,10 @@ import (
 var planSHA256 = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
 
 // storedPlanShim runs the real OpenTofu CLI. A step "init" first writes the
-// configuration, whose value is the text of the file "value", because the job
-// has no checkout. It also asks the helper for the job token and waits until
-// the test registered the apply claim of the job.
+// configuration, whose value is the text of the file "value": the two phases
+// run on one commit, and the test gives each phase another configuration. It
+// also asks the helper for the job token and waits until the test registered
+// the apply claim of the job.
 const storedPlanShim = `#!/bin/sh
 sync=%SYNC%
 if [ "$1" = init ]; then
@@ -79,6 +80,12 @@ func TestLauncherAppliesTheStoredPlan(t *testing.T) {
 	}
 }
 
+// codeOfTheJob returns the files of the commit of a job. The program tofu of the test
+// writes the configuration beside them.
+func codeOfTheJob() map[string]string {
+	return map[string]string{"README.md": "The code of the job.\n"}
+}
+
 // appliesTheStoredPlan runs both phases of one job and reads their logs.
 func appliesTheStoredPlan(t *testing.T, env *e2e.Env, bin, sync, shim string) {
 	t.Helper()
@@ -92,11 +99,16 @@ func appliesTheStoredPlan(t *testing.T, env *e2e.Env, bin, sync, shim string) {
 
 	// The plan phase records the state version at its claim, so the workspace
 	// gets its state before the runner polls.
-	c := claimAPhaseOf(t, env, func(id string) {
+	c, ok := claimAChange(t, env, func(id string) {
 		env.AddApplyPhase(t.Context(), t, id)
+		env.GiveJobCode(t.Context(), t, id, codeOfTheJob())
 
 		ws, base = seedState(t, env)
 	})
+	if !ok {
+		return
+	}
+
 	env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
 
 	writeSync(t, sync, "value", "planned")
@@ -145,7 +157,12 @@ func checkStoredPlanLogs(t *testing.T, env *e2e.Env, job string) {
 		return log
 	}
 
-	stored := planSHA256.FindString(read("plan"))
+	planned := read("plan")
+	if !strings.Contains(planned, "uploaded plan-display: ") || strings.Contains(planned, "format_version") {
+		t.Fatalf("log of plan = %q, want the readable plan stored and not shown", planned)
+	}
+
+	stored := planSHA256.FindString(planned)
 	wrote := planSHA256.FindString(read("apply-init"))
 
 	if stored == "" || stored != wrote {

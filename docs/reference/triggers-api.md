@@ -49,15 +49,18 @@ and the code `request.idempotency-key-unsupported`.
 | `kind` | `review-request-push`, `schedule` or `follows` |
 | `frequency` | For `schedule`: `preset` or `cron`, and `expression`. `expression` is the five-field cron expression, in UTC, that the schedule runs at. For a preset, the minute and the hour come from an offset that the unit ID sets, so they can differ between units. A cron answer repeats the `cron` value in `expression`. |
 | `source` | For `follows`: `id`, `tool` and `name` of the source unit. `name` is empty when the inventory no longer knows the unit, or when you do not hold `unit:read` on the source. |
+| `paths` | For `review-request-push`: the paths in the repository that the trigger watches, 1 to 64 patterns. A trigger with no paths of its own shows the working directory of the unit. |
+| `pathsOrigin` | For `review-request-push`: the source of `paths`. `trigger`: the trigger sets them. `unit`: the directory of the [unit settings](unit-settings-api.md). `built-in-default`: no directory is set, and the path is `.`, the root of the repository. |
 | `enabled` | `false` for a trigger that starts nothing |
 | `lastSaver` | The subject of the person who saved the trigger last |
+| `deliveryHidden` | Only in the answer to the GET of one `follows` trigger: `true` when the server found no proof that you can read the source. You do not hold `unit:read` on it, it no longer exists, or the server could not do the check. The answer does not tell which one. The server omits the field in all other cases. The field does not tell you if a delivery exists. |
 | `runAsPrincipal` | Stable ID of the selected service principal. The server omits it if the trigger has no service or you lack `principal:manage-tokens` on it. |
 | `needsNewSave` | `true` when the last saver no longer holds the actions of a start, or no longer holds `unit:read` on the source of a `follows` trigger. Also `true` when the source of a `follows` trigger no longer exists. Such a trigger starts no plan. Save the trigger again. |
 
 ## Save and replace
 
-The body is one JSON object of at most 16 KiB with the fields `kind`,
-`frequency`, `source`, `runAsPrincipal` and `enabled`. A field that is not in the list fails the
+The body is one JSON object of at most 32 KiB with the fields `kind`,
+`frequency`, `source`, `paths`, `runAsPrincipal` and `enabled`. A field that is not in the list fails the
 request with 400. A body cannot set the unit or the last saver.
 
 | Field | Content |
@@ -65,6 +68,7 @@ request with 400. A body cannot set the unit or the last saver.
 | `kind` | Required. `review-request-push`, `schedule` or `follows` |
 | `frequency` | `schedule` only: `preset` (`hourly`, `every-6-hours`, `daily` or `weekly`) or `cron` |
 | `source` | `follows` only: `{"id": "<unit ID>"}`, a unit of the same namespace |
+| `paths` | Optional, for `review-request-push` only: at most 64 patterns of at most 255 bytes each. With no list or an empty list, the trigger watches the working directory of the unit. The [guide](../guides/run-triggers.md#the-paths-of-a-push-trigger) gives the rules of a pattern. |
 | `runAsPrincipal` | For `follows` and `schedule`. The stable ID of an enabled service principal in the same namespace. You need permission to issue a service token for it. |
 | `enabled` | Optional, default `true` |
 
@@ -81,8 +85,17 @@ or another kind fails with 400 and the code `trigger.invalid`.
 
 The optional body has `reason` (at most 200 characters) and `location`
 (`repository`, `ref`, and optionally `connection`, `directory` and `revision`).
+With a `connection`, the server
+[fixes the commit](jobs-api.md#the-commit-of-a-job) at the start of the job.
 The answer is `{"job": {"id": "job-..."}}` and a `Location` header with the path
 of the job.
+
+The server writes a denied audit entry for each fire that a permission, a
+policy, a gate, a freeze, a limit or a missing runner pool refuses. It writes one also for a
+ref that does not exist, for a Git host that does not give the commit and for a
+`repository` that is not valid, such as a URL with credentials. The entry has the
+same reason as the entry of a refused [job start](jobs-api.md), and never the
+repository. Repeated refusals can share one entry.
 
 ## Errors
 
@@ -95,8 +108,8 @@ last unit of a loop are the same unit.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
-| 400 | `request.body-invalid` | The body is not one JSON object with known fields, or is larger than 16 KiB |
-| 400 | `trigger.invalid` | A value fails validation: the kind, the frequency, the source, the reason or the location |
+| 400 | `request.body-invalid` | The body is not one JSON object with known fields, or is larger than 32 KiB |
+| 400 | `trigger.invalid` | A value fails validation: the kind, the frequency, the source, the paths, the reason or the location |
 | 400 | `request.idempotency-key-unsupported` | A route other than the fire route got an `Idempotency-Key` header |
 | 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header of a fire is not one valid key, or it starts with `drift-` |
 | 403 | `trigger.saver-denied` | The person who saves or fires has no principal record that holds the actions of a start, or the last saver lost access. A new principal that has the subject of the last saver does not count as the last saver |
@@ -104,7 +117,7 @@ last unit of a loop are the same unit.
 | 401 | `session.ended-by-time` | The console session of the caller ended by its idle limit or its maximum length |
 | 429 | `auth.rate-limited` | Too many sign-ins from the address of the request failed |
 | 403 | `access.denied` | The caller lacks an action, or the stack or workspace to change does not exist |
-| 403 | `access.ip-not-allowed`, `session.csrf`, `session.other-site`, `gate.limited`, `gate.rule-failed` | Another cause of a 403, for example an address outside the IP allowlist of the namespace |
+| 403 | `access.ip-not-allowed`, `session.csrf`, `session.other-site`, `gate.limited`, `gate.limit-principal`, `gate.rule-failed` | Another cause of a 403, for example an address outside the IP allowlist of the namespace |
 | 404 | `trigger.not-found` | The namespace, the unit or the trigger does not exist, or the caller cannot read it. One code answers all of these |
 | 421 | `namespace.not-home` | The namespace has another primary installation |
 | 503 | `maintenance.in-maintenance` | The installation is in maintenance mode |
@@ -114,8 +127,13 @@ last unit of a loop are the same unit.
 | 409 | `trigger.disabled` | A fire of a trigger that is off |
 | 409 | `trigger.fire-conflict` | A second fire with the same key, or without a key in the same minute, with another reason or location |
 | 409 | `namespace.fenced` | The namespace moved to another installation during the call. Try again. |
-| 409 | `runner.pool-required` | The namespace needs a runner pool with the purpose `jobs` to save or fire any trigger. For a schedule save, `errorArgs` gives `purpose=jobs` and `feature=schedule-triggers`. Other saves and manual fires give `purpose=jobs` and `feature=run-triggers`. The server saves no change. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
+| 409 | `runner.pool-required` | The namespace needs a runner pool with the purpose `jobs` to save a trigger that is on, and to fire any trigger. A save with `"enabled": false` needs no pool. For a schedule save, `errorArgs` gives `purpose=jobs` and `feature=schedule-triggers`. Other saves and manual fires give `purpose=jobs` and `feature=run-triggers`. The server saves no change. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
 | 409, 422, 429 | `job.frozen`, `job.unsupported`, `job.limit` | The refusal of the job service |
+| 503 | `job.check-unavailable` | The server cannot read the unit at a fire. The server made no job, and its log has the cause. Another failed read can give another code. Send the request again |
 | 403 | `job.policy-denied`, `job.gate-enforced`, `job.agent-denied` | The refusal of the job service |
+| 422 | `job.ref-not-found` | The connection of the location does not find the ref, the commit or the repository. The server makes no job. |
+| 503 | `job.source-unavailable` | The Git host did not give the commit of the location. The server makes no job. Start it again after the time in the header `Retry-After`. |
+| 503 | `job.source-filter-unavailable` | The server cannot read the source filter of the namespace. The server makes no job. Start it again later. |
+| 429 | `job.source-limit` | Too many starts of the caller or of the namespace asked the Git host and [made no job](jobs-api.md#limit-of-the-starts-that-make-no-job). Start it again after the time in the header `Retry-After`. |
 
 An error text never holds the text of an internal failure.

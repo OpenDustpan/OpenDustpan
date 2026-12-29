@@ -12,8 +12,9 @@
 //
 // The package holds no state between requests. The caller stores the
 // Pending value of each authorization request. At the callback, the caller
-// checks the state with CheckState, deletes the stored Pending value so
-// that it works once, and then gives it to Finish.
+// checks the state first, and then gives the Pending value to Finish. The
+// package does not stop a second use of a Pending value: the provider accepts
+// each code once.
 package oauth
 
 import (
@@ -40,6 +41,9 @@ import (
 // Errors of the client. Each one wraps the reason. No error holds a code,
 // a token, a state or a nonce.
 var (
+	// ErrState reports a callback that lacks the proof of its method.
+	ErrState = errors.New("state does not match the sign-in request")
+
 	// ErrConfig reports a configuration that the client cannot use.
 	ErrConfig = errors.New("oauth configuration is not valid")
 	// ErrProvider reports a provider that does not answer correctly: no
@@ -48,9 +52,6 @@ var (
 	ErrProvider = errors.New("identity provider refused the request")
 	// ErrIDToken reports an ID token that the client refuses.
 	ErrIDToken = errors.New("ID token is not valid")
-	// ErrState reports a callback whose state is empty or does not match
-	// the pending request.
-	ErrState = errors.New("state does not match the sign-in request")
 )
 
 // Errors of the HTTP client of the provider.
@@ -125,8 +126,8 @@ type Client struct {
 // New reads the discovery document of the provider and returns a client.
 // It answers ErrConfig for a configuration with a missing or wrong field,
 // and ErrProvider when the discovery document cannot be read, names an
-// endpoint that does not use HTTPS, or names no signature algorithm that
-// the client accepts.
+// endpoint that does not use HTTPS, or names no signature algorithm or no
+// client authentication method that the client supports.
 func New(ctx context.Context, cfg Config) (*Client, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -153,6 +154,13 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		return nil, err
 	}
 
+	endpoint := provider.Endpoint()
+
+	endpoint.AuthStyle, err = tokenAuthStyle(provider)
+	if err != nil {
+		return nil, err
+	}
+
 	scopes := []string{scopeOpenID}
 	for _, s := range cfg.Scopes {
 		if !slices.Contains(scopes, s) {
@@ -168,7 +176,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		oauth2: oauth2.Config{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
-			Endpoint:     provider.Endpoint(),
+			Endpoint:     endpoint,
 			RedirectURL:  cfg.RedirectURL,
 			Scopes:       scopes,
 		},
@@ -398,17 +406,6 @@ type Pending struct {
 	HasMaxAge bool
 }
 
-// CheckState returns ErrState when got, the state of the callback, is
-// empty or differs from the state of the pending request p. The compare
-// takes constant time.
-func CheckState(got string, p Pending) error {
-	if got == "" || p.State == "" || subtle.ConstantTimeCompare([]byte(got), []byte(p.State)) != 1 {
-		return ErrState
-	}
-
-	return nil
-}
-
 // Begin returns the authorization URL to send the browser to, and the
 // Pending value of the request. Each call makes a new state, nonce and
 // PKCE verifier. The request sends MaxAge in whole seconds, and a
@@ -450,16 +447,21 @@ type Identity struct {
 
 // Finish exchanges the code of the callback for tokens and checks the ID
 // token against the pending request p. Before it calls Finish, the caller
-// checks the state of the callback with CheckState and deletes the stored
-// p, so that a pending request works once. Finish answers
+// checks the state of the callback. Finish answers
 // ErrProvider when the token endpoint refuses the code, and ErrIDToken
 // when the ID token is missing or fails a check.
 func (c *Client) Finish(ctx context.Context, code string, p Pending) (Identity, error) {
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.http)
+	// Defense in depth: the start of a sign-in refuses a request with no
+	// verifier too. This check stays because a request to a CAS server has
+	// none, and a new provider with the ID of a deleted CAS provider would
+	// then exchange a code without PKCE. It does not rely on that refusal.
+	if p.Verifier == "" {
+		return Identity{}, fmt.Errorf("%w: the request has no PKCE verifier", ErrState)
+	}
 
-	token, err := c.oauth2.Exchange(ctx, code, oauth2.VerifierOption(p.Verifier))
+	token, err := exchangeCode(ctx, c.http, &c.oauth2, code, p.Verifier)
 	if err != nil {
-		return Identity{}, exchangeError(err)
+		return Identity{}, err
 	}
 
 	raw, ok := token.Extra("id_token").(string)
@@ -473,28 +475,6 @@ func (c *Client) Finish(ctx context.Context, code string, p Pending) (Identity, 
 	}
 
 	return c.checkClaims(idToken, p)
-}
-
-// exchangeError returns ErrProvider for a failed code exchange. For an
-// answer of the token endpoint, it keeps only the HTTP status and the
-// OAuth error code. The body of the answer stays out, because a provider
-// can echo the request in it.
-func exchangeError(err error) error {
-	var re *oauth2.RetrieveError
-	if errors.As(err, &re) && re.Response != nil {
-		if re.ErrorCode != "" {
-			return refusedError{err: fmt.Errorf(
-				"%w: code exchange: status %d, error %q",
-				ErrProvider,
-				re.Response.StatusCode,
-				re.ErrorCode,
-			)}
-		}
-
-		return refusedError{err: fmt.Errorf("%w: code exchange: status %d", ErrProvider, re.Response.StatusCode)}
-	}
-
-	return fmt.Errorf("%w: code exchange: %w", ErrProvider, err)
 }
 
 // idClaims are the claims that Finish reads after go-oidc checked the

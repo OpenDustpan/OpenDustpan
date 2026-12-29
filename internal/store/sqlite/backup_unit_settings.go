@@ -20,8 +20,21 @@ func sqliteUnitSettingsBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
-			table:   "unit_defaults",
-			columns: []string{backupColNamespaceID, "pool", backupColVersion, backupColUpdatedAtMs},
+			table: "unit_defaults",
+			columns: []string{
+				backupColNamespaceID,
+				"pool",
+				"apply_timing",
+				"forbid_timing_override",
+				backupColVersion,
+				backupColUpdatedAtMs,
+			},
+		},
+		{
+			table: "collection_defaults",
+			columns: []string{
+				"collection_id", "apply_timing", "forbid_timing_override", backupColVersion, backupColUpdatedAtMs,
+			},
 		},
 	}
 }
@@ -82,7 +95,7 @@ FROM unit_settings AS s LEFT JOIN namespaces AS n ON n.id = s.namespace_id`
 
 // checkStagedUnitDefaults checks each unit defaults row of a staged backup.
 func checkStagedUnitDefaults(ctx context.Context, conn *sql.DB) (retErr error) {
-	const defaults = `SELECT n.name, d.pool, d.version
+	const defaults = `SELECT n.name, d.pool, d.apply_timing, d.forbid_timing_override, d.version
 FROM unit_defaults AS d LEFT JOIN namespaces AS n ON n.id = d.namespace_id`
 
 	rows, err := statementOf(defaults).query(ctx, conn)
@@ -100,10 +113,18 @@ FROM unit_defaults AS d LEFT JOIN namespaces AS n ON n.id = d.namespace_id`
 		var (
 			namespace sql.NullString
 			pool      string
+			defaults  unitsettings.NamespaceDefaults
 			version   int64
 		)
 
-		if scanErr := rows.Scan(&namespace, &pool, &version); scanErr != nil {
+		scanErr := rows.Scan(
+			&namespace,
+			&pool,
+			&defaults.ApplyTiming,
+			&defaults.ForbidTimingOverride,
+			&version,
+		)
+		if scanErr != nil {
 			return fmt.Errorf("read staged unit defaults: %w", backup.ErrExportRead)
 		}
 
@@ -115,10 +136,61 @@ FROM unit_defaults AS d LEFT JOIN namespaces AS n ON n.id = d.namespace_id`
 			return fmt.Errorf("staged unit defaults of %q are not valid: %w: %w", namespace.String, poolErr,
 				backup.ErrCorrupt)
 		}
+
+		if timingErr := defaults.CheckTiming(); timingErr != nil {
+			return fmt.Errorf("staged unit defaults of %q are not valid: %w: %w", namespace.String, timingErr,
+				backup.ErrCorrupt)
+		}
 	}
 
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return fmt.Errorf("read staged unit defaults: %w", backup.ErrExportRead)
+	}
+
+	return checkStagedCollectionDefaults(ctx, conn)
+}
+
+// checkStagedCollectionDefaults checks each collection defaults row of a staged backup.
+func checkStagedCollectionDefaults(ctx context.Context, conn *sql.DB) (retErr error) {
+	const defaults = `SELECT d.collection_id, c.id, d.apply_timing, d.forbid_timing_override, d.version
+FROM collection_defaults AS d LEFT JOIN collections AS c ON c.id = d.collection_id`
+
+	rows, err := statementOf(defaults).query(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("read staged collection defaults: %w", backup.ErrExportRead)
+	}
+
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close staged collection defaults: %w", backup.ErrExportRead)
+		}
+	}()
+
+	for rows.Next() {
+		var (
+			id       string
+			known    sql.NullString
+			defaults unitsettings.CollectionDefaults
+		)
+
+		scanErr := rows.Scan(&id, &known, &defaults.ApplyTiming, &defaults.ForbidTimingOverride, &defaults.Version)
+		if scanErr != nil {
+			return fmt.Errorf("read staged collection defaults: %w", backup.ErrExportRead)
+		}
+
+		if !known.Valid || defaults.Version < 1 {
+			return fmt.Errorf("staged defaults of collection %q have no collection or a bad version: %w", id,
+				backup.ErrCorrupt)
+		}
+
+		if timingErr := defaults.CheckTiming(); timingErr != nil {
+			return fmt.Errorf("staged defaults of collection %q are not valid: %w: %w", id, timingErr,
+				backup.ErrCorrupt)
+		}
+	}
+
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return fmt.Errorf("read staged collection defaults: %w", backup.ErrExportRead)
 	}
 
 	return nil

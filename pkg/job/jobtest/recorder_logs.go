@@ -116,6 +116,8 @@ func testLogLifecycle(t *testing.T, h RecorderHarness) {
 		t.Fatalf("open log = %+v, want version 1 of jlv-, open, with the end of the retention period", log)
 	}
 
+	h.stored(t, job.LogItem(historyUnit(a), log.ID), log.ExpiresAt)
+
 	mustEnd(t, h, a, stepPrepare, 0)
 	checkClosedLog(t, h, a, chunks)
 

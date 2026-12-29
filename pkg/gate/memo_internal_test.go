@@ -74,6 +74,7 @@ func TestSnapshotMemo(t *testing.T) {
 		kindReader: nil,
 		isDev:      nil,
 		breakGlass: nil,
+		authz:      nil,
 		now:        nil,
 		log:        nil,
 	}

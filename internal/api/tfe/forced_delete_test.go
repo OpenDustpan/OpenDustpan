@@ -156,9 +156,11 @@ func (p *deleteProbe) Get(ctx context.Context, ref workspace.Ref) (workspace.Wor
 	return p.WorkspaceService.Get(ctx, ref)
 }
 
-func (p *deleteProbe) Delete(ctx context.Context, ref workspace.Ref, e audit.Entry) error {
+func (p *deleteProbe) ForceDelete(
+	ctx context.Context, ref workspace.Ref, checked workspace.CheckedState, e audit.Entry,
+) error {
 	p.calls++
-	return p.WorkspaceService.Delete(ctx, ref, e)
+	return p.WorkspaceService.ForceDelete(ctx, ref, checked, e)
 }
 
 func declareFollower(
@@ -182,15 +184,15 @@ func declareFollower(
 		t.Fatal(err)
 	}
 	tr := trigger.Trigger{
-		ID:          "private-trigger",
-		Kind:        trigger.KindFollows,
-		Unit:        graph.Unit{Namespace: "acme", Tool: "opentofu", ID: follower.ID.String()},
-		Source:      graph.Unit{Namespace: "acme", Tool: "opentofu", ID: ws.ID.String()},
-		Enabled:     true,
-		Frequency:   trigger.Frequency{Preset: "", Cron: ""},
-		LastSaver:   "alice",
-		RunAsID:     "",
-		LastSaverID: "prn-alice",
+		ID:        "private-trigger",
+		Kind:      trigger.KindFollows,
+		Unit:      graph.Unit{Namespace: "acme", Tool: "opentofu", ID: follower.ID.String()},
+		Source:    graph.Unit{Namespace: "acme", Tool: "opentofu", ID: ws.ID.String()},
+		Enabled:   true,
+		Frequency: trigger.Frequency{Preset: "", Cron: ""},
+		LastSaver: "alice",
+		RunAsID:   "",
+		Paths:     trigger.StoredPaths(""), LastSaverID: "prn-alice",
 	}
 	entry := placementtest.Entry(ns.Name)
 	entry.Action = "trigger:put"

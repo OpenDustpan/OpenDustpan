@@ -6,9 +6,9 @@ package gen
 // generated file, in one pull request (ADR 43, decision 8.5).
 const (
 	// Commit is the pinned commit of pulumi/pulumi.
-	Commit = "128d3f2ec94e147915a6a928fdf7449d561d560e"
+	Commit = "7642fa4892ea3fea59d47b1d54c40b87c85d41e2"
 	// Tag is the release tag of Commit.
-	Tag = "v3.268.0"
+	Tag = "v3.283.0"
 	// InputSHA256 is the hex SHA-256 of testdata/journal.go.
 	InputSHA256 = "088753b1c35890644e63168c05e35fe2c88751f6317418a6db65fdf8455464cc"
 )

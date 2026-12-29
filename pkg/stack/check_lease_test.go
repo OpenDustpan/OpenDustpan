@@ -13,7 +13,7 @@ import (
 func checkLeaseRight(t *testing.T, f updatesFixture, s stack.Started) {
 	t.Helper()
 
-	if checkErr := f.svc.CheckLease(t.Context(), f.ref, s.Update.ID, s.Token); checkErr != nil {
+	if _, checkErr := f.svc.CheckLease(t.Context(), f.ref, s.Update.ID, s.Token); checkErr != nil {
 		t.Fatalf("check right token: %v", checkErr)
 	}
 }
@@ -27,7 +27,7 @@ func checkLeaseForeign(t *testing.T, f updatesFixture, s stack.Started) {
 		t.Fatalf("new token: %v", newErr)
 	}
 
-	if checkErr := f.svc.CheckLease(t.Context(), f.ref, s.Update.ID, foreign); !errors.Is(
+	if _, checkErr := f.svc.CheckLease(t.Context(), f.ref, s.Update.ID, foreign); !errors.Is(
 		checkErr,
 		stack.ErrLeaseInvalid,
 	) {
@@ -50,7 +50,7 @@ func checkLeaseNotStarted(t *testing.T, f updatesFixture, s stack.Started) {
 		t.Fatalf("create: %v", createErr)
 	}
 
-	if checkErr := f.svc.CheckLease(t.Context(), f.ref, notStarted.ID, s.Token); !errors.Is(
+	if _, checkErr := f.svc.CheckLease(t.Context(), f.ref, notStarted.ID, s.Token); !errors.Is(
 		checkErr,
 		stack.ErrLeaseInvalid,
 	) {
@@ -75,7 +75,7 @@ func checkLeaseUnknown(t *testing.T, f updatesFixture, s stack.Started) {
 		t.Fatalf("get unknown update: %v, want ErrUpdateNotFound", getErr)
 	}
 
-	if checkErr := f.svc.CheckLease(t.Context(), f.ref, unknown, s.Token); !errors.Is(
+	if _, checkErr := f.svc.CheckLease(t.Context(), f.ref, unknown, s.Token); !errors.Is(
 		checkErr,
 		stack.ErrUpdateNotFound,
 	) {
@@ -95,7 +95,7 @@ func checkLeaseExpired(t *testing.T, f updatesFixture, s stack.Started) {
 
 	f.clock.Advance(6 * time.Minute)
 
-	if checkErr := f.svc.CheckLease(t.Context(), f.ref, s.Update.ID, s.Token); checkErr != nil {
+	if _, checkErr := f.svc.CheckLease(t.Context(), f.ref, s.Update.ID, s.Token); checkErr != nil {
 		t.Errorf("check expired lease with right token: %v, want nil", checkErr)
 	}
 

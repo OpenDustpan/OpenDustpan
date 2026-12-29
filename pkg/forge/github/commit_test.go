@@ -121,6 +121,13 @@ func rawForgeWith(t *testing.T, basePath string, opts rawOptions, h http.Handler
 	return rawClient{Forge: fg}
 }
 
+// headOfPath is the answer of GitHub for the branch in the path of r, at the commit id.
+func headOfPath(r *http.Request, id string) string {
+	_, branch, _ := strings.Cut(r.URL.Path, "/git/ref/heads/")
+
+	return `{"ref":"refs/heads/` + branch + `","object":{"sha":"` + id + `","type":"commit"}}`
+}
+
 // answer writes status and body.
 func answer(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "application/json")
@@ -145,7 +152,7 @@ func oneCommit(base string) forge.CommitRequest {
 func fixedAnswer(status int, headers map[string]string, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/git/ref/heads/") {
-			answer(w, http.StatusOK, `{"object":{"sha":"`+rawBase+`"}}`)
+			answer(w, http.StatusOK, headOfPath(r, rawBase))
 
 			return
 		}
@@ -942,7 +949,7 @@ func TestCommitFollowsAMovedBranchAtMostThreeTimes(t *testing.T) {
 		case strings.Contains(r.URL.Path, "/git/ref/heads/"):
 			heads++
 
-			answer(w, http.StatusOK, `{"object":{"sha":"`+shaN(1000+heads)+`"}}`)
+			answer(w, http.StatusOK, headOfPath(r, shaN(1000+heads)))
 		case strings.Contains(r.URL.Path, "/compare/"):
 			answer(w, http.StatusOK, aheadOf(rawBase))
 		case strings.Contains(r.URL.Path, "/git/trees/"):
@@ -1021,7 +1028,7 @@ func TestCommitNeedsTheBaseToBeAnAncestor(t *testing.T) {
 
 				switch {
 				case strings.Contains(r.URL.Path, "/git/ref/heads/"):
-					answer(w, http.StatusOK, `{"object":{"sha":"`+rawCommit+`"}}`)
+					answer(w, http.StatusOK, headOfPath(r, rawCommit))
 				case strings.Contains(r.URL.Path, "/compare/"):
 					answer(w, tt.status, tt.body)
 				case strings.Contains(r.URL.Path, "/git/trees/"):
