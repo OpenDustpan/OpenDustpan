@@ -186,10 +186,8 @@ func readBackupAccess(t *testing.T, ports keepAccessPorts) backupAccess {
 	}
 }
 
-// createKeepSession writes one person, one session of that person, so the backup holds them and the later changes have
-// something to
-// keep. The person is new, so the inactivity sweep of the seed leaves it
-// active.
+// createKeepSession writes a person and a session for the backup to keep.
+// The person is new, so the inactivity sweep leaves the session active.
 func createKeepSession(t *testing.T, ports keepAccessPorts) {
 	t.Helper()
 

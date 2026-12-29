@@ -11,4 +11,4 @@
 ## 3. Definition of done
 
 - [x] 3.1 Add an e2e step for a second callback, and update docs/guides/console-sign-in.md.
-- [ ] 3.2 Run the full check. Check: `make check` with zero findings. Confirmed by: CI
+- [x] 3.2 Run the full check. Check: `make check` with zero findings. Confirmed by: CI
