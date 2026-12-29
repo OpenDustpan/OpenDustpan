@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -577,6 +578,45 @@ func allowApplyClaimer(
 	return c
 }
 
+// jobHarness returns the harness of the suite of job.Store over s.
+func jobHarness(t *testing.T, s *sqlite.Store) jobtest.Harness {
+	t.Helper()
+
+	j := s.Jobs()
+	setFreshSettingOff(t, j)
+
+	ops := s.DurableOperationsPort()
+	d := &jobDomain{s: s}
+
+	return jobtest.Harness{
+		Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+		Claimer: allowApplyClaimer(t, j, ops, s),
+		Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
+		KeyRecords: s.Idempotency(idempotencytest.TestWrapper(t, 1)),
+		FailAudit: func(t *testing.T) {
+			t.Helper()
+
+			// The trigger fails each insert into the audit log, so the append
+			// of a create fails after the insert of the job.
+			const q = `CREATE TRIGGER fail_audit BEFORE INSERT ON audit_entries
+BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END`
+
+			if _, err := sqlite.DB(s).ExecContext(t.Context(), q); err != nil {
+				t.Fatalf("create the audit fault: %v", err)
+			}
+		},
+		AgeJob: func(t *testing.T, id job.ID, by time.Duration) {
+			t.Helper()
+
+			err := s.ExecForTest(t.Context(),
+				`UPDATE jobs SET created_at_ms = created_at_ms - ? WHERE id = ?`, by.Milliseconds(), string(id))
+			if err != nil {
+				t.Fatalf("age job %s: %v", id, err)
+			}
+		},
+	}
+}
+
 func TestJobConformance(t *testing.T) {
 	t.Parallel()
 
@@ -584,38 +624,7 @@ func TestJobConformance(t *testing.T) {
 		t.Helper()
 
 		s := open(t)
-		j := s.Jobs()
-		setFreshSettingOff(t, j)
-
-		ops := s.DurableOperationsPort()
-		d := &jobDomain{s: s}
-
-		return jobtest.Harness{
-			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
-			Claimer: allowApplyClaimer(t, j, ops, s),
-			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
-			FailAudit: func(t *testing.T) {
-				t.Helper()
-
-				// The trigger fails each insert into the audit log, so the append
-				// of a create fails after the insert of the job.
-				const q = `CREATE TRIGGER fail_audit BEFORE INSERT ON audit_entries
-BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END`
-
-				if _, err := sqlite.DB(s).ExecContext(t.Context(), q); err != nil {
-					t.Fatalf("create the audit fault: %v", err)
-				}
-			},
-			AgeJob: func(t *testing.T, id job.ID, by time.Duration) {
-				t.Helper()
-
-				err := s.ExecForTest(t.Context(),
-					`UPDATE jobs SET created_at_ms = created_at_ms - ? WHERE id = ?`, by.Milliseconds(), string(id))
-				if err != nil {
-					t.Fatalf("age job %s: %v", id, err)
-				}
-			},
-		}
+		return jobHarness(t, s)
 	})
 }
 
@@ -638,7 +647,7 @@ func TestJobMaintenanceRace(t *testing.T) {
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
 			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
-			FailAudit: nil, AgeJob: nil,
+			FailAudit: nil, AgeJob: nil, KeyRecords: nil,
 		}, j, s
 	})
 }
@@ -665,7 +674,7 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 				Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 				Claimer: allowApplyClaimer(t, j, ops, s),
 				Domain:  d, WriteState: d.WriteState(),
-				FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil,
+				FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil, KeyRecords: nil,
 			},
 			Denials: s,
 			FailUnitRead: func(t *testing.T) string {
@@ -858,7 +867,7 @@ func newRecorderHarnessOf(
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
 			Domain:  d, WriteState: d.WriteState(),
-			FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil,
+			FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil, KeyRecords: nil,
 		},
 		Records:  j,
 		ItemKeys: s,

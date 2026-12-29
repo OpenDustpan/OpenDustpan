@@ -540,3 +540,122 @@ func TestSharedBudgetStaysInItsScope(t *testing.T) {
 		t.Fatalf("counts = %v, want two misses under the exhausted scope and one under the other", counter.counts)
 	}
 }
+
+// TestTakeHoldsAUnitUntilTheStepEnds proves that a step in progress holds its
+// unit, that a released unit comes back, and that a failed one stays spent.
+func TestTakeHoldsAUnitUntilTheStepEnds(t *testing.T) {
+	t.Parallel()
+
+	g := newGate(t, &countingAuthenticator{lookups: atomic.Int64{}}, newClock(),
+		gateOptions{penalty: time.Millisecond, maxWaiting: 4, maxSources: 0})
+	ctx := authgate.WithRequest(t.Context(), "192.0.2.1")
+
+	units := make([]*authgate.Unit, 3)
+	for i := range units {
+		u, err := g.Take(ctx)
+		if err != nil {
+			t.Fatalf("take %d: %v", i, err)
+		}
+
+		units[i] = u
+	}
+
+	gone := authgate.WithRequest(canceled(t), "192.0.2.1")
+	if _, err := g.Take(gone); !errors.Is(err, identity.ErrRateLimited) {
+		t.Fatalf("take with the budget in flight = %v, want ErrRateLimited", err)
+	}
+
+	units[0].Release()
+
+	if u, err := g.Take(gone); err != nil {
+		t.Fatalf("take after a release = %v, want nil", err)
+	} else {
+		u.Fail()
+		u.Release()
+	}
+
+	units[1].Fail()
+	units[1].Release()
+	units[2].Fail()
+	units[2].Release()
+
+	if err := g.Admit(gone); !errors.Is(err, identity.ErrRateLimited) {
+		t.Fatalf("admit after three failures = %v, want ErrRateLimited", err)
+	}
+
+	// Over the budget, the step waits the penalty and holds no unit.
+	u, err := g.Take(ctx)
+	if err != nil {
+		t.Fatalf("take after the penalty: %v", err)
+	}
+
+	u.Fail()
+	u.Release()
+
+	if err := g.Admit(gone); !errors.Is(err, identity.ErrRateLimited) {
+		t.Fatalf("admit after the penalty step failed = %v, want ErrRateLimited", err)
+	}
+}
+
+// TestTakeCountsAFailureOnceInTheSharedCount proves that a failed step counts for
+// every server of the installation, with a unit and after the penalty, and that a
+// step that works counts nothing.
+func TestTakeCountsAFailureOnceInTheSharedCount(t *testing.T) {
+	t.Parallel()
+
+	counter := &scopedCounter{counts: map[string]int64{}, mu: sync.Mutex{}}
+	c := newClock()
+
+	g, err := authgate.New(authgate.Config{
+		Next: &countingAuthenticator{lookups: atomic.Int64{}}, Failures: counter, Scope: "",
+		Charge: nil, Logger: nil, Now: c.Now, Window: time.Minute, CounterErrors: nil,
+		Burst: 1, Refill: time.Hour, Penalty: time.Millisecond, MaxWaiting: 0, MaxSources: 0,
+	})
+	if err != nil {
+		t.Fatalf("new gate: %v", err)
+	}
+
+	ctx := authgate.WithRequest(t.Context(), "192.0.2.1")
+
+	// The first step works, the second fails with a unit, and the third fails
+	// after the penalty.
+	for i, want := range []int64{0, 1, 2} {
+		u, err := g.Take(ctx)
+		if err != nil {
+			t.Fatalf("take %d: %v", i, err)
+		}
+
+		if i > 0 {
+			u.Fail()
+		}
+
+		u.Release()
+
+		counter.mu.Lock()
+		got := counter.counts["192.0.2.1"]
+		counter.mu.Unlock()
+
+		if got != want {
+			t.Fatalf("shared count after step %d = %d, want %d", i, got, want)
+		}
+	}
+}
+
+// TestTakeWithoutARequest proves that Take admits a context with no request and
+// that its unit counts nothing.
+func TestTakeWithoutARequest(t *testing.T) {
+	t.Parallel()
+
+	g := newGate(t, &countingAuthenticator{lookups: atomic.Int64{}}, newClock(),
+		gateOptions{penalty: time.Millisecond, maxWaiting: 4, maxSources: 0})
+
+	for range 5 {
+		u, err := g.Take(canceled(t))
+		if err != nil {
+			t.Fatalf("take: %v", err)
+		}
+
+		u.Fail()
+		u.Release()
+	}
+}

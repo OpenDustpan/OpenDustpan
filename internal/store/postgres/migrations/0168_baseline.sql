@@ -2055,17 +2055,6 @@ CREATE TABLE sign_in_providers (
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'namespace-principal', 'scim-token', 'sign-in', 'system', 'token'))
 );
 
-CREATE TABLE sign_in_requests (
-    digest text NOT NULL,
-    provider text NOT NULL,
-    nonce text NOT NULL,
-    verifier text NOT NULL,
-    return_path text NOT NULL,
-    created_at_ms bigint NOT NULL,
-    expires_at_ms bigint NOT NULL,
-    max_age_ms bigint
-);
-
 CREATE TABLE source_snapshot_jobs (
     snapshot_id text NOT NULL,
     job_id text NOT NULL,
@@ -3025,9 +3014,6 @@ ALTER TABLE ONLY sign_in_failures
 ALTER TABLE ONLY sign_in_providers
     ADD CONSTRAINT sign_in_providers_pkey PRIMARY KEY (provider_id);
 
-ALTER TABLE ONLY sign_in_requests
-    ADD CONSTRAINT sign_in_requests_pkey PRIMARY KEY (digest);
-
 ALTER TABLE ONLY source_snapshot_jobs
     ADD CONSTRAINT source_snapshot_jobs_pkey PRIMARY KEY (snapshot_id, job_id);
 
@@ -3363,8 +3349,6 @@ CREATE UNIQUE INDEX sessions_digest ON sessions USING btree (digest);
 CREATE INDEX sessions_principal ON sessions USING btree (principal_id, created_at_ms DESC, id COLLATE "C" DESC);
 
 CREATE INDEX sign_in_failures_window_end ON sign_in_failures USING btree (window_end_ms);
-
-CREATE INDEX sign_in_requests_expiry ON sign_in_requests USING btree (expires_at_ms);
 
 CREATE INDEX source_snapshot_jobs_job ON source_snapshot_jobs USING btree (job_id);
 

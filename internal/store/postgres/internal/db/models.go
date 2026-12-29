@@ -1821,17 +1821,6 @@ type SignInProvider struct {
 	HeaderTrustedProxies string
 }
 
-type SignInRequest struct {
-	Digest      string
-	Provider    string
-	Nonce       string
-	Verifier    string
-	ReturnPath  string
-	CreatedAtMs int64
-	ExpiresAtMs int64
-	MaxAgeMs    pgtype.Int8
-}
-
 type SourceSnapshot struct {
 	ID          string
 	NamespaceID string

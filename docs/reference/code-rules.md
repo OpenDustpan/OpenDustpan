@@ -526,6 +526,20 @@ records `unit:write` with outcome `denied` in the audit log.
   the code `access.denied` and writes an audit entry with the outcome
   `denied` and the reason `only the person who started the job can confirm
   it`, with the route suffix.
+<!-- code-rule: job.ErrPersonNeeded -->
+- Only a person can start an apply after a `warn` of the gates. The person acts
+  with a session or an access token of their own. A service, an agent, a job, a
+  CI token and the bootstrap administrator token cannot start it, whatever grant
+  they hold. A person with no active record, for example a disabled one, cannot
+  start it. On a production installation, a user of the development sign-in
+  cannot start it either. The service tests the start action first. A caller
+  without it, and each job token, gets 403 with the code `access.denied`. Each
+  other refusal of this rule answers 403 with the code `job.person-needed`. It
+  writes an audit entry with the start action of the job, the outcome `denied`
+  and the reason `only a person can start an apply after a warn`, with the
+  route suffix. The reconcile tests the development sign-in again before it
+  dispatches the apply. If it refuses the start there, the job waits with the
+  reason `plan-gates`.
 <!-- code-rule: workspace.ErrClaimNoApply -->
 - Only a job with an apply phase registers an apply claim. A claim reserves
   resources for an apply, so the claim of a job that only plans would block the
@@ -568,6 +582,13 @@ records `unit:write` with outcome `denied` in the audit log.
   must always end with the job blocked. The reason of a blocked job holds only
   printable ASCII of the address, cut at 64 characters.
 
+- The server refuses a start on a Git host connection after 10 starts of one caller,
+  or 30 starts in one namespace, asked the Git host in 60 seconds and made no job.
+  A person sees 429 with the code `job.source-limit` and the wait in the header
+  `Retry-After`. The audit log has one denied entry with the reason `too many
+  starts asked the Git host and made no job`, with the route suffix
+  ([Limit of the starts that make no job](jobs-api.md#limit-of-the-starts-that-make-no-job)).
+  <!-- code-rule: job.ErrSourceLimit -->
 - A restore ends each open apply, destroy and write-back of the backup, except a
   write-back that waits for its state version. No grant and no setting changes
   this. The reason: a person can have canceled the job after the backup, and the

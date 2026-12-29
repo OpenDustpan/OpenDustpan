@@ -66,6 +66,8 @@ func TestNewSignInServiceNeedsGroupApplier(t *testing.T) {
 			_, err := newSignInService(signInServiceInputs{
 				principals: nil, store: tc.store, sessions: nil, audit: nil,
 				logger: nil, onAuditFailure: nil, removals: nil, protected: nil, cover: nil,
+				secondFactor: nil, nextToSSO: nil,
+				bindings: nil,
 			})
 			if !errors.Is(err, errSignInStore) || !strings.Contains(err.Error(), tc.text) {
 				t.Fatalf("newSignInService = %v, want %v with %q", err, errSignInStore, tc.text)

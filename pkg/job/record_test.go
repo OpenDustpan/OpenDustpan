@@ -41,6 +41,7 @@ func emptyPhase(k job.PhaseKind) job.Phase {
 		Refusals:     nil,
 		Waits:        0,
 		HeldToken:    0,
+		Decision:     nil,
 	}
 }
 
@@ -102,6 +103,7 @@ func recordJob() *job.Job {
 		},
 		StateChangedAt: time.Time{},
 		StartedByID:    "", Restored: nil,
+		StartedWith: "",
 	}
 }
 

@@ -56,6 +56,7 @@ func JobWithPlan(t *testing.T, ns namespace.Name, ws workspace.ID, jobID, planID
 		},
 		Phases:      make([]job.Phase, len(phases)),
 		StartedByID: "",
+		StartedWith: "",
 	}
 
 	for i, kind := range phases {

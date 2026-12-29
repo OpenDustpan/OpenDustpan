@@ -363,6 +363,7 @@ func (s *jobTokenServer) dispatchJob(t *testing.T, pool string, unit identity.Ob
 		ProxyLogs: nil, Refusals: nil,
 		Waits:     0,
 		HeldToken: 0,
+		Decision:  nil,
 	}}
 	j.StartedBy, j.StartedByID = "ada", "prn-ada"
 	j.Source = job.SourceAPI

@@ -105,9 +105,9 @@ const (
 // Request returns a valid request in the namespace ns.
 func Request(ns namespace.Name) source.Request {
 	return source.Request{
-		Namespace: ns, Connection: "github", Repository: "acme/infra", Commit: commitA, Format: source.FormatSHA1,
+		Namespace: ns, Connection: gitConnection, Repository: gitRepository, Commit: commitA, Format: source.FormatSHA1,
 		Filter: portsource.Filter{
-			Submodules: nil, LargeFiles: nil, FailOnDenied: false, ProtectedBranches: []string{"main"},
+			Submodules: nil, LargeFiles: nil, FailOnDenied: false, ProtectedBranches: []string{gitBranch},
 		},
 	}
 }

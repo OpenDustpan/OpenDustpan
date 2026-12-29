@@ -1064,8 +1064,7 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 	}
 }
 
-// sqliteSessionBackupTables lists the column lists of the session and
-// sign-in request tables.
+// sqliteSessionBackupTables lists the column lists of the session tables.
 func sqliteSessionBackupTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
@@ -1084,19 +1083,6 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"source_ip",
 				"user_agent",
 				"generation",
-			},
-		},
-		{
-			table: "sign_in_requests",
-			columns: []string{
-				backupColDigest,
-				"provider",
-				"nonce",
-				"verifier",
-				"return_path",
-				backupColCreatedAtMs,
-				backupColExpiresAtMs,
-				"max_age_ms",
 			},
 		},
 		{

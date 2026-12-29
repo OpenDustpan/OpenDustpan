@@ -175,12 +175,12 @@ func wantSessionGone(t *testing.T, sessions session.Store, id string) {
 }
 
 // wantSessionEndEntry proves that the restore wrote one audit entry for the
-// two sessions and the two pending sign-ins that it ended: the request of
-// seedBackupStore and the request of createKeepSession.
+// two sessions that it ended. A pending sign-in now lives in a sealed
+// cookie. The restore drops the ring that opened it.
 func wantSessionEndEntry(t *testing.T, s RestoreStore) {
 	t.Helper()
 
-	wantSessionEndEntries(t, s, "restore ended 2 console sessions and 2 pending sign-ins")
+	wantSessionEndEntries(t, s, "restore ended 2 console sessions and 0 pending sign-ins")
 }
 
 // wantSessionEndEntries proves that the audit entries about ended sessions

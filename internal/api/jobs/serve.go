@@ -172,7 +172,12 @@ type locationResponse struct {
 	Ref        string `json:"ref,omitempty"`
 	Directory  string `json:"directory,omitempty"`
 	Revision   string `json:"revision,omitempty"`
-	Source     string `json:"source,omitempty"`
+	// RevisionSource tells how the server got Revision: request for a commit of
+	// the request, server for a commit that the server chose for the job, for
+	// example the base commit of edits, branch for the head of the branch that Ref
+	// names, and ref for another ref.
+	RevisionSource string `json:"revisionSource,omitempty"`
+	Source         string `json:"source,omitempty"`
 }
 
 // The sources of the effective code location of a job.
@@ -212,8 +217,11 @@ type phaseResponse struct {
 	Plan         *planResponse        `json:"plan,omitempty"`
 	Gates        []gateResponse       `json:"gates"`
 	Approvals    []approvalResponse   `json:"approvals"`
-	StartedAt    *time.Time           `json:"startedAt,omitempty"`
-	FinishedAt   *time.Time           `json:"finishedAt,omitempty"`
+	// Decision is the decision of the gates for the plan of the phase before. It
+	// is there for an apply phase whose plan has one.
+	Decision   *decisionResponse `json:"decision,omitempty"`
+	StartedAt  *time.Time        `json:"startedAt,omitempty"`
+	FinishedAt *time.Time        `json:"finishedAt,omitempty"`
 	// ProxyRecords says if the connection records of the phase are complete. It is
 	// absent for a phase with no job proxy.
 	ProxyRecords *recordsCompleteness `json:"proxyRecords,omitempty"`
@@ -356,7 +364,7 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, p identity.Prin
 
 	if !p.ClaimsJob() {
 		setETag(w, &t.job)
-		h.answerJob(r.Context(), w, http.StatusOK, &t.job)
+		h.answerJob(r.Context(), w, p, &t.job)
 
 		return
 	}
@@ -374,10 +382,10 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, p identity.Prin
 	h.answerOwnJob(r.Context(), w, &t.job)
 }
 
-// answerJob writes the document of j with the status. It names the pool of
-// the job. A failed read of the pool answers 500, and never a document with a
-// silent blank in place of the name.
-func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status int, j *job.Job) {
+// answerJob writes the document of j for p. Only a reader of the gates gets
+// the gates of each plan decision. A job token takes the separate path in
+// answerOwnJob without a read of the decision records.
+func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, p identity.Principal, j *job.Job) {
 	out, err := h.document(ctx, j)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -385,7 +393,8 @@ func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status i
 		return
 	}
 
-	h.writeJSON(ctx, w, status, out)
+	h.fillDecisions(ctx, p, j, &out)
+	h.writeJSON(ctx, w, http.StatusOK, out)
 }
 
 // answerOwnJob writes the document of j for the job token of j. The document names
@@ -500,8 +509,11 @@ func (h *Handler) poolName(ctx context.Context, j *job.Job) (string, error) {
 // setETag sets the ETag header of j: its version, in quotes. The version grows
 // at each change of the job record.
 func setETag(w http.ResponseWriter, j *job.Job) {
-	w.Header().Set("ETag", `"v`+strconv.FormatInt(j.Version, 10)+`"`)
+	w.Header().Set("ETag", etagOf(j))
 }
+
+// etagOf returns the ETag of j: its version, in quotes.
+func etagOf(j *job.Job) string { return `"v` + strconv.FormatInt(j.Version, 10) + `"` }
 
 // answerLocation maps the effective code location of s to its wire shape. It
 // names the source of the location. A repository that job.CheckRepository
@@ -527,7 +539,7 @@ func answerLocation(s *job.Spec) locationResponse {
 	l := s.Location
 	out := locationResponse{
 		Connection: l.Connection, Repository: l.Repository, Ref: l.Ref, Directory: l.Directory,
-		Revision: l.Revision, Source: "",
+		Revision: l.Revision, RevisionSource: string(s.RevisionSource()), Source: "",
 	}
 
 	if !l.IsZero() {
@@ -671,6 +683,8 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j.StartedBy, policy, freshRequired))
 	}
 
+	fillStartAction(j, &out)
+
 	if m := j.Restored; m != nil {
 		out.Restored = &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State)}
 	}
@@ -750,8 +764,8 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
 		Refusals: toRefusals(p.Refusals),
 		Steps:    make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
-		Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: timeOrNil(p.StartedAt),
-		FinishedAt: timeOrNil(p.FinishedAt), ProxyRecords: nil,
+		Approvals: make([]approvalResponse, 0, len(p.Approvals)), Decision: decisionOf(p.Decision),
+		StartedAt: timeOrNil(p.StartedAt), FinishedAt: timeOrNil(p.FinishedAt), ProxyRecords: nil,
 	}
 
 	for i := range p.Steps {

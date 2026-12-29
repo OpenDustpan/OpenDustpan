@@ -118,7 +118,7 @@ func newStoredBlobRig(t *testing.T, in storetest.StoredBlobBackupInput) *storete
 				WriteState: nil,
 				FailAudit:  nil,
 				AgeJob:     nil,
-				Outbox:     nil,
+				Outbox:     nil, KeyRecords: nil,
 			},
 			Records: jobs, ItemKeys: st.Store, Blobs: live, Wrapper: in.Key,
 		}),

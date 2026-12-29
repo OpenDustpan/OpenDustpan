@@ -455,18 +455,21 @@ func TestFollowsPlannerInput(t *testing.T) {
 func TestFollowsGates(t *testing.T) {
 	t.Parallel()
 
-	for name, change := range map[string]func(*svcGates){
-		"enforced": func(g *svcGates) { g.enforced = make([]job.EnforcedGate, 1) },
-		"failed":   func(g *svcGates) { g.err = errFollowsRead },
+	for name, tt := range map[string]struct {
+		change func(*svcGates)
+		want   error
+	}{
+		"enforced": {func(g *svcGates) { g.enforced = make([]job.EnforcedGate, 1) }, job.ErrGateEnforced},
+		"failed":   {func(g *svcGates) { g.err = errFollowsRead }, job.ErrFollowsUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			x := newFollows(t)
-			change(x.gates)
+			tt.change(x.gates)
 
 			_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
-			if !errors.Is(err, job.ErrGateEnforced) || errors.Is(err, errFollowsRead) || created {
+			if !errors.Is(err, tt.want) || errors.Is(err, errFollowsRead) || created {
 				t.Fatalf("start under a gate = %v, created %v", err, created)
 			}
 

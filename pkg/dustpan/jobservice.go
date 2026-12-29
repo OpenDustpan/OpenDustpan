@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -88,14 +89,15 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		// call of any route. The limits of the lock of the plan are evaluated
 		// for the job token, so this is the only check of the person.
 		Authorizer:    newUnitLimits(cfg, svc.gates),
+		FreshAccess:   access.WithRequestCache,
 		DeletedLimits: newDeletedUnitLimits(cfg, svc.gates, gates).checkDeletedUnit,
 		Gates:         jobGates{snapshots: gates, members: facts},
 		Fences:        jobFences{namespaces: svc.namespaces}, Denials: denials,
-		RefProtected: nil,
-		Freezes:      freezes, Switches: nil, Now: cfg.now, NewID: nil,
-		// The reader of review requests: setJobParts sets it.
-		Reviews: nil,
-		Log:     log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
+		SourceLimit: cfg.sourceLimit, RefProtected: nil,
+		ResolveCommit: nil, SourceFilter: nil,
+		Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
+		Reviews: nil, Log: log, Approvers: &approvers, MaxPlanAge: 0,
+		Groups: readers.Groups, Principals: readers.Principals,
 		Owners: owners.Owners, GroupNames: owners.GroupNames,
 		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
@@ -124,6 +126,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 // job logs.
 func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
 	setJobRefProtected(c, cfg)
+	setJobSource(c, svc, cfg)
 
 	reviews, err := reviewReaderOf(svc, cfg)
 	if err != nil {
@@ -374,6 +377,7 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 		Batch:           0,
 		Now:             cfg.now,
 		Log:             log,
+		DecidePlan:      newPlanDecider(svc, cfg),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("job reconcile: %w", err)

@@ -192,6 +192,7 @@ func awaitingWriteBackJob(
 		},
 		Phases:      make([]job.Phase, len(phases)),
 		StartedByID: "", Restored: nil,
+		StartedWith: "",
 	}
 
 	for i, kind := range phases {
@@ -353,6 +354,7 @@ func stateWriteJob(t *testing.T, s *sqlite.Store, fence namespace.Fence, unit id
 		},
 		Phases:      make([]job.Phase, len(phases)),
 		StartedByID: "", Restored: nil,
+		StartedWith: "",
 	}
 
 	for i, kind := range phases {
