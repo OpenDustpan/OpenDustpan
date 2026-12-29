@@ -135,7 +135,7 @@ func TestCoverReachRefusesAnEmptyID(t *testing.T) {
 					Settings: access.FixedSettings(true),
 					Now:      nil,
 				},
-				freshWindow: nil, watch: nil,
+				freshWindow: nil, watch: nil, principals: nil, lanes: nil, glass: nil, failures: nil, decoy: nil,
 			}
 
 			err := s.coverReach(t.Context(), row.holder, row.target)
