@@ -386,6 +386,8 @@ type signInServiceInputs struct {
 	// protected gives the protected-group check of a group claim sync. nil
 	// makes every group protected.
 	protected groupclaims.ProtectedGroups
+	// bindings keeps the records of the providers of the configuration.
+	bindings signinsvc.Bindings
 	// cover gives the cover check of each add of a group claim sync. nil
 	// refuses each add.
 	cover groupclaims.CoverCheck
@@ -464,6 +466,7 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 	}
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		Bindings:       in.bindings,
 		Principals:     in.principals,
 		Disabler:       records,
 		Generations:    generations,

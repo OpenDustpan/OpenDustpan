@@ -66,6 +66,7 @@ func passkeyService(t *testing.T, w *world, st *stateWorld) *signinsvc.Service {
 	t.Helper()
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		Bindings:       w,
 		Principals:     w,
 		Disabler:       w,
 		Generations:    w,
