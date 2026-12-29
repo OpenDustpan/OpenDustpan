@@ -86,12 +86,16 @@ func (s *Store) storeSession(
 ) (session.Session, error) {
 	var stored session.Session
 
-	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	err := s.inAuditedTxThen(ctx, &e, func(tx serverAuditTx) error {
 		var err error
 
-		stored, err = create(q)
+		stored, err = create(tx.q)
 
 		return err
+	}, func(q *db.Queries) error {
+		// A keyed sign-in keeps only the session ID. Losing the reservation
+		// rolls back the session, its audit entry and the last sign-in time.
+		return finishCompletion(ctx, q, stored.ID)
 	})
 	if err != nil {
 		return session.Session{}, err

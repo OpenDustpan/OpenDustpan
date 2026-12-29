@@ -87,6 +87,8 @@ func refusedJobTokenRoutes() map[string]string {
 		"POST /api/dustpan/v1/sign-in/passkey/finish":                signIn,
 		"POST /api/dustpan/v1/sign-in/password":                      signIn,
 		"POST /api/dustpan/v1/sign-in/providers/{provider}/password": signIn,
+		"POST /api/dustpan/v1/sign-in/second-factor":                 signIn,
+		"POST /api/dustpan/v1/sign-in/second-factor/passkey-options": signIn,
 		"POST /webhooks/{hookID}":                                    "the signature of the Git host is the credential",
 	}
 }

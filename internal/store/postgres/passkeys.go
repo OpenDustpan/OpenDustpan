@@ -169,7 +169,15 @@ func (s *Store) CreateChallenge(ctx context.Context, c mfa.Challenge, d mfa.Dige
 	}
 
 	return s.inTx(ctx, func(q *db.Queries) error {
-		return passkeystore.CreateChallenge(ctx, passkeyTx{q: q}, c, d)
+		if err := passkeystore.CreateChallenge(ctx, passkeyTx{q: q}, c, d); err != nil {
+			return err
+		}
+
+		if c.Kind == mfa.CeremonySecondFactor {
+			return finishCompletion(ctx, q, d)
+		}
+
+		return nil
 	})
 }
 

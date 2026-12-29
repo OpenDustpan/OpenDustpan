@@ -25,12 +25,14 @@ import (
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -216,6 +218,7 @@ func coverageLocalUsers(
 		Keys:          st,
 		Settings:      nil,
 		SSO:           nil,
+		MFA:           nil,
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Settings: settings,
@@ -380,6 +383,8 @@ func coverageSignInService(
 		Groups:         nil,
 		Removals:       nil,
 		States:         st,
+		SecondFactor:   nil,
+		NextToSSO:      nil,
 		Locks:          st,
 		NameKeys:       st,
 		Logger:         slog.New(slog.DiscardHandler),
@@ -422,9 +427,39 @@ func coverageSignIn(
 		// budget for the starts and a budget for the failures.
 		PasskeyBeginLimiter: coveragePasswordLimiter{},
 		PasskeyLimiter:      coveragePasswordLimiter{},
+		SecondFactor:        coverageSecondFactor{},
+		MFA:                 nil,
 		DevCode:             code,
 		DevAdmin:            identity.Principal{}, //nolint:exhaustruct_v5 // The coverage test calls no route.
 	}
+}
+
+// coverageSecondFactor mounts the routes of the second factor. The coverage
+// test calls no route.
+type coverageSecondFactor struct{}
+
+func (coverageSecondFactor) PendingBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
+	return mfasvc.Binding{}, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) PasskeyBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
+	return mfasvc.Binding{}, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) PasskeyOptions(context.Context, audit.Entry, string) ([]byte, error) {
+	return nil, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) Finish(
+	context.Context, audit.Entry, string, *mfasvc.FactorAnswer,
+) (mfasvc.SecondFactorSignIn, error) {
+	var none mfasvc.SecondFactorSignIn
+
+	return none, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) HasFactor(context.Context, string) (bool, error) {
+	return false, mfa.ErrUnavailable
 }
 
 // coverageSessionPolicyStore holds the default session policy: the route

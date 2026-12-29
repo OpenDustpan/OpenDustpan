@@ -82,6 +82,7 @@ func (s *Server) startSteps(ctx context.Context) error {
 		s.recordIPAllowlistLock,
 		s.warnFreshAuthLockedOff,
 		s.refuseSignInLockout,
+		s.checkStoredSettings,
 		s.bindSignInProviders,
 		// The second comparison is the last step. It records the signing key and the
 		// tokens of this start, and a start that another step refuses must not
