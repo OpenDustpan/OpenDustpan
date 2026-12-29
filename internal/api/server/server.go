@@ -758,6 +758,11 @@ func deniedFailure(err error) (failure, bool) {
 // cause.
 func keepDenied(err error) (problem.Problem, bool) {
 	switch {
+	case errors.Is(err, access.ErrProviderReach):
+		// The refusal wraps ErrEscalation too, whose text is about a grant.
+		return keptForbidden(err, access.ErrProviderReach.Error()), true
+	case errors.Is(err, access.ErrProviderReachUnknown):
+		return keptForbidden(err, access.ErrProviderReachUnknown.Error()), true
 	case errors.Is(err, access.ErrEscalation):
 		// checkMoveGrant in pkg/access wraps this refusal in identity.ErrDenied
 		// when a grant of a move target gives more than the caller holds. The
@@ -829,7 +834,7 @@ func classifyRequest(err error) (failure, bool) {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.Unauthenticated(err)), true
 	case errors.Is(err, identity.ErrDenied):
-		return failCoded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
+		return failCoded(http.StatusForbidden, errcode.ForbiddenText(err, "forbidden"), errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrInvalidObject):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestInvalidObject), true
 	case errors.Is(err, errInvalidBody):
@@ -948,7 +953,7 @@ func classifyNamespace(err error) (failure, bool) {
 
 // classifyMaintenance maps the maintenance errors to their status and
 // message: an invalid state value answers 400, active work answers 409
-// naming each update and run, a leave while a change of the audit chain
+// naming each update, run and job, a leave while a change of the audit chain
 // holds maintenance mode answers 409, a refused approval of an audit chain
 // change answers 409 or, without a fresh MFA step or when a service
 // principal approves turning the chain off, 403, an approval while the
@@ -1014,7 +1019,7 @@ func belowMinimumText(err error) (string, []errcode.Value) {
 }
 
 // activeWorkArgs returns the arguments of maintenance.active-work: the number
-// of units with active work and the number of units that a forced enter
+// of units and jobs with active work and the number of units that a forced enter
 // canceled. An error that does not carry the units gives zero for both.
 func activeWorkArgs(err error) []errcode.Value {
 	var work, canceled int

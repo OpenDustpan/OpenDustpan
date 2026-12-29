@@ -40,6 +40,8 @@ func emptyPhase(k job.PhaseKind) job.Phase {
 		FinishedAt:   time.Time{},
 		Refusals:     nil,
 		Waits:        0,
+		HeldToken:    0,
+		Decision:     nil,
 	}
 }
 
@@ -100,7 +102,8 @@ func recordJob() *job.Job {
 			emptyPhase(job.PhaseDeliver),
 		},
 		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		StartedByID:    "", Restored: nil,
+		StartedWith: "",
 	}
 }
 
@@ -377,8 +380,11 @@ func TestPlanChunk(t *testing.T) {
 		1: {SHA256: sum("b"), Size: 1, Confirmed: false, BlobKey: ""},
 	}
 
-	//nolint:unparam // The signature is the one that PlanChunk takes.
-	lookup := func(_ string, seq int) (job.ChunkRow, bool, error) {
+	lookup := func(version string, seq int) (job.ChunkRow, bool, error) {
+		if version != logID {
+			return job.ChunkRow{}, false, errLookup
+		}
+
 		r, ok := rows[seq]
 
 		return r, ok, nil

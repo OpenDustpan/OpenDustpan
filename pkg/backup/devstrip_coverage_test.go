@@ -44,6 +44,8 @@ var devColumnDecisions = map[string]devDecision{
 	"group_members.principal_id":       {strip: true, reason: "membership of a removed principal"},
 	"member_removals.members_before":   {strip: false, reason: "a count of members, not a principal"},
 	"sessions.principal_id":            {strip: true, reason: "session of a removed principal"},
+	"preview_exemptions.principal_id":  {strip: true, reason: "target of the exemption"},
+	"preview_exemptions.creator_id":    {strip: true, reason: "creator of the exemption"},
 	"person_preferences.principal_id":  {strip: true, reason: "preferences of a removed principal"},
 	"access_tokens.principal_id":       {strip: true, reason: "token of a removed principal"},
 	"temp_admins.principal_id":         {strip: true, reason: "temporary administrator that is a removed principal"},
@@ -70,6 +72,19 @@ var devColumnDecisions = map[string]devDecision{
 	"local_users.created_by":   {strip: false, reason: "history text of who made the local user"},
 	"principal_session_generations.principal_id": {
 		strip: true, reason: "session generation of a removed principal",
+	},
+	"external_principals.principal_id":  {strip: true, reason: "external values of a removed principal"},
+	"external_principals.username":      {strip: false, reason: "name of the account, removed with its row"},
+	"external_principals.classified_by": {strip: false, reason: "history text of who classified the principal"},
+	"external_principals.owner_id": {
+		strip: false, reason: "label of who answers for the principal; it gives no access",
+	},
+	"service_classification_rules.owner_id": {
+		strip: false, reason: "label of who answers for the rule; it gives no access",
+	},
+	"service_classification_rules.created_by": {strip: false, reason: "history text of who made the rule"},
+	"service_classification_rules.existing_principals": {
+		strip: false, reason: "a choice of the last write, not a principal",
 	},
 	"passkeys.principal_id":           {strip: true, reason: "passkey of a removed principal"},
 	"mfa_totp_factors.person_id":      {strip: true, reason: "TOTP factor of a removed principal"},
@@ -454,6 +469,7 @@ var devJobFieldDecisions = map[string]devDecision{
 		reason: "IDs of the approver users; Gate.Status counts no signature that CountsAsSignature refuses",
 	},
 	"Gate.UnitOwners": {strip: false, reason: "a flag, not a subject"},
+	"Gate.FreshAuth":  {strip: false, reason: "a window in seconds, not a subject"},
 	"Phase.Approvals": {
 		strip:  false,
 		reason: "history of the verdicts; Gate.Status counts no signature that CountsAsSignature refuses",

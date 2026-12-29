@@ -27,6 +27,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -171,6 +172,39 @@ type KeyHint struct {
 	ByClient bool
 }
 
+// New returns a Recorder. OnFailure runs when an append fails. Nil means no
+// counter. It returns ErrNoStore when store is nil.
+func New(
+	authz identity.Authorizer,
+	store audit.Store,
+	namespaces Namespaces,
+	logger *slog.Logger,
+	onFailure func(),
+) (*Recorder, error) {
+	// Defense in depth: every adapter and NewServer check for a nil store
+	// too; this check stays so that a new caller cannot build a recorder
+	// that drops refusals.
+	if store == nil {
+		return nil, ErrNoStore
+	}
+
+	return &Recorder{
+		authz:      authz,
+		store:      store,
+		namespaces: namespaces,
+		logger:     logger,
+		onFailure:  onFailure,
+		surface:    "",
+		pause:      new(backoff),
+		now:        time.Now,
+		scoped:     false,
+		holders:    nil,
+		limiter: denylimit.New(
+			denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, Now: nil, MaxKeysPerPrincipal: 0},
+		),
+	}, nil
+}
+
 // WithLimiter sets the limiter and returns r. The default is a limiter with
 // the default bounds of package denylimit. A nil limiter keeps the default.
 func (r *Recorder) WithLimiter(l *denylimit.Limiter) *Recorder {
@@ -215,39 +249,6 @@ func (r *Recorder) WithGrantScope(h GrantHolders) *Recorder {
 	return &c
 }
 
-// New returns a Recorder. OnFailure runs when an append fails. Nil means no
-// counter. It returns ErrNoStore when store is nil.
-func New(
-	authz identity.Authorizer,
-	store audit.Store,
-	namespaces Namespaces,
-	logger *slog.Logger,
-	onFailure func(),
-) (*Recorder, error) {
-	// Defense in depth: every adapter and NewServer check for a nil store
-	// too; this check stays so that a new caller cannot build a recorder
-	// that drops refusals.
-	if store == nil {
-		return nil, ErrNoStore
-	}
-
-	return &Recorder{
-		authz:      authz,
-		store:      store,
-		namespaces: namespaces,
-		logger:     logger,
-		onFailure:  onFailure,
-		surface:    "",
-		pause:      new(backoff),
-		now:        time.Now,
-		scoped:     false,
-		holders:    nil,
-		limiter: denylimit.New(
-			denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, Now: nil, MaxKeysPerPrincipal: 0},
-		),
-	}, nil
-}
-
 // Authorize asks the Authorizer whether p may do action on obj, and returns
 // its answer. A refusal of an authenticated principal writes an entry before
 // Authorize returns, unless the limiter holds it back. The entry records the
@@ -266,7 +267,11 @@ func (r *Recorder) Authorize(
 
 	reason := ReasonFor(err)
 
-	r.Record(ctx, req, p, Denial{Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0})
+	// The code of an access limit is part of the key of the limiter, so an
+	// earlier refusal by the grants does not hide the first refusal by a limit.
+	code, _ := limitOf(err)
+	r.RecordKeyed(ctx, req, p, Denial{Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
+		KeyHint{Code: code, ByClient: false})
 
 	return err
 }
@@ -288,15 +293,42 @@ func (r *Recorder) Decide(
 	return r.authz.Authorize(ctx, p, action, obj)
 }
 
-// ReasonFor returns the reason of the entry for a refusal of the Authorizer.
+// limitOf returns the code and the ID of the decision record of a refusal by an
+// access limit, and empty values for each other error.
+func limitOf(err error) (string, gate.RecordID) {
+	refused, ok := errors.AsType[*gate.RefusalError](err)
+	if !ok {
+		return "", ""
+	}
+
+	code, ok := gate.Code(refused)
+	if !ok {
+		return "", ""
+	}
+
+	return code, refused.Record
+}
+
+// ReasonFor returns the reason of the entry for a refusal of the Authorizer. For
+// an access limit it holds the error code and the ID of the decision record,
+// which names the limit.
 // A request that the Authorizer could not decide is refused too. It gets an
 // entry with a fixed reason, never the text of the error.
 func ReasonFor(err error) string {
-	if errors.Is(err, identity.ErrDenied) {
-		return ReasonPolicy
+	if !errors.Is(err, identity.ErrDenied) {
+		return FailureReason(err)
 	}
 
-	return FailureReason(err)
+	code, record := limitOf(err)
+
+	switch {
+	case code == "":
+		return ReasonPolicy
+	case record == "":
+		return ReasonPolicy + " with " + code
+	default:
+		return ReasonPolicy + " with " + code + ", decision record " + string(record)
+	}
 }
 
 // FailureReason returns the reason of the entry for a request that the

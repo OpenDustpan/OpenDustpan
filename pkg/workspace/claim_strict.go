@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -22,12 +23,16 @@ const (
 	// StrictDataSourceUnproven is a claim whose stored plan is missing or not
 	// readable, so nothing proves that it reads no data source.
 	StrictDataSourceUnproven StrictCase = "data-source-unproven"
+	// StrictWholeWorkspace is the claim that the server makes for the apply of
+	// a job. It holds every address, also an address that no plan names, so its
+	// address set is empty. No one may read that empty set as "no address".
+	StrictWholeWorkspace StrictCase = "whole-workspace"
 )
 
 // Valid reports whether c is a known case, or no case.
 func (c StrictCase) Valid() bool {
 	switch c {
-	case StrictNone, StrictDataSource, StrictDataSourceUnproven:
+	case StrictNone, StrictDataSource, StrictDataSourceUnproven, StrictWholeWorkspace:
 		return true
 	default:
 		return false
@@ -125,14 +130,35 @@ func (c *Claim) supersededBy(jobID string, proof claimProof) bool {
 
 // ValidClaimPlan reports whether the plan ID and the strict case of a claim
 // agree with its job. A claim with no job has neither. A claim of a job names
-// the newest plan of the job, or has the case StrictDataSourceUnproven when the
-// job has no plan.
+// the newest plan of the job, or has a case that holds without a plan:
+// StrictDataSourceUnproven, or StrictWholeWorkspace for a phase with no plan.
 func ValidClaimPlan(c *Claim) bool {
 	if c.JobID == "" {
 		return c.PlanID == "" && c.StrictCase == StrictNone
 	}
 
-	return c.PlanID != "" || c.StrictCase == StrictDataSourceUnproven
+	return c.PlanID != "" || c.StrictCase == StrictDataSourceUnproven || c.StrictCase == StrictWholeWorkspace
+}
+
+// ValidClaimBase reports whether the base of a claim is explicit: a state
+// version, or the mark that the workspace had no state. Only a claim of the
+// whole workspace can have the mark.
+func ValidClaimBase(c *Claim) bool {
+	return (c.Base == "") == c.NoState && (!c.NoState || c.StrictCase == StrictWholeWorkspace)
+}
+
+// HoldsWhole reports whether c is the live claim of the whole workspace that the
+// job jobID holds for the plan planID. An empty jobID holds none.
+func (c *Claim) HoldsWhole(jobID, planID string) bool {
+	return jobID != "" && c.JobID == jobID && c.State == ClaimAccepted &&
+		c.StrictCase == StrictWholeWorkspace && c.PlanID == planID
+}
+
+// LeaseEnded reports whether c is an accepted claim whose lease ended at or before
+// at. The sweep did not end it yet, and it holds nothing. A claim with no lease does
+// not end this way.
+func (c *Claim) LeaseEnded(at time.Time) bool {
+	return c.State == ClaimAccepted && !c.LeaseEndsAt.IsZero() && !c.LeaseEndsAt.After(at)
 }
 
 // checkNewClaimCase refuses a new claim with an unknown case, and one whose

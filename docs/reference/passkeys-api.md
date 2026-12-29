@@ -258,6 +258,17 @@ only when the server has a sign-in with a password.
 | `POST /sign-in/second-factor/passkey-options` | 200 with the request options |
 | `POST /sign-in/second-factor` | 204 with the session cookie |
 
+Both routes accept the optional header `Idempotency-Key`. Use a new random
+key for each request. To retry a request, send the same key, pending cookie
+and body on the same route. The server checks the pending sign-in and the
+factor lock again.
+
+After a success, a retry answers 409 with
+`request.idempotency-key-replayed-secret` and the ID of the challenge or
+session. The server never sends the challenge or the session cookie again.
+It does not use a second code or start another session. If you lost the
+session cookie, sign in again.
+
 `POST /sign-in/second-factor/passkey-options` takes no body. The challenge is
 bound to the pending sign-in: a response to another challenge gives no session.
 
@@ -272,9 +283,13 @@ name gives 401:
 
 | Status | Error code | Cause |
 | --- | --- | --- |
+| 400 | `request.idempotency-key-invalid` | The key is empty, exceeds 255 characters or has a character outside printable ASCII |
 | 401 | `mfa.second-factor-failed` | The factor or the pending sign-in is not valid. The audit log has the cause |
 | 403 | `sign-in.other-site` | The request comes from another site |
+| 409 | `request.idempotency-key-in-progress` | The first request with this key is still in progress |
+| 409 | `request.idempotency-key-replayed-secret` | The first request succeeded. The answer gives only the object ID |
 | 415 | `request.content-type-unsupported` | The finish needs the media type `application/json` |
+| 422 | `request.idempotency-key-reused` | The same person used this key on this route with another body or another pending sign-in |
 | 429 | `auth.rate-limited` | The source address used its budget. The header `Retry-After` has whole seconds |
 | 503 | `mfa.unavailable` | A store cannot answer. The sign-in gets no session |
 
@@ -302,6 +317,7 @@ client selects its text from `errorCode`.
 | 409 | `mfa.passkey-exists` | A person already holds the credential |
 | 409 | `mfa.passkey-limit` | The person holds 20 passkeys. `errorArgs.limit` holds the limit |
 | 409 | `local-user.last-credential` | The removal leaves a local user with no password and no passkey, or a break-glass account with no passkey |
+| 409 | `access.last-site-administrator` | After the removal, no site administrator whose role has no end could sign in |
 | 409 | `local-user.demo-fixed` | The person is the demo user of a dev installation. A default `dev` has no passkey routes, so it does not give this answer |
 | 413 | `request.body-too-large` | The body is longer than `errorArgs.maxBytes` bytes |
 | 415 | `request.content-type-unsupported` | The media type of the finish of a sign-in is not `application/json` |

@@ -88,7 +88,8 @@ func seedJobRow(t *testing.T, s *Store) job.ID {
 			RefProtected: false,
 		},
 		Phases:      make([]job.Phase, len(phases)),
-		StartedByID: "",
+		StartedByID: "", Restored: nil,
+		StartedWith: "",
 	}
 
 	for i, kind := range phases {

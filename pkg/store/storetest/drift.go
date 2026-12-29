@@ -160,7 +160,9 @@ func storeDriftJob(t *testing.T, b DriftBackend, u graph.Unit, purpose job.Purpo
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			ProxyLogs: nil, Refusals: nil,
-			Waits: 0,
+			Waits:     0,
+			HeldToken: 0,
+			Decision:  nil,
 		}},
 		Intent:           nil,
 		Cleanup:          nil,
@@ -182,6 +184,8 @@ func storeDriftJob(t *testing.T, b DriftBackend, u graph.Unit, purpose job.Purpo
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
+		Restored:         nil,
 	}
 
 	entry := audit.Entry{

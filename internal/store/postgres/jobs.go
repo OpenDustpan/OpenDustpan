@@ -12,9 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"opendustpan.org/opendustpan/internal/jobexpiry"
+	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/internal/store/snapshotstore"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -23,6 +26,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // JobStore is the persistence of jobs and change freezes: job.Store and
@@ -34,6 +39,7 @@ type JobStore interface {
 	job.ArtifactKeyStore
 	job.FinalVersionReader
 	job.RedactionStore
+	jobexpiry.Store
 }
 
 // Jobs returns the stores of jobs and change freezes. Each write checks the
@@ -496,6 +502,20 @@ func (t *jobTx) CoveringLocks(ctx context.Context, ns namespace.Name, unitID str
 	return locks, err
 }
 
+// WithUnitClaims implements jobstore.Tx. The claim lock of the workspace comes
+// before the write of the job row, as in the commit of a state version.
+func (t *jobTx) WithUnitClaims(
+	ctx context.Context, fence namespace.Fence, unitID string, fn func(tx workspace.ClaimTx) error,
+) error {
+	ws := workspace.ID(unitID)
+
+	if err := lockWorkspaceForClaims(ctx, t.q, ws, fence); err != nil {
+		return err
+	}
+
+	return fn(&workspaceClaimTx{locked: t.locked, q: t.q, ws: ws, fence: fence, pending: ""})
+}
+
 // StateVersion implements jobstore.Tx.
 func (t *jobTx) StateVersion(ctx context.Context, ns namespace.Name, unitID string) (string, error) {
 	row, ok, err := unitState(ctx, t.q, ns.String(), unitID)
@@ -630,9 +650,16 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 	return string(op.ID), nil
 }
 
+// BeginSource implements jobstore.Tx.
+func (t *jobTx) BeginSource(
+	ctx context.Context, r *source.Request, id job.ID, fence namespace.Fence,
+) (source.Snapshot, bool, error) {
+	return snapshotstore.Begin(ctx, sourceSnapshotTx{q: t.q}, r, string(id), fence)
+}
+
 // RestartOperation implements jobstore.Tx.
-func (t *jobTx) RestartOperation(ctx context.Context, id durable.ID) error {
-	kind, restarted, err := restartDurable(ctx, t.q, id)
+func (t *jobTx) RestartOperation(ctx context.Context, id durable.ID, last int64) error {
+	kind, restarted, err := restartDurable(ctx, t.q, id, last)
 	if restarted {
 		t.starts = append(t.starts, kind)
 	}
@@ -699,6 +726,7 @@ func (t *jobTx) AppendAudit(ctx context.Context, entries []audit.Entry) error {
 func (t *jobTx) InsertPlan(ctx context.Context, ns namespace.Name, r jobstore.PlanRow) error {
 	err := t.q.InsertJobPlan(ctx, db.InsertJobPlanParams{
 		ID: r.ID, Namespace: ns.String(), JobID: string(r.Job), Body: r.Body, CreatedAtMs: r.CreatedMs,
+		ExpiresAtMs: r.ExpiresMs,
 	})
 	if err != nil {
 		return jobIndexError("insert plan", err)
@@ -709,7 +737,9 @@ func (t *jobTx) InsertPlan(ctx context.Context, ns namespace.Name, r jobstore.Pl
 
 // UpdatePlan implements jobstore.Tx.
 func (t *jobTx) UpdatePlan(ctx context.Context, ns namespace.Name, r jobstore.PlanRow) error {
-	params := db.UpdateJobPlanBodyParams{ID: r.ID, Namespace: ns.String(), Body: r.Body}
+	params := db.UpdateJobPlanBodyParams{
+		ID: r.ID, Namespace: ns.String(), Body: r.Body, ExpiresAtMs: r.ExpiresMs,
+	}
 
 	if err := t.q.UpdateJobPlanBody(ctx, params); err != nil {
 		return jobIndexError("update plan", err)
@@ -727,23 +757,27 @@ func (t *jobTx) ItemKeys(fence namespace.Fence) jobstore.ItemKeyTx {
 
 // Plan implements jobstore.Tx.
 func (t *jobTx) Plan(ctx context.Context, ns namespace.Name, id string) (jobstore.PlanRow, bool, error) {
+	none := jobstore.PlanRow{ID: "", Job: "", Body: "", CreatedMs: 0, ExpiresMs: 0}
+
 	row, err := t.q.GetJobPlan(ctx, db.GetJobPlanParams{Namespace: ns.String(), ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return jobstore.PlanRow{ID: "", Job: "", Body: "", CreatedMs: 0}, false, nil
+		return none, false, nil
 	}
 
 	if err != nil {
-		return jobstore.PlanRow{ID: "", Job: "", Body: "", CreatedMs: 0}, false, fmt.Errorf("select plan: %w", err)
+		return none, false, fmt.Errorf("select plan: %w", err)
 	}
 
-	return jobstore.PlanRow{ID: row.ID, Job: job.ID(row.JobID), Body: row.Body, CreatedMs: row.CreatedAtMs}, true, nil
+	return jobstore.PlanRow{
+		ID: row.ID, Job: job.ID(row.JobID), Body: row.Body, CreatedMs: row.CreatedAtMs, ExpiresMs: row.ExpiresAtMs,
+	}, true, nil
 }
 
 // InsertLog implements jobstore.Tx.
 func (t *jobTx) InsertLog(ctx context.Context, ns namespace.Name, r jobstore.LogRow) error {
 	err := t.q.InsertJobLog(ctx, db.InsertJobLogParams{
 		ID: r.ID, Namespace: ns.String(), JobID: string(r.Job), Phase: int64(r.Phase), Step: r.Step, Token: r.Token,
-		CreatedAtMs: r.CreatedMs,
+		CreatedAtMs: r.CreatedMs, ExpiresAtMs: r.ExpiresMs,
 	})
 	if err != nil {
 		return jobIndexError("insert log", err)
@@ -752,9 +786,60 @@ func (t *jobTx) InsertLog(ctx context.Context, ns namespace.Name, r jobstore.Log
 	return nil
 }
 
+// SetLogExpiry implements jobstore.Tx.
+func (t *jobTx) SetLogExpiry(ctx context.Context, ns namespace.Name, id string, expiresMs int64) error {
+	n, err := t.q.SetJobLogExpiry(ctx, db.SetJobLogExpiryParams{
+		ID: id, Namespace: ns.String(), ExpiresAtMs: expiresMs,
+	})
+	if err != nil {
+		return fmt.Errorf("update log expiry: %w", err)
+	}
+
+	if n != 1 {
+		return fmt.Errorf("%w: log version %s", job.ErrNotFound, id)
+	}
+
+	return nil
+}
+
+// Expired implements jobstore.Tx.
+func (t *jobTx) Expired(ctx context.Context, q *jobexpiry.Query) ([]jobexpiry.Item, error) {
+	var out []jobexpiry.Item
+
+	if q.Kind == secret.ItemKindPlan {
+		rows, err := t.q.ListExpiredJobPlans(ctx, db.ListExpiredJobPlansParams{
+			Namespace: q.Namespace.String(), NowMs: q.Now.UnixMilli(), AfterMs: q.After.ExpiresMs,
+			AfterID: q.After.ID, RowLimit: int64(q.Limit),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("select expired plans: %w", err)
+		}
+
+		for _, r := range rows {
+			out = append(out, jobexpiry.Item{ID: r.ID, ExpiresMs: r.ExpiresAtMs})
+		}
+
+		return out, nil
+	}
+
+	rows, err := t.q.ListExpiredJobLogs(ctx, db.ListExpiredJobLogsParams{
+		Namespace: q.Namespace.String(), NowMs: q.Now.UnixMilli(), AfterMs: q.After.ExpiresMs,
+		AfterID: q.After.ID, RowLimit: int64(q.Limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("select expired logs: %w", err)
+	}
+
+	for _, r := range rows {
+		out = append(out, jobexpiry.Item{ID: r.ID, ExpiresMs: r.ExpiresAtMs})
+	}
+
+	return out, nil
+}
+
 // Log implements jobstore.Tx.
 func (t *jobTx) Log(ctx context.Context, ns namespace.Name, id string) (jobstore.LogRow, bool, error) {
-	none := jobstore.LogRow{ID: "", Job: "", Phase: 0, Step: "", Token: 0, CreatedMs: 0}
+	none := jobstore.LogRow{ID: "", Job: "", Phase: 0, Step: "", Token: 0, CreatedMs: 0, ExpiresMs: 0}
 
 	row, err := t.q.GetJobLog(ctx, db.GetJobLogParams{Namespace: ns.String(), ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -767,7 +852,7 @@ func (t *jobTx) Log(ctx context.Context, ns namespace.Name, id string) (jobstore
 
 	return jobstore.LogRow{
 		ID: row.ID, Job: job.ID(row.JobID), Phase: int(row.Phase), Step: row.Step, Token: row.Token,
-		CreatedMs: row.CreatedAtMs,
+		CreatedMs: row.CreatedAtMs, ExpiresMs: row.ExpiresAtMs,
 	}, true, nil
 }
 

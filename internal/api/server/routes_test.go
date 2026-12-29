@@ -406,6 +406,7 @@ func newServiceBackedHandlerAt(
 		SessionPolicy:    sessionPolicies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
+			Rebind:           nil,
 			CASAllowedRanges: nil,
 			Service:          newTestSignInService(t, st, sessions, routePrincipals),
 			OnDevRefused:     nil,
@@ -1955,7 +1956,7 @@ func (stubBackupRegistry) FinishBackup(
 }
 
 func (stubBackupRegistry) RecordBackupAttempt(
-	_ context.Context, _ durable.StepFence, _ backup.ID, _ string,
+	_ context.Context, _ durable.StepFence, _ backup.ID, _ string, _ []audit.Entry,
 ) error {
 	return nil
 }

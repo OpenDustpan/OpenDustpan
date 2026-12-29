@@ -298,6 +298,7 @@ func (w *jobTokenWorld) makeJob(
 		Current:          0,
 		StartedBy:        starter.Principal.Subject,
 		StartedByID:      starter.ID,
+		StartedWith:      "",
 		Source:           job.SourceAPI,
 		Agent:            "",
 		AgentMode:        "",
@@ -313,6 +314,7 @@ func (w *jobTokenWorld) makeJob(
 		CreatedAt:        time.Time{},
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
+		Restored:         nil,
 	}
 
 	stored, _, err := w.s.Jobs().Create(t.Context(), j, nil, namespace.Fence{

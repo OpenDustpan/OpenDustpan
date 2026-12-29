@@ -773,10 +773,13 @@ func TestEachWriteHasARefusalCase(t *testing.T) {
 	t.Parallel()
 
 	noStoredName := map[string]string{
-		"DELETE /profiles/{profile}/tags/{tag}": "it reads no document",
-		"PATCH /profiles/{profile}/labels":      "it reads no document",
-		"PATCH /profiles/{profile}/settings":    "it reads no document",
-		"POST /profiles/{profile}/open":         "it does not write the document, and it needs profile:open",
+		"DELETE /profile-attachments/{attachment}":           "it reads no document",
+		"POST /profile-attachments":                          "it needs profile:open before it reads the document",
+		"POST /profile-attachments/{attachment}/reauthorize": "it needs profile:open before it reads the document",
+		"DELETE /profiles/{profile}/tags/{tag}":              "it reads no document",
+		"PATCH /profiles/{profile}/labels":                   "it reads no document",
+		"PATCH /profiles/{profile}/settings":                 "it reads no document",
+		"POST /profiles/{profile}/open":                      "it does not write the document, and it needs profile:open",
 	}
 
 	covered := map[string]bool{}

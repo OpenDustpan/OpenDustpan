@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,7 +24,7 @@ import (
 var (
 	// errStoreCrashed stands in for a store that fails at the commit step.
 	errStoreCrashed = errors.New("store crashed at commit")
-	// errTouchStoreDown stands in for a claim store that cannot write a touch.
+	// errTouchStoreDown stands in for a store that cannot write a touch.
 	errTouchStoreDown = errors.New("touch store down")
 )
 
@@ -41,20 +42,24 @@ type mergeInput struct {
 	serial  int64
 }
 
-// asJob gives the lock of the workspace of f to the job, and returns the context of a
+// asLockedJob gives the lock of the workspace of f to the job, and returns the context of a
 // request of that job. The tofu of each job takes the lock with its own job token, and a
 // job writes only under its own lock. An empty job is the person who holds the lock.
-func asJob(ctx context.Context, t *testing.T, f fixture, job string) context.Context {
+func asLockedJob(ctx context.Context, t *testing.T, f fixture, job string) context.Context {
 	t.Helper()
 
+	setJobLock(f, job)
+	return asJob(ctx, job)
+}
+
+// setJobLock assigns the fixture lock to the job that uploads next.
+func setJobLock(f fixture, job string) {
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
 
 	w := f.store.workspaces[f.ws.ID]
 	w.Lock.JobID = job
 	f.store.workspaces[f.ws.ID] = w
-
-	return workspace.WithJob(ctx, job)
 }
 
 func mergeUpload(ctx context.Context, t *testing.T, f fixture, in mergeInput) (workspace.StateVersion, error) {
@@ -66,8 +71,10 @@ func mergeUpload(ctx context.Context, t *testing.T, f fixture, in mergeInput) (w
 	} else if !errors.Is(err, workspace.ErrNoState) {
 		return workspace.StateVersion{}, err
 	}
+	// OpenTofu declares the serial of the document that it uploads.
+	in.content = strings.Replace(in.content, `"serial":2`, fmt.Sprintf(`"serial":%d`, in.serial), 1)
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, in.job),
+		asLockedJob(ctx, t, f, in.job),
 		f.ws.ID,
 		"alice",
 		newState("l1", in.serial, in.content),
@@ -344,11 +351,25 @@ func injectClaimB(t *testing.T, f fixture, base workspace.StateVersionID, addrs 
 	ctx := t.Context()
 	fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
 	claim := workspace.Claim{
-		ID: "clm-injected-" + job, WorkspaceID: f.ws.ID, Base: base,
-		Addresses: workspace.NormalizeClaimAddresses(addrs), Principal: "alice", JobID: job, Trigger: "",
-		State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "", StartedAt: *f.now,
-		EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{},
-		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: claimplantest.ManagedID(job),
+		ID:               "clm-injected-" + job,
+		WorkspaceID:      f.ws.ID,
+		Base:             base,
+		Addresses:        workspace.NormalizeClaimAddresses(addrs),
+		Principal:        "alice",
+		JobID:            job,
+		Trigger:          "",
+		State:            workspace.ClaimAccepted,
+		BlockerID:        "",
+		OverlapAddress:   "",
+		StartedAt:        *f.now,
+		EndedAt:          time.Time{},
+		LeaseEndsAt:      time.Time{},
+		RenewedAt:        time.Time{},
+		LastClientSerial: nil,
+		StrictCase:       workspace.StrictNone,
+		RefusalCase:      workspace.StrictNone,
+		PlanID:           claimplantest.ManagedID(job),
+		NoState:          false,
 	}
 	err := f.claims.WithClaims(ctx, f.ws.ID, fence, func(tx workspace.ClaimTx) error {
 		return tx.Insert(ctx, claim, claimMergeAudit(f.ws.Ref.Namespace))
@@ -571,13 +592,13 @@ func checkConcurrentWinner(t *testing.T, baseContent string) {
 	upA2 := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b0"}}]}]}`
 	upB2 := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a2"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b0"}}]}]}`
 	pendingA, err := cf.svc.BeginState(
-		asJob(cctx, t, cf, "job-a"), cf.ws.ID, "alice", newState("l1", 2, upA2), authority(forcedOnly(), nil),
+		asLockedJob(cctx, t, cf, "job-a"), cf.ws.ID, "alice", newState("l1", 2, upA2), authority(forcedOnly(), nil),
 	)
 	if err != nil {
 		t.Fatalf("concurrent begin A: %v", err)
 	}
 	pendingB, beginErr := cf.svc.BeginState(
-		asJob(cctx, t, cf, "job-b"), cf.ws.ID, "alice", newState("l1", 2, upB2), authority(forcedOnly(), nil),
+		asLockedJob(cctx, t, cf, "job-b"), cf.ws.ID, "alice", newState("l1", 2, upB2), authority(forcedOnly(), nil),
 	)
 	if beginErr != nil {
 		t.Fatalf("concurrent begin B: %v", beginErr)
@@ -635,13 +656,13 @@ func TestMergeAtomicCommit_DisjointLaterCommitMerges(t *testing.T) {
 	upA := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b0"}}]}]}`
 	upB := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a0"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b1"}}]}]}`
 	pendingA, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-a"), f.ws.ID, "alice", newState("l1", 2, upA), authority(forcedOnly(), nil),
+		asLockedJob(ctx, t, f, "job-a"), f.ws.ID, "alice", newState("l1", 2, upA), authority(forcedOnly(), nil),
 	)
 	if err != nil {
 		t.Fatalf("begin A: %v", err)
 	}
 	pendingB, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-b"), f.ws.ID, "alice", newState("l1", 2, upB), authority(forcedOnly(), nil),
+		asLockedJob(ctx, t, f, "job-b"), f.ws.ID, "alice", newState("l1", 2, upB), authority(forcedOnly(), nil),
 	)
 	if err != nil {
 		t.Fatalf("begin B: %v", err)
@@ -700,7 +721,7 @@ func checkCrashAtCommit(t *testing.T, baseContent string) {
 	base := pushPairBase(t, f, baseContent)
 	up := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b0"}}]}]}`
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-a"), f.ws.ID, "alice", newState("l1", 2, up), authority(forcedOnly(), nil),
+		asLockedJob(ctx, t, f, "job-a"), f.ws.ID, "alice", newState("l1", 2, up), authority(forcedOnly(), nil),
 	)
 	if err != nil {
 		t.Fatalf("crash begin: %v", err)
@@ -776,7 +797,7 @@ func checkExpiryRefused(t *testing.T, baseContent, up string) {
 		t.Fatalf("expiry lock again: %v", err)
 	}
 	pending, err := ef.svc.BeginState(
-		asJob(ectx, t, ef, "job-a"), ef.ws.ID, "alice", newState("l1", 2, up), authority(forcedOnly(), nil),
+		asLockedJob(ectx, t, ef, "job-a"), ef.ws.ID, "alice", newState("l1", 2, up), authority(forcedOnly(), nil),
 	)
 	if err != nil {
 		t.Fatalf("expiry begin: %v", err)
@@ -994,7 +1015,7 @@ func checkFenceMismatchRefused(t *testing.T) {
 	base := claimedFixture(t, f)
 	ctx := t.Context()
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-a"),
+		asLockedJob(ctx, t, f, "job-a"),
 		f.ws.ID,
 		"alice",
 		newState("l1", 2, mergeRequest),
@@ -1027,13 +1048,13 @@ func checkLeaseExpiredRefused(t *testing.T) {
 					}
 				}
 				return claims
-			}, touchErr: nil}
+			}}
 		})
 	now = f.now
 	base := claimedFixture(t, f)
 	ctx := t.Context()
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-a"),
+		asLockedJob(ctx, t, f, "job-a"),
 		f.ws.ID,
 		"alice",
 		newState("l1", 2, mergeRequest),
@@ -1051,12 +1072,10 @@ func checkLeaseExpiredRefused(t *testing.T) {
 
 // hostileClaimStore wraps the memory claim store of a fixture. list, when set,
 // changes the claims that ListClaims returns, as a hostile store row would.
-// touchErr, when set, is the error of each AddClaimTouch.
 type hostileClaimStore struct {
 	*workspace.MemoryClaimStore
 
-	list     func([]workspace.Claim) []workspace.Claim
-	touchErr error
+	list func([]workspace.Claim) []workspace.Claim
 }
 
 // ListClaims implements workspace.ClaimStore.
@@ -1067,17 +1086,6 @@ func (h *hostileClaimStore) ListClaims(ctx context.Context, ws workspace.ID) ([]
 	}
 
 	return h.list(claims), nil
-}
-
-// AddClaimTouch implements workspace.ClaimStore.
-func (h *hostileClaimStore) AddClaimTouch(
-	ctx context.Context, fence namespace.Fence, ws workspace.ID, touch workspace.ClaimTouch,
-) error {
-	if h.touchErr != nil {
-		return h.touchErr
-	}
-
-	return h.MemoryClaimStore.AddClaimTouch(ctx, fence, ws, touch)
 }
 
 func checkStrictProviderChanged(t *testing.T) {
@@ -1298,7 +1306,7 @@ func checkStrictLineageDrift(t *testing.T) {
 	}
 	up := `{"version":4,"serial":3,"lineage":"l2","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]}]}`
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-a"), f.ws.ID, "alice", newState("l2", 3, up), authority(forcedOnly(), nil),
+		asLockedJob(ctx, t, f, "job-a"), f.ws.ID, "alice", newState("l2", 3, up), authority(forcedOnly(), nil),
 	)
 	if err != nil {
 		t.Fatalf("drift begin: %v", err)
@@ -1331,7 +1339,7 @@ func checkForcedMergeLineageDrift(t *testing.T) {
 	}
 	up := `{"version":4,"serial":3,"lineage":"l2","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]}]}`
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-a"), f.ws.ID, "alice",
+		asLockedJob(ctx, t, f, "job-a"), f.ws.ID, "alice",
 		workspace.NewState{Lineage: "l2", MD5: sum(up), Outputs: nil, Serial: 3, Force: true},
 		authority(forcedOnly(), noRecord),
 	)
@@ -1438,7 +1446,7 @@ func declareForcedMerge(t *testing.T, baseContent string) forcedMerge {
 	enableForcedWrite(fctx, t, ff)
 	forcedNew := workspace.NewState{Lineage: "l2", MD5: sum(forcedUp), Outputs: nil, Serial: 2, Force: true}
 	pendingForced, err := ff.svc.BeginState(
-		asJob(fctx, t, ff, "job-a"),
+		asLockedJob(fctx, t, ff, "job-a"),
 		ff.ws.ID,
 		"alice",
 		forcedNew,
@@ -1525,7 +1533,7 @@ func TestCapabilityRetry_SameContentSucceeds(t *testing.T) {
 	}
 	up := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]}]}`
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-a"),
+		asLockedJob(ctx, t, f, "job-a"),
 		f.ws.ID,
 		"alice",
 		newState("l1", 2, up),
@@ -1590,7 +1598,7 @@ func mergedUpload(t *testing.T, f fixture) (workspace.PendingState, workspace.St
 	}
 
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-a"), f.ws.ID, "alice",
+		asLockedJob(ctx, t, f, "job-a"), f.ws.ID, "alice",
 		newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
 	)
 	if err != nil {
@@ -1856,7 +1864,7 @@ func checkFindClaimTableCase(t *testing.T, tc findClaimCase) {
 	}
 	declCtx := ctx
 	if job != "" {
-		declCtx = asJob(ctx, t, f, job)
+		declCtx = asLockedJob(ctx, t, f, job)
 	}
 	pending, err := f.svc.BeginState(
 		declCtx, f.ws.ID, "alice", newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
@@ -1916,7 +1924,7 @@ func checkFindClaimNewest(t *testing.T) {
 		t.Fatalf("lock again: %v", err)
 	}
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-a"), f.ws.ID, "alice",
+		asLockedJob(ctx, t, f, "job-a"), f.ws.ID, "alice",
 		newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
 	)
 	if err != nil {
@@ -1954,7 +1962,7 @@ func checkFindClaimUnlocked(t *testing.T) {
 		t.Fatalf("unlock for unlocked write: %v", err)
 	}
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-a"), f.ws.ID, "alice",
+		asLockedJob(ctx, t, f, "job-a"), f.ws.ID, "alice",
 		newState("l1", 2, mergeRequest), authority(namespace.Overrides{Forced: false, Unlocked: true}, noRecord),
 	)
 	if err != nil {
@@ -1980,7 +1988,7 @@ func checkFindClaimForeign(t *testing.T) {
 	ctx := t.Context()
 	other := claimOtherWorkspace(ctx, t, f)
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-foreign"), f.ws.ID, "alice",
+		asLockedJob(ctx, t, f, "job-foreign"), f.ws.ID, "alice",
 		newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
 	)
 	if err != nil {
@@ -2311,7 +2319,7 @@ func TestMergeStateUpload(t *testing.T) {
 	ctx := t.Context()
 
 	pending, err := f.svc.BeginState(
-		asJob(ctx, t, f, "job-a"), f.ws.ID, "alice",
+		asLockedJob(ctx, t, f, "job-a"), f.ws.ID, "alice",
 		newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
 	)
 	if err != nil {
@@ -2349,7 +2357,7 @@ func declareJobA(t *testing.T, f fixture, serial int64, content string) workspac
 	t.Helper()
 
 	pending, err := f.svc.BeginState(
-		asJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
+		asLockedJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
 		newState("l1", serial, content), authority(forcedOnly(), nil),
 	)
 	if err != nil {
@@ -2375,11 +2383,11 @@ func TestMergeStateUpload_SupersededBaseRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("current: %v", err)
 	}
+	pending := declareJobA(t, f, 3, mergeRequest)
 	f.store.mu.Lock()
 	delete(f.store.versions, base.ID)
 	f.store.mu.Unlock()
 
-	pending := declareJobA(t, f, 3, mergeRequest)
 	_, err = f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
 	if !errors.Is(err, workspace.ErrBaseSuperseded) {
 		t.Fatalf("pruned base: %v, want ErrBaseSuperseded", err)
@@ -2441,29 +2449,41 @@ func TestMergeStateUpload_RecordsTouches(t *testing.T) {
 	}
 }
 
-// TestMergeStateUpload_FailedTouchKeepsCommit proves a touch that fails after
-// the commit returns its error and leaves the committed version current.
-func TestMergeStateUpload_FailedTouchKeepsCommit(t *testing.T) {
+// TestMergeStateUpload_FailedTouchCommitsNothing proves that a touch that the store
+// cannot write leaves no committed version, and that the same upload then commits
+// with its one touch. That touch refuses a later claim with the old base.
+func TestMergeStateUpload_FailedTouchCommitsNothing(t *testing.T) {
 	t.Parallel()
 
-	touchErr := errTouchStoreDown
-	f := newFixtureClaims(t, mergeFixtureDeps(t),
-		func(inner *workspace.MemoryClaimStore) workspace.ClaimStore {
-			return &hostileClaimStore{MemoryClaimStore: inner, list: nil, touchErr: touchErr}
-		})
-	claimedFixture(t, f)
-	pending := declareJobA(t, f, 2, mergeRequest)
-	_, err := f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
-	if !errors.Is(err, touchErr) {
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	base := claimedFixture(t, f)
+	f.store.failTouch = errTouchStoreDown
+
+	upload := func() (workspace.StateVersion, error) {
+		pending := declareJobA(t, f, 2, mergeRequest)
+
+		return f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
+	}
+
+	if _, err := upload(); !errors.Is(err, errTouchStoreDown) {
 		t.Fatalf("failed touch: %v, want the touch error", err)
 	}
-	cur, err := f.svc.Current(t.Context(), f.ws.ID)
-	if err != nil {
-		t.Fatalf("current: %v", err)
+
+	if cur, err := f.svc.Current(t.Context(), f.ws.ID); err != nil || cur.ID != base.ID {
+		t.Fatalf("current after a failed touch = %s, %v, want the base %s", cur.ID, err, base.ID)
 	}
-	if cur.ID != pending.Version.ID || cur.Serial != 2 || cur.Status != workspace.StatusFinalized {
-		t.Fatalf("current = %s serial %d %s, want the committed %s serial 2", cur.ID, cur.Serial, cur.Status,
-			pending.Version.ID)
+
+	f.store.failTouch = nil
+
+	sv, err := upload()
+	if err != nil {
+		t.Fatalf("the same upload again: %v", err)
+	}
+
+	touches := claimTouches(t, f, f.ws.ID)
+	if len(touches) != 1 || touches[0].Version != sv.ID ||
+		!slices.Equal(touches[0].Addresses, []string{"null_resource.a"}) {
+		t.Fatalf("touches = %+v, want one touch of %s on null_resource.a", touches, sv.ID)
 	}
 }
 
@@ -2551,7 +2571,7 @@ func armedClaimStore(
 				}
 			}
 			return claims
-		}, touchErr: nil}
+		}}
 	}
 }
 
@@ -2815,8 +2835,10 @@ func TestMergeStateUpload_BaseRowSerialMismatchRefused(t *testing.T) {
 		t.Fatalf("lock again: %v", err)
 	}
 
-	up := pairState(2, "a1", "b0")
-	pending := declareJobA(t, f, 2, up)
+	// The client serial is higher than the hostile serial, so the check of the
+	// client serial does not refuse the upload first.
+	up := pairState(8, "a1", "b0")
+	pending := declareJobA(t, f, 8, up)
 
 	f.store.mu.Lock()
 	hostile := f.store.versions[base.ID]
@@ -3059,7 +3081,7 @@ func hostileClaimRows(
 				}
 			}
 			return claims
-		}, touchErr: nil}
+		}}
 	}
 }
 
@@ -3144,7 +3166,7 @@ func TestAJobThatEndsDuringTheBodyMergesNoState(t *testing.T) {
 		t.Fatalf("service: %v", err)
 	}
 
-	pending, err := svc.BeginState(asJob(t.Context(), t, f, claimJob), f.ws.ID, "alice",
+	pending, err := svc.BeginState(asLockedJob(t.Context(), t, f, claimJob), f.ws.ID, "alice",
 		newState("l1", 2, mergeRequest), authority(forcedOnly(), nil))
 	if err != nil {
 		t.Fatalf("declare: %v", err)

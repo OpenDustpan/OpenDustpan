@@ -180,7 +180,7 @@ func (s *Service) CompletePassword(ctx context.Context, req *PasswordRequest) (R
 			Provider:       req.Provider,
 			Assertion:      a,
 		},
-		[]session.FailureCount{{Name: name.name, Source: name.sub}, {Name: subject.name, Source: subject.sub}},
+		[]authgate.PasswordCount{{Name: name.name, Source: name.sub}, {Name: subject.name, Source: subject.sub}},
 	)
 	if err != nil {
 		return none, err

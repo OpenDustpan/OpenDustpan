@@ -25,6 +25,23 @@ const notKept = `namespace_id NOT IN (SELECT id FROM namespaces WHERE primary_in
 func (s *Store) DropStagedIssuerKeys(
 	ctx context.Context, a backup.StagingArea, keep string,
 ) ([]backup.IssuerKeysDropped, error) {
+	var dropped []backup.IssuerKeysDropped
+
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		dropped, err = s.dropAreaKeys(ctx, a, keep)
+
+		return err
+	})
+
+	return dropped, err
+}
+
+// dropAreaKeys is DropStagedIssuerKeys inside the count of the calls that change files.
+func (s *Store) dropAreaKeys(
+	ctx context.Context, a backup.StagingArea, keep string,
+) ([]backup.IssuerKeysDropped, error) {
 	path, err := s.areaPath(a)
 	if err != nil {
 		return nil, err

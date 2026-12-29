@@ -26,6 +26,13 @@ type Harness struct {
 	Namespace func(t *testing.T, name string) namespace.Fence
 	Unit      func(t *testing.T, ns, tool, name string) identity.Object
 	Audit     func(t *testing.T, ns string) []audit.Entry
+	// Collection makes the collection called name in the namespace ns, and returns
+	// its reference with the stable ID set. Move puts a unit into a collection, over
+	// the one that it is in. DeleteCollection deletes an empty collection. Each one
+	// uses the collection store of the adapter.
+	Collection       func(t *testing.T, ns, name string) identity.Object
+	Move             func(t *testing.T, unit, c identity.Object)
+	DeleteCollection func(t *testing.T, c identity.Object)
 	// Records is the store of replay records that completes in the
 	// transaction of a write.
 	Records idempotency.Store
@@ -72,6 +79,7 @@ func cases() []suiteCase {
 	out = append(out, entryCases()...)
 	out = append(out, idempotencyCases()...)
 	out = append(out, timingCases()...)
+	out = append(out, collectionCases()...)
 
 	return out
 }
@@ -90,7 +98,7 @@ const (
 	writeMs = 1_700_000_000_000
 	// caseCount is the number of cases of the suite, for the capacity of the
 	// list.
-	caseCount = 53
+	caseCount = 67
 )
 
 // writeTime returns the time of the audit entries of the cases.
@@ -132,6 +140,7 @@ func staleFence(f namespace.Fence) namespace.Fence {
 // settingsFor returns valid settings of unit with every group set.
 func settingsFor(unit identity.Object) unitsettings.Settings {
 	return unitsettings.Settings{
+		Execution: unitsettings.Execution{Source: "profile", Profile: "prf-0000000000000000000000000000000a"},
 		Unit:      unit,
 		Executor:  "write-back",
 		Pool:      "",

@@ -66,8 +66,8 @@ the same list.
 | `--audit-signing-key-file` | `DUSTPAN_AUDIT_SIGNING_KEY_FILE` | `audit-signing-key-file` | (none) |
 | `--audit-verify-keys-file` | `DUSTPAN_AUDIT_VERIFY_KEYS_FILE` | `audit-verify-keys-file` | (none) |
 | `--soft-delete-retention` | `DUSTPAN_SOFT_DELETE_RETENTION` | `soft-delete-retention` | `720h` (30 days). A Go duration of at least `1h`, for example `168h`. A delete records the end of its retention, so a change applies to later deletes |
-| `--plan-retention` | `DUSTPAN_PLAN_RETENTION` | `plan-retention` | `9600h` (400 days). A Go duration from `24h` to `87600h`. Each plan records its end of retention when it is made, so a change applies to later plans |
-| `--job-log-retention` | `DUSTPAN_JOB_LOG_RETENTION` | `job-log-retention` | `9600h` (400 days). A Go duration from `24h` to `87600h`. Each log version records its end of retention when it is made, so a change applies to later versions |
+| `--plan-retention` | `DUSTPAN_PLAN_RETENTION` | `plan-retention` | `9600h` (400 days). A Go duration from `24h` to `87600h`. Each plan records its end of retention when it is made, so a change applies to later plans. The server does not redact the plans of a namespace with an active IP allowlist |
+| `--job-log-retention` | `DUSTPAN_JOB_LOG_RETENTION` | `job-log-retention` | `9600h` (400 days). A Go duration from `24h` to `87600h`. Each log version records its end of retention when it is made, so a change applies to later versions. The server does not redact the logs of a namespace with an active IP allowlist |
 | `--audit-sink` | `DUSTPAN_AUDIT_SINK` | `audit-sink` | (none: no sink). For example `siem=syslog+tls://logs.example:6514 blob:audit` |
 | `--audit-sink-allowed-ranges` | `DUSTPAN_AUDIT_SINK_ALLOWED_RANGES` | `audit-sink-allowed-ranges` | (none: a sink reaches public addresses only). Set the range of a receiver on a private network, for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, also inside a range. It checks this at the start and at each connection. The setting applies to `--audit-sink` and `--log-sink`. |
 | `--destination-ports` | `DUSTPAN_DESTINATION_PORTS` | `destination-ports` | (none: port 443 only). For example `8443,9443` |
@@ -255,8 +255,8 @@ stops the start.
 
 After the start reads its settings, `serve` clears these variables from its own
 environment, so that a child process does not inherit them: each variable in the
-table above, each other sensitive setting, and the variables that a library
-reads and no setting declares (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `PGPASSWORD`, `PGSSLPASSWORD`).
+table above, each other sensitive setting, and the variables that a library or
+a tool of the project reads and no setting declares (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `GITHUB_TOKEN`, `PGPASSWORD`, `PGSSLPASSWORD`).
 `serve` logs at Info the count and the names of the variables that it cleared,
 never a value. If `serve` cannot clear a variable, it does not start.
 `serve` does not clear `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`: the HTTP

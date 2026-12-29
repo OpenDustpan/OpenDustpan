@@ -1,6 +1,7 @@
 package dustpan_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -11,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/proxytest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -50,7 +52,8 @@ func TestTrustedHeaderThroughTheServer(t *testing.T) {
 	entry.Action, entry.Object = "server:manage-sign-in", session.ProviderRef("iap")
 	entry.Channel, entry.Kind, entry.Outcome = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
 
-	if err := st.CreateProviderConfig(t.Context(), headerProviderConfig(proxy), entry); err != nil {
+	allowReach := func(context.Context, principal.GroupReads, []string, []string) error { return nil }
+	if err := st.CreateProviderConfig(t.Context(), headerProviderConfig(proxy), entry, allowReach); err != nil {
 		t.Fatalf("create provider: %v", err)
 	}
 

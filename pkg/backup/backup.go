@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
 
@@ -62,6 +63,9 @@ const (
 	TableAuditChainMark  = "audit_chain_mark"
 	TableNameLocks       = "name_locks"
 	TableNameLockKey     = "name_lock_key"
+	// TableUsedAssertions holds the records of the SAML assertions that a server
+	// used. It is a control table, so a restore keeps the live rows.
+	TableUsedAssertions = "used_assertions"
 	// TableUsedTickets holds the records of the CAS tickets that a server used.
 	// A restore keeps the live rows: a backup that brought back older rows
 	// would let a ticket that a server used after the backup work again.
@@ -140,6 +144,8 @@ const (
 	// touched, for the stale-base check of an apply claim. A restore leaves
 	// it empty: it describes the running installation.
 	TableWorkspaceClaimTouches = "workspace_claim_touches"
+	// TableWorkspaceClaimWaits holds transient registration intent alongside claims.
+	TableWorkspaceClaimWaits = "workspace_claim_waits"
 	// TableWorkspaceClaims holds the apply claims of runner jobs. A claim is
 	// a lease of a job that runs now, so a backup leaves it out and a restore
 	// leaves it empty: a restored claim would block a workspace for a job
@@ -286,6 +292,7 @@ var Tables = []string{
 	TableForgeAccountLinks,
 	TableForgeLinkRequests,
 	TableFirstAdministrator,
+	TablePreviewExemptions,
 	TableLocalUsers,
 	TableSessionGenerations,
 	TablePasskeys,
@@ -296,6 +303,7 @@ var Tables = []string{
 	"change_order_units",
 	"unit_settings",
 	"unit_defaults",
+	"collection_defaults",
 	TableGitHostAppRegistrations,
 	TableGitHostInstallations,
 	"git_host_connections",
@@ -334,6 +342,8 @@ var Tables = []string{
 	TableTrustRules,
 	TableTrustBundles,
 	TableTrustBundleVersions,
+	TableServiceClassificationRules,
+	TableExternalPrincipals,
 	TableAgentRecord,
 	TableAgentSponsor,
 	"unmanaged_targets",
@@ -452,7 +462,10 @@ type Summary struct {
 	// stored bytes (a row from an earlier version of the server). It is
 	// sorted and has no key twice. A backup never copies a blob that it cannot
 	// check.
-	Unverified    []string
+	Unverified []string
+	// LeftOutJobs names the ended jobs whose body the export left out,
+	// because the server cannot read it. A stage of a backup does not set it.
+	LeftOutJobs   LeftOutJobs
 	SchemaVersion int
 }
 
@@ -603,8 +616,13 @@ type Registry interface {
 	// durable.ErrCanceled after a cancel, and durable.ErrStepDone when the
 	// operation already recorded the step; then the attempt is already
 	// stored and nothing changes. It returns ErrNotFound if id does not
-	// exist, and ErrNotRunning if the row is not running.
-	RecordBackupAttempt(ctx context.Context, f durable.StepFence, id ID, attempt string) error
+	// exist, and ErrNotRunning if the row is not running. It appends entries
+	// to the audit log in the same transaction, so one attempt writes them
+	// one time. It returns audit.ErrInvalidEntry for an entry that is not
+	// valid or that has another scope than audit.ServerScope.
+	RecordBackupAttempt(
+		ctx context.Context, f durable.StepFence, id ID, attempt string, entries []audit.Entry,
+	) error
 	// FailEndedBackups marks failed each running row whose operation ended
 	// failed or canceled without a finish write, for example after too many
 	// holders stopped. The error text is the last error of the operation. It

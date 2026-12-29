@@ -134,6 +134,14 @@ examples send the session cookie, the `csrfToken` value of `GET
 /api/server/session` and the `Origin` header, as the console does. A write
 with the session cookie and no `Origin` header is refused.
 
+Before you add the first provider, make sure that an administrator can still
+sign in after it. Beside an identity provider, the server refuses each password
+sign-in. So do one of these first:
+
+- [Add a passkey](passkeys.md) to your own local user. This is the short way.
+- Create the provider with `"enabled": false`, and follow the steps for an
+  installation with no passkey routes, in the rules below.
+
 ```sh
 curl -X POST https://dustpan.example/api/server/sign-in-providers \
   -H "Cookie: __Host-dustpan_session=$SESSION" \
@@ -148,9 +156,10 @@ curl -X POST https://dustpan.example/api/server/sign-in-providers \
 | --- | --- |
 | `GET /api/server/sign-in-providers` | `server:read-tokens` |
 | `GET /api/server/sign-in-providers/{id}` | `server:read-tokens` |
-| `POST /api/server/sign-in-providers` | `server:manage-sign-in` |
-| `PATCH /api/server/sign-in-providers/{id}` | `server:manage-sign-in` |
+| `POST /api/server/sign-in-providers` | `server:manage-sign-in`, and the reach of each person of the ID |
+| `PATCH /api/server/sign-in-providers/{id}` | `server:manage-sign-in`, and for some changes the reach of each person |
 | `DELETE /api/server/sign-in-providers/{id}` | `server:manage-sign-in` |
+| `POST /api/server/sign-in-providers/{id}/rebind` | `server:manage-sign-in`, and the reach of each person of the provider |
 
 The rules:
 
@@ -168,6 +177,33 @@ The rules:
   has another version, the change answers 409. Read the provider again
   and send the change again.
 - A change applies at the next sign-in, with no restart.
+- Whoever controls an identity provider can sign in as each person of its
+  provider ID. So a create needs more than `server:manage-sign-in` when the ID
+  has people or mapped groups. You must also hold each action that these people
+  and groups hold. A disabled person counts, because a person can enable it
+  again. An ID with no people and no mapped group needs
+  `server:manage-sign-in` only.
+- A site administrator holds each action while
+  `access.installationGrantsReachNamespaces` is `true`, the default. With
+  `false`, a site administrator holds no action inside a namespace. The change
+  then answers 403 when a person of the provider has a role in a namespace.
+  See [Grants on the installation and namespaces](roles-and-grants.md#grants-on-the-installation-and-namespaces).
+- The rule does not protect a person with no role and no group. A holder of
+  `server:manage-sign-in` can create a provider for the ID of such a person and
+  sign in as that person.
+- The same rule applies to a `PATCH` that can change who signs in. These
+  changes are a new `issuer`, `clientID`, `clientSecret`, `scopes`,
+  `authorizationURL`, `tokenURL` or `userinfoURL`, and `enabled` or
+  `autoCreate` from `false` to `true`. A change of `displayName` or `claims`,
+  and a change of `enabled` or `autoCreate` to `false`, need
+  `server:manage-sign-in` only.
+- When you do not hold these actions, the answer is 403 and the server stores
+  nothing. The audit entry has the outcome `denied` and names the missing
+  actions. Ask a person who holds them to make the change, or use the bootstrap
+  administrator token.
+- A restore changes the providers and their records only when the caller holds
+  `server:restore-access`, or when `restore.replace-access-tables` is `true`.
+  Any other restore keeps the current ones.
 - The issuer must be an `https` URL, with no user name or password, no query
   and no fragment. The server accepts an `http` URL only on a loopback host,
   for tests. The IDs `dev`, `housekeeping`,
@@ -193,7 +229,8 @@ The rules:
   session of a person with a subject of the provider, and its audit entry
   holds the count as `sessionsEnded`. A sign-in through the provider that
   is in progress gets no session. The server deletes a provider only
-  when no principal has a subject of its ID. Else the delete answers 409.
+  when no principal has a subject of its ID. Else the delete answers 409 with
+  the number of these principals.
   So a provider that the server deletes has no session.
 - The server refuses to disable or delete the last enabled identity
   provider while `signIn.localPassword.enabled` is `"false"`. The answer is
@@ -203,6 +240,40 @@ The rules:
   or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
+- A rebind is for LDAP providers only. See
+  [Move to another directory](ldap-sign-in.md#move-to-another-directory).
+- The server refuses a change after which no site administrator whose role has
+  no end could sign in. Two changes can cause this:
+  - You disable the provider of the last site administrator that can sign in.
+  - You add or enable a provider while each site administrator signs in with a
+    password only. Beside an identity provider, the server refuses each
+    password sign-in.
+
+  The answer is 409 with the code `access.last-site-administrator`. The server
+  changes nothing and writes an audit entry with the outcome `denied`. First
+  add a [passkey](passkeys.md) to a site administrator that is a local user.
+  You can also add a break-glass account with a passkey and give it the role.
+  Then send the change again.
+
+  An installation can have no passkey routes, for example when the host of its
+  public URL is an IP address. Then add the first provider in these steps:
+  1. Create the provider with `"enabled": false`.
+  2. Create a person with the subject `<provider ID>:<subject at the provider>`
+     ([Principals and groups](principals-and-groups.md)).
+  3. Give the person the role `site-administrator` with no end.
+  4. Enable the provider with `"enabled": true`.
+
+  Check the issuer, the client ID and the client secret before step 4. The
+  server cannot check them before the first sign-in.
+
+  The rule applies in maintenance mode too, and maintenance mode refuses a new
+  passkey and a new account. Leave maintenance mode first, then do the steps.
+
+  One caller has an exception: a temporary administrator of the host command can
+  disable such a provider, and change nothing else of it. The answer then has a
+  text in `warnings`, and the audit entry has the reason
+  `sign-in-provider.no-administrator-left`. Use it when the provider is broken or
+  in wrong hands ([Nobody can sign in](nobody-can-sign-in.md)).
 - A change from a console session needs a sign-in inside the token
   freshness window, as a new token does.
 - Each create, change or delete of a provider writes an audit entry, and
@@ -279,11 +350,11 @@ the provider.
 
 Thus a sign-in through a plain OAuth 2.0 provider gives no fresh step,
 except for the steps that do not read the record of the access cookie yet.
-A person of such a provider does a fresh step with a passkey that the
-person enrolled with the server (see [Passkeys](passkeys.md)). A person
-with no passkey cannot do a change that needs a fresh step: the change
-answers 403 with `mfa.fresh-step-required`, and the message names the route
-that enrolls a passkey. See "Which sign-in gives a fresh step".
+A person of such a provider cannot make a change that needs a fresh step yet:
+the change answers 403 with `mfa.fresh-step-required`. A passkey does not help
+this person, because only a local user or a break-glass account can sign in
+with one. Make the change as a local user with a passkey (see
+[Passkeys](passkeys.md)). See "Which sign-in gives a fresh step".
 
 ## Keep the provider ID
 
@@ -307,6 +378,15 @@ reason `issuer-changed`: correct the issuer and restart the server. The
 server compares the
 issuers with a lowercase scheme and host and with no trailing slash, so
 `https://IdP.example/` and `https://idp.example` are the same issuer.
+
+The server also checks the issuer at each sign-in, because a restore can
+change the record while the server runs. When the restored backup has no
+record of the provider, the next sign-in writes it only if no account
+with that provider ID has signed in before. Otherwise, the server
+refuses the sign-in. Restore a backup with the original record or use
+a new provider ID. When the backup has another issuer, the server
+refuses each sign-in of the provider until you correct the setting or
+restore another backup.
 
 If the issuer changed by mistake, set `--oidc-issuer` back to the
 recorded issuer. Set a new provider ID only when you move to another
@@ -461,11 +541,11 @@ and the person has none, no new sign-in helps, and the message says how to
 enroll a passkey. The answer then has no `reauthenticate` field, except for the
 approval or the confirmation of a job, which names the sign-in with a passkey.
 
-A person with a passkey, who did not sign in through an OpenID, SAML or CAS
-provider, gets the `reauthenticate` field
-`/api/dustpan/v1/sign-in/passkey/begin`: a new password or a new plain OAuth
-2.0 sign-in gives no fresh step, so the person signs in again with the
-passkey.
+For a person with a passkey who did not sign in through OpenID Connect or
+CAS, the server can return `/api/dustpan/v1/sign-in/passkey/begin` in
+`reauthenticate`. Only a local user or a break-glass account can sign in
+with a passkey. For an LDAP, plain OAuth 2.0 or trusted-header account, see
+[Which method fits](choose-sign-in.md#which-method-fits).
 
 The same rule holds for these changes:
 
@@ -498,11 +578,11 @@ record in the fields `freshKind` and `freshAt`.
 
 | Sign-in of the session | Gives a fresh step |
 | --- | --- |
-| A passkey with user verification | Yes, for each sign-in method. |
+| A passkey with user verification | Yes. Only a local user or a break-glass account can sign in with a passkey. |
 | A password and a second factor | Yes, for each sign-in method. |
-| A new authentication at an OpenID, SAML or CAS provider | Yes. |
-| A password alone, local or LDAP | Only for a person with no factor, when the installation has no identity provider and `mfa.requireForAll` is off. |
-| A plain OAuth 2.0 provider or the trusted header of a proxy | No. Do the step with a passkey. |
+| A new authentication at an OpenID Connect, SAML or CAS provider | Yes. |
+| A password alone, local or LDAP | Only for a person with no factor. A configured or enabled identity provider or a policy that requires a factor for all users rules this out. A damaged provider still counts. The policy requires a factor when both `mfa.enabled` and `mfa.requireForAll` are on. |
+| A plain OAuth 2.0 provider or the trusted header of a proxy | No. Make the change as a local user with a passkey. |
 | A dev sign-in, or a session renewed after a password change | No. |
 
 An agent never does a fresh step.
@@ -518,8 +598,8 @@ trusted header.
 
 A person who has no step that counts gets 403 with `mfa.fresh-step-required`
 and the message `this change needs a fresh step with a factor, and this
-person has no factor`. Enroll a passkey with
-`POST /api/dustpan/v1/me/passkeys/register/begin`, then sign in with it.
+person has no factor`. A local user enrolls a passkey with
+`POST /api/dustpan/v1/me/passkeys/register/begin`, then signs in with it.
 
 An access token answers 403 with `mfa.fresh-step-required`. A session with an
 old sign-in, and a session under a window of 0, answer 403 with
@@ -577,6 +657,10 @@ the keys `reason`, `provider` and `method`. The reason is one of these:
   an identity provider`, `subject is not valid` and `subject over 255
   bytes`: the answer was good, and the server refused the person. These
   refusals answer `403` with the reason.
+- `sign-in provider does not match its record`: the database has another
+  issuer or directory URL for the provider, for example after a restore or a
+  rebind. Or the record is gone and people signed in before. The server log has the
+  values and says what to do.
 - `assertion names another provider than the route` and `assertion method is
   not the method of the provider`: the method returned a person of another
   provider or of another kind than the provider of the route.

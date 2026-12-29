@@ -416,7 +416,7 @@ A request with no valid credential answers 401 and writes no denial entry, becau
 
 - `subject`, `tokenID`, `principalKind` and `jobID`: the principal that was refused.
 - `action` and `object`: the action that the route needs, and the object that it needs it on.
-- `reason`: `denied by policy on` and the route, for example `denied by policy on GET /api/audit/entries`. The route is the matched pattern, or the method and the path. It never holds the query.
+- `reason`: `denied by policy on` and the route, for example `denied by policy on GET /api/audit/entries`. The route is the matched pattern, or the method and the path. It never holds the query. For an access limit, the reason also holds the error code and the decision record: `denied by policy with gate.limited, decision record gdr-... on` and the route.
 - `kind`: `reveal` for a refused read of secret values, `override` for a refused forced write, `tool-operation` for a refused read, else `change`.
 - `channel`: `console` for a request that the console session signed in, whatever its `Dustpan-Channel` header says. For a request with an access token, the channel that the header declares, and `api` for an unknown value or no header.
 
@@ -439,6 +439,7 @@ These refusals write an entry:
 - A `pulumi stack rm --force` of a stack that still holds resources, by a caller without `unit:delete-forced`. The `action` is `unit:delete-forced`. See [Deleted units](deleted-units.md).
 - A `tofu workspace delete` by a caller without `unit:delete-forced`, when the workspace still holds resources or the server cannot read its state. This applies with and without `-force`. The `action` is `unit:delete-forced`. See [Deleted units](deleted-units.md).
 - A revoke by grant ID (`DELETE /api/server/grants/{id}`) that finds no grant. The ID is not a grant ID, names no grant, or names a grant whose object has no grant actions. The client gets 404. The `reason` names the grant as `grant:<id>`, or `grant:invalid` for text that is not a grant ID, and the cause, for example `revoke of grant:grt-1 refused: no grant has this ID`. Each cause has its own key in the limit on repeated denials below.
+- A job that tries to release the lock of a person or of another job. The `action` is `unit:write` for an ordinary unlock of the TFE-compatible API and `unit:write-forced` for a force-unlock or the `UNLOCK` of such a lock through the HTTP backend.
 - A state write or a force-unlock that the workspace refuses because the forced-write or unlocked-write switch is off or not granted. A write without the lock to a workspace that no one has locked is such a refusal in two cases. The switch is off, or the principal lacks `unit:write-unlocked`. The client still gets its lock conflict. A write that is refused only because another principal holds the lock writes no entry here. The `action` is `unit:write-forced` or `unit:write-unlocked`, the `kind` is `override` and the `reason` is `override refused`. When the database does not answer the check of the action, the client gets 503 and the `reason` is `the store did not answer`.
 
 The `reason` says which refusal it was.
@@ -835,6 +836,11 @@ The approval answers 409 with the error code `audit-chain.changed` when another 
 The approval then does not change the state of the chain, and it writes no entry.
 The server can stay in maintenance mode while a change waits.
 Read the state again before you repeat the approval.
+
+The server does not enter maintenance mode while an update, a run or [a job that changes resources](backup-restore-upgrade.md#jobs-and-maintenance-mode) is active.
+At start, it then serves the tools until the approval.
+An approval in that time answers 409 with the error code `maintenance.active-work` and names the work.
+Wait until the work ends, then approve again.
 
 `opendustpan audit-chain status --server https://dustpan.example` shows the state of the chain and whether a change waits.
 The command reads the admin token from `DUSTPAN_ADMIN_TOKEN` or `DUSTPAN_ADMIN_TOKEN_FILE`.

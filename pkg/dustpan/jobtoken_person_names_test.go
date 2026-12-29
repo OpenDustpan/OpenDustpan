@@ -151,7 +151,7 @@ func TestJobTokenReadsNoNameOfAPerson(t *testing.T) {
 			t.Run(tc.name+"/"+phaseName, func(t *testing.T) {
 				t.Parallel()
 
-				e := setupJobTokenStateGate(t)
+				e := setupJobTokenGuards(t)
 				if tc.stack {
 					e.bindJobToStack(t)
 				}
@@ -206,9 +206,12 @@ func TestJobTokenWritesUnderALockWithNoName(t *testing.T) {
 	declare := `{"data":{"type":"state-versions","attributes":{"serial":2,"lineage":"l1",` +
 		`"md5":"d41d8cd98f00b204e9800998ecf8427e"}}}`
 
-	for name, req := range map[string]func(gateEnv) gateReq{
-		"declare": tfeReq(http.MethodPost, "/workspaces/{ws}/state-versions", declare),
-		"unlock":  tfeReq(http.MethodPost, "/workspaces/{ws}/actions/unlock", ""),
+	for name, tc := range map[string]struct {
+		req  func(gateEnv) gateReq
+		want int
+	}{
+		"declare": {req: tfeReq(http.MethodPost, "/workspaces/{ws}/state-versions", declare), want: http.StatusConflict},
+		"unlock":  {req: tfeReq(http.MethodPost, "/workspaces/{ws}/actions/unlock", ""), want: http.StatusForbidden},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -217,10 +220,14 @@ func TestJobTokenWritesUnderALockWithNoName(t *testing.T) {
 			e.setApplyPhase(t, "job-1")
 			personLock(t, e)
 
-			status, body := e.send(t, e.token, req(e))
-			if status != http.StatusConflict || !strings.Contains(body, "another-principal") ||
+			status, body := e.send(t, e.token, tc.req(e))
+			if tc.want == http.StatusForbidden && !strings.Contains(body, `"code":"access.denied"`) {
+				t.Errorf("unlock refusal = %s, want access.denied", body)
+			}
+
+			if status != tc.want || !strings.Contains(body, "another-principal") ||
 				strings.Contains(body, personName) {
-				t.Errorf("answer = %d %s, want 409 with another-principal and no login", status, body)
+				t.Errorf("answer = %d %s, want %d with another-principal and no login", status, body, tc.want)
 			}
 		})
 	}
@@ -231,7 +238,7 @@ func TestJobTokenWritesUnderALockWithNoName(t *testing.T) {
 func TestJobTokenSeesTheJobOfAnUpdate(t *testing.T) {
 	t.Parallel()
 
-	e := setupJobTokenStateGate(t)
+	e := setupJobTokenGuards(t)
 	e.bindJobToStack(t)
 	e.setApplyPhase(t, "job-1")
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/apidesc/headertest"
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -17,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting/settingtest"
 )
 
@@ -546,4 +548,78 @@ func TestRequireForAllWithMFAOffAsksForNoFactor(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.handler.ServeHTTP(rec, r)
 	wantAnswer(t, "start the enrollment of the first factor", rec, http.StatusOK, "")
+}
+
+// TestKeyedSecondFactor exercises a real one-use recovery code, session
+// write and replay record over the same SQLite store.
+func TestKeyedSecondFactor(t *testing.T) {
+	t.Parallel()
+
+	s := newMFAServer(t)
+	s.set(t, `{"mfa.enabled":true}`)
+	s.enroll(t)
+	cookie := s.pending(t, "password")
+	body := recoveryBody("recovery-a")
+	keyed := func(r *http.Request) { r.Header.Set("Idempotency-Key", "factor-one") }
+
+	bad := s.factor(t, cookie, body, func(r *http.Request) { r.Header.Set("Idempotency-Key", "") })
+	wantAnswer(t, "empty key", bad, http.StatusBadRequest, "request.idempotency-key-invalid")
+
+	before := s.denials(t)
+	s.wantRefused(t, "bad code", s.factor(t, cookie, recoveryBody("recovery-z"), keyed), before)
+
+	// A 401 releases the key. A successful answer consumes the code only once.
+	first := s.factor(t, cookie, body, keyed)
+	s.wantSession(t, "good code", first)
+	stored := s.sessionForFactor(t, first)
+	again := s.factor(t, cookie, body, keyed)
+	headertest.CheckRecord(t, "signInWithSecondFactor",
+		headertest.Answer{Status: first.Code, Header: first.Header(), Body: first.Body.String()},
+		headertest.Answer{Status: again.Code, Header: again.Header(), Body: again.Body.String()})
+	if len(again.Header().Values("Set-Cookie")) != 0 || !strings.Contains(again.Body.String(), stored.ID) ||
+		strings.Contains(again.Body.String(), sessionOf(t, first)) || strings.Contains(again.Body.String(), cookie) {
+		t.Fatal("the replay must identify the session without returning credentials")
+	}
+
+	changed := s.factor(t, cookie, recoveryBody("recovery-b"), keyed)
+	wantAnswer(t, "another factor", changed, http.StatusUnprocessableEntity, "request.idempotency-key-reused")
+
+	other := s.factor(t, s.pending(t, "another password"), body, keyed)
+	wantAnswer(t, "another sign-in", other, http.StatusUnprocessableEntity, "request.idempotency-key-reused")
+
+	left, err := s.st.RecoveryCodesLeft(t.Context(), s.person)
+	if err != nil || left != mfa.RecoveryCodeCount-1 {
+		t.Fatalf("recovery codes left = %d, %v", left, err)
+	}
+
+	// Recheck the generation even for the exact request that just succeeded.
+	_, err = s.st.BumpGeneration(
+		t.Context(),
+		s.person,
+		session.BumpPassword,
+		stored.Generation,
+		s.entry(audit.OutcomeSuccess),
+	)
+	if err != nil {
+		t.Fatalf("bump generation: %v", err)
+	}
+
+	before = s.denials(t)
+	s.wantRefused(t, "replay after generation change", s.factor(t, cookie, body, keyed), before)
+}
+
+func (s mfaServer) sessionForFactor(t *testing.T, rec *httptest.ResponseRecorder) session.Session {
+	t.Helper()
+
+	value, err := session.ParseSecret(sessionOf(t, rec))
+	if err != nil {
+		t.Fatalf("read session secret: %v", err)
+	}
+
+	match, err := s.st.GetSessionByDigest(t.Context(), session.DigestOf(value))
+	if err != nil {
+		t.Fatalf("read session: %v", err)
+	}
+
+	return match.Session
 }

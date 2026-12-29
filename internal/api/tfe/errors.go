@@ -204,7 +204,7 @@ func hiddenHolderText(ctx context.Context, err error) (string, bool) {
 		}
 	}
 
-	return text + ": held by " + holdername.Name(ctx, lock.Holder, lock.JobID), true
+	return text + ": held by " + lockHolderName(ctx, lock), true
 }
 
 // writeManualLock answers 409 for a request that a manual lock refuses, with
@@ -563,7 +563,7 @@ func classifyAccess(err error) (errorClass, bool) {
 		}, true
 	case errors.Is(err, identity.ErrDenied):
 		return errorClass{
-			status: http.StatusForbidden, title: titleForbidden, detail: titleForbidden,
+			status: http.StatusForbidden, title: titleForbidden, detail: errcode.ForbiddenText(err, titleForbidden),
 			code: errcode.Forbidden(err), args: nil,
 		}, true
 	case errors.Is(err, workspace.ErrUploadDenied):
@@ -752,13 +752,20 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 	}
 }
 
+// unsavedStateText is the advice for a state that the server refused. The apply that
+// sent it changed resources that no stored state holds, and a second apply would make
+// them again.
+const unsavedStateText = "If an apply ran, do not apply again: keep errored.tfstate and compare it with " +
+	"the output of tofu state pull. Then run tofu force-unlock <namespace>/<workspace>, and run tofu import " +
+	"for each missing resource. If no apply ran, run tofu plan."
+
 func classifyMerge(err error) (errorClass, bool) {
 	switch {
 	case errors.Is(err, workspace.ErrClaimEnded):
 		return errorClass{
 			status: http.StatusConflict,
 			title:  titleConflict,
-			detail: "The claim already ended. Run tofu plan.",
+			detail: "The claim already ended. " + unsavedStateText,
 			code:   errcode.ClaimEnded,
 			args:   nil,
 		}, true
@@ -766,7 +773,7 @@ func classifyMerge(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusConflict,
 			title:  titleConflict,
-			detail: "The base state version is superseded. Run tofu plan.",
+			detail: "The base state version is superseded. " + unsavedStateText,
 			code:   errcode.StateVersionBaseSuperseded,
 			args:   nil,
 		}, true
@@ -774,7 +781,7 @@ func classifyMerge(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusConflict,
 			title:  titleConflict,
-			detail: "An instance changed after the base. Run tofu plan.",
+			detail: "Another run changed an instance after the base. " + unsavedStateText,
 			code:   errcode.StateVersionInstanceConflict,
 			args:   nil,
 		}, true

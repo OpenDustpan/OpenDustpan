@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
@@ -19,6 +20,89 @@ func timingDefaults(timing unitsettings.ApplyTiming, forbid bool) unitsettings.N
 	return unitsettings.NamespaceDefaults{
 		Namespace: "acme", Pool: "", ApplyTiming: timing, ForbidTimingOverride: forbid, Version: 1,
 		UpdatedAt: time.Time{},
+	}
+}
+
+// levels returns the levels above a unit in a collection with a timing.
+func levels(d unitsettings.NamespaceDefaults, timing unitsettings.ApplyTiming, forbid bool) *unitsettings.Levels {
+	return &unitsettings.Levels{Namespace: d, Collection: unitsettings.CollectionDefaults{
+		Collection:  identity.CollectionObject("acme", "payments").WithCollectionID("col-1"),
+		ApplyTiming: timing, ForbidTimingOverride: forbid, Version: 1, UpdatedAt: time.Time{},
+	}}
+}
+
+// TestResolveApplyTimingOverThreeLevels checks the order of the levels: the widest level
+// that forbids overrides, then the unit, the collection, the namespace and the built-in.
+func TestResolveApplyTimingOverThreeLevels(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name             string
+		ns               unitsettings.ApplyTiming
+		nsForbids        bool
+		collection       unitsettings.ApplyTiming
+		collectionForbid bool
+		unit             unitsettings.ApplyTiming
+		want             unitsettings.ApplyTiming
+		origin           unitsettings.Origin
+	}{
+		{"the collection alone", "", false, pre, false, "", pre, unitsettings.OriginCollectionDefault},
+		{"the collection over the namespace", post, false, pre, false, "", pre, unitsettings.OriginCollectionDefault},
+		{"the unit over both", post, false, post, false, pre, pre, unitsettings.OriginUnit},
+		{"the collection sets none", pre, false, "", false, "", pre, unitsettings.OriginNamespaceDefault},
+		{"the collection forbids", pre, false, post, true, pre, post, unitsettings.OriginCollectionDefault},
+		{"both forbid", post, true, pre, true, pre, post, unitsettings.OriginNamespaceDefault},
+		{"only the namespace forbids", post, true, pre, false, pre, post, unitsettings.OriginNamespaceDefault},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				s unitsettings.Settings
+				c unitsettings.Context
+			)
+
+			s.ApplyTiming = tc.unit
+
+			l := levels(timingDefaults(tc.ns, tc.nsForbids), tc.collection, tc.collectionForbid)
+			if got := unitsettings.Resolve(&s, l, c).ApplyTiming; got.Value != tc.want || got.Origin != tc.origin {
+				t.Fatalf("effective apply timing = %+v, want %s from %s", got, tc.want, tc.origin)
+			}
+		})
+	}
+}
+
+// TestCheckCollectionOverride checks which timing of a collection a namespace refuses.
+func TestCheckCollectionOverride(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		old, next unitsettings.ApplyTiming
+		forbid    bool
+		refused   bool
+	}{
+		{"another value", "", pre, true, true},
+		{"another value that the namespace allows", "", pre, false, false},
+		{"the value of the namespace", "", post, true, false},
+		{"no value", pre, "", true, false},
+		{"a value that the collection holds already", pre, pre, true, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ns := timingDefaults(post, tc.forbid)
+			old, next := levels(ns, tc.old, false).Collection, levels(ns, tc.next, false).Collection
+
+			err := unitsettings.CheckCollectionOverride(&old, &next, ns)
+			if errors.Is(err, unitsettings.ErrOverrideForbidden) != tc.refused || (err != nil) != tc.refused {
+				t.Fatalf("CheckCollectionOverride = %v, want refused = %v", err, tc.refused)
+			}
+		})
 	}
 }
 
@@ -49,7 +133,7 @@ func TestResolveApplyTiming(t *testing.T) {
 
 			s.ApplyTiming = tc.unit
 
-			got := unitsettings.Resolve(&s, timingDefaults(tc.ns, tc.forbid),
+			got := unitsettings.Resolve(&s, levels(timingDefaults(tc.ns, tc.forbid), "", false),
 				unitsettings.Context{DefaultConnection: "", HasJobPool: false, DefaultFiles: nil}).ApplyTiming
 			if got.Value != tc.want || got.Origin != tc.origin {
 				t.Fatalf("effective apply timing = %+v, want %s from %s", got, tc.want, tc.origin)
@@ -89,7 +173,7 @@ func TestCheckOverride(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := unitsettings.CheckOverride(tc.old, with(tc.next), tc.defaults)
+			err := unitsettings.CheckOverride(tc.old, with(tc.next), levels(tc.defaults, "", false))
 			if errors.Is(err, unitsettings.ErrOverrideForbidden) != tc.refused || (err != nil) != tc.refused {
 				t.Fatalf("CheckOverride = %v, want refused = %v", err, tc.refused)
 			}

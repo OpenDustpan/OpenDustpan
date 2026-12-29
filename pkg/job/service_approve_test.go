@@ -86,6 +86,8 @@ func approvePhase(kind job.PhaseKind, plan *job.PlanRef, gates []job.Gate) job.P
 		FinishedAt:   time.Time{},
 		Refusals:     nil,
 		Waits:        0,
+		HeldToken:    0,
+		Decision:     nil,
 	}
 }
 
@@ -103,6 +105,7 @@ func twoApprovals() job.Gate {
 		UserIDs:    nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 }
 
@@ -148,6 +151,8 @@ func (r *rig) seed(mod func(*job.Job)) job.Job {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
+		Restored:         nil,
 	}
 
 	if mod != nil {

@@ -858,6 +858,12 @@ func settingsCases(fx *fixtures) []StoreCase {
 			Checks: "A setting write with a stale fence returns namespace.ErrFenced and changes nothing.",
 		},
 		{
+			Name: "has-access-limits", Port: PortStore, Method: gate.Store.HasAccessLimits, Kinds: nil,
+			Scopes: []gate.Scope{fx.installation, fx.acme, fx.webProd}, Policies: nil, Want: nil,
+			Checks: "HasAccessLimits is false for a store with no limit and for a store with a gate only, true while " +
+				"any scope holds a limit, and false again after the last limit is gone.",
+		},
+		{
 			Name:     "snapshot-chain-in-order",
 			Port:     PortStore,
 			Method:   gate.Store.Snapshot,
@@ -1089,6 +1095,14 @@ func engineEvaluateCases(fx *fixtures) []EngineCase {
 			Policies: []gate.PolicyID{pid(fx.acme, "sre-only")},
 			Want:     nil,
 			Checks:   "A gate with unless { principal in OpenDustpan::Group::\"sre\" } does not match a principal with the group sre.",
+		},
+		{
+			Name:     "source-kind-trigger",
+			Method:   gate.Engine.Evaluate,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "schedule-only"), pid(fx.acme, "trigger-only")},
+			Want:     nil,
+			Checks:   "The source kind trigger is a value of its own: a gate on source.kind == \"schedule\" does not match it, and a gate on \"trigger\" matches only it.",
 		},
 		{
 			Name:     "path-set-attributes",

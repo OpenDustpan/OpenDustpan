@@ -106,6 +106,8 @@ Use this ID in placement rules. A name is a label only.
 
 A collection that still holds a live unit cannot be deleted. The answer is `409`
 with the code `collection.not-empty`. Move the units first, as described below.
+The server also deletes the
+[unit defaults of the collection](../reference/unit-settings-api.md#unit-defaults-of-a-collection).
 The server deletes the memberships of the soft-deleted units in the same
 transaction.
 

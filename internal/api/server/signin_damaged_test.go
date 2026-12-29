@@ -330,6 +330,7 @@ func TestADamagedProviderIsNoSignInPath(t *testing.T) {
 				return damagedFullStore{Store: s, view: damagedStore{ProviderConfigStore: s, edit: damage}}
 			}, "beta")
 			_, sess := e.signInSession(t, e.beta, "beta")
+			e.ensureRole(t, sess)
 			e.casTrust.proxy = proxytest.New(t, e.clock.Now)
 
 			rec := e.sendWithSession(t, http.MethodPost, sess, "/api/server/sign-in-providers",

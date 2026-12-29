@@ -27,7 +27,13 @@ func TestFailedPlanInventory(t *testing.T) {
 			pool := e.createPool()
 			unit := unitOf(t, e.store, e.fence, "network")
 			j := dispatchPlan(t, e, pool, unit)
-			c := job.NewClaimer(e.store.jobs, e.store.operations, e.store.namespaces, jobtest.NoGates{})
+			c := job.NewClaimer(
+				e.store.jobs,
+				e.store.operations,
+				e.store.namespaces,
+				jobtest.NoGates{},
+				job.WithRevisionCheck(testRevisions{}),
+			)
 			const owner = "runner-1"
 			a, err := c.Claim(t.Context(), job.ClaimRequest{
 				Owner: owner, Kinds: []durable.Kind{job.RunnerKind(pool)}, MaxVersions: nil,

@@ -32,6 +32,7 @@ var errGateBroken = errors.New("the gate is broken")
 // fakeSecondFactor is a gate that answers err, or a session. It keeps the
 // cookie and the answer of each call.
 type fakeSecondFactor struct {
+	store   *sqlite.Store
 	now     func() time.Time
 	mu      sync.Mutex
 	err     error
@@ -40,11 +41,30 @@ type fakeSecondFactor struct {
 	answers []mfasvc.FactorAnswer
 }
 
-func (f *fakeSecondFactor) PasskeyOptions(_ context.Context, _ audit.Entry, cookie string) ([]byte, error) {
+func (f *fakeSecondFactor) PendingBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
+	return mfasvc.Binding{PersonID: "prn-1", PendingID: "psi-1"}, f.err
+}
+
+func (f *fakeSecondFactor) PasskeyBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
+	return mfasvc.Binding{PersonID: "prn-1", PendingID: "psi-1"}, f.err
+}
+
+func (f *fakeSecondFactor) PasskeyOptions(ctx context.Context, _ audit.Entry, cookie string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.cookies = append(f.cookies, cookie)
+
+	if f.store != nil {
+		now := f.now()
+		err := f.store.CreateChallenge(ctx, mfa.Challenge{
+			Kind: mfa.CeremonySecondFactor, CreatedAt: now, ExpiresAt: mfa.ChallengeExpiry(now),
+			PersonID: "prn-1", PendingID: "psi-1", SessionID: "",
+		}, mfa.DigestOf([]byte("test-challenge")))
+		if err != nil {
+			return nil, fmt.Errorf("create challenge: %w", err)
+		}
+	}
 
 	return []byte(`{"publicKey":{}}`), f.err
 }
@@ -70,6 +90,7 @@ func (f *fakeSecondFactor) Finish(
 	}
 
 	in.Secret, in.Factor, in.Method = secret, f.factor, mfa.FirstPassword
+	in.Session.Generation = 1
 	in.Session.ID, in.Session.PrincipalID, in.Session.Provider = "ses-1", "prn-1", session.LocalProviderID
 	in.Session.CreatedAt, in.Session.LastSeenAt, in.Session.AuthTime = f.now(), f.now(), f.now()
 
@@ -104,7 +125,7 @@ func newSecondFactorEnv(t *testing.T, err error) secondFactorEnv {
 	t.Helper()
 
 	gate := &fakeSecondFactor{
-		mu: sync.Mutex{}, err: err, factor: mfasvc.SecondFactorTOTP, cookies: nil, answers: nil, now: nil,
+		store: nil, mu: sync.Mutex{}, err: err, factor: mfasvc.SecondFactorTOTP, cookies: nil, answers: nil, now: nil,
 	}
 	begins := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
 
@@ -366,7 +387,7 @@ func TestSecondFactorSetsTheSession(t *testing.T) {
 func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecorder) bool {
 	t.Helper()
 
-	var signedIn, deleted, step bool
+	var signedIn, deleted, access, step bool
 
 	for _, c := range rec.Result().Cookies() {
 		switch c.Name {
@@ -378,10 +399,15 @@ func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecord
 				t.Fatalf("open the access cookie: %v", err)
 			}
 
+			access = claims.Generation == 1
 			step = !claims.FreshAt.IsZero()
 		default:
 			signedIn = signedIn || c.Value != ""
 		}
+	}
+
+	if !access {
+		t.Error("want an access cookie with the stored session generation")
 	}
 
 	if !signedIn || !deleted {
@@ -410,5 +436,40 @@ func TestClosedConnectionKeepsThePasskeyBodyDenial(t *testing.T) {
 
 	if fresh := entriesAfter(serverEntries(t, e.f.store), mark); !hasRefusal(fresh) {
 		t.Fatalf("entries after the refusal = %+v, want a refusal entry", fresh)
+	}
+}
+
+// TestKeyedSecondFactorPasskey checks a real challenge write and its replay record.
+func TestKeyedSecondFactorPasskey(t *testing.T) {
+	t.Parallel()
+
+	e := newSecondFactorEnv(t, nil)
+	e.gate.store = e.store
+	send := func(key string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, secondFactorPasskey, nil)
+		r.Header.Set("Origin", signInBase)
+		r.Header.Set("Cookie", session.PendingCookie+"=sealed")
+		r.Header.Set("Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		e.handler.ServeHTTP(rec, r)
+		return rec
+	}
+
+	if rec := send(""); rec.Code != http.StatusBadRequest || e.gate.calls() != 0 {
+		t.Fatalf("invalid key: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send("one"); rec.Code != http.StatusOK {
+		t.Fatalf("first: %d %s", rec.Code, rec.Body)
+	}
+	rec := send("one")
+	if rec.Code != http.StatusConflict ||
+		!strings.Contains(rec.Body.String(), "request.idempotency-key-replayed-secret") ||
+		strings.Contains(rec.Body.String(), "publicKey") || e.gate.calls() != 1 {
+		t.Fatalf("replay: %d %s, %d calls", rec.Code, rec.Body, e.gate.calls())
+	}
+
+	e.gate.err = errGateBroken
+	if rec := send("one"); rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "publicKey") {
+		t.Fatalf("lost authority: %d %s", rec.Code, rec.Body)
 	}
 }

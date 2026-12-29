@@ -146,6 +146,24 @@ func TestCompleteStartsTheSession(t *testing.T) {
 	}
 }
 
+// TestCompleteAnswersTheStoredGeneration checks that a sign-in of each method
+// answers the session with the generation that the start answered. The access
+// cookie takes the generation from this session.
+func TestCompleteAnswersTheStoredGeneration(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []session.MethodKind{session.MethodOIDC, session.MethodOAuth, session.MethodLDAP} {
+		w := newWorld()
+		p := oidcProvider()
+		p.Kind = kind
+
+		res, err := w.service(t).Complete(t.Context(), requestOf(p, assertionOfKind(kind), nil))
+		if err != nil || res.Session.Generation != storedGeneration {
+			t.Errorf("%s: generation %d, %v; want the stored %d", kind, res.Session.Generation, err, storedGeneration)
+		}
+	}
+}
+
 // TestSourceOfFailsClosed checks that an unknown, an empty and a local kind
 // have no source, and that no kind defaults to oidc.
 func TestSourceOfFailsClosed(t *testing.T) {
@@ -1019,6 +1037,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 		name  string
 		clear func(cfg *signinsvc.Config)
 	}{
+		{"provider bindings", func(cfg *signinsvc.Config) { cfg.Bindings = nil }},
 		{"principals", func(cfg *signinsvc.Config) { cfg.Principals = nil }},
 		{"disabler", func(cfg *signinsvc.Config) { cfg.Disabler = nil }},
 		{"generations", func(cfg *signinsvc.Config) { cfg.Generations = nil }},
@@ -1034,6 +1053,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 
 			w := newWorld()
 			cfg := signinsvc.Config{
+				Bindings:       w,
 				Principals:     w,
 				Disabler:       w,
 				Generations:    w,

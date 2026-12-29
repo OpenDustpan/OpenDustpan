@@ -89,6 +89,8 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 					FinishedAt:   time.Time{},
 					Refusals:     nil,
 					Waits:        0,
+					HeldToken:    0,
+					Decision:     nil,
 				},
 			},
 			Current:          0,
@@ -111,6 +113,8 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 			UpdatedAt:        time.Time{},
 			StateChangedAt:   time.Time{},
 			StartedByID:      "",
+			StartedWith:      "",
+			Restored:         nil,
 		}
 
 		entry := audit.Entry{

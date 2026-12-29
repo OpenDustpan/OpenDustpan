@@ -174,7 +174,7 @@ func (w wiredSignIn) session(t *testing.T, id string) session.Secret {
 		Generation: 1,
 	}
 
-	err = w.store.CreateSession(t.Context(), ss, session.DigestOf(key), wiringEntry(now, "ses-"+id))
+	_, err = w.store.CreateSession(t.Context(), ss, session.DigestOf(key), wiringEntry(now, "ses-"+id))
 	if err != nil {
 		t.Fatalf("create session of %s: %v", id, err)
 	}
@@ -247,6 +247,12 @@ func TestNewServerSessionsApplyInactivity(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("set the session policy: %v", err)
+	}
+
+	// The first start records the issuer of the provider. With people of the
+	// provider and no record, a start fails.
+	if err := w.srv.Start(ctx); err != nil {
+		t.Fatalf("start the server: %v", err)
 	}
 
 	w.person(t, "prn-alice", false)

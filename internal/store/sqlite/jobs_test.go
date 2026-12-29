@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,9 +29,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -574,10 +577,61 @@ func allowApplyClaimer(
 	return c
 }
 
+// jobHarness returns the harness of the suite of job.Store over s.
+func jobHarness(t *testing.T, s *sqlite.Store) jobtest.Harness {
+	t.Helper()
+
+	j := s.Jobs()
+	setFreshSettingOff(t, j)
+
+	ops := s.DurableOperationsPort()
+	d := &jobDomain{s: s}
+
+	return jobtest.Harness{
+		Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+		Claimer: allowApplyClaimer(t, j, ops, s),
+		Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
+		FailAudit: func(t *testing.T) {
+			t.Helper()
+
+			// The trigger fails each insert into the audit log, so the append
+			// of a create fails after the insert of the job.
+			const q = `CREATE TRIGGER fail_audit BEFORE INSERT ON audit_entries
+BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END`
+
+			if _, err := sqlite.DB(s).ExecContext(t.Context(), q); err != nil {
+				t.Fatalf("create the audit fault: %v", err)
+			}
+		},
+		AgeJob: func(t *testing.T, id job.ID, by time.Duration) {
+			t.Helper()
+
+			err := s.ExecForTest(t.Context(),
+				`UPDATE jobs SET created_at_ms = created_at_ms - ? WHERE id = ?`, by.Milliseconds(), string(id))
+			if err != nil {
+				t.Fatalf("age job %s: %v", id, err)
+			}
+		},
+	}
+}
+
 func TestJobConformance(t *testing.T) {
 	t.Parallel()
 
 	jobtest.Run(t, func(t *testing.T) jobtest.Harness {
+		t.Helper()
+
+		s := open(t)
+		return jobHarness(t, s)
+	})
+}
+
+// TestJobMaintenanceRace runs the race of a claim and the start of maintenance
+// mode. SQLite allows one server process on a database, so both use one store.
+func TestJobMaintenanceRace(t *testing.T) {
+	t.Parallel()
+
+	jobtest.RunMaintenanceRace(t, func(t *testing.T) (jobtest.Harness, job.Store, maintenance.Store) {
 		t.Helper()
 
 		s := open(t)
@@ -591,28 +645,8 @@ func TestJobConformance(t *testing.T) {
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
 			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
-			FailAudit: func(t *testing.T) {
-				t.Helper()
-
-				// The trigger fails each insert into the audit log, so the append
-				// of a create fails after the insert of the job.
-				const q = `CREATE TRIGGER fail_audit BEFORE INSERT ON audit_entries
-BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END`
-
-				if _, err := sqlite.DB(s).ExecContext(t.Context(), q); err != nil {
-					t.Fatalf("create the audit fault: %v", err)
-				}
-			},
-			AgeJob: func(t *testing.T, id job.ID, by time.Duration) {
-				t.Helper()
-
-				err := s.ExecForTest(t.Context(),
-					`UPDATE jobs SET created_at_ms = created_at_ms - ? WHERE id = ?`, by.Milliseconds(), string(id))
-				if err != nil {
-					t.Fatalf("age job %s: %v", id, err)
-				}
-			},
-		}
+			FailAudit: nil, AgeJob: nil,
+		}, j, s
 	})
 }
 
@@ -743,7 +777,22 @@ func TestRecorderConformance(t *testing.T) {
 	jobtest.RunRecorder(t, func(t *testing.T) jobtest.RecorderHarness {
 		t.Helper()
 
-		return newRecorderHarness(t).h
+		r := newRecorderHarness(t)
+		r.h.OnStored = func(t *testing.T, item history.ItemRef, expiresAt time.Time) {
+			t.Helper()
+
+			table := map[secret.ItemKind]string{secret.ItemKindPlan: "job_plans", secret.ItemKindJobLog: "job_logs"}
+
+			var got int64
+
+			err := sqlite.DB(r.store).QueryRowContext(t.Context(),
+				`SELECT expires_at_ms FROM `+table[item.Kind]+` WHERE id = ?`, item.Item).Scan(&got)
+			if err != nil || got != expiresAt.UnixMilli() {
+				t.Fatalf("end of the period of %s = %d, %v, want %d", item.Item, got, err, expiresAt.UnixMilli())
+			}
+		}
+
+		return r.h
 	})
 }
 
@@ -858,6 +907,25 @@ func TestJobRestoreIsReconciled(t *testing.T) {
 
 		return storetest.JobBackup{Store: src, Jobs: src.Jobs(), Domain: &jobDomain{s: src}, Namespaces: src},
 			storetest.JobBackup{Store: dst, Jobs: dst.Jobs(), Domain: &jobDomain{s: dst}, Namespaces: dst}
+	})
+}
+
+// TestJobRestoreEnds proves that no job of a backup changes real resources
+// after a restore without a new act of a person.
+func TestJobRestoreEnds(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunJobRestoreEnd(t, func(t *testing.T) storetest.JobBackup {
+		t.Helper()
+
+		s, _ := openDrift(t)
+
+		return storetest.JobBackup{
+			Store:      &backupStore{Store: s, t: t, mu: sync.Mutex{}, path: "", closed: false},
+			Jobs:       s.Jobs(),
+			Domain:     &jobDomain{s: s},
+			Namespaces: s,
+		}
 	})
 }
 

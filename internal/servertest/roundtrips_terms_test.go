@@ -28,6 +28,9 @@ func tripTotal(terms []tripTerm) int {
 // conflict only when the terms are neighbors.
 func restoreTerms() []tripTerm {
 	return []tripTerm{
+		// Each of the two scans for active jobs reads one page in a read
+		// transaction. This fixture has no jobs, so no extra page is needed.
+		{"activeJobScan", 2 * 3},
 		// The change in the fixed part for the seven tables of the agent connection together:
 		// agent_secret_items, agent_connection_current, agent_secret_refs,
 		// agent_egress_allowlist, agent_egress_allowlist_hosts and agent_egress_allowlist_rules,
@@ -97,11 +100,11 @@ func restoreTerms() []tripTerm {
 		// before the staging load, and the row count of the staged table. The run saves no mark, so
 		// the table is empty.
 		{"checkpointSupersedes", 5 - 7},
-		// The change in the fixed part for the two tables of the apply claims (workspace_claims
-		// and workspace_claim_touches). A backup leaves them out and a restore leaves them empty,
+		// The change in the fixed part for the three apply claim tables (claims, touches
+		// and waits). A backup leaves them out and a restore leaves them empty,
 		// and reads each only for its column check, 1 round trip, so each costs 1 less than the 2
 		// that perOther gives.
-		{"claimTable", -2},
+		{"claimTable", -3},
 		// The number of round trips of the statement that records a touch of every address for
 		// the current state version of each workspace in the swap transaction. It is one
 		// statement for the restore, not one for each workspace, so the count does not grow with
@@ -110,6 +113,8 @@ func restoreTerms() []tripTerm {
 		// The check before the cleanup step deletes the temporary blob keys. No database
 		// transaction covers the blob store.
 		{"cleanupClaimCheck", restoreClaimCheckTrips},
+		// The dev strip skips two counts of collection_defaults. The staged check reads it once.
+		{"collectionDefaultsTable", -2 + 1},
 		// The number of round trips of the read of the runner credentials that the swap drops:
 		// one read of the handoff tokens and one of the job sessions whose runner the restored
 		// data does not hold, under the lock of the control tables. A restore that drops a
@@ -119,6 +124,10 @@ func restoreTerms() []tripTerm {
 		// statement, and is now a transaction that checks the minimum binary version first:
 		// begin, minimum version, write, commit. The count does not grow with the units.
 		{"endedBackupMinimum", 3},
+		// The swap keeps restore locks, sets and resets the search path, reads
+		// the database clock and open jobs, and records the lock inventory.
+		// This fixture has no open job, so the cost is fixed at both sizes.
+		{"endedJobs", 8},
 		// The change in the fixed part for the end of the sessions in the swap transaction: it
 		// reads the clock of the database, ends the console sessions and deletes the sign-in
 		// requests. The backup of this test holds no session, so the swap writes no audit entry.
@@ -238,7 +247,6 @@ func restoreTerms() []tripTerm {
 		// dev strip never counts. The run makes 5 round trips for it, 2 fewer than perTable
 		// gives, as for group_mappings.
 		{"proxyRuleSet", -2},
-		{"reachSettingRead", reachSettingReadTrips},
 		// The change in the fixed part for the tables redactions and redaction_targets, which are
 		// in Tables. The model gave 1744 round trips for the restore at 3 stacks and 3 workspaces
 		// and 1879 at 30 stacks and 30 workspaces. The runs made 1740 and 1875, so the count is 4
@@ -325,6 +333,10 @@ func restoreTerms() []tripTerm {
 		// once for each restore. The count is fixed: it does not grow with the units or the
 		// tables.
 		{"stagedHousekeepingMemberCheck", 1},
+		// The staged check compares the namespaces of log versions and plans with their jobs,
+		// checks for a missing job ID and looks up the first job with a log version. Each job
+		// with a log version adds three more trips. This fixture has none.
+		{"stagedJobArtifactCheck", 4},
 		// The number of round trips of the staged check of the job rows: the check reads the job
 		// rows of the staging schema in one statement, once for each restore. It does not grow
 		// with the units or the tables.
@@ -347,6 +359,7 @@ func restoreTerms() []tripTerm {
 		// grow with the units or the tables.
 		{"stagedTriggerClock", 1},
 		{"stateBatchRead", stateBatchReadTrips},
+		{"swapAccessSettingRead", swapAccessSettingReadTrips},
 		{"swapFirstPass", swapFirstPassTrips},
 		{"swapHousekeeping", swapHousekeepingTrips},
 		{"swapLockSavepoint", -swapLockSavepointTrips},
@@ -371,10 +384,15 @@ func restoreTerms() []tripTerm {
 		// earlier tables of state versions are gone. The measured runs at 3 and at 30 units both
 		// hold these 5 round trips, so the count does not grow with the units.
 		{"unitState", 5},
+		// The finish step reads the restore row for the unproven key once.
+		{"unprovenKeyRead", 1},
 		// The number of round trips of the statement that expires the lease of every running
 		// update in the swap transaction. It is one statement for the restore, not one for each
 		// stack or update, so the count does not grow with the units.
 		{"updateLeaseExpire", 1},
+		// The restore keeps used_assertions to prevent a second use. As for
+		// used_tickets, this costs one round trip more than perOther.
+		{"usedAssertionTable", 1},
 	}
 }
 
@@ -394,15 +412,20 @@ func swapRetryTerms() []tripTerm {
 		// The data of this test holds no break-glass account in a namespace, so the list adds no
 		// count of a namespace. The list after the swap does not run.
 		{"breakGlassScopeListRetry", 1},
+		// The dev strip counts external_principals once per attempt.
+		{"externalStripClass", 1},
 		{"forgeStripClass", forgeStripClassTrips},
 		{"keptFullSync", keptFullSyncTrips},
 		{"mfaFactorStep", mfaFactorStepTrips},
+		// Each failed swap counts the preview exemptions of development
+		// principals once before the rollback. It copies no rows.
+		{"previewExemptionStripRetry", 1},
 		{"serverAuditLock", serverAuditLockTrips},
 		// The number of round trips of the reads of the restore access setting in the swap
 		// decision of one attempt: readAccessSetting and the static reader
 		// (pkg/backup/restore_access_setting.go:139 and :158) each make one read of a setting
-		// through pkg/setting/service.go, which is ListSettings (Effective) then GetSettingsState
-		// (Get), two statements. The step runs the decision before the first statement of
+		// through pkg/setting/service.go, which is one statement. The step runs the decision before the first statement
+		// of
 		// ApplyRestoreArea, the read of swapStartSQL, so the decision of the next attempt falls
 		// in the round trips that withoutSwapRetries drops with the failed attempt. These reads
 		// are new in the count: before the reach setting, the test server wired no settings
@@ -411,7 +434,7 @@ func swapRetryTerms() []tripTerm {
 		// one, and the readers of the restore access setting read through it in each attempt.
 		// These reads are not reads of the reach setting: the request cache is a value of the
 		// context, so each authorizer of one request shares the reach value.
-		{"swapAccessSettingRead", 2 * settingReadTrips},
+		{"swapAccessSettingRead", swapAccessSettingReadTrips},
 		{"swapFirstPass", swapFirstPassTrips},
 		{"swapHousekeeping", swapHousekeepingTrips},
 		{"swapLockSavepoint", -swapLockSavepointTrips},
@@ -419,6 +442,11 @@ func swapRetryTerms() []tripTerm {
 		{"totpStripClass", totpStripClassTrips},
 	}
 }
+
+// swapAccessSettingReadTrips is the number of round trips of the two reads of the
+// restore access setting in the swap decision. The term swapAccessSettingRead of
+// swapRetryTerms has the reason.
+const swapAccessSettingReadTrips = 2 * settingReadTrips
 
 // TestTripTermsAreSorted checks that each term has its place: the names are in
 // order, no name occurs two times and no term is 0.

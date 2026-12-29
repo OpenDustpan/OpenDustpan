@@ -407,16 +407,8 @@ type PendingClaims struct {
 	RefreshKey Thumbprint
 	// Counts are the failure counts of the first factor. The end of the full
 	// sign-in clears them.
-	Counts []FailureCount
-}
-
-// FailureCount names one failure count of a password sign-in.
-type FailureCount struct {
-	// Name is the keyed digest of the name that the count counts, never the
-	// name.
-	Name string
-	// Source is the source prefix of the attempt.
-	Source string
+	// Each pair holds the keyed name digest and source prefix, in that order.
+	Counts [][2]string
 }
 
 // Sealer seals and opens the cookies of sessions with the session key ring.
@@ -432,7 +424,8 @@ type FailureCount struct {
 // the session: the caller does.
 type Sealer interface {
 	// SealAccess returns the value of an access cookie with c, sealed with
-	// the newest key version.
+	// the newest key version. It returns ErrInvalid for claims with no session
+	// generation: such a cookie would prove no fresh step to a verdict.
 	SealAccess(ctx context.Context, c AccessClaims) (string, error)
 	// OpenAccess returns the claims of the access cookie raw at now.
 	OpenAccess(ctx context.Context, raw string, now time.Time) (AccessClaims, error)

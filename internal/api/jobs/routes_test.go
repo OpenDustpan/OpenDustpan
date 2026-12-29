@@ -77,6 +77,9 @@ func (fakeNamespaces) Ping(context.Context) error { return nil }
 // fakeJobs is a job.Store that reads from a map and counts the other calls.
 // Every method but Get fails the test of a route that calls it.
 type fakeJobs struct {
+	// StartStore is nil: no route of the tests calls CreateWithSource.
+	job.StartStore
+
 	jobs   map[job.ID]job.Job
 	getErr error
 	// getDamagedErr is the answer of GetDamaged when it is set.
@@ -96,6 +99,7 @@ type fakeDamaged struct {
 
 func newFakeJobs(jobs ...job.Job) *fakeJobs {
 	f := &fakeJobs{
+		StartStore:    nil,
 		jobs:          map[job.ID]job.Job{},
 		getErr:        nil,
 		getDamagedErr: nil,
@@ -564,6 +568,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						AllowSelf:  false,
 						Timeout:    0,
 						BindPlan:   true,
+						FreshAuth:  gate.NoFreshAuth(),
 						Users:      nil,
 						UserIDs:    nil,
 						UnitOwners: false,
@@ -571,7 +576,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				Approvals: nil, StartedAt: at, FinishedAt: at.Add(time.Second),
-				Waits: 0,
+				Waits:     0,
+				HeldToken: 0,
 				Refusals: []job.Refusal{
 					{
 						Runner: "run-1", Reason: job.ReleaseImagePullFailed,
@@ -583,6 +589,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						At: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC), OthersFirstUntil: time.Time{},
 					},
 				},
+				Decision: nil,
 			},
 			{
 				ProxyLogs: nil,
@@ -603,12 +610,15 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				StartedAt: time.Time{}, FinishedAt: time.Time{},
-				Refusals: nil,
-				Waits:    0,
+				Refusals:  nil,
+				Waits:     0,
+				HeldToken: 0,
+				Decision:  nil,
 			},
 		},
 		StateChangedAt: time.Time{},
-		StartedByID:    "prn-1",
+		StartedByID:    "prn-1", Restored: nil,
+		StartedWith: "",
 	}
 }
 

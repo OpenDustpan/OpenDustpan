@@ -50,6 +50,18 @@ type ReconcilerConfig struct {
 	// Spec of a queued job. A missing reader or an error blocks a phase
 	// that changes the unit.
 	Recheck func(context.Context, *Job) (Decision, error)
+	// DecidePlan evaluates the gates of change.planned for the stored plan of
+	// the phase before the current phase of a queued job, and writes the
+	// decision record. The fence is the one of the namespace of the job. A deny
+	// is a decision and not an error. The reconcile calls it one time for each
+	// stored plan, before the apply phase waits for approvals or dispatches, and
+	// again some minutes after a decision that ended in an error.
+	// When the write of the decision into the job fails, the reconcile calls it
+	// again, and that call writes another record.
+	//
+	// ErrUnitGone ends the job. Each other error, and a missing function, keeps
+	// the job queued, so no apply starts.
+	DecidePlan func(context.Context, *Job, namespace.Fence) (PlanDecision, error)
 
 	Store Store
 	// Principal is the identity that the reconcile acts as. Its audit entries
@@ -186,11 +198,15 @@ type ReconcileResult struct {
 	// Gated counts the queued jobs that the run moved to awaiting-approval,
 	// because the gate of their current phase is not open.
 	Gated int
+	// Opened counts the jobs in awaiting-approval that the run moved to queued,
+	// because every gate of their current phase is open.
+	Opened int
 	// Replanned counts the queued jobs that the run sent back to their plan
 	// phase, because their plan was stale.
 	Replanned int
 	// Waiting counts the queued jobs that the run left queued, because the
-	// defaults cannot be checked, the unit is busy, a freeze is active or a manual lock covers the unit.
+	// defaults cannot be checked, the gates did not decide the plan, the unit is
+	// busy, a freeze is active or a manual lock covers the unit.
 	Waiting int
 	// Skipped counts the jobs that a concurrent change or a stale fence kept
 	// the run from changing. The next tick sees them again.
@@ -201,15 +217,16 @@ type ReconcileResult struct {
 }
 
 // Reconcile runs the work once: first it ends the orphans, so that their units
-// are free, then it expires the jobs past a timeout, and last it dispatches
-// the queued jobs. It returns an error for a read of the expiry or the dispatch
-// that failed and for maintenance mode, which refuses every write. A failed
-// read of the orphans is logged and counted, and the run goes on. A job that it cannot change is
-// in the result and in the log, not in the error.
+// are free, then it expires the jobs past a timeout, then it moves the waiting
+// jobs with open gates to queued, and last it dispatches the queued jobs. It
+// returns an error for a read of the last three steps that failed and for
+// maintenance mode, which refuses every write. A failed read of the orphans is
+// logged and counted, and the run goes on. A job that it cannot change is in
+// the result and in the log, not in the error.
 func (r *Reconciler) Reconcile(ctx context.Context) (ReconcileResult, error) {
 	run := r.newRun()
 
-	steps := []func(context.Context) error{run.endOrphans, run.expire, run.dispatchQueued}
+	steps := []func(context.Context) error{run.endOrphans, run.expire, run.openWaiting, run.dispatchQueued}
 	for _, step := range steps {
 		if err := step(ctx); err != nil {
 			return run.res, err
@@ -231,6 +248,7 @@ func (r *Reconciler) newRun() *reconcileRun {
 		res: ReconcileResult{
 			Ended:      0,
 			Expired:    0,
+			Opened:     0,
 			Dispatched: 0,
 			Gated:      0,
 			Replanned:  0,
@@ -428,6 +446,60 @@ func (run *reconcileRun) expireJob(ctx context.Context, j *Job, lim expiry) erro
 	return nil
 }
 
+// openWaiting moves each job in awaiting-approval whose gates are all open to
+// queued. A verdict moves its job itself. This step is for a change with no
+// verdict: the installation setting freshAuthEnabled went off, or a default
+// shortened a window that the recorded steps still meet. No later verdict could
+// move such a job, because its gates accept none. The dispatch reads the
+// approval defaults and counts the gates again.
+func (run *reconcileRun) openWaiting(ctx context.Context) error {
+	return run.eachJob(ctx, stateFilter(StateAwaitingApproval, time.Time{}), func(j *Job) error {
+		return run.openJob(ctx, j)
+	})
+}
+
+// openJob applies EventApproved to the waiting job j when its phase has gates
+// and all of them are open.
+//
+// Defense in depth: the store counts the gates again in the transaction of the
+// change. This count stays, because only it applies the approver policy.
+func (run *reconcileRun) openJob(ctx context.Context, j *Job) error {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		run.fail(j, "open", fmt.Errorf("%w: job %s waits with no phase left", ErrInvalid, j.ID))
+
+		return nil
+	}
+
+	p := &j.Phases[j.Current]
+
+	status := GatesStatus(p.Gates, p.Approvals, j.StartedBy, run.r.cfg.Approvers, run.r.cfg.FreshGuard.Required(ctx))
+	if len(p.Gates) == 0 || status != GateOpen {
+		return nil
+	}
+
+	action, err := reconcileAction(j)
+	if err != nil {
+		run.fail(j, "open", err)
+
+		return nil
+	}
+
+	changed, err := run.apply(ctx, j, &Change{
+		Job: j.ID, Version: j.Version, Event: EventApproved, Wait: WaitNone, Reason: "", Dispatch: nil,
+		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
+		End: nil,
+	}, action, "the recorded approvals meet every requirement of phase "+string(p.Kind)+" under the current settings")
+	if err != nil {
+		return err
+	}
+
+	if changed {
+		run.res.Opened++
+	}
+
+	return nil
+}
+
 // expireReviewed applies what a person did with the review request of j, and reports
 // whether j needs no expiry now. It returns errReviewUnread when the server could not
 // read the review request. The authorizer decides before the read, so a revoked grant
@@ -489,11 +561,18 @@ func (run *reconcileRun) dispatchJob(ctx context.Context, j *Job) error {
 		return nil
 	}
 
-	p := &j.Phases[j.Current]
-
 	if !matchesPhases(j) {
 		return run.denyDefaults(ctx, j)
 	}
+
+	// The gates decide the plan first, so no person approves a plan that a gate
+	// denies.
+	if proceed, err := run.decidePlan(ctx, j); !proceed || err != nil {
+		return err
+	}
+
+	p := &j.Phases[j.Current]
+
 	if p.Kind.Changes() {
 		proceed, err := run.recheck(ctx, j)
 		if !proceed || err != nil {

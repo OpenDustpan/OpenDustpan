@@ -21,6 +21,8 @@
 
 # Load harness report (make load writes it next to the Makefile)
 load-report.json
+# Output of the nightly wrappers (perf/run-*.sh)
+perf-out/
 bench-s3-out/
 
 # Soak run reports (make soak writes CSV and Markdown here)

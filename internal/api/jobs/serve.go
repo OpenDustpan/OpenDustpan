@@ -42,6 +42,9 @@ type jobResponse struct {
 	Profile      string           `json:"profile,omitempty"`
 	Defaulted    []string         `json:"defaulted,omitempty"`
 	RefProtected bool             `json:"refProtected"`
+	// Execution tells where the steps and the time limits of a runner job came
+	// from. A write-back job has none.
+	Execution *executionResponse `json:"execution,omitempty"`
 	// RequiredLabels are the labels that a runner must hold to claim a phase
 	// of the job. It is always present, and the empty object for a job that
 	// requires no label, so that the answer shows the effective value.
@@ -67,6 +70,8 @@ type jobResponse struct {
 	Delivery  *deliveryResponse  `json:"delivery,omitempty"`
 	Cleanup   *cleanupResponse   `json:"cleanup,omitempty"`
 	Closed    *closedResponse    `json:"closed,omitempty"`
+	// Restored is the mark of the restore that rolled the job back.
+	Restored *restoredResponse `json:"restored,omitempty"`
 	// TokenLimit is what the job token can do in the current phase. A job that
 	// can have no live job token has none.
 	TokenLimit   *tokenLimitResponse `json:"tokenLimit,omitempty"`
@@ -80,6 +85,34 @@ type jobResponse struct {
 	UpdatedAt          time.Time `json:"updatedAt"`
 }
 
+// restoredResponse is the mark of a restore on a job: the job had not ended in
+// the backup.
+type restoredResponse struct {
+	// Restore is the ID of the restore, empty for a restore with no record.
+	Restore string    `json:"restore,omitempty"`
+	At      time.Time `json:"at"`
+	// StateInBackup is the state of the job in the backup.
+	StateInBackup string `json:"stateInBackup"`
+}
+
+// executionResponse is the evidence of the execution settings of a job.
+type executionResponse struct {
+	StepsOrigin originResponse `json:"stepsOrigin"`
+	// Timeouts are the time limits of the phases, as Go durations such as
+	// 1h0m0s. A phase that is not in the object has no limit of its own.
+	Timeouts       map[string]string `json:"timeouts"`
+	TimeoutsOrigin originResponse    `json:"timeoutsOrigin"`
+}
+
+// originResponse tells where a value of the execution settings came from.
+type originResponse struct {
+	Source string `json:"source"`
+	// Profile is the ID of a profile. Revision and Digest name its block.
+	Profile  string `json:"profile,omitempty"`
+	Revision int    `json:"revision,omitempty"`
+	Digest   string `json:"digest,omitempty"`
+}
+
 // tokenLimitResponse is the limit of the job token of a job. Actions are the
 // actions on the unit of the job, and StartupReads are the reads that the tool
 // makes at its start for the organization of the job.
@@ -88,8 +121,9 @@ type tokenLimitResponse struct {
 	StartupReads []string `json:"startupReads"`
 }
 
-// tokenLimitOf returns the limit that the server applies to the job token of j
-// in its current phase. It returns nil when no job token of j can be live, for
+// tokenLimitOf returns what the rule of job tokens allows the job token of j in
+// its current phase. The grants of the starter and the access limits can still
+// refuse one of these actions. It returns nil when no job token of j can be live, for
 // example while the job waits for an approval: the phase that waits has no token
 // yet, and the answer must not show rights that nothing has.
 func tokenLimitOf(j *job.Job) *tokenLimitResponse {
@@ -138,7 +172,12 @@ type locationResponse struct {
 	Ref        string `json:"ref,omitempty"`
 	Directory  string `json:"directory,omitempty"`
 	Revision   string `json:"revision,omitempty"`
-	Source     string `json:"source,omitempty"`
+	// RevisionSource tells how the server got Revision: request for a commit of
+	// the request, server for a commit that the server chose for the job, for
+	// example the base commit of edits, branch for the head of the branch that Ref
+	// names, and ref for another ref.
+	RevisionSource string `json:"revisionSource,omitempty"`
+	Source         string `json:"source,omitempty"`
 }
 
 // The sources of the effective code location of a job.
@@ -178,11 +217,42 @@ type phaseResponse struct {
 	Plan         *planResponse        `json:"plan,omitempty"`
 	Gates        []gateResponse       `json:"gates"`
 	Approvals    []approvalResponse   `json:"approvals"`
-	StartedAt    *time.Time           `json:"startedAt,omitempty"`
-	FinishedAt   *time.Time           `json:"finishedAt,omitempty"`
+	// Decision is the decision of the gates for the plan of the phase before. It
+	// is there for an apply phase whose plan has one.
+	Decision   *decisionResponse `json:"decision,omitempty"`
+	StartedAt  *time.Time        `json:"startedAt,omitempty"`
+	FinishedAt *time.Time        `json:"finishedAt,omitempty"`
 	// ProxyRecords says if the connection records of the phase are complete. It is
 	// absent for a phase with no job proxy.
 	ProxyRecords *recordsCompleteness `json:"proxyRecords,omitempty"`
+}
+
+// decisionResponse names the decision record of a stored plan and its result:
+// allow, warn, awaiting-approval, deny or error.
+type decisionResponse struct {
+	Record string    `json:"record"`
+	Result string    `json:"result"`
+	At     time.Time `json:"at"`
+	// NextEvaluationAt is the first time at which the server asks the gates
+	// again. Only the result error has it.
+	NextEvaluationAt *time.Time `json:"nextEvaluationAt,omitempty"`
+}
+
+// decisionOf returns the answer for d, or nil for a phase with no valid decision.
+func decisionOf(d *job.PlanDecision) *decisionResponse {
+	// Defense in depth: the store validates a decision before it keeps it. This
+	// check stays so that a restored row cannot put text into the answer. Such a
+	// decision decides nothing. The check does not rely on the store.
+	if d.Validate() != nil {
+		return nil
+	}
+
+	out := &decisionResponse{Record: string(d.Record), Result: string(d.Result), At: d.At, NextEvaluationAt: nil}
+	if next, again := d.NextEvaluation(); again {
+		out.NextEvaluationAt = &next
+	}
+
+	return out
 }
 
 // recordsCompleteness says if the server has each connection record of a phase.
@@ -254,6 +324,12 @@ type gateResponse struct {
 	UnitOwners bool     `json:"unitOwners"`
 	AllowSelf  bool     `json:"allowSelf"`
 	BindPlan   bool     `json:"bindPlan"`
+	// FreshAuthSeconds is the longest age of the fresh step of an approval of
+	// the gate. It is null for a gate that asks for none.
+	FreshAuthSeconds *int `json:"freshAuthSeconds"`
+	// FreshAuthEnforced is false for a gate with no window, and while the
+	// installation setting freshAuthEnabled is off.
+	FreshAuthEnforced bool `json:"freshAuthEnforced"`
 }
 
 type approvalResponse struct {
@@ -307,26 +383,68 @@ type closedResponse struct {
 // getJob answers GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}
 // with the job. The route wrapper already allowed namespace:read on the
 // namespace and job:read on the unit of the job.
-func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, _ identity.Principal, t *target) {
+//
+// A job token gets the document of its own job with no name of a person.
+func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	if h.refuseDamaged(r.Context(), w, t) {
 		return
 	}
 
+	if !p.ClaimsJob() {
+		setETag(w, &t.job)
+		h.answerJob(r.Context(), w, http.StatusOK, &t.job)
+
+		return
+	}
+
+	// Defense in depth: the route wrapper compares the job in the path with the job
+	// of the token before the lookup. This check compares the job that the lookup
+	// found, and does not rely on the wrapper.
+	if string(t.job.ID) != p.JobTokenID() {
+		h.writeError(r.Context(), w, errNotFound)
+
+		return
+	}
+
 	setETag(w, &t.job)
-	h.answerJob(r.Context(), w, http.StatusOK, &t.job)
+	h.answerOwnJob(r.Context(), w, &t.job)
 }
 
 // answerJob writes the document of j with the status. It names the pool of
 // the job. A failed read of the pool answers 500, and never a document with a
 // silent blank in place of the name.
 func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status int, j *job.Job) {
-	out := h.jobResponse(j, h.freshGuard.Required(ctx))
-
-	name, err := h.poolName(ctx, j)
+	out, err := h.document(ctx, j)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
+	}
+
+	h.writeJSON(ctx, w, status, out)
+}
+
+// answerOwnJob writes the document of j for the job token of j. The document names
+// no person.
+func (h *Handler) answerOwnJob(ctx context.Context, w http.ResponseWriter, j *job.Job) {
+	out, err := h.document(ctx, j)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, withoutPersons(&out))
+}
+
+// document returns the document of j with the name of its pool and its missing
+// labels.
+func (h *Handler) document(ctx context.Context, j *job.Job) (jobResponse, error) {
+	out := h.jobResponse(j, h.freshGuard.Required(ctx))
+
+	name, err := h.poolName(ctx, j)
+	if err != nil {
+		return jobResponse{}, err
 	}
 
 	out.Pool = name
@@ -334,12 +452,10 @@ func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status i
 	// A failed list of the runners answers 500, and never a document that
 	// says that no label is missing.
 	if err := h.fillMissingLabels(ctx, j, &out); err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return jobResponse{}, err
 	}
 
-	h.writeJSON(ctx, w, status, out)
+	return out, nil
 }
 
 // answerStartedJob writes the document of a job that the start stored. A
@@ -447,7 +563,7 @@ func answerLocation(s *job.Spec) locationResponse {
 	l := s.Location
 	out := locationResponse{
 		Connection: l.Connection, Repository: l.Repository, Ref: l.Ref, Directory: l.Directory,
-		Revision: l.Revision, Source: "",
+		Revision: l.Revision, RevisionSource: string(s.RevisionSource()), Source: "",
 	}
 
 	if !l.IsZero() {
@@ -495,6 +611,29 @@ func (h *Handler) jobResponse(j *job.Job, freshRequired bool) jobResponse {
 	}
 
 	return out
+}
+
+// executionOf returns the evidence of a runner job, or nil for another job.
+func executionOf(s *job.Spec) *executionResponse {
+	if s.Executor != job.ExecutorRunner {
+		return nil
+	}
+
+	e := s.Execution()
+	out := &executionResponse{
+		StepsOrigin: originOf(e.StepsOrigin()), Timeouts: map[string]string{},
+		TimeoutsOrigin: originOf(e.TimeoutsOrigin()),
+	}
+
+	for phase, d := range e.Timeouts() {
+		out.Timeouts[string(phase)] = d.String()
+	}
+
+	return out
+}
+
+func originOf(o job.Origin) originResponse {
+	return originResponse{Source: string(o.Source), Profile: o.ProfileID, Revision: o.Revision, Digest: o.Digest}
 }
 
 // toStepResponses maps the steps of a job to their wire shape.
@@ -560,10 +699,16 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		CreatedAt:          j.CreatedAt,
 		UpdatedAt:          j.UpdatedAt,
 		TokenLimit:         tokenLimitOf(j),
+		Restored:           nil,
+		Execution:          executionOf(&j.Spec),
 	}
 
 	for i := range j.Phases {
 		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j.StartedBy, policy, freshRequired))
+	}
+
+	if m := j.Restored; m != nil {
+		out.Restored = &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State)}
 	}
 
 	if j.BreakGlass != nil {
@@ -641,8 +786,8 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
 		Refusals: toRefusals(p.Refusals),
 		Steps:    make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
-		Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: timeOrNil(p.StartedAt),
-		FinishedAt: timeOrNil(p.FinishedAt), ProxyRecords: nil,
+		Approvals: make([]approvalResponse, 0, len(p.Approvals)), Decision: decisionOf(p.Decision),
+		StartedAt: timeOrNil(p.StartedAt), FinishedAt: timeOrNil(p.FinishedAt), ProxyRecords: nil,
 	}
 
 	for i := range p.Steps {
@@ -678,6 +823,7 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		out.Gates = append(out.Gates, gateResponse{
 			Type: string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals, Groups: g.Groups, Users: g.Users,
 			UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
+			FreshAuthSeconds: windowOf(g.FreshAuth), FreshAuthEnforced: g.FreshAuth.Set && freshRequired,
 		})
 	}
 
@@ -690,6 +836,15 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	}
 
 	return out
+}
+
+// windowOf returns the seconds of the window f, or nil for none.
+func windowOf(f gate.FreshAuth) *int {
+	if !f.Set {
+		return nil
+	}
+
+	return &f.Seconds
 }
 
 // toStepRecordResponse returns the response form of the record of one step.

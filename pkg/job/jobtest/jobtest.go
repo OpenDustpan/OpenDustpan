@@ -202,6 +202,7 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
 		BindPlan:   false,
+		FreshAuth:  gate.NoFreshAuth(),
 		Users:      nil,
 		UserIDs:    nil,
 		UnitOwners: false,
@@ -292,10 +293,10 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a running job whose operation fails ends failed at the reconcile", testRunningOperationFails},
 		{"the confirmation gate and a confirmation are stored", testConfirmationStored},
 		{"list filters by unit and state, newest first", testList},
-	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
-		missingNamespaceCases(), inventoryCases(), cancelCases(),
+	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), activeJobCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), planDecisionCases(), approveCases(), damagedCases(), claimerCases(),
+		missingNamespaceCases(), inventoryCases(), cancelCases(), sourceCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases(),
-		destroyResultCases())
+		executionSourceCases(), destroyResultCases())
 
 	runCases(t, newHarness, cases)
 
@@ -315,6 +316,7 @@ func Run(t *testing.T, newHarness Factory) {
 	}
 
 	runCases(t, newHarness, stateVersionCases())
+	runCases(t, newHarness, takeCases())
 }
 
 // blockedCases returns the cases of a job that a refused claim blocked.
@@ -362,6 +364,7 @@ func testBlockedTerminal(t *testing.T, h Harness) {
 // stateVersionCases returns the cases that need a state version of a unit.
 func stateVersionCases() []suiteCase {
 	return []suiteCase{
+		{"a plan decision and a hold refuse a plan of an older state version", testPlanWritesOldVersion},
 		{"a stale fence on a state version closes nothing", testObserveStaleFence},
 		{"only a final state version closes the delivered jobs of its unit", testFinalStateVersionCloses},
 		{"a review request closes after its merge, and then verifies", testMergeAndVerify},
@@ -408,6 +411,9 @@ type suiteCase struct {
 
 // mainRef is the ref of the code location that the cases share.
 const mainRef = "main"
+
+// fixtureCommit is the full ID of the commit of a job.
+const fixtureCommit = "0123456789abcdef0123456789abcdef01234567"
 
 // fixture is a namespace with one OpenTofu unit.
 type fixture struct {
@@ -467,6 +473,8 @@ func newJob(unit identity.Object, op job.Operation, key string) *job.Job {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
+		Restored:         nil,
 	}
 
 	for i, k := range phases {
@@ -484,7 +492,8 @@ func spec(unit identity.Object, op job.Operation) job.Spec {
 		Purpose:   "",
 		Executor:  job.ExecutorRunner,
 		Location: job.Location{
-			Connection: "github", Repository: "acme/infra", Ref: mainRef, Directory: "network", Revision: "abc123",
+			Connection: "github", Repository: "acme/infra", Ref: mainRef, Directory: "network",
+			Revision: fixtureCommit,
 		},
 		LocationSource: job.LocationSourceRequest,
 		Steps: []job.Step{{

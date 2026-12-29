@@ -8,6 +8,26 @@ When a developer submits a valid Self-service request, the server SHALL make one
 - **WHEN** a developer submits a valid request
 - **THEN** the server makes the unit and starts one job that a runner applies
 
+### Requirement: Name the collection of the units
+
+When an author publishes a blueprint that names a collection, the server SHALL check that the collection exists in the namespace of the blueprint and that the author can read it. If one of the two checks fails, then the server SHALL refuse the publish with one answer for both.
+
+#### Scenario: Collection that the author can read
+- **WHEN** an author publishes a blueprint with the ID of a collection that the author can read
+- **THEN** the server stores the version, and the answer gives the ID and the name of the collection
+
+#### Scenario: Collection that does not exist or is hidden
+- **WHEN** an author publishes a blueprint with the ID of a collection that does not exist, that another namespace has, or that the author cannot read
+- **THEN** the server refuses the publish with the code `self-service.blueprint-collection-not-found`, and the answer does not tell which case it is
+
+#### Scenario: No collection
+- **WHEN** an author publishes a blueprint with no collection
+- **THEN** the server stores the version, and its description has the warning `no-collection`
+
+#### Scenario: Read by a caller who cannot read the collection
+- **WHEN** a caller reads a version and cannot read its collection
+- **THEN** the answer has the ID of the collection and no name
+
 ### Requirement: Refuse bad input
 
 If a request holds an input that the blueprint does not allow, then the server SHALL refuse it. The error SHALL name the input.

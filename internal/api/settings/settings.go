@@ -30,6 +30,7 @@ import (
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
@@ -67,6 +68,12 @@ type Config struct {
 	Namespaces *namespace.Service
 	Units      coreinventory.Reader
 	Service    *unitsettingssvc.Service
+	// Collections finds the collection of a path. Nil makes the routes of the
+	// collection defaults answer 404.
+	Collections *collection.Service
+	// Execution tells what a start of a unit would use as its execution
+	// settings.
+	Execution *unitsettingssvc.Execution
 	// Suggestions gives the suggestions for the code location of a unit.
 	Suggestions   unitsettingssvc.Suggester
 	Authenticator identity.Authenticator
@@ -101,6 +108,8 @@ type Handler struct {
 	namespaces  *namespace.Service
 	units       coreinventory.Reader
 	service     *unitsettingssvc.Service
+	collections *collection.Service
+	execution   *unitsettingssvc.Execution
 	suggestions unitsettingssvc.Suggester
 	authn       identity.Authenticator
 	sessions    *sessionauth.Checker
@@ -126,6 +135,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: inventory reader", ErrMissingDependency)
 	case cfg.Service == nil:
 		return nil, fmt.Errorf("%w: unit settings service", ErrMissingDependency)
+	case cfg.Execution == nil:
+		return nil, fmt.Errorf("%w: execution settings", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -143,6 +154,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		namespaces:  cfg.Namespaces,
 		units:       cfg.Units,
 		service:     cfg.Service,
+		collections: cfg.Collections,
+		execution:   cfg.Execution,
 		suggestions: cfg.Suggestions,
 		authn:       cfg.Authenticator,
 		sessions:    cfg.Sessions,
@@ -199,7 +212,7 @@ func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionaut
 	return p, nil, err
 }
 
-// errNotFound is the one answer for an unknown namespace, an unknown unit, and
+// errNotFound is the one answer for an unknown namespace, unit or collection, and
 // an object that the caller cannot read. The answer never tells that the
 // object exists.
 var errNotFound = errors.New("not found")
@@ -238,7 +251,7 @@ func (h *Handler) writer() problem.Writer {
 func classify(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, errNotFound), errors.Is(err, namespace.ErrNotFound),
-		errors.Is(err, unitsettings.ErrUnknownUnit):
+		errors.Is(err, unitsettings.ErrUnknownUnit), errors.Is(err, unitsettings.ErrUnknownCollection):
 		return problem.New(http.StatusNotFound, errcode.UnitSettingsNotFound, errNotFound.Error()), true
 	case errors.Is(err, errNoRecord), errors.Is(err, unitsettings.ErrNotFound):
 		return problem.New(http.StatusNotFound, errcode.UnitSettingsNotFound, errNoRecord.Error()), true
@@ -290,6 +303,9 @@ func classifyBody(err error) (problem.Problem, bool) {
 			"the namespace has no Git host connection with this ID"), true
 	case errors.Is(err, unitsettingssvc.ErrConnectionLacksCapability):
 		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.UnitSettingsConnectionLacksCapability), true
+	case errors.Is(err, unitsettingssvc.ErrProfileUnknown):
+		return problem.New(http.StatusUnprocessableEntity, errcode.UnitSettingsProfileUnknown,
+			"the namespace has no profile with this ID"), true
 	case errors.Is(err, unitsettingssvc.ErrPoolUnknown):
 		return problem.New(http.StatusUnprocessableEntity, errcode.UnitSettingsPoolUnknown,
 			"the namespace has no runner pool for jobs with this ID"), true

@@ -39,12 +39,12 @@ type SignedIn struct {
 
 // Counts returns the failure counts of the sign-in, for the end of a sign-in
 // with a second factor.
-func (s *SignedIn) Counts() []session.FailureCount {
+func (s *SignedIn) Counts() []authgate.PasswordCount {
 	if s.locks.name == "" {
 		return nil
 	}
 
-	return []session.FailureCount{{Name: s.locks.name, Source: s.locks.sub}}
+	return []authgate.PasswordCount{{Name: s.locks.name, Source: s.locks.sub}}
 }
 
 // SignIn checks the user name and the password. It returns

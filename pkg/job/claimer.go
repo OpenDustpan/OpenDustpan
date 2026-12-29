@@ -130,6 +130,9 @@ type DurableClaimer struct {
 	namespaces NamespaceReader
 	gates      GateGuard
 	applyGate  ApplyClaimGate
+	// revisions checks the profile revision that the execution settings of a
+	// job fixed. Nil refuses a job that fixed one.
+	revisions revisionCheck
 	// denialAudit receives the audit entry of a denied apply.
 	denialAudit DenialAuditor
 	// remaining counts the resources that a destroy left.
@@ -164,6 +167,13 @@ func WithClaimerLogger(logger *slog.Logger) ClaimerOption {
 			c.log = logger
 		}
 	}
+}
+
+// WithRevisionCheck gives the claimer the check of the profile revision that
+// the execution settings of a job fixed. Without it, the claimer fails each
+// phase of such a job.
+func WithRevisionCheck(check revisionCheck) ClaimerOption {
+	return func(c *DurableClaimer) { c.revisions = check }
 }
 
 // WithPollSkipCounter records the number of matching candidates after
@@ -220,6 +230,7 @@ func NewClaimer(
 		namespaces:  namespaces,
 		gates:       gates,
 		applyGate:   nil,
+		revisions:   nil,
 		denialAudit: nil,
 		remaining:   nil,
 		giveBacks:   nil,
@@ -325,6 +336,14 @@ func (c *DurableClaimer) Renew(ctx context.Context, pc PhaseClaim, d time.Durati
 	err = c.checkFence(ctx, &pc, &j)
 	if err != nil {
 		return PhaseClaim{}, err
+	}
+
+	// Defense in depth: the restore also cancels the operation of the job, and
+	// the durable store then ends the renewal. This check stays so that a
+	// claim from before the restore gets no more time from an operation that
+	// the restore did not reach.
+	if j.EndedByRestore() {
+		return PhaseClaim{}, LostClaim(&j)
 	}
 
 	claim, err := c.operations.Extend(ctx, pc.Claim, d)
@@ -582,6 +601,34 @@ func BlockReason(blockerClaimID, address string) string {
 func BlockCaseReason(blockerClaimID, strictCase string) string {
 	return "takes turns with claim " + blockerClaimID + ", case " + safeBlockText(strictCase)
 }
+
+// UnitHeldError is the refusal of the claim of an apply phase: another holder has
+// the workspace. It matches ErrUnitHeld.
+type UnitHeldError struct {
+	// Claim is the live claim of the holder, or empty for the lock of the
+	// workspace.
+	Claim string
+	// Job is the job of the claim, or empty for a person with the local wrapper.
+	Job ID
+	// Holder is the subject that has the claim or the lock.
+	Holder string
+}
+
+// Error names the holder, in the safe form of BlockReason. It is the reason of the
+// blocked job.
+func (e *UnitHeldError) Error() string {
+	switch {
+	case e.Claim == "":
+		return "the workspace is locked by " + safeBlockText(e.Holder)
+	case e.Job != "":
+		return "claim " + e.Claim + " of job " + safeBlockText(string(e.Job)) + " holds the workspace"
+	default:
+		return "claim " + e.Claim + " of " + safeBlockText(e.Holder) + " holds the workspace"
+	}
+}
+
+// Is reports whether the target is ErrUnitHeld.
+func (e *UnitHeldError) Is(target error) bool { return target == ErrUnitHeld }
 
 // safeBlockText returns the safe form of a text for a block reason.
 func safeBlockText(text string) string {
@@ -1065,11 +1112,12 @@ func (c *DurableClaimer) claimOnce(
 		return none, false, c.endPhase(ctx, op.Claim, &j, fence, pe)
 	}
 
-	pe, refused, err := c.gateRefusal(ctx, op, &j)
+	pe, refused, err := c.claimRefusal(ctx, op, &j)
 	if err != nil {
-		// The guard could not read the gates. No claim runs without a read, and
-		// the phase stays unclaimed, so that a later poll reads the gates again.
-		return none, false, hold(op.Claim, j.ID, GiveBackGatesUnread, err)
+		// The server could not read the gates or the profile revision. No claim
+		// runs without a read, and the phase stays unclaimed, so that a later
+		// poll reads them again.
+		return none, false, hold(op.Claim, j.ID, unreadCode(err), err)
 	}
 
 	if refused {
@@ -1088,7 +1136,8 @@ const (
 	// whose gates the guard cannot read.
 	reasonGatesUnread = "the claim is refused: the gates of the unit cannot be read"
 	// reasonGateCovers starts the reason of a claim that an enforced gate
-	// covers. The text of the GateError follows it.
+	// covers, and of a job that needs a part that the server does not have. The
+	// text of the error follows it.
 	reasonGateCovers = "the claim is refused: "
 	// maxNamedGates is the most gates that the reason of a refused claim names.
 	maxNamedGates = 10
@@ -1098,10 +1147,57 @@ const (
 // holds no text of the cause, which only the log shows.
 var errGatesUnread = errors.New(reasonGatesUnread)
 
+// errRevisionUnread is the error of a claim whose profile revision the server
+// cannot read. The log has the cause.
+var errRevisionUnread = errors.New("the server cannot read the profile revision of the job")
+
+// unreadCode returns the code of the give-back for err, an error of claimRefusal.
+func unreadCode(err error) string {
+	if errors.Is(err, errRevisionUnread) {
+		return GiveBackRevisionUnread
+	}
+
+	return GiveBackGatesUnread
+}
+
+// claimRefusal checks what can refuse the claim op of the current phase of j: the
+// gates of its unit, then the profile revision of its execution settings. It returns
+// true and the end of the phase for a refusal.
+func (c *DurableClaimer) claimRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
+	pe, refused, err := c.gateRefusal(ctx, op, j)
+	if err != nil || refused {
+		return pe, refused, err
+	}
+
+	return c.revisionRefusal(ctx, op, j)
+}
+
+// noPhaseEnd is the answer of a check that does not refuse the claim op.
+func noPhaseEnd(op *durable.Operation) phaseEnd {
+	return phaseEnd{
+		event: "", reason: "", delivery: nil, wait: WaitNone, entries: nil,
+		operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: "", Delay: 0, Avoid: nil, Failure: noFailure()},
+	}
+}
+
+// refusedPhase is the end of the phase of a refused claim op. The entry commits with it.
+func refusedPhase(op *durable.Operation, reason string, e audit.Entry) phaseEnd {
+	return phaseEnd{
+		event: EventPhaseFailed, reason: reason, delivery: nil, wait: WaitNone,
+		operation: OperationEnd{
+			Claim:   op.Claim,
+			Kind:    EndFail,
+			Refusal: "", Delay: 0, Avoid: nil,
+			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+		},
+		entries: []audit.Entry{e},
+	}
+}
+
 // gateRefusal checks the gates of the unit of j before the claim op runs its
 // phase. It returns true and the end of the phase, with the audit entry of
-// the refused claim, when an enforced gate at change.propose or state.write covers
-// the unit, when the guard cannot answer, and when the claimer has no guard.
+// the refused claim, when an enforced gate covers the job, when the guard cannot answer, and when the claimer has no
+// guard.
 // The job token of the phase passes state.write with no evaluation, so this
 // check is the only one between a gate saved after the start and the run of
 // the phase. It fails closed: any answer but an empty list refuses.
@@ -1110,30 +1206,12 @@ var errGatesUnread = errors.New(reasonGatesUnread)
 // stays so that a gate saved after the start, or a job that some other path
 // stored, still stops at the claim, and it does not rely on the start check.
 func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
-	reason, refused, err := c.gateReason(ctx, j)
-	if err != nil {
-		return phaseEnd{}, false, err
+	reason, refused, err := c.gateReason(ctx, op, j)
+	if err != nil || !refused {
+		return noPhaseEnd(op), false, err
 	}
 
-	if !refused {
-		return phaseEnd{
-			event: "", reason: "", delivery: nil, entries: nil, wait: WaitNone,
-			operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: "", Delay: 0, Avoid: nil, Failure: noFailure()},
-		}, false, nil
-	}
-
-	return phaseEnd{
-		event: EventPhaseFailed, reason: reason, delivery: nil, wait: WaitNone,
-		operation: OperationEnd{
-			Claim:   op.Claim,
-			Kind:    EndFail,
-			Refusal: "",
-			Delay:   0,
-			Avoid:   nil,
-			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
-		},
-		entries: []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)},
-	}, true, nil
+	return refusedPhase(op, reason, c.claimEntry(op, j, audit.OutcomeDenied, reason)), true, nil
 }
 
 // urlUserinfo matches the user information of a URL in a text: the part
@@ -1161,14 +1239,74 @@ func logText(s string) string {
 	}, s)
 }
 
+// claimChanges reports whether the claim op of a phase of j can change real resources
+// or state. A deliver phase belongs to the server, which claims it with the kind of a
+// write-back. A runner that claims one could run any step in it, so that claim counts
+// as a change.
+func claimChanges(op *durable.Operation, j *Job) bool {
+	deliver := slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind == PhaseDeliver })
+
+	return j.ChangesResources() || (deliver && op.Kind != KindWriteBack)
+}
+
+// missingReason returns the reason of the refusal of a claim that can change
+// resources while the server has a part missing, and an empty string when it has
+// each part.
+func (c *DurableClaimer) missingReason() string {
+	if err := c.gates.MissingParts(); err != nil {
+		return reasonGateCovers + err.Error()
+	}
+
+	return ""
+}
+
+// undecidedReason returns the reason of the refusal of an apply phase whose plan
+// has no allowing decision, and an empty string for each other phase. Only a
+// valid decision names its record, whose ID is checked. A decision that is not
+// valid can hold any text, which only the log shows: an audit reason that is too
+// long would keep the phase from its end.
+func (c *DurableClaimer) undecidedReason(ctx context.Context, j *Job) string {
+	err := CheckPlanDecision(j)
+
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrPlanDenied), errors.Is(err, ErrPlanHeld):
+		return reasonGateCovers + err.Error()
+	default:
+		c.log.WarnContext(ctx, "the claim is refused: the plan has no decision",
+			slog.String("job", logText(string(j.ID))), slog.String("error", logText(err.Error())))
+
+		return reasonGateCovers + ErrPlanUndecided.Error()
+	}
+}
+
 // gateReason asks the guard for the enforced gates of the unit of j. It
-// returns the reason of the refusal and true when the claim must not run.
+// returns the reason of the refusal and true when the claim must not run, also
+// for an apply phase whose plan has no allowing decision.
 // When the guard cannot read the gates, it logs the cause at error level and
 // returns an error: the claim must not run, and the job does not fail for an
 // error that a later poll may not meet.
-func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, error) {
+func (c *DurableClaimer) gateReason(ctx context.Context, op *durable.Operation, j *Job) (string, bool, error) {
 	if c.gates == nil {
 		return j.withPush(reasonNoGateGuard), true, nil
+	}
+
+	// Defense in depth: the start of the job refuses the same job. This check
+	// stays so that a job that some other path stored, for example a restore or
+	// a server of another version, never runs without the missing part. It does
+	// not rely on the start.
+	changes := claimChanges(op, j)
+
+	if missing := c.missingReason(); changes && missing != "" {
+		return missing, true, nil
+	}
+
+	// Defense in depth: the store refuses the claim too, but then the job keeps
+	// its unit and each poll meets it again. This check ends the phase with a
+	// denied entry. It does not rely on the store or on the dispatch.
+	if reason := c.undecidedReason(ctx, j); reason != "" {
+		return reason, true, nil
 	}
 
 	enforced, err := c.gates.Enforced(ctx, j.Spec.Unit)
@@ -1180,6 +1318,10 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 			slog.String("error", logText(err.Error())))
 
 		return "", false, errGatesUnread
+	}
+
+	if !changes {
+		enforced = gatesOfPlan(enforced)
 	}
 
 	if len(enforced) > 0 {
@@ -1210,6 +1352,34 @@ func gatesReason(gates []EnforcedGate, j *Job) string {
 	}
 
 	return j.withPush(fmt.Sprintf("%s%s: %d", reasonGateCovers, ErrGateEnforced, len(gates)))
+}
+
+// revisionRefusal returns the end of the phase and true when the profile revision
+// that the execution settings of j fixed cannot be used any more. Each phase passes
+// here before its first step, so a revision that was retracted after the start never
+// runs. The job ends, because another claim would find the same revision. The audit
+// entry names the server as the subject, the source and the revision: no request of
+// a person asked for this end, and the runner that polled did nothing wrong. A store
+// that does not answer gives an error, and the job stays in the queue.
+func (c *DurableClaimer) revisionRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
+	err := checkRevisions(ctx, c.revisions, j)
+	if err == nil {
+		return noPhaseEnd(op), false, nil
+	}
+
+	refused, ok := errors.AsType[*ExecutionRefusedError](err)
+	if !ok {
+		c.log.ErrorContext(ctx, "the server cannot read the profile revision of the job",
+			slog.String("job", logText(string(j.ID))), slog.String("unit", logText(j.Spec.Unit.String())),
+			slog.String("error", logText(err.Error())))
+
+		return noPhaseEnd(op), false, errRevisionUnread
+	}
+
+	e := c.claimEntry(op, j, audit.OutcomeDenied, refused.AuditReason())
+	e.Subject, e.Version = history.ServerSubject, refused.Version
+
+	return refusedPhase(op, ReasonPlanRevision, e), true, nil
 }
 
 // endUnrunnable ends the claimed operation op of the job j, which cannot take
@@ -1262,10 +1432,107 @@ func (c *DurableClaimer) applyClaim(
 		return none, false, nil
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return none, false, fmt.Errorf("%w: %w", errRetryClaim, err)
+	case stopsClaim(err):
+		return none, false, c.endPhase(ctx, op.Claim, j, fence, c.stoppedClaim(op, j, err))
 	case err != nil:
 		return none, false, hold(op.Claim, j.ID, GiveBackJobUnwritten, err)
 	default:
 		return assignmentOf(op, fence, &claimed), true, nil
+	}
+}
+
+// stopsClaim reports whether err is a refusal of the store that ends the claim of
+// a phase and says what happens to the job.
+func stopsClaim(err error) bool {
+	for _, stop := range []error{ErrFrozen, ErrLocked, ErrUnitGone, ErrUnitHeld, ErrPlanStale, ErrPlanChanged} {
+		if errors.Is(err, stop) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// The reasons of the audit entry of a claim that the store refused for a freeze,
+// a manual lock, a plan that is out of date, a unit that left or an approval of another plan. The
+// last two are also the reason of the job.
+const (
+	reasonHeldFrozen = "the claim waits: a change freeze is active"
+	reasonHeldLocked = "the claim waits: a manual lock covers the unit"
+	reasonHeldStale  = "the claim waits for a new plan: the state changed after the dispatch"
+	reasonUnitGone   = "the claim is refused: the unit is not in the inventory"
+	reasonOtherPlan  = "the claim is refused: an approval names another plan than the plan of the job"
+)
+
+// stoppedClaim returns the end of the phase of j after the store refused its
+// claim op with refusal. A freeze or a manual lock that started after the
+// dispatch sends the job back to queued, and so does a plan that is out of date: the
+// next dispatch plans again. A workspace that another holder has blocks the job, and
+// the reason names the holder. A unit that left the inventory fails
+// the job, because nothing says that it comes back, and so does an approval of
+// another plan, because no new plan can make that approval right. The runner gets no phase in each case. The
+// write ends the operation, so that no runner claims it while the job waits, and
+// it holds an audit entry of the refused claim.
+func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal error) phaseEnd {
+	pe := phaseEnd{
+		event:    EventHold,
+		reason:   "",
+		wait:     WaitFrozen,
+		delivery: nil,
+		entries:  nil,
+		operation: OperationEnd{
+			Claim:   op.Claim,
+			Kind:    EndComplete,
+			Refusal: "",
+			Delay:   0,
+			Avoid:   nil,
+			Failure: noFailure(),
+		},
+	}
+	reason := reasonHeldFrozen
+
+	switch {
+	case errors.Is(refusal, ErrFrozen):
+	case errors.Is(refusal, ErrLocked):
+		pe.wait, reason = WaitLocked, reasonHeldLocked
+	case errors.Is(refusal, ErrPlanStale):
+		pe.wait, reason = WaitNone, reasonHeldStale
+	case errors.Is(refusal, ErrUnitHeld):
+		return c.blockedClaim(op, j, refusal)
+	default:
+		reason = reasonUnitGone
+		if errors.Is(refusal, ErrPlanChanged) {
+			reason = reasonOtherPlan
+		}
+
+		pe.event, pe.reason, pe.wait = EventPhaseFailed, reason, WaitNone
+		pe.operation.Kind = EndFail
+		pe.operation.Failure = durable.Failure{Message: reason, Final: true, RetryAfter: 0}
+	}
+
+	pe.entries = []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)}
+
+	return pe
+}
+
+// blockedClaim returns the end of the phase of j after the store refused its claim
+// op, because another holder has the workspace. The job ends blocked, the
+// operation ends with it, and the audit entry of the server names the holder.
+func (c *DurableClaimer) blockedClaim(op *durable.Operation, j *Job, refusal error) phaseEnd {
+	text := ErrUnitHeld.Error()
+	if held, ok := errors.AsType[*UnitHeldError](refusal); ok {
+		text = held.Error()
+	}
+
+	reason := auditSafeBlockReason(text)
+
+	return phaseEnd{
+		event: EventBlocked, reason: reason, wait: WaitNone, delivery: nil,
+		operation: OperationEnd{
+			Claim: op.Claim, Kind: EndFail, Refusal: "", Delay: 0, Avoid: nil,
+			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+		},
+		entries: []audit.Entry{c.blockEntry(j, reason)},
 	}
 }
 
@@ -1311,7 +1578,7 @@ func (c *DurableClaimer) endPhase(
 	ctx context.Context, claim durable.Claim, j *Job, fence namespace.Fence, pe phaseEnd,
 ) error {
 	_, err := c.jobs.Apply(ctx, Change{
-		Job: j.ID, Version: j.Version, Event: pe.event, Wait: WaitNone, Reason: pe.reason, Dispatch: nil,
+		Job: j.ID, Version: j.Version, Event: pe.event, Wait: pe.wait, Reason: pe.reason, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: &pe.operation,
 	}, fence, pe.entries)
@@ -1505,8 +1772,7 @@ func (c *DurableClaimer) running(ctx context.Context, pc *PhaseClaim) (Job, erro
 		j.Phases[pc.Phase].Operation != string(pc.Claim.Operation) ||
 		j.Spec.Unit.Namespace() != pc.Fence.Namespace ||
 		(j.State != StateRunning && j.State != StateCanceling) {
-		return Job{}, fmt.Errorf("%w: %w: job %s is %s at phase %d", ErrClaimLost, durable.ErrClaimLost, j.ID, j.State,
-			j.Current)
+		return Job{}, LostClaim(&j)
 	}
 
 	return j, nil

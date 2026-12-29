@@ -10,8 +10,11 @@ import (
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -113,11 +116,10 @@ type txBinder struct{ q *db.Queries }
 
 // BindProvider implements session.ProviderStore.
 func (b txBinder) BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error) {
-	err := b.q.InsertOIDCProvider(ctx, db.InsertOIDCProviderParams{
-		ProviderID: id, Issuer: issuer, CreatedAtMs: codec.Millis(at),
-	})
-	if err != nil {
-		return "", fmt.Errorf("insert sign-in provider: %w", err)
+	// The first binding of a stored provider must not take people whose
+	// provider record was lost. Count them in the transaction of the write.
+	if err := insertBinding(ctx, b.q, id, issuer, at); err != nil {
+		return "", err
 	}
 
 	recorded, err := b.q.GetOIDCProviderIssuer(ctx, id)
@@ -136,7 +138,9 @@ func bindProvider(ctx context.Context, q *db.Queries, p *session.ProviderConfig)
 }
 
 // CreateProviderConfig implements session.ProviderConfigStore.
-func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConfig, e audit.Entry) error {
+func (s *Store) CreateProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, reach providerCheck,
+) error {
 	row, err := providerRowOf(p)
 	if err != nil {
 		return err
@@ -145,12 +149,19 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inTx(ctx, func(q *db.Queries) error {
+	// An enabled provider turns the password sign-in of the local users off.
+	return s.inTx(ctx, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 		if err := validServerEntry(e); err != nil {
 			return err
 		}
 
 		if err := bindProvider(ctx, q, &p); err != nil {
+			return err
+		}
+
+		// An ID can have people with no stored provider: an administrator made
+		// them, or the provider was one of the configuration.
+		if err := runProviderReach(ctx, q, p.ID, reach); err != nil {
 			return err
 		}
 
@@ -193,7 +204,7 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 		}
 
 		return appendProviderEntry(ctx, q, e)
-	})
+	}))
 }
 
 // GetProviderConfig implements session.ProviderConfigStore.
@@ -234,7 +245,7 @@ func (s *Store) ListProviderConfigs(ctx context.Context) ([]session.ProviderConf
 
 // UpdateProviderConfig implements session.ProviderConfigStore.
 func (s *Store) UpdateProviderConfig(
-	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard, reach providerCheck,
 ) error {
 	row, err := providerRowOf(p)
 	if err != nil {
@@ -244,8 +255,12 @@ func (s *Store) UpdateProviderConfig(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inTx(ctx, func(q *db.Queries) error {
+	return s.inTx(ctx, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 		if err := validServerEntry(e); err != nil {
+			return err
+		}
+
+		if err := checkProviderReach(ctx, q, &p, reach); err != nil {
 			return err
 		}
 
@@ -285,18 +300,77 @@ func (s *Store) UpdateProviderConfig(
 			return missingOrChanged(ctx, q, p.ID)
 		}
 
-		if bindErr := bindProvider(ctx, q, &p); bindErr != nil {
-			return bindErr
-		}
+		return finishProviderUpdate(ctx, q, &p, guard, e)
+	}))
+}
 
-		if !p.Enabled {
-			if err := endDisabledProvider(ctx, q, p.ID, guard, &e); err != nil {
-				return err
-			}
-		}
+// providerCheck decides whether the caller of a create or a change of a sign-in
+// provider may act for the principals and the groups that give the people of the
+// provider their reach. The store runs it in the transaction of the write, with
+// the reads of that transaction. An error refuses the write.
+type providerCheck = func(ctx context.Context, r principal.GroupReads, principals, groups []string) error
 
-		return appendProviderEntry(ctx, q, e)
-	})
+// checkProviderReach runs reach for the change of the stored provider to p when the
+// change needs it. It reads the stored provider in the transaction of q, so it never
+// relies on the read of the caller. It refuses a provider that is missing or has another
+// version, so that the update never writes a row that this check did not see.
+func checkProviderReach(ctx context.Context, q *db.Queries, p *session.ProviderConfig, reach providerCheck) error {
+	row, err := q.GetSignInProvider(ctx, p.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: %s", session.ErrProviderNotFound, p.ID)
+	}
+
+	if err != nil {
+		return fmt.Errorf("select sign-in provider: %w", err)
+	}
+
+	old := providerOf(&row)
+
+	// Defense in depth: the update compares the version again in its WHERE clause. This
+	// check stays so that the reach check never approves settings that the change did
+	// not read. It does not rely on that comparison.
+	if old.Version != p.Version-1 {
+		return fmt.Errorf("%w: %s", session.ErrProviderChanged, p.ID)
+	}
+
+	if !p.NeedsReach(old) {
+		return nil
+	}
+
+	return runProviderReach(ctx, q, p.ID, reach)
+}
+
+// runProviderReach runs reach with each holder of the reach of the people of the provider
+// id, in the transaction of q. It refuses a caller that gives no check.
+func runProviderReach(ctx context.Context, q *db.Queries, id string, reach providerCheck) error {
+	if reach == nil {
+		return fmt.Errorf("%w: this change of a sign-in provider needs a check of the caller", identity.ErrDenied)
+	}
+
+	holders, err := reachHolders(ctx, q, id)
+	if err != nil {
+		return err
+	}
+
+	return reach(ctx, grantReads{q: q}, holders.principals, holders.groups)
+}
+
+// finishProviderUpdate checks the record of the updated provider p in the transaction
+// of q, ends the sessions of a disabled one, and appends e.
+func finishProviderUpdate(
+	ctx context.Context, q *db.Queries, p *session.ProviderConfig, guard setting.Guard, e audit.Entry,
+) error {
+	if err := bindProvider(ctx, q, p); err != nil {
+		return err
+	}
+
+	if !p.Enabled {
+		if err := endDisabledProvider(ctx, q, p.ID, guard, &e); err != nil {
+			return err
+		}
+	}
+
+	return appendProviderEntry(ctx, q, e)
 }
 
 // endDisabledProvider ends the sessions of the provider id, which an update
@@ -323,9 +397,13 @@ func endDisabledProvider(ctx context.Context, q *db.Queries, id string, guard se
 // control path, so it works in maintenance mode, and the transaction
 // journals it there. It cannot enable a provider or change its issuer or
 // client: it sets one flag.
+//
+// A temporary administrator can disable the provider of the last site
+// administrator that can sign in: the provider can be broken or in wrong
+// hands, and no other person can then repair the installation.
 func (s *Store) DisableProviderConfig(
 	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
-) error {
+) (bool, error) {
 	id, version := p.ID, p.Version-1
 
 	s.mu.RLock()
@@ -333,7 +411,9 @@ func (s *Store) DisableProviderConfig(
 
 	rev := revocation{kind: maintenance.RevokedProvider, target: id, endReason: string(session.ReasonEnded)}
 
-	return s.inRevokingTxOf(ctx, &e, rev, func(q *db.Queries) error {
+	noneLeft := false
+
+	err := s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministratorExcept(ctx, s.facts(), func(q *db.Queries) error {
 		n, err := q.DisableSignInProvider(ctx, db.DisableSignInProviderParams{
 			UpdatedAtMs: codec.Millis(p.UpdatedAt), Version: version, ProviderID: id,
 		})
@@ -359,7 +439,39 @@ func (s *Store) DisableProviderConfig(
 		}
 
 		return nil
+	}, func(q *db.Queries) error {
+		if err := checkTempAdminCaller(ctx, q, e); err != nil {
+			return err
+		}
+
+		e.Reason, noneLeft = session.ReasonNoAdministratorLeft, true
+
+		return nil
+	}))
+	if err != nil {
+		return false, err
+	}
+
+	return noneLeft, nil
+}
+
+// checkTempAdminCaller returns nil when the caller of e is a temporary
+// administrator that did not end, with the role and its own live access token.
+// It returns
+// access.ErrLastSiteAdministrator for each other caller.
+func checkTempAdminCaller(ctx context.Context, q *db.Queries, e audit.Entry) error {
+	n, err := q.CountTempAdminCallers(ctx, db.CountTempAdminCallersParams{
+		Subject: e.Subject, TokenID: e.TokenID, AtMs: codec.Millis(e.At), Role: access.RoleSiteAdministrator,
 	})
+	if err != nil {
+		return fmt.Errorf("read the temporary administrator: %w", err)
+	}
+
+	if n != 1 {
+		return access.ErrLastSiteAdministrator
+	}
+
+	return nil
 }
 
 // DeleteProviderConfig implements session.ProviderConfigStore. It runs on the
@@ -389,7 +501,7 @@ func (s *Store) DeleteProviderConfig(
 		case n == 0:
 			return fmt.Errorf("%w: %s", session.ErrProviderNotFound, id)
 		case principals > 0:
-			return fmt.Errorf("%w: %s has %d", session.ErrProviderInUse, id, principals)
+			return session.InUse(id, principals)
 		}
 
 		if _, err := q.DeleteSignInProvider(ctx, id); err != nil {

@@ -66,6 +66,7 @@ func passkeyService(t *testing.T, w *world, st *stateWorld) *signinsvc.Service {
 	t.Helper()
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		Bindings:       w,
 		Principals:     w,
 		Disabler:       w,
 		Generations:    w,
@@ -256,6 +257,7 @@ func TestCompletePasskeyFailsClosedWithoutStates(t *testing.T) {
 	w := newWorld()
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		Bindings:   w,
 		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil, Removals: nil,
 		States: nil, SecondFactor: nil, NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
 		OnAuditFailure: nil,
@@ -291,6 +293,23 @@ func TestCompletePasskeyChangedGeneration(t *testing.T) {
 
 	if len(w.entries) != 1 || reasonOf(&w.entries[0]) != signinsvc.ReasonGenerationChanged {
 		t.Errorf("entries = %+v, want the reason of the changed generation", w.entries)
+	}
+}
+
+// TestCompletePasskeyNoGeneration checks that a state with no generation, which
+// only a faulty store gives, starts no session.
+func TestCompletePasskeyNoGeneration(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+
+	_, err := passkeyService(t, w, stateOf(localOwner(), 0)).CompletePasskey(t.Context(), passkeyRequest())
+	if !signinsvc.IsRefusal(err) || len(w.startEntries) != 0 {
+		t.Fatalf("CompletePasskey() = %v with %d starts, want a refusal and none", err, len(w.startEntries))
+	}
+
+	if len(w.entries) != 1 || reasonOf(&w.entries[0]) != signinsvc.ReasonGenerationChanged {
+		t.Errorf("entries = %+v, want one refusal", w.entries)
 	}
 }
 

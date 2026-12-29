@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -35,10 +36,24 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 		return err
 	}
 
+	if err := checkWindowProof(next, c.Approval, rules); err != nil {
+		return err
+	}
+
 	if c.Approval != nil && next.Current < len(next.Phases) {
 		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
 	}
 
+	if err := checkGates(next, c.Event, rules); err != nil {
+		return err
+	}
+
+	return changeEvent(ctx, tx, next, c, now)
+}
+
+// changeEvent counts a refusal and makes the fields that the event of c writes
+// on next.
+func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Time) error {
 	countWait(next, c)
 
 	if err := countRefusal(next, c, now); err != nil {
@@ -51,6 +66,8 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 		return dispatch(ctx, tx, next, c, now)
 	case job.EventClaim:
 		return claim(ctx, tx, next, c, now)
+	case job.EventHold:
+		return hold(next, c)
 	case job.EventReplan:
 		return replan(next)
 	case job.EventPhaseDone, job.EventLastPhaseDone, job.EventDelivered:
@@ -61,6 +78,30 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 		// Every other event changes the state only.
 		return nil
 	}
+}
+
+// checkGates refuses an event that moves the job past gates that are not open.
+// It counts the stored approvals of the locked row, with the setting
+// freshAuthEnabled of the transaction. It has no approver policy, so it counts
+// each subject: the service and the reconcile also apply the policy.
+//
+// Defense in depth: the service and the reconcile count the gates before they
+// send the event. This check stays so that no caller of the store can queue or
+// dispatch a phase that nobody approved. It relies on neither.
+func checkGates(j *job.Job, ev job.Event, rules writeRules) error {
+	if !passesGates(j, ev) {
+		return nil
+	}
+
+	p := &j.Phases[j.Current]
+	policy := gate.ApproverPolicy{Production: false, IsDev: nil}
+
+	status := job.GatesStatus(p.Gates, p.Approvals, j.StartedBy, policy, rules.freshRequired)
+	if status != job.GateOpen {
+		return fmt.Errorf("%w: %s on a phase whose gates are %s", job.ErrTransition, ev, status)
+	}
+
+	return nil
 }
 
 // countWait adds 1 to Phase.Waits of the current phase when the end of the
@@ -132,6 +173,37 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, rules writeRules) error {
 	}
 
 	return checkSignature(j, ap, rules)
+}
+
+// checkWindowProof refuses an approval that names a gate with a fresh
+// authentication window when its step does not meet the window on the database
+// clock, or when the approver is not a person. While the installation requires
+// no fresh step, no window applies.
+//
+// Defense in depth: the HTTP handler and the service check the step against the
+// window too. This check stays so that a new caller of the store cannot name a
+// gate in For whose window the step does not meet. It relies on neither.
+func checkWindowProof(j *job.Job, ap *job.Approval, rules writeRules) error {
+	if !rules.freshRequired || !fillsWindow(j, ap) {
+		return nil
+	}
+
+	if ap.Agent != "" || !rules.approverFound || rules.approverKind != identity.KindPerson {
+		return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+	}
+
+	if err := checkProofAge(ap, rules.now); err != nil {
+		return fmt.Errorf("%w: %w", err, job.ErrStepWindow)
+	}
+
+	for i := range j.Phases[j.Current].Gates {
+		g := &j.Phases[j.Current].Gates[i]
+		if namesWindow(g, ap) && !g.AcceptsStep(ap.Auth, ap.AuthAt, rules.now) {
+			return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+		}
+	}
+
+	return nil
 }
 
 func checkRejection(j *job.Job, ap *job.Approval, rules writeRules) error {
@@ -230,9 +302,22 @@ func dispatch(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time
 // an earlier claim of the phase: the new claim plans again, and a phase never shows a plan
 // that its last claim did not make. The row and the parts of that plan stay until their
 // retention ends, as after a replan.
+// The claim of a phase that changes meets the manual lock and the freeze again.
+//
+// Defense in depth: the dispatch checks both too. A freeze or a lock can start
+// after the dispatch and before a runner takes the phase, so this check does not
+// rely on the dispatch.
 func claim(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Time) error {
 	if next.Current >= len(next.Phases) {
 		return fmt.Errorf("%w: job %s has no phase to claim", job.ErrInvalid, next.ID)
+	}
+
+	// Defense in depth: the dispatch makes this check too. It stays here so that
+	// a job that a restore or another version stored as dispatched never runs
+	// an apply that the gates did not decide or that they denied. It does not
+	// rely on the dispatch.
+	if err := job.CheckPlanDecision(next); err != nil {
+		return fmt.Errorf("claim of phase %d: %w", next.Current, err)
 	}
 
 	p := &next.Phases[next.Current]
@@ -247,12 +332,54 @@ func claim(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Ti
 		p.Plan = nil
 	}
 
+	// A deliver phase that began its commit goes on: the next executor must find
+	// that commit, also during a freeze or a lock.
+	if p.Kind.Changes() && (p.Kind != job.PhaseDeliver || !next.CurrentPhaseChangeBegan()) {
+		if err := checkManualLock(ctx, tx, next); err != nil {
+			return err
+		}
+
+		if err := checkFreeze(ctx, tx, next, now); err != nil {
+			return err
+		}
+	}
+
 	p.Claims++
 	p.Executor = c.Executor
 
 	if p.StartedAt.IsZero() {
 		p.StartedAt = now
 	}
+
+	return nil
+}
+
+// hold sends the phase that changes back to its dispatch, after a freeze or a
+// manual lock stopped its claim. It counts the claim and keeps its token, so
+// that the next dispatch runs the ended operation again only when no later claim
+// took it.
+//
+// Defense in depth: the claimer fails a phase that began a change and never
+// holds it. This check stays so that a new caller of the store cannot repeat a
+// change, and it does not rely on the claimer.
+func hold(next *job.Job, c *job.Change) error {
+	if next.Current >= len(next.Phases) || !next.Phases[next.Current].Kind.Changes() {
+		return fmt.Errorf("%w: job %s has no phase that changes to hold", job.ErrInvalid, next.ID)
+	}
+
+	if c.End == nil || c.End.Kind != job.EndComplete {
+		return fmt.Errorf("%w: a hold needs the end of its claim", job.ErrInvalid)
+	}
+
+	p := &next.Phases[next.Current]
+	p.HeldToken = c.End.Claim.Token
+
+	if !next.CanRunHeldAgain() {
+		return fmt.Errorf("%w: a claim of phase %d began a change", job.ErrInvalid, next.Current)
+	}
+
+	p.Claims++
+	p.Operation, p.Executor, p.StartedAt = "", "", time.Time{}
 
 	return nil
 }
@@ -264,6 +391,7 @@ func replan(next *job.Job) error {
 	}
 
 	next.Phases[next.Current].Approvals = nil
+	next.Phases[next.Current].Decision = nil
 	next.Current--
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
@@ -309,9 +437,9 @@ func merge(next *job.Job, c *job.Change, now time.Time) error {
 	return nil
 }
 
-// afterChange starts or cancels the operations that the change of cur to
-// next needs.
-func afterChange(ctx context.Context, tx Tx, cur, next *job.Job, ev job.Event) error {
+// cancelPhase cancels the operation of the current phase of cur when the event
+// ev ends the job from outside.
+func cancelPhase(ctx context.Context, tx Tx, cur *job.Job, ev job.Event) error {
 	// A refused claim (EventBlocked) ends the operation of the phase as a
 	// cancel does, so no operation stays open and no executor runs the phase.
 	if (ev == job.EventCancel || ev == job.EventBlocked) && cur.State.HoldsUnit() && cur.Current < len(cur.Phases) {
@@ -323,10 +451,6 @@ func afterChange(ctx context.Context, tx Tx, cur, next *job.Job, ev job.Event) e
 		if err != nil && !errors.Is(err, durable.ErrFinished) && !errors.Is(err, durable.ErrNotFound) {
 			return fmt.Errorf("cancel %s: %w", id, err)
 		}
-	}
-
-	if k, ok := followUpOf(next, ev); ok {
-		return followUp(ctx, tx, next, k)
 	}
 
 	return nil
@@ -354,7 +478,8 @@ func followUp(ctx context.Context, tx CloseTx, j *job.Job, k durable.Kind) error
 }
 
 // followUpOf returns the kind of the follow-up operation that the event ev
-// to next starts, and false when it starts none.
+// to next starts, and false when it starts none. ev is empty for the end of a job
+// by a restore.
 func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 	switch {
 	case ev == job.EventDelivered && next.Delivery != nil &&
