@@ -567,6 +567,7 @@ func TestJobScheduleReconcileRuns(t *testing.T) {
 		Batch:           0,
 		Now:             nil,
 		Log:             nil,
+		DecidePlan:      nil,
 	})
 	if err != nil {
 		t.Fatalf("new reconciler: %v", err)

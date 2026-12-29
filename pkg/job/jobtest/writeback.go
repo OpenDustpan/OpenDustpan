@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -376,7 +377,8 @@ func wantVerification(t *testing.T, h Harness, f fixture, id job.ID, r job.Verif
 const planSize = 2
 
 // planned stores an apply job whose plan phase made plans that read the
-// state version sv at made, and that waits to dispatch its apply phase.
+// state version sv at made, and that waits to dispatch its apply phase. The
+// gates allowed the plan.
 func planned(t *testing.T, h Harness, f fixture, sv string, made time.Time) job.Job {
 	t.Helper()
 
@@ -384,7 +386,7 @@ func planned(t *testing.T, h Harness, f fixture, sv string, made time.Time) job.
 }
 
 // plannedAt returns a new job of op on unit at its apply phase, with the plan that its
-// plan phase stored at the time made on the state version sv.
+// plan phase stored at the time made on the state version sv, and that the gates allowed.
 func plannedAt(unit identity.Object, op job.Operation, sv string, made time.Time) *job.Job {
 	j := newJob(unit, op, "")
 	j.Current = 1
@@ -397,6 +399,9 @@ func plannedAt(unit identity.Object, op job.Operation, sv string, made time.Time
 		},
 		CreatedAt: made, ExpiresAt: history.ExpiresAt(made, history.DefaultRetention), RedactedAt: time.Time{},
 	}
+
+	d := decisionFor(j, gate.ResultAllow)
+	j.Phases[1].Decision = &d
 
 	return j
 }

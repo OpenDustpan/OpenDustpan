@@ -237,6 +237,68 @@ func (e gateEnv) lockAction(name string) gateReq {
 	}
 }
 
+// forceCheck sends a force-unlock with the given job token.
+type forceCheck func(t *testing.T, token string)
+
+// checkReleaseGuards runs the same lock checks through the route list and
+// through the guards behind it. The list stops the TFE force-unlock before
+// its handler can check the action. Each layer must refuse it on its own.
+func checkReleaseGuards(t *testing.T, check func(*testing.T, gateEnv, forceCheck)) {
+	t.Helper()
+
+	t.Run("route list", func(t *testing.T) {
+		t.Parallel()
+		e := setupJobTokenStateGate(t)
+		check(t, e, e.checkForceRoute)
+	})
+	t.Run("behind the list", func(t *testing.T) {
+		t.Parallel()
+		e := setupJobTokenGuards(t)
+		check(t, e, e.checkForceAction)
+	})
+}
+
+// forceRefusal checks the 403 and counts the denied entries for the forced action.
+func (e gateEnv) forceRefusal(t *testing.T, token string) (string, int) {
+	t.Helper()
+
+	before := e.deniedEntries(t, identity.ActionUnitWriteForced)
+	status, body := e.send(t, token, e.lockAction("force-unlock"))
+	if status != http.StatusForbidden {
+		t.Fatalf("force-unlock = %d %s, want 403", status, body)
+	}
+
+	return body, e.deniedEntries(t, identity.ActionUnitWriteForced) - before
+}
+
+// checkForceRoute wants one denial of the route before the handler runs.
+func (e gateEnv) checkForceRoute(t *testing.T, token string) {
+	t.Helper()
+
+	const route = "POST /api/v2/workspaces/{id}/actions/force-unlock"
+
+	body, actions := e.forceRefusal(t, token)
+	if !strings.Contains(body, routeListPage) || !strings.Contains(body, route) {
+		t.Errorf("force-unlock = %s, want the route and the list", body)
+	}
+
+	reasons := e.routeRefusals(t)
+	if actions != 0 || len(reasons) != 1 || !strings.HasSuffix(reasons[0], " on "+route) {
+		t.Errorf("force-unlock: %d action denials and route denials %q, want one route denial", actions, reasons)
+	}
+}
+
+// checkForceAction wants one denial of the forced action behind the route list.
+func (e gateEnv) checkForceAction(t *testing.T, token string) {
+	t.Helper()
+
+	body, actions := e.forceRefusal(t, token)
+	reasons := e.routeRefusals(t)
+	if !strings.Contains(body, identity.JobTokenPhaseText) || actions != 1 || len(reasons) != 0 {
+		t.Errorf("force-unlock = %s, actions = %d, routes = %q, want one phase refusal", body, actions, reasons)
+	}
+}
+
 // TestAnotherJobNeverEndsAJobLock checks a second job of the same
 // person. The refused LOCK tells job-2 the lock ID of job-1. Job-2 then repeats
 // the LOCK with this ID and tries each release route. Each request fails,
@@ -246,7 +308,13 @@ func (e gateEnv) lockAction(name string) gateReq {
 func TestAnotherJobNeverEndsAJobLock(t *testing.T) {
 	t.Parallel()
 
-	e := setupJobTokenStateGate(t)
+	checkReleaseGuards(t, checkOtherJobLock)
+}
+
+// checkOtherJobLock checks the lock of job-1 with the token of the other job.
+func checkOtherJobLock(t *testing.T, e gateEnv, force forceCheck) {
+	t.Helper()
+
 	e.setApplyPhase(t, "job-1")
 
 	other := e.addJobToken(t, "job-other")
@@ -262,17 +330,37 @@ func TestAnotherJobNeverEndsAJobLock(t *testing.T) {
 		t.Fatalf("lock of job-2 = %d %s, want 423 with the lock ID", status, body)
 	}
 
-	for _, tc := range []struct {
+	cases := []struct {
 		name         string
 		req          gateReq
 		action       identity.Action
 		want, denied int
 	}{
-		{name: "repeated LOCK", action: identity.ActionUnitLock, req: tofuReq("LOCK", "web", held), want: http.StatusLocked, denied: 0},
-		{name: "UNLOCK", action: identity.ActionUnitWriteForced, req: tofuReq("UNLOCK", "web", held), want: http.StatusForbidden, denied: 1},
-		{name: "tfe unlock", action: identity.ActionUnitWrite, req: e.lockAction("unlock"), want: http.StatusForbidden, denied: 1},
-		{name: "tfe force-unlock", action: identity.ActionUnitWriteForced, req: e.lockAction("force-unlock"), want: http.StatusForbidden, denied: 1},
-	} {
+		{
+			name:   "repeated LOCK",
+			action: identity.ActionUnitLock,
+			req:    tofuReq("LOCK", "web", held),
+			want:   http.StatusLocked,
+			denied: 0,
+		},
+		{
+			name:   "UNLOCK",
+			action: identity.ActionUnitWriteForced,
+			req:    tofuReq("UNLOCK", "web", held),
+			want:   http.StatusForbidden,
+			denied: 1,
+		},
+		{
+			name:   "tfe unlock",
+			action: identity.ActionUnitWrite,
+			req:    e.lockAction("unlock"),
+			want:   http.StatusForbidden,
+			denied: 1,
+		},
+	}
+
+	for i := range cases {
+		tc := &cases[i]
 		before := e.deniedEntries(t, tc.action)
 
 		if status, body = e.send(t, other, tc.req); status != tc.want {
@@ -283,6 +371,8 @@ func TestAnotherJobNeverEndsAJobLock(t *testing.T) {
 			t.Errorf("%s of job-2 writes %d denied entries, want %d", tc.name, got, tc.denied)
 		}
 	}
+
+	force(t, other)
 
 	for _, r := range []gateReq{
 		tofuReq(http.MethodPost, "web?ID=job-lock", gateState), tofuReq("UNLOCK", "web", held),
@@ -325,30 +415,42 @@ func TestAJobNeverEndsTheLockOfAnotherPerson(t *testing.T) {
 		t.Run(fmt.Sprintf("apply phase %t", apply), func(t *testing.T) {
 			t.Parallel()
 
-			e := setupJobTokenStateGate(t)
-			if apply {
-				e.setApplyPhase(t, "job-1")
-			}
+			checkReleaseGuards(t, func(t *testing.T, e gateEnv, force forceCheck) {
+				t.Helper()
 
-			e.adminLock(t)
+				if apply {
+					e.setApplyPhase(t, "job-1")
+				}
 
-			holder := e.lockHolderShownToAJob(t)
-
-			for _, r := range []gateReq{
-				tofuReq("UNLOCK", "web", `{"ID":"admin-lock"}`), e.lockAction("unlock"), e.lockAction("force-unlock"),
-			} {
-				e.checkJobReleaseRefused(t, r, holder)
-			}
-
-			if after := e.lockHolderShownToAJob(t); after != holder {
-				t.Errorf("holder = %s, want %s", after, holder)
-			}
-
-			status, body := tofuDoPath(t, e.f, "UNLOCK", "/tofu/state/acme/web", `{"ID":"admin-lock"}`)
-			if status != http.StatusOK {
-				t.Fatalf("unlock by the administrator = %d %s, want 200", status, body)
-			}
+				e.checkAdminLock(t, force)
+			})
 		})
+	}
+}
+
+// checkAdminLock checks that a job cannot end the lock of the administrator.
+func (e gateEnv) checkAdminLock(t *testing.T, force forceCheck) {
+	t.Helper()
+
+	e.adminLock(t)
+
+	holder := e.lockHolderShownToAJob(t)
+
+	for _, r := range []gateReq{
+		tofuReq("UNLOCK", "web", `{"ID":"admin-lock"}`), e.lockAction("unlock"),
+	} {
+		e.checkJobReleaseRefused(t, r, holder)
+	}
+
+	force(t, e.token)
+
+	if after := e.lockHolderShownToAJob(t); after != holder {
+		t.Errorf("holder = %s, want %s", after, holder)
+	}
+
+	status, body := tofuDoPath(t, e.f, "UNLOCK", "/tofu/state/acme/web", `{"ID":"admin-lock"}`)
+	if status != http.StatusOK {
+		t.Fatalf("unlock by the administrator = %d %s, want 200", status, body)
 	}
 }
 

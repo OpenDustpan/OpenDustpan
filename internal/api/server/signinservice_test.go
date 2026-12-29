@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"log/slog"
 	"testing"
 
@@ -11,6 +12,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
+// boundProviders is a signinsvc.Bindings in which each provider has its record.
+type boundProviders struct{}
+
+func (boundProviders) Bind(context.Context, string) error { return nil }
+
 // newTestSignInService returns the sign-in service over the store st, as the
 // server builds it: no group applier, and the principal records, the session
 // generations and the temporary administrators of st.
@@ -20,6 +26,7 @@ func newTestSignInService(
 	t.Helper()
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		Bindings:       boundProviders{},
 		Principals:     principals,
 		Disabler:       st,
 		Generations:    st,

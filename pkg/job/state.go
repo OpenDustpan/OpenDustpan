@@ -102,6 +102,11 @@ const (
 	// for its share of the calls to the Git host. The executor gave the phase
 	// back with Claimer.Postpone, and takes it again after the wait.
 	WaitGitHostBudget WaitReason = "git-host-budget"
+
+	// WaitPlanGates: the gates did not decide the stored plan, for example
+	// because the server cannot evaluate them. The job stays queued, and each
+	// later run asks the gates again.
+	WaitPlanGates WaitReason = "plan-gates"
 )
 
 // maxWaitsForLen is the longest holder that a wait can name.
@@ -117,7 +122,8 @@ type WaitHold struct {
 }
 
 // Validate returns ErrInvalid for a hold with no known wait reason, and for a
-// holder that is not valid (ValidWaitsFor).
+// holder that is not valid (ValidWaitsFor). The wait WaitPlanGates is not valid
+// here: it has its own write, which checks the stored plan.
 func (h WaitHold) Validate() error {
 	switch h.Reason {
 	case WaitUnitBusy, WaitFrozen, WaitLocked, WaitApprovalDefaults:
@@ -125,6 +131,8 @@ func (h WaitHold) Validate() error {
 		return fmt.Errorf("%w: a wait needs a reason", ErrInvalid)
 	case WaitGitHostBudget:
 		return fmt.Errorf("%w: only a dispatched job waits for the calls to the Git host", ErrInvalid)
+	case WaitPlanGates:
+		return fmt.Errorf("%w: the wait for the plan gates has its own write", ErrInvalid)
 	default:
 		return fmt.Errorf("%w: unknown wait reason", ErrInvalid)
 	}
@@ -134,6 +142,40 @@ func (h WaitHold) Validate() error {
 	}
 
 	return nil
+}
+
+// PlanHolder names what keeps a stored plan from the gates of a job with the wait
+// WaitPlanGates (Job.WaitsFor). It is empty when a new evaluation can help.
+type PlanHolder string
+
+// The holders of a stored plan.
+const (
+	// PlanHolderNone: the gates gave no answer that lets the apply start.
+	PlanHolderNone PlanHolder = ""
+	// PlanHolderStarter: the gates cannot get the principal that started the job
+	// (ErrPlanStarter).
+	PlanHolderStarter PlanHolder = "starter"
+	// PlanHolderCredential: the gates do not know the credential of the start
+	// (ErrPlanCredential).
+	PlanHolderCredential PlanHolder = "credential"
+)
+
+// Valid reports whether h is one of the holders.
+func (h PlanHolder) Valid() bool {
+	return h == PlanHolderNone || h == PlanHolderStarter || h == PlanHolderCredential
+}
+
+// HoldPlan sets the wait WaitPlanGates of j with the holder h, and reports
+// whether that is news. An empty holder never replaces a known one, so a short
+// fault of a store does not hide the cause.
+func (j *Job) HoldPlan(h PlanHolder) bool {
+	if j.Wait == WaitPlanGates && (h == PlanHolderNone || j.WaitsFor == string(h)) {
+		return false
+	}
+
+	j.Wait, j.WaitsFor = WaitPlanGates, string(h)
+
+	return true
 }
 
 // ValidWaitsFor reports whether id is empty or can name a holder: at most 128 ASCII letters,

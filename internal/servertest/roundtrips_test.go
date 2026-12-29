@@ -1453,10 +1453,10 @@ func requestFlows() []requestFlow {
 		// once to resolve the route and once in the manager.
 		{"trigger detail", 60 + settingReadTrips + authorizedRequestTrips, (*rtHarness).readTriggerDetail},
 		// A keyed start looks up the job before reading the execution source.
-		// A replay ends there. A new job also reads the workspace ID and
+		// Both paths check current access again. Only a new job reads the workspace ID and
 		// the unit settings and writes the job, operation and audit entries.
-		{"trigger fire", 137, (*rtHarness).measureTriggerFire},
-		{"trigger fire replay", 96, (*rtHarness).measureTriggerReplay},
+		{"trigger fire", 150, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 100, (*rtHarness).measureTriggerReplay},
 		{"lock", 34 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
