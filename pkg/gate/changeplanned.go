@@ -352,7 +352,12 @@ func (s *Service) produceGroup(ctx context.Context, c Change, i int, g Group, f 
 		}
 	}
 
-	return fmt.Sprintf("%s.* facts of %s are not available: the producer failed", g, c.Units[i]), nil
+	cause := "the producer failed"
+	if errors.Is(err, ErrFactsNoAnswer) {
+		cause = fmt.Sprintf("the %s storage did not answer", g)
+	}
+
+	return fmt.Sprintf("%s.* facts of %s are not available: %s", g, c.Units[i], cause), nil
 }
 
 // producedGroup is one group of facts that a producer made.

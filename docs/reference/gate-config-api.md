@@ -147,6 +147,58 @@ followed units, pushes and agents:
 ["schedule", "trigger", "forge", "agent"].contains(context.source.kind)
 ```
 
+## The counts of a plan
+
+At `change.planned`, the group `context.plan` describes the stored plan that the
+job applies:
+
+| Fact | Meaning |
+| --- | --- |
+| `context.plan.available` | `true` when the server read the whole plan. When it is `false`, each count is 0 and says nothing about the plan. |
+| `context.plan.add` | The resources that the plan creates |
+| `context.plan.change` | The resources that the plan updates, imports, moves, or takes out of the state and keeps |
+| `context.plan.replace` | The resources that the plan deletes and creates again. They are not in `destroy`. |
+| `context.plan.destroy` | The resources that the plan deletes |
+| `context.plan.resourceTypes` | The types of all these resources |
+
+A plan can also change only outputs, or only record a drift of the resources. The
+facts have no count for these. So a count of 0 everywhere does not mean that the plan
+changes nothing.
+
+To hold a plan that deletes something, and also a plan that the server cannot read,
+use this condition:
+
+```cedar
+!context.plan.available || context.plan.destroy > 0 || context.plan.replace > 0
+```
+
+A condition such as `context.plan.available && context.plan.destroy > 0` does not match
+a plan that the server cannot read. Use it only when such a plan may go on.
+
+The plan is unknown when the runner stored no readable part (`plan-display`), when a
+person redacted the plan, when the plan is larger than 64 MiB, or when it holds
+something that the server does not know. It is also unknown when the server has no
+key for the content of the plan.
+
+The server tries again when the storage of the plans gives an error. After three
+errors, or after one minute with no answer, the plan is unknown too. The warning in
+the decision record then says that the plan storage did not answer. To try again,
+start a new job.
+
+For an unknown plan, the decision warns that the `plan` facts are not available. If
+no gate decides against the plan, the apply waits for a person who
+[starts it](jobs-api.md#start-an-apply-after-a-warn). This version has no source for
+the facts `context.change`, so today each such evaluation ends with the result
+`error` before the server reads the plan.
+
+The readable part of a Pulumi plan is the output of
+`pulumi preview --json --show-sames --show-replacement-steps`. Without these flags,
+the output leaves out some changes, and the server cannot see that they are missing.
+
+The counts come from the readable part that the runner stored. The server cannot
+compare that part with the plan file that the runner applies. So a gate on counts
+trusts the runner.
+
 ## Install a starter pack
 
 `POST /namespaces/{namespace}/gate-packs/{id}/install` needs
