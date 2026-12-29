@@ -728,16 +728,9 @@ func (s *Updates) StartBy(
 
 	fence := ns.Fence()
 
-	u, err := s.Get(ctx, ref, id)
+	u, err := s.getForStart(ctx, ref, id)
 	if err != nil {
 		return Started{}, err
-	}
-
-	// Defense in depth: the HTTP adapter calls RefuseExpired before it asks the
-	// gates. This check does not rely on that. It stays so that no caller
-	// starts an update that waited too long.
-	if ageErr := s.RefuseExpired(u); ageErr != nil {
-		return Started{}, ageErr
 	}
 
 	tok, err := token.New()
@@ -2456,6 +2449,23 @@ func (s *Updates) completeAudited(
 			return s.updates.SaveUpdateWithEntry(ctx, u, fence, entry(u))
 		},
 	})
+}
+
+// getForStart reads the update and checks its lifetime for every caller.
+func (s *Updates) getForStart(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
+	u, err := s.Get(ctx, ref, id)
+	if err != nil {
+		return Update{}, err
+	}
+
+	// Defense in depth: the HTTP adapter calls RefuseExpired before it asks the
+	// gates. This check does not rely on that. It stays so that no caller
+	// starts an update that waited too long.
+	if ageErr := s.RefuseExpired(u); ageErr != nil {
+		return Update{}, ageErr
+	}
+
+	return u, nil
 }
 
 // refuseJobStart returns an error that matches ErrJobWrite when the job jobID may
