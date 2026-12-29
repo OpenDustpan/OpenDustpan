@@ -429,7 +429,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		sessionKeys:      cfg.SessionKeys,
 		epochs:           cfg.CheckpointEpochs,
 		onAuditFailure:   cfg.OnAuditFailure,
-		now:              cfg.Now,
+		now:              cfg.handlerClock(),
 		auditSinks:       cfg.AuditSinks,
 		workers:          cfg.Workers,
 		signIn:           signIn,
@@ -462,15 +462,20 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		protection:  nil,
 	}
 
-	if h.now == nil {
-		h.now = time.Now
-	}
-
 	if signIn != nil {
 		h.passkeys = signIn.passkeys
 	}
 
 	return h
+}
+
+// handlerClock selects the system clock when the caller provides none.
+func (cfg *Config) handlerClock() func() time.Time {
+	if cfg.Now == nil {
+		return time.Now
+	}
+
+	return cfg.Now
 }
 
 // newGuard returns the recorder of the refused requests of the installation
