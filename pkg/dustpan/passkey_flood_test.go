@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/mfasvc"
@@ -68,7 +70,8 @@ const (
 // flood test: a busy machine makes the flood and the database slower together, so
 // the clock does not run ahead of the server as the time of the machine does.
 type slowClock struct {
-	calls atomic.Int64
+	calls       atomic.Int64
+	connections int32
 }
 
 // delay holds one call for slowRead.
@@ -77,10 +80,10 @@ func (c *slowClock) delay() {
 	c.calls.Add(1)
 }
 
-// passed returns the time in which slowConnections connections make the calls that
+// passed returns the time in which the connections of the pool make the calls that
 // came after the count since.
 func (c *slowClock) passed(since int64) time.Duration {
-	return time.Duration(c.calls.Load()-since) * slowRead / slowConnections
+	return time.Duration(c.calls.Load()-since) * slowRead / time.Duration(c.connections)
 }
 
 // slowCalls delays each call of a store as a slow database does.
@@ -460,7 +463,7 @@ func TestKnownBreakGlassPassesAFloodOnASlowDatabase(t *testing.T) {
 		t.Parallel()
 
 		st := openFloodSQLite(t)
-		clock := new(slowClock)
+		clock := &slowClock{calls: atomic.Int64{}, connections: slowConnections}
 		slow := newSlowCalls(clock)
 
 		runGlassFloods(t, clock, slowSQLite{Store: st, slow: slow}, slowSettings{Store: st.SettingStore(), slow: slow})
@@ -474,18 +477,40 @@ func TestKnownBreakGlassPassesAFloodOnASlowDatabase(t *testing.T) {
 			t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL case")
 		}
 
-		clock := new(slowClock)
-
-		// The pool has its default size.
-		st, err := postgres.Open(t.Context(), slowProxyURL(t, isolatedPostgresURL(t, base), clock))
+		// pgx defaults to the larger of four and the CPU count. A ten-connection
+		// pool can make ten calls during one delay. Exercise the
+		// four-connection bottleneck too when the default pool is larger.
+		cfg, err := pgxpool.ParseConfig(base)
 		if err != nil {
-			t.Fatalf("open the store: %v", err)
+			t.Fatal("cannot read the PostgreSQL pool size")
 		}
+		t.Run("default", func(t *testing.T) {
+			t.Parallel()
 
-		t.Cleanup(st.Close)
+			runPostgresFlood(t, base, cfg.MaxConns, "")
+		})
+		if cfg.MaxConns > slowConnections {
+			t.Run("four", func(t *testing.T) {
+				t.Parallel()
 
-		runGlassFloods(t, clock, st, st.SettingStore())
+				runPostgresFlood(t, base, slowConnections, fmt.Sprintf("&pool_max_conns=%d", slowConnections))
+			})
+		}
 	})
+}
+
+func runPostgresFlood(t *testing.T, base string, connections int32, options string) {
+	t.Helper()
+
+	clock := &slowClock{calls: atomic.Int64{}, connections: connections}
+	raw := slowProxyURL(t, isolatedPostgresURL(t, base), clock)
+	st, err := postgres.Open(t.Context(), raw+options)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+
+	runGlassFloods(t, clock, st, st.SettingStore())
 }
 
 // runGlassFloods runs the two floods on a server with the store st.
