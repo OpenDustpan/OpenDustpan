@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/apidesc/apidesctest"
 	"opendustpan.org/opendustpan/internal/api/decisionrecord"
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -47,6 +48,7 @@ const (
 	plainSecret   = "hunter2"
 
 	namespaceTemplate    = "/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}"
+	breakGlassTemplate   = namespaceTemplate + "/break-glass"
 	installationTemplate = "/api/dustpan/v1/decision-records/{id}"
 )
 
@@ -97,7 +99,9 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 
 	if ns == audit.ServerScope {
 		return gate.Record{
-			ID: gate.RecordID(id), Point: "",
+			OnlyGateErrors: false, Access: nil,
+			SubjectID: "",
+			ID:        gate.RecordID(id), Point: "",
 			Change:       gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""},
 			Namespace:    audit.ServerScope,
 			At:           at,
@@ -118,6 +122,8 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 	}
 
 	return gate.Record{
+		OnlyGateErrors: false, Access: nil,
+		SubjectID: "",
 		ID:        gate.RecordID(id),
 		Point:     gate.PointChangeApply,
 		Change:    gate.ChangeRef{Kind: gate.ChangeChangeOrder, ID: "co-1"},
@@ -127,7 +133,8 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 		Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 0},
 		PathSets:  []gate.PathSetVersion{{Scope: gate.NamespaceScope(ns), ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
-			Unit: mustUnitRef("opentofu", ns, "web"),
+			UnitID: "",
+			Unit:   mustUnitRef("opentofu", ns, "web"),
 			Facts: gate.Facts{
 				Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 0},
 				Principal: gate.PrincipalFacts{Kind: gate.PrincipalPerson, Credential: gate.CredentialSession},
@@ -176,6 +183,7 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 			},
 			Digest: "3f1c9d4b7a2e5068c1d8f0a4b6e2d7c9e3f1c9d4b7a2e5068c1d8f0a4b6e2d7c9",
 			Gates:  nil,
+			Cause:  "",
 			Result: gate.ResultDeny,
 		}},
 		Requirements: nil,
@@ -222,10 +230,6 @@ func (fakeNamespaces) GetNamespace(_ context.Context, name namespace.Name) (name
 		FailoverVersion:     1,
 		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
 	}, nil
-}
-
-func (fakeNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
 }
 
 func (fakeNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) {
@@ -364,6 +368,31 @@ func newAuditedHandler(t *testing.T, authz identity.Authorizer, sink *testAudit)
 func build(t *testing.T, authz identity.Authorizer, records decisionrecord.Records, sink *testAudit) testHandler {
 	t.Helper()
 
+	return buildWith(t, authz, records, &fakePasses{err: nil, got: nil, unanswered: false}, sink)
+}
+
+func buildWith(
+	t *testing.T, authz identity.Authorizer, records decisionrecord.Records, passes decisionrecord.Passes,
+	sink *testAudit,
+) testHandler {
+	t.Helper()
+
+	return buildKeyed(t, authz, records, passes, handlerParts{sink: sink, idem: nil, auth: tokenAuthenticator{}})
+}
+
+// handlerParts are the stores of a handler that a test chooses.
+type handlerParts struct {
+	sink *testAudit
+	idem *idempotent.Middleware
+	auth identity.Authenticator
+}
+
+func buildKeyed(
+	t *testing.T, authz identity.Authorizer, records decisionrecord.Records, passes decisionrecord.Passes,
+	parts handlerParts,
+) testHandler {
+	t.Helper()
+
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: fakeNamespaces{}, Now: nil, Installation: "test-region"},
 	)
@@ -375,9 +404,11 @@ func build(t *testing.T, authz identity.Authorizer, records decisionrecord.Recor
 		AddressGate:    nil,
 		Namespaces:     namespaces,
 		Records:        records,
-		Authenticator:  tokenAuthenticator{},
+		Passes:         passes,
+		Authenticator:  parts.auth,
 		Authorizer:     authz,
-		Audit:          sink,
+		Audit:          parts.sink,
+		Idempotency:    parts.idem,
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Sessions:       nil,
@@ -703,10 +734,13 @@ func TestRoutesDeclareActions(t *testing.T) {
 
 	handler := newHandler(t, newAuthorizer(), newFakeRecords())
 
-	// The pinned read actions of both routes, in the order of the route table.
+	// The pinned read actions of the routes, in the order of the route table.
+	// The issue of a pass reads no record for the caller, so it has a set action
+	// and no read action.
 	wantReads := map[string][]identity.Action{
 		http.MethodGet + " " + namespaceTemplate:    {identity.ActionNamespaceReadGates},
 		http.MethodGet + " " + installationTemplate: {identity.ActionInstallationReadGates},
+		http.MethodPost + " " + breakGlassTemplate:  nil,
 	}
 
 	byPattern := checkRouteTable(t, handler, wantReads)
@@ -752,7 +786,7 @@ func checkRouteRow(
 	switch {
 	case rt.Scope != route.ScopeAuthorized:
 		t.Errorf("route %q is not authorized: this API serves no public route", pattern)
-	case len(rt.Reads) == 0:
+	case rt.Method == http.MethodGet && len(rt.Reads) == 0:
 		t.Errorf("route %q declares no read action", pattern)
 	case rt.Resolve == nil || rt.Serve == nil:
 		t.Errorf("route %q declares no resolver or no handler", pattern)
@@ -816,10 +850,10 @@ func checkNoTokenReads(t *testing.T, handler testHandler) {
 	}
 }
 
-// TestOperationsDeclareBothRoutes checks the operations that the adapter
-// contributes to the description of the tool-neutral REST API: both routes,
+// TestOperationsDeclareEachRoute checks the operations that the adapter
+// contributes to the description of the tool-neutral REST API: each route,
 // with the actions that the route table checks.
-func TestOperationsDeclareBothRoutes(t *testing.T) {
+func TestOperationsDeclareEachRoute(t *testing.T) {
 	t.Parallel()
 
 	handler := newHandler(t, newAuthorizer(), newFakeRecords())
@@ -837,6 +871,7 @@ func TestOperationsDeclareBothRoutes(t *testing.T) {
 	}{
 		{"getNamespaceDecisionRecord", namespaceTemplate, []string{"namespace:read", "namespace:read-gates"}},
 		{"getInstallationDecisionRecord", installationTemplate, []string{"installation:read-gates"}},
+		{"issueBreakGlassPass", breakGlassTemplate, []string{"namespace:read", "namespace:break-gate-error"}},
 	} {
 		op, ok := byID[want.id]
 		if !ok {

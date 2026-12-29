@@ -119,6 +119,8 @@ func (h *Handler) refuseNonce(r *http.Request, runnerID string, err error) error
 	reason := requestRefusedStore
 	if errors.Is(err, runner.ErrReplay) {
 		reason = requestRefusedNonce
+	} else if errors.Is(err, runner.ErrProofStale) {
+		reason = handoffRefusedStale
 	}
 
 	return h.refuseRequest(r, reason, runnerID, err)

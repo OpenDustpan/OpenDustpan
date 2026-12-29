@@ -156,3 +156,43 @@ While a restore swap waits for the swap lock behind a long snapshot read, for ex
 #### Scenario: A swap that queues new reads
 - **WHEN** an attempt of the swap waits for the lock with no lock timeout
 - **THEN** the lock timeout of the first new read fires and the test fails
+
+### Requirement: A restore that waits for the swap lock logs one warning
+
+While a restore swap on PostgreSQL waits for the swap lock, the server SHALL log one warning after 500 ms. The wait counts all lock attempts of one swap. The warning SHALL hold no restore data.
+
+#### Scenario: Swap waits past 500 ms
+- **WHEN** a swap waits more than 500 ms behind the snapshot read of a backup
+- **THEN** the server logs one warning, and the swap commits after the read ends
+
+#### Scenario: Short wait
+- **WHEN** a swap gets the lock before 500 ms
+- **THEN** the server logs no warning
+
+#### Scenario: Many attempts
+- **WHEN** the same swap tries the lock again after the warning
+- **THEN** the server logs no second warning
+
+### Requirement: A restore locks a workspace whose apply gave no result
+
+When a restore ends a job whose change of an OpenTofu workspace began, it SHALL lock the workspace in the same transaction. The lock SHALL name the restore and the job. Only a force-unlock SHALL end the lock. A later restore SHALL keep it. It SHALL NOT stop an operator who enters maintenance mode without force.
+
+#### Scenario: Apply after the restore
+
+- **GIVEN** a backup that was made after the change of an apply began
+- **WHEN** an operator restores it and a second person runs `tofu apply`
+- **THEN** the command fails because the workspace is locked, and it passes after a force-unlock
+
+#### Scenario: Unlock without the right
+
+- **WHEN** a caller without `unit:write-forced` unlocks the workspace
+- **THEN** the server refuses the unlock and the lock stays
+
+### Requirement: The restore answer counts the jobs and the locks
+
+The answer of a restore SHALL give the count of the jobs that it ended `canceled`, of the jobs that it ended `failed`, and of the workspaces that stay locked by a restore. It SHALL leave the counts out when all are 0. A restore that fails after its swap SHALL give them too.
+
+#### Scenario: Restore during an apply
+
+- **WHEN** a restore ends 1 queued apply and 1 apply whose change began
+- **THEN** the answer holds `jobs` with 1 canceled, 1 failed and 1 locked workspace

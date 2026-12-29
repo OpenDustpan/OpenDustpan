@@ -228,8 +228,7 @@ func checkBasics(cfg Config) error {
 		return configError("the switch of the provider is missing")
 	case cfg.AllowPlain == nil:
 		return configError("the plain-transport setting is missing")
-	case !session.ValidProviderID(cfg.ProviderID) || cfg.ProviderID == session.LocalProviderID ||
-		cfg.ProviderID == session.DevProviderID:
+	case !session.ValidProviderID(cfg.ProviderID) || session.ReservedProviderID(cfg.ProviderID):
 		return configError("the provider ID is not valid")
 	case cfg.BindPassword.Reveal() == "":
 		// An empty password makes an unauthenticated bind.

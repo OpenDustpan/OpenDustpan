@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/expr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/profile/profiletest"
@@ -29,7 +31,7 @@ func TestMemoryStore(t *testing.T) {
 
 		m := newMem()
 
-		return profiletest.Store{
+		return withMemUnits(m, profiletest.Store{
 			Profiles:   m,
 			Namespaces: memNamespaces{m: m},
 			Audit:      memAudit{m: m},
@@ -37,12 +39,24 @@ func TestMemoryStore(t *testing.T) {
 			Sessions: memSessions{
 				m: m,
 			},
-			Keys:           memKeys{m: m},
-			Remnants:       m.remnants,
-			RenameTag:      nil,
-			SetStoredLabel: nil,
-			LabelCollation: nil,
-		}
+			Attachments: memAttachments{
+				m: m,
+			},
+			PlaceUnit:            nil,
+			MoveUnit:             nil,
+			NewUnit:              nil,
+			DeleteUnit:           nil,
+			PurgeUnit:            nil,
+			RemakeCollection:     nil,
+			InsertAttachmentRow:  nil,
+			RunStatement:         nil,
+			DropAttachmentChecks: nil,
+			Keys:                 memKeys{m: m},
+			Remnants:             m.remnants,
+			RenameTag:            nil,
+			SetStoredLabel:       nil,
+			Collation:            nil,
+		})
 	})
 }
 
@@ -67,21 +81,31 @@ type mem struct {
 	entries    map[namespace.Name][]audit.Entry
 	// failAppend makes the audit port refuse an Append, for a test.
 	failAppend bool
-	records    idempotency.Store
-	sessions   map[namespace.Name]map[string]*profile.Session
-	keys       map[secret.Scope]secret.WrappedKey
+	// gets counts the calls of Get.
+	gets     int
+	records  idempotency.Store
+	sessions map[namespace.Name]map[string]*profile.Session
+	keys     map[secret.Scope]secret.WrappedKey
+	// attachments, units and collections serve the port profile.Attachments.
+	attachments map[profile.AttachmentID]*profile.Attachment
+	units       map[string]*memUnit
+	collections map[string]identity.Object
 }
 
 func newMem() *mem {
 	return &mem{
-		mu:         sync.Mutex{},
-		namespaces: map[namespace.Name]namespace.Namespace{},
-		profiles:   map[profile.ID]*memProfile{},
-		entries:    map[namespace.Name][]audit.Entry{},
-		failAppend: false,
-		records:    idempotencytest.NewMemory(),
-		sessions:   map[namespace.Name]map[string]*profile.Session{},
-		keys:       map[secret.Scope]secret.WrappedKey{},
+		mu:          sync.Mutex{},
+		namespaces:  map[namespace.Name]namespace.Namespace{},
+		profiles:    map[profile.ID]*memProfile{},
+		entries:     map[namespace.Name][]audit.Entry{},
+		failAppend:  false,
+		gets:        0,
+		records:     idempotencytest.NewMemory(),
+		sessions:    map[namespace.Name]map[string]*profile.Session{},
+		keys:        map[secret.Scope]secret.WrappedKey{},
+		attachments: map[profile.AttachmentID]*profile.Attachment{},
+		units:       map[string]*memUnit{},
+		collections: map[string]identity.Object{},
 	}
 }
 
@@ -108,10 +132,6 @@ func (n memNamespaces) GetNamespace(_ context.Context, name namespace.Name) (nam
 	return ns, nil
 }
 
-func (memNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 func (memNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) { return nil, nil }
 
 func (memNamespaces) Ping(context.Context) error { return nil }
@@ -123,7 +143,10 @@ var errAppend = errors.New("audit store is down")
 // Evaluator of internal/expr instead.
 type stubEvaluator struct{}
 
-func (stubEvaluator) Reads(string) ([][]string, error) { return nil, nil }
+// Reads finds the reads as the server does, because a save uses it too.
+func (stubEvaluator) Reads(source string) ([][]string, error) {
+	return new(expr.Evaluator).Reads(source)
+}
 
 func (stubEvaluator) Eval(
 	_ context.Context, _ string, _ map[string]any,
@@ -174,11 +197,11 @@ func (m *mem) Create(
 		return profile.Profile{}, profile.ErrInvalid
 	}
 
-	if err := m.checkReads(p.Namespace, p.ID, r.Reads); err != nil {
+	if err := m.checkSources(p.Namespace, &r); err != nil {
 		return profile.Profile{}, err
 	}
 
-	r.Reads = slices.Clone(r.Reads)
+	r.Reads, r.Units = slices.Clone(r.Reads), slices.Clone(r.Units)
 
 	count := 0
 
@@ -215,6 +238,8 @@ func (m *mem) Create(
 func (m *mem) Get(_ context.Context, ns namespace.Name, ref profile.Ref) (profile.Profile, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.gets++
 
 	for _, p := range m.profiles {
 		byID := ref.ID != "" && p.ID == ref.ID
@@ -268,6 +293,10 @@ func (m *mem) Revision(_ context.Context, ns namespace.Name, id profile.ID, at p
 	p, err := m.live(ns, id)
 	if err != nil {
 		return profile.Revision{}, err
+	}
+
+	if len(p.revisions) == 0 {
+		return profile.Revision{}, profile.ErrNotFound
 	}
 
 	if !at.Newest() && at.Tag != "" {
@@ -341,11 +370,11 @@ func (m *mem) Save(
 		return profile.Profile{}, profile.ErrInvalid
 	}
 
-	if readsErr := m.checkReads(ns, id, r.Reads); readsErr != nil {
-		return profile.Profile{}, readsErr
+	if sourcesErr := m.checkSources(ns, &r); sourcesErr != nil {
+		return profile.Profile{}, sourcesErr
 	}
 
-	r.Reads = slices.Clone(r.Reads)
+	r.Reads, r.Units = slices.Clone(r.Reads), slices.Clone(r.Units)
 
 	updated := p.Profile
 	updated.Latest, updated.UpdatedAt = r.Number, r.CreatedAt
@@ -624,6 +653,32 @@ func (m *mem) Referrers(_ context.Context, ns namespace.Name, id profile.ID) ([]
 	slices.SortFunc(out, func(a, b profile.Referrer) int { return strings.Compare(string(a.Name), string(b.Name)) })
 
 	return out, nil
+}
+
+// checkSources refuses a revision whose reads or sources are not valid.
+func (m *mem) checkSources(ns namespace.Name, r *profile.Revision) error {
+	if err := m.checkReads(ns, r.Profile, r.Reads); err != nil {
+		return err
+	}
+
+	return m.checkUnits(ns, r.Units)
+}
+
+// checkUnits refuses sources that are not valid, or that have the ID of a
+// unit of another namespace or tool.
+func (m *mem) checkUnits(ns namespace.Name, units []profile.UnitRead) error {
+	if err := profile.CheckUnits(ns, units); err != nil {
+		return err
+	}
+
+	for i := range units {
+		unit, ok := m.units[units[i].Unit.UnitID()]
+		if ok && (unit.object.Namespace() != ns || unit.object.Tool() != units[i].Unit.Tool()) {
+			return profile.ErrInvalid
+		}
+	}
+
+	return nil
 }
 
 // checkReads refuses reads that are not valid, or that name no live profile

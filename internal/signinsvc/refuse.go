@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -37,19 +40,32 @@ func entryOf(base *audit.Entry, subject, idpSubject string) audit.Entry {
 }
 
 // refuse writes the audit entry of the refused sign-in r and returns the
-// *RefusedError.
+// *RefusedError. A refusal with a spent budget has no entry.
 func (s *Service) refuse(ctx context.Context, req *Request, r *refusal) error {
-	s.record(ctx, req, r)
+	spent := req.spend != nil && !req.spend(ctx)
+	if !spent {
+		s.record(ctx, req, r)
+	}
 
-	return &RefusedError{Reason: r.reason, Answer: r.answer, cause: r.cause}
+	return &RefusedError{Reason: r.reason, Answer: r.answer, cause: r.cause, unrecorded: spent}
 }
 
+// denyTimeout is the longest time that the append of a refusal takes.
+const denyTimeout = 5 * time.Second
+
 // record writes the audit entry of the refused sign-in r. The entry holds the
-// reason, the provider ID and the kind of the method. A failed write is
+// reason, the provider ID and the kind of the method, and the address of the
+// connection of a sign-in with a trusted header. A failed write is
 // logged and counted, and never lets the sign-in through.
 func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 	subject := "sign-in:" + req.Provider.ID
-	if r.idpSubject != "" && req.Provider.ID != session.LocalProviderID {
+
+	// Defense in depth: no configuration takes a reserved provider ID, and the
+	// principal service refuses a reserved subject. The two checks stay so that
+	// a refused sign-in never names a principal of the server. They do not rely
+	// on the configuration, and neither relies on the other.
+	if r.idpSubject != "" && !session.ReservedProviderID(req.Provider.ID) &&
+		!errors.Is(r.cause, principal.ErrReservedSubject) {
 		subject = session.SubjectPrefix(req.Provider.ID) + r.idpSubject
 	}
 
@@ -70,6 +86,19 @@ func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 		change("reason", r.reason), change("provider", req.Provider.ID), change("method", string(req.Provider.Kind)),
 	}
 
+	if req.verifiedPerson != "" {
+		// The passkey was checked, so the entry can name its person. The
+		// Assertion can be the cause of the refusal, so it is not the source.
+		e.Changes = append(e.Changes, change("principal", req.verifiedPerson))
+	}
+	if req.Peer.IsValid() {
+		e.Changes = append(e.Changes, change("peer", req.Peer.String()))
+	}
+
+	// A client that goes away cannot stop the entry of its own refusal.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
+	defer cancel()
+
 	if _, err := s.cfg.Audit.AppendServer(ctx, e); err != nil {
 		s.cfg.Logger.ErrorContext(ctx, "the audit entry of a refused sign-in was not written",
 			slog.String("provider", req.Provider.ID), slog.String("error", err.Error()))
@@ -88,7 +117,7 @@ func (s *Service) methodFailed(ctx context.Context, req *Request) error {
 	err := req.MethodErr
 
 	s.cfg.Logger.WarnContext(ctx, "sign-in refused", slog.String("provider", req.Provider.ID),
-		slog.String("method", string(req.Provider.Kind)), slog.String("error", err.Error()))
+		slog.String("method", string(req.Provider.Kind)), slog.String("error", logText(err)))
 
 	if errors.Is(err, session.ErrSubjectDisabled) {
 		return s.subjectDisabled(ctx, req)
@@ -97,6 +126,23 @@ func (s *Service) methodFailed(ctx context.Context, req *Request) error {
 	return s.refuse(ctx, req, &refusal{
 		reason: methodReason(req.Provider.Kind, err), answer: AnswerFailed, idpSubject: "", cause: err,
 	})
+}
+
+// logText returns the text of err for the log. The text of a *url.Error holds the
+// URL of the request, and the query of that URL can hold a ticket, a state or a
+// code, so only the error inside it stays.
+//
+// Defense in depth: the CAS method keeps the URL out of its errors. This check
+// stays so that another method, or a change of that one, cannot write a value of
+// a sign-in to the log. It does not rely on the methods.
+func logText(err error) string {
+	text := err.Error()
+
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		text = strings.ReplaceAll(text, urlErr.Error(), "the request failed: "+urlErr.Err.Error())
+	}
+
+	return text
 }
 
 // methodReason returns the audit reason for the error err of a method of the
@@ -127,6 +173,9 @@ func methodReason(kind session.MethodKind, err error) string {
 // provider and the input of the method.
 func answerReason(kind session.MethodKind, err error) string {
 	switch {
+	case errors.Is(err, oauth.ErrSubjectMissing):
+		// It is also an ErrMethodAnswer, so the more specific class comes first.
+		return ReasonSubjectMissing
 	case errors.Is(err, session.ErrMethodAnswer):
 		// The ID token exists in OpenID Connect only. A plain OAuth 2.0
 		// provider has none, so its refusal never says that an ID token was
@@ -141,7 +190,7 @@ func answerReason(kind session.MethodKind, err error) string {
 	case errors.Is(err, session.ErrMethodInput):
 		return ReasonInput
 	case errors.Is(err, session.ErrUntrustedSource):
-		return ReasonUntrustedSource
+		return ReasonUntrustedProxy
 	case errors.Is(err, session.ErrNoAssertion):
 		return ReasonNoAssertion
 	case errors.Is(err, session.ErrGroupsMissing):
@@ -184,6 +233,10 @@ func (s *Service) subjectDisabled(ctx context.Context, req *Request) error {
 
 	if reason := checkDisabledAssertion(req); reason != "" {
 		return s.refuse(ctx, req, &refusal{reason: reason, answer: AnswerFailed, idpSubject: "", cause: cause})
+	}
+
+	if err := s.bindProvider(ctx, req); err != nil {
+		return err
 	}
 
 	subject := session.SubjectPrefix(req.Provider.ID) + a.Subject
@@ -275,7 +328,8 @@ func (s *Service) disableRefusal(ctx context.Context, req *Request, err error) e
 	}
 
 	return s.refuse(ctx, req, &refusal{
-		reason: reason, answer: AnswerFailed, idpSubject: req.Assertion.Subject, cause: req.MethodErr,
+		reason: reason, answer: AnswerFailed, idpSubject: req.Assertion.Subject,
+		cause: errors.Join(req.MethodErr, err),
 	})
 }
 

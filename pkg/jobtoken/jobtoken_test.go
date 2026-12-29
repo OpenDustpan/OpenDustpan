@@ -252,7 +252,7 @@ func TestMaxLifetime(t *testing.T) {
 		steps[i].ChangesResources = true
 	}
 
-	if got, want := jobtoken.MaxLifetime, runner.LimitsFor(steps).Deadline; got != want {
+	if got, want := jobtoken.MaxLifetime, runner.LimitsFor(steps, 0).Deadline; got != want {
 		t.Fatalf("MaxLifetime = %v, want the deadline %v of the longest phase", got, want)
 	}
 }

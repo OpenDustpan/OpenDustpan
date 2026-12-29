@@ -133,8 +133,10 @@ func NoFreshAuth() FreshAuth {
 // ParseFreshAuth returns the window of seconds, or ErrInvalid for a value
 // that is not 0 and not 60 to 900.
 func ParseFreshAuth(seconds int) (FreshAuth, error) {
-	d := time.Duration(seconds) * time.Second
-	if seconds != 0 && (d < MinFreshAuthWindow || d > MaxFreshAuthWindow) {
+	// Compare whole seconds. A product of a large count and a second overflows,
+	// and could be a duration in the range.
+	low, high := int(MinFreshAuthWindow/time.Second), int(MaxFreshAuthWindow/time.Second)
+	if seconds != 0 && (seconds < low || seconds > high) {
 		return FreshAuth{}, fmt.Errorf("%w: freshAuthSeconds %d: give 0 or 60 to 900", ErrInvalid, seconds)
 	}
 
@@ -342,9 +344,10 @@ type OwnershipRule struct {
 	// Paths are glob patterns that the server matches in Go against the
 	// changed paths. Empty means any change.
 	Paths []string
-	// When is a Cedar condition over the facts of change.planned. Empty
-	// means true.
-	When string
+	// When is an ordered list of 0 to MaxOwnershipEntries entries. The first
+	// entry whose condition is true gives the result of the rule. With no such
+	// entry, the result is ResultNever.
+	When []OwnershipEntry
 	// Approvers holds the groups and the users. An ownership rule names no
 	// unit owners.
 	Approvers Approvers

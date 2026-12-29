@@ -121,8 +121,20 @@ func runReachCase(t *testing.T, row reachCase) {
 	}
 
 	svc := guardedServiceWith(t, mfasvc.Config{
-		Store: rotateSpy{Store: f.store, calls: calls}, RP: nil, Audit: auditor, Now: f.clock.now, Log: nil,
-		Authorizer: authz, Reach: reachOf(f), FreshWindow: testFreshWindow,
+		Store: rotateSpy{
+			Store: f.store,
+			calls: calls,
+		},
+		Used:        f.store,
+		Principals:  f.store,
+		Lanes:       nil,
+		RP:          nil,
+		Audit:       auditor,
+		Now:         f.clock.now,
+		Log:         nil,
+		Authorizer:  authz,
+		Reach:       reachOf(f),
+		FreshWindow: testFreshWindow,
 	})
 
 	err := svc.RotatePasskey(t.Context(), a, glass, old.ID, newPasskey("new"))

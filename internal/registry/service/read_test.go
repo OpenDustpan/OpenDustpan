@@ -196,7 +196,7 @@ func TestServableReleasesLeaveOutARemovedKey(t *testing.T) {
 	}
 
 	versions := func() []string {
-		rels, err := e.svc.ServableReleases(context.Background(), acme, "payments")
+		rels, err := e.svc.ServableReleases(context.Background(), acme, "payments", "")
 		if err != nil {
 			return nil
 		}
@@ -225,7 +225,7 @@ func TestServableReleasesLeaveOutARemovedKey(t *testing.T) {
 		t.Fatalf("RemoveKey: %v", err)
 	}
 
-	_, err := e.svc.ServableReleases(context.Background(), acme, "payments")
+	_, err := e.svc.ServableReleases(context.Background(), acme, "payments", "")
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("ServableReleases with no trusted key = %v, want ErrNotFound", err)
 	}
@@ -409,5 +409,112 @@ func checkAddressCalls(t *testing.T, calls []addressCall, pageSize int) {
 		if call.returned > call.limit {
 			t.Fatalf("store read %d returned %d addresses, want at most %d", i, call.returned, call.limit)
 		}
+	}
+}
+
+// TestReadsCompareTheNamespaceID proves that each read of a registry address
+// serves the namespace that has the ID of the address, and answers
+// ErrNamespaceMoved when another namespace has the name. The name and the
+// release exist, so no other layer stops the read.
+func TestReadsCompareTheNamespaceID(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, false)
+	sg := newSigner(t)
+	e.trust(t, acme, sg)
+
+	if _, err := e.publish(t, acme, buildSet(t, sg, "payments", "1.0.0", "linux_amd64")); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	module, err := e.publishModule("1.0.0", plainZip(t))
+	if err != nil {
+		t.Fatalf("PublishModule: %v", err)
+	}
+
+	ctx := t.Context()
+	reads := map[string]func(namespace.ID) error{
+		"ServableReleases": func(id namespace.ID) error {
+			_, readErr := e.svc.ServableReleases(ctx, acme, "payments", id)
+
+			return readErr
+		},
+		"ServableRelease": func(id namespace.ID) error {
+			_, readErr := e.svc.ServableRelease(ctx, acme, "payments", "1.0.0", id)
+
+			return readErr
+		},
+		"IndexedModuleReleases": func(id namespace.ID) error {
+			_, readErr := e.svc.IndexedModuleReleases(ctx, module.Address, id)
+
+			return readErr
+		},
+		"ModuleRelease": func(id namespace.ID) error {
+			_, readErr := e.svc.ModuleRelease(ctx, moduleAt(acme, "aws"), "1.0.0", id)
+
+			return readErr
+		},
+	}
+
+	for name, read := range reads {
+		if readErr := read(e.ids[acme]); readErr != nil {
+			t.Errorf("%s with the ID of the namespace = %v, want no error", name, readErr)
+		}
+
+		readErr := read(e.ids[beta])
+		if !errors.Is(readErr, service.ErrNamespaceMoved) || !errors.Is(readErr, registry.ErrNotFound) {
+			t.Errorf("%s with the ID of another namespace = %v, want ErrNamespaceMoved", name, readErr)
+		}
+	}
+}
+
+// TestPublishStaleNamespaceID simulates a name rebound after route authorization.
+// The same staged files must remain usable with the current ID.
+func TestPublishStaleNamespaceID(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []registry.Kind{registry.KindProvider, registry.KindModule} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, false)
+			publish := stagedPublish(t, e, kind)
+			if err := publish(e.ids[beta]); !errors.Is(err, identity.ErrDenied) {
+				t.Fatal("wrong stale binding refusal")
+			}
+			checkNoNamespaceEntry(t, e, acme, "not-found")
+			entry := fmt.Sprintf("%+v", e.aud.serverEntries()[0])
+			for _, value := range []string{string(acme), string(e.ids[beta]), string(e.ids[acme])} {
+				if strings.Contains(entry, value) {
+					t.Error("denial contains namespace identity")
+				}
+			}
+			if err := publish(e.ids[acme]); err != nil {
+				t.Fatalf("current ID: %v", err)
+			}
+		})
+	}
+}
+
+func stagedPublish(t *testing.T, e *env, kind registry.Kind) func(namespace.ID) error {
+	t.Helper()
+	ctx := t.Context()
+	if kind == registry.KindProvider {
+		sg := newSigner(t)
+		e.trust(t, acme, sg)
+		req := e.stage(t, acme, buildSet(t, sg, "payments", "1.0.0", "linux_amd64"))
+		return func(id namespace.ID) error {
+			req.NamespaceID = id
+			_, err := e.svc.Publish(ctx, e.caller, req)
+			return err
+		}
+	}
+	st, err := e.svc.Stage(ctx, e.caller, acme, bytes.NewReader(plainZip(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(id namespace.ID) error {
+		_, publishErr := e.svc.PublishModule(ctx, e.caller, service.ModulePublishRequest{
+			NamespaceID: id, Namespace: acme, Name: "vpc", System: "aws", Version: "1.0.0", Upload: st.Token,
+		})
+		return publishErr
 	}
 }

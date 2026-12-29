@@ -142,6 +142,9 @@ type fakeBackupStore struct {
 	// mem is the store of durable operations of the fake. Reopened handles
 	// share it, as handles on one database do.
 	mem *durabletest.Mem
+	// chain is the record of the audit chain of the installation, which a
+	// restore keeps. Reopened handles share it.
+	chain *audit.ChainRecord
 }
 
 var (
@@ -190,6 +193,10 @@ func newFakeBackupStore() *fakeBackupStore {
 		dropOnClose:      false,
 		closed:           false,
 		mem:              durabletest.NewMem(),
+		chain: &audit.ChainRecord{
+			ChangedAt: time.Time{}, ChangedBy: "", State: audit.ChainStateOff, Pending: false,
+			EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
+		},
 	}
 }
 
@@ -529,7 +536,7 @@ func (s *fakeBackupStore) RenameStack(
 
 // CreateUpdate implements stack.UpdateStore.
 func (s *fakeBackupStore) CreateUpdate(
-	_ context.Context, u stack.Update, _ stack.UpdateKey, fence namespace.Fence,
+	_ context.Context, u stack.Update, _ secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -582,6 +589,8 @@ func (s *fakeBackupStore) GetUpdate(
 	if !ok {
 		return stack.Update{}, stack.ErrUpdateNotFound
 	}
+
+	u.ReadAt = time.Now()
 
 	return u, nil
 }
@@ -657,6 +666,15 @@ func (s *fakeBackupStore) SaveUpdateWithEntry(
 
 	return s.SaveUpdate(ctx, u, fence)
 }
+
+// SaveLeasedUpdate implements stack.UpdateStore. The fake holds no jobs, so it
+// checks no claim.
+func (s *fakeBackupStore) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	return s.SaveUpdate(ctx, u, fence)
+}
+
+// CheckJobClaim implements stack.UpdateStore. The fake holds no jobs.
+func (*fakeBackupStore) CheckJobClaim(context.Context, stack.Update) error { return nil }
 
 // SaveUpdate implements stack.UpdateStore. An ended mutating update moves the
 // stack version and the inventory entry in the same locked step.
@@ -1623,7 +1641,7 @@ func (s *fakeBackupStore) GetKeys(_ context.Context, scopes []secret.Scope) ([]s
 	return out, nil
 }
 
-func (s *fakeBackupStore) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+func (s *fakeBackupStore) ListStateOwners(_ context.Context, ids []workspace.ID) ([]workspace.StateOwner, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -1631,11 +1649,13 @@ func (s *fakeBackupStore) GetWorkspacesByID(_ context.Context, ids []workspace.I
 		return nil, errFakeClosed
 	}
 
-	out := make([]workspace.Workspace, 0, len(ids))
+	out := make([]workspace.StateOwner, 0, len(ids))
 
 	for _, id := range ids {
 		if w, ok := s.data.workspaces[id.String()]; ok {
-			out = append(out, w)
+			out = append(out, workspace.StateOwner{
+				ID: w.ID, Namespace: w.Ref.Namespace, NamespaceID: w.NamespaceID, Name: w.Ref.Name, Deleted: false,
+			})
 		}
 	}
 
@@ -1755,7 +1775,7 @@ func (s *fakeBackupStore) SaveWorkspace(
 // DeleteWorkspace implements workspace.Store: it removes the workspace with
 // its state versions, its wrapped data key and its inventory entry.
 func (s *fakeBackupStore) DeleteWorkspace(
-	_ context.Context, ref workspace.Ref, fence namespace.Fence, _ inventory.Deletion,
+	_ context.Context, ref workspace.Ref, _ workspace.DeleteGuard, fence namespace.Fence, _ inventory.Deletion,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1966,6 +1986,14 @@ func (s *fakeBackupStore) FinalizeRestore(
 	}
 
 	return backupFinalize(s, sv, fence, expect)
+}
+
+// LatestStateVersionOfClaim implements workspace.StateStore. The fake keeps no
+// claims.
+func (*fakeBackupStore) LatestStateVersionOfClaim(
+	context.Context, workspace.ID, string,
+) (workspace.StateVersion, error) {
+	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
 }
 
 // FinalizeStateVersionForClaim implements workspace.StateStore. The fake keeps
@@ -2300,6 +2328,57 @@ func (s *fakeBackupStore) SetState(_ context.Context, state maintenance.State) e
 	return nil
 }
 
+// LeaveMaintenance implements maintenance.Store.
+func (s *fakeBackupStore) LeaveMaintenance(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch {
+	case s.closed:
+		return errFakeClosed
+	case s.chain.Pending:
+		return maintenance.ErrHeld
+	case s.data.installation != maintenance.StateMaintenance:
+		return maintenance.ErrStateChanged
+	}
+
+	s.data.installation = maintenance.StateNormal
+	s.chain.EnteredMaintenance = false
+
+	return nil
+}
+
+// ChainRecord answers the record of the audit chain, as audit.ChainStore does.
+func (s *fakeBackupStore) ChainRecord(context.Context) (audit.ChainRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return audit.ChainRecord{}, errFakeClosed
+	}
+
+	return *s.chain, nil
+}
+
+// SwapChainRecord stores next when the record is still old, as audit.ChainStore
+// does.
+func (s *fakeBackupStore) SwapChainRecord(_ context.Context, old, next audit.ChainRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return errFakeClosed
+	}
+
+	if *s.chain != old {
+		return audit.ErrChainRecordChanged
+	}
+
+	*s.chain = next
+
+	return nil
+}
+
 // SetStateIf implements maintenance.Store.
 func (s *fakeBackupStore) SetStateIf(
 	_ context.Context, expected, next maintenance.State,
@@ -2323,7 +2402,9 @@ func (s *fakeBackupStore) SetStateIf(
 		return maintenance.ErrStateChanged
 	}
 
+	// Each change of the state ends the maintenance note of the audit chain.
 	s.data.installation = next
+	s.chain.EnteredMaintenance = false
 
 	return nil
 }
@@ -2467,6 +2548,34 @@ func (s *fakeBackupStore) FinishBackup(
 	return out, nil
 }
 
+// checkServerEntries refuses an entry that is not a valid entry of the
+// installation.
+func checkServerEntries(entries []audit.Entry) error {
+	for i := range entries {
+		if err := entries[i].Validate(); err != nil {
+			return err
+		}
+
+		if entries[i].Namespace != audit.ServerScope {
+			return audit.ErrInvalidEntry
+		}
+	}
+
+	return nil
+}
+
+// appendServerEntries appends entries to the audit log of the installation.
+// The caller holds the lock.
+func appendServerEntries(s *fakeBackupStore, entries []audit.Entry) {
+	scope := audit.ServerScope.String()
+
+	for i := range entries {
+		e := entries[i]
+		e.Sequence = int64(len(s.data.audit[scope])) + 1
+		s.data.audit[scope] = append(s.data.audit[scope], e)
+	}
+}
+
 // finishRow moves the running row id to state with the error text and the
 // end time, and returns the finished row. A missing row reports
 // backup.ErrNotFound, a row that is not running or another state reports
@@ -2476,7 +2585,7 @@ func (s *fakeBackupStore) FinishBackup(
 // and stores the attempt of the running row in one write, with the fence
 // rules of the port.
 func (s *fakeBackupStore) RecordBackupAttempt(
-	ctx context.Context, f durable.StepFence, id backup.ID, attempt string,
+	ctx context.Context, f durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2490,6 +2599,10 @@ func (s *fakeBackupStore) RecordBackupAttempt(
 	}
 
 	if err := backup.ValidAttempt(attempt); err != nil {
+		return err
+	}
+
+	if err := checkServerEntries(entries); err != nil {
 		return err
 	}
 
@@ -2512,6 +2625,8 @@ func (s *fakeBackupStore) RecordBackupAttempt(
 
 		r.Attempt = attempt
 		s.data.backups[id.String()] = r
+
+		appendServerEntries(s, entries)
 
 		return nil
 	}
@@ -2892,10 +3007,14 @@ func (s *fakeBackupStore) BumpFailoverVersions(_ context.Context) (int64, error)
 	return n, nil
 }
 
-// SchemaTables implements backup.Inspector. It reports the tables the fake
-// implements, derived from the same table set the exporter covers, so both
-// drift directions can fail: extraSchemaTable adds a table the backup list
-// does not cover, and omitSchemaTable removes one it does cover.
+// VisitPortableItemKeys implements backup.KeyPeeker over a backup with no item
+// key.
+func (*fakeBackupStore) VisitPortableItemKeys(
+	context.Context, backup.PortableOpener, []backup.PortableFile, string, func(namespace.ID, secret.ItemKey),
+) error {
+	return nil
+}
+
 // PeekPortableKey is not used by the fake: the portable suite runs on the real
 // stores only.
 func (s *fakeBackupStore) PeekPortableKey(
@@ -2908,6 +3027,10 @@ func (s *fakeBackupStore) CheckCoverage(_ context.Context) error {
 	return nil
 }
 
+// SchemaTables implements backup.Inspector. It reports the tables the fake
+// implements, derived from the same table set the exporter covers, so both
+// drift directions can fail: extraSchemaTable adds a table the backup list
+// does not cover, and omitSchemaTable removes one it does cover.
 func (s *fakeBackupStore) SchemaTables(_ context.Context) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -2918,6 +3041,7 @@ func (s *fakeBackupStore) SchemaTables(_ context.Context) ([]string, error) {
 
 	out := append(backup.TablesCopy(), backup.ControlTables...)
 	out = append(out, backup.EmptiedTables...)
+	out = append(out, backup.DerivedTables()...)
 
 	if s.extraSchemaTable != "" {
 		out = append(out, s.extraSchemaTable)
@@ -2974,6 +3098,7 @@ func (s *fakeBackupStore) Reopen() storetest.BackupStore { //nolint:ireturn // R
 		dropOnClose:      s.dropOnClose,
 		closed:           false,
 		mem:              s.mem,
+		chain:            s.chain,
 	}
 }
 
@@ -3412,11 +3537,6 @@ func TestBackupDetectsDropOnClose(t *testing.T) {
 	}
 }
 
-// SetOverrides is not used by this fake.
-func (*fakeBackupStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // ReleaseUnfenced is not used by this fake: it saves like SaveWorkspace.
 func (s *fakeBackupStore) ReleaseUnfenced(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, _ audit.Entry,
@@ -3424,8 +3544,8 @@ func (s *fakeBackupStore) ReleaseUnfenced(
 	return s.SaveWorkspace(ctx, w, fence)
 }
 
-// SaveReleased is not used by this fake: it saves like SaveWorkspace.
-func (s *fakeBackupStore) SaveReleased(
+// SaveWorkspaceRecording is not used by this fake: it saves like SaveWorkspace.
+func (s *fakeBackupStore) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, _ audit.Entry,
 ) error {
 	return s.SaveWorkspace(ctx, w, fence)

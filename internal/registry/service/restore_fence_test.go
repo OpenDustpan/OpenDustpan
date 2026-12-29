@@ -217,7 +217,7 @@ func publishAcrossRestore(t *testing.T, s restoreStore) {
 	}
 
 	_, err = svc.PublishModule(ctx, caller, service.ModulePublishRequest{
-		Namespace: acme, Name: "vpc", System: "aws", Version: "1.0.0", Upload: upload.Token,
+		Namespace: acme, NamespaceID: "", Name: "vpc", System: "aws", Version: "1.0.0", Upload: upload.Token,
 	})
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Errorf("publish across the restore: err = %v, want ErrFenced", err)

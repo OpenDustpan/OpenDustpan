@@ -36,9 +36,19 @@ The names are:
 | `store-read-only` | The database refuses writes, for example an old primary after a failover. |
 | `blob` | The blob store does not answer. The `api` component runs this check. |
 | `binary-minimum` | The binary is older than the minimum version of the schema. |
+| `sink-lag` | The oldest audit entry that waits for a sink is more than 300 seconds old, or the API cannot read the cursor of a sink. The API holds this check for 30 seconds after the sinks caught up. Check the sink destination and the worker logs. |
 | `chain-gate` | The API cannot read the stored audit chain state in time, or reads a state other than `on` or `off`. Or the `--audit-chain` setting differs from the stored state, and no change waits for approval. The log entry `audit chain readiness check failed` names the reason, the setting and the stored state. `opendustpan audit-chain status --server https://dustpan.example` shows the stored state. |
 | `claim-loop` | The claim loop of the `worker` component did not run in the last 2 claim intervals. |
 | `draining` | The process stops. The body then holds `status` and `failed` only, and the header `Retry-After` names the drain time. |
+
+The server log has the reason.
+It has one entry `readiness check failed` when a check starts to fail or fails for a different reason, and one entry `readiness check passed` when the check passes again.
+Each entry names the `check` and the `component`. The entry of a failure also has the `reason` and the `error`.
+The reason is, for example, `connection failed` or `no answer in time`.
+The log gets at most one entry in 10 seconds for each check of a component. A change that stays gets its entry from the first probe after that time.
+A caller that stops before the server answers writes no entry. The server checks one component after the other, for at most 2 seconds each. So give the probe a time limit of more than 4 seconds with both components, and of more than 2 seconds with one.
+An error text that looks like it has a credential is hidden.
+The checks `chain-gate` and `claim-loop` do not write these entries.
 
 The body has media type `application/json`.
 Both probes stay public and need no sign-in.
@@ -70,7 +80,7 @@ A request without a token answers 401. A valid token without `server:observe` ge
 The media type is `text/plain; version=0.0.4`.
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" https://dustpan.example/api/server/metrics
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- https://dustpan.example/api/server/metrics
 ```
 
 Scrape it with a Prometheus job that uses the `authorization` setting.
@@ -123,6 +133,7 @@ Serve metrics on a private port through a proxy rule for now.
 | `dustpan_inactivity_sweeps_total` | `result` |
 | `dustpan_deleted_unit_sweep_total` | `result` |
 | `dustpan_signin_failure_counter_errors_total` | `operation` |
+| `dustpan_signin_exchange_limit_total` | `result` |
 | `dustpan_name_locks` | (none) |
 | `dustpan_name_locks_read_errors_total` | (none) |
 | `dustpan_blob_purge_pending` | (none) |
@@ -191,6 +202,11 @@ groups:
 the failure budget that all server processes share, with the label `operation`
 (`add` or `prune`).
 While these calls fail, each server process keeps only its own budget.
+`dustpan_signin_exchange_limit_total` counts the sign-ins that found all 64 places
+for a token request to their identity provider in use on this server. The label
+`result` is `waited` for each of them, and `refused` too for one that got no place
+in 3 seconds. A growing `refused` means that the provider is slow, or that someone
+sends many callbacks.
 `dustpan_config_reloads_total` counts the reloads of the configuration file
 with the label `result` (`success` or `failure`).
 `dustpan_config_last_reload_success` holds 1 when the last reload succeeded,
@@ -289,7 +305,7 @@ groups:
 ## Request log
 
 One middleware writes one line for each request.
-Each line holds `method`, `route`, `status`, `duration_ms`, `bytes`, `request_id`, `adapter` and, for a signed-in request, `subject`.
+Each line holds `method`, `route`, `status`, `duration_ms`, `bytes`, `request_id`, `adapter`, `client_ip` when the server knows the address and, for a signed-in request, `subject`.
 The route is the pattern only, never the path.
 Probe and metrics requests log at `debug`.
 `--log-level` (`DUSTPAN_LOG_LEVEL`) sets the level.
@@ -301,6 +317,36 @@ Values are `json` and `text`.
 The server escapes each control character in a log value as visible text, for example `\n` for a line feed.
 Thus a value cannot start a new log line.
 The server also escapes invisible format characters, for example U+200D, as `\u` escapes, such as `\u200d`.
+
+### Find a refusal of the runner API
+
+Each answer has a request ID in the header `X-Request-Id`.
+When the runner API refuses a request, the server writes the line `runner request refused` with this ID as `request_id`.
+The line also holds the `status` and the `code` of the answer.
+It can hold `error`, when the answer does not give the full reason.
+A value that the client sent in quotes shows as `[removed]`.
+A refusal before the server verifies the key or the token of the caller logs at `debug`, with no `error`.
+Examples are a release that the server does not accept and a proof that is not valid.
+Thus a caller with no credentials cannot fill the log.
+To find a runner that the server refuses for its release or its join token, look in the audit log.
+The actions `runner.request.refused` and `runner.join.refused` give the reason.
+`--log-level debug` also shows the line with the request ID.
+An answer with a status of 500 or more has the line `runner request failed`.
+
+### Find who fills the memory of large requests
+
+Many answers of `503` on the state and update routes can mean that a few accounts hold the memory budget of large request bodies.
+Two accounts that send slowly together can hold it for up to 5 minutes at a time.
+[Large request bodies](../reference/code-rules.md#large-request-bodies) gives the limits.
+
+1. In the request log, look for requests with a `duration_ms` of more than 60000 on the routes that answer `503` to others.
+   The server writes the line of a request at its end, so a request that still runs has no line yet.
+2. Read `subject` and `client_ip` of these lines.
+   A request with the token of an update or with an upload URL has no `subject`.
+   Then compare its `client_ip` with the lines that have a `subject`.
+3. If the requests are not honest, [disable the principal](principals-and-groups.md#disable-and-enable).
+   It then cannot sign in or use its tokens.
+   A request that already runs can continue until its limit of 5 minutes.
 
 ## Send the application log to other targets
 

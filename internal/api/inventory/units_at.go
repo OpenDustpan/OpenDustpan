@@ -227,7 +227,7 @@ func (h *Handler) listUnitsAt(
 			return
 		}
 
-		if authErr := h.authz.Authorize(ctx, p, identity.ActionUnitRead, uobj); authErr != nil {
+		if authErr := identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, uobj); authErr != nil {
 			if errors.Is(authErr, identity.ErrDenied) {
 				omitted++
 

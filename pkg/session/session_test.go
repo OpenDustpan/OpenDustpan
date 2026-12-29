@@ -107,17 +107,21 @@ func TestValidReturnPath(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]bool{
-		"/":                             true,
-		"/tokens":                       true,
-		"/tokens?new=1#top":             true,
-		"":                              false,
-		"tokens":                        false,
-		"//evil.example/":               false,
-		"https://evil.example/":         false,
-		"/\\evil.example":               false,
-		"/a\nb":                         false,
-		"/a\x7fb":                       false,
-		"/" + strings.Repeat("a", 2048): false,
+		"/":                     true,
+		"/tokens":               true,
+		"/a/b":                  true,
+		"/a\\b":                 false,
+		"//":                    false,
+		"/tokens?new=1#top":     true,
+		"":                      false,
+		"tokens":                false,
+		"//evil.example/":       false,
+		"https://evil.example/": false,
+		"/\\evil.example":       false,
+		"/a\nb":                 false,
+		"/a\x7fb":               false,
+		"/" + strings.Repeat("a", session.MaxReturnPathLength-1): true,
+		"/" + strings.Repeat("a", session.MaxReturnPathLength):   false,
 	}
 
 	for path, want := range cases {
@@ -132,9 +136,18 @@ func TestStatusAt(t *testing.T) {
 
 	created := time.Date(2026, time.October, 15, 9, 0, 0, 0, time.UTC)
 	s := session.Session{
-		CreatedAt: created, LastSeenAt: created.Add(10 * time.Minute), AuthTime: created, EndedAt: time.Time{},
-		ID: "ses-1", PrincipalID: "prn-1", Provider: "corp-idp", EndReason: "", SourceIP: "", UserAgent: "",
-		Generation: 1,
+		CreatedAt:    created,
+		LastSeenAt:   created.Add(10 * time.Minute),
+		AuthTime:     created,
+		EndedAt:      time.Time{},
+		ID:           "ses-1",
+		PrincipalID:  "prn-1",
+		Provider:     "corp-idp",
+		EndReason:    "",
+		SignInReason: "",
+		SourceIP:     "",
+		UserAgent:    "",
+		Generation:   1,
 	}
 	limits := session.DefaultLimits()
 

@@ -43,6 +43,51 @@ func (s *Store) CreateGrant(
 	})
 }
 
+// CreateGrantWithTrust implements access.GrantStore.
+func (s *Store) CreateGrantWithTrust(
+	ctx context.Context, g access.Grant, d access.TrustDecision, e audit.Entry, check access.GrantCheck,
+) error {
+	// Defense in depth: the service always gives a check, and it gives a trust
+	// only for a group and an object of the installation. This guard stays so
+	// that a new caller cannot write a trust that no check approved.
+	if check == nil || g.Subject.Kind != access.SubjectGroup || g.Object.Namespace() != "" {
+		return fmt.Errorf("%w: a grant with a trust needs a check, a group and the installation", access.ErrInvalid)
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	first := e
+
+	return s.inAuditedTxOf(ctx, &first, func(q *db.Queries) error {
+		if err := runCheck(ctx, q, check); err != nil {
+			return err
+		}
+
+		if err := insertGrant(ctx, q, g); err != nil {
+			return err
+		}
+
+		changed, err := decideGroupTrust(ctx, q, g.Subject.ID, d.Trust, d.Entry.At)
+		if err != nil {
+			return err
+		}
+
+		second := d.Entry
+		second.Changes = append(slices.Clone(d.Entry.Changes), changed)
+
+		if err := validServerEntry(second); err != nil {
+			return err
+		}
+
+		if _, err := appendAuditEntry(ctx, q, second); err != nil {
+			return fmt.Errorf("append the entry of the trust: %w", err)
+		}
+
+		return nil
+	})
+}
+
 // runCheck runs check, when it is not nil, with reads in the transaction of
 // q. The transaction is IMMEDIATE, so it holds the write lock of the
 // database.
@@ -108,7 +153,7 @@ func (r grantReads) GetPrincipal(ctx context.Context, id string) (principal.Prin
 
 // GetPrincipalBySubject implements access.ReachReads.
 func (r grantReads) GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) {
-	row, err := r.q.GetPrincipalBySubject(ctx, subject)
+	row, err := principalRowBySubject(ctx, r.q, subject)
 	if errors.Is(err, sql.ErrNoRows) {
 		return principal.Principal{}, principal.ErrNotFound
 	}
@@ -129,18 +174,17 @@ func (r grantReads) ListNamespacePrincipals(
 		return nil, 0, fmt.Errorf("%w: no namespace", principal.ErrInvalid)
 	}
 
-	filter := principalFilter{kind: "", source: "", ns: ns}
-	rows, err := listPrincipalRows(ctx, r.q, pq, filter)
+	rows, err := listNamespacePrincipalRows(ctx, r.q, ns, pq)
 	if err != nil {
 		return nil, 0, fmt.Errorf("select page: %w", err)
 	}
 
-	total, err := countPrincipalRows(ctx, r.q, pq, filter)
+	total, err := countNamespacePrincipalRows(ctx, r.q, ns, pq)
 	if err != nil {
 		return nil, 0, fmt.Errorf("count rows: %w", err)
 	}
 
-	return mapRows(rows, principalFromList), total, nil
+	return mapRows(rows, principalFromNamespaceList), total, nil
 }
 
 // UnitObjects implements access.ReachReads.
@@ -382,7 +426,7 @@ func (s *Store) RevokeGrant(
 		fence,
 		e,
 		rev,
-		guardSiteAdministrator(ctx, s.guardBreakGlassGrant(ctx, id, func(q *db.Queries) error {
+		guardSiteAdministrator(ctx, s.facts(), s.guardBreakGlassGrant(ctx, id, func(q *db.Queries) error {
 			if err := runCheck(ctx, q, check); err != nil {
 				return err
 			}
@@ -932,7 +976,27 @@ func (s *Store) SubjectsOf(ctx context.Context, subject string) ([]access.Subjec
 		return nil, fmt.Errorf("select subjects of caller: %w", err)
 	}
 
-	return callerSubjects(rows), nil
+	return callerSubjects(rows)
+}
+
+// EnabledSubjectsOf is SubjectsOf for a principal that is enabled. The check
+// before a value leaves the server reads it.
+func (s *Store) EnabledSubjectsOf(ctx context.Context, subject string) ([]access.Subject, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return grantReads{q: s.queries}.SubjectsOf(ctx, subject)
+}
+
+// GrantTargetSubjects reads active memberships even for a disabled grant
+// target. SubjectsOf still requires an enabled caller.
+func (r grantReads) GrantTargetSubjects(ctx context.Context, subject string) ([]access.Subject, error) {
+	rows, err := r.q.SubjectsOfCaller(ctx, subject)
+	if err != nil {
+		return nil, fmt.Errorf("select grant target subjects: %w", err)
+	}
+
+	return callerSubjects(rows)
 }
 
 // SubjectsOf implements access.GrantReads. A disabled principal has no
@@ -945,26 +1009,34 @@ func (r grantReads) SubjectsOf(ctx context.Context, subject string) ([]access.Su
 
 	return callerSubjects(mapRows(rows, func(r db.SubjectsOfEnabledCallerRow) db.SubjectsOfCallerRow {
 		return db.SubjectsOfCallerRow(r)
-	})), nil
+	}))
 }
 
 // callerSubjects maps the rows of SubjectsOfCaller to subjects: the
-// principal once, then each group.
-func callerSubjects(rows []db.SubjectsOfCallerRow) []access.Subject {
+// principal once, then each group. It returns principal.ErrAmbiguousSubject
+// for the rows of two principals.
+func callerSubjects(rows []db.SubjectsOfCallerRow) ([]access.Subject, error) {
 	if len(rows) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	out := make([]access.Subject, 0, len(rows)+1)
 	out = append(out, access.Subject{Kind: access.SubjectPrincipal, ID: rows[0].PrincipalID})
 
 	for i := range rows {
+		// Defense in depth: the unique index on the subject refuses the second
+		// principal. This check stays so that a caller never gets the grants
+		// of one of two principals by the order of the rows.
+		if rows[i].PrincipalID != rows[0].PrincipalID {
+			return nil, principal.ErrAmbiguousSubject
+		}
+
 		if rows[i].GroupID != "" {
 			out = append(out, access.Subject{Kind: access.SubjectGroup, ID: rows[i].GroupID})
 		}
 	}
 
-	return out
+	return out, nil
 }
 
 // CreateRole implements access.RoleStore.

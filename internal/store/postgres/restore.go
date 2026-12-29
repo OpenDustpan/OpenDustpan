@@ -12,12 +12,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 var (
@@ -274,8 +277,19 @@ func (s *Store) swapLockedTx(
 		return err
 	}
 
+	return s.endSwapTx(ctx, tx, plan, *kept)
+}
+
+// endSwapTx runs the last step of plan and the hook before the commit in tx.
+func (s *Store) endSwapTx(ctx context.Context, tx pgx.Tx, plan swapPlan, kept backup.KeepAccessResult) error {
 	if plan.after != nil {
-		return plan.after(tx, *kept)
+		if err := plan.after(tx, kept); err != nil {
+			return err
+		}
+	}
+
+	if s.swapBeforeCommitHook != nil {
+		return s.swapBeforeCommitHook(ctx)
 	}
 
 	return nil
@@ -342,31 +356,37 @@ func (s *Store) swapIn(
 	}
 
 	if in.plan.keepAccess {
-		return s.keepAccessTx(ctx, tx, srv, in, kept)
+		if err := s.keepLiveAccess(ctx, tx, in); err != nil {
+			return err
+		}
 	}
 
 	previous, drop := previousSchema(in.live, in.plan.previous)
 
-	stmt := statementOf(
-		"ALTER SCHEMA " + pgIdent(in.live) + " RENAME TO " + pgIdent(previous),
-	)
+	return s.swapSchemas(ctx, tx, srv, swapNames{
+		restore: in.plan.restore, keepAccess: in.plan.keepAccess,
+		live: in.live, previous: previous, staging: in.plan.staging, drop: drop,
+	}, kept)
+}
 
+// swapSchemas moves the live schema aside, moves the staged schema live and
+// ends the swap, in tx. It is the only place of the two renames and the only
+// caller of finishSwap, so no kind of restore puts data live without each step
+// of finishSwap.
+func (s *Store) swapSchemas(
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames, kept *backup.KeepAccessResult,
+) error {
+	stmt := statementOf("ALTER SCHEMA " + pgIdent(names.live) + " RENAME TO " + pgIdent(names.previous))
 	if _, err := stmt.exec(ctx, tx); err != nil {
 		return fmt.Errorf("move live schema aside: %w", err)
 	}
 
-	stmt = statementOf(
-		"ALTER SCHEMA " + pgIdent(in.plan.staging) + " RENAME TO " + pgIdent(in.live),
-	)
-
+	stmt = statementOf("ALTER SCHEMA " + pgIdent(names.staging) + " RENAME TO " + pgIdent(names.live))
 	if _, err := stmt.exec(ctx, tx); err != nil {
 		return fmt.Errorf("move staged schema live: %w", err)
 	}
 
-	return s.finishSwap(ctx, tx, srv, swapNames{
-		restore: in.plan.restore,
-		live:    in.live, previous: previous, staging: in.plan.staging, drop: drop,
-	}, kept)
+	return s.finishSwap(ctx, tx, srv, names, kept)
 }
 
 // previousSchema returns the name of the old live schema after a swap, and
@@ -382,24 +402,27 @@ func previousSchema(live, planned string) (string, bool) {
 
 // swapNames are the schemas of one swap: the live name, the name of the old
 // live schema, the staging schema, and whether the swap drops the old live
-// schema.
+// schema. keepAccess is true for a swap that kept the live access tables.
 type swapNames struct {
-	restore  backup.RestoreID
-	live     string
-	previous string
-	staging  string
-	drop     bool
+	restore    backup.RestoreID
+	keepAccess bool
+	live       string
+	previous   string
+	staging    string
+	drop       bool
 }
 
-// finishSwap ends the swap in tx, with srv the locked server audit
-// transaction of tx: it keeps the audit chain state of this
+// finishSwap ends the swap of each kind of restore in tx, with srv the locked
+// server audit transaction of tx: it keeps the audit chain state of this
 // installation, keeps the durable control tables of the live installation,
-// applies the journaled revocations again, drops the schema previous when
-// names.drop says so and the control schema of the staging area, and fences
-// the restored schema live (see fenceRestored). It sets
-// kept.ExpiredUpdateLeases. The installation, backups, restores and
-// revocation journal tables live in the control schema, which the swap never
-// renames, so they stay across the swap with no copy.
+// takes away the access that ended before the swap (see settleRestoredAccess),
+// keeps the locks of earlier restores, drops the schema previous when
+// names.drop says so and the control schema of the staging area, fences the
+// restored schema live (see fenceRestored), and ends the open jobs of the
+// backup (see endRestoredJobs). It sets kept.ExpiredUpdateLeases, kept.Runners
+// and kept.Jobs. The installation, backups, restores and revocation journal
+// tables live in the control schema, which the swap never renames, so they stay
+// across the swap with no copy.
 //
 // The check of the step fence under the lock of the row of the operation
 // comes after all of this, at the end of the swap transaction. So a renewal
@@ -417,31 +440,24 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	// The second-factor step reads the live rows before the copy of the
-	// control tables replaces the attempts of the restored schema.
-	mfa, err := secondFactorStep(ctx, tx, srv, live, previous)
-	if err != nil {
+	if err := s.keepControlTablesWithFactors(ctx, tx, srv, names); err != nil {
 		return err
 	}
 
-	if keepErr := s.keepControlTables(ctx, tx, srv, live, previous); keepErr != nil {
-		return keepErr
+	changes, accessErr := s.settleRestoredAccess(ctx, tx, srv, names)
+	if accessErr != nil {
+		return accessErr
 	}
 
-	if mfaErr := appendMFARestore(ctx, srv, mfa); mfaErr != nil {
-		return mfaErr
-	}
+	kept.Runners = changes
 
-	// The restored access tables come from the backup. Apply again the
-	// revocations that ran in this stay in maintenance mode, so the swap does not
-	// bring back a session or a token that an operator ended.
-	if replayErr := s.replayRevocations(ctx, srv, tx, live, names.restore); replayErr != nil {
-		return replayErr
-	}
-
-	version, err := nextFailoverVersion(ctx, tx, live, previous)
-	if err != nil {
+	if err := keepRestoreLocks(ctx, tx, live, previous); err != nil {
 		return err
+	}
+
+	version, versionErr := nextFailoverVersion(ctx, tx, live, previous)
+	if versionErr != nil {
+		return versionErr
 	}
 
 	// The drop stays in the swap transaction. It waits for each statement in
@@ -466,11 +482,82 @@ func (s *Store) finishSwap(
 		return err
 	}
 
+	if err := s.deriveRestored(ctx, tx, live); err != nil {
+		return err
+	}
+
+	if err := endRestoredSelfService(ctx, srv.q, names.restore); err != nil {
+		return err
+	}
+
+	ended, err := endRestoredJobs(ctx, tx, live, names.restore)
+	if err != nil {
+		return err
+	}
+
+	kept.Jobs = ended
+
+	return nil
+}
+
+// deriveRestored writes, in tx, the rows of the restored schema live that come
+// from its other rows: the unit states, and the touches of the claims.
+func (s *Store) deriveRestored(ctx context.Context, tx pgx.Tx, live string) error {
 	if err := deriveUnitState(ctx, tx, live, s.logger); err != nil {
 		return err
 	}
 
 	return deriveClaimTouches(ctx, tx, live)
+}
+
+// keepControlTablesWithFactors runs the step of the second factors, copies the
+// control tables and appends the entries of the step, in tx. A swap that keeps
+// the access tables already holds the live factors and recovery codes, so it
+// has no step of the second factors.
+func (s *Store) keepControlTablesWithFactors(
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames,
+) error {
+	if names.keepAccess {
+		return s.keepControlTables(ctx, tx, srv, names.live, names.previous)
+	}
+
+	// The second-factor step reads the live rows before the copy of the
+	// control tables replaces the attempts of the restored schema.
+	mfa, err := secondFactorStep(ctx, tx, srv, names.live, names.previous)
+	if err != nil {
+		return err
+	}
+
+	if err := s.keepControlTables(ctx, tx, srv, names.live, names.previous); err != nil {
+		return err
+	}
+
+	return appendMFARestore(ctx, srv, mfa)
+}
+
+// settleRestoredAccess takes away the access that the restored rows must not
+// give after the swap, in tx, for each kind of restore. The rows of the
+// installation before the swap are in the schema names.previous, and the
+// restored rows are in names.live. A step that carries a reduction of access
+// from the one to the other belongs here: the drop of names.previous comes
+// later. It returns what it did with the runners and the join tokens.
+func (s *Store) settleRestoredAccess(
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames,
+) (backup.RunnerChanges, error) {
+	// Apply again the revocations that ran in this stay in maintenance mode, so
+	// the swap does not bring back what an operator ended. A swap that keeps the
+	// access tables needs it too: the runners and their join tokens come from
+	// the backup.
+	if err := s.replayRevocations(ctx, srv, tx, names.live, names.restore); err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	changes, err := carryRunnerChanges(ctx, tx, srv, names)
+	if err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	return changes, endRestoredSessions(ctx, srv, tx, names.live, names.restore)
 }
 
 // deriveClaimTouches records, in tx, one touch of every address for each
@@ -518,7 +605,7 @@ func deriveClaimTouches(ctx context.Context, tx pgx.Tx, live string) error {
 // and one for the stacks, through the one writer of unit_state.
 func deriveUnitState(ctx context.Context, tx pgx.Tx, live string, logger *slog.Logger) error {
 	return publishUnitState(ctx, db.New(tx), unitStateWrite{
-		kind: unitStateWriteRestore, nsName: "", unitID: "", version: "", final: false,
+		locked: auditlock.Tx{}, kind: unitStateWriteRestore, nsName: "", unitID: "", version: "", final: false,
 		origin: identity.StateOrigin{Job: "", Commit: ""}, atMs: 0, exec: tx, schema: live, logger: logger,
 	})
 }
@@ -570,7 +657,7 @@ var errNoInstallationRow = errors.New("the installation row is missing")
 // a later namespace does not start below it. One statement writes both, so
 // neither can miss.
 //
-// It also releases the workspace locks, expires the lease of
+// It also releases the workspace locks, ends upload capabilities, expires the lease of
 // every running update and resets the audit sink cursors and leases, in tx. It
 // sets kept.ExpiredUpdateLeases to the count of the expired leases. The
 // control tables stay across the swap, so the running restore row of this
@@ -592,11 +679,13 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, version int64, k
 	// The client picks the lock ID of a workspace, so the ID alone cannot tell
 	// a lock from before the restore from a lock after it. The restore
 	// releases every workspace lock, and a client from before the restore
-	// takes a new lock.
+	// takes a new lock. A lock that an earlier restore set stays: no client
+	// holds it, and only a person who examined the workspace ends it.
 	releaseLocks := "UPDATE " + pgIdent(live) + ".workspaces " +
-		"SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0 WHERE lock_id <> '' OR lock_holder <> ''"
+		"SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0 " +
+		"WHERE (lock_id <> '' OR lock_holder <> '') AND lock_holder <> $1"
 
-	if _, err := statementOf(releaseLocks).exec(ctx, tx); err != nil {
+	if _, err := statementOf(releaseLocks).exec(ctx, tx, workspace.RestoreLockHolder); err != nil {
 		return fmt.Errorf("release workspace locks after restore: %w", err)
 	}
 
@@ -605,6 +694,16 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, version int64, k
 
 	if _, err := statementOf(clearInventory).exec(ctx, tx, inventoryToolOpenTofu); err != nil {
 		return fmt.Errorf("clear workspace inventory locks after restore: %w", err)
+	}
+
+	// A configuration version that waits in the backup can have taken a content
+	// after the backup. With its old end, the capability would take a second
+	// content.
+	endUploads := "UPDATE " + pgIdent(live) + ".configuration_versions " +
+		"SET upload_expires_at_ms = 0 WHERE upload_expires_at_ms <> 0"
+
+	if _, err := statementOf(endUploads).exec(ctx, tx); err != nil {
+		return fmt.Errorf("end configuration uploads after restore: %w", err)
 	}
 
 	// The backup holds the lease columns of an update that ran when the backup
@@ -906,6 +1005,43 @@ func runnerIDsOf(ctx context.Context, tx pgx.Tx, query string) ([]string, error)
 	return out, nil
 }
 
+// endRestoredSessions ends each console session in the restore transaction
+// and records one audit entry if it changed a row. It runs after replay of
+// the revocations, so the time and reason of an earlier end survive.
+// The restore drops the session key ring that opened sign-in cookies.
+//
+// Defense in depth: the replay ends the sessions that were revoked in this
+// stay in maintenance mode, and the empty session key ring ends the access
+// cookies. This end stays and does not rely on them.
+func endRestoredSessions(
+	ctx context.Context, srv serverAuditTx, tx pgx.Tx, live string, restore backup.RestoreID,
+) error {
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return err
+	}
+
+	end := "UPDATE " + pgIdent(live) + ".sessions SET ended_at_ms = $1, end_reason = $2 WHERE ended_at_ms IS NULL"
+
+	sessions, err := statementOf(end).exec(ctx, tx, nowMs, string(session.ReasonRestore))
+	if err != nil {
+		return fmt.Errorf("end restored sessions: %w", err)
+	}
+
+	if sessions.RowsAffected() == 0 {
+		return nil
+	}
+
+	entry := backup.EndedSessionsEntry(
+		restore, sessions.RowsAffected(), 0, codec.FromMillis(nowMs),
+	)
+	if _, err := appendServerEntry(ctx, srv, entry); err != nil {
+		return fmt.Errorf("append ended sessions entry: %w", err)
+	}
+
+	return nil
+}
+
 // appendDroppedRunnerCredentials appends the audit entry of the dropped
 // runner credentials in srv, the locked server audit transaction of the
 // swap, after the copy replaced the rows of the restored schema. The entry is
@@ -1042,6 +1178,9 @@ var controlSchemaTables = []string{
 	backup.TableInstallation,
 	backup.TableMaintenanceRevocations,
 	backup.TableInstanceVersions,
+	backup.TableAuditSigningKeys,
+	backup.TableBootstrapTokens,
+	backup.TableBootstrapTokenHashing,
 	backup.TableStoreChecks,
 }
 
@@ -1084,10 +1223,9 @@ func hasStagingPrefix(name string) bool {
 }
 
 // BumpFailoverVersions implements backup.Fencer: it increments the failover
-// version of every namespace by one and returns the count of namespaces
-// bumped, so leases and locks from before a stopped restore stop working. It
-// reads the live versions, so each new number is above every live number of its
-// namespace.
+// version of every namespace by one (ADR 38 decision 7) and returns the count
+// of namespaces bumped, so leases and locks from before the restore stop
+// working.
 func (s *Store) BumpFailoverVersions(ctx context.Context) (int64, error) {
 	n, err := s.queries.BumpFailoverVersions(ctx)
 	if err != nil {

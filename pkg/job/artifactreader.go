@@ -257,7 +257,10 @@ func openLogVersion(
 		return nil, fmt.Errorf("open log: %w", probeErr)
 	}
 
-	closed := !log.ClosedAt.IsZero()
+	// A proxy log has no hash of the whole log: its phase can end with no live
+	// claim, and then nothing reads the chunks to make one. Each chunk is still
+	// bound to its place by its seal, and the job counts the chunks.
+	closed := !log.ClosedAt.IsZero() && rec.Step != ProxyLogStep
 
 	return &logReader{
 		ctx: ctx, blobs: blobs, sealer: sealer, ns: nsID, job: rec.Job, ref: ref, log: log, keys: rec.ChunkKeys,

@@ -94,7 +94,7 @@ func decodeNamespaceCreate(body []byte) (namespace.Name, bool, error) {
 		return "", false, errInvalidNamespaceBody
 	}
 
-	name, err := namespace.ParseName(req.Name)
+	name, err := namespace.ParseNewName(req.Name)
 	if err != nil {
 		return "", false, err
 	}
@@ -157,12 +157,23 @@ func (h *Handler) createNamespace(w http.ResponseWriter, r *http.Request, p iden
 	})
 }
 
-// storeNamespace stores the namespace name. With an access service, the
+// storeNamespace checks the name before it takes the lock.
+func (h *Handler) storeNamespace(
+	r *http.Request, p identity.Principal, name namespace.Name, defaultPlacement bool,
+) (namespace.Namespace, error) {
+	if _, err := namespace.ParseNewName(name.String()); err != nil {
+		return namespace.Namespace{}, err
+	}
+
+	return h.storeNewNamespace(r, p, name, defaultPlacement)
+}
+
+// storeNewNamespace stores the namespace name. With an access service, the
 // namespace, the namespace-admin grant of the creator, the default placement
 // (unless the request opts out) and the audit entries commit together. It
 // does not wrap the error: the error of either service already starts with
 // "create namespace" and the name, and the 400 and 409 answers send its text.
-func (h *Handler) storeNamespace(
+func (h *Handler) storeNewNamespace(
 	r *http.Request,
 	p identity.Principal,
 	name namespace.Name,

@@ -46,8 +46,9 @@ var (
 	// ErrImmutable reports a change to a field that cannot change after the
 	// creation of a pool: its purpose and its namespace.
 	ErrImmutable = errors.New("this field of the runner pool cannot change")
-	// ErrPoolRequired reports a start without a usable runner pool.
-	ErrPoolRequired = errors.New("a runner pool is required")
+	// ErrPoolRequired reports a start without a usable runner pool. It is
+	// job.ErrPoolRequired, so that the job service knows the refusal too.
+	ErrPoolRequired = job.ErrPoolRequired
 	// ErrPoolInUse reports a delete of a pool that a job that did not end,
 	// or a sweep target, still names.
 	ErrPoolInUse = errors.New("runner pool is in use")
@@ -82,6 +83,13 @@ var (
 	// ErrReplay reports a proof whose nonce the server saw before for the
 	// same subject, on a path that NeedsNonce names.
 	ErrReplay = errors.New("proof of possession is a replay")
+	// ErrProofStale reports a proof whose NonceExpiry passed on the clock of
+	// the database, on a path that NeedsNonce names. The store may have
+	// deleted its nonce, so it cannot tell if the proof is a replay. A proof
+	// inside ProofWindow has this error only when the clock of the instance
+	// is behind the clock of the database.
+	ErrProofStale = errors.New("proof of possession is too old on the clock of the database: " +
+		"synchronize the clocks of the server instances")
 	// ErrSessionOpen reports a renewal by the runner of a claim whose
 	// launcher opened its job session. The launcher renews the claim from
 	// then on. The runner stops its renewals and leaves the Job or the

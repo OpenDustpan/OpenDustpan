@@ -554,17 +554,11 @@ func testRestoreIgnoresForeignFloor(t *testing.T, newStore RestoreFactory) {
 	}
 }
 
-// rowSetter is a store of this repository that runs a statement for a test. No
-// port can store the versions of these cases.
-type rowSetter interface {
-	ExecForTest(ctx context.Context, query string, args ...any) error
-}
-
 // setVersion sets the failover version of each live namespace.
 func (r *fenceRig) setVersion(t *testing.T, version int64) {
 	t.Helper()
 
-	s, ok := r.s.(rowSetter)
+	s, ok := r.s.(rawExecer)
 	if !ok {
 		t.Skip("the store runs no statement for a test")
 	}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
-	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -168,15 +167,11 @@ func testWrapID(t *testing.T, newWrapper WrapperFactory) {
 	w := newWrapper(t)
 	id := w.ID()
 
-	if id == "" {
-		t.Fatal("wrapper ID is empty")
+	if err := secret.CheckWrapperID(id); err != nil {
+		t.Fatalf("wrapper ID: %v", err)
 	}
 
 	if again := w.ID(); again != id {
 		t.Fatalf("wrapper ID changed from %q to %q", id, again)
-	}
-
-	if strings.Contains(id, "\n") {
-		t.Errorf("wrapper ID %q holds a newline", id)
 	}
 }

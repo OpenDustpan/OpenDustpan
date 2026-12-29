@@ -243,8 +243,8 @@ func testWorkerChangedLiveBlob(t *testing.T, newStore RestoreFactory) {
 	<-aDone
 
 	row := r.driveToEnd(t, a, id)
-	if row.State != backup.RestoreFailed || !strings.Contains(row.Error, "corrupt") {
-		t.Fatalf("restore over a live key that differs = %q %q, want failed as corrupt", row.State, row.Error)
+	if row.State != backup.RestoreFailed || !strings.HasPrefix(row.Error, `live blob "`+r.seed.liveBlob.String()+`"`) {
+		t.Fatalf("restore over a live key that differs = %q %q, want failed with the live key", row.State, row.Error)
 	}
 
 	if got := r.liveBlobBytes(t); !bytes.Equal(got, differing) {
@@ -386,7 +386,7 @@ func testWorkerForeignPreBackup(t *testing.T, newStore RestoreFactory) {
 	id := backup.MintRestoreID()
 	pre := r.startWithPreBackupID(t, a, id, r.backupID)
 
-	if err := r.backups.StartBeforeRestore(t.Context(), pre, backup.MintRestoreID()); err != nil {
+	if err := r.backups.RunBeforeRestore(t.Context(), pre, backup.MintRestoreID()); err != nil {
 		t.Fatalf("start the backup of another restore: %v", err)
 	}
 
@@ -429,7 +429,7 @@ func testWorkerForgedDamagedList(t *testing.T, newStore RestoreFactory) {
 
 	putBlob(t, r.target, key, forged)
 
-	if err := r.backups.Check(t.Context(), r.backupID); !errors.Is(err, backup.ErrDamagedListForeign) {
+	if _, err := r.backups.Check(t.Context(), r.backupID); !errors.Is(err, backup.ErrDamagedListForeign) {
 		t.Fatalf("backup check of the forged backup = %v, want ErrDamagedListForeign", err)
 	}
 

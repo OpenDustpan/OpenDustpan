@@ -1097,7 +1097,8 @@ func testPluginPublishNotAProvider(t *testing.T) {
 	e2.trust(t, acme, sg)
 
 	_, err = e2.svc.Publish(t.Context(), e2.caller, service.PublishRequest{
-		Namespace: acme, Name: pubName, Version: pubVersion, Protocols: []string{"5.0"},
+		NamespaceID: "",
+		Namespace:   acme, Name: pubName, Version: pubVersion, Protocols: []string{"5.0"},
 		Files: pubStage(t, e2, pubBuildSet(t, sg, pubLinux)).Files,
 	})
 	if err == nil {

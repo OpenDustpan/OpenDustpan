@@ -1,11 +1,13 @@
 package dustpan
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/signinpath"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -29,7 +32,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
-	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -153,25 +155,37 @@ func checkTickKeysOnce(t *testing.T, srv *Server, kind durable.Kind) {
 // testServer returns a Server with only the fields that the job tests use.
 func testServer(durableStore DurableStore, owner string) *Server {
 	return &Server{
-		notifyDispatcher:     nil,
-		profilePurger:        noProfilePurger(),
-		lockWatch:            nil,
-		tokenWarnings:        nil,
-		sessionKeys:          nil,
-		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
-		tlsPolicy:            tlspolicy.Policy{},
-		claimSweeper:         nil,
-		grantExpiry:          nil,
-		kind:                 kindState{store: nil, principals: nil, kind: ""},
-		instances:            instanceState{store: nil, id: "", version: "", named: false, registered: nil},
-		ready:                nil,
-		polls:                nil,
-		drainPeriod:          0,
-		tempAdmins:           nil,
-		manualLocks:          nil,
-		reconciler:           nil,
-		artifactSweeper:      nil,
-		supersededSweeper:    nil,
+		agreement: agreementStart{
+			store: nil, audit: nil, signer: nil, tokens: nil, compared: nil, budgetKiB: 0,
+		},
+		notifyDispatcher:  nil,
+		writeBackExecutor: nil,
+		profilePurger:     noProfilePurger(),
+		sourceFetches:     nil,
+		sourceSweeper:     nil,
+		lockWatch:         nil,
+		tokenWarnings:     nil,
+		lastAdminWarnings: nil,
+		sessionKeys:       nil,
+		ipLock:            ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
+		tlsPolicy:         tlspolicy.Policy{},
+		claimSweeper:      nil,
+		grantExpiry:       nil,
+		historyExpiry:     nil,
+		kind:              kindState{store: nil, principals: nil, kind: ""},
+		instances:         instanceState{store: nil, id: "", version: "", named: false, registered: nil},
+		ready:             nil,
+		polls:             nil,
+		drainPeriod:       0,
+		tempAdmins:        nil,
+		manualLocks:       nil,
+		reconciler:        nil,
+		artifactSweeper:   nil,
+		writeBackCleaner:  nil,
+		writeBackReviews:  nil, reviewEnded: nil, supersededSweeper: nil,
+		storedSettings:       storedSettingsStart{settings: nil, lockoutAllowed: false},
+		passkeys:             nil,
+		itemKeyCleaner:       nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
 		recordPruneEvery:     0,
@@ -190,6 +204,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		secrets:              nil,
 		secretKeys:           nil,
 		secretWrapper:        nil,
+		agentKeys:            nil,
 		workspaces:           nil,
 		backups:              nil,
 		restores:             nil,
@@ -204,19 +219,20 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		shipper:              nil,
 		beforeServe:          nil,
 		deleted:              nil,
-		signInRequests:       nil,
-		signInPruneEvery:     0,
-		signInProviders:      providerBinding{store: nil, providers: nil},
-		durable:              durableStore,
-		durableOwner:         owner,
-		inactivityEvery:      scheduleTestEvery,
-		deletedEvery:         scheduleTestEvery,
-		idempotency:          nil,
-		idempotencyEvery:     0,
-		auditChainEvery:      0,
-		components:           AllComponents(),
-		watch:                nil,
-		flushDenials:         nil,
+
+		usedTickets:      nil,
+		signInPruneEvery: 0,
+		signInProviders:  providerBinding{store: nil, binds: nil, providers: nil},
+		durable:          durableStore,
+		durableOwner:     owner,
+		inactivityEvery:  scheduleTestEvery,
+		deletedEvery:     scheduleTestEvery,
+		idempotency:      nil,
+		idempotencyEvery: 0,
+		auditChainEvery:  0,
+		components:       AllComponents(),
+		watch:            nil,
+		flushDenials:     nil,
 		stateWrite: stateWriteStart{
 			effective: stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 			audit:     nil,
@@ -304,12 +320,12 @@ func TestJobSchedulesRunDeletedSweepOncePerTick(t *testing.T) {
 }
 
 // TestJobSchedulesRunSignInPruneOncePerTick proves that two instances on one
-// store prune the expired sign-in requests once per tick. The intervals are
+// store prune the expired sign-in responses once per tick. The intervals are
 // short for the test; the production interval stays one request lifetime.
 func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -320,33 +336,13 @@ func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 		}
 	})
 
-	sessions, err := session.NewSessions(session.SessionsConfig{
-		Store: st, Providers: nil, Inactivity: nil, Now: time.Now,
-	})
-	if err != nil {
-		t.Fatalf("sessions: %v", err)
-	}
-
-	for range 2 {
-		state, stateErr := session.NewSecret()
-		if stateErr != nil {
-			t.Fatalf("state: %v", stateErr)
-		}
-
-		begin := session.Begin{
-			State: state, Provider: "corp", Nonce: "n-0S6_WzA2Mj-rG7k3QpL",
-			Verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", ReturnPath: "/", MaxAge: 0, HasMaxAge: false,
-		}
-		if beginErr := sessions.BeginRequest(t.Context(), begin); beginErr != nil {
-			t.Fatalf("begin: %v", beginErr)
-		}
-	}
-
+	tickets := &usedTicketStore{TicketStore: st}
 	a := testServer(st.DurableOperations(), "a")
-	a.signInRequests, a.signInPruneEvery = sessions, scheduleTestEvery
+	a.usedTickets, a.signInPruneEvery = tickets, scheduleTestEvery
 
 	b := testServer(st.DurableOperations(), "b")
-	b.signInRequests, b.signInPruneEvery = sessions, scheduleTestEvery
+	b.usedTickets, b.signInPruneEvery = tickets, scheduleTestEvery
+	a.now, b.now = time.Now, time.Now
 
 	aPair, bPair := newPair(t, a), newPair(t, b)
 
@@ -372,7 +368,7 @@ func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 func TestJobSchedulesRunInactivityDisableOncePerTick(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -431,13 +427,99 @@ func TestJobSchedulesRunInactivityDisableOncePerTick(t *testing.T) {
 	checkTickKeysOnce(t, a, kindInactivity)
 }
 
+// firstSchedule returns the first job schedule of s.
+func firstSchedule(t *testing.T, s *Server) durable.ScheduleSpec {
+	t.Helper()
+
+	specs := s.jobSchedules()
+	if len(specs) == 0 {
+		t.Fatal("the server has no schedule")
+	}
+
+	return specs[0]
+}
+
+// TestStartRecordsAChangedInterval proves that no start changes the interval
+// of a schedule in silence, for a process with the worker component and for a
+// process with only the api component: each one logs the warning, and the
+// installation log holds one entry with the instance for each change.
+func TestStartRecordsAChangedInterval(t *testing.T) {
+	t.Parallel()
+
+	st := openTestStore(t)
+
+	const stored = 7 * time.Hour
+
+	worker, api := testServer(st.DurableOperations(), "ins-worker"), testServer(st.DurableOperations(), "ins-api")
+	worker.tokens, worker.inactivityEvery = new(accesstoken.Service), time.Second
+	worker.observed = metrics.NewServerMetrics("test", time.Now())
+	api.tokens, api.inactivityEvery = new(accesstoken.Service), stored
+	api.components = Components{api: true, worker: false}
+
+	spec := firstSchedule(t, worker)
+	spec.Interval = stored
+
+	if _, err := st.DurableOperations().EnsureSchedule(t.Context(), spec, "ins-old"); err != nil {
+		t.Fatalf("ensure the schedule of the old version: %v", err)
+	}
+
+	workerLog := &lockedLog{mu: sync.Mutex{}, buf: bytes.Buffer{}}
+	apiLog := &lockedLog{mu: sync.Mutex{}, buf: bytes.Buffer{}}
+	worker.logger = slog.New(slog.NewTextHandler(workerLog, nil))
+	api.logger = slog.New(slog.NewTextHandler(apiLog, nil))
+
+	ctx, cancel := context.WithTimeout(t.Context(), scheduleTestDeadline)
+	defer cancel()
+
+	var wg sync.WaitGroup
+
+	pair := newPair(t, worker)
+	wg.Go(func() { pair.Sched.Run(ctx) })
+
+	for !strings.Contains(workerLog.String(), "old_interval=7h0m0s new_interval=1s instance_id=ins-worker") {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("no warning from the worker:\n%s", workerLog)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	cancel()
+	wg.Wait()
+
+	if err := api.startBackground(t.Context(), &wg); err != nil {
+		t.Fatalf("start the api component: %v", err)
+	}
+
+	if !strings.Contains(apiLog.String(), "old_interval=1s new_interval=7h0m0s instance_id=ins-api") {
+		t.Errorf("no warning from the api component:\n%s", apiLog)
+	}
+
+	page, err := st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the entries: %v", err)
+	}
+
+	var subjects []string
+
+	for _, e := range page.Entries {
+		if e.Action == audit.ActionChangeScheduleInterval && e.Object == spec.Name {
+			subjects = append(subjects, e.Subject)
+		}
+	}
+
+	if !slices.Equal(subjects, []string{"ins-api", "ins-worker"}) {
+		t.Errorf("subjects of the entries, newest first = %q, want ins-api and ins-worker", subjects)
+	}
+}
+
 // TestJobScheduleReconcileRuns proves that a server with a reconciler lists the
 // schedule job.reconcile with an interval of one minute and a runner kind, and
 // that the first tick runs the reconcile to a successful end.
 func TestJobScheduleReconcileRuns(t *testing.T) {
 	t.Parallel()
 
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	store, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -449,6 +531,7 @@ func TestJobScheduleReconcileRuns(t *testing.T) {
 	})
 
 	reconciler, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
 		},
@@ -465,6 +548,7 @@ func TestJobScheduleReconcileRuns(t *testing.T) {
 		Batch:           0,
 		Now:             nil,
 		Log:             nil,
+		DecidePlan:      nil,
 	})
 	if err != nil {
 		t.Fatalf("new reconciler: %v", err)
@@ -512,7 +596,7 @@ func TestJobScheduleReconcileRuns(t *testing.T) {
 func newArtifactSweepServer(t *testing.T) *Server {
 	t.Helper()
 
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	store, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -662,7 +746,7 @@ func (dropRefusals) RecordOutOfScope(context.Context, namespace.ID, string, scop
 func TestJobScheduleNameLockPruneRuns(t *testing.T) {
 	t.Parallel()
 
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	store, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -1085,6 +1169,18 @@ func TestTokenWarningSchedule(t *testing.T) {
 	}
 }
 
+// warningNamespaces returns the namespace service of the token warnings on st.
+func warningNamespaces(t *testing.T, st namespace.Store) *namespace.Service {
+	t.Helper()
+
+	svc, err := namespace.NewService(namespace.Config{Store: st, Now: nil, Installation: "local"})
+	if err != nil {
+		t.Fatalf("namespace service: %v", err)
+	}
+
+	return svc
+}
+
 func TestTokenWarningStep(t *testing.T) {
 	t.Parallel()
 
@@ -1110,7 +1206,7 @@ func TestTokenWarningStep(t *testing.T) {
 	s := testServer(cfg.durableStore, "one")
 	s.tokens = tokens
 	var workers assembleWorkersOut
-	err = workers.configureTokenWarnings(cfg, tokens)
+	err = workers.configureTokenWarnings(cfg, tokens, warningNamespaces(t, st))
 	s.tokenWarnings = workers.warnings
 	if err != nil || s.tokenWarnings == nil {
 		t.Fatal("missing token warning service")
@@ -1150,7 +1246,7 @@ func TestTokenWarningNeedsAuthorizer(t *testing.T) {
 	cfg.namespaceStore, cfg.durableStore, cfg.sinks.store = st, st.DurableOperations(), st.NotificationSinks()
 	cfg.logger, cfg.authorizer = slog.New(slog.DiscardHandler), nil
 	var workers assembleWorkersOut
-	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service))
+	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service), nil)
 	if err != nil || workers.warnings != nil {
 		t.Fatal("warning worker configured without an authorizer")
 	}
@@ -1163,7 +1259,7 @@ func TestTokenWarningNeedsOwnerReader(t *testing.T) {
 	cfg.durableStore, cfg.sinks.store = st.DurableOperations(), st.NotificationSinks()
 	cfg.namespaceStore = nil
 	var workers assembleWorkersOut
-	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service))
+	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service), nil)
 	if !errors.Is(err, errWarningOwner) || workers.warnings != nil {
 		t.Fatal("warning worker configured without an owner reader")
 	}

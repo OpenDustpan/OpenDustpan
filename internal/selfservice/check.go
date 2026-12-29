@@ -42,6 +42,20 @@ const (
 	FailureOneHome      FailureCode = "one-home"
 	FailureRetired      FailureCode = "retired"
 	FailureExprVersion  FailureCode = "expr-version"
+	// FailureRuleUnsupported is a rule of the blueprint version that the server
+	// cannot check. It refuses the submit, so no rule is skipped in silence.
+	FailureRuleUnsupported FailureCode = "rule-unsupported"
+	// FailureTool is a blueprint version for another tool than the one of the
+	// unit.
+	FailureTool FailureCode = "tool"
+	// FailureUnitName is a unit name that the tool refuses or that a unit has.
+	FailureUnitName FailureCode = "unit-name"
+	// FailureRestored is the failure of a revision that a restore ended. Its
+	// message is RestoredMessage.
+	FailureRestored FailureCode = "restored"
+	// FailureCut is the last failure of a list that ClipFailures cut. Its
+	// message counts the failures that are not in the list.
+	FailureCut FailureCode = "cut"
 )
 
 // Failure is one failure of a check. Input names the input that failed, or

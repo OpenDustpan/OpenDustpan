@@ -3,7 +3,7 @@
 // the job planner reads at the start of a job.
 //
 // One settings record belongs to one unit, by its stable unit ID. A namespace
-// has defaults for the runner pool only. The default Git host connection
+// has defaults for the runner pool and the apply timing. The default Git host connection
 // belongs to the forge connections of the namespace. There is no merge by
 // field across levels: a field of the record is set, or the next level gives
 // it (Resolve). Each answer shows the effective value of each field and the
@@ -44,6 +44,9 @@ const (
 	// AuditActionDefaultsChanged is the action of a change of the unit
 	// defaults of a namespace.
 	AuditActionDefaultsChanged = "unit-defaults-changed"
+	// AuditActionCollectionDefaultsChanged is the action of a change of the
+	// unit defaults of a collection.
+	AuditActionCollectionDefaultsChanged = "collection-unit-defaults-changed"
 )
 
 var (
@@ -55,6 +58,9 @@ var (
 	// ErrUnknownUnit reports a unit that does not exist in its namespace, or
 	// whose stable unit ID and name point to different units.
 	ErrUnknownUnit = errors.New("unit not found")
+	// ErrUnknownCollection reports a collection that does not exist in its
+	// namespace, or whose stable ID and name point to different collections.
+	ErrUnknownCollection = errors.New("collection not found")
 	// ErrConflict reports that the stored version is not the version that
 	// the caller read. A writer that gets it reads the record again.
 	ErrConflict = errors.New("unit settings changed since the version that was read")
@@ -76,6 +82,12 @@ type Settings struct {
 	WriteBack WriteBack `json:"writeBack"`
 	// ReviewRequests holds the settings of pull request automation.
 	ReviewRequests ReviewRequests `json:"reviewRequests"`
+	// ApplyTiming is empty, post-merge or pre-merge. The namespace can forbid a
+	// value that differs from its own (CheckOverride).
+	ApplyTiming ApplyTiming `json:"applyTiming,omitempty"`
+	// Execution selects what gives the steps and the time limits of the jobs of
+	// the unit.
+	Execution Execution `json:"execution,omitzero"`
 	// Steps are the custom steps of the unit. No step means the default steps
 	// of the tool. The server marks the steps with job.MarkCustomSteps at
 	// the start of a job, so ChangesResources is false here.
@@ -121,10 +133,14 @@ func CanonicalDirectory(dir string) string {
 }
 
 // Canonical returns a copy of s in its stored form: the directory is
-// CanonicalDirectory of the directory of s.
+// CanonicalDirectory of the directory of s, and the default source is empty.
 func (s *Settings) Canonical() Settings {
 	c := *s
 	c.CodeLocation.Directory = CanonicalDirectory(s.CodeLocation.Directory)
+
+	if c.Execution.Source == job.SourceDefault {
+		c.Execution.Source = ""
+	}
 
 	return c
 }
@@ -146,14 +162,31 @@ type ReviewRequests struct {
 	Enabled bool `json:"enabled,omitempty"`
 }
 
-// NamespaceDefaults are the defaults above the unit. Only the runner pool has
-// one. The default Git host connection belongs to the forge connections.
+// Execution is the selector of the execution settings: where the steps and the
+// time limits of the jobs of a unit come from. It holds no step and no revision.
+type Execution struct {
+	// Source is empty for the default of the tool, or job.SourceProfile. A write
+	// accepts job.SourceDefault for the default too, and stores it as empty.
+	Source job.ExecutionSource `json:"source,omitempty"`
+	// Profile is the stable ID of the profile whose execution block the jobs
+	// use. It is set for job.SourceProfile only. Each start reads the newest
+	// revision of the profile.
+	Profile string `json:"profile,omitempty"`
+}
+
+// NamespaceDefaults are the defaults above the unit: the runner pool and the apply
+// timing. The default Git host connection belongs to the forge connections.
 type NamespaceDefaults struct {
 	// Namespace is the namespace that the defaults belong to. It is set on
 	// the defaults that a store returns, and a write names it here.
 	Namespace namespace.Name
 	// Pool is the ID of the default runner pool for jobs, or empty.
 	Pool string
+	// ApplyTiming is the apply timing of the units, or empty.
+	ApplyTiming ApplyTiming
+	// ForbidTimingOverride makes ApplyTiming the timing of each unit, whatever the
+	// record of the unit holds. It needs an ApplyTiming.
+	ForbidTimingOverride bool
 	// Version counts the writes of the defaults, from 1. It is 0 for a
 	// namespace that never set them.
 	Version int64
