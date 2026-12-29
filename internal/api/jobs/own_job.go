@@ -68,7 +68,7 @@ func phasesWithoutPersons(in []phaseResponse) []phaseResponse {
 		p := &in[i]
 		phase := phaseResponse{
 			Kind: p.Kind, Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion, Steps: p.Steps,
-			Plan: p.Plan, Gates: make([]gateResponse, 0, len(p.Gates)),
+			Plan: p.Plan, Decision: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
 			Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: p.StartedAt, FinishedAt: p.FinishedAt,
 			// A step must not learn if the server has each record of its connections.
 			ProxyRecords: nil,

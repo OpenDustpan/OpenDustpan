@@ -1282,6 +1282,7 @@ func jobOf(r *Row) (job.Job, error) {
 		UpdatedAt:        time.UnixMilli(r.UpdatedMs).UTC(),
 		StateChangedAt:   time.UnixMilli(r.StateChangedMs).UTC(),
 		StartedByID:      "",
+		StartedWith:      "",
 		Restored:         nil,
 	}
 
@@ -1423,6 +1424,7 @@ func noJob() job.Job {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
 		Restored:         nil,
 	}
 }

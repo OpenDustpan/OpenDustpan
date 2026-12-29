@@ -318,29 +318,8 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		return nil, nil //nolint:nilnil // No sign-in is a valid configuration.
 	}
 
-	if cfg.Sessions == nil {
-		return nil, fmt.Errorf("%w: sign-in sessions", ErrMissingDependency)
-	}
-
-	if cfg.Service == nil {
-		return nil, fmt.Errorf("%w: sign-in service", ErrMissingDependency)
-	}
-
-	// Defense in depth: NewHandler refuses a sign-in with no sealer first.
-	// This check stays, so that a new caller of newSignInState cannot build a
-	// sign-in that sets no access cookie, and it does not rely on NewHandler.
-	if cfg.Sealer == nil {
-		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
-	}
-
-	// Defense in depth: NewHandler refuses a sign-in with no state sealer first,
-	// and this check does not rely on it.
-	if cfg.StateSealer == nil {
-		return nil, fmt.Errorf("%w: sign-in sealer of the request cookie", ErrMissingDependency)
-	}
-
-	if cfg.Admin != nil && cfg.Rebind == nil {
-		return nil, fmt.Errorf("%w: rebind of the sign-in providers", ErrMissingDependency)
+	if err := checkSignInDependencies(cfg); err != nil {
+		return nil, err
 	}
 
 	providers := make(map[string]SignInProvider, len(cfg.Providers))
@@ -394,6 +373,36 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		devCode:           cfg.DevCode,
 		devAdmin:          cfg.DevAdmin,
 	}, nil
+}
+
+// checkSignInDependencies checks the services a configured sign-in needs.
+func checkSignInDependencies(cfg *SignIn) error {
+	if cfg.Sessions == nil {
+		return fmt.Errorf("%w: sign-in sessions", ErrMissingDependency)
+	}
+
+	if cfg.Service == nil {
+		return fmt.Errorf("%w: sign-in service", ErrMissingDependency)
+	}
+
+	// Defense in depth: NewHandler refuses a sign-in with no sealer first.
+	// This check stays, so that a new caller of newSignInState cannot build a
+	// sign-in that sets no access cookie, and it does not rely on NewHandler.
+	if cfg.Sealer == nil {
+		return fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
+	}
+
+	// Defense in depth: NewHandler refuses a sign-in with no state sealer first,
+	// and this check does not rely on it.
+	if cfg.StateSealer == nil {
+		return fmt.Errorf("%w: sign-in sealer of the request cookie", ErrMissingDependency)
+	}
+
+	if cfg.Admin != nil && cfg.Rebind == nil {
+		return fmt.Errorf("%w: rebind of the sign-in providers", ErrMissingDependency)
+	}
+
+	return nil
 }
 
 // signInRoutes returns the sign-in rows of the route table. No sign-in

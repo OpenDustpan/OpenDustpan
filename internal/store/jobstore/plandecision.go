@@ -12,7 +12,8 @@ import (
 )
 
 // DecidePlan stores the decision d of the gates for the plan of the queued job
-// and appends e in one transaction. It does not change the state of the job. It
+// and appends e in one transaction. It does not change the state of the job, and it
+// sets the wait that the decision gives, so the wait needs no write of its own. It
 // returns job.ErrUnitGone and job.ErrPlanStale as the dispatch does.
 func (s *Store) DecidePlan(
 	ctx context.Context, expected *job.Job, d job.PlanDecision, fence namespace.Fence, e audit.Entry,
@@ -36,7 +37,7 @@ func (s *Store) DecidePlan(
 
 		d.At = now
 		cur.Phases[cur.Current].Decision = &d
-		cur.Wait, cur.WaitsFor = job.WaitNone, ""
+		cur.Wait, cur.WaitsFor = d.Wait(), ""
 
 		return true, nil
 	})
@@ -75,10 +76,10 @@ func checkStoredPlan(ctx context.Context, tx Tx, j *job.Job) error {
 }
 
 // invalidDecisionEntry reports whether e is not the entry of the decision d
-// for the job expected. A deny has the outcome denied.
+// for the job expected. Each result but an allow has the outcome denied.
 func invalidDecisionEntry(expected *job.Job, d *job.PlanDecision, e *audit.Entry) bool {
 	want := audit.OutcomeSuccess
-	if d.Result == gate.ResultDeny {
+	if d.Result != gate.ResultAllow {
 		want = audit.OutcomeDenied
 	}
 

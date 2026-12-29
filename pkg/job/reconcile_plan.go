@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -33,7 +34,7 @@ func (run *reconcileRun) decidePlan(ctx context.Context, j *Job) (bool, error) {
 	}
 
 	err := CheckPlanDecision(j)
-	if errors.Is(err, ErrPlanUndecided) {
+	if errors.Is(err, ErrPlanUndecided) || run.askAgain(j) {
 		stored, askErr := run.askPlanGates(ctx, j)
 		if !stored || askErr != nil {
 			return false, askErr
@@ -50,6 +51,26 @@ func (run *reconcileRun) decidePlan(ctx context.Context, j *Job) (bool, error) {
 	default:
 		return false, run.holdPlan(ctx, j, err)
 	}
+}
+
+// maxPlanRetryAhead is far more than the difference of the clocks of the store and
+// of the server, which must not cause an evaluation at each run.
+const maxPlanRetryAhead = 24 * time.Hour
+
+// askAgain reports whether the gates get the plan of j again: their last
+// evaluation ended in an error, and the time of the next one is there. A warn and
+// open approvals keep their first decision, because the facts of the plan stay. A
+// time a day ahead, for example of a restored row, does not hold the job.
+func (run *reconcileRun) askAgain(j *Job) bool {
+	d := j.Phases[j.Current].Decision
+
+	if d == nil {
+		return false
+	}
+
+	next, again := d.NextEvaluation()
+
+	return again && (!run.now.Before(next) || next.Sub(run.now) > maxPlanRetryAhead)
 }
 
 // askPlanGates asks the gates for the decision of the plan of j, stores it and
@@ -99,7 +120,7 @@ func (run *reconcileRun) storePlanDecision(
 ) (bool, error) {
 	e := run.entry(j, identity.ActionJobReconcile,
 		fmt.Sprintf("the gates decided the plan: %s, decision record %s", d.Result, d.Record))
-	if d.Result == gate.ResultDeny {
+	if d.Result != gate.ResultAllow {
 		e.Outcome = audit.OutcomeDenied
 	}
 
@@ -145,7 +166,8 @@ func (run *reconcileRun) holdPlan(ctx context.Context, j *Job, cause error) erro
 		return nil
 	}
 
-	e := run.entry(j, identity.ActionJobReconcile, "the gates did not decide the stored plan")
+	holder, why := undecidedPlan(cause)
+	e := run.entry(j, identity.ActionJobReconcile, why)
 	e.Outcome = audit.OutcomeDenied
 
 	store, ok := run.r.cfg.Store.(planDecisionStore)
@@ -155,7 +177,7 @@ func (run *reconcileRun) holdPlan(ctx context.Context, j *Job, cause error) erro
 		return run.denyPlan(ctx, fence, &e)
 	}
 
-	err = store.HoldPlan(ctx, j, fence, e)
+	err = store.HoldPlan(ctx, j, holder, fence, e)
 	if err == nil {
 		run.res.Waiting++
 
@@ -171,6 +193,21 @@ func (run *reconcileRun) holdPlan(ctx context.Context, j *Job, cause error) erro
 
 	// The job cannot show the wait, so the refusal gets its entry alone.
 	return run.denyPlan(ctx, fence, &e)
+}
+
+// undecidedPlan returns the holder and the audit reason for the cause of a hold.
+// Each text is fixed, or holds the result and the record ID of a valid decision only.
+func undecidedPlan(cause error) (PlanHolder, string) {
+	switch {
+	case errors.Is(cause, ErrPlanHeld):
+		return PlanHolderNone, cause.Error()
+	case errors.Is(cause, ErrPlanStarter):
+		return PlanHolderStarter, "the gates did not get the stored plan: " + ErrPlanStarter.Error()
+	case errors.Is(cause, ErrPlanCredential):
+		return PlanHolderCredential, "the gates did not get the stored plan: " + ErrPlanCredential.Error()
+	default:
+		return PlanHolderNone, "the gates did not decide the stored plan"
+	}
 }
 
 // denyPlan writes the denied entry e of a plan that nothing decided.

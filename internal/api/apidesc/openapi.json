@@ -3254,6 +3254,30 @@
         ],
         "type": "object"
       },
+      "DecisionResponse": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "nextEvaluationAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "record": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "record",
+          "result"
+        ],
+        "type": "object"
+      },
       "DeletedProfile": {
         "properties": {
           "deletedAt": {
@@ -5891,6 +5915,9 @@
           "claims": {
             "format": "int64",
             "type": "integer"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/DecisionResponse"
           },
           "executor": {
             "type": "string"
