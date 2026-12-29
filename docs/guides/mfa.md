@@ -125,6 +125,15 @@ the methods and the answers.
 A passkey or a TOTP code after the password gives a fresh step. A recovery code
 signs the person in, but gives no fresh step.
 
+While built-in MFA and `freshAuthEnabled` are on, a new access token and the
+reveal of a secret need this fresh step. For a person with a second factor, a
+session that started with a password alone gets 403 with
+`mfa.fresh-step-required` and the path of a new sign-in. The step lasts for the
+window of the session policy. The browser holds its proof in a cookie of 5
+minutes. Only a request to `/api/server/` or `/api/dustpan/v1/` in the last
+minute of the cookie renews it. So a reveal can ask for a new sign-in before the
+window ends.
+
 ## Limits
 
 - 10 wrong factors in a row lock every factor of the person for 30 minutes. The

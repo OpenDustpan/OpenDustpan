@@ -60,3 +60,29 @@ func TestFreshStepRefusalNamesTheSignIn(t *testing.T) {
 		})
 	}
 }
+
+// TestFactorStepNamesNoSignInThatCannotHelp proves that the refusal of a factor
+// step with no path stays without one: the writer does not add the sign-in of the
+// session, which would give no step.
+func TestFactorStepNamesNoSignInThatCannotHelp(t *testing.T) {
+	t.Parallel()
+
+	var in sessionauth.SignIn
+
+	in.At, in.Provider = time.Unix(1, 0), "corp"
+
+	for path, want := range map[string]bool{"": false, "/own": true} {
+		p, ok := problem.FactorStep(&sessionauth.FactorStepError{Path: path})
+		if !ok {
+			t.Fatal("the refusal of a factor step has no answer")
+		}
+
+		rec := httptest.NewRecorder()
+		wr := problem.Writer{Logger: slog.New(slog.DiscardHandler), KeepDenied: nil, Classify: nil}
+		wr.WriteProblem(sessionauth.WithSignIn(t.Context(), in), rec, p)
+
+		if got := strings.Contains(rec.Body.String(), "reauthenticate"); got != want {
+			t.Errorf("path %q: body = %s, want a path to a sign-in %t", path, rec.Body, want)
+		}
+	}
+}

@@ -2,7 +2,7 @@
 
 ### Requirement: require-mfa-password-signin
 
-While built-in MFA is on, the server SHALL create a pending sign-in and no session for a correct local or LDAP password when the person has a factor, when require MFA is on, or when an SSO provider exists and the password sign-in is on.
+While built-in MFA is on, the server SHALL create a pending sign-in and no session for a correct local or LDAP password when the person has a factor, when require MFA is on, or when an SSO provider exists and the password sign-in is on. While a person with no factor cannot enroll one at the sign-in, the server SHALL refuse to turn require MFA on, in the settings API and at the start, and SHALL ignore a stored value that turns it on.
 
 #### Scenario: Password only
 - **WHEN** built-in MFA is on, require MFA is on and a person gives a correct password
@@ -38,11 +38,15 @@ When a person signs in through an SSO provider, the server SHALL issue the sessi
 
 ### Requirement: fresh-step
 
-While built-in MFA is on and the fresh step is on (`freshAuthEnabled`), when the last MFA step is older than the window, the server SHALL refuse token creation with error code mfa.fresh-step-required.
+While built-in MFA is on and the fresh step is on (`freshAuthEnabled`), when the last MFA step is older than the window, the server SHALL refuse token creation and the reveal of a secret with error code mfa.fresh-step-required.
 
 #### Scenario: Stale step
 - **WHEN** the step is older than the window
 - **THEN** the server answers 403 and creates no token
+
+#### Scenario: Password only
+- **WHEN** a person with a second factor asks for a reveal in a session that started with a password only
+- **THEN** the server answers 403 with the path of a new sign-in and shows no value
 
 ### Requirement: single-use-second-factor
 
