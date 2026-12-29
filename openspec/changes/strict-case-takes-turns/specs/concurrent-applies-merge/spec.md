@@ -6,7 +6,7 @@ Where a strict whole-unit case applies to a run, the server SHALL hold the whole
 
 #### Scenario: Data source run holds lock
 - **WHEN** a runner job whose stored plan reads a data source registers its claim while another claim is accepted
-- **THEN** the server refuses the claim before the apply, and only a new job that registers after the other claim ended starts its apply
+- **THEN** the server refuses the claim before the apply, keeps the job blocked and starts one new plan job automatically after release. Only a fresh claim and fresh approval for that plan permit its apply
 
 #### Scenario: Provider from resources holds lock
 - **WHEN** a run uses a provider with settings from resources

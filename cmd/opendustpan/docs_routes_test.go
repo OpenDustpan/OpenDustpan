@@ -478,7 +478,9 @@ func checkOneDocRoute(ctx context.Context, handler http.Handler, r docRoute) []s
 		return []string{at + ": close body: " + err.Error()}
 	}
 
-	if strings.Contains(string(body), "server.route-not-found") {
+	// The description of the API answers 200 and lists this code, so the code alone
+	// does not say that no route serves the path.
+	if rec.Code == http.StatusNotFound && strings.Contains(string(body), "server.route-not-found") {
 		return []string{at + " answers server.route-not-found"}
 	}
 
@@ -785,6 +787,7 @@ func TestDocsRoutesAreServed(t *testing.T) {
 		"POST /api/server/sign-in-providers",
 		"PATCH /api/server/sign-in-providers/zz",
 		"DELETE /api/server/sign-in-providers/zz",
+		"POST /api/server/sign-in-providers/zz/rebind",
 		"POST /api/dustpan/v1/sign-in/passkey/begin",
 		"POST /api/dustpan/v1/sign-in/passkey/finish",
 		"GET /api/server/session",

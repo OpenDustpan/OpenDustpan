@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -329,6 +330,9 @@ func (f *blockingExporter) ExportPortable(
 // store transaction (durabletest.Domain), so a refused write changes neither
 // the row nor the steps of the operation.
 type fakeRegistry struct {
+	// claimOwner replaces the owner in the answer of StartBackupClaimed.
+	claimOwner string
+
 	mem    *durabletest.Mem
 	ops    durable.Store
 	domain durabletest.Domain
@@ -359,13 +363,14 @@ func newFakeRegistry() *fakeRegistry {
 	}
 
 	return &fakeRegistry{
-		mem:     mem,
-		ops:     mem.Store(),
-		domain:  domain,
-		fence:   fence,
-		mu:      sync.Mutex{},
-		rows:    map[backup.ID]backup.Record{},
-		failGet: nil,
+		claimOwner: "",
+		mem:        mem,
+		ops:        mem.Store(),
+		domain:     domain,
+		fence:      fence,
+		mu:         sync.Mutex{},
+		rows:       map[backup.ID]backup.Record{},
+		failGet:    nil,
 
 		failGetAfter: 0,
 		gets:         0,
@@ -422,6 +427,10 @@ func (f *fakeRegistry) StartBackupClaimed(
 	})
 	if err != nil {
 		return durable.Operation{}, fmt.Errorf("start backup %s: %w", r.ID, err)
+	}
+
+	if f.claimOwner != "" {
+		op.Claim.Owner = f.claimOwner
 	}
 
 	return op, nil
@@ -495,7 +504,7 @@ func (f *fakeRegistry) FinishBackup(
 // RecordBackupAttempt records the step of fence and stores the attempt of the
 // row in one write, with the fence rules of the port.
 func (f *fakeRegistry) RecordBackupAttempt(
-	ctx context.Context, fence durable.StepFence, id backup.ID, attempt string,
+	ctx context.Context, fence durable.StepFence, id backup.ID, attempt string, _ []audit.Entry,
 ) error {
 	return f.domain.WriteStep(ctx, fence, f.fence, "", durabletest.Hooks{
 		Before: nil,
@@ -707,6 +716,7 @@ func blobRef(key string, data []byte) backup.BlobRef {
 
 func testSummary(refs ...backup.BlobRef) backup.Summary {
 	return backup.Summary{
+		LeftOutJobs:          backup.LeftOutJobs{Count: 0, Jobs: nil},
 		Dialect:              backup.DialectSQLite,
 		PrimaryInstallations: []string{"eu-west"},
 		WrapperIDs:           []string{"kek-1"},
@@ -852,6 +862,7 @@ func wantManifest(now time.Time, id backup.ID, sql, first, second []byte) backup
 	secondMD5 := md5.Sum(second) //nolint:gosec // The test recomputes the MD5 the manifest records.
 
 	return backup.Manifest{
+		LeftOutJobs:          nil,
 		CreatedAt:            now,
 		ID:                   id,
 		Attempt:              fixtureAttempt,

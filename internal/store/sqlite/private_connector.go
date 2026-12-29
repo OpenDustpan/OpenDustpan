@@ -24,8 +24,12 @@ import (
 //  3. Each time SQLite opens a file of the database, the private VFS
 //     (privateVFS) checks the open file by its descriptor. The DSN of the
 //     caller cannot select another VFS: openPrivate and openGuardedFile add
-//     the parameter.
-//  4. After the connect, this connector checks each sidecar file that exists.
+//     the parameter. openStaged adds it too, without this connector.
+//  4. Before SQLite opens the -wal file, the private VFS makes a missing -wal
+//     and -shm file (makeBeforeOpen). Another connection can delete the files
+//     that step 1 made, for example the last connection that closes. It cannot
+//     delete these, because SQLite holds a lock on the database file.
+//  5. After the connect, this connector checks each sidecar file that exists.
 //     A file that is not regular, or that group or other users can access,
 //     fails the connect with ErrFileMode, and the new connection closes. The
 //     check never changes a file and never changes the umask.
@@ -94,54 +98,24 @@ func (c privateConnector) refuse(ctx context.Context, err error) error {
 	return err
 }
 
-// driverConnector connects with the Open method of a driver and a DSN.
-type driverConnector struct {
-	inner driver.Driver
-	dsn   string
-}
-
-func (c driverConnector) Connect(context.Context) (driver.Conn, error) {
-	conn, err := c.inner.Open(c.dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open: %w", err)
-	}
-
-	return conn, nil
-}
-
-func (c driverConnector) Driver() driver.Driver { return c.inner }
+// errNoPrivatePath reports an open of a private file with no path.
+var errNoPrivatePath = errors.New("a private database file needs a path")
 
 // openPrivate opens dsn for the database at dbPath with the file mode layers
 // of privateConnector. The callers open files that the store staged, and a
 // staged file can be in WAL mode, so the layers make the sidecar files too.
 // SQLite opens each file through the private VFS, which checks the open file.
-// An error of the driver passes through as it is.
+// The driver translates its errors, as for the connection of the store.
+// It returns errNoPrivatePath for an empty dbPath.
 func openPrivate(dsn, dbPath string) (*sql.DB, error) {
-	dsn, err := withPrivateVFS(dsn, refuseWide)
-	if err != nil {
-		return nil, err
+	// Defense in depth: each caller passes an absolute path. This check stays
+	// because openGuardedFile applies no file mode layer without a path, so a
+	// new caller with no path would open a file that no layer checks.
+	if dbPath == "" {
+		return nil, errNoPrivatePath
 	}
 
-	probe, err := sql.Open("sqlite3", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open sqlite probe: %w", err)
-	}
-
-	inner := probe.Driver()
-
-	if err := probe.Close(); err != nil {
-		return nil, fmt.Errorf("close sqlite probe: %w", err)
-	}
-
-	connector := privateConnector{
-		inner:        driverConnector{inner: inner, dsn: dsn},
-		dbPath:       dbPath,
-		policy:       refuseWide,
-		makeSidecars: true,
-		logger:       nil,
-	}
-
-	return sql.OpenDB(connector), nil
+	return openGuardedFile(dsn, dbPath, refuseWide, nil)
 }
 
 // encodeDSNQuery encodes the parameters of a DSN. The driver decodes a URI

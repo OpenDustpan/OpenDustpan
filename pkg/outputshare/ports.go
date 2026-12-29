@@ -31,10 +31,10 @@ import (
 //
 // The store checks no grant. The caller checks the actions on the producer.
 // The store binds each call that names a rule to the producer of the route
-// (Get and Delete), so that a holder of an action on one producer cannot
+// (Get, Replace and Delete), so that a holder of an action on one producer cannot
 // reach a rule of another producer.
 type Store interface {
-	// Put creates the rule r. In one transaction it checks the fence, runs
+	// Put creates the rule r at version 1. In one transaction it checks the fence, runs
 	// r.Validate, checks that the producer, and a consumer of the producer
 	// namespace, exist with their stable IDs, counts the rules of
 	// r.Producer, writes the rule and appends the audit entry e. The caller
@@ -65,20 +65,40 @@ type Store interface {
 	// ID. A producer with no rule gives an empty list and no error. It returns
 	// ErrInvalid for an object that is not a unit, a collection or a namespace.
 	List(ctx context.Context, producer identity.Object) ([]Rule, error)
-	// Delete removes the rule id when its producer is exactly producer, as
-	// Get matches it, and appends the audit entry e in the transaction. It
-	// returns ErrNotFound for an unknown rule and for a rule of another
-	// producer, ErrInvalid, and namespace.ErrFenced. On every error the store
-	// changes nothing. The purge of a unit removes each rule whose producer or
+	// Delete removes the rule r.ID when its producer is exactly r.Producer, as
+	// Get matches it, and r.Version is its current version, and appends the
+	// audit entry e in the transaction. The version makes sure that e names the
+	// outputs that the removed rule shared. It returns ErrNotFound for an
+	// unknown rule and for a rule of another producer, ErrConflict when the
+	// rule has another version, ErrInvalid, and namespace.ErrFenced. On every
+	// error the store changes nothing. The purge of a unit removes each rule whose producer or
 	// consumer is that unit by its namespace and stable ID.
-	Delete(ctx context.Context, producer identity.Object, id ID, fence namespace.Fence, e audit.Entry) error
-	// Find returns one rule that covers the producer and names the consumer.
+	Delete(ctx context.Context, r Removal, fence namespace.Fence, e audit.Entry) error
+	// Replace sets the outputs that the rule c.ID shares to c.Shares, when the
+	// producer of the rule is exactly c.Producer, as Get matches it, and
+	// c.Version is the current version of the rule. It adds 1 to the version, appends the audit
+	// entry e in the transaction and returns the new rule. It returns:
+	//   - ErrNotFound for an unknown rule, for a rule of another producer and for
+	//     a stored rule that is not valid.
+	//   - ErrConflict when the rule has another version.
+	//   - ErrInvalid when a field of c is not valid, and for an entry with no
+	//     time.
+	//   - namespace.ErrFenced when the fence is stale or belongs to another
+	//     namespace than c.Producer.
+	//
+	// When ctx carries an idempotency.Completion, the store finishes it with the new
+	// Rule in the transaction. It returns idempotency.ErrLost when another request
+	// took the key.
+	//
+	// On every error the store changes nothing.
+	Replace(ctx context.Context, c Change, fence namespace.Fence, e audit.Entry) (Rule, error)
+	// Find returns each rule that covers the producer and names the consumer,
+	// ordered by ID.
 	// A rule covers the producer when its producer is the unit, the
 	// collection of the unit or the namespace of the unit. A rule names the
 	// consumer when its consumer is the unit or the collection of the unit,
 	// by stable ID in the producer namespace, or that namespace itself. A
-	// name never matches. Of several matches it returns the one with the
-	// lowest ID.
+	// name never matches.
 	//
 	// A producer whose unit has no stable ID is a producer that the adapter
 	// could not resolve. Find runs the same query for it and returns
@@ -90,9 +110,31 @@ type Store interface {
 	// consumer fails Placement.Validate, or the producer fails it for a
 	// reason other than a unit with no stable ID. A stored rule that fails
 	// Rule.Validate never matches.
-	Find(ctx context.Context, producer, consumer Placement) (Rule, error)
+	Find(ctx context.Context, producer, consumer Placement) ([]Rule, error)
 	// Settings keeps the output sharing setting of each namespace.
 	Settings
+}
+
+// Removal names the rule that a Delete removes.
+type Removal struct {
+	// Producer is the producer of the rule.
+	Producer identity.Object
+	// ID is the ID of the rule.
+	ID ID
+	// Version is the version of the rule that the caller read.
+	Version int64
+}
+
+// Change is a change of the outputs that a rule shares.
+type Change struct {
+	// Producer is the producer of the rule.
+	Producer identity.Object
+	// ID is the ID of the rule.
+	ID ID
+	// Version is the version of the rule that the writer read.
+	Version int64
+	// Shares is the new selection.
+	Shares Selection
 }
 
 // Settings keeps the output sharing setting of each namespace. Store embeds
@@ -184,18 +226,15 @@ type ReadRequest struct {
 	// decision with Secrets false, and the answer leaves out each secret
 	// output.
 	Secrets bool
-}
-
-// Decision is the answer of an allowed read.
-type Decision struct {
-	// Kind is the way of the read.
-	Kind ReadKind
-	// Rule is the rule that allowed a read by a job or by an attachment. It
-	// is empty for a read by a principal.
-	Rule ID
-	// Secrets is true when the answer may hold the secret outputs. When it
-	// is false, the answer leaves out each secret output.
-	Secrets bool
+	// Loaded names the outputs that the caller loaded and wants to answer. It
+	// is empty for a check before the load. Only a read by a job of another
+	// unit uses it: the caller answers an output only when Decision.Shares is
+	// true for its name.
+	Loaded []OutputName
+	// Single is true when the route answers one output by its name. When Loaded
+	// then holds a secret output that a rule shares, a read by a job of another
+	// unit is denied by CheckSecrets, because no answer gives its value.
+	Single bool
 }
 
 // The checks of a read that a DeniedError can name. When more than one check
@@ -428,6 +467,10 @@ type Output struct {
 	// output. A secret inside a plain object or list stays a marker of the
 	// tool, with no plain value and no ciphertext.
 	Value json.RawMessage
+	// HoldsSecret is true for a plain output with such a marker inside its
+	// value. Only the source knows the marker of its tool: a plain object can
+	// have the same shape.
+	HoldsSecret bool
 }
 
 // Outputs reads the root outputs of the latest state of a unit. The store of
@@ -508,7 +551,7 @@ type Outputs interface {
 // of the job by its reference, the namespace of the job gets no entry, and
 // the denial is hidden (DeniedError.IsHidden).
 type Checker interface {
-	// CheckRead returns the decision for req. It returns a *DeniedError when
+	// CheckRead returns the decision for req, and does not change req. It returns a *DeniedError when
 	// a check denies. The error unwraps to one sentinel only, as
 	// DeniedError says. It returns ErrInvalid when req.Producer holds no
 	// unit reference, when a producer with a stable ID fails
@@ -516,5 +559,5 @@ type Checker interface {
 	// principal, and when req.Attachment fails AttachmentRef.Validate. It
 	// returns an error of a port that it could not read. On each error the
 	// caller answers no output.
-	CheckRead(ctx context.Context, req ReadRequest) (Decision, error)
+	CheckRead(ctx context.Context, req *ReadRequest) (Decision, error)
 }

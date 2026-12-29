@@ -29,7 +29,8 @@ const (
 	StateVersionLineageMismatch = "state-version.lineage-mismatch"
 	// StateVersionRevealPathTooLong means that the value path of the reveal is longer than maxBytes bytes.
 	StateVersionRevealPathTooLong = "state-version.reveal-path-too-long"
-	// StateVersionStaleSerial means that the serial of the state is not newer than the serial of the current state.
+	// StateVersionStaleSerial means that the serial of the state is not newer than the serial of the current state or,
+	// under an apply claim, than the last serial of the claim or the serial of its base.
 	StateVersionStaleSerial = "state-version.stale-serial"
 	// StateVersionTooComplex means that the server refuses the state for a masked read: too deep, too large,
 	// or a sensitive mark that it cannot find with one rule.
@@ -37,6 +38,9 @@ const (
 	// StateVersionUploadDenied means that the upload capability of the state version is not valid, has expired, or the
 	// state version takes no upload.
 	StateVersionUploadDenied = "state-version.upload-denied"
+	// StateVersionUploadLocked means that a manual lock stopped the upload of the state version. It names no
+	// holder: the upload URL is the only credential of the caller.
+	StateVersionUploadLocked = "state-version.upload-locked"
 )
 
 // stateVersionSpecs are the codes of the state versions of the TFE-compatible API.
@@ -97,12 +101,17 @@ func stateVersionSpecs() []Spec {
 		},
 		{
 			Code:    StateVersionStaleSerial,
-			Meaning: "the serial of the state is not newer than the serial of the current state",
+			Meaning: "the serial of the state is not newer than the serial of the current state or, under an apply claim, than the last serial of the claim or the serial of its base",
 			Args:    nil,
 		},
 		{
 			Code:    StateVersionUploadDenied,
 			Meaning: "the upload capability of the state version is not valid, has expired, or the state version takes no upload",
+			Args:    nil,
+		},
+		{
+			Code:    StateVersionUploadLocked,
+			Meaning: "a manual lock stopped the upload of the state version",
 			Args:    nil,
 		},
 	}

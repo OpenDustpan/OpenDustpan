@@ -81,7 +81,9 @@ type memArtifacts struct {
 	logs       map[history.ItemRef]*memLogVersion
 	kind       secret.ItemKind
 	entries    []audit.Entry
-	mu         sync.Mutex
+	// now is the clock of the database, which is the clock of the process here.
+	now func() time.Time
+	mu  sync.Mutex
 }
 
 func newMemArtifacts(kind secret.ItemKind) *memArtifacts {
@@ -92,6 +94,7 @@ func newMemArtifacts(kind secret.ItemKind) *memArtifacts {
 		plans:      map[history.ItemRef]*memPlan{},
 		logs:       map[history.ItemRef]*memLogVersion{},
 		kind:       kind,
+		now:        time.Now,
 		entries:    nil,
 		mu:         sync.Mutex{},
 	}
@@ -197,7 +200,7 @@ func (m *memArtifacts) Seed(
 		t.Fatalf("key ref: %v", err)
 	}
 
-	_, err = m.CreateItemKey(t.Context(), secret.ItemKey{
+	_, err = m.storeKey(secret.ItemKey{
 		CreatedAt: at, ShreddedAt: time.Time{}, Ref: ref, ID: keyID, WrapperID: "builtin-1",
 		Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
 	}, f)
@@ -267,11 +270,6 @@ func (m *memArtifacts) GetNamespace(_ context.Context, name namespace.Name) (nam
 	return ns, nil
 }
 
-// SetOverrides implements namespace.Store. The suite does not use it.
-func (m *memArtifacts) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // ListNamespaces implements namespace.Store. The suite does not use it.
 func (m *memArtifacts) ListNamespaces(context.Context) ([]namespace.Namespace, error) {
 	return nil, nil
@@ -279,28 +277,6 @@ func (m *memArtifacts) ListNamespaces(context.Context) ([]namespace.Namespace, e
 
 // Ping implements namespace.Store.
 func (m *memArtifacts) Ping(context.Context) error { return nil }
-
-// CreateItemKey implements secret.ItemKeyIndex.
-func (m *memArtifacts) CreateItemKey(_ context.Context, k secret.ItemKey, f namespace.Fence) (secret.ItemKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if err := m.fenced(f); err != nil {
-		return secret.ItemKey{}, err
-	}
-
-	if stored, ok := m.keys[k.Ref]; ok {
-		if stored.Shredded() {
-			return stored, secret.ErrShredded
-		}
-
-		return stored, nil
-	}
-
-	m.keys[k.Ref] = k
-
-	return k, nil
-}
 
 // GetItemKey implements secret.ItemKeyIndex.
 func (m *memArtifacts) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
@@ -317,6 +293,13 @@ func (m *memArtifacts) GetItemKey(_ context.Context, ref secret.ItemRef) (secret
 	default:
 		return k, nil
 	}
+}
+
+// GetItemKeyNow implements secret.ItemKeyIndex.
+func (m *memArtifacts) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, err := m.GetItemKey(ctx, ref)
+
+	return k, m.now(), err
 }
 
 // ShredItemKey implements secret.ItemKeyIndex.
@@ -571,6 +554,28 @@ func (m *memArtifacts) RequeueShreds(_ context.Context, names []string, f namesp
 	return nil
 }
 
+// storeKey stores the record k under the fence f.
+func (m *memArtifacts) storeKey(k secret.ItemKey, f namespace.Fence) (secret.ItemKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.fenced(f); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	if stored, ok := m.keys[k.Ref]; ok {
+		if stored.Shredded() {
+			return stored, secret.ErrShredded
+		}
+
+		return stored, nil
+	}
+
+	m.keys[k.Ref] = k
+
+	return k, nil
+}
+
 // seedPlanLocked creates a plan of unit in the situation s: of a job that
 // ended for SituationOld, of a job that waits for SituationRunning. The
 // caller holds the lock.
@@ -610,7 +615,7 @@ func (m *memArtifacts) checkLocked(item history.ItemRef, c history.Cause) (*hist
 
 	if v, ok := m.logs[item]; ok && item.Kind == secret.ItemKindJobLog {
 		if v.mark == "" {
-			if err := job.CheckLogRedaction(&v.ref, v.current, c); err != nil {
+			if err := job.CheckLogRedaction(&v.ref, job.StateRunning, v.current, c); err != nil {
 				return nil, err
 			}
 		}
@@ -726,22 +731,34 @@ func TestRedactionRules(t *testing.T) {
 	logs := []struct {
 		name    string
 		v       job.LogRef
+		state   job.State
 		current bool
 		cause   history.Cause
 		want    error
 	}{
-		{"an older version on request", closed, false, history.CauseRequest, nil},
-		{"the current version on request", closed, true, history.CauseRequest, history.ErrLatest},
-		{"the current version at the end of retention", closed, true, history.CauseRetention, nil},
-		{"an open version on request", open, true, history.CauseRequest, history.ErrInProgress},
-		{"an open version at the end of retention", open, true, history.CauseRetention, history.ErrInProgress},
+		{"an older version on request", closed, job.StateSucceeded, false, history.CauseRequest, nil},
+		{"the current version on request", closed, job.StateSucceeded, true, history.CauseRequest, history.ErrLatest},
+		{"the current version at the end of retention", closed, job.StateRunning, true, history.CauseRetention, nil},
+		{"an open version on request", open, job.StateFailed, true, history.CauseRequest, history.ErrInProgress},
+		{
+			"an open version at the end of retention", open, job.StateRunning, true, history.CauseRetention,
+			history.ErrInProgress,
+		},
+		{
+			"an open version of an ended job at the end of retention",
+			open,
+			job.StateFailed,
+			true,
+			history.CauseRetention,
+			nil,
+		},
 	}
 
 	for _, tt := range logs {
 		t.Run("log: "+tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if err := job.CheckLogRedaction(&tt.v, tt.current, tt.cause); !errors.Is(err, tt.want) ||
+			if err := job.CheckLogRedaction(&tt.v, tt.state, tt.current, tt.cause); !errors.Is(err, tt.want) ||
 				(tt.want == nil && err != nil) {
 				t.Errorf("CheckLogRedaction() = %v, want %v", err, tt.want)
 			}

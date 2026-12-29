@@ -23,6 +23,7 @@ Changed by:
   of the decision does not apply to it. The approval of a Pulumi destroy binds
   to the state version, and not to a part hash.
 - ADR 437 extends decision 7: the oldest Pulumi CLI version of an apply.
+- ADR 452 changes decision 7: a stale plan ends the run of a CLI and does not plan again.
 .
 ## Context
 

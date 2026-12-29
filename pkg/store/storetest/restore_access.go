@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -220,15 +221,15 @@ func createKeepSession(t *testing.T, ports keepAccessPorts) {
 		ID:          "ses-keep",
 		PrincipalID: "prn-ses",
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.10",
-		UserAgent:   "storetest",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.10",
+		UserAgent:  "storetest",
+		Generation: 1,
 	}
 
 	entry := ServerChange(now(), "session:ses-keep")
 
-	if err := ports.sessions.CreateSession(ctx, ses, keepSessionDigest(1), entry); err != nil {
+	if _, err := ports.sessions.CreateSession(ctx, ses, keepSessionDigest(1), entry); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 
@@ -447,7 +448,7 @@ func updateKeepGroup(t *testing.T, principals principal.Store) {
 	group.Description = "changed after the backup"
 	group.UpdatedAt = now().Add(3 * time.Hour)
 
-	if err := principals.UpdateGroup(ctx, group, ServerChange(group.UpdatedAt, "group:grp-ops")); err != nil {
+	if err := principals.UpdateGroup(ctx, group, ServerChange(group.UpdatedAt, "group:grp-ops"), nil); err != nil {
 		t.Fatalf("update group: %v", err)
 	}
 }
@@ -714,15 +715,15 @@ func checkKeptSessionEnded(t *testing.T, sessions session.Store) {
 	}
 }
 
-// checkKeptLiveRequest proves the live-only sign-in request survived the
-// keep restore by taking it.
+// checkKeptLiveRequest proves the keep restore deleted the live-only sign-in
+// request: a sign-in that started before a restore cannot finish after it.
 func checkKeptLiveRequest(t *testing.T, sessions session.Store) {
 	t.Helper()
 
 	takeAt := now().Add(3*time.Hour + 5*time.Minute)
 
-	if _, err := sessions.TakeRequest(t.Context(), keepSessionDigest(3), takeAt); err != nil {
-		t.Fatalf("take live sign-in request after a keep restore: %v", err)
+	if _, err := sessions.TakeRequest(t.Context(), keepSessionDigest(3), takeAt); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("take live sign-in request after a keep restore = %v, want %v", err, session.ErrNotFound)
 	}
 }
 
@@ -863,8 +864,8 @@ func checkReplacedPrincipal(t *testing.T, principals principal.Store) {
 	}
 }
 
-// checkReplacedSession proves ses-keep is active again after the replacing
-// restore.
+// checkReplacedSession proves the replacing restore brought the row of
+// ses-keep back from the backup, where it was live, and ended it.
 func checkReplacedSession(t *testing.T, sessions session.Store) {
 	t.Helper()
 
@@ -873,18 +874,20 @@ func checkReplacedSession(t *testing.T, sessions session.Store) {
 		t.Fatalf("get replaced session: %v", err)
 	}
 
-	if !got.EndedAt.IsZero() {
-		t.Fatal("session ses-keep is ended after a restore that replaces the access tables, want active")
+	if got.EndedAt.IsZero() || got.EndReason != session.ReasonRestore {
+		t.Fatalf("session ses-keep after a replacing restore = ended %v for %q, want ended for %q",
+			got.EndedAt, got.EndReason, session.ReasonRestore)
 	}
 }
 
-// checkReplacedRequest proves the backup sign-in request is back after the
-// replacing restore by taking it.
+// checkReplacedRequest proves the replacing restore does not bring back the
+// sign-in request of the backup: it could be used already.
 func checkReplacedRequest(t *testing.T, sessions session.Store) {
 	t.Helper()
 
-	if _, err := sessions.TakeRequest(t.Context(), keepSessionDigest(2), now().Add(time.Minute)); err != nil {
-		t.Fatalf("take backup sign-in request after a replacing restore: %v", err)
+	_, err := sessions.TakeRequest(t.Context(), keepSessionDigest(2), now().Add(time.Minute))
+	if !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("take backup sign-in request after a replacing restore = %v, want %v", err, session.ErrNotFound)
 	}
 }
 
@@ -1147,7 +1150,7 @@ func checkKeepMismatchPrincipal(t *testing.T, s RestoreStore) {
 		t.Fatalf("get live namespace: %v", err)
 	}
 
-	person := principal.Principal{
+	person := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt:   now(),
 		UpdatedAt:   now(),
 		DisabledAt:  time.Time{},
@@ -1159,7 +1162,7 @@ func checkKeepMismatchPrincipal(t *testing.T, s RestoreStore) {
 		Namespace:   fresh.Name,
 		GroupCount:  0,
 		BreakGlass:  false,
-	}
+	})
 
 	entry := ServerChange(now(), "principal:prn-fresh")
 	entry.Namespace = fresh.Name
@@ -1259,15 +1262,15 @@ func createLiveOnlyPrincipal(t *testing.T, ports keepAccessPorts) {
 		ID:          "ses-live-only",
 		PrincipalID: "prn-live-only",
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.11",
-		UserAgent:   "storetest",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.11",
+		UserAgent:  "storetest",
+		Generation: 1,
 	}
 
 	digest := session.Digest(sha256.Sum256([]byte("live-only session")))
 
-	if err := ports.sessions.CreateSession(ctx, ses, digest, ServerChange(at, "session:ses-live-only")); err != nil {
+	if _, err := ports.sessions.CreateSession(ctx, ses, digest, ServerChange(at, "session:ses-live-only")); err != nil {
 		t.Fatalf("create live-only session: %v", err)
 	}
 

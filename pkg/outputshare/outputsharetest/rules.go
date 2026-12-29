@@ -86,6 +86,8 @@ func (r *ruleRig) ruleWithID(id string, producer, consumer identity.Object) outp
 		CreatedBy: tester,
 		Producer:  producer,
 		Consumer:  consumerOf(consumer),
+		Shares:    outputshare.AllPlain(),
+		Version:   0,
 	}
 }
 
@@ -247,15 +249,16 @@ func (r *ruleRig) auditCount() int {
 	return len(r.h.Audited(r.t, r.ns.String()))
 }
 
-// find returns the rule that Find gives for the placements.
-func (r *ruleRig) find(producer, consumer outputshare.Placement) (outputshare.Rule, error) {
+// find returns the rules that Find gives for the placements.
+func (r *ruleRig) find(producer, consumer outputshare.Placement) ([]outputshare.Rule, error) {
 	r.t.Helper()
 
 	return r.h.Store.Find(r.t.Context(), producer, consumer)
 }
 
-// wantFind fails the test unless Find gives the rule id.
-func (r *ruleRig) wantFind(producer, consumer outputshare.Placement, id outputshare.ID) {
+// wantFind fails the test unless Find gives exactly the rules ids, in the order
+// of their IDs.
+func (r *ruleRig) wantFind(producer, consumer outputshare.Placement, ids ...outputshare.ID) {
 	r.t.Helper()
 
 	got, err := r.find(producer, consumer)
@@ -263,8 +266,13 @@ func (r *ruleRig) wantFind(producer, consumer outputshare.Placement, id outputsh
 		r.t.Fatalf("Find(%s, %s): %v", producer.Unit, consumer.Unit, err)
 	}
 
-	if got.ID != id {
-		r.t.Fatalf("Find(%s, %s) = %s, want %s", producer.Unit, consumer.Unit, got.ID, id)
+	found := make([]outputshare.ID, 0, len(got))
+	for i := range got {
+		found = append(found, got[i].ID)
+	}
+
+	if want := slices.Sorted(slices.Values(ids)); !slices.Equal(found, want) {
+		r.t.Fatalf("Find(%s, %s) = %s, want %s", producer.Unit, consumer.Unit, found, want)
 	}
 }
 
@@ -277,8 +285,15 @@ func (r *ruleRig) wantNoRule(producer, consumer outputshare.Placement) {
 	}
 }
 
-// del removes the rule with the current fence.
+// del removes the rule at version 1 with the current fence.
 func (r *ruleRig) del(producer identity.Object, id outputshare.ID) error {
+	r.t.Helper()
+
+	return r.delAt(producer, id, 1)
+}
+
+// delAt removes the rule at version with the current fence.
+func (r *ruleRig) delAt(producer identity.Object, id outputshare.ID, version int64) error {
 	r.t.Helper()
 
 	fence := r.fence()
@@ -288,9 +303,13 @@ func (r *ruleRig) del(producer identity.Object, id outputshare.ID) error {
 		CreatedBy: "",
 		Producer:  producer,
 		Consumer:  outputshare.Consumer{Kind: "", Namespace: "", ID: ""},
+		Shares:    outputshare.Selection{},
+		Version:   0,
 	})
 
-	return r.h.Store.Delete(r.t.Context(), producer, id, fence, e)
+	return r.h.Store.Delete(
+		r.t.Context(), outputshare.Removal{Producer: producer, ID: id, Version: version}, fence, e,
+	)
 }
 
 // wantHidden fails the test unless Get and Delete of the rule id by the
@@ -324,6 +343,8 @@ func emptyRule() *outputshare.Rule {
 		CreatedBy: "",
 		Producer:  identity.Object{},
 		Consumer:  outputshare.Consumer{Kind: "", Namespace: "", ID: ""},
+		Shares:    outputshare.Selection{},
+		Version:   0,
 	}
 }
 
@@ -383,7 +404,7 @@ func needHook(t *testing.T, h Harness, hooks ...string) {
 
 // ruleCases are the cases of the rule store.
 func ruleCases() []suiteCase {
-	return slices.Concat(rulePutCases(), ruleLifeCases())
+	return slices.Concat(rulePutCases(), ruleSelectionCases(), ruleLifeCases())
 }
 
 // rulePutCases are the cases of the write, the read and the delete of a rule.
@@ -462,6 +483,7 @@ func ruleLifeCases() []suiteCase {
 			testFindConsumerLevels,
 			"store: find matches a consumer unit, its collection and the namespace of the producer",
 		},
+		{testFindEachMatch, "store: find returns each rule that matches, ordered by ID"},
 		{testFindNoNamespaceAcross, "store: find never matches a namespace rule for a consumer of another namespace"},
 		{testFindCrossByID, "store: find refuses even a stored rule for another namespace"},
 		{testFindAfterMove, "store: find after a move of the consumer to another collection"},
@@ -915,7 +937,9 @@ func testRuleDeleteStaleFence(t *testing.T, h Harness) {
 		{Namespace: acme, FailoverVersion: fence.FailoverVersion + 1},
 		other,
 	} {
-		err := h.Store.Delete(t.Context(), a.Unit, rule.ID, bad, ruleEntry(bad, rule))
+		err := h.Store.Delete(
+			t.Context(), outputshare.Removal{Producer: a.Unit, ID: rule.ID, Version: 1}, bad, ruleEntry(bad, rule),
+		)
 		if !errors.Is(err, namespace.ErrFenced) {
 			t.Fatalf("Delete with the fence %+v = %v, want namespace.ErrFenced", bad, err)
 		}
@@ -1186,6 +1210,23 @@ func testFindConsumerLevels(t *testing.T, h Harness) {
 	r.wantFind(a3, e, byNamespace.ID)
 }
 
+// testFindEachMatch proves that Find hides no match: each rule can share other
+// outputs. The rule with the lowest ID is the last one that the test saves.
+func testFindEachMatch(t *testing.T, h Harness) {
+	t.Helper()
+
+	r := newRuleRig(t, h)
+	a, b := r.unit("a", "team"), r.unit("b", "dest")
+
+	r.mustPut(r.ruleWithID("rule-3", a.Unit, b.Unit))
+	r.mustPut(r.ruleWithID("rule-2", collectionOf(a), nsObject(r.ns)))
+	r.mustPut(r.ruleWithID("rule-1", nsObject(r.ns), collectionOf(b)))
+	// A rule for another consumer is not a match.
+	r.mustPut(r.ruleWithID("rule-0", a.Unit, r.unit("c", "").Unit))
+
+	r.wantFind(a, b, "rule-1", "rule-2", "rule-3")
+}
+
 func testFindNoNamespaceAcross(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -1334,9 +1375,9 @@ func RawRuleInsertPostgres() string {
 // rawRuleInsert builds the statement with the placeholder of the dialect.
 func rawRuleInsert(placeholder func(i int) string) string {
 	cols := "namespace, id, producer_kind, producer_id, consumer_kind, consumer_namespace, consumer_id, " +
-		"created_by, created_at_ms"
+		"created_by, created_at_ms, shares_each_plain, version"
 
-	const columns = 9
+	const columns = 11
 
 	marks := make([]string, 0, columns)
 
@@ -1345,6 +1386,17 @@ func rawRuleInsert(placeholder func(i int) string) string {
 	}
 
 	return "INSERT INTO output_sharing_rules (" + cols + ") VALUES (" + strings.Join(marks, ", ") + ")"
+}
+
+// RawOutputInsertSQLite is the statement that writes one output of a rule with
+// direct SQL on SQLite: the namespace, the rule ID, the name and the secret mark.
+func RawOutputInsertSQLite() string {
+	return "INSERT INTO output_sharing_rule_outputs (namespace, rule_id, name, secret) VALUES (?, ?, ?, ?)"
+}
+
+// RawOutputInsertPostgres is RawOutputInsertSQLite for PostgreSQL.
+func RawOutputInsertPostgres() string {
+	return "INSERT INTO output_sharing_rule_outputs (namespace, rule_id, name, secret) VALUES ($1, $2, $3, $4)"
 }
 
 // RawRuleRow returns the column values of the row that holds the rule r, in
@@ -1374,6 +1426,7 @@ func RawRuleRow(r outputshare.Rule) []any {
 	return []any{
 		r.Producer.Namespace().String(), string(r.ID), kind(r.Producer), stable(r.Producer),
 		string(r.Consumer.Kind), r.Consumer.Namespace.String(), r.Consumer.ID, r.CreatedBy, int64(1),
+		r.Shares.SharesEachPlain(), int64(1),
 	}
 }
 

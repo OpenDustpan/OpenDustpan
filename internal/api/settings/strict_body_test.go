@@ -34,6 +34,10 @@ func TestEveryWriteRefusesNullAndARepeatedKey(t *testing.T) {
 			repeated: `{"pool":"` + poolJobs + `","pool":""}`,
 		},
 		{
+			name: "collection defaults", method: http.MethodPut, path: collectionPath, header: ifMatch(`"0"`),
+			repeated: `{"applyTiming":{"value":"","allowOverride":true,"allowOverride":false}}`,
+		},
+		{
 			name:     "bulk",
 			method:   http.MethodPost,
 			path:     bulkPath,

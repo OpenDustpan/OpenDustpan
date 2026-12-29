@@ -5,6 +5,8 @@
 //  1. It checks the Assertion.
 //  2. It checks that the provider of the route is the provider of the
 //     Assertion, and that the kind of the method is the kind of the provider.
+//     For a provider of the configuration, it then writes the record of what
+//     identifies the people of the provider, or compares it with the record.
 //  3. It finds the principal. The source of a new principal comes from the
 //     kind of the method, never from a second value.
 //  4. For a method that reports the person as disabled, it disables the
@@ -33,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -62,6 +65,7 @@ var ErrNoMembershipSource = errors.New("the sign-in provider has no membership s
 const (
 	ReasonAssertion          = "sign-in assertion is not valid"
 	ReasonProviderMismatch   = "assertion names another provider than the route"
+	ReasonProviderBinding    = "sign-in provider does not match its record"
 	ReasonMethodMismatch     = "assertion method is not the method of the provider"
 	ReasonNoSource           = "sign-in method has no principal source"
 	ReasonProviderKind       = "sign-in provider has no method kind that the service accepts"
@@ -79,7 +83,6 @@ const (
 	ReasonReplay             = "sign-in value was used before"
 	ReasonBinding            = "callback does not match the sign-in request"
 	ReasonInput              = "sign-in input is not valid"
-	ReasonUntrustedSource    = "request does not come from a trusted proxy"
 	ReasonNoAssertion        = "request carries no sign-in assertion"
 	ReasonGroupsMissing      = "sign-in answer has no groups"
 	ReasonProviderOff        = "sign-in provider is off"
@@ -91,6 +94,12 @@ const (
 	ReasonLocalPrincipalGone = "principal of the local user was not found"
 	ReasonDisableLastAdmin   = "identity provider reports the last administrator as disabled, and the server keeps the person"
 	ReasonGenerationChanged  = "session generation changed during the sign-in"
+	// ReasonSubjectMissing is a code of the catalog: an administrator finds a
+	// provider that sends no sub claim by it.
+	ReasonSubjectMissing = errcode.SignInSubjectMissing
+	// ReasonUntrustedProxy is a code of the catalog: an administrator finds a
+	// request that did not come through the proxy of the provider by it.
+	ReasonUntrustedProxy = errcode.SignInUntrustedProxy
 )
 
 // Answer tells an HTTP adapter which answer a refusal gets.
@@ -150,11 +159,19 @@ type Request struct {
 	// Entry carries the source address, the user agent, the request ID and
 	// the channel of the request. The service fills the other fields.
 	Entry audit.Entry
+	// Peer is the address of the TCP connection of a sign-in with the trusted
+	// header of a proxy, never the address of a forwarded header. The audit
+	// entry of a refusal shows it. The zero Addr is a sign-in of another
+	// method.
+	Peer netip.Addr
 	// Provider is the provider of the route.
 	Provider Provider
 	// Assertion is the Assertion of the method. For ErrSubjectDisabled it
 	// holds only the provider ID, the subject and the method.
 	Assertion session.Assertion
+	// verifiedPerson is the person of the passkey that the server checked, for
+	// the entry of a refusal. It is empty for every other method.
+	verifiedPerson string
 }
 
 // LocalRequest is a sign-in that the local password completed. The
@@ -196,6 +213,18 @@ type Result struct {
 	// authentication, the AuthTime of the session. Only then can the access
 	// cookie carry an SSO fact.
 	AuthTimeKnown bool
+}
+
+// Bindings keeps the record of what identifies the people of each provider of
+// the configuration.
+type Bindings interface {
+	// Bind records the issuer or the directory of the provider id when it has
+	// no record, and compares it with the record when it has one. It returns an
+	// error that matches session.ErrIssuerChanged for another record,
+	// session.ErrBindingLost or session.ErrProviderHasPeople when the record is
+	// gone and people signed in before, and session.ErrProviderNotFound for a
+	// provider that is not in the configuration.
+	Bind(ctx context.Context, id string) error
 }
 
 // Principals finds or makes the principal of a sign-in.
@@ -248,6 +277,9 @@ type Removals interface {
 // Config holds the ports of a Service. Groups may be nil: the service then
 // applies no group claim, and the audit entry of the session says so.
 type Config struct {
+	// Bindings is asked before a provider of the configuration makes, finds or
+	// disables a person.
+	Bindings    Bindings
 	Principals  Principals
 	Disabler    Disabler
 	Generations Generations
@@ -285,6 +317,8 @@ type Service struct {
 // required port.
 func New(cfg Config) (*Service, error) {
 	switch {
+	case cfg.Bindings == nil:
+		return nil, fmt.Errorf("%w: provider bindings", ErrMissingDependency)
 	case cfg.Principals == nil:
 		return nil, fmt.Errorf("%w: principals", ErrMissingDependency)
 	case cfg.Disabler == nil:
@@ -321,8 +355,15 @@ func SourceOf(kind session.MethodKind) (principal.Source, bool) {
 		return principal.SourceLDAP, true
 	}
 
-	// SAML, CAS and the trusted header get their source with the first
-	// adapter of the method. The local methods make no principal here. An
+	if kind == session.MethodCAS {
+		return principal.SourceCAS, true
+	}
+
+	if kind == session.MethodHeader {
+		return principal.SourceHeader, true
+	}
+
+	// SAML gets its source with the first adapter of the method. The local methods make no principal here. An
 	// empty or unknown kind has no source.
 	return "", false
 }
@@ -372,6 +413,10 @@ func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
 	source, r := s.admit(ctx, req)
 	if r != nil {
 		return none, s.refuse(ctx, req, r)
+	}
+
+	if err := s.bindProvider(ctx, req); err != nil {
+		return none, err
 	}
 
 	a := &req.Assertion
@@ -429,7 +474,7 @@ func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
 	}
 
 	out := s.startSession(ctx, e, &session.Start{
-		AuthTime: authTime(a, s.cfg.Sessions.Now()), PrincipalID: p.ID, Provider: req.Provider.ID,
+		AuthTime: authTime(a, s.cfg.Sessions.Now()), PrincipalID: p.ID, Provider: req.Provider.ID, Reason: "",
 		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: 0, Stored: req.Provider.Stored, Alert: nil,
 	})
 
@@ -447,9 +492,11 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	a := &req.Assertion
 	ref := &Request{
-		MethodErr: nil,
-		Entry:     req.Entry,
-		Assertion: req.Assertion,
+		verifiedPerson: "",
+		Peer:           netip.Addr{},
+		MethodErr:      nil,
+		Entry:          req.Entry,
+		Assertion:      req.Assertion,
 		Provider: Provider{
 			ID:         session.LocalProviderID,
 			Kind:       session.MethodLocalPassword,
@@ -483,7 +530,7 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	out := s.startSession(ctx, e, &session.Start{
 		AuthTime: a.AuthTime, PrincipalID: a.PrincipalID, Provider: session.LocalProviderID,
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: req.Generation, Stored: false, Alert: nil,
+		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: req.Generation, Stored: false, Reason: "", Alert: nil,
 	})
 
 	if errors.Is(out.err, session.ErrGenerationChanged) {
@@ -537,6 +584,39 @@ func (s *Service) admit(ctx context.Context, req *Request) (principal.Source, *r
 	return source, nil
 }
 
+// bindProvider makes sure that a provider of the configuration has its record
+// before it reaches a person, and refuses the sign-in when the record names
+// another issuer or directory. A failed read or write returns the error, so the
+// sign-in stops.
+//
+// Defense in depth: the start of the server does the same check. This check does
+// not rely on it, because a restore can remove or replace the record while the
+// server runs. A stored provider has no check here: a restore and a
+// rebind change its record and its settings together. The start of its session
+// checks only that the provider is on.
+func (s *Service) bindProvider(ctx context.Context, req *Request) error {
+	if req.Provider.Stored {
+		return nil
+	}
+
+	err := s.cfg.Bindings.Bind(ctx, req.Provider.ID)
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, session.ErrIssuerChanged) && !errors.Is(err, session.ErrBindingLost) &&
+		!errors.Is(err, session.ErrProviderHasPeople) && !errors.Is(err, session.ErrProviderNotFound) {
+		return fmt.Errorf("check the record of the sign-in provider: %w", err)
+	}
+
+	s.cfg.Logger.WarnContext(ctx, "sign-in refused: the sign-in provider does not match its record",
+		slog.String("provider", req.Provider.ID), slog.String("error", err.Error()))
+
+	return s.refuse(ctx, req, &refusal{
+		reason: ReasonProviderBinding, answer: AnswerFailed, idpSubject: "", cause: err,
+	})
+}
+
 // isTarget reports whether the principal p is the person of the subject that
 // an identity provider may sign in or disable: a person of exactly this
 // subject, in no namespace, not a break-glass account and not a temporary
@@ -573,6 +653,12 @@ func checkLocal(req *LocalRequest) string {
 	case req.PrincipalID == "" || a.PrincipalID != req.PrincipalID || a.Subject != req.UserID:
 		// The Assertion must name the person of the record.
 		return ReasonAssertion
+	case req.Generation == 0:
+		// Defense in depth: the record of the password never gives the generation 0. A start with 0
+		// takes the generation of now and does not compare, so a change of the
+		// credentials after the check would be missed. This check stays so that a
+		// faulty reader cannot start such a session. It does not rely on it.
+		return ReasonGenerationChanged
 	default:
 		return ""
 	}
@@ -758,7 +844,7 @@ func (s *Service) groupsFailed(ctx context.Context, req *Request, idpSubject str
 // an adapter that passes an empty ID or a kind that is not a method port
 // cannot start a session.
 func checkProviderKind(p *Provider) string {
-	if !session.ValidProviderID(p.ID) || p.ID == session.LocalProviderID || p.ID == session.DevProviderID {
+	if !session.ValidProviderID(p.ID) || session.ReservedProviderID(p.ID) {
 		return ReasonProviderKind
 	}
 

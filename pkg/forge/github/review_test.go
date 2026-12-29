@@ -1013,7 +1013,9 @@ func repoAnswer(defaultBranch string) hostAnswer {
 }
 
 func headAnswer(sha string) hostAnswer {
-	return okAnswer(map[string]any{"object": map[string]any{"sha": sha}})
+	return okAnswer(map[string]any{
+		"ref": "refs/heads/dustpan/j-1", "object": map[string]any{"sha": sha, "type": "commit"},
+	})
 }
 
 func deletedAnswer() hostAnswer {

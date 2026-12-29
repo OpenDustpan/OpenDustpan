@@ -33,6 +33,11 @@ import (
 // Header is the request header that carries the key.
 const Header = "Idempotency-Key"
 
+// RefOf returns the reference of the record of key for the request r of principal.
+func RefOf(r *http.Request, principal string, key idempotency.Key) idempotency.Ref {
+	return idempotency.Ref{Principal: principal, Method: r.Method, Path: r.URL.EscapedPath(), Key: key}
+}
+
 // ReplayedHeader is the answer header of a replay.
 const ReplayedHeader = "Idempotent-Replayed"
 
@@ -168,6 +173,8 @@ type Call struct {
 	Serve http.HandlerFunc
 	// Principal names the caller.
 	Principal string
+	// objectID is the stable ID of HandleObject, or empty.
+	objectID string
 	// Required says that the route needs the key: a request with no key
 	// answers 400.
 	Required bool
@@ -182,6 +189,16 @@ type Call struct {
 // c.Serve. A refusal whose code the catalog refuses answers 500 with the code
 // of an internal failure, and Handle logs the code and the cause.
 func (m *Middleware) Handle(w http.ResponseWriter, r *http.Request, c Call) error {
+	return m.handleRoute(w, r, c, nil)
+}
+
+// HandleObject is Handle for a route whose path names an object by a name that another
+// object can take later. objectID is the stable ID of the object that the name has now. A
+// key that a request on an earlier object with that name used answers 422 with CodeReused.
+// So a replay never reports a write of an object that does not exist now.
+func (m *Middleware) HandleObject(w http.ResponseWriter, r *http.Request, objectID string, c Call) error {
+	c.objectID = objectID
+
 	return m.handleRoute(w, r, c, nil)
 }
 
@@ -264,14 +281,12 @@ func (m *Middleware) serveCall(
 		return err
 	}
 
-	ref := idempotency.Ref{Principal: c.Principal, Method: r.Method, Path: r.URL.EscapedPath(), Key: key}
+	ref := RefOf(r, c.Principal, key)
 
-	// The query and the If-Match header are part of the request: another
-	// query or another precondition is another request.
 	//nolint:forbidigo // The raw query goes into a digest as bytes. No parameter is read from it.
-	material := frame(body, []byte(r.URL.RawQuery), []byte(strings.Join(apidesc.HeaderValues(r, "If-Match"), ",")))
+	query := []byte(r.URL.RawQuery)
 
-	res, err := m.store.Begin(r.Context(), ref, material, m.now(), opts...)
+	res, err := m.store.Begin(r.Context(), ref, material(r, c.objectID, body, query), m.now(), opts...)
 	if err != nil {
 		return fmt.Errorf("begin idempotent request: %w", err)
 	}
@@ -310,6 +325,23 @@ func (m *Middleware) serveCall(
 	}
 
 	return fmt.Errorf("%w: unknown outcome %d", idempotency.ErrInvalid, res.Outcome)
+}
+
+// material returns the bytes that tell one request with a key from another: the
+// body, the query, the If-Match header, the If-None-Match header and the stable ID of
+// the object, when the route gives one. Another query, precondition or object is
+// another request.
+func material(r *http.Request, objectID string, body, query []byte) []byte {
+	parts := [][]byte{
+		body, query,
+		[]byte(strings.Join(apidesc.HeaderValues(r, "If-Match"), ",")),
+		[]byte(strings.Join(apidesc.HeaderValues(r, "If-None-Match"), ",")),
+	}
+	if objectID != "" {
+		parts = append(parts, []byte(objectID))
+	}
+
+	return frame(parts...)
 }
 
 // keyOf returns the key of the request, or the empty key when the request
@@ -382,7 +414,12 @@ func (m *Middleware) run(w http.ResponseWriter, r *http.Request, ref idempotency
 	// transaction of the write, and the store did not put it there. A store
 	// outside that transaction could keep an answer for an operation that
 	// rolled back, so the middleware keeps nothing and frees the key.
-	if !completion.Stored() && rec.code() >= http.StatusOK && rec.code() < http.StatusMultipleChoices {
+	// A request that wrote nothing has no such transaction, so end stores its
+	// answer. That is the full answer and not the one of buildAnswer, so a
+	// route whose answer holds a secret keeps nothing here.
+	storable := completion.WroteNothing() && c.SecretAnswer == nil
+	if !completion.Stored() && !storable && rec.code() >= http.StatusOK &&
+		rec.code() < http.StatusMultipleChoices {
 		faultlog.LogFault(r.Context(), m.logger, "keyed route answered success and its store did not call Finish",
 			faultlog.CauseUnclassified, "idempotent.finish")
 		m.end(r, ref, token, nil, 0)

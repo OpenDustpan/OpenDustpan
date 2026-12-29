@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -43,6 +44,12 @@ var (
 	// ErrFailed reports that Run ended a backup as failed. The text after it
 	// is the error text of the registry row.
 	ErrFailed = errors.New("backup failed")
+	// ErrFinishedElsewhere reports a backup that is finished in the target
+	// while the row of this database still waits. Another database with the
+	// same row, for example a copy, or an earlier state of this database that
+	// came back is a possible cause. The backup in the target stays.
+	ErrFinishedElsewhere = errors.New("the target already holds a live pointer of this backup: " +
+		"give each database its own backup target, then start a new backup or restore")
 	// ErrTooLarge reports a SQL part over the target object limit.
 	ErrTooLarge = errors.New("backup SQL part too large")
 )
@@ -100,6 +107,11 @@ type Manifest struct {
 	// with no such blob omits it. Only a backup before a restore records
 	// damage; every other backup fails at the first damaged blob.
 	Damaged []DamagedBlob `json:"damaged,omitempty"`
+	// LeftOutJobs names the ended jobs whose body the backup left out,
+	// because the server could not read it. The rows of the jobs table say the
+	// same, and a check and a restore compare the two. The key is optional: a
+	// backup with no such job omits it.
+	LeftOutJobs *LeftOutJobs `json:"leftOutJobs,omitempty"`
 	// RegistryFiles holds the registry file section of each namespace, keyed
 	// by the stable namespace ID: one entry per unique release file with its
 	// SHA-256 content key, its size, and the release and version that name
@@ -389,28 +401,18 @@ func sleep(ctx context.Context, d time.Duration) {
 // running. When the instance that runs the backup stops, another instance
 // takes the operation over after the lease ends.
 func (s *Service) Start(ctx context.Context, id ID) error {
-	return s.begin(ctx, id, stopAtDamage, "")
+	return s.begin(ctx, id)
 }
 
-// StartBeforeRestore starts backup id as Start does, for the backup of the
-// live data before a restore. This backup does not stop at a live blob that
-// is missing or that does not match its own live row: it records the blob in
-// the Damaged list of its manifest and goes on, so that the restore can name
+// RunBeforeRestore starts backup id of the live data before restore, and runs
+// it on the goroutine of the caller. This backup does not stop at a live blob
+// that is missing or that does not match its own live row: it records the blob
+// in the Damaged list of its manifest and goes on, so that the restore can name
 // every such blob before it changes live data, and so that this backup can
-// still undo the restore. Every other read error still stops the backup.
+// still undo the restore. Every other read error still stops the backup. The
+// operation input names restore. See StartedForRestore.
 //
-// The operation input names restore, so the record of the operation tells
-// which restore started the backup. See StartedForRestore.
-func (s *Service) StartBeforeRestore(ctx context.Context, id ID, restore RestoreID) error {
-	if _, err := ParseRestoreID(restore.String()); err != nil {
-		return fmt.Errorf("begin backup %s: %w", id, err)
-	}
-
-	return s.begin(ctx, id, recordDamage, restore)
-}
-
-// RunBeforeRestore starts backup id for restore as StartBeforeRestore does,
-// and runs it on the goroutine of the caller. The start claims the operation
+// The start claims the operation
 // for the runner of this service in its own transaction, so no worker can
 // take it while the caller runs it: the backup before a restore always runs
 // on the restore that starts it. When the caller stops before the end, the
@@ -436,10 +438,17 @@ func (s *Service) RunBeforeRestore(ctx context.Context, id ID, restore RestoreID
 		return fmt.Errorf("create backup %s: %w", id, err)
 	}
 
+	runErr := s.runner.RunClaimed(ctx, op, claimedAt)
+	if errors.Is(runErr, durable.ErrInvalid) {
+		// The runner refused the operation and ran nothing: a fault of this
+		// program. A wait for the backup would hide it.
+		return fmt.Errorf("run backup %s before restore %s: %w: %w", id, restore, ErrPreBackupNotRun, runErr)
+	}
+
 	// The outcome of the operation is in the store. A claim that the runner
 	// lost, or a stop of ctx, leaves the operation to the next claimer, and
 	// Await reads the row.
-	if runErr := s.runner.RunClaimed(ctx, op, claimedAt); runErr != nil && ctx.Err() == nil {
+	if runErr != nil && ctx.Err() == nil {
 		s.logger.WarnContext(ctx, "the backup before a restore did not run to its end on the restore",
 			slog.String("backup", id.String()), slog.String("error", durable.ErrorClass(runErr)))
 	}
@@ -567,15 +576,15 @@ func stateRefusal(id ID, state State) error {
 // of backup id names with the recorded size and checksum. It returns nil when
 // the backup is complete, else the first missing, short or changed object by
 // key wrapping ErrCorrupt. The installation API answers it, so the command
-// reads no target.
-func (s *Service) Check(ctx context.Context, id ID) error {
+// reads no target. It returns the ended jobs whose body the backup left out.
+func (s *Service) Check(ctx context.Context, id ID) (LeftOutJobs, error) {
 	if err := Check(ctx, s.target, id); err != nil {
-		return fmt.Errorf("check backup %s: %w", id, err)
+		return noLeftOutJobs(), fmt.Errorf("check backup %s: %w", id, err)
 	}
 
 	live, err := readLivePointer(ctx, s.target, id)
 	if err != nil {
-		return fmt.Errorf("check backup %s: %w", id, err)
+		return noLeftOutJobs(), fmt.Errorf("check backup %s: %w", id, err)
 	}
 
 	// The check route has the backups row at hand, so it also requires that
@@ -585,11 +594,11 @@ func (s *Service) Check(ctx context.Context, id ID) error {
 	// so that a row of another attempt never reads complete.
 	row, err := s.registry.GetBackup(ctx, id)
 	if err != nil {
-		return fmt.Errorf("check backup %s: %w", id, err)
+		return noLeftOutJobs(), fmt.Errorf("check backup %s: %w", id, err)
 	}
 
 	if live.attempt != row.Attempt {
-		return fmt.Errorf(
+		return noLeftOutJobs(), fmt.Errorf(
 			"check backup %s: the live pointer names attempt %q, the backups row records %q: %w",
 			id, live.attempt, row.Attempt, ErrCorrupt,
 		)
@@ -597,19 +606,20 @@ func (s *Service) Check(ctx context.Context, id ID) error {
 
 	manifest, err := readManifestAt(ctx, s.target, live, maxManifestBytes)
 	if err != nil {
-		return fmt.Errorf("check backup %s: %w", id, err)
+		return noLeftOutJobs(), fmt.Errorf("check backup %s: %w", id, err)
 	}
 
-	if err := checkDamagedOrigin(ctx, s, manifest); err != nil {
-		return fmt.Errorf("check backup %s: %w", id, err)
+	if err = checkDamagedOrigin(ctx, s, manifest); err != nil {
+		return noLeftOutJobs(), fmt.Errorf("check backup %s: %w", id, err)
 	}
 
 	// The restore refuses a damaged job row, so the check reports it too.
-	if err := checkBackupJobs(ctx, s.jobs, portableOpener(ctx, s.target, id, live.attempt), manifest); err != nil {
-		return fmt.Errorf("check backup %s: %w", id, err)
+	left, err := s.leftOutJobs(ctx, live, manifest)
+	if err != nil {
+		return noLeftOutJobs(), fmt.Errorf("check backup %s: %w", id, err)
 	}
 
-	return nil
+	return left, nil
 }
 
 // ReadManifest returns the manifest of backup id from the target. A backup
@@ -622,6 +632,22 @@ func (s *Service) ReadManifest(ctx context.Context, id ID) (Manifest, error) {
 	}
 
 	return manifest, nil
+}
+
+// NotHeld returns the blobs that the data of the backup of manifest names and
+// that the backup holds no copy of, because the backup found them missing or
+// damaged: the counts, the first keys and the first files. Only a backup before
+// a restore can have such blobs. The findings of any other backup are empty.
+// For a backup of another schema version, the files have no names.
+func (s *Service) NotHeld(ctx context.Context, manifest Manifest) (BlobFindings, error) {
+	found, err := namedFindings(ctx, s.target, manifest)
+	if errors.Is(err, errTableShape) {
+		// A backup of another schema version has other columns, and only the
+		// restore refuses it. The keys and their IDs are still true.
+		return unnamedFindings(manifest), nil
+	}
+
+	return found, err
 }
 
 // PreserveAfterRestore re-records rec after a restore swap replaced the live
@@ -648,7 +674,7 @@ func (s *Service) PreserveAfterRestore(ctx context.Context, rec Record) error {
 }
 
 // StartedForRestore returns the restore that started backup id with
-// StartBeforeRestore or RunBeforeRestore, as the input of its durable operation names it. It
+// RunBeforeRestore, as the input of its durable operation names it. It
 // returns an empty ID when no operation of backup id exists, when the input
 // names no restore, or when the input does not decode or names an ID that is
 // not valid: the caller then treats the backup as one that it did not start.
@@ -667,6 +693,13 @@ func (s *Service) StartedForRestore(ctx context.Context, id ID) (RestoreID, erro
 	}
 
 	return "", nil
+}
+
+// leftOutJobs applies the rules of a stored job to each job row of the attempt
+// p, and returns the ended jobs whose body the backup left out. The check of a
+// backup and the restore both call it.
+func (s *Service) leftOutJobs(ctx context.Context, p attemptPrefix, manifest Manifest) (LeftOutJobs, error) {
+	return checkBackupJobs(ctx, s.jobs, portableOpener(ctx, s.target, p.id, p.attempt), manifest)
 }
 
 // readEnd reads the row of backup id for Await. ended is true, with the
@@ -713,7 +746,7 @@ func restoreOfInput(raw []byte, id ID) RestoreID {
 		return ""
 	}
 
-	// Defense in depth: StartBeforeRestore checks the ID before it stores
+	// Defense in depth: RunBeforeRestore checks the ID before it stores
 	// it. This check stays so that a row from another version cannot name a
 	// restore that is not valid.
 	if _, err := ParseRestoreID(in.Restore.String()); err != nil {
@@ -724,9 +757,9 @@ func restoreOfInput(raw []byte, id ID) RestoreID {
 }
 
 // begin stores id as a running row and starts its durable operation. See
-// Start and StartBeforeRestore.
-func (s *Service) begin(ctx context.Context, id ID, policy damagePolicy, restore RestoreID) error {
-	create, start, err := s.request(ctx, id, policy, restore)
+// Start.
+func (s *Service) begin(ctx context.Context, id ID) error {
+	create, start, err := s.request(ctx, id, stopAtDamage, "")
 	if err != nil {
 		return err
 	}
@@ -872,9 +905,11 @@ func (s *Service) stepWrite(ctx context.Context, sc durable.StepContext) ([]byte
 
 	fenced := s.fencedBy(sc.Fence)
 
+	left := noLeftOutJobs()
+
 	backupErr := fenced.clearPartial(ctx, prefix)
 	if backupErr == nil {
-		backupErr = fenced.backup(ctx, backupRun{
+		left, backupErr = fenced.backup(ctx, backupRun{
 			id: in.ID, startedAt: in.StartedAt, prefix: prefix, policy: policyOf(in),
 		})
 	}
@@ -882,7 +917,7 @@ func (s *Service) stepWrite(ctx context.Context, sc durable.StepContext) ([]byte
 	if backupErr == nil {
 		// The row attempt commits in the same fenced transaction as the
 		// record of this step, so the database decides which attempt counts.
-		backupErr = s.recordWriteAttempt(ctx, sc.Fence, in.ID, prefix.attempt)
+		backupErr = s.recordWriteAttempt(ctx, sc.Fence, prefix, leftOutEntries(in.ID, left, s.now()))
 		if errors.Is(backupErr, durable.ErrStepDone) {
 			// The step record, with its attempt, was already committed.
 			backupErr = nil
@@ -900,14 +935,15 @@ func (s *Service) stepWrite(ctx context.Context, sc durable.StepContext) ([]byte
 	return nil, s.failRow(ctx, sc.Fence, in.ID, backupErr)
 }
 
-// recordWriteAttempt stores attempt as the attempt of backup id and records
-// the write step in one fenced transaction. A holder that lost the claim
+// recordWriteAttempt stores the attempt of p as the attempt of its backup,
+// records the write step and appends entries to the audit log, in one fenced
+// transaction. A holder that lost the claim
 // records nothing.
 func (s *Service) recordWriteAttempt(
-	ctx context.Context, fence durable.StepFence, id ID, attempt string,
+	ctx context.Context, fence durable.StepFence, p attemptPrefix, entries []audit.Entry,
 ) error {
-	if err := s.registry.RecordBackupAttempt(ctx, fence, id, attempt); err != nil {
-		return fmt.Errorf("record the attempt of backup %s: %w", id, err)
+	if err := s.registry.RecordBackupAttempt(ctx, fence, p.id, p.attempt, entries); err != nil {
+		return fmt.Errorf("record the attempt of backup %s: %w", p.id, err)
 	}
 
 	return nil
@@ -919,6 +955,8 @@ func (s *Service) recordWriteAttempt(
 // manifest goes first, so a half-cleared backup never looks complete. The
 // copies under blobs/ stay: the copy keeps the first copy of a blob and checks
 // it against the live bytes.
+// It returns ErrFinishedElsewhere, and deletes nothing, when the target holds
+// the live pointer of this backup.
 func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 	id := p.id
 
@@ -930,6 +968,10 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 	left, err := listObjects(ctx, s.target, p.dir())
 	if err != nil {
 		return fmt.Errorf("list objects of backup %s: %w", id, err)
+	}
+
+	if err := s.refuseFinished(ctx, id); err != nil {
+		return err
 	}
 
 	keys := make([]blob.Key, 0, len(left))
@@ -961,6 +1003,35 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 	}
 
 	return nil
+}
+
+// refuseFinished returns ErrFinishedElsewhere when the target holds the live
+// pointer of backup id, also one that it cannot parse. Only the finish step
+// writes this pointer, and it comes after the write step, so the write step
+// does not find a pointer of its own database. A copy of the database can find
+// one, and so can a database that went back to an earlier state: the row still
+// waits, and its attempt can have the same number as the finished one.
+//
+// The read comes one time, before the deletes. It does not see a pointer that
+// another database writes after it, so two databases that run the same backup
+// at the same time can still remove files of each other.
+//
+// Defense in depth: this check does not rely on the claim check of the target,
+// which reads the claim of its own database only.
+func (s *Service) refuseFinished(ctx context.Context, id ID) error {
+	_, err := readLivePointerLimit(ctx, s.target, id, maxLivePointerBytes)
+
+	switch {
+	case errors.Is(err, blob.ErrNotFound):
+		return nil
+	case err == nil, errors.Is(err, ErrCorrupt):
+		s.logger.WarnContext(ctx, "backup stopped: the target already holds a live pointer of this backup",
+			slog.String("backup", id.String()))
+
+		return fmt.Errorf("write backup %s: %w", id, ErrFinishedElsewhere)
+	default:
+		return err
+	}
 }
 
 // failRow marks backup id failed under fence and returns the error that ends
@@ -1151,80 +1222,43 @@ type backupRun struct {
 }
 
 // backup exports the SQL part, copies the named blobs, and writes the
-// manifest last, so a backup without a manifest never counts as complete.
-func (s *Service) backup(ctx context.Context, run backupRun) error {
+// manifest last, so a backup without a manifest never counts as complete. It
+// returns the ended jobs whose body the export left out.
+func (s *Service) backup(ctx context.Context, run backupRun) (LeftOutJobs, error) {
+	none := noLeftOutJobs()
 	id := run.id
 
 	// Read the kind before the first object lands in the target, so a database
 	// that claims no kind leaves no file and no manifest.
 	kind, err := s.readKind(ctx)
 	if err != nil {
-		return err
+		return none, err
 	}
 
 	exported, err := s.exportPortable(ctx, run.prefix)
 	if err != nil {
-		return err
+		return none, err
 	}
 
-	if n := len(exported.sum.Unverified); n > 0 {
-		s.logger.WarnContext(ctx, "backup does not copy blobs that the data names without a check value",
-			slog.String("backup", id.String()), slog.Int("blobs", n), slog.String("first", exported.sum.Unverified[0]))
-	}
+	s.logExport(ctx, id, &exported.sum)
 
-	// The refusal comes before the first copy and before the manifest, so a
-	// refused backup leaves no manifest that a restore would accept as
-	// complete.
-	if boundErr := refuseUnverified(exported.sum.Unverified, s.unverifiedLimit()); boundErr != nil {
-		s.logger.WarnContext(ctx, "backup refused: the data names too many blobs without a check value",
-			slog.String("backup", id.String()), slog.Int("blobs", len(exported.sum.Unverified)),
-			slog.Int("limit", s.unverifiedLimit()))
-
-		return boundErr
-	}
-
-	// A registry file above a limit that a restore applies stops the backup
-	// here too, before the first copy and before the manifest. Defense in
-	// depth: the store collector checks the same limits, and this check does
-	// not rely on it, so an exporter that does not check cannot write a
-	// manifest that no restore accepts.
-	if limitErr := CheckRegistryFileLimits(exported.sum.RegistryFiles); limitErr != nil {
-		s.logger.WarnContext(ctx, "backup refused: a registry file is above the limit of a restore",
-			slog.String("backup", id.String()))
-
-		return limitErr
-	}
-
-	// The export refuses a key that a restore would refuse, so a poisoned row
-	// cannot make this backup and every later one unrestorable.
-	if keyErr := checkExportKeys(id, exported.sum.Blobs); keyErr != nil {
-		return keyErr
+	if refusal := s.refuseExport(ctx, id, exported.sum); refusal != nil {
+		return none, refusal
 	}
 
 	ordered, err := s.orderExportedBlobs(ctx, id, exported.sum.Blobs)
 	if err != nil {
-		return err
+		return none, err
 	}
 
 	copied, damaged, err := s.copyBlobs(ctx, ordered, run.policy, exported.sum.RegistryFiles)
 	if err != nil {
-		return err
+		return none, err
 	}
 
-	// The registry file check reads each named file after the copy and stops
-	// the backup when its bytes do not match the SHA-256 content key, so the
-	// manifest never names a file that the target copy does not hold.
-	if shaErr := s.verifyRegistryFiles(ctx, ordered, exported.sum.RegistryFiles); shaErr != nil {
-		return shaErr
-	}
+	s.logDamaged(ctx, id, damaged)
 
-	if len(damaged) > 0 {
-		s.logger.WarnContext(ctx, "backup before a restore found live blobs that are missing or damaged",
-			slog.String("backup", id.String()), slog.Int("blobs", len(damaged)),
-			slog.String("first", truncateKey(damaged[0].Key)))
-	}
-
-	return s.writeManifest(ctx, manifestInput{
+	err = s.writeManifest(ctx, manifestInput{
 		startedAt: run.startedAt,
 		kind:      kind,
 		id:        id,
@@ -1236,6 +1270,84 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 		sha:       exported.sha,
 		prefix:    run.prefix,
 	})
+	if err != nil {
+		return none, err
+	}
+
+	return exported.sum.LeftOutJobs, nil
+}
+
+// logDamaged writes one warning when the backup id found damaged live blobs.
+func (s *Service) logDamaged(ctx context.Context, id ID, damaged []DamagedBlob) {
+	if len(damaged) == 0 {
+		return
+	}
+
+	// The order puts a lost state first.
+	first := orderedLiveFiles(damaged)[0]
+
+	s.logger.WarnContext(ctx, "backup before a restore found live blobs that are missing or damaged",
+		slog.String("backup", id.String()), slog.Int("blobs", len(damaged)),
+		slog.String("first", first.Key), slog.String("kind", string(first.Kind)),
+		slog.String("state", string(first.State)))
+}
+
+// logExport writes one warning for the blobs that the backup id does not copy,
+// and one for the jobs whose body it left out.
+func (s *Service) logExport(ctx context.Context, id ID, sum *Summary) {
+	if n := len(sum.Unverified); n > 0 {
+		s.logger.WarnContext(ctx, "backup does not copy blobs that the data names without a check value",
+			slog.String("backup", id.String()), slog.Int("blobs", n), slog.String("first", sum.Unverified[0]))
+	}
+
+	left := sum.LeftOutJobs
+	if left.Empty() {
+		return
+	}
+
+	s.logger.WarnContext(ctx, "backup left out the unreadable record of ended jobs",
+		slog.String("backup", id.String()), slog.Int("jobs", left.Count), slog.String("first", left.Jobs[0].ID),
+		slog.String("reason", left.Jobs[0].Reason))
+}
+
+// refuseExport refuses an export whose lists no restore accepts. It runs before
+// the first copy and before the manifest.
+func (s *Service) refuseExport(ctx context.Context, id ID, sum Summary) error {
+	// The refusal comes before the first copy and before the manifest, so a
+	// refused backup leaves no manifest that a restore would accept as
+	// complete.
+	if boundErr := refuseUnverified(sum.Unverified, s.unverifiedLimit()); boundErr != nil {
+		s.logger.WarnContext(ctx, "backup refused: the data names too many blobs without a check value",
+			slog.String("backup", id.String()), slog.Int("blobs", len(sum.Unverified)),
+			slog.Int("limit", s.unverifiedLimit()))
+
+		return boundErr
+	}
+
+	// A registry file above a limit that a restore applies stops the backup
+	// here too, before the first copy and before the manifest. Defense in
+	// depth: the store collector checks the same limits, and this check does
+	// not rely on it, so an exporter that does not check cannot write a
+	// manifest that no restore accepts.
+	if limitErr := CheckRegistryFileLimits(sum.RegistryFiles); limitErr != nil {
+		s.logger.WarnContext(ctx, "backup refused: a registry file is above the limit of a restore",
+			slog.String("backup", id.String()))
+
+		return limitErr
+	}
+
+	// The reader of a manifest refuses the same lists of key IDs, so the backup
+	// stops here, before the first copy, and not at its restore.
+	if idErr := checkWrapperIDs(sum.WrapperIDs); idErr != nil {
+		s.logger.WarnContext(ctx, "backup refused: a restore does not accept its key-encryption key IDs",
+			slog.String("backup", id.String()), slog.Int("keys", len(sum.WrapperIDs)))
+
+		return fmt.Errorf("backup %s: the stored keys: %w", id, idErr)
+	}
+
+	// The export refuses a key that a restore would refuse, so a poisoned row
+	// cannot make this backup and every later one unrestorable.
+	return checkExportKeys(id, sum.Blobs)
 }
 
 // orderExportedBlobs orders the blob references of the export of backup id
@@ -1516,29 +1628,31 @@ func registryFileCopyError(entries map[string]RegistryFileEntry, key string, cau
 	return fmt.Errorf("registry file of release %q version %q: %w", e.Release, e.Version, cause)
 }
 
-// verifyRegistryFiles streams each registry file of the backup from the live
-// store and stops the backup when the bytes do not match the SHA-256 content
-// key that the file key names. The error names the release, the version and
-// the key, so the operator finds the release that names the file. The check
-// runs after the copy, so a backup never writes a manifest that names a file
-// whose bytes it did not check.
-func (s *Service) verifyRegistryFiles(
-	ctx context.Context, refs []BlobRef, registryFiles map[string][]RegistryFileEntry,
-) error {
-	entries := registryFileEntries(registryFiles)
+// checkCopiedRegistryFile checks the live bytes of ref, a registry file that
+// the backup copied to dest, against the SHA-256 content key that its key
+// names. It runs right after the copy, so a manifest never names a registry
+// file whose bytes the backup did not check. Bytes that do not match are
+// damage of the live blob: the function deletes the copy, unless the target
+// held the key before, so that no later backup keeps it as its first copy. Any
+// other blob passes.
+func (s *Service) checkCopiedRegistryFile(ctx context.Context, dest blob.Key, ref BlobRef, copied copyResult) error {
+	hash, ok := registryFileSHAOfKey(ref.Key)
+	if !ok {
+		return nil
+	}
 
-	for _, ref := range refs {
-		hash, ok := registryFileSHAOfKey(ref.Key)
-		if !ok {
-			continue
-		}
+	err := s.checkRegistryFileSHA(ctx, ref, hash)
+	if err == nil || !errors.Is(err, ErrCorrupt) {
+		return err
+	}
 
-		if err := s.checkRegistryFileSHA(ctx, ref, hash); err != nil {
-			return registryFileCopyError(entries, ref.Key, err)
+	if !copied.kept {
+		if delErr := s.target.Delete(ctx, dest); delErr != nil {
+			return errors.Join(err, fmt.Errorf("delete bad copy of blob %q: %w", ref.Key, delErr))
 		}
 	}
 
-	return nil
+	return mismatchDamage(ref, ReasonChecksum, err)
 }
 
 // checkRegistryFileSHA streams the live blob of ref and reports an error that
@@ -1871,6 +1985,10 @@ func (s *Service) copyPlainBlob(
 		return ManifestBlob{}, damage
 	}
 
+	if shaErr := s.checkCopiedRegistryFile(ctx, dest, ref, copied); shaErr != nil {
+		return ManifestBlob{}, shaErr
+	}
+
 	return ManifestBlob{
 		Key:    ref.Key,
 		Size:   ref.Size,
@@ -1911,6 +2029,12 @@ func (s *Service) copySealedBlob(
 	copied, err := s.streamCopy(ctx, dest, source, ref)
 	if err != nil {
 		return ManifestBlob{}, err
+	}
+
+	// No server seals a registry file. The check stays so that a row that says
+	// it is sealed cannot skip the check of its content key.
+	if shaErr := s.checkCopiedRegistryFile(ctx, dest, ref, copied); shaErr != nil {
+		return ManifestBlob{}, shaErr
 	}
 
 	return ManifestBlob{
@@ -2129,6 +2253,12 @@ func (s *Service) writeManifest(ctx context.Context, in manifestInput) error {
 		return boundErr
 	}
 
+	// Defense in depth: backup checks the key IDs before the first copy. This
+	// check stays so that no caller writes a manifest that no reader accepts.
+	if idErr := checkWrapperIDs(in.sum.WrapperIDs); idErr != nil {
+		return fmt.Errorf("write manifest of backup %s: %w", in.id, idErr)
+	}
+
 	manifest := Manifest{
 		CreatedAt:            in.startedAt,
 		ID:                   in.id,
@@ -2149,6 +2279,7 @@ func (s *Service) writeManifest(ctx context.Context, in manifestInput) error {
 		InstallationKind: in.kind,
 		Unverified:       slices.Clone(in.sum.Unverified),
 		Damaged:          slices.Clone(in.damaged),
+		LeftOutJobs:      in.sum.LeftOutJobs.Pointer(),
 		RegistryFiles:    RegistryFilesOf(in.sum.RegistryFiles),
 	}
 
@@ -2463,12 +2594,22 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("backup %s: %w", id, ErrManifestKindInvalid)
 	}
 
+	if err := checkManifestLists(manifest); err != nil {
+		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
+	}
+
+	return manifest, nil
+}
+
+// checkManifestLists refuses a manifest with a list that no backup of this
+// server writes.
+func checkManifestLists(manifest Manifest) error {
 	// The descriptors name the objects that Check, restore and the key peek
 	// read. Check their names here, before any object is opened. The rows of
 	// each table file are counted again when the data is staged, in both
 	// dialects.
 	if _, err := indexPortableDescriptors(manifest.SQLFiles); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
+		return err
 	}
 
 	// Defense in depth: staging counts the rows that it loads and compares
@@ -2476,16 +2617,32 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 	// loads nothing, refuses a manifest whose totals do not match its table
 	// files, and so that a restore refuses it before it opens an object.
 	if err := checkManifestPins(manifest); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
+		return err
 	}
 
+	// A changed manifest can name IDs of any length and number, and the errors
+	// of a restore name them.
+	if err := checkWrapperIDs(manifest.WrapperIDs); err != nil {
+		return err
+	}
+
+	if err := cmp.Or(checkDamagedList(manifest), validLeftOut(manifest.LeftOutJobs)); err != nil {
+		return fmt.Errorf("%w: %w", err, ErrCorrupt)
+	}
+
+	return nil
+}
+
+// checkDamagedList checks the damaged list of manifest: the form of each entry,
+// that no key is in both lists, and that each registry file has its release.
+func checkDamagedList(manifest Manifest) error {
 	if err := validDamaged(manifest.Damaged); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
+		return err
 	}
 
 	if err := damagedOnce(manifest); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
+		return err
 	}
 
-	return manifest, nil
+	return checkDamagedRegistryFiles(manifest)
 }

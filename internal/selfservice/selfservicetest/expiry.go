@@ -32,7 +32,7 @@ func testExpireRunning(t *testing.T, h Harness, f fixture) {
 	req := get(t, h)
 	d := selfservice.DeadlineChange{Ref: req.Ref, Deadline: exp.Deadline, Number: 1, Version: req.Version}
 
-	got, err := h.Requests.Extend(t.Context(), d, f.fence)
+	got, err := h.Requests.Extend(t.Context(), d, f.fence, changed())
 	if err != nil || got.State != selfservice.StateRunning || !got.Deadline.Equal(exp.Deadline) {
 		t.Fatalf("Extend() = %+v, %v, want running with the new deadline", got, err)
 	}
@@ -48,11 +48,11 @@ func runningCreate(t *testing.T, h Harness, f fixture) selfservice.Revision {
 	t.Helper()
 
 	s := withQuota(submission(f, none(), selfservice.OperationCreate, "small"), "expire", 5, 5)
-	s.Request.Unit, s.Request.UnitName = identity.Object{}, "databases/expire"
-	s.Provision = &selfservice.Provision{
-		Request: "", Tool: "opentofu", Unit: "databases/expire", Ref: ref(),
-		Blueprint: selfservice.BlueprintRef{Namespace: ns, Name: "postgres"}, Version: 1,
-	}
+	// The expire schedule extends a deadline only from ExtendLead before it.
+	s.Revision.Deadline = time.Now().UTC().Add(2 * time.Hour)
+	s.Quota.Reservation.EndsAt = s.Revision.Deadline
+	s.Request.Unit, s.Request.UnitName = identity.Object{}, "databases-expire"
+	s.Provision = provisionOf(f, "databases-expire")
 	req, _ := submit(t, h, s, f)
 
 	c := change(&req, selfservice.StateRunning)
@@ -66,7 +66,7 @@ func runningCreate(t *testing.T, h Harness, f fixture) selfservice.Revision {
 func wantKept(t *testing.T, h Harness, rev *selfservice.Revision, now time.Time) {
 	t.Helper()
 
-	if _, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases/expire"); err != nil || !ok {
+	if _, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases-expire"); err != nil || !ok {
 		t.Fatalf("Unit() after Extend = %v, %v, want the unit", ok, err)
 	}
 
@@ -83,14 +83,14 @@ func wantKept(t *testing.T, h Harness, rev *selfservice.Revision, now time.Time)
 func wantExtendErrors(t *testing.T, h Harness, f fixture, d selfservice.DeadlineChange) {
 	t.Helper()
 
-	if _, err := h.Requests.Extend(t.Context(), d, f.fence); !errors.Is(err, selfservice.ErrConflict) {
+	if _, err := h.Requests.Extend(t.Context(), d, f.fence, changed()); !errors.Is(err, selfservice.ErrConflict) {
 		t.Fatalf("Extend(stale) = %v, want ErrConflict", err)
 	}
 
 	req := get(t, h)
 	d.Version = req.Version
 
-	if _, err := h.Requests.Extend(t.Context(), d, f.fence); !errors.Is(err, selfservice.ErrInvalid) {
+	if _, err := h.Requests.Extend(t.Context(), d, f.fence, changed()); !errors.Is(err, selfservice.ErrInvalid) {
 		t.Fatalf("Extend(the same deadline) = %v, want ErrInvalid", err)
 	}
 
@@ -99,7 +99,7 @@ func wantExtendErrors(t *testing.T, h Harness, f fixture, d selfservice.Deadline
 	req = get(t, h)
 	d.Version, d.Deadline = req.Version, d.Deadline.Add(time.Hour)
 
-	if _, err := h.Requests.Extend(t.Context(), d, f.fence); !errors.Is(err, selfservice.ErrFinished) {
+	if _, err := h.Requests.Extend(t.Context(), d, f.fence, changed()); !errors.Is(err, selfservice.ErrFinished) {
 		t.Fatalf("Extend(canceled) = %v, want ErrFinished", err)
 	}
 }

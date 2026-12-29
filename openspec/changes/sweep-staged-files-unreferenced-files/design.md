@@ -4,91 +4,64 @@ The first registry slice deletes staged files only during a later stage in the s
 
 ## Decisions
 
-1. **One durable scheduled sweep.** One schedule row of the installation claims the due tick on one instance and starts one durable run. The run pages namespaces, then staged keys by stored age, then content keys by reference. It records the last key of each page in a control table. Each delete checks the fencing token. A takeover resumes from the last key.
-2. **Ordering of the reference check and a publish.** Each content key has one row in a control table, made on first use. A publish locks that row (SELECT FOR UPDATE on PostgreSQL, the write lock of the transaction on SQLite) in the same transaction that inserts the release reference. The sweep takes the same row lock in the transaction that counts references and writes the mark. The database orders the two. If the publish commits first, the sweep sees the reference and keeps the blob. If the sweep commits its mark first, the publish sees the live mark, waits for the delete or the expiry, and copies the blob again.
-3. **Delete in the store and the mark.** The store delete is outside SQL. The sweep keeps the mark until the store delete returns success, then removes the mark in a new transaction. A publish that meets a live mark never trusts the blob: it copies the blob again after the mark clears, and a copy of identical content bytes is safe if the delete ran before it or after, because the publish writes the blob and then reads it back by key before it commits the reference. If the store delete succeeds and the mark removal fails, the mark expires after 1 hour, the next run finds no blob and removes the mark. If the store delete fails, the mark stays and the next run retries.
-4. **Staged row creation time and moved flag.** The baseline of each dialect adds a created_at_ms column, set on the database clock at the upload, and a moved flag on the staged row. A publish sets the moved flag in its own transaction. The sweep re-reads the row in its delete transaction and keeps a moved file. A key with no row is an unknown key: it is deleted only when its listing age is above 24 hours.
-5. **Maintenance mode and restore.** The sweep makes no write in maintenance mode. The mark table and the cursor are control tables outside the restore swap. The metric has installation-wide counters with no namespace label.
+1. **One hold table orders a publish and a delete.** A content key is the hash of its bytes. So a publish can find a blob that no release names, trust it, and store a release that names it while a sweep deletes it. `registry_blob_holds` has one row for each namespace ID, content hash and holder, with a purpose (`publish` or `delete`) and an end time on the database clock. Each transaction that reads or writes a hold checks the fence and locks the namespace row (PostgreSQL) or holds the write lock (SQLite). So for one blob either the publish or the delete comes first.
+2. **The publish side.** Provider, module and plugin publishes go through one function: hold each hash of the release, copy the files, store the release. The store refuses a new release when the publish does not have a live hold on each hash that the release names (`ErrHoldEnded`), and ends the holds in the same transaction. The hold ends after 30 minutes, the deadline of a write attempt. A repeat of a stored release needs no hold: the release row already keeps the blobs.
+3. **The delete side.** For each candidate the sweep first takes a blob delete lease (`blobguard`). Then one transaction checks the maintenance state, the fence, the namespace ID of the key, the live claim of the run, the live publish holds and the release rows. It then adds a delete hold and the audit entry. Only after its commit the blob store deletes the blob. The sweep ends the hold when the blob store reports success. After a failure or a crash the hold ends by itself after 1 hour. The context of a delete ends after 30 seconds, so no delete runs when its hold ends. A second delete of the same blob can run at the same time: both keep a publish back.
+4. **The reference rule reads text.** A release row names a hash when the hash is in the text of one of its four columns: the checksums file, the signature, the archives and the stored files. A row that does not decode still keeps its files.
+5. **A publish that meets a delete waits 5 seconds.** Then it answers 503 `registry.publish-busy`. The staged files stay for the errors that ask for the same request again. Each other result deletes them, as before.
+6. **One scheduled sweep.** One schedule starts one durable run each hour in the worker component. The run reads the namespaces from the database, in the order of their IDs, and never lists the root of the blob store. For each namespace it walks the content keys and then the staging keys, page by page. It stores the last key of each page as its cursor, with the claim. A takeover resumes after the cursor. A run stops after 30 minutes, and the next run continues.
+7. **Age.** 24 hours for staged files and for content blobs, on the clock of `blob.SweepNow`. A blob with no modification time stays.
+8. **Backup and restore.** The hold table and the cursor are emptied tables: a backup leaves them out and a restore empties them.
 
 ## Structure
 
-Unexported type registrySweeper with unexported fields clock, pageSize and ageLimit. Only newRegistrySweeper makes it. It rejects a page size below 1 and a negative age. Marks and content-key rows key on the namespace ID and the content hash, not on a name.
+`registry.BlobHold`, `registry.SweepKey` and `registry.BlobDelete` have unexported fields and one constructor each. `ParseSweepKey` accepts only a staged upload or a content blob of the given namespace ID, so no other key reaches a delete. The zero values are refused.
 
 ## Risks
 
-- A reference check that misses a table deletes a live blob. The conformance suite pins the reference set.
-- A full listing of a large store stalls the run. A page limit bounds each transaction.
-- Two instances run one tick. The claim and the fencing token keep one winner.
-- A stale mark delays a publish. The 1-hour expiry bounds the delay.
+- A reference check that misses a column deletes a live blob. The conformance suite sends a delete of each file of a release.
+- A full listing of a large store stalls the run. A page bounds each step, and the cursor keeps the place.
+- Two instances run one tick. The claim check in the transaction of each delete keeps one winner.
+- A delete with an unknown end keeps a publish of the same content back for at most 1 hour.
 
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| port adapter | The blob delete and the key listing accept only keys of the registry prefix. | TestRegistrySweepRefusesForeignPrefix: a key outside the registry prefix is never deleted. |
-| service | The delete step checks the fencing token, the reference count, the mark and the maintenance state in its own transaction, under the content-key row lock. | TestRegistrySweepStaleTokenDeletesNothing: a run with an old token deletes no key. |
-| publish path | A publish locks the content-key row and refuses to reference a blob with a live mark. | TestRegistrySweepPublishRace: a publish and a mark with no prior lock run at the same time and the release stays readable. |
-
-## Diagrams
-
-Modules that the change touches, and their imports on main:
-
-```mermaid
-flowchart LR
-P1[pkg/registry]
-```
+| domain type | A delete takes only a key that `ParseSweepKey` read. | TestParseSweepKey |
+| port adapter | The delete transaction checks the namespace ID, the claim, the holds and the release rows. | TestRegistryBlobHolds, in both adapters |
+| port adapter | The publish transaction checks the live hold on each hash. | TestRegistryBlobHolds/a_publish_needs_a_live_hold |
+| service, publish | A publish holds the blobs before it looks at a content key. | TestPublishHoldsBlobsWhileItStores |
+| service, sweep | The sweep authorizes its principal, checks the age and holds a blob delete lease. | the sweep tests of tasks 1.8 to 1.12 |
 
 ## Quality attributes
 
 | Attribute | Target | Unit | Scope |
 | --- | --- | --- | --- |
-| Sweep page latency | 1000 | keys per page transaction at most | one registry sweep step |
-| Staged file lifetime | 25 | hours at most after creation with a sweep interval of 1 hour | each namespace |
-| Mark delay of a publish | 1 | hour at most | one publish that meets a live mark |
+| Listing page | 1000 | keys at most | one step of the sweep |
+| Staged file lifetime | 25 | hours after its write, when each run ends in its time bound | each namespace |
+| Wait of a publish | 5 | seconds at most in one request | one publish that meets a delete |
+| Delay of a publish by a crashed delete | 1 | hour at most | one content hash |
 
 ## Threat model
 
-Data flow and trust boundaries:
-
-```mermaid
-flowchart LR
- subgraph Server[Server process]
- W[Worker sweep]
- end
- subgraph DB[SQL database]
- M[Mark and cursor tables]
- end
- subgraph Store[Blob store]
- B[Registry keys]
- end
- subgraph Client[Tool client]
- P[Publish]
- end
- P --> Server
- W --> M
- W --> B
-```
-
 | Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
 | --- | --- | --- | --- | --- | --- |
-| Server process to blob store | T | The sweep deletes a live blob or a key outside the registry prefix. | boundary check | Only keys of the registry prefix pass the listing and delete. | TestRegistrySweepRefusesForeignPrefix |
-| Server process to blob store | T | The sweep deletes a live blob or a key outside the registry prefix. | encode or contain | Keys are built from the namespace ID and the content hash by one constructor, never from a name or a path join of input. | TestRegistrySweepKeyTraversalRefused |
-| Server process to blob store | T | The sweep deletes a live blob or a key outside the registry prefix. | limit | A page size bounds the keys of one step and one transaction. | TestRegistrySweepManyKeysConformance |
-| Server process to blob store | T | The sweep deletes a live blob or a key outside the registry prefix. | authorize at point of use | The delete transaction re-checks references and the mark under the content-key row lock. | TestRegistrySweepPublishRace |
-| Server process to blob store | T | The sweep deletes a live blob or a key outside the registry prefix. | fail closed | A store or SQL error keeps the blob. | TestRegistrySweepDeleteFailureRetries |
-| Server process to SQL database | D | A stale instance deletes after a takeover, or a sweep runs in maintenance mode. | boundary check | The step rejects a run ID or a cursor that the claim does not own. | TestRegistrySweepForeignCursorRefused |
-| Server process to SQL database | D | A stale instance deletes after a takeover, or a sweep runs in maintenance mode. | encode or contain | All SQL uses placeholders; the cursor key is bound as a value. | TestRegistrySweepCursorKeyIsBound |
-| Server process to SQL database | D | A stale instance deletes after a takeover, or a sweep runs in maintenance mode. | authorize at point of use | The fencing token is checked in each delete transaction. | TestRegistrySweepStaleTokenDeletesNothing |
-| Server process to SQL database | D | A stale instance deletes after a takeover, or a sweep runs in maintenance mode. | limit | A page size bounds each transaction. | TestRegistrySweepManyKeysConformance |
-| Server process to SQL database | D | A stale instance deletes after a takeover, or a sweep runs in maintenance mode. | fail closed | Maintenance mode makes no delete. | TestRegistrySweepMaintenancePause |
+| Server process to blob store | T | The sweep deletes a blob of another namespace or of another feature. | boundary check | `ParseSweepKey` accepts two key forms of one namespace ID. | TestParseSweepKey |
+| Server process to blob store | T | The sweep deletes a blob that a release names. | authorize at point of use | The delete transaction reads the release rows and the holds under the namespace lock. | TestRegistryBlobHolds/a_publish_and_a_delete_at_one_time |
+| Server process to blob store | T | A publish stores a release whose blob a delete removed. | fail closed | The publish transaction needs a live hold on each hash. | TestRegistryBlobHolds/a_publish_needs_a_live_hold |
+| Server process to SQL database | T | An instance that lost its claim deletes. | authorize at point of use | The delete transaction locks the operation row and checks the claim. | TestRegistryBlobHolds/a_delete_under_a_claim_that_is_not_live |
+| Server process to SQL database | T | The delete runs under the fence of another namespace. | authorize at point of use | The namespace ID of the key must be the ID of the fenced namespace. | TestRegistryBlobHolds/a_delete_under_the_fence_of_another_namespace |
+| Server process to SQL database | R | A delete leaves no record. | fail closed | The audit entry is in the transaction that allows the delete. | TestRegistryBlobHolds/a_delete_with_a_bad_argument |
+| Client to server process | D | A client keeps a request open during a slow delete. | limit | The publish waits 5 seconds at most. | TestPublishDuringDeleteKeepsStagedFiles |
 
 ## Failure modes
 
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
-| Claim of the due schedule row | Two instances claim the same tick | The conditional update lets one win; the other waits for the next tick | One run exists |
-| Write of a mark | The instance stops after the mark | The mark expires after 1 hour and the next run starts again | Blob kept, stale mark ignored |
-| Store delete | The store returns an error | The durable step retries with backoff | Blob and mark stay until the retry |
-| Mark removal | The store delete succeeded and the mark removal fails | The mark expires after 1 hour; the next run finds no blob and removes it | No blob, no live mark |
-| Page listing | The listing fails | The page runs again with backoff | Cursor at the last good key, no delete from the failed page |
-| Takeover | The claim lease ends in the middle of a run | A new instance resumes from the cursor | The old token deletes nothing more |
+| Delete transaction | The database fails or the claim is lost | The next run | Blob kept, no hold, no entry |
+| Store delete | The blob store fails | The next run | Blob kept, delete hold until 1 hour passed, entry written |
+| End of the hold | The database fails after the store delete | None needed | No blob, delete hold until 1 hour passed |
+| Publish copy or store | Any error | The client | Holds released, or ended after 30 minutes |
+| Page listing | The blob store fails | The durable step, with backoff | Cursor at the last good page |
+| Takeover | The claim ends during a run | The new holder resumes from the cursor | The old holder deletes nothing more |

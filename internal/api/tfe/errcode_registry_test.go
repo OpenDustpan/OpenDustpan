@@ -49,7 +49,9 @@ type failingRegistry struct {
 	*fakeRegistry
 }
 
-func (failingRegistry) ServableReleases(context.Context, namespace.Name, string) ([]registry.Release, error) {
+func (failingRegistry) ServableReleases(
+	context.Context, namespace.Name, string, namespace.ID,
+) ([]registry.Release, error) {
 	return nil, errRegistryStore
 }
 
