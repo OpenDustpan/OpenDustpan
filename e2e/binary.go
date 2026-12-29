@@ -1391,7 +1391,7 @@ func newHABinaryEnv(ctx context.Context, in envInput, n int) *Env {
 		tb.Fatalf("E2E_INSTANCES above 1 needs PostgreSQL: SQLite holds one instance only")
 	}
 
-	_, dbProxy := binaryDatabase(ctx, tb, in.store, in.dir)
+	dbProxy, _ := startDBProxy(ctx, tb, newPostgresSchema(ctx, tb, PostgresURL()))
 
 	return startHAWithProxies(ctx, in, n, dbProxy, nil)
 }

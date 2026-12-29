@@ -250,6 +250,10 @@ func (p postgresPair) restartReadOnly(t *testing.T) {
 func TestHAPostgresPair(t *testing.T) {
 	t.Parallel()
 
+	t.Run("promotion", func(t *testing.T) {
+		t.Parallel()
+		testPromotion(t, time.Now)
+	})
 	t.Run("stale_primary", testStalePrimary)
 	t.Run("replication", testPairReplication)
 }

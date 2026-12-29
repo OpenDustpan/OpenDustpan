@@ -366,3 +366,75 @@ func (e stuckEnd) run(t *testing.T) {
 		t.Fatalf("last error = %q, want %q", got.LastError, want)
 	}
 }
+
+// releaseGap simulates promotion between the failed step and its release.
+type releaseGap struct {
+	durable.Store
+
+	calls int
+	first error
+}
+
+func (s *releaseGap) Release(ctx context.Context, c durable.Claim) error {
+	s.calls++
+	if s.calls == 1 {
+		return s.first
+	}
+
+	return s.Store.Release(ctx, c)
+}
+
+// TestDeferredReleaseAcrossPromotion checks that a brief database outage
+// during Release does not leave a live process with an expiring claim.
+func TestDeferredReleaseAcrossPromotion(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		store := &releaseGap{Store: durabletest.NewMem().Store(), calls: 0, first: gapError()}
+		step := newRecorder().step("one", func(context.Context, durable.StepContext) ([]byte, error) {
+			return nil, gapError()
+		})
+		op := start(t, store, "k")
+		err := newTestRunner(t, store, "a", step).RunOnce(t.Context())
+		got := mustGet(t, store, op.ID)
+		if !errors.Is(err, durable.ErrDeferred) || got.State != durable.StatePending ||
+			got.Failures != 0 || got.Expiries != 0 || store.calls != 2 {
+			t.Fatalf("RunOnce = %v, state %s, failures %d, expiries %d, releases %d",
+				err, got.State, got.Failures, got.Expiries, store.calls)
+		}
+	})
+}
+
+// TestDeferredReleaseStops checks the write bound and errors that are not gaps.
+func TestDeferredReleaseStops(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		first error
+		delay time.Duration
+	}{
+		{"backoff outlasts the write", gapError(), 2 * time.Second},
+		{"capacity", storeerr.New(storeerr.Capacity, errNetwork), time.Millisecond},
+		{"lost claim", durable.ErrClaimLost, time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				store := &releaseGap{Store: durabletest.NewMem().Store(), calls: 0, first: tc.first}
+				step := newRecorder().step("one", func(context.Context, durable.StepContext) ([]byte, error) {
+					return nil, gapError()
+				})
+				start(t, store, "k")
+				cfg := testConfig(store, "a", step)
+				cfg.ClaimBackoff = durable.Backoff{Base: tc.delay, Max: tc.delay}
+				cfg.WriteTimeout = time.Second / 2
+				err := newRunner(t, cfg).RunOnce(t.Context())
+				if !errors.Is(err, durable.ErrDeferred) || store.calls != 1 {
+					t.Fatalf("RunOnce = %v, releases %d, want ErrDeferred and one release", err, store.calls)
+				}
+			})
+		})
+	}
+}

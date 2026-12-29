@@ -109,6 +109,8 @@ func waitForReadOnly(t *testing.T, cluster *e2e.HACluster) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), haOutageReady)
 	defer cancel()
+	poll := time.NewTicker(haPollEvery)
+	defer poll.Stop()
 
 	for {
 		resp, err := cluster.Send(ctx, 0, e2e.InstanceRequest{
@@ -126,7 +128,7 @@ func waitForReadOnly(t *testing.T, cluster *e2e.HACluster) {
 		case <-ctx.Done():
 			t.Fatalf("instance zero did not report store-read-only: status %d, failed %v, error %v",
 				resp.Status, health.Failed, err)
-		case <-time.After(haPollEvery):
+		case <-poll.C:
 		}
 	}
 }

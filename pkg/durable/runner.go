@@ -495,7 +495,7 @@ func (r *Runner) runHeld(ctx context.Context, op Operation, claimedAt time.Time)
 		r.release(ctx, claim, log)
 	case stepErr != nil && r.defers(stepErr):
 		log.InfoContext(ctx, "durable operation deferred", slog.String("error", ErrorClass(stepErr)))
-		r.release(ctx, claim, log)
+		r.releaseDeferred(ctx, claim, log)
 
 		return ErrDeferred
 	case stepErr != nil:
@@ -915,6 +915,27 @@ func (r *Runner) complete(ctx context.Context, claim Claim, log *slog.Logger) {
 	}
 
 	r.end(wctx, log, "complete", err)
+}
+
+// releaseDeferred returns a claim after a deferred step. The same database
+// gap can prevent the release. Retry within one write timeout so a short gap
+// does not leave a running operation to expire. A lost answer is safe: the
+// store checks the same claim token on each call.
+func (r *Runner) releaseDeferred(ctx context.Context, claim Claim, log *slog.Logger) {
+	wctx, cancel := r.writeContext(ctx)
+	defer cancel()
+
+	err := r.cfg.Store.Release(wctx, claim)
+	for attempt := 1; errors.Is(err, namespace.ErrUnreachable); attempt++ {
+		wait(wctx, r.cfg.ClaimBackoff.Delay(attempt, r.cfg.Rand))
+		if wctx.Err() != nil {
+			break
+		}
+
+		err = r.cfg.Store.Release(wctx, claim)
+	}
+
+	r.end(wctx, log, "release", err)
 }
 
 // release returns the claim at shutdown, after a cancel or for a newer

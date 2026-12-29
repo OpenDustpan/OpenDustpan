@@ -168,7 +168,6 @@ func haLongOutage(t *testing.T, env *e2e.Env, pair backupPair) haRetryWindow {
 	env.Recorder.SetStep(step)
 
 	runs := project.startBoth(ctx, t)
-	up, apply := runs.up, runs.apply
 
 	haWaitForFiles(ctx, t, project.pulumiMarker, project.tofuMarker)
 
@@ -210,6 +209,16 @@ func haLongOutage(t *testing.T, env *e2e.Env, pair backupPair) haRetryWindow {
 	haWaitReadiness(ctx, t, cluster, http.StatusOK)
 	t.Logf("instances ready %s after the database started", time.Since(startedAt).Round(100*time.Millisecond))
 
+	return project.checkRecovery(t, runs, step, writesAt)
+}
+
+// checkRecovery checks the CLI results, the state left by both tools and
+// the recovery commands from the guide after the database accepts writes.
+func (p haOutageProject) checkRecovery(t *testing.T, runs haOutageRuns, step string, writesAt time.Time) haRetryWindow {
+	t.Helper()
+
+	ctx, env := t.Context(), p.pulumi.env
+	up, apply := runs.up, runs.apply
 	<-up.done
 	<-apply.done
 
@@ -229,18 +238,18 @@ func haLongOutage(t *testing.T, env *e2e.Env, pair backupPair) haRetryWindow {
 	t.Logf("retry window measured through the proxy: pulumi %s, tofu %s (0 means the command did not fail)",
 		window.pulumi.Round(time.Second), window.tofu.Round(time.Second))
 
-	haCheckConsistent(ctx, t, env, project)
+	haCheckConsistent(ctx, t, env, p)
 
 	// A Pulumi update that the CLI could not complete stays running until its
 	// lease ends or someone cancels it, and the server says so. The same
 	// commands then run again and succeed. Then nothing is left to change.
-	haCancelStuckUpdate(ctx, t, env, project)
-	project.pulumi.runWith(ctx, t, []string{"E2E_HA_PULUMI_STARTED=" + project.pulumiMarker},
-		"up", "--yes", "--non-interactive", "--stack", project.stack)
-	project.tofu.runWith(ctx, t, []string{"E2E_HA_TOFU_STARTED=" + project.tofuMarker},
+	haCancelStuckUpdate(ctx, t, env, p)
+	p.pulumi.runWith(ctx, t, []string{"E2E_HA_PULUMI_STARTED=" + p.pulumiMarker},
+		"up", "--yes", "--non-interactive", "--stack", p.stack)
+	p.tofu.runWith(ctx, t, []string{"E2E_HA_TOFU_STARTED=" + p.tofuMarker},
 		"apply", "-input=false", "-auto-approve", "-no-color")
-	project.pulumi.run(ctx, t, "preview", "--expect-no-changes", "--non-interactive", "--stack", project.stack)
-	project.tofu.run(ctx, t, "plan", "-detailed-exitcode", "-input=false", "-no-color")
+	p.pulumi.run(ctx, t, "preview", "--expect-no-changes", "--non-interactive", "--stack", p.stack)
+	p.tofu.run(ctx, t, "plan", "-detailed-exitcode", "-input=false", "-no-color")
 
 	return window
 }
