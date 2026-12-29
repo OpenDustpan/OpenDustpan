@@ -509,8 +509,11 @@ func (h *Handler) poolName(ctx context.Context, j *job.Job) (string, error) {
 // setETag sets the ETag header of j: its version, in quotes. The version grows
 // at each change of the job record.
 func setETag(w http.ResponseWriter, j *job.Job) {
-	w.Header().Set("ETag", `"v`+strconv.FormatInt(j.Version, 10)+`"`)
+	w.Header().Set("ETag", etagOf(j))
 }
+
+// etagOf returns the ETag of j: its version, in quotes.
+func etagOf(j *job.Job) string { return `"v` + strconv.FormatInt(j.Version, 10) + `"` }
 
 // answerLocation maps the effective code location of s to its wire shape. It
 // names the source of the location. A repository that job.CheckRepository
@@ -679,6 +682,8 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	for i := range j.Phases {
 		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j.StartedBy, policy, freshRequired))
 	}
+
+	fillStartAction(j, &out)
 
 	if m := j.Restored; m != nil {
 		out.Restored = &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State)}

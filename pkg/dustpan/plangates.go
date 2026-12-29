@@ -61,7 +61,7 @@ func (g planGates) decide(ctx context.Context, j *job.Job, fence namespace.Fence
 	}
 
 	out := job.PlanDecision{
-		Record: "", Result: "", Plan: j.Phases[j.Current-1].Plan.Binding(), At: time.Time{},
+		Record: "", Result: "", Plan: j.Phases[j.Current-1].Plan.Binding(), At: time.Time{}, Start: nil,
 	}
 
 	d, err := g.gates.Evaluate(ctx, change)

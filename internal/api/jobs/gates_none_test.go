@@ -28,6 +28,7 @@ func newPolicyHandler(t *testing.T, jobs job.Store, policy freshstep.Policy) tes
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		Idempotency:    nil,
 		AddressGate:    nil,
 		Edits:          nil,
 		Decisions:      nil,
