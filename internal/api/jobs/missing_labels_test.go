@@ -55,6 +55,7 @@ func newLabelsHandler(t *testing.T, jobs job.Store, runners runner.MemberLister)
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
 		Edits:       nil,
+		Decisions:   nil,
 		AddressGate: nil,
 		Principals:  nil,
 		Namespaces:  namespaces,

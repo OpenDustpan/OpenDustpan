@@ -277,7 +277,7 @@ func newFAFixture(t *testing.T) faFixture {
 	}
 
 	spy := &faSpy{inner: svc, fail: nil, mu: sync.Mutex{}, offers: 0, redeems: 0}
-	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	limiter := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
 		AddressGate:      nil,
@@ -329,6 +329,8 @@ func newFAFixture(t *testing.T) faFixture {
 			),
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),
+			StateSealer:         testStateSealer(),
+			OnExchangeLimit:     nil,
 			ChallengeSealer:     nil,
 			Switch:              nil,
 			DevCode:             nil,
@@ -1410,7 +1412,6 @@ func faDumpQueries() map[string]string {
 		"principals":                "SELECT * FROM principals",
 		"sessions":                  "SELECT * FROM sessions",
 		"sign_in_failures":          "SELECT * FROM sign_in_failures",
-		"sign_in_requests":          "SELECT * FROM sign_in_requests",
 		"temp_admins":               "SELECT * FROM temp_admins",
 	}
 }
