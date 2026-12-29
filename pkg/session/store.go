@@ -7,7 +7,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 )
 
-// Store is the persistence port for sessions and sign-in requests. Sessions
+// Store is the persistence port for sessions. Sessions
 // belong to the installation, so no write carries a namespace fence.
 //
 // Each change of a session takes the audit entry of the change, in the scope
@@ -29,6 +29,8 @@ type Store interface {
 	// its principal, which is never 0. A generation of 0 in s takes the stored
 	// generation in this write, and another generation that is not the stored
 	// one returns ErrGenerationChanged.
+	// With an idempotency.Completion in ctx, it finishes the request in
+	// the same transaction with the session ID (a string), never its secret.
 	CreateSession(ctx context.Context, s Session, d Digest, e audit.Entry) (Session, error)
 	// GetSession returns the session with the ID id, or ErrNotFound.
 	GetSession(ctx context.Context, id string) (Session, error)
@@ -52,16 +54,4 @@ type Store interface {
 	// ErrInvalid for a reason that ValidEndReason refuses, ErrNotFound when
 	// no such session exists, and ErrEnded when it ended.
 	EndSession(ctx context.Context, id string, reason EndReason, e audit.Entry) error
-	// CreateRequest persists the sign-in request r, keyed by the digest d of
-	// its state. It returns ErrInvalid when r fails validation, and
-	// ErrAlreadyExists when the digest is taken.
-	CreateRequest(ctx context.Context, r Request, d Digest) error
-	// TakeRequest deletes the sign-in request with the state digest d and
-	// returns it, so that a request works once. It returns ErrNotFound when
-	// no request has the digest, or when it expired at or before at; it
-	// deletes an expired request too.
-	TakeRequest(ctx context.Context, d Digest, at time.Time) (Request, error)
-	// PruneRequests deletes the sign-in requests that expired at or before
-	// at, and returns how many it deleted.
-	PruneRequests(ctx context.Context, at time.Time) (int64, error)
 }

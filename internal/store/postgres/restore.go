@@ -945,13 +945,10 @@ func runnerIDsOf(ctx context.Context, tx pgx.Tx, query string) ([]string, error)
 	return out, nil
 }
 
-// endRestoredSessions ends every console session of the restored schema live,
-// in tx, and deletes every sign-in request, also the request of a signed-in
-// person that proves the sign-in again. It appends one audit entry in srv, the
-// locked server audit transaction of tx, when it changed a row. The rows of a
-// backup can hold a session that ended later, or a request that was used
-// later, so none from before the restore stays. It runs after the replay of
-// the revocations, which keeps the time and the reason of an earlier end.
+// endRestoredSessions ends each console session in the restore transaction
+// and records one audit entry if it changed a row. It runs after replay of
+// the revocations, so the time and reason of an earlier end survive.
+// The restore drops the session key ring that opened sign-in cookies.
 //
 // Defense in depth: the replay ends the sessions that were revoked in this
 // stay in maintenance mode, and the empty session key ring ends the access
@@ -971,17 +968,12 @@ func endRestoredSessions(
 		return fmt.Errorf("end restored sessions: %w", err)
 	}
 
-	pending, err := statementOf("DELETE FROM "+pgIdent(live)+".sign_in_requests").exec(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("delete restored sign-in requests: %w", err)
-	}
-
-	if sessions.RowsAffected() == 0 && pending.RowsAffected() == 0 {
+	if sessions.RowsAffected() == 0 {
 		return nil
 	}
 
 	entry := backup.EndedSessionsEntry(
-		restore, sessions.RowsAffected(), pending.RowsAffected(), codec.FromMillis(nowMs),
+		restore, sessions.RowsAffected(), 0, codec.FromMillis(nowMs),
 	)
 	if _, err := appendServerEntry(ctx, srv, entry); err != nil {
 		return fmt.Errorf("append ended sessions entry: %w", err)

@@ -244,6 +244,7 @@ func TestGetJobHidesTheGates(t *testing.T) {
 		"record of another space":  {fakeRecords{rec: otherSpace, err: nil}, reader},
 		"record of a change order": {fakeRecords{rec: order, err: nil}, reader},
 		"no record":                {fakeRecords{rec: recordOfJob(), err: gate.ErrNotFound}, reader},
+		"read failed":              {fakeRecords{rec: recordOfJob(), err: errStore}, reader},
 		"no store":                 {nil, reader},
 	} {
 		t.Run(name, func(t *testing.T) {

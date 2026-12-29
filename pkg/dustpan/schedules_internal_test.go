@@ -32,7 +32,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
-	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -184,6 +183,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		artifactSweeper:   nil,
 		writeBackCleaner:  nil,
 		writeBackReviews:  nil, reviewEnded: nil, supersededSweeper: nil,
+		storedSettings:       storedSettingsStart{settings: nil, lockoutAllowed: false},
 		itemKeyCleaner:       nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
@@ -218,20 +218,20 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		shipper:              nil,
 		beforeServe:          nil,
 		deleted:              nil,
-		signInRequests:       nil,
-		usedTickets:          nil,
-		signInPruneEvery:     0,
-		signInProviders:      providerBinding{store: nil, binds: nil, providers: nil},
-		durable:              durableStore,
-		durableOwner:         owner,
-		inactivityEvery:      scheduleTestEvery,
-		deletedEvery:         scheduleTestEvery,
-		idempotency:          nil,
-		idempotencyEvery:     0,
-		auditChainEvery:      0,
-		components:           AllComponents(),
-		watch:                nil,
-		flushDenials:         nil,
+
+		usedTickets:      nil,
+		signInPruneEvery: 0,
+		signInProviders:  providerBinding{store: nil, binds: nil, providers: nil},
+		durable:          durableStore,
+		durableOwner:     owner,
+		inactivityEvery:  scheduleTestEvery,
+		deletedEvery:     scheduleTestEvery,
+		idempotency:      nil,
+		idempotencyEvery: 0,
+		auditChainEvery:  0,
+		components:       AllComponents(),
+		watch:            nil,
+		flushDenials:     nil,
 		stateWrite: stateWriteStart{
 			effective: stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 			audit:     nil,
@@ -319,7 +319,7 @@ func TestJobSchedulesRunDeletedSweepOncePerTick(t *testing.T) {
 }
 
 // TestJobSchedulesRunSignInPruneOncePerTick proves that two instances on one
-// store prune the expired sign-in requests once per tick. The intervals are
+// store prune the expired sign-in responses once per tick. The intervals are
 // short for the test; the production interval stays one request lifetime.
 func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 	t.Parallel()
@@ -335,33 +335,13 @@ func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 		}
 	})
 
-	sessions, err := session.NewSessions(session.SessionsConfig{
-		Store: st, Providers: nil, Inactivity: nil, Now: time.Now,
-	})
-	if err != nil {
-		t.Fatalf("sessions: %v", err)
-	}
-
-	for range 2 {
-		state, stateErr := session.NewSecret()
-		if stateErr != nil {
-			t.Fatalf("state: %v", stateErr)
-		}
-
-		begin := session.Begin{
-			State: state, Method: session.MethodOIDC, Provider: "corp", Nonce: "n-0S6_WzA2Mj-rG7k3QpL",
-			Verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", ReturnPath: "/", MaxAge: 0, HasMaxAge: false,
-		}
-		if beginErr := sessions.BeginRequest(t.Context(), begin); beginErr != nil {
-			t.Fatalf("begin: %v", beginErr)
-		}
-	}
-
+	tickets := &usedTicketStore{TicketStore: st}
 	a := testServer(st.DurableOperations(), "a")
-	a.signInRequests, a.signInPruneEvery = sessions, scheduleTestEvery
+	a.usedTickets, a.signInPruneEvery = tickets, scheduleTestEvery
 
 	b := testServer(st.DurableOperations(), "b")
-	b.signInRequests, b.signInPruneEvery = sessions, scheduleTestEvery
+	b.usedTickets, b.signInPruneEvery = tickets, scheduleTestEvery
+	a.now, b.now = time.Now, time.Now
 
 	aPair, bPair := newPair(t, a), newPair(t, b)
 

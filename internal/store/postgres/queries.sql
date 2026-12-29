@@ -4102,18 +4102,6 @@ WHERE id = sqlc.arg('id') AND ended_at_ms IS NULL;
 -- name: CountSession :one
 SELECT COUNT(*) FROM sessions WHERE id = $1;
 
--- name: CreateSignInRequest :execrows
-INSERT INTO sign_in_requests (digest, provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT DO NOTHING;
-
--- name: TakeSignInRequest :one
-DELETE FROM sign_in_requests WHERE digest = $1
-RETURNING provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms;
-
--- name: PruneSignInRequests :execrows
-DELETE FROM sign_in_requests WHERE expires_at_ms <= $1;
-
 -- name: DeleteEndedAssertion :execrows
 DELETE FROM used_assertions
 WHERE provider_id = sqlc.arg(provider_id) AND assertion_digest = sqlc.arg(digest) AND until_ms <= sqlc.arg(until_ms);
@@ -4455,6 +4443,15 @@ WHERE pg.deleted_at_ms IS NULL
         AND starts_with(p.subject, sqlc.arg('prefix'))))
 ORDER BY pg.id;
 
+-- name: LockOIDCProviderIssuer :one
+-- The read of a rebind. The row lock makes two rebinds run one after the other.
+SELECT issuer FROM oidc_providers WHERE provider_id = $1 FOR UPDATE;
+
+-- name: SetOIDCProviderIssuer :exec
+-- A rebind replaces the record of an LDAP provider, or writes a lost one.
+INSERT INTO oidc_providers (provider_id, issuer, created_at_ms) VALUES ($1, $2, $3)
+ON CONFLICT (provider_id) DO UPDATE SET issuer = excluded.issuer;
+
 -- name: CancelAgentPendingProbes :exec
 UPDATE agent_probes SET state = 'canceled'
 WHERE state = 'pending' AND document_hash <> '';
@@ -4710,6 +4707,16 @@ WHERE ended_at_ms IS NULL
 -- The prefix is "<provider ID>:". The compare is exact, with no pattern
 -- and no case folding. Deleted principals count too.
 SELECT COUNT(*) FROM principals WHERE starts_with(subject, sqlc.arg('prefix'));
+
+-- name: CountProviderPrincipals :one
+-- Counts the principals with the prefix "<provider ID>:" by where they came
+-- from. The compare is exact, and deleted principals count, as in
+-- CountPrincipalsWithSubjectPrefix.
+SELECT COUNT(*) AS total,
+  COALESCE(SUM(CASE WHEN source = 'ldap' THEN 1 ELSE 0 END), 0)::bigint AS directory,
+  COALESCE(SUM(CASE WHEN source NOT IN ('ldap', 'local') THEN 1 ELSE 0 END), 0)::bigint AS other,
+  COALESCE(SUM(CASE WHEN source <> 'local' OR last_sign_in_at_ms IS NOT NULL THEN 1 ELSE 0 END), 0)::bigint AS signed_in
+FROM principals WHERE starts_with(subject, sqlc.arg('prefix'));
 
 -- Durable operations. Every time comes from the database clock, read with
 -- clock_timestamp() when the statement runs, so neither the clock of an

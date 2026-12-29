@@ -368,6 +368,11 @@ type settings struct {
 	// audit and Pulumi APIs. newAdapters sets it before it builds them; nil
 	// means no console sign-in.
 	sessionCookies *sessionauth.Checker
+	// mfaLockoutAllowed lets the settings take mfa.requireForAll, and
+	// mfa.enabled with a password sign-in that is set to "true". No option of
+	// the package sets it: only a test does, to drive the gate. False, the zero
+	// value, refuses both.
+	mfaLockoutAllowed bool
 	// consoleSignIn is the condition that decides whether the server has a
 	// console sign-in. newAdapters sets it with sessionCookies. Empty before
 	// that, which is off.
@@ -774,10 +779,6 @@ type Server struct {
 	// historyExpiry redacts the plans and the job logs whose retention period
 	// ended on a schedule, or is nil when the server keeps none.
 	historyExpiry *historyExpirySweeper
-	// signInRequests deletes the expired sign-in requests on a schedule, or
-	// is nil with no console sign-in. signInPruneEvery is the period of
-	// that schedule.
-	signInRequests *session.Sessions
 	// usedTickets holds the used CAS tickets, which the same schedule prunes,
 	// or is nil when the store keeps none.
 	usedTickets      *usedTicketStore
@@ -883,6 +884,8 @@ type Server struct {
 	// signInPath is what the start needs to check that a sign-in path
 	// remains when the static layer turns the password sign-in off.
 	signInPath signInPathStart
+	// storedSettings is what the start needs to check the stored settings.
+	storedSettings storedSettingsStart
 	// notifyDispatcher routes the notification outbox to deliveries.
 	notifyDispatcher notifyRunner
 	tokenWarnings    *tokenwarnsvc.Service
@@ -1033,6 +1036,7 @@ func defaultSettings() *settings {
 		signInRoots:                 nil,
 		signInHTTPClient:            nil,
 		sessionCookies:              nil,
+		mfaLockoutAllowed:           false,
 		consoleSignIn:               "",
 		version:                     "",
 		maxCheckpointBytes:          0,
@@ -1461,8 +1465,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		shipper:       parts.shipper,
 		beforeServe:   cfg.beforeServe,
 		deleted:       svc.deleted, claimSweeper: svc.claimSweeper,
-		signInRequests: mount.signInSessions(), usedTickets: ticketStoreOf(cfg),
-		signInPruneEvery: signInRequestPruneEvery, lastAdminWarnings: workers.adminWarnings,
+		usedTickets:      ticketStoreOf(cfg),
+		signInPruneEvery: usedTicketPruneEvery, lastAdminWarnings: workers.adminWarnings,
 		signInProviders: bindingOf(cfg, mount.signIn),
 		kind:            newKindState(cfg), instances: newInstanceState(cfg),
 		durable: cfg.durableStore, sourceSweeper: workers.sourceSweeper,
@@ -1474,8 +1478,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
-		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
-		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
+		components: cfg.components, nameLocks: nameLocksOf(cfg), storedSettings: newStoredSettingsStart(cfg),
+		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery, closeBuiltin: nil,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
 		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
 	}
@@ -1702,16 +1706,6 @@ type adapters struct {
 	// gitHostWebhook takes the deliveries of the webhook of a Git host. It is
 	// nil when no Git host store is set.
 	gitHostWebhook http.Handler
-}
-
-// signInSessions returns the session service of the console sign-in, or
-// nil with no sign-in.
-func (a *adapters) signInSessions() *session.Sessions {
-	if a.signIn == nil {
-		return nil
-	}
-
-	return a.signIn.Sessions
 }
 
 // newAdapters builds every HTTP adapter from the services and settings.

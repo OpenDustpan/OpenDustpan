@@ -56,6 +56,9 @@ const (
 // the service found.
 const unknownObject = "passkey:unknown"
 
+// causeKey is the key of the change that names the cause of a refusal.
+const causeKey = "cause"
+
 // Object returns the audit object of the passkey id.
 func Object(id string) string {
 	return "passkey:" + id
@@ -367,10 +370,7 @@ func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b
 			"no passkey to assert", err)
 	}
 
-	c, err := s.newChallenge(ctx, &mfa.Challenge{
-		CreatedAt: time.Time{}, ExpiresAt: time.Time{}, Kind: k, PersonID: personID, PendingID: pendingID,
-		SessionID: sessionID,
-	})
+	c, err := randomChallenge()
 	if err != nil {
 		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "challenge cannot be stored", err)
 	}
@@ -379,6 +379,16 @@ func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b
 	if err != nil {
 		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "request options cannot be made",
 			err)
+	}
+
+	// Build the options before committing the challenge and its keyed result.
+	at := s.now()
+	challenge := mfa.Challenge{
+		CreatedAt: at, ExpiresAt: mfa.ChallengeExpiry(at), Kind: k, PersonID: personID, PendingID: pendingID,
+		SessionID: sessionID,
+	}
+	if err := s.store.CreateChallenge(ctx, challenge, mfa.DigestOf(c)); err != nil {
+		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "challenge cannot be stored", err)
 	}
 
 	return options, nil
@@ -1117,7 +1127,7 @@ func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause
 	}
 
 	e := s.entry(base, tg.action, tg.object, kind, outcome)
-	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
 	// A client that goes away cannot stop the entry of its own refusal.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)

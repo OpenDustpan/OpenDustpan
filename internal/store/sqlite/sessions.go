@@ -93,12 +93,16 @@ func (s *Store) storeSession(
 ) (session.Session, error) {
 	var stored session.Session
 
-	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	err := s.inAuditedTxThen(ctx, &e, func(q *db.Queries) error {
 		var err error
 
 		stored, err = create(q)
 
 		return err
+	}, func(q *db.Queries) error {
+		// A keyed sign-in keeps only the session ID. Losing the reservation
+		// rolls back the session, its audit entry and the last sign-in time.
+		return finishCompletion(ctx, q, stored.ID)
 	})
 	if err != nil {
 		return session.Session{}, err
@@ -346,103 +350,6 @@ func (s *Store) EndSession(ctx context.Context, id string, reason session.EndRea
 	})
 }
 
-// CreateRequest implements session.Store.
-func (s *Store) CreateRequest(ctx context.Context, r session.Request, d session.Digest) error {
-	if err := r.Validate(); err != nil {
-		return err
-	}
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var n int64
-
-	err := s.inTx(ctx, func(q *db.Queries) error {
-		var err error
-
-		n, err = q.CreateSignInRequest(ctx, db.CreateSignInRequestParams{
-			Digest:      d.String(),
-			Provider:    r.Provider,
-			Nonce:       r.Nonce,
-			Verifier:    r.Verifier,
-			ReturnPath:  r.ReturnPath,
-			CreatedAtMs: codec.Millis(r.CreatedAt),
-			ExpiresAtMs: codec.Millis(r.ExpiresAt),
-			MaxAgeMs:    sql.NullInt64{Int64: r.MaxAge.Milliseconds(), Valid: r.HasMaxAge},
-		})
-
-		return err
-	})
-	if err != nil {
-		return fmt.Errorf("insert sign-in request: %w", err)
-	}
-
-	if n != 1 {
-		return session.ErrAlreadyExists
-	}
-
-	return nil
-}
-
-// TakeRequest implements session.Store.
-func (s *Store) TakeRequest(ctx context.Context, d session.Digest, at time.Time) (session.Request, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var row db.TakeSignInRequestRow
-
-	err := s.inTx(ctx, func(q *db.Queries) error {
-		var err error
-
-		row, err = q.TakeSignInRequest(ctx, d.String())
-
-		return err
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return session.Request{}, session.ErrNotFound
-	}
-
-	if err != nil {
-		return session.Request{}, fmt.Errorf("take sign-in request: %w", err)
-	}
-
-	if row.ExpiresAtMs <= codec.Millis(at) {
-		return session.Request{}, session.ErrNotFound
-	}
-
-	return session.Request{
-		CreatedAt:  codec.FromMillis(row.CreatedAtMs),
-		ExpiresAt:  codec.FromMillis(row.ExpiresAtMs),
-		Provider:   row.Provider,
-		Nonce:      row.Nonce,
-		Verifier:   row.Verifier,
-		ReturnPath: row.ReturnPath,
-		MaxAge:     time.Duration(row.MaxAgeMs.Int64) * time.Millisecond,
-		HasMaxAge:  row.MaxAgeMs.Valid,
-	}, nil
-}
-
-// PruneRequests implements session.Store.
-func (s *Store) PruneRequests(ctx context.Context, at time.Time) (int64, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var n int64
-
-	err := s.inTx(ctx, func(q *db.Queries) error {
-		var err error
-
-		n, err = q.PruneSignInRequests(ctx, codec.Millis(at))
-
-		return err
-	})
-	if err != nil {
-		return 0, fmt.Errorf("prune sign-in requests: %w", err)
-	}
-
-	return n, nil
-}
-
 // GetSessionPolicy implements session.PolicyStore.
 func (s *Store) GetSessionPolicy(ctx context.Context) (session.Policy, error) {
 	s.mu.RLock()
@@ -516,7 +423,8 @@ func boundMillis(t time.Time) int64 {
 }
 
 // BindProvider implements session.ProviderStore. The insert keeps an
-// earlier record, so the read answers the issuer of the first start.
+// earlier record, so the read answers the issuer of the first start. The
+// check of a lost record runs in the transaction of the insert.
 func (s *Store) BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -535,12 +443,10 @@ func (s *Store) BindProvider(ctx context.Context, id, issuer string, at time.Tim
 	}
 
 	err = s.inTx(ctx, func(q *db.Queries) error {
-		return q.InsertOIDCProvider(ctx, db.InsertOIDCProviderParams{
-			ProviderID: id, Issuer: issuer, CreatedAtMs: codec.Millis(at),
-		})
+		return insertBinding(ctx, q, id, issuer, at)
 	})
 	if err != nil {
-		return "", fmt.Errorf("insert sign-in provider: %w", err)
+		return "", err
 	}
 
 	recorded, err = s.queries.GetOIDCProviderIssuer(ctx, id)

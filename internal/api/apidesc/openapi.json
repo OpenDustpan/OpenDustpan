@@ -4111,6 +4111,7 @@
           "mfa.passkey-not-found",
           "mfa.passkey-suspended",
           "mfa.rate-limited",
+          "mfa.second-factor-failed",
           "mfa.session-required",
           "mfa.sign-in-failed",
           "mfa.unavailable",
@@ -4195,6 +4196,10 @@
           "profile.routing-change-needs-open",
           "profile.schema-version",
           "profile.unfinished",
+          "provider.directory-url-invalid",
+          "provider.has-people",
+          "provider.not-directory",
+          "provider.rebind-invalid",
           "registry.archive-corrupt",
           "registry.archive-set-refused",
           "registry.bad-archive",
@@ -4289,6 +4294,7 @@
           "sign-in.failed",
           "sign-in.fresh-unsupported",
           "sign-in.other-site",
+          "sign-in.provider-busy",
           "sign-in.providers-unavailable",
           "sign-in.refused",
           "sign-in.subject-missing",
@@ -11588,6 +11594,23 @@
         ],
         "type": "object"
       },
+      "SecondFactorRequest": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "response": {
+            "description": "A JSON object of the WebAuthn protocol. The members are the ones that the PublicKeyCredentialCreationOptions and the PublicKeyCredential of the protocol name."
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "type": "object"
+      },
       "SelfServiceBlueprint": {
         "properties": {
           "collectionID": {
@@ -12350,6 +12373,9 @@
           "description": {
             "type": "string"
           },
+          "ignoredReason": {
+            "type": "string"
+          },
           "key": {
             "type": "string"
           },
@@ -12390,6 +12416,7 @@
           "databaseValue",
           "default",
           "description",
+          "ignoredReason",
           "key",
           "kind",
           "locked",
@@ -15564,6 +15591,12 @@
         "description": "The CSRF value of the session of the console. A request with the session cookie needs it when its method is not GET, HEAD or OPTIONS. Without it, or with a wrong value, the answer is 403 with the errorCode session.csrf. The server ignores it on the other methods.",
         "in": "header",
         "name": "X-Dustpan-Csrf",
+        "type": "apiKey"
+      },
+      "pendingCookie": {
+        "description": "The sealed cookie of a password that waits for its second factor. The server sets it with the answer 202 of a password sign-in. Only the operations signInWithSecondFactor and beginSecondFactorPasskey read it, and it gives access to nothing else.",
+        "in": "cookie",
+        "name": "__Host-dustpan_pending",
         "type": "apiKey"
       },
       "sessionCookie": {
@@ -38305,6 +38338,9 @@
           "required": true
         },
         "responses": {
+          "202": {
+            "description": "The request succeeded."
+          },
           "204": {
             "description": "The request succeeded."
           },
@@ -38350,7 +38386,87 @@
           "required": true
         },
         "responses": {
+          "202": {
+            "description": "The request succeeded."
+          },
           "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "security": [],
+        "tags": [
+          "sign-in"
+        ],
+        "x-dustpan-actions": []
+      }
+    },
+    "/api/dustpan/v1/sign-in/second-factor": {
+      "post": {
+        "operationId": "signInWithSecondFactor",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecondFactorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "security": [],
+        "tags": [
+          "sign-in"
+        ],
+        "x-dustpan-actions": []
+      }
+    },
+    "/api/dustpan/v1/sign-in/second-factor/passkey-options": {
+      "post": {
+        "operationId": "beginSecondFactorPasskey",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyRequestOptions"
+                }
+              }
+            },
             "description": "The request succeeded."
           },
           "default": {
