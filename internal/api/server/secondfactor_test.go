@@ -436,7 +436,8 @@ func TestKeyedSecondFactorPasskey(t *testing.T) {
 		t.Fatalf("first: %d %s", rec.Code, rec.Body)
 	}
 	rec := send("one")
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "request.idempotency-key-replayed-secret") ||
+	if rec.Code != http.StatusConflict ||
+		!strings.Contains(rec.Body.String(), "request.idempotency-key-replayed-secret") ||
 		strings.Contains(rec.Body.String(), "publicKey") || e.gate.calls() != 1 {
 		t.Fatalf("replay: %d %s, %d calls", rec.Code, rec.Body, e.gate.calls())
 	}

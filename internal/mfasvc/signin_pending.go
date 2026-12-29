@@ -231,7 +231,7 @@ type openPending struct {
 // PasskeyOptions starts the passkey ceremony of the pending sign-in of cookie
 // and returns the JSON of the request options.
 func (g *Gate) PasskeyOptions(ctx context.Context, base audit.Entry, cookie string) ([]byte, error) {
-	binding, err := g.passkeyBinding(ctx, base, cookie)
+	binding, err := g.bindPendingPasskey(ctx, base, cookie)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +248,7 @@ func (g *Gate) PasskeyOptions(ctx context.Context, base audit.Entry, cookie stri
 // PasskeyBinding checks the current authority of a pending sign-in before
 // looking up a keyed answer. The cookie itself never enters the replay store.
 func (g *Gate) PasskeyBinding(ctx context.Context, base audit.Entry, cookie string) (Binding, error) {
-	binding, err := g.passkeyBinding(ctx, base, cookie)
+	binding, err := g.bindPendingPasskey(ctx, base, cookie)
 	if err != nil {
 		return Binding{}, err
 	}
@@ -267,27 +267,6 @@ func (g *Gate) PasskeyBinding(ctx context.Context, base audit.Entry, cookie stri
 	}
 
 	return Binding{}, g.refuse(ctx, base, binding.PersonID, "no passkey to assert")
-}
-
-func (g *Gate) passkeyBinding(ctx context.Context, base audit.Entry, cookie string) (Binding, error) {
-	o, err := g.open(ctx, base, cookie)
-	if err != nil {
-		return Binding{}, err
-	}
-
-	if _, err = g.person(ctx, base, &o); err != nil {
-		return Binding{}, err
-	}
-
-	if lockErr := g.checkLock(ctx, base, o.claims.PrincipalID); lockErr != nil {
-		return Binding{}, lockErr
-	}
-
-	if g.cfg.Assertions == nil {
-		return Binding{}, g.refuse(ctx, base, o.claims.PrincipalID, "the server has no passkeys")
-	}
-
-	return bindingOf(&o), nil
 }
 
 // SecondFactorSignIn is a session after a valid second factor.
@@ -353,6 +332,27 @@ func (g *Gate) HasFactor(ctx context.Context, personID string) (bool, error) {
 	default:
 		return false, fmt.Errorf("read the TOTP factor: %w", err)
 	}
+}
+
+func (g *Gate) bindPendingPasskey(ctx context.Context, base audit.Entry, cookie string) (Binding, error) {
+	o, err := g.open(ctx, base, cookie)
+	if err != nil {
+		return Binding{}, err
+	}
+
+	if _, err = g.person(ctx, base, &o); err != nil {
+		return Binding{}, err
+	}
+
+	if lockErr := g.checkLock(ctx, base, o.claims.PrincipalID); lockErr != nil {
+		return Binding{}, lockErr
+	}
+
+	if g.cfg.Assertions == nil {
+		return Binding{}, g.refuse(ctx, base, o.claims.PrincipalID, "the server has no passkeys")
+	}
+
+	return bindingOf(&o), nil
 }
 
 // open returns the pending sign-in of cookie. The seal proves the person, the

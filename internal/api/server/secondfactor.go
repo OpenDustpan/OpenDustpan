@@ -278,7 +278,11 @@ func challengeAnswer(result any) (idempotency.Answer, error) {
 }
 
 func challengeID(result any) string {
-	digest, _ := result.(mfa.Digest)
+	digest, ok := result.(mfa.Digest)
+	if !ok {
+		return ""
+	}
+
 	return hex.EncodeToString(digest[:])
 }
 
