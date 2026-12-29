@@ -28,6 +28,7 @@ func coverageJobRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		Jobs:           struct{ job.Store }{nil},
 		Units:          nil,
 		Edits:          struct{ jobsapi.EditViewer }{nil},
+		Decisions:      nil,
 		Artifacts:      struct{ job.ArtifactReader }{nil},
 		PlanReaders:    []plansummary.PlanReader{tofuplan.SummaryReader{}},
 		PlanRevealers:  []plansummary.PlanRevealer{tofuplan.SummaryRevealer{}},
