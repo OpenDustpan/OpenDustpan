@@ -652,12 +652,17 @@ type ProviderConfigStore interface {
 	// BindProviders in the same transaction, so a refused create binds nothing.
 	// It returns ErrProviderExists when the ID is in use, ErrIssuerChanged when
 	// the ID has another binding, and ErrInvalidProvider for a provider that
-	// fails Validate. An ID can have people before it has a provider, and p
-	// decides who signs in as them. So the same transaction runs reach before
+	// fails Validate. If the ID has no binding and people already signed
+	// in with its prefix, it returns ErrProviderHasPeople. An administrator
+	// can also make accounts before the first sign-in. The provider decides
+	// who signs in as them. So the same transaction runs reach before
 	// the write, with its reads r and with each principal and each group that
 	// gives the people of the ID their reach. An error of reach refuses the
 	// create. A nil reach refuses it with an error that matches
 	// identity.ErrDenied.
+	// An enabled provider can turn off password sign-in. A create that
+	// removes the last administrator sign-in returns access.ErrLastSiteAdministrator
+	// with no change and no binding.
 	CreateProviderConfig(
 		ctx context.Context, p ProviderConfig, e audit.Entry,
 		reach func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
@@ -683,6 +688,8 @@ type ProviderConfigStore interface {
 	// p is disabled, the same transaction also applies path after the write
 	// and returns localuser.ErrNoSignInPath or
 	// localuser.ErrSignInPathUnavailable, with no change, when path refuses.
+	// It returns access.ErrLastSiteAdministrator, with no change, when no site
+	// administrator could sign in after the update.
 	// When p.NeedsReach is true for the stored provider, the same transaction
 	// runs reach before the write, as CreateProviderConfig does.
 	UpdateProviderConfig(
@@ -700,8 +707,13 @@ type ProviderConfigStore interface {
 	// returns ErrProviderNotFound for an unknown ID and ErrProviderChanged for
 	// another stored version. The same transaction applies guard after the
 	// write and returns its refusal, with no change; a nil guard applies the
-	// strictest rule of the store.
-	DisableProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry, guard setting.Guard) error
+	// strictest rule of the store. It returns access.ErrLastSiteAdministrator,
+	// with no change, when no site administrator could sign in after the
+	// disable, unless e.Subject is a temporary administrator that did not end
+	// at e.At and e.TokenID is a live access token of the same person. Then the
+	// disable passes, the entry gets the reason ReasonNoAdministratorLeft, and
+	// the method returns true. In each other case it returns false.
+	DisableProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry, guard setting.Guard) (bool, error)
 	// DeleteProviderConfig deletes the provider id. It returns
 	// ErrProviderNotFound for an unknown ID, and ErrProviderInUse while a
 	// principal, also a deleted one, has a subject that starts with
@@ -722,6 +734,11 @@ type ProviderSessionStore interface {
 	// Else it returns the errors of Store.CreateSession.
 	CreateProviderSession(ctx context.Context, s Session, d Digest, e audit.Entry) (Session, error)
 }
+
+// ReasonNoAdministratorLeft is the reason of the audit entry of a disable after
+// which no site administrator whose role has no end can sign in. Only a
+// temporary administrator can make such a disable.
+const ReasonNoAdministratorLeft = "sign-in-provider.no-administrator-left"
 
 // ChangeSessionsEnded is the key of the audit change that counts the
 // sessions that the disable of a sign-in provider ended.

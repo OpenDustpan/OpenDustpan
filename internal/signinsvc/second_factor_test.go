@@ -2,6 +2,7 @@ package signinsvc_test
 
 import (
 	"errors"
+	"log/slog"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/authgate"
@@ -9,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // asked is the answer of a gate that asks for a second factor.
@@ -190,11 +192,30 @@ func TestNewNeedsStatesForTheGate(t *testing.T) {
 	w := newWorld()
 
 	_, err := signinsvc.New(signinsvc.Config{
+		Bindings:   w,
 		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil, Removals: nil,
-		States: nil, SecondFactor: w.gate(), NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: nil,
+		States: nil, SecondFactor: w.gate(), NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
 		OnAuditFailure: nil,
 	})
 	if !errors.Is(err, signinsvc.ErrMissingDependency) {
 		t.Fatalf("New() = %v, want ErrMissingDependency", err)
 	}
+}
+
+// TestDirectoryBindingBeforeSecondFactor checks that a successful password
+// from a replaced directory cannot start a second-factor challenge.
+func TestDirectoryBindingBeforeSecondFactor(t *testing.T) {
+	t.Parallel()
+
+	h := newPasswordHarness(t, nil)
+	h.w.second = asked()
+	h.w.bindErr = session.ErrIssuerChanged
+
+	res, err := h.signIn(t, "alice", "right")
+	if refusalReason(t, err) != signinsvc.ReasonProviderBinding || res.Pending.Needed || len(h.w.firsts) != 0 {
+		t.Fatalf("changed directory: %v, pending %t, %d second-factor calls", err, res.Pending.Needed, len(h.w.firsts))
+	}
+
+	checkReachedNoPerson(t, h.w)
+	checkRefusedEntry(t, h.w, signinsvc.ReasonProviderBinding, ldapID, session.MethodLDAP)
 }

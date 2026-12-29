@@ -59,6 +59,7 @@ func testPhase(kind job.PhaseKind, op string) job.Phase {
 		Refusals:  nil,
 		Waits:     0,
 		HeldToken: 0,
+		Decision:  nil,
 	}
 }
 
@@ -104,6 +105,7 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 		UpdatedAt:        updatedAt,
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
 		Restored:         nil,
 	}
 }

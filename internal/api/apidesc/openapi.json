@@ -3254,6 +3254,30 @@
         ],
         "type": "object"
       },
+      "DecisionResponse": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "nextEvaluationAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "record": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "record",
+          "result"
+        ],
+        "type": "object"
+      },
       "DeletedProfile": {
         "properties": {
           "deletedAt": {
@@ -3950,8 +3974,11 @@
           "job.plan-unreadable",
           "job.policy-denied",
           "job.records-read-stopped",
+          "job.ref-not-found",
           "job.self-approval",
           "job.source-filter-unavailable",
+          "job.source-limit",
+          "job.source-unavailable",
           "job.too-many-edits",
           "job.unsupported",
           "job.wrong-state",
@@ -4094,6 +4121,10 @@
           "profile.routing-change-needs-open",
           "profile.schema-version",
           "profile.unfinished",
+          "provider.directory-url-invalid",
+          "provider.has-people",
+          "provider.not-directory",
+          "provider.rebind-invalid",
           "registry.archive-corrupt",
           "registry.archive-set-refused",
           "registry.bad-archive",
@@ -4791,6 +4822,9 @@
           },
           "state": {
             "type": "string"
+          },
+          "unprovenKey": {
+            "$ref": "#/components/schemas/UnprovenKeyJSON"
           },
           "warnings": {
             "items": {
@@ -5728,6 +5762,9 @@
           "revision": {
             "type": "string"
           },
+          "revisionSource": {
+            "type": "string"
+          },
           "source": {
             "type": "string"
           }
@@ -5878,6 +5915,9 @@
           "claims": {
             "format": "int64",
             "type": "integer"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/DecisionResponse"
           },
           "executor": {
             "type": "string"
@@ -14815,6 +14855,22 @@
         },
         "required": [
           "cleared"
+        ],
+        "type": "object"
+      },
+      "UnprovenKeyJSON": {
+        "properties": {
+          "itemKeys": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wrapperID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemKeys",
+          "wrapperID"
         ],
         "type": "object"
       },

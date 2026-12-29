@@ -36,7 +36,7 @@ func (s brokenAuditStore) UpdateProviderConfig(
 
 func (s brokenAuditStore) DisableProviderConfig(
 	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
-) error {
+) (bool, error) {
 	return s.ProviderConfigStore.DisableProviderConfig(ctx, p, s.entry(e), guard)
 }
 

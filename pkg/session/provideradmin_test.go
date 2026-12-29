@@ -117,16 +117,16 @@ func (m *memProviderConfigs) UpdateProviderConfig(
 
 func (m *memProviderConfigs) DisableProviderConfig(
 	_ context.Context, p session.ProviderConfig, e audit.Entry, path setting.Guard,
-) error {
+) (bool, error) {
 	id, version, updatedAt := p.ID, p.Version-1, p.UpdatedAt
 	m.paths = append(m.paths, path)
 	old, ok := m.providers[id]
 
 	switch {
 	case !ok:
-		return session.ErrProviderNotFound
+		return false, session.ErrProviderNotFound
 	case old.Version != version:
-		return session.ErrProviderChanged
+		return false, session.ErrProviderChanged
 	}
 
 	old.Enabled, old.UpdatedAt, old.Version = false, updatedAt, version+1
@@ -134,7 +134,7 @@ func (m *memProviderConfigs) DisableProviderConfig(
 	m.entries = append(m.entries, e)
 	m.disables++
 
-	return nil
+	return false, nil
 }
 
 func (m *memProviderConfigs) DeleteProviderConfig(
@@ -146,7 +146,7 @@ func (m *memProviderConfigs) DeleteProviderConfig(
 	}
 
 	if slices.Contains(m.inUse, id) {
-		return session.ErrProviderInUse
+		return session.InUse(id, 2)
 	}
 
 	delete(m.providers, id)
@@ -368,7 +368,7 @@ func TestProviderAdminUpdate(t *testing.T) {
 
 	name, secret, disabled := "Corp SSO", "new-secret", false
 
-	p, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", session.ProviderChange{
+	p, _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", session.ProviderChange{
 		Mode:                nil,
 		Issuer:              nil,
 		DisplayName:         &name,
@@ -416,7 +416,7 @@ func TestProviderAdminUpdate(t *testing.T) {
 		Enabled:              nil,
 		Version:              1,
 	}
-	_, err = f.admin.Update(ctx, sessionCallerEntry(), "corp", stale, allowReach)
+	_, _, err = f.admin.Update(ctx, sessionCallerEntry(), "corp", stale, allowReach)
 	if !errors.Is(err, session.ErrProviderChanged) {
 		t.Fatalf("update of version 1 = %v, want ErrProviderChanged", err)
 	}
@@ -445,7 +445,7 @@ func TestProviderAdminUpdate(t *testing.T) {
 			Version:    current,
 		}
 
-		if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", c, allowReach); !errors.Is(err, tc.want) {
+		if _, _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", c, allowReach); !errors.Is(err, tc.want) {
 			t.Errorf("update to the issuer %s = %v, want %v", *tc.issuer, err, tc.want)
 		}
 	}
@@ -487,7 +487,7 @@ func TestProviderAdminDelete(t *testing.T) {
 		t.Fatal("delete of a provider with principals succeeded, want ErrProviderInUse")
 	}
 
-	want := `sign-in provider "corp" has principals, so disable it with PATCH and "enabled": false instead of a delete`
+	want := `sign-in provider "corp" has 2 principals, so disable it with PATCH and "enabled": false instead of a delete`
 	if !errors.Is(err, session.ErrProviderInUse) || err.Error() != want {
 		t.Fatalf("delete of a provider with principals = %v, want %q", err, want)
 	}
@@ -661,7 +661,7 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 
 		tc.change.Version = stored.Version
 
-		if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", tc.change, allowReach); err != nil {
+		if _, _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", tc.change, allowReach); err != nil {
 			t.Fatalf("%s: update: %v", tc.name, err)
 		}
 
@@ -712,7 +712,7 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: &off, Version: 2,
 		},
 	} {
-		if _, err := admin.Update(ctx, sessionCallerEntry(), "corp", c, allowReach); err != nil {
+		if _, _, err := admin.Update(ctx, sessionCallerEntry(), "corp", c, allowReach); err != nil {
 			t.Fatalf("update: %v", err)
 		}
 	}
@@ -766,9 +766,9 @@ func (s *auditFailingConfigs) UpdateProviderConfig(
 
 func (s *auditFailingConfigs) DisableProviderConfig(
 	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
-) error {
+) (bool, error) {
 	if s.fail {
-		return errAuditWrite
+		return false, errAuditWrite
 	}
 
 	return s.memProviderConfigs.DisableProviderConfig(ctx, p, e, guard)
@@ -936,7 +936,7 @@ func (f alertFixture) checkChangeAlerts(t *testing.T) {
 		c.Version = before.Version
 		f.store.fail = true
 
-		_, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", *c, allowReach)
+		_, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", *c, allowReach)
 		if !errors.Is(err, errAuditWrite) {
 			t.Fatalf("change with a failed audit write = %v, want the error of the write", err)
 		}
@@ -947,7 +947,7 @@ func (f alertFixture) checkChangeAlerts(t *testing.T) {
 
 		f.store.fail = false
 
-		if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", *c, allowReach); err != nil {
+		if _, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", *c, allowReach); err != nil {
 			t.Fatalf("change: %v", err)
 		}
 
@@ -1016,14 +1016,14 @@ func TestProviderAdminRepairsAnUnreadableList(t *testing.T) {
 
 	c.Version, c.DisplayName = 1, &name
 
-	_, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
+	_, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
 	if !errors.Is(err, session.ErrInvalidProvider) || !strings.Contains(err.Error(), "scopes") {
 		t.Fatalf("change of the name only = %v, want ErrInvalidProvider that names the scopes", err)
 	}
 
 	c.Scopes = &scopes
 
-	got, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
+	got, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
 	if err != nil || !got.CanSignIn() {
 		t.Fatalf("change with new scopes = %+v, %v; want a provider that can sign in", got, err)
 	}

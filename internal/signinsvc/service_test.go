@@ -1037,6 +1037,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 		name  string
 		clear func(cfg *signinsvc.Config)
 	}{
+		{"provider bindings", func(cfg *signinsvc.Config) { cfg.Bindings = nil }},
 		{"principals", func(cfg *signinsvc.Config) { cfg.Principals = nil }},
 		{"disabler", func(cfg *signinsvc.Config) { cfg.Disabler = nil }},
 		{"generations", func(cfg *signinsvc.Config) { cfg.Generations = nil }},
@@ -1052,6 +1053,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 
 			w := newWorld()
 			cfg := signinsvc.Config{
+				Bindings:       w,
 				Principals:     w,
 				Disabler:       w,
 				Generations:    w,

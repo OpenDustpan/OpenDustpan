@@ -568,3 +568,32 @@ func TestJobForcesNoReleaseOfAFreeWorkspace(t *testing.T) {
 		t.Fatalf("force-unlock = %v, want ErrJobWrite", err)
 	}
 }
+
+// TestJobUnlockChecksTheJobFirst gives the caller both a matching access
+// token and a wrong lock ID. Neither takes precedence over the job check.
+func TestJobUnlockChecksTheJobFirst(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	putInCollection(f)
+	owner := workspace.WithLockToken(t.Context(), "tok-a")
+
+	w, err := f.svc.LockForJobInCollection(owner, f.ws.ID, "alice", "plan", "")
+	if err != nil || w.Lock.TokenID != "tok-a" {
+		t.Fatalf("lock = %+v, %v", w.Lock, err)
+	}
+
+	for _, holder := range []string{"alice", "bob"} {
+		for _, id := range []string{w.Lock.ID, "wrong"} {
+			_, err = f.svc.UnlockLock(workspace.WithJob(owner, jobWriter), f.ws.ID, id, holder)
+			lock, ok := workspace.RefusingLock(err)
+			if !errors.Is(err, workspace.ErrLockTokenMismatch) || !ok || lock.ID != w.Lock.ID {
+				t.Fatalf("unlock %q by %q = %v, want the job refusal", id, holder, err)
+			}
+		}
+	}
+	after, err := f.svc.GetByID(t.Context(), w.ID)
+	if err != nil || after.Lock.ID != w.Lock.ID {
+		t.Fatalf("after refusal: %+v, %v", after.Lock, err)
+	}
+}

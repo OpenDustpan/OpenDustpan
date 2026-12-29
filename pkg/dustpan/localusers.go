@@ -176,6 +176,7 @@ func wireSignIn(cfg *settings, deps installationDeps, in signInWiring) error {
 		logger: cfg.logger, onAuditFailure: deps.observed.IncAuditAppendFailure, removals: wiring.service,
 		protected: protectedGroupsOf(deps.services.access), cover: coverCheckOf(deps.services.access),
 		secondFactor: gate.password, nextToSSO: nextToSSO,
+		bindings: signInBindings{now: cfg.now, binding: staticBinding(cfg)},
 	})
 	if err != nil {
 		return err

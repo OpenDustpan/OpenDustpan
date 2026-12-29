@@ -390,6 +390,7 @@ func phaseOf(k job.PhaseKind, claims int, steps []job.StepRecord) job.Phase {
 		Refusals:     nil,
 		Waits:        0,
 		HeldToken:    0,
+		Decision:     nil,
 	}
 }
 
@@ -483,6 +484,7 @@ func jobIn(s job.State, d *job.DeliveryResult) job.Job {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
 		Restored:         nil,
 	}
 }

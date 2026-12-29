@@ -2215,11 +2215,14 @@ FROM namespaces
 ORDER BY primary_installation;
 
 -- name: BackupWrapperIDs :many
--- The wrapper IDs of the namespace keys and of the installation keys, so the
--- restore check finds the key-encryption key of each.
+-- The wrapper IDs of the namespace keys, of the installation keys and of the
+-- item keys that are not shredded, so the restore check finds the
+-- key-encryption key of each.
 SELECT wrapper_id FROM secret_keys
 UNION
 SELECT wrapper_id FROM installation_secret_keys
+UNION
+SELECT wrapper_id FROM item_keys WHERE shredded_at_ms = 0
 ORDER BY wrapper_id;
 
 -- name: BackupBlobs :many
@@ -4193,6 +4196,27 @@ JOIN principals p ON p.id = t.principal_id
 WHERE p.subject = $1 AND p.deleted_at_ms IS NULL
 LIMIT 2;
 
+-- name: CountTempAdminCallers :one
+-- Answers 1 when the subject is a temporary administrator that did not end,
+-- and the token is a live access token of the same person. Defense in depth:
+-- the authentication refuses an ended person and an ended token too, and the
+-- route checks the role; the query reads all of it again in the transaction of
+-- the change and does not rely on them. The role must be a grant to the person
+-- itself, as the host command makes it.
+SELECT COUNT(*)
+FROM temp_admins t
+JOIN principals p ON p.id = t.principal_id
+JOIN access_tokens a ON a.principal_id = p.id
+WHERE p.subject = sqlc.arg('subject')::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND t.ended_at_ms IS NULL AND t.expires_at_ms > sqlc.arg('at_ms')::bigint
+  AND a.id = sqlc.arg('token_id')::text AND a.revoked_at_ms IS NULL AND a.disabled_at_ms IS NULL
+  AND a.expires_at_ms > sqlc.arg('at_ms')::bigint
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = p.id AND g.role = sqlc.arg('role')::text
+      AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.condition IS NULL
+      AND (g.expires_at_ms IS NULL OR g.expires_at_ms > sqlc.arg('at_ms')::bigint));
+
 -- name: ListLastSiteAdministratorExpiries :many
 -- The records of temporary administrators that end after now and at or before
 -- until, whose person is a site administrator now, and after whose expiry no
@@ -4430,6 +4454,15 @@ WHERE pg.deleted_at_ms IS NULL
       WHERE m.group_id = pg.id AND m.removed_at_ms IS NULL AND p.deleted_at_ms IS NULL
         AND starts_with(p.subject, sqlc.arg('prefix'))))
 ORDER BY pg.id;
+
+-- name: LockOIDCProviderIssuer :one
+-- The read of a rebind. The row lock makes two rebinds run one after the other.
+SELECT issuer FROM oidc_providers WHERE provider_id = $1 FOR UPDATE;
+
+-- name: SetOIDCProviderIssuer :exec
+-- A rebind replaces the record of an LDAP provider, or writes a lost one.
+INSERT INTO oidc_providers (provider_id, issuer, created_at_ms) VALUES ($1, $2, $3)
+ON CONFLICT (provider_id) DO UPDATE SET issuer = excluded.issuer;
 
 -- name: CancelAgentPendingProbes :exec
 UPDATE agent_probes SET state = 'canceled'
@@ -4686,6 +4719,16 @@ WHERE ended_at_ms IS NULL
 -- The prefix is "<provider ID>:". The compare is exact, with no pattern
 -- and no case folding. Deleted principals count too.
 SELECT COUNT(*) FROM principals WHERE starts_with(subject, sqlc.arg('prefix'));
+
+-- name: CountProviderPrincipals :one
+-- Counts the principals with the prefix "<provider ID>:" by where they came
+-- from. The compare is exact, and deleted principals count, as in
+-- CountPrincipalsWithSubjectPrefix.
+SELECT COUNT(*) AS total,
+  COALESCE(SUM(CASE WHEN source = 'ldap' THEN 1 ELSE 0 END), 0)::bigint AS directory,
+  COALESCE(SUM(CASE WHEN source NOT IN ('ldap', 'local') THEN 1 ELSE 0 END), 0)::bigint AS other,
+  COALESCE(SUM(CASE WHEN source <> 'local' OR last_sign_in_at_ms IS NOT NULL THEN 1 ELSE 0 END), 0)::bigint AS signed_in
+FROM principals WHERE starts_with(subject, sqlc.arg('prefix'));
 
 -- Durable operations. Every time comes from the database clock, read with
 -- clock_timestamp() when the statement runs, so neither the clock of an

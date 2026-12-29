@@ -51,11 +51,13 @@ type world struct {
 	groupsErr      error
 	groupsResult   principal.GroupClaimResult
 	removalsErr    error
+	bindErr        error
 	withGroupsPort bool
 	withRemovals   bool
 
 	// What the ports saw.
 	signInInputs []principal.SignInInput
+	bound        []string
 	disabled     []string
 	bumped       []string
 	starts       []session.Start
@@ -150,6 +152,15 @@ func newWorld() *world {
 	}
 
 	return &w
+}
+
+func (w *world) Bind(_ context.Context, id string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.bound = append(w.bound, id)
+
+	return w.bindErr
 }
 
 func (w *world) SignInPrincipal(
@@ -297,6 +308,7 @@ func (w *world) service(t *testing.T) *signinsvc.Service {
 	}
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		Bindings:       w,
 		Principals:     w,
 		Disabler:       w,
 		Generations:    w,

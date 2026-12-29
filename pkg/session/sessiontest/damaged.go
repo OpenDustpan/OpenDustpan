@@ -57,7 +57,7 @@ func RunDamagedProviders(
 	off := iap
 	off.Version, off.UpdatedAt, off.Enabled = 2, at(6), false
 
-	if err := s.DisableProviderConfig(t.Context(), off, providerEntry("iap", at(6)), nil); err != nil {
+	if _, err := s.DisableProviderConfig(t.Context(), off, providerEntry("iap", at(6)), nil); err != nil {
 		t.Fatalf("disable the damaged provider: %v", err)
 	}
 

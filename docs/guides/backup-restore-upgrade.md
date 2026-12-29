@@ -468,7 +468,11 @@ at that moment, maintenance mode can stay on after the error. Read
 The server checks the key that it started with before it writes anything. The
 `opendustpan restore` command does not read `DUSTPAN_KEY_ENCRYPTION_KEY`. When
 the server has no key, or its key does not open the backup, the restore stops,
-names the key settings of the server, and leaves the live data unchanged. To
+names the key settings of the server, and leaves the live data unchanged. The
+key must be the key of each record in the backup that a key-encryption key
+wraps. When a record needs another key, the error names the ID of that key. A
+restore that an earlier version of the server staged stops before maintenance
+mode, because that version did not check each record. Run the restore again. To
 restore a backup on a new server, start that server with the key of the server
 that made the backup (`DUSTPAN_KEY_ENCRYPTION_KEY` or
 `DUSTPAN_KEY_ENCRYPTION_KEY_FILE`), then run the restore.
@@ -527,6 +531,38 @@ To continue, ask a site administrator, who holds server:restore-access, to resto
 While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md). When no administrator can sign in after a restore, use [Nobody can sign in](nobody-can-sign-in.md).
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
+
+### When a key-encryption key is lost
+
+A key-encryption key wraps data keys and item keys. An item key opens the
+events of one Pulumi update, one stored plan or one job log. Each record names
+its key-encryption key by an ID, for example `builtin-0123456789abcdef`. The ID
+holds no key material.
+
+A server holds one key-encryption key. The restore refuses a backup when one
+record needs another key. It refuses also when only item keys need the other
+key. The live data stays unchanged.
+
+To find the IDs of the keys that a backup needs and the server does not hold:
+
+1. Run the restore with `--check-only`. It changes nothing.
+2. Read the error. It names each ID, at most 20 of them, and the count of the
+   rest.
+
+An earlier version of the server with a PostgreSQL database could leave the IDs
+of item keys out of the manifest. The restore reads the records, so its error is
+complete.
+
+There is no way yet to restore a backup without the key of each record. This
+is also true for a backup with records of two keys, even when you have both
+keys. You can do this today:
+
+- Find the key. Look in the secret store and in the settings of each server
+  that wrote to this database. Start a server with that key on an empty
+  database, and run the restore with `--check-only` there.
+- Restore an older backup that needs only the key that you have.
+- Keep the backup, its blobs and each key that you have. Without the lost key,
+  nobody can open the records that it wraps.
 
 ### Data that a restore makes again
 
@@ -1026,6 +1062,12 @@ restore writes one entry in `@server` with the action
 `restore:drop-runner-credentials`. The entry names the count of the dropped
 handoff tokens, the count of the dropped job sessions and the ID of each
 runner. It never names a token value or a session secret.
+
+A backup does not hold the code that the server got from a Git host for the
+jobs. A job with a commit that waits for a runner after the restore has no code.
+When a runner takes it, no step runs. The job fails with the reason
+`the source of this job is not on the server; start the job again`. Start these
+jobs again. The server then gets the code from the Git host again.
 
 The server records only the revocations of the current stay in maintenance mode. A
 new enter starts a new stay. A revocation that you made in normal

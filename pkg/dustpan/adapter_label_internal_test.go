@@ -504,7 +504,7 @@ func TestRoutesRefuseLabelConflict(t *testing.T) {
 	// The root mux labels "/api/inventory/" as inventory.
 	conflicting.pulumi = listerStub{patterns: []string{"GET /api/inventory/"}}
 
-	_, err := routes(conflicting, cfg, srv.observed)
+	_, err := routes(&conflicting, cfg, srv.observed)
 	if !errors.Is(err, errLabelConflict) {
 		t.Fatalf("routes error = %v, want errLabelConflict", err)
 	}

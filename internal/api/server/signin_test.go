@@ -19,6 +19,7 @@ import (
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/oauth"
@@ -386,6 +387,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Passkeys:         nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
 		Stored:            stored,
 		Admin:             admin,
+		Rebind:            newRebindService(t, st, clock),
 		PasswordProviders: nil, Origins: []string{signInBase, consoleOrigin},
 		Providers: []apiserver.SignInProvider{
 			{
@@ -1426,6 +1428,7 @@ func TestSignInProviderDown(t *testing.T) {
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		SignIn: &apiserver.SignIn{
+			Rebind:           nil,
 			CASAllowedRanges: nil,
 			Service:          newTestSignInService(t, st, sessions, principals),
 			OnDevRefused:     nil,
@@ -1840,6 +1843,18 @@ func TestSignInSubjectAtLimitPassesTheLengthCheck(t *testing.T) {
 	}
 
 	e.checkOIDCPrincipal(t, subject, "Capped Sub")
+}
+
+// newRebindService returns the rebind service of a sign-in env, over st.
+func newRebindService(t *testing.T, st *sqlite.Store, clock *envClock) *dirrebind.Service {
+	t.Helper()
+
+	svc, err := dirrebind.NewService(st, clock.Now)
+	if err != nil {
+		t.Fatalf("rebind service: %v", err)
+	}
+
+	return svc
 }
 
 // makeSiteAdministrator signs the test person in once, so that the person

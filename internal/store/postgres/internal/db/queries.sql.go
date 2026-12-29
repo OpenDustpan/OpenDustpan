@@ -726,11 +726,14 @@ const backupWrapperIDs = `-- name: BackupWrapperIDs :many
 SELECT wrapper_id FROM secret_keys
 UNION
 SELECT wrapper_id FROM installation_secret_keys
+UNION
+SELECT wrapper_id FROM item_keys WHERE shredded_at_ms = 0
 ORDER BY wrapper_id
 `
 
-// The wrapper IDs of the namespace keys and of the installation keys, so the
-// restore check finds the key-encryption key of each.
+// The wrapper IDs of the namespace keys, of the installation keys and of the
+// item keys that are not shredded, so the restore check finds the
+// key-encryption key of each.
 func (q *Queries) BackupWrapperIDs(ctx context.Context) ([]string, error) {
 	rows, err := q.db.Query(ctx, backupWrapperIDs)
 	if err != nil {
@@ -2800,6 +2803,36 @@ func (q *Queries) CountProviderMembersOfGroup(ctx context.Context, groupID strin
 	return count, err
 }
 
+const countProviderPrincipals = `-- name: CountProviderPrincipals :one
+SELECT COUNT(*) AS total,
+  COALESCE(SUM(CASE WHEN source = 'ldap' THEN 1 ELSE 0 END), 0)::bigint AS directory,
+  COALESCE(SUM(CASE WHEN source NOT IN ('ldap', 'local') THEN 1 ELSE 0 END), 0)::bigint AS other,
+  COALESCE(SUM(CASE WHEN source <> 'local' OR last_sign_in_at_ms IS NOT NULL THEN 1 ELSE 0 END), 0)::bigint AS signed_in
+FROM principals WHERE starts_with(subject, $1)
+`
+
+type CountProviderPrincipalsRow struct {
+	Total     int64
+	Directory int64
+	Other     int64
+	SignedIn  int64
+}
+
+// Counts the principals with the prefix "<provider ID>:" by where they came
+// from. The compare is exact, and deleted principals count, as in
+// CountPrincipalsWithSubjectPrefix.
+func (q *Queries) CountProviderPrincipals(ctx context.Context, prefix string) (CountProviderPrincipalsRow, error) {
+	row := q.db.QueryRow(ctx, countProviderPrincipals, prefix)
+	var i CountProviderPrincipalsRow
+	err := row.Scan(
+		&i.Total,
+		&i.Directory,
+		&i.Other,
+		&i.SignedIn,
+	)
+	return i, err
+}
+
 const countPurgedImport = `-- name: CountPurgedImport :one
 SELECT COUNT(*)
 FROM imports_purged
@@ -3354,6 +3387,47 @@ type CountStoreChecksEndedSinceParams struct {
 // has no end time and is not counted.
 func (q *Queries) CountStoreChecksEndedSince(ctx context.Context, arg CountStoreChecksEndedSinceParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countStoreChecksEndedSince, arg.Target, arg.EndedAtMs)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countTempAdminCallers = `-- name: CountTempAdminCallers :one
+SELECT COUNT(*)
+FROM temp_admins t
+JOIN principals p ON p.id = t.principal_id
+JOIN access_tokens a ON a.principal_id = p.id
+WHERE p.subject = $1::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND t.ended_at_ms IS NULL AND t.expires_at_ms > $2::bigint
+  AND a.id = $3::text AND a.revoked_at_ms IS NULL AND a.disabled_at_ms IS NULL
+  AND a.expires_at_ms > $2::bigint
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = p.id AND g.role = $4::text
+      AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.condition IS NULL
+      AND (g.expires_at_ms IS NULL OR g.expires_at_ms > $2::bigint))
+`
+
+type CountTempAdminCallersParams struct {
+	Subject string
+	AtMs    int64
+	TokenID string
+	Role    string
+}
+
+// Answers 1 when the subject is a temporary administrator that did not end,
+// and the token is a live access token of the same person. Defense in depth:
+// the authentication refuses an ended person and an ended token too, and the
+// route checks the role; the query reads all of it again in the transaction of
+// the change and does not rely on them. The role must be a grant to the person
+// itself, as the host command makes it.
+func (q *Queries) CountTempAdminCallers(ctx context.Context, arg CountTempAdminCallersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countTempAdminCallers,
+		arg.Subject,
+		arg.AtMs,
+		arg.TokenID,
+		arg.Role,
+	)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -31659,6 +31733,18 @@ func (q *Queries) LockNamespaceCreatesShared(ctx context.Context, namespace stri
 	return err
 }
 
+const lockOIDCProviderIssuer = `-- name: LockOIDCProviderIssuer :one
+SELECT issuer FROM oidc_providers WHERE provider_id = $1 FOR UPDATE
+`
+
+// The read of a rebind. The row lock makes two rebinds run one after the other.
+func (q *Queries) LockOIDCProviderIssuer(ctx context.Context, providerID string) (string, error) {
+	row := q.db.QueryRow(ctx, lockOIDCProviderIssuer, providerID)
+	var issuer string
+	err := row.Scan(&issuer)
+	return issuer, err
+}
+
 const lockPersonPreferences = `-- name: LockPersonPreferences :one
 SELECT p.id, pp.document, pp.updated_at_ms
 FROM principals AS p
@@ -36414,6 +36500,23 @@ type SetNotificationSequenceParams struct {
 
 func (q *Queries) SetNotificationSequence(ctx context.Context, arg SetNotificationSequenceParams) error {
 	_, err := q.db.Exec(ctx, setNotificationSequence, arg.LastSequence, arg.Scope)
+	return err
+}
+
+const setOIDCProviderIssuer = `-- name: SetOIDCProviderIssuer :exec
+INSERT INTO oidc_providers (provider_id, issuer, created_at_ms) VALUES ($1, $2, $3)
+ON CONFLICT (provider_id) DO UPDATE SET issuer = excluded.issuer
+`
+
+type SetOIDCProviderIssuerParams struct {
+	ProviderID  string
+	Issuer      string
+	CreatedAtMs int64
+}
+
+// A rebind replaces the record of an LDAP provider, or writes a lost one.
+func (q *Queries) SetOIDCProviderIssuer(ctx context.Context, arg SetOIDCProviderIssuerParams) error {
+	_, err := q.db.Exec(ctx, setOIDCProviderIssuer, arg.ProviderID, arg.Issuer, arg.CreatedAtMs)
 	return err
 }
 

@@ -302,6 +302,7 @@ client selects its text from `errorCode`.
 | 409 | `mfa.passkey-exists` | A person already holds the credential |
 | 409 | `mfa.passkey-limit` | The person holds 20 passkeys. `errorArgs.limit` holds the limit |
 | 409 | `local-user.last-credential` | The removal leaves a local user with no password and no passkey, or a break-glass account with no passkey |
+| 409 | `access.last-site-administrator` | After the removal, no site administrator whose role has no end could sign in |
 | 409 | `local-user.demo-fixed` | The person is the demo user of a dev installation. A default `dev` has no passkey routes, so it does not give this answer |
 | 413 | `request.body-too-large` | The body is longer than `errorArgs.maxBytes` bytes |
 | 415 | `request.content-type-unsupported` | The media type of the finish of a sign-in is not `application/json` |

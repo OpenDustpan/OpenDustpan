@@ -317,6 +317,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		ProxyLogs: nil, Refusals: nil,
 		Waits:     0,
 		HeldToken: 0,
+		Decision:  nil,
 	}
 
 	return job.Job{
@@ -346,6 +347,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
 		Intent:           nil,
 		Cleanup:          nil,
 		Restored:         nil,
@@ -456,6 +458,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 			ProxyLogs: nil, Refusals: nil,
 			Waits:     0,
 			HeldToken: 0,
+			Decision:  nil,
 		}
 	}
 
@@ -509,6 +512,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
 		Intent:           nil,
 		Cleanup:          nil,
 		Restored:         nil,
