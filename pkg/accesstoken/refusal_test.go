@@ -26,6 +26,8 @@ type lookupStore struct {
 
 	err    error
 	mutate func(accesstoken.Match) accesstoken.Match
+	// matchErr comes with the match of the store, as for a deleted owner.
+	matchErr error
 	// rotated records the replacement of each rotation that reached the store.
 	rotated []accesstoken.Replacement
 	calls   atomic.Int64
@@ -34,7 +36,7 @@ type lookupStore struct {
 // forgingStore answers a record with another digest than the lookup digest.
 func forgingStore() *lookupStore {
 	return &lookupStore{
-		Store: nil, err: nil, rotated: nil, calls: atomic.Int64{},
+		Store: nil, err: nil, matchErr: nil, rotated: nil, calls: atomic.Int64{},
 		mutate: func(m accesstoken.Match) accesstoken.Match {
 			m.Digest[0] ^= 0xff
 
@@ -45,7 +47,7 @@ func forgingStore() *lookupStore {
 
 // failingStore answers err for every lookup.
 func failingStore(err error) *lookupStore {
-	return &lookupStore{Store: nil, err: err, mutate: nil, rotated: nil, calls: atomic.Int64{}}
+	return &lookupStore{Store: nil, err: err, mutate: nil, matchErr: nil, rotated: nil, calls: atomic.Int64{}}
 }
 
 func (l *lookupStore) GetTokenByDigest(ctx context.Context, d accesstoken.Digest) (accesstoken.Match, error) {
@@ -64,7 +66,7 @@ func (l *lookupStore) GetTokenByDigest(ctx context.Context, d accesstoken.Digest
 		m = l.mutate(m)
 	}
 
-	return m, nil
+	return m, l.matchErr
 }
 
 // RotateToken records r and passes it to the store.

@@ -63,10 +63,10 @@ func readOutputs(
 ) (outputshare.Decision, error) {
 	t.Helper()
 
-	return h.Checker.CheckRead(t.Context(), outputshare.ReadRequest{
+	return h.Checker.CheckRead(t.Context(), &outputshare.ReadRequest{
 		Caller: readerPrincipal(), Producer: unit, Attachment: outputshare.AttachmentRef{
 			Attachment: "", Profile: "", Block: "", Revision: 0,
-		}, Latest: latest, Secrets: secrets,
+		}, Latest: latest, Secrets: secrets, Loaded: nil, Single: false,
 	})
 }
 
@@ -79,7 +79,7 @@ func wantAllowed(t *testing.T, dec outputshare.Decision, err error) outputshare.
 		t.Fatalf("CheckRead = %v, want an allowed read", err)
 	}
 
-	if dec.Kind != outputshare.ReadByPrincipal || dec.Rule != "" {
+	if dec.Kind != outputshare.ReadByPrincipal || len(dec.Rules) != 0 {
 		t.Fatalf("Decision = %+v, want a read by a principal with no rule", dec)
 	}
 
@@ -345,10 +345,10 @@ func testPrincipalJobToken(t *testing.T, h Harness) {
 		caller.Credential = identity.CredentialJobToken
 		caller.JobID = "job-1"
 
-		_, err := h.Checker.CheckRead(t.Context(), outputshare.ReadRequest{
+		_, err := h.Checker.CheckRead(t.Context(), &outputshare.ReadRequest{
 			Caller: caller, Producer: unit, Attachment: outputshare.AttachmentRef{
 				Attachment: "", Profile: "", Block: "", Revision: 0,
-			}, Latest: id, Secrets: false,
+			}, Latest: id, Secrets: false, Loaded: nil, Single: false,
 		})
 		wantDenied(t, err, outputshare.CheckCaller, identity.ErrDenied)
 	})

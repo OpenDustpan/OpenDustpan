@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 type followerStore interface {
@@ -40,8 +41,19 @@ func (v visibleUnits) Describe(_ context.Context, units []graph.Unit) (map[graph
 
 func declaredFollower(source, follower graph.Unit) trigger.Trigger {
 	return trigger.Trigger{
-		ID: "follow", Kind: trigger.KindFollows, Unit: follower, Source: source, Enabled: true,
-		Frequency: trigger.Frequency{Preset: "", Cron: ""}, LastSaver: "alice", RunAsID: "", LastSaverID: "prn-alice",
+		ID:      "follow",
+		Kind:    trigger.KindFollows,
+		Unit:    follower,
+		Source:  source,
+		Enabled: true,
+		Frequency: trigger.Frequency{
+			Preset: "",
+			Cron:   "",
+		},
+		LastSaver:   "alice",
+		RunAsID:     "",
+		Paths:       trigger.StoredPaths(""),
+		LastSaverID: "prn-alice",
 	}
 }
 
@@ -159,7 +171,7 @@ func checkForeignDeleteFence(t *testing.T, s followerStore, st stack.Ref, ws wor
 	}{
 		{"stack", func() error { return s.DeleteStack(ctx, st, fence, stack.EmptyGuard(), d) }},
 		{"forced stack", func() error { return s.ForceDeleteStack(ctx, st, fence, d) }},
-		{"workspace", func() error { return s.DeleteWorkspace(ctx, ws, fence, d) }},
+		{"workspace", func() error { return workspacetest.ForceDelete(ctx, s, ws, fence, d) }},
 	} {
 		if err := tc.remove(); !errors.Is(err, namespace.ErrFenced) {
 			t.Errorf("%s accepted a fence for another namespace", tc.name)
@@ -294,8 +306,19 @@ func checkWorkspaceFollower(
 	if err != nil || len(edges) != 1 || edges[0].Source != other {
 		t.Fatalf("upstream: %v, %v", edges, err)
 	}
-	deleteErr := s.DeleteWorkspace(
-		ctx,
+	checked, err := workspace.NewCheckedState(c.ID, "", workspace.ResourcesNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := lastFollowerSequence(t, s, ns.Name)
+	d := inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()}
+	guard := workspace.DeleteGuard{State: checked, Mode: workspace.DeleteSafe}
+	safeErr := s.DeleteWorkspace(ctx, c.Ref, guard, ns.Fence(), d)
+	if !errors.Is(safeErr, dependency.ErrHasDependents) || lastFollowerSequence(t, s, ns.Name) != before {
+		t.Fatalf("safe delete with a follower = %v, want ErrHasDependents and no entry", safeErr)
+	}
+	deleteErr := workspacetest.ForceDelete(
+		ctx, s,
 		c.Ref,
 		ns.Fence(),
 		inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()},

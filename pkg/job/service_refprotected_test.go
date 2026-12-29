@@ -68,13 +68,13 @@ func refProtectedRig(t *testing.T, branches []string, portErr error) (*rig, *svc
 	return r, p
 }
 
-// planLocationRef makes the planner of r plan the location with ref, as the planner
-// does for a location that it takes from the request or from the settings.
+// planLocationRef makes the planner of r plan a location of a connection with ref, as
+// the planner does for a location that it takes from the request or from the settings.
 func planLocationRef(r *rig, ref string) {
 	inner := r.planner.spec
 	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
 		s := inner(u, req)
-		s.Location.Ref = ref
+		s.Location.Connection, s.Location.Ref = "gh-1", ref
 
 		return s
 	}
@@ -159,8 +159,10 @@ func startPinned(t *testing.T, tc pinCase) (job.Job, []string) {
 	}
 
 	j, err := r.svc.Start(t.Context(), actorOf("ada"), req)
-	if err != nil {
-		t.Fatalf("Start = %v", err)
+
+	// A planner that drops the commit of the request stops the start.
+	if dropped := tc.requestPins && !tc.plannerPins; dropped != (err != nil) {
+		t.Fatalf("Start = %v, want a refusal: %v", err, dropped)
 	}
 
 	return j, p.refs()
@@ -173,9 +175,10 @@ func TestStartRefProtectedPinnedRevision(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []pinCase{
-		{name: "the request pins the revision", requestPins: true, plannerPins: false, plannerFlags: false},
+		{name: "the request pins the revision", requestPins: true, plannerPins: true, plannerFlags: false},
+		{name: "the planner drops the revision", requestPins: true, plannerPins: false, plannerFlags: false},
 		{name: "the planner pins the revision", requestPins: false, plannerPins: true, plannerFlags: false},
-		{name: "the planner sets the flag", requestPins: true, plannerPins: false, plannerFlags: true},
+		{name: "the planner sets the flag", requestPins: true, plannerPins: true, plannerFlags: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -189,6 +192,39 @@ func TestStartRefProtectedPinnedRevision(t *testing.T) {
 				t.Errorf("port refs = %q, want no question for a pinned revision", refs)
 			}
 		})
+	}
+}
+
+// TestStartRefProtectedWithoutConnection proves that a location with no connection is
+// never protected, also when the request or the planner names a protected branch, and
+// that the port is not asked: no Git host says what the ref names.
+func TestStartRefProtectedWithoutConnection(t *testing.T) {
+	t.Parallel()
+
+	r, p := refProtectedRig(t, []string{"main"}, nil)
+
+	inner := r.planner.spec
+	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+		s := inner(u, req)
+		s.Location, s.RefProtected = req.Location, true
+
+		return s
+	}
+
+	req := r.plan("")
+	req.Location.Connection, req.Location.Repository, req.Location.Ref = "", "acme/infra", "main"
+
+	j, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+	if err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+
+	if j.Spec.RefProtected || j.Spec.Location.Ref != "main" {
+		t.Errorf("ref %q: RefProtected = %v, want main and false", j.Spec.Location.Ref, j.Spec.RefProtected)
+	}
+
+	if refs := p.refs(); len(refs) != 0 {
+		t.Errorf("port refs = %q, want no question", refs)
 	}
 }
 
@@ -247,6 +283,7 @@ func TestStartRefProtectedWithoutPort(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t, func(c *job.ServiceConfig, _ *rig) { c.RefProtected = nil })
+	planLocationRef(r, "main")
 
 	// A planner that sets the flag must not decide it, also with no port.
 	inner := r.planner.spec
@@ -274,6 +311,7 @@ func TestStartRefProtectedFailingPortRefusesStart(t *testing.T) {
 	t.Parallel()
 
 	r, _ := refProtectedRig(t, []string{"main"}, errFilterStoreDown)
+	planLocationRef(r, "main")
 
 	req := r.plan("")
 	req.Location.Ref = "main"

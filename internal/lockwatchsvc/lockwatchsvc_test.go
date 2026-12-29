@@ -238,12 +238,17 @@ func TestAManualLockGivesOneNotificationForItsObject(t *testing.T) {
 		{
 			name:   "unit",
 			lock:   manual(manuallock.KindUnit, "pulumi:dev/web/prod", since),
-			object: "pulumi:dev/web/prod", objectID: "",
+			object: "pulumi:dev/web/prod", objectID: "stk-1",
 		},
 		{
 			name:   "collection",
 			lock:   manual(manuallock.KindCollection, "dev/payments", since),
-			object: "dev/payments", objectID: "",
+			object: "dev/payments", objectID: "col-1",
+		},
+		{
+			name:   "collection with a space",
+			lock:   manual(manuallock.KindCollection, "dev/Core Team", since),
+			object: "dev/Core Team", objectID: "col-1",
 		},
 		{
 			name:   "namespace",
@@ -257,9 +262,11 @@ func TestAManualLockGivesOneNotificationForItsObject(t *testing.T) {
 			t.Parallel()
 
 			f := newFixture(ns)
-			f.units.entries = []inventory.Entry{
-				manualLocked(ns, "stk-1", "web/prod", c.lock),
-				manualLocked(ns, "stk-2", "web/dev", c.lock),
+			f.units.entries = []inventory.Entry{manualLocked(ns, "stk-1", "web/prod", c.lock)}
+
+			// A lock of a unit covers no second unit.
+			if c.lock.Kind != string(manuallock.KindUnit) {
+				f.units.entries = append(f.units.entries, manualLocked(ns, "stk-2", "web/dev", c.lock))
 			}
 
 			if err := f.service(t).CheckAll(t.Context()); err != nil {
@@ -276,6 +283,69 @@ func TestAManualLockGivesOneNotificationForItsObject(t *testing.T) {
 				n.Attributes["kind"] != c.lock.Kind || n.Attributes["reason"] != "release freeze" ||
 				n.Attributes["holder"] != "alice" {
 				t.Fatalf("notification = %+v, want the %s lock of alice", n, c.name)
+			}
+		})
+	}
+}
+
+// TestARenamedUnitGivesNoSecondNotification checks that a manual lock of a unit
+// keeps its one notification when the unit gets a new name.
+func TestARenamedUnitGivesNoSecondNotification(t *testing.T) {
+	t.Parallel()
+
+	ns := newNamespace(t, "dev", "ns-1")
+	since := t0().Add(-2 * time.Hour)
+	f := newFixture(ns)
+
+	for _, name := range []string{"web/prod", "web/live"} {
+		lock := manual(manuallock.KindUnit, "pulumi:dev/"+name, since)
+		f.units.entries = []inventory.Entry{manualLocked(ns, "stk-1", name, lock)}
+
+		if err := f.service(t).CheckAll(t.Context()); err != nil {
+			t.Fatalf("CheckAll with the name %s: %v", name, err)
+		}
+	}
+
+	if got := f.outbox.all(); len(got) != 1 {
+		t.Fatalf("notifications = %d, want 1 for one lock", len(got))
+	}
+}
+
+// TestACollectionLockFollowsTheStableID checks that a manual lock of a collection
+// keeps its one notification when the collection gets a new name, and that the
+// lock of a new collection with the old name is another lock.
+func TestACollectionLockFollowsTheStableID(t *testing.T) {
+	t.Parallel()
+
+	ns := newNamespace(t, "dev", "ns-1")
+	since := t0().Add(-2 * time.Hour)
+
+	for _, c := range []struct {
+		name, object, id string
+		want             int
+	}{
+		{"a new name", "dev/billing", "col-1", 1},
+		{"a new collection with the old name", "dev/payments", "col-2", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(ns)
+			second := manual(manuallock.KindCollection, c.object, since)
+			second.ObjectID = c.id
+
+			for _, lock := range []inventory.ManualLock{
+				manual(manuallock.KindCollection, "dev/payments", since), second,
+			} {
+				f.units.entries = []inventory.Entry{manualLocked(ns, "stk-1", "web/prod", lock)}
+
+				if err := f.service(t).CheckAll(t.Context()); err != nil {
+					t.Fatalf("CheckAll of %s: %v", lock.Object, err)
+				}
+			}
+
+			if got := f.outbox.all(); len(got) != c.want {
+				t.Fatalf("notifications = %d, want %d", len(got), c.want)
 			}
 		})
 	}
@@ -375,7 +445,12 @@ func TestFailuresAreReportedAndDoNotStopOtherNamespaces(t *testing.T) {
 }
 
 func manual(kind manuallock.Kind, object string, since time.Time) inventory.ManualLock {
+	id := ""
+	if kind == manuallock.KindCollection {
+		id = "col-1"
+	}
+
 	return inventory.ManualLock{
-		Since: since, Kind: string(kind), Object: object, Holder: "alice", Reason: "release freeze",
+		Since: since, Kind: string(kind), Object: object, ObjectID: id, Holder: "alice", Reason: "release freeze",
 	}
 }

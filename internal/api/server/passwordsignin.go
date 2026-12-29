@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -32,6 +33,7 @@ const tagSignIn = "sign-in"
 func directorySignInOperationLabels() map[string]apidesc.Label {
 	return map[string]apidesc.Label{
 		apidesc.Pattern(http.MethodPost, directorySignInPath): apidesc.Name("signInWithProviderPassword", tagSignIn).
+			WithStatus(http.StatusAccepted, http.StatusNoContent).
 			WithBodies(apidesc.Typed[passwordSignInRequest]("PasswordSignInRequest"), apidesc.NoBody),
 	}
 }
@@ -127,9 +129,9 @@ type providerLDAP struct {
 var (
 	// errPasswordSignInFailed is the one answer of each refused sign-in: a
 	// wrong password, an unknown user, a locked name or person, a disabled
-	// person, an unknown provider and a request of another site. The audit
-	// entry holds the real reason. A body that is not valid answers
-	// errLocalUserBody.
+	// person and an unknown provider. The audit entry holds the real reason. A
+	// body that is not valid answers errLocalUserBody. A request of another
+	// site answers errSignInOtherSite, before any of these checks.
 	errPasswordSignInFailed = &codedError{
 		status: http.StatusUnauthorized, code: errcode.SignInFailed, args: nil,
 		message: passwordWrongText,
@@ -174,7 +176,7 @@ func passwordProvidersOf(cfg *SignIn) (map[string]PasswordProvider, error) {
 		switch {
 		case p.Method == nil:
 			return nil, fmt.Errorf("%w: method of sign-in provider %q", ErrMissingDependency, p.ID)
-		case !session.ValidProviderID(p.ID) || p.ID == session.LocalProviderID || p.ID == session.DevProviderID:
+		case !session.ValidProviderID(p.ID) || session.ReservedProviderID(p.ID):
 			return nil, fmt.Errorf("%w: the provider ID %q is not valid", errPasswordProvider, p.ID)
 		case p.Method.Kind() != session.MethodLDAP:
 			return nil, fmt.Errorf("%w: the method of %q is not a password method", errPasswordProvider, p.ID)
@@ -193,14 +195,15 @@ func passwordProvidersOf(cfg *SignIn) (map[string]PasswordProvider, error) {
 
 // providerIDIn reports whether providers has a provider with the ID id.
 func providerIDIn(providers []SignInProvider, id string) (SignInProvider, bool) {
-	for _, p := range providers {
-		if p.ID == id {
-			return p, true
+	for i := range providers {
+		if providers[i].ID == id {
+			return providers[i], true
 		}
 	}
 
 	return SignInProvider{
-		Method: nil, ID: "", DisplayName: "", Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false, Stored: false,
+		Method: nil, Header: nil, ID: "", DisplayName: "", Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false,
+		Stored: false,
 	}, false
 }
 
@@ -220,8 +223,9 @@ func (h *Handler) directorySignInRoutes() []Route {
 
 // providerPasswordSignIn signs a browser in with a user name and a password at
 // the directory of the provider of the path. It answers 204 with the session
-// cookie. Each refusal spends one unit of the password budget of the source
-// address and answers 401 with one text, whatever the reason: so the answer
+// cookie, or 202 with the pending cookie when the person needs a second factor.
+// Each refusal spends one unit of the password budget of the source address and
+// answers 401 with one text, whatever the reason: so the answer
 // does not tell that a user or a provider exists, or that a person is locked
 // or disabled. A directory that does not answer gets 503.
 func (h *Handler) providerPasswordSignIn(
@@ -244,14 +248,9 @@ func (h *Handler) providerPasswordSignIn(
 	// before any store or directory call. It spends nothing. The audit entry
 	// names a fixed actor: a configured provider, or one actor for every
 	// other path value, so the caller cannot open new keys of the limiter.
-	if !h.signIn.checker.SignInFromBody(r) {
-		actor := otherProviderActor
-		if p, ok := h.signIn.passwordProviders[r.PathValue("provider")]; ok {
-			actor = "sign-in:" + p.ID
-		}
-
-		h.recordOtherSiteSignIn(ctx, r, actor)
-		h.writeError(ctx, w, errPasswordSignInFailed)
+	if err := h.signIn.checker.SignInFromBody(r); err != nil {
+		actor := h.passwordProviderActor(r.PathValue("provider"))
+		h.writeError(ctx, w, h.refuseSignInOrigin(r, actor, err))
 
 		return
 	}
@@ -278,6 +277,16 @@ func (h *Handler) providerPasswordSignIn(
 		return
 	}
 
+	// Defense in depth: the method reads the same switch and refuses too. This
+	// check stays so that no password reaches the service while the provider is
+	// off, and it does not rely on the method. The person caused nothing, so
+	// the budget of the address does not change.
+	if h.signIn.offReason(p.ID) != ProviderOn {
+		h.writeError(ctx, w, errProviderOff)
+
+		return
+	}
+
 	res, err := h.signIn.service.CompletePassword(ctx, &signinsvc.PasswordRequest{
 		Entry: signInEntry(r, "", session.ActionSignIn),
 		Provider: signinsvc.Provider{
@@ -292,14 +301,37 @@ func (h *Handler) providerPasswordSignIn(
 		return
 	}
 
+	if res.Pending.Needed {
+		h.answerPending(w, res.Pending)
+
+		return
+	}
+
 	http.SetCookie(w, sessionCookie(res.Secret.Reveal(), h.sessionLength(ctx, res.Session)))
 	h.setAccessCookie(ctx, w, &res.Session, sessionauth.SignInPassword)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// passwordProviderActor keeps unknown provider names out of the audit limiter keys.
+func (h *Handler) passwordProviderActor(id string) string {
+	if p, ok := h.signIn.passwordProviders[id]; ok {
+		return "sign-in:" + p.ID
+	}
+
+	return otherProviderActor
+}
+
 // answerPasswordError answers the error of a password sign-in. A refusal has
 // its audit entry already.
 func (h *Handler) answerPasswordError(ctx context.Context, w http.ResponseWriter, err error) {
+	if errors.Is(err, mfa.ErrUnavailable) {
+		// The gate of the second factor could not decide: no session, and the
+		// person caused nothing.
+		h.writeError(ctx, w, errSecondFactorUnavailable)
+
+		return
+	}
+
 	if !signinsvc.IsRefusal(err) {
 		h.writeError(ctx, w, err)
 
@@ -329,7 +361,7 @@ func (h *Handler) answerPasswordError(ctx context.Context, w http.ResponseWriter
 // passwordProviderOf returns the wire form of a password provider of the
 // configuration of the server, with its effective LDAP settings and never the
 // bind password.
-func passwordProviderOf(p *PasswordProvider) providerResponse {
+func passwordProviderOf(p *PasswordProvider, off ProviderOffReason) providerResponse {
 	s := &p.LDAP
 
 	return providerResponse{
@@ -343,14 +375,20 @@ func passwordProviderOf(p *PasswordProvider) providerResponse {
 		Scopes:           []string{},
 		Version:          0,
 		AutoCreate:       p.AutoCreate,
-		Enabled:          true,
+		Enabled:          off == ProviderOn,
 		ClientSecretSet:  false,
 		IssuerRefused:    false,
+		OffReason:        string(off),
+		Unreadable:       []string{},
+		Damage:           "",
 		Mode:             string(session.ModeLDAP),
 		AuthorizationURL: "",
 		TokenURL:         "",
 		UserinfoURL:      "",
 		Claims:           nil,
+		CAS:              nil,
+		Header:           nil,
+		Warnings:         nil,
 		LDAP: &providerLDAP{
 			AllowedRanges: nonNilRanges(
 				s.AllowedRanges,

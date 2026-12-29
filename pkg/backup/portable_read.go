@@ -47,6 +47,10 @@ type PortableStager interface {
 	) (Summary, error)
 }
 
+// errTableShape reports a table file whose columns are not the ones of this
+// server, as the file of a backup of another schema version has.
+var errTableShape = errors.New("another set of columns")
+
 // ReadPortableTable reads the rows of one table file and calls emit for each
 // row, with one value for each column of table in order: nil for null, int64,
 // bool, string (text and JSON text) or []byte. It checks the descriptor: the
@@ -57,7 +61,13 @@ func ReadPortableTable(
 	ctx context.Context, open PortableOpener, file PortableFile, table PortableTable, emit func(values []any) error,
 ) error {
 	if file.Table != table.Table || !slices.Equal(file.Columns, portableNames(table)) {
-		return fmt.Errorf("table file %q does not match table %q: %w", file.Path, table.Table, ErrCorrupt)
+		return fmt.Errorf(
+			"table file %q does not match table %q: %w: %w",
+			file.Path,
+			table.Table,
+			errTableShape,
+			ErrCorrupt,
+		)
 	}
 
 	src, err := open(file.Path)
@@ -170,6 +180,9 @@ func portableRowValues(table PortableTable, obj map[string]json.RawMessage) ([]a
 		values[i] = clearImportedValue(table.Table, column.Name, value)
 	}
 
+	if invalidPreviewRow(table, values) {
+		return nil, ErrCorrupt
+	}
 	if table.Table == TableOutputSharingRules && producerNS != consumerNS {
 		return nil, fmt.Errorf(
 			"sharing rule consumer outside the producer namespace: %w: %w",
@@ -224,25 +237,37 @@ func checkManualLockReason(value any) error {
 	return nil
 }
 
-// checkPortableValue runs the check of the column that has one: the ID, the
+// checkPortableValue runs the check of the column that has one: the ID, the name, the
 // output sharing setting and the source filter of a namespace, the reason of a manual lock,
 // the document of the preferences of a person, the user name and the password
 // hash of a local user, the kind of the last release of a workspace and the
 // unit settings.
 func checkPortableValue(table, column string, value any) error {
 	switch {
-	case table == portTableNamespaces && column == "id":
-		return checkNamespaceID(value)
-	case table == portTableNamespaces && column == portColOutputSharingDefault:
-		return checkOutputSharingDefault(value)
-	case table == portTableNamespaces && column == portColSourceFilter:
-		return checkSourceFilter(value)
+	case table == portTableNamespaces:
+		return checkNamespaceValue(column, value)
 	case table == portTableManualLocks && column == portColReason:
 		return checkManualLockReason(value)
 	case table == TablePersonPreferences && column == portColDocument:
 		return checkPreferencesDocument(value)
 	default:
 		return checkOtherValue(table, column, value)
+	}
+}
+
+// checkNamespaceValue runs the check of the column of a namespace that has one.
+func checkNamespaceValue(column string, value any) error {
+	switch column {
+	case "id":
+		return checkNamespaceID(value)
+	case "name":
+		return checkNamespaceName(value)
+	case portColOutputSharingDefault:
+		return checkOutputSharingDefault(value)
+	case portColSourceFilter:
+		return checkSourceFilter(value)
+	default:
+		return nil
 	}
 }
 
@@ -260,6 +285,10 @@ func checkOtherValue(table, column string, value any) error {
 
 	if table == TableOutputSharingRules {
 		return checkOutputSharingRuleValue(column, value)
+	}
+
+	if table == TableOutputSharingRuleOutputs {
+		return checkOutputSharingRuleOutput(column, value)
 	}
 
 	if table == TableAccessTokens {
@@ -325,6 +354,24 @@ func checkNamespaceID(value any) error {
 
 	if _, err := namespace.ParseID(id); err != nil {
 		return fmt.Errorf("namespace row has an invalid ID: %w: %w", err, ErrCorrupt)
+	}
+
+	return nil
+}
+
+// checkNamespaceName refuses a namespace row whose name a person could not
+// write. The name goes into audit entries, logs and answers, so a backup that
+// someone changed must not bring in a line break or a very long name. It returns
+// ErrCorrupt, wrapped with namespace.ErrInvalidName, which quotes and cuts the
+// name.
+func checkNamespaceName(value any) error {
+	name, isText := value.(string)
+	if !isText {
+		name = ""
+	}
+
+	if _, err := namespace.ParseName(name); err != nil {
+		return fmt.Errorf("namespace row has an invalid name: %w: %w", err, ErrCorrupt)
 	}
 
 	return nil
@@ -599,6 +646,40 @@ func portableFileOf(files []PortableFile, table string) (PortableFile, bool) {
 	return none, false
 }
 
+// checkOutputSharingRuleOutput refuses a row whose rule ID or output name no
+// store write could make. It returns ErrCorrupt, wrapped with
+// outputshare.ErrInvalid. The error does not hold the value.
+//
+// Defense in depth: the CHECK and the foreign key of the table refuse some of
+// these values at the copy, and the store leaves out a rule with a name that is
+// not valid at each read. This check stays so that a restored backup fails
+// before it reaches the database.
+func checkOutputSharingRuleOutput(column string, value any) error {
+	if column != portColRuleID && column != portColName {
+		return nil
+	}
+
+	text, isText := value.(string)
+	valid := isText
+
+	if valid && column == portColRuleID {
+		valid = outputshare.ID(text).Validate() == nil
+	}
+
+	if valid && column == portColName {
+		_, err := outputshare.OnlyNamed([]string{text}, nil)
+		valid = err == nil
+	}
+
+	if !valid {
+		return fmt.Errorf(
+			"output of a sharing rule has an invalid %s: %w: %w", column, outputshare.ErrInvalid, ErrCorrupt,
+		)
+	}
+
+	return nil
+}
+
 // checkOutputSharingRuleValue runs the check of one column of a sharing rule
 // row: the rule ID, the two kinds of object, the stable ID of the consumer and the
 // principal that saved the rule. It returns ErrCorrupt, wrapped with outputshare.ErrInvalid. The error
@@ -615,8 +696,9 @@ func checkOutputSharingRuleValue(column string, value any) error {
 	case "id", "producer_kind", "consumer_kind", portColConsumerID, portColCreatedBy, portColConsumerNamespace:
 		err = checkRuleText(column, value)
 	default:
-		// The other columns hold the stable ID of the producer and the time. The table
-		// CHECKs and the store read check their shape.
+		// The other columns hold the stable ID of the producer, the time, the mark
+		// that shares each plain output and the version. The table CHECKs and the
+		// store read check them.
 	}
 
 	if err != nil {

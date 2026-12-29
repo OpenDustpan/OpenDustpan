@@ -15,11 +15,11 @@
 // This file is derived from pkg/resource/stack/snapshot/integrity.go
 // (VerifyIntegrity, SnapshotIntegrityError, SnapshotIntegrityErrorf, ForRead,
 // ForReadWithMetadata, AsSnapshotIntegrityError and the write and read operation
-// values) and from pkg/backend/journal.go (saveSnapshot, lines 591 to 601: run the
+// values) and from pkg/backend/journal.go (saveSnapshot, lines 593 to 603: run the
 // check on the new deployment, clear the integrity error metadata when the check
 // passes and set it with the version, the command, the error text and the environment
 // variables when it fails) of pulumi/pulumi at commit
-// 128d3f2ec94e147915a6a928fdf7449d561d560e (tag v3.268.0). It ports these names:
+// 7642fa4892ea3fea59d47b1d54c40b87c85d41e2 (tag v3.283.0). It ports these names:
 // VerifyIntegrity, the SnapshotIntegrityError type with SnapshotIntegrityErrorf,
 // ForRead, ForReadWithMetadata and AsSnapshotIntegrityError, and the write and
 // read operation values, with the helpers they call: integrityMagic (the manifest

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,7 @@ func TestCheckPutRefusesHostileConsumers(t *testing.T) {
 		return outputshare.Rule{
 			CreatedAt: time.Time{}, ID: "rule-001", CreatedBy: "tester", Producer: unit.WithUnitID("ws-a"),
 			Consumer: outputshare.Consumer{Kind: outputshare.ConsumerUnit, Namespace: "acme", ID: id},
+			Shares:   outputshare.AllPlain(), Version: 1,
 		}
 	}
 
@@ -125,6 +127,11 @@ func (l *lookupSpy) Insert(_ context.Context, _ outputsharestore.Insert) (int64,
 	return 1, nil
 }
 
+func (l *lookupSpy) InsertOutput(_ context.Context, _ outputsharestore.Output) error {
+	l.calls = append(l.calls, "insert-output")
+	return nil
+}
+
 // TestPutRefusesAConsumerOfAnotherNamespace sends a rule with a consumer of
 // another namespace straight to Put, as if CheckPut, the service and the
 // handler had passed it. Put must refuse it before it looks up the consumer.
@@ -143,6 +150,7 @@ func TestPutRefusesAConsumerOfAnotherNamespace(t *testing.T) {
 	} {
 		rule := outputshare.Rule{
 			CreatedAt: time.Time{}, ID: "rule-001", CreatedBy: "tester", Producer: unit.WithUnitID("ws-a"), Consumer: c,
+			Shares: outputshare.AllPlain(), Version: 1,
 		}
 		row := outputsharestore.Insert{
 			Namespace:         "acme",
@@ -154,6 +162,7 @@ func TestPutRefusesAConsumerOfAnotherNamespace(t *testing.T) {
 			ConsumerID:        c.ID,
 			CreatedBy:         "tester",
 			CreatedAtMs:       1_700_000_000_000,
+			SharesEachPlain:   1,
 		}
 		spy := new(lookupSpy)
 		if err := outputsharestore.Put(t.Context(), spy, rule, row); !errors.Is(err, outputshare.ErrInvalid) {
@@ -197,5 +206,47 @@ func TestFindArgsDropsTheNamespaceForAnotherNamespace(t *testing.T) {
 	args, _, err = outputsharestore.FindArgs(producer, other)
 	if err != nil || args.Namespace != "" {
 		t.Fatalf("FindArgs for another namespace = %+v %v, want an empty namespace argument", args, err)
+	}
+}
+
+// TestRowRefusesHostileSelections sends a stored row straight to Row.Rule, as if
+// the constraints of the tables did not exist. Each damaged selection and version
+// gives ErrInvalid, so the row matches nothing.
+func TestRowRefusesHostileSelections(t *testing.T) {
+	t.Parallel()
+
+	row := func(each, version int64, outputs string) outputsharestore.Row {
+		return outputsharestore.Row{
+			ID: "rule-1", ProducerKind: "namespace", ProducerID: "", ConsumerKind: "namespace",
+			ConsumerNamespace: "acme", ConsumerID: "", CreatedBy: "tester", CreatedAtMs: 1,
+			SharesEachPlain: each, Version: version, Outputs: outputs,
+			ProducerUnitTool: "", ProducerUnitName: "", ProducerCollectionName: "",
+		}
+	}
+
+	for name, bad := range map[string]outputsharestore.Row{
+		"version 0":                     row(1, 0, ""),
+		"no output":                     row(0, 1, ""),
+		"another value of the column":   row(2, 1, "p61"),
+		"a plain name with each plain":  row(1, 1, "p61"),
+		"an unknown mark":               row(0, 1, "x61"),
+		"no mark":                       row(0, 1, "p61,"),
+		"not hexadecimal":               row(0, 1, "pzz"),
+		"an empty name":                 row(0, 1, "p"),
+		"a name that is not UTF-8":      row(0, 1, "pff"),
+		"a name with a hidden rune":     row(0, 1, "pe2808b"),
+		"a name in both lists":          row(0, 1, "p61,s61"),
+		"a name two times in one list":  row(0, 1, "s61,s61"),
+		"a text that is not of a store": row(1, 1, "\x00"),
+	} {
+		if got, err := bad.Rule("acme"); !errors.Is(err, outputshare.ErrInvalid) {
+			t.Errorf("%s = %+v, %v, want ErrInvalid", name, got, err)
+		}
+	}
+
+	good, err := row(0, 3, "p61,s62,p2c").Rule("acme")
+	if err != nil || good.Version != 3 || !slices.Equal(good.Shares.Plain(), []string{",", "a"}) ||
+		!slices.Equal(good.Shares.Secret(), []string{"b"}) {
+		t.Errorf("a good row = %+v, %v", good, err)
 	}
 }

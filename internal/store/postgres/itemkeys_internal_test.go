@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // seedItemKey makes the namespace acme and one item key in it, and returns the
@@ -41,12 +43,7 @@ func seedItemKey(t *testing.T, s *Store) secret.ItemRef {
 		t.Fatalf("item ref: %v", err)
 	}
 
-	k := secret.ItemKey{
-		CreatedAt: time.UnixMilli(1_700_000_000_000).UTC(), ShreddedAt: time.Time{}, Ref: ref,
-		ID: secret.NewItemKeyID(), WrapperID: "builtin-1",
-		Blob: secret.ItemKeyBlobInfo{Version: 1, Size: 60, MD5: [16]byte{1, 2, 3}, Attempt: "abcdefghij0123456789"},
-	}
-	if _, err = s.CreateItemKey(t.Context(), k, ns.Fence()); err != nil {
+	if _, err = s.SeedItemKey(t.Context(), keyNow(t, s, ref), ns.Fence()); err != nil {
 		t.Fatalf("create item key: %v", err)
 	}
 
@@ -188,7 +185,7 @@ func TestItemKeyStoreRefusesHostileCreate(t *testing.T) {
 	}
 
 	for _, tc := range refusedItemKeys(otherRef, acme) {
-		_, err := s.CreateItemKey(t.Context(), tc.key(good), tc.fence)
+		err := storeRecord(t, s, tc.key(good), tc.fence)
 		if !errors.Is(err, tc.wanted) {
 			t.Errorf("%s: create = %v, want %v", tc.name, err, tc.wanted)
 		}
@@ -233,6 +230,25 @@ func TestItemKeyStoreRefusesHostileShredAndList(t *testing.T) {
 	}
 }
 
+// storeRecord sends k straight to the write of the record in a transaction under
+// fence, as if the constructor of a prepared key had checked nothing.
+func storeRecord(t *testing.T, s *Store, k secret.ItemKey, fence namespace.Fence) error {
+	t.Helper()
+
+	started := databaseTime(t, s)
+
+	return jobRunner{s: s}.Write(t.Context(), fence, func(tx jobstore.Tx) error {
+		keys, ok := tx.ItemKeys(fence).(itemKeyTx)
+		if !ok {
+			t.Fatal("the transaction has no item key part of this store")
+		}
+
+		_, err := keys.createRecord(t.Context(), k, started)
+
+		return err
+	})
+}
+
 // refusedItemKey is a create of an item key that the store refuses.
 type refusedItemKey struct {
 	name   string
@@ -275,6 +291,52 @@ func refusedItemKeys(other secret.ItemRef, acme namespace.Fence) []refusedItemKe
 		},
 		{
 			"a record of an unknown kind", change(func(k *secret.ItemKey) { k.Ref.Kind = "other" }), acme,
+			secret.ErrInvalidItemRef,
+		},
+		{
+			"a record with no blob version", change(func(k *secret.ItemKey) { k.Blob.Version = 0 }), acme,
+			secret.ErrInvalidItemRef,
+		},
+		{
+			"a record with a huge blob version",
+			change(func(k *secret.ItemKey) { k.Blob.Version = secret.MaxItemKeyVersion + 1 }),
+			acme,
+			secret.ErrInvalidItemRef,
+		},
+		{
+			"a record with no blob size", change(func(k *secret.ItemKey) { k.Blob.Size = 0 }), acme,
+			secret.ErrInvalidItemRef,
+		},
+		{
+			"a record with a huge blob size",
+			change(func(k *secret.ItemKey) { k.Blob.Size = secret.MaxWrappedItemKeyBytes + 1 }),
+			acme,
+			secret.ErrInvalidItemRef,
+		},
+		{
+			"a record with no attempt part", change(func(k *secret.ItemKey) { k.Blob.Attempt = "" }), acme,
+			secret.ErrInvalidItemRef,
+		},
+		{
+			"a record with a short attempt part", change(func(k *secret.ItemKey) { k.Blob.Attempt = "abc" }), acme,
+			secret.ErrInvalidItemRef,
+		},
+		{
+			"a record with an attempt part in upper case",
+			change(func(k *secret.ItemKey) { k.Blob.Attempt = "ABCDEFGHIJ0123456789" }),
+			acme,
+			secret.ErrInvalidItemRef,
+		},
+		{
+			"a record with an attempt part with a slash",
+			change(func(k *secret.ItemKey) { k.Blob.Attempt = "abcdefghij/123456789" }),
+			acme,
+			secret.ErrInvalidItemRef,
+		},
+		{
+			"a record with an attempt part with a line end",
+			change(func(k *secret.ItemKey) { k.Blob.Attempt = "abcdefghij\n123456789" }),
+			acme,
 			secret.ErrInvalidItemRef,
 		},
 	}
@@ -455,38 +517,88 @@ func TestItemKeyTransactionTimeoutEndsALateTransaction(t *testing.T) {
 	}
 }
 
-// TestInItemKeyTxEndsALateWrite proves that InItemKeyTx arms the deadline of
-// the database: a write through the transaction after the deadline fails, so
-// fn never returns nil and the check before the commit is not what stops it.
-// The write uses a context with no deadline.
-func TestInItemKeyTxEndsALateWrite(t *testing.T) {
+// TestTheDatabaseEndsALateJobWrite proves that the write of a record arms the
+// deadline of the database in a write transaction of the job stores: a later
+// write through the transaction after the deadline fails, and the record that was
+// written in time goes with the transaction.
+//
+// The clock of the store stands still, 200 ms before the deadline of the
+// context. So the database gets 200 ms from the moment that it sets the
+// timeout, however slow the start of the transaction is, and no check of the
+// server sees the end: only the database can stop the write. The real deadline
+// of the context is a minute away, and the late write uses a context with none.
+func TestTheDatabaseEndsALateJobWrite(t *testing.T) {
 	t.Parallel()
 
 	s := openForSavedViews(t)
 	ref := seedItemKey(t, s)
 	late := lateItemKey(t, ref)
+	first := late
+	first.Ref.Item = "pln-in-time"
+	firstKey, lateKey := keyNow(t, s, first.Ref), keyNow(t, s, late.Ref)
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 
-	var writeErr error
+	deadline, _ := ctx.Deadline()
 
-	err := s.InItemKeyTx(ctx, fence, func(tx secret.ItemKeyTx) error {
+	SetNowForTest(s, func() time.Time { return deadline.Add(-200 * time.Millisecond) })
+
+	var (
+		began    bool
+		writeErr error
+	)
+
+	err := jobRunner{s: s}.Write(ctx, fence, func(tx jobstore.Tx) error {
+		began = true
+
+		keys := tx.ItemKeys(fence)
+		if _, err := keys.CreateItemKey(ctx, firstKey); err != nil {
+			t.Fatalf("write in time: %v", err)
+		}
+
 		waitPast(600 * time.Millisecond)
 
-		_, writeErr = tx.CreateItemKey(context.WithoutCancel(ctx), late)
+		_, writeErr = keys.CreateItemKey(context.WithoutCancel(ctx), lateKey)
 
 		return writeErr
 	})
+	if !began {
+		t.Fatalf("the transaction did not start, so no late write ran: %v", err)
+	}
+
 	if writeErr == nil || !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
 		t.Fatalf("a write after the deadline = %v, transaction = %v, want both to fail, the transaction "+
 			"with ErrItemKeyAttemptExpired", writeErr, err)
 	}
 
-	if _, getErr := s.GetItemKey(t.Context(), late.Ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
-		t.Errorf("a late write left a record: err = %v", getErr)
+	for _, ref := range []secret.ItemRef{first.Ref, late.Ref} {
+		if _, getErr := s.GetItemKey(t.Context(), ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
+			t.Errorf("a late transaction left the record of %s: err = %v", ref, getErr)
+		}
 	}
+}
+
+// databaseTime returns the time on the clock of the database. A case can run on a
+// fake clock of the process.
+func databaseTime(t *testing.T, s *Store) time.Time {
+	t.Helper()
+
+	at, err := s.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("clock of the database: %v", err)
+	}
+
+	return at
+}
+
+// keyNow returns a prepared key of ref that starts now by the clock of the
+// database.
+func keyNow(t *testing.T, s *Store, ref secret.ItemRef) secret.PreparedItemKey {
+	t.Helper()
+
+	return secrettest.PreparedKeyStarted(t, ref, databaseTime(t, s), secret.ItemKeyAttemptDeadline)
 }
 
 // lateItemKey returns a new record in the namespace of ref, for another item.

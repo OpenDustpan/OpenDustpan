@@ -2,6 +2,7 @@ package unitsettingssvc_test
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,9 @@ type rig struct {
 	svc   *unitsettingssvc.Service
 	store *memStore
 	unit  identity.Object
+	authz *grants
+	// profiles holds the profile profileOne with one revision.
+	profiles *memRevisions
 }
 
 func newRig(t *testing.T, withDefaultConn bool) *rig {
@@ -36,15 +40,16 @@ func newRig(t *testing.T, withDefaultConn bool) *rig {
 
 	ns := namespace.Name("acme")
 
-	return newRigWith(t, []forge.ConnectionRecord{
+	return newRigWith(t, false, []forge.ConnectionRecord{
 		connection(ns, connRW, true, withDefaultConn),
 		connection(ns, connRO, false, false),
 		connection("beta", connFar, true, false),
 	})
 }
 
-// newRigWith builds the rig over the connections records.
-func newRigWith(t *testing.T, records []forge.ConnectionRecord) *rig {
+// newRigWith builds the rig over the connections records. preMerge says that the server
+// can apply before the merge.
+func newRigWith(t *testing.T, preMerge bool, records []forge.ConnectionRecord) *rig {
 	t.Helper()
 
 	ns := namespace.Name("acme")
@@ -60,16 +65,18 @@ func newRigWith(t *testing.T, records []forge.ConnectionRecord) *rig {
 		pool(poolFar, "beta", runner.PurposeJobs),
 	}}
 	store := newMemStore()
+	revisions := newMemRevisions()
+	authz := &grants{mu: sync.Mutex{}, denied: nil, err: nil, checks: nil}
 
 	svc, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: store, Fences: fixedFences{}, Connections: memConnections{records: records}, Pools: pools,
-		Now: fixedNow,
+		PreMergeApply: preMerge, Profiles: revisions, Authorizer: authz, Now: fixedNow,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	return &rig{svc: svc, store: store, unit: unit.WithUnitID("unit-1")}
+	return &rig{svc: svc, store: store, unit: unit.WithUnitID("unit-1"), authz: authz, profiles: revisions}
 }
 
 func entry() audit.Entry {
@@ -83,7 +90,16 @@ func entry() audit.Entry {
 }
 
 func emptyConfig() unitsettingssvc.Config {
-	return unitsettingssvc.Config{Store: nil, Fences: nil, Connections: nil, Pools: nil, Now: nil}
+	return unitsettingssvc.Config{
+		Store:         nil,
+		Fences:        nil,
+		Connections:   nil,
+		Pools:         nil,
+		Profiles:      nil,
+		Authorizer:    nil,
+		PreMergeApply: false,
+		Now:           nil,
+	}
 }
 
 func TestNewNeedsEveryDependency(t *testing.T) {
@@ -149,7 +165,7 @@ func TestPutStampsTheEntryAndTheFence(t *testing.T) {
 	s.CodeLocation.Repository = "acme/infra"
 	s.CodeLocation.Ref = "main"
 
-	view, err := r.svc.Put(t.Context(), &s, 0, entry())
+	view, err := r.svc.Put(t.Context(), byAda(), &s, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +195,7 @@ func TestPutStoresTheRootInItsStoredForm(t *testing.T) {
 	s := settingsFor(r.unit)
 	s.CodeLocation.Directory = unitsettings.RootDirectory
 
-	view, err := r.svc.Put(t.Context(), &s, 0, entry())
+	view, err := r.svc.Put(t.Context(), byAda(), &s, 0)
 	if err != nil {
 		t.Fatalf("Put of the root directory = %v, want nil", err)
 	}
@@ -245,7 +261,7 @@ func TestPutRefusesWhatThePlannerCouldNotUse(t *testing.T) {
 			s := settingsFor(r.unit)
 			tc.mutate(&s)
 
-			if _, err := r.svc.Put(t.Context(), &s, 0, entry()); !errors.Is(err, tc.want) {
+			if _, err := r.svc.Put(t.Context(), byAda(), &s, 0); !errors.Is(err, tc.want) {
 				t.Fatalf("Put = %v, want %v", err, tc.want)
 			}
 
@@ -265,7 +281,7 @@ func TestPutAcceptsAReadWriteConnectionForWriteBack(t *testing.T) {
 	s.CodeLocation.Connection = connRW
 	s.ReviewRequests.Enabled = true
 
-	if _, err := r.svc.Put(t.Context(), &s, 0, entry()); err != nil {
+	if _, err := r.svc.Put(t.Context(), byAda(), &s, 0); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 }
@@ -299,12 +315,12 @@ func TestPutChecksTheDefaultConnectionWhenTheBodyNamesNone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := newRigWith(t, tc.records)
+			r := newRigWith(t, false, tc.records)
 			s := settingsFor(r.unit)
 			s.Executor = job.ExecutorWriteBack
 			s.ReviewRequests.Enabled = true
 
-			_, err := r.svc.Put(t.Context(), &s, 0, entry())
+			_, err := r.svc.Put(t.Context(), byAda(), &s, 0)
 			if tc.want == nil && err != nil || tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("Put = %v, want %v", err, tc.want)
 			}
@@ -323,12 +339,29 @@ func TestPutUsesTheDefaultsOfTheWrite(t *testing.T) {
 	t.Parallel()
 
 	before := unitsettings.NamespaceDefaults{
-		Namespace: "acme", Pool: "rp-" + "0123456789abcdef", Version: 1, UpdatedAt: time.Time{},
+		Namespace:            "acme",
+		Pool:                 "rp-" + "0123456789abcdef",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              1,
+		UpdatedAt:            time.Time{},
 	}
 	next := unitsettings.NamespaceDefaults{
-		Namespace: "acme", Pool: "rp-" + "fedcba9876543210", Version: 2, UpdatedAt: time.Time{},
+		Namespace:            "acme",
+		Pool:                 "rp-" + "fedcba9876543210",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              2,
+		UpdatedAt:            time.Time{},
 	}
-	none := unitsettings.NamespaceDefaults{Namespace: "acme", Pool: "", Version: 2, UpdatedAt: time.Time{}}
+	none := unitsettings.NamespaceDefaults{
+		Namespace:            "acme",
+		Pool:                 "",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              2,
+		UpdatedAt:            time.Time{},
+	}
 
 	cases := []struct {
 		name  string
@@ -357,13 +390,13 @@ func TestPutUsesTheDefaultsOfTheWrite(t *testing.T) {
 
 			s := settingsFor(r.unit)
 
-			view, err := r.svc.Put(t.Context(), &s, 0, entry())
+			view, err := r.svc.Put(t.Context(), byAda(), &s, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			if view.Defaults != tc.after {
-				t.Fatalf("Put defaults = %+v, want %+v", view.Defaults, tc.after)
+			if view.Levels.Namespace != tc.after {
+				t.Fatalf("Put defaults = %+v, want %+v", view.Levels.Namespace, tc.after)
 			}
 
 			if view.Effective.Pool != tc.want {
@@ -374,7 +407,7 @@ func TestPutUsesTheDefaultsOfTheWrite(t *testing.T) {
 }
 
 func needs(connection string, steps bool) unitsettingssvc.Needs {
-	return unitsettingssvc.Needs{Connection: connection, Steps: steps}
+	return unitsettingssvc.Needs{Connection: connection, Steps: steps, Execution: false, Profile: ""}
 }
 
 func TestNeedsOf(t *testing.T) {
@@ -433,7 +466,7 @@ func TestNeedsOfDropsToTheDefaultConnection(t *testing.T) {
 	s := settingsFor(r.unit)
 	s.CodeLocation.Connection = connRO
 
-	view, err := r.svc.Put(t.Context(), &s, 0, entry())
+	view, err := r.svc.Put(t.Context(), byAda(), &s, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,20 +486,20 @@ func TestResetAndDefaults(t *testing.T) {
 	s := settingsFor(r.unit)
 	s.Pool = poolJobs
 
-	if _, err := r.svc.Put(t.Context(), &s, 0, entry()); err != nil {
+	if _, err := r.svc.Put(t.Context(), byAda(), &s, 0); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := r.svc.Reset(t.Context(), r.unit, 1, entry()); err != nil {
+	if err := r.svc.Reset(t.Context(), byAda(), r.unit, 1); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
 
-	d, err := r.svc.SetDefaults(t.Context(), "acme", poolJobs, 0, entry())
+	d, err := r.svc.SetDefaults(t.Context(), poolDefaults(poolJobs), 0, entry())
 	if err != nil || d.Pool != poolJobs || d.Version != 1 {
 		t.Fatalf("SetDefaults = %+v, %v", d, err)
 	}
 
-	_, err = r.svc.SetDefaults(t.Context(), "acme", poolSwp, 1, entry())
+	_, err = r.svc.SetDefaults(t.Context(), poolDefaults(poolSwp), 1, entry())
 	if !errors.Is(err, unitsettingssvc.ErrPoolUnknown) {
 		t.Fatalf("SetDefaults of a sweeps pool = %v, want ErrPoolUnknown", err)
 	}
@@ -494,4 +527,163 @@ func recordPtr(push bool) *forge.ConnectionRecord {
 	rec := connection("acme", connRW, push, false)
 
 	return &rec
+}
+
+func poolDefaults(pool string) unitsettings.NamespaceDefaults {
+	return unitsettings.NamespaceDefaults{
+		Namespace: "acme", Pool: pool, ApplyTiming: "", ForbidTimingOverride: false, Version: 0, UpdatedAt: time.Time{},
+	}
+}
+
+// TestPutRefusesAForbiddenTimingBeforeTheStore checks the layer of the service: the
+// fake store does not check the override.
+func TestPutRefusesAForbiddenTimingBeforeTheStore(t *testing.T) {
+	t.Parallel()
+
+	r := newRigWith(t, true, nil)
+	r.store.defaults = poolDefaults("")
+	r.store.defaults.ApplyTiming = unitsettings.ApplyPostMerge
+	r.store.defaults.ForbidTimingOverride = true
+
+	in := settingsFor(r.unit)
+	in.ApplyTiming = unitsettings.ApplyPreMerge
+
+	if _, err := r.svc.Put(t.Context(), byAda(), &in, 0); !errors.Is(err, unitsettings.ErrOverrideForbidden) {
+		t.Fatalf("Put = %v, want ErrOverrideForbidden", err)
+	}
+
+	if len(r.store.entries) != 0 {
+		t.Fatalf("the refused write reached the store: %+v", r.store.entries)
+	}
+}
+
+// TestPreMergeNeedsAServerThatAppliesBeforeTheMerge checks the unit and the defaults,
+// each on a server that can apply before the merge and on one that cannot.
+func TestPreMergeNeedsAServerThatAppliesBeforeTheMerge(t *testing.T) {
+	t.Parallel()
+
+	for _, able := range []bool{false, true} {
+		r := newRigWith(t, able, nil)
+
+		var want error
+		if !able {
+			want = unitsettingssvc.ErrPreMergeUnavailable
+		}
+
+		in := settingsFor(r.unit)
+		in.ApplyTiming = unitsettings.ApplyPreMerge
+
+		if _, err := r.svc.Put(t.Context(), byAda(), &in, 0); !errors.Is(err, want) {
+			t.Fatalf("able %t: Put = %v, want %v", able, err, want)
+		}
+
+		d := poolDefaults("")
+		d.ApplyTiming = unitsettings.ApplyPreMerge
+
+		if _, err := r.svc.SetDefaults(t.Context(), d, 0, entry()); !errors.Is(err, want) {
+			t.Fatalf("able %t: SetDefaults = %v, want %v", able, err, want)
+		}
+
+		if wrote := len(r.store.entries) != 0; wrote != able {
+			t.Fatalf("able %t: the store has %d audit entries", able, len(r.store.entries))
+		}
+	}
+}
+
+// collectionTiming returns defaults of the collection of the fake store.
+func collectionTiming(timing unitsettings.ApplyTiming, forbid bool) unitsettings.CollectionDefaults {
+	d := noCollection()
+	d.ApplyTiming, d.ForbidTimingOverride = timing, forbid
+
+	return d
+}
+
+// TestCollectionDefaultsAreStampedAndFenced checks that the service names the collection
+// and the fence in the entry of the write, whatever the caller sent.
+func TestCollectionDefaultsAreStampedAndFenced(t *testing.T) {
+	t.Parallel()
+
+	r := newRigWith(t, false, nil)
+	d := collectionTiming(unitsettings.ApplyPostMerge, true)
+
+	e := entry()
+	e.Action, e.Object, e.ObjectID, e.Namespace = "forged", "other", "other", "beta"
+
+	levels, err := r.svc.SetCollectionDefaults(t.Context(), &d, 0, e)
+	if err != nil || levels.Collection.Version != 1 {
+		t.Fatalf("SetCollectionDefaults = %+v, %v, want version 1", levels, err)
+	}
+
+	if len(r.store.entries) != 1 || len(r.store.fences) != 1 || r.store.fences[0].Namespace != "acme" {
+		t.Fatalf("store got %d entries and the fences %+v, want one of acme", len(r.store.entries), r.store.fences)
+	}
+
+	got := r.store.entries[0]
+	if got.Action != unitsettings.AuditActionCollectionDefaultsChanged || got.Namespace != "acme" ||
+		got.Object != d.Collection.String() || got.ObjectID != "col-1" {
+		t.Fatalf("entry = %+v, want the collection as the object", got)
+	}
+
+	read, err := r.svc.CollectionDefaults(t.Context(), d.Collection)
+	if err != nil || read.Collection != levels.Collection {
+		t.Fatalf("CollectionDefaults = %+v, %v, want %+v", read, err, levels)
+	}
+}
+
+// TestCollectionDefaultsRefusals checks the refusals of the service. None reaches the
+// store.
+func TestCollectionDefaultsRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, able := range []bool{false, true} {
+		r := newRigWith(t, able, nil)
+
+		var want error
+		if !able {
+			want = unitsettingssvc.ErrPreMergeUnavailable
+		}
+
+		d := collectionTiming(unitsettings.ApplyPreMerge, false)
+		if _, err := r.svc.SetCollectionDefaults(t.Context(), &d, 0, entry()); !errors.Is(err, want) {
+			t.Fatalf("able %t: SetCollectionDefaults = %v, want %v", able, err, want)
+		}
+
+		if written := len(r.store.entries) == 1; written != able {
+			t.Fatalf("able %t: the store holds %d entries", able, len(r.store.entries))
+		}
+	}
+
+	r := newRigWith(t, true, nil)
+	bad := collectionTiming("later", false)
+
+	if _, err := r.svc.SetCollectionDefaults(t.Context(), &bad, 0, entry()); !errors.Is(err, unitsettings.ErrInvalid) {
+		t.Fatalf("SetCollectionDefaults of an unknown timing = %v, want ErrInvalid", err)
+	}
+
+	if len(r.store.entries) != 0 {
+		t.Fatal("the refused write reached the store")
+	}
+}
+
+// TestPutRefusesATimingThatTheCollectionForbids checks the layer of the service: the fake
+// store does not check the override of a unit.
+func TestPutRefusesATimingThatTheCollectionForbids(t *testing.T) {
+	t.Parallel()
+
+	r := newRigWith(t, true, nil)
+	r.store.collection = collectionTiming(unitsettings.ApplyPostMerge, true)
+
+	in := settingsFor(r.unit)
+	in.ApplyTiming = unitsettings.ApplyPreMerge
+
+	_, err := r.svc.Put(t.Context(), byAda(), &in, 0)
+
+	var override *unitsettings.OverrideError
+	if !errors.As(err, &override) || override.Level != unitsettings.OriginCollectionDefault {
+		t.Fatalf("Put = %v, want a refusal that names the collection", err)
+	}
+
+	if len(r.store.entries) != 0 {
+		t.Fatal("the refused write reached the store")
+	}
 }

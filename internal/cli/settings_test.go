@@ -145,6 +145,8 @@ func notSecretSettings() map[string]string {
 		"tls-cert":              "a path of a certificate file; the help names the key file",
 		"tls-key":               "a path of a key file, not its content",
 		"out":                   "a path of the new key file, not its content",
+		"ldap.provider":         "a provider ID, which each subject shows; the help names the reserved IDs token and scim-token",
+		"oidc-provider":         "a provider ID, which each subject shows; the help names the reserved IDs token and scim-token",
 	}
 }
 

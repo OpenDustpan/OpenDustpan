@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/samlreplay/samlreplaytest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -139,8 +140,25 @@ func TestEnterBusyConformance(t *testing.T) {
 			Hold: func(t *testing.T) func() {
 				t.Helper()
 
-				return sqlite.HoldCheckedWriteForTest(t, s)
+				release := sqlite.HoldCheckedWriteForTest(t, s)
+
+				return func() {
+					release()
+					sqlite.SetEnterWaitForTest(s, time.Minute)
+				}
 			},
 		}
+	})
+}
+
+// TestOneUseRecordsStopInMaintenance proves that no ticket and no assertion is
+// used in maintenance mode.
+func TestOneUseRecordsStopInMaintenance(t *testing.T) {
+	t.Parallel()
+
+	samlreplaytest.RunInMaintenance(t, func(t *testing.T) samlreplaytest.MaintenanceStore {
+		t.Helper()
+
+		return open(t)
 	})
 }

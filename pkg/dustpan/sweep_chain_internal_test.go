@@ -3,17 +3,18 @@ package dustpan
 import (
 	"bytes"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/signinpath"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -26,25 +27,36 @@ func sweepChainServer(
 	t.Helper()
 
 	return &Server{
-		notifyDispatcher:     nil,
-		profilePurger:        noProfilePurger(),
-		lockWatch:            nil,
-		tokenWarnings:        nil,
-		sessionKeys:          nil,
-		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
-		tlsPolicy:            tlspolicy.Policy{},
-		claimSweeper:         nil,
-		grantExpiry:          nil,
-		kind:                 kindState{store: nil, principals: nil, kind: ""},
-		instances:            instanceState{store: nil, id: "", version: "", named: false, registered: nil},
-		ready:                nil,
-		polls:                nil,
-		drainPeriod:          0,
-		tempAdmins:           nil,
-		manualLocks:          nil,
-		reconciler:           nil,
-		artifactSweeper:      nil,
-		supersededSweeper:    nil,
+		agreement: agreementStart{
+			store: nil, audit: nil, signer: nil, tokens: nil, compared: nil, budgetKiB: 0,
+		},
+		notifyDispatcher:  nil,
+		writeBackExecutor: nil,
+		profilePurger:     noProfilePurger(),
+		sourceFetches:     nil,
+		sourceSweeper:     nil,
+		lockWatch:         nil,
+		tokenWarnings:     nil,
+		lastAdminWarnings: nil,
+		sessionKeys:       nil,
+		ipLock:            ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
+		tlsPolicy:         tlspolicy.Policy{},
+		claimSweeper:      nil,
+		grantExpiry:       nil,
+		historyExpiry:     nil,
+		kind:              kindState{store: nil, principals: nil, kind: ""},
+		instances:         instanceState{store: nil, id: "", version: "", named: false, registered: nil},
+		ready:             nil,
+		polls:             nil,
+		drainPeriod:       0,
+		tempAdmins:        nil,
+		manualLocks:       nil,
+		reconciler:        nil,
+		artifactSweeper:   nil,
+		writeBackCleaner:  nil,
+		writeBackReviews:  nil, reviewEnded: nil, supersededSweeper: nil,
+		storedSettings:       storedSettingsStart{settings: nil, lockoutAllowed: false},
+		itemKeyCleaner:       nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
 		recordPruneEvery:     0,
@@ -63,6 +75,7 @@ func sweepChainServer(
 		secrets:              nil,
 		secretKeys:           nil,
 		secretWrapper:        nil,
+		agentKeys:            nil,
 		workspaces:           nil,
 		backups:              nil,
 		restores:             nil,
@@ -77,19 +90,20 @@ func sweepChainServer(
 		shipper:              nil,
 		beforeServe:          nil,
 		deleted:              deleted,
-		signInRequests:       nil,
-		signInPruneEvery:     0,
-		signInProviders:      providerBinding{store: nil, providers: nil},
-		durable:              nil,
-		components:           AllComponents(),
-		watch:                nil,
-		durableOwner:         "",
-		inactivityEvery:      0,
-		deletedEvery:         0,
-		idempotency:          nil,
-		idempotencyEvery:     0,
-		auditChainEvery:      0,
-		flushDenials:         nil,
+
+		usedTickets:      nil,
+		signInPruneEvery: 0,
+		signInProviders:  providerBinding{store: nil, binds: nil, providers: nil},
+		durable:          nil,
+		components:       AllComponents(),
+		watch:            nil,
+		durableOwner:     "",
+		inactivityEvery:  0,
+		deletedEvery:     0,
+		idempotency:      nil,
+		idempotencyEvery: 0,
+		auditChainEvery:  0,
+		flushDenials:     nil,
 		stateWrite: stateWriteStart{
 			effective: stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 			audit:     nil,
@@ -112,7 +126,7 @@ func clearChainWait(t *testing.T, chain *auditChain) {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 }
@@ -236,7 +250,7 @@ func TestSweepDeletedOnceSkipsWhileChainChangeWaits(t *testing.T) {
 func TestSweepOnceSkipsWhileChainChangeWaits(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "tokens.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

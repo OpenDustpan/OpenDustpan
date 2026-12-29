@@ -139,7 +139,7 @@ While an instance cannot reach the database:
 The Pulumi CLI retries one write for about 13 to 14 seconds before the command fails.
 OpenTofu retried for more than 30 seconds in the e2e suite.
 The [several instances guide](several-instances.md#how-long-a-cli-command-retries) gives the table of versions and the date of the measurement.
-A command that fails in a longer outage leaves no half-written state version. Two cases can leave a lock or a running update. A lost answer to an OpenTofu lock request through the TFE-compatible API can leave the workspace locked. A Pulumi update stays running until its lease ends. The [several instances guide](several-instances.md#a-lost-answer-to-an-opentofu-lock-request) gives the remedies: `tofu force-unlock <lock id>` and `pulumi cancel`.
+A command that fails in a longer outage leaves no half-written state version. Two cases can leave a lock or a running update. A lost answer to an OpenTofu lock request through the TFE-compatible API can leave the workspace locked. A Pulumi update stays running until its lease ends. The [several instances guide](several-instances.md#a-lost-answer-to-an-opentofu-request) gives the remedies: `tofu force-unlock <lock id>` and `pulumi cancel`.
 
 Use `target_session_attrs=read-write` and a short `pool_max_conn_lifetime` in the database URL.
 See [Database settings for a failover](several-instances.md#database-settings-for-a-failover).
@@ -190,9 +190,10 @@ A restore puts the installation in maintenance mode, and each instance refuses w
 
 On PostgreSQL, a snapshot read such as a backup can hold the lock that a restore needs to swap schemas.
 Each lock attempt waits at most 100 ms. The worker pauses between attempts so that new snapshot reads can start.
+The restore holds no lock during a pause. So an instance can start, and the writes that maintenance mode allows continue, for example the revocation of a grant.
 After 500 ms of total wait, including the pauses, the worker logs one warning.
-It continues to try without another warning for the same claim.
-If another worker claims the restore, its wait starts at zero.
+It continues to try without another warning for the same swap.
+If the swap rolls back and starts again, or if another worker claims the restore, the wait starts at zero.
 
 See [Back up, restore and upgrade](backup-restore-upgrade.md).
 

@@ -201,6 +201,12 @@ type PassRow struct {
 	Record     string
 	Reason     string
 	IssuedAtMs int64
+	// FinalGates is true for a pass that also passes a final gate of the
+	// installation.
+	FinalGates bool
+	// Unanswered is true for a pass that also passes a gate that nobody
+	// evaluated.
+	Unanswered bool
 }
 
 // PassUse is the use of a pass that UsePass looks for: the ID, the whole
@@ -220,8 +226,11 @@ type Runner interface {
 	// after fn. For the installation, fence is the zero fence and e is in
 	// audit.ServerScope. An error of fn rolls the transaction back. The
 	// transaction orders itself against every other write of the
-	// configuration, so a check across scopes cannot race a write.
-	Write(ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) error) error
+	// configuration, so a check across scopes cannot race a write. When ctx
+	// carries an idempotency.Completion and the result of fn is not nil, the
+	// last step of the transaction stores the answer for that result. A nil
+	// result stores no answer.
+	Write(ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) (any, error)) error
 	// WriteRecord runs fn in one transaction that checks fence first, with no
 	// audit entry. ns is audit.ServerScope for a record of the installation,
 	// with the zero fence.
@@ -232,6 +241,9 @@ type Runner interface {
 	// appends nothing. It refuses a negative count.
 	WriteCounted(ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry,
 		fn func(Tx) (int64, error)) error
+	// HasKind reports whether any scope holds a row of kind. It is one
+	// statement with no transaction, because each authorized call asks it.
+	HasKind(ctx context.Context, kind string) (bool, error)
 	// Read runs fn in one read transaction.
 	Read(ctx context.Context, fn func(Tx) error) error
 }
@@ -273,9 +285,9 @@ func CountedWrite(
 // Store serves the ports of gate.Store from one Runner.
 type Store struct {
 	gates          *Objects[gate.Gate]
-	accessLimits   *Objects[gate.AccessLimit]
+	accessLimits   *accessLimits
 	approvalRules  *Objects[gate.ApprovalRule]
-	ownershipRules *Objects[gate.OwnershipRule]
+	ownershipRules replaceObjects[gate.OwnershipRule]
 	pathSets       *Objects[gate.PathSet]
 	settings       *Settings
 	records        *Records
@@ -312,9 +324,9 @@ func New(run Runner, opts ...Option) *Store {
 
 	return &Store{
 		gates:          newObjects[gate.Gate](run, checker),
-		accessLimits:   newObjects[gate.AccessLimit](run, checker),
+		accessLimits:   &accessLimits{Objects: newObjects[gate.AccessLimit](run, checker)},
 		approvalRules:  newObjects[gate.ApprovalRule](run, checker),
-		ownershipRules: newObjects[gate.OwnershipRule](run, checker),
+		ownershipRules: replaceObjects[gate.OwnershipRule]{Objects: newObjects[gate.OwnershipRule](run, checker)},
 		pathSets:       newObjects[gate.PathSet](run, checker),
 		settings:       &Settings{run: run, approvers: checker},
 		records:        &Records{run: run},
@@ -344,11 +356,11 @@ type unitRunner struct {
 
 // Write implements Runner.
 func (r unitRunner) Write(
-	ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) error,
+	ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) (any, error),
 ) error {
-	return r.inner.Write(ctx, scope, fence, e, func(tx Tx) error {
+	return r.inner.Write(ctx, scope, fence, e, func(tx Tx) (any, error) {
 		if err := requireUnit(ctx, tx, scope); err != nil {
-			return err
+			return nil, err
 		}
 
 		return fn(tx)
@@ -381,7 +393,12 @@ func (r unitRunner) WriteCounted(
 		return err
 	}
 
-	return r.inner.Write(ctx, scope, fence, e, run)
+	return r.inner.Write(ctx, scope, fence, e, func(tx Tx) (any, error) { return nil, run(tx) })
+}
+
+// HasKind implements Runner.
+func (r unitRunner) HasKind(ctx context.Context, kind string) (bool, error) {
+	return r.inner.HasKind(ctx, kind)
 }
 
 // Read implements Runner.
@@ -419,13 +436,13 @@ func requireUnit(ctx context.Context, tx Tx, scope gate.Scope) error {
 func (s *Store) Gates() gate.Objects[gate.Gate] { return s.gates }
 
 // AccessLimits implements gate.Store.
-func (s *Store) AccessLimits() gate.Objects[gate.AccessLimit] { return s.accessLimits }
+func (s *Store) AccessLimits() gate.CheckedObjects[gate.AccessLimit] { return s.accessLimits }
 
 // ApprovalRules implements gate.Store.
 func (s *Store) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.approvalRules }
 
 // OwnershipRules implements gate.Store.
-func (s *Store) OwnershipRules() gate.Objects[gate.OwnershipRule] { return s.ownershipRules }
+func (s *Store) OwnershipRules() gate.ReplaceObjects[gate.OwnershipRule] { return s.ownershipRules }
 
 // PathSets implements gate.Store.
 func (s *Store) PathSets() gate.Objects[gate.PathSet] { return s.pathSets }

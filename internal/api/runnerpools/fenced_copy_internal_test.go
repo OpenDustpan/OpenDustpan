@@ -40,7 +40,7 @@ func TestWriteErrorFencedCopy(t *testing.T) {
 	managementBody, err := json.Marshal(
 		problem.Body{
 			Message: namespace.ErrFenced.Error(), Code: http.StatusConflict, ErrorCode: errcode.NamespaceFenced,
-			ErrorArgs: nil, Reauthenticate: "", Units: nil, HeldLocks: nil,
+			ErrorArgs: nil, Reauthenticate: "", Units: nil, HeldLocks: nil, Positions: nil,
 		},
 	)
 	if err != nil {
@@ -52,7 +52,7 @@ func TestWriteErrorFencedCopy(t *testing.T) {
 			Message:   "the runner is retired",
 			Code:      http.StatusConflict,
 			ErrorCode: errcode.RunnerRetired,
-			ErrorArgs: nil, Reauthenticate: "", Units: nil, HeldLocks: nil,
+			ErrorArgs: nil, Reauthenticate: "", Units: nil, HeldLocks: nil, Positions: nil,
 		},
 	)
 	if err != nil {

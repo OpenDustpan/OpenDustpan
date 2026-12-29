@@ -27,7 +27,7 @@ func (a *applyRecorder) ApplyRestoreArea(
 ) (KeepAccessResult, error) {
 	a.applied++
 
-	return KeepAccessResult{ExpiredUpdateLeases: 0}, a.err
+	return noChanges(), a.err
 }
 
 // CountRestoreSwap implements RestoreOperations: each swap try is the first,
@@ -87,7 +87,9 @@ func TestStepSwapRefusesAnInvalidDecision(t *testing.T) {
 			var op durable.Operation
 
 			op.Steps = []durable.StepRecord{{
-				Name: RestoreStepStage, Result: []byte(`{"area":"` + area.String() + `"}`), DoneAt: time.Time{},
+				Name:   RestoreStepStage,
+				Result: []byte(`{"area":"` + area.String() + `","recordWrapperIDs":[]}`),
+				DoneAt: time.Time{},
 			}}
 
 			var (
@@ -144,7 +146,7 @@ func TestStepSwapFailsTheOperationAtOnce(t *testing.T) {
 
 	steps := []durable.Step{
 		{Name: RestoreStepStage, Run: func(context.Context, durable.StepContext) ([]byte, error) {
-			return []byte(`{"area":"` + area.String() + `"}`), nil
+			return []byte(`{"area":"` + area.String() + `","recordWrapperIDs":[]}`), nil
 		}},
 		{Name: RestoreStepSwap, Run: func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 			var in restoreInput
@@ -232,7 +234,7 @@ func TestStepSwapFailsTheOperationOnStoreRefusal(t *testing.T) {
 
 	steps := []durable.Step{
 		{Name: RestoreStepStage, Run: func(context.Context, durable.StepContext) ([]byte, error) {
-			return []byte(`{"area":"` + area.String() + `"}`), nil
+			return []byte(`{"area":"` + area.String() + `","recordWrapperIDs":[]}`), nil
 		}},
 		{Name: RestoreStepSwap, Run: func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 			var in restoreInput
@@ -283,4 +285,11 @@ func TestStepSwapFailsTheOperationOnStoreRefusal(t *testing.T) {
 	if live.applied != 1 {
 		t.Errorf("the store was called %d times, want 1", live.applied)
 	}
+}
+
+// noChanges returns the result of a swap that changed nothing.
+func noChanges() KeepAccessResult {
+	var none KeepAccessResult
+
+	return none
 }

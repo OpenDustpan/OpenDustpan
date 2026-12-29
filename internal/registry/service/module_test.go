@@ -104,7 +104,12 @@ func plainZip(t *testing.T) []byte {
 
 // moduleAddr returns the address of the module vpc/aws in ns.
 func moduleAddr(ns namespace.Name) registry.Address {
-	return registry.Address{Namespace: ns, Kind: registry.KindModule, Name: "vpc", System: "aws"}
+	return moduleAt(ns, "aws")
+}
+
+// moduleAt returns the address of the module vpc/system in ns.
+func moduleAt(ns namespace.Name, system string) registry.Address {
+	return registry.Address{Namespace: ns, Kind: registry.KindModule, Name: "vpc", System: system}
 }
 
 // publishModule stages data and publishes it as vpc/aws version v in acme.
@@ -117,7 +122,8 @@ func (e *env) publishModule(v string, data []byte) (registry.Release, error) {
 	}
 
 	rel, err := e.svc.PublishModule(ctx, e.caller, service.ModulePublishRequest{
-		Namespace: acme, Name: "vpc", System: "aws", Version: v, Upload: st.Token,
+		NamespaceID: "",
+		Namespace:   acme, Name: "vpc", System: "aws", Version: v, Upload: st.Token,
 	})
 	if err != nil {
 		return registry.Release{}, fmt.Errorf("publish: %w", err)
@@ -350,7 +356,7 @@ func TestOpenModuleFileRefusesAProviderAddress(t *testing.T) {
 		t.Fatalf("PublishModule: %v", err)
 	}
 
-	rel, err := e.svc.ModuleRelease(ctx, acme, "vpc", "aws", "1.2.0")
+	rel, err := e.svc.ModuleRelease(ctx, moduleAt(acme, "aws"), "1.2.0", "")
 	if err != nil {
 		t.Fatalf("ModuleRelease: %v", err)
 	}
@@ -406,7 +412,7 @@ func (e *env) checkNothingKept(t *testing.T) {
 		t.Fatalf("a refusal wrote %d audit entries", len(e.store.audits))
 	}
 
-	_, err := e.svc.ModuleRelease(context.Background(), acme, "vpc", "aws", "1.0.0")
+	_, err := e.svc.ModuleRelease(context.Background(), moduleAt(acme, "aws"), "1.0.0", "")
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("ModuleRelease after a refusal = %v, want ErrNotFound", err)
 	}
@@ -441,11 +447,12 @@ func TestPublishModuleRequestChecks(t *testing.T) {
 	}
 
 	good := service.ModulePublishRequest{
-		Namespace: acme,
-		Name:      "vpc",
-		System:    "aws",
-		Version:   "1.0.0",
-		Upload:    st.Token,
+		NamespaceID: "",
+		Namespace:   acme,
+		Name:        "vpc",
+		System:      "aws",
+		Version:     "1.0.0",
+		Upload:      st.Token,
 	}
 	never := strings.Repeat("a", 32)
 
@@ -498,7 +505,7 @@ func TestPublishModuleRequestChecks(t *testing.T) {
 			"unknown namespace",
 			func(r *service.ModulePublishRequest) { r.Namespace = "gamma" },
 			e.caller,
-			namespace.ErrNotFound,
+			identity.ErrDenied,
 		},
 		{"no caller", func(*service.ModulePublishRequest) {}, nil, identity.ErrUnauthenticated},
 	}
@@ -544,15 +551,24 @@ func TestModuleReadsRefuseWhatIsNotPublished(t *testing.T) {
 		}},
 		{
 			"unknown system",
-			func() error { _, err := e.svc.ModuleRelease(ctx, acme, "vpc", "gcp", "1.0.0"); return err },
+			func() error {
+				_, err := e.svc.ModuleRelease(ctx, moduleAt(acme, "gcp"), "1.0.0", "")
+				return err
+			},
 		},
 		{
 			"unknown version",
-			func() error { _, err := e.svc.ModuleRelease(ctx, acme, "vpc", "aws", "2.0.0"); return err },
+			func() error {
+				_, err := e.svc.ModuleRelease(ctx, moduleAt(acme, "aws"), "2.0.0", "")
+				return err
+			},
 		},
 		{
 			"another namespace",
-			func() error { _, err := e.svc.ModuleRelease(ctx, beta, "vpc", "aws", "1.0.0"); return err },
+			func() error {
+				_, err := e.svc.ModuleRelease(ctx, moduleAt(beta, "aws"), "1.0.0", "")
+				return err
+			},
 		},
 		{"unknown namespace", func() error { _, err := e.svc.ModuleReleases(ctx, moduleAddr("gamma")); return err }},
 		{"hash of no file", func() error {
@@ -576,5 +592,25 @@ func TestModuleReadsRefuseWhatIsNotPublished(t *testing.T) {
 		if err := tc.call(); !errors.Is(err, registry.ErrNotFound) {
 			t.Errorf("%s = %v, want ErrNotFound", tc.name, err)
 		}
+	}
+}
+
+// TestModuleReleaseRefusesAProviderAddress proves that the read of a module
+// release never returns a release of another kind.
+func TestModuleReleaseRefusesAProviderAddress(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, false)
+	sg := newSigner(t)
+	e.trust(t, acme, sg)
+
+	if _, err := e.publish(t, acme, buildSet(t, sg, "payments", "1.0.0", "linux_amd64")); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	addr := registry.Address{Namespace: acme, Kind: registry.KindProvider, Name: "payments", System: ""}
+
+	if rel, err := e.svc.ModuleRelease(t.Context(), addr, "1.0.0", ""); !errors.Is(err, registry.ErrNotFound) {
+		t.Fatalf("ModuleRelease of a provider = %+v, %v, want ErrNotFound", rel, err)
 	}
 }

@@ -22,6 +22,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/internal/placementtest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
@@ -184,10 +185,17 @@ func sealedTestBlobs(t *testing.T) *fs.Store {
 	return blobs
 }
 
+// sealedStores is the store of a workspace service that seals state.
+type sealedStores interface {
+	workspace.Store
+	workspace.StateStore
+	workspace.ClaimStore
+}
+
 // sealedTestWorkspaces returns a workspace service that seals state.
 func sealedTestWorkspaces(
 	t *testing.T,
-	store *sqlite.Store,
+	store sealedStores,
 	namespaces *namespace.Service,
 	secrets *secret.Service,
 	blobs *fs.Store,
@@ -198,6 +206,7 @@ func sealedTestWorkspaces(
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          jobwritestest.AnyJob[workspace.ID]{},
 		Workspaces:         store,
 		States:             store,
 		Blobs:              blobs,

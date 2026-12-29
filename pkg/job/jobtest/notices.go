@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -24,6 +25,7 @@ func noticeCases() []suiteCase {
 		{"notices: the first claim gives one job.started, and a takeover gives none", testNoticeStartedOnce},
 		{"notices: a create that waits for approval gives job.awaiting-approval", testNoticeAwaitingAtCreate},
 		{"notices: each wait for approval gives its own notification", testNoticeEachWait},
+		{"notices: a wait for a shorter window gives one notification", testNoticeWindow},
 		{"notices: each end of a job gives the notification of its state", testNoticeEnds},
 		{"notices: a reason with a secret is in no field", testNoticeHoldsNoReason},
 		{"notices: a change that rolls back leaves none", testNoticeRollsBack},
@@ -177,6 +179,28 @@ func testNoticeEachWait(t *testing.T, h Harness) {
 	j = apply(t, h, f, change(&j, job.EventApproved))
 	apply(t, h, f, change(&j, job.EventNeedApproval))
 	assertNotices(t, h, "acme", notify.JobAwaitingApproval, notify.JobAwaitingApproval)
+}
+
+// testNoticeWindow checks that a job that a shorter window stops writes one
+// notification of its wait. The next run, which changes nothing, and the
+// dispatch after the setting goes off write none: the first claim gives
+// job.started.
+func testNoticeWindow(t *testing.T, h Harness) {
+	t.Helper()
+
+	id := queuedWithStep(t, h, shortWindow*time.Second+time.Minute)
+	assertNotices(t, h, "acme")
+
+	wait := windowRun{fresh: true, gated: 1, opened: 0, dispatched: 0, state: job.StateAwaitingApproval}
+	checkWindowRun(t, h, id, wait)
+	assertNotices(t, h, "acme", notify.JobAwaitingApproval)
+
+	wait.gated = 0
+	checkWindowRun(t, h, id, wait)
+	assertNotices(t, h, "acme", notify.JobAwaitingApproval)
+
+	checkWindowRun(t, h, id, windowRun{fresh: false, gated: 0, opened: 1, dispatched: 1, state: job.StateDispatched})
+	assertNotices(t, h, "acme", notify.JobAwaitingApproval)
 }
 
 func testNoticeEnds(t *testing.T, h Harness) {

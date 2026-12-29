@@ -14,8 +14,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -71,7 +73,7 @@ func buildRecorderHarness(t *testing.T, db *memDB, keys *memKeyIndex, blobs blob
 			WriteState: nil,
 			FailAudit:  nil,
 			AgeJob:     nil,
-			Outbox:     nil,
+			Outbox:     nil, KeyRecords: nil,
 		},
 		Records:  db,
 		ItemKeys: keys,
@@ -88,10 +90,7 @@ type memKeyIndex struct {
 	keys map[secret.ItemRef]secret.ItemKey
 }
 
-var (
-	_ secret.ItemKeyStore = (*memKeyIndex)(nil)
-	_ secret.ItemKeyTx    = (*memKeyTx)(nil)
-)
+var _ secret.ItemKeyIndex = (*memKeyIndex)(nil)
 
 // newMemKeyIndex returns an empty item key index that checks the fences of db.
 func newMemKeyIndex(db *memDB) *memKeyIndex {
@@ -107,8 +106,10 @@ type memKeyTx struct {
 	staged map[secret.ItemRef]secret.ItemKey
 }
 
-// CreateItemKey implements secret.ItemKeyTx.
-func (t *memKeyTx) CreateItemKey(ctx context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+// CreateItemKey stages the record of p unless a record for its item exists.
+func (t *memKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
+	k := p.Record()
+
 	if k.Ref.Scope.Namespace != t.fence.Namespace {
 		return secret.ItemKey{}, namespace.ErrFenced
 	}
@@ -117,23 +118,30 @@ func (t *memKeyTx) CreateItemKey(ctx context.Context, k secret.ItemKey) (secret.
 		return have, err
 	}
 
+	if p.Stored() {
+		return secret.ItemKey{}, secret.ErrKeyNotFound
+	}
+
+	if err := secret.CheckAttemptDeadline(p.Deadline(), time.Now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	if err := secret.CheckAttemptStarted(p.Started(), time.Now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
 	t.staged[k.Ref] = k
 
 	return k, nil
 }
 
-// GetItemKey implements secret.ItemKeyTx.
+// GetItemKey reads a staged record, or a record of the index.
 func (t *memKeyTx) GetItemKey(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
 	if k, ok := t.staged[ref]; ok {
 		return k, nil
 	}
 
 	return t.idx.GetItemKey(ctx, ref)
-}
-
-// GetNamespace implements secret.ItemKeyTx. The memDB is locked already.
-func (t *memKeyTx) GetNamespace(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
-	return t.idx.db.namespaceLocked(name)
 }
 
 // commit stores the staged records.
@@ -144,51 +152,25 @@ func (t *memKeyTx) commit() {
 	maps.Copy(t.idx.keys, t.staged)
 }
 
-// InItemKeyTx implements secret.ItemKeyStore.
-func (m *memKeyIndex) InItemKeyTx(_ context.Context, fence namespace.Fence, fn func(secret.ItemKeyTx) error) error {
+// SeedItemKey stores the record of p in one transaction under fence.
+func (m *memKeyIndex) SeedItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence,
+) (secret.ItemKey, error) {
 	m.db.mu.Lock()
 	defer m.db.mu.Unlock()
 
 	if err := m.db.checkFence(fence); err != nil {
-		return err
-	}
-
-	tx := m.begin(fence)
-	if err := fn(tx); err != nil {
-		return err
-	}
-
-	tx.commit()
-
-	return nil
-}
-
-// CreateItemKey implements secret.ItemKeyIndex.
-func (m *memKeyIndex) CreateItemKey(_ context.Context, k secret.ItemKey, f namespace.Fence) (secret.ItemKey, error) {
-	if k.Ref.Scope.Namespace != f.Namespace {
-		return secret.ItemKey{}, namespace.ErrFenced
-	}
-
-	m.db.mu.Lock()
-	err := m.db.checkFence(f)
-	m.db.mu.Unlock()
-
-	if err != nil {
 		return secret.ItemKey{}, err
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	tx := m.begin(fence)
 
-	if have, ok := m.keys[k.Ref]; ok {
-		if have.Shredded() {
-			return have, secret.ErrShredded
-		}
-
-		return have, nil
+	k, err := tx.CreateItemKey(ctx, p)
+	if err != nil {
+		return k, err
 	}
 
-	m.keys[k.Ref] = k
+	tx.commit()
 
 	return k, nil
 }
@@ -208,6 +190,14 @@ func (m *memKeyIndex) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.
 	}
 
 	return k, nil
+}
+
+// GetItemKeyNow implements secret.ItemKeyIndex. The clock of the process is the
+// clock of the database here.
+func (m *memKeyIndex) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, err := m.GetItemKey(ctx, ref)
+
+	return k, time.Now(), err
 }
 
 // ShredItemKey implements secret.ItemKeyIndex.
@@ -329,7 +319,7 @@ func (m *memDB) store(next *job.Job, now time.Time) {
 // memKey returns the key of the record of the step called name under the claim
 // pc.
 func memKey(pc *job.PhaseClaim, name string) job.StepKey {
-	return job.StepKey{Phase: pc.Phase, Token: pc.Claim.Token, Name: name}
+	return job.StepKey{Phase: pc.Phase, Token: pc.Claim.Token, Name: name, LateAt: time.Time{}}
 }
 
 // BeginStep implements job.RecordStore.
@@ -347,6 +337,30 @@ func (m *memDB) BeginStep(ctx context.Context, pc job.PhaseClaim, name string) e
 	changed, err := job.BeginStepRecord(&next, memKey(&pc, name), now)
 	if err != nil {
 		return fmt.Errorf("begin step: %w", err)
+	}
+
+	if changed {
+		m.store(&next, now)
+	}
+
+	return nil
+}
+
+// BeginCommit implements job.RecordStore.
+func (m *memDB) BeginCommit(ctx context.Context, pc job.PhaseClaim, in job.DeliveryIntent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next, err := m.guard(ctx, pc)
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().UTC()
+
+	changed, err := job.BeginCommitRecord(&next, memKey(&pc, job.WriteBackStepCommit), in, now)
+	if err != nil {
+		return fmt.Errorf("begin commit: %w", err)
 	}
 
 	if changed {
@@ -387,9 +401,13 @@ func (m *memDB) ReserveLogChunk(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	next, err := m.guard(ctx, pc)
+	next, key, err := m.guardLog(ctx, pc, step)
 	if err != nil {
 		return job.ChunkPlan{}, err
+	}
+
+	if err = job.CheckLateRecords(&next, key, c.Newest); err != nil {
+		return job.ChunkPlan{}, fmt.Errorf("reserve log chunk: %w", err)
 	}
 
 	lookup := func(version string, seq int) (job.ChunkRow, bool, error) {
@@ -403,7 +421,7 @@ func (m *memDB) ReserveLogChunk(
 		template = &newLog.Log
 	}
 
-	plan, err := c.Caps.PlanChunk(&next, memKey(&pc, step), c, template, lookup)
+	plan, err := c.Caps.PlanChunk(&next, key, c, template, lookup)
 	if err != nil {
 		return job.ChunkPlan{}, fmt.Errorf("reserve log chunk: %w", err)
 	}
@@ -417,17 +435,17 @@ func (m *memDB) ReserveLogChunk(
 
 		log := newLog.Log
 
-		key, keyErr := m.newKey(
-			ctx,
-			pc.Fence,
-			&memNewItem{mk: newLog.NewKey, ref: newLog.Ref, kind: secret.ItemKindJobLog, id: log.ID},
-		)
+		itemKey, keyErr := m.newKey(ctx, pc.Fence, job.LogItem(memUnit(&next), log.ID), newLog.Key)
 		if keyErr != nil {
 			return job.ChunkPlan{}, fmt.Errorf("reserve log chunk: %w", keyErr)
 		}
 
-		log.ItemKey = key.ID
-		job.CreateLogRecord(&next, memKey(&pc, step), &log)
+		log.ItemKey = itemKey.ID
+
+		if createErr := job.CreateLogRecord(&next, key, &log); createErr != nil {
+			return job.ChunkPlan{}, fmt.Errorf("reserve log chunk: %w", createErr)
+		}
+
 		m.records.logs[plan.Version] = memLogEntry{job: next.ID, phase: pc.Phase, step: step, token: pc.Claim.Token}
 		m.records.chunks[plan.Version] = map[int]job.ChunkRow{}
 
@@ -477,9 +495,13 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	next, err := m.guard(ctx, pc)
+	next, key, err := m.guardLog(ctx, pc, c.Step)
 	if err != nil {
 		return false, err
+	}
+
+	if err = job.CheckLateRecords(&next, key, c.Newest); err != nil {
+		return false, fmt.Errorf("confirm log chunk: %w", err)
 	}
 
 	row, ok := m.records.chunks[c.Version][c.Seq]
@@ -487,7 +509,7 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 		return false, fmt.Errorf("%w: chunk %d of log %s was not reserved", job.ErrInvalid, c.Seq, c.Version)
 	}
 
-	changed, err := job.ConfirmChunkRecord(&next, memKey(&pc, c.Step), c.Version, c.Seq, row)
+	changed, err := job.ConfirmChunkRecord(&next, key, c.Version, c.Seq, row)
 	if err != nil {
 		return false, fmt.Errorf("confirm log chunk: %w", err)
 	}
@@ -498,7 +520,7 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 		return true, nil
 	}
 
-	if err := blob.CheckAttempt(c.AttemptStartedAt, time.Now()); err != nil {
+	if err = blob.CheckAttempt(c.AttemptStartedAt, time.Now()); err != nil {
 		return false, fmt.Errorf("confirm log chunk: %w", err)
 	}
 
@@ -506,15 +528,132 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 		return false, nil
 	}
 
+	if changed {
+		return m.confirmCounted(&next, key, &c, row)
+	}
+
+	return m.confirmRow(&c, row), nil
+}
+
+// confirmRow stores the confirm c of row. The caller holds m.mu.
+func (m *memDB) confirmRow(c *job.ChunkConfirm, row job.ChunkRow) bool {
 	row.Confirmed = true
 	row.BlobKey = c.BlobKey
-	m.records.chunks[c.Version][c.Seq] = row
+
+	rows := m.records.chunks[c.Version]
+	if rows == nil {
+		rows = map[int]job.ChunkRow{}
+		m.records.chunks[c.Version] = rows
+	}
+
+	rows[c.Seq] = row
+
+	return true
+}
+
+// confirmCounted counts the records of c in the proxy log of k, and then stores next and
+// the confirm c of row. The caller holds m.mu.
+func (m *memDB) confirmCounted(next *job.Job, k job.StepKey, c *job.ChunkConfirm, row job.ChunkRow) (bool, error) {
+	if err := m.countRecords(next, k, c.Counts); err != nil {
+		return false, err
+	}
+
+	return m.confirmRow(c, row), nil
+}
+
+// countRecords counts the records n of a chunk in the proxy log of k and stores next. The
+// caller holds m.mu.
+func (m *memDB) countRecords(next *job.Job, k job.StepKey, n proxyrecord.RecordCounts) error {
+	if err := job.CountProxyRecords(next, k, n); err != nil {
+		return err
+	}
+
+	m.appendLate(next, k, n, nil)
+	m.store(next, time.Now().UTC())
+
+	return nil
+}
+
+// guardLog is guard for a write to the log of step. For the proxy log it also takes the
+// claim that ended the phase. The caller holds m.mu.
+func (m *memDB) guardLog(ctx context.Context, pc job.PhaseClaim, step string) (job.Job, job.StepKey, error) {
+	next, err := m.guard(ctx, pc)
+	if err == nil {
+		return next, memKey(&pc, step), nil
+	}
+
+	if step != job.ProxyLogStep || !errors.Is(err, job.ErrClaimLost) {
+		return job.Job{}, job.StepKey{}, err
+	}
+
+	j, ok := m.lookup(pc.Job)
+	if !ok {
+		return job.Job{}, job.StepKey{}, job.ErrNotFound
+	}
+
+	next = copyJob(j)
+
+	key, err := job.LateProxyKey(&next, &pc, time.Now().UTC())
+	if err != nil {
+		return job.Job{}, job.StepKey{}, fmt.Errorf("late proxy log: %w", err)
+	}
+
+	return next, key, nil
+}
+
+// appendLate appends the audit entry of a late write. The caller holds m.mu.
+func (m *memDB) appendLate(j *job.Job, k job.StepKey, n proxyrecord.RecordCounts, mark *job.ProxyLogMark) {
+	if e := job.LateProxyEntry(j, k, n, mark); e != nil {
+		ns := j.Spec.Unit.Namespace()
+		m.audit[ns] = append(m.audit[ns], *e)
+	}
+}
+
+// MarkProxyLog implements job.RecordStore.
+func (m *memDB) MarkProxyLog(ctx context.Context, pc job.PhaseClaim, session string, mark job.ProxyLogMark) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next, key, err := m.guardLog(ctx, pc, job.ProxyLogStep)
+	if err != nil {
+		return err
+	}
+
+	changed, err := job.MarkProxyLogRecord(&next, key, session, mark)
+	if err != nil {
+		return fmt.Errorf("mark proxy log: %w", err)
+	}
 
 	if changed {
+		m.appendLate(&next, key, proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, &mark)
 		m.store(&next, time.Now().UTC())
 	}
 
-	return true, nil
+	return nil
+}
+
+// OpenProxyLog implements job.RecordStore.
+func (m *memDB) OpenProxyLog(ctx context.Context, pc job.PhaseClaim, o job.ProxyLogOpen) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next, err := m.guard(ctx, pc)
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().UTC()
+
+	changed, err := job.OpenProxyLogRecord(&next, &pc, o, now)
+	if err != nil {
+		return fmt.Errorf("open proxy log: %w", err)
+	}
+
+	if changed {
+		m.store(&next, now)
+	}
+
+	return nil
 }
 
 // gatePlan applies the rules of a plan write. For a stale plan it fails the
@@ -547,33 +686,35 @@ type memGate struct {
 	stale error
 }
 
-// memNewItem names a new plan or log version and its item key function.
-type memNewItem struct {
-	mk   job.NewItemKeyFunc
-	ref  secret.ItemRef
-	kind secret.ItemKind
-	id   string
+// memUnit returns the unit of the items of the job j.
+func memUnit(j *job.Job) history.Unit {
+	return history.Unit{Namespace: j.Spec.Unit.Namespace(), Tool: j.Spec.Unit.Tool(), ID: j.Spec.Unit.UnitID()}
 }
 
-// newKey makes the item key of a new item with mk in a transaction of the key
-// index, and commits the transaction when mk succeeds. The caller holds m.mu.
-func (m *memDB) newKey(ctx context.Context, fence namespace.Fence, n *memNewItem) (secret.ItemKey, error) {
-	mk, ref := n.mk, n.ref
-	if mk == nil || ref.Kind != n.kind || ref.Item != n.id || ref.Scope.Namespace != fence.Namespace {
-		return secret.ItemKey{}, fmt.Errorf("%w: the item key function or reference does not fit the new item",
-			job.ErrInvalid)
+// newKey stores the record of the prepared key of the new item. The caller holds
+// m.mu.
+func (m *memDB) newKey(
+	ctx context.Context, fence namespace.Fence, item history.ItemRef, key secret.PreparedItemKey,
+) (secret.ItemKey, error) {
+	want, err := item.KeyRef()
+	if err != nil {
+		return secret.ItemKey{}, fmt.Errorf("%w: %w", job.ErrInvalid, err)
+	}
+
+	if err = key.CheckItem(want); err != nil {
+		return secret.ItemKey{}, fmt.Errorf("%w: %w", job.ErrInvalid, err)
 	}
 
 	keyTx := m.itemKeys.begin(fence)
 
-	key, err := mk(ctx, keyTx, ref, fence)
+	stored, err := keyTx.CreateItemKey(ctx, key)
 	if err != nil {
 		return secret.ItemKey{}, err
 	}
 
 	keyTx.commit()
 
-	return key, nil
+	return stored, nil
 }
 
 // ReservePlan implements job.RecordStore.
@@ -602,11 +743,7 @@ func (m *memDB) ReservePlan(ctx context.Context, pc job.PhaseClaim, np *job.NewP
 		return e.plan, nil
 	}
 
-	key, err := m.newKey(
-		ctx,
-		pc.Fence,
-		&memNewItem{mk: np.NewKey, ref: np.Ref, kind: secret.ItemKindPlan, id: np.Plan.ID},
-	)
+	key, err := m.newKey(ctx, pc.Fence, job.PlanItem(memUnit(&next), np.Plan.ID), np.Key)
 	if err != nil {
 		return job.PlanRef{}, fmt.Errorf("reserve plan: %w", err)
 	}
@@ -679,7 +816,7 @@ func (m *memDB) failStalePhase(ctx context.Context, pc job.PhaseClaim, why error
 		Dispatch: nil, PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{},
 		Approval: nil,
 		End: &job.OperationEnd{
-			Claim: pc.Claim, Kind: job.EndFail, Refusal: false,
+			Claim: pc.Claim, Kind: job.EndFail, Refusal: "", Delay: 0, Avoid: nil,
 			Failure: durable.Failure{Message: msg, Final: true, RetryAfter: 0},
 		},
 	}
@@ -760,6 +897,12 @@ func (m *memDB) Log(_ context.Context, ns namespace.Name, version string) (job.A
 		return job.ArtifactRecord{}, job.ErrNotFound
 	}
 
+	if l := memProxyLog(&j.Phases[e.phase], &e, version); l != nil {
+		return job.ArtifactRecord{
+			Job: j.ID, Unit: j.Spec.Unit, Step: e.step, Plan: nil, Log: l, ChunkKeys: m.chunkKeys(version),
+		}, nil
+	}
+
 	for i := range j.Phases[e.phase].Steps {
 		r := &j.Phases[e.phase].Steps[i]
 		if r.Name == e.step && r.Token == e.token && r.Log != nil && r.Log.ID == version {
@@ -772,6 +915,20 @@ func (m *memDB) Log(_ context.Context, ns namespace.Name, version string) (job.A
 	}
 
 	return job.ArtifactRecord{}, job.ErrNotFound
+}
+
+// memProxyLog returns a copy of the log version in the proxy logs of p, or nil.
+func memProxyLog(p *job.Phase, e *memLogEntry, version string) *job.LogRef {
+	for i := range p.ProxyLogs {
+		r := &p.ProxyLogs[i]
+		if e.step == job.ProxyLogStep && r.Token == e.token && r.Log != nil && r.Log.ID == version {
+			l := *r.Log
+
+			return &l
+		}
+	}
+
+	return nil
 }
 
 // ArtifactNames implements job.ArtifactKeyStore.

@@ -151,6 +151,26 @@ func TestListDetectsExtra(t *testing.T) {
 	}
 }
 
+func TestListDuringDeletesDetectsLostKey(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv(blobtestFake) == "lostkey" {
+		blobtest.Run(t, func(t *testing.T) blob.Store {
+			t.Helper()
+
+			return &lostKeyStore{listBase: newListBase()}
+		})
+
+		return
+	}
+
+	out := runSingleCaseAgainstFake(t, "lostkey", "list_during_deletes")
+
+	if !strings.Contains(out, "--- FAIL: "+t.Name()+"/") {
+		t.Fatalf("child output does not show the list case failing:\n%s", out)
+	}
+}
+
 // runSingleCaseAgainstFake re-executes the calling test in a child process
 // filtered to the single subtest matching subtest, with the fake store
 // selected, and returns its output. It fails the test when the child passes,
@@ -529,6 +549,32 @@ func (s *extraStore) ListPage(ctx context.Context, req blob.PageRequest) (blob.P
 }
 
 func (s *extraStore) Delete(_ context.Context, key blob.Key) error {
+	s.mem.delete(key)
+
+	return nil
+}
+
+// lostKeyStore leaves the last object out of each page, as a store does that
+// hides an error of its walk. The case that lists during deletes must fail on
+// the missing key.
+type lostKeyStore struct {
+	*listBase
+}
+
+func (s *lostKeyStore) ListPage(ctx context.Context, req blob.PageRequest) (blob.Page, error) {
+	got, err := s.mem.listPage(ctx, req)
+	if err != nil {
+		return blob.Page{}, err
+	}
+
+	if len(got.Objects) > 0 {
+		got.Objects = got.Objects[:len(got.Objects)-1]
+	}
+
+	return got, nil
+}
+
+func (s *lostKeyStore) Delete(_ context.Context, key blob.Key) error {
 	s.mem.delete(key)
 
 	return nil

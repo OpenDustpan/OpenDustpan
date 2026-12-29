@@ -58,10 +58,6 @@ func (m *memStore) GetNamespace(_ context.Context, name namespace.Name) (namespa
 	return ns, nil
 }
 
-func (m *memStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 func (m *memStore) ListNamespaces(context.Context) ([]namespace.Namespace, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -35,7 +35,8 @@ var ErrAnswer = errors.New("the CAS answer is not valid")
 // or a failure.
 type Response struct {
 	// Attributes holds the values of each attribute of a success, by the
-	// local name of the attribute, in the order of the answer.
+	// local name of the attribute, in the order of the answer. A value keeps
+	// its outer spaces, so that the check of the subject sees them.
 	Attributes map[string][]string
 	// User is the CAS user of a success.
 	User string
@@ -103,7 +104,7 @@ func ParseResponse(b []byte) (Response, error) {
 	d.Strict = true
 
 	if err := d.Decode(&doc); err != nil {
-		return none, fmt.Errorf("%w: decode: %w", ErrAnswer, err)
+		return none, xmlError(err)
 	}
 
 	switch {
@@ -118,6 +119,17 @@ func ParseResponse(b []byte) (Response, error) {
 		// the root has it.
 		return success(doc.Success[0], doc.XMLName.Space)
 	}
+}
+
+// xmlError returns ErrAnswer for the error err of the XML decoder, with the line
+// of a syntax error. The text of err can quote the answer, and a hostile CAS
+// server can put the ticket in it, so the text stays out.
+func xmlError(err error) error {
+	if syntax, ok := errors.AsType[*xml.SyntaxError](err); ok {
+		return fmt.Errorf("%w: the XML is not valid at line %d", ErrAnswer, syntax.Line)
+	}
+
+	return fmt.Errorf("%w: the XML is not a CAS service response", ErrAnswer)
 }
 
 // checkDocument checks the size, the encoding, the depth and each token of
@@ -143,7 +155,7 @@ func checkDocument(b []byte) error {
 		}
 
 		if err != nil {
-			return fmt.Errorf("%w: read a token: %w", ErrAnswer, err)
+			return xmlError(err)
 		}
 
 		if checkErr := sc.check(tok); checkErr != nil {
@@ -286,7 +298,7 @@ func success(s xmlSuccess, ns string) (Response, error) {
 				return none, fmt.Errorf("%w: more than %d attribute values", ErrAnswer, maxAttributeValues)
 			}
 
-			attrs[v.XMLName.Local] = append(attrs[v.XMLName.Local], strings.TrimSpace(v.Text))
+			attrs[v.XMLName.Local] = append(attrs[v.XMLName.Local], v.Text)
 		}
 	}
 
