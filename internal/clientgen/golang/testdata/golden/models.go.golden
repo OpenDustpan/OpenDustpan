@@ -510,6 +510,7 @@ const (
 	ErrorCodeSignInFailed                           ErrorCode = "sign-in.failed"
 	ErrorCodeSignInFreshUnsupported                 ErrorCode = "sign-in.fresh-unsupported"
 	ErrorCodeSignInOtherSite                        ErrorCode = "sign-in.other-site"
+	ErrorCodeSignInProviderBusy                     ErrorCode = "sign-in.provider-busy"
 	ErrorCodeSignInProvidersUnavailable             ErrorCode = "sign-in.providers-unavailable"
 	ErrorCodeSignInRefused                          ErrorCode = "sign-in.refused"
 	ErrorCodeSignInSubjectMissing                   ErrorCode = "sign-in.subject-missing"

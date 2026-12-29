@@ -4102,18 +4102,6 @@ WHERE id = sqlc.arg('id') AND ended_at_ms IS NULL;
 -- name: CountSession :one
 SELECT COUNT(*) FROM sessions WHERE id = $1;
 
--- name: CreateSignInRequest :execrows
-INSERT INTO sign_in_requests (digest, provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT DO NOTHING;
-
--- name: TakeSignInRequest :one
-DELETE FROM sign_in_requests WHERE digest = $1
-RETURNING provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms;
-
--- name: PruneSignInRequests :execrows
-DELETE FROM sign_in_requests WHERE expires_at_ms <= $1;
-
 -- name: DeleteEndedAssertion :execrows
 DELETE FROM used_assertions
 WHERE provider_id = sqlc.arg(provider_id) AND assertion_digest = sqlc.arg(digest) AND until_ms <= sqlc.arg(until_ms);

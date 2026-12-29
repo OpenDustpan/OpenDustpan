@@ -15,13 +15,16 @@ import (
 // testKeyBytes is the length of a key-encryption key of the tests.
 const testKeyBytes = 32
 
-// testSealer returns the sealer of a loaded session key ring over a store in
-// memory, for the sign-in of a test handler. It panics on an error: a test
-// helper with no *testing.T cannot fail a test.
+// testSealer returns the sealer of a new test ring, for the sign-in of a test
+// handler.
 func testSealer() sessionkeysvc.RingSealer { return testRing().Sealer() }
 
-// testRing returns a loaded session key ring over a store in memory, for a
-// test that seals the cookies of more than one kind.
+// testStateSealer returns the state sealer of a new test ring, for the sign-in
+// request cookie of a test handler.
+func testStateSealer() sessionkeysvc.RingStateSealer { return testRing().StateSealer() }
+
+// testRing returns a loaded session key ring over a store in memory. It panics on an error: a test
+// helper with no *testing.T cannot fail a test.
 func testRing() *sessionkeysvc.Ring {
 	key := make([]byte, testKeyBytes)
 	_, _ = rand.Read(key)
