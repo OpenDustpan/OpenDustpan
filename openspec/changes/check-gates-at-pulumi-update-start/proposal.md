@@ -22,6 +22,7 @@ Errors that the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | A gate that changed after the create refuses the start | 403 with the message of the gate, `gate.denied` and the ID of the decision record. The update ends as canceled when its creator started it | `curl -H "Authorization: Bearer $TOKEN" "$DUSTPAN_URL/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}"` |
+| An access limit refuses the caller at start | 403 with `gate.limited` and the decision record ID. The update stays unstarted | `curl -H "Authorization: Bearer $TOKEN" "$DUSTPAN_URL/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}"` |
 | The update is 24 hours old or older | 409 with `update.expired`. The update ends as canceled when a person started it | `pulumi up` |
 | The gates change again during each of three checks of one start | 503 with `gate.unavailable`. The update stays, and the client can start it again | `pulumi up` |
 
@@ -78,10 +79,18 @@ Where the path still costs the person time or surprises them:
 - Effect: the start takes the kind from the stored update.
 - Conflict: none.
 
-**ADR 28: State history, restore and unlock** (cancel of an update).
+**ADR 28: State history, restore and unlock** (decision 6, no owner tag).
 
-- Current rule: this ADR, with ADR 41, 151, 153, 210, 239.
+- Current rule: this ADR, with ADR 41, 151, 153, 210, 239, 439.
+- Decision 6 says "The server adds no other force-release route."
 - Effect: the end of an update that did not start uses the status canceled that `pulumi cancel` uses. The rules of the cancel of a running update do not change.
+- Conflict: none.
+
+**ADR 439: The end of an operation that gives no result** (decision 16.3, owner, and decision 17, lead).
+
+- Current rule: this ADR. No later change.
+- Decision 16.3 says "The release is the audited force-unlock with `unit:write-forced`". Decision 17 says "The cancel of a Pulumi update that runs normally keeps `unit:write`."
+- Effect: an unstarted update has no state lock to release. Neither rule for a running or late operation changes.
 - Conflict: none.
 
 ## Open questions

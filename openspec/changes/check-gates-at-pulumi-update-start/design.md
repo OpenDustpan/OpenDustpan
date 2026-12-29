@@ -9,9 +9,17 @@ A Pulumi CLI makes two requests: the create and the start. The start gives the l
 3. **The content counts.** The digest covers each object in full. A gate that a person deletes and makes again starts at version 1, so an ID and a version alone can repeat.
 4. **The access limits always run.** The start route has no other check of the access limits, and a limit writes no record when it allows.
 5. **The store checks the configuration again.** The start gives the store the revision of the gate configuration that the check read. The store reads the configuration of the unit in the transaction of the start and refuses another revision. The handler then checks again, at most three times.
-6. **A refusal ends the update.** The service sets the status canceled and the reason. An update that did not start holds no lock, so nothing is freed. A second start answers with the wrong-state error and the reason. The end writes its own audit entry, after the end is stored. Three refusals leave the update: the refusal of a person who did not create it, because the gate can let the creator pass and `pulumi cancel` meets the same gate; an access limit or the job model, because they are about the caller; and a start with a job token, because a job must not end the update of a person. An update that nobody started blocks nothing.
+6. **A refusal ends the update.** The service sets the status canceled and the reason. An update that did not start holds no lock, so nothing is freed. A second start answers with the wrong-state error and the reason. The end and its audit entry commit in one transaction. If either write fails, neither takes effect. Three refusals leave the update: the refusal of a person who did not create it, because the gate can let the creator pass and `pulumi cancel` meets the same gate; an access limit or the job model, because they are about the caller; and a start with a job token, because a job must not end the update of a person. An update that nobody started blocks nothing.
 7. **A job token is always evaluated.** Its start keeps the rule of today. The store check of decision 5 holds for it too.
 8. **The lifetime.** The start refuses an update whose create is 24 hours old or older. The start of any person also ends it, because no start of it can work again. A job token ends no update. The service refuses and the handler ends, so the answer claims no end that was not stored. The rule holds for each kind, also for a preview. The clock is the clock of the service.
+
+## ADR check
+
+- [ADR 224](../../../docs/adr/0224-gates-at-fixed-decision-points.md) decision 16 (owner) places the check "at the create of the update, before the CLI starts it". The current rule includes ADRs 241, 286, 313, 317, 335, 342, 353, 354, 377, 395 and 448. Checking again at start when an input changes extends that decision. **The draft waits for the owner's approval.** Task 3.1 records the ADR needed after approval.
+- ADR 395 decision 1 (owner, unchanged) says "A `deny` gate at `state.write` refuses a job-token write." Every job-token start still runs the gates.
+- ADR 448 decisions 1 and 2 (owner, unchanged) give a CLI import the kind `apply` and refuse gates testing for `import` at this point. "The server does not read the kind from a header or from a field that the client sends." The start uses the stored kind.
+- ADR 28 decision 6 (no owner tag) says "The server adds no other force-release route." The current rule includes ADRs 41, 151, 153, 210, 239 and 439. Ending an unstarted update releases no lock and adds no route.
+- ADR 439 decision 16.3 (owner, unchanged) says "The release is the audited force-unlock with `unit:write-forced`" for a result after the lease. Decision 17 (lead) says "The cancel of a Pulumi update that runs normally keeps `unit:write`." Neither case changes.
 
 ## Structure
 
@@ -45,7 +53,7 @@ type Update struct    { /* ... */ GateBasis, EndReason string }
 type StartedBy struct { /* ... */ GateRevision string }
 
 var ErrGatesChanged  = errors.New("the gates changed before the start")
-var ErrUpdateExpired = errors.New("the update waited too long for its start")
+var ErrUpdateExpired = errors.New("the update was not started within 24 hours of its create: run the command again")
 
 const StartLifetime = 24 * time.Hour
 
@@ -71,6 +79,7 @@ func GateRevisionFrom(ctx context.Context) string
 | Route | New answer |
 | --- | --- |
 | `POST /api/stacks/{namespace}/{project}/{stack}/update/{updateID}` | 403 `gate.denied`, `gate.rule-failed` or `gate.unavailable`, as at the create |
+| the same | 403 `gate.limited` when an access limit refuses the caller. The update stays unstarted |
 | the same | 409 `update.expired` |
 | the same | 503 `gate.unavailable` after three changed revisions |
 

@@ -229,4 +229,15 @@ func testUpdateGateFieldsRoundTrip(t *testing.T, f fixture) {
 	}
 
 	assertUpdate(t, f, u)
+
+	// The history uses a separate query and conversion from GetUpdate.
+	listed, err := f.s.ListUpdates(t.Context(), f.ref, stack.Page{Limit: 1, Offset: 0})
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("list after cancellation: got %d updates, error %v, want one", len(listed), err)
+	}
+
+	if got := listed[0]; got.ID != u.ID || got.GateBasis != plan.GateBasis || got.EndReason != u.EndReason {
+		t.Fatalf("listed update %q: basis %q, reason %q, want %q, %q, %q",
+			got.ID, got.GateBasis, got.EndReason, u.ID, plan.GateBasis, u.EndReason)
+	}
 }
