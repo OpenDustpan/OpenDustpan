@@ -135,6 +135,7 @@ func (w *startWorld) newJob(t *testing.T, commit, key string) *job.Job {
 		Current:          0,
 		StartedBy:        "al",
 		StartedByID:      "",
+		StartedWith:      "",
 		Source:           job.SourceAPI,
 		Agent:            "",
 		AgentMode:        "",
