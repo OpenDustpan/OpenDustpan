@@ -195,6 +195,9 @@ type settings struct {
 	// denialLimiter is the one limiter of the audit entries of refused requests.
 	// Every adapter gets it, so its bound on keys holds for the whole server.
 	denialLimiter *denylimit.Limiter
+	// sourceLimit is the one limit of the starts that asked the Git host and made
+	// no job. Every job service of the server gets it.
+	sourceLimit func(principal string, ns namespace.Name, now time.Time) (giveBack func(), err error)
 	// jobTokenRoutes are the patterns of the routes that a job token may call. No
 	// option changes them.
 	jobTokenRoutes []string
@@ -948,6 +951,7 @@ func defaultSettings() *settings {
 	return &settings{
 		accessLimits:             stateWriteGates{svc: nil, guard: nil},
 		denialLimiter:            defaultDenialLimiter(),
+		sourceLimit:              job.NewSourceLimit(),
 		jobTokenRoutes:           jobTokenRoutes(),
 		jobTokenGateRoutes:       jobTokenRoutes(),
 		giveBackCounter:          claimdenial.New(nil),

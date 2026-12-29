@@ -410,11 +410,12 @@ func unreserved(v string, minLen, maxLen int) bool {
 // protocol-relative URL, and it holds no backslash and no control
 // character. So a callback can never send the browser to another host.
 func ValidReturnPath(p string) bool {
-	if len(p) > MaxReturnPathLength || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
+	rest, ok := strings.CutPrefix(p, "/")
+	if !ok || len(p) > MaxReturnPathLength || strings.HasPrefix(rest, "/") {
 		return false
 	}
 
-	for _, c := range []byte(p) {
+	for _, c := range []byte(rest) {
 		if c == '\\' || c < 0x20 || c == 0x7f {
 			return false
 		}

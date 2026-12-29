@@ -3950,8 +3950,11 @@
           "job.plan-unreadable",
           "job.policy-denied",
           "job.records-read-stopped",
+          "job.ref-not-found",
           "job.self-approval",
           "job.source-filter-unavailable",
+          "job.source-limit",
+          "job.source-unavailable",
           "job.too-many-edits",
           "job.unsupported",
           "job.wrong-state",
@@ -4093,6 +4096,10 @@
           "profile.routing-change-needs-open",
           "profile.schema-version",
           "profile.unfinished",
+          "provider.directory-url-invalid",
+          "provider.has-people",
+          "provider.not-directory",
+          "provider.rebind-invalid",
           "registry.archive-corrupt",
           "registry.archive-set-refused",
           "registry.bad-archive",
@@ -5729,6 +5736,9 @@
             "type": "string"
           },
           "revision": {
+            "type": "string"
+          },
+          "revisionSource": {
             "type": "string"
           },
           "source": {

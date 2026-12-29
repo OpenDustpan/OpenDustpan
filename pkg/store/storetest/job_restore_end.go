@@ -332,6 +332,11 @@ func restoreJobOfEndedRunner(t *testing.T, b JobBackup, kind RestoreKind) {
 		ID: "pln-1", ItemKey: "ik-1", StateVersion: "", Parts: nil,
 		CreatedAt: time.Now().UTC().Truncate(time.Millisecond), ExpiresAt: time.Time{}, RedactedAt: time.Time{},
 	}
+	// The gates allowed the plan, else the reconcile does not dispatch the apply.
+	seeded.Phases[seeded.Current].Decision = &job.PlanDecision{
+		Record: gate.NewRecordID(), Result: gate.ResultAllow, Plan: seeded.Phases[0].Plan.Binding(),
+		At: seeded.Phases[0].Plan.CreatedAt,
+	}
 
 	j, _, err := b.Jobs.Create(ctx, seeded, nil, fence, seedEntries(&apply, unit))
 	mustDo(t, "create the apply", err)
@@ -902,7 +907,7 @@ func reconcileJobs(t *testing.T, b JobBackup) {
 		Store: b.Jobs, Principal: reconcilePrincipal(t), Authorizer: allowEveryAction{},
 		Namespaces: b.Namespaces, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
 		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, FreshGuard: freshstep.Guard{},
-		Batch: 0, Now: nil, Log: nil, Reviews: nil,
+		Batch: 0, Now: nil, Log: nil, Reviews: nil, DecidePlan: nil,
 	})
 	if err != nil {
 		t.Fatalf("new reconciler: %v", err)

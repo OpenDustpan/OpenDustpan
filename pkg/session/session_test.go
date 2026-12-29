@@ -109,6 +109,9 @@ func TestValidReturnPath(t *testing.T) {
 	cases := map[string]bool{
 		"/":                     true,
 		"/tokens":               true,
+		"/a/b":                  true,
+		"/a\\b":                 false,
+		"//":                    false,
 		"/tokens?new=1#top":     true,
 		"":                      false,
 		"tokens":                false,

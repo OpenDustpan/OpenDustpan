@@ -4088,6 +4088,15 @@ WHERE pg.deleted_at_ms IS NULL
         AND substr(p.subject, 1, length(sqlc.arg('prefix'))) = sqlc.arg('prefix')))
 ORDER BY pg.id;
 
+-- name: LockOIDCProviderIssuer :one
+-- The read of a rebind. The write transaction makes two rebinds run one after the other.
+SELECT issuer FROM oidc_providers WHERE provider_id = ?;
+
+-- name: SetOIDCProviderIssuer :exec
+-- A rebind replaces the record of an LDAP provider, or writes a lost one.
+INSERT INTO oidc_providers (provider_id, issuer, created_at_ms) VALUES (?, ?, ?)
+ON CONFLICT (provider_id) DO UPDATE SET issuer = excluded.issuer;
+
 -- name: CancelAgentPendingProbes :exec
 UPDATE agent_probes SET state = 'canceled'
 WHERE state = 'pending' AND document_hash <> '';
@@ -4344,6 +4353,16 @@ WHERE ended_at_ms IS NULL
 -- The prefix is "<provider ID>:". The compare is exact, with no pattern
 -- and no case folding. Deleted principals count too.
 SELECT COUNT(*) FROM principals WHERE substr(subject, 1, length(sqlc.arg('prefix'))) = sqlc.arg('prefix');
+
+-- name: CountProviderPrincipals :one
+-- Counts the principals with the prefix "<provider ID>:" by where they came
+-- from. The compare is exact, and deleted principals count, as in
+-- CountPrincipalsWithSubjectPrefix.
+SELECT COUNT(*) AS total,
+  CAST(COALESCE(SUM(CASE WHEN source = 'ldap' THEN 1 ELSE 0 END), 0) AS INTEGER) AS directory,
+  CAST(COALESCE(SUM(CASE WHEN source NOT IN ('ldap', 'local') THEN 1 ELSE 0 END), 0) AS INTEGER) AS other,
+  CAST(COALESCE(SUM(CASE WHEN source <> 'local' OR last_sign_in_at_ms IS NOT NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS signed_in
+FROM principals WHERE substr(subject, 1, length(sqlc.arg('prefix'))) = sqlc.arg('prefix');
 
 -- Durable operations. Every time comes from DatabaseNowMs, the clock of the
 -- store. Each write runs in the write transaction of the store, which begins

@@ -74,11 +74,23 @@ func (s *service) replay(
 		return none, false, ErrKeyConflict
 	}
 
+	// The key and the hash hold the subject of the caller. A new principal with that
+	// subject must not get the job of the old one.
+	starterID, err := s.creationID(ctx, a, origin)
+	if err != nil {
+		return none, false, err
+	}
+
+	if first.StartedByID != starterID {
+		return none, false, ErrKeyConflict
+	}
+
 	// Defense in depth: preAuthorize ran, and it accepts the start action of
 	// any executor. This check asks for the actions of the job itself, so a
-	// caller who lost them gets no answer with the job.
-	if err := s.authorize(ctx, a, &first.Spec, req); err != nil {
-		return none, false, s.checkRefusal(ctx, origin.follows, err)
+	// caller who lost them gets no answer with the job. The fresh access makes
+	// it read the roles and the groups again, also when the request keeps old ones.
+	if err := s.checkStartWrite(ctx, a, req, &first, origin); err != nil {
+		return none, false, err
 	}
 
 	return first, true, nil

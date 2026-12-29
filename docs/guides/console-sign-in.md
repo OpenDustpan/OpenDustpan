@@ -159,6 +159,7 @@ curl -X POST https://dustpan.example/api/server/sign-in-providers \
 | `POST /api/server/sign-in-providers` | `server:manage-sign-in`, and the reach of each person of the ID |
 | `PATCH /api/server/sign-in-providers/{id}` | `server:manage-sign-in`, and for some changes the reach of each person |
 | `DELETE /api/server/sign-in-providers/{id}` | `server:manage-sign-in` |
+| `POST /api/server/sign-in-providers/{id}/rebind` | `server:manage-sign-in`, and the reach of each person of the provider |
 
 The rules:
 
@@ -228,7 +229,8 @@ The rules:
   session of a person with a subject of the provider, and its audit entry
   holds the count as `sessionsEnded`. A sign-in through the provider that
   is in progress gets no session. The server deletes a provider only
-  when no principal has a subject of its ID. Else the delete answers 409.
+  when no principal has a subject of its ID. Else the delete answers 409 with
+  the number of these principals.
   So a provider that the server deletes has no session.
 - The server refuses to disable or delete the last enabled identity
   provider while `signIn.localPassword.enabled` is `"false"`. The answer is
@@ -238,6 +240,8 @@ The rules:
   to `null` first, or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
+- A rebind is for LDAP providers only. See
+  [Move to another directory](ldap-sign-in.md#move-to-another-directory).
 - The server refuses a change after which no site administrator whose role has
   no end could sign in. Two changes can cause this:
   - You disable the provider of the last site administrator that can sign in.
@@ -374,6 +378,15 @@ reason `issuer-changed`: correct the issuer and restart the server. The
 server compares the
 issuers with a lowercase scheme and host and with no trailing slash, so
 `https://IdP.example/` and `https://idp.example` are the same issuer.
+
+The server also checks the issuer at each sign-in, because a restore can
+change the record while the server runs. When the restored backup has no
+record of the provider, the next sign-in writes it only if no account
+with that provider ID has signed in before. Otherwise, the server
+refuses the sign-in. Restore a backup with the original record or use
+a new provider ID. When the backup has another issuer, the server
+refuses each sign-in of the provider until you correct the setting or
+restore another backup.
 
 If the issuer changed by mistake, set `--oidc-issuer` back to the
 recorded issuer. Set a new provider ID only when you move to another
@@ -664,6 +677,10 @@ the keys `reason`, `provider` and `method`. The reason is one of these:
   an identity provider`, `subject is not valid` and `subject over 255
   bytes`: the answer was good, and the server refused the person. These
   refusals answer `403` with the reason.
+- `sign-in provider does not match its record`: the database has another
+  issuer or directory URL for the provider, for example after a restore or a
+  rebind. Or the record is gone and people signed in before. The server log has the
+  values and says what to do.
 - `assertion names another provider than the route` and `assertion method is
   not the method of the provider`: the method returned a person of another
   provider or of another kind than the provider of the route.

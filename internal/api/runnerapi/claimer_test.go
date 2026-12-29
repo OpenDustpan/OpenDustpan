@@ -129,6 +129,7 @@ func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.J
 			ProxyLogs: nil, Refusals: nil,
 			Waits:     0,
 			HeldToken: 0,
+			Decision:  nil,
 		}},
 		Current:          0,
 		StartedBy:        "ada",

@@ -406,6 +406,7 @@ func newServiceBackedHandlerAt(
 		SessionPolicy:    sessionPolicies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
+			Rebind:           nil,
 			CASAllowedRanges: nil, ChallengeSealer: nil, Switch: nil,
 			Service:         newTestSignInService(t, st, sessions, routePrincipals),
 			OnDevRefused:    nil,

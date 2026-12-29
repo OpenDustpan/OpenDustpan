@@ -70,6 +70,9 @@ var (
 	// ErrUnsupported reports an operation that the executor of the job
 	// cannot do, for example a destroy through write-back.
 	ErrUnsupported = errors.New("executor does not support this operation")
+	// ErrPoolRequired reports a start without a usable runner pool. The planner
+	// and the runner executor return it.
+	ErrPoolRequired = errors.New("a runner pool is required")
 	// ErrNoSource reports a job that can change resources on a server that
 	// cannot give the code of the job to its runner. A step in an empty
 	// checkout plans to destroy everything or nothing. It is an
@@ -366,7 +369,8 @@ type Spec struct {
 	// a value nor this list.
 	Defaulted []string
 	// RefProtected tells whether the ref of Location was a protected branch
-	// of the namespace when the job started. The service sets it at start,
+	// of the namespace when the job started. It is false for a location with no
+	// connection. The service sets it at start,
 	// after the planner, and a planner or a request never sets it. It is
 	// fixed with the rest of the spec, so a later change of the protected
 	// branches does not change it. An absent field reads as false.
@@ -375,6 +379,9 @@ type Spec struct {
 	// of a runner job. WithRequiredLabels checks and sets them, and
 	// RequiredLabels reads them.
 	requiredLabels map[string]string
+	// revisionSource tells how the server got Location.Revision. The service
+	// sets it at the start, and WithRevisionSource checks it.
+	revisionSource RevisionSource
 	// execution is the evidence of the steps and the time limits.
 	// WithExecution sets it, and Execution reads it. It is fixed with the rest
 	// of the spec.
@@ -664,7 +671,11 @@ type Phase struct {
 	// confirmation gate of an agent job in AgentModeApproveFirst.
 	Gates []Gate
 	// Approvals are the approvals and confirmations that the gates got.
-	Approvals  []Approval
+	Approvals []Approval
+	// Decision is the decision of the gates for the plan of the phase before,
+	// or nil. Only an apply phase after a plan phase has one. A new plan phase
+	// drops it.
+	Decision   *PlanDecision
 	StartedAt  time.Time
 	FinishedAt time.Time
 }

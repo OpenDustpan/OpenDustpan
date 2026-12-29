@@ -317,6 +317,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		ProxyLogs: nil, Refusals: nil,
 		Waits:     0,
 		HeldToken: 0,
+		Decision:  nil,
 	}
 
 	return job.Job{
@@ -456,6 +457,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 			ProxyLogs: nil, Refusals: nil,
 			Waits:     0,
 			HeldToken: 0,
+			Decision:  nil,
 		}
 	}
 
