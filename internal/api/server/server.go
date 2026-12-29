@@ -330,14 +330,17 @@ type Handler struct {
 	passkeys      PasskeyService
 	passkeyBegins *beginLimiter
 	settings      *setting.Service
-	gitHost       *forge.Service
-	idem          *idempotent.Middleware
-	instances     installation.InstanceStore
-	agreement     *Agreement
-	storeChecks   *storecheck.Service
-	cursors       secret.Wrapper
-	proxyRules    *jobproxysvc.Service
-	agent         *agentsvc.Service
+	// protection is what the settings of the installation show about the
+	// limits for callers who have not signed in, or nil.
+	protection  *SignInProtection
+	gitHost     *forge.Service
+	idem        *idempotent.Middleware
+	instances   installation.InstanceStore
+	agreement   *Agreement
+	storeChecks *storecheck.Service
+	cursors     secret.Wrapper
+	proxyRules  *jobproxysvc.Service
+	agent       *agentsvc.Service
 	// freshGuard says if a change needs a fresh authentication. Without a
 	// SetFreshPolicy call it requires the step (fail closed).
 	freshGuard freshstep.Guard
@@ -426,7 +429,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		sessionKeys:      cfg.SessionKeys,
 		epochs:           cfg.CheckpointEpochs,
 		onAuditFailure:   cfg.OnAuditFailure,
-		now:              cfg.Now,
+		now:              cfg.handlerClock(),
 		auditSinks:       cfg.AuditSinks,
 		workers:          cfg.Workers,
 		signIn:           signIn,
@@ -456,10 +459,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		mux:         newPatternMux(),
 		headers:     newHeaderRuleCache(),
 		routes:      nil,
-	}
-
-	if h.now == nil {
-		h.now = time.Now
+		protection:  nil,
 	}
 
 	if signIn != nil {
@@ -467,6 +467,15 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 	}
 
 	return h
+}
+
+// handlerClock selects the system clock when the caller provides none.
+func (cfg *Config) handlerClock() func() time.Time {
+	if cfg.Now == nil {
+		return time.Now
+	}
+
+	return cfg.Now
 }
 
 // newGuard returns the recorder of the refused requests of the installation

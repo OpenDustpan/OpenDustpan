@@ -12,12 +12,15 @@ import (
 type proxySettings struct {
 	prefixes []netip.Prefix
 	header   string
+	// untrusted keeps the last request with a forwarding header from a peer
+	// that is not a trusted proxy.
+	untrusted *clientip.ForwardWatch
 }
 
 // defaultProxySettings returns the trusted proxy settings before the options:
 // no trusted proxy and the default header.
 func defaultProxySettings() proxySettings {
-	return proxySettings{prefixes: nil, header: ""}
+	return proxySettings{prefixes: nil, header: "", untrusted: new(clientip.ForwardWatch)}
 }
 
 // WithTrustedProxies names the proxies whose forwarding headers the server

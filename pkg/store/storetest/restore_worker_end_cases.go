@@ -264,13 +264,7 @@ func testTakeoverEndsFailed(t *testing.T, newStore RestoreFactory, at endCommit)
 	id, b := r.stopAfter(t, at, 0, func(context.Context) error { return errHookCorrupt })
 
 	r.driveToEnd(t, b, id)
-	row, err := r.st.GetRestore(t.Context(), id)
-	if err != nil {
-		t.Fatalf("get restore %s: %v", id, err)
-	}
-
-	want := backup.AfterSwapErrorText(r.backupID, row.PreBackupID, backup.ErrCorrupt)
-	r.mustFailedAfterSwap(t, id, want, maintenance.StateMaintenance)
+	r.mustFailedAfterSwap(t, id, backup.ErrCorrupt, maintenance.StateMaintenance)
 
 	failed := "restore " + id.String() + " of backup "
 	if n := r.restoreEntries(t, failed); n != 1 {
@@ -287,24 +281,24 @@ func testTakeoverEndsCleanupLimit(t *testing.T, newStore RestoreFactory, at endC
 	id, b := r.stopAfter(t, at, backup.MaxCleanupDeferrals, nil)
 
 	r.driveToEnd(t, b, id)
-	r.mustFailedAfterSwap(t, id, backup.ErrCleanupDeferralLimit.Error(), maintenance.StateNormal)
+	r.mustFailedAfterSwap(t, id, backup.ErrCleanupDeferralLimit, maintenance.StateNormal)
 }
 
 // mustFailedAfterSwap proves that restore id ended failed with the text of
-// text: its row and its operation, with the data of the backup live. The
+// cause: its row and its operation, with the data of the backup live. The
 // installation is in state after it: maintenance only for data that did
 // not pass its checks.
-func (r *workerRig) mustFailedAfterSwap(t *testing.T, id backup.RestoreID, text string, state maintenance.State) {
+func (r *workerRig) mustFailedAfterSwap(t *testing.T, id backup.RestoreID, cause error, state maintenance.State) {
 	t.Helper()
-
-	want, unchecked := text, state == maintenance.StateMaintenance
-	if unchecked {
-		want += "; " + backup.UncheckedRestoreMessage
-	}
 
 	row, err := r.st.GetRestore(t.Context(), id)
 	if err != nil {
 		t.Fatalf("get restore %s: %v", id, err)
+	}
+
+	want, unchecked := cause.Error(), state == maintenance.StateMaintenance
+	if unchecked {
+		want = backup.AfterSwapErrorText(r.backupID, row.PreBackupID, cause) + "; " + backup.UncheckedRestoreMessage
 	}
 
 	if row.State != backup.RestoreFailed || row.Error != want || row.DataUnchecked != unchecked {

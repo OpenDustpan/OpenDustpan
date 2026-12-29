@@ -29,6 +29,8 @@ const (
 	MFASecondFactorFailed = "mfa.second-factor-failed"
 	// MFASessionRequired means that the passkey route needs the console session of a person.
 	MFASessionRequired = "mfa.session-required"
+	// MFASignInBusy means that the server found no place for the check of the passkey in time.
+	MFASignInBusy = "mfa.sign-in-busy"
 	// MFASignInFailed means that the passkey sign-in failed and the person starts it again.
 	MFASignInFailed = "mfa.sign-in-failed"
 	// MFAUnavailable means that the passkey store cannot answer.
@@ -89,6 +91,11 @@ func mfaSpecs() []Spec {
 		{
 			Code:    MFASessionRequired,
 			Meaning: "the passkey route needs the console session of a person",
+			Args:    nil,
+		},
+		{
+			Code:    MFASignInBusy,
+			Meaning: "the server found no place for the check of the passkey in time, and the client sends the same response again",
 			Args:    nil,
 		},
 		{
