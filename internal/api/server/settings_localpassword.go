@@ -95,7 +95,7 @@ func (h *Handler) hasIdentityProvider(ctx context.Context) (bool, error) {
 	}
 
 	for i := range stored {
-		if stored[i].Enabled {
+		if stored[i].CanSignIn() {
 			return true, nil
 		}
 	}
@@ -117,7 +117,8 @@ func patchTouches(patch setting.Patch, key string) bool {
 // isSettingsLockout reports whether err is the refusal of a change that would
 // lock people out.
 func isSettingsLockout(err error) bool {
-	return isIPAllowlistLockout(err) || errors.Is(err, errNoSignInPath) || errors.Is(err, errSignInPathUnknown)
+	return isIPAllowlistLockout(err) || errors.Is(err, errNoSignInPath) || errors.Is(err, errSignInPathUnknown) ||
+		errors.Is(err, errLastAdministratorSignIn)
 }
 
 // errProviderNoSignInPath refuses a disable or a delete of the last enabled
@@ -128,6 +129,18 @@ var errProviderNoSignInPath = &codedError{
 	message: "the change removes the last identity provider while " + localuser.SettingEnabled +
 		" is \"false\", so nobody could sign in to the console: add another identity provider first, or set " +
 		localuser.SettingEnabled + " to null",
+}
+
+// errLastAdministratorSignIn refuses a change of the ways to sign in that would
+// leave the installation with no site administrator that can sign in. The text
+// names the steps that make the change possible. The last one needs no passkey,
+// because an installation can have no passkey routes.
+var errLastAdministratorSignIn = &codedError{
+	status: http.StatusConflict, code: errcode.AccessLastSiteAdministrator, args: nil,
+	message: "after the change, no site administrator whose role has no end could sign in: first add a passkey to a " +
+		"site administrator that is a local user, or add a break-glass account with a passkey and give it the " +
+		"site-administrator role. For a new provider, you can also create it disabled, give the role to a person of " +
+		"the provider, and then enable it",
 }
 
 // checkProviderRemovalLockout refuses a change that disables or deletes the
@@ -177,7 +190,7 @@ func removesLastProvider(stored []session.ProviderConfig, id string) bool {
 	removes := false
 
 	for i := range stored {
-		if !stored[i].Enabled {
+		if !stored[i].CanSignIn() {
 			continue
 		}
 
@@ -194,8 +207,9 @@ func removesLastProvider(stored []session.ProviderConfig, id string) bool {
 // localPasswordOff reports whether the effective value of the password
 // sign-in setting is "false". With no settings service, or with no
 // declaration of the setting, the value is empty: the password sign-in is
-// then on when the installation has no identity provider, so no lock-out can
-// follow.
+// then on when the installation has no enabled identity provider. A damaged
+// provider that is enabled still counts there, so next to one the password
+// sign-in stays off. The ways in are then a passkey and the host command.
 func (h *Handler) localPasswordOff(ctx context.Context) (bool, error) {
 	if h.settings == nil {
 		return false, nil
@@ -213,8 +227,19 @@ func (h *Handler) localPasswordOff(ctx context.Context) (bool, error) {
 	return item.Value == passwordSignInOff, nil
 }
 
-// isProviderLockout reports whether err is the refusal of a provider change
-// that would leave no sign-in path, or that the server could not check.
-func isProviderLockout(err error) bool {
-	return errors.Is(err, errProviderNoSignInPath) || errors.Is(err, errSignInPathUnknown)
+// providerLockoutReason returns the audit reason of the refusal of a provider
+// change that would leave no sign-in path or no site administrator that can
+// sign in, or that the server could not check. It returns "" for any other
+// error.
+func providerLockoutReason(err error) string {
+	switch {
+	case errors.Is(err, errProviderNoSignInPath):
+		return errcode.LocalUserNoSignInPath
+	case errors.Is(err, errLastAdministratorSignIn):
+		return errcode.AccessLastSiteAdministrator
+	case errors.Is(err, errSignInPathUnknown):
+		return errcode.LocalUserUnavailable
+	default:
+		return ""
+	}
 }

@@ -40,7 +40,7 @@ func TestReads(t *testing.T) {
 		t.Run(source, func(t *testing.T) {
 			t.Parallel()
 
-			paths, err := newValueEvaluator(t).Reads(source)
+			paths, err := newEvaluator(t).Reads(source)
 			if err != nil {
 				t.Fatalf("reads: %v", err)
 			}
@@ -71,7 +71,7 @@ func TestReadsRefuses(t *testing.T) {
 		"/* \" */ $env /* \" */": profile.ErrReference,
 		strings.Repeat("a", selfservice.MaxExprBytes+1): profile.ErrLimit,
 	} {
-		if _, err := newValueEvaluator(t).Reads(source); !errors.Is(err, want) {
+		if _, err := newEvaluator(t).Reads(source); !errors.Is(err, want) {
 			t.Errorf("reads of %.30q = %v, want %v", source, err, want)
 		}
 	}

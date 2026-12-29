@@ -364,7 +364,7 @@ func (a allowlistAudit) record(ctx context.Context, r *http.Request, denial allo
 
 	key := denylimit.Key{
 		Principal: denial.Address.String(), Action: allowlistDenyAction,
-		Kind: string(denial.Scope), Scope: string(audit.ServerScope),
+		Kind: string(denial.Scope), Scope: audit.ServerScope,
 	}
 
 	decision := denylimit.Decision{Write: true, Suppressed: 0, Overflow: false, Network: "", First: "", Flush: nil}
@@ -415,14 +415,15 @@ func (a allowlistAudit) flush(ctx context.Context) {
 // aggregate key, changes. The tests of the gate and its limiter do not rely
 // on this filter.
 func (a allowlistAudit) writePendings(ctx context.Context, pendings []denylimit.Pending) {
-	for _, pending := range pendings {
+	for i := range pendings {
+		pending := &pendings[i]
 		ours := pending.Key.Action == allowlistDenyAction || pending.Key.Action == denylimit.AggregateMark
 
 		if !pending.Overflow && !ours {
 			continue
 		}
 
-		a.append(ctx, a.pendingEntry(pending), allowScope(pending.Key.Kind))
+		a.append(ctx, a.pendingEntry(*pending), allowScope(pending.Key.Kind))
 	}
 }
 
@@ -535,6 +536,7 @@ type requestCaller struct {
 	acceptsBasic func(*http.Request) bool
 	authn        identity.Authenticator
 	allow        allowlistRequestGate
+	jobRoutes    jobRouteGate
 }
 
 // admission is the result of admit: the caller of the request, or a refusal
@@ -558,6 +560,16 @@ func (a admission) withSwitch(r *http.Request) *http.Request {
 	}
 
 	return r.WithContext(allowlistswitch.With(r.Context(), a.switchOn))
+}
+
+// appendSubject adds the subject of a signed-in caller to the attributes of the
+// request log line.
+func (a admission) appendSubject(attrs []slog.Attr) []slog.Attr {
+	if !a.signedIn {
+		return attrs
+	}
+
+	return append(attrs, slog.String("subject", a.caller.Subject))
 }
 
 // admit checks the installation list before the credential is used, so a

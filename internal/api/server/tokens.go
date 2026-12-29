@@ -278,7 +278,7 @@ func (h *Handler) serveTokenChange(action identity.Action, op tokenOp) RouteHand
 		if err != nil && res.object != "" && h.tokens != nil {
 			h.appendServerChangeReason(r, p, serverChange{
 				at: h.tokens.Now(), action: action, object: res.object, outcome: audit.OutcomeFailure,
-			}, reachReason(err))
+			}, refusalReason(err))
 		}
 
 		if err == nil {
@@ -1105,6 +1105,8 @@ func classifyTokenRequest(err error) (failure, bool) {
 		// Before ErrNoTokenForKind, which the error wraps too: a housekeeping
 		// principal has no token of any kind.
 		return failCoded(http.StatusForbidden, err.Error(), errcode.PrincipalHousekeeping), true
+	case errors.Is(err, accesstoken.ErrBreakGlassToken):
+		return failCoded(http.StatusForbidden, accesstoken.ErrBreakGlassToken.Error(), errcode.BreakGlassNoToken), true
 	case errors.Is(err, accesstoken.ErrNoTokenForKind):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.TokenKindHasNone), true
 	}

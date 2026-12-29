@@ -66,6 +66,7 @@ func passkeyService(t *testing.T, w *world, st *stateWorld) *signinsvc.Service {
 	t.Helper()
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		Bindings:       w,
 		Principals:     w,
 		Disabler:       w,
 		Generations:    w,
@@ -77,7 +78,7 @@ func passkeyService(t *testing.T, w *world, st *stateWorld) *signinsvc.Service {
 		States:         st,
 		Locks:          nil,
 		NameKeys:       nil,
-		Logger:         slog.New(slog.DiscardHandler),
+		Logger:         slog.New(w.logs),
 		OnAuditFailure: func() { w.auditFailed++ },
 		SecondFactor:   nil, NextToSSO: nil,
 	})
@@ -257,6 +258,7 @@ func TestCompletePasskeyFailsClosedWithoutStates(t *testing.T) {
 	w := newWorld()
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		Bindings:   w,
 		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil, Removals: nil,
 		States: nil, SecondFactor: nil, NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
 		OnAuditFailure: nil,
@@ -295,6 +297,23 @@ func TestCompletePasskeyChangedGeneration(t *testing.T) {
 	}
 }
 
+// TestCompletePasskeyNoGeneration checks that a state with no generation, which
+// only a faulty store gives, starts no session.
+func TestCompletePasskeyNoGeneration(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+
+	_, err := passkeyService(t, w, stateOf(localOwner(), 0)).CompletePasskey(t.Context(), passkeyRequest())
+	if !signinsvc.IsRefusal(err) || len(w.startEntries) != 0 {
+		t.Fatalf("CompletePasskey() = %v with %d starts, want a refusal and none", err, len(w.startEntries))
+	}
+
+	if len(w.entries) != 1 || reasonOf(&w.entries[0]) != signinsvc.ReasonGenerationChanged {
+		t.Errorf("entries = %+v, want one refusal", w.entries)
+	}
+}
+
 // breakGlassOwner is a break-glass account.
 func breakGlassOwner() session.Owner {
 	o := localOwner()
@@ -328,6 +347,17 @@ func TestCompletePasskeyBreakGlassRaisesTheAlert(t *testing.T) {
 	}
 
 	checkBreakGlassStart(t, w.starts[0].Alert, &w.startEntries[0])
+
+	// One WARN line names the use after the session exists.
+	if n := strings.Count(w.logs.text(), "break-glass sign-in"); n != 1 ||
+		!strings.Contains(w.logs.text(), "the identity provider is down") {
+		t.Errorf("log = %q, want one line of the break-glass sign-in with the reason", w.logs.text())
+	}
+
+	// The stored session keeps the reason for the entry of each request.
+	if w.starts[0].Reason != "the identity provider is down" {
+		t.Errorf("reason of the session = %q, want the reason that the person typed", w.starts[0].Reason)
+	}
 }
 
 // checkBreakGlassStart fails unless n is the critical alert of a break-glass

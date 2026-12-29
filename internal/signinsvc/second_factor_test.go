@@ -3,8 +3,10 @@ package signinsvc_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -36,7 +38,7 @@ func TestLocalPasswordThatNeedsASecondFactorGivesNoSession(t *testing.T) {
 
 	req := localRequest()
 	req.SecondFactorRequired = true
-	req.Counts = []session.FailureCount{{Name: "digest", Source: "192.0.2.1"}}
+	req.Counts = []authgate.PasswordCount{{Name: "digest", Source: "192.0.2.1"}}
 
 	res, err := w.service(t).CompleteLocal(t.Context(), req)
 	if err != nil {
@@ -191,8 +193,9 @@ func TestNewNeedsStatesForTheGate(t *testing.T) {
 	w := newWorld()
 
 	_, err := signinsvc.New(signinsvc.Config{
+		Bindings:   w,
 		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil, Removals: nil,
-		States: nil, SecondFactor: w.gate(), NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: nil,
+		States: nil, SecondFactor: w.gate(), NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
 		OnAuditFailure: nil,
 	})
 	if !errors.Is(err, signinsvc.ErrMissingDependency) {
@@ -227,4 +230,22 @@ func TestClosedConnectionKeepsTheRefusals(t *testing.T) {
 	if r := refusalOf(t, err); r.Reason != signinsvc.ReasonReplay || len(w.entries) != 1 {
 		t.Errorf("replay = %q with %d entries, want 1", r.Reason, len(w.entries))
 	}
+}
+
+// TestDirectoryBindingBeforeSecondFactor checks that a successful password
+// from a replaced directory cannot start a second-factor challenge.
+func TestDirectoryBindingBeforeSecondFactor(t *testing.T) {
+	t.Parallel()
+
+	h := newPasswordHarness(t, nil)
+	h.w.second = asked()
+	h.w.bindErr = session.ErrIssuerChanged
+
+	res, err := h.signIn(t, "alice", "right")
+	if refusalReason(t, err) != signinsvc.ReasonProviderBinding || res.Pending.Needed || len(h.w.firsts) != 0 {
+		t.Fatalf("changed directory: %v, pending %t, %d second-factor calls", err, res.Pending.Needed, len(h.w.firsts))
+	}
+
+	checkReachedNoPerson(t, h.w)
+	checkRefusedEntry(t, h.w, signinsvc.ReasonProviderBinding, ldapID, session.MethodLDAP)
 }

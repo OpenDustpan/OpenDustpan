@@ -178,8 +178,7 @@ func TestBundleVersionDeleteRefusesAVersionBelowOne(t *testing.T) {
 
 	// A fresh console session, so that only the version guard refuses the
 	// request: without the guard, the write runs and reaches the store.
-	ctx := sessionauth.WithSession(t.Context())
-	ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+	ctx := sessionauth.WithSession(t.Context(), sessionauth.SignIn{
 		At: guardNow(), Provider: "local",
 		Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
 		Owner: session.Owner{

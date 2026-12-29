@@ -89,8 +89,9 @@ type Stores interface {
 // Principals makes and reads the person principals of local users.
 // *principal.Service meets it.
 type Principals interface {
-	// CreateLocalPerson makes the person of the local user userID.
-	CreateLocalPerson(ctx context.Context, e audit.Entry, userID, displayName string) (principal.Principal, error)
+	// NewLocalPerson returns the person of the new local user userID. It
+	// stores nothing.
+	NewLocalPerson(userID, displayName string) (principal.Principal, error)
 	// GetPrincipal returns the principal id.
 	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
 }

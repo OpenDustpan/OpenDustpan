@@ -13,7 +13,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
-	"opendustpan.org/opendustpan/pkg/session"
 )
 
 var errDown = errors.New("the store is down")
@@ -61,7 +60,7 @@ func TestSecondFactorClearsTheCountsLast(t *testing.T) {
 			g.rebuild(t)
 
 			f := g.first(t, alice)
-			f.Counts = []session.FailureCount{{Name: "digest", Source: "192.0.2.0/24"}, {Name: "", Source: "x"}}
+			f.Counts = []authgate.PasswordCount{{Name: "digest", Source: "192.0.2.0/24"}, {Name: "", Source: "x"}}
 
 			p, err := g.gate.Begin(t.Context(), g.entryBase(), f)
 			if err != nil {

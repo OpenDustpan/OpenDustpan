@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -94,7 +93,7 @@ func (h *Handler) freshCheck(ctx context.Context, _ string) error {
 	// while built-in MFA is off.
 	err := h.sessions.CheckSignIn(ctx, in, window)
 	if errors.Is(err, sessionauth.ErrSignInStale) {
-		return reauthenticateError{path: sessionauth.SignInStartPrefix + url.PathEscape(in.Provider) + "?fresh=1"}
+		return reauthenticateError{path: in.FreshPath(ctx)}
 	}
 
 	return err

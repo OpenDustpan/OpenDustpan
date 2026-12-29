@@ -74,7 +74,7 @@ func newLogSink(ctx context.Context, r *phaseRun, step string) *logSink {
 
 	return &logSink{
 		put: func(seq int, chunk []byte) error {
-			return r.retry(ctx, func() error { return r.sess.PutLog(ctx, step, seq, chunk) })
+			return r.retryReport(ctx, func() error { return r.sess.PutLog(ctx, step, seq, chunk) })
 		},
 		persist: nil,
 		run:     r, step: step, size: size, now: time.Now,

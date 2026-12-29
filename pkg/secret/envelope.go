@@ -53,8 +53,8 @@ func unwrapKey(ctx context.Context, wrapper Wrapper, stored sealedKey, aad []byt
 	}
 
 	if stored.wrapperID != wrapper.ID() {
-		return nil, fmt.Errorf("%w: %s is wrapped by %q, server holds %q",
-			ErrDecrypt, what, stored.wrapperID, wrapper.ID())
+		return nil, fmt.Errorf("%w: %s is wrapped by %q, server holds %q: %w",
+			ErrDecrypt, what, stored.wrapperID, wrapper.ID(), ErrWrapperMismatch)
 	}
 
 	key, err := wrapper.Unwrap(ctx, stored.ciphertext, aad)

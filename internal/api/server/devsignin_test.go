@@ -203,10 +203,15 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		Now:                nil,
 		AuditSinks:         nil,
 		SignIn: &apiserver.SignIn{
+			Rebind:              nil,
+			CASAllowedRanges:    nil,
 			Service:             newTestSignInService(t, d.st, d.sessions, d.principals),
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),
+			StateSealer:         testStateSealer(),
+			OnExchangeLimit:     nil,
 			ChallengeSealer:     nil,
+			Switch:              nil,
 			Sessions:            d.sessions,
 			Limiter:             d.limiter,
 			Stored:              nil,
@@ -228,6 +233,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		Workers:           nil,
 		DenialLimiter:     nil,
 		Instances:         nil,
+		Agreement:         nil,
 		StoreChecks:       nil,
 		LockRecorder:      nil,
 		NamespaceRecorder: nil,
@@ -274,7 +280,7 @@ func newDevDeps(t *testing.T, clock *envClock, code *devcode.Code, authz identit
 	return devDeps{
 		st: st, namespaces: namespaces, policies: policies, sessions: sessions, grants: grants,
 		principals: seedRoutePrincipals(t, st), tokens: seedRouteTokens(t, st), authz: authz,
-		limiter: &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}, code: code,
+		limiter: &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}, code: code,
 	}
 }
 
@@ -770,7 +776,7 @@ func TestCapabilitiesWithDevSession(t *testing.T) {
 	}
 
 	// The dev sign-in is no fresh step.
-	devAccess := wantAccessCookie(t, "dev sign-in", signedIn)
+	devAccess := wantAccessCookie(t, env.handler, "dev sign-in", signedIn)
 
 	if _, fact := readFresh(t, env.handler, cookie, devAccess); fact.FreshKind != "" {
 		t.Fatalf("fact of the dev sign-in = %+v, want none", fact)

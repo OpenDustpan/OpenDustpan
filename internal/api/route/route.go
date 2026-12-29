@@ -100,9 +100,7 @@ func WithCaller(ctx context.Context, caller *sessionauth.Caller) context.Context
 		return ctx
 	}
 
-	ctx = sessionauth.WithSession(ctx)
-
-	return sessionauth.WithSignIn(ctx, sessionauth.SignInOf(caller))
+	return sessionauth.WithSession(ctx, caller.SignIn())
 }
 
 // errNoAction is the refusal of an authorization with no action to check.
@@ -134,9 +132,12 @@ func (g Guard) AuthorizeAll(
 	return nil
 }
 
-// Mutating reports whether method changes data.
-func Mutating(method string) bool {
-	return method != http.MethodGet && method != http.MethodHead
+// Mutating reports whether the method of r changes data. A handler must not choose
+// its action with it: each row of a route table names its own handler. The mux
+// sends HEAD to the row of GET, so a handler that chooses by the method can write
+// for HEAD.
+func Mutating(r *http.Request) bool {
+	return r.Method != http.MethodGet && r.Method != http.MethodHead
 }
 
 // DecodeBody decodes one JSON object of at most limit bytes into v. It

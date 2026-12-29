@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinchallenge"
@@ -401,10 +402,7 @@ func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b
 			"no passkey to assert", err)
 	}
 
-	c, err := s.newChallenge(ctx, &mfa.Challenge{
-		CreatedAt: time.Time{}, ExpiresAt: time.Time{}, Kind: k, PersonID: personID, PendingID: pendingID,
-		SessionID: sessionID,
-	})
+	c, err := randomChallenge()
 	if err != nil {
 		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "challenge cannot be stored", err)
 	}
@@ -413,6 +411,16 @@ func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b
 	if err != nil {
 		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "request options cannot be made",
 			err)
+	}
+
+	// Build the options before committing the challenge and its keyed result.
+	at := s.now()
+	challenge := mfa.Challenge{
+		CreatedAt: at, ExpiresAt: mfa.ChallengeExpiry(at), Kind: k, PersonID: personID, PendingID: pendingID,
+		SessionID: sessionID,
+	}
+	if err := s.store.CreateChallenge(ctx, challenge, mfa.DigestOf(c)); err != nil {
+		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "challenge cannot be stored", err)
 	}
 
 	return options, nil
@@ -1099,7 +1107,7 @@ func (s *Service) coverReach(ctx context.Context, holder, target string) error {
 		return fmt.Errorf("%w: read the reach of the caller: %w", mfa.ErrOutsideReach, err)
 	}
 
-	personReach, err := access.ReachOf(ctx, *s.reach, target)
+	personReach, err := access.TargetReachOf(ctx, *s.reach, target)
 	if err != nil {
 		return fmt.Errorf("%w: read the reach of the person: %w", mfa.ErrOutsideReach, err)
 	}
@@ -1170,6 +1178,12 @@ func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause
 	// A client that goes away cannot stop the entry of its own refusal.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
 	defer cancel()
+
+	if errors.Is(err, access.ErrLastSiteAdministrator) {
+		// The provider and the settings routes write the same reason, so one
+		// search finds each refusal of the rule.
+		e.Reason = errcode.AccessLastSiteAdministrator
+	}
 
 	if _, appendErr := s.audit.AppendServer(ctx, e); appendErr != nil {
 		s.log.ErrorContext(ctx, "append the audit entry of a passkey refusal", slog.String("action", tg.action),

@@ -57,7 +57,7 @@ type passkeySignInEnv struct {
 
 // newPasskeyLimiter returns a budget that refuses nothing and counts.
 func newPasskeyLimiter() *fakeLimiter {
-	return &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
+	return &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 }
 
 // newPasskeySignInEnv builds the handler and registers a passkey for the local
@@ -337,8 +337,8 @@ func TestPasskeySignInLocalUser(t *testing.T) {
 	res := e.signIn(t, e.lena, "", nil, nil)
 	cookie := signedIn(t, "sign-in", res)
 
-	if _, fact := readFresh(t, e.f.handler, cookie, wantAccessCookie(t, "passkey sign-in", res)); fact.FreshKind !=
-		string(session.FreshPasskey) {
+	_, fact := readFresh(t, e.f.handler, cookie, wantAccessCookie(t, e.f.handler, "passkey sign-in", res))
+	if fact.FreshKind != string(session.FreshPasskey) {
 		t.Fatalf("fact of the passkey = %+v, want the kind passkey", fact)
 	}
 

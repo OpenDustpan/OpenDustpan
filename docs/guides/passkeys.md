@@ -152,9 +152,17 @@ administrators. If one write fails, the person gets no session. The page
 
 ### Why a sign-in fails
 
-Every failure answers 401 with the error code `mfa.sign-in-failed` and one
-text, whatever the cause. The audit log has the real cause. These causes fail
-the sign-in:
+The server first looks at the headers of the request. These answers name their
+cause:
+
+- `403` with the error code `sign-in.other-site`: the request comes from another
+  site. Open the server at its public URL.
+- `415` with the error code `request.content-type-unsupported`: the second
+  request does not have the media type `application/json`.
+
+When the server refuses the response of the passkey or the person, it answers
+401 with the error code `mfa.sign-in-failed` and one text, whatever the cause.
+The audit log has the real cause. These causes fail the sign-in:
 
 - The challenge expired, or its response was used before.
 - The browser did not send the cookie of the start, or the cookie is from another
@@ -284,6 +292,10 @@ The server refuses a removal in these cases:
 - The passkey is the last sign-in credential of a local user that has no
   password, or of a break-glass account. The answer is 409 with the error code
   `local-user.last-credential`. Set a password or add a second passkey first.
+- After the removal, no site administrator could sign in. This is so when an
+  identity provider exists, because the password of a local user then does not
+  work. The answer is 409 with the error code
+  `access.last-site-administrator`. Add a second passkey first.
 - The person is the demo user of a dev installation. The answer is 409 with
   the error code `local-user.demo-fixed`. A default `dev` has no passkey
   routes (see [Passkeys and dev](#passkeys-and-dev)), so this answer does not

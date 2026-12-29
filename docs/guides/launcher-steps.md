@@ -3,6 +3,9 @@
 This guide shows how to check a steps file before a job uses it, and how the
 same steps look in a unit settings write.
 
+For the routes that a step can call with the job token, see [Routes of a job
+token](job-token-routes.md).
+
 For the credential files that a tool step can get, see [Credential files for
 tool steps](launcher-credentials.md).
 

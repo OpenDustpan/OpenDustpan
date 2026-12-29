@@ -866,6 +866,47 @@ func (failingStore) TakeChallenge(context.Context, mfa.Digest, time.Time) (mfa.C
 	return mfa.Challenge{}, mfa.ErrUnavailable
 }
 
+// lastAdministratorStore refuses each removal of a passkey, as a store does for
+// the last site administrator that can sign in.
+type lastAdministratorStore struct {
+	mfa.PasskeyStore
+}
+
+func (lastAdministratorStore) RemovePasskey(context.Context, string, string, audit.Entry) error {
+	return access.ErrLastSiteAdministrator
+}
+
+// TestRemovePasskeyOfTheLastAdministrator checks that the denied entry of the
+// refusal names the rule.
+func TestRemovePasskeyOfTheLastAdministrator(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	rp, err := gowebauthn.New(externalURL)
+	if err != nil {
+		t.Fatalf("relying party: %v", err)
+	}
+
+	svc, err := mfasvc.New(mfasvc.Config{
+		Store: lastAdministratorStore{f.store}, Used: f.store, Principals: f.store, Lanes: nil,
+		RP: rp, Audit: f.store,
+		Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+		FreshWindow: nil,
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+
+	err = svc.RemovePasskey(t.Context(), actor(alice, "ses-alice"), "pky-1")
+	f.wantRefusal(t, "remove", err, access.ErrLastSiteAdministrator, mfasvc.ActionRemoveRefused)
+
+	entries := f.entries(t, mfasvc.ActionRemoveRefused)
+	if len(entries) != 1 || entries[0].Reason != "access.last-site-administrator" {
+		t.Fatalf("entries = %+v, want one with the reason access.last-site-administrator", entries)
+	}
+}
+
 // failingAuditor refuses each append.
 type failingAuditor struct{}
 

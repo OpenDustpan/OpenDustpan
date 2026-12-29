@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"time"
 )
 
@@ -106,21 +105,15 @@ func NewSignInPath(facts StepFacts, provider string) string {
 
 	switch facts.Method {
 	case StepMethodSSO:
-		return SignInStartPrefix + url.PathEscape(provider) + "?fresh=1"
-	case StepMethodLocal:
+		return FreshSignInPath(provider, facts.Method)
+	case StepMethodLocal, StepMethodDirectory:
 		if password {
-			return LocalSignInPath
+			return FreshSignInPath(provider, facts.Method)
 		}
 
-		return PasskeySignInPath
-	case StepMethodDirectory:
-		if password {
-			return directorySignInPrefix + url.PathEscape(provider) + "/password"
-		}
-
-		return PasskeySignInPath
+		return FactorSignInPath
 	case StepMethodOwnFactor:
-		return PasskeySignInPath
+		return FactorSignInPath
 	case StepMethodUnknown:
 		return ""
 	}

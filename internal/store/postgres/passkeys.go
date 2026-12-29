@@ -115,9 +115,9 @@ func (s *Store) RecordUse(ctx context.Context, u mfa.PasskeyUse, regressed audit
 
 // RemovePasskey implements mfa.PasskeyStore.
 func (s *Store) RemovePasskey(ctx context.Context, personID, id string, e audit.Entry) error {
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	return s.inAuditedTx(ctx, e, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 		return passkeystore.RemovePasskey(ctx, passkeyTx{q: q}, personID, id)
-	})
+	}))
 }
 
 // RotatePasskey implements mfa.PasskeyStore.
@@ -169,7 +169,15 @@ func (s *Store) CreateChallenge(ctx context.Context, c mfa.Challenge, d mfa.Dige
 	}
 
 	return s.inTx(ctx, func(q *db.Queries) error {
-		return passkeystore.CreateChallenge(ctx, passkeyTx{q: q}, c, d)
+		if err := passkeystore.CreateChallenge(ctx, passkeyTx{q: q}, c, d); err != nil {
+			return err
+		}
+
+		if c.Kind == mfa.CeremonySecondFactor {
+			return finishCompletion(ctx, q, d)
+		}
+
+		return nil
 	})
 }
 
@@ -273,6 +281,7 @@ func (t passkeyTx) CreatePrincipal(ctx context.Context, p principal.Principal) (
 		UpdatedAtMs: codec.Millis(p.UpdatedAt),
 		Namespace:   p.Namespace.String(),
 		BreakGlass:  p.BreakGlass,
+		Name:        p.Name(),
 	})
 
 	return n, passkeyErr(err)

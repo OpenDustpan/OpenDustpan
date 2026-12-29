@@ -160,10 +160,11 @@ another site cannot sign your browser in. When the browser sends an `Origin`
 header, it must be one of the allowed origins of the console. When the browser
 sends `Sec-Fetch-Site`, it must not be `cross-site`. `POST /sign-in/passkey/finish`
 also needs the media type `application/json`. `POST /sign-in/passkey/begin`
-takes no body, so it reads no media type. A request that fails this check gets
-`401` with the code `mfa.sign-in-failed` before the server reads the store. It
-spends no unit of a budget, sets no challenge cookie, and the server writes a
-denied audit entry. A client that is not a browser, for example curl, sends
+takes no body, so it reads no media type. A request from another site gets
+`403` with the code `sign-in.other-site`, and a finish with another media type
+gets `415`. The server gives these answers before it reads the store. The
+request spends no unit of a budget and sets no challenge cookie, and the server
+writes a denied audit entry that names the public URL. A client that is not a browser, for example curl, sends
 neither header.
 
 A good sign-in answers 204 and sets the session cookie. The server records it as
@@ -269,6 +270,11 @@ value of that setting, the answer is 503 with the error code
 
 ### Which answer a refusal gets
 
+A request from another site gets 403 with the error code `sign-in.other-site`.
+A finish with another media type gets 415 with the error code
+`request.content-type-unsupported`. The server gives both answers before it
+reads the response of the passkey, and each one writes an audit entry.
+
 Each of these refusals of the finish writes an audit entry and answers 401 with the
 error code `mfa.sign-in-failed`, with one text for every cause. These causes
 are: a missing, changed or expired challenge cookie, the challenge of another
@@ -290,6 +296,17 @@ only when the server has a sign-in with a password.
 | `POST /sign-in/second-factor/passkey-options` | 200 with the request options |
 | `POST /sign-in/second-factor` | 204 with the session cookie |
 
+Both routes accept the optional header `Idempotency-Key`. Use a new random
+key for each request. To retry a request, send the same key, pending cookie
+and body on the same route. The server checks the pending sign-in and the
+factor lock again.
+
+After a success, a retry answers 409 with
+`request.idempotency-key-replayed-secret` and the ID of the challenge or
+session. The server never sends the challenge or the session cookie again.
+It does not use a second code or start another session. If you lost the
+session cookie, sign in again.
+
 `POST /sign-in/second-factor/passkey-options` takes no body. The challenge is
 bound to the pending sign-in: a response to another challenge gives no session.
 Each start with a valid pending sign-in uses one unit of a budget of the source
@@ -308,7 +325,13 @@ name gives 401:
 
 | Status | Error code | Cause |
 | --- | --- | --- |
-| 401 | `mfa.second-factor-failed` | The one answer for each refusal. The audit log has the cause |
+| 400 | `request.idempotency-key-invalid` | The key is empty, exceeds 255 characters or has a character outside printable ASCII |
+| 401 | `mfa.second-factor-failed` | The factor or the pending sign-in is not valid. The audit log has the cause |
+| 403 | `sign-in.other-site` | The request comes from another site |
+| 409 | `request.idempotency-key-in-progress` | The first request with this key is still in progress |
+| 409 | `request.idempotency-key-replayed-secret` | The first request succeeded. The answer gives only the object ID |
+| 415 | `request.content-type-unsupported` | The finish needs the media type `application/json` |
+| 422 | `request.idempotency-key-reused` | The same person used this key on this route with another body or another pending sign-in |
 | 429 | `auth.rate-limited` | The source address used its budget. The header `Retry-After` has whole seconds |
 | 503 | `mfa.unavailable` | A store or the session keys cannot answer. The sign-in gets no session, and no budget changes |
 
@@ -337,12 +360,15 @@ client selects its text from `errorCode`.
 | 403 | `mfa.fresh-step-required` | The request has an access token and no console session |
 | 403 | `mfa.session-required` | The route needs the console session of a person |
 | 403 | `mfa.ceremony-wrong-person` | The ceremony belongs to another person or to another console session |
+| 403 | `sign-in.other-site` | The sign-in request comes from another site. Open the server at its public URL |
 | 404 | `mfa.passkey-not-found` | The person has no passkey with this ID |
 | 409 | `mfa.passkey-exists` | A person already holds the credential |
 | 409 | `mfa.passkey-limit` | The person holds 20 passkeys. `errorArgs.limit` holds the limit |
 | 409 | `local-user.last-credential` | The removal leaves a local user with no password and no passkey, or a break-glass account with no passkey |
+| 409 | `access.last-site-administrator` | After the removal, no site administrator whose role has no end could sign in |
 | 409 | `local-user.demo-fixed` | The person is the demo user of a dev installation. A default `dev` has no passkey routes, so it does not give this answer |
 | 413 | `request.body-too-large` | The body is longer than `errorArgs.maxBytes` bytes |
+| 415 | `request.content-type-unsupported` | The media type of the finish of a sign-in is not `application/json` |
 | 429 | `mfa.rate-limited` | The person started too many ceremonies. The header `Retry-After` holds the wait in seconds |
 | 429 | `auth.rate-limited` | The finish of the sign-in with a passkey has no valid, unused challenge, and the source address used the budget of the failures |
 | 503 | `break-glass.limit-unavailable` | The server cannot read a valid value of `session.breakGlassMaxLength` |

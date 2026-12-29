@@ -278,7 +278,7 @@ func newFAFixture(t *testing.T) faFixture {
 	}
 
 	spy := &faSpy{inner: svc, fail: nil, mu: sync.Mutex{}, offers: 0, redeems: 0}
-	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
+	limiter := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
 		AddressGate:      nil,
@@ -320,6 +320,8 @@ func newFAFixture(t *testing.T) faFixture {
 		SessionPolicy:    policies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
+			Rebind:           nil,
+			CASAllowedRanges: nil,
 			Service: newTestSignInService(
 				t,
 				st,
@@ -328,7 +330,10 @@ func newFAFixture(t *testing.T) faFixture {
 			),
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),
+			StateSealer:         testStateSealer(),
+			OnExchangeLimit:     nil,
 			ChallengeSealer:     nil,
+			Switch:              nil,
 			DevCode:             nil,
 			DevAdmin:            noBootstrapAdmin,
 			Sessions:            sessions,
@@ -348,6 +353,7 @@ func newFAFixture(t *testing.T) faFixture {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		Reach:              reach,
 		FirstAdministrator: spy,
@@ -879,6 +885,27 @@ func faSeamRows() []faSeamRow {
 	}
 }
 
+// TestRefusedSessionOfTheStoreNamesTheSignIn makes the store refuse the session
+// that the handler accepted. The answer names the sign-in of that session.
+func TestRefusedSessionOfTheStoreNamesTheSignIn(t *testing.T) {
+	t.Parallel()
+
+	for _, cause := range []error{firstadmin.ErrSessionInvalid, firstadmin.ErrStaleSignIn} {
+		f := newFAFixture(t)
+		f.spy.fail = cause
+
+		rec := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(faWrongCode), asSession("alice"))
+		faWant(t, cause.Error(), rec, http.StatusForbidden, "mfa.fresh-step-required")
+
+		var body faErrorBody
+		decodeInto(t, rec.Body.String(), &body)
+
+		if body.Reauthenticate != "/api/server/sign-in/corp?fresh=1" {
+			t.Errorf("%v: reauthenticate = %q, want the sign-in of the session", cause, body.Reauthenticate)
+		}
+	}
+}
+
 // TestUnavailableServiceGivesA500WithNoDetail makes the service fail with an
 // error that no row of the mapping names, and with ErrUnavailable. The answer
 // is a 500 that holds nothing of the cause and no coded text. A mutant that
@@ -1179,6 +1206,42 @@ func TestRedeemNeedsAFactorThatCounts(t *testing.T) {
 	faWant(t, "built-in MFA off", passed, http.StatusOK, "")
 }
 
+// personWithNoFactor is a gate of the second factor for a person with no factor.
+type personWithNoFactor struct{ *fakeSecondFactor }
+
+func (personWithNoFactor) HasFactor(context.Context, string) (bool, error) { return false, nil }
+
+// TestRedeemNamesNoSignInThatCannotHelp: while built-in MFA is on, a local user
+// with no factor gets no step from a new sign-in with the password. So the refusal
+// tells the person to enroll a passkey and names no path of a sign-in.
+func TestRedeemNamesNoSignInThatCannotHelp(t *testing.T) {
+	t.Parallel()
+
+	f := newFAFixture(t)
+	code := f.offer(t)
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: true, err: nil})
+	apiserver.SetSecondFactorForTest(f.handler.Handler, personWithNoFactor{fakeSecondFactor: new(fakeSecondFactor)})
+
+	base := accessFixture{
+		store: f.store, path: f.path, sessions: f.sessions, handler: f.handler, passwords: f.limiter, tokens: nil,
+	}
+	cookie, csrf, _ := base.sessionWith(t, "alice", "local", faNow(), sessionauth.SignInPassword)
+
+	rec := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), faCaller{
+		headers: map[string]string{
+			"Cookie": cookie.String(), "Sec-Fetch-Site": "same-origin", apiserver.CSRFHeader: csrf,
+		},
+		token: "", session: "", age: 0, noCSRF: false,
+	})
+	faWant(t, "a person with no factor", rec, http.StatusForbidden, "mfa.fresh-step-required")
+
+	if body := rec.Body.String(); strings.Contains(body, "reauthenticate") ||
+		!strings.Contains(body, "enroll a passkey") {
+		t.Errorf("body = %s, want the enrollment of a passkey and no path of a sign-in", body)
+	}
+}
+
 // TestStepsThatStayAreNotGated: the handler of this fixture runs with the
 // setting freshAuthEnabled off. The first-administrator code asks for its step
 // as before: a stale sign-in is refused with mfa.fresh-step-required, and a
@@ -1436,7 +1499,6 @@ func faDumpQueries() map[string]string {
 		"principals":                "SELECT * FROM principals",
 		"sessions":                  "SELECT * FROM sessions",
 		"sign_in_failures":          "SELECT * FROM sign_in_failures",
-		"sign_in_requests":          "SELECT * FROM sign_in_requests",
 		"temp_admins":               "SELECT * FROM temp_admins",
 	}
 }

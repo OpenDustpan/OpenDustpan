@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -92,16 +94,7 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	var none Result
 
 	a := &req.Assertion
-	ref := &Request{
-		verifiedPerson: req.PrincipalID,
-		spend:          func(ctx context.Context) bool { return req.Spend != nil && req.Spend(ctx) },
-		MethodErr:      nil,
-		Entry:          req.Entry,
-		Assertion:      req.Assertion,
-		Provider: Provider{
-			ID: session.LocalProviderID, Kind: session.MethodPasskey, AutoCreate: false, Stored: false,
-		},
-	}
+	ref := passkeyAuditRequest(req)
 
 	// Defense in depth: the HTTP adapter builds the Assertion from the passkey
 	// that the service of the passkeys verified. This check stays so that a
@@ -126,8 +119,15 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	e.Changes = startChanges(a)
 
 	start := &session.Start{
-		AuthTime: a.AuthTime, PrincipalID: req.PrincipalID, Provider: session.LocalProviderID,
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: state.Generation, Stored: false, Alert: nil,
+		AuthTime:    a.AuthTime,
+		PrincipalID: req.PrincipalID,
+		Provider:    session.LocalProviderID,
+		SourceIP:    e.SourceIP,
+		UserAgent:   e.UserAgent,
+		Generation:  state.Generation,
+		Stored:      false,
+		Reason:      "",
+		Alert:       nil,
 	}
 
 	if state.Owner.BreakGlass {
@@ -153,9 +153,43 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 		})
 	}
 
-	res.BreakGlass = err == nil && state.Owner.BreakGlass
+	if err != nil {
+		return none, err
+	}
 
-	return res, err
+	res.BreakGlass = state.Owner.BreakGlass
+
+	s.logBreakGlass(ctx, &res, start.Reason)
+
+	return res, nil
+}
+
+// passkeyAuditRequest names the verified person even if the assertion fails a later check.
+func passkeyAuditRequest(req *PasskeyRequest) *Request {
+	return &Request{
+		verifiedPerson: req.PrincipalID,
+		spend:          func(ctx context.Context) bool { return req.Spend != nil && req.Spend(ctx) },
+		Peer:           netip.Addr{},
+		MethodErr:      nil,
+		Entry:          req.Entry,
+		Assertion:      req.Assertion,
+		Provider: Provider{
+			ID: session.LocalProviderID, Kind: session.MethodPasskey, AutoCreate: false, Stored: false,
+		},
+	}
+}
+
+// logBreakGlass writes one WARN line for res, the sign-in of a break-glass
+// account with reason, and nothing for another sign-in. The line comes after the
+// commit. The audit entry is the record of the use, so a lost line changes
+// nothing.
+func (s *Service) logBreakGlass(ctx context.Context, res *Result, reason string) {
+	if !res.BreakGlass {
+		return
+	}
+
+	s.cfg.Logger.WarnContext(ctx, "break-glass sign-in", slog.String("principal", res.Session.PrincipalID),
+		slog.String("session", res.Session.ID), slog.String("reason", reason))
 }
 
 // passkeyState reads the state of the person id of a passkey and checks that
@@ -188,6 +222,16 @@ func (s *Service) passkeyState(ctx context.Context, ref *Request, id string) (se
 		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerRefused, idpSubject: "", cause: nil})
 	}
 
+	// Defense in depth: the store never gives the generation 0. A start with 0
+	// takes the generation of now and does not compare, so a change of the
+	// credentials after this read would be missed. This check stays so that a
+	// faulty store cannot start such a session. It does not rely on the store.
+	if state.Generation == 0 {
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonGenerationChanged, answer: AnswerFailed, idpSubject: "", cause: nil,
+		})
+	}
+
 	return state, nil
 }
 
@@ -215,6 +259,7 @@ func (s *Service) breakGlassStart(
 
 	at := s.cfg.Sessions.Now()
 	e.Reason = reason
+	start.Reason = reason
 	e.Changes = append(e.Changes, change("breakGlass", "true"))
 
 	start.Alert = &notify.Notification{

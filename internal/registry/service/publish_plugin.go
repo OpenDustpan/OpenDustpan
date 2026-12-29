@@ -59,8 +59,9 @@ type PluginPublishRequest struct {
 // audit log of the namespace, with a reason class of pluginRefusalReason (also
 // "not-staged", "fenced", "store-error" and "internal"). A refusal of the class
 // "store-error" or "internal" returns ErrPublishFailed and logs the cause. The
-// staged files are removed once prepare succeeds, whatever the result after
-// that. A refusal before that point (the caller check, the publish check, the
+// staged files are removed once prepare succeeds, except after
+// registry.ErrBlobDeleting and registry.ErrHoldEnded: they ask for the same
+// request again. A refusal before that point (the caller check, the publish check, the
 // request check or prepare) leaves the staged files.
 func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublishRequest) (registry.Release, error) {
 	// A caller with no subject writes no entry here: the route refuses such a
@@ -71,7 +72,7 @@ func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublis
 		return registry.Release{}, err
 	}
 
-	rec, err := s.publishNamespace(ctx, c, req.Namespace)
+	rec, err := s.publishNamespace(ctx, c, req.Namespace, "")
 	if err != nil {
 		return registry.Release{}, err
 	}
@@ -91,15 +92,23 @@ func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublis
 	}
 
 	p, err := s.prepare(ctx, addr, PublishRequest{
-		Namespace: req.Namespace, Name: req.Name, Version: req.Version, Protocols: nil, Files: req.Files,
+		NamespaceID: "",
+		Namespace:   req.Namespace, Name: req.Name, Version: req.Version, Protocols: nil, Files: req.Files,
 	})
 	if err != nil {
 		return registry.Release{}, s.pluginRefusal(ctx, c, rec, version, err)
 	}
 
-	// From here on the staged files go away whatever happens. A caller who
-	// retries uploads them again.
+	// From here on the staged files go away after each result except one that
+	// asks for the same request again. Another caller who retries uploads them
+	// again.
+	keep := false
+
 	defer func() {
+		if keep {
+			return
+		}
+
 		for i := range p.files {
 			s.dropStaged(ctx, p.view, p.files[i].key)
 		}
@@ -114,12 +123,10 @@ func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublis
 		return registry.Release{}, s.pluginRefusal(ctx, c, p.rec, version, markStoreFailure(refuseErr))
 	}
 
-	if moveErr := s.move(ctx, p.view, p.rec.ID, p.files); moveErr != nil {
-		return registry.Release{}, s.pluginRefusal(ctx, c, p.rec, version, markStoreFailure(moveErr))
-	}
-
-	rel, err = s.record(ctx, c, p, rel)
+	rel, err = s.commit(ctx, c, p, p.files, rel)
 	if err != nil {
+		keep = sendAgain(err)
+
 		return registry.Release{}, s.pluginRefusal(ctx, c, p.rec, version, markStoreFailure(err))
 	}
 
@@ -151,7 +158,12 @@ var errPublishRefused = fmt.Errorf("%w: no publish in this namespace", identity.
 // so they go through the shared denial limiter: one entry for each key in a
 // window, and the next entry carries the count. A namespace that does not exist
 // returns errPublishRefused, the error of a caller without the publish action.
-func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespace.Name) (namespace.Namespace, error) {
+func (s *Service) publishNamespace(
+	ctx context.Context,
+	c *Caller,
+	name namespace.Name,
+	id namespace.ID,
+) (namespace.Namespace, error) {
 	var none namespace.Namespace
 
 	ns, err := namespace.ParseName(name.String())
@@ -177,6 +189,12 @@ func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespac
 		s.logger.ErrorContext(ctx, "read of a namespace failed for a publish", slog.Any("cause", err))
 
 		return none, ErrPublishFailed
+	}
+
+	if rec.Name != ns || (id != "" && (!namespace.HasIDForm(string(id)) || id != rec.ID)) {
+		s.denyServerLimited(ctx, c, identity.ActionRegistryPublish, reasonNotFound)
+
+		return none, errPublishRefused
 	}
 
 	return rec, nil

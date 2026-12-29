@@ -35,6 +35,10 @@ func objectKinds() []string {
 	return []string{"namespace", "unit", "collection", "caller", "server"}
 }
 
+// createOnlyParameter is the shared parameter component of the If-None-Match
+// header, which takes only the value *.
+const createOnlyParameter = "IfNoneMatch"
+
 // sharedParameter maps the name of a shared parameter component to the
 // header that it stands for.
 func sharedParameter(name string) (string, model.IfMatch, bool) {
@@ -249,7 +253,7 @@ func (st *parseState) checkComponents() error {
 	}
 
 	for _, name := range sortedKeys(params) {
-		if _, _, ok := sharedParameter(name); !ok {
+		if _, _, ok := sharedParameter(name); !ok && name != createOnlyParameter {
 			return unsupported(ptrJoin("/components/parameters", name), "shared parameter")
 		}
 	}

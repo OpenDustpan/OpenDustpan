@@ -37,6 +37,7 @@ import (
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/textbody"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -506,6 +507,7 @@ func passkeyErrors() []passkeyMapping {
 			status: http.StatusConflict, code: errcode.LocalUserLastCredential, args: nil,
 			message: "the change removes the last sign-in credential of the person",
 		}},
+		{access.ErrLastSiteAdministrator, errLastAdministratorSignIn},
 		{localuser.ErrDemoFixed, &codedError{
 			status: http.StatusConflict, code: errcode.LocalUserDemoFixed, args: nil,
 			message: "the credentials of the demo user cannot change",

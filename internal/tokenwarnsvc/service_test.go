@@ -1,6 +1,7 @@
 package tokenwarnsvc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -41,6 +42,16 @@ type source struct {
 	allow   int
 	authErr error
 	entries []audit.Entry
+	// home is the namespace of the service principal, and homeErr the error of
+	// its read. asked is the name of the last read.
+	home    namespace.Namespace
+	homeErr error
+	asked   namespace.Name
+	// twice lists the token two times.
+	twice bool
+	// once makes fail and homeErr end after the first token.
+	once bool
+	logs *bytes.Buffer
 }
 
 const subject = "housekeeping:token-sweep"
@@ -86,6 +97,7 @@ func fixture() *source {
 	f.current.CreatedAt, f.current.ExpiresAt = f.now.Add(-day), f.now.Add(13*day)
 	f.current.Kind, f.current.CreatedBy = accesstoken.KindPersonal, "maker-canary"
 	f.listed = f.current
+	f.logs = new(bytes.Buffer)
 	f.allow, f.authErr = -1, identity.ErrDenied
 
 	return &f
@@ -109,10 +121,19 @@ func (f *source) List(_ context.Context, req accesstoken.PageRequest) (accesstok
 		return accesstoken.Page{Items: nil, Total: 1, NextCursor: "next"}, nil
 	}
 
-	return accesstoken.Page{Items: []accesstoken.Token{f.listed}, Total: 1, NextCursor: ""}, nil
+	items := []accesstoken.Token{f.listed}
+	if f.twice {
+		items = append(items, f.listed)
+	}
+
+	return accesstoken.Page{Items: items, Total: int64(len(items)), NextCursor: ""}, nil
 }
 
 func (f *source) Get(_ context.Context, id string) (accesstoken.Token, error) {
+	if f.once && f.gets == 1 {
+		f.fail, f.homeErr = "", nil
+	}
+
 	f.gets++
 	if f.fail == "removed" {
 		return f.current, accesstoken.ErrNotFound
@@ -142,13 +163,23 @@ func (f *source) GetPrincipal(_ context.Context, id string) (principal.Principal
 	return f.owner, nil
 }
 
+func (f *source) WritableHere(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
+	f.asked = name
+
+	return f.home, f.homeErr
+}
+
 func (f *source) Append(_ context.Context, fence namespace.Fence, ns []notify.Notification) error {
-	var zero namespace.Fence
+	var want namespace.Fence
+	if len(ns) == 1 && !ns[0].Scope.IsServer() {
+		want = f.home.Fence()
+	}
+
 	if f.fail == "maintenance" {
 		return maintenance.ErrInMaintenance
 	}
 
-	if f.fail == "append" || fence != zero || len(ns) != 1 {
+	if f.fail == "append" || fence != want || len(ns) != 1 {
 		return errRead
 	}
 
@@ -204,7 +235,7 @@ func (f *source) config() tokenwarnsvc.Config {
 	purpose, _ := principal.HousekeepingPurposeNamed("token-sweep")
 
 	return tokenwarnsvc.Config{
-		Tokens: f, Owners: f, Outbox: f, Logger: slog.New(slog.DiscardHandler),
+		Tokens: f, Owners: f, Namespaces: f, Outbox: f, Logger: slog.New(slog.NewTextHandler(f.logs, nil)),
 		Principal: principal.Housekeeping(purpose), Authorizer: f, Audit: f,
 		Now: func() time.Time { return f.now },
 	}
@@ -214,6 +245,7 @@ func TestTokenWarningNeedsDependencies(t *testing.T) {
 	t.Parallel()
 
 	for _, change := range []func(*tokenwarnsvc.Config){
+		func(c *tokenwarnsvc.Config) { c.Namespaces = nil },
 		func(c *tokenwarnsvc.Config) { c.Authorizer = nil },
 		func(c *tokenwarnsvc.Config) { c.Audit = nil },
 		func(c *tokenwarnsvc.Config) {
@@ -441,7 +473,7 @@ func TestTokenWarningsRefused(t *testing.T) {
 		change func(*source)
 		reads  int
 	}{
-		{"service", func(f *source) { f.current.Kind = accesstoken.KindService }, 0},
+		{"kind changed", func(f *source) { f.current.Kind = accesstoken.KindService }, 0},
 		{"jwt", func(f *source) { f.current.Kind = accesstoken.KindJWTExchange }, 0},
 		{"mtls", func(f *source) { f.current.Kind = accesstoken.KindMTLSExchange }, 0},
 		{"removed", func(f *source) { f.fail = "removed" }, 0},
@@ -606,7 +638,7 @@ func TestTokenWarningBeforeLookup(t *testing.T) {
 		func(tok *accesstoken.Token) { tok.PrincipalID = "bad" },
 		func(tok *accesstoken.Token) { tok.ID = "tok-" + accesstoken.SecretPrefix + "canary" },
 		func(tok *accesstoken.Token) { tok.PrincipalID = "prn-" + accesstoken.SecretPrefix + "canary" },
-		func(tok *accesstoken.Token) { tok.Kind = accesstoken.KindService },
+		func(tok *accesstoken.Token) { tok.Kind = accesstoken.KindJWTExchange },
 		func(tok *accesstoken.Token) { tok.ReplacedBy = "tok-other" },
 		func(tok *accesstoken.Token) { tok.RevokedAt = tok.CreatedAt },
 		func(tok *accesstoken.Token) { tok.DisabledAt = tok.CreatedAt },

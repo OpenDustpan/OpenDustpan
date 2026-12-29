@@ -70,7 +70,7 @@ import (
 
 // Paths and names of the passkey sign-in.
 const (
-	signInWebauthnBeginPath  = sessionauth.PasskeySignInPath
+	signInWebauthnBeginPath  = sessionauth.FactorSignInPath
 	signInWebauthnFinishPath = "/api/dustpan/v1/sign-in/passkey/finish"
 	signInWebauthnAuditActor = "sign-in:passkey"
 	// The reasons of the refusals that spend no unit of a budget. Each one has
@@ -119,10 +119,10 @@ type PasskeySignInService interface {
 // PasskeyBudget is the budget of an address of one step of the passkey sign-in.
 // *authgate.Gate meets it.
 type PasskeyBudget interface {
-	// Take uses one unit of the budget of the address of the request in one
+	// Spend uses one unit of the budget of the address of the request in one
 	// step. Over the budget it returns an error that wraps
 	// identity.ErrRateLimited, or it waits and returns true.
-	Take(ctx context.Context) (bool, error)
+	Spend(ctx context.Context) (bool, error)
 }
 
 // passkeySignInRequest is the body of the end of a passkey sign-in. Reason is
@@ -210,7 +210,7 @@ func (h *Handler) spendPasskeyFailure(ctx context.Context) bool {
 		return false
 	}
 
-	_, err := h.signIn.passkeyFailures.Take(ctx)
+	_, err := h.signIn.passkeyFailures.Spend(ctx)
 
 	return err == nil
 }
@@ -226,7 +226,7 @@ func (h *Handler) takePasskeyStart(r *http.Request) error {
 		return errPasskeySignInUnavailable
 	}
 
-	slowed, err := h.signIn.passkeyBegins.Take(r.Context())
+	slowed, err := h.signIn.passkeyBegins.Spend(r.Context())
 	if err != nil {
 		return fmt.Errorf("passkey start budget: %w", err)
 	}
@@ -370,9 +370,8 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 	// This check stays so that a page of another site cannot spend the budget
 	// of the address of a visitor or replace the challenge cookie of an open
 	// sign-in.
-	if !h.signIn.checker.SignInFromOrigin(r) {
-		h.recordOtherSiteSignIn(ctx, r, passkeySignInRoute())
-		h.writeError(ctx, w, errPasskeySignInFailed)
+	if err := h.signIn.checker.SignInFromOrigin(r); err != nil {
+		h.writeError(ctx, w, h.refuseSignInOrigin(r, passkeySignInRoute(), err))
 
 		return
 	}
@@ -431,9 +430,8 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 	// challenge cookie with a request of another site. This check stays so that
 	// a change to the service never lets a page of another site sign a browser
 	// in.
-	if !h.signIn.checker.SignInFromBody(r) {
-		h.recordOtherSiteSignIn(ctx, r, passkeySignInRoute())
-		h.writeError(ctx, w, errPasskeySignInFailed)
+	if err := h.signIn.checker.SignInFromBody(r); err != nil {
+		h.writeError(ctx, w, h.refuseSignInOrigin(r, passkeySignInRoute(), err))
 
 		return
 	}

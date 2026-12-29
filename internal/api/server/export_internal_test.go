@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/consolesignin"
@@ -283,7 +285,7 @@ func MarkAllTempAdminForTest(bodies ...any) []any {
 // PrincipalBodiesForTest returns one body of each type that holds a person.
 func PrincipalBodiesForTest() []any {
 	p := principalResponse{
-		ID: "p1", Subject: "", DisplayName: "", Kind: "person", Source: "", CreatedAt: "", UpdatedAt: "",
+		ID: "p1", Subject: "", Name: "", DisplayName: "", Kind: "person", Source: "", CreatedAt: "", UpdatedAt: "",
 		DisabledAt: nil, Namespace: "", GroupCount: 0, TemporaryAdministrator: false, TemporaryExpiresAt: nil,
 	}
 	m := memberResponse{AddedAt: "", Principal: p}
@@ -423,7 +425,15 @@ func LimitStepForTest(d time.Duration, v sessionauth.StepVerdict) sessionauth.St
 // SetProviderAdminForTest sets the service of the stored sign-in providers of
 // h. Call it before h serves a request.
 func SetProviderAdminForTest(h *Handler, admin *session.ProviderAdmin) {
-	h.signIn.admin = admin
+	var cfg SignIn
+
+	cfg.Admin = admin
+	h.signIn.admin, h.signIn.methods = admin, cfg.StepMethod
+}
+
+// OwnershipEntriesForTest calls ownershipEntries, the read of the text of when.
+func OwnershipEntriesForTest(raw json.RawMessage) ([]gate.OwnershipEntry, error) {
+	return ownershipEntries(raw)
 }
 
 // RefusalReasonForTest calls refusalReason, the reason of the failure entry
@@ -441,3 +451,22 @@ func SetSecondFactorForTest(h *Handler, svc SecondFactorService) { h.signIn.seco
 // RemoveSecondFactorForTest removes the gate of the second factor of h. Call
 // it before h serves a request.
 func RemoveSecondFactorForTest(h *Handler) { h.signIn.secondFactor = nil }
+
+// CompleteSignInForTest gives the Assertion a and the return path returnPath
+// directly to the end of a sign-in through the provider that a names. The start
+// and the callback of a sign-in, which check the path too, do not run.
+func CompleteSignInForTest(
+	h *Handler, w http.ResponseWriter, r *http.Request, a session.Assertion, returnPath string,
+) error {
+	provider, _, err := h.signIn.provider(r.Context(), a.ProviderID)
+	if err != nil {
+		return err
+	}
+
+	h.completeSignIn(w, r, &provider, &signInOutcome{
+		unit: nil,
+		err:  nil, returnPath: returnPath, peer: netip.Addr{}, assertion: a,
+	})
+
+	return nil
+}

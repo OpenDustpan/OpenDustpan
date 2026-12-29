@@ -31,9 +31,9 @@ func (noTokens) AuthenticateToken(context.Context, string) (identity.Principal, 
 	return none, identity.ErrUnauthenticated
 }
 
-// TestTakeIsOneStep sends many requests at the same time. No more than the
+// TestSpendIsOneStep sends many requests at the same time. No more than the
 // budget pass, and another source keeps its own budget.
-func TestTakeIsOneStep(t *testing.T) {
+func TestSpendIsOneStep(t *testing.T) {
 	t.Parallel()
 
 	g, err := authgate.NewRefusing(takeConfig())
@@ -48,7 +48,7 @@ func TestTakeIsOneStep(t *testing.T) {
 
 	for range 200 {
 		done.Go(func() {
-			slowed, err := g.Take(authgate.WithRequest(t.Context(), "192.0.2.1"))
+			slowed, err := g.Spend(authgate.WithRequest(t.Context(), "192.0.2.1"))
 			if err == nil {
 				passed.Add(1)
 			} else if !errors.Is(err, authgate.ErrLimited) {
@@ -67,7 +67,7 @@ func TestTakeIsOneStep(t *testing.T) {
 		t.Fatalf("%d requests passed, want 3", n)
 	}
 
-	if _, err := g.Take(authgate.WithRequest(t.Context(), "192.0.2.2")); err != nil {
+	if _, err := g.Spend(authgate.WithRequest(t.Context(), "192.0.2.2")); err != nil {
 		t.Fatalf("another source: %v", err)
 	}
 }
@@ -77,7 +77,7 @@ func TestTakeIsOneStep(t *testing.T) {
 func countSlowed(t *testing.T, g *authgate.Gate, slowed *atomic.Int64) {
 	t.Helper()
 
-	late, err := g.Take(authgate.WithRequest(t.Context(), "192.0.2.1"))
+	late, err := g.Spend(authgate.WithRequest(t.Context(), "192.0.2.1"))
 	if err != nil {
 		t.Errorf("take: %v", err)
 	}
@@ -87,9 +87,9 @@ func countSlowed(t *testing.T, g *authgate.Gate, slowed *atomic.Int64) {
 	}
 }
 
-// TestTakeSlowsAndNeverRefuses sends 1,000 requests of one source to a gate that
+// TestSpendSlowsAndNeverRefuses sends 1,000 requests of one source to a gate that
 // waits. Each one passes, and none waits longer than one penalty.
-func TestTakeSlowsAndNeverRefuses(t *testing.T) {
+func TestSpendSlowsAndNeverRefuses(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
@@ -124,9 +124,9 @@ func TestTakeSlowsAndNeverRefuses(t *testing.T) {
 	})
 }
 
-// TestTakeWithNoSource takes units for requests with no source in the context.
+// TestSpendWithNoSource takes units for requests with no source in the context.
 // They share one budget and are never free of the limit.
-func TestTakeWithNoSource(t *testing.T) {
+func TestSpendWithNoSource(t *testing.T) {
 	t.Parallel()
 
 	g, err := authgate.NewRefusing(takeConfig())
@@ -135,12 +135,12 @@ func TestTakeWithNoSource(t *testing.T) {
 	}
 
 	for n := range 3 {
-		if _, err := g.Take(t.Context()); err != nil {
+		if _, err := g.Spend(t.Context()); err != nil {
 			t.Fatalf("take %d: %v", n, err)
 		}
 	}
 
-	if _, err := g.Take(t.Context()); !errors.Is(err, authgate.ErrLimited) {
+	if _, err := g.Spend(t.Context()); !errors.Is(err, authgate.ErrLimited) {
 		t.Fatalf("take over the budget = %v, want ErrLimited", err)
 	}
 }

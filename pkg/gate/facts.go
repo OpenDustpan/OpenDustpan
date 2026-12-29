@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"encoding"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -22,6 +23,11 @@ type SchemaVersion struct {
 	Major   int
 	Minor   int
 }
+
+// The JSON form of a SchemaVersion is its text. This line also keeps the package
+// encoding in the imports of gate. The linter musttag looks for it there: without
+// it, musttag can ask for json tags in each package that writes Facts as JSON.
+var _ encoding.TextMarshaler = SchemaVersion{Subject: "", Major: 0, Minor: 0}
 
 // String returns <subject>/<major>.<minor>.
 func (v SchemaVersion) String() string {
@@ -204,10 +210,14 @@ const (
 	SourceSelfService SourceKind = "self-service"
 	SourceAgent       SourceKind = "agent"
 	SourceSchedule    SourceKind = "schedule"
+	// SourceTrigger is a job that starts because another unit changed. A
+	// schedule and a push that start a job keep SourceSchedule and SourceForge.
+	SourceTrigger SourceKind = "trigger"
 )
 
 // OperationKind is the operation of a change. The kinds after
-// OperationImport occur at state.write only.
+// OperationImport occur at state.write only, and OperationImport never occurs
+// there.
 type OperationKind string
 
 // The operation kinds.

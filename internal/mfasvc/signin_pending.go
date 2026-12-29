@@ -152,7 +152,7 @@ type FirstFactor struct {
 	Generation uint64
 	// Counts are the failure counts of the password. The gate clears them after
 	// the session is stored: only the end of the full sign-in clears a count.
-	Counts            []session.FailureCount
+	Counts            []authgate.PasswordCount
 	SSOProviderExists bool
 	LocalPasswordSet  bool
 }
@@ -198,7 +198,7 @@ func (g *Gate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor) (Pen
 	cookie, err := g.cfg.Sealer.SealPending(ctx, session.PendingClaims{
 		CreatedAt: at, ExpiresAt: expires, AuthTime: f.AuthTime, PrincipalID: f.PersonID, Provider: f.Provider,
 		Restriction: session.RestrictionNone, Generation: f.Generation, RefreshKey: session.Thumbprint{},
-		Counts: f.Counts,
+		Counts: wireCounts(f.Counts),
 	})
 	if err != nil {
 		return none, g.unavailable(ctx, base, f.PersonID, "the pending cookie cannot be sealed", err)
@@ -238,40 +238,52 @@ type openPending struct {
 func (g *Gate) PasskeyOptions(
 	ctx context.Context, base audit.Entry, cookie string, spend func(context.Context) error,
 ) ([]byte, error) {
-	o, err := g.open(ctx, base, cookie)
+	binding, err := g.bindPendingPasskey(ctx, base, cookie)
 	if err != nil {
 		return nil, err
-	}
-
-	if _, err = g.person(ctx, base, &o); err != nil {
-		return nil, err
-	}
-
-	if lockErr := g.checkLock(ctx, base, o.claims.PrincipalID); lockErr != nil {
-		return nil, lockErr
-	}
-
-	if g.cfg.Assertions == nil {
-		return nil, g.refuse(ctx, base, o.claims.PrincipalID, "the server has no passkeys")
 	}
 
 	// Defense in depth: the route always gives a budget. This check stays so that
 	// a new caller cannot start ceremonies with no limit.
 	if spend == nil {
-		return nil, g.refuse(ctx, base, o.claims.PrincipalID, "the start has no budget")
+		return nil, g.refuse(ctx, base, binding.PersonID, "the start has no budget")
 	}
 
 	if err = spend(ctx); err != nil {
 		return nil, fmt.Errorf("%w: budget of the starts: %w", ErrNotRecorded, err)
 	}
 
-	options, err := g.cfg.Assertions.BeginAssertion(ctx, passkeyActor(base), mfa.CeremonySecondFactor, bindingOf(&o))
+	options, err := g.cfg.Assertions.BeginAssertion(ctx, passkeyActor(base), mfa.CeremonySecondFactor, binding)
 	if err != nil {
 		// BeginAssertion wrote the entry of the refusal.
 		return nil, factorError(err)
 	}
 
 	return options, nil
+}
+
+// PasskeyBinding checks the current authority of a pending sign-in before
+// looking up a keyed answer. The cookie itself never enters the replay store.
+func (g *Gate) PasskeyBinding(ctx context.Context, base audit.Entry, cookie string) (Binding, error) {
+	binding, err := g.bindPendingPasskey(ctx, base, cookie)
+	if err != nil {
+		return Binding{}, err
+	}
+
+	// A replay skips BeginAssertion. Check that the person still has a
+	// usable passkey before disclosing even the ID of an earlier challenge.
+	keys, err := g.cfg.Store.Passkeys(ctx, binding.PersonID)
+	if err != nil {
+		return Binding{}, g.unavailable(ctx, base, binding.PersonID, "the passkeys cannot be read", err)
+	}
+
+	for i := range keys {
+		if keys[i].SuspendedAt.IsZero() {
+			return binding, nil
+		}
+	}
+
+	return Binding{}, g.refuse(ctx, base, binding.PersonID, "no passkey to assert")
 }
 
 // SecondFactorSignIn is a session after a valid second factor.
@@ -337,6 +349,39 @@ func (g *Gate) HasFactor(ctx context.Context, personID string) (bool, error) {
 	default:
 		return false, fmt.Errorf("read the TOTP factor: %w", err)
 	}
+}
+
+// PendingBinding checks the seal, person, generation and factor lock before
+// looking up a keyed answer. A replay neither counts another attempt nor
+// asks the person to spend a one-use factor again.
+func (g *Gate) PendingBinding(ctx context.Context, base audit.Entry, cookie string) (Binding, error) {
+	o, err := g.open(ctx, base, cookie)
+	if err != nil {
+		return Binding{}, err
+	}
+
+	if _, err = g.person(ctx, base, &o); err != nil {
+		return Binding{}, err
+	}
+
+	if lockErr := g.checkLock(ctx, base, o.claims.PrincipalID); lockErr != nil {
+		return Binding{}, lockErr
+	}
+
+	return bindingOf(&o), nil
+}
+
+func (g *Gate) bindPendingPasskey(ctx context.Context, base audit.Entry, cookie string) (Binding, error) {
+	binding, err := g.PendingBinding(ctx, base, cookie)
+	if err != nil {
+		return Binding{}, err
+	}
+
+	if g.cfg.Assertions == nil {
+		return Binding{}, g.refuse(ctx, base, binding.PersonID, "the server has no passkeys")
+	}
+
+	return binding, nil
 }
 
 // open returns the pending sign-in of cookie. The seal proves the person, the
@@ -564,7 +609,7 @@ func (g *Gate) complete(
 
 	sess, secret, err := g.cfg.Sessions.Start(ctx, e, session.Start{
 		AuthTime: o.claims.AuthTime, PrincipalID: person, Provider: o.claims.Provider, SourceIP: base.SourceIP,
-		UserAgent: base.UserAgent, Generation: o.claims.Generation, Stored: false, Alert: nil,
+		UserAgent: base.UserAgent, Generation: o.claims.Generation, Stored: false, Reason: "", Alert: nil,
 	})
 
 	switch {
@@ -575,7 +620,7 @@ func (g *Gate) complete(
 		return none, g.unavailable(ctx, base, person, "the session cannot be stored", err)
 	}
 
-	g.clearCounts(ctx, person, o.claims.Counts)
+	g.clearCounts(ctx, person, countsOfWire(o.claims.Counts))
 
 	return SecondFactorSignIn{Session: sess, Secret: secret, Method: method, Factor: factor}, nil
 }
@@ -590,11 +635,39 @@ func methodOf(provider string) mfa.FirstMethod {
 	return mfa.FirstLDAP
 }
 
+// wireCounts returns the wire form of the counts of a pending sign-in.
+func wireCounts(counts []authgate.PasswordCount) [][2]string {
+	if len(counts) == 0 {
+		return nil
+	}
+
+	out := make([][2]string, 0, len(counts))
+	for _, c := range counts {
+		out = append(out, [2]string{c.Name, c.Source})
+	}
+
+	return out
+}
+
+// countsOfWire is the inverse of wireCounts.
+func countsOfWire(counts [][2]string) []authgate.PasswordCount {
+	if len(counts) == 0 {
+		return nil
+	}
+
+	out := make([]authgate.PasswordCount, 0, len(counts))
+	for _, c := range counts {
+		out = append(out, authgate.PasswordCount{Name: c[0], Source: c[1]})
+	}
+
+	return out
+}
+
 // clearCounts clears the count of the second factors of the person and the
 // failure counts of the password, after the session is stored. A failed clear
 // leaves the count, which is the safe direction, so the sign-in still
 // succeeds.
-func (g *Gate) clearCounts(ctx context.Context, person string, counts []session.FailureCount) {
+func (g *Gate) clearCounts(ctx context.Context, person string, counts []authgate.PasswordCount) {
 	type key struct{ scope, name, sub string }
 
 	keys := []key{{authgate.ScopeFactor, person, ""}}

@@ -137,7 +137,7 @@ type Server struct {
 	conns           map[net.Conn]struct{}
 	closeErrs       []error
 	cache           []entry
-	index           map[string]int
+	index           *entryIndex
 	users           []User
 	groups          []Group
 	binds           []string
@@ -358,6 +358,15 @@ func (s *Server) AddGroup(g Group) {
 	defer s.mu.Unlock()
 
 	s.groups = append(s.groups, g)
+	s.cache, s.index = nil, nil
+}
+
+// RemoveGroup removes each group with the name name.
+func (s *Server) RemoveGroup(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.groups = slices.DeleteFunc(s.groups, func(g Group) bool { return g.Name == name })
 	s.cache, s.index = nil, nil
 }
 

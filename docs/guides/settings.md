@@ -23,7 +23,7 @@ The examples use a token in `$TOKEN` and the host `dustpan.example.com`.
 ## Read the settings
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example.com/api/dustpan/v1/settings
 ```
 
@@ -58,7 +58,7 @@ Send a merge patch with the revision that you read in `If-Match`. A key with a
 value sets the database value. A key with `null` deletes it.
 
 ```sh
-curl -si -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H 'If-Match: "3"' \
   -H "Idempotency-Key: change-$(date +%s)" \
@@ -152,6 +152,13 @@ The key `restore.replace-access-tables` is a boolean with the default `false`.
 When it is `true`, each holder of `server:restore` replaces the access tables in
 a restore. A change needs `server:manage-settings`, `server:restore-access` and
 a fresh console sign-in. See [Restore access setting](restore-access-setting.md).
+
+## The full sync setting
+
+The key `principal.fullSync` is a boolean with the default `false`. When it is
+`true`, the identity provider is trusted for every group, and each of its
+removals is final. Only a site administrator can change it. See
+[Trust the identity provider for every group](group-trust-identity-provider.md#trust-the-identity-provider-for-every-group).
 
 ## The temporary administrator session limit
 

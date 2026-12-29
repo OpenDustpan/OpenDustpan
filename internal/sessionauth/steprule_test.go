@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -18,7 +19,11 @@ type noSessions struct{}
 // Now returns the fixed time of the cases.
 func (noSessions) Now() time.Time { return stepNow() }
 
-func (noSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
+func (noSessions) Authenticate(context.Context, session.Secret, audit.Entry) (session.Match, error) {
+	return session.Match{}, session.ErrUnauthenticated
+}
+
+func (noSessions) AuthenticateSignOut(context.Context, session.Secret, audit.Entry) (session.Match, error) {
 	return session.Match{}, session.ErrUnauthenticated
 }
 
@@ -168,7 +173,7 @@ func TestNewSignInPath(t *testing.T) {
 			method: sessionauth.StepMethodLocal, factor: true, mfaOn: true, want: sessionauth.LocalSignInPath,
 		},
 		"local, factor, MFA off": {
-			method: sessionauth.StepMethodLocal, factor: true, mfaOn: false, want: sessionauth.PasskeySignInPath,
+			method: sessionauth.StepMethodLocal, factor: true, mfaOn: false, want: sessionauth.FactorSignInPath,
 		},
 		"directory, no factor": {
 			method: sessionauth.StepMethodDirectory, factor: false, mfaOn: false, want: directory,
@@ -177,13 +182,13 @@ func TestNewSignInPath(t *testing.T) {
 			method: sessionauth.StepMethodDirectory, factor: true, mfaOn: true, want: directory,
 		},
 		"directory, factor, MFA off": {
-			method: sessionauth.StepMethodDirectory, factor: true, mfaOn: false, want: sessionauth.PasskeySignInPath,
+			method: sessionauth.StepMethodDirectory, factor: true, mfaOn: false, want: sessionauth.FactorSignInPath,
 		},
 		"plain OAuth, factor, MFA on": {
-			method: sessionauth.StepMethodOwnFactor, factor: true, mfaOn: true, want: sessionauth.PasskeySignInPath,
+			method: sessionauth.StepMethodOwnFactor, factor: true, mfaOn: true, want: sessionauth.FactorSignInPath,
 		},
 		"plain OAuth, factor, MFA off": {
-			method: sessionauth.StepMethodOwnFactor, factor: true, mfaOn: false, want: sessionauth.PasskeySignInPath,
+			method: sessionauth.StepMethodOwnFactor, factor: true, mfaOn: false, want: sessionauth.FactorSignInPath,
 		},
 		"unknown method": {
 			method: sessionauth.StepMethodUnknown, factor: true, mfaOn: true, want: "",

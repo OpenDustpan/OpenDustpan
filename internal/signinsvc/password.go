@@ -131,6 +131,7 @@ func (s *Service) CompletePassword(ctx context.Context, req *PasswordRequest) (R
 	ref := &Request{
 		verifiedPerson: "",
 		spend:          nil,
+		Peer:           netip.Addr{},
 		MethodErr:      nil,
 		Entry:          req.Entry,
 		Provider:       req.Provider,
@@ -170,17 +171,11 @@ func (s *Service) CompletePassword(ctx context.Context, req *PasswordRequest) (R
 
 	subject := gate.lockKeys()
 
-	res, err := s.finishMethod(
-		ctx,
-		&Request{
-			verifiedPerson: "",
-			spend:          nil,
-			MethodErr:      methodErr,
-			Entry:          req.Entry,
-			Provider:       req.Provider,
-			Assertion:      a,
-		},
-		[]session.FailureCount{{Name: name.name, Source: name.sub}, {Name: subject.name, Source: subject.sub}},
+	ref.MethodErr = methodErr
+	ref.Assertion = a
+
+	res, err := s.finishMethod(ctx, ref,
+		[]authgate.PasswordCount{{Name: name.name, Source: name.sub}, {Name: subject.name, Source: subject.sub}},
 	)
 	if err != nil {
 		return none, err

@@ -59,6 +59,10 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		return none, setErr
 	}
 
+	if wireErr := wireBreakGlassRequests(cfg, deps, serverAudit); wireErr != nil {
+		return none, wireErr
+	}
+
 	localUsers, err := newLocalUserService(cfg, principals, settingsSvc, mfaPolicy, deps.signIn)
 	if err != nil {
 		return none, err
@@ -154,11 +158,6 @@ func wireSignIn(cfg *settings, deps installationDeps, in signInWiring) error {
 		return err
 	}
 
-	reach, err := reachConfig(cfg)
-	if err != nil {
-		return err
-	}
-
 	var nextToSSO func(ctx context.Context) (bool, error)
 	if in.localUsers.service != nil {
 		nextToSSO = in.localUsers.service.NextToSSO
@@ -175,7 +174,9 @@ func wireSignIn(cfg *settings, deps installationDeps, in signInWiring) error {
 	deps.signIn.Service, err = newSignInService(signInServiceInputs{
 		principals: in.principals, store: cfg.namespaceStore, sessions: deps.signIn.Sessions, audit: in.audit,
 		logger: cfg.logger, onAuditFailure: deps.observed.IncAuditAppendFailure, removals: wiring.service,
-		reach: reach, cover: coverCheckOf(deps.services.access), secondFactor: gate.password, nextToSSO: nextToSSO,
+		protected: protectedGroupsOf(deps.services.access), cover: coverCheckOf(deps.services.access),
+		secondFactor: gate.password, nextToSSO: nextToSSO,
+		bindings: signInBindings{now: cfg.now, binding: staticBinding(cfg)},
 	})
 	if err != nil {
 		return err
@@ -239,7 +240,7 @@ const breakGlassLimitReason = "the break-glass session limit could not be read; 
 func breakGlassLimitKey() denylimit.Key {
 	return denylimit.Key{
 		Principal: history.ServerSubject, Action: session.ActionBreakGlassLimitUnread,
-		Kind: "setting:" + session.SettingBreakGlassMaxLength, Scope: string(audit.ServerScope),
+		Kind: "setting:" + session.SettingBreakGlassMaxLength, Scope: audit.ServerScope,
 	}
 }
 
@@ -312,13 +313,14 @@ func (a breakGlassLimitAudit) flush(ctx context.Context) {
 func (a breakGlassLimitAudit) writePendings(ctx context.Context, pendings []denylimit.Pending) {
 	var failed []denylimit.Pending
 
-	for _, p := range pendings {
+	for i := range pendings {
+		p := &pendings[i]
 		if p.Overflow || p.Key != breakGlassLimitKey() || p.Suppressed <= 0 {
 			continue
 		}
 
 		if !a.append(ctx, breakGlassLimitEntry(a.now().UTC(), audit.ChannelFrom(ctx), p.Suppressed)) {
-			failed = append(failed, p)
+			failed = append(failed, *p)
 		}
 	}
 
@@ -564,8 +566,10 @@ func reachConfig(cfg *settings) (access.ReachConfig, error) {
 
 // identityProviders returns the function that tells whether the installation
 // has an identity provider: a provider of the configuration, or an enabled
-// stored provider. A store that cannot list the providers returns its error,
-// and the password sign-in then fails closed.
+// stored provider. A damaged provider counts: the installation still has it, and
+// no one decided to go back to passwords, which would skip the second factor and
+// the offboarding of the provider. A store that cannot list the providers returns
+// its error, and the password sign-in then fails closed.
 func identityProviders(cfg *settings, signIn *serverapi.SignIn) func(ctx context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
 		if len(cfg.oidcProviders) > 0 || len(cfg.ldapProviders) > 0 {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -66,7 +67,8 @@ type revealDocument struct {
 // 401, and a sign-in with no fresh second factor gets 403 while built-in MFA is
 // on. Each refusal writes a failure entry. It answers
 // Cache-Control: no-store, and writes one audit entry of the kind reveal
-// before it answers. If the append fails, the call answers 500 and no value.
+// before it answers. If the append fails, the call answers no value: 503 when
+// the store did not answer, else 500.
 // A request body over the limit answers 413. A log line may hold the path,
 // never the value.
 func (h *Handler) revealRoute() Route {
@@ -112,10 +114,14 @@ func (h *Handler) revealStateValue(
 		// so did not check the path against the masked set.
 		if errors.Is(err, workspace.ErrStateBound) {
 			h.logger.WarnContext(ctx, stateBoundMessage, slog.String("state_version", oneLine(id.String())))
-			h.appendRevealEntry(ctx, revealAuditEntry{
+
+			refused := revealAuditEntry{
 				request: r, principal: p, object: obj, version: id.String(), path: "",
 				outcome: audit.OutcomeFailure,
-			})
+			}
+			if auditErr := h.appendRevealEntry(ctx, refused); auditErr != nil {
+				h.logger.WarnContext(ctx, "refused reveal has no audit entry")
+			}
 		}
 
 		// A path outside the masked set answers 404 with no audit entry
@@ -129,15 +135,16 @@ func (h *Handler) revealStateValue(
 		return
 	}
 
-	if !h.appendRevealEntry(ctx, revealAuditEntry{
+	entry := revealAuditEntry{
 		request:   r,
 		principal: p,
 		object:    obj,
 		version:   id.String(),
 		path:      path,
 		outcome:   audit.OutcomeSuccess,
-	}) {
-		h.writeNoStore(ctx, w, errRevealAuditFailed)
+	}
+	if err := h.appendRevealEntry(ctx, entry); err != nil {
+		h.writeNoStore(ctx, w, problem.AuditLost(err))
 
 		return
 	}
@@ -153,10 +160,6 @@ func (h *Handler) revealStateValue(
 		},
 	})
 }
-
-// errRevealAuditFailed reports a failed audit append before a reveal answer.
-// It carries no value and no path detail beyond the status.
-var errRevealAuditFailed = errors.New("audit entry failed")
 
 // errRevealPathTooLong reports a reveal value path over maxRevealPathLen
 // bytes. The audit entry keeps the path, so the call is refused.
@@ -223,11 +226,10 @@ type revealAuditEntry struct {
 }
 
 // appendRevealEntry writes one audit entry of the kind reveal with the action
-// unit:read-secrets for a reveal call, before the server answers. It reports
-// whether the append worked. A failed append writes a log line with the path
-// but never the value, and counts the failure: the caller then answers 500
-// and no value.
-func (h *Handler) appendRevealEntry(ctx context.Context, a revealAuditEntry) bool {
+// unit:read-secrets for a reveal call, before the server answers. A failed
+// append writes a log line with no path and no value, and counts the failure. It
+// returns the error of the append: the caller then answers no value.
+func (h *Handler) appendRevealEntry(ctx context.Context, a revealAuditEntry) error {
 	entry := tofuunit.Entry(a.request, a.principal, a.object, tofuunit.Detail{
 		At: time.Now().UTC(), Action: identity.ActionUnitReadSecrets, Version: a.version, ValuePath: a.path,
 		Kind: audit.KindReveal, Outcome: a.outcome, Reason: "",
@@ -237,10 +239,10 @@ func (h *Handler) appendRevealEntry(ctx context.Context, a revealAuditEntry) boo
 		faultlog.LogFault(ctx, h.logger, "reveal audit append failed", faultlog.Cause(err), "reveal.audit")
 		h.failAudit(ctx)
 
-		return false
+		return err
 	}
 
-	return true
+	return nil
 }
 
 // writeNoStore answers err with Cache-Control: no-store, so no reveal

@@ -319,9 +319,9 @@ func TestPasskeySignInDeletesTheCookie(t *testing.T) {
 	_, body := e.goodFinish(t)
 
 	keeps("end from another site",
-		e.post(t, signInFinishTarget, body, http.Header{"Origin": {evilOrigin}}), http.StatusUnauthorized)
+		e.post(t, signInFinishTarget, body, http.Header{"Origin": {evilOrigin}}), http.StatusForbidden)
 	keeps("start from another site",
-		e.post(t, signInBeginTarget, "", http.Header{"Origin": {evilOrigin}}), http.StatusUnauthorized)
+		e.post(t, signInBeginTarget, "", http.Header{"Origin": {evilOrigin}}), http.StatusForbidden)
 
 	good := e.post(t, signInFinishTarget, body, nil)
 	signedIn(t, "sign-in", good)

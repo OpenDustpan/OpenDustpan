@@ -56,8 +56,8 @@ const (
 	// glassLimit is the most time of the slow database that passes before the end of a
 	// break-glass sign-in during a flood.
 	glassLimit = 3 * time.Second
-	// glassID and otherGlassID are the two break-glass accounts.
-	glassID      = "prn-glass"
+	// floodGlassID and otherGlassID are the two break-glass accounts.
+	floodGlassID = "prn-glass"
 	otherGlassID = "prn-glass-other"
 	// floodAddress is the address of a flood. quietAddress sends only a sign-in.
 	floodAddress = "192.0.2.1"
@@ -266,8 +266,8 @@ type passkeyRows interface {
 	CreatePrincipal(ctx context.Context, p principal.Principal, e audit.Entry) error
 }
 
-// seedGlass stores the break-glass account id with a passkey.
-func seedGlass(
+// seedFloodGlass stores the break-glass account id with a passkey.
+func seedFloodGlass(
 	t *testing.T, rows passkeyRows, auth *webauthntest.Authenticator, id string,
 ) *webauthntest.Credential {
 	t.Helper()
@@ -493,7 +493,7 @@ func runGlassFloods(t *testing.T, clock *slowClock, st floodStore, settings sett
 	t.Helper()
 
 	auth := webauthntest.New("dustpan.example", localPublicURL)
-	glass, other := seedGlass(t, st, auth, glassID), seedGlass(t, st, auth, otherGlassID)
+	glass, other := seedFloodGlass(t, st, auth, floodGlassID), seedFloodGlass(t, st, auth, otherGlassID)
 	client, _ := serveFlood(t, st, settings, auth)
 
 	stop := startFlood(t, client, floodBrowsers, nil, http.StatusServiceUnavailable)
@@ -692,15 +692,15 @@ type serveFunc func(
 ) (*floodClient, func())
 
 // failAsGlass runs a server with the store st and sends the failures of one alert
-// for glassID. It returns a function that stops the server.
+// for floodGlassID. It returns a function that stops the server.
 func failAsGlass(t *testing.T, st *sqlite.Store, serve serveFunc) func() {
 	t.Helper()
 
 	auth := webauthntest.New("dustpan.example", localPublicURL)
-	glass := seedGlass(t, st, auth, glassID)
+	glass := seedFloodGlass(t, st, auth, floodGlassID)
 	client, stop := serve(t, st, st.SettingStore(), auth)
 
-	stolen, err := webauthntest.NewCredential([]byte(glassID), false)
+	stolen, err := webauthntest.NewCredential([]byte(floodGlassID), false)
 	if err != nil {
 		t.Fatalf("credential: %v", err)
 	}
@@ -716,7 +716,7 @@ func failAsGlass(t *testing.T, st *sqlite.Store, serve serveFunc) func() {
 	return stop
 }
 
-// hasFailureAlert reports whether st has the alert for the failures of glassID.
+// hasFailureAlert reports whether st has the alert for the failures of floodGlassID.
 func hasFailureAlert(t *testing.T, st *sqlite.Store) bool {
 	t.Helper()
 
@@ -726,7 +726,7 @@ func hasFailureAlert(t *testing.T, st *sqlite.Store) bool {
 	}
 
 	return slices.ContainsFunc(got, func(n notify.Notification) bool {
-		return n.Type == notify.SignInLocked && strings.Contains(n.Summary, glassID)
+		return n.Type == notify.SignInLocked && strings.Contains(n.Summary, floodGlassID)
 	})
 }
 
@@ -789,7 +789,7 @@ func startFlood(t *testing.T, client *floodClient, browsers int, id []byte, stat
 
 	for range browsers {
 		// A credential counts its uses, so two clients cannot share one.
-		stranger, err := webauthntest.NewCredential([]byte(glassID), false)
+		stranger, err := webauthntest.NewCredential([]byte(floodGlassID), false)
 		if err != nil {
 			t.Fatalf("credential: %v", err)
 		}
