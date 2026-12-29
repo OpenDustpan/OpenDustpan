@@ -245,7 +245,9 @@ func (m storeMaintenance) Get(ctx context.Context) (maintenance.State, error) {
 
 // Enter implements server.Maintenance.
 func (m storeMaintenance) Enter(ctx context.Context, _ bool) (maintenance.EnterResult, error) {
-	return maintenance.EnterResult{Canceled: nil}, m.store.SetState(ctx, maintenance.StateMaintenance)
+	result := maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}
+
+	return result, m.store.SetState(ctx, maintenance.StateMaintenance)
 }
 
 // Leave implements server.Maintenance.
