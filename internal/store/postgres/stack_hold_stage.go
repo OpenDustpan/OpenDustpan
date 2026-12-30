@@ -38,9 +38,14 @@ func (s *Store) releaseStackWithWriter(ctx context.Context, in *changehold.Relea
 			return checkErr
 		}
 		if p.Active == nil {
-			return commitStackEnds(ctx, tx, p)
+			err = commitStackEnds(ctx, tx, p)
+		} else {
+			err = finishHeldWriter(ctx, unitStateTx{q: q, locked: tx, logger: s.logger}, in.Unit.UnitID(), p)
 		}
-		return finishHeldWriter(ctx, unitStateTx{q: q, locked: tx, logger: s.logger}, in.Unit.UnitID(), p)
+		if err != nil {
+			return err
+		}
+		return finishCompletion(ctx, q, nil)
 	})
 	if err != nil || snapshot == nil {
 		return err

@@ -48,7 +48,10 @@ func (s *Store) publishHeldStack(
 			return finishErr
 		}
 		// Ending the holds and publishing inventory may wait on locks.
-		return checkAttempt(ctx, q, cp.AttemptStartedAt)
+		if attemptErr := checkAttempt(ctx, q, cp.AttemptStartedAt); attemptErr != nil {
+			return attemptErr
+		}
+		return finishCompletion(ctx, q, nil)
 	})
 	if err != nil {
 		return nil, err

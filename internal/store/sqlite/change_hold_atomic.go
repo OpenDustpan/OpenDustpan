@@ -204,7 +204,7 @@ func (t *workspaceClaimTx) commitPreparedHolds(
 		return fmt.Errorf("append release audit entry: %w", err)
 	}
 
-	return nil
+	return finishCompletion(ctx, t.q, nil)
 }
 
 // publish preserves the forced-release record only for a lock owned by an

@@ -43,7 +43,10 @@ func (s *Store) releaseDeletedStackHolds(
 			return prepareErr
 		}
 
-		return commitStackEnds(ctx, q, p)
+		if commitErr := commitStackEnds(ctx, q, p); commitErr != nil {
+			return commitErr
+		}
+		return finishCompletion(ctx, q, nil)
 	})
 }
 
