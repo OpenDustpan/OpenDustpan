@@ -30,5 +30,5 @@
 
 - [ ] 3.1 Kill a real apply of each tool in e2e, let the lease end, and check the refusal of a second apply, the release and the next apply. This includes the real kill of task 3.1 of `launcher-late-result`, without its late window.
 - [ ] 3.2 Write the section "A change with no confirmed end" in `docs/guides/runners.md`, the reference pages and the term "Change hold" in `GLOSSARY.md`. Run the commands of the page as written.
-- [ ] 3.3 Agent pre-run of the usability check. Move the human step to `openspec/changes/person-steps/tasks.md`.
+- [x] 3.3 Agent pre-run of the usability check. See the [CLI and SQLite transcript](usability.md) for the two releases, the denied read, the audit and the error help gap. The human walk is in `person-steps`.
 - [ ] 3.4 Check: `make check` passes with zero findings.
