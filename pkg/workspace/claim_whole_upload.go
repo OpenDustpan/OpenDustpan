@@ -34,7 +34,7 @@ func (s *Service) uploadWhole(
 		return StateVersion{}, curErr
 	}
 
-	held, err := s.storeHeld(ctx, sv, content)
+	held, err := s.storeHeld(ctx, sv, content, claim.ID)
 	if err != nil {
 		return StateVersion{}, err
 	}
@@ -113,6 +113,8 @@ func checkWholeBody(sv *StateVersion, body *uploadedBody, cur *StateVersion) err
 		return fmt.Errorf("%w: the document has another lineage or serial than its declare", errBadState)
 	}
 
+	// Defense in depth: refuse a different lineage here even if the
+	// declaration or the store omits its own lineage check.
 	if cur != nil && cur.Lineage != "" && sv.Lineage != cur.Lineage {
 		return fmt.Errorf("%w: the upload has another lineage than version %s", ErrLineageMismatch, cur.ID)
 	}
@@ -174,4 +176,21 @@ func checkWholeRead(claim *Claim, cur *StateVersion) error {
 	}
 
 	return nil
+}
+
+// wholeWriteDenial reports the end of the admitted claim when the job lost
+// permission during the body. The job denial stays if that claim still lives.
+// Do not join the denial to ErrClaimEnded. Adapters would return 403 first.
+func (s *Service) wholeWriteDenial(ctx context.Context, sv *StateVersion, claimID string, denied error) error {
+	if claimID == "" || !errors.Is(denied, identity.ErrDenied) {
+		return denied
+	}
+	claim, found, err := s.claimForJob(ctx, sv.Workspace, sv.Origin.Job)
+	if err != nil {
+		return err
+	}
+	if !found || claim.ID != claimID || claimEnded(&claim, s.clock()) {
+		return fmt.Errorf("%w: claim %s", ErrClaimEnded, claimID)
+	}
+	return denied
 }

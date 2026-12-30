@@ -2894,6 +2894,7 @@ func (s *Service) lockKey(key string) func() {
 func rejected(err error) bool {
 	for _, sentinel := range []error{
 		ErrUploadDenied,
+		ErrJobWrite,
 		ErrAlreadyRestored,
 		ErrNotLocked,
 		ErrLocked,
@@ -3758,7 +3759,7 @@ func (s *Service) uploadHeld(
 		return s.confirmRetry(sv, content)
 	}
 
-	held, err := s.storeHeld(ctx, sv, content)
+	held, err := s.storeHeld(ctx, sv, content, "")
 	if err != nil {
 		return StateVersion{}, err
 	}
@@ -3791,7 +3792,12 @@ type heldUpload struct {
 // storeHeld stores the request bytes of the upload of sv under a new attempt key and
 // returns the version with what the finalize stamps. The caller checked the
 // capability.
-func (s *Service) storeHeld(ctx context.Context, sv StateVersion, content io.Reader) (heldUpload, error) {
+func (s *Service) storeHeld(
+	ctx context.Context,
+	sv StateVersion,
+	content io.Reader,
+	claimID string,
+) (heldUpload, error) {
 	w, err := s.GetByID(ctx, sv.Workspace)
 	if err != nil {
 		return heldUpload{}, err
@@ -3836,7 +3842,10 @@ func (s *Service) storeHeld(ctx context.Context, sv StateVersion, content io.Rea
 	// row and never streams the blob again.
 	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
 
+	// Defense in depth: the body can outlast the job's permission. This
+	// recheck relies on neither the initial check nor the commit transaction.
 	if jobErr := s.checkUploadJob(ctx, w, &sv); jobErr != nil {
+		jobErr = s.wholeWriteDenial(ctx, &sv, claimID, jobErr)
 		return heldUpload{}, errors.Join(
 			fmt.Errorf("finalize state %s: %w", sv.ID, jobErr),
 			s.deleteOnCleanup(ctx, w, key),

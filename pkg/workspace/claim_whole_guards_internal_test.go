@@ -131,3 +131,16 @@ func TestCheckWholeReadHostile(t *testing.T) {
 		t.Errorf("no state with the mark: checkWholeRead = %v, want ErrNoState", err)
 	}
 }
+
+// TestWholeBodyLineage checks this layer without the declaration or the store.
+func TestWholeBodyLineage(t *testing.T) {
+	t.Parallel()
+	var sv, cur StateVersion
+	var body uploadedBody
+	sv.Serial, sv.Lineage = 43, "other"
+	body.serial, body.lineage = 43, "other"
+	cur.Lineage = "original"
+	if err := checkWholeBody(&sv, &body, &cur); !errors.Is(err, ErrLineageMismatch) {
+		t.Fatalf("lineage = %v, want ErrLineageMismatch", err)
+	}
+}

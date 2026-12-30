@@ -1345,7 +1345,7 @@ func (s *Service) refusedCommit(ctx context.Context, in *claimCommit, err error)
 	staleMerge := in.claim.StrictCase != StrictWholeWorkspace && errors.Is(err, ErrStaleSerial)
 	lost := !staleClient && (errors.Is(err, ErrConcurrentModification) || staleMerge)
 	if lost {
-		wrapped = fmt.Errorf("%w: another merge committed after %s: %w", ErrInstanceConflict, in.expect, wrapped)
+		wrapped = fmt.Errorf("%w: another version committed after %s: %w", ErrInstanceConflict, in.expect, wrapped)
 	}
 	// Defense in depth: the merge reads the base before it stores the blob, and
 	// refuses a missing one. ErrBaseSuperseded stays here so that a base that is

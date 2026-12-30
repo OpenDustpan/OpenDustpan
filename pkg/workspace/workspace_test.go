@@ -940,6 +940,13 @@ func (m *memStore) FinalizeStateVersionForClaim(
 		return err
 	}
 
+	// Both SQL stores compare the expected parent before client serials.
+	m.mu.Lock()
+	changed := m.current[sv.Workspace] != c.Expect
+	m.mu.Unlock()
+	if changed {
+		return workspace.ErrConcurrentModification
+	}
 	serial, err := memClientSerial(m, sv, &claim)
 	if err != nil {
 		return err
@@ -1013,7 +1020,7 @@ func (m *memStore) LatestStateVersionOfClaim(
 	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
 }
 
-// memClientSerial returns the client serial of the pending version id after
+// memClientSerial returns the client serial of the pending version sv after
 // the check of the SQL adapters against the claim.
 func memClientSerial(m *memStore, sv workspace.StateVersion, claim *workspace.Claim) (int64, error) {
 	m.mu.Lock()

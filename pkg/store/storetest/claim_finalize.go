@@ -277,7 +277,7 @@ func insertJobClaim(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, w
 	}
 
 	if jc.strict == workspace.StrictWholeWorkspace {
-		claim.Base, claim.NoState, claim.Addresses = "", true, []string{}
+		claim.NoState, claim.Addresses = jc.base == "", []string{}
 	}
 
 	err := s.WithClaims(ctx, ws, fence, func(tx workspace.ClaimTx) error {

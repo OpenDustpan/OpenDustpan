@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -38,7 +39,10 @@ const jobClaimEndPool = "rpl-default"
 func RunJobClaimEnd(t *testing.T, newWorld JobClaimEndFactory) {
 	t.Helper()
 
-	for _, scenario := range []string{"live", "released", "other attempt"} {
+	for _, scenario := range []string{
+		"live", "released", "other attempt", "expired", "takeover",
+		"wrong parent", "stale fence", "pending force", "final force", "serial jump",
+	} {
 		t.Run("first exclusive snapshot with durable claim "+scenario, func(t *testing.T) {
 			t.Parallel()
 			testWholeFinalize(t, newWorld(t), scenario)
@@ -227,13 +231,47 @@ func jobClaimEndEntry(unit identity.Object) audit.Entry {
 }
 
 // testWholeFinalize keeps the HTTP lock and the whole-workspace claim in
-// place. Only the durable operation determines which attempt may commit.
+// place. Each refusal changes one condition of the commit.
 func testWholeFinalize(t *testing.T, w JobClaimEndWorld, scenario string) {
 	t.Helper()
 	s, ok := w.Claims.(ClaimFinalizeStore)
 	if !ok {
 		t.Fatal("the test requires the state and claim ports of the same store")
 	}
+	held, version, commit := prepareSnapshot(t, s, w, scenario)
+	fence := w.Fence
+	if scenario == "stale fence" {
+		fence.FailoverVersion++
+	}
+	want := snapshotRefusal(t, w, held, scenario, &commit)
+	err := s.FinalizeStateVersionForClaim(t.Context(), version, fence, commit)
+	if want != nil {
+		if !errors.Is(err, want) {
+			t.Fatalf("commit = %v, want %v", err, want)
+		}
+		_, readErr := s.CurrentStateVersion(t.Context(), version.Workspace)
+		if !errors.Is(readErr, workspace.ErrNoState) {
+			t.Fatalf("read refused commit = %v, want ErrNoState", readErr)
+		}
+		if touches := touchesOf(t, s, w.Fence, version.Workspace); len(touches) != 0 {
+			t.Fatalf("refused commit touched %v", touches)
+		}
+		assertLastSerial(t, s, version.Workspace, commit.ClaimID, noClientSerial)
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFirstWhole(t, s, w.Fence, version)
+}
+
+func prepareSnapshot(
+	t *testing.T,
+	s ClaimFinalizeStore,
+	w JobClaimEndWorld,
+	scenario string,
+) (durable.Claim, workspace.StateVersion, workspace.ClaimFinalize) {
+	t.Helper()
 	ctx := t.Context()
 	ns, err := s.GetNamespace(ctx, w.Fence.Namespace)
 	if err != nil {
@@ -245,43 +283,44 @@ func testWholeFinalize(t *testing.T, w JobClaimEndWorld, scenario string) {
 	}
 	id, held := claimedJob(t, w.Jobs, w.Durable, w.Fence, w.Unit)
 	ws = lockTestWorkspace(t, s, ns, ws, "alice")
+	var base workspace.StateVersionID
+	if scenario == "serial jump" {
+		pending := createPendingVersion(t, s, ns, newPendingVersion(t, ws, ws.Lock.ID, stateInput("lin-1", "v0", 40)))
+		prior := finalizedVersion(pending, now().Add(time.Minute), "v0")
+		if err = finalizeRecorded(t, s, w.Fence, prior); err != nil {
+			t.Fatal(err)
+		}
+		base = prior.ID
+	}
 	whole := jobClaim{
 		id:     "clm-w",
 		job:    string(id),
-		base:   "",
+		base:   base,
 		lease:  time.Time{},
 		strict: workspace.StrictWholeWorkspace,
 	}
 	insertJobClaim(t, s, w.Fence, ws.ID, whole)
-	token := snapshotAttempt(t, w, held, scenario)
+	token := held.Token
+	if scenario == "other attempt" {
+		token++
+	}
 	in := newPendingVersion(t, ws, ws.Lock.ID, stateInput("lin-1", "v1", 43))
+	in.Force = scenario == "pending force"
 	in.Origin = identity.StateOrigin{Job: string(id), Commit: ""}
 	in = in.WithAttempt(identity.NewJobAttempt(string(held.Operation), token))
 	version := finalizedVersion(createPendingVersion(t, s, ns, in), now().Add(time.Hour), "v1")
+	version.Force = scenario == "final force"
 	if err = finalizeRecorded(t, s, w.Fence, version); !errors.Is(err, workspace.ErrWholeUnitLocked) {
 		t.Fatalf("unbound finalize = %v, want ErrWholeUnitLocked", err)
 	}
 	commit := workspace.ClaimFinalize{
-		Expect:       "",
+		Expect:       base,
 		ClaimID:      whole.id,
 		Now:          now().Add(time.Hour),
 		AllAddresses: true,
 		Addresses:    nil,
 	}
-	err = s.FinalizeStateVersionForClaim(ctx, version, w.Fence, commit)
-	if scenario != "live" {
-		if !errors.Is(err, workspace.ErrClaimEnded) {
-			t.Fatalf("commit = %v, want ErrClaimEnded", err)
-		}
-		if _, readErr := s.CurrentStateVersion(ctx, ws.ID); !errors.Is(readErr, workspace.ErrNoState) {
-			t.Fatalf("read refused commit = %v, want ErrNoState", readErr)
-		}
-		return
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertFirstWhole(t, s, w.Fence, version)
+	return held, version, commit
 }
 
 func assertFirstWhole(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, version workspace.StateVersion) {
@@ -297,19 +336,67 @@ func assertFirstWhole(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence,
 	}
 }
 
-func snapshotAttempt(t *testing.T, w JobClaimEndWorld, held durable.Claim, scenario string) int64 {
+func snapshotRefusal(
+	t *testing.T,
+	w JobClaimEndWorld,
+	held durable.Claim,
+	scenario string,
+	commit *workspace.ClaimFinalize,
+) error {
 	t.Helper()
 	switch scenario {
 	case "released":
 		if err := w.Durable.Release(t.Context(), held); err != nil {
 			t.Fatal(err)
 		}
+	case "expired", "takeover":
+		expireSnapshot(t, w.Durable, held, scenario)
 	case "other attempt":
-		return held.Token + 1
-	case "live":
-		return held.Token
+		return workspace.ErrClaimEnded
+	case "wrong parent":
+		commit.Expect = "sv-other"
+		return workspace.ErrConcurrentModification
+	case "stale fence":
+		return namespace.ErrFenced
+	case "pending force", "final force":
+		return workspace.ErrJobWrite
+	case "live", "serial jump":
+		return nil
 	default:
 		t.Fatalf("unknown snapshot scenario %q", scenario)
 	}
-	return held.Token
+	return workspace.ErrClaimEnded
+}
+
+func expireSnapshot(t *testing.T, ops durable.Store, held durable.Claim, scenario string) {
+	t.Helper()
+	clock, ok := ops.(interface {
+		SetOperationClaim(ctx context.Context, id durable.ID, state, owner string, expires time.Time) error
+	})
+	if !ok {
+		t.Fatal("the test requires control of the durable lease")
+	}
+	err := clock.SetOperationClaim(
+		t.Context(),
+		held.Operation,
+		string(durable.StateRunning),
+		held.Owner,
+		time.UnixMilli(1),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scenario != "takeover" {
+		return
+	}
+	op, err := ops.Claim(t.Context(), durable.ClaimRequest{
+		Owner:        "runner-b",
+		Kinds:        []durable.Kind{job.RunnerKind(jobClaimEndPool)},
+		MaxVersions:  nil,
+		Lease:        time.Hour,
+		TakeCanceled: false,
+	})
+	if err != nil || op.Claim.Operation != held.Operation || op.Claim.Token == held.Token {
+		t.Fatalf("takeover = %+v, %v; want a new token for %s", op.Claim, err, held.Operation)
+	}
 }

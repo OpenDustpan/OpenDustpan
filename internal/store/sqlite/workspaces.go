@@ -1015,6 +1015,8 @@ func recordFinalizeSerial(
 	sv *workspace.StateVersion,
 ) error {
 	if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace {
+		// Defense in depth: the service rejects force before it reads
+		// the body. Do not rely on it for either the pending or final flag.
 		if sv.Force || live.Force {
 			return workspace.ErrJobWrite
 		}
@@ -2246,8 +2248,8 @@ func writeWorkspaceLastRelease(ctx context.Context, q *db.Queries, w workspace.W
 }
 
 // checkWholeAttempt holds the operation through commit and checks its lease
-// against the database clock. Defense in depth: the token check preceded the
-// body. It cannot cover a takeover before the job's first snapshot.
+// against the database clock. Defense in depth: the parent check cannot
+// detect takeover before the first snapshot. Check the live attempt here.
 func checkWholeAttempt(
 	ctx context.Context,
 	q *db.Queries,

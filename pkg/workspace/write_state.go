@@ -323,7 +323,7 @@ func (s *Service) streamVersion(ctx context.Context, sw *streamWrite, body io.Re
 	sv.ClientEncrypted = NewClientEncrypted(meta.ClientEncrypted)
 
 	if finErr := s.finalizeStream(ctx, sw, sv); finErr != nil {
-		current, repErr := s.repeatedWrite(ctx, sv, finErr)
+		current, repErr := s.repeatedWrite(ctx, sv, sw, finErr)
 		if repErr != nil {
 			return StateVersion{}, repErr
 		}
@@ -336,14 +336,22 @@ func (s *Service) streamVersion(ctx context.Context, sw *streamWrite, body io.Re
 	return sv, nil
 }
 
+func (sw *streamWrite) claimID() string {
+	if sw.claim == nil {
+		return ""
+	}
+	return sw.claim.ClaimID
+}
+
 // finalizeStream finalizes sv in one store transaction. The transaction runs
 // the namespace fence, the lock checks and the serial and lineage checks of ADR
 // 25. A rejected finalize wrote nothing, so the write is refused. An unknown
 // outcome keeps the placeholder, because the version may point at its blob.
 func (s *Service) finalizeStream(ctx context.Context, sw *streamWrite, sv StateVersion) error {
-	// The body can take longer than the job may write. The job is read again, so that a
-	// slow body gives a job no more time.
+	// Defense in depth: a slow body can outlast the job's permission.
+	// Do not rely on admission or the store's durable lease check.
 	if jobErr := s.checkJobWrite(ctx, sw.workspace); jobErr != nil {
+		jobErr = s.wholeWriteDenial(ctx, &sv, sw.claimID(), jobErr)
 		return s.refuseStream(ctx, sw, fmt.Errorf("finalize state %s: %w", sv.ID, jobErr))
 	}
 
@@ -377,7 +385,7 @@ func (s *Service) finalizeStream(ctx context.Context, sw *streamWrite, sv StateV
 }
 
 // repeatedWrite answers a write that the client sends again after it lost the
-// answer of the first one. The store refused sv with ErrStaleSerial and wrote
+// answer of the first one. The store refused a serial or changed parent and wrote
 // nothing. When the current version is the one that the same write made, the
 // client has what it asked for, so repeatedWrite returns that version. Any
 // other refusal stays: it returns refused.
@@ -385,8 +393,17 @@ func (s *Service) finalizeStream(ctx context.Context, sw *streamWrite, sv StateV
 // A failed read of the current version gives the error of the read, not
 // refused: the server does not know then whether the write is a repeat, and a
 // refusal would tell the client that its state is not stored.
-func (s *Service) repeatedWrite(ctx context.Context, sv StateVersion, refused error) (StateVersion, error) {
-	if !errors.Is(refused, ErrStaleSerial) {
+func (s *Service) repeatedWrite(
+	ctx context.Context,
+	sv StateVersion,
+	sw *streamWrite,
+	refused error,
+) (StateVersion, error) {
+	// Overlapping copies can observe the same parent. A competing commit
+	// then fails the parent check before the store compares serials.
+	overlap := sw.claim != nil && (sw.expect == nil || *sw.expect == sw.claim.Expect) &&
+		errors.Is(refused, ErrConcurrentModification)
+	if !overlap && !errors.Is(refused, ErrStaleSerial) {
 		return StateVersion{}, refused
 	}
 
@@ -398,7 +415,7 @@ func (s *Service) repeatedWrite(ctx context.Context, sv StateVersion, refused er
 		return StateVersion{}, fmt.Errorf("read the current state to compare the write %s: %w", sv.ID, err)
 	}
 
-	if !sv.repeats(current) {
+	if !sv.repeats(current) || (sw.claim != nil && !madeByAttempt(&current, &sv)) {
 		return StateVersion{}, refused
 	}
 
