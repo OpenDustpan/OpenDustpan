@@ -415,6 +415,9 @@ func (s *Service) repeatedWrite(
 		return StateVersion{}, fmt.Errorf("read the current state to compare the write %s: %w", sv.ID, err)
 	}
 
+	// Defense in depth: the parent and job checks precede this read.
+	// Another attempt of the same job can win with identical bytes.
+	// Its receipt cannot acknowledge the earlier attempt's write.
 	if !sv.repeats(current) || (sw.claim != nil && !madeByAttempt(&current, &sv)) {
 		return StateVersion{}, refused
 	}

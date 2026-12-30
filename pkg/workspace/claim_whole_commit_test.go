@@ -125,33 +125,41 @@ func TestWholeParentChangesAtCommit(t *testing.T) {
 // writes against the same parent. The first commit wins during the body.
 func TestWholeStreamOverlappingRetry(t *testing.T) {
 	t.Parallel()
-	for name, body := range map[string]string{"same": bodyState, "different": bodyState + " "} {
+	for name, tc := range map[string]struct {
+		body   string
+		winner int64
+		want   error
+	}{
+		"same":          {bodyState, 1, nil},
+		"different":     {bodyState + " ", 1, workspace.ErrConcurrentModification},
+		"other attempt": {bodyState, 2, workspace.ErrConcurrentModification},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			testOverlap(t, name, body)
+			testOverlap(t, tc.body, identity.NewJobAttempt("op-1", tc.winner), tc.want)
 		})
 	}
 }
 
-func testOverlap(t *testing.T, name, body string) {
+func testOverlap(t *testing.T, body string, winner identity.JobAttempt, want error) {
 	t.Helper()
 	f := wholeFixture(t, strictBase())
-	ctx := asJob(t.Context(), "job-a")
+	first := asAttempt(t.Context(), "job-a", identity.NewJobAttempt("op-1", 1))
+	competing := asAttempt(t.Context(), "job-a", winner)
 	reader := newFirstReadHook(strings.NewReader(body), func() {
-		if err := streamState(ctx, t.Context(), f.svc, f.ws.ID, strings.NewReader(bodyState)); err != nil {
+		if err := streamState(competing, t.Context(), f.svc, f.ws.ID, strings.NewReader(bodyState)); err != nil {
 			t.Fatalf("first commit: %v", err)
 		}
 	})
-	err := streamState(ctx, t.Context(), f.svc, f.ws.ID, reader)
-	if name == "same" && err != nil {
-		t.Fatalf("same receipt: %v", err)
+	err := streamState(first, t.Context(), f.svc, f.ws.ID, reader)
+	if !errors.Is(err, want) {
+		t.Fatalf("overlapping write = %v, want %v", err, want)
 	}
-	if name == "different" && !errors.Is(err, workspace.ErrConcurrentModification) {
-		t.Fatalf("different receipt: %v", err)
-	}
-	if pendingCount(f.store) != 0 || len(claimTouches(t, f, f.ws.ID)) != 1 ||
-		readBody(t, f, currentOf(t, f)) != bodyState {
-		t.Fatal("overlap changed the first write or left a pending version")
+	current := currentOf(t, f)
+	touches := claimTouches(t, f, f.ws.ID)
+	if !reader.started || pendingCount(f.store) != 0 || len(touches) != 1 || touches[0].Version != current.ID ||
+		current.Attempt() != winner || readBody(t, f, current) != bodyState {
+		t.Fatal("overlap changed the winning write or left a pending version")
 	}
 }
 
