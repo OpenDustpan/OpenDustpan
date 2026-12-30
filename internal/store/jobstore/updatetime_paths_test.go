@@ -536,8 +536,8 @@ func (f *fakeTx) StandingHolds(context.Context, string, time.Time) ([]changehold
 	return nil, nil
 }
 
-func (f *fakeTx) ConfirmHold(context.Context, changehold.Key, int64, time.Time) (bool, error) {
-	return true, nil
+func (f *fakeTx) ConfirmHold(context.Context, changehold.Key, durable.Claim, time.Time) (bool, error) {
+	return false, nil
 }
 
 func (f *fakeTx) OpenHold(context.Context, changehold.Key, changehold.OpenCode, time.Time) (bool, error) {

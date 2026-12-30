@@ -60,7 +60,14 @@ func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 
 	if end != nil && end.Reported && !end.LeaseLost && changes.ended {
 		// A hold that already opened stays open: ConfirmHold does not match it.
-		_, err := tx.ConfirmHold(ctx, key, end.Claim.Token, now)
+		missing, err := tx.ConfirmHold(ctx, key, end.Claim, now)
+		if missing {
+			if next.Reason != "" {
+				next.Reason += ": "
+			}
+
+			next.Reason += "no state was stored after the apply"
+		}
 
 		return err
 	}

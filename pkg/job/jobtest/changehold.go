@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -542,5 +543,98 @@ func endByTakeover(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment
 	_, err := h.Claimer.Claim(t.Context(), request(runnerTwo, time.Minute, runnerKind(&j)))
 	if !errors.Is(err, durable.ErrNoWork) {
 		t.Fatalf("takeover = %v, want durable.ErrNoWork", err)
+	}
+}
+
+// RunHoldState checks the reason and the ended hold after a signed finish.
+// write stores a version under the claim of the job on the given unit. For a
+// partial write it stops at a pending declaration or a journal batch. For a
+// journal write it stores the built checkpoint too.
+func RunHoldState(
+	t *testing.T, newHarness func(t *testing.T) (RecorderHarness, func(*testing.T, string) []string),
+	write func(*testing.T, RecorderHarness, job.PhaseClaim, identity.Object, string),
+) {
+	t.Helper()
+
+	for _, tool := range []string{"opentofu", holdStackTool} {
+		cases := []string{"no write", holdBefore, holdDuring, "failed", "partial"}
+		if tool == holdStackTool {
+			cases = append(cases, holdJournal)
+		}
+
+		for _, when := range cases {
+			t.Run(tool+"/"+when, func(t *testing.T) {
+				t.Parallel()
+
+				h, holds := newHarness(t)
+				f := setUp(t, h.Harness)
+				if tool == holdStackTool {
+					unit, err := h.Domain.CreateUnit(t.Context(), f.fence, tool, "web/prod")
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					f.unit = unit
+				}
+
+				testHoldReason(t, h, f, holds, holdWrite{when: when, write: write})
+			})
+		}
+	}
+}
+
+const (
+	holdStackTool = "pulumi"
+	holdDuring    = "during"
+	holdBefore    = "before"
+	holdJournal   = "journal"
+)
+
+// holdWrite is the state write of a test of a signed finish.
+type holdWrite struct {
+	when  string
+	write func(*testing.T, RecorderHarness, job.PhaseClaim, identity.Object, string)
+}
+
+// testHoldReason runs one changing phase and checks the stored result.
+func testHoldReason(t *testing.T, h RecorderHarness, f fixture, holds func(*testing.T, string) []string, w holdWrite) {
+	t.Helper()
+
+	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
+	a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
+	if w.when == holdBefore {
+		w.write(t, h, a.Claim, f.unit, w.when)
+	}
+
+	runSteps(t, h, a, noEnd)
+	exit := 0
+	message := ""
+	switch w.when {
+	case "no write", holdBefore:
+		// This phase makes no write after the changing step begins.
+	case "failed":
+		exit = 1
+		message = "apply failed"
+	default:
+		w.write(t, h, a.Claim, f.unit, w.when)
+	}
+
+	mustEnd(t, h, a, "apply", exit)
+	mustBegin(t, h, a, stepSettle)
+	mustEnd(t, h, a, stepSettle, 0)
+	result := job.Outcome{Succeeded: exit == 0, LeaseLost: false, Message: message, ResourcesLeft: nil}
+	if err := h.Claimer.Finish(t.Context(), a.Claim, result); err != nil {
+		t.Fatal(err)
+	}
+
+	j = jobOf(t, h.Harness, j.ID)
+	if got := holds(t, j.Spec.Unit.UnitID()); !slices.Equal(got, []string{"0//confirmed"}) {
+		t.Errorf("holds = %v, want one confirmed end", got)
+	}
+
+	const missing = "no state was stored after the apply"
+	stored := w.when == holdDuring || w.when == holdJournal
+	if !j.State.Terminal() || strings.Contains(j.Reason, missing) == stored || !strings.Contains(j.Reason, message) {
+		t.Errorf("job = %s, reason = %q, write = %s", j.State, j.Reason, w.when)
 	}
 }

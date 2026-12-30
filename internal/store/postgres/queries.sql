@@ -643,12 +643,14 @@ FROM updates
 WHERE stack_id = $1 AND id = $2
 FOR SHARE;
 
--- name: ConfirmChangeHold :execrows
+-- name: ConfirmChangeHold :one
 -- Ends the hold of one phase with the signed result of the claim that began
 -- it. A hold that opened or ended stays as it is.
 UPDATE change_holds SET ended_at_ms = sqlc.arg(ended_at_ms), end_kind = 'confirmed'
 WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
-  AND claim_token = sqlc.arg(claim_token) AND opened_at_ms IS NULL AND ended_at_ms IS NULL;
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+RETURNING state_stored;
 
 -- name: DeleteChangeHoldsOfUnit :exec
 -- Deletes the change holds of a unit that is purged, with the ended ones.
@@ -715,6 +717,24 @@ FROM change_holds AS h
 LEFT JOIN durable_operations AS o ON o.id = h.operation_id AND o.state = 'running'
 WHERE h.unit_id = sqlc.arg(unit_id) AND h.ended_at_ms IS NULL
 ORDER BY h.started_at_ms, h.job_id, h.phase;
+
+-- name: MarkStackHoldStored :exec
+-- A checkpoint of the update bound to this claim reached storage.
+UPDATE change_holds SET state_stored = TRUE
+WHERE unit_id = sqlc.arg(unit_id) AND job_id = sqlc.arg(job_id)
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL AND NOT state_stored;
+
+-- name: MarkWorkspaceHoldStored :exec
+-- Read the attempt recorded at declaration, never an origin supplied at finalization.
+UPDATE change_holds SET state_stored = TRUE
+WHERE unit_id = sqlc.arg(unit_id) AND opened_at_ms IS NULL AND ended_at_ms IS NULL AND NOT state_stored
+  AND EXISTS (
+      SELECT 1 FROM state_versions AS v
+      WHERE v.workspace_id = change_holds.unit_id AND v.id = sqlc.arg(version_id) AND v.status = 'finalized'
+        AND v.origin_job = change_holds.job_id
+        AND v.origin_attempt = change_holds.operation_id || '/' || CAST(change_holds.claim_token AS TEXT)
+  );
 
 -- name: OpenChangeHold :execrows
 -- Opens the hold of one phase. A hold that opened or ended stays as it is.

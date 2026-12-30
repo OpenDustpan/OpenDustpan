@@ -99,6 +99,12 @@ before it passes.
 When a signed result ends the hold, and the job stored no state version after the recorded start of the step,
 the reason of the job gets the text "no state was stored after the apply". No hold stays.
 
+The transaction that stores a version marks the live hold of the same unit, job, operation and claim.
+For OpenTofu the store reads the job and attempt from the declaration when the version becomes current.
+For Pulumi it uses the job and claim of the update when it writes a checkpoint, including one built from
+the journal. A pending version, a journal batch and a retry that writes nothing do not count. The signed
+finish reads the mark when it ends the hold. This avoids comparing the clocks of the tool and the store.
+
 ## The release
 
 `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/change-hold/release`

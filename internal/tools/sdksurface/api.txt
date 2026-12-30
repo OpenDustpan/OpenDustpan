@@ -5650,6 +5650,7 @@ func pkg/job/jobtest.RunArtifactSweep(t *testing.T, newHarness pkg/job/jobtest.A
 func pkg/job/jobtest.RunCancelRollback(t *testing.T, setup func(*testing.T) pkg/job/jobtest.CancelFault)
 func pkg/job/jobtest.RunChangeHolds(t *testing.T, newHarness func(t *testing.T) (pkg/job/jobtest.RecorderHarness, func(t *testing.T, unitID string) []string))
 func pkg/job/jobtest.RunHeldUnit(t *testing.T, newStores func(t *testing.T) (pkg/job/jobtest.RecorderHarness, func(t *testing.T, statement string)))
+func pkg/job/jobtest.RunHoldState(t *testing.T, newHarness func(t *testing.T) (pkg/job/jobtest.RecorderHarness, func(*testing.T, string) []string), write func(*testing.T, pkg/job/jobtest.RecorderHarness, pkg/job.PhaseClaim, pkg/identity.Object, string))
 func pkg/job/jobtest.RunInventoryRestore(t *testing.T, h pkg/job/jobtest.Harness, dst pkg/inventory.Reader, jobs pkg/job.Store, save func() func())
 func pkg/job/jobtest.RunMaintenanceRace(t *testing.T, open func(t *testing.T) (pkg/job/jobtest.Harness, pkg/job.Store, pkg/maintenance.Store))
 func pkg/job/jobtest.RunRecorder(t *testing.T, newHarness pkg/job/jobtest.RecorderFactory)
@@ -6524,6 +6525,7 @@ func pkg/store/storetest.StageRestoreArea(t *testing.T, s pkg/store/storetest.St
 func pkg/store/storetest.SwapRetryCases() []pkg/store/storetest.SwapRetryCase
 func pkg/store/storetest.SweepReleaseOnce(release func()) func()
 func pkg/store/storetest.UpdateKey(tb testing.TB, s pkg/store/storetest.StackReader, u pkg/stack.Update) pkg/secret.PreparedItemKey
+func pkg/store/storetest.WriteHoldState(t *testing.T, h pkg/job/jobtest.RecorderHarness, pc pkg/job.PhaseClaim, unit pkg/identity.Object, mode string)
 func pkg/tempadmin.LimitChange(limit time.Duration) pkg/audit.Change
 func pkg/tempadmin.NewDecorator(cfg pkg/tempadmin.DecoratorConfig) (*pkg/tempadmin.Decorator, error)
 func pkg/tempadmin.NewService(cfg pkg/tempadmin.Config) (*pkg/tempadmin.Service, error)

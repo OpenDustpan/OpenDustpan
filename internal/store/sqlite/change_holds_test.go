@@ -11,7 +11,7 @@ import (
 func TestChangeHoldConformance(t *testing.T) {
 	t.Parallel()
 
-	jobtest.RunChangeHolds(t, func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string) []string) {
+	newHarness := func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string) []string) {
 		t.Helper()
 
 		r := newRecorderHarness(t)
@@ -21,7 +21,9 @@ func TestChangeHoldConformance(t *testing.T) {
 
 			return holdRows(t, r.store, unitID)
 		}
-	})
+	}
+	jobtest.RunChangeHolds(t, newHarness)
+	jobtest.RunHoldState(t, newHarness, storetest.WriteHoldState)
 }
 
 func TestChangeHoldStopsTheJobs(t *testing.T) {

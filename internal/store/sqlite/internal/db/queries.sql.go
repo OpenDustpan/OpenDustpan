@@ -1192,36 +1192,39 @@ func (q *Queries) CompleteIdempotencyRecord(ctx context.Context, arg CompleteIde
 	return result.RowsAffected()
 }
 
-const confirmChangeHold = `-- name: ConfirmChangeHold :execrows
+const confirmChangeHold = `-- name: ConfirmChangeHold :one
 UPDATE change_holds SET ended_at_ms = ?1, end_kind = 'confirmed'
 WHERE unit_id = ?2 AND cause = ?3 AND job_id = ?4 AND phase = ?5
-  AND claim_token = ?6 AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+  AND operation_id = ?6 AND claim_token = ?7
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+RETURNING state_stored
 `
 
 type ConfirmChangeHoldParams struct {
-	EndedAtMs  sql.NullInt64
-	UnitID     string
-	Cause      string
-	JobID      string
-	Phase      int64
-	ClaimToken int64
+	EndedAtMs   sql.NullInt64
+	UnitID      string
+	Cause       string
+	JobID       string
+	Phase       int64
+	OperationID string
+	ClaimToken  int64
 }
 
 // Ends the hold of one phase with the signed result of the claim that began
 // it. A hold that opened or ended stays as it is.
 func (q *Queries) ConfirmChangeHold(ctx context.Context, arg ConfirmChangeHoldParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, confirmChangeHold,
+	row := q.db.QueryRowContext(ctx, confirmChangeHold,
 		arg.EndedAtMs,
 		arg.UnitID,
 		arg.Cause,
 		arg.JobID,
 		arg.Phase,
+		arg.OperationID,
 		arg.ClaimToken,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+	var state_stored int64
+	err := row.Scan(&state_stored)
+	return state_stored, err
 }
 
 const confirmGitHostRotation = `-- name: ConfirmGitHostRotation :execrows
@@ -31668,6 +31671,31 @@ func (q *Queries) MarkRestoreApplying(ctx context.Context, arg MarkRestoreApplyi
 	return result.RowsAffected()
 }
 
+const markStackHoldStored = `-- name: MarkStackHoldStored :exec
+UPDATE change_holds SET state_stored = TRUE
+WHERE unit_id = ?1 AND job_id = ?2
+  AND operation_id = ?3 AND claim_token = ?4
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL AND NOT state_stored
+`
+
+type MarkStackHoldStoredParams struct {
+	UnitID      string
+	JobID       string
+	OperationID string
+	ClaimToken  int64
+}
+
+// A checkpoint of the update bound to this claim reached storage.
+func (q *Queries) MarkStackHoldStored(ctx context.Context, arg MarkStackHoldStoredParams) error {
+	_, err := q.db.ExecContext(ctx, markStackHoldStored,
+		arg.UnitID,
+		arg.JobID,
+		arg.OperationID,
+		arg.ClaimToken,
+	)
+	return err
+}
+
 const markSupersededCheckpoint = `-- name: MarkSupersededCheckpoint :exec
 INSERT INTO checkpoint_supersedes (blob_key, stack_id, update_id, size, superseded_at_ms)
 SELECT c.blob_key, c.stack_id, c.update_id, COALESCE(c.blob_size, 0),
@@ -31719,6 +31747,28 @@ func (q *Queries) MarkTempAdminReviewOpened(ctx context.Context, arg MarkTempAdm
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const markWorkspaceHoldStored = `-- name: MarkWorkspaceHoldStored :exec
+UPDATE change_holds SET state_stored = TRUE
+WHERE unit_id = ?1 AND opened_at_ms IS NULL AND ended_at_ms IS NULL AND NOT state_stored
+  AND EXISTS (
+      SELECT 1 FROM state_versions AS v
+      WHERE v.workspace_id = change_holds.unit_id AND v.id = ?2 AND v.status = 'finalized'
+        AND v.origin_job = change_holds.job_id
+        AND v.origin_attempt = change_holds.operation_id || '/' || CAST(change_holds.claim_token AS TEXT)
+  )
+`
+
+type MarkWorkspaceHoldStoredParams struct {
+	UnitID    string
+	VersionID string
+}
+
+// Read the attempt recorded at declaration, never an origin supplied at finalization.
+func (q *Queries) MarkWorkspaceHoldStored(ctx context.Context, arg MarkWorkspaceHoldStoredParams) error {
+	_, err := q.db.ExecContext(ctx, markWorkspaceHoldStored, arg.UnitID, arg.VersionID)
+	return err
 }
 
 const memberRemovalAlertedAt = `-- name: MemberRemovalAlertedAt :one

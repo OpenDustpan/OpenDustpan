@@ -15,7 +15,7 @@
 - [x] 1.7 SECURITY. Keep the hold after a success in which a changing step has the exit code -1 or 137. Check: a phase with a step that may fail.
 - [x] 1.8 A drift check never ends a hold. Check: in `TestChangeHoldConformance` on both stores, a drift check succeeds on a held unit. The hold stays open and the next changing refresh stays queued.
 - [x] 1.9 SECURITY. Restore. Check on both stores: a hold set after the backup stays, a released one stays released, a new installation gets the holds of the backup, and the result lists the units.
-- [ ] 1.10 Say "no state was stored after the apply" in the reason of a job whose changing step ended with an exit code of its own and that stored no state version. Check: one case with a state version and one without, for each tool, and no hold in both.
+- [x] 1.10 Say "no state was stored after the apply" in the reason of a job whose changing step ended with an exit code of its own and that stored no state version. Check: in `TestChangeHoldConformance` on both stores, each tool ends the hold with or without a version. An earlier write, a pending version and a journal batch do not count. A built checkpoint counts. A failed exit keeps the failure message.
 
 ## 2. Release and report
 

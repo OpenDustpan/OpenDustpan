@@ -674,7 +674,7 @@ func (s *Store) writeCheckpoint(
 		}
 	}
 
-	return upsertCheckpoint(ctx, tx, cp, stackID, row)
+	return by.upsertCheckpoint(ctx, tx, cp, stackID, row)
 }
 
 // writeBuiltCheckpoint writes the checkpoint row of the built checkpoint of a
@@ -689,7 +689,8 @@ func (s *Store) writeBuiltCheckpoint(
 	// This write does not check the job that started the update: the built
 	// checkpoint holds only batches that the store accepted while the claim of
 	// the job lived, and a cancel by a person builds it after the job ended.
-	if _, err := checkCheckpointWrite(ctx, tx, cp, stackID, row); err != nil {
+	by, err := checkCheckpointWrite(ctx, tx, cp, stackID, row)
+	if err != nil {
 		return false, err
 	}
 
@@ -702,7 +703,7 @@ func (s *Store) writeBuiltCheckpoint(
 		return finishCheckpointWrite(ctx, tx, cp, true)
 	}
 
-	return upsertCheckpoint(ctx, tx, cp, stackID, row)
+	return by.upsertCheckpoint(ctx, tx, cp, stackID, row)
 }
 
 // checkCheckpointWrite checks the key, the lease and the kind of the update of
@@ -756,7 +757,7 @@ func sequenceWrite(
 // upsertCheckpoint upserts the row of the write and checks the attempt window
 // of cp against the clock of the database. A write that lost the race reads
 // the row of the update for its answer.
-func upsertCheckpoint(
+func (by updateJob) upsertCheckpoint(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, stackID string, row codec.CheckpointRow,
 ) (bool, error) {
 	write, err := putCheckpointRow(ctx, tx, cp, stackID, row)
@@ -765,7 +766,18 @@ func upsertCheckpoint(
 	}
 
 	if write.checked {
-		return write.known, nil
+		if by.id == "" {
+			return write.known, nil
+		}
+
+		markErr := tx.q.MarkStackHoldStored(ctx, db.MarkStackHoldStoredParams{
+			UnitID: stackID, JobID: by.id, OperationID: by.claim.Operation, ClaimToken: by.claim.Token,
+		})
+		if markErr != nil {
+			return false, fmt.Errorf("record stack state for change hold: %w", markErr)
+		}
+
+		// The hold write can wait for a lock. Check the attempt again below.
 	}
 
 	return finishCheckpointWrite(ctx, tx, cp, write.known)

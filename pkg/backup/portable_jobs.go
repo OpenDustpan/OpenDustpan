@@ -122,6 +122,7 @@ func portableChangeHoldTable() PortableTable {
 			{Name: "end_kind", Kind: KindText},
 			{Name: "ended_by", Kind: KindText},
 			{Name: "end_reason", Kind: KindText},
+			{Name: "state_stored", Kind: KindBool},
 		},
 	}
 }

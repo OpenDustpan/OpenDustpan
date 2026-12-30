@@ -400,10 +400,10 @@ type HoldTx interface {
 	// StandingHolds returns the holds of the unit unitID that did not end, as
 	// they are at now.
 	StandingHolds(ctx context.Context, unitID string, now time.Time) ([]changehold.Row, error)
-	// ConfirmHold ends the hold of key that the claim token began, at the time
-	// at. It reports false, and changes nothing, for a hold that opened, that
-	// ended, that another claim began or that does not exist.
-	ConfirmHold(ctx context.Context, key changehold.Key, token int64, at time.Time) (bool, error)
+	// ConfirmHold ends the hold of key that claim began, at the time
+	// at. It reports true only if it ended a live hold and the claim stored
+	// no state since that hold began.
+	ConfirmHold(ctx context.Context, key changehold.Key, claim durable.Claim, at time.Time) (bool, error)
 	// OpenHold opens the hold of key with code at the time at. It reports
 	// false, and changes nothing, for a hold that opened, that ended or that
 	// does not exist.

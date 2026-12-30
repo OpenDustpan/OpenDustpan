@@ -19,7 +19,7 @@ func TestChangeHoldConformance(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
 	}
 
-	jobtest.RunChangeHolds(t, func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string) []string) {
+	newHarness := func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string) []string) {
 		t.Helper()
 
 		r := newRecorderHarness(t, base)
@@ -29,7 +29,9 @@ func TestChangeHoldConformance(t *testing.T) {
 
 			return holdRows(t, r.store, unitID)
 		}
-	})
+	}
+	jobtest.RunChangeHolds(t, newHarness)
+	jobtest.RunHoldState(t, newHarness, storetest.WriteHoldState)
 }
 
 func TestChangeHoldStopsTheJobs(t *testing.T) {

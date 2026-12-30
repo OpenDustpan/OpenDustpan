@@ -285,6 +285,7 @@ type ChangeHold struct {
 	EndKind     string
 	EndedBy     string
 	EndReason   string
+	StateStored bool
 }
 
 type ChangeOrder struct {

@@ -1091,6 +1091,13 @@ func (tx unitStateTx) publishWorkspaceVersion(ctx context.Context, row codec.Sta
 		return tx.damagedPublication(ctx, row.WorkspaceID, "the state generation cannot advance")
 	}
 
+	markErr := tx.q.MarkWorkspaceHoldStored(ctx, db.MarkWorkspaceHoldStoredParams{
+		UnitID: row.WorkspaceID, VersionID: row.ID,
+	})
+	if markErr != nil {
+		return fmt.Errorf("record workspace state for change hold: %w", markErr)
+	}
+
 	return nil
 }
 

@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -49,16 +51,23 @@ func (t *jobTx) StandingHolds(ctx context.Context, unitID string, now time.Time)
 }
 
 // ConfirmHold implements jobstore.HoldTx.
-func (t *jobTx) ConfirmHold(ctx context.Context, key changehold.Key, token int64, at time.Time) (bool, error) {
-	n, err := t.q.ConfirmChangeHold(ctx, db.ConfirmChangeHoldParams{
+func (t *jobTx) ConfirmHold(
+	ctx context.Context, key changehold.Key, claim durable.Claim, at time.Time,
+) (bool, error) {
+	stored, err := t.q.ConfirmChangeHold(ctx, db.ConfirmChangeHoldParams{
 		EndedAtMs: pgtype.Int8{Int64: codec.Millis(at), Valid: true}, UnitID: key.UnitID,
-		Cause: string(key.Cause), JobID: key.Job, Phase: int64(key.Phase), ClaimToken: token,
+		Cause: string(key.Cause), JobID: key.Job, Phase: int64(key.Phase),
+		OperationID: string(claim.Operation), ClaimToken: claim.Token,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+
 	if err != nil {
 		return false, fmt.Errorf("confirm change hold: %w", err)
 	}
 
-	return n == 1, nil
+	return !stored, nil
 }
 
 // OpenHold implements jobstore.HoldTx.
