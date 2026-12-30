@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/approvalinfo"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -298,9 +299,11 @@ type gateResponse struct {
 	MachineIDs []string `json:"machineIds,omitempty"`
 	// HumansOnly keeps access tokens out of this requirement, even for a principal in MachineIDs.
 	HumansOnly bool `json:"humansOnly,omitempty"`
-	UnitOwners bool `json:"unitOwners"`
-	AllowSelf  bool `json:"allowSelf"`
-	BindPlan   bool `json:"bindPlan"`
+	// MachineEligibility describes the named IDs in order. The server sets it.
+	MachineEligibility *approvalinfo.MachineEligibility `json:"machineEligibility,omitempty"`
+	UnitOwners         bool                             `json:"unitOwners"`
+	AllowSelf          bool                             `json:"allowSelf"`
+	BindPlan           bool                             `json:"bindPlan"`
 	// FreshAuthSeconds is the longest age of the fresh step of an approval of
 	// the gate. It is null for a gate that asks for none.
 	FreshAuthSeconds *int `json:"freshAuthSeconds"`
@@ -687,7 +690,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	}
 
 	for i := range j.Phases {
-		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j.StartedBy, policy, freshRequired))
+		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j, policy, freshRequired))
 	}
 
 	fillStartAction(j, &out)
@@ -766,7 +769,7 @@ func cleanupOf(j *job.Job) *cleanupResponse {
 	return &cleanupResponse{State: string(c.State), Branch: j.Intent.Branch, Reason: c.Reason, At: c.At}
 }
 
-func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {
+func toPhaseResponse(p *job.Phase, j *job.Job, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {
 	out := phaseResponse{
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
 		Refusals: toRefusals(p.Refusals),
@@ -794,19 +797,25 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		out.Plan = plan
 	}
 
-	_, filled := job.GatesProgress(p.Gates, p.Approvals, startedBy, policy, freshRequired)
+	_, filled := job.GatesProgress(p.Gates, p.Approvals, j.StartedBy, policy, freshRequired)
 
 	for i := range p.Gates {
 		g := &p.Gates[i]
 
 		slots := filled[g.Name]
-		status := g.Status(p.Approvals, startedBy, policy, freshRequired)
+		status := g.Status(p.Approvals, j.StartedBy, policy, freshRequired)
 		if g.Type == job.GateConfirmation && status == job.GateOpen {
 			slots = 1
 		}
 
+		conditions := approvalinfo.Conditions{
+			HumansOnly: g.HumansOnly, Window: g.FreshAuth.Set,
+			StarterID: j.StartedByID, DestroyStep: freshRequired && j.Spec.Operation == job.OperationDestroy,
+		}
 		out.Gates = append(out.Gates, gateResponse{
-			Type: string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals, Groups: g.Groups, Users: g.Users,
+			MachineEligibility: conditions.Describe(g.MachineIDs, g.Approvals),
+			Type:               string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals,
+			Groups: g.Groups, Users: g.Users,
 			MachineIDs: g.MachineIDs, HumansOnly: g.HumansOnly,
 			UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
 			FreshAuthSeconds: windowOf(g.FreshAuth), FreshAuthEnforced: g.FreshAuth.Set && freshRequired,

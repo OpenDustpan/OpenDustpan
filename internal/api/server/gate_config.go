@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/approvalinfo"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -136,6 +137,8 @@ type approversBody struct {
 	MachineIDs []string `json:"machineIds,omitempty"`
 	// HumansOnly keeps access tokens out of this requirement, even for a principal in MachineIDs.
 	HumansOnly bool `json:"humansOnly,omitempty"`
+	// MachineEligibility describes the named IDs in order. The server sets it.
+	MachineEligibility *approvalinfo.MachineEligibility `json:"machineEligibility,omitempty"`
 }
 
 // approvalDefaultBody is an approval default on the wire. Version is set on
@@ -201,10 +204,16 @@ func (b approversBody) refuseHiddenUsers() error {
 	return nil
 }
 
-func approversOf(a gate.Approvers) approversBody {
+func approversOf(a gate.Approvers, count int, window bool) approversBody {
+	conditions := approvalinfo.Conditions{HumansOnly: a.HumansOnly, Window: window, StarterID: "", DestroyStep: false}
+
 	return approversBody{
-		Groups: nonNil(a.Groups), Users: nonNil(a.Users), UnitOwners: a.UnitOwners,
-		MachineIDs: a.MachineIDs, HumansOnly: a.HumansOnly,
+		Groups:             nonNil(a.Groups),
+		Users:              nonNil(a.Users),
+		UnitOwners:         a.UnitOwners,
+		MachineIDs:         a.MachineIDs,
+		HumansOnly:         a.HumansOnly,
+		MachineEligibility: conditions.Describe(a.MachineIDs, count),
 	}
 }
 
@@ -244,7 +253,7 @@ func approvalDefaultOf(d gate.ApprovalDefault, enforced bool) approvalDefaultBod
 	window := freshBody(d.FreshAuth)
 
 	return approvalDefaultBody{
-		Count: d.Count, Approvers: approversOf(d.Approvers), FreshAuthSeconds: window,
+		Count: d.Count, Approvers: approversOf(d.Approvers, d.Count, window != nil), FreshAuthSeconds: window,
 		FreshAuthEnforced: enforced && window != nil, Version: d.Version,
 	}
 }
@@ -263,7 +272,7 @@ func approvalRuleOf(r gate.ApprovalRule, enforced bool) approvalRuleBody {
 	window := freshBody(r.FreshAuth)
 
 	return approvalRuleBody{
-		ID: string(r.ID), Count: r.Count, Approvers: approversOf(r.Approvers),
+		ID: string(r.ID), Count: r.Count, Approvers: approversOf(r.Approvers, r.Count, window != nil),
 		AuthorMayApprove: r.AuthorMayApprove, FreshAuthSeconds: window,
 		FreshAuthEnforced: enforced && window != nil, TimeoutSeconds: timeout, Version: r.Version,
 	}

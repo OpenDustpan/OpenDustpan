@@ -21,7 +21,7 @@
 - [x] 2.6 The API: `approvers.machineIds` on the approval rule and approval default routes, `gates[].machineIds` and `approvals[].machine` on the job response, in `internal/api/jobs/serve.go`. Run `make generate` and `make clients-generate`. Check: task 1.5 passes, and the diff of generated files comes from the generators only.
 - [x] 2.8 `HumansOnly` on `Approvers` and `Gate`, in the codec, the service and the matcher. Check: the row 23 passes at each layer.
 - [x] 2.9 The save of a rule or a default refuses `machineIds` with `freshAuthSeconds`, in both directions. The error names the requirement and the fix. Check: `TestMachineAndWindowRefusedOnSave` verifies row 24 and that each refusal leaves the stored version unchanged.
-- [ ] 2.10 The job response and the rule response show the eligibility of each machine with its reason, and mark a rule that machines alone can satisfy. Check: `TestMachineEligibility` (NEW) passes in `internal/servertest`.
+- [x] 2.10 The job response and the rule response show the eligibility of each machine with its reason, and mark a rule that machines alone can satisfy. Check: `TestMachineEligibility` (NEW) passes in `internal/servertest`.
 - [x] 2.7 Not applicable: no request flow of the budget test approves a job. Text of the plan: Set the round-trip budgets of the changed request flows in the existing files `internal/servertest/roundtrips_conflict_test.go`, `internal/servertest/roundtrips_model_test.go` and `internal/servertest/roundtrips_test.go`. Check: the budget test passes.
 
 ## 3. Security tests

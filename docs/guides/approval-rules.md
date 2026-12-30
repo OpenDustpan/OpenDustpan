@@ -160,6 +160,26 @@ Do this for each collection and unit that has a default, too. The job document s
 `machineIds` for each gate, `humansOnly` when true and `machine` for each approval. The audit entry of an
 approval has the changes `credential`, `machine` and `machineId`, and the ID of the token.
 
+### Read the eligibility of each machine
+
+When a rule or a default names machines, read `approvers.machineEligibility`.
+On a job, read `machineEligibility` on each gate. The entries in `entries`
+have the same order as `machineIds`. Each entry has `eligible` and a reason:
+
+| Reason | What it means |
+| --- | --- |
+| `named` | The requirement accepts this machine. |
+| `humans-only` | Only a person in a session can approve. |
+| `fresh-window` | The stored requirement has a window. |
+| `starter` | This principal started the job. |
+| `destroy-step` | The destroy needs a fresh step. |
+| `missing-id` | The stored ID is empty. |
+
+`machinesAlone` is true when enough different machines can fill all the slots
+of this requirement. The answer describes one requirement at a time. It does
+not check current grants, token validity or whether another requirement uses
+the same approval. The server checks the request when the machine approves.
+
 ### Best practices
 
 Use these examples as the body of an [approval rule](#store-an-approval-rule).

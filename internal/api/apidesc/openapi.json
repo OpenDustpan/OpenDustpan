@@ -716,6 +716,9 @@
           "humansOnly": {
             "type": "boolean"
           },
+          "machineEligibility": {
+            "$ref": "#/components/schemas/MachineEligibility"
+          },
           "machineIds": {
             "items": {
               "type": "string"
@@ -5909,6 +5912,9 @@
           "humansOnly": {
             "type": "boolean"
           },
+          "machineEligibility": {
+            "$ref": "#/components/schemas/MachineEligibility"
+          },
           "machineIds": {
             "items": {
               "type": "string"
@@ -7920,6 +7926,39 @@
           }
         },
         "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "MachineEligibility": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/MachineEligibilityEntry"
+            },
+            "type": "array"
+          },
+          "machinesAlone": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "entries",
+          "machinesAlone"
+        ],
+        "type": "object"
+      },
+      "MachineEligibilityEntry": {
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "eligible",
           "reason"
         ],
         "type": "object"
