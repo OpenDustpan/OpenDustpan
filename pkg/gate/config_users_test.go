@@ -348,7 +348,20 @@ func TestHumansOnlyCount(t *testing.T) {
 			if !errors.Is(defErr, tc.want) || !errors.Is(ruleErr, tc.want) {
 				t.Fatalf("save = %v and %v, want %v", defErr, ruleErr, tc.want)
 			}
-			if tc.want != nil && len(st.writes) != 0 {
+			if tc.want == nil {
+				if len(st.writes) != 2 || st.def == nil || st.rule == nil {
+					t.Fatal("want one stored default and one stored rule")
+				}
+
+				for _, got := range []gate.Approvers{st.def.Approvers, st.rule.Approvers} {
+					if !got.HumansOnly || !slices.Equal(got.MachineIDs, []string{tc.machine}) {
+						t.Fatalf("stored approvers = %+v, want humans only and machine ID %q", got, tc.machine)
+					}
+				}
+
+				return
+			}
+			if len(st.writes) != 0 {
 				t.Fatalf("writes = %d, want none", len(st.writes))
 			}
 		})

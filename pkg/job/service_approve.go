@@ -25,7 +25,9 @@ import (
 //     and a phase with no approval gate that waits.
 //  5. The fresh MFA step of the approval of a destroy.
 //  6. An approval by an agent, by a subject that may not fill a slot, and by
-//     the starter when no approval gate allows it.
+//     the starter when no approval gate allows it. A machine can never
+//     approve its own job. Its principal ID must appear on a gate that
+//     allows machines and has no fresh authentication window.
 //  7. The fresh step against the window of each requirement of the approver.
 //  8. The binding to the plan of the phase before, when there is one.
 //

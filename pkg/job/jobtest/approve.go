@@ -465,19 +465,7 @@ func testMachineApproval(t *testing.T, h Harness) {
 		return c
 	}
 
-	refuse := func(name string, c job.Change) {
-		t.Helper()
-
-		_, err := h.Jobs.Apply(t.Context(), c, f.fence, nil)
-		if !errors.Is(err, job.ErrApproverCredential) {
-			t.Fatalf("%s: Apply = %v, want ErrApproverCredential", name, err)
-		}
-
-		got, err := h.Jobs.Get(t.Context(), j.ID)
-		if err != nil || got.Version != j.Version || len(got.Phases[1].Approvals) != 0 {
-			t.Fatalf("%s: job = version %d, %v; want no change", name, got.Version, err)
-		}
-	}
+	refuse := machineRefusalCheck(t, h, f, &j)
 
 	refuse("not named", machine(other, ids[other], gates[0].Name))
 	refuse("the ID of another machine", machine(other, ids[bot], gates[0].Name))
@@ -524,13 +512,8 @@ func testMachineStarter(t *testing.T, h Harness) {
 	session := machine("cy", person, gates[0].Name)
 	session.Approval.Credential = identity.CredentialSession
 
-	refuse := func(name string, c job.Change) {
-		t.Helper()
+	refuse := machineRefusalCheck(t, h, f, &j)
 
-		if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrApproverCredential) {
-			t.Fatalf("%s: Apply = %v, want ErrApproverCredential", name, err)
-		}
-	}
 	refuse("job starter", machine(j.StartedBy, starter, gates[0].Name))
 	refuse("empty ID", machine("cy", "", gates[0].Name))
 	refuse("stored window", machine("cy", person, gates[0].Name, gates[1].Name))
@@ -570,8 +553,32 @@ func testDisabledMachineApproval(t *testing.T, h Harness) {
 	c := verdictFor(&j, bot, job.EventApprovalRecorded, gates[0].Name)
 	c.Approval.Credential, c.Approval.MachineID = identity.CredentialAccessToken, id
 
-	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrApproverCredential) {
-		t.Fatalf("Apply = %v, want ErrApproverCredential", err)
+	refuse := machineRefusalCheck(t, h, f, &j)
+	refuse("disabled machine", c)
+}
+
+// machineRefusalCheck reads the job again after each refusal. A failed
+// approval must neither consume a version nor leave a vote for another gate.
+func machineRefusalCheck(t *testing.T, h Harness, f fixture, j *job.Job) func(string, job.Change) {
+	t.Helper()
+
+	return func(name string, c job.Change) {
+		t.Helper()
+
+		_, err := h.Jobs.Apply(t.Context(), c, f.fence, nil)
+		if !errors.Is(err, job.ErrApproverCredential) {
+			t.Fatalf("%s: Apply = %v, want ErrApproverCredential", name, err)
+		}
+
+		got, err := h.Jobs.Get(t.Context(), j.ID)
+		if err != nil {
+			t.Fatalf("%s: read job after refusal: %v", name, err)
+		}
+
+		if got.Version != j.Version || got.Current != j.Current || len(got.Phases[j.Current].Approvals) != 0 {
+			t.Fatalf("%s: job = version %d, phase %d; want version %d, phase %d and no approvals",
+				name, got.Version, got.Current, j.Version, j.Current)
+		}
 	}
 }
 
