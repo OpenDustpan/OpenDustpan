@@ -294,7 +294,9 @@ func (h *Handler) lockRoutes() []Route {
 			// is optional.
 			Scope:   ScopeAuthorized,
 			Actions: []identity.Action{identity.ActionUnitWriteForced},
-			Resolve: h.resolveWorkspaceID,
+			// Resolve and authorize before the handler's bounded read. An
+			// unreadable or oversized request must reach the denial recorder.
+			Resolve: h.workspaceIn("id"),
 			Serve:   h.forceUnlockWorkspace,
 		},
 	}

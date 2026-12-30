@@ -28,18 +28,25 @@ func (h *Handler) SetHoldRelease(service *changeholdsvc.AuthorizedService) {
 	}
 }
 
-func (h *Handler) recordHoldUnlockDenial(r *http.Request, p identity.Principal, obj identity.Object, reason string) {
-	h.guard.Record(
+// Keep malformed input separate from policy refusals in the limiter.
+// The route has already resolved the workspace ID before any body read.
+func (h *Handler) recordHoldUnlockDenial(
+	r *http.Request,
+	p identity.Principal,
+	obj identity.Object,
+	code, reason string,
+) {
+	h.guard.RecordKeyed(
 		r.Context(),
 		r,
 		p,
 		refusal.Denial{
 			Action:       identity.ActionUnitWriteForced,
-			Object:       obj,
+			Object:       obj.WithUnitID(r.PathValue("id")),
 			Reason:       reason,
 			ReasonWithin: nil,
 			Window:       0,
-		},
+		}, refusal.KeyHint{Code: code, ByClient: false},
 	)
 }
 
@@ -52,7 +59,7 @@ func (h *Handler) forceReleaseHolds(
 ) {
 	ctx := r.Context()
 	if h.releaseHolds == nil || r.URL.RawQuery != "" || attrs.LockID != "" || attrs.LockHolder != "" {
-		h.recordHoldUnlockDenial(r, p, obj, "unsupported change hold release request")
+		h.recordHoldUnlockDenial(r, p, obj, errcode.RequestBodyInvalid, "unsupported change hold release request")
 		h.writeError(ctx, w, errInvalidBody)
 		return
 	}
@@ -103,7 +110,13 @@ func (h *Handler) checkedHoldWorkspace(r *http.Request, in *changehold.Release) 
 		return workspace.Workspace{}, err
 	}
 	if !holdcaller.Person(r, in.Principal, &in.By) {
-		h.recordHoldUnlockDenial(r, in.Principal, in.Unit, "only a person can release a change hold")
+		h.recordHoldUnlockDenial(
+			r,
+			in.Principal,
+			in.Unit,
+			errcode.AccessDenied,
+			"only a person can release a change hold",
+		)
 		return workspace.Workspace{}, identity.ErrDenied
 	}
 	ws, err := h.workspaces.GetByID(ctx, workspace.ID(in.Unit.UnitID()))
@@ -117,7 +130,7 @@ func (h *Handler) checkedHoldWorkspace(r *http.Request, in *changehold.Release) 
 	actual, err := unitObject(ws.Ref)
 	if err != nil || ns.ID == "" || ns.ID != ws.NamespaceID || ns.Name != ws.Ref.Namespace ||
 		actual.WithUnitID(ws.ID.String()) != in.Unit {
-		h.recordHoldUnlockDenial(r, in.Principal, in.Unit, "change hold target not found")
+		h.recordHoldUnlockDenial(r, in.Principal, in.Unit, errcode.WorkspaceNotFound, "change hold target not found")
 		return workspace.Workspace{}, workspace.ErrNotFound
 	}
 	// The release transaction checks forced-write switches against the

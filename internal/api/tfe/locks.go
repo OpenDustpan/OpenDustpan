@@ -595,7 +595,7 @@ func (h *Handler) forceUnlockWorkspace(
 
 	attrs, err := readForceUnlockAttributes(w, r)
 	if err != nil {
-		h.recordHoldUnlockDenial(r, p, obj, "invalid force-unlock request")
+		h.recordHoldUnlockDenial(r, p, obj, classify(err).code, "invalid force-unlock request")
 		h.writeError(ctx, w, err)
 		return
 	}
