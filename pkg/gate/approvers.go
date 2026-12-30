@@ -71,7 +71,7 @@ func RuleApprovers(a Approvers) Approvers {
 
 	return Approvers{
 		Groups: a.Groups, GroupIDs: nil, Users: []string{NoApprover}, UnitOwners: false, UserIDs: nil,
-		MachineIDs: nil,
+		MachineIDs: nil, HumansOnly: a.HumansOnly,
 	}
 }
 
@@ -169,7 +169,7 @@ func (p ApproverPolicy) ruleApprovers(a Approvers) Approvers {
 	out := Approvers{
 		Groups: read.Groups, GroupIDs: read.GroupIDs, UnitOwners: read.UnitOwners,
 		Users:   slices.DeleteFunc(slices.Clone(read.Users), func(u string) bool { return !p.CountsAsSignature(u) }),
-		UserIDs: nil, MachineIDs: read.MachineIDs,
+		UserIDs: nil, MachineIDs: read.MachineIDs, HumansOnly: read.HumansOnly,
 	}
 
 	if out.Empty() {

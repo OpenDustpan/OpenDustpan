@@ -128,6 +128,11 @@ The rules are:
   `job:approve` on the unit of the job. Without `namespace:read` or `job:read` the answer is 404.
 - A requirement that names machines only accepts no person. To let a person approve too,
   name users, groups or the unit owners in the same requirement.
+- To require a person in a session, set `approvers.humansOnly` to `true`.
+  Even a token of a person in `machineIds` gets 403 for that requirement.
+  Name a user, a group or the unit owners as well if you keep machine IDs.
+  With only machine IDs, no one can approve. Another requirement of the same
+  job can still accept a machine.
 - A machine never approves a job that it started. No setting changes this.
 - The server refuses to save a requirement with both `machineIds` and
   `freshAuthSeconds`, even when the window is 0 or `freshAuthEnabled` is off.
@@ -144,7 +149,7 @@ The save refuses a value that is not the ID of an enabled service principal or p
 with 422 and the code `gate.approvers-machine-missing`. An approval that the server
 refuses answers 403 and writes an entry with the outcome `denied` to the audit log.
 
-To see each machine that can approve in a namespace, read the default:
+To see which machines a namespace names and whether it requires a person, read the default:
 
 ```sh
 curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
@@ -152,7 +157,7 @@ curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
 ```
 
 Do this for each collection and unit that has a default, too. The job document shows
-`machineIds` for each gate, and `machine` for each approval. The audit entry of an
+`machineIds` for each gate, `humansOnly` when true and `machine` for each approval. The audit entry of an
 approval has the changes `credential`, `machine` and `machineId`, and the ID of the token.
 
 ## An apply that waits for the gates
@@ -212,6 +217,7 @@ The server answers 200 with the stored default:
 | --- | --- |
 | `count` | The number of approvals. Give 1 to 10. |
 | `approvers.groups`, `approvers.users` | Who may approve. To let any person who holds the approve action approve, give none, no `machineIds` and `unitOwners` false. Give at most 100 names of at most 256 bytes. |
+| `approvers.humansOnly` | When true, only a person in a session can approve. An absent field means false. |
 | `approvers.machineIds` | The stable IDs of the principals that may approve with an access token. Give at most 100 IDs. The answer omits an empty list. See [Let a machine approve](#let-a-machine-approve). |
 | `approvers.unitOwners` | Lets the owners of the unit approve. |
 | `freshAuthSeconds` | The age that a sign-in must not exceed for an approval. Give `null` for none, 0 for a new sign-in at each approval, or 60 to 900 seconds. |
@@ -237,8 +243,8 @@ rule:
   enabled persons of each named group. A disabled principal does not count,
   and a member who left the group does not count. A person in two groups counts
   twice. A service principal or a workload in `users` or in a group counts no
-  one. The server counts each ID in `machineIds` once, but only when
-  `freshAuthSeconds` is null: a machine cannot sign in again. With
+  one. The save counts each ID in `machineIds` once. When `humansOnly` is true,
+  make sure that enough people can approve without a token. With
   `unitOwners` true, or with no approver named, the server checks no count,
   because the owners or the holders of the approve action are not known when
   you save.
@@ -551,7 +557,7 @@ the new value.
   API gets 409 `settings.locked`. `opendustpan dev` does not read them.
 
 - With the setting off, an access token may approve a `destroy` when
-  `machineIds` of the requirement names its principal. The server still checks
+  `machineIds` of the requirement names its principal and `humansOnly` is false. The server still checks
   the plan binding. The audit entry of a `destroy` approval records
   `auth: none`. An agent still cannot approve.
 - With the setting on, each step in this guide asks for a fresh authentication,

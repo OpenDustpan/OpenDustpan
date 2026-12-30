@@ -56,3 +56,19 @@ func TestGatesOfRefusesAnEmptyMachineID(t *testing.T) {
 		t.Fatalf("gatesOf = %+v, %v, want ErrUnavailable", got, err)
 	}
 }
+
+// TestGatesOfKeepsHumansOnly checks the requirement that the job stores.
+func TestGatesOfKeepsHumansOnly(t *testing.T) {
+	t.Parallel()
+
+	const id = "prn-machine"
+
+	var r gate.Requirement
+	r.Name, r.Count = gate.DefaultRequirement(), 1
+	r.Approvers.MachineIDs, r.Approvers.HumansOnly = []string{id}, true
+
+	got, err := gatesOf([]gate.Requirement{r}, []gate.Scope{gate.InstallationScope()})
+	if err != nil || len(got) != 1 || !got[0].NamesMachine(id) || got[0].AcceptsMachine(id) {
+		t.Fatalf("gatesOf = %+v, %v, want a named machine that cannot approve", got, err)
+	}
+}

@@ -572,7 +572,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						BindPlan:  true,
 						FreshAuth: gate.NoFreshAuth(),
 						Users:     nil,
-						UserIDs:   nil, MachineIDs: nil,
+						UserIDs:   nil, MachineIDs: nil, HumansOnly: false,
 						UnitOwners: false,
 						Scope:      gate.Scope{},
 					},

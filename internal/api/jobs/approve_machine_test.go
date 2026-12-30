@@ -67,10 +67,19 @@ func machineRows() []machineRow {
 	users.Users, users.UserIDs = []string{"ada"}, []string{"prn-1"}
 	groups := machineGate("default", none)
 	groups.Groups, groups.GroupIDs = []string{"ops"}, []string{"grp-1"}
+	humans := machineGate("default", none, "prn-1")
+	humans.HumansOnly = true
 	self := machineGate("default", none, "prn-1")
 	self.AllowSelf = true
 
 	return []machineRow{
+		{"humans only", service, token, []job.Gate{humans}, keep, errcode.JobNoRequirement, "only a person"},
+		{
+			"personal token, humans only", identity.KindPerson, token,
+			[]job.Gate{humans},
+			keep,
+			errcode.JobNoRequirement, "only a person",
+		},
 		{"a named service principal", service, token, named, keep, "", ""},
 		{"a named person with a token", identity.KindPerson, token, named, keep, "", ""},
 		{

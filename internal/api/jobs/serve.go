@@ -296,9 +296,11 @@ type gateResponse struct {
 	// MachineIDs holds the stable principal IDs of the service principals and
 	// the persons that may approve with an access token.
 	MachineIDs []string `json:"machineIds,omitempty"`
-	UnitOwners bool     `json:"unitOwners"`
-	AllowSelf  bool     `json:"allowSelf"`
-	BindPlan   bool     `json:"bindPlan"`
+	// HumansOnly keeps access tokens out of this requirement, even for a principal in MachineIDs.
+	HumansOnly bool `json:"humansOnly,omitempty"`
+	UnitOwners bool `json:"unitOwners"`
+	AllowSelf  bool `json:"allowSelf"`
+	BindPlan   bool `json:"bindPlan"`
 	// FreshAuthSeconds is the longest age of the fresh step of an approval of
 	// the gate. It is null for a gate that asks for none.
 	FreshAuthSeconds *int `json:"freshAuthSeconds"`
@@ -805,7 +807,8 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 
 		out.Gates = append(out.Gates, gateResponse{
 			Type: string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals, Groups: g.Groups, Users: g.Users,
-			MachineIDs: g.MachineIDs, UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
+			MachineIDs: g.MachineIDs, HumansOnly: g.HumansOnly,
+			UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
 			FreshAuthSeconds: windowOf(g.FreshAuth), FreshAuthEnforced: g.FreshAuth.Set && freshRequired,
 		})
 	}

@@ -155,7 +155,7 @@ func sample[T gate.Object](t *testing.T, scope gate.Scope, id gate.ID, salt stri
 		Users:      nil,
 		UnitOwners: false,
 		UserIDs:    nil,
-		MachineIDs: nil,
+		MachineIDs: nil, HumansOnly: false,
 	}
 
 	switch any(zero).(type) {

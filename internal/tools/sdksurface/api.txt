@@ -7244,7 +7244,7 @@ type pkg/gate.ApprovalDefault struct{Scope pkg/gate.Scope; Version int64; Count 
 type pkg/gate.ApprovalRule struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Approvers pkg/gate.Approvers; Count int; AuthorMayApprove bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration}
 type pkg/gate.ApproverDirectory interface{GroupByID(ctx context.Context, id string) (pkg/gate.GroupRef, pkg/gate.MemberCounts, error); pkg/gate.GroupResolver}
 type pkg/gate.ApproverPolicy struct{Production bool "json:\"-\""; IsDev pkg/gate.DevSubjectMatcher "json:\"-\""}
-type pkg/gate.Approvers struct{Groups []string "json:\"groups\""; GroupIDs []string "json:\"groupIds\""; Users []string "json:\"users\""; UserIDs []string "json:\"userIds\""; MachineIDs []string "json:\"machineIds\""; UnitOwners bool "json:\"unitOwners\""}
+type pkg/gate.Approvers struct{Groups []string "json:\"groups\""; GroupIDs []string "json:\"groupIds\""; Users []string "json:\"users\""; UserIDs []string "json:\"userIds\""; MachineIDs []string "json:\"machineIds\""; HumansOnly bool "json:\"humansOnly,omitempty\""; UnitOwners bool "json:\"unitOwners\""}
 type pkg/gate.ApproversError struct{Reason pkg/gate.ApproversReason; Count int64; People int64}
 type pkg/gate.ApproversReason int
 type pkg/gate.BlueprintVersion struct{Name string; Version int}
@@ -7606,7 +7606,7 @@ type pkg/job.FreezeCursor struct{StartsAt time.Time; ID string}
 type pkg/job.FreezePage struct{After pkg/job.FreezeCursor; Limit int}
 type pkg/job.FreezeStore interface{CreateFreeze(ctx context.Context, f pkg/job.Freeze, fence pkg/namespace.Fence, e pkg/audit.Entry) error; EndFreeze(ctx context.Context, id string, by string, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ListFreezes(ctx context.Context, ns pkg/namespace.Name, since time.Time, page pkg/job.FreezePage) ([]pkg/job.Freeze, error)}
 type pkg/job.FrozenError struct{Freeze string}
-type pkg/job.Gate struct{Type pkg/job.GateType; Name string; Approvals int; Groups []string; GroupIDs []string; Users []string; UserIDs []string; MachineIDs []string; UnitOwners bool; Scope pkg/gate.Scope; AllowSelf bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration; BindPlan bool}
+type pkg/job.Gate struct{Type pkg/job.GateType; Name string; Approvals int; Groups []string; GroupIDs []string; Users []string; UserIDs []string; MachineIDs []string; HumansOnly bool; UnitOwners bool; Scope pkg/gate.Scope; AllowSelf bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration; BindPlan bool}
 type pkg/job.GateError struct{Gates []pkg/job.EnforcedGate}
 type pkg/job.GateGuard interface{Enforced(ctx context.Context, unit pkg/identity.Object) ([]pkg/job.EnforcedGate, error); MissingParts() error}
 type pkg/job.GateStatus string
@@ -9612,6 +9612,7 @@ var pkg/job.ErrFreezeDamaged error
 var pkg/job.ErrFrozen error
 var pkg/job.ErrGateEnforced error
 var pkg/job.ErrHashMismatch error
+var pkg/job.ErrHumansOnly error
 var pkg/job.ErrInvalid error
 var pkg/job.ErrKeyConflict error
 var pkg/job.ErrLateRequest error

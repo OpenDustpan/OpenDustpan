@@ -15,6 +15,9 @@ var (
 	// requirement names by its stable ID. A *DeniedError always wraps it with
 	// ErrNoRequirement, so it is also identity.ErrDenied.
 	ErrMachineNotNamed = errors.New("no requirement names this machine by its stable ID")
+	// ErrHumansOnly reports that a requirement names the principal but
+	// accepts only an approval from a person in a session.
+	ErrHumansOnly = errors.New("the requirement accepts only a person in a session")
 	// ErrMachineWindow reports an approval by a machine that only requirements
 	// with a fresh window name. A machine never gives a fresh step. ErrAuthStale
 	// is always wrapped with it.
@@ -58,11 +61,11 @@ func (g Gate) NamesMachine(id string) bool {
 }
 
 // AcceptsMachine reports whether the machine with this stable ID can fill a
-// slot of g. The gate must name it and store no fresh window. The stored window
+// slot of g. The gate must name it, allow machines and have no window. The window
 // decides, whatever the installation setting freshAuthEnabled says, so that the
 // setting never changes who may approve.
 func (g Gate) AcceptsMachine(id string) bool {
-	return g.NamesMachine(id) && !g.FreshAuth.Set
+	return g.NamesMachine(id) && !g.HumansOnly && !g.FreshAuth.Set
 }
 
 // MachinesOnly reports whether g is an approval gate that names machines and no
@@ -79,13 +82,20 @@ func (a Approval) Machine() bool {
 }
 
 // MachineRefusal returns the error for a machine that no gate of gates accepts:
-// ErrMachineWindow when a gate with a window names the machine, and
-// ErrMachineNotNamed otherwise. Each error names the requirements and the fix.
+// a humans-only rule, a fresh window or no entry for the machine.
 func MachineRefusal(id string, gates []Gate, unit identity.Object) error {
-	windowed := slices.DeleteFunc(slices.Clone(gates), func(g Gate) bool { return !g.NamesMachine(id) })
-	if len(windowed) > 0 {
+	named := slices.DeleteFunc(slices.Clone(gates), func(g Gate) bool { return !g.NamesMachine(id) })
+	if i := slices.IndexFunc(named, func(g Gate) bool { return g.HumansOnly }); i >= 0 {
+		return &DeniedError{
+			Action: ActionJobApprove, Object: unit,
+			Err: fmt.Errorf("%w: %w: %w: ask an eligible person to approve %s in a console session",
+				identity.ErrDenied, ErrNoRequirement, ErrHumansOnly, requirementNames(named[i:i+1])),
+		}
+	}
+
+	if len(named) > 0 {
 		return fmt.Errorf("%w: %w: clear freshAuthSeconds of %s, or name the machine in a requirement of its own",
-			ErrAuthStale, ErrMachineWindow, requirementNames(windowed))
+			ErrAuthStale, ErrMachineWindow, requirementNames(named))
 	}
 
 	fix := "this principal has no stored ID"

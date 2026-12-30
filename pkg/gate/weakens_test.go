@@ -22,8 +22,8 @@ func storedRule(when ...gate.OwnershipEntry) gate.OwnershipRule {
 	r.Count, r.Paths = 2, []string{"modules/net/**", "modules/dns/**"}
 	r.FreshAuth = gate.FreshAuth{Set: true, Seconds: 300}
 	r.Approvers = gate.Approvers{
-		MachineIDs: nil,
-		Groups:     []string{"net", "sec"}, GroupIDs: []string{"id-net", "id-sec"},
+		MachineIDs: nil, HumansOnly: false,
+		Groups: []string{"net", "sec"}, GroupIDs: []string{"id-net", "id-sec"},
 		Users: []string{"alice"}, UserIDs: []string{"id-alice"}, UnitOwners: false,
 	}
 
@@ -81,6 +81,11 @@ func TestOwnershipWeakenMachines(t *testing.T) {
 	stored := storedRule()
 	stored.FreshAuth = gate.NoFreshAuth()
 	stored.Approvers.MachineIDs = []string{"prn-a", "prn-b"}
+	humans := stored
+	humans.Approvers.HumansOnly = true
+	if step := gate.OwnershipChangeStepForTest(humans, stored); !step.Weaker || !step.Needed() {
+		t.Errorf("allow machines again: step = %+v, want fresh authentication", step)
+	}
 
 	for name, tt := range map[string]struct {
 		ids    []string

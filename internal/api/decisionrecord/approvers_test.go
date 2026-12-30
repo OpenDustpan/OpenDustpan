@@ -106,7 +106,7 @@ func TestReadAnswersEmptyApproverSlices(t *testing.T) {
 					GroupIDs:   full,
 					Users:      full,
 					UserIDs:    full,
-					MachineIDs: nil,
+					MachineIDs: nil, HumansOnly: false,
 					UnitOwners: false,
 				}
 				set(&a, st.value)
@@ -152,7 +152,7 @@ func TestReadAnswersEveryApproverSliceField(t *testing.T) {
 	t.Parallel()
 
 	got := approversJSON(t, readAcme(t, withApprovers("acme", recordID, gate.Approvers{
-		Groups: nil, GroupIDs: nil, Users: nil, UserIDs: nil, MachineIDs: nil, UnitOwners: false,
+		Groups: nil, GroupIDs: nil, Users: nil, UserIDs: nil, MachineIDs: nil, HumansOnly: false, UnitOwners: false,
 	})))
 
 	for field := range reflect.TypeFor[gate.Approvers]().Fields() {
@@ -201,7 +201,7 @@ func TestRoutesAnswerNoNullApprovers(t *testing.T) {
 		GroupIDs:   nil,
 		Users:      nil,
 		UserIDs:    nil,
-		MachineIDs: nil,
+		MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 	}
 

@@ -104,6 +104,66 @@ func TestMachineApprovalJobsAPI(t *testing.T) {
 	checkMachineAudit(t, h, named.id)
 }
 
+// TestHumansOnlyJobsAPI uses both credentials of the same named person.
+// Only the session may fill this requirement.
+func TestHumansOnlyJobsAPI(t *testing.T) {
+	t.Parallel()
+
+	h := newRoundTripHarness(t, traceOff, dustpan.WithPublicURL(publicURL))
+	h.createWorkspace("web")
+	role := approverRole(h)
+	person := newJobPerson(h, "release")
+	grantJobRole(h, person.id, role)
+
+	body := `{"count":1,"approvers":{"users":["release"],"machineIds":["` + person.id + `"],"humansOnly":true}}`
+	saved := h.call(http.MethodPut, approvalDefaultRoute, body, http.StatusOK)
+	if !strings.Contains(saved, `"humansOnly":true`) {
+		t.Fatalf("saved default lost humansOnly: %s", saved)
+	}
+
+	path := waitingRefresh(h)
+	h.token = person.personalToken(h)
+	refused := h.call(http.MethodPost, path+"/approvals", approveBody, http.StatusForbidden)
+	if !strings.Contains(refused, `"errorCode":"job.no-requirement"`) || !strings.Contains(refused, "only a person") {
+		t.Fatalf("token answer = %s, want a refusal that names the humans-only rule", refused)
+	}
+
+	checkHumansOnlyDenial(h, person.machineAnswer(h, http.MethodGet, path, "", http.StatusOK), person.id)
+
+	var approved machineJob
+	h.decode(person.machineAnswer(h, http.MethodPost, path+"/approvals", approveBody, http.StatusCreated), &approved)
+	if len(approved.Phases) != 1 || len(approved.Phases[0].Approvals) != 1 || approved.Phases[0].Approvals[0].Machine ||
+		(approved.State != "queued" && approved.State != "dispatched") {
+		t.Fatalf("job = %+v, want one session approval and a ready job", approved)
+	}
+}
+
+// machineAnswer permits the principal ID only in the explicit machine list.
+// The rest of the response must still contain no session or principal data.
+func (p jobPerson) machineAnswer(h *rtHarness, method, path, body string, want int) string {
+	h.t.Helper()
+
+	answer := p.send(h, method, path, body, want)
+	p.checkBody(h.t, strings.Replace(answer, `"machineIds":["`+p.id+`"]`, "", 1))
+
+	return answer
+}
+
+// checkHumansOnlyDenial verifies the stored gate, unchanged approval list and audit entry.
+func checkHumansOnlyDenial(h *rtHarness, body, id string) {
+	h.t.Helper()
+
+	var doc machineJob
+	h.decode(body, &doc)
+	if doc.State != "awaiting-approval" || len(doc.Phases) != 1 || len(doc.Phases[0].Gates) != 1 ||
+		len(doc.Phases[0].Approvals) != 0 ||
+		!doc.Phases[0].Gates[0].HumansOnly || !slices.Equal(doc.Phases[0].Gates[0].MachineIDs, []string{id}) {
+		h.t.Fatalf("job = %+v, want the humans-only rule and no approvals", doc)
+	}
+
+	checkApproveDenials(h.t, h, 1)
+}
+
 type machineJob struct {
 	State  string         `json:"state"`
 	Phases []machinePhase `json:"phases"`
@@ -115,6 +175,7 @@ type machinePhase struct {
 }
 
 type machineGate struct {
+	HumansOnly bool     `json:"humansOnly"`
 	MachineIDs []string `json:"machineIds"`
 }
 

@@ -427,7 +427,7 @@ func GateFor(ctx context.Context, d *policy.Combined, bindPlan bool, groups gate
 			GroupIDs:  ids,
 			AllowSelf: false, Timeout: 0, BindPlan: bindPlan,
 			Users:   nil,
-			UserIDs: nil, MachineIDs: nil,
+			UserIDs: nil, MachineIDs: nil, HumansOnly: false,
 			UnitOwners: false,
 			Scope:      gate.Scope{},
 			FreshAuth:  gate.NoFreshAuth(),

@@ -443,7 +443,7 @@ func testReconcileGate(t *testing.T, h Harness) {
 		BindPlan:  false,
 		FreshAuth: gate.NoFreshAuth(),
 		Users:     nil,
-		UserIDs:   nil, MachineIDs: nil,
+		UserIDs:   nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -466,7 +466,7 @@ func testReconcileApprovedGate(t *testing.T, h Harness) {
 		BindPlan:  false,
 		FreshAuth: gate.NoFreshAuth(),
 		Users:     nil,
-		UserIDs:   nil, MachineIDs: nil,
+		UserIDs:   nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -533,7 +533,7 @@ func confirmationNoneRun(t *testing.T, h Harness, p freshstep.Policy) job.Reconc
 		BindPlan:  false,
 		FreshAuth: gate.NoFreshAuth(),
 		Users:     nil,
-		UserIDs:   nil, MachineIDs: nil,
+		UserIDs:   nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}

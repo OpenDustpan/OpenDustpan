@@ -42,6 +42,9 @@ func TestApplyChecksTheMachine(t *testing.T) {
 		{"agent principal", identity.KindAgent, keep, false},
 		{"no principal row", "", keep, false},
 		{"gate that names nobody", identity.KindService, names("open"), false},
+		{"humans only", identity.KindService, func(j *job.Job, _ *job.Approval) {
+			j.Phases[0].Gates[0].HumansOnly = true
+		}, false},
 		{"gate with a window", identity.KindService, names("window"), false},
 		{"one gate that does not accept it", identity.KindService, names("named", "open"), false},
 		{"unknown gate", identity.KindService, names("other"), false},

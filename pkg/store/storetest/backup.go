@@ -922,7 +922,7 @@ func seedBackupGate(t *testing.T, s BackupStore, acme namespace.Namespace) {
 			GroupIDs:   []string{"group-id-1"},
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil, MachineIDs: nil,
+			UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 		},
 		AuthorMayApprove: false,
 		Timeout:          0,

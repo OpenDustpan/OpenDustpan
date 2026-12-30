@@ -102,7 +102,7 @@ func twoApprovals() job.Gate {
 		Type: job.GateApproval, Name: "", Approvals: 2, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
 		BindPlan: true,
 		Users:    nil,
-		UserIDs:  nil, MachineIDs: nil,
+		UserIDs:  nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 		FreshAuth:  gate.NoFreshAuth(),

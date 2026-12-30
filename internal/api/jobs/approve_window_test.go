@@ -43,7 +43,7 @@ func windowJob(t *testing.T, windows ...gate.FreshAuth) job.Job {
 			GroupIDs:   nil,
 			Users:      nil,
 			UserIDs:    nil,
-			MachineIDs: nil,
+			MachineIDs: nil, HumansOnly: false,
 			UnitOwners: false,
 			Scope:      gate.Scope{},
 			AllowSelf:  false,

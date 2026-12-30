@@ -64,7 +64,9 @@ func (s approverStore) Snapshot(ctx context.Context, scopes []gate.Scope) (gate.
 
 // users returns approvers that name the users only.
 func users(names ...string) gate.Approvers {
-	return gate.Approvers{Groups: nil, GroupIDs: nil, Users: names, UnitOwners: false, UserIDs: nil, MachineIDs: nil}
+	return gate.Approvers{
+		Groups: nil, GroupIDs: nil, Users: names, UnitOwners: false, UserIDs: nil, MachineIDs: nil, HumansOnly: false,
+	}
 }
 
 // newApproverEnv returns a service over a store whose rule two-eyes has the
@@ -154,6 +156,10 @@ func (tc approverCase) check(t *testing.T, kinds gate.KindReader) {
 		t.Fatalf("record requirements = %+v, want one", rec.Requirements)
 	}
 
+	if rec.Requirements[0].Approvers.HumansOnly != tc.approvers.HumansOnly {
+		t.Fatal("the humans-only rule changed during evaluation")
+	}
+
 	if got := rec.Requirements[0].Approvers.Users; !slices.Equal(got, tc.users) {
 		t.Fatalf("requirement users = %q, want %q", got, tc.users)
 	}
@@ -171,11 +177,13 @@ func TestEvaluateAppliesRuleApprovers(t *testing.T) {
 		GroupIDs:   nil,
 		Users:      []string{"dev:admin"},
 		UnitOwners: false,
-		UserIDs:    nil, MachineIDs: nil,
+		UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 	}
 
 	machine := users()
 	machine.MachineIDs = []string{"prn-machine"}
+	humans := users("alice")
+	humans.MachineIDs, humans.HumansOnly = machine.MachineIDs, true
 
 	nobody := []string{gate.NoApprover}
 	open := gate.ResultAwaitingApproval
@@ -187,6 +195,7 @@ func TestEvaluateAppliesRuleApprovers(t *testing.T) {
 		{"NoApprover and a person keeps the person", users(gate.NoApprover, "alice"), open, users("alice").Users},
 		{"a group stays open when its dev user goes", sre, open, nil},
 		{"a machine only is a requirement that can be met", machine, open, nil},
+		{"humans only keeps the named person", humans, open, users("alice").Users},
 		{"DEV:admin fills no slot", users("DEV:admin"), gate.ResultDeny, nobody},
 		{"bare dev is a plain subject", users("dev"), open, users("dev").Users},
 	}
@@ -207,7 +216,9 @@ func TestEvaluateAppliesRuleApprovers(t *testing.T) {
 func TestEvaluateDevTable4a4b(t *testing.T) {
 	t.Parallel()
 
-	none := gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil}
+	none := gate.Approvers{
+		Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil, HumansOnly: false,
+	}
 	nobody := []string{gate.NoApprover}
 
 	tests := []approverCase{
@@ -367,7 +378,9 @@ func TestEvaluateDevInstallationKeepsDevApprovers(t *testing.T) {
 func TestEvaluateEmptyApproverListDenies(t *testing.T) {
 	t.Parallel()
 
-	none := gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil}
+	none := gate.Approvers{
+		Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil, HumansOnly: false,
+	}
 
 	for _, kind := range []string{"production", "dev"} {
 		t.Run(kind, func(t *testing.T) {
@@ -426,34 +439,36 @@ func preset(a gate.Approvers) gate.ApprovalDefault {
 func TestGateRefusesRuleWithoutApprover(t *testing.T) {
 	t.Parallel()
 
-	none := gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil}
+	none := gate.Approvers{
+		Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil, HumansOnly: false,
+	}
 	nobody := gate.Approvers{
 		Groups:     nil,
 		GroupIDs:   nil,
 		Users:      []string{gate.NoApprover},
 		UnitOwners: false,
-		UserIDs:    nil, MachineIDs: nil,
+		UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 	}
 	mixed := gate.Approvers{
 		Groups:     nil,
 		GroupIDs:   nil,
 		Users:      []string{gate.NoApprover, "alice"},
 		UnitOwners: false,
-		UserIDs:    nil, MachineIDs: nil,
+		UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 	}
 	group := gate.Approvers{
 		Groups:     []string{"sre"},
 		GroupIDs:   nil,
 		Users:      []string{gate.NoApprover},
 		UnitOwners: false,
-		UserIDs:    nil, MachineIDs: nil,
+		UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 	}
 	owners := gate.Approvers{
 		Groups:     nil,
 		GroupIDs:   nil,
 		Users:      []string{gate.NoApprover},
 		UnitOwners: true,
-		UserIDs:    nil, MachineIDs: nil,
+		UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 	}
 
 	tests := []struct {
@@ -490,7 +505,9 @@ func TestRuleApproversReadsAnEmptyListAsNoApprover(t *testing.T) {
 	t.Parallel()
 
 	got := gate.RuleApprovers(
-		gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil},
+		gate.Approvers{
+			Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil, HumansOnly: false,
+		},
 	)
 	if len(got.Users) != 1 || got.Users[0] != gate.NoApprover || len(got.Groups) != 0 || got.UnitOwners {
 		t.Errorf("RuleApprovers(empty) = %+v, want Users [NoApprover]", got)
@@ -502,7 +519,7 @@ func TestRuleApproversReadsAnEmptyListAsNoApprover(t *testing.T) {
 		Users:      nil,
 		UnitOwners: false,
 		UserIDs:    nil,
-		MachineIDs: nil,
+		MachineIDs: nil, HumansOnly: false,
 	}
 	if got := gate.RuleApprovers(keep); len(got.Users) != 0 || len(got.Groups) != 1 {
 		t.Errorf("RuleApprovers(groups) = %+v, want unchanged", got)
@@ -575,7 +592,7 @@ func TestApproverPolicyValidate(t *testing.T) {
 					Users:      tc.users,
 					UnitOwners: false,
 					UserIDs:    nil,
-					MachineIDs: nil,
+					MachineIDs: nil, HumansOnly: false,
 				},
 			)
 			if (err != nil) != tc.wantErr || (err != nil && !errors.Is(err, gate.ErrInvalid)) {

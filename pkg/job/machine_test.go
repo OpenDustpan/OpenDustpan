@@ -78,8 +78,12 @@ type machineCase struct {
 
 func machineCases() []machineCase {
 	bot := machineOf("deploy-bot")
-	reader := &fakePrincipalIDs{id: machineID, err: nil, asked: nil}
+	reader := func() job.PrincipalIDs {
+		return &fakePrincipalIDs{id: machineID, err: nil, asked: nil}
+	}
 
+	humans := namedGate("a")
+	humans.HumansOnly = true
 	windowed := namedGate("a")
 	windowed.FreshAuth = windowOf(windowSeconds)
 
@@ -101,10 +105,10 @@ func machineCases() []machineCase {
 	agent.Agent = "dusty"
 
 	row := func(name string, a job.Actor, wantErr error, gates ...job.Gate) machineCase {
-		return machineCase{name: name, actor: a, gates: gates, ids: reader, mod: nil, wantFor: nil, wantErr: wantErr}
+		return machineCase{name: name, actor: a, gates: gates, ids: reader(), mod: nil, wantFor: nil, wantErr: wantErr}
 	}
 	allow := func(name string, a job.Actor, names []string, gates ...job.Gate) machineCase {
-		return machineCase{name: name, actor: a, gates: gates, ids: reader, mod: nil, wantFor: names, wantErr: nil}
+		return machineCase{name: name, actor: a, gates: gates, ids: reader(), mod: nil, wantFor: names, wantErr: nil}
 	}
 	with := func(c machineCase, ids job.PrincipalIDs, mod func(*job.Job)) machineCase {
 		c.ids, c.mod = ids, mod
@@ -117,6 +121,9 @@ func machineCases() []machineCase {
 		allow("a named person with a token", actorWithToken("carol", "tok-1"), []string{"a"}, namedGate("a")),
 		allow("only the gate with no window", bot, []string{"b"}, windowed, namedGate("b")),
 		allow("only the gate that names it", bot, []string{"b"}, matchGate("a", 1, false), namedGate("b")),
+		row("humans only", bot, job.ErrHumansOnly, humans),
+		row("personal token, humans only", actorWithToken("carol", "tok-1"), job.ErrHumansOnly, humans),
+		allow("only the gate that accepts machines", bot, []string{"b"}, humans, namedGate("b")),
 		row("a gate for anyone", bot, job.ErrMachineNotNamed, matchGate("a", 1, false)),
 		row("named in users", bot, job.ErrMachineNotNamed, users),
 		row(
@@ -139,7 +146,7 @@ func machineCases() []machineCase {
 		with(row("a failed read of the ID", bot, identity.ErrDenied, namedGate("a")),
 			&fakePrincipalIDs{id: machineID, err: errDriver, asked: nil}, nil),
 		with(row("no reader of IDs", bot, identity.ErrDenied, namedGate("a")), nil, nil),
-		with(row("a second approval", bot, job.ErrAlreadyApproved, namedGate("a"), namedGate("b")), reader,
+		with(row("a second approval", bot, job.ErrAlreadyApproved, namedGate("a"), namedGate("b")), reader(),
 			func(j *job.Job) {
 				ap := matchApproval("deploy-bot", "a")
 				ap.Credential, ap.MachineID = identity.CredentialAccessToken, machineID
@@ -290,6 +297,8 @@ func TestGatesStatusMachine(t *testing.T) {
 		return ap
 	}
 
+	humans := namedGate("a")
+	humans.HumansOnly = true
 	windowed := namedGate("a")
 	windowed.FreshAuth = windowOf(windowSeconds)
 	zero := namedGate("a")
@@ -304,6 +313,8 @@ func TestGatesStatusMachine(t *testing.T) {
 
 	mixed := namedGate("a")
 	mixed.Users, mixed.UserIDs = []string{"bo"}, []string{"prn-bo"}
+
+	mixed.HumansOnly = true
 
 	owners, grouped, damaged := namedGate("a"), namedGate("a"), namedGate("a")
 	owners.UnitOwners = true
@@ -327,6 +338,9 @@ func TestGatesStatusMachine(t *testing.T) {
 		{"no ID", namedGate("a"), []job.Approval{machine("bot", "")}, true, job.GateWaiting},
 		{"no ID, and the gate holds an empty one", blank, []job.Approval{machine("bot", "")}, true, job.GateWaiting},
 		{"a trust token with no ID", matchGate("a", 1, false), []job.Approval{unknown}, true, job.GateWaiting},
+		{"humans only", humans, []job.Approval{bot}, true, job.GateWaiting},
+		{"humans only, setting off", mixed, []job.Approval{bot}, false, job.GateWaiting},
+		{"humans only, no user", humans, []job.Approval{matchApproval("bo", "a")}, false, job.GateWaiting},
 		{"a window", windowed, []job.Approval{bot}, true, job.GateWaiting},
 		{"a window, setting off", windowed, []job.Approval{bot}, false, job.GateWaiting},
 		{"a window of 0, setting off", zero, []job.Approval{bot}, false, job.GateWaiting},

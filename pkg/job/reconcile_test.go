@@ -354,6 +354,7 @@ func checkIncompatibleDefaults(t *testing.T, j *job.Job, g *job.Gate) {
 		{"replaced group", func(d *job.Gate) { d.GroupIDs = []string{"grp-other"} }},
 		{"plan", func(d *job.Gate) { d.BindPlan = true }},
 		{"self", func(d *job.Gate) { d.AllowSelf = true }},
+		{"humans only", func(d *job.Gate) { d.HumansOnly = true }},
 		{"another machine", func(d *job.Gate) { d.MachineIDs = []string{"prn-machine"} }},
 		{"no group ID", func(d *job.Gate) { d.GroupIDs = nil }},
 	} {

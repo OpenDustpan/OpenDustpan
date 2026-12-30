@@ -119,7 +119,7 @@ func fullJob(t *testing.T) job.Job {
 					BindPlan:  true,
 					FreshAuth: gate.FreshAuth{Set: true, Seconds: 300},
 					Users:     []string{"bo", "cy"},
-					UserIDs:   []string{"prn-bo", "prn-cy"}, MachineIDs: nil,
+					UserIDs:   []string{"prn-bo", "prn-cy"}, MachineIDs: nil, HumansOnly: true,
 					UnitOwners: true, Scope: gate.NamespaceScope("acme"),
 				},
 			},
@@ -203,6 +203,21 @@ func TestBodyRoundTrip(t *testing.T) {
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded job differs from the job:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// TestJobBodyBeforeHumansOnly checks the stored form that predates the flag.
+func TestJobBodyBeforeHumansOnly(t *testing.T) {
+	t.Parallel()
+
+	body := damagedBody(t, `"humansOnly":true,`, "")
+	var got job.Job
+
+	if err := jobstore.DecodeJobBody(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Phases[0].Gates[0].HumansOnly {
+		t.Fatal("an old gate acquired a humans-only rule")
 	}
 }
 

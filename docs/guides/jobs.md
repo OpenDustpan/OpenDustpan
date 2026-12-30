@@ -315,7 +315,7 @@ codes for a job that exists:
 | `409` | `job.plan-stale` | The stored plan is too old, or was redacted. |
 | `409` | `job.already-approved` | The caller approved this phase already. |
 | `403` | `mfa.fresh-step-required` | The approval needs a newer fresh step. The step of the caller is too old for each gate, or there is none. |
-| `403` | `job.no-requirement` | No requirement of the phase accepts the caller. No requirement names the person or a group of the person. For an access token, no requirement names the principal in `machineIds`. The message names the requirements. |
+| `403` | `job.no-requirement` | No requirement of the phase accepts the caller. No requirement names the person or a group of the person. For an access token, no requirement names the principal in `machineIds` or the requirement has `humansOnly` set to true. The message names the requirements. |
 
 `GET .../jobs/{job_id}` lists the gates of each phase. Each gate has these
 fields, in addition to `type` and `approvals`:

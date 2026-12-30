@@ -199,6 +199,7 @@ type gateBody struct {
 	Users        []string `json:"users"`
 	UserIDs      []string `json:"userIds"`
 	MachineIDs   []string `json:"machineIds"`
+	HumansOnly   bool     `json:"humansOnly,omitempty"`
 	UnitOwners   bool     `json:"unitOwners"`
 	Scope        string   `json:"scope"`
 	AllowSelf    bool     `json:"allowSelf"`
@@ -793,7 +794,7 @@ func encodePhase(p *job.Phase) phaseBody {
 			Type: string(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
 			Users: g.Users, UserIDs: g.UserIDs, UnitOwners: g.UnitOwners, Scope: g.Scope.Key(),
 			AllowSelf: g.AllowSelf, TimeoutNanos: int64(g.Timeout), BindPlan: g.BindPlan,
-			FreshAuth: encodeWindow(g.FreshAuth), MachineIDs: g.MachineIDs,
+			FreshAuth: encodeWindow(g.FreshAuth), MachineIDs: g.MachineIDs, HumansOnly: g.HumansOnly,
 		})
 	}
 
@@ -946,7 +947,7 @@ func decodeStoredGate(g *gateBody, unit identity.Object) (job.Gate, error) {
 		AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
 		Users:      g.Users,
 		UserIDs:    g.UserIDs,
-		MachineIDs: g.MachineIDs,
+		MachineIDs: g.MachineIDs, HumansOnly: g.HumansOnly,
 		UnitOwners: g.UnitOwners,
 		Scope:      scope,
 		FreshAuth:  window,

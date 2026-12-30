@@ -26,7 +26,7 @@ func windowGate(name string, f gate.FreshAuth) job.Gate {
 		GroupIDs:   nil,
 		Users:      nil,
 		UserIDs:    nil,
-		MachineIDs: nil,
+		MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 		AllowSelf:  false,

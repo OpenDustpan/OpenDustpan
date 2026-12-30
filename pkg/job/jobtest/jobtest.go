@@ -209,7 +209,7 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 		BindPlan:  false,
 		FreshAuth: gate.NoFreshAuth(),
 		Users:     nil,
-		UserIDs:   nil, MachineIDs: nil,
+		UserIDs:   nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}

@@ -489,6 +489,7 @@ func approvalRefusals() []approvalRefusal {
 	return []approvalRefusal{
 		{job.ErrMachineNotNamed, reasonMachineNotNamed},
 		{job.ErrApproverCredential, reasonNoApprover},
+		{job.ErrHumansOnly, job.ErrHumansOnly.Error()},
 		{job.ErrMachineWindow, reasonMachineWindow},
 		{job.ErrNoRequirement, reasonNoRequirement},
 		// A failed authorizer is not a refusal of policy.

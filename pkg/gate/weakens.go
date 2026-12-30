@@ -102,7 +102,7 @@ func sameApprovers(a, b Approvers) bool {
 
 	return identified(a) && identified(b) && a.UnitOwners == b.UnitOwners &&
 		sameSet(a.GroupIDs, b.GroupIDs) && sameSet(a.UserIDs, b.UserIDs) &&
-		sameSet(a.MachineIDs, b.MachineIDs)
+		sameSet(a.MachineIDs, b.MachineIDs) && a.HumansOnly == b.HumansOnly
 }
 
 // sameSet reports whether a and b hold the same values, in any order.

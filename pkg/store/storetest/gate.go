@@ -673,7 +673,7 @@ func testGateFields(t *testing.T, s GateStore) {
 		GroupIDs:   []string{"id-sre", "id-dba"},
 		Users:      []string{"alice"},
 		UnitOwners: true,
-		UserIDs:    nil, MachineIDs: nil,
+		UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 	}
 	fresh := gate.FreshAuth{Set: true, Seconds: 300}
 
@@ -700,7 +700,7 @@ func testGateFields(t *testing.T, s GateStore) {
 			GroupIDs:   []string{"id-net"},
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil, MachineIDs: nil,
+			UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 		},
 		Count:     1,
 		FreshAuth: gate.NoFreshAuth(),
@@ -1579,7 +1579,8 @@ func putJoinRule(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence 
 	rule := gate.ApprovalRule{
 		Scope: scope, ID: id, Version: 0,
 		Approvers: gate.Approvers{
-			Groups: nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil, MachineIDs: nil,
+			Groups: nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil,
+			MachineIDs: nil, HumansOnly: false,
 		},
 		Count: 1, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
 	}
@@ -1594,8 +1595,8 @@ func putJoinOwners(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fenc
 	rule := gate.OwnershipRule{
 		Scope: scope, ID: id, Version: 0, Mode: gate.ModeEvaluate, Paths: nil, When: nil,
 		Approvers: gate.Approvers{
-			MachineIDs: nil,
-			Groups:     []string{"net"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil,
+			MachineIDs: nil, HumansOnly: false,
+			Groups: []string{"net"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil,
 		},
 		Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
 	}

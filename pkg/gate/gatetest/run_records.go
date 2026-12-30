@@ -116,7 +116,7 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 					GroupIDs:   nil,
 					Users:      nil,
 					UnitOwners: true,
-					UserIDs:    nil, MachineIDs: nil,
+					UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 				},
 				Count:            2,
 				AuthorMayApprove: false,

@@ -1433,6 +1433,8 @@ func hostileApproverBodies() map[string]string {
 		"user IDs twice":                     `{"approvers":{"users":["alice"],"userIds":["a"],"userIds":["b"]}}`,
 		"user IDs in another case":           `{"approvers":{"users":["alice"],"userIDs":["a"]}}`,
 		"a machine list in another case":     `{"approvers":{"users":["alice"],"machineIDs":["prn-bot"]}}`,
+		"humans only in another case":        `{"approvers":{"users":["dev:admin"],"HumansOnly":true}}`,
+		"humans only twice":                  `{"approvers":{"users":["dev:admin"],"humansOnly":true,"humansOnly":false}}`,
 		"invalid machine IDs":                `{"approvers":{"users":["dev:admin"],"machineIds":true}}`,
 		"invalid user IDs":                   `{"approvers":{"users":["alice"],"userIds":true}}`,
 		"users twice":                        `{"approvers":{"users":["alice"],"users":["dev:admin"]},"count":1}`,

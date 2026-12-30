@@ -134,6 +134,8 @@ type approversBody struct {
 	// MachineIDs holds the stable principal IDs of the service principals and
 	// the persons that may approve a job with an access token.
 	MachineIDs []string `json:"machineIds,omitempty"`
+	// HumansOnly keeps access tokens out of this requirement, even for a principal in MachineIDs.
+	HumansOnly bool `json:"humansOnly,omitempty"`
 }
 
 // approvalDefaultBody is an approval default on the wire. Version is set on
@@ -177,7 +179,7 @@ func (b approversBody) domain() gate.Approvers {
 		Users:      nonNil(b.Users),
 		UnitOwners: b.UnitOwners,
 		UserIDs:    nil,
-		MachineIDs: nonNil(b.MachineIDs),
+		MachineIDs: nonNil(b.MachineIDs), HumansOnly: b.HumansOnly,
 	}
 }
 
@@ -201,7 +203,8 @@ func (b approversBody) refuseHiddenUsers() error {
 
 func approversOf(a gate.Approvers) approversBody {
 	return approversBody{
-		Groups: nonNil(a.Groups), Users: nonNil(a.Users), UnitOwners: a.UnitOwners, MachineIDs: a.MachineIDs,
+		Groups: nonNil(a.Groups), Users: nonNil(a.Users), UnitOwners: a.UnitOwners,
+		MachineIDs: a.MachineIDs, HumansOnly: a.HumansOnly,
 	}
 }
 

@@ -163,7 +163,7 @@ func readApprovers(body string) (parsedBody, error) {
 		return out, nil
 	}
 
-	approvers, err := strictObject(raw, "groups", "users", "userIds", "machineIds", "unitOwners")
+	approvers, err := strictObject(raw, "groups", "users", "userIds", "machineIds", "unitOwners", "humansOnly")
 	if err != nil {
 		return parsedBody{}, err
 	}

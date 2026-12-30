@@ -225,7 +225,7 @@ func gatesOf(reqs []gate.Requirement, chain []gate.Scope) ([]job.Gate, error) {
 			BindPlan:   false,
 			Users:      r.Approvers.Users,
 			UserIDs:    r.Approvers.UserIDs,
-			MachineIDs: r.Approvers.MachineIDs,
+			MachineIDs: r.Approvers.MachineIDs, HumansOnly: r.Approvers.HumansOnly,
 			UnitOwners: r.Approvers.UnitOwners,
 			Scope:      scope,
 		})

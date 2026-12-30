@@ -95,7 +95,7 @@ func TestOwnJobKeepsTheMachineMarkWithoutThePrincipal(t *testing.T) {
 		policy gate.ApproverPolicy
 	)
 
-	g.MachineIDs = []string{"prn-bot"}
+	g.MachineIDs, g.HumansOnly = []string{"prn-bot"}, true
 	a.Subject, a.Credential = "build-bot", identity.CredentialAccessToken
 	phase.Gates, phase.Approvals = []job.Gate{g}, []job.Approval{a}
 	j.Phases = []job.Phase{phase}
@@ -109,6 +109,9 @@ func TestOwnJobKeepsTheMachineMarkWithoutThePrincipal(t *testing.T) {
 	}
 
 	redacted := own.Phases[0]
+	if !visible.Gates[0].HumansOnly || !redacted.Gates[0].HumansOnly {
+		t.Fatal("the humans-only rule is missing")
+	}
 	if redacted.Gates[0].MachineIDs != nil || redacted.Approvals[0].Subject != "another-principal" ||
 		!redacted.Approvals[0].Machine {
 		t.Fatal("the job needs the machine mark without the principal names or IDs")

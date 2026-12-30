@@ -164,6 +164,8 @@ type Approvers struct {
 	// other field admits an access token. An approval of a change order or a
 	// profile draft never counts a machine.
 	MachineIDs []string `json:"machineIds"`
+	// HumansOnly keeps access tokens out of this requirement, even for a principal in MachineIDs.
+	HumansOnly bool `json:"humansOnly,omitempty"`
 	// UnitOwners reads the owners of the unit from the context at the
 	// scope of the rule or at a wider scope only.
 	UnitOwners bool `json:"unitOwners"`

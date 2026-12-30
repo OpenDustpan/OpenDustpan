@@ -1183,7 +1183,7 @@ func TestGateConfigDeniedWriteKeepsDefault(t *testing.T) {
 			GroupIDs:   nil,
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil, MachineIDs: nil,
+			UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 		},
 		Unless: "",
 		Reads:  nil,

@@ -713,6 +713,9 @@
             },
             "type": "array"
           },
+          "humansOnly": {
+            "type": "boolean"
+          },
           "machineIds": {
             "items": {
               "type": "string"
@@ -3066,6 +3069,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "humansOnly": {
+            "type": "boolean"
           },
           "machineIds": {
             "items": {
@@ -5899,6 +5905,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "humansOnly": {
+            "type": "boolean"
           },
           "machineIds": {
             "items": {

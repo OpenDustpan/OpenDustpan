@@ -25,7 +25,7 @@ func approverWriters(e *env) []approverWriter {
 			Users:      users,
 			UnitOwners: false,
 			UserIDs:    nil,
-			MachineIDs: nil,
+			MachineIDs: nil, HumansOnly: false,
 		}
 	}
 

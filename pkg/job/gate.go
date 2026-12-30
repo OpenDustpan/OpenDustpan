@@ -118,6 +118,8 @@ type Gate struct {
 	// MachineIDs holds the stable principal IDs of the machines that may
 	// approve with an access token. No other field of the gate admits one.
 	MachineIDs []string
+	// HumansOnly keeps access tokens out of this requirement, even for a principal in MachineIDs.
+	HumansOnly bool
 	// UnitOwners names the owners of the unit in its context as approvers.
 	UnitOwners bool
 	// Scope is the scope of the requirement of the gate. A gate with
@@ -163,7 +165,7 @@ func ConfirmationGate(bindPlan bool) Gate {
 		BindPlan:   bindPlan,
 		Users:      nil,
 		UserIDs:    nil,
-		MachineIDs: nil,
+		MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 		FreshAuth:  gate.NoFreshAuth(),

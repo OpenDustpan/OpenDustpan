@@ -200,7 +200,7 @@ func (e plannedEnv) putRule(t *testing.T, at string, count int, users ...string)
 			Users:      users,
 			UnitOwners: false,
 			UserIDs:    nil,
-			MachineIDs: nil,
+			MachineIDs: nil, HumansOnly: false,
 		},
 		Count:            count,
 		AuthorMayApprove: false,
