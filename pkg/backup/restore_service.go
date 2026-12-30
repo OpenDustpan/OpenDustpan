@@ -1033,6 +1033,11 @@ func stableRestoreText(err error) string {
 		return text
 	}
 
+	return sentinelRestoreText(err)
+}
+
+// sentinelRestoreText returns the first matching message or a safe fallback.
+func sentinelRestoreText(err error) string {
 	for _, sentinel := range storedRestoreSentinels {
 		if errors.Is(err, sentinel) {
 			return sentinel.Error()

@@ -89,6 +89,11 @@ func restoreErrorCode(err error) RestoreErrorCode {
 		return failure.Code
 	}
 
+	return sentinelRestoreCode(err)
+}
+
+// sentinelRestoreCode returns the code of the first matching refusal, or no code.
+func sentinelRestoreCode(err error) RestoreErrorCode {
 	switch {
 	case errors.Is(err, maintenance.ErrActiveWork):
 		return CodeActiveWork
