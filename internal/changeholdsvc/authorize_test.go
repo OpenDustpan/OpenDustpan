@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"go.uber.org/goleak"
 
@@ -191,5 +192,34 @@ func TestReleaseNeedsCallerUnitAndAudit(t *testing.T) {
 	g.Audit = nil
 	if err := g.Authorize(t.Context(), p, unit, fence, by); !errors.Is(err, changeholdsvc.ErrMissingDependency) {
 		t.Fatalf("missing audit store: %v", err)
+	}
+}
+
+// agentContext supplies an agent channel at the point of use. WithChannel
+// itself normalizes everything but the console to API today.
+type agentContext audit.Channel
+
+func (agentContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (agentContext) Done() <-chan struct{}       { return nil }
+func (agentContext) Err() error                  { return nil }
+func (c agentContext) Value(any) any             { return audit.Channel(c) }
+
+func TestAgentContextCannotBeMaskedByEntry(t *testing.T) {
+	t.Parallel()
+	unit, fence := target(t)
+	var p identity.Principal
+	p.Subject, p.Kind, p.Admin = "user:al", identity.KindPerson, true
+	for _, channel := range []audit.Channel{audit.ChannelAgent, audit.ChannelMCP, audit.ChannelMCPProxy} {
+		ctx := agentContext(channel)
+		for _, supplied := range []audit.Channel{"", audit.ChannelAPI, audit.ChannelConsole} {
+			var by audit.Entry
+			by.Channel = supplied
+			var log logStore
+			g := changeholdsvc.ReleaseGuard{Authorizer: identity.AdminOnly{}, Audit: &log}
+			err := g.Authorize(ctx, p, unit, fence, by)
+			if !errors.Is(err, identity.ErrDenied) || len(log.entries) != 1 || log.entries[0].Channel != channel {
+				t.Fatalf("context %q and entry %q: error %v and entries %v", channel, supplied, err, log.entries)
+			}
+		}
 	}
 }

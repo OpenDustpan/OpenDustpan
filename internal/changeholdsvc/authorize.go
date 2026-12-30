@@ -40,6 +40,12 @@ func (g ReleaseGuard) Authorize(
 		return identity.ErrInvalidObject
 	}
 
+	// Do not let an entry hide an agent channel of the request, or an
+	// ordinary request channel hide an agent entry. Audit the same channel.
+	if channel := audit.ChannelFrom(ctx); by.Channel == "" || agentChannel(channel) {
+		by.Channel = channel
+	}
+
 	const action = identity.ActionUnitWriteForced
 	reason := "only a person can release a change hold"
 	var denial error = &identity.DeniedError{Subject: p.Subject, Action: action, Object: unit}
@@ -54,7 +60,7 @@ func (g ReleaseGuard) Authorize(
 		denial, reason = err, "change hold release denied by policy"
 	}
 
-	entry := deniedEntry(ctx, p, unit, &by, reason)
+	entry := deniedEntry(p, unit, &by, reason)
 	if _, err := g.Audit.Append(ctx, fence, entry); err != nil {
 		return errors.Join(denial, fmt.Errorf("record change hold release denial: %w", err))
 	}
@@ -63,7 +69,7 @@ func (g ReleaseGuard) Authorize(
 }
 
 func deniedEntry(
-	ctx context.Context, p identity.Principal, unit identity.Object, by *audit.Entry, reason string,
+	p identity.Principal, unit identity.Object, by *audit.Entry, reason string,
 ) audit.Entry {
 	// Copy only the request facts. Neither an unvalidated reason nor any
 	// caller-supplied changes belong to the denial.
@@ -77,9 +83,6 @@ func deniedEntry(
 	entry.Outcome, entry.Kind, entry.Reason = audit.OutcomeDenied, audit.KindChange, reason
 	entry.SourceIP, entry.UserAgent, entry.RequestID = by.SourceIP, by.UserAgent, by.RequestID
 	entry.Channel, entry.Origin = by.Channel, by.Origin
-	if entry.Channel == "" {
-		entry.Channel = audit.ChannelFrom(ctx)
-	}
 
 	return entry
 }
@@ -93,10 +96,14 @@ func person(p identity.Principal, by *audit.Entry) bool {
 	if by.Origin != nil && (by.Origin.Run() != "" || by.Origin.Session() != "") {
 		return false
 	}
-	if by.Channel == audit.ChannelAgent || by.Channel == audit.ChannelMCP || by.Channel == audit.ChannelMCPProxy {
+	if agentChannel(by.Channel) {
 		return false
 	}
 
 	return p.Credential == "" || p.Credential == identity.CredentialAccessToken ||
 		p.Credential == identity.CredentialSession
+}
+
+func agentChannel(c audit.Channel) bool {
+	return c == audit.ChannelAgent || c == audit.ChannelMCP || c == audit.ChannelMCPProxy
 }
