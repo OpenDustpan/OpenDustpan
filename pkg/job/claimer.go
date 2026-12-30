@@ -1470,10 +1470,26 @@ func (c *DurableClaimer) applyClaim(
 func (c *DurableClaimer) holdRefusal(op *durable.Operation, j *Job, err error) phaseEnd {
 	reason := ErrChangeHold.Error()
 	if held, ok := errors.AsType[*changehold.HeldError](err); ok {
-		reason = held.Error()
+		reason = holdReason(*held)
 	}
 
 	return refusedPhase(op, reason, c.claimEntry(op, j, audit.OutcomeDenied, reason))
+}
+
+// holdReason keeps the job and release command when the display name would
+// push a refusal over the audit limit. Use the unit ID on a copy in that case.
+func holdReason(held changehold.HeldError) string {
+	if reason := held.Error(); audit.ValidateReason(reason) == nil {
+		return reason
+	}
+
+	held.Name = held.UnitID
+
+	if reason := held.Error(); audit.ValidateReason(reason) == nil {
+		return reason
+	}
+
+	return ErrChangeHold.Error()
 }
 
 // stopsClaim reports whether err is a refusal of the store that ends the claim of
