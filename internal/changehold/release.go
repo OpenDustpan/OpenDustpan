@@ -38,10 +38,22 @@ func (r ReleaseRequest) CheckHolds(rows []Row, u Unit, now time.Time) error {
 		return err
 	}
 
+	open, err := releaseJobs(rows, u, now)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(open, want) {
+		return ErrChanged
+	}
+
+	return nil
+}
+
+func releaseJobs(rows []Row, u Unit, now time.Time) (map[string]struct{}, error) {
 	open := make(map[string]struct{})
 	running := false
 	// Visit every row so a damaged row fails the read even after a live job.
-	err = checkRows(rows, u, now, func(h *Hold, s Standing) bool {
+	err := checkRows(rows, u, now, func(h *Hold, s Standing) bool {
 		if h.Live(s.Lease, s.Now) {
 			running = true
 		} else if !h.Ended() {
@@ -52,15 +64,13 @@ func (r ReleaseRequest) CheckHolds(rows []Row, u Unit, now time.Time) error {
 	})
 	switch {
 	case err != nil:
-		return err
+		return nil, err
 	case running:
-		return ErrJobRuns
+		return nil, ErrJobRuns
 	case len(open) == 0:
-		return ErrNone
-	case !maps.Equal(open, want):
-		return ErrChanged
+		return nil, ErrNone
 	default:
-		return nil
+		return open, nil
 	}
 }
 
