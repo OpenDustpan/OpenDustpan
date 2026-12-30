@@ -290,7 +290,8 @@ func (s *Updates) stageBuiltCheckpoint(ctx context.Context, save builtSave, publ
 		op: "save built checkpoint", ref: save.ref, id: save.id, blobs: save.blobs, stackID: save.stackID,
 		key: key, deployment: save.built.Deployment,
 		commit: func(ctx context.Context, size int64, sum [md5.Size]byte, started time.Time) (bool, error) {
-			return false, s.commitBuiltRow(ctx, builtRow(save, key), size, sum, started, publish)
+			attempt := builtAttempt{size: size, sum: sum, started: started}
+			return false, s.commitBuiltRow(ctx, builtRow(save, key), attempt, publish)
 		},
 	})
 }
@@ -311,6 +312,12 @@ func builtRow(save builtSave, key blob.Key) checkpointSave {
 	}
 }
 
+type builtAttempt struct {
+	size    int64
+	sum     [md5.Size]byte
+	started time.Time
+}
+
 // commitBuiltRow writes the row of a built checkpoint with the delete of its
 // journal, in one fenced transaction, then deletes the journal blobs and
 // sweeps the update like a checkpoint save does. The store checks the lease
@@ -318,7 +325,7 @@ func builtRow(save builtSave, key blob.Key) checkpointSave {
 // failed blob delete leaves the blob for the sweep and never fails the
 // build.
 func (s *Updates) commitBuiltRow(
-	ctx context.Context, save checkpointSave, size int64, sum [md5.Size]byte, started time.Time, publish builtPublisher,
+	ctx context.Context, save checkpointSave, attempt builtAttempt, publish builtPublisher,
 ) error {
 	cp := Checkpoint{
 		NamespaceID: "", StackID: "",
@@ -333,11 +340,11 @@ func (s *Updates) commitBuiltRow(
 		Digest:        save.digest,
 		Invalid:       false,
 		BlobKey:       save.key,
-		BlobSize:      size,
-		BlobMD5:       sum,
+		BlobSize:      attempt.size,
+		BlobMD5:       attempt.sum,
 		Origin:        save.origin,
 
-		AttemptStartedAt: started,
+		AttemptStartedAt: attempt.started,
 	}
 
 	keys, err := publish(ctx, cp, save.fence)
