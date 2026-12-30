@@ -8,11 +8,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 const (
@@ -195,7 +196,7 @@ type artifactEnv struct {
 func artifactWiring(t *testing.T) artifactEnv {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "dustpan.db")
+	path := sqlitetest.Path(t)
 
 	st, err := sqlite.Open(t.Context(), path)
 	if err != nil {
@@ -231,7 +232,7 @@ func artifactWiring(t *testing.T) artifactEnv {
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	_, gates, err := newCollectionAndGateServices(cfg, namespaces)
+	gates, err := newStateWriteGates(cfg, namespaces, cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("gate service: %v, %v", gates.svc, err)
 	}
@@ -239,26 +240,27 @@ func artifactWiring(t *testing.T) artifactEnv {
 	return artifactEnv{
 		cfg: cfg,
 		svc: services{
-			forgeSvc:     nil,
-			jobReads:     nil,
-			namespaces:   namespaces,
-			stacks:       nil,
-			updates:      nil,
-			secrets:      nil,
-			workspaces:   nil,
-			manualLocks:  nil,
-			tokens:       nil,
-			collections:  nil,
-			placements:   nil,
-			gates:        gates.svc,
-			stateWrite:   gates,
-			deleted:      nil,
-			claimSweeper: nil,
-			grantExpiry:  nil,
-			changeOrders: nil,
-			access:       nil,
-			tempAdmins:   nil,
-			issuer:       nil,
+			forgeSvc:      nil,
+			jobReads:      nil,
+			namespaces:    namespaces,
+			stacks:        nil,
+			updates:       nil,
+			secrets:       nil,
+			workspaces:    nil,
+			manualLocks:   nil,
+			tokens:        nil,
+			collections:   nil,
+			placements:    nil,
+			gates:         gates.svc,
+			stateWrite:    gates,
+			deleted:       nil,
+			claimSweeper:  nil,
+			grantExpiry:   nil,
+			historyExpiry: nil,
+			changeOrders:  nil,
+			access:        nil,
+			tempAdmins:    nil,
+			issuer:        nil,
 		},
 		store: st,
 		ns:    ns,
@@ -325,17 +327,7 @@ func sealArtifactRouteLog(t *testing.T, env artifactEnv) (job.LogRef, job.LogChu
 		t.Fatalf("key ref: %v", err)
 	}
 
-	var key secret.ItemKey
-
-	err = env.store.InItemKeyTx(t.Context(), env.ns.Fence(), func(tx secret.ItemKeyTx) error {
-		k, newErr := parts.sealer.NewItemKey(t.Context(), tx, ref, env.ns.Fence())
-		key = k
-
-		return newErr
-	})
-	if err != nil {
-		t.Fatalf("new item key: %v", err)
-	}
+	key := secrettest.StoreNewKey(t, newSeedStore(t, env.store, env.path), parts.sealer, ref, env.ns)
 
 	chunkKey, err := job.LogChunkAttemptKey(artifactRouteJob, artifactRouteLog, 0, job.LogAttemptIDPrefix+"seed")
 	if err != nil {
@@ -414,9 +406,9 @@ func insertArtifactRouteLogRows(t *testing.T, env artifactEnv, logRef job.LogRef
 	}()
 
 	_, err := raw.ExecContext(t.Context(),
-		`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
-		 SELECT ?, n.id, ?, 0, 'plan', 1, 0 FROM namespaces AS n WHERE n.name = ?`,
-		logRef.ID, string(artifactRouteJob), env.ns.Name.String())
+		`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+		 SELECT ?, n.id, ?, 0, 'plan', 1, 0, ? FROM namespaces AS n WHERE n.name = ?`,
+		logRef.ID, string(artifactRouteJob), logRef.ExpiresAt.UnixMilli(), env.ns.Name.String())
 	if err != nil {
 		t.Fatalf("insert log row: %v", err)
 	}
@@ -468,8 +460,10 @@ func artifactRouteJobValue(t *testing.T, ns namespace.Name, log job.LogRef) job.
 		Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: []job.StepRecord{step},
 		StateVersion: "", Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{},
 		FinishedAt: time.Time{},
-		Refusals:   0,
-		HeldToken:  0,
+		ProxyLogs:  nil, Refusals: nil,
+		Waits:     0,
+		HeldToken: 0,
+		Decision:  nil,
 	}
 
 	var spec job.Spec

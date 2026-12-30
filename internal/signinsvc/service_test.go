@@ -1,9 +1,12 @@
 package signinsvc_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -88,7 +91,7 @@ func assertionOfKind(kind session.MethodKind) session.Assertion {
 		a.Factors = []session.Factor{session.FactorPassword}
 	}
 
-	if kind == session.MethodOAuth {
+	if kind == session.MethodOAuth || kind == session.MethodHeader {
 		a.AuthTime, a.AuthTimeKnown = time.Time{}, false
 	}
 
@@ -108,6 +111,8 @@ func TestCompleteStartsTheSession(t *testing.T) {
 	}{
 		{"openid connect", session.MethodOIDC, principal.SourceOIDC},
 		{"plain oauth", session.MethodOAuth, principal.SourceOAuth},
+		{"cas", session.MethodCAS, principal.SourceCAS},
+		{"trusted header", session.MethodHeader, principal.SourceHeader},
 		{"ldap", session.MethodLDAP, principal.SourceLDAP},
 	}
 
@@ -141,6 +146,24 @@ func TestCompleteStartsTheSession(t *testing.T) {
 	}
 }
 
+// TestCompleteAnswersTheStoredGeneration checks that a sign-in of each method
+// answers the session with the generation that the start answered. The access
+// cookie takes the generation from this session.
+func TestCompleteAnswersTheStoredGeneration(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []session.MethodKind{session.MethodOIDC, session.MethodOAuth, session.MethodLDAP} {
+		w := newWorld()
+		p := oidcProvider()
+		p.Kind = kind
+
+		res, err := w.service(t).Complete(t.Context(), requestOf(p, assertionOfKind(kind), nil))
+		if err != nil || res.Session.Generation != storedGeneration {
+			t.Errorf("%s: generation %d, %v; want the stored %d", kind, res.Session.Generation, err, storedGeneration)
+		}
+	}
+}
+
 // TestSourceOfFailsClosed checks that an unknown, an empty and a local kind
 // have no source, and that no kind defaults to oidc.
 func TestSourceOfFailsClosed(t *testing.T) {
@@ -148,7 +171,7 @@ func TestSourceOfFailsClosed(t *testing.T) {
 
 	for _, kind := range []session.MethodKind{
 		"", "unknown", "OIDC", "oidc ", session.MethodLocalPassword, session.MethodPasskey,
-		session.MethodSAML, session.MethodCAS, session.MethodHeader,
+		session.MethodSAML,
 	} {
 		if src, ok := signinsvc.SourceOf(kind); ok || src != "" {
 			t.Errorf("SourceOf(%q) = %q, %v, want no source", kind, src, ok)
@@ -192,6 +215,10 @@ func hostileRouteCases() []hostileCase {
 		{
 			func(p *signinsvc.Provider, _ *session.Assertion) { p.ID = session.LocalProviderID },
 			"local provider on a method route", signinsvc.ReasonProviderKind, failed,
+		},
+		{
+			func(p *signinsvc.Provider, _ *session.Assertion) { p.ID = "housekeeping" },
+			"provider with a reserved subject prefix", signinsvc.ReasonProviderKind, failed,
 		},
 		{
 			func(p *signinsvc.Provider, _ *session.Assertion) { p.ID = "" },
@@ -335,6 +362,22 @@ func TestCompleteStoreErrorIsNotARefusal(t *testing.T) {
 	}
 }
 
+// TestCompleteMethodRefusalOfAClientThatLeft refuses a sign-in of an identity
+// provider for a client that closed its connection. The entry is written.
+func TestCompleteMethodRefusalOfAClientThatLeft(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := w.service(t).Complete(gone, requestOf(oidcProvider(), oidcAssertion(), session.ErrMethodRejected))
+	if !signinsvc.IsRefusal(err) || len(w.entries) != 1 || w.auditFailed != 0 {
+		t.Fatalf("err = %v, entries = %d, failed appends = %d, want a refusal with its entry",
+			err, len(w.entries), w.auditFailed)
+	}
+}
+
 // TestCompleteMethodErrorReasons checks the audit reason of each error class
 // of a method, with the provider ID and the method kind, and that "ID token
 // was refused" belongs to the ID token error of OpenID Connect alone.
@@ -361,7 +404,7 @@ func TestCompleteMethodErrorReasons(t *testing.T) {
 		{session.ErrMethodAnswer, "answer of plain oauth", session.MethodOAuth, signinsvc.ReasonAnswer},
 		{session.ErrInvalidAssertion, "invalid assertion", session.MethodOIDC, signinsvc.ReasonAssertion},
 		{session.ErrMethodInput, "input", session.MethodOIDC, signinsvc.ReasonInput},
-		{session.ErrUntrustedSource, "untrusted source", session.MethodHeader, signinsvc.ReasonUntrustedSource},
+		{session.ErrUntrustedSource, "untrusted source", session.MethodHeader, signinsvc.ReasonUntrustedProxy},
 		{session.ErrNoAssertion, "no assertion", session.MethodHeader, signinsvc.ReasonNoAssertion},
 		{session.ErrGroupsMissing, "groups missing", session.MethodLDAP, signinsvc.ReasonGroupsMissing},
 		{errDriver, "unknown class", session.MethodOIDC, signinsvc.ReasonMethodFailed},
@@ -397,6 +440,40 @@ func TestCompleteMethodErrorReasons(t *testing.T) {
 	}
 }
 
+// TestMethodErrorLogHoldsNoRequestURL proves that the log line of a refused
+// sign-in keeps the cause of a failed request and drops its URL, which can hold a
+// ticket and a state. The method of the test keeps the URL in its error, as if
+// the guard of each method had failed.
+func TestMethodErrorLogHoldsNoRequestURL(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+
+	cause := &url.Error{
+		Op: "Get", URL: "https://cas.example/p3/serviceValidate?service=x%3Fstate%3Dthe-state&ticket=ST-the-ticket",
+		Err: errDriver,
+	}
+
+	var none session.Assertion
+
+	_, err := w.service(t).Complete(t.Context(),
+		requestOf(oidcProvider(), none, fmt.Errorf("%w: call: %w", session.ErrMethodUnavailable, cause)))
+	if !errors.Is(refusalOf(t, err), errDriver) {
+		t.Fatalf("refusal = %v, want the cause", err)
+	}
+
+	got := w.logs.text()
+	if !strings.Contains(got, "sign-in refused") || !strings.Contains(got, errDriver.Error()) {
+		t.Fatalf("log = %q, want the refusal with its cause", got)
+	}
+
+	for _, secret := range []string{"ST-the-ticket", "the-state", "cas.example"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("log = %q holds %q", got, secret)
+		}
+	}
+}
+
 // disabledCase is one input of a person that the provider reports as
 // disabled.
 type disabledCase struct {
@@ -418,6 +495,10 @@ func disabledCases() []disabledCase {
 		{
 			func(w *world, _ *session.Assertion) { w.principalErr = principal.ErrNotSignInTarget },
 			"break-glass account", signinsvc.ReasonDisableNotTarget, false, true,
+		},
+		{
+			func(w *world, _ *session.Assertion) { w.principalErr = principal.ErrReservedSubject },
+			"reserved subject", signinsvc.ReasonDisableNotTarget, false, true,
 		},
 		{
 			func(w *world, _ *session.Assertion) { w.principalErr = principal.ErrDisabled },
@@ -521,6 +602,26 @@ func TestCompleteDisableFailure(t *testing.T) {
 	}
 
 	checkRefusedEntry(t, w, signinsvc.ReasonDisableFailed, "corp", session.MethodOIDC)
+}
+
+// TestDisabledRefusalNamesNoReservedSubject reports a person as disabled whose
+// subject the principal service refuses as reserved. The entry names the
+// sign-in, and never the reserved subject.
+func TestDisabledRefusalNamesNoReservedSubject(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	w.principalErr = principal.ErrReservedSubject
+
+	_, err := w.service(t).Complete(t.Context(),
+		requestOf(oidcProvider(), disabledAssertion(), session.ErrSubjectDisabled))
+	if !signinsvc.IsRefusal(err) || len(w.entries) != 1 {
+		t.Fatalf("Complete() = %v with %d entries, want a refusal with one entry", err, len(w.entries))
+	}
+
+	if got := w.entries[0].Subject; got != "sign-in:corp" {
+		t.Errorf("subject of the entry = %q, want sign-in:corp", got)
+	}
 }
 
 // TestCompleteStartRefusals checks the refusal for each error of the start of
@@ -936,6 +1037,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 		name  string
 		clear func(cfg *signinsvc.Config)
 	}{
+		{"provider bindings", func(cfg *signinsvc.Config) { cfg.Bindings = nil }},
 		{"principals", func(cfg *signinsvc.Config) { cfg.Principals = nil }},
 		{"disabler", func(cfg *signinsvc.Config) { cfg.Disabler = nil }},
 		{"generations", func(cfg *signinsvc.Config) { cfg.Generations = nil }},
@@ -951,6 +1053,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 
 			w := newWorld()
 			cfg := signinsvc.Config{
+				Bindings:       w,
 				Principals:     w,
 				Disabler:       w,
 				Generations:    w,
@@ -964,6 +1067,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 				NameKeys:       nil,
 				Logger:         slog.New(slog.DiscardHandler),
 				OnAuditFailure: nil,
+				SecondFactor:   nil, NextToSSO: nil,
 			}
 			tc.clear(&cfg)
 
@@ -1235,5 +1339,83 @@ func TestCompleteLDAPGroupsUseTheLDAPSource(t *testing.T) {
 	want := principal.RemovalSource{Kind: principal.RemovalSourceIdentityProvider, ID: ldapID}
 	if len(w.removals) != 1 || w.removals[0] != want {
 		t.Fatalf("removal sources = %+v, want %+v", w.removals, want)
+	}
+}
+
+// TestCompleteSubjectMissingReason checks that an answer of a plain OAuth 2.0
+// provider with no subject gives a refusal with its own code in one audit
+// entry, and the answer of a failed sign-in, which tells the browser nothing.
+func TestCompleteSubjectMissingReason(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	p := oidcProvider()
+	p.Kind = session.MethodOAuth
+
+	var none session.Assertion
+
+	cause := fmt.Errorf("%w: %w", session.ErrMethodAnswer, oauth.ErrSubjectMissing)
+
+	_, err := w.service(t).Complete(t.Context(), requestOf(p, none, cause))
+	r := refusalOf(t, err)
+
+	if r.Reason != errcode.SignInSubjectMissing || r.Answer != signinsvc.AnswerFailed {
+		t.Fatalf("refusal = %q %d, want %q failed", r.Reason, r.Answer, errcode.SignInSubjectMissing)
+	}
+
+	checkRefusedEntry(t, w, "sign-in.subject-missing", "corp", session.MethodOAuth)
+	checkRefusalCause(t, err, oauth.ErrSubjectMissing)
+
+	if len(w.signInInputs) != 0 {
+		t.Fatalf("an answer with no subject reached the principal service: %+v", w.signInInputs)
+	}
+}
+
+// TestCompleteUntrustedProxyCodeAndPeer checks that a sign-in with a trusted
+// header that does not come from a proxy of the provider gives a refusal with
+// its own code, and one audit entry with the address of the connection.
+func TestCompleteUntrustedProxyCodeAndPeer(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	p := oidcProvider()
+	p.Kind = session.MethodHeader
+
+	var none session.Assertion
+
+	cause := fmt.Errorf("%w: test", session.ErrUntrustedSource)
+	req := requestOf(p, none, cause)
+	req.Peer = netip.MustParseAddr("203.0.113.9")
+
+	_, err := w.service(t).Complete(t.Context(), req)
+	r := refusalOf(t, err)
+
+	if r.Reason != errcode.SignInUntrustedProxy || r.Answer != signinsvc.AnswerFailed {
+		t.Fatalf("refusal = %q %d, want %q failed", r.Reason, r.Answer, errcode.SignInUntrustedProxy)
+	}
+
+	checkRefusedEntry(t, w, "sign-in.untrusted-proxy", "corp", session.MethodHeader)
+	checkRefusalCause(t, err, session.ErrUntrustedSource)
+
+	if got := changeOf(&w.entries[0], "peer"); got != "203.0.113.9" {
+		t.Errorf("audit peer = %q, want 203.0.113.9", got)
+	}
+}
+
+// TestCompleteRefusalOfAClientThatLeft refuses a sign-in for a client that
+// closed its connection. The entry of the refusal is written.
+func TestCompleteRefusalOfAClientThatLeft(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var none session.Assertion
+
+	_, err := w.service(t).Complete(gone, requestOf(oidcProvider(), none, session.ErrReplay))
+	if !signinsvc.IsRefusal(err) || len(w.entries) != 1 || w.auditFailed != 0 {
+		t.Fatalf("err = %v, entries = %d, failed appends = %d, want a refusal with its entry",
+			err, len(w.entries), w.auditFailed)
 	}
 }

@@ -1,0 +1,6 @@
+execution.image-unsupported
+execution.invalid
+execution.limit
+execution.plan-revision
+execution.source-missing
+execution.stored-steps

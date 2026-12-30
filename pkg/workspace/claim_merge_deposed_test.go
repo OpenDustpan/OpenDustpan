@@ -181,8 +181,8 @@ func TestMergeStateUpload_DeposedObjectConflict(t *testing.T) {
 		objects []string
 		want    error
 	}{
-		"the same attempt": {"op-a/1", []string{"a//a1", "b//b0"}, nil},
-		"another attempt":  {"op-a/2", []string{"a//a1", "a/0000000a/a-old", "b//b0"}, workspace.ErrInstanceConflict},
+		"the same attempt": {identity.NewJobAttempt("op-a", 1), []string{"a//a1", "b//b0"}, nil},
+		"another attempt":  {identity.NewJobAttempt("op-a", 2), []string{"a//a1", "a/0000000a/a-old", "b//b0"}, workspace.ErrInstanceConflict},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -190,7 +190,7 @@ func TestMergeStateUpload_DeposedObjectConflict(t *testing.T) {
 			f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 			pushPairBase(t, f, deposedState(instanceObject("a0", "")+","+old, b))
 			checkSnapshots(t, f, []snapshot{
-				{"job-a", "op-a/1", state(instanceObject("a1", "") + "," + old), nil},
+				{"job-a", identity.NewJobAttempt("op-a", 1), state(instanceObject("a1", "") + "," + old), nil},
 				{"job-a", tc.attempt, state(instanceObject("a1", "")), tc.want},
 			}, tc.objects)
 		})

@@ -94,7 +94,7 @@ Read the blocked job. The state is `blocked`, and the reason names the
 blocking claim and the address:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/$NS/jobs/$JOB
 ```
 
@@ -126,7 +126,7 @@ hold the reason.
 Read the claim list of the workspace to see a refused claim itself:
 
 ```sh
-curl -s -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -H @- \
   -H "Dustpan-Release: $RELEASE" \
   https://dustpan.example.com/runner/v1/workspaces/$WS/claims
 ```
@@ -162,7 +162,7 @@ steps above, then continue with the next section.
    new job gets a new job ID and registers its own claims.
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/$NS/jobs \
   -d '{"unit":{"tool":"opentofu","name":"network"},"operation":"plan","location":{"repository":"acme/infra","ref":"main"}}'

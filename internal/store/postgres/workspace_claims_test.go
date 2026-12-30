@@ -69,7 +69,7 @@ func TestClaimWaitsForTheWorkspaceRowLock(t *testing.T) {
 		})
 	}()
 
-	waitForLockWaiter(t, tx, done)
+	postgres.WaitUntilBlocked(t, tx, done)
 
 	select {
 	case <-entered:
@@ -88,44 +88,10 @@ func TestClaimWaitsForTheWorkspaceRowLock(t *testing.T) {
 	}
 }
 
-// waitForLockWaiter asks the database, through tx, until a backend waits for
-// a row lock in the statement that locks a workspace for its claims. Each
-// round trip is the pause between two asks, so the test reads no clock; the
-// test timeout ends a wait that never comes.
-func waitForLockWaiter(t *testing.T, tx pgx.Tx, done <-chan error) {
-	t.Helper()
-
-	const ask = `SELECT count(*) FROM pg_stat_activity
-WHERE wait_event_type = 'Lock' AND query LIKE '%FROM workspaces WHERE id%FOR UPDATE%'`
-
-	for {
-		select {
-		case err := <-done:
-			t.Fatalf("WithClaims returned %v while another transaction held the workspace row lock", err)
-		default:
-		}
-
-		// The activity view is cached for the life of a transaction: drop the
-		// cache, or the first answer stays.
-		if _, err := tx.Exec(t.Context(), `SELECT pg_stat_clear_snapshot()`); err != nil {
-			t.Fatalf("clear the activity snapshot: %v", err)
-		}
-
-		var waiting int
-
-		if err := tx.QueryRow(t.Context(), ask).Scan(&waiting); err != nil {
-			t.Fatalf("ask for the lock waiters: %v", err)
-		}
-
-		if waiting > 0 {
-			return
-		}
-	}
-}
-
-// holdWorkspaceRowLock opens a second connection to the schema, takes the row
-// lock of the workspace ws in a transaction and returns the transaction. The
-// caller ends it.
+// holdWorkspaceRowLock opens a second connection to the schema, takes a row lock
+// of the workspace ws in a transaction and returns the transaction. The caller
+// ends it. The lock is FOR KEY SHARE, and only FOR UPDATE waits for it. So a
+// session that waits for it takes the lock that orders two claims.
 func holdWorkspaceRowLock(t *testing.T, schemaURL string, ws workspace.ID) pgx.Tx {
 	t.Helper()
 
@@ -145,7 +111,7 @@ func holdWorkspaceRowLock(t *testing.T, schemaURL string, ws workspace.ID) pgx.T
 		t.Fatalf("begin: %v", err)
 	}
 
-	if _, err = tx.Exec(t.Context(), `SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, ws.String()); err != nil {
+	if _, err = tx.Exec(t.Context(), `SELECT id FROM workspaces WHERE id = $1 FOR KEY SHARE`, ws.String()); err != nil {
 		t.Fatalf("lock the workspace row: %v", err)
 	}
 
@@ -169,14 +135,10 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 	fence, ws := workspacetest.SeedClaimWorkspace(t, s)
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s,
-		Versions:   s,
-		Deleted:    s,
-		Manual:     nil,
-		Plans:      claimplantest.Managed,
-		Store:      s,
-		Now:        nil,
-		Lease:      0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -389,14 +351,10 @@ func wantDamagedTouchRefused(t *testing.T, base, addresses string, all bool) {
 	}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s,
-		Versions:   s,
-		Deleted:    s,
-		Manual:     nil,
-		Plans:      claimplantest.Managed,
-		Store:      s,
-		Now:        nil,
-		Lease:      0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -473,14 +431,10 @@ func TestClaimsOnTwoWorkspacesOfOneNamespaceInParallel(t *testing.T) {
 	second := workspace.ID(first.String() + "-2")
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s,
-		Versions:   s,
-		Deleted:    s,
-		Manual:     nil,
-		Plans:      claimplantest.Managed,
-		Store:      s,
-		Now:        nil,
-		Lease:      0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -564,6 +518,42 @@ func (b claimBackend) CreatePlannedJob(ctx context.Context, j *job.Job, fence na
 	_, _, err := b.Jobs().Create(ctx, *j, nil, fence, []audit.Entry{workspacetest.JobEntry(j)})
 
 	return err
+}
+
+func TestStrictWaitStore(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(1_800_000_000, 0).UTC()
+	s, path := openClaimsStoreAt(t, at)
+	ws, fence, head := workspacetest.SeedClaimWait(t, claimBackend{Store: s})
+	s.Close()
+	reopened := openURLAt(t, path, at)
+	read := func() ([]workspace.ClaimWait, error) {
+		var rows []workspace.ClaimWait
+		err := reopened.WithClaims(t.Context(), ws, fence, func(tx workspace.ClaimTx) error {
+			var err error
+			rows, err = tx.Waits(t.Context())
+			return err
+		})
+		return rows, err
+	}
+	rows, err := read()
+	if err != nil || len(rows) != 2 || rows[0] != head {
+		t.Fatalf("reopened FIFO: %v", err)
+	}
+	execRawSQL(t, path, "UPDATE workspace_claim_waits SET principal = 'canary' WHERE seq = 2")
+	if rows, err = read(); !errors.Is(err, workspace.ErrInvalidWait) || len(rows) != 0 {
+		t.Fatal("corrupt tail exposed queue")
+	}
+}
+
+func TestStrictWaitSuppressedInsert(t *testing.T) {
+	t.Parallel()
+
+	s, path := openClaimsStoreAt(t, time.Unix(1_800_000_000, 0).UTC())
+	execRawSQL(t, path, `CREATE FUNCTION skip_wait() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`)
+	execRawSQL(t, path, `CREATE TRIGGER skip_wait BEFORE INSERT ON workspace_claim_waits
+		FOR EACH ROW EXECUTE FUNCTION skip_wait()`)
+	workspacetest.CheckWaitInsertRollback(t, claimBackend{Store: s})
 }
 
 // TestClaimTableRefusesADamagedWholeClaim sends claims of the whole workspace whose

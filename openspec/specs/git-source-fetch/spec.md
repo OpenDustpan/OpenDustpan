@@ -107,6 +107,10 @@ The Fetcher adapter SHALL check the resolved address of each connection of a fet
 - **WHEN** the host of the repository resolves to 10.0.0.5, 169.254.169.254, 127.0.0.1 or `::ffff:10.0.0.5`
 - **THEN** no connection opens, the fetch fails with an error that the caller can retry and whose text is the text of a name that does not resolve, and the audit log holds a denied entry with the action `source:fetch`, the reason class `address-refused` and the host of the repository
 
+#### Scenario: The address rules refuse the API address of the connection
+- **WHEN** the adapter asks for the token of the repository, and the API address of the connection resolves to an address that the rules refuse
+- **THEN** the fetch fails for good with a text that says that the outbound address rules refuse the API address, and the audit log holds a denied entry with the action `source:fetch`, the reason class `api-address-refused` and the host of the repository
+
 #### Scenario: A repository URL of another host
 - **WHEN** the repository of the request is an https URL whose host is not the host of the git address of the connection
 - **THEN** the adapter asks for no token, and no request carries an `Authorization` header

@@ -126,6 +126,16 @@ The server SHALL store each state that the job uploads under its live claim of t
 - **WHEN** the claim records that there was no state, and the job uploads two states one after the other
 - **THEN** the server stores both, and the audit entry of each names no base
 
+#### Scenario: The job skips serials
+
+- **WHEN** the current state has serial 40 and the same attempt uploads serial 43 under its exclusive claim
+- **THEN** the server stores serial 43 and the exact submitted bytes, also for encrypted state
+
+#### Scenario: The claim ends during an HTTP write
+
+- **WHEN** the claim ends while the request body streams but the HTTP lock remains
+- **THEN** the server returns 409 and stores no version
+
 #### Scenario: Another attempt made the current version
 
 - **WHEN** the current version comes from an earlier attempt of the job

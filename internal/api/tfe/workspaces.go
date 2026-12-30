@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
+	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -231,8 +232,25 @@ func (h *Handler) deleteWorkspace(
 		return
 	}
 
-	entry := changeEntry(r, p, obj, identity.ActionUnitManage)
-	if err := h.workspaces.Delete(ctx, workspace.Ref{Namespace: ns, Name: name}, entry); err != nil {
+	ref := workspace.Ref{Namespace: ns, Name: name}
+
+	size, err := h.workspaces.StateSize(ctx, ref)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// The count reads the state as a stream. A large state costs the fixed
+	// buffers, a small one its size, and a workspace with no state nothing.
+	release, ok := h.holdCost(w, r, p.Subject, min(size, bodygate.StreamCost))
+	if !ok {
+		return
+	}
+
+	defer release()
+
+	if err := h.forceDelete(r, p, obj, ref); err != nil {
 		h.guard.RecordFollowerRefusal(r, p, obj, err)
 		h.writeError(ctx, w, err)
 
@@ -240,6 +258,67 @@ func (h *Handler) deleteWorkspace(
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// forceDelete deletes the workspace ref as tofu workspace delete -force asks. A
+// workspace that still manages resources, or whose state the server cannot
+// read, needs the action unit:delete-forced, and the audit entry names that
+// action. A refusal writes a denied audit entry. A workspace with no resources
+// needs unit:manage only, which the route checked.
+func (h *Handler) forceDelete(
+	r *http.Request, p identity.Principal, obj identity.Object, ref workspace.Ref,
+) error {
+	ctx := r.Context()
+	entry := changeEntry(r, p, obj, identity.ActionUnitManage)
+
+	checked, err := h.workspaces.CheckState(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("count the resources of workspace %s: %w", ref, err)
+	}
+
+	if checked.NeedsOverride() {
+		if err := h.authorizeOverride(r, p, obj); err != nil {
+			return err
+		}
+
+		entry.Action = string(identity.ActionUnitDeleteForced)
+	}
+
+	if err := h.workspaces.ForceDelete(ctx, ref, checked, entry); err != nil {
+		if !errors.Is(err, workspace.ErrDeleteOverride) {
+			return fmt.Errorf("force the delete of workspace %s: %w", ref, err)
+		}
+
+		// The service counts again. It can find that the state needs the override
+		// when the first count did not, for example when the content was lost in
+		// between. A caller without the action gets the refusal and its audit
+		// entry. A caller with the action runs the command again.
+		if err := h.authorizeOverride(r, p, obj); err != nil {
+			return err
+		}
+
+		return fmt.Errorf("force the delete of workspace %s: %w", ref, workspace.ErrStateChanged)
+	}
+
+	return nil
+}
+
+// authorizeOverride checks unit:delete-forced on obj. A refusal writes a denied
+// audit entry and returns workspace.ErrDeleteOverride: OpenTofu prints the detail
+// of the answer, which names the action and the next command.
+func (h *Handler) authorizeOverride(r *http.Request, p identity.Principal, obj identity.Object) error {
+	err := h.guard.Authorize(r.Context(), r, p, identity.ActionUnitDeleteForced, obj)
+	// A caller that an access limit refuses has the action, so the text that names
+	// the action does not help. That error stays, and its answer names the limit.
+	if _, limited := errors.AsType[*gate.RefusalError](err); errors.Is(err, identity.ErrDenied) && !limited {
+		return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, workspace.ErrDeleteOverride)
+	}
+
+	if err != nil {
+		return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, err)
+	}
+
+	return nil
 }
 
 // readWorkspace serves GET /api/v2/organizations/{organization}/workspaces/{workspace}.
@@ -315,8 +394,7 @@ func (h *Handler) createWorkspace(
 
 	// The job of a job token decides whether a manual lock of the namespace
 	// applies to the create: the phase of a job that started before the lock
-	// passes it, as on the OpenTofu HTTP backend. Any other token passes no
-	// job.
+	// passes it, as on the OpenTofu HTTP backend. A person passes no job.
 	placement, err := h.placer.Place(ctx, tofuunit.PlaceRequest{
 		Request: r, Principal: p, Ref: ref.ref, Project: ref.project, Guard: h.guard,
 		Namespaces: h.namespaces, Workspaces: h.workspaces,
@@ -327,7 +405,26 @@ func (h *Handler) createWorkspace(
 		return
 	}
 
-	ws, err := h.workspaces.Create(workspace.WithJob(ctx, p.JobTokenID()), ref.ref, placement)
+	h.createPlaced(w, r, p, &placedCreate{obj: obj, ref: ref.ref, placement: placement})
+}
+
+// placedCreate is a create whose placement the placer checked.
+type placedCreate struct {
+	obj       identity.Object
+	ref       workspace.Ref
+	placement workspace.Placement
+}
+
+// createPlaced makes the workspace of c and answers it.
+//
+// Defense in depth: the route and the placer refuse each create by a job. The service
+// gets each mark of a job token too, and does not rely on them.
+func (h *Handler) createPlaced(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, c *placedCreate,
+) {
+	ctx := r.Context()
+
+	ws, err := h.workspaces.Create(workspace.WithJob(ctx, p.JobMark()), c.ref, c.placement)
 	if err != nil {
 		if errors.Is(err, workspace.ErrAlreadyExists) {
 			h.writeClassError(ctx, w, errorClass{
@@ -341,7 +438,7 @@ func (h *Handler) createWorkspace(
 		// Defense in depth: the Placer refuses a create with no complete
 		// placement and records its own refusal; this entry does not rely on it,
 		// so a defect of the Placer still leaves an entry.
-		h.recordServiceNoCollection(r, p, obj, err)
+		h.recordServiceNoCollection(r, p, c.obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -439,7 +536,7 @@ func (h *Handler) readsEveryUnit(ctx context.Context, p identity.Principal, ns n
 	// authorizer that refuses the units of ns, cannot take the store path and
 	// show the count of the store. A refusal sends the caller to the check of
 	// each workspace.
-	authErr := h.authz.Authorize(ctx, p, identity.ActionUnitRead, identity.NamespaceObject(ns))
+	authErr := identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, identity.NamespaceObject(ns))
 	if authErr != nil {
 		if errors.Is(authErr, identity.ErrDenied) {
 			return false, nil
@@ -517,7 +614,7 @@ func (h *Handler) filterReadable(
 			return nil, err
 		}
 
-		if err := h.authz.Authorize(ctx, p, identity.ActionUnitRead, obj); err != nil {
+		if err := identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, obj); err != nil {
 			if errors.Is(err, identity.ErrDenied) {
 				continue
 			}
@@ -720,7 +817,7 @@ func (h *Handler) workspaceDocument(
 			ExecutionMode: localExecutionMode,
 			Locked:        ws.Lock.Locked(),
 			LockID:        ws.Lock.ID,
-			LockHolder:    ws.Lock.Holder,
+			LockHolder:    lockHolderName(ctx, ws.Lock),
 			LockedAt:      lockedAt,
 			LockReason:    ws.Lock.Reason,
 			AutoApply:     false,
@@ -747,7 +844,7 @@ func (h *Handler) workspacePermissions(
 	}
 
 	allow := func(action identity.Action) bool {
-		return h.authz.Authorize(ctx, p, action, obj) == nil
+		return identity.Probe(ctx, h.authz, p, action, obj) == nil
 	}
 
 	write := allow(identity.ActionUnitWrite)

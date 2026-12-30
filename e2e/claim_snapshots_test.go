@@ -95,6 +95,9 @@ func claimSnapshots(t *testing.T, env *e2e.Env, cli e2e.Install, tc snapshotCase
 	p.run(0, apply...)
 
 	base := currentVersion(t, env, ws)
+	// A plan-only job cannot register a claim. Keep the job in its plan
+	// phase until the claim names the stored plan.
+	env.AddApplyPhaseToJob(ctx, t, job.job)
 	mergeRun{env: env, ws: ws, base: base}.register(t, job.job, cred.Token,
 		"terraform_data.a", "terraform_data.b", "terraform_data.c")
 	// Only a job that passed the apply decision writes state.

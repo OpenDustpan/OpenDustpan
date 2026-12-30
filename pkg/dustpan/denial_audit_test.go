@@ -9,13 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -204,7 +204,7 @@ func TestLimiterEntriesPassTheStores(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
 		t.Parallel()
 
-		st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+		st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 		if err != nil {
 			t.Fatalf("open store: %v", err)
 		}
@@ -373,12 +373,12 @@ func (l *limiterScan) add(t *testing.T, st chainStore, scope namespace.Name) {
 
 // installGrantCount is the number of grants, and of entries in the
 // installation scope, that the install of a new store writes.
-const installGrantCount = 8
+const installGrantCount = 9
 
 // firstStartEntries is the number of entries in the installation scope that
 // the first start of a server writes: the entry session:key-added of the
-// first session key.
-const firstStartEntries = 1
+// first session key and the creation of the agent HMAC key.
+const firstStartEntries = 2
 
 // isInstallGrantEntry reports whether e is the entry that the install of a
 // new store writes for a grant on the installation.

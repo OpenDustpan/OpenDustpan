@@ -4,20 +4,21 @@ import (
 	"context"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 type (
 	lockPassKey  struct{}
 	jobKey       struct{}
-	attemptKey   struct{}
 	lockTokenKey struct{}
 )
 
 // WithJob returns a context that names the job whose job token made the
 // request. Create reads it to decide whether a manual lock of the namespace
-// applies to the request. The authenticator sets the job only for a verified
-// job token.
+// applies to the request, and each state write reads it to ask whether the job
+// may write. An ID that no job has, as the adapter gives for a principal that is
+// no valid job token, refuses each write.
 func WithJob(ctx context.Context, jobID string) context.Context {
 	return context.WithValue(ctx, jobKey{}, jobID)
 }
@@ -26,22 +27,6 @@ func WithJob(ctx context.Context, jobID string) context.Context {
 func JobFrom(ctx context.Context) string {
 	if id, ok := ctx.Value(jobKey{}).(string); ok {
 		return id
-	}
-
-	return ""
-}
-
-// WithJobAttempt returns a context that names the attempt of the job that WithJob
-// names. The declare of a state version stores it with the version, so that a
-// later upload of the same attempt finds its own versions.
-func WithJobAttempt(ctx context.Context, attempt identity.JobAttempt) context.Context {
-	return context.WithValue(ctx, attemptKey{}, attempt)
-}
-
-// JobAttemptFrom returns the attempt that WithJobAttempt set, or the empty value.
-func JobAttemptFrom(ctx context.Context) identity.JobAttempt {
-	if a, ok := ctx.Value(attemptKey{}).(identity.JobAttempt); ok {
-		return a
 	}
 
 	return ""
@@ -70,7 +55,20 @@ func LockTokenFrom(ctx context.Context) string {
 // the store publishes the version. A request with another credential gives an
 // empty origin.
 func originFrom(ctx context.Context) identity.StateOrigin {
-	return identity.StateOrigin{Job: JobFrom(ctx), Commit: ""}.WithAttempt(JobAttemptFrom(ctx))
+	return identity.StateOrigin{Job: JobFrom(ctx), Commit: ""}
+}
+
+// attemptFrom returns the attempt that the authentication of the job token bound to
+// the request in ctx, or no attempt. checkJobWrite refuses the write of a job with no
+// attempt. A version with no attempt never counts as the own version of a later
+// upload, so a lost check does not hide the change of another writer.
+func attemptFrom(ctx context.Context) identity.JobAttempt {
+	attempt, err := jobattempt.Of(ctx, JobFrom(ctx))
+	if err != nil {
+		return identity.StoredJobAttempt("")
+	}
+
+	return attempt
 }
 
 // WithLockPass returns a context for Store.CreateWorkspace. startedAt is when

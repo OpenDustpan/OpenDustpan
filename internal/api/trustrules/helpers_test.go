@@ -25,6 +25,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 const (
@@ -274,11 +276,11 @@ func (e *env) storePrincipal(id, subject string, ns namespace.Name, kind princip
 	e.t.Helper()
 
 	at := time.UnixMilli(1_700_000_000_000).UTC()
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: subject,
 		DisplayName: subject, Kind: kind, Source: principal.SourceLocal, Namespace: ns, GroupCount: 0,
 		BreakGlass: false,
-	}
+	})
 
 	scope := ns
 	if scope == "" {
@@ -337,8 +339,14 @@ func withTestSession(h http.Handler) http.Handler {
 		}
 
 		if v := r.Header.Get(sessionHeader); v == "1" || v == "old" {
-			ctx := sessionauth.WithSession(r.Context())
-			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: at, Provider: "local"})
+			ctx := sessionauth.WithSession(r.Context(), sessionauth.SignIn{
+				At: at, Provider: "local",
+				Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+				Owner: session.Owner{
+					ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+					Kind: "", BreakGlass: false,
+				},
+			})
 			r = r.WithContext(ctx)
 		}
 

@@ -98,6 +98,8 @@ func sinkAllowEntries() []AllowEntry {
 		{Method: http.MethodPut, Path: base + "/{sink_id}", CoveringTest: test, Reason: why},
 		{Method: http.MethodDelete, Path: base + "/{sink_id}", CoveringTest: test, Reason: why},
 		{Method: http.MethodPost, Path: base + "/{sink_id}/test", CoveringTest: test, Reason: why},
+		{Method: http.MethodPost, Path: base + "/{sink_id}/signing-keys", CoveringTest: test, Reason: why},
+		{Method: http.MethodDelete, Path: base + "/{sink_id}/signing-keys/{key_id}", CoveringTest: test, Reason: why},
 		{Method: http.MethodPost, Path: subs, CoveringTest: test, Reason: why},
 		{Method: http.MethodGet, Path: subs, CoveringTest: test, Reason: why},
 		{Method: http.MethodGet, Path: subs + "/{subscription_id}", CoveringTest: test, Reason: why},

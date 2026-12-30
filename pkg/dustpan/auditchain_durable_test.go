@@ -518,6 +518,7 @@ func takeoverSteps(kind durable.Kind, run durable.StepFunc) []durable.KindSpec {
 		Version:    1,
 		MinVersion: 1,
 		Steps:      []durable.Step{{Name: "migrate", Run: run}},
+		EndStuck:   nil,
 	}}
 }
 

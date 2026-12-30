@@ -29,8 +29,8 @@ func TestClaimMergeAdapter_SnapshotsOfOneApply(t *testing.T) {
 		}
 
 		sv, err := e.store.GetStateVersion(t.Context(), workspace.StateVersionID(created.ID))
-		if err != nil || sv.ID != e.current(t) || sv.Origin.Attempt() != identity.NewJobAttempt("op-job-a", 1) {
-			t.Fatalf("snapshot %s = %s of %q, %v, want the current version", id, sv.ID, sv.Origin.Attempt(), err)
+		if err != nil || sv.ID != e.current(t) || sv.Attempt() != identity.NewJobAttempt("op-job-a", 1) {
+			t.Fatalf("snapshot %s = %s of %q, %v, want the current version", id, sv.ID, sv.Attempt().Reveal(), err)
 		}
 	}
 }

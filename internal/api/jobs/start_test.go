@@ -11,9 +11,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/api/refusal/refusaltest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -149,12 +151,12 @@ func TestStartRouteIsDeclared(t *testing.T) {
 		t.Fatalf("POST with no token = %d, want 401", rec.Code)
 	}
 
+	declared := []string{"", "/approvals", "/apply-starts", "/cancel", "/confirmations", "/log-redactions"}
+
 	for _, pattern := range with.RegisteredPatterns() {
-		if strings.HasPrefix(pattern, "POST") && pattern != "POST "+jobsURLPattern &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/approvals" &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/cancel" &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/confirmations" &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/log-redactions" {
+		path, isPost := strings.CutPrefix(pattern, "POST "+jobsURLPattern)
+		if strings.HasPrefix(pattern, "POST") &&
+			(!isPost || !slices.Contains(declared, strings.TrimPrefix(path, "/{job_id}"))) {
 			t.Errorf("served pattern %q is not the declared route", pattern)
 		}
 	}
@@ -196,7 +198,7 @@ func checkPostRoute(t *testing.T, h testHandler) {
 			identity.ActionUnitRunPlan,
 			identity.ActionUnitRunApply,
 			identity.ActionUnitRunDestroy,
-			identity.ActionNamespaceBreakFreeze,
+			identity.ActionUnitWriteBack, identity.ActionNamespaceBreakFreeze,
 		}) && len(found.Reads) == 0
 	serves := found.Resolve != nil && found.Serve != nil
 
@@ -222,13 +224,14 @@ func checkStartOperation(t *testing.T, ops []apidesc.Operation) {
 			"unit:run-plan",
 			"unit:run-apply",
 			"unit:run-destroy",
+			"unit:write-back",
 			"namespace:break-freeze",
 		}
 		wantObjects := map[string]string{
-			"namespace:read":         apidesc.KindNamespace,
-			"unit:run-plan":          apidesc.KindUnit,
-			"unit:run-apply":         apidesc.KindUnit,
-			"unit:run-destroy":       apidesc.KindUnit,
+			"namespace:read":  apidesc.KindNamespace,
+			"unit:run-plan":   apidesc.KindUnit,
+			"unit:run-apply":  apidesc.KindUnit,
+			"unit:write-back": apidesc.KindUnit, "unit:run-destroy": apidesc.KindUnit,
 			"namespace:break-freeze": apidesc.KindNamespace,
 		}
 
@@ -586,6 +589,18 @@ func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 		},
 		{job.ErrFrozen, http.StatusConflict, "job.frozen", "freeze"},
 		{job.ErrLimit, http.StatusTooManyRequests, "job.limit", "too many"},
+		{
+			&job.RefNotFoundError{Repository: "acme/infra", Ref: "gone"}, http.StatusUnprocessableEntity,
+			"job.ref-not-found", "the connection finds no ref or commit",
+		},
+		{
+			&job.SourceUnavailableError{After: 0}, http.StatusServiceUnavailable, "job.source-unavailable",
+			"start the job again later",
+		},
+		{
+			&job.SourceLimitError{After: time.Minute}, http.StatusTooManyRequests, "job.source-limit",
+			"10 for a principal and 30 for a namespace",
+		},
 		{job.ErrKeyConflict, http.StatusUnprocessableEntity, "request.idempotency-key-reused", "key"},
 		{
 			&job.GateError{Gates: []job.EnforcedGate{
@@ -637,6 +652,53 @@ func TestStartRefusalOfAFailedUnitReadHidesTheDriver(t *testing.T) {
 		if strings.Contains(rec.Body.String(), secret) {
 			t.Fatalf("body = %s, want no driver text %q", rec.Body.String(), secret)
 		}
+	}
+}
+
+// TestStartAnswersAFailedUnitReadAsUnavailable proves that a failed read of the
+// unit answers 503 with a fixed text, although the error also matches the
+// refusal of a missing unit, and that a failed read of the gates stays a 403.
+func TestStartAnswersAFailedUnitReadAsUnavailable(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		err      error
+		status   int
+		wantCode string
+	}{
+		{
+			name: "a failed read of the unit",
+			err: fmt.Errorf("create job: %w: %w: %w: %s",
+				job.ErrInvalid, job.ErrUnitOutsideFence, job.ErrCheckUnavailable, errDriver.Error()),
+			status: http.StatusServiceUnavailable, wantCode: "job.check-unavailable",
+		},
+		{
+			name:   "a failed read of the gates",
+			err:    fmt.Errorf("%w: %w", job.ErrGateEnforced, job.ErrCheckUnavailable),
+			status: http.StatusForbidden, wantCode: "job.gate-enforced",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			starter := newFakeStarter(t)
+			starter.err = tt.err
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
+
+			rec := post(t, h, testToken, goodBody)
+			if rec.Code != tt.status || !strings.Contains(rec.Body.String(), `"errorCode":"`+tt.wantCode+`"`) {
+				t.Fatalf("answer = %d %s, want %d with %s", rec.Code, rec.Body.String(), tt.status, tt.wantCode)
+			}
+
+			for _, secret := range []string{"hunter2", "/var/lib/secret/path", "driver:"} {
+				if strings.Contains(rec.Body.String(), secret) {
+					t.Fatalf("body = %s, want no driver text %q", rec.Body.String(), secret)
+				}
+			}
+		})
 	}
 }
 
@@ -808,6 +870,73 @@ func TestStartDeniedWritesTheAuditEntry(t *testing.T) {
 	}
 }
 
+// TestStartRecordsEachRefusedStart proves that a refused start writes the entry
+// that the other routes write for the same refusal.
+func TestStartRecordsEachRefusedStart(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "net")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refusaltest.RunStart(t, unit, func(t *testing.T, err error) []audit.Entry {
+		t.Helper()
+
+		starter := newFakeStarter(t)
+		starter.err = err
+		entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+
+		post(
+			t,
+			newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries),
+			testToken,
+			goodBody,
+		)
+
+		return entries.entries
+	})
+}
+
+// failedGateReadError gives the handler both matches and the fixed public text.
+type failedGateReadError struct{}
+
+func (failedGateReadError) Error() string {
+	return "an enforced gate covers the unit: the gates of the unit cannot be read, so the start is refused"
+}
+
+func (failedGateReadError) Unwrap() []error {
+	return []error{job.ErrGateEnforced, job.ErrCheckUnavailable}
+}
+
+func TestStartGateReadFailure(t *testing.T) {
+	t.Parallel()
+
+	starter := newFakeStarter(t)
+	starter.err = failedGateReadError{}
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
+
+	rec := post(t, h, testToken, goodBody)
+	want := `{"message":"` + starter.err.Error() + `",` +
+		`"code":403,"errorCode":"job.gate-enforced"}` + "\n"
+
+	if rec.Code != http.StatusForbidden || rec.Header().Get("Location") != "" || rec.Body.String() != want {
+		t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
+	}
+
+	if len(entries.entries) != 1 {
+		t.Fatalf("audit entries = %d, want 1", len(entries.entries))
+	}
+
+	e := entries.entries[0]
+	if e.Subject != "ada" || e.Namespace != "acme" || e.Action != string(identity.ActionUnitRunPlan) ||
+		e.Object != "opentofu:acme/net" || e.Outcome != audit.OutcomeDenied ||
+		e.Reason != "an enforced gate covers the unit on POST "+jobsURLPattern {
+		t.Fatalf("unexpected refusal: %+v", e)
+	}
+}
+
 // TestStartWritesNoDenialForOtherErrors proves a request that is not valid, a
 // key that names another request, and a failure of the server write no
 // denial entry.
@@ -832,8 +961,8 @@ func TestStartWritesNoDenialForOtherErrors(t *testing.T) {
 
 // TestStartWritesNoSecondDenialForARecordedRefusal proves that a refusal whose
 // denial entry the service already wrote keeps its answer and gets no second
-// entry from the handler. Remove the denialRecorded check of the start
-// handler and this test fails.
+// entry from the handler. Remove the check of the mark in refusal.Start and
+// this test fails.
 func TestStartWritesNoSecondDenialForARecordedRefusal(t *testing.T) {
 	t.Parallel()
 
@@ -849,6 +978,46 @@ func TestStartWritesNoSecondDenialForARecordedRefusal(t *testing.T) {
 
 	if len(entries.entries) != 0 {
 		t.Fatalf("audit entries = %d, want none: the service wrote the denial", len(entries.entries))
+	}
+}
+
+// TestStartWritesTheDenialOfTheExecutionSettings proves that a refusal of the execution
+// settings gets its entry from the handler when the service could not write it, and no
+// second entry when the service wrote it.
+func TestStartWritesTheDenialOfTheExecutionSettings(t *testing.T) {
+	t.Parallel()
+
+	refused := &job.ExecutionRefusedError{
+		Reason: job.ExecutionSourceMissing, Source: job.SourceProfile, Version: "", Detail: "the profile is gone",
+	}
+
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{
+		"not recorded": {fmt.Errorf("%w; the denial entry is not written: %w", refused, errDriver), 1},
+		"recorded":     {&job.DenialRecordedError{Err: refused}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			starter := newFakeStarter(t)
+			starter.err = tc.err
+			entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
+
+			if rec := post(t, h, testToken, goodBody); rec.Code != http.StatusConflict {
+				t.Fatalf("status = %d %s, want 409", rec.Code, rec.Body.String())
+			}
+
+			if len(entries.entries) != tc.want {
+				t.Fatalf("audit entries = %d, want %d", len(entries.entries), tc.want)
+			}
+
+			if tc.want == 1 && !strings.HasPrefix(entries.entries[0].Reason, refused.AuditReason()) {
+				t.Errorf("reason = %q, want %q", entries.entries[0].Reason, refused.AuditReason())
+			}
+		})
 	}
 }
 

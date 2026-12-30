@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -179,36 +180,6 @@ func (s *Store) GetWorkspaceByID(ctx context.Context, id workspace.ID) (workspac
 	return w, nil
 }
 
-// GetWorkspacesByID implements workspace.Store.
-func (s *Store) GetWorkspacesByID(ctx context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
-	if len(ids) == 0 {
-		return []workspace.Workspace{}, nil
-	}
-
-	encoded, err := idsJSON(ids)
-	if err != nil {
-		return nil, err
-	}
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	rows, err := s.queries.ReadWorkspacesByID(ctx, encoded)
-	if err != nil {
-		return nil, fmt.Errorf("select workspaces: %w", err)
-	}
-
-	out := make([]workspace.Workspace, 0, len(rows))
-
-	for i := range rows {
-		w := workspaceFromRow(rows[i].Workspace, rows[i].NamespaceID)
-		w.InCollection = rows[i].InCollection
-		out = append(out, w)
-	}
-
-	return out, nil
-}
-
 // ListWorkspaces implements workspace.Store.
 func (s *Store) ListWorkspaces(ctx context.Context, ns namespace.Name) ([]workspace.Workspace, error) {
 	s.mu.RLock()
@@ -256,9 +227,9 @@ func (s *Store) ReleaseUnfenced(
 	})
 }
 
-// SaveReleased implements workspace.Store. It saves a released unit like
+// SaveWorkspaceRecording implements workspace.Store. It saves a unit like
 // SaveWorkspace and appends the audit entry e in the same transaction.
-func (s *Store) SaveReleased(
+func (s *Store) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
 	s.mu.RLock()
@@ -293,7 +264,8 @@ func (s *Store) SaveWorkspace(ctx context.Context, w workspace.Workspace, fence 
 // concurrent lock of the workspace either runs before the check or waits
 // until the delete commits.
 func (s *Store) DeleteWorkspace(
-	ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion,
+	ctx context.Context, ref workspace.Ref, guard workspace.DeleteGuard, fence namespace.Fence,
+	d inventory.Deletion,
 ) error {
 	// Defense in depth: the transaction checks the audit scope against the
 	// fence. A direct caller can still supply a reference in another namespace.
@@ -327,10 +299,8 @@ func (s *Store) DeleteWorkspace(
 			return busyErr
 		}
 
-		// The workspace DELETE operation is forced. Record the count for the audit entry.
-		source := graph.Unit{Namespace: ref.Namespace, Tool: workspace.InventoryTool, ID: row.ID}
-		if err := checkFollowers(ctx, q, &e, source, triggerstore.ForcedDelete); err != nil {
-			return err
+		if guardErr := checkDeleteGuard(ctx, q, guard, row, &e); guardErr != nil {
+			return guardErr
 		}
 
 		n, deleteErr := q.SoftDeleteWorkspace(ctx, db.SoftDeleteWorkspaceParams{
@@ -349,6 +319,27 @@ func (s *Store) DeleteWorkspace(
 
 		return moveWorkspaceInventoryToDeleted(ctx, q, ref, row.ID, d)
 	})
+}
+
+// checkDeleteGuard checks the guard against the row that the transaction holds:
+// the state that the caller counted must still be the current one. Then it checks
+// the followers. A forced delete records their number on e.
+func checkDeleteGuard(
+	ctx context.Context, q *db.Queries, guard workspace.DeleteGuard, row db.Workspace, e *audit.Entry,
+) error {
+	err := guard.Allow(e.Action, workspace.ID(row.ID), workspace.StateVersionID(row.CurrentStateVersionID))
+	if err != nil {
+		return fmt.Errorf("check the counted state: %w", err)
+	}
+
+	followers := triggerstore.NormalDelete
+	if guard.Mode == workspace.DeleteForced {
+		followers = triggerstore.ForcedDelete
+	}
+
+	source := graph.Unit{Namespace: namespace.Name(row.Namespace), Tool: workspace.InventoryTool, ID: row.ID}
+
+	return checkFollowers(ctx, q, e, source, followers)
 }
 
 // refuseBusyWorkspace returns ErrLocked while the workspace holds a lock, and
@@ -886,7 +877,7 @@ func (s *Store) FinalizeStateVersion(
 	}
 
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		return finalizeInTx(ctx, unitStateTx{q: q, logger: s.logger}, sv, row, nil)
+		return finalizeInTx(ctx, s.publication(q, fence), sv, row, nil)
 	})
 }
 
@@ -905,7 +896,7 @@ func (s *Store) FinalizeStateVersionExpecting(
 	}
 
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		return finalizeInTx(ctx, unitStateTx{q: q, logger: s.logger}, sv, row, &expect)
+		return finalizeInTx(ctx, s.publication(q, fence), sv, row, &expect)
 	})
 }
 
@@ -930,7 +921,7 @@ func (s *Store) FinalizeRestore(
 	}
 
 	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		return finalizeInTx(ctx, unitStateTx{q: q, logger: s.logger}, sv, row, expect)
+		return finalizeInTx(ctx, s.publication(q, fence), sv, row, expect)
 	})
 }
 
@@ -954,9 +945,9 @@ func (s *Store) FinalizeStateVersionForClaim(
 	}
 
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		tx := unitStateTx{q: q, logger: s.logger}
+		tx := s.publication(q, fence)
 
-		wrow, guardErr := checkFinalizeGuards(ctx, q, sv, row, &c.Expect)
+		wrow, guardErr := checkFinalizeGuards(ctx, tx, sv, row, &c.Expect)
 		if guardErr != nil {
 			return guardErr
 		}
@@ -965,8 +956,22 @@ func (s *Store) FinalizeStateVersionForClaim(
 		if liveErr != nil {
 			return liveErr
 		}
-		if writeErr := writeFinalize(ctx, tx, wrow, row); writeErr != nil {
+		// A streamed upload declares a placeholder. Under an exclusive claim
+		// the document supplies the final serial, including the first one.
+		if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace {
+			if sv.Force || live.Force {
+				return workspace.ErrJobWrite
+			}
+			live.ClientSerial = row.Serial
+		}
+		if serialErr := recordClientSerial(ctx, q, &live); serialErr != nil {
+			return serialErr
+		}
+		if writeErr := writeFinalize(ctx, tx.unitStateTx, wrow, row); writeErr != nil {
 			return writeErr
+		}
+		if touchErr := touchOfFinalize(ctx, q, wrow.ID, row.ID, c); touchErr != nil {
+			return touchErr
 		}
 		return recordMerge(
 			ctx,
@@ -1005,6 +1010,43 @@ func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error 
 	}
 	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
 		return fmt.Errorf("record merge: %w", err)
+	}
+	return nil
+}
+
+// recordClientSerial checks the client serial of the pending version against
+// the claim live, and records it as the last one of the claim. SQLite
+// runs one write transaction at a time, so two commits of one claim run one
+// after the other.
+func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClaimOfStateVersionRow) error {
+	serials := codec.ClaimSerialRow{
+		ClaimID: live.ID, Client: live.ClientSerial, Last: live.LastClientSerial, Base: live.BaseSerial,
+		Force: live.Force,
+	}
+	if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace && live.NoState != 0 &&
+		live.Base == "" &&
+		live.LastClientSerial == -1 {
+		return setClientSerial(ctx, q, live.ID, live.ClientSerial)
+	}
+	if err := serials.Check(); err != nil {
+		return err
+	}
+	return setClientSerial(ctx, q, live.ID, live.ClientSerial)
+}
+
+// setClientSerial records serial as the last client serial of the live claim
+// claimID.
+func setClientSerial(ctx context.Context, q *db.Queries, claimID string, serial int64) error {
+	n, err := q.RecordWorkspaceClaimSerial(ctx, db.RecordWorkspaceClaimSerialParams{ClientSerial: serial, ID: claimID})
+	if err != nil {
+		return fmt.Errorf("record client serial of claim: %w", err)
+	}
+	// Defense in depth: the read of the live claim runs in this transaction and
+	// gives no row for a claim that ended. This check does not rely on that read
+	// or on the lock. It stays so that a commit never goes on with a client
+	// serial that no claim recorded.
+	if n != 1 {
+		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, claimID)
 	}
 	return nil
 }
@@ -1048,7 +1090,7 @@ func (s *Store) FenceAndUnlock(
 	}
 
 	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		return fenceAndUnlockInTx(ctx, unitStateTx{q: q, logger: s.logger}, w, row, expect)
+		return fenceAndUnlockInTx(ctx, s.publication(q, fence), w, row, expect)
 	})
 }
 
@@ -1057,12 +1099,20 @@ func (s *Store) FenceAndUnlock(
 // revision must be w.Revision-1; a write that fails either check changes
 // nothing.
 func fenceAndUnlockInTx(
-	ctx context.Context, tx unitStateTx, w workspace.Workspace, row codec.StateVersionRow,
+	ctx context.Context, tx publicationTx, w workspace.Workspace, row codec.StateVersionRow,
 	expect workspace.StateVersionID,
 ) error {
-	wrow, err := workspaceForFinalize(ctx, tx.q, w.ID.String())
+	if w.ID.String() != row.WorkspaceID || w.Ref.Namespace != tx.namespace {
+		return workspace.ErrUploadDenied
+	}
+
+	wrow, err := tx.workspace(ctx, row.WorkspaceID)
 	if err != nil {
 		return err
+	}
+
+	if wrow.Name != w.Ref.Name.String() {
+		return workspace.ErrUploadDenied
 	}
 
 	if wrow.LockHolder == "" {
@@ -1111,7 +1161,7 @@ func fenceAndUnlockInTx(
 		return finalizeErr
 	}
 
-	return publishFencedState(ctx, tx, w, released.ID, row)
+	return publishFencedState(ctx, tx.unitStateTx, w, released.ID, row)
 }
 
 // publishFencedState makes the finalized row the current state of the workspace
@@ -1120,13 +1170,8 @@ func fenceAndUnlockInTx(
 func publishFencedState(
 	ctx context.Context, tx unitStateTx, w workspace.Workspace, id string, row codec.StateVersionRow,
 ) error {
-	setErr := tx.q.SetWorkspaceCurrent(ctx, db.SetWorkspaceCurrentParams{
-		CurrentStateVersionID: row.ID,
-		UpdatedAtMs:           row.FinalizedAtMs,
-		ID:                    row.WorkspaceID,
-	})
-	if setErr != nil {
-		return fmt.Errorf("set current state: %w", setErr)
+	if setErr := tx.publishWorkspaceVersion(ctx, row); setErr != nil {
+		return setErr
 	}
 
 	if pubErr := upsertWorkspaceInventory(ctx, tx.q, w.Ref, id, row.FinalizedAtMs); pubErr != nil {
@@ -1187,7 +1232,10 @@ func publishFencedState(
 // content, else ErrUploadDenied: the caller stored the row before it wrote the
 // content.
 func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersionRow, parent string) error {
+	// Defense in depth: the update checks ownership even when the caller
+	// skips the pending status lookup, as a forced release does.
 	n, err := q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
+		WorkspaceID:     row.WorkspaceID,
 		Serial:          row.Serial,
 		Lineage:         row.Lineage,
 		Md5:             row.MD5,
@@ -1213,31 +1261,102 @@ func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersi
 	return nil
 }
 
+// publicationTx carries the namespace of the checked fence into the workspace lookup.
+type publicationTx struct {
+	unitStateTx
+
+	namespace namespace.Name
+}
+
+func (s *Store) publication(q *db.Queries, fence namespace.Fence) publicationTx {
+	tx := unitStateTx{q: q, logger: s.logger}
+
+	return publicationTx{unitStateTx: tx, namespace: fence.Namespace}
+}
+
+// workspace reads the live workspace and its publication under the writer lock.
+func (tx publicationTx) workspace(ctx context.Context, id string) (db.Workspace, error) {
+	w, err := tx.q.WorkspaceForPublication(ctx, db.WorkspaceForPublicationParams{
+		ID: id, Namespace: tx.namespace.String(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return db.Workspace{}, workspace.ErrNotFound
+	}
+
+	if err != nil {
+		return db.Workspace{}, fmt.Errorf("read workspace publication: %w", err)
+	}
+
+	if w.CurrentStateVersionID != "" {
+		valid, readErr := tx.q.ValidPublication(ctx, db.ValidPublicationParams{
+			ID: w.CurrentStateVersionID, WorkspaceID: w.ID,
+		})
+		if readErr != nil {
+			return db.Workspace{}, fmt.Errorf("check current publication: %w", readErr)
+		}
+
+		if !valid {
+			return db.Workspace{}, tx.damagedPublication(ctx, w.ID, "the current state version is not a final one")
+		}
+	}
+
+	return w, nil
+}
+
+// publishWorkspaceVersion advances the generation with the pointer, even for
+// identical content. An exhausted counter must abort the whole finalize.
+func (tx unitStateTx) publishWorkspaceVersion(ctx context.Context, row codec.StateVersionRow) error {
+	n, err := tx.q.SetWorkspaceCurrent(ctx, db.SetWorkspaceCurrentParams{
+		CurrentStateVersionID: row.ID, UpdatedAtMs: row.FinalizedAtMs, ID: row.WorkspaceID,
+	})
+	if err != nil {
+		return fmt.Errorf("set current state: %w", err)
+	}
+
+	if n != 1 {
+		return tx.damagedPublication(ctx, row.WorkspaceID, "the state generation cannot advance")
+	}
+
+	return nil
+}
+
+// damagedPublication reports a damaged workspace row. It is a server fault, not
+// a refusal of the caller, so the log names the workspace for the operator.
+func (tx unitStateTx) damagedPublication(ctx context.Context, id, problem string) error {
+	tx.logger.ErrorContext(ctx, "the workspace row is damaged, so the state write stops",
+		slog.String("workspace", id), slog.String("problem", problem))
+
+	return fmt.Errorf("%w: workspace %s: %s", codec.ErrCorruptRow, id, problem)
+}
+
 // finalizeInTx runs the finalize checks and writes in one transaction.
 func finalizeInTx(
-	ctx context.Context, tx unitStateTx, sv workspace.StateVersion, row codec.StateVersionRow,
+	ctx context.Context, tx publicationTx, sv workspace.StateVersion, row codec.StateVersionRow,
 	expect *workspace.StateVersionID,
 ) error {
-	wrow, err := checkFinalizeGuards(ctx, tx.q, sv, row, expect)
+	wrow, err := checkFinalizeGuards(ctx, tx, sv, row, expect)
 	if err != nil {
 		return err
 	}
 
-	if heldErr := checkNoStrictClaim(ctx, tx.q, row); heldErr != nil {
+	if heldErr := passStrictClaim(ctx, tx.q, row, sv.Force); heldErr != nil {
 		return heldErr
 	}
 
-	return writeFinalize(ctx, tx, wrow, row)
+	return writeFinalize(ctx, tx.unitStateTx, wrow, row)
 }
 
-// checkNoStrictClaim refuses a finalize with no claim while a strict claim is
-// live on the workspace, except of the job of that claim. A strict claim registers under the same row lock, so
-// either the claim sees this version as current, or this check sees the claim.
+// passStrictClaim refuses a finalize with no claim while a strict claim is
+// live on the workspace, except of the job of that claim. A strict claim
+// registers under the same row lock, so either the claim sees this version as
+// current, or this check sees the claim. A write of the job of the claim
+// records its serial on the claim, so that a later upload under the claim
+// cannot replace it with an older document.
 //
 // Defense in depth: the service refuses the write before it reads the body.
 // This check does not rely on the service; it stays so that a claim that
 // registers after that read still stops the commit.
-func checkNoStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionRow) error {
+func passStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionRow, force bool) error {
 	held, err := q.GetLiveStrictClaimOfWorkspace(ctx, db.GetLiveStrictClaimOfWorkspaceParams{
 		WorkspaceID: row.WorkspaceID, NowMs: row.FinalizedAtMs,
 	})
@@ -1249,9 +1368,16 @@ func checkNoStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersi
 		return fmt.Errorf("read the strict claim of the workspace: %w", err)
 	}
 
-	// The job of the claim writes its own state.
-	if codec.SameJob(held.JobID, row.OriginJob) {
-		return nil
+	// Defense in depth: the service selects the claim path before reading
+	// the body. An exclusive claim that arrived later must also require
+	// the parent check and the touch of all addresses.
+	if workspace.StrictCase(held.StrictCase) != workspace.StrictWholeWorkspace &&
+		codec.SameJob(held.JobID, row.OriginJob) {
+		serials := codec.ClaimSerialRow{
+			ClaimID: held.ID, Client: row.Serial, Last: held.LastClientSerial, Base: -1, Force: force,
+		}
+
+		return setClientSerial(ctx, q, held.ID, serials.AfterDirectWrite())
 	}
 
 	return &workspace.WholeUnitHeldError{
@@ -1262,16 +1388,17 @@ func checkNoStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersi
 // checkFinalizeGuards runs the port checks of a finalize and returns the
 // workspace row the finalize stamps.
 func checkFinalizeGuards(
-	ctx context.Context, q *db.Queries, sv workspace.StateVersion, row codec.StateVersionRow,
+	ctx context.Context, tx publicationTx, sv workspace.StateVersion, row codec.StateVersionRow,
 	expect *workspace.StateVersionID,
 ) (db.Workspace, error) {
-	if pendingErr := checkFinalizePending(ctx, q, row.ID); pendingErr != nil {
-		return db.Workspace{}, pendingErr
-	}
-
-	wrow, err := workspaceForFinalize(ctx, q, row.WorkspaceID)
+	wrow, err := tx.workspace(ctx, row.WorkspaceID)
 	if err != nil {
 		return db.Workspace{}, err
+	}
+
+	q := tx.q
+	if pendingErr := checkFinalizePending(ctx, q, wrow.ID, row.ID); pendingErr != nil {
+		return db.Workspace{}, pendingErr
 	}
 
 	if lockErr := checkFinalizeHolder(ctx, q, row, wrow); lockErr != nil {
@@ -1316,7 +1443,7 @@ func checkFinalizeHolder(
 		return workspace.ErrLockedByOther
 	}
 
-	return checkUnlockedSwitches(ctx, q, wrow)
+	return checkUnlockedWrite(ctx, q, wrow)
 }
 
 // checkFinalizeForced checks the forced-write switches of a forced finalize. A
@@ -1371,14 +1498,9 @@ func writeFinalize(
 	if finErr := finalizeVersionRow(ctx, tx.q, row, wrow.CurrentStateVersionID); finErr != nil {
 		return finErr
 	}
-	setParams := db.SetWorkspaceCurrentParams{
-		CurrentStateVersionID: row.ID,
-		UpdatedAtMs:           row.FinalizedAtMs,
-		ID:                    row.WorkspaceID,
-	}
 
-	if setErr := tx.q.SetWorkspaceCurrent(ctx, setParams); setErr != nil {
-		return fmt.Errorf("set current state: %w", setErr)
+	if setErr := tx.publishWorkspaceVersion(ctx, row); setErr != nil {
+		return setErr
 	}
 
 	// The finalized version is the current state version of the unit. A write
@@ -1417,10 +1539,12 @@ func writeFinalize(
 	)
 }
 
-// checkFinalizePending returns ErrUploadDenied unless the stored version is
-// still pending, and ErrStateVersionNotFound when it does not exist.
-func checkFinalizePending(ctx context.Context, q *db.Queries, id string) error {
-	stored, err := q.GetStateVersion(ctx, id)
+// A version outside the locked workspace must look absent before we check its status.
+func checkFinalizePending(ctx context.Context, q *db.Queries, workspaceID, id string) error {
+	status, err := q.GetStateVersionStatus(ctx, db.GetStateVersionStatusParams{
+		WorkspaceID: workspaceID,
+		ID:          id,
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return workspace.ErrStateVersionNotFound
 	}
@@ -1429,7 +1553,7 @@ func checkFinalizePending(ctx context.Context, q *db.Queries, id string) error {
 		return fmt.Errorf("read state version: %w", err)
 	}
 
-	if stored.Status != string(workspace.StatusPending) {
+	if status != string(workspace.StatusPending) {
 		return workspace.ErrUploadDenied
 	}
 
@@ -1451,21 +1575,6 @@ func stateVersionOrigin(ctx context.Context, q *db.Queries, id string) (identity
 	}
 
 	return identity.StateOrigin{Job: stored.OriginJob, Commit: ""}, nil
-}
-
-// workspaceForFinalize reads the workspace of a finalize inside its
-// transaction, or ErrNotFound when it does not exist.
-func workspaceForFinalize(ctx context.Context, q *db.Queries, workspaceID string) (db.Workspace, error) {
-	wrow, err := q.GetWorkspaceByID(ctx, workspaceID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return db.Workspace{}, workspace.ErrNotFound
-	}
-
-	if err != nil {
-		return db.Workspace{}, fmt.Errorf("read workspace: %w", err)
-	}
-
-	return wrow, nil
 }
 
 // checkForcedSwitches refuses the release of a client-encrypted state unless the forced-write switches of the namespace
@@ -1519,7 +1628,7 @@ func checkDeclareLock(sv workspace.StateVersion, wrow db.Workspace) error {
 // itself, so it is not checked as a client's forced write.
 func checkDeclareSwitches(ctx context.Context, q *db.Queries, sv workspace.StateVersion, wrow db.Workspace) error {
 	if sv.UnlockedWrite {
-		if err := checkUnlockedSwitches(ctx, q, wrow); err != nil {
+		if err := checkUnlockedWrite(ctx, q, wrow); err != nil {
 			return err
 		}
 	}
@@ -1531,6 +1640,56 @@ func checkDeclareSwitches(ctx context.Context, q *db.Queries, sv workspace.State
 	}
 
 	return nil
+}
+
+// checkUnlockedWrite checks an unlocked write in the caller's transaction: the
+// switches that allow it, and the manual lock that stops it. The declare and the
+// finalize both call it, so that neither can make one check without the other.
+func checkUnlockedWrite(ctx context.Context, q *db.Queries, wrow db.Workspace) error {
+	if err := checkUnlockedSwitches(ctx, q, wrow); err != nil {
+		return err
+	}
+
+	return refuseUnlockedWriteUnderManualLock(ctx, q, wrow)
+}
+
+// refuseUnlockedWriteUnderManualLock returns an error that matches
+// workspace.ErrLocked and manuallock.ErrLocked while a manual lock covers the
+// workspace wrow, on the workspace, on its collection or on its namespace. An
+// unlocked write holds no tool lock, so no phase of a job passes the manual
+// lock. The check runs in the transaction of the write, so a manual lock that
+// commits after the check of the service, or between the declare and the
+// finalize, is still seen. The check fails closed: a read that fails, or a
+// workspace that the inventory does not hold, refuses the write.
+//
+// Defense in depth: the service checks the manual lock before it declares the
+// version. This check does not rely on it.
+func refuseUnlockedWriteUnderManualLock(ctx context.Context, q *db.Queries, wrow db.Workspace) error {
+	ns := namespace.Name(wrow.Namespace)
+
+	locks, err := coveringLocksOfUnitID(ctx, q, ns, wrow.ID)
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read manual lock of workspace: %w", err)
+	}
+
+	lock, err := manuallock.LockForPhase(locks, time.Time{})
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("select manual lock of workspace: %w", err)
+	}
+
+	unit := collection.UnitRef{Namespace: ns, Tool: workspaceInventoryTool, Name: wrow.Name}
+
+	return fmt.Errorf("%w: %w", workspace.ErrLocked, &manuallock.LockedError{
+		Lock: lock, Unit: unit, Noun: lockNounWorkspace, Name: ns.String() + "/" + wrow.Name,
+	})
 }
 
 // checkUnlockedSwitches refuses an unlocked write when the namespace or the
@@ -2036,6 +2195,9 @@ func lostWorkspaceSave(ctx context.Context, q *db.Queries, id string) error {
 func (s *Store) DiscardStateVersion(
 	ctx context.Context, id workspace.StateVersionID, fence namespace.Fence,
 ) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
 		if _, err := q.DeleteStateVersion(ctx, id.String()); err != nil {
 			return fmt.Errorf("discard pending state: %w", err)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -19,10 +20,11 @@ import (
 )
 
 // bindingAuth knows tokens of the one subject alice: two stored access tokens,
-// a job token of job-a, and an access token with no token ID.
+// a job token of job-a, an access token with no token ID, and two principals with
+// only one mark of a job token.
 type bindingAuth struct{}
 
-func (bindingAuth) AuthenticateToken(_ context.Context, raw string) (identity.Principal, error) {
+func (bindingAuth) AuthenticateToken(ctx context.Context, raw string) (identity.Principal, error) {
 	p := identity.Principal{
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 		Subject: "alice", DisplayName: "", Admin: true, TokenID: "", TokenExpiresAt: time.Time{},
@@ -37,6 +39,18 @@ func (bindingAuth) AuthenticateToken(_ context.Context, raw string) (identity.Pr
 	case "bind-job-a":
 		p.Credential = identity.CredentialJobToken
 		p.JobID = "job-a"
+		jobattempt.Bind(ctx, p.JobID, identity.NewJobAttempt("op-a", 1))
+	case "bind-job-no-attempt":
+		p.Credential = identity.CredentialJobToken
+		p.JobID = "job-a"
+	case "bind-job-other-attempt":
+		p.Credential = identity.CredentialJobToken
+		p.JobID = "job-a"
+		jobattempt.Bind(ctx, "job-b", identity.NewJobAttempt("op-b", 1))
+	case "bind-only-job-id":
+		p.JobID = "job-a"
+	case "bind-only-job-credential":
+		p.Credential = identity.CredentialJobToken
 	case "bind-no-id":
 	default:
 		return identity.Principal{}, identity.ErrUnauthenticated
@@ -78,7 +92,9 @@ func (u *passingUnits) WriteState(
 
 // newBindingHandler returns a handler over units with the authenticator of
 // the binding tests.
-func newBindingHandler(t *testing.T, units *passingUnits, guard *fakeGuard, entries *testAudit) http.Handler {
+func newBindingHandler(
+	t *testing.T, units tofuhttp.WorkspaceService, guard *fakeGuard, entries *testAudit,
+) http.Handler {
 	t.Helper()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
@@ -124,6 +140,14 @@ func TestStateWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 		},
 		{name: "a job token under a token lock", lockToken: "tok-a", lockJob: "", caller: "bind-job-a", refused: true},
 		{name: "a lock with no binding", lockToken: "", lockJob: "", caller: "bind-token-b", refused: false},
+		{name: "a job under a lock with no binding", lockToken: "", lockJob: "", caller: "bind-job-a", refused: true},
+		{
+			name:      "a job token under a lock with no binding",
+			lockToken: "",
+			lockJob:   "",
+			caller:    "bind-job-a",
+			refused:   true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -228,6 +252,7 @@ func TestStateWriteAuditsTheRefusalOfAClaim(t *testing.T) {
 		reason string
 	}{
 		"a strict claim holds the workspace": {held, http.StatusLocked, "an apply holds the workspace"},
+		"the claim ended":                    {workspace.ErrClaimEnded, http.StatusConflict, "the apply claim ended"},
 		"the base is superseded": {
 			workspace.ErrBaseSuperseded, http.StatusConflict,
 			"another version became current after the base of the claim",
@@ -294,5 +319,49 @@ func checkDenial(t *testing.T, entries *testAudit, reason string) {
 
 	if denied != 1 {
 		t.Fatalf("audit entries %+v, want one denied unit:write entry with the reason %q", listing.Entries, reason)
+	}
+}
+
+// TestStateWriteOfAJobNeedsItsAttempt writes state from the job that holds the lock.
+// The workspace port accepts each write, so the handler is the only check. A request
+// with no attempt of the job gets 403, one denied unit:write entry and no write.
+func TestStateWriteOfAJobNeedsItsAttempt(t *testing.T) {
+	t.Parallel()
+
+	for caller, want := range map[string]int{
+		"bind-job-a":             http.StatusOK,
+		"bind-job-no-attempt":    http.StatusForbidden,
+		"bind-job-other-attempt": http.StatusForbidden,
+	} {
+		t.Run(caller, func(t *testing.T) {
+			t.Parallel()
+
+			units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil}
+			units.ws.Lock = workspace.Lock{
+				LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "", JobID: "job-a",
+			}
+			entries := newTestAudit()
+
+			rec := do(
+				newBindingHandler(t, units, newFakeGuard(gate.ResultAllow, nil), entries),
+				http.MethodPost,
+				unitPath+"?ID="+lockOne,
+				`{"version":4,"serial":1,"lineage":"L","outputs":{},"resources":[]}`,
+				bearer(caller),
+			)
+			if rec.Code != want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, want, rec.Body)
+			}
+
+			if want == http.StatusOK {
+				return
+			}
+
+			if units.writes != 0 {
+				t.Fatalf("%d writes, want none", units.writes)
+			}
+
+			checkDenial(t, entries, "the job may not write the state of the workspace")
+		})
 	}
 }

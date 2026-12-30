@@ -1,57 +1,68 @@
 package identity
 
-import "strconv"
+import (
+	"strconv"
+	"unique"
+)
+
+// hiddenAttempt is the text that a print of a JobAttempt shows.
+const hiddenAttempt = "[hidden]"
 
 // JobAttempt names one attempt of one phase of a job: the durable operation of
 // the phase and the claim token of the runner that took it. A runner that takes
 // the phase over has a higher claim token, so its attempt has another name. The
-// empty value names no attempt. Compare two values with ==, after Known.
-type JobAttempt string
+// zero value names no attempt. Compare two values with ==, after Known.
+//
+// The name holds the claim, so no print, log or JSON of a JobAttempt, or of a value
+// that holds one, shows it. Only Reveal returns it.
+type JobAttempt struct {
+	name unique.Handle[string]
+}
 
 // NewJobAttempt returns the attempt of the claim token on the operation. An empty
 // operation or a token below 1 names no attempt.
 func NewJobAttempt(operation string, token int64) JobAttempt {
 	if operation == "" || token < 1 {
-		return ""
+		return StoredJobAttempt("")
 	}
 
-	return JobAttempt(operation + "/" + strconv.FormatInt(token, 10))
+	return StoredJobAttempt(operation + "/" + strconv.FormatInt(token, 10))
+}
+
+// StoredJobAttempt returns the attempt that Reveal gave as name. A store calls it
+// with the value of its row. The empty name names no attempt.
+func StoredJobAttempt(name string) JobAttempt {
+	var a JobAttempt
+
+	if name != "" {
+		a.name = unique.Make(name)
+	}
+
+	return a
 }
 
 // Known reports whether a names an attempt.
-func (a JobAttempt) Known() bool { return a != "" }
+func (a JobAttempt) Known() bool {
+	var none JobAttempt
 
-// WithJobAttempt returns p with the attempt of its job token. Only the
-// authenticator of the job tokens calls it.
-func (p Principal) WithJobAttempt(a JobAttempt) Principal {
-	p.attempt = a
-
-	return p
+	return a != none
 }
 
-// JobAttempt returns the attempt of the job token that authenticated the request,
-// or the empty value for every other credential.
-func (p Principal) JobAttempt() JobAttempt {
-	if p.JobTokenID() == "" {
+// Reveal returns the name of the attempt for the row of a store, or the empty string
+// for no attempt. Do not put it into a log, an error or an answer.
+func (a JobAttempt) Reveal() string {
+	if !a.Known() {
 		return ""
 	}
 
-	return p.attempt
+	return a.name.Value()
 }
 
-// WithAttempt returns o with the attempt of its job.
-func (o StateOrigin) WithAttempt(a JobAttempt) StateOrigin {
-	o.attempt = a
-
-	return o
-}
-
-// Attempt returns the attempt of the job that made the write. It is empty for a
-// write that no job made.
-func (o StateOrigin) Attempt() JobAttempt {
-	if o.Job == "" {
+// String returns a fixed text, so that a print does not show the name.
+func (a JobAttempt) String() string {
+	if !a.Known() {
 		return ""
 	}
 
-	return o.attempt
+	return hiddenAttempt
 }

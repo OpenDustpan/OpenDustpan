@@ -69,6 +69,8 @@ func strictClaimOpenTofu(t *testing.T, env *e2e.Env, cli e2e.Install) {
 
 	base := publishMerge(t, env, ws, env.TokenA(), mergeStateFile(t, seedDir))
 	run := mergeRun{env: env, ws: ws, base: base.id}
+	// Only a job that applies registers a claim.
+	env.AddApplyPhaseToJob(ctx, t, a.job)
 	run.register(t, a.job, credA.Token, "terraform_data.b")
 
 	project := t.TempDir()
@@ -90,16 +92,15 @@ func strictClaimOpenTofu(t *testing.T, env *e2e.Env, cli e2e.Install) {
 
 	b, credB := nextJobToken(ctx, t, env, "builder-2")
 	storeClaimPlan(ctx, t, b, display)
+	env.AddApplyPhaseToJob(ctx, t, b.job)
 	refuseStrictClaim(t, run, b.job, credB.Token)
 
 	// The claim of job A ends with its job. A new job takes the turn.
-	wantNoContent(t, "finish the phase of job A", func() (int, []byte) {
-		return a.launcher.Post(ctx, t, protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "job A changed nothing"})
-	})
+	finishJobTokenPhase(ctx, t, a)
 
 	c, credC := nextJobToken(ctx, t, env, "builder-3")
 	storeClaimPlan(ctx, t, c, display)
+	env.AddApplyPhaseToJob(ctx, t, c.job)
 	claim := run.register(t, c.job, credC.Token, "terraform_data.a")
 	// Only a job that passed the apply decision writes state.
 	env.PassApplyOfJob(ctx, t, c.job)

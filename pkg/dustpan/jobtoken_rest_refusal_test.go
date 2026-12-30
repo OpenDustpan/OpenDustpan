@@ -61,19 +61,23 @@ func (t handlerTransport) Do(ctx context.Context, req *session.Request) (*sessio
 // jobTokenServer is a server that issues job tokens, with its store and the
 // client of the runner protocol.
 type jobTokenServer struct {
-	h      http.Handler
+	h http.Handler
+	// srv is the server of h. It runs no worker before a call of Run.
+	srv    *dustpan.Server
 	st     *sqlite.Store
 	client *session.Client
 }
 
 // newJobTokenServer returns a server over a SQLite store that serves the
-// runner protocol with a job claimer and issues job tokens.
-func newJobTokenServer(t *testing.T) *jobTokenServer {
+// runner protocol with a job claimer and issues job tokens. extra adds options.
+func newJobTokenServer(
+	t *testing.T, extra ...func(st *sqlite.Store) dustpan.Option,
+) *jobTokenServer {
 	t.Helper()
 
 	var st *sqlite.Store
 
-	h := runnerServer(t, issuerServerURL+"/",
+	options := append([]func(st *sqlite.Store) dustpan.Option{
 		func(s *sqlite.Store) dustpan.Option {
 			st = s
 
@@ -86,13 +90,20 @@ func newJobTokenServer(t *testing.T) *jobTokenServer {
 				return job.NewClaimer(s.Jobs(), s.DurableOperations(), s, g)
 			})
 		},
-	)
+	}, extra...)
+
+	srv, err := dustpan.NewServer(runnerOptionsOn(t, openSQLite(t), issuerServerURL+"/", options...)...)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	h := startedHandler(t, srv)
 
 	client := &session.Client{
 		Server: issuerServerURL, Transport: handlerTransport{h: h}, Release: "0.0.1", Now: nil, StepUser: nil,
 	}
 
-	return &jobTokenServer{h: h, st: st, client: client}
+	return &jobTokenServer{h: h, srv: srv, st: st, client: client}
 }
 
 // do sends one request with the authorization header auth (empty sends none)
@@ -258,7 +269,7 @@ func (s *jobTokenServer) join(t *testing.T, pool string) jobTokenRunner {
 	}
 
 	resp, err := s.client.Send(t.Context(), &session.Request{
-		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil, NewConn: false,
 	})
 	if err != nil || resp.Status != http.StatusOK {
 		t.Fatalf("join = %+v, %v; want 200", resp, err)
@@ -287,7 +298,7 @@ func (s *jobTokenServer) call(t *testing.T, r jobTokenRunner, path string, body 
 	}
 
 	resp, err := s.client.Signed(t.Context(), r.priv, r.id, &session.Request{
-		Method: http.MethodPost, Path: path, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: path, Body: raw, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
@@ -349,8 +360,10 @@ func (s *jobTokenServer) dispatchJob(t *testing.T, pool string, unit identity.Ob
 	j.Phases = []job.Phase{{
 		Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals:  0,
+		ProxyLogs: nil, Refusals: nil,
+		Waits:     0,
 		HeldToken: 0,
+		Decision:  nil,
 	}}
 	j.StartedBy, j.StartedByID = "ada", "prn-ada"
 	j.Source = job.SourceAPI
@@ -534,7 +547,11 @@ func TestJobTokenRefusedOnRESTRoute(t *testing.T) {
 		name: "state read with an unknown token", status: http.StatusUnauthorized, text: tokenEndText,
 	}, status, body, token)
 
-	resp, err := sess.Post(t.Context(), protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""})
+	resp, err := sess.Post(
+		t.Context(),
+		protocol.PathSessionFinish,
+		protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
+	)
 	if err != nil || resp.Status != http.StatusNoContent {
 		t.Fatalf("finish = %+v, %v; want 204", resp, err)
 	}

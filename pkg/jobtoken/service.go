@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -56,11 +57,11 @@ type IssueRequest struct {
 
 // Issue returns a new secret for a job token of the request. It refuses a
 // request with no steps, an expiry that is not after the time of the service
-// clock, or an expiry after the deadline that runner.LimitsFor gives for the
-// steps, with ErrInvalid, and it writes nothing. It reads the service clock
-// once: the creation time of the record and the At of the audit entry are
-// that time. A store error comes back wrapped, so the caller never gets a
-// secret for a failed issue.
+// clock, or an expiry after the longest time that the steps can take, with
+// ErrInvalid, and it writes nothing. It reads the service clock once: the
+// creation time of the record and the At of the audit entry are that time. A
+// store error comes back wrapped, so the caller never gets a secret for a
+// failed issue.
 func (s *Service) Issue(ctx context.Context, req *IssueRequest) (Secret, error) {
 	if req == nil {
 		return Secret{}, fmt.Errorf("%w: missing request", ErrInvalid)
@@ -75,8 +76,11 @@ func (s *Service) Issue(ctx context.Context, req *IssueRequest) (Secret, error) 
 		return Secret{}, fmt.Errorf("%w: the expiry is not after the issue time", ErrInvalid)
 	}
 
-	if req.ExpiresAt.After(now.Add(runner.LimitsFor(req.Job.Spec.Steps).Deadline)) {
-		return Secret{}, fmt.Errorf("%w: the expiry is above the deadline of the phase", ErrInvalid)
+	// The bound leaves the time limit of the phase out. The caller asks for the timeout of a
+	// step and the time to stop it, which can be more than a shorter limit of the phase. The
+	// token ends with the claim in each case.
+	if req.ExpiresAt.After(now.Add(runner.LimitsFor(req.Job.Spec.Steps, 0).Deadline)) {
+		return Secret{}, fmt.Errorf("%w: the expiry is after the longest time that the steps can take", ErrInvalid)
 	}
 
 	secret, err := NewSecret()
@@ -109,6 +113,13 @@ func (s *Service) Issue(ctx context.Context, req *IssueRequest) (Secret, error) 
 	// caller cannot ask for a token of an operation that the job left.
 	if req.Claim.Operation != currentOperation(&req.Job) {
 		return Secret{}, fmt.Errorf("%w: the claim is not the current operation of the job", ErrInvalid)
+	}
+
+	// Defense in depth: Store.Issue reads the state of the job in its transaction
+	// and refuses too. This check stays so that a caller cannot get a token for a
+	// job that it knows to be canceling. It does not rely on the store.
+	if !JobStateIssues(req.Job.State) {
+		return Secret{}, fmt.Errorf("%w: the job is %q", ErrNotLive, req.Job.State)
 	}
 
 	entry := req.Entry
@@ -164,6 +175,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 	}
 
 	jobclaim.Bind(ctx, s.recheck(token, p))
+	jobattempt.Bind(ctx, p.JobID, identity.NewJobAttempt(string(token.ClaimOperation), token.ClaimToken))
 
 	return p, nil
 }
@@ -192,9 +204,7 @@ func (s *Service) resolveToken(ctx context.Context, secret string) (identity.Pri
 	p.TemporaryAdministrator = false
 	p.TemporaryExpiresAt = time.Time{}
 
-	attempt := identity.NewJobAttempt(string(m.Token.ClaimOperation), m.Token.ClaimToken)
-
-	return p.WithJobAttempt(attempt), m.Token, nil
+	return p, m.Token, nil
 }
 
 func (s *Service) lookup(ctx context.Context, d Digest) (Match, error) {
@@ -280,8 +290,8 @@ func live(m *Match, now time.Time) error {
 	// Check 4: the job is in a state that allows a live token. Defense in
 	// depth: Store.Issue checks it at the issue; this check stays so that a
 	// job that changes state later cannot authenticate.
-	if !JobStateLive(m.Claim.JobState) {
-		return fmt.Errorf("%w: the job is not live", identity.ErrJobTokenEnded)
+	if err := jobLive(&m.Claim, now); err != nil {
+		return err
 	}
 
 	// Check 5: the current operation of the job is the claim operation of
@@ -339,6 +349,31 @@ func live(m *Match, now time.Time) error {
 	// stays so that an adapter that joins another job cannot authenticate.
 	if m.Claim.JobID != m.Token.JobID {
 		return fmt.Errorf("%w: the job record differs", identity.ErrUnauthenticated)
+	}
+
+	return nil
+}
+
+// jobLive returns an error that wraps identity.ErrJobTokenEnded when the job of c
+// is not in a state that allows a live token at the time now. A cancel leaves the
+// token live for runner.SessionCancelBound, so that a running tool can write its
+// last state and release its lock. The token then ends, also when the launcher
+// still renews its claim. A cancel with no time, and one with a time later than now plus
+// runner.SessionCancelSkew, ends the token at once.
+//
+// The time of the cancel comes from the clock of the database, and now from the clock
+// of this server. A server whose clock is behind moves the end by that gap.
+func jobLive(c *Claim, now time.Time) error {
+	if !JobStateLive(c.JobState) {
+		return fmt.Errorf("%w: the job is not live", identity.ErrJobTokenEnded)
+	}
+
+	// Defense in depth: the session store refuses the renewal of a claim after the
+	// same time, so the lease ends soon after it. This check stays so that the
+	// token ends at that time with no help from the lease or from the launcher.
+	cancel := runner.SessionCancel{Requested: c.JobState == job.StateCanceling, At: c.JobStateChangedAt}
+	if err := runner.CheckSessionRenew(cancel, now); err != nil {
+		return fmt.Errorf("%w: the time after the cancel ended: %w", identity.ErrJobTokenEnded, err)
 	}
 
 	return nil

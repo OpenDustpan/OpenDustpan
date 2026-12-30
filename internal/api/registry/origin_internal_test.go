@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // errUnknown is an error that no class of this API knows.
@@ -41,7 +43,16 @@ func TestCallerChannel(t *testing.T) {
 
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/x", http.NoBody)
 			if tc.session {
-				r = r.WithContext(sessionauth.WithSession(r.Context()))
+				r = r.WithContext(
+					sessionauth.WithSession(r.Context(), sessionauth.SignIn{
+						At: time.Time{}, Provider: "",
+						Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+						Owner: session.Owner{
+							ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+							Kind: "", BreakGlass: false,
+						},
+					}),
+				)
 			}
 
 			if tc.header != "" {

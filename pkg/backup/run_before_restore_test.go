@@ -68,8 +68,8 @@ func TestRunBeforeRestoreRefusesATakenID(t *testing.T) {
 	fix := newFixture(t, &stubExporter{sum: testSummary(), data: []byte("sql"), err: nil}, 0)
 	restore := backup.MintRestoreID()
 
-	if err := fix.service.StartBeforeRestore(t.Context(), "bkp-taken", restore); err != nil {
-		t.Fatalf("StartBeforeRestore: %v", err)
+	if err := fix.service.RunBeforeRestore(t.Context(), "bkp-taken", restore); err != nil {
+		t.Fatalf("first RunBeforeRestore: %v", err)
 	}
 
 	if err := fix.service.RunBeforeRestore(t.Context(), "bkp-taken", restore); !errors.Is(err,
@@ -78,7 +78,24 @@ func TestRunBeforeRestoreRefusesATakenID(t *testing.T) {
 	}
 
 	ops, err := fix.registry.ops.List(t.Context(), durable.Filter{Kind: backup.OperationKind, States: nil, Limit: 0})
-	if err != nil || len(ops) != 1 || ops[0].State != durable.StatePending {
-		t.Fatalf("backup operations = %+v, %v; want the one pending operation of the first start", ops, err)
+	if err != nil || len(ops) != 1 || ops[0].State != durable.StateSucceeded || ops[0].Attempt != 1 {
+		t.Fatalf("backup operations = %+v, %v; want the one operation of the first call", ops, err)
+	}
+}
+
+// TestRunBeforeRestoreReportsARefusedOperation proves that RunBeforeRestore
+// returns an error when the runner refuses the operation that it started: a wait
+// for that backup would only end with the lease.
+//
+// Removal test: only log ErrInvalid in RunBeforeRestore.
+func TestRunBeforeRestoreReportsARefusedOperation(t *testing.T) {
+	t.Parallel()
+
+	fix := newFixture(t, &stubExporter{sum: testSummary(), data: []byte("sql"), err: nil}, 0)
+	fix.registry.claimOwner = "another-instance"
+
+	err := fix.service.RunBeforeRestore(t.Context(), "bkp-foreign", backup.MintRestoreID())
+	if !errors.Is(err, backup.ErrPreBackupNotRun) || !errors.Is(err, durable.ErrInvalid) {
+		t.Fatalf("RunBeforeRestore = %v, want ErrPreBackupNotRun and durable.ErrInvalid", err)
 	}
 }

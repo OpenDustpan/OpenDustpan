@@ -38,9 +38,9 @@ func TestUnitHeldErrorHostileHolder(t *testing.T) {
 	}
 }
 
-// refusingStore is a job.Store with one dispatched job. It refuses the claim of
+// claimRefusalStore is a job.Store with one dispatched job. It refuses the claim of
 // the phase with refusal and records the change that follows.
-type refusingStore struct {
+type claimRefusalStore struct {
 	job.Store
 
 	j       job.Job
@@ -49,10 +49,10 @@ type refusingStore struct {
 }
 
 // Get implements job.Store.
-func (s *refusingStore) Get(context.Context, job.ID) (job.Job, error) { return s.j, nil }
+func (s *claimRefusalStore) Get(context.Context, job.ID) (job.Job, error) { return s.j, nil }
 
 // Apply implements job.Store.
-func (s *refusingStore) Apply(
+func (s *claimRefusalStore) Apply(
 	_ context.Context, c job.Change, _ namespace.Fence, _ []audit.Entry,
 ) (job.Job, error) {
 	if c.Event == job.EventClaim {
@@ -124,7 +124,7 @@ func TestRefusedTakeDecidesTheJob(t *testing.T) {
 			op.Claim.ExpiresAt = at.Add(time.Hour)
 			op.Kind = job.RunnerKind(j.Spec.Pool)
 
-			store := &refusingStore{Store: nil, j: j, refusal: tt.err, after: nil}
+			store := &claimRefusalStore{Store: nil, j: j, refusal: tt.err, after: nil}
 			claimer := job.NewClaimer(store, &oneOperation{Store: base, op: op, given: false}, oneNamespace{ns: held},
 				jobtest.NoGates{}, job.WithClaimerClock(func() time.Time { return at }))
 

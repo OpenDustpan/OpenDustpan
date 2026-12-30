@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,18 +14,17 @@ import (
 // keepLiveSettings replaces, in the staged schema, the row of each key of the
 // installation settings with the live row, in tx. A key that the live schema
 // holds no row for loses its staged row. A key that backup.IsKeptSettingKey
-// does not name returns backup.ErrCorrupt before any write. Each query uses
+// does not name returns backup.ErrCorrupt before any write. It also keeps the
+// rows of backup.AlwaysKeptSettingKeys, which no plan names. Each query uses
 // placeholders for the values; the schema names come from the swap plan.
 func keepLiveSettings(ctx context.Context, tx pgx.Tx, live, staging string, keys []string) error {
-	if len(keys) == 0 {
-		return nil
-	}
-
 	for _, key := range keys {
 		if !backup.IsKeptSettingKey(key) {
 			return fmt.Errorf("keep setting row %q: %w", key, backup.ErrCorrupt)
 		}
 	}
+
+	keys = slices.Concat(backup.AlwaysKeptSettingKeys(), keys)
 
 	stagedTable := pgIdent(staging) + ".settings"
 	liveTable := pgIdent(live) + ".settings"

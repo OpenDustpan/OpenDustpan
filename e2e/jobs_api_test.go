@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -36,6 +37,7 @@ type jobDoc struct {
 	Executor  string      `json:"executor"`
 	State     string      `json:"state"`
 	Wait      string      `json:"wait"`
+	WaitsFor  string      `json:"waitsFor"`
 	Pool      string      `json:"pool"`
 	PoolID    string      `json:"poolID"`
 	Phases    []jobDocRow `json:"phases"`
@@ -266,6 +268,7 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 		name, method, path, body string
 	}{
 		{"read a damaged job", http.MethodGet, jobPath(e2e.Namespace, started.ID), ""},
+		{"read the edits of a damaged job", http.MethodGet, jobPath(e2e.Namespace, started.ID) + "/edits", ""},
 		{"approve a damaged job", http.MethodPost, approvalsRoute(started.ID), `{"verdict":"reject"}`},
 		{
 			"confirm a damaged job", http.MethodPost, jobPath(e2e.Namespace, started.ID) + "/confirmations",
@@ -274,7 +277,7 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 	} {
 		env.APIStepA(ctx, t, e2e.APIStepSpec{
 			UserAgent: jobsAgent, Name: step.name, Method: step.method, Path: step.path, Body: step.body,
-			Want: http.StatusConflict, Scheme: "token", Check: codeCheck("job.damaged"),
+			Want: http.StatusConflict, Scheme: "token", Check: checkDamagedRefusal,
 		})
 	}
 
@@ -286,8 +289,49 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "cancel a damaged job", Method: http.MethodPost,
 		Path: jobPath(e2e.Namespace, started.ID) + "/cancel", Body: `{"reason":"damaged"}`,
-		Want: http.StatusOK, Scheme: "token", Check: nil,
+		Want: http.StatusOK, Scheme: "token", Check: checkDamagedCanceled,
 	})
+}
+
+// checkDamagedRefusal checks the 409 for a damaged job: it names the workspace
+// of the inventory and the state of the row, and not the name in the body.
+func checkDamagedRefusal(body string) error {
+	if err := codeCheck("job.damaged")(body); err != nil {
+		return err
+	}
+
+	var got struct {
+		ErrorArgs damagedRow `json:"errorArgs"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		return fmt.Errorf("decode the refusal of a damaged job: %w", err)
+	}
+
+	if got.ErrorArgs.Unit.Name != jobsUnit || got.ErrorArgs.State == "" || strings.Contains(body, e2e.DamagedUnitName) {
+		return fmt.Errorf("%w: the refusal %s, want the unit %s and a state", errJobDoc, body, jobsUnit)
+	}
+
+	return nil
+}
+
+// checkDamagedCanceled checks the answer of the cancel of a damaged job: it does not
+// say canceled, because the server cannot tell if a change began.
+func checkDamagedCanceled(body string) error {
+	var got struct {
+		State  string `json:"state"`
+		Reason string `json:"reason"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		return fmt.Errorf("decode the canceled job: %w", err)
+	}
+
+	if got.State != string(job.StateFailed) || got.Reason != job.ReasonDamagedCancel {
+		return fmt.Errorf("%w: the canceled job = %+v, want failed with the reason", errJobDoc, got)
+	}
+
+	return nil
 }
 
 // damagedPage is the part of a job list that checkDamagedListed reads.
@@ -306,6 +350,7 @@ type damagedRows struct {
 type damagedRow struct {
 	ID     string     `json:"id"`
 	Reason string     `json:"reason"`
+	State  string     `json:"state"`
 	Unit   jobDocUnit `json:"unit"`
 }
 
@@ -373,6 +418,12 @@ func approvalsRefuseWhatDoesNotWait(ctx context.Context, t *testing.T, env *e2e.
 			Check: codeCheck(step.code),
 		})
 	}
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "read the edits of a job with no edits", Method: http.MethodGet,
+		Path: jobPath(e2e.Namespace, started.ID) + "/edits", Body: "", Want: http.StatusNotFound, Scheme: "token",
+		Check: codeCheck("job.not-found"),
+	})
 
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "a verdict with an Idempotency-Key", Method: http.MethodPost,

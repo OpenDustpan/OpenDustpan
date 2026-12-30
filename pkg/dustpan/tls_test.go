@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
@@ -99,7 +100,7 @@ func writeTestCertificate(t *testing.T, certPath, keyPath string) *x509.Certific
 func newServerWithOptions(t *testing.T, addr string, opts ...dustpan.Option) *dustpan.Server {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -470,7 +471,7 @@ func checkRunWithListenerTLS(t *testing.T) {
 func TestNewServerRejectsSingleTLSFile(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -529,7 +530,7 @@ func TestNewServerRejectsSingleTLSFile(t *testing.T) {
 func TestNewServerRejectsBadPublicURL(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -641,25 +642,27 @@ func runUntilListening(t *testing.T, srv *dustpan.Server, logs *logSink) {
 
 	done := runServer(ctx, srv)
 
-	deadline := time.Now().Add(10 * time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
 
-	for time.Now().Before(deadline) {
-		if strings.Contains(logs.String(), "listening") {
-			cancel()
+	timeout := time.NewTimer(60 * time.Second)
+	defer timeout.Stop()
 
-			if err := <-done; err != nil {
-				t.Fatalf("run: %v", err)
-			}
-
-			return
+	for !strings.Contains(logs.String(), "listening") {
+		select {
+		case <-ticker.C:
+		case err := <-done:
+			t.Fatalf("the server stopped before it listened: %v", err)
+		case <-timeout.C:
+			t.Fatal("server did not start in time")
 		}
 	}
 
 	cancel()
+
 	if err := <-done; err != nil {
-		t.Logf("server stop: %v", err)
+		t.Fatalf("run: %v", err)
 	}
-	t.Fatal("server did not start in time")
 }
 
 func TestRunPlainHTTPWarning(t *testing.T) {

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
@@ -67,6 +68,48 @@ type Harness struct {
 	Keys      registry.KeyStore
 	Namespace func(t *testing.T, name namespace.Name) namespace.Fence
 	Entries   func(t *testing.T, name namespace.Name) []audit.Entry
+
+	// The fields below serve RunBlobHolds only. The other suites do not read
+	// them, so they can be nil there.
+
+	// ID returns the ID of the namespace.
+	ID func(t *testing.T, name namespace.Name) namespace.ID
+	// Operations is the durable store of the same database.
+	Operations durable.Store
+	// ExpireHolds ends each hold, as if its time passed.
+	ExpireHolds func(t *testing.T)
+	// ExpireClaims ends the lease of each claim, as if its time passed.
+	ExpireClaims func(t *testing.T)
+	// DamageReleases writes a text that does not decode in front of the
+	// archives of each release row, so that the row still holds its hashes. It
+	// is nil for a store that holds no text.
+	DamageReleases func(t *testing.T)
+	// Maintenance puts the installation in maintenance mode. It is nil for a
+	// store that has no installation state.
+	Maintenance func(t *testing.T)
+	// HoldRows returns the stored holds of the namespace, also a hold that
+	// ended.
+	HoldRows func(t *testing.T, name namespace.Name) []holdRow
+	// KeepStoredFiles empties each column of the release rows that can name a
+	// file, but not the stored files. It is nil for a store with no columns.
+	KeepStoredFiles func(t *testing.T)
+	// RefuseEntries makes each later append of an audit entry fail. It is nil
+	// for a store whose append cannot fail.
+	RefuseEntries func(t *testing.T)
+	// WhileLocked locks the row of the namespace in a transaction of its own and
+	// starts call. When call waits for the lock, it stores the hold add, or ends
+	// each hold when add is nil, and commits. It returns the answer of call. It is
+	// nil for a store with no row lock.
+	WhileLocked func(t *testing.T, name namespace.Name, add *holdRow, call func() error) error
+}
+
+// holdRow is one stored hold. Left is the time to its end, on the clock of the
+// database. Delete is true for the hold of a delete.
+type holdRow = struct {
+	Hash   string
+	Holder string
+	Left   time.Duration
+	Delete bool
 }
 
 // StoreFactory returns a fresh harness for one subtest.
@@ -468,7 +511,7 @@ func testPublishInvalid(t *testing.T, h Harness) {
 	r := provider("payments", v100)
 	r.Archives[0].SHA256 = "nothex"
 
-	err := h.Store.Publish(t.Context(), r, f, entry(acme))
+	err := PublishHeld(t.Context(), h.Store, r, f, entry(acme))
 	if !errors.Is(err, registry.ErrInvalid) {
 		t.Fatalf("Publish = %v, want ErrInvalid", err)
 	}
@@ -492,7 +535,7 @@ func testPublishBadH1(t *testing.T, h Harness) {
 		r := provider("payments", v100)
 		r.Archives[0].H1 = bad
 
-		err := h.Store.Publish(t.Context(), r, f, entry(acme))
+		err := PublishHeld(t.Context(), h.Store, r, f, entry(acme))
 		if !errors.Is(err, registry.ErrInvalid) {
 			t.Fatalf("Publish with H1 %q = %v, want ErrInvalid", bad, err)
 		}
@@ -514,7 +557,7 @@ func testPublishStale(t *testing.T, h Harness) {
 	f := homed(t, h, acme)
 	r := provider("payments", v100)
 
-	err := h.Store.Publish(t.Context(), r, stale(f), entry(acme))
+	err := PublishHeld(t.Context(), h.Store, r, stale(f), entry(acme))
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("Publish = %v, want ErrFenced", err)
 	}
@@ -529,7 +572,7 @@ func testPublishOtherFence(t *testing.T, h Harness) {
 	other := homed(t, h, beta)
 	r := provider("payments", v100)
 
-	err := h.Store.Publish(t.Context(), r, other, entry(acme))
+	err := PublishHeld(t.Context(), h.Store, r, other, entry(acme))
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("Publish = %v, want ErrFenced", err)
 	}
@@ -565,7 +608,7 @@ func testPublishConflict(t *testing.T, h Harness) {
 	other := provider("payments", v100)
 	other.Archives[0].SHA256 = sumB
 
-	err := h.Store.Publish(t.Context(), other, f, entry(acme))
+	err := PublishHeld(t.Context(), h.Store, other, f, entry(acme))
 	if !errors.Is(err, registry.ErrVersionExists) {
 		t.Fatalf("Publish = %v, want ErrVersionExists", err)
 	}
@@ -580,7 +623,7 @@ func testPublishConflict(t *testing.T, h Harness) {
 	changed := provider("payments", v100)
 	changed.Archives[0].H1 = h1Of("other unpacked tree")
 
-	publishErr := h.Store.Publish(t.Context(), changed, f, entry(acme))
+	publishErr := PublishHeld(t.Context(), h.Store, changed, f, entry(acme))
 	if !errors.Is(publishErr, registry.ErrVersionExists) {
 		t.Fatalf("Publish with another H1 = %v, want ErrVersionExists", publishErr)
 	}
@@ -728,7 +771,7 @@ func testPluginInvalid(t *testing.T, h Harness) {
 
 	refused := []registry.Release{bad, withProtocols}
 	for i := range refused {
-		if err := h.Store.Publish(t.Context(), refused[i], f, entry(acme)); !errors.Is(err, registry.ErrInvalid) {
+		if err := PublishHeld(t.Context(), h.Store, refused[i], f, entry(acme)); !errors.Is(err, registry.ErrInvalid) {
 			t.Fatalf("Publish = %v, want ErrInvalid", err)
 		}
 	}
@@ -772,7 +815,7 @@ func testPublishConcurrent(t *testing.T, h Harness) {
 		r.Archives[0].SHA256 = sum
 
 		wg.Go(func() {
-			errs[i] = h.Store.Publish(t.Context(), r, f, entry(acme))
+			errs[i] = PublishHeld(t.Context(), h.Store, r, f, entry(acme))
 		})
 	}
 
@@ -810,7 +853,7 @@ func publishAtOnce(t *testing.T, h Harness, f namespace.Fence, rels []registry.R
 
 	for i := range rels {
 		wg.Go(func() {
-			errs[i] = h.Store.Publish(t.Context(), rels[i], f, entry(acme))
+			errs[i] = PublishHeld(t.Context(), h.Store, rels[i], f, entry(acme))
 		})
 	}
 
@@ -914,9 +957,11 @@ func testAuditOnRefusal(t *testing.T, h Harness) {
 	conflict.Archives[0].SHA256 = sumB
 
 	refused := map[string]func() error{
-		"invalid":  func() error { return h.Store.Publish(t.Context(), invalid, f, entry(acme)) },
-		"stale":    func() error { return h.Store.Publish(t.Context(), provider("ledger", v100), stale(f), entry(acme)) },
-		"conflict": func() error { return h.Store.Publish(t.Context(), conflict, f, entry(acme)) },
+		"invalid": func() error { return PublishHeld(t.Context(), h.Store, invalid, f, entry(acme)) },
+		"stale": func() error {
+			return PublishHeld(t.Context(), h.Store, provider("ledger", v100), stale(f), entry(acme))
+		},
+		"conflict": func() error { return PublishHeld(t.Context(), h.Store, conflict, f, entry(acme)) },
 	}
 
 	for name, publish := range refused {
@@ -988,7 +1033,7 @@ func testSignature(t *testing.T, h Harness) {
 	other := signed
 	other.SignatureSHA256 = sumA
 
-	if err := h.Store.Publish(t.Context(), other, f, entry(acme)); !errors.Is(err, registry.ErrVersionExists) {
+	if err := PublishHeld(t.Context(), h.Store, other, f, entry(acme)); !errors.Is(err, registry.ErrVersionExists) {
 		t.Fatalf("Publish with another signature = %v, want ErrVersionExists", err)
 	}
 }
@@ -1009,7 +1054,7 @@ func testProtocols(t *testing.T, h Harness) {
 	other := r
 	other.Protocols = []string{protocolV5}
 
-	if err := h.Store.Publish(t.Context(), other, f, entry(acme)); !errors.Is(err, registry.ErrVersionExists) {
+	if err := PublishHeld(t.Context(), h.Store, other, f, entry(acme)); !errors.Is(err, registry.ErrVersionExists) {
 		t.Fatalf("Publish with other protocols = %v, want ErrVersionExists", err)
 	}
 }
@@ -1031,7 +1076,7 @@ func testBadProtocols(t *testing.T, h Harness) {
 		r := provider("payments", v100)
 		r.Protocols = protocols
 
-		if err := h.Store.Publish(t.Context(), r, f, entry(acme)); !errors.Is(err, registry.ErrInvalid) {
+		if err := PublishHeld(t.Context(), h.Store, r, f, entry(acme)); !errors.Is(err, registry.ErrInvalid) {
 			t.Fatalf("%s: Publish = %v, want ErrInvalid", name, err)
 		}
 	}
@@ -1044,7 +1089,7 @@ func testUnsignedProvider(t *testing.T, h Harness) {
 	r := provider("payments", v100)
 	r.SignatureFile, r.SignatureSHA256, r.KeyFingerprint = "", "", ""
 
-	if err := h.Store.Publish(t.Context(), r, f, entry(acme)); !errors.Is(err, registry.ErrInvalid) {
+	if err := PublishHeld(t.Context(), h.Store, r, f, entry(acme)); !errors.Is(err, registry.ErrInvalid) {
 		t.Fatalf("Publish of an unsigned provider = %v, want ErrInvalid", err)
 	}
 
@@ -1327,7 +1372,7 @@ func testAddressesBadKind(t *testing.T, h Harness) {
 func mustPublish(t *testing.T, h Harness, r registry.Release, f namespace.Fence) {
 	t.Helper()
 
-	if err := h.Store.Publish(t.Context(), r, f, entry(r.Address.Namespace)); err != nil {
+	if err := PublishHeld(t.Context(), h.Store, r, f, entry(r.Address.Namespace)); err != nil {
 		t.Fatalf("Publish(%s %s): %v", r.Address.Name, r.Version, err)
 	}
 }
@@ -1354,7 +1399,7 @@ func testPublishRemovedKey(t *testing.T, h Harness) {
 		t.Fatalf("RemoveKey: %v", err)
 	}
 
-	err := h.Store.Publish(t.Context(), r, f, entry(acme))
+	err := PublishHeld(t.Context(), h.Store, r, f, entry(acme))
 	if !errors.Is(err, registry.ErrKeyNotFound) {
 		t.Fatalf("Publish = %v, want ErrKeyNotFound", err)
 	}
@@ -1377,7 +1422,7 @@ func testPublishUnknownKey(t *testing.T, h Harness) {
 	r := provider("payments", v100)
 	r.Address = address(beta, registry.KindProvider, "payments", "")
 
-	err := h.Store.Publish(t.Context(), r, other, entry(beta))
+	err := PublishHeld(t.Context(), h.Store, r, other, entry(beta))
 	if !errors.Is(err, registry.ErrKeyNotFound) {
 		t.Fatalf("Publish = %v, want ErrKeyNotFound", err)
 	}

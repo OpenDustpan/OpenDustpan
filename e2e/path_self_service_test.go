@@ -16,6 +16,8 @@
 package e2e_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -95,10 +97,11 @@ func selfServiceBlocked(t *testing.T, env *e2e.Env, name, reason string) {
 }
 
 // pgDraft is the draft of the Blueprint pg that Priya publishes.
+// It names the collection with the ID that takes the place of the verb.
 const pgDraft = `{
-	"schemaVersion": 1, "name": "pg", "title": "PostgreSQL", "tool": "opentofu",
+	"schemaVersion": 1, "name": "pg", "title": "PostgreSQL", "tool": "opentofu", "collectionID": %q,
 	"program": {"module": {"source": "registry.example.com/platform/database/aws", "version": "1.2.3"}},
-	"unitName": "'databases/' + request.name",
+	"unitName": "'databases-' + request.name",
 	"inputs": [
 		{"name": "size", "type": "integer", "maps": "size", "validate": [
 			{"rule": "value >= 1", "message": "Give at least 1."},
@@ -110,31 +113,72 @@ const pgDraft = `{
 // pgBase is the route prefix of the Blueprint pg in the e2e namespace.
 const pgBase = blueprintListPath + "/pg"
 
-// publishPGV1 writes the draft of pg, publishes draft version 1 and reads
-// version 1 back.
+// noCollection is the ID of a collection that does not exist.
+const noCollection = "col-does-not-exist"
+
+// makeDatabases makes the collection databases and returns its stable ID.
+func makeDatabases(t *testing.T, env *e2e.Env) string {
+	t.Helper()
+
+	status, body, err := env.APIStatus(t.Context(), http.MethodPost, collectionsBase, collectionBody(t, "databases"))
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("make the collection databases = %d %s, %v", status, body, err)
+	}
+
+	var made struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(body), &made); err != nil || made.ID == "" {
+		t.Fatalf("decode the collection %s: %v", body, err)
+	}
+
+	return made.ID
+}
+
+// publishPGV1 writes the draft of pg, publishes it as version 1 and reads
+// version 1 back. A draft with a collection that does not exist is not
+// published, and the answer says so.
 func publishPGV1(t *testing.T, env *e2e.Env) {
 	t.Helper()
 
 	ctx := t.Context()
+	databases := makeDatabases(t, env)
+	jsonBody := map[string]string{"Content-Type": "application/json"}
 
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
 		UserAgent: blueprintAgent,
-		Name:      "write the draft of pg",
-		Method:    http.MethodPut, Path: pgBase + "/draft", Body: pgDraft,
+		Name:      "write a draft of pg with a collection that does not exist",
+		Method:    http.MethodPut, Path: pgBase + "/draft", Body: fmt.Sprintf(pgDraft, noCollection),
 		Want: http.StatusOK, Scheme: "token", Check: blueprintAnswer(`"version":1`),
 	}, map[string]string{"If-Match": `"0"`, "Content-Type": "application/json"})
 
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
 		UserAgent: blueprintAgent,
-		Name:      "publish draft version 1 of pg",
+		Name:      "publish pg with a collection that does not exist",
 		Method:    http.MethodPost, Path: pgBase + "/versions", Body: `{"draftVersion": 1}`,
-		Want: http.StatusCreated, Scheme: "token", Check: blueprintAnswer(`"draftVersion":1`),
-	}, map[string]string{"Content-Type": "application/json"})
+		Want: http.StatusBadRequest, Scheme: "token",
+		Check: blueprintAnswer("self-service.blueprint-collection-not-found"),
+	}, jsonBody)
+
+	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
+		UserAgent: blueprintAgent,
+		Name:      "write the draft of pg",
+		Method:    http.MethodPut, Path: pgBase + "/draft", Body: fmt.Sprintf(pgDraft, databases),
+		Want: http.StatusOK, Scheme: "token", Check: blueprintAnswer(`"version":2`),
+	}, map[string]string{"If-Match": `"1"`, "Content-Type": "application/json"})
+
+	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
+		UserAgent: blueprintAgent,
+		Name:      "publish draft version 2 of pg",
+		Method:    http.MethodPost, Path: pgBase + "/versions", Body: `{"draftVersion": 2}`,
+		Want: http.StatusCreated, Scheme: "token", Check: blueprintAnswer(`"draftVersion":2`),
+	}, jsonBody)
 
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: blueprintAgent,
 		Name:      "read version 1 of pg",
 		Method:    http.MethodGet, Path: pgBase + "/versions/1", Body: "",
-		Want: http.StatusOK, Scheme: "token", Check: blueprintAnswer(`"draftVersion":1`),
+		Want: http.StatusOK, Scheme: "token",
+		Check: blueprintAnswer(`"collectionID":"` + databases + `","collectionName":"databases","warnings":[]`),
 	})
 }

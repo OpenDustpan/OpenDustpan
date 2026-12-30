@@ -64,10 +64,10 @@ func (s *Service) ownDocument(ctx context.Context, sv *StateVersion, claim *Clai
 // the job do not rely on the store. They stay so that a store that returns another
 // version never hides the change of another writer.
 func madeByAttempt(own, sv *StateVersion) bool {
-	attempt := sv.Origin.Attempt()
+	attempt := sv.Attempt()
 
 	return own.Workspace == sv.Workspace && own.Status == StatusFinalized &&
-		own.Origin.Job == sv.Origin.Job && attempt.Known() && own.Origin.Attempt() == attempt
+		own.Origin.Job == sv.Origin.Job && attempt.Known() && own.Attempt() == attempt
 }
 
 // ownBase returns the resources of base with each claimed instance in the form that

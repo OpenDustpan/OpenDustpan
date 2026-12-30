@@ -28,7 +28,7 @@ The installation list is off by default. Read the settings resource and note
 the `revision`, or the `ETag` header, for `If-Match`:
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example.com/api/dustpan/v1/settings
 ```
 
@@ -36,7 +36,7 @@ The keys are `ipAllowlist.enabled` and `ipAllowlist.installation`. Turn the
 list on and set it in one change:
 
 ```sh
-curl -si -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H 'If-Match: "3"' \
   -H "Idempotency-Key: $(uuidgen)" \
@@ -260,6 +260,39 @@ pool in its path. From a refused address it returns the `404` of an unknown pool
 The response format depends on the route. For example, the OpenTofu HTTP
 state endpoint returns `403` with the text `permission denied`.
 
+### Notifications stop
+
+When the feature is on and a namespace has a list, the server sends no
+notification of that namespace. The server checks the access of the creator of
+each subscription before it sends. That check has no client address, so the list
+refuses it.
+
+If you need the notifications of a namespace, do not set a list on it. The
+audit log has a denied entry that says that an IP allowlist refuses the server.
+
+After you delete the list or turn the feature off, read `state` of each
+subscription of the namespace:
+
+- `active`: do nothing. The subscription starts again by itself with the next
+  notification. The server does not send the notifications that arrived while
+  the list was on.
+- `suspended`, with a `reason` that names the IP allowlist: resume it. This
+  occurs when a delivery was pending while the list was on.
+
+To resume a subscription, read it and send it back with `state` set to `active`.
+Send the same `version`, `sink` and `filter`. Without `filter`, the subscription
+selects each notification.
+
+```sh
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- \
+  -d '{"version":3,"sink":"snk-...","state":"active","filter":{"types":["job.*"]}}' \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions/sub-...
+```
+
+The change makes you the creator of the subscription, so the server checks your
+access from then on. See
+[Notification destinations](../reference/notification-destinations-api.md).
+
 ## Which credentials the lists apply to
 
 When the setting `ipAllowlist.enabled` is on, the lists apply to every
@@ -276,7 +309,9 @@ with the code `access.ip-not-allowed`.
 
 A request must pass each list that is on and that applies to it: the
 installation list, the list of the namespace of the object and the list of the
-access token. Any list that refuses the address refuses the request.
+access token. Any list that refuses the address refuses the request. The
+download from the signed URL of a plugin has no access token: see
+[Set the list of an access token](#set-the-list-of-an-access-token).
 
 The installation list applies to the break-glass accounts too. If no address of
 a break-glass person is in the installation list, the way out is host recovery
@@ -309,7 +344,7 @@ To find the namespaces that a list leaves out for your address, read your
 access:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/me/access/objects?type=namespace"
 ```
 
@@ -345,7 +380,7 @@ No other person sets the list of a personal token. A change asks for no fresh
 sign-in, as a revoke does.
 
 ```sh
-curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PUT -H @- \
   -d '{"cidrs":["203.0.113.0/24"]}' \
   "https://dustpan.example.com/api/dustpan/v1/me/tokens/tok-0123/ip-allowlist"
 ```
@@ -365,6 +400,13 @@ the list stays. A request made with another token, or from a console session,
 can widen the list.
 
 A rotation keeps the list: the new token gets the list of the old token.
+
+The list of an access token does not apply to the download from the signed URL
+of a Pulumi plugin. The server checks the IP allowlist of an access token when
+the token asks for the URL, not at the download. A URL from a token that is
+limited to one network also works from another network until the URL expires, at
+most 360 seconds after the server made it. The installation list and the
+namespace list still apply to the download.
 
 Each change writes an audit entry `token:set-ip-allowlist` or
 `token:remove-ip-allowlist` with the caller and the token. A refused change
@@ -420,6 +462,11 @@ The [security model](../explanation/security-model.md) describes the recovery
 in more detail.
 
 ## Limits
+
+While a namespace has an active list, the server does not redact the stored plans
+and the job logs of that namespace at the end of their retention period. The
+server has no client address for its own runs, so the list refuses them. See
+[How long plans and logs stay](jobs.md#how-long-plans-and-logs-stay).
 
 A namespace list holds at most 64 entries. The server also reads the
 namespaces that have a list, in one read of at most 1000 namespaces. This

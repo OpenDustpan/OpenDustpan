@@ -222,6 +222,14 @@ While a claim-bound upload commits, the server SHALL check in the commit transac
 - **WHEN** a claim-bound upload commits
 - **THEN** the server records the version and the addresses of the changed instances as a touch of the workspace, so a later claim with an older base fails the touched-base check
 
+#### Scenario: Touch cannot be recorded
+- **WHEN** the store cannot record the touch of a merge
+- **THEN** the server commits no version, and the same upload again commits the version with its touch
+
+#### Scenario: Job token with no attempt
+- **WHEN** a job token writes state and the authentication bound no attempt of that job to the request
+- **THEN** the server answers 403, stores no version and writes a denied audit entry
+
 ### Requirement: Claim-bound upload retry
 
 When a client retries a finalized claim-bound upload with the same capability and the same content, the server SHALL answer 200 with no second merge and no second serial, and SHALL return the merged result stored at finalize.

@@ -17,9 +17,22 @@ const (
 	BreakLive          = breakLive
 	BreakTxStart       = breakTxStart
 	BreakExpiryCount   = breakExpiryCount
+	BreakGapCount      = breakGapCount
+	BreakBeatBefore    = breakBeatBefore
+	BreakBeatEqual     = breakBeatEqual
+	BreakBeatOwner     = breakBeatOwner
+	BreakRecheck       = breakRecheck
+	BreakRecheckBefore = breakRecheckBefore
+	BreakLivingCount   = breakLivingCount
+	BreakLivingDead    = breakLivingDead
+	BreakLivingReset   = breakLivingReset
+	BreakLivingEnd     = breakLivingEnd
+	BreakRecheckLiving = breakRecheckLiving
 	BreakMaxVersions   = breakMaxVersions
+	BreakAvoid         = breakAvoid
 	BreakTickBacklog   = breakTickBacklog
 	BreakNoSchedule    = breakNoScheduleOnNoWork
+	BreakSilent        = breakSilentInterval
 )
 
 // BrokenHarness returns a harness on a store in memory that breaks rule.

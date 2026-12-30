@@ -139,7 +139,7 @@ func (h *rtHarness) joinRunner(client *session.Client) {
 	})
 
 	resp, err := client.Send(h.t.Context(), &session.Request{
-		Method: http.MethodPost, Path: protocol.PathJoin, Body: body, Header: nil,
+		Method: http.MethodPost, Path: protocol.PathJoin, Body: body, Header: nil, NewConn: false,
 	})
 	if err != nil || resp.Status != http.StatusOK {
 		h.t.Fatalf("join = %+v, %v; want 200", resp, err)
@@ -211,7 +211,7 @@ func (h *rtHarness) signedPost(client *session.Client, path string, body any) st
 	}
 
 	resp, err := client.Signed(h.t.Context(), h.runnerKey, h.runnerID, &session.Request{
-		Method: http.MethodPost, Path: path, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: path, Body: raw, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil || resp.Status != http.StatusOK {
 		h.t.Fatalf("POST %s = %+v, %v; want 200", path, resp, err)

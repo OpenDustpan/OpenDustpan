@@ -53,43 +53,77 @@ func (e *WholeUnitHeldError) Unwrap() error { return ErrWholeUnitLocked }
 // Defense in depth: the finalize of the store refuses the write of another job in
 // its transaction. This check does not rely on it; it stays so that a write is
 // refused before its body is read, also with a store that skips the check. The
-// check of the current version has no second layer in the store: the lock, the
-// serial and the lineage of the write still apply.
+// store checks the expected parent again under an exclusive claim. The
+// lock, serial and lineage checks still apply.
 func (s *Service) refuseDuringStrictClaim(
 	ctx context.Context, ws ID, jobID string, attempt identity.JobAttempt,
 ) error {
-	if s.claims == nil {
-		return nil
-	}
+	_, err := s.strictWriteClaim(ctx, ws, jobID, attempt)
+	return err
+}
 
+// strictWriteClaim captures the exclusive claim and its expected parent before
+// the request body streams. The transaction must still see both at commit.
+func (s *Service) strictWriteClaim(
+	ctx context.Context,
+	ws ID,
+	jobID string,
+	attempt identity.JobAttempt,
+) (*ClaimFinalize, error) {
+	var none *ClaimFinalize
+	if s.claims == nil {
+		return none, nil
+	}
 	claims, err := s.claims.ListClaims(ctx, ws)
 	if err != nil {
-		return fmt.Errorf("list claims of %s: %w", ws, err)
+		return none, fmt.Errorf("list claims of %s: %w", ws, err)
 	}
-
 	held := liveStrictClaim(claims, ws, s.clock())
 	if held == nil {
-		return nil
+		return none, refuseEndedWhole(claims, ws, jobID, s.clock())
 	}
-
 	if !jobHolds(held, jobID) {
-		return &WholeUnitHeldError{Claim: held.ID, Job: held.JobID, Case: held.StrictCase}
+		return none, &WholeUnitHeldError{Claim: held.ID, Job: held.JobID, Case: held.StrictCase}
 	}
-
 	cur, err := s.currentOrNone(ctx, ws)
 	if err != nil {
-		return err
+		return none, err
 	}
-
 	if held.StrictCase == StrictWholeWorkspace {
-		return checkWholeCurrent(held, cur, attempt)
+		if err := checkWholeCurrent(held, cur, attempt); err != nil {
+			return none, err
+		}
+		var expected StateVersionID
+		if cur != nil {
+			expected = cur.ID
+		}
+		return &ClaimFinalize{
+			Expect:       expected,
+			ClaimID:      held.ID,
+			AllAddresses: true,
+			Addresses:    nil,
+			Now:          time.Time{},
+		}, nil
 	}
-
 	if cur == nil {
-		return fmt.Errorf("%w: the workspace has no state", ErrBaseSuperseded)
+		return none, fmt.Errorf("%w: the workspace has no state", ErrBaseSuperseded)
 	}
+	return none, checkStrictCurrent(held, cur)
+}
 
-	return checkStrictCurrent(held, cur)
+// refuseEndedWhole keeps a job whose claim ended off the plain HTTP path.
+// Claims are listed in acceptance order. Only the latest one applies.
+func refuseEndedWhole(claims []Claim, ws ID, jobID string, now time.Time) error {
+	for i := len(claims) - 1; i >= 0; i-- {
+		c := &claims[i]
+		if c.WorkspaceID == ws && jobHolds(c, jobID) && c.State != ClaimRefused {
+			if c.StrictCase == StrictWholeWorkspace && claimEnded(c, now) {
+				return fmt.Errorf("%w: claim %s", ErrClaimEnded, c.ID)
+			}
+			break
+		}
+	}
+	return nil
 }
 
 // jobHolds reports whether jobID is the job of the claim.
@@ -241,7 +275,7 @@ func splitResources(doc map[string]any) (resourceSplit, error) {
 		switch tofuField(e.obj, modeFieldName) {
 		case "managed":
 			set = out.managed
-		case dataModeName:
+		case modeData:
 			set = out.data
 		default:
 			return out, fmt.Errorf("%w: a resource has an unknown mode", errBadState)

@@ -32,6 +32,8 @@ export interface OperationSpec {
   readonly security: OperationSecurity;
   readonly idempotencyKey: Exclude<HeaderUse, "required">;
   readonly ifMatch: HeaderUse;
+  /** True when the operation takes If-None-Match: *. */
+  readonly createOnly: boolean;
   /** The media type of the request body, or undefined when the operation takes none. */
   readonly requestBody: RequestMediaType | undefined;
   /** True when the operation needs a body. */
@@ -57,6 +59,8 @@ export interface OperationCall {
   readonly body: unknown;
   /** The value for If-Match, or undefined. */
   readonly ifMatch: string | undefined;
+  /** True to send If-None-Match: *, so that the call never replaces an object. */
+  readonly createOnly: boolean;
   /**
    * The value for Idempotency-Key, or undefined. A transport sends a new
    * random key when spec.idempotencyKey is not "none" and this is undefined.

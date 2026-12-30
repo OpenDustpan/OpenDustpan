@@ -16,6 +16,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
+	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
@@ -35,8 +37,8 @@ func TestMemConformance(t *testing.T) {
 		db := newMemDB()
 
 		return jobtest.Harness{
-			Claims:     nil,
-			Outbox:     nil,
+			Claims: nil,
+			Outbox: nil, KeyRecords: nil,
 			Jobs:       db,
 			Durable:    db.durable,
 			Freezes:    db,
@@ -94,10 +96,6 @@ var errPrincipalExists = errors.New("the principal exists")
 
 // errNotInInventory is the error for a unit that the inventory does not hold.
 var errNotInInventory = errors.New("the unit is not in the inventory")
-
-// errUnitBusyIndex is the error of the partial unique index on the unit
-// of the jobs that hold it, as a SQL adapter gets it from its driver.
-var errUnitBusyIndex = errors.New("unique index on the unit of the jobs that hold it")
 
 // memDB is the reference adapter of job.Store, job.FreezeStore and the
 // domain of the suite, in memory. One mutex stands for the transaction of
@@ -402,6 +400,27 @@ func (m *memDB) AuditEntries(_ context.Context, ns namespace.Name) ([]audit.Entr
 	return slices.Clone(m.audit[ns]), nil
 }
 
+// CreateWithSource stores the job alone: the fake has no source snapshots.
+func (m *memDB) CreateWithSource(ctx context.Context, w *job.SourceWrite) (job.Job, bool, error) {
+	loc := w.Job.Spec.Location
+	if loc.Connection == "" || loc.Repository == "" || len(loc.Revision) != 40 {
+		return job.Job{}, false, job.ErrInvalid
+	}
+
+	return m.Create(ctx, *w.Job, w.Dispatch, w.Fence, w.Entries)
+}
+
+// sameSpec compares two specs with no commit when the server got both from the
+// ref.
+func sameSpec(a, b *job.Spec) bool {
+	x := *a
+	if a.RevisionSource().Resolved() && b.RevisionSource().Resolved() {
+		x.Location.Revision = b.Location.Revision
+	}
+
+	return reflect.DeepEqual(&x, b)
+}
+
 // Create implements job.Store.
 //
 //nolint:gocritic // hugeParam: the signature of job.Store takes the job by value.
@@ -419,15 +438,19 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	key := string(ns) + "/" + j.IdempotencyKey
 
 	if first, ok := m.byKey(key, &j); ok {
-		if !reflect.DeepEqual(first.Spec, j.Spec) || first.RequestHash != j.RequestHash {
+		if !sameStart(first, &j) {
 			return job.Job{}, false, job.ErrKeyConflict
 		}
 
 		return copyJob(first), false, nil
 	}
 
-	if m.open(ns, j.Spec.Unit.UnitID()) >= job.MaxOpenPerUnit || m.open(ns, "") >= job.MaxOpenPerNamespace {
-		return job.Job{}, false, job.ErrLimit
+	if err := job.CheckUnitOpen(j.Spec.Unit.UnitID(), m.open(ns, j.Spec.Unit.UnitID())); err != nil {
+		return job.Job{}, false, err
+	}
+
+	if err := job.CheckNamespaceOpen(ns, m.open(ns, "")); err != nil {
+		return job.Job{}, false, err
 	}
 
 	now := time.Now().UTC()
@@ -437,21 +460,13 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	stored.StateChangedAt = now
 
 	if j.State == job.StateAwaitingApproval {
-		stored.State, stored.Wait = job.StateAwaitingApproval, job.WaitNone
+		stored.State, stored.Wait, stored.WaitsFor = job.StateAwaitingApproval, job.WaitNone, ""
 	}
 
 	if d != nil {
-		if err := m.checkDispatch(&stored, time.Time{}, now); err != nil {
+		if err := m.dispatchNew(ctx, &stored, d, now); err != nil {
 			return job.Job{}, false, err
 		}
-
-		op, err := m.startPhaseOp(ctx, &stored, d)
-		if err != nil {
-			return job.Job{}, false, err
-		}
-
-		stored.State = job.StateDispatched
-		stored.Phases[stored.Current].Operation = op
 	}
 
 	m.jobs[stored.ID] = &stored
@@ -462,6 +477,19 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	}
 
 	return m.appendAudit(&stored, e, key)
+}
+
+// sameStart reports whether b can be a retry of the start of a. Two jobs with one hash can
+// have other steps and other evidence.
+func sameStart(a, b *job.Job) bool {
+	x, y := a.Spec, b.Spec
+
+	if a.RequestHash != "" {
+		x, y = x.WithExecution(job.Execution{}), y.WithExecution(job.Execution{})
+		x.Steps, y.Steps = nil, nil
+	}
+
+	return job.SameEditStart(a, b) || sameSpec(&x, &y) && a.RequestHash == b.RequestHash
 }
 
 // damagedBodyReason is the kind of the damage that DamageJobBody marks: the
@@ -552,6 +580,26 @@ func (m *memDB) Get(_ context.Context, id job.ID) (job.Job, error) {
 	return copyJob(j), nil
 }
 
+// JobOfKey implements job.Store.
+func (m *memDB) JobOfKey(_ context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
+	var none job.Job
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	id, ok := m.keys[string(ns)+"/"+key]
+	if key == "" || !ok {
+		return none, false, nil
+	}
+
+	j, ok := m.lookup(id)
+	if !ok || time.Since(j.CreatedAt) > idempotency.MinRetention {
+		return none, false, nil
+	}
+
+	return copyJob(j), true, nil
+}
+
 // List implements job.Store.
 func (m *memDB) List(_ context.Context, f job.Filter) (job.Page, error) {
 	m.mu.Lock()
@@ -635,7 +683,7 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, fmt.Errorf("%w: job %s", job.ErrDamaged, c.Job)
 	}
 
-	if err := checkNamespace(fence.Namespace, fence, e); err != nil {
+	if err := m.checkEntries(fence, e); err != nil {
 		return job.Job{}, err
 	}
 
@@ -660,10 +708,6 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 
 	if err := m.applyIn(ctx, cur, &next, &c, now); err != nil {
 		return job.Job{}, err
-	}
-
-	if next.State != cur.State {
-		next.StateChangedAt = now
 	}
 
 	m.jobs[next.ID] = &next
@@ -728,7 +772,7 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 
 	next := copyJob(cur)
 	now := time.Now().UTC()
-	next.State, next.Wait, next.Version = job.StateCanceled, job.WaitNone, cur.Version+1
+	next.State, next.Wait, next.WaitsFor, next.Version = job.StateFailed, job.WaitNone, "", cur.Version+1
 	next.UpdatedAt, next.StateChangedAt = now, now
 
 	m.jobs[id] = &next
@@ -740,22 +784,21 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 // settle sets the state, the version, the wait reason and the reason of next
 // after the event of c moved the job from the version prev to state to.
 func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Time) {
+	from := next.State
 	next.State, next.Version, next.UpdatedAt = to, prev+1, now
 
-	next.Wait = job.WaitNone
-	if to == job.StateQueued {
+	next.Wait, next.WaitsFor = job.WaitNone, ""
+	if to == job.StateQueued || to == job.StateDispatched && c.Event == job.EventRelease {
 		next.Wait = c.Wait
 	}
 
-	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued.
-	if to.Terminal() || c.Event == job.EventReplan {
+	if job.SetsReason(from, to, c.Event) {
 		next.Reason = c.Reason
 	}
 }
 
 // SetVerification implements job.Store.
-func (m *memDB) SetVerification(_ context.Context, id job.ID, v job.Verification, fence namespace.Fence,
+func (m *memDB) SetVerification(_ context.Context, id job.ID, r job.VerificationResult, fence namespace.Fence,
 	e []audit.Entry,
 ) error {
 	m.mu.Lock()
@@ -770,16 +813,55 @@ func (m *memDB) SetVerification(_ context.Context, id job.ID, v job.Verification
 		return job.ErrNotFound
 	}
 
-	if j.Closed == nil || (v != job.VerificationVerified && v != job.VerificationUnverified) {
-		return fmt.Errorf("%w: verification %q of job %s", job.ErrInvalid, v, id)
+	next := copyJob(j)
+
+	changed, err := job.SetVerificationRecord(&next, r)
+	if err != nil {
+		return fmt.Errorf("set verification: %w", err)
 	}
 
-	if j.Verification == v {
+	if !changed {
 		return nil
 	}
 
+	next.Version++
+	m.jobs[id] = &next
+	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
+
+	return nil
+}
+
+// SetCleanup implements job.Store.
+func (m *memDB) SetCleanup(_ context.Context, id job.ID, c job.Cleanup, fence namespace.Fence,
+	e []audit.Entry,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.checkFence(fence); err != nil {
+		return err
+	}
+
+	j, ok := m.lookup(id)
+	if !ok || j.Spec.Unit.Namespace() != fence.Namespace {
+		return job.ErrNotFound
+	}
+
+	if err := checkNamespace(fence.Namespace, fence, e); err != nil {
+		return err
+	}
+
 	next := copyJob(j)
-	next.Verification = v
+
+	changed, err := job.SetCleanupRecord(&next, c, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("set cleanup: %w", err)
+	}
+
+	if !changed {
+		return nil
+	}
+
 	next.Version++
 	m.jobs[id] = &next
 	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
@@ -975,7 +1057,7 @@ func (m *memDB) RequireDefaults(
 	cur.Phases[cur.Current].Gates = gates
 	cur.State = job.StateAwaitingApproval
 	cur.Reason = job.ReasonApprovalDefault
-	cur.Wait = job.WaitNone
+	cur.Wait, cur.WaitsFor = job.WaitNone, ""
 	cur.Version++
 	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
 	cur.StateChangedAt = cur.UpdatedAt
@@ -983,7 +1065,134 @@ func (m *memDB) RequireDefaults(
 	return nil
 }
 
-func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
+func (m *memDB) Hold(
+	_ context.Context, q *job.Job, h job.WaitHold, f namespace.Fence, e audit.Entry,
+) error {
+	if h.Validate() != nil {
+		return job.ErrInvalid
+	}
+
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
+		cur.Wait, cur.WaitsFor = h.Reason, h.For
+
+		return true, nil
+	})
+}
+
+// HoldPlan implements the plan decision store of the suite.
+func (m *memDB) HoldPlan(_ context.Context, q *job.Job, h job.PlanHolder, f namespace.Fence, e audit.Entry) error {
+	if !h.Valid() {
+		return job.ErrInvalid
+	}
+
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
+		if err := m.checkStoredPlan(cur); err != nil {
+			return false, err
+		}
+
+		return cur.HoldPlan(h), nil
+	})
+}
+
+// DecidePlan implements the plan decision store of the suite.
+func (m *memDB) DecidePlan(
+	_ context.Context, q *job.Job, d job.PlanDecision, f namespace.Fence, e audit.Entry,
+) error {
+	want := audit.OutcomeSuccess
+	if d.Result != gate.ResultAllow {
+		want = audit.OutcomeDenied
+	}
+
+	if e.Outcome != want {
+		return job.ErrInvalid
+	}
+
+	e.Outcome = audit.OutcomeDenied
+
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
+		if err := job.QueuedPlanDecision(cur, &d); err != nil {
+			return false, err
+		}
+
+		if err := m.checkStoredPlan(cur); err != nil {
+			return false, err
+		}
+
+		d.At = time.Now().UTC()
+		cur.Phases[cur.Current].Decision = &d
+		cur.Wait, cur.WaitsFor = d.Wait(), ""
+
+		return true, nil
+	}, want)
+}
+
+// StartPlan implements the plan decision store of the suite.
+func (m *memDB) StartPlan(
+	_ context.Context, q *job.Job, start job.PlanStart, f namespace.Fence, e audit.Entry,
+) error {
+	if start.Subject == "" || start.PrincipalID == "" || start.Subject != e.Subject ||
+		e.Outcome != audit.OutcomeSuccess {
+		return job.ErrInvalid
+	}
+
+	e.Outcome = audit.OutcomeDenied
+
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
+		if err := job.QueuedPlanStart(cur, start.Decision); err != nil {
+			return false, err
+		}
+
+		if err := m.checkStoredPlan(cur); err != nil {
+			return false, err
+		}
+
+		start.At = time.Now().UTC()
+		d := *cur.Phases[cur.Current].Decision
+		d.Start = &start
+		cur.Phases[cur.Current].Decision = &d
+		cur.Wait, cur.WaitsFor = job.WaitNone, ""
+
+		return true, nil
+	}, audit.OutcomeSuccess)
+}
+
+// checkStoredPlan checks the unit and the plan of j before a write of the plan
+// decision or of its wait. The caller holds m.mu.
+func (m *memDB) checkStoredPlan(j *job.Job) error {
+	if !job.NeedsPlanDecision(j) {
+		return job.ErrInvalid
+	}
+
+	if _, ok := m.units[j.Spec.Unit.UnitID()]; !ok {
+		return job.ErrUnitGone
+	}
+
+	if err := job.CheckPlan(j.Phases[j.Current-1].Plan, nil, "", time.Time{}); err != nil {
+		return fmt.Errorf("check the stored plan: %w", err)
+	}
+
+	return nil
+}
+
+// lookupQueued returns the stored job of the queued copy q. The caller holds m.mu.
+func (m *memDB) lookupQueued(q *job.Job, ns namespace.Name) (*job.Job, error) {
+	cur, ok := m.lookup(q.ID)
+	if !ok || cur.Spec.Unit.Namespace() != ns {
+		return nil, job.ErrNotFound
+	}
+
+	if staleQueued(cur, q) || cur.Spec.Operation != q.Spec.Operation || cur.State != job.StateQueued {
+		return nil, job.ErrConflict
+	}
+
+	return cur, nil
+}
+
+// editQueued makes the change edit of the queued job q and appends e. A value of
+// outcome replaces the outcome of the entry that it stores.
+func (m *memDB) editQueued(
+	q *job.Job, f namespace.Fence, e audit.Entry, edit func(*job.Job) (bool, error), outcome ...audit.Outcome,
+) error {
 	if !holdEntryOf(q, &e) {
 		return job.ErrInvalid
 	}
@@ -995,17 +1204,19 @@ func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e
 	if err := m.checkFence(f); err != nil {
 		return err
 	}
-	cur, ok := m.lookup(q.ID)
-	if !ok || cur.Spec.Unit.Namespace() != f.Namespace {
-		return job.ErrNotFound
-	}
-	if staleQueued(cur, q) || cur.Spec.Operation != q.Spec.Operation || cur.State != job.StateQueued {
-		return job.ErrConflict
+	cur, err := m.lookupQueued(q, f.Namespace)
+	if err != nil {
+		return err
 	}
 	if m.failAudit {
 		return errAuditAppend
 	}
-	cur.Wait = job.WaitApprovalDefaults
+	if write, err := edit(cur); err != nil || !write {
+		return err
+	}
+	for _, o := range outcome {
+		e.Outcome = o
+	}
 	cur.Version++
 	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
 	m.audit[f.Namespace] = append(m.audit[f.Namespace], e)
@@ -1220,7 +1431,7 @@ func (m *memDB) checkManualLock(j *job.Job) error {
 func (m *memDB) checkUnit(j *job.Job) error {
 	for _, other := range m.jobs {
 		if other.ID != j.ID && other.Spec.Unit.UnitID() == j.Spec.Unit.UnitID() && holds(other) {
-			return fmt.Errorf("%w: %w", job.ErrUnitBusy, errUnitBusyIndex)
+			return &job.BusyError{Holder: other.ID, Unit: j.Spec.Unit}
 		}
 	}
 
@@ -1269,6 +1480,10 @@ func (m *memDB) checkPlans(j *job.Job, notBefore time.Time) error {
 		}
 	}
 
+	if err := job.CheckPlanDecision(j); err != nil {
+		return fmt.Errorf("dispatch of phase %d: %w", j.Current, err)
+	}
+
 	return nil
 }
 
@@ -1310,19 +1525,37 @@ func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.Start
 	return op, m.operations.Restart(durable.ID(op), last)
 }
 
-// followUp starts the follow-up operation of kind k of the job id.
-func (m *memDB) followUp(ctx context.Context, id job.ID, k durable.Kind) error {
-	_, err := m.startOp(ctx, &durable.StartRequest{Key: job.FollowUpKey(id, k), Kind: k, Version: 1, Input: nil})
+// followUp starts the follow-up operation of kind k of the job j.
+func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error {
+	key := job.FollowUpKey(j.ID, k)
+
+	switch k {
+	case job.KindAbandon:
+		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	case job.KindVerify:
+		key = job.VerifyKey(j.ID, j.StateChangedAt)
+	default:
+	}
+
+	_, err := m.startOp(ctx, &durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil})
 
 	return err
 }
 
+// countWait adds 1 to Phase.Waits when the end of c has a delay, as the store
+// does.
+func countWait(next *job.Job, c *job.Change) {
+	if c.End != nil && c.Event == job.EventRelease && c.End.Delay > 0 {
+		next.Phases[next.Current].Waits++
+	}
+}
+
 // change makes the fields of c on next, and checks the rules of its event.
 // It keeps nothing on an error.
-// countRefusal adds 1 to Phase.Refusals when the end of c asks for it, as the
+// countRefusal adds the refusal to Phase.Refusals when the end of c asks for it, as the
 // SQL adapters do. Only a release or a failed phase takes it.
-func countRefusal(next *job.Job, c *job.Change) error {
-	if c.End == nil || !c.End.Refusal {
+func countRefusal(next *job.Job, c *job.Change, now time.Time) error {
+	if c.End == nil || c.End.Refusal == "" {
 		return nil
 	}
 
@@ -1330,11 +1563,53 @@ func countRefusal(next *job.Job, c *job.Change) error {
 		return fmt.Errorf("%w: event %s cannot count a refusal", job.ErrInvalid, c.Event)
 	}
 
-	next.Phases[next.Current].Refusals++
+	p := &next.Phases[next.Current]
+	p.Refusals = c.End.Refuse(p.Refusals, now)
 
 	return nil
 }
 
+// dispatchNew dispatches the first phase of a new job, with the checks of the
+// event of a dispatch.
+func (m *memDB) dispatchNew(ctx context.Context, j *job.Job, d *durable.StartRequest, now time.Time) error {
+	if err := checkGates(j, job.EventDispatch); err != nil {
+		return err
+	}
+
+	if err := m.checkDispatch(j, time.Time{}, now); err != nil {
+		return err
+	}
+
+	op, err := m.startPhaseOp(ctx, j, d)
+	if err != nil {
+		return err
+	}
+
+	j.State = job.StateDispatched
+	j.Phases[j.Current].Operation = op
+
+	return nil
+}
+
+// checkGates refuses an event that passes gates that are not open, as the real
+// store does. The fake reads no setting, so it counts with freshAuthEnabled off.
+func checkGates(j *job.Job, ev job.Event) error {
+	if ev != job.EventApproved && ev != job.EventDispatch || j.Current >= len(j.Phases) {
+		return nil
+	}
+
+	p := &j.Phases[j.Current]
+	policy := gate.ApproverPolicy{Production: false, IsDev: nil}
+	s := job.GatesStatus(p.Gates, p.Approvals, j.StartedBy, policy, false)
+	if s != job.GateOpen {
+		return fmt.Errorf("%w: the gates are %s", job.ErrTransition, s)
+	}
+
+	return nil
+}
+
+// change makes the fields of c on next, and checks the rules of its event.
+// It keeps nothing on an error.
 func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now time.Time) error {
 	// The kind of the approver comes from its principal row. A missing row gives
 	// the zero kind, which is no kind of a principal, so the check refuses it.
@@ -1347,12 +1622,18 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return err
 	}
 
-	if err := countRefusal(next, c); err != nil {
+	countWait(next, c)
+
+	if err := countRefusal(next, c, now); err != nil {
 		return err
 	}
 
 	if c.Approval != nil && next.Current < len(next.Phases) {
 		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
+	}
+
+	if err := checkGates(next, c.Event); err != nil {
+		return err
 	}
 
 	if c.Event == job.EventDispatch {
@@ -1378,9 +1659,10 @@ func (m *memDB) checkPhaseClaim(next *job.Job, now time.Time) error {
 	p := &next.Phases[next.Current]
 	if p.Kind == job.PhasePlan {
 		p.StateVersion = ""
+		p.Plan = nil
 	}
 
-	if !p.Kind.Changes() || p.Kind == job.PhaseDeliver && next.ChangeBegan() {
+	if !p.Kind.Changes() || p.Kind == job.PhaseDeliver && next.CurrentPhaseChangeBegan() {
 		return nil
 	}
 
@@ -1514,7 +1796,7 @@ func (m *memDB) afterChange(ctx context.Context, cur, next *job.Job, ev job.Even
 	}
 
 	if k, ok := followUpOf(next, ev); ok {
-		return m.followUp(ctx, next.ID, k)
+		return m.followUp(ctx, next, k)
 	}
 
 	return nil
@@ -1524,12 +1806,10 @@ func (m *memDB) afterChange(ctx context.Context, cur, next *job.Job, ev job.Even
 // to next starts, and false when it starts none.
 func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 	switch {
-	case next.Delivery == nil:
-		return "", false
-	case ev == job.EventDelivered && next.Delivery.Delivery == job.DeliveryReviewRequest &&
-		next.State == job.StateAwaitingState:
+	case ev == job.EventDelivered && next.Delivery != nil &&
+		next.Delivery.Delivery == job.DeliveryReviewRequest && next.State == job.StateAwaitingState:
 		return job.KindReviewWatch, true
-	case ev == job.EventCancel || ev == job.EventRejected || ev == job.EventExpire:
+	case next.NeedsAbandon():
 		return job.KindAbandon, true
 	default:
 		return "", false
@@ -1552,6 +1832,10 @@ var changes = map[job.Event]func(next *job.Job, c *job.Change, now time.Time) er
 
 // claimChange records a claim or a takeover of the current phase.
 func claimChange(next *job.Job, c *job.Change, now time.Time) error {
+	if err := job.CheckPlanDecision(next); err != nil {
+		return fmt.Errorf("claim of phase %d: %w", next.Current, err)
+	}
+
 	p := &next.Phases[next.Current]
 	p.Claims++
 	p.Executor = c.Executor
@@ -1589,11 +1873,12 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	}
 
 	next.Phases[next.Current].Approvals = nil
+	next.Phases[next.Current].Decision = nil
 	next.Current--
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
-	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].Refusals = nil
 	next.Phases[next.Current].StartedAt = time.Time{}
 	next.Phases[next.Current].FinishedAt = time.Time{}
 
@@ -1615,9 +1900,15 @@ func finishChange(next *job.Job, c *job.Change, now time.Time) error {
 }
 
 // mergeChange records the merge of the review request.
-func mergeChange(next *job.Job, c *job.Change, _ time.Time) error {
-	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest || c.MergedAt.IsZero() {
-		return fmt.Errorf("%w: a merge needs a review request and a time", job.ErrInvalid)
+func mergeChange(next *job.Job, c *job.Change, now time.Time) error {
+	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest {
+		return fmt.Errorf("%w: a merge needs a review request", job.ErrInvalid)
+	}
+
+	// Defense in depth: the reader of the review request checks the time too. This
+	// check stays so that no other caller can store a time that never happened.
+	if err := next.Delivery.CheckMergeTime(c.MergedAt, now); err != nil {
+		return fmt.Errorf("record the merge: %w", err)
 	}
 
 	next.Delivery.MergedAt = c.MergedAt
@@ -1638,6 +1929,15 @@ func copyJob(j *job.Job) job.Job {
 			if l := out.Phases[i].Steps[k].Log; l != nil {
 				c := *l
 				out.Phases[i].Steps[k].Log = &c
+			}
+		}
+
+		out.Phases[i].ProxyLogs = slices.Clone(out.Phases[i].ProxyLogs)
+
+		for k := range out.Phases[i].ProxyLogs {
+			if l := out.Phases[i].ProxyLogs[k].Log; l != nil {
+				c := *l
+				out.Phases[i].ProxyLogs[k].Log = &c
 			}
 		}
 
@@ -1752,7 +2052,7 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	case job.EndFail:
 		err = m.durable.Fail(ctx, c.End.Claim, c.End.Failure)
 	case job.EndRelease:
-		err = m.durable.Release(ctx, c.End.Claim)
+		err = m.releaseOperation(ctx, c.End)
 	default:
 		err = fmt.Errorf("%w: unknown end %q", job.ErrInvalid, c.End.Kind)
 	}
@@ -1766,6 +2066,20 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	}
 
 	return nil
+}
+
+// releaseOperation gives the operation of end back, with its delay or its owners to avoid.
+func (m *memDB) releaseOperation(ctx context.Context, end *job.OperationEnd) error {
+	switch {
+	case end.Avoid != nil:
+		return m.durable.ReleaseAvoiding(ctx, end.Claim, *end.Avoid)
+	case end.Delay > 0:
+		// The port has no release with a delay. A failed attempt that can run
+		// again has the same wait.
+		return m.durable.Fail(ctx, end.Claim, durable.Failure{Message: "", Final: false, RetryAfter: end.Delay})
+	default:
+		return m.durable.Release(ctx, end.Claim)
+	}
 }
 
 // applyIn makes the change c of cur on next, with the rules of its event, then
@@ -1790,7 +2104,33 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		return err
 	}
 
-	return m.afterChange(ctx, cur, next, c.Event)
+	if next.State != cur.State || c.Event == job.EventMerged {
+		next.StateChangedAt = now
+	}
+
+	if err := m.afterChange(ctx, cur, next, c.Event); err != nil {
+		return err
+	}
+
+	if next.Current == cur.Current && !next.State.Terminal() {
+		return nil
+	}
+
+	if e := job.EndProxyLogs(next, cur.Current, c.End, now); e != nil {
+		m.audit[e.Namespace] = append(m.audit[e.Namespace], *e)
+	}
+
+	return nil
+}
+
+// checkEntries refuses entries of another namespace. It also gives the forced
+// append failure before any write, so the job stays as after a rollback.
+func (m *memDB) checkEntries(fence namespace.Fence, e []audit.Entry) error {
+	if m.failAudit && len(e) > 0 {
+		return errAuditAppend
+	}
+
+	return checkNamespace(fence.Namespace, fence, e)
 }
 
 // appendAudit appends e to the audit log of the namespace of the job stored,
@@ -1828,4 +2168,22 @@ func holdEntryOf(q *job.Job, e *audit.Entry) bool {
 func staleQueued(cur, q *job.Job) bool {
 	return cur.Version != q.Version || cur.StartedBy != q.StartedBy || cur.Current != q.Current ||
 		cur.NamespaceID != q.NamespaceID || cur.Spec.Unit != q.Spec.Unit
+}
+
+// TestMemClaimNeedsDecision sends an apply phase with no decision directly to the
+// claim of the reference adapter, as if the dispatch did not refuse it.
+func TestMemClaimNeedsDecision(t *testing.T) {
+	t.Parallel()
+
+	var (
+		j job.Job
+		c job.Change
+	)
+
+	j.Current, j.Phases = 1, make([]job.Phase, 2)
+	j.Phases[0].Kind, j.Phases[1].Kind = job.PhasePlan, job.PhaseApply
+
+	if err := claimChange(&j, &c, time.Now()); !errors.Is(err, job.ErrPlanUndecided) || j.Phases[1].Claims != 0 {
+		t.Fatalf("claim = %v with %d claims, want ErrPlanUndecided and no claim", err, j.Phases[1].Claims)
+	}
 }

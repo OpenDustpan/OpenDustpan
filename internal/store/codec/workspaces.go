@@ -212,7 +212,7 @@ func toStateVersionRow(sv workspace.StateVersion) StateVersionRow {
 		FinalizedAtMs:     OptionalMillis(sv.FinalizedAt),
 		UploadExpiresAtMs: Millis(sv.UploadExpiresAt),
 		OriginJob:         sv.Origin.Job,
-		OriginAttempt:     string(sv.Origin.Attempt()),
+		OriginAttempt:     sv.Attempt().Reveal(),
 		ReceivedMD5:       received,
 		ReceivedSize:      sv.Received.Size,
 	}
@@ -376,7 +376,7 @@ func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 		return workspace.StateVersion{}, err
 	}
 
-	return workspace.StateVersion{
+	sv := workspace.StateVersion{
 		CreatedAt:       FromMillis(row.CreatedAtMs),
 		FinalizedAt:     finalizedAt,
 		UploadExpiresAt: FromMillis(row.UploadExpiresAtMs),
@@ -397,10 +397,11 @@ func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 		RestoredFrom:    workspace.StateVersionID(row.RestoredFrom),
 		FenceBy:         row.FencedBy, UnlockedWrite: row.UnlockedWrite,
 		SensitiveMarks: marks, ClientEncrypted: clientEncryptedBit(row.ClientEncrypted),
-		Origin: identity.StateOrigin{Job: row.OriginJob, Commit: ""}.
-			WithAttempt(identity.JobAttempt(row.OriginAttempt)),
+		Origin:   identity.StateOrigin{Job: row.OriginJob, Commit: ""},
 		Received: received,
-	}, nil
+	}
+
+	return sv.WithAttempt(identity.StoredJobAttempt(row.OriginAttempt)), nil
 }
 
 // decodeUploadReceipt reads the upload receipt of a row. An empty MD5 with a

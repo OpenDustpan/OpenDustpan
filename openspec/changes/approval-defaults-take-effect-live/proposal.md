@@ -70,7 +70,7 @@ Depends on:
 - `add-job-service-routes-start-freeze-manage`
 - `several-approval-requirements-one-change` only for the second requirement. One requirement works without it.
 - The launcher stores the plan of the plan phase and reads it in the apply phase (`launcher-stored-plan`, #5662).
-- The source of the job. The server sends no source to a runner yet, and the launcher then runs each step in an empty checkout. Until the assignment holds the source, the server refuses each job that can change resources with `job.no-source`. The change that adds the source removes this refusal.
+- The source of the job. The start of a job stores no commit yet, so no job has a source. The launcher then runs a plan in an empty checkout, and it refuses a phase that changes resources. Until the assignment holds the source, the server refuses each job that can change resources with `job.no-source`. The change that adds the source removes this refusal.
 - The server registers the resource claim of the apply phase when a runner takes that phase. Without it, the session of the apply phase does not open. Another change adds it and removes the refusal `job.no-resource-claim`.
 - The stored gate decision of `change.planned`. When the server stores it, the dispatch of the apply phase must read it. With no decision, a decision for another plan or an unmet requirement, the phase must not start.
 
@@ -141,6 +141,12 @@ The search `rg -i 'apply|destroy' docs/adr docs/rfc`, and the narrower `rg -i 'p
 - Quote: "A missing fact is a typed value (owner). Each fact always has a value of its type. A fact that a producer can fail to give belongs"
 - Effect: The change uses stored approval defaults with server-produced facts and fails closed when a needed fact is unavailable.
 - Conflict: none.
+
+**ADR 368 decision 2, changed by ADR 478 (owner, 2026-12-30).**
+
+- Quote from ADR 478 decision 1: "The job that holds the whole workspace can change the entire document."
+- Effect on 2.1f: store the exact bytes under an exclusive claim. The first state sets its serial and lineage. Later serials must increase. Keep the server serial for merges.
+- Conflict: resolved by the owner through RFC 155 and ADR 478. The recovery hold in 2.1g stays a prerequisite for runner applies.
 
 ## Open questions
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -172,7 +173,7 @@ func TestNewRestoreServiceWithoutTargetNeedsNoPort(t *testing.T) {
 func openRestoreStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -204,7 +205,7 @@ func restoreInputsOf(cfg *settings, deps installationDeps, maint *maintenance.Se
 	return restoreInputs{
 		settings: cfg.backup, store: cfg.namespaceStore, blobs: cfg.blobStore, watch: cfg.watch,
 		backups: deps.backups, maint: maint, chain: deps.chain, key: cfg.secretWrapper,
-		installation: cfg.installation.String(), owner: durableOwner(cfg), lease: cfg.operationLease,
+		installation: cfg.installation.String(), owner: cfg.instanceID, lease: cfg.operationLease,
 		now: cfg.now, logger: cfg.logger,
 		accessSetting: nil, accessSettingStatic: nil,
 		signInPath: nil,

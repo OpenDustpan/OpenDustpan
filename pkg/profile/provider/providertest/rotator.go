@@ -171,7 +171,7 @@ func (r *rotation) retire(ctx context.Context, slot int, credential provider.Val
 
 // secrets returns the texts that no error and no identity may hold.
 func (r *rotation) secrets() []string {
-	out := secrets(Env{Inputs: r.env.Inputs, Tokens: nil, Secrets: r.env.Secrets}, r.seen)
+	out := secrets(Env{Inputs: r.env.Inputs, Tokens: nil, Origin: zeroOrigin(), Secrets: r.env.Secrets}, r.seen)
 	if r.env.Login != nil {
 		out = append(out, secretTexts(r.env.Login.Value)...)
 	}
@@ -232,7 +232,7 @@ func checkRotatorRefusal(t *testing.T, env RotatorEnv, in provider.Value) {
 	t.Helper()
 
 	r := newRotation(t, env)
-	hidden := secrets(Env{Inputs: in, Tokens: nil, Secrets: env.Secrets}, nil)
+	hidden := secrets(Env{Inputs: in, Tokens: nil, Origin: zeroOrigin(), Secrets: env.Secrets}, nil)
 
 	checkFailure(t, "Check", env.Rotator.Check(maps.Clone(in)), profile.ErrInvalid, hidden)
 

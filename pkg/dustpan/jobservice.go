@@ -8,9 +8,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/unitsettingssvc"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -53,11 +56,6 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		return nil, fmt.Errorf("job decider: %w", err)
 	}
 
-	executor, err := runner.NewExecutor(cfg.runners)
-	if err != nil {
-		return nil, fmt.Errorf("runner executor: %w", err)
-	}
-
 	log := cfg.logger
 	if log == nil {
 		log = slog.Default()
@@ -77,30 +75,41 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		return nil, fmt.Errorf("job service: %w", err)
 	}
 
+	planner, executors, err := newJobExecutors(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	readers := NewJobApprovalReaders(principalStoreOf(cfg))
 	owners := NewJobOwnerReaders(cfg.namespaceStore, facts, principalStoreOf(cfg))
 	svcCfg := job.ServiceConfig{
-		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: newJobPlanner(cfg),
-		Executors: []job.Executor{executor}, Decider: decider,
+		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: planner,
+		Executors: executors, Decider: decider,
 		// The access limits of the starter hold for the start action, as for a
 		// call of any route. The limits of the lock of the plan are evaluated
 		// for the job token, so this is the only check of the person.
-		Authorizer: unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
-		Gates:      jobGates{snapshots: gates, members: facts},
-		Fences:     jobFences{namespaces: svc.namespaces}, Denials: denials,
-		RefProtected: nil,
-		Freezes:      freezes, Switches: nil, Now: cfg.now, NewID: nil,
-		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
+		Authorizer:    newUnitLimits(cfg, svc.gates),
+		FreshAccess:   access.WithRequestCache,
+		DeletedLimits: newDeletedUnitLimits(cfg, svc.gates, gates).checkDeletedUnit,
+		Gates:         jobGates{snapshots: gates, members: facts},
+		Fences:        jobFences{namespaces: svc.namespaces}, Denials: denials,
+		SourceLimit: cfg.sourceLimit, RefProtected: nil,
+		ResolveCommit: nil, SourceFilter: nil,
+		Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
+		Reviews: nil, Log: log, Approvers: &approvers, MaxPlanAge: 0,
+		Groups: readers.Groups, Principals: readers.Principals,
 		Owners: owners.Owners, GroupNames: owners.GroupNames,
 		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
 		// The same setting decides in the handler, the service and the store.
 		FreshGuard: freshGuard,
+		// setJobExecution sets the source of the execution settings.
+		Execution: nil,
+		// The reconcile: setJobParts sets it.
+		DispatchQueued: nil,
 	}
 
-	setJobRefProtected(&svcCfg, cfg)
-
-	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
+	if err := setJobParts(&svcCfg, svc, cfg); err != nil {
 		return nil, err
 	}
 
@@ -110,6 +119,89 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	return starter, nil
+}
+
+// setJobParts sets the ports of c that the server can lack: the source filters,
+// the reader of review requests, the execution settings, the dispatch at an approval and the store of the
+// job logs.
+func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
+	setJobRefProtected(c, cfg)
+	setJobSource(c, svc, cfg)
+
+	reviews, err := reviewReaderOf(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	c.Reviews = reviews
+
+	if execErr := setJobExecution(c, cfg); execErr != nil {
+		return execErr
+	}
+
+	reconciler, err := newJobReconciler(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	if reconciler != nil {
+		c.DispatchQueued = approvalDispatch{dispatch: reconciler.DispatchQueued}.run
+	}
+
+	return setJobArtifacts(c, svc, cfg)
+}
+
+// setJobExecution gives the service the source of the execution settings of the units. A
+// nil reader must stay a nil interface.
+func setJobExecution(c *job.ServiceConfig, cfg *settings) error {
+	execution, ok, err := newExecutionSettings(cfg)
+	if err != nil {
+		return err
+	}
+
+	if ok {
+		c.Execution = execution
+	}
+
+	return nil
+}
+
+// approvalDispatchTimeout bounds the dispatch that follows an approval, because the
+// answer of the approval waits for it.
+const approvalDispatchTimeout = 10 * time.Second
+
+// approvalDispatch dispatches a job after the approval that opened its last gate.
+type approvalDispatch struct {
+	dispatch func(context.Context, job.ID) error
+}
+
+// run dispatches the job id with a new context of the server, with a time limit. The
+// dispatch acts as a principal of the server, so it gets no value of a request.
+func (a approvalDispatch) run(id job.ID) error {
+	ctx, cancel := context.WithTimeout(context.Background(), approvalDispatchTimeout)
+	defer cancel()
+
+	return a.dispatch(ctx, id)
+}
+
+// newJobExecutors builds the executors of jobs, and the planner that picks one.
+func newJobExecutors(svc services, cfg *settings) (editPlanner, []job.Executor, error) {
+	planner, writeBack, err := newWriteBackPlanner(svc, cfg)
+	if err != nil {
+		return planner, nil, err
+	}
+
+	runners, err := runner.NewExecutor(cfg.runners)
+	if err != nil {
+		return planner, nil, fmt.Errorf("runner executor: %w", err)
+	}
+
+	executors := []job.Executor{runners}
+	if writeBack != nil {
+		executors = append(executors, writeBack)
+	}
+
+	return planner, executors, nil
 }
 
 // setJobRefProtected gives the service the source filters of the namespace,
@@ -264,7 +356,13 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 	if err != nil {
 		return nil, err
 	}
+	reviews, err := reviewReaderOf(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews:         reviews,
 		Recheck:         recheck,
 		Store:           cfg.jobStore,
 		Principal:       principal.Housekeeping(purpose),
@@ -279,6 +377,7 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 		Batch:           0,
 		Now:             cfg.now,
 		Log:             log,
+		DecidePlan:      newPlanDecider(svc, cfg),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("job reconcile: %w", err)
@@ -288,7 +387,10 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 }
 
 // queuedMembership uses only live inventory. A deleted unit and a unit
-// with no collection must give different answers at dispatch.
+// with no collection must give different answers at dispatch. Only a unit that
+// the inventory does not hold gives job.ErrUnitGone, which ends the job. A
+// failed read and an entry of another unit give job.ErrNotFound, and the job
+// waits.
 type queuedMembership struct{ reader inventory.Reader }
 
 func (m queuedMembership) Collection(ctx context.Context, u identity.Object) (collection.Name, error) {
@@ -296,10 +398,15 @@ func (m queuedMembership) Collection(ctx context.Context, u identity.Object) (co
 		return "", job.ErrNotFound
 	}
 	e, err := m.reader.GetUnit(ctx, u.UnitID())
+	if errors.Is(err, inventory.ErrUnitNotFound) {
+		return "", fmt.Errorf("%w: %w", job.ErrUnitGone, err)
+	}
 	// Defense in depth: do not rely on the inventory lookup to check the
-	// namespace, stable ID or the name used to select the unit default.
-	if err != nil || e.Namespace != u.Namespace() || e.Tool != u.Tool() || e.UnitID != u.UnitID() ||
-		e.Name != u.UnitName() {
+	// namespace, the tool or the stable ID. This is the only check that stops the
+	// collection of another entry. The gate store does not rely on it for the
+	// unit default, which it finds by the stable ID of the job. The name is not
+	// compared: it is a label, and a rename must not stop a queued job.
+	if err != nil || e.Namespace != u.Namespace() || e.Tool != u.Tool() || e.UnitID != u.UnitID() {
 		return "", job.ErrNotFound
 	}
 	if e.Collection == "" {
@@ -375,7 +482,9 @@ func (u jobUnits) Unit(ctx context.Context, ref identity.Object) (identity.Objec
 	return bare.WithUnitID(e.UnitID), nil
 }
 
-// UnitByID implements job.UnitResolver. It finds a live unit only.
+// UnitByID implements job.UnitResolver. It finds a live unit only. An ID that
+// is not valid and a unit of another namespace are not job.ErrUnitGone: only a
+// valid ID that no live unit has is the ID of a deleted unit.
 func (u jobUnits) UnitByID(ctx context.Context, ns namespace.Name, unitID string) (identity.Object, error) {
 	if u.facts.reader == nil || !ident.Valid(unitID, maxJobUnitIDLength) {
 		return identity.Object{}, job.ErrNotFound
@@ -385,7 +494,7 @@ func (u jobUnits) UnitByID(ctx context.Context, ns namespace.Name, unitID string
 
 	switch {
 	case errors.Is(err, inventory.ErrUnitNotFound):
-		return identity.Object{}, job.ErrNotFound
+		return identity.Object{}, fmt.Errorf("%w: %w", job.ErrNotFound, job.ErrUnitGone)
 	case err != nil:
 		return identity.Object{}, fmt.Errorf("find unit %s: %w", unitID, err)
 	}
@@ -407,26 +516,71 @@ func (u jobUnits) UnitByID(ctx context.Context, ns namespace.Name, unitID string
 // maxJobUnitIDLength bounds the unit ID that UnitByID looks up.
 const maxJobUnitIDLength = 128
 
-// unitLimits is the identity.Authorizer of the job service: the access limits
-// hold for an action on a unit, and the grants alone decide an action on any
-// other object. The access limits are conditions on the facts of a unit, and
-// the gate service refuses a limit check for another object with an error
-// that would deny the action on the namespace for every caller. A request
-// that names a pool needs namespace:manage-runners, and no limit can apply to
-// it yet.
+// unitLimits is the identity.Authorizer of the job service. Both ports hold the
+// access limits: the authorizer of the server asks for them on each object.
+//
+// Defense in depth: limited asks for the limits of a unit again. This layer
+// does not rely on the wiring of the authorizer of the server.
 type unitLimits struct {
 	grants  identity.Authorizer
 	limited identity.Authorizer
+	known   principalCheck
+}
+
+// principalCheck returns an error for a principal that the policies cannot name or
+// that may not act. The error wraps identity.ErrDenied, or it is the error of a store
+// that does not answer.
+type principalCheck func(ctx context.Context, p identity.Principal) error
+
+// newPrincipalCheck returns the principalCheck over the principals and the jobs of
+// cfg. It makes the checks that the gate service makes for the subject of a call.
+func newPrincipalCheck(cfg *settings) principalCheck {
+	principals := principalStoreOf(cfg)
+	subjects := principalSubjects{principals: principals}
+	claims := newJobClaimSubjects(cfg.jobStore, subjects).withClock(cfg.now)
+
+	return func(ctx context.Context, p identity.Principal) error {
+		if principals == nil {
+			return fmt.Errorf("%w: the server keeps no principals", identity.ErrDenied)
+		}
+
+		// A job token also needs the claim of its job. Any other credential needs
+		// no groups here, so the check reads one record.
+		if p.Credential == identity.CredentialJobToken {
+			_, err := claims.Subject(ctx, p)
+
+			return err
+		}
+
+		_, err := subjects.eligible(ctx, p)
+
+		return err
+	}
+}
+
+// newUnitLimits returns the unitLimits over the authorizer of cfg and gates.
+func newUnitLimits(cfg *settings, gates *gate.Service) unitLimits {
+	return unitLimits{
+		grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, gates), known: newPrincipalCheck(cfg),
+	}
 }
 
 // Authorize implements identity.Authorizer.
 func (a unitLimits) Authorize(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
-	if obj.IsUnit() {
-		return a.limited.Authorize(ctx, p, action, obj)
+	if !obj.IsUnit() {
+		return a.grants.Authorize(ctx, p, action, obj)
 	}
 
-	return a.grants.Authorize(ctx, p, action, obj)
+	if err := a.limited.Authorize(ctx, p, action, obj); err != nil {
+		return err
+	}
+
+	// Defense in depth: the check of the limits refuses a principal that the
+	// policies cannot name only when a limit covers the unit. This check refuses it
+	// in each case, for example an agent or a disabled principal. It does not rely on
+	// the grants, on the authentication or on a stored limit.
+	return a.known(ctx, p)
 }
 
 // ListObjects implements identity.Authorizer. It gives the scope of the
@@ -434,6 +588,145 @@ func (a unitLimits) Authorize(ctx context.Context, p identity.Principal, action 
 func (a unitLimits) ListObjects(ctx context.Context, p identity.Principal, action identity.Action,
 ) (identity.Scope, error) {
 	return a.limited.ListObjects(ctx, p, action)
+}
+
+// deletedUnits lists the deleted units of a namespace. inventory.DeletedReader
+// has the method.
+type deletedUnits interface {
+	ListDeletedUnits(ctx context.Context, ns namespace.Name) ([]inventory.DeletedEntry, error)
+}
+
+// deletedUnitLimits is the check of the access limits of a unit that is not live,
+// over the gate service.
+type deletedUnitLimits struct {
+	deleted     deletedUnits
+	units       jobUnits
+	collections collectionLister
+	check       func(ctx context.Context, call gate.AccessCall) error
+	known       principalCheck
+	snapshots   gateSnapshots
+}
+
+// collectionLister lists the collections of a namespace. collection.Store
+// implements it.
+type collectionLister interface {
+	ListCollections(ctx context.Context, ns namespace.Name) ([]collection.Collection, error)
+}
+
+// newDeletedUnitLimits returns the check over the store of cfg.
+func newDeletedUnitLimits(
+	cfg *settings, gates *gate.Service, snapshots gateSnapshots,
+) deletedUnitLimits {
+	// A nil port refuses: the check then cannot know the facts of the unit.
+	var deleted deletedUnits
+	if reader, ok := cfg.namespaceStore.(deletedUnits); ok {
+		deleted = reader
+	}
+
+	var collections collectionLister
+	if lister, ok := cfg.namespaceStore.(collectionLister); ok {
+		collections = lister
+	}
+
+	return deletedUnitLimits{
+		deleted: deleted, units: jobUnits{facts: newInventoryFacts(cfg)}, collections: collections,
+		check: gates.CheckAccess, known: newPrincipalCheck(cfg), snapshots: snapshots,
+	}
+}
+
+// checkDeletedUnit is the DeletedLimits of a job.ServiceConfig. A deleted unit keeps its
+// collection, its labels and its own limits until the purge, so the gate
+// service checks them as for a live unit.
+func (l deletedUnitLimits) checkDeletedUnit(
+	ctx context.Context, p identity.Principal, action identity.Action, ns namespace.Name, unitID string,
+) error {
+	if l.deleted == nil {
+		return fmt.Errorf("%w: the store keeps no deleted units", identity.ErrDenied)
+	}
+
+	entries, err := l.deleted.ListDeletedUnits(ctx, ns)
+	if err != nil {
+		return fmt.Errorf("list the deleted units of %s: %w", ns, err)
+	}
+
+	for i := range entries {
+		// Defense in depth: the store lists one namespace. This check stays so
+		// that an entry of another namespace never gives its limits.
+		if entries[i].UnitID != unitID || entries[i].Namespace != ns {
+			continue
+		}
+
+		obj, objErr := identity.UnitObject(entries[i].Tool, ns, entries[i].Name)
+		if objErr != nil {
+			return fmt.Errorf("%w: %w", job.ErrInvalid, objErr)
+		}
+
+		err = l.check(ctx, gate.AccessCall{Principal: p, Action: action, Object: obj.WithUnitID(unitID)})
+		// A refusal of a limit is a denial, as gate.LimitedAuthorizer says. A
+		// failure to read keeps its cause, and refuses too.
+		if _, ok := errors.AsType[*gate.RefusalError](err); ok {
+			return fmt.Errorf("%w: %w", identity.ErrDenied, err)
+		}
+
+		if err != nil {
+			return err
+		}
+
+		// Defense in depth: see unitLimits.Authorize. The check of the limits
+		// refuses such a principal only when a limit covers the unit.
+		return l.known(ctx, p)
+	}
+
+	// A restore can make the unit live after the caller looked for it. Its own
+	// limits then hold again, so the caller must send the request again. This read
+	// comes after the list, so a restored unit is always live here.
+	// One small window stays: a restore before the list and a new delete before this
+	// read. Then only a limit on the unit itself is not checked.
+	_, err = l.units.UnitByID(ctx, ns, unitID)
+
+	switch {
+	case err == nil:
+		return fmt.Errorf("%w: the unit is live again; send the request again", job.ErrConflict)
+	case !errors.Is(err, job.ErrUnitGone):
+		return fmt.Errorf("find the unit again: %w", err)
+	default:
+	}
+
+	return l.checkPurged(ctx, action, ns)
+}
+
+// checkPurged refuses the action when the installation, the namespace or a
+// collection of the namespace has an access limit. The purge removed the
+// collection and the labels of the unit, so the server cannot tell whether the
+// limit holds. The purge deletes the limits of the unit itself.
+func (l deletedUnitLimits) checkPurged(ctx context.Context, action identity.Action, ns namespace.Name) error {
+	if l.collections == nil {
+		return fmt.Errorf("%w: the store lists no collections", job.ErrLimitsUnknown)
+	}
+
+	collections, err := l.collections.ListCollections(ctx, ns)
+	if err != nil {
+		return fmt.Errorf("list the collections of %s: %w", ns, err)
+	}
+
+	scopes := []gate.Scope{gate.InstallationScope(), gate.NamespaceScope(ns)}
+	for i := range collections {
+		scopes = append(scopes, gate.CollectionScope(ns, collections[i].Ref.Name))
+	}
+
+	cfg, err := l.snapshots.Snapshot(ctx, scopes)
+	if err != nil {
+		return fmt.Errorf("access limits of %s: %w", ns, err)
+	}
+
+	if len(cfg.AccessLimits) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf(
+		"%w: the unit is purged, so the server cannot check the access limit %s for %s",
+		job.ErrLimitsUnknown, cfg.AccessLimits[0].PolicyID(), action,
+	)
 }
 
 // gateSnapshots reads the configuration of a chain of scopes. gate.Store
@@ -687,8 +980,14 @@ func (p settingsPlanner) effective(ctx context.Context, unit identity.Object, de
 		return none, fmt.Errorf("unit defaults of %s: %w", unit.Namespace(), err)
 	}
 
-	return unitsettings.Resolve(current, defaults, unitsettings.Context{
-		DefaultConnection: defaultConn, HasJobPool: true, DefaultFiles: nil,
+	// A collection sets only the apply timing, and a job does not use it. So this reads no
+	// collection, and the apply timing of the result is not the effective one.
+	var levels unitsettings.Levels
+
+	levels.Namespace = defaults
+
+	return unitsettings.Resolve(current, &levels, unitsettings.Context{
+		DefaultConnection: defaultConn, HasJobPool: true, DefaultFiles: unitsettingssvc.DefaultFiles(unit),
 	}), nil
 }
 
@@ -1042,7 +1341,7 @@ func applySteps(unit identity.Object) ([]job.Step, error) {
 		preview := pulumiPreviewStep(stack, pulumiPreview)
 		preview.Args = append(preview.Args, "--save-plan="+pulumiPlanFile)
 		preview.Env[pulumiExperimental] = envTrue
-		preview.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: pulumiPlanFile}}
+		preview.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: pulumiPlanFile, Args: nil}}
 
 		update := pulumiApplyStep(pulumiUp, pulumiProgram, pulumiUp, pulumiNonInteractive, stack,
 			"--plan="+pulumiPlanFile, pulumiYes, pulumiSkipPreview)
@@ -1093,7 +1392,12 @@ func tofuPlanSteps(flags ...string) []job.Step {
 	args = append(args, tofuNoInput, "-out="+tofuPlanFile)
 
 	planStep := tofuStep(tofuPlan, args...)
-	planStep.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: tofuPlanFile}}
+	// The readable plan holds secret values in plain text. The launcher runs the
+	// program and keeps its output out of the log of the step.
+	planStep.Outputs = []job.Output{
+		{Kind: job.OutputPlanApply, Path: tofuPlanFile, Args: nil},
+		{Kind: job.OutputPlanDisplay, Path: "", Args: []string{tofuProgram, "show", "-json", tofuPlanFile}},
+	}
 
 	return []job.Step{initStep, planStep}
 }

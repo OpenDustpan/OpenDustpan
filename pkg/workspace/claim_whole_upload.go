@@ -22,12 +22,15 @@ import (
 func (s *Service) uploadWhole(
 	ctx context.Context, sv StateVersion, claim *Claim, content io.Reader,
 ) (StateVersion, error) {
+	if sv.Force {
+		return StateVersion{}, fmt.Errorf("%w: a job cannot force a whole-workspace upload", ErrJobWrite)
+	}
 	cur, err := s.currentOrNone(ctx, sv.Workspace)
 	if err != nil {
 		return StateVersion{}, err
 	}
 
-	if curErr := checkWholeCurrent(claim, cur, sv.Origin.Attempt()); curErr != nil {
+	if curErr := checkWholeCurrent(claim, cur, sv.Attempt()); curErr != nil {
 		return StateVersion{}, curErr
 	}
 
@@ -94,7 +97,7 @@ func checkWholeCurrent(claim *Claim, cur *StateVersion, attempt identity.JobAtte
 		return nil
 	}
 
-	if jobHolds(claim, cur.Origin.Job) && attempt.Known() && cur.Origin.Attempt() == attempt {
+	if jobHolds(claim, cur.Origin.Job) && attempt.Known() && cur.Attempt() == attempt {
 		return nil
 	}
 
@@ -104,9 +107,7 @@ func checkWholeCurrent(claim *Claim, cur *StateVersion, attempt identity.JobAtte
 
 // checkWholeBody compares the stored document with its declare and with the current
 // version. The lineage and the serial of the declare are the ones that the store
-// checks, so a document with other values would pass that check unseen. A forced
-// upload gets the check of the lineage too: a claim of the whole workspace never
-// accepts the state of another workspace.
+// checks, so a document with other values would pass that check unseen.
 func checkWholeBody(sv *StateVersion, body *uploadedBody, cur *StateVersion) error {
 	if body.lineage != sv.Lineage || body.serial != sv.Serial {
 		return fmt.Errorf("%w: the document has another lineage or serial than its declare", errBadState)
@@ -137,6 +138,12 @@ func (s *Service) readWhole(ctx context.Context, claim *Claim) (StateVersion, er
 		return StateVersion{}, readErr
 	}
 
+	if cur.ID != claim.Base {
+		attempt := attemptFrom(WithJob(ctx, claim.JobID))
+		if !attempt.Known() || cur.Attempt() != attempt {
+			return StateVersion{}, fmt.Errorf("%w: current version belongs to a different attempt", ErrBaseSuperseded)
+		}
+	}
 	return cur, nil
 }
 

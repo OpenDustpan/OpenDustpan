@@ -30,6 +30,7 @@ import (
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
@@ -67,6 +68,12 @@ type Config struct {
 	Namespaces *namespace.Service
 	Units      coreinventory.Reader
 	Service    *unitsettingssvc.Service
+	// Collections finds the collection of a path. Nil makes the routes of the
+	// collection defaults answer 404.
+	Collections *collection.Service
+	// Execution tells what a start of a unit would use as its execution
+	// settings.
+	Execution *unitsettingssvc.Execution
 	// Suggestions gives the suggestions for the code location of a unit.
 	Suggestions   unitsettingssvc.Suggester
 	Authenticator identity.Authenticator
@@ -101,6 +108,8 @@ type Handler struct {
 	namespaces  *namespace.Service
 	units       coreinventory.Reader
 	service     *unitsettingssvc.Service
+	collections *collection.Service
+	execution   *unitsettingssvc.Execution
 	suggestions unitsettingssvc.Suggester
 	authn       identity.Authenticator
 	sessions    *sessionauth.Checker
@@ -126,6 +135,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: inventory reader", ErrMissingDependency)
 	case cfg.Service == nil:
 		return nil, fmt.Errorf("%w: unit settings service", ErrMissingDependency)
+	case cfg.Execution == nil:
+		return nil, fmt.Errorf("%w: execution settings", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -143,6 +154,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		namespaces:  cfg.Namespaces,
 		units:       cfg.Units,
 		service:     cfg.Service,
+		collections: cfg.Collections,
+		execution:   cfg.Execution,
 		suggestions: cfg.Suggestions,
 		authn:       cfg.Authenticator,
 		sessions:    cfg.Sessions,
@@ -171,15 +184,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // authenticate resolves the "Authorization: token <t>" or the
 // "Authorization: Bearer <t>" header to a principal. A request with no
-// Authorization header uses the console session cookie, and the bool reports
-// that the cookie signed it in. A request with an Authorization header never
+// Authorization header uses the console session cookie, and the caller is
+// its session, nil for a token. A request with an Authorization header never
 // uses the cookie.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error) {
+func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionauth.Caller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		p, _, err := h.sessions.Authenticate(r)
+		p, caller, err := h.sessions.Authenticate(r)
+		if err != nil {
+			return identity.Principal{}, nil, err
+		}
 
-		return p, err == nil, err
+		return p, &caller, nil
 	}
 
 	raw, ok := strings.CutPrefix(header, tokenScheme)
@@ -188,15 +204,15 @@ func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error
 	}
 
 	if !ok || raw == "" {
-		return identity.Principal{}, false, identity.ErrUnauthenticated
+		return identity.Principal{}, nil, identity.ErrUnauthenticated
 	}
 
 	p, err := h.authn.AuthenticateToken(r.Context(), raw)
 
-	return p, false, err
+	return p, nil, err
 }
 
-// errNotFound is the one answer for an unknown namespace, an unknown unit, and
+// errNotFound is the one answer for an unknown namespace, unit or collection, and
 // an object that the caller cannot read. The answer never tells that the
 // object exists.
 var errNotFound = errors.New("not found")
@@ -235,7 +251,7 @@ func (h *Handler) writer() problem.Writer {
 func classify(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, errNotFound), errors.Is(err, namespace.ErrNotFound),
-		errors.Is(err, unitsettings.ErrUnknownUnit):
+		errors.Is(err, unitsettings.ErrUnknownUnit), errors.Is(err, unitsettings.ErrUnknownCollection):
 		return problem.New(http.StatusNotFound, errcode.UnitSettingsNotFound, errNotFound.Error()), true
 	case errors.Is(err, errNoRecord), errors.Is(err, unitsettings.ErrNotFound):
 		return problem.New(http.StatusNotFound, errcode.UnitSettingsNotFound, errNoRecord.Error()), true
@@ -264,6 +280,11 @@ func classifyBody(err error) (problem.Problem, bool) {
 			errcode.Quantity("maxBytes", tooLarge.Limit)), true
 	}
 
+	if override, ok := errors.AsType[*unitsettings.OverrideError](err); ok {
+		return problem.New(http.StatusConflict, errcode.UnitSettingsApplyTimingForbidden, override.Error(),
+			errcode.Identifier("level", string(override.Level))), true
+	}
+
 	switch {
 	case errors.Is(err, textbody.ErrRepeatedKey):
 		return problem.New(http.StatusBadRequest, errcode.RequestBodyInvalid,
@@ -274,11 +295,17 @@ func classifyBody(err error) (problem.Problem, bool) {
 			"send one JSON object with a known field set"), true
 	case errors.Is(err, unitsettings.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.UnitSettingsInvalid), true
+	case errors.Is(err, unitsettingssvc.ErrPreMergeUnavailable):
+		return problem.New(http.StatusUnprocessableEntity, errcode.UnitSettingsApplyTimingUnavailable,
+			"this server cannot apply before the merge yet: set the apply timing to post-merge"), true
 	case errors.Is(err, unitsettingssvc.ErrConnectionUnknown):
 		return problem.New(http.StatusUnprocessableEntity, errcode.UnitSettingsConnectionUnknown,
 			"the namespace has no Git host connection with this ID"), true
 	case errors.Is(err, unitsettingssvc.ErrConnectionLacksCapability):
 		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.UnitSettingsConnectionLacksCapability), true
+	case errors.Is(err, unitsettingssvc.ErrProfileUnknown):
+		return problem.New(http.StatusUnprocessableEntity, errcode.UnitSettingsProfileUnknown,
+			"the namespace has no profile with this ID"), true
 	case errors.Is(err, unitsettingssvc.ErrPoolUnknown):
 		return problem.New(http.StatusUnprocessableEntity, errcode.UnitSettingsPoolUnknown,
 			"the namespace has no runner pool for jobs with this ID"), true
