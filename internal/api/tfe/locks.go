@@ -480,9 +480,10 @@ func (h *Handler) recordLockBindingDenied(r *http.Request, p identity.Principal,
 // forceUnlockAttributes holds the attributes of a force-unlock body. Every
 // attribute is optional.
 type forceUnlockAttributes struct {
-	Reason     string `json:"reason"`
-	LockID     string `json:"lock-id"`     //nolint:tagliatelle // The TFE wire name; it must not change.
-	LockHolder string `json:"lock-holder"` //nolint:tagliatelle // The TFE wire name; it must not change.
+	Jobs       []string `json:"jobs"`
+	Reason     string   `json:"reason"`
+	LockID     string   `json:"lock-id"`     //nolint:tagliatelle // The TFE wire name; it must not change.
+	LockHolder string   `json:"lock-holder"` //nolint:tagliatelle // The TFE wire name; it must not change.
 }
 
 func (attrs forceUnlockAttributes) expectedLock() workspace.Lock {
@@ -502,7 +503,7 @@ type forceUnlockData struct {
 }
 
 // forceUnlockBody is the body of a force-unlock request. `tofu force-unlock`
-// sends none. Every field other than data.attributes is ignored.
+// sends none. Requests that name jobs require the exact fields.
 type forceUnlockBody struct {
 	Data forceUnlockData `json:"data"`
 }
@@ -519,7 +520,7 @@ func parseForceUnlock(body []byte) (forceUnlockAttributes, error) {
 	}
 
 	var req forceUnlockBody
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeForceUnlock(body, &req); err != nil {
 		return none, errInvalidBody
 	}
 
@@ -575,6 +576,15 @@ func (h *Handler) forceUnlockWorkspace(
 	attrs, err := parseForceUnlock(body)
 	if err != nil {
 		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// A request naming jobs requires an atomic hold release. Until this
+	// route supports that transaction, never drop the list and perform
+	// an ordinary force-unlock.
+	if attrs.Jobs != nil {
+		h.writeError(ctx, w, fmt.Errorf("%w: this route cannot yet release change holds", errInvalidBody))
 
 		return
 	}
