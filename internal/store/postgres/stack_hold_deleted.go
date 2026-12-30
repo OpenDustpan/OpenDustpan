@@ -1,0 +1,96 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/stack"
+)
+
+// releaseDeletedStackHolds accepts only a separately authorized deleted
+// inventory entry. Never fall back to this path from a live stack release.
+func (s *Store) releaseDeletedStackHolds(
+	ctx context.Context, in *changehold.Release, owner namespace.ID, deletedAt time.Time,
+) error {
+	ref, err := in.StackTarget()
+	if err != nil {
+		return err
+	}
+	if _, parseErr := namespace.ParseID(owner.String()); parseErr != nil || deletedAt.IsZero() {
+		return stack.ErrNotFound
+	}
+	target := db.LockDeletedStackForHoldReleaseParams{
+		StackID: in.Unit.UnitID(), Namespace: ref.Namespace.String(), NamespaceID: owner.String(),
+		OriginalName: in.Unit.UnitName(), DeletedAtMs: deletedAt.UnixMilli(),
+	}
+
+	return s.inFencedUpdateTx(ctx, in.Fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+		p, prepareErr := prepareDeletedStackHolds(ctx, q, in, ref, target)
+		if prepareErr != nil {
+			return prepareErr
+		}
+
+		return commitStackEnds(ctx, locked, p)
+	})
+}
+
+// The namespace and stack locks keep the deleted identity stable through
+// the audit append. The locked query rules out updates and journal batches.
+func prepareDeletedStackHolds(
+	ctx context.Context,
+	q *db.Queries,
+	in *changehold.Release,
+	ref stack.Ref,
+	target db.LockDeletedStackForHoldReleaseParams,
+) (*changehold.StackRelease, error) {
+	row, err := q.LockDeletedStackForHoldRelease(ctx, target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, stack.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock deleted stack for hold release: %w", err)
+	}
+	now, err := databaseNow(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := standingHolds(ctx, q, row.ID, now)
+	if err != nil {
+		return nil, err
+	}
+	var locked stack.Stack
+	locked.ID, locked.Ref = stack.ID(row.ID), ref
+	p, err := in.PrepareStack(&locked, nil, rows, in.Fence, now)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(p.Ends)) != row.VisibleHolds {
+		return nil, changehold.ErrChanged
+	}
+	if claimErr := checkDeletedStackClaims(rows); claimErr != nil {
+		return nil, claimErr
+	}
+	if auditErr := checkFencedEntry(in.Fence, p.Entry); auditErr != nil {
+		return nil, auditErr
+	}
+
+	return p, nil
+}
+
+func checkDeletedStackClaims(rows []changehold.Row) error {
+	for i := range rows {
+		lease := rows[i].Lease
+		if rows[i].HasClaim || lease.Token != 0 || (!lease.Until.IsZero() && !lease.Until.Equal(time.UnixMilli(0))) {
+			return changehold.ErrInUse
+		}
+	}
+	return nil
+}

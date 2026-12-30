@@ -3613,6 +3613,32 @@ WHERE namespace = ? AND action = 'server:start-audit-chain' AND sequence >= 1;
 -- check fails a namespace with a row below 1, because the walk starts at 1.
 SELECT CAST(COALESCE(MIN(sequence), 1) AS INTEGER) FROM audit_entries WHERE namespace = ?;
 
+-- name: LockDeletedStackForHoldRelease :one
+-- Only the original deleted stack with no update history may use the idle
+-- path. Do not infer inactivity from a status or a journal arrival number.
+SELECT s.id,
+       (SELECT COUNT(*) FROM change_holds AS h
+        WHERE h.unit_id = s.id AND h.ended_at_ms IS NULL AND h.opened_at_ms IS NOT NULL
+          AND h.namespace_id = n.id AND h.tool = d.tool) AS visible_holds
+FROM stacks AS s
+JOIN namespaces AS n ON n.name = s.namespace
+JOIN inventory_deleted AS d ON d.unit_id = s.id AND d.namespace = s.namespace
+    AND d.tool = 'pulumi' AND d.name = s.project || '/' || s.deleted_name AND d.deleted_at_ms = s.deleted_at_ms
+WHERE s.id = sqlc.arg(stack_id) AND s.namespace = sqlc.arg(namespace)
+  AND n.id = sqlc.arg(namespace_id) AND d.name = sqlc.arg(original_name)
+  AND d.deleted_at_ms = sqlc.arg(deleted_at_ms) AND s.deleted_at_ms IS NOT NULL
+  AND s.name = 'deleted:' || s.id
+  AND NOT EXISTS (SELECT 1 FROM stacks AS other
+                  WHERE other.namespace = s.namespace AND other.project = s.project AND other.id <> s.id
+                    AND (other.name = s.deleted_name OR other.deleted_name = s.deleted_name))
+  AND NOT EXISTS (SELECT 1 FROM inventory AS i
+                  WHERE i.unit_id = s.id OR (i.namespace = s.namespace AND i.tool = d.tool AND i.name = d.name))
+  AND NOT EXISTS (SELECT 1 FROM updates AS u WHERE u.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM update_journal AS j WHERE j.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM update_journal_sequences AS seq WHERE seq.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM update_journal_refusals AS r WHERE r.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM checkpoints AS c WHERE c.stack_id = s.id);
+
 -- name: GetDeletedStack :one
 -- A deleted stack of one namespace by its stable ID (ADR 47), for a restore
 -- or a purge. A live stack matches no row.
