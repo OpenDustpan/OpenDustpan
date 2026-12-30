@@ -98,11 +98,11 @@ func classifyHoldReleaseInUse(err error) (problem.Problem, bool) {
 		return classifyHoldInUse(c.Principal, "has a live apply claim. Wait for the claim to end."), true
 	}
 	if l, ok := errors.AsType[*changehold.LockInUseError](err); ok && l != nil {
-		return holdLockConflict(l.Principal), true
+		return classifyHoldInUse(l.Principal, holdLockDetail), true
 	}
 	if errors.Is(err, workspace.ErrLockedByOther) {
 		if lock, ok := workspace.RefusingLock(err); ok && lock.Locked() {
-			return holdLockConflict(lock.Holder), true
+			return classifyHoldInUse(lock.Holder, holdLockDetail), true
 		}
 	}
 
@@ -114,7 +114,4 @@ func classifyHoldInUse(holder, detail string) problem.Problem {
 		errcode.Identifier("holder", holder))
 }
 
-func holdLockConflict(holder string) problem.Problem {
-	return classifyHoldInUse(holder,
-		"holds the state lock. If the run stopped, use the TFE-compatible force-unlock with a reason first.")
-}
+const holdLockDetail = "holds the state lock. If the run stopped, use the TFE-compatible force-unlock with a reason first."

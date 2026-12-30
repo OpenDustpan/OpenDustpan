@@ -26,9 +26,9 @@ func testAuthorizedWorkspaceRelease(t *testing.T, world ChangeHoldWorld) {
 		t.Fatalf("no authorized release store on %T", world.Workspaces)
 	}
 	cfg := workspaceConfigOver(t, s)
-	svc, err := workspace.NewService(cfg)
-	if err != nil {
-		t.Fatal(err)
+	svc, configErr := workspace.NewService(cfg)
+	if configErr != nil {
+		t.Fatal(configErr)
 	}
 	ctx := t.Context()
 	ns, w := holdWorkspace(t, world)
@@ -40,7 +40,10 @@ func testAuthorizedWorkspaceRelease(t *testing.T, world ChangeHoldWorld) {
 		t.Fatal(err)
 	}
 	world.Exec(t, openHoldOfJob(w.ID.String(), lostJob))
-	world.Exec(t, "UPDATE change_holds SET tool = 'opentofu', namespace_id = (SELECT id FROM namespaces WHERE name = 'acme')")
+	world.Exec(
+		t,
+		"UPDATE change_holds SET tool = 'opentofu', namespace_id = (SELECT id FROM namespaces WHERE name = 'acme')",
+	)
 
 	var in changehold.Release
 	in.Unit = releaseTarget(t, w.Ref, w.ID, workspace.InventoryTool)
@@ -48,7 +51,11 @@ func testAuthorizedWorkspaceRelease(t *testing.T, world ChangeHoldWorld) {
 	in.Principal.Kind, in.Principal.Subject, in.Principal.Admin = identity.KindPerson, "admin", true
 	in.By.Channel = audit.ChannelAPI
 	in.Request = changehold.ReleaseRequest{Jobs: []string{lostJob}, Reason: releaseReason}
-	service := changeholdsvc.NewReleaseService(changeholdsvc.ReleaseGuard{Authorizer: identity.AdminOnly{}, Audit: s}, &cfg, s)
+	service := changeholdsvc.NewReleaseService(
+		changeholdsvc.ReleaseGuard{Authorizer: identity.AdminOnly{}, Audit: s},
+		&cfg,
+		s,
+	)
 	if err := service.Release(ctx, &in); err != nil {
 		t.Fatalf("authorized workspace release: %v", err)
 	}
