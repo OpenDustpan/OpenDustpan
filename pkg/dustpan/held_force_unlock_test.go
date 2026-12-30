@@ -120,7 +120,7 @@ func newHeldTFE(t *testing.T, database string) *heldTFE {
 			t.Error(closeErr)
 		}
 	})
-	now := time.Now().UTC()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	for kind, subject := range map[principal.Kind]string{principal.KindPerson: "user:al", principal.KindService: "service:ci"} {
 		id := "prn-" + string(kind)
 		err = st.CreatePrincipal(t.Context(), principal.Principal{
