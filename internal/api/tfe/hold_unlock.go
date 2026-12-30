@@ -144,23 +144,38 @@ func (h *Handler) checkedHoldWorkspace(r *http.Request, in *changehold.Release) 
 }
 
 func (h *Handler) writeHoldUnlockError(ctx context.Context, w http.ResponseWriter, err error) {
-	conflict := errorClass{status: http.StatusConflict, title: titleConflict, detail: "", code: "", args: nil}
+	var conflict errorClass
 	switch {
 	case isAbsence(err):
 		h.writeClassError(ctx, w, hiddenNotFound())
 		return
 	case errors.Is(err, changehold.ErrNone):
-		conflict.code, conflict.detail = errcode.ChangeHoldNone, changehold.ErrNone.Error()
+		conflict = errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: changehold.ErrNone.Error(),
+			code: errcode.ChangeHoldNone, args: nil,
+		}
 	case errors.Is(err, changehold.ErrChanged), errors.Is(err, changehold.ErrOpeningPending):
-		conflict.code, conflict.detail = errcode.ChangeHoldChanged, "Read the current holds again before release."
+		conflict = errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: "Read the current holds again before release.",
+			code: errcode.ChangeHoldChanged, args: nil,
+		}
 	case errors.Is(err, changehold.ErrJobRuns):
-		conflict.code, conflict.detail = errcode.ChangeHoldJobRuns, changehold.ErrJobRuns.Error()
+		conflict = errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: changehold.ErrJobRuns.Error(),
+			code: errcode.ChangeHoldJobRuns, args: nil,
+		}
 	case errors.Is(err, changehold.ErrInUse), errors.Is(err, workspace.ErrLockedByOther):
 		conflict = holdUseConflict(ctx, err)
 	case errors.Is(err, workspace.ErrConcurrentModification):
-		conflict.code, conflict.detail = errcode.WorkspaceChangedConcurrently, workspace.ErrConcurrentModification.Error()
+		conflict = errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: workspace.ErrConcurrentModification.Error(),
+			code: errcode.WorkspaceChangedConcurrently, args: nil,
+		}
 	case errors.Is(err, workspace.ErrClientEncrypted):
-		conflict.code, conflict.detail = errcode.WorkspaceClientEncrypted, workspace.ErrClientEncrypted.Error()
+		conflict = errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: workspace.ErrClientEncrypted.Error(),
+			code: errcode.WorkspaceClientEncrypted, args: nil,
+		}
 	default:
 		h.writeError(ctx, w, err)
 		return

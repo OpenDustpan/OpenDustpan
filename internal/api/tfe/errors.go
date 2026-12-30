@@ -430,7 +430,10 @@ func classifyConflict(err error) (errorClass, bool) {
 	switch {
 	case errors.Is(err, changehold.ErrHeld):
 		// An upload capability proves no right to read the job or the workspace.
-		return holdConflict("A change hold stopped this write."), true
+		return errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: "A change hold stopped this write.",
+			code: errcode.WorkspaceLocked, args: nil,
+		}, true
 	case errors.Is(err, outputshare.ErrClientEncrypted):
 		// The detail names the reason and no object: the error of the
 		// checker holds the check and the unit for the audit log.
@@ -816,16 +819,6 @@ func wholeUnitLockedText(err error) string {
 		string(held.Case) + ". " + wait
 }
 
-func holdConflict(detail string) errorClass {
-	return errorClass{
-		status: http.StatusConflict,
-		title:  titleConflict,
-		detail: detail,
-		code:   errcode.WorkspaceLocked,
-		args:   nil,
-	}
-}
-
 func (h *Handler) writeChangeHold(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -835,7 +828,10 @@ func (h *Handler) writeChangeHold(
 ) bool {
 	detail, held := h.rules().HoldRefusal(ctx, p, unit, err)
 	if held {
-		h.writeClassError(ctx, w, holdConflict(detail))
+		h.writeClassError(ctx, w, errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: detail,
+			code: errcode.WorkspaceLocked, args: nil,
+		})
 	}
 	return held
 }
