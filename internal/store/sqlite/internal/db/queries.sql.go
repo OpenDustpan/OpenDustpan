@@ -34020,6 +34020,55 @@ func (q *Queries) ReleaseBlobDeleteLease(ctx context.Context, holder string) err
 	return err
 }
 
+const releaseChangeHold = `-- name: ReleaseChangeHold :execrows
+UPDATE change_holds
+SET ended_at_ms = ?1, end_kind = 'released',
+    ended_by = ?2, end_reason = ?3
+WHERE unit_id = ?4 AND cause = ?5 AND job_id = ?6 AND phase = ?7
+  AND operation_id = ?8 AND claim_token = ?9
+  AND started_at_ms = ?10 AND opened_at_ms = ?11
+  AND open_code = ?12
+  AND ended_at_ms IS NULL AND end_kind = '' AND ended_by = '' AND end_reason = ''
+`
+
+type ReleaseChangeHoldParams struct {
+	EndedAtMs   sql.NullInt64
+	EndedBy     string
+	EndReason   string
+	UnitID      string
+	Cause       string
+	JobID       string
+	Phase       int64
+	OperationID string
+	ClaimToken  int64
+	StartedAtMs int64
+	OpenedAtMs  sql.NullInt64
+	OpenCode    string
+}
+
+// End only the exact opening checked by the release transaction. A different
+// attempt, an unrecorded opening and a prior end all require a fresh read.
+func (q *Queries) ReleaseChangeHold(ctx context.Context, arg ReleaseChangeHoldParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, releaseChangeHold,
+		arg.EndedAtMs,
+		arg.EndedBy,
+		arg.EndReason,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+		arg.OperationID,
+		arg.ClaimToken,
+		arg.StartedAtMs,
+		arg.OpenedAtMs,
+		arg.OpenCode,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const removeGroupMember = `-- name: RemoveGroupMember :execrows
 UPDATE group_members SET removed_at_ms = ?
 WHERE group_id = ? AND principal_id = ? AND removed_at_ms IS NULL

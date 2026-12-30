@@ -810,6 +810,18 @@ WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.
   AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
   AND opened_at_ms IS NOT NULL AND ended_at_ms IS NULL AND accepted_outcome = '';
 
+-- name: ReleaseChangeHold :execrows
+-- End only the exact opening checked by the release transaction. A different
+-- attempt, an unrecorded opening and a prior end all require a fresh read.
+UPDATE change_holds
+SET ended_at_ms = sqlc.arg(ended_at_ms), end_kind = 'released',
+    ended_by = sqlc.arg(ended_by), end_reason = sqlc.arg(end_reason)
+WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND started_at_ms = sqlc.arg(started_at_ms) AND opened_at_ms = sqlc.arg(opened_at_ms)
+  AND open_code = sqlc.arg(open_code)
+  AND ended_at_ms IS NULL AND end_kind = '' AND ended_by = '' AND end_reason = '';
+
 -- name: GetLatestCheckpoint :one
 -- The namespace ID comes from the join, so a caller reads the scope of the
 -- blob of the row in the same call.
