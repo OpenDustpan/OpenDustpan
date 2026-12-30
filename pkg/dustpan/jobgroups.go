@@ -117,20 +117,36 @@ func (g jobGroups) GroupIDOf(ctx context.Context, name string) (string, error) {
 	return rows[0].ID, nil
 }
 
-// ApprovalToken reads the metadata of the exact token for the audit entry.
-// Only the principal store has this information. It reads no token digest.
-func (g jobGroups) ApprovalToken(ctx context.Context, id string) (accesstoken.Token, error) {
+// ApprovalTokenMadeBy compares the maker of the approving token with the
+// job starter. Keep the token record in the server. The job needs only the
+// answer for its audit entry.
+func (g jobGroups) ApprovalTokenMadeBy(
+	ctx context.Context, tokenID, principalID, starterID, starter string,
+) (bool, error) {
 	store, ok := g.principals.(interface {
 		GetToken(ctx context.Context, id string) (accesstoken.Token, error)
 	})
 	if !ok {
-		return accesstoken.Token{}, errNoPrincipalStore
+		return false, errNoPrincipalStore
 	}
 
-	token, err := store.GetToken(ctx, id)
+	token, err := store.GetToken(ctx, tokenID)
 	if err != nil {
-		return accesstoken.Token{}, fmt.Errorf("read the approving token: %w", err)
+		return false, fmt.Errorf("read the approving token: %w", err)
 	}
 
-	return token, nil
+	if token.ID != tokenID || token.PrincipalID != principalID {
+		return false, fmt.Errorf("%w: inconsistent approval token", principal.ErrInvalid)
+	}
+
+	// Prefer stable IDs so that reusing a subject cannot transfer authorship.
+	// A bootstrap administrator can have a subject but no principal record.
+	switch {
+	case token.MakerID != "" && starterID != "":
+		return token.MakerID == starterID, nil
+	case token.MakerID == "" && starterID == "" && token.CreatedBy != "" && starter != "":
+		return token.CreatedBy == starter, nil
+	default:
+		return false, fmt.Errorf("%w: cannot compare the token maker and the starter", principal.ErrInvalid)
+	}
 }

@@ -631,7 +631,7 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 		c.Event = EventApprovalRecorded
 	}
 
-	e, err := s.approvalEntry(ctx, j, a, ap, as, c.Event)
+	e, err := s.approvalEntry(ctx, j, a, &c, as)
 	if err != nil {
 		return Job{}, fmt.Errorf("record approval: %w", err)
 	}
@@ -666,14 +666,15 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 // and the authentication when there are any. The comment is the reason. An
 // agent reference that the block cannot hold fails here, before any write.
 func (s *service) approvalEntry(
-	ctx context.Context, j *Job, a Actor, ap *Approval, as recordAs, ev Event,
+	ctx context.Context, j *Job, a Actor, c *Change, as recordAs,
 ) (audit.Entry, error) {
+	ap := c.Approval
 	changes := []audit.Change{
 		{Key: "job", Old: nil, New: string(j.ID), Layer: "", TakesEffect: ""},
 		{Key: "verdict", Old: nil, New: string(ap.Verdict), Layer: "", TakesEffect: ""},
 		{Key: "phase", Old: nil, New: string(j.Phases[j.Current].Kind), Layer: "", TakesEffect: ""},
 		{Key: "operation", Old: nil, New: string(j.Spec.Operation), Layer: "", TakesEffect: ""},
-		{Key: "event", Old: nil, New: string(ev), Layer: "", TakesEffect: ""},
+		{Key: "event", Old: nil, New: string(c.Event), Layer: "", TakesEffect: ""},
 	}
 
 	// Defense in depth: the Validate check of the audit store refuses the
