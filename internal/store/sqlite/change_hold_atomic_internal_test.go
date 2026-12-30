@@ -31,3 +31,23 @@ func (s *Store) CommitWithoutStateForTest(
 ) error {
 	return s.releaseWorkspaceHoldsWithoutState(ctx, in, before)
 }
+
+func (s *Store) CommitEncryptedForTest(
+	ctx context.Context,
+	in *changehold.Release,
+	before workspace.Workspace,
+	expected workspace.StateVersionID,
+) error {
+	return s.releaseEncryptedWorkspaceHolds(ctx, in, before, expected)
+}
+
+func (s *Store) ChangeAuditFaultForTest(t *testing.T) func() {
+	t.Helper()
+	_, err := s.conn.ExecContext(t.Context(), `CREATE TRIGGER inject_audit_fault BEFORE INSERT ON audit_entries
+ WHEN NEW.kind = 'change' BEGIN SELECT RAISE(ABORT, 'injected fault'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return func() { disarmAuditFault(t, s) }
+}

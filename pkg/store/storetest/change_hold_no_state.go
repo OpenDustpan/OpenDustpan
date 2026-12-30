@@ -12,8 +12,15 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-type noStateAdapter interface {
+type unfencedAdapter interface {
 	holdCommitStore
+	ChangeAuditFaultForTest(t *testing.T) func()
+	CommitEncryptedForTest(
+		ctx context.Context,
+		in *changehold.Release,
+		before workspace.Workspace,
+		expected workspace.StateVersionID,
+	) error
 	HoldCommitFaultForTest(t *testing.T) func()
 	CommitWithoutStateForTest(ctx context.Context, in *changehold.Release, before workspace.Workspace) error
 }
@@ -22,7 +29,7 @@ func testReleaseWithoutState(t *testing.T, newWorld ChangeHoldFactory) {
 	t.Helper()
 	for _, tc := range []struct {
 		name  string
-		check func(*testing.T, noStateAdapter, *holdCommit)
+		check func(*testing.T, unfencedAdapter, *holdCommit)
 	}{
 		{"held lock", checkNoStateCommit},
 		{"unlocked", checkNoStateCommit},
@@ -39,21 +46,21 @@ func testReleaseWithoutState(t *testing.T, newWorld ChangeHoldFactory) {
 					t.Fatal(err)
 				}
 			}
-			noStateHold(t, world, ws, tc.check)
+			unfencedHold(t, world, ws, tc.check)
 		})
 	}
 }
 
-func noStateHold(
+func unfencedHold(
 	t *testing.T,
 	w ChangeHoldWorld,
 	ws workspace.Workspace,
-	check func(*testing.T, noStateAdapter, *holdCommit),
+	check func(*testing.T, unfencedAdapter, *holdCommit),
 ) {
 	t.Helper()
-	s, ok := w.Workspaces.(noStateAdapter)
+	s, ok := w.Workspaces.(unfencedAdapter)
 	if !ok {
-		t.Fatalf("missing no state adapter on %T", w.Workspaces)
+		t.Fatalf("missing unfenced adapter on %T", w.Workspaces)
 	}
 
 	ns, err := s.GetNamespace(t.Context(), ws.Ref.Namespace)
@@ -80,7 +87,7 @@ func noStateHold(
 	check(t, s, &in)
 }
 
-func checkNoStateCommit(t *testing.T, s noStateAdapter, in *holdCommit) {
+func checkNoStateCommit(t *testing.T, s unfencedAdapter, in *holdCommit) {
 	t.Helper()
 	commit := func(c *holdCommit) error { return s.CommitWithoutStateForTest(t.Context(), &c.Release, c.Before) }
 	disarm := s.HoldCommitFaultForTest(t)
@@ -113,7 +120,7 @@ func checkNoStateCommit(t *testing.T, s noStateAdapter, in *holdCommit) {
 	}
 }
 
-func checkStateAppeared(t *testing.T, s noStateAdapter, in *holdCommit) {
+func checkStateAppeared(t *testing.T, s unfencedAdapter, in *holdCommit) {
 	t.Helper()
 	before := in.Before
 	if _, err := s.CurrentStateVersion(t.Context(), before.ID); !errors.Is(err, workspace.ErrNoState) {

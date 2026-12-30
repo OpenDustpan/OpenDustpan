@@ -60,20 +60,28 @@ func (s *Store) releaseWorkspaceHoldsWithoutState(
 				return workspace.ErrConcurrentModification
 			}
 
-			after, err := changehold.WorkspaceAfterRelease(&p.workspace, p.entry.At, &p.entry)
-			if err != nil {
-				return err
-			}
-
-			return t.commitPreparedHolds(ctx, p, func() error {
-				if !p.workspace.Lock.Locked() {
-					return nil
-				}
-
-				return saveWorkspaceRow(ctx, pub.unitStateTx, after, &p.entry)
-			})
+			return t.commitUnfencedHolds(ctx, pub, p)
 		},
 	)
+}
+
+// commitUnfencedHolds runs only after a locked check for no current state
+// or an audited override on the exact client-encrypted version.
+func (t *workspaceClaimTx) commitUnfencedHolds(
+	ctx context.Context, pub publicationTx, p *preparedWorkspaceRelease,
+) error {
+	after, err := changehold.WorkspaceAfterRelease(&p.workspace, p.entry.At, &p.entry)
+	if err != nil {
+		return err
+	}
+
+	return t.commitPreparedHolds(ctx, p, func() error {
+		if !p.workspace.Lock.Locked() {
+			return nil
+		}
+
+		return saveWorkspaceRow(ctx, pub.unitStateTx, after, &p.entry)
+	})
 }
 
 func (s *Store) publishWorkspaceHolds(

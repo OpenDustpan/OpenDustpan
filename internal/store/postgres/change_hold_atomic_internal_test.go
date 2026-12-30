@@ -31,3 +31,22 @@ func (s *Store) CommitWithoutStateForTest(
 ) error {
 	return s.releaseWorkspaceHoldsWithoutState(ctx, in, before)
 }
+
+func (s *Store) CommitEncryptedForTest(
+	ctx context.Context,
+	in *changehold.Release,
+	before workspace.Workspace,
+	expected workspace.StateVersionID,
+) error {
+	return s.releaseEncryptedWorkspaceHolds(ctx, in, before, expected)
+}
+
+func (s *Store) ChangeAuditFaultForTest(t *testing.T) func() {
+	t.Helper()
+	execHousekeepingSQL(t, s, `CREATE FUNCTION hk_audit_fault() RETURNS trigger LANGUAGE plpgsql AS
+    $$ BEGIN RAISE EXCEPTION 'injected fault'; END $$;
+    CREATE TRIGGER hk_audit_fault BEFORE INSERT ON audit_entries
+    FOR EACH ROW WHEN (NEW.kind = 'change') EXECUTE FUNCTION hk_audit_fault()`)
+
+	return func() { disarmHousekeepingAuditFault(t, s) }
+}
