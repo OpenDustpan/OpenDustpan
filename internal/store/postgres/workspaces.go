@@ -969,16 +969,66 @@ func (tx publicationTx) fenceAndUnlockInTx(
 		return workspace.ErrConcurrentModification
 	}
 
-	row, err = stampAfterLatest(ctx, tx.q, row)
+	return tx.finishFence(ctx, w, row, wrow.CurrentStateVersionID)
+}
+
+// fenceUnlockedInTx publishes a staged fence without inventing a lock or
+// recording a second unlock. Only the hold release transaction may call it,
+// after checking the exact holds and competing writers under the workspace
+// lock. Ordinary force-unlock still requires a lock.
+func (tx publicationTx) fenceUnlockedInTx(
+	ctx context.Context, w workspace.Workspace, sv workspace.StateVersion, expect workspace.StateVersionID,
+) error {
+	if err := tx.checkUnlockedFence(&w, &sv, expect); err != nil {
+		return err
+	}
+
+	stored, err := tx.workspace(ctx, w.ID.String())
+	if err != nil {
+		return err
+	}
+	if stored.LockHolder != "" || stored.Revision != w.Revision || stored.Name != w.Ref.Name.String() {
+		return workspace.ErrConcurrentModification
+	}
+
+	row, err := codec.FinalizeStateVersionRow(sv)
+	if err != nil {
+		return err
+	}
+	if err := checkFenceCurrent(ctx, tx.q, stored.ID, expect, row.Serial); err != nil {
+		return err
+	}
+
+	return tx.finishFence(ctx, w, row, stored.CurrentStateVersionID)
+}
+
+func (tx publicationTx) checkUnlockedFence(
+	w *workspace.Workspace, sv *workspace.StateVersion, expect workspace.StateVersionID,
+) error {
+	if w.Ref.Namespace != tx.namespace || w.ID != sv.Workspace || w.Lock.Locked() || expect == "" {
+		return workspace.ErrUploadDenied
+	}
+	if sv.FenceBy == "" || sv.Status != workspace.StatusFinalized || !sv.Sealed ||
+		sv.ClientEncrypted != workspace.ClientEncryptedNo || sv.LockID != "" || sv.UnlockedWrite {
+		return workspace.ErrUploadDenied
+	}
+
+	return nil
+}
+
+func (tx publicationTx) finishFence(
+	ctx context.Context, w workspace.Workspace, row codec.StateVersionRow, parent string,
+) error {
+	row, err := stampAfterLatest(ctx, tx.q, row)
 	if err != nil {
 		return err
 	}
 
-	if finalizeErr := finalizeVersionRow(ctx, tx.q, row, wrow.CurrentStateVersionID); finalizeErr != nil {
+	if finalizeErr := finalizeVersionRow(ctx, tx.q, row, parent); finalizeErr != nil {
 		return finalizeErr
 	}
 
-	return publishFencedState(ctx, tx.unitStateTx, w, released.ID, row)
+	return publishFencedState(ctx, tx.unitStateTx, w, w.ID.String(), row)
 }
 
 // publishFencedState makes the finalized row the current state of the workspace

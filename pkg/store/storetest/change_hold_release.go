@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -109,5 +110,55 @@ func (w ChangeHoldWorld) checkWorkspaceRelease(
 	})
 	if !errors.Is(err, want) {
 		t.Fatalf("release check for %s (%s): got %v, want %v", target, target.UnitID(), err, want)
+	}
+}
+
+// testUnlockedFence exercises the publication step alone. The fixture takes
+// and releases a real state lock before the hold opens.
+func testUnlockedFence(t *testing.T, world ChangeHoldWorld) {
+	t.Helper()
+	type publisher interface {
+		PublishHoldFenceForTest(context.Context, namespace.Fence, workspace.Workspace, workspace.StateVersion, workspace.StateVersionID) error
+	}
+	s := world.Workspaces
+	p, ok := s.(publisher)
+	if !ok {
+		t.Fatalf("no hold fence test adapter on %T", s)
+	}
+	ns := newWorkspaceNamespace(t, s, "acme")
+	locked, v1 := lockedWithState(t, s, ns)
+	unlockTestWorkspace(t, s, ns, locked.Ref)
+	w, err := s.GetWorkspace(t.Context(), locked.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.Exec(t, OpenHoldStatement(w.ID.String()))
+	sv := newFenceVersion(t, w, 2, now().Add(2*time.Hour))
+	stageFence(t, s, ns, sv)
+	publish := func(candidate workspace.Workspace, expect workspace.StateVersionID) error {
+		return p.PublishHoldFenceForTest(t.Context(), ns.Fence(), candidate, sv, expect)
+	}
+	stale := w
+	stale.Revision--
+	if err := publish(stale, v1.ID); !errors.Is(err, workspace.ErrConcurrentModification) {
+		t.Fatalf("stale revision: %v", err)
+	}
+	if err := publish(w, sv.ID); !errors.Is(err, workspace.ErrConcurrentModification) {
+		t.Fatalf("stale version: %v", err)
+	}
+	if cur := currentVersionID(t, s, w.ID); cur != v1.ID {
+		t.Fatalf("changed current version on refusal: %s", cur)
+	}
+	if err := publish(w, v1.ID); err != nil {
+		t.Fatalf("fence unlocked workspace: %v", err)
+	}
+	assertFenceCurrent(t, s, sv)
+	assertFenceHistory(t, s, w.ID, sv, v1)
+	after, err := s.GetWorkspace(t.Context(), w.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Lock.Locked() || after.Revision != w.Revision || after.LastRelease != w.LastRelease {
+		t.Fatal("publishing state invented a lock release")
 	}
 }
