@@ -240,6 +240,7 @@ func artifactWiring(t *testing.T) artifactEnv {
 	return artifactEnv{
 		cfg: cfg,
 		svc: services{
+			holdRelease:   nil,
 			forgeSvc:      nil,
 			jobReads:      nil,
 			namespaces:    namespaces,
