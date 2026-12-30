@@ -819,6 +819,13 @@ var Settings = []*Setting{
 		"namespace that the command reads on the server",
 		referenceNone,
 	),
+	stringSetting(
+		"deleted-at",
+		"",
+		"",
+		"exact UTC deletedAt value from deleted inventory, only for a deleted unit",
+		referenceNone,
+	),
 	boolSetting("yes", "", "show the holds and release them without prompting", referenceNone),
 	stringSetting(
 		"output", "", "",

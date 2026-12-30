@@ -323,7 +323,7 @@ Each client command takes only the flags in its row:
 | `opendustpan placement delete <namespace> <rule-id>` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan runner pools list --namespace <namespace>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--output` |
 | `opendustpan job plan --namespace <namespace> <job-id>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--output` |
-| `opendustpan units release-hold --namespace <namespace> <unit-id> --reason <text>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--reason`, `--yes` |
+| `opendustpan units release-hold --namespace <namespace> <unit-id> --reason <text>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--reason`, `--deleted-at`, `--yes` |
 | `opendustpan backup` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan backup check --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup` |
 | `opendustpan restore --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup`, `--check-only`, `--force` |
@@ -363,6 +363,11 @@ prints the summary of the jobs API with all of its changes. The
 before you release the holds. The command shows the jobs and asks you to type `yes`.
 `--yes` skips the question. The server records the reason in the audit log. If the jobs
 change, check them again before you run the command again.
+
+For a deleted unit, copy the exact UTC `deletedAt` value from the deleted units list.
+For example, add `--deleted-at 2026-12-01T10:00:00.123Z`. The command sends the same
+time with the preview and release. Omit this flag for a live unit. If the server cannot
+find that deletion, check the list again before you proceed.
 
 `opendustpan key generate` calls no server and opens no database. It writes a
 new key-encryption key file to the path in `--out` and refuses a file that

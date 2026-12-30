@@ -16,7 +16,13 @@ import (
 )
 
 func holdCase() (HoldPrompt, HoldPreview) {
-	p := HoldPrompt{Namespace: "acme", UnitID: "ws-1", Reason: "verified with operator", Yes: false}
+	p := HoldPrompt{
+		DeletedAt: time.Time{},
+		Namespace: "acme",
+		UnitID:    "ws-1",
+		Reason:    "verified with operator",
+		Yes:       false,
+	}
 	at := time.Unix(1, 0)
 	return p, HoldPreview{Namespace: p.Namespace, UnitID: p.UnitID, Holds: []HoldOpening{
 		{Job: "job-a", Reason: changehold.OpenLeaseEnded, OpenedAt: at},

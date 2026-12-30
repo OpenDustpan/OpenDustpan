@@ -381,7 +381,11 @@ func writeClients(out *strings.Builder) {
 	out.WriteString("`opendustpan units release-hold` needs a personal access token. Check the infrastructure\n" +
 		"before you release the holds. The command shows the jobs and asks you to type `yes`.\n" +
 		"`--yes` skips the question. The server records the reason in the audit log. If the jobs\n" +
-		"change, check them again before you run the command again.\n\n")
+		"change, check them again before you run the command again.\n\n" +
+		"For a deleted unit, copy the exact UTC `deletedAt` value from the deleted units list.\n" +
+		"For example, add `--deleted-at 2026-12-01T10:00:00.123Z`. The command sends the same\n" +
+		"time with the preview and release. Omit this flag for a live unit. If the server cannot\n" +
+		"find that deletion, check the list again before you proceed.\n\n")
 	out.WriteString("`opendustpan key generate` calls no server and opens no database. It writes a\n")
 	out.WriteString("new key-encryption key file to the path in `--out` and refuses a file that\n")
 	out.WriteString("exists.\n")

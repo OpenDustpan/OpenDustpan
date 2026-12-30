@@ -18,7 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-const holdUsage = "--namespace NAME UNIT_ID --reason TEXT [--yes] [--server URL] [--ca-file FILE] [--allow-tls12]"
+const holdUsage = "--namespace NAME UNIT_ID --reason TEXT [--deleted-at TIME] [--yes] [--server URL] [--ca-file FILE] [--allow-tls12]"
 
 const holdAccessHelp = "Set DUSTPAN_ADMIN_TOKEN or DUSTPAN_ADMIN_TOKEN_FILE to a personal access token."
 
@@ -27,7 +27,7 @@ func ReleaseHoldCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{"units", "release-hold"},
 		Synopsis: "Show and release the change holds on one unit.",
-		Settings: SettingsFor("server", "ca-file", "allow-tls12", "namespace", "reason", "yes"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12", "namespace", "reason", "deleted-at", "yes"),
 		Run:      run,
 	}
 }
@@ -69,6 +69,8 @@ func parseHoldCommand(ctx context.Context, args []string, stderr io.Writer) (inv
 		return conn, p, err
 	}
 	ByFlag("namespace").String(fs, &p.Namespace)
+	deleted := ByFlag("deleted-at")
+	fs.Func(deleted.Flag, deleted.Help, func(value string) error { return setHoldDeletion(&p, value) })
 	fs.StringVar(&p.Reason, "reason", "", "why it is safe to release the holds, recorded in the audit log")
 	if err := ByFlag("yes").Bool(fs, &p.Yes); err != nil {
 		return conn, p, err
@@ -166,7 +168,7 @@ func (conn inventoryConn) previewHolds(ctx context.Context, p HoldPrompt) (HoldP
 	var preview HoldPreview
 	err := inventoryDo(ctx, conn, inventoryCall{
 		command: holdCommand, method: http.MethodGet,
-		path: inventoryPath("namespaces", p.Namespace, "units", p.UnitID, "change-hold"),
+		path: inventoryPath("namespaces", p.Namespace, "units", p.UnitID, "change-hold") + p.deletionQuery(),
 		body: nil, want: http.StatusOK, out: &raw, maxAnswer: inventoryMaxAnswerBytes,
 	})
 	if err != nil {
@@ -187,4 +189,16 @@ func (conn inventoryConn) previewHolds(ctx context.Context, p HoldPrompt) (HoldP
 		preview.Holds = append(preview.Holds, HoldOpening(row))
 	}
 	return preview, nil
+}
+
+// setHoldDeletion runs only for an explicit flag. Never let a blank or rounded
+// selector retarget the request to a live unit or another deletion.
+func setHoldDeletion(p *HoldPrompt, value string) error {
+	at, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil || at.IsZero() || at.UTC().Format(time.RFC3339Nano) != value ||
+		!at.Equal(time.UnixMilli(at.UnixMilli())) {
+		return argumentError(holdCommand, "the exact UTC deletedAt value from deleted inventory", holdUsage)
+	}
+	p.DeletedAt = at
+	return nil
 }

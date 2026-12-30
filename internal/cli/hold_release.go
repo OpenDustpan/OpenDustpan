@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -37,6 +38,7 @@ type HoldOpening struct {
 
 // HoldPrompt binds the target in the command line to the displayed openings.
 type HoldPrompt struct {
+	DeletedAt time.Time
 	Namespace string
 	UnitID    string
 	Reason    string
@@ -56,6 +58,9 @@ func (p HoldPrompt) Confirm(preview HoldPreview, input io.Reader, output io.Writ
 		return zero, err
 	}
 	var text strings.Builder
+	if !p.DeletedAt.IsZero() {
+		fmt.Fprintf(&text, "Unit deleted at %s\n", p.DeletedAt.UTC().Format(time.RFC3339Nano))
+	}
 	fmt.Fprintf(&text, "Open holds on %s/%s:\n", p.Namespace, p.UnitID)
 	for _, h := range rows {
 		fmt.Fprintf(&text, "  %s  %s  %s\n", h.Job, h.OpenedAt.UTC().Format(time.RFC3339Nano), h.Reason)
@@ -139,7 +144,14 @@ func (conn inventoryConn) releaseHolds(
 	}{Jobs: req.Jobs, Reason: req.Reason}
 	return inventoryDo(ctx, conn, inventoryCall{
 		command: holdCommand, method: http.MethodPost,
-		path: inventoryPath("namespaces", p.Namespace, "units", p.UnitID, "change-hold", "release"),
+		path: inventoryPath("namespaces", p.Namespace, "units", p.UnitID, "change-hold", "release") + p.deletionQuery(),
 		body: body, want: http.StatusNoContent, out: nil, maxAnswer: 0,
 	})
+}
+
+func (p HoldPrompt) deletionQuery() string {
+	if p.DeletedAt.IsZero() {
+		return ""
+	}
+	return "?deletedAt=" + url.QueryEscape(p.DeletedAt.UTC().Format(time.RFC3339Nano))
 }

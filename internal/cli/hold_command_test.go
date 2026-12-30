@@ -29,6 +29,7 @@ type holdResponder struct {
 	gets, posts atomic.Int32
 	read, write int
 	body        string
+	query       string
 }
 
 func newHoldResponder(t *testing.T, read, write int, body string) *holdResponder {
@@ -43,14 +44,14 @@ func (s *holdResponder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.t.Error("wrong credential")
 	}
 	switch {
-	case r.Method == http.MethodGet && r.URL.RequestURI() == holdViewPath:
+	case r.Method == http.MethodGet && r.URL.RequestURI() == holdViewPath+s.query:
 		s.gets.Add(1)
 		w.Header().Set("Location", "/redirect")
 		w.WriteHeader(s.read)
 		if _, err := io.WriteString(w, s.body); err != nil {
 			return
 		}
-	case r.Method == http.MethodPost && r.URL.RequestURI() == holdViewPath+"/release":
+	case r.Method == http.MethodPost && r.URL.RequestURI() == holdViewPath+"/release"+s.query:
 		s.posts.Add(1)
 		data, err := io.ReadAll(r.Body)
 		if err != nil || string(data) != `{"jobs":["job-a","job-b"],"reason":"private operator notes"}` {
@@ -179,5 +180,81 @@ func TestReleaseHoldTokenFile(t *testing.T) {
 	out, err := s.run("", "--allow-tls12=false", "--yes", "--namespace=acme", "--reason="+holdExplanation, "ws-1")
 	if err != nil || s.gets.Load() != 1 || s.posts.Load() != 1 || !strings.Contains(out, "job-b") {
 		t.Fatal("failed to release with a token file and flags before the unit ID")
+	}
+}
+
+func TestReleaseHoldDeletedAt(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", holdSecret())
+	const stamp = "2026-12-01T10:00:00.123Z"
+	for _, tc := range []struct {
+		name        string
+		read, write int
+		posts       int32
+	}{
+		{"selected", 200, 204, 1},
+		{"preview missing", 404, 204, 0},
+		{"deleted again", 200, 404, 1},
+		{"changed", 200, 409, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DUSTPAN_ALLOW_TLS12", "false")
+			s := newHoldResponder(t, tc.read, tc.write, holdView)
+			s.query = "?deletedAt=2026-12-01T10%3A00%3A00.123Z"
+			out, err := s.run(
+				"yes\n",
+				"--namespace",
+				"acme",
+				"ws-1",
+				"--deleted-at",
+				stamp,
+				"--reason",
+				holdExplanation,
+			)
+			if (err == nil) != (tc.read == 200 && tc.write == 204) || s.gets.Load() != 1 || s.posts.Load() != tc.posts {
+				t.Fatalf("GETs %d, POSTs %d, error %v", s.gets.Load(), s.posts.Load(), err)
+			}
+			if tc.posts > 0 && !strings.Contains(out, stamp) {
+				t.Fatal("deletion time absent from confirmation")
+			}
+		})
+	}
+	s := newHoldResponder(t, 200, 204, holdView)
+	s.query = "?deletedAt=2026-12-01T10%3A00%3A00Z"
+	_, err := s.run(
+		"",
+		"--deleted-at=2026-12-01T10:00:00Z",
+		"--namespace",
+		"acme",
+		"ws-1",
+		"--reason",
+		holdExplanation,
+		"--yes",
+	)
+	if err != nil || s.gets.Load() != 1 || s.posts.Load() != 1 {
+		t.Fatalf("whole seconds with --yes: %v", err)
+	}
+}
+
+func TestReleaseHoldRejectsDeletionSelectorBeforePreview(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", holdSecret())
+	const stamp = "2026-12-01T10:00:00.123Z"
+	for _, flags := range [][]string{
+		{"--deleted-at"},
+		{"--deleted-at="},
+		{"--deleted-at", ""},
+		{"--deleted-at", holdExplanation},
+		{"--deleted-at", "0001-01-01T00:00:00Z"},
+		{"--deleted-at", "2026-12-01T10:00:00.1234Z"},
+		{"--deleted-at", "2026-12-01T10:00:00.1230Z"},
+		{"--deleted-at", "2026-12-01T10:00:00+00:00"},
+		{"--deleted-at", stamp + "&other=1"},
+		{"--deleted-at", stamp, "--deleted-at=" + stamp},
+		{"--deleted-at=" + stamp, "-deleted-at", "2026-12-01T10:00:00Z"},
+	} {
+		s := newHoldResponder(t, 200, 204, holdView)
+		args := append([]string{"--namespace", "acme", "ws-1", "--reason", holdExplanation, "--yes"}, flags...)
+		if _, err := s.run("", args...); err == nil || s.gets.Load() != 0 || s.posts.Load() != 0 {
+			t.Fatal("invalid deleted-at reached server")
+		}
 	}
 }
