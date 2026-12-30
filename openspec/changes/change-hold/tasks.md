@@ -11,7 +11,7 @@
 - [x] 1.3 SECURITY. Refuse on each path of the table in `design.md`. Check: `TestChangeHoldStopsEachWritePath` and `TestChangeHoldStopsTheJobs` on both stores, `TestChangeHoldWritePaths` for the route inventory, and the race of a new lock and the opening of a hold in `TestChangeHoldConformance` on both stores. Task 2.2 covers force-unlock and cancel.
 - [ ] 1.4 Concurrent applies: a runner job and a claim of the local wrapper, because the index `jobs_one_change` allows one changing job for each unit. Check: the wrapper claim that was live before the hold saves its state, and a new claim is refused.
 - [x] 1.5 Read `leaseLost` from the signed finish in the runner API. Keep the hold on success or failure, even with a live claim and an exit code of the tool. Check: `TestFinishReportsLostLease` and `TestChangeHoldConformance`.
-- [ ] 1.6 SECURITY. Add the schedule `change-hold.open`. Check: a job whose runner died, with no other runner, gets one event and one audit entry, and so does a damaged job.
+- [x] 1.6 SECURITY. Add the schedule `change-hold.open`. Check: a job whose runner died, with no other runner, gets one event and one audit entry, and so does a damaged job. `TestJobScheduleChangeHoldRuns` checks the schedule and its stored grant. `TestChangeHoldStopsTheJobs` checks the audit entry and notification on both stores.
 - [x] 1.7 SECURITY. Keep the hold after a success in which a changing step has the exit code -1 or 137. Check: a phase with a step that may fail.
 - [x] 1.8 A drift check never ends a hold. Check: in `TestChangeHoldConformance` on both stores, a drift check succeeds on a held unit. The hold stays open and the next changing refresh stays queued.
 - [x] 1.9 SECURITY. Restore. Check on both stores: a hold set after the backup stays, a released one stays released, a new installation gets the holds of the backup, and the result lists the units.
@@ -23,7 +23,7 @@
 - [ ] 2.0a SECURITY. Let the release end the hold of a deleted unit, and a row that the server cannot decode. Check: hold, delete, release and undelete on both stores, and the release of a row with an unknown code.
 - [x] 2.0b Show the held units of a restore in its report and in its API answer, as for the changed runners. Check: a restore with a held unit lists it. See `TestRestoreAuditsHeldUnits`, `TestRestoreAnswerReportsHeldUnits` and `TestRestorePrintsHeldUnits`.
 - [ ] 2.1 SECURITY. Add the release route, the service and the CLI command. Check: a hostile table for each layer, and a denied audit entry for each refusal.
-- [ ] 2.2 SECURITY. Refuse the force-unlock without a reason and the cancel of a Pulumi update on a held unit. Check: the real CLIs show the command of the release.
+- [ ] 2.2 SECURITY. Refuse the force-unlock without a reason and the cancel of a Pulumi update on a held unit. Check: the real CLIs show the command of the release. Pulumi shows it. OpenTofu 1.10.10, 1.11.14 and 1.12.12 hide the 409 detail on both backends. `TestTofuForceUnlockUnderHold` checks the command in the response and verifies that the lock stays. Display in OpenTofu remains open.
 - [ ] 2.3 Add the fields of the job document and the unit document, the wait reason and the notification. Check: each opening gives one event and one audit entry.
 
 ## 3. End to end and docs
