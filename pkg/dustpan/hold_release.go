@@ -40,8 +40,8 @@ func holdReleaseInputsOf(
 	if handle == nil || cfg.jobStore == nil || cfg.jobStore != cfg.builtinStore.jobs {
 		return nil
 	}
-	store := holdStoreOf(handle)
-	if store == nil || !sameHoldAuthority(cfg, store) || states == nil || states.Namespaces == nil ||
+	store, ok := handle.StorePorts.(holdReleaseStore)
+	if !ok || !builtInHoldStore(store) || !sameHoldAuthority(cfg, store) || states == nil || states.Namespaces == nil ||
 		cfg.denialLimiter == nil {
 		return nil
 	}
@@ -55,23 +55,15 @@ func holdReleaseInputsOf(
 	}
 }
 
-func holdStoreOf(handle *BuiltinStore) holdReleaseStore {
-	var store holdReleaseStore
-	switch st := handle.StorePorts.(type) {
+func builtInHoldStore(store holdReleaseStore) bool {
+	switch st := store.(type) {
 	case *sqlite.Store:
-		if st == nil {
-			return nil
-		}
-		store = st
+		return st != nil
 	case *postgres.Store:
-		if st == nil {
-			return nil
-		}
-		store = st
+		return st != nil
 	default:
-		return nil
+		return false
 	}
-	return store
 }
 
 func sameHoldAuthority(cfg *settings, store holdReleaseStore) bool {
