@@ -10,7 +10,11 @@ import (
 // PublishHoldFenceForTest exposes only the state part of the transaction to
 // the common SQL suite. No release entry point exists on the store.
 func (s *Store) PublishHoldFenceForTest(
-	ctx context.Context, fence namespace.Fence, w workspace.Workspace, sv workspace.StateVersion, expect workspace.StateVersionID,
+	ctx context.Context,
+	fence namespace.Fence,
+	w workspace.Workspace,
+	sv workspace.StateVersion,
+	expect workspace.StateVersionID,
 ) error {
 	return s.WithClaims(ctx, w.ID, fence, func(tx workspace.ClaimTx) error {
 		t, ok := tx.(*workspaceClaimTx)

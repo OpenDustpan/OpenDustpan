@@ -118,7 +118,13 @@ func (w ChangeHoldWorld) checkWorkspaceRelease(
 func testUnlockedFence(t *testing.T, world ChangeHoldWorld) {
 	t.Helper()
 	type publisher interface {
-		PublishHoldFenceForTest(context.Context, namespace.Fence, workspace.Workspace, workspace.StateVersion, workspace.StateVersionID) error
+		PublishHoldFenceForTest(
+			ctx context.Context,
+			fence namespace.Fence,
+			w workspace.Workspace,
+			sv workspace.StateVersion,
+			expect workspace.StateVersionID,
+		) error
 	}
 	s := world.Workspaces
 	p, ok := s.(publisher)
@@ -128,9 +134,9 @@ func testUnlockedFence(t *testing.T, world ChangeHoldWorld) {
 	ns := newWorkspaceNamespace(t, s, "acme")
 	locked, v1 := lockedWithState(t, s, ns)
 	unlockTestWorkspace(t, s, ns, locked.Ref)
-	w, err := s.GetWorkspace(t.Context(), locked.Ref)
-	if err != nil {
-		t.Fatal(err)
+	w, readErr := s.GetWorkspace(t.Context(), locked.Ref)
+	if readErr != nil {
+		t.Fatal(readErr)
 	}
 	world.Exec(t, OpenHoldStatement(w.ID.String()))
 	sv := newFenceVersion(t, w, 2, now().Add(2*time.Hour))
