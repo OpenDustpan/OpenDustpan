@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -37,6 +38,12 @@ const jobClaimEndPool = "rpl-default"
 func RunJobClaimEnd(t *testing.T, newWorld JobClaimEndFactory) {
 	t.Helper()
 
+	for _, scenario := range []string{"live", "released", "other attempt"} {
+		t.Run("first exclusive snapshot with durable claim "+scenario, func(t *testing.T) {
+			t.Parallel()
+			testWholeFinalize(t, newWorld(t), scenario)
+		})
+	}
 	t.Run("a job whose phase holds a live durable claim keeps its claims", func(t *testing.T) {
 		t.Parallel()
 
@@ -217,4 +224,92 @@ func jobClaimEndEntry(unit identity.Object) audit.Entry {
 		Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "",
 		Origin: nil,
 	}
+}
+
+// testWholeFinalize keeps the HTTP lock and the whole-workspace claim in
+// place. Only the durable operation determines which attempt may commit.
+func testWholeFinalize(t *testing.T, w JobClaimEndWorld, scenario string) {
+	t.Helper()
+	s, ok := w.Claims.(ClaimFinalizeStore)
+	if !ok {
+		t.Fatal("the test requires the state and claim ports of the same store")
+	}
+	ctx := t.Context()
+	ns, err := s.GetNamespace(ctx, w.Fence.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := s.GetWorkspaceByID(ctx, workspace.ID(w.Unit.UnitID()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, held := claimedJob(t, w.Jobs, w.Durable, w.Fence, w.Unit)
+	ws = lockTestWorkspace(t, s, ns, ws, "alice")
+	whole := jobClaim{
+		id:     "clm-w",
+		job:    string(id),
+		base:   "",
+		lease:  time.Time{},
+		strict: workspace.StrictWholeWorkspace,
+	}
+	insertJobClaim(t, s, w.Fence, ws.ID, whole)
+	token := snapshotAttempt(t, w, held, scenario)
+	in := newPendingVersion(t, ws, ws.Lock.ID, stateInput("lin-1", "v1", 43))
+	in.Origin = identity.StateOrigin{Job: string(id), Commit: ""}
+	in = in.WithAttempt(identity.NewJobAttempt(string(held.Operation), token))
+	version := finalizedVersion(createPendingVersion(t, s, ns, in), now().Add(time.Hour), "v1")
+	if err = finalizeRecorded(t, s, w.Fence, version); !errors.Is(err, workspace.ErrWholeUnitLocked) {
+		t.Fatalf("unbound finalize = %v, want ErrWholeUnitLocked", err)
+	}
+	commit := workspace.ClaimFinalize{
+		Expect:       "",
+		ClaimID:      whole.id,
+		Now:          now().Add(time.Hour),
+		AllAddresses: true,
+		Addresses:    nil,
+	}
+	err = s.FinalizeStateVersionForClaim(ctx, version, w.Fence, commit)
+	if scenario != "live" {
+		if !errors.Is(err, workspace.ErrClaimEnded) {
+			t.Fatalf("commit = %v, want ErrClaimEnded", err)
+		}
+		if _, readErr := s.CurrentStateVersion(ctx, ws.ID); !errors.Is(readErr, workspace.ErrNoState) {
+			t.Fatalf("read refused commit = %v, want ErrNoState", readErr)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFirstWhole(t, s, w.Fence, version)
+}
+
+func assertFirstWhole(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, version workspace.StateVersion) {
+	t.Helper()
+	assertLastSerial(t, s, version.Workspace, "clm-w", 43)
+	touches := touchesOf(t, s, fence, version.Workspace)
+	if len(touches) != 1 || !touches[0].All || touches[0].Version != version.ID {
+		t.Fatalf("touches = %+v, want one whole-workspace touch", touches)
+	}
+	current, err := s.LatestStateVersionOfClaim(t.Context(), version.Workspace, "clm-w")
+	if err != nil || current.ID != version.ID {
+		t.Fatalf("version of the claim = %s, %v; want %s", current.ID, err, version.ID)
+	}
+}
+
+func snapshotAttempt(t *testing.T, w JobClaimEndWorld, held durable.Claim, scenario string) int64 {
+	t.Helper()
+	switch scenario {
+	case "released":
+		if err := w.Durable.Release(t.Context(), held); err != nil {
+			t.Fatal(err)
+		}
+	case "other attempt":
+		return held.Token + 1
+	case "live":
+		return held.Token
+	default:
+		t.Fatalf("unknown snapshot scenario %q", scenario)
+	}
+	return held.Token
 }

@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -74,6 +75,9 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 		if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace {
 			if sv.Force || live.Force {
 				return workspace.ErrJobWrite
+			}
+			if attemptErr := checkWholeAttempt(ctx, q, wrow.ID, &live); attemptErr != nil {
+				return attemptErr
 			}
 			live.ClientSerial = row.Serial
 		}
@@ -229,4 +233,31 @@ func (c stateCommit) finalizeRestore(
 	return c.store.inFencedAuditedTxWith(ctx, c.fence, &e, func(locked auditlock.Tx) error {
 		return finalizeInTx(ctx, c.store.publication(locked, c.fence), sv, row, expect)
 	})
+}
+
+// checkWholeAttempt holds the operation through commit and checks its lease
+// against the database clock. Defense in depth: the token check preceded the
+// body. It cannot cover a takeover before the job's first snapshot.
+func checkWholeAttempt(
+	ctx context.Context,
+	q *db.Queries,
+	workspaceID string,
+	live *db.GetLiveClaimOfStateVersionRow,
+) error {
+	row, err := q.GetJobClaimForShare(ctx, db.GetJobClaimForShareParams{ID: live.JobID, UnitID: workspaceID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return workspace.ErrClaimEnded
+	}
+	if err != nil {
+		return fmt.Errorf("read the job of the workspace claim: %w", err)
+	}
+	nowMs, err := q.DatabaseNowMs(ctx)
+	if err != nil {
+		return fmt.Errorf("read database clock: %w", err)
+	}
+	held, ok := jobClaimRow(db.GetJobClaimRow(row)).Live(nowMs)
+	if !ok || identity.NewJobAttempt(held.Operation, held.Token) != identity.StoredJobAttempt(live.OriginAttempt) {
+		return workspace.ErrClaimEnded
+	}
+	return nil
 }

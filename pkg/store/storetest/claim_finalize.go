@@ -70,10 +70,6 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 	cases := []claimFinalizeCase{
 		{name: "a finalize under the live claim of the origin job commits", test: testClaimFinalizeLive},
 		{
-			name: "a finalize under the claim of a whole workspace with no state commits the first version",
-			test: testClaimFinalizeFirstVersion,
-		},
-		{
 			name: "a finalize under an ended claim is ErrClaimEnded and writes nothing",
 			test: testClaimFinalizeEnded,
 		},
@@ -324,45 +320,6 @@ func testClaimFinalizeLive(t *testing.T, s ClaimFinalizeStore) {
 
 	if current.ID != w.version.ID {
 		t.Fatalf("current = %s, want %s", current.ID, w.version.ID)
-	}
-}
-
-// testClaimFinalizeFirstVersion proves that the first version of a workspace commits
-// under a claim that records that there was no state. The merge record then has no base.
-func testClaimFinalizeFirstVersion(t *testing.T, s ClaimFinalizeStore) {
-	t.Helper()
-
-	ctx := t.Context()
-	ns := newWorkspaceNamespace(t, s, "acme")
-	fence := ns.Fence()
-	ws := lockTestWorkspace(t, s, ns, createTestWorkspace(t, s, ns, "network"), "alice")
-	in := newPendingVersion(t, ws, ws.Lock.ID, stateInput("lin-1", "v1", 43))
-	in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}
-	version := finalizedVersion(createPendingVersion(t, s, ns, in), now().Add(time.Hour), "v1")
-	whole := jobClaim{id: "clm-w", job: "job-a", base: "", lease: time.Time{}, strict: workspace.StrictWholeWorkspace}
-	insertJobClaim(t, s, fence, ws.ID, whole)
-	commit := workspace.ClaimFinalize{
-		Expect:       "",
-		ClaimID:      whole.id,
-		Now:          now().Add(time.Hour),
-		AllAddresses: true,
-		Addresses:    nil,
-	}
-	if err := finalizeRecorded(t, s, fence, version); !errors.Is(err, workspace.ErrWholeUnitLocked) {
-		t.Fatalf("unbound finalize under a whole-workspace claim = %v, want ErrWholeUnitLocked", err)
-	}
-	if err := s.FinalizeStateVersionForClaim(ctx, version, fence, commit); err != nil {
-		t.Fatalf("finalize of the first version: %v", err)
-	}
-
-	assertLastSerial(t, s, ws.ID, whole.id, 43)
-	touches := touchesOf(t, s, fence, ws.ID)
-	if len(touches) != 1 || !touches[0].All || touches[0].Version != version.ID {
-		t.Fatalf("touches = %+v, want one whole-workspace touch", touches)
-	}
-	current, err := s.LatestStateVersionOfClaim(ctx, ws.ID, "clm-w")
-	if err != nil || current.ID != version.ID {
-		t.Fatalf("version of the claim = %s, %v; want %s", current.ID, err, version.ID)
 	}
 }
 

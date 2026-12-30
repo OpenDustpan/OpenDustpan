@@ -136,6 +136,11 @@ The server SHALL store each state that the job uploads under its live claim of t
 - **WHEN** the claim ends while the request body streams but the HTTP lock remains
 - **THEN** the server returns 409 and stores no version
 
+#### Scenario: The runner lost the durable claim before the first snapshot
+
+- **WHEN** a job declared a state and its durable claim expired or another runner took the phase before the upload committed
+- **THEN** the commit transaction refuses the old attempt, even if the workspace lock and the whole-workspace claim still exist
+
 #### Scenario: Another attempt made the current version
 
 - **WHEN** the current version comes from an earlier attempt of the job

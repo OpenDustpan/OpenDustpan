@@ -962,6 +962,9 @@ func (s *Store) FinalizeStateVersionForClaim(
 			if sv.Force || live.Force {
 				return workspace.ErrJobWrite
 			}
+			if attemptErr := checkWholeAttempt(ctx, q, wrow.ID, &live); attemptErr != nil {
+				return attemptErr
+			}
 			live.ClientSerial = row.Serial
 		}
 		if serialErr := recordClientSerial(ctx, q, &live); serialErr != nil {
@@ -2230,5 +2233,32 @@ func writeWorkspaceLastRelease(ctx context.Context, q *db.Queries, w workspace.W
 		return fmt.Errorf("update inventory last release: %w", err)
 	}
 
+	return nil
+}
+
+// checkWholeAttempt holds the operation through commit and checks its lease
+// against the database clock. Defense in depth: the token check preceded the
+// body. It cannot cover a takeover before the job's first snapshot.
+func checkWholeAttempt(
+	ctx context.Context,
+	q *db.Queries,
+	workspaceID string,
+	live *db.GetLiveClaimOfStateVersionRow,
+) error {
+	row, err := q.GetJobClaim(ctx, db.GetJobClaimParams{ID: live.JobID, UnitID: workspaceID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return workspace.ErrClaimEnded
+	}
+	if err != nil {
+		return fmt.Errorf("read the job of the workspace claim: %w", err)
+	}
+	nowMs, err := q.DatabaseNowMs(ctx)
+	if err != nil {
+		return fmt.Errorf("read database clock: %w", err)
+	}
+	held, ok := jobClaimRow(row).Live(nowMs)
+	if !ok || identity.NewJobAttempt(held.Operation, held.Token) != identity.StoredJobAttempt(live.OriginAttempt) {
+		return workspace.ErrClaimEnded
+	}
 	return nil
 }
