@@ -183,28 +183,19 @@ func workspaceHoldPaths() []holdPath {
 			}
 		}},
 		{name: "workspace apply claim", goesOn: false, prepare: prepareHoldClaim},
-		{
-			name:   "workspace delete",
-			goesOn: false,
-			prepare: func(t *testing.T, w ChangeHoldWorld) (string, func() error) {
-				t.Helper()
+		workspaceHoldDelete("workspace delete", workspace.DeleteSafe),
+		workspaceHoldDelete("workspace force delete", workspace.DeleteForced),
+		{name: "workspace purge", goesOn: true, prepare: func(t *testing.T, w ChangeHoldWorld) (string, func() error) {
+			t.Helper()
 
-				ns, ws := holdWorkspace(t, w)
+			ns := newWorkspaceNamespace(t, w.Workspaces, "acme")
+			gone := deleteTestWorkspace(t, w.Workspaces, ns)
+			entry := lifecycleEntry(ns.Name, "unit:purge")
 
-				checked, err := workspace.NewCheckedState(ws.ID, "", workspace.ResourcesNone)
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				guard := workspace.DeleteGuard{State: checked, Mode: workspace.DeleteSafe}
-
-				return ws.ID.String(), func() error {
-					return w.Workspaces.DeleteWorkspace(t.Context(), ws.Ref, guard, ns.Fence(), inventory.Deletion{
-						Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt(),
-					})
-				}
-			},
-		},
+			return gone.ID.String(), func() error {
+				return w.Workspaces.PurgeWorkspace(t.Context(), gone.ID, ns.Fence(), time.Time{}, entry)
+			}
+		}},
 		{
 			name:   "workspace undelete",
 			goesOn: false,
@@ -226,11 +217,44 @@ func workspaceHoldPaths() []holdPath {
 	}
 }
 
+// workspaceHoldDelete exercises a valid delete in each mode. A forced
+// delete has the override for resources, but cannot override a change hold.
+func workspaceHoldDelete(name string, mode workspace.DeleteMode) holdPath {
+	return holdPath{name: name, goesOn: false, prepare: func(t *testing.T, w ChangeHoldWorld) (string, func() error) {
+		t.Helper()
+
+		ns, ws := holdWorkspace(t, w)
+		entry := workspaceDeleteEntry(ns.Name)
+		count := workspace.ResourcesNone
+		if mode == workspace.DeleteForced {
+			count = workspace.ResourcesSome
+			entry.Action = "unit:delete-forced"
+		}
+
+		checked, err := workspace.NewCheckedState(ws.ID, "", count)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		guard := workspace.DeleteGuard{State: checked, Mode: mode}
+		return ws.ID.String(), func() error {
+			return w.Workspaces.DeleteWorkspace(t.Context(), ws.Ref, guard, ns.Fence(), inventory.Deletion{
+				Entry: entry, PurgeAfter: purgeAt(),
+			})
+		}
+	}}
+}
+
 // stackHoldPaths returns the write paths of a stack.
 func stackHoldPaths() []holdPath {
 	start := func(plan stack.Plan) func(*testing.T, fixture) func() error {
 		return func(t *testing.T, f fixture) func() error {
 			t.Helper()
+
+			if plan.Kind == stack.KindRestore {
+				prior := f.end(t, f.run(t, f.ref, "prior", mutating()), stack.StatusSucceeded)
+				plan.RestoredFrom = prior.Version
+			}
 
 			u := started(t, f.create(t, f.ref, "u1", plan))
 
@@ -244,6 +268,22 @@ func stackHoldPaths() []holdPath {
 
 	return []holdPath{
 		stackHoldPath("stack update", false, start(mutating())),
+		stackHoldPath("stack import", false, start(stack.Plan{
+			Kind: stack.KindImport, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		})),
+		stackHoldPath("stack restore", false, start(stack.Plan{
+			Kind: stack.KindRestore, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		})),
+		stackHoldPath("stack purge", true, func(t *testing.T, f fixture) func() error {
+			t.Helper()
+
+			gone := deleteFixtureStack(t, f)
+			entry := lifecycleEntry(f.ref.Namespace, "unit:purge")
+
+			return func() error {
+				return f.s.PurgeStack(t.Context(), gone.ID, f.fence, time.Time{}, entry)
+			}
+		}),
 		stackHoldPath("stack preview", true, start(preview())),
 		stackHoldPath("stack rename", false, func(t *testing.T, f fixture) func() error {
 			t.Helper()

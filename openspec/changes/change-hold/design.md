@@ -85,10 +85,10 @@ lock of a person's plan from the lock of an apply. It refuses that lock, and the
 
 A write with no lock always counts as a write of no job, because a job token cannot make one.
 
-One table test has a row for each path and for both stores. The table has
-also the paths that go on, with the value "allowed". A second test reads `stategate.CheckedPaths` and
-`stategate.UncheckedPaths`, and fails for a path that the table does not name. The start of a Pulumi update
-is in the second list.
+The store tests cover each path on both stores, including the writes that a hold allows.
+`TestChangeHoldWritePaths` reads `stategate.CheckedPaths` and `stategate.UncheckedPaths`. It checks that
+each new write has a store test with the expected result. The start of a Pulumi update is in the checked
+list. The release paths (force-unlock and cancel) belong to task 2.2.
 
 The manual lock is the pattern: its readers sit in the same transactions. The hold does not use its
 table. A manual lock has one row for each object, its holder can remove it, and a phase that started
