@@ -66,6 +66,7 @@ func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 		testUnlockedFence(t, newWorld(t))
 	})
 
+	testAuthorizedDeleted(t, newWorld)
 	testDeletedStackHolds(t, newWorld)
 	t.Run("a purge removes the holds of the unit", func(t *testing.T) {
 		t.Parallel()
