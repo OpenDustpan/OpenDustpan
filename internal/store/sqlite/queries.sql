@@ -3614,8 +3614,8 @@ WHERE namespace = ? AND action = 'server:start-audit-chain' AND sequence >= 1;
 SELECT CAST(COALESCE(MIN(sequence), 1) AS INTEGER) FROM audit_entries WHERE namespace = ?;
 
 -- name: LockDeletedStackForHoldRelease :one
--- Only the original deleted stack with no update history may use the idle
--- path. Do not infer inactivity from a status or a journal arrival number.
+-- Verify the deletion and exclude journal debris and orphan checkpoints.
+-- The caller decodes every writer under this lock before releasing any hold.
 SELECT s.id,
        (SELECT COUNT(*) FROM change_holds AS h
         WHERE h.unit_id = s.id AND h.ended_at_ms IS NULL AND h.opened_at_ms IS NOT NULL
@@ -3633,11 +3633,32 @@ WHERE s.id = sqlc.arg(stack_id) AND s.namespace = sqlc.arg(namespace)
                     AND (other.name = s.deleted_name OR other.deleted_name = s.deleted_name))
   AND NOT EXISTS (SELECT 1 FROM inventory AS i
                   WHERE i.unit_id = s.id OR (i.namespace = s.namespace AND i.tool = d.tool AND i.name = d.name))
-  AND NOT EXISTS (SELECT 1 FROM updates AS u WHERE u.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM updates AS u WHERE u.stack_id = s.id
+                  AND (u.id = '' OR u.lease_expires_at_ms <> 0 OR u.ended_at_ms <= 0
+                       OR u.ended_at_ms > s.deleted_at_ms
+                       OR NOT ((u.journal_version = 0 AND NOT u.journal_closed AND NOT u.journal_records_changed)
+                               OR (u.journal_version = 1 AND u.journal_closed))))
+  AND NOT EXISTS (SELECT 1 FROM updates AS u JOIN durable_operations AS o ON o.id = u.job_operation
+                  WHERE u.stack_id = s.id AND o.state = 'running')
+  AND NOT EXISTS (SELECT 1 FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+                  WHERE j.unit_id = s.id AND o.state = 'running')
   AND NOT EXISTS (SELECT 1 FROM update_journal AS j WHERE j.stack_id = s.id)
   AND NOT EXISTS (SELECT 1 FROM update_journal_sequences AS seq WHERE seq.stack_id = s.id)
   AND NOT EXISTS (SELECT 1 FROM update_journal_refusals AS r WHERE r.stack_id = s.id)
-  AND NOT EXISTS (SELECT 1 FROM checkpoints AS c WHERE c.stack_id = s.id);
+  AND NOT EXISTS (SELECT 1 FROM checkpoints AS c WHERE c.stack_id = s.id
+                  AND NOT EXISTS (SELECT 1 FROM updates AS u WHERE u.stack_id = c.stack_id AND u.id = c.update_id
+                                  AND NOT u.dry_run AND u.kind <> 'preview' AND u.version > 0));
+
+-- name: DeletedHoldUpdates :many
+-- Include every update, including previews and unstarted or unknown writers.
+SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
+       u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
+FROM updates AS u
+LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE u.stack_id = sqlc.arg(stack_id) AND u.id > sqlc.arg(after_id)
+ORDER BY u.id LIMIT 128;
 
 -- name: GetDeletedStack :one
 -- A deleted stack of one namespace by its stable ID (ADR 47), for a restore

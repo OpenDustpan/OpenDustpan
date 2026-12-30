@@ -6791,6 +6791,96 @@ func (q *Queries) DeleteWorkspaceResourceChanges(ctx context.Context, workspaceI
 	return err
 }
 
+const deletedHoldUpdates = `-- name: DeletedHoldUpdates :many
+SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
+       u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
+FROM updates AS u
+LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE u.stack_id = ?1 AND u.id > ?2
+ORDER BY u.id LIMIT 128
+`
+
+type DeletedHoldUpdatesParams struct {
+	StackID string
+	AfterID string
+}
+
+type DeletedHoldUpdatesRow struct {
+	StackID          string
+	ID               string
+	Kind             string
+	DryRun           bool
+	Status           string
+	Version          int64
+	Revision         int64
+	LeaseDigest      []byte
+	LeaseExpiresAtMs int64
+	CreatedAtMs      int64
+	StartedAtMs      int64
+	EndedAtMs        int64
+	CreatedBy        string
+	RestoredFrom     int64
+	JournalVersion   int64
+	TokenID          string
+	JobID            string
+	JobOperation     string
+	JobClaim         int64
+	JobFence         int64
+	GitHead          string
+	CliVersion       string
+	CheckpointBytes  int64
+}
+
+// Include every update, including previews and unstarted or unknown writers.
+func (q *Queries) DeletedHoldUpdates(ctx context.Context, arg DeletedHoldUpdatesParams) ([]DeletedHoldUpdatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, deletedHoldUpdates, arg.StackID, arg.AfterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeletedHoldUpdatesRow
+	for rows.Next() {
+		var i DeletedHoldUpdatesRow
+		if err := rows.Scan(
+			&i.StackID,
+			&i.ID,
+			&i.Kind,
+			&i.DryRun,
+			&i.Status,
+			&i.Version,
+			&i.Revision,
+			&i.LeaseDigest,
+			&i.LeaseExpiresAtMs,
+			&i.CreatedAtMs,
+			&i.StartedAtMs,
+			&i.EndedAtMs,
+			&i.CreatedBy,
+			&i.RestoredFrom,
+			&i.JournalVersion,
+			&i.TokenID,
+			&i.JobID,
+			&i.JobOperation,
+			&i.JobClaim,
+			&i.JobFence,
+			&i.GitHead,
+			&i.CliVersion,
+			&i.CheckpointBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const disableInactiveAccessTokens = `-- name: DisableInactiveAccessTokens :many
 UPDATE access_tokens SET disabled_at_ms = CAST(?1 AS INTEGER)
 WHERE revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND expires_at_ms > CAST(?1 AS INTEGER)
@@ -31763,11 +31853,21 @@ WHERE s.id = ?1 AND s.namespace = ?2
                     AND (other.name = s.deleted_name OR other.deleted_name = s.deleted_name))
   AND NOT EXISTS (SELECT 1 FROM inventory AS i
                   WHERE i.unit_id = s.id OR (i.namespace = s.namespace AND i.tool = d.tool AND i.name = d.name))
-  AND NOT EXISTS (SELECT 1 FROM updates AS u WHERE u.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM updates AS u WHERE u.stack_id = s.id
+                  AND (u.id = '' OR u.lease_expires_at_ms <> 0 OR u.ended_at_ms <= 0
+                       OR u.ended_at_ms > s.deleted_at_ms
+                       OR NOT ((u.journal_version = 0 AND NOT u.journal_closed AND NOT u.journal_records_changed)
+                               OR (u.journal_version = 1 AND u.journal_closed))))
+  AND NOT EXISTS (SELECT 1 FROM updates AS u JOIN durable_operations AS o ON o.id = u.job_operation
+                  WHERE u.stack_id = s.id AND o.state = 'running')
+  AND NOT EXISTS (SELECT 1 FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+                  WHERE j.unit_id = s.id AND o.state = 'running')
   AND NOT EXISTS (SELECT 1 FROM update_journal AS j WHERE j.stack_id = s.id)
   AND NOT EXISTS (SELECT 1 FROM update_journal_sequences AS seq WHERE seq.stack_id = s.id)
   AND NOT EXISTS (SELECT 1 FROM update_journal_refusals AS r WHERE r.stack_id = s.id)
-  AND NOT EXISTS (SELECT 1 FROM checkpoints AS c WHERE c.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM checkpoints AS c WHERE c.stack_id = s.id
+                  AND NOT EXISTS (SELECT 1 FROM updates AS u WHERE u.stack_id = c.stack_id AND u.id = c.update_id
+                                  AND NOT u.dry_run AND u.kind <> 'preview' AND u.version > 0))
 `
 
 type LockDeletedStackForHoldReleaseParams struct {
@@ -31783,8 +31883,8 @@ type LockDeletedStackForHoldReleaseRow struct {
 	VisibleHolds int64
 }
 
-// Only the original deleted stack with no update history may use the idle
-// path. Do not infer inactivity from a status or a journal arrival number.
+// Verify the deletion and exclude journal debris and orphan checkpoints.
+// The caller decodes every writer under this lock before releasing any hold.
 func (q *Queries) LockDeletedStackForHoldRelease(ctx context.Context, arg LockDeletedStackForHoldReleaseParams) (LockDeletedStackForHoldReleaseRow, error) {
 	row := q.db.QueryRowContext(ctx, lockDeletedStackForHoldRelease,
 		arg.StackID,

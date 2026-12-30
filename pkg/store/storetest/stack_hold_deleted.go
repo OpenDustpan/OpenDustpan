@@ -56,12 +56,17 @@ func testDeletedStackHolds(t *testing.T, newWorld ChangeHoldFactory) {
 
 func newDeletedStackRelease(t *testing.T, w ChangeHoldWorld) *deletedStackRelease {
 	t.Helper()
+	f := newFixture(t, w.Updates)
+	return deletedStackWithGuard(t, w, f, stack.EmptyGuard())
+}
+
+func deletedStackWithGuard(t *testing.T, w ChangeHoldWorld, f fixture, guard stack.DeleteGuard) *deletedStackRelease {
+	t.Helper()
 	s, ok := w.Updates.(deletedStackAdapter)
 	if !ok {
 		t.Fatal("missing deleted stack adapter")
 	}
-	f := newFixture(t, w.Updates)
-	gone := deleteFixtureStack(t, f)
+	gone := deleteFixtureStackWith(t, f, guard)
 	ns, err := w.Updates.GetNamespace(t.Context(), f.ref.Namespace)
 	if err != nil {
 		t.Fatal(err)
@@ -202,4 +207,106 @@ func checkDeletedStackWriter(t *testing.T, c *deletedStackRelease) {
 	if err := c.commit(t.Context()); !errors.Is(err, stack.ErrNotFound) {
 		t.Fatalf("journal batch: %v", err)
 	}
+}
+
+func checkHistoricalStackRelease(t *testing.T, src, dst ChangeHoldRestoreWorld) {
+	t.Helper()
+	w := restoredStackWorld(t, src)
+	f := newFixture(t, w.Updates)
+	first := finishWithDeployment(t, f, "u1", resourcedDeployment)
+	f.end(t, f.run(t, f.ref, "failed", mutating()), stack.StatusFailed)
+	f.end(t, f.run(t, f.ref, "canceled", mutating()), stack.StatusCanceled)
+	latest := finishWithDeployment(t, f, "u2", emptyDeployment)
+	want, err := f.s.LatestCheckpoint(t.Context(), f.ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, err := f.s.CheckpointByVersion(t.Context(), f.ref, first.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := deletedStackWithGuard(t, w, f, countedGuard(latest, emptyDeployment))
+	restoreHistoricalStack(t, src, dst, c)
+	f.s = c.world.Updates
+	checkInvalidHistoricalWriters(t, c)
+	checkHistoricalClaim(t, c)
+	checkDeletedStackRestore(t, c)
+	assertCheckpoint(t, f, f.ref, want)
+	assertCheckpointVersion(t, f, f.ref, first.Version, prior)
+}
+
+func checkInvalidHistoricalWriters(t *testing.T, c *deletedStackRelease) {
+	t.Helper()
+	// Put the damaged writer behind the first 128 IDs. A history API that
+	// only returns mutating updates, or only reads one page, is insufficient.
+	c.world.Exec(t, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<128)
+ INSERT INTO updates(stack_id,id,kind,dry_run,status,version,revision,
+ lease_digest,lease_expires_at_ms,created_at_ms,started_at_ms,ended_at_ms)
+ SELECT stack_id,'preview-'||CAST(n.i AS TEXT),'preview',true,status,0,revision,
+ lease_digest,0,created_at_ms,started_at_ms,ended_at_ms FROM updates CROSS JOIN n WHERE id='u1'`)
+	for _, tc := range []struct{ damage, repair string }{
+		{"status='other'", "status='succeeded'"},
+		{"status='not started'", "status='succeeded'"},
+		{"kind='other'", "kind='update'"},
+		{"lease_expires_at_ms=1", "lease_expires_at_ms=0"},
+		{"ended_at_ms=0", fmt.Sprintf("ended_at_ms=%d", now().Add(time.Minute).UnixMilli())},
+		{"journal_version=1", "journal_version=0"},
+		{"job_claim=7", "job_claim=0"},
+	} {
+		c.world.Exec(t, "UPDATE updates SET "+tc.damage+" WHERE id='u1'")
+		if err := c.commit(t.Context()); !errors.Is(err, stack.ErrNotFound) {
+			t.Fatalf("writer %s: %v", tc.damage, err)
+		}
+		c.world.Exec(t, "UPDATE updates SET "+tc.repair+" WHERE id='u1'")
+	}
+}
+
+func restoredStackWorld(t *testing.T, x ChangeHoldRestoreWorld) ChangeHoldWorld {
+	t.Helper()
+	var w ChangeHoldWorld
+	s, ok := x.Workspaces.(UpdatesStore)
+	if !ok {
+		t.Fatal("missing updates adapter")
+	}
+	w.Workspaces, w.Updates, w.Exec = x.Workspaces, s, x.Exec
+	return w
+}
+
+func restoreHistoricalStack(t *testing.T, src, dst ChangeHoldRestoreWorld, c *deletedStackRelease) {
+	t.Helper()
+	files, sum, descs := PortableFiles(t, src.Store)
+	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = dst.Store.ApplyStaging(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c.world = restoredStackWorld(t, dst)
+	s, ok := c.world.Updates.(deletedStackAdapter)
+	if !ok {
+		t.Fatal("missing deleted stack adapter")
+	}
+	c.store = s
+	ns, err := c.world.Updates.GetNamespace(t.Context(), c.gone.Ref.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.request.Fence = ns.Fence()
+}
+
+func checkHistoricalClaim(t *testing.T, c *deletedStackRelease) {
+	t.Helper()
+	c.world.Exec(t, `UPDATE updates SET job_id='job-old',job_operation='op-old',job_claim=3,job_fence=1 WHERE id='u1'`)
+	c.world.Exec(t, `INSERT INTO durable_operations (id,start_key,kind,input,version,state,attempt,last_error,
+ claim_owner,claim_token,claim_expires_at_ms,cancel_requested,not_before_ms,created_at_ms,updated_at_ms)
+ SELECT 'op-old','op-old','job',lease_digest,1,'running',1,'','runner',3,9999999999999,false,1,1,1
+ FROM updates WHERE id='u1'`)
+	if err := c.commit(t.Context()); !errors.Is(err, stack.ErrNotFound) {
+		t.Fatalf("historical job still claimed: %v", err)
+	}
+	c.world.Exec(
+		t,
+		`UPDATE durable_operations SET state='succeeded',claim_owner=NULL,claim_expires_at_ms=NULL WHERE id='op-old'`,
+	)
 }

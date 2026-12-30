@@ -55,6 +55,11 @@ func restoreHoldRow(unitID, jobID, end string) string {
 func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRestoreWorld, ChangeHoldRestoreWorld)) {
 	t.Helper()
 
+	t.Run("deleted stack with history", func(t *testing.T) {
+		t.Parallel()
+		src, dst := newPair(t)
+		checkHistoricalStackRelease(t, src, dst)
+	})
 	t.Run("an accepted result follows its own attempt through the merge", func(t *testing.T) {
 		t.Parallel()
 		src, dst := newPair(t)

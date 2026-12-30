@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -47,7 +48,7 @@ func (s *Store) releaseDeletedStackHolds(
 }
 
 // The namespace and stack locks keep the deleted identity stable through
-// the audit append. The locked query rules out updates and journal batches.
+// the audit append. Check every update, including unstarted ones.
 func prepareDeletedStackHolds(
 	ctx context.Context,
 	q *db.Queries,
@@ -61,6 +62,9 @@ func prepareDeletedStackHolds(
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lock deleted stack for hold release: %w", err)
+	}
+	if historyErr := checkDeletedStackHistory(ctx, q, row.ID, ref); historyErr != nil {
+		return nil, historyErr
 	}
 	now, err := databaseNow(ctx, q)
 	if err != nil {
@@ -97,4 +101,24 @@ func checkDeletedStackClaims(rows []changehold.Row) error {
 		}
 	}
 	return nil
+}
+
+func checkDeletedStackHistory(ctx context.Context, q *db.Queries, id string, ref stack.Ref) error {
+	page := db.DeletedHoldUpdatesParams{StackID: id, AfterID: ""}
+	for {
+		rows, err := q.DeletedHoldUpdates(ctx, page)
+		if err != nil {
+			return fmt.Errorf("read deleted stack updates: %w", err)
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		for i := range rows {
+			u, decodeErr := codec.FromUpdateRow(fromUpdateRow(db.ActiveUpdateRow(rows[i]), 0), ref)
+			if decodeErr != nil || !codec.TerminalStackHistory(&u) {
+				return stack.ErrNotFound
+			}
+		}
+		page.AfterID = rows[len(rows)-1].ID
+	}
 }
