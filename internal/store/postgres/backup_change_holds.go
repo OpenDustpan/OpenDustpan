@@ -151,6 +151,12 @@ func mergeChangeHolds(ctx context.Context, tx pgx.Tx, live, previous string) ([]
 		return nil, fmt.Errorf("merge change holds: %w", err)
 	}
 
+	if err = openOwnedHolds(ctx, tx, now, live, previous); err != nil {
+		return nil, fmt.Errorf("open owned change holds: %w", err)
+	}
+
+	// A missing unit or changed owner still needs the fence. No namespace
+	// may receive a job ID on the strength of a rewritten owner alone.
 	if _, err = statementOf(openAll).exec(ctx, tx, now, string(changehold.OpenRestored)); err != nil {
 		return nil, fmt.Errorf("open the restored change holds: %w", err)
 	}

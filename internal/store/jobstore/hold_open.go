@@ -101,7 +101,7 @@ type holdOpening struct {
 
 // open writes both records in the transaction of the opening. A phase
 // end and the sweep can see the same hold. Only one can open it.
-func (e holdOpening) open(ctx context.Context, tx Tx) (bool, error) {
+func (e holdOpening) open(ctx context.Context, tx OpeningTx) (bool, error) {
 	opened, err := tx.OpenHold(ctx, e.key, e.code, e.at)
 	if err != nil || !opened {
 		return false, err

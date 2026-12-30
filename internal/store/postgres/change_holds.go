@@ -94,7 +94,23 @@ func (t *jobTx) RecordHoldResult(ctx context.Context, key changehold.Key, claim 
 func (t *jobTx) OpenHold(
 	ctx context.Context, key changehold.Key, code changehold.OpenCode, at time.Time,
 ) (bool, error) {
-	n, err := t.q.OpenChangeHold(ctx, db.OpenChangeHoldParams{
+	return openChangeHold(ctx, t.q, key, code, at)
+}
+
+func (t restoreJobTx) OpenHold(
+	ctx context.Context, key changehold.Key, code changehold.OpenCode, at time.Time,
+) (bool, error) {
+	return openChangeHold(ctx, t.q, key, code, at)
+}
+
+func openChangeHold(
+	ctx context.Context,
+	q *db.Queries,
+	key changehold.Key,
+	code changehold.OpenCode,
+	at time.Time,
+) (bool, error) {
+	n, err := q.OpenChangeHold(ctx, db.OpenChangeHoldParams{
 		OpenedAtMs: pgtype.Int8{Int64: codec.Millis(at), Valid: true}, OpenCode: string(code),
 		UnitID: key.UnitID, Cause: string(key.Cause), JobID: key.Job, Phase: int64(key.Phase),
 	})

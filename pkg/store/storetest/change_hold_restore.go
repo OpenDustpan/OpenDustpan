@@ -55,6 +55,11 @@ func restoreHoldRow(unitID, jobID, end string) string {
 func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRestoreWorld, ChangeHoldRestoreWorld)) {
 	t.Helper()
 
+	t.Run("opening records survive a swap and its retry", func(t *testing.T) {
+		t.Parallel()
+		src, dst := newPair(t)
+		testRestoreOpenings(t, src, dst)
+	})
 	t.Run("deleted stack with history", func(t *testing.T) {
 		t.Parallel()
 		src, dst := newPair(t)

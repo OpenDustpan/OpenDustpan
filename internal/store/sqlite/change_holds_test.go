@@ -5,6 +5,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -178,4 +179,11 @@ func holdRows(t *testing.T, s *sqlite.Store, unitID string) []string {
 	}
 
 	return out
+}
+
+// HoldSwapPorts exposes the outbox and the pre-commit fault of the same store.
+//
+//nolint:ireturn // The shared restore suite takes the notification port of either adapter.
+func (d *jobDomain) HoldSwapPorts() (notify.Outbox, func(error)) {
+	return d.s.Notifications(), func(err error) { sqlite.SetHoldSwapFailure(d.s, err) }
 }

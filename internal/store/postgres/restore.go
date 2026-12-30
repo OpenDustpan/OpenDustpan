@@ -496,6 +496,13 @@ func (s *Store) finishSwap(
 func keepRestoreHoldsAndLocks(
 	ctx context.Context, tx pgx.Tx, live, previous string, kept *backup.KeepAccessResult,
 ) error {
+	// The opening audit belongs to the new namespace fence.
+	fenceNamespaces := "UPDATE " + pgIdent(live) + ".namespaces SET failover_version = failover_version + 1"
+
+	if _, err := statementOf(fenceNamespaces).exec(ctx, tx); err != nil {
+		return fmt.Errorf("fence namespaces after restore: %w", err)
+	}
+
 	held, err := mergeChangeHolds(ctx, tx, live, previous)
 	if err != nil {
 		return err
@@ -616,8 +623,7 @@ func deriveUnitState(ctx context.Context, tx pgx.Tx, live string, logger *slog.L
 	})
 }
 
-// fenceRestored increments the failover version of every namespace of the
-// restored schema live, releases the workspace locks, ends the upload
+// fenceRestored releases the workspace locks of the restored schema live, ends the upload
 // capability of every configuration version, expires the lease of every running
 // update and resets the audit sink cursors and leases, in tx. It
 // sets kept.ExpiredUpdateLeases to the count of the expired leases. The
@@ -625,12 +631,6 @@ func deriveUnitState(ctx context.Context, tx pgx.Tx, live string, logger *slog.L
 // installation stays readable during the swap and no restored running row
 // needs failing.
 func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.KeepAccessResult) error {
-	fenceNamespaces := "UPDATE " + pgIdent(live) + ".namespaces SET failover_version = failover_version + 1"
-
-	if _, err := statementOf(fenceNamespaces).exec(ctx, tx); err != nil {
-		return fmt.Errorf("fence namespaces after restore: %w", err)
-	}
-
 	// The client picks the lock ID of a workspace, so the ID alone cannot tell
 	// a lock from before the restore from a lock after it. The restore
 	// releases every workspace lock, and a client from before the restore
