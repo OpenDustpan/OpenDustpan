@@ -13,7 +13,7 @@ import (
 
 type holdSwapDomain interface {
 	notify.Outbox
-	SetHoldSwapFailure(error)
+	SetHoldSwapFailure(err error)
 }
 
 func testRestoreOpenings(t *testing.T, src, dst ChangeHoldRestoreWorld) {
