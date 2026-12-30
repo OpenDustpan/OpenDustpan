@@ -101,14 +101,21 @@ func checkMaintenanceNames(ctx context.Context, t *testing.T, env *e2e.Env) {
 func checkBareAnswersHide(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	for _, path := range []string{"/health/live", "/health/ready", "/api/dustpan/v1/maintenance"} {
-		_, body, err := env.ServerAPIStatusBare(ctx, http.MethodGet, path)
-		if err != nil {
-			t.Fatalf("GET %s with no credential: %v", path, err)
+	for _, target := range []struct {
+		path string
+		want int
+	}{
+		{"/health/live", http.StatusNoContent},
+		{"/health/ready", http.StatusOK},
+		{"/api/dustpan/v1/maintenance", http.StatusUnauthorized},
+	} {
+		status, body, err := env.ServerAPIStatusBare(ctx, http.MethodGet, target.path)
+		if err != nil || status != target.want {
+			t.Fatalf("GET %s with no credential answers %d, error %v, want %d", target.path, status, err, target.want)
 		}
 
 		if strings.Contains(body, uncheckedRestoreID) || strings.Contains(body, uncheckedRestoreCode) {
-			t.Fatalf("GET %s with no credential names the restore: %s", path, body)
+			t.Fatalf("GET %s with no credential names the restore: %s", target.path, body)
 		}
 	}
 }
