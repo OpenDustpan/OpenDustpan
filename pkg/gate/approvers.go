@@ -75,10 +75,10 @@ func RuleApprovers(a Approvers) Approvers {
 	}
 }
 
-// NamesNobody reports whether nobody can meet a: it holds no group and no
-// machine, does not read the unit owners, and each user is NoApprover or there is no user.
+// NamesNobody reports whether a names no eligible approver. A stored rule
+// can name machines even when HumansOnly keeps all of them out.
 func (a Approvers) NamesNobody() bool {
-	if len(a.Groups) > 0 || len(a.MachineIDs) > 0 || a.UnitOwners {
+	if len(a.Groups) > 0 || a.UnitOwners || (!a.HumansOnly && len(a.MachineIDs) > 0) {
 		return false
 	}
 

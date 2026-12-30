@@ -160,6 +160,30 @@ Do this for each collection and unit that has a default, too. The job document s
 `machineIds` for each gate, `humansOnly` when true and `machine` for each approval. The audit entry of an
 approval has the changes `credential`, `machine` and `machineId`, and the ID of the token.
 
+### Best practices
+
+Use these examples as the body of an [approval rule](#store-an-approval-rule).
+Replace the ID and the group name with your own.
+
+For a test unit, let a check approve the job with a service principal. Give
+the check a different principal from the one that starts the job. Otherwise
+the check cannot approve the job.
+
+```json
+{"count": 1, "approvers": {"machineIds": ["prn-4kd9q2m7xw1ztr8bnhyc"]}, "timeoutSeconds": 3600}
+```
+
+For a production unit, require a member of the platform group in a session.
+A token alone cannot give this approval, even if its owner is in the group.
+
+```json
+{"count": 1, "approvers": {"groups": ["platform"], "humansOnly": true}, "timeoutSeconds": 86400}
+```
+
+If the job needs both approvals, use two requirements. A single requirement
+with a count of two and both lists lets two members of the group approve
+without the check.
+
 ## An apply that waits for the gates
 
 When a runner job has a plan phase and an apply phase, the server asks the gates

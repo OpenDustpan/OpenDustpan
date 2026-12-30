@@ -182,6 +182,8 @@ func TestEvaluateAppliesRuleApprovers(t *testing.T) {
 
 	machine := users()
 	machine.MachineIDs = []string{"prn-machine"}
+	restricted := machine
+	restricted.HumansOnly = true
 	humans := users("alice")
 	humans.MachineIDs, humans.HumansOnly = machine.MachineIDs, true
 
@@ -195,6 +197,7 @@ func TestEvaluateAppliesRuleApprovers(t *testing.T) {
 		{"NoApprover and a person keeps the person", users(gate.NoApprover, "alice"), open, users("alice").Users},
 		{"a group stays open when its dev user goes", sre, open, nil},
 		{"a machine only is a requirement that can be met", machine, open, nil},
+		{"humans only excludes the sole machine", restricted, gate.ResultDeny, nil},
 		{"humans only keeps the named person", humans, open, users("alice").Users},
 		{"DEV:admin fills no slot", users("DEV:admin"), gate.ResultDeny, nobody},
 		{"bare dev is a plain subject", users("dev"), open, users("dev").Users},
