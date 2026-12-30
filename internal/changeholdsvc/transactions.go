@@ -184,6 +184,11 @@ func (s *authorizedStates) commit(
 	}
 	f := WorkspaceFence{Before: before, After: after, Candidate: sv, Expect: expect}
 	err := s.store.CommitWorkspaceHolds(ctx, s.grant, &f)
+	// Deleted workspaces cannot start a live write to sweep a failed
+	// attempt. Use the store's proof that it never attempted COMMIT.
+	if deleted, ok := s.store.(*deletedStates); ok {
+		return deleted.refused, err
+	}
 	// Preserve staged content on ambiguous errors. A sweep can reclaim an
 	// abandoned pending version, but cannot repair a missing current blob.
 	return err != nil && refusalReason(err) != "", err

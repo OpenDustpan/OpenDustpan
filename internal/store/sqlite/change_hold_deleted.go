@@ -8,17 +8,21 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/internal/changeholdsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// releaseDeletedWorkspaceHolds takes the authorized deleted inventory
-// snapshot. Never resolve a missing live workspace through this method.
-func (s *Store) releaseDeletedWorkspaceHolds(
-	ctx context.Context, in *changehold.Release, owner namespace.ID, deletedAt time.Time,
+// Each locked step resolves the same tombstone under the namespace fence.
+// Never keep a transaction open during the blob operations between steps.
+func (d *deletedWorkspaceFence) locked(
+	ctx context.Context,
+	stage string,
+	fn func(*workspaceClaimTx, *db.Workspace, *preparedWorkspaceRelease) error,
 ) error {
-	id, err := in.DeletedWorkspaceTarget(owner, deletedAt)
+	s, in := d.store, d.snapshot.Release
+	id, err := in.DeletedWorkspaceTarget(d.snapshot.Owner, d.snapshot.Deleted)
 	if err != nil {
 		return err
 	}
@@ -29,34 +33,36 @@ func (s *Store) releaseDeletedWorkspaceHolds(
 	return s.inFencedTx(ctx, in.Fence, func(q *db.Queries) error {
 		tx := workspaceClaimTx{q: q, ws: id, fence: in.Fence, pending: ""}
 
-		return tx.releaseDeletedHolds(ctx, in, owner, deletedAt)
+		stored, p, err := tx.lockDeletedHolds(ctx, in, d.snapshot.Owner, d.snapshot.Deleted, stage)
+		if err != nil {
+			return err
+		}
+		return fn(&tx, stored, p)
 	})
 }
 
-// The namespace fence precedes the deleted workspace lock. A concurrent
-// undelete must either encounter the holds or see the committed release.
-func (t *workspaceClaimTx) releaseDeletedHolds(
-	ctx context.Context, in *changehold.Release, owner namespace.ID, deletedAt time.Time,
-) error {
-	stored, p, err := t.lockDeletedHolds(ctx, in, owner, deletedAt)
-	if err != nil {
+func (s *Store) releaseDeletedWorkspaceHolds(ctx context.Context, snapshot *changeholdsvc.DeletedSnapshot) error {
+	var d deletedWorkspaceFence
+	d.store, d.snapshot = s, snapshot
+	err := d.locked(ctx, "", func(t *workspaceClaimTx, stored *db.Workspace, p *preparedWorkspaceRelease) error {
+		if current := stored.CurrentStateVersionID; current != "" {
+			checkErr := t.checkEncryptedParent(ctx, *stored, workspace.StateVersionID(current))
+			if errors.Is(checkErr, workspace.ErrUploadDenied) {
+				return d.capture(ctx, t, stored)
+			}
+			if checkErr != nil {
+				return checkErr
+			}
+			if overrideErr := t.appendHoldOverride(ctx, p); overrideErr != nil {
+				return overrideErr
+			}
+		}
+		return t.commitPreparedHolds(ctx, p, func() error { return nil })
+	})
+	if err != nil || d.parent == "" {
 		return err
 	}
-	if current := stored.CurrentStateVersionID; current != "" {
-		checkErr := t.checkEncryptedParent(ctx, *stored, workspace.StateVersionID(current))
-		if errors.Is(checkErr, workspace.ErrUploadDenied) {
-			return workspace.ErrNotFound
-		}
-		if checkErr != nil {
-			return checkErr
-		}
-		if overrideErr := t.appendHoldOverride(ctx, p); overrideErr != nil {
-			return overrideErr
-		}
-	}
-	// No current state or a checked client-encrypted override. Never
-	// republish live inventory or release a lock on a deleted workspace.
-	return t.commitPreparedHolds(ctx, p, func() error { return nil })
+	return snapshot.Fence(ctx, d.before, d.parent, &d)
 }
 
 func (t *workspaceClaimTx) prepareDeletedHolds(
@@ -97,11 +103,11 @@ func (t *workspaceClaimTx) lockDeletedHolds(
 	ctx context.Context,
 	in *changehold.Release,
 	owner namespace.ID,
-	deletedAt time.Time,
+	deletedAt time.Time, stage string,
 ) (*db.Workspace, *preparedWorkspaceRelease, error) {
 	row, err := t.q.LockDeletedWorkspaceForHoldRelease(ctx, db.LockDeletedWorkspaceForHoldReleaseParams{
 		WorkspaceID: t.ws.String(), Namespace: t.fence.Namespace.String(), NamespaceID: owner.String(),
-		OriginalName: in.Unit.UnitName(), DeletedAtMs: deletedAt.UnixMilli(),
+		OriginalName: in.Unit.UnitName(), DeletedAtMs: deletedAt.UnixMilli(), StageID: stage,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, workspace.ErrNotFound

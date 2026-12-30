@@ -7225,6 +7225,25 @@ func (q *Queries) DeleteWorkspaceResourceChanges(ctx context.Context, workspaceI
 	return err
 }
 
+const deletedFenceHasConsumers = `-- name: DeletedFenceHasConsumers :one
+SELECT EXISTS (
+    SELECT 1 FROM jobs AS j WHERE j.unit_id = $1 AND j.state = 'awaiting-state'
+    UNION ALL
+    SELECT 1 FROM triggers AS t WHERE t.source_unit_id = $1 AND t.kind = 'follows'
+    UNION ALL
+    SELECT 1 FROM follows_deliveries AS d WHERE d.source_unit_id = $1 AND d.outcome = 'pending'
+)
+`
+
+// Publishing a final version closes write-back jobs and can feed a follower.
+// Never treat a fence on a tombstone as a delivery to an existing consumer.
+func (q *Queries) DeletedFenceHasConsumers(ctx context.Context, unitID string) (bool, error) {
+	row := q.db.QueryRow(ctx, deletedFenceHasConsumers, unitID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const deletedHoldUpdates = `-- name: DeletedHoldUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
@@ -32250,7 +32269,8 @@ WHERE w.id = $1 AND w.namespace = $2
            AND EXISTS (SELECT 1 FROM state_versions AS v WHERE v.workspace_id = w.id
                        AND v.id = w.current_state_version_id AND v.status = 'finalized')
            AND NOT EXISTS (SELECT 1 FROM state_versions AS p WHERE p.workspace_id = w.id
-                           AND p.status <> 'finalized')))
+                           AND p.status <> 'finalized' AND NOT (p.status = 'pending'
+                                AND p.id <> '' AND p.id = $6))))
   AND NOT EXISTS (SELECT 1 FROM workspaces AS other
                   WHERE other.namespace = w.namespace AND other.id <> w.id
                     AND (other.name = d.name OR other.deleted_name = d.name))
@@ -32265,6 +32285,7 @@ type LockDeletedWorkspaceForHoldReleaseParams struct {
 	NamespaceID  string
 	OriginalName string
 	DeletedAtMs  int64
+	StageID      string
 }
 
 type LockDeletedWorkspaceForHoldReleaseRow struct {
@@ -32273,7 +32294,8 @@ type LockDeletedWorkspaceForHoldReleaseRow struct {
 }
 
 // Bind the authorized deleted entry to the original owner and deletion.
-// Require an empty history or a valid current parent and no pending write.
+// Require an empty history or a valid current parent and no pending write
+// other than the exact fence candidate at finalization.
 func (q *Queries) LockDeletedWorkspaceForHoldRelease(ctx context.Context, arg LockDeletedWorkspaceForHoldReleaseParams) (LockDeletedWorkspaceForHoldReleaseRow, error) {
 	row := q.db.QueryRow(ctx, lockDeletedWorkspaceForHoldRelease,
 		arg.WorkspaceID,
@@ -32281,6 +32303,7 @@ func (q *Queries) LockDeletedWorkspaceForHoldRelease(ctx context.Context, arg Lo
 		arg.NamespaceID,
 		arg.OriginalName,
 		arg.DeletedAtMs,
+		arg.StageID,
 	)
 	var i LockDeletedWorkspaceForHoldReleaseRow
 	err := row.Scan(

@@ -4015,7 +4015,8 @@ WHERE stack_id = $1;
 
 -- name: LockDeletedWorkspaceForHoldRelease :one
 -- Bind the authorized deleted entry to the original owner and deletion.
--- Require an empty history or a valid current parent and no pending write.
+-- Require an empty history or a valid current parent and no pending write
+-- other than the exact fence candidate at finalization.
 SELECT sqlc.embed(w),
        (SELECT COUNT(*) FROM change_holds AS h
         WHERE h.unit_id = w.id AND h.ended_at_ms IS NULL AND h.opened_at_ms IS NOT NULL
@@ -4034,13 +4035,25 @@ WHERE w.id = sqlc.arg(workspace_id) AND w.namespace = sqlc.arg(namespace)
            AND EXISTS (SELECT 1 FROM state_versions AS v WHERE v.workspace_id = w.id
                        AND v.id = w.current_state_version_id AND v.status = 'finalized')
            AND NOT EXISTS (SELECT 1 FROM state_versions AS p WHERE p.workspace_id = w.id
-                           AND p.status <> 'finalized')))
+                           AND p.status <> 'finalized' AND NOT (p.status = 'pending'
+                                AND p.id <> '' AND p.id = sqlc.arg(stage_id)))))
   AND NOT EXISTS (SELECT 1 FROM workspaces AS other
                   WHERE other.namespace = w.namespace AND other.id <> w.id
                     AND (other.name = d.name OR other.deleted_name = d.name))
   AND NOT EXISTS (SELECT 1 FROM inventory AS i
                   WHERE i.unit_id = w.id OR (i.namespace = w.namespace AND i.tool = d.tool AND i.name = d.name))
 FOR UPDATE OF w;
+
+-- name: DeletedFenceHasConsumers :one
+-- Publishing a final version closes write-back jobs and can feed a follower.
+-- Never treat a fence on a tombstone as a delivery to an existing consumer.
+SELECT EXISTS (
+    SELECT 1 FROM jobs AS j WHERE j.unit_id = sqlc.arg(unit_id) AND j.state = 'awaiting-state'
+    UNION ALL
+    SELECT 1 FROM triggers AS t WHERE t.source_unit_id = sqlc.arg(unit_id) AND t.kind = 'follows'
+    UNION ALL
+    SELECT 1 FROM follows_deliveries AS d WHERE d.source_unit_id = sqlc.arg(unit_id) AND d.outcome = 'pending'
+);
 
 -- name: GetDeletedWorkspace :one
 -- A deleted workspace of one namespace by its ID (ADR 47), for a restore or

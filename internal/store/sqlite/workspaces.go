@@ -1239,6 +1239,26 @@ func publishFencedState(
 		return releaseErr
 	}
 
+	if err := publishFinalFence(ctx, tx, w, id, row); err != nil {
+		return err
+	}
+
+	// The change log row comes last, after every other lock.
+	return appendWorkspaceChange(
+		ctx,
+		tx.q,
+		w.Ref,
+		unitWrite{unitID: id, atMs: row.FinalizedAtMs, kind: inventory.ChangeChanged},
+	)
+}
+
+func publishFinalFence(
+	ctx context.Context,
+	tx unitStateTx,
+	w workspace.Workspace,
+	id string,
+	row codec.StateVersionRow,
+) error {
 	// The forced release finalizes the state version that becomes current: a
 	// write-back job of the unit closes on it.
 	atMs, err := storeNow(ctx, tx.q)
@@ -1251,7 +1271,7 @@ func publishFencedState(
 		return err
 	}
 
-	pubErr := publishUnitState(ctx, tx.q, unitStateWrite{
+	return publishUnitState(ctx, tx.q, unitStateWrite{
 		exec:    nil,
 		kind:    unitStateWriteState,
 		nsName:  w.Ref.Namespace.String(),
@@ -1262,17 +1282,6 @@ func publishFencedState(
 		atMs:    atMs,
 		logger:  tx.logger,
 	})
-	if pubErr != nil {
-		return pubErr
-	}
-
-	// The change log row comes last, after every other lock.
-	return appendWorkspaceChange(
-		ctx,
-		tx.q,
-		w.Ref,
-		unitWrite{unitID: id, atMs: row.FinalizedAtMs, kind: inventory.ChangeChanged},
-	)
 }
 
 // finalizeVersionRow finalizes the pending fence version row in the caller's

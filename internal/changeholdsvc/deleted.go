@@ -30,12 +30,13 @@ type DeletedCommitStore interface {
 type DeletedService struct {
 	guard ReleaseGuard
 	store DeletedCommitStore
+	cfg   *workspace.Config
 }
 
 // NewDeletedReleaseService requires the full authorizer, including deleted
 // unit gate facts. A grant on a replacement by name cannot identify the unit.
 func NewDeletedReleaseService(guard ReleaseGuard, store DeletedCommitStore) *DeletedService {
-	return &DeletedService{guard: guard, store: store}
+	return &DeletedService{guard: guard, store: store, cfg: nil}
 }
 
 // Release re-resolves the stable ID and binds the transaction to the exact
@@ -96,7 +97,7 @@ func (s *DeletedService) authorizeDeleted(ctx context.Context, in *changehold.Re
 		return s.guard.deny(ctx, in, "only a person can release a change hold", identity.ErrDenied)
 	}
 
-	tx := deletedTransaction{store: s.store, owner: ns.ID, deleted: deleted}
+	tx := deletedTransaction{store: s.store, owner: ns.ID, deleted: deleted, cfg: s.cfg}
 	return (Service{Guard: s.guard, Releaser: &tx}).Release(ctx, in)
 }
 

@@ -23,6 +23,7 @@ type DeletedSnapshot struct {
 	Release *changehold.Release
 	Owner   namespace.ID
 	Deleted time.Time
+	config  *atomic.Pointer[workspace.Config]
 }
 
 // Take consumes all checked facts together. No caller-supplied identity or
@@ -47,11 +48,15 @@ type deletedTransaction struct {
 	store   DeletedCommitStore
 	owner   namespace.ID
 	deleted time.Time
+	cfg     *workspace.Config
 }
 
 func (t *deletedTransaction) ReleaseChangeHolds(ctx context.Context, in *changehold.Release) error {
 	var pending atomic.Pointer[DeletedSnapshot]
-	pending.Store(&DeletedSnapshot{Release: in, Owner: t.owner, Deleted: t.deleted})
+	var config atomic.Pointer[workspace.Config]
+	config.Store(t.cfg)
+	defer config.Store(nil)
+	pending.Store(&DeletedSnapshot{Release: in, Owner: t.owner, Deleted: t.deleted, config: &config})
 	defer pending.Store(nil)
 
 	return t.store.CommitDeletedHolds(ctx, &DeletedAuthorization{pending: &pending})

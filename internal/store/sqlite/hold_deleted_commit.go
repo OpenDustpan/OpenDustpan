@@ -21,7 +21,7 @@ func (s *Store) CommitDeletedHolds(ctx context.Context, grant *changeholdsvc.Del
 	case stack.InventoryTool:
 		return s.releaseDeletedStackHolds(ctx, snapshot.Release, snapshot.Owner, snapshot.Deleted)
 	case workspace.InventoryTool:
-		return s.releaseDeletedWorkspaceHolds(ctx, snapshot.Release, snapshot.Owner, snapshot.Deleted)
+		return s.releaseDeletedWorkspaceHolds(ctx, snapshot)
 	default:
 		return identity.ErrDenied
 	}

@@ -19,6 +19,18 @@ type deletedServiceStore interface {
 
 func testAuthorizedDeleted(t *testing.T, newWorld ChangeHoldFactory) {
 	t.Helper()
+	t.Run("authorized deleted/plaintext", func(t *testing.T) {
+		t.Parallel()
+		testDeletedFenceRelease(t, newWorld(t))
+	})
+	t.Run("authorized deleted/races", func(t *testing.T) {
+		t.Parallel()
+		testDeletedFenceRaces(t, newWorld(t))
+	})
+	t.Run("authorized deleted/rollback", func(t *testing.T) {
+		t.Parallel()
+		testDeletedFenceRollback(t, newWorld(t))
+	})
 	t.Run("authorized deleted/stack", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t)
