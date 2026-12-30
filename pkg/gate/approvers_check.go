@@ -25,7 +25,8 @@ import (
 //
 // The approvers who count are the persons that a names as users, the persons
 // among the enabled members of the groups that a names, and the machines that a
-// names by ID. A disabled principal cannot approve, so it does not count. A
+// names by ID unless HumansOnly is set. A disabled principal cannot approve,
+// so it does not count. A
 // user name or a group never admits a service principal or a workload.
 // A list with both a machine and a fresh window gives ErrInvalid before
 // any directory read. A person in two groups counts twice, so the check
@@ -46,11 +47,8 @@ func (s *ConfigService) checkApprovers(
 			"remove the window or give the machine its own requirement", ErrInvalid, requirement)
 	}
 
-	// A malformed name must not reveal whether an earlier user exists.
-	for _, name := range a.Users {
-		if err := checkUserName(name); err != nil {
-			return a, err
-		}
+	if err := checkUserNames(a.Users); err != nil {
+		return a, err
 	}
 
 	groups, members, err := s.resolveGroups(ctx, a.Groups)
@@ -289,6 +287,18 @@ func (s *ConfigService) resolveGroups(ctx context.Context, names []string) ([]Gr
 	}
 
 	return groups, people, nil
+}
+
+// checkUserNames checks the entire list before any directory read so that a
+// malformed name cannot reveal whether an earlier user exists.
+func checkUserNames(names []string) error {
+	for _, name := range names {
+		if err := checkUserName(name); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // checkUserName returns an error that wraps ErrApprovers for a user name
