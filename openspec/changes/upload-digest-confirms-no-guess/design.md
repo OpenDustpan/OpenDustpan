@@ -40,6 +40,10 @@ What stays after a fault:
 
 No request redacts a file set because of a repeat or a race. So a repeat never destroys the file set in use. The storage limit of the workspace still redacts old uploads whose runs all ended with no apply phase, as `cli-driven-remote-execution` says.
 
+## Finding copies
+
+CLI task 2.6a compares the tar hashes after opening the authorized unit’s sealed manifests. The record and database backup keep no separate tar hash. The digest of a file set identifies an upload, so it cannot identify copies across configuration versions.
+
 ## ADR check
 
 ADR 474 extends ADR 199 decision 2 and changes decision 3 for uploads. The token and configuration version ID produce a stable value within one upload. The launcher can verify the manifest without the token. ADR 199 decision 5 still gives one record per key. ADR 286 and ADR 310 leave this rule intact.
@@ -117,6 +121,7 @@ The manifest gets one field:
 | Launcher and server, on read | A manifest of an upload with no salt, or of the server with one | check at the reader | Give `Read` each manifest with its own correct digest |
 | Reader | An unknown producer | allowlist | `tfe.upload2`, an empty name, and a name in capitals |
 | Caller outside the unit or job | The digest leaves its scope | Check access before returning a reference | Deny a different unit and a different job, then inspect the answer, error, denial entry and logs for the digest and blob key |
+| Foreground storage and background cleanup | A store includes the key in an error | Hide the key and its hash, preserve the error class | Fail a put, get, stream read, close or delete and check the logs, errors, refusal entries and metric labels |
 | Logs, audit, errors | The salt or a hash of a file leaves the seal | text forms with no manifest, and content behind a function | Print `Set`, `*Set`, `Producer` and a struct that has each in an unexported field, with each verb, and search for the salt, a path, the hash of a file and the hash of the tar file, as text, as hexadecimal and as decimal bytes |
 
 **The limit that stays:** a person with a copy of the database and with the upload token can test a guess. `body_mac` has the same limit. The token is a part of the upload URL, so the log of a proxy can hold it. The docs page says this and tells the operator not to log the path of an upload. The server keeps the URL in no stored answer: a route that makes one is a secret answer for the store of repeated requests.
