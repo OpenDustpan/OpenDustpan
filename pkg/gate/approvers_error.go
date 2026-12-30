@@ -13,7 +13,7 @@ const (
 	ApproversGroupMissing
 	// ApproversUserInvalid is a user name that is not a name.
 	ApproversUserInvalid
-	// ApproversCountAbove is a count above the people who can approve.
+	// ApproversCountAbove is a count above the number of eligible approvers.
 	ApproversCountAbove
 	// ApproversUserMissing names a subject with no eligible principal.
 	ApproversUserMissing
@@ -23,7 +23,8 @@ const (
 
 // ApproversError is the error of an approver list that no one can meet. It
 // matches ErrApprovers with errors.Is. Count and People are set for
-// ApproversCountAbove only.
+// ApproversCountAbove only. People includes eligible machines unless the
+// requirement accepts only people.
 type ApproversError struct {
 	Reason ApproversReason
 	Count  int64

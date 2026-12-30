@@ -3,7 +3,7 @@ package errcode
 // The codes of the area. A code is never removed and never changes its
 // meaning.
 const (
-	// GateApproversCountAbove means that the approval count is above the number of people who can approve.
+	// GateApproversCountAbove means that the approval count is above the number of eligible approvers.
 	GateApproversCountAbove = "gate.approvers-count-above"
 	// GateApproversGroupInvalid means that an approver group name is not a valid group name.
 	GateApproversGroupInvalid = "gate.approvers-group-invalid"
@@ -105,7 +105,7 @@ func gateApproverSpecs() []Spec {
 	return []Spec{
 		{
 			Code:    GateApproversCountAbove,
-			Meaning: "the approval count is above the number of people who can approve",
+			Meaning: "the approval count is above the number of eligible approvers",
 			Args:    []Arg{{Name: "people", Kind: KindQuantity}},
 		},
 		{Code: GateApproversGroupInvalid, Meaning: "an approver group name is not a valid group name", Args: nil},

@@ -87,7 +87,7 @@ func (s *ConfigService) checkApprovers(
 	return a, &ApproversError{
 		Reason: ApproversCountAbove, Count: int64(count), People: people,
 		detail: fmt.Sprintf(
-			"count %d is more than the number of people who can approve (%d): lower the count or add approvers",
+			"count %d is more than the number of eligible approvers (%d): lower the count or add approvers",
 			count, people,
 		),
 	}

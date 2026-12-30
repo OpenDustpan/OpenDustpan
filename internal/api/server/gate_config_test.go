@@ -1385,7 +1385,8 @@ func TestApprovalDefaultHidesTheMachines(t *testing.T) {
 			_, h := newGateHandler(t, tc.authz)
 			rec := serveGate(t, h, gateCall{http.MethodPut, gateBase + "acme" + gateDefault, tc.body, ""})
 			var doc struct {
-				Code string `json:"errorCode"`
+				Code    string `json:"errorCode"`
+				Message string `json:"message"`
 			}
 
 			if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
@@ -1394,6 +1395,9 @@ func TestApprovalDefaultHidesTheMachines(t *testing.T) {
 
 			if rec.Code != http.StatusUnprocessableEntity || doc.Code != tc.code {
 				t.Fatalf("answer = %d %s, want 422 and %s", rec.Code, rec.Body.String(), tc.code)
+			}
+			if tc.code == errcode.GateApproversCountAbove && !strings.Contains(doc.Message, "eligible approvers (1)") {
+				t.Fatalf("count refusal = %q, want one eligible approver, a machine", doc.Message)
 			}
 		})
 	}
