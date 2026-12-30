@@ -115,7 +115,8 @@ func TestHoldRouteBodyLimit(t *testing.T) {
 		auth: releaseCaller{tokenAuthenticator{}}, guard: guard, sessions: nil,
 	})
 	var svc releaseStub
-	rec := postHold(t, registeredHolds(t, h, log, &svc), releaseBody+strings.Repeat(" ", 512<<10))
+	api := registeredHolds(t, h, log, &svc)
+	rec := postHold(t, api, releaseBody+strings.Repeat(" ", 512<<10))
 	if rec.Code != http.StatusRequestEntityTooLarge ||
 		!strings.Contains(rec.Body.String(), errcode.RequestBodyTooLarge) {
 		t.Fatalf("oversized request returned %d without the expected error code", rec.Code)
@@ -123,6 +124,11 @@ func TestHoldRouteBodyLimit(t *testing.T) {
 	if svc.calls != 0 || len(guard.seen) != 0 || len(log.entries) != 1 ||
 		log.entries[0].Outcome != audit.OutcomeDenied {
 		t.Fatal("oversized request was not refused and audited before state checks")
+	}
+	// A flood of oversized requests must not suppress a different denial.
+	bad := postHold(t, api, "{}")
+	if bad.Code != http.StatusBadRequest || len(log.entries) != 2 || svc.calls != 0 || len(guard.seen) != 0 {
+		t.Fatalf("malformed request after oversized request: status %d, entries %d", bad.Code, len(log.entries))
 	}
 }
 

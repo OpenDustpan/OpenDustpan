@@ -58,7 +58,10 @@ func (h *Handler) holdReleaseSteps(service HoldReleaseService) route.Steps[holdT
 			}
 			req, err := DecodeHoldRelease(w, r)
 			if err != nil {
-				h.recordHoldRefusal(r, p, target.obj, errcode.RequestBodyInvalid, "invalid change hold release request")
+				// Use the response code as the limiter key so an oversized
+				// request cannot suppress a malformed-body denial.
+				failure, _ := classifyHoldRelease(err)
+				h.recordHoldRefusal(r, p, target.obj, failure.Code, "invalid change hold release request")
 				writer.Write(r.Context(), w, err)
 				return
 			}
