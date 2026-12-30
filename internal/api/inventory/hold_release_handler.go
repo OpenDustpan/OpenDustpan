@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/api/holdcaller"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -28,6 +30,7 @@ type HoldReleaseService interface {
 type holdTarget struct {
 	obj   identity.Object
 	fence namespace.Fence
+	owner namespace.ID
 }
 
 // HoldReleaseHandler builds the POST handler for a namespace and unitID.
@@ -91,6 +94,7 @@ func (h *Handler) resolveHoldRelease(w http.ResponseWriter, r *http.Request) (ho
 	}
 
 	target.obj = identity.NamespaceObject(name)
+	target.owner = ns.ID
 	unit, err := h.resolveUnitByID(w, r)
 	if errors.Is(err, coreinventory.ErrUnitNotFound) {
 		return target, nil
@@ -115,7 +119,7 @@ func (h *Handler) authorizeHoldRelease(r *http.Request, p identity.Principal, ta
 		return coreinventory.ErrUnitNotFound
 	}
 
-	return h.kit().AuthorizeObject(r.Context(), r, p, target.obj, route.Checks{
+	err := h.kit().AuthorizeObject(r.Context(), r, p, target.obj, route.Checks{
 		Namespace: identity.NamespaceObject(target.fence.Namespace),
 		Reads:     []identity.Action{identity.ActionUnitRead},
 		Actions: []identity.Action{
@@ -124,6 +128,18 @@ func (h *Handler) authorizeHoldRelease(r *http.Request, p identity.Principal, ta
 		NotFound:      coreinventory.ErrUnitNotFound,
 		RequireAction: true,
 	})
+	if err != nil {
+		return err
+	}
+
+	var by audit.Entry
+	by.Channel = sessionauth.AuditChannel(r, channelHeader)
+	if !holdcaller.Person(r, p, &by) {
+		h.recordHoldRefusal(r, p, target.obj, errcode.AccessDenied, "only a person can release a change hold")
+		return identity.ErrDenied
+	}
+
+	return nil
 }
 
 func (h *Handler) recordHoldRefusal(r *http.Request, p identity.Principal, obj identity.Object, code, reason string) {

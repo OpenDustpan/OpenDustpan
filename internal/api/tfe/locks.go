@@ -10,10 +10,9 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/holdcaller"
 	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
@@ -567,15 +566,8 @@ func forceUnlockContext(
 	ctx context.Context, r *http.Request, p identity.Principal, entry *audit.Entry,
 ) context.Context {
 	ctx = workspace.WithJob(ctx, p.JobMark())
-	if !changehold.ReleasePerson(p, entry) {
+	if !holdcaller.Person(r, p, entry) {
 		return changehold.RestrictHeldUnlock(ctx)
-	}
-	for _, line := range apidesc.HeaderValues(r, tofuunit.ChannelHeader) {
-		for channel := range strings.SplitSeq(line, ",") {
-			if changehold.AgentChannel(audit.Channel(strings.ToLower(strings.TrimSpace(channel)))) {
-				return changehold.RestrictHeldUnlock(ctx)
-			}
-		}
 	}
 
 	return ctx
