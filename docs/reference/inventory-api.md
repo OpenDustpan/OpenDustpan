@@ -254,6 +254,11 @@ For example, a workspace can have one opening after a restore.
 {"namespace":"acme","unit":"ws-1","changeHolds":[{"job":"job-a","reason":"restored","openedAt":"2026-12-01T10:00:00Z"}]}
 ```
 
+If a change hold prevents the restore of a deleted unit, the server
+returns `409 change-hold.held`. The error arguments give the namespace
+and the stable unit ID in `namespace` and `unit`. If a job still runs,
+wait for it to end.
+
 For a deleted unit, copy `deletedAt` from the row with that unit ID in
 `GET /namespaces/{namespace}/deleted-units`. Send the same query on the
 preview and the release, for example `?deletedAt=2026-12-01T10:00:00Z`.

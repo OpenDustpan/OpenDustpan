@@ -1610,6 +1610,51 @@
         ],
         "type": "object"
       },
+      "ChangeHoldHeldError": {
+        "description": "The error answer with the code change-hold.held.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/ChangeHoldHeldErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "change-hold.held"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "ChangeHoldHeldErrorArgs": {
+        "description": "The arguments of the text of the error with the code change-hold.held.",
+        "properties": {
+          "namespace": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace",
+          "unit"
+        ],
+        "type": "object"
+      },
       "ChangeHoldInUseError": {
         "description": "The error answer with the code change-hold.in-use.",
         "properties": {
@@ -3853,6 +3898,7 @@
             "backup.corrupt": "#/components/schemas/BackupCorruptError",
             "backup.registry-files-too-large": "#/components/schemas/BackupRegistryFilesTooLargeError",
             "backup.too-many-unverified": "#/components/schemas/BackupTooManyUnverifiedError",
+            "change-hold.held": "#/components/schemas/ChangeHoldHeldError",
             "change-hold.in-use": "#/components/schemas/ChangeHoldInUseError",
             "context.field-from-code": "#/components/schemas/ContextFieldFromCodeError",
             "gate.approvers-count-above": "#/components/schemas/GateApproversCountAboveError",
@@ -3906,6 +3952,9 @@
           },
           {
             "$ref": "#/components/schemas/BackupTooManyUnverifiedError"
+          },
+          {
+            "$ref": "#/components/schemas/ChangeHoldHeldError"
           },
           {
             "$ref": "#/components/schemas/ChangeHoldInUseError"
@@ -4047,6 +4096,7 @@
           "break-glass.request-unrecorded",
           "break-glass.self-review",
           "change-hold.changed",
+          "change-hold.held",
           "change-hold.in-use",
           "change-hold.job-runs",
           "change-hold.none",
