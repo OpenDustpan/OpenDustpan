@@ -4,9 +4,30 @@ import (
 	"context"
 
 	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/pkg/job"
 )
 
 var _ changehold.JobReader = (*Store)(nil)
+
+// recordHoldResult follows validation of the durable claim and settlement
+// of the hold in the phase transaction. A restore can combine a newer
+// opening with an older job. Neither its state nor the reason for the
+// opening proves what the holder of this particular claim reported.
+func recordHoldResult(ctx context.Context, tx Tx, a *applied) error {
+	end := a.req.change.End
+	if end == nil || !end.Reported {
+		return nil
+	}
+
+	state := a.next.State
+	success := state == job.StateSucceeded && end.Kind == job.EndComplete
+	failure := state == job.StateFailed && end.Kind == job.EndFail
+	if (!success && !failure) || !changesOf(a.cur).began {
+		return nil
+	}
+
+	return tx.RecordHoldResult(ctx, holdKey(a.cur, a.cur.Current), end.Claim, state)
+}
 
 // JobChangeHold implements changehold.JobReader. Only show a recorded
 // opening, never the transient hold that protects a live apply.
@@ -41,7 +62,15 @@ func jobOpening(rows []changehold.Row, unitID, jobID string) (changehold.JobHold
 			return changehold.JobHold{}, err
 		}
 		if !h.OpenedAt.IsZero() && !h.Ended() {
-			return changehold.JobHold{OpenedAt: h.OpenedAt, Reason: h.OpenCode}, nil
+			if !changehold.ValidAcceptedOutcome(rows[i].AcceptedOutcome) {
+				return changehold.JobHold{}, changehold.ErrInvalid
+			}
+
+			return changehold.JobHold{
+				OpenedAt:        h.OpenedAt,
+				Reason:          h.OpenCode,
+				AcceptedOutcome: rows[i].AcceptedOutcome,
+			}, nil
 		}
 	}
 	var none changehold.JobHold

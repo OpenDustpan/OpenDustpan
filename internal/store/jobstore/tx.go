@@ -409,6 +409,9 @@ type HoldTx interface {
 	// at. It reports true only if it ended a live hold and the claim stored
 	// no state since that hold began.
 	ConfirmHold(ctx context.Context, key changehold.Key, claim durable.Claim, at time.Time) (bool, error)
+	// RecordHoldResult keeps the first accepted result for an open hold of
+	// this phase and claim. It never opens, confirms or releases a hold.
+	RecordHoldResult(ctx context.Context, key changehold.Key, claim durable.Claim, state job.State) error
 	// OpenHold opens the hold of key with code at the time at. It reports
 	// false, and changes nothing, for a hold that opened, that ended or that
 	// does not exist.

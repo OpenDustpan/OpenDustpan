@@ -764,7 +764,7 @@ ORDER BY i.unit_id, h.opened_at_ms, h.job_id, h.phase;
 -- operation of each hold has now, and whether the job of the hold has a live
 -- apply claim of the unit. An operation that does not exist or does not run
 -- gives the token 0.
-SELECT h.unit_id, h.cause, h.job_id, h.phase, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code,
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code, h.accepted_outcome,
        h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason,
        CAST(COALESCE(o.claim_token, 0) AS BIGINT) AS lease_token,
        CAST(COALESCE(o.claim_expires_at_ms, 0) AS BIGINT) AS lease_until_ms,
@@ -801,6 +801,14 @@ WHERE unit_id = sqlc.arg(unit_id) AND opened_at_ms IS NULL AND ended_at_ms IS NU
 UPDATE change_holds SET opened_at_ms = sqlc.arg(opened_at_ms), open_code = sqlc.arg(open_code)
 WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
   AND opened_at_ms IS NULL AND ended_at_ms IS NULL;
+
+-- name: RecordAcceptedChangeResult :exec
+-- A signed finish can follow a restore. Keep the result with the exact
+-- opening, without confirming or releasing it, even on a later restore.
+UPDATE change_holds SET accepted_outcome = sqlc.arg(accepted_outcome)
+WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND opened_at_ms IS NOT NULL AND ended_at_ms IS NULL AND accepted_outcome = '';
 
 -- name: GetLatestCheckpoint :one
 -- The namespace ID comes from the join, so a caller reads the scope of the

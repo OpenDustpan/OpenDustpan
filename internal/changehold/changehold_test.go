@@ -189,7 +189,7 @@ func TestRefuse(t *testing.T) {
 	unit := changehold.Unit{Noun: "Workspace", Namespace: "acme", Name: "network", ID: "unit-1"}
 	lease := changehold.Lease{Token: token, Until: at(5)}
 	row := func(h changehold.Hold) changehold.Row {
-		return changehold.Row{Hold: h, Lease: lease, HasClaim: false}
+		return changehold.Row{Hold: h, Lease: lease, HasClaim: false, AcceptedOutcome: ""}
 	}
 
 	damaged := opened()
@@ -243,7 +243,7 @@ func TestRefusePulumiCancel(t *testing.T) {
 
 	unit := changehold.Unit{Noun: "Stack", Namespace: "acme", Name: "web/prod", ID: "unit-1"}
 	live := changehold.Row{
-		Hold: running(), Lease: changehold.Lease{Token: token, Until: at(5)}, HasClaim: false,
+		Hold: running(), Lease: changehold.Lease{Token: token, Until: at(5)}, HasClaim: false, AcceptedOutcome: "",
 	}
 	rows := []changehold.Row{live}
 	if err := changehold.RefuseOpen(rows, unit, at(4)); err != nil {
@@ -267,7 +267,12 @@ func TestRefuseOpen(t *testing.T) {
 	t.Parallel()
 
 	unit := changehold.Unit{Noun: "Workspace", Namespace: "acme", Name: "network", ID: "unit-1"}
-	live := changehold.Row{Hold: running(), Lease: changehold.Lease{Token: token, Until: at(5)}, HasClaim: false}
+	live := changehold.Row{
+		Hold:            running(),
+		Lease:           changehold.Lease{Token: token, Until: at(5)},
+		HasClaim:        false,
+		AcceptedOutcome: "",
+	}
 	other := live
 	other.Hold = opened()
 	other.Hold.Job = "job-b"

@@ -8745,7 +8745,7 @@ func (q *Queries) GetBreakGlassReviewByUse(ctx context.Context, arg GetBreakGlas
 }
 
 const getChangeHoldForOpening = `-- name: GetChangeHoldForOpening :one
-SELECT h.unit_id, h.cause, h.job_id, h.phase, h.namespace_id, h.tool, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code, h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason, h.state_stored FROM change_holds AS h
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.namespace_id, h.tool, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code, h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason, h.state_stored, h.accepted_outcome FROM change_holds AS h
 JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
 JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
 WHERE h.unit_id = ?1 AND h.cause = ?2
@@ -8798,6 +8798,7 @@ func (q *Queries) GetChangeHoldForOpening(ctx context.Context, arg GetChangeHold
 		&i.EndedBy,
 		&i.EndReason,
 		&i.StateStored,
+		&i.AcceptedOutcome,
 	)
 	return i, err
 }
@@ -29940,7 +29941,7 @@ func (q *Queries) ListStacksInProject(ctx context.Context, arg ListStacksInProje
 }
 
 const listStandingChangeHolds = `-- name: ListStandingChangeHolds :many
-SELECT h.unit_id, h.cause, h.job_id, h.phase, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code,
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code, h.accepted_outcome,
        h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason,
        CAST(COALESCE(o.claim_token, 0) AS INTEGER) AS lease_token,
        CAST(COALESCE(o.claim_expires_at_ms, 0) AS INTEGER) AS lease_until_ms,
@@ -29961,22 +29962,23 @@ type ListStandingChangeHoldsParams struct {
 }
 
 type ListStandingChangeHoldsRow struct {
-	UnitID       string
-	Cause        string
-	JobID        string
-	Phase        int64
-	OperationID  string
-	ClaimToken   int64
-	StartedAtMs  int64
-	OpenedAtMs   sql.NullInt64
-	OpenCode     string
-	EndedAtMs    sql.NullInt64
-	EndKind      string
-	EndedBy      string
-	EndReason    string
-	LeaseToken   int64
-	LeaseUntilMs int64
-	HasClaim     bool
+	UnitID          string
+	Cause           string
+	JobID           string
+	Phase           int64
+	OperationID     string
+	ClaimToken      int64
+	StartedAtMs     int64
+	OpenedAtMs      sql.NullInt64
+	OpenCode        string
+	AcceptedOutcome string
+	EndedAtMs       sql.NullInt64
+	EndKind         string
+	EndedBy         string
+	EndReason       string
+	LeaseToken      int64
+	LeaseUntilMs    int64
+	HasClaim        bool
 }
 
 // The holds of one unit that did not end, with the live claim that the
@@ -30002,6 +30004,7 @@ func (q *Queries) ListStandingChangeHolds(ctx context.Context, arg ListStandingC
 			&i.StartedAtMs,
 			&i.OpenedAtMs,
 			&i.OpenCode,
+			&i.AcceptedOutcome,
 			&i.EndedAtMs,
 			&i.EndKind,
 			&i.EndedBy,
@@ -33661,6 +33664,38 @@ func (q *Queries) ReadWorkspaces(ctx context.Context, namespace string) ([]ReadW
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordAcceptedChangeResult = `-- name: RecordAcceptedChangeResult :exec
+UPDATE change_holds SET accepted_outcome = ?1
+WHERE unit_id = ?2 AND cause = ?3 AND job_id = ?4 AND phase = ?5
+  AND operation_id = ?6 AND claim_token = ?7
+  AND opened_at_ms IS NOT NULL AND ended_at_ms IS NULL AND accepted_outcome = ''
+`
+
+type RecordAcceptedChangeResultParams struct {
+	AcceptedOutcome string
+	UnitID          string
+	Cause           string
+	JobID           string
+	Phase           int64
+	OperationID     string
+	ClaimToken      int64
+}
+
+// A signed finish can follow a restore. Keep the result with the exact
+// opening, without confirming or releasing it, even on a later restore.
+func (q *Queries) RecordAcceptedChangeResult(ctx context.Context, arg RecordAcceptedChangeResultParams) error {
+	_, err := q.db.ExecContext(ctx, recordAcceptedChangeResult,
+		arg.AcceptedOutcome,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+		arg.OperationID,
+		arg.ClaimToken,
+	)
+	return err
 }
 
 const recordBackupAttempt = `-- name: RecordBackupAttempt :execrows

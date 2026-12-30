@@ -44,6 +44,7 @@ func changeHoldColumns() []string {
 		"ended_by",
 		pgColEndReason,
 		"state_stored",
+		"accepted_outcome",
 	}
 }
 
@@ -81,16 +82,21 @@ func checkStagedHolds(ctx context.Context, pool pgQuerier, staging string) error
 			tool          string
 			started       int64
 			stored        bool
+			accepted      string
 			opened, ended pgtype.Int8
 		)
 
 		scanErr := rows.Scan(&h.UnitID, &h.Cause, &h.Job, &h.Phase, &namespaceID, &tool, &h.Operation, &h.Token,
-			&started, &opened, &h.OpenCode, &ended, &h.EndKind, &h.EndedBy, &h.EndReason, &stored)
+			&started, &opened, &h.OpenCode, &ended, &h.EndKind, &h.EndedBy, &h.EndReason, &stored, &accepted)
 		if scanErr != nil {
 			return fmt.Errorf("read staged change holds: %w", backup.ErrExportRead)
 		}
 
 		h.StartedAt, h.OpenedAt, h.EndedAt = time.UnixMilli(started).UTC(), holdTime(opened), holdTime(ended)
+
+		if !changehold.ValidAcceptedOutcome(accepted) || (accepted != "" && h.OpenedAt.IsZero()) {
+			return fmt.Errorf("%w: invalid accepted outcome of a change hold", backup.ErrCorrupt)
+		}
 
 		if holdErr := h.Validate(); holdErr != nil {
 			return fmt.Errorf("%w: a change hold: %w", backup.ErrCorrupt, holdErr)
@@ -120,18 +126,18 @@ func mergeChangeHolds(ctx context.Context, tx pgx.Tx, live, previous string) ([]
 	restored, old := pgIdent(live), pgIdent(previous)
 
 	merge := "INSERT INTO " + restored + ".change_holds (unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, " +
-		"started_at_ms, opened_at_ms, open_code, ended_at_ms, end_kind, ended_by, end_reason, state_stored) " +
+		"started_at_ms, opened_at_ms, open_code, ended_at_ms, end_kind, ended_by, end_reason, state_stored, accepted_outcome) " +
 		"SELECT h.unit_id, h.cause, h.job_id, h.phase, " +
 		"COALESCE((SELECT n.id FROM " + restored + ".workspaces AS w JOIN " + restored + ".namespaces AS n ON n.name = w.namespace WHERE w.id = h.unit_id), " +
 		"(SELECT n.id FROM " + restored + ".stacks AS s JOIN " + restored + ".namespaces AS n ON n.name = s.namespace WHERE s.id = h.unit_id), h.namespace_id), " +
 		"h.tool, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code, " +
-		"h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason, h.state_stored " +
+		"h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason, h.state_stored, h.accepted_outcome " +
 		"FROM " + old + ".change_holds AS h WHERE true " +
 		"ON CONFLICT (unit_id, cause, job_id, phase) DO UPDATE SET " +
 		"namespace_id = excluded.namespace_id, tool = excluded.tool, operation_id = excluded.operation_id, claim_token = excluded.claim_token, " +
 		"started_at_ms = excluded.started_at_ms, opened_at_ms = excluded.opened_at_ms, open_code = excluded.open_code, ended_at_ms = excluded.ended_at_ms, " +
 		"end_kind = excluded.end_kind, ended_by = excluded.ended_by, end_reason = excluded.end_reason, " +
-		"state_stored = excluded.state_stored"
+		"state_stored = excluded.state_stored, accepted_outcome = excluded.accepted_outcome"
 
 	openAll := "UPDATE " + restored + ".change_holds SET opened_at_ms = $1, open_code = $2 " +
 		"WHERE ended_at_ms IS NULL AND opened_at_ms IS NULL"

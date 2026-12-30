@@ -55,6 +55,12 @@ func restoreHoldRow(unitID, jobID, end string) string {
 func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRestoreWorld, ChangeHoldRestoreWorld)) {
 	t.Helper()
 
+	t.Run("an accepted result follows its own attempt through the merge", func(t *testing.T) {
+		t.Parallel()
+		src, dst := newPair(t)
+		testHoldResultMerge(t, src, dst)
+	})
+
 	t.Run("a swap that replaces the access tables merges the holds", func(t *testing.T) {
 		t.Parallel()
 
@@ -331,5 +337,50 @@ func checkMergedHolds(t *testing.T, dst ChangeHoldRestoreWorld) {
 	}
 	if err := saveWithLock(t, w, ns, ws, "lock-new"); !errors.Is(err, changehold.ErrHeld) {
 		t.Fatalf("lock after the restore = %v, want changehold.ErrHeld", err)
+	}
+}
+
+// testHoldResultMerge uses the same primary key with distinct attempts.
+// The live row wins as a whole, including the absence of a signed result.
+func testHoldResultMerge(t *testing.T, src, dst ChangeHoldRestoreWorld) {
+	t.Helper()
+	id := seedRestoreUnit(t, src)
+	for _, name := range []string{"job-newer", "job-empty", "job-backup"} {
+		src.Exec(t, restoreHoldRow(id, name, holdIsOpen))
+	}
+	src.Exec(t, "UPDATE change_holds SET open_code = 'lease-lost-reported', accepted_outcome = 'failed'")
+	for _, name := range []string{"job-newer", "job-empty"} {
+		dst.Exec(t, restoreHoldRow(id, name, holdIsOpen))
+	}
+	dst.Exec(t, "UPDATE change_holds SET operation_id = 'op-2', claim_token = 2, open_code = 'restored'")
+	dst.Exec(t, "UPDATE change_holds SET accepted_outcome = 'succeeded' WHERE job_id = 'job-newer'")
+
+	files, sum, descs := PortableFiles(t, src.Store)
+	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = dst.Store.ApplyStaging(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	reader, ok := dst.Jobs.(changehold.JobReader)
+	if !ok {
+		t.Fatal("the job store cannot read the opening")
+	}
+
+	for _, tc := range []struct {
+		name    string
+		code    changehold.OpenCode
+		outcome string
+	}{
+		{"job-newer", changehold.OpenRestored, "succeeded"},
+		{"job-empty", changehold.OpenRestored, ""},
+		{"job-backup", changehold.OpenLeaseLost, "failed"},
+	} {
+		got, readErr := reader.JobChangeHold(t.Context(), id, tc.name)
+		if readErr != nil || got.Reason != tc.code || got.AcceptedOutcome != tc.outcome {
+			t.Errorf("restored %s = %+v, %v, want %s and %q", tc.name, got, readErr, tc.code, tc.outcome)
+		}
 	}
 }

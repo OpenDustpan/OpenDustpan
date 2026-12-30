@@ -255,9 +255,12 @@ func EndedByItself(exitCode int) bool {
 
 // Row is a hold that did not end, with what the store knows about its job.
 type Row struct {
-	Hold     Hold
-	Lease    Lease
-	HasClaim bool
+	// AcceptedOutcome belongs to the job document only. It never changes
+	// whether a hold blocks a write.
+	AcceptedOutcome string
+	Hold            Hold
+	Lease           Lease
+	HasClaim        bool
 }
 
 // Unit names the stack or the workspace of a refused write.

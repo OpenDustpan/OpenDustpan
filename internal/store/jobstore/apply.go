@@ -148,7 +148,11 @@ func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 			return err
 		}
 
-		return settleHold(ctx, tx, a, now)
+		if err := settleHold(ctx, tx, a, now); err != nil {
+			return err
+		}
+
+		return recordHoldResult(ctx, tx, a)
 	})
 }
 

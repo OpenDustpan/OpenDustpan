@@ -33,39 +33,21 @@ func (h *Handler) fillChangeHold(ctx context.Context, j *job.Job, out *jobRespon
 	if err != nil {
 		return fmt.Errorf("read job change hold: %w", err)
 	}
-	if hold.OpenedAt.IsZero() && hold.Reason == "" {
+	if hold.OpenedAt.IsZero() && hold.Reason == "" && hold.AcceptedOutcome == "" {
 		return nil
 	}
-	if hold.OpenedAt.IsZero() || !hold.Reason.Valid() {
+	if hold.OpenedAt.IsZero() || !hold.Reason.Valid() || !changehold.ValidAcceptedOutcome(hold.AcceptedOutcome) {
 		return changehold.ErrInvalid
 	}
 
 	*out.ChangeHold = &changeHoldResponse{OpenedAt: hold.OpenedAt, Reason: string(hold.Reason)}
 	out.OutcomeCode = string(changehold.CauseEndNotConfirmed)
-	out.Outcome = heldOutcome(j.State, hold.Reason)
+	// A restore can end the job synthetically or reopen a hold before a
+	// signed finish. Only a result stored for this attempt is conclusive.
+	out.Outcome = hold.AcceptedOutcome
+	if out.Outcome == "" {
+		out.Outcome = "unknown"
+	}
 
 	return nil
-}
-
-// heldOutcome keeps an accepted result even if the launcher reported lease
-// loss or a step did not end naturally. A failed job alone does not prove a
-// failed apply. A restored hold alone says nothing about a reported result.
-func heldOutcome(state job.State, reason changehold.OpenCode) string {
-	if state == job.StateSucceeded {
-		return string(state)
-	}
-
-	if reason == changehold.OpenLeaseLost || reason == changehold.OpenStepNotEnded {
-		if state == job.StateFailed {
-			return string(state)
-		}
-
-		return ""
-	}
-
-	if reason == changehold.OpenRestored {
-		return ""
-	}
-
-	return "unknown"
 }

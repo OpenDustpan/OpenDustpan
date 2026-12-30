@@ -270,22 +270,23 @@ type BreakGlassReview struct {
 }
 
 type ChangeHold struct {
-	UnitID      string
-	Cause       string
-	JobID       string
-	Phase       int64
-	NamespaceID string
-	Tool        string
-	OperationID string
-	ClaimToken  int64
-	StartedAtMs int64
-	OpenedAtMs  pgtype.Int8
-	OpenCode    string
-	EndedAtMs   pgtype.Int8
-	EndKind     string
-	EndedBy     string
-	EndReason   string
-	StateStored bool
+	UnitID          string
+	Cause           string
+	JobID           string
+	Phase           int64
+	NamespaceID     string
+	Tool            string
+	OperationID     string
+	ClaimToken      int64
+	StartedAtMs     int64
+	OpenedAtMs      pgtype.Int8
+	OpenCode        string
+	EndedAtMs       pgtype.Int8
+	EndKind         string
+	EndedBy         string
+	EndReason       string
+	StateStored     bool
+	AcceptedOutcome string
 }
 
 type ChangeOrder struct {

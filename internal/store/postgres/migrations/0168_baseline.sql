@@ -202,6 +202,8 @@ CREATE TABLE change_holds (
     ended_by      TEXT    NOT NULL DEFAULT '',
     end_reason    TEXT    NOT NULL DEFAULT '',
     state_stored  BOOLEAN NOT NULL DEFAULT FALSE,
+    accepted_outcome TEXT NOT NULL DEFAULT '' CHECK (accepted_outcome IN ('', 'succeeded', 'failed')),
+    CHECK (accepted_outcome = '' OR opened_at_ms IS NOT NULL),
     PRIMARY KEY (unit_id, cause, job_id, phase),
     CHECK ((opened_at_ms IS NULL) = (open_code = '')),
     CHECK ((ended_at_ms IS NULL) = (end_kind = '')),

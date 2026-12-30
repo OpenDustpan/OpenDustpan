@@ -39,7 +39,7 @@ func newHeldJobs(t *testing.T, state job.State, code changehold.OpenCode) *heldJ
 
 	return &heldJobs{
 		fakeJobs: newFakeJobs(j),
-		hold:     changehold.JobHold{OpenedAt: time.Unix(1, 0).UTC(), Reason: code},
+		hold:     changehold.JobHold{OpenedAt: time.Unix(1, 0).UTC(), Reason: code, AcceptedOutcome: ""},
 		reads:    0,
 	}
 }
@@ -48,21 +48,29 @@ func TestJobDocumentReportsOpenHold(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		state   job.State
-		code    changehold.OpenCode
-		outcome string
+		state    job.State
+		code     changehold.OpenCode
+		accepted string
+		outcome  string
 	}{
-		{job.StateFailed, changehold.OpenLeaseEnded, "unknown"},
-		{job.StateFailed, changehold.OpenReconciled, "unknown"},
-		{job.StateFailed, changehold.OpenGivenBack, "unknown"},
-		{job.StateCanceled, changehold.OpenCanceled, "unknown"},
-		{job.StateSucceeded, changehold.OpenLeaseLost, "succeeded"},
-		{job.StateFailed, changehold.OpenLeaseLost, "failed"},
-		{job.StateSucceeded, changehold.OpenStepNotEnded, "succeeded"},
-		{job.StateFailed, changehold.OpenStepNotEnded, "failed"},
-		{job.StateFailed, changehold.OpenRestored, ""},
+		{job.StateFailed, changehold.OpenLeaseEnded, "", "unknown"},
+		{job.StateFailed, changehold.OpenReconciled, "", "unknown"},
+		{job.StateFailed, changehold.OpenGivenBack, "", "unknown"},
+		{job.StateCanceled, changehold.OpenCanceled, "", "unknown"},
+		{job.StateSucceeded, changehold.OpenLeaseLost, "succeeded", "succeeded"},
+		{job.StateFailed, changehold.OpenLeaseLost, "failed", "failed"},
+		{job.StateSucceeded, changehold.OpenStepNotEnded, "succeeded", "succeeded"},
+		{job.StateFailed, changehold.OpenStepNotEnded, "failed", "failed"},
+		// The restore can synthesize a failed job or combine the job in the
+		// backup with a newer signed result from the live installation.
+		{job.StateFailed, changehold.OpenRestored, "", "unknown"},
+		{job.StateFailed, changehold.OpenLeaseLost, "", "unknown"},
+		{job.StateFailed, changehold.OpenLeaseLost, "succeeded", "succeeded"},
+		{job.StateSucceeded, changehold.OpenRestored, "failed", "failed"},
+		{job.StateFailed, changehold.OpenRestored, "failed", "failed"},
 	} {
 		store := newHeldJobs(t, tc.state, tc.code)
+		store.hold.AcceptedOutcome = tc.accepted
 		handler := newHandler(t, newAuthorizer(holdsBoth()...), store)
 		rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
 		if rec.Code != http.StatusOK || store.reads != 1 {
@@ -107,7 +115,14 @@ func TestJobDocumentProtectsTheHold(t *testing.T) {
 		t.Fatalf("damaged opening = %d %s", rec.Code, rec.Body.String())
 	}
 
-	store.hold = changehold.JobHold{OpenedAt: time.Time{}, Reason: ""}
+	store.hold.Reason = changehold.OpenRestored
+	store.hold.AcceptedOutcome = unsafe
+	rec = serve(t, allowed, req)
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), unsafe) {
+		t.Fatalf("damaged outcome = %d %s", rec.Code, rec.Body.String())
+	}
+
+	store.hold = changehold.JobHold{OpenedAt: time.Time{}, Reason: "", AcceptedOutcome: ""}
 	rec = serve(t, allowed, req)
 	if rec.Code != http.StatusOK ||
 		!strings.Contains(rec.Body.String(), `"changeHold":null`) {

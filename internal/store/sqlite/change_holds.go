@@ -70,6 +70,24 @@ func (t *jobTx) ConfirmHold(
 	return stored == 0, nil
 }
 
+// RecordHoldResult implements jobstore.HoldTx.
+func (t *jobTx) RecordHoldResult(ctx context.Context, key changehold.Key, claim durable.Claim, state job.State) error {
+	err := t.q.RecordAcceptedChangeResult(ctx, db.RecordAcceptedChangeResultParams{
+		AcceptedOutcome: string(state),
+		UnitID:          key.UnitID,
+		Cause:           string(key.Cause),
+		JobID:           key.Job,
+		Phase:           int64(key.Phase),
+		OperationID:     string(claim.Operation),
+		ClaimToken:      claim.Token,
+	})
+	if err != nil {
+		return fmt.Errorf("record accepted result of change: %w", err)
+	}
+
+	return nil
+}
+
 // OpenHold implements jobstore.HoldTx.
 func (t *jobTx) OpenHold(
 	ctx context.Context, key changehold.Key, code changehold.OpenCode, at time.Time,
@@ -236,7 +254,7 @@ func standingHolds(ctx context.Context, q *db.Queries, unitID string, now time.T
 				EndedBy: r.EndedBy, EndReason: r.EndReason,
 			},
 			Lease:    changehold.Lease{Token: r.LeaseToken, Until: time.UnixMilli(r.LeaseUntilMs).UTC()},
-			HasClaim: r.HasClaim,
+			HasClaim: r.HasClaim, AcceptedOutcome: r.AcceptedOutcome,
 		}
 	}
 

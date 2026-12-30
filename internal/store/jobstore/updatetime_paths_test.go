@@ -548,6 +548,10 @@ func (f *fakeTx) ConfirmHold(context.Context, changehold.Key, durable.Claim, tim
 	return false, nil
 }
 
+func (f *fakeTx) RecordHoldResult(context.Context, changehold.Key, durable.Claim, job.State) error {
+	return nil
+}
+
 func (f *fakeTx) OpenHold(context.Context, changehold.Key, changehold.OpenCode, time.Time) (bool, error) {
 	return true, nil
 }

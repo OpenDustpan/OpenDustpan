@@ -127,7 +127,7 @@ func (w *openingWorld) checkDocument(t *testing.T, code string) {
 
 	k := w.in.Candidate.Key
 	got, err := reader.JobChangeHold(t.Context(), k.UnitID, k.Job)
-	if err != nil || string(got.Reason) != code || got.OpenedAt.IsZero() != (code == "") {
+	if err != nil || got.AcceptedOutcome != "" || string(got.Reason) != code || got.OpenedAt.IsZero() != (code == "") {
 		t.Errorf("job hold = %+v, %v, want %q", got, err, code)
 	}
 
@@ -311,6 +311,8 @@ func runOpeningCases(t *testing.T, newHarness func(*testing.T) heldHarness) {
 	t.Helper()
 
 	const openingWorkspaceTool = "opentofu"
+
+	runHoldResults(t, newHarness)
 
 	t.Run("concurrent opening", func(t *testing.T) {
 		t.Parallel()
