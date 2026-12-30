@@ -45,16 +45,7 @@ func pulumiCancelUnderHold(t *testing.T, env *e2e.Env) {
 	}
 
 	update := env.StartHeldUpdate(ctx, t, e2e.Namespace, e2e.Project, stackName)
-	// The subtest closes its database connection before the binary restarts.
-	if e2e.UseBinaryServer() {
-		env.StopServer(ctx, t)
-	}
-	t.Run("open hold", func(t *testing.T) {
-		env.OpenStackHold(t, id)
-	})
-	if e2e.UseBinaryServer() {
-		env.StartServer(ctx, t)
-	}
+	env.OpenUnitHold(t, id, "pulumi")
 
 	command := "opendustpan units release-hold --namespace " + e2e.Namespace + " " + id + " --reason TEXT"
 	env.Step(ctx, t, failStep("cancel under a hold", outputContains(command),
