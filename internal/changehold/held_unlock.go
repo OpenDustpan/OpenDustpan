@@ -63,6 +63,14 @@ func unlockAction(lock workspace.Lock, open map[string]struct{}) UnlockAction {
 	return RemoveOtherLock
 }
 
+type restrictedUnlockKey struct{}
+
+// RestrictHeldUnlock preserves a refusal based on authentication or channel
+// facts that an audit entry cannot carry. It never grants permission.
+func RestrictHeldUnlock(ctx context.Context) context.Context {
+	return context.WithValue(ctx, restrictedUnlockKey{}, true)
+}
+
 // CanRemoveOtherLock limits an already authorized ordinary force-unlock
 // on a held workspace to another holder's lock. The transaction supplies
 // the stored lock, never the proposed unlocked workspace. It must still
@@ -74,6 +82,9 @@ func CanRemoveOtherLock(
 	now time.Time,
 	entry *audit.Entry,
 ) bool {
+	if ctx.Value(restrictedUnlockKey{}) != nil {
+		return false
+	}
 	if w == nil || entry == nil || entry.ObjectID != w.ID.String() || entry.Namespace != w.Ref.Namespace ||
 		entry.Action != string(identity.ActionUnitWriteForced) || entry.Subject == "" {
 		return false

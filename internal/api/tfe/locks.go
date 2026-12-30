@@ -10,11 +10,14 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -557,6 +560,27 @@ func readForceUnlockAttributes(w http.ResponseWriter, r *http.Request) (forceUnl
 	return parseForceUnlock(body)
 }
 
+// forceUnlockContext keeps the credential check and any agent declaration
+// through the SQL hold check. The audit entry records only API or console
+// for this route. A client header may restrict access but never grant it.
+func forceUnlockContext(
+	ctx context.Context, r *http.Request, p identity.Principal, entry *audit.Entry,
+) context.Context {
+	ctx = workspace.WithJob(ctx, p.JobMark())
+	if !changehold.ReleasePerson(p, entry) {
+		return changehold.RestrictHeldUnlock(ctx)
+	}
+	for _, line := range apidesc.HeaderValues(r, tofuunit.ChannelHeader) {
+		for channel := range strings.SplitSeq(line, ",") {
+			if changehold.AgentChannel(audit.Channel(strings.ToLower(strings.TrimSpace(channel)))) {
+				return changehold.RestrictHeldUnlock(ctx)
+			}
+		}
+	}
+
+	return ctx
+}
+
 // forceUnlockWorkspace serves POST
 // /api/v2/workspaces/{id}/actions/force-unlock. It releases the lock whoever
 // holds it. The body is optional: `tofu force-unlock` sends none. A body can
@@ -623,9 +647,9 @@ func (h *Handler) forceUnlockWorkspace(
 	// release, and a failed entry stops it (ADR 41, decision 5).
 	record := func() error { return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "") }
 
+	entry := forceUnlockEntry(r, p, obj, attrs.Reason)
 	unlocked, _, err := h.workspaces.ForceUnlockLock(
-		workspace.WithJob(ctx, p.JobMark()), id, attrs.expectedLock(), p.Subject, allow, record,
-		forceUnlockEntry(r, p, obj, attrs.Reason),
+		forceUnlockContext(ctx, r, p, &entry), id, attrs.expectedLock(), p.Subject, allow, record, entry,
 	)
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
