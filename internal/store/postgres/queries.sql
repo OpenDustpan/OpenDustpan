@@ -1839,7 +1839,7 @@ FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = $1;
 
--- name: FinalizeStateVersion :execrows
+-- name: FinalizeStateVersion :one
 -- Marks one pending version finalized with its recorded attempt. The write
 -- matches only the recorded content key, so a superseded attempt reports no
 -- change instead of finalizing over a newer one; a finalized version also
@@ -1850,7 +1850,8 @@ WHERE w.id = $1;
 UPDATE state_versions
 SET serial = @serial, lineage = @lineage, md5 = @md5, outputs = @outputs, status = 'finalized', finalized_at_ms = @finalized_at_ms, size = @size, client_encrypted = @client_encrypted, received_md5 = @received_md5, received_size = @received_size,
     parent_version_id = @parent_version_id
-WHERE id = @id AND workspace_id = @workspace_id AND status = 'pending' AND content_key = @content_key;
+WHERE id = @id AND workspace_id = @workspace_id AND status = 'pending' AND content_key = @content_key
+RETURNING origin_job;
 
 -- name: SetVersionClaim :execrows
 UPDATE state_versions SET base_version_id = @base_version_id, claim_id = @claim_id

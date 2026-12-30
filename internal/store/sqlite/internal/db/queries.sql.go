@@ -7724,11 +7724,12 @@ func (q *Queries) FinalizeReleasedUnitState(ctx context.Context, arg FinalizeRel
 	return i, err
 }
 
-const finalizeStateVersion = `-- name: FinalizeStateVersion :execrows
+const finalizeStateVersion = `-- name: FinalizeStateVersion :one
 UPDATE state_versions
 SET serial = ?1, lineage = ?2, md5 = ?3, outputs = ?4, status = ?5, finalized_at_ms = ?6, size = ?7, client_encrypted = ?8, received_md5 = ?9, received_size = ?10,
     parent_version_id = ?11
 WHERE id = ?12 AND workspace_id = ?13 AND status = 'pending' AND content_key = ?14
+RETURNING origin_job
 `
 
 type FinalizeStateVersionParams struct {
@@ -7755,8 +7756,8 @@ type FinalizeStateVersionParams struct {
 // serial, lineage, MD5 and outputs, and the client-encryption bit of the
 // document: a streamed write declares them only after its content is read
 // and its row holds placeholders until then.
-func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVersionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, finalizeStateVersion,
+func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVersionParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, finalizeStateVersion,
 		arg.Serial,
 		arg.Lineage,
 		arg.Md5,
@@ -7772,10 +7773,9 @@ func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVer
 		arg.WorkspaceID,
 		arg.ContentKey,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+	var origin_job string
+	err := row.Scan(&origin_job)
+	return origin_job, err
 }
 
 const finalizeUnitState = `-- name: FinalizeUnitState :one

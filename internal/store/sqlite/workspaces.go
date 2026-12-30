@@ -1225,7 +1225,7 @@ func publishFencedState(
 func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersionRow, parent string) error {
 	// Defense in depth: the update checks ownership even when the caller
 	// skips the pending status lookup, as a forced release does.
-	n, err := q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
+	origin, err := q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
 		WorkspaceID:     row.WorkspaceID,
 		Serial:          row.Serial,
 		Lineage:         row.Lineage,
@@ -1241,12 +1241,24 @@ func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersi
 		ParentVersionID: parent,
 		ID:              row.ID,
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return workspace.ErrUploadDenied
+	}
 	if err != nil {
 		return fmt.Errorf("finalize state version: %w", err)
 	}
 
-	if n == 0 {
-		return workspace.ErrUploadDenied
+	// Only a version declared by a job can satisfy its change hold.
+	// Use the stored origin, never the caller's copy at finalization.
+	if origin == "" {
+		return nil
+	}
+
+	markErr := q.MarkWorkspaceHoldStored(ctx, db.MarkWorkspaceHoldStoredParams{
+		UnitID: row.WorkspaceID, VersionID: row.ID,
+	})
+	if markErr != nil {
+		return fmt.Errorf("record workspace state for change hold: %w", markErr)
 	}
 
 	return nil
@@ -1306,13 +1318,6 @@ func (tx unitStateTx) publishWorkspaceVersion(ctx context.Context, row codec.Sta
 
 	if n != 1 {
 		return tx.damagedPublication(ctx, row.WorkspaceID, "the state generation cannot advance")
-	}
-
-	markErr := tx.q.MarkWorkspaceHoldStored(ctx, db.MarkWorkspaceHoldStoredParams{
-		UnitID: row.WorkspaceID, VersionID: row.ID,
-	})
-	if markErr != nil {
-		return fmt.Errorf("record workspace state for change hold: %w", markErr)
 	}
 
 	return nil
