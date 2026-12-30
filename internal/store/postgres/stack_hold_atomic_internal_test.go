@@ -13,8 +13,19 @@ import (
 func TestIdleStackHoldCommit(t *testing.T) {
 	t.Parallel()
 	s := openChangeOrderStore(t)
+	storetest.CheckIdleStackCommit(t, s, stackHoldFixture(t, s))
+}
+
+func TestActiveStackHoldCommit(t *testing.T) {
+	t.Parallel()
+	s := openChangeOrderStore(t)
+	storetest.CheckActiveStackCommit(t, s, stackHoldFixture(t, s))
+}
+
+func stackHoldFixture(t *testing.T, s *Store) storetest.StackHoldFixture {
+	t.Helper()
 	ctx := t.Context()
-	storetest.CheckIdleStackCommit(t, s, storetest.IdleStackFixture{
+	return storetest.StackHoldFixture{
 		Seed: func(stmt string, args ...any) { coExec(t, s, stmt, args...) },
 		Fault: func(on bool) {
 			if on {
@@ -23,7 +34,7 @@ func TestIdleStackHoldCommit(t *testing.T) {
 				disarmHousekeepingAuditFault(t, s)
 			}
 		},
-		Commit: func(in *changehold.Release) error { return s.releaseIdleStackHolds(ctx, in) },
+		Commit: func(in *changehold.Release) error { return s.releaseStackHolds(ctx, in) },
 		CanSave: func(id stack.UpdateID, digest []byte) error {
 			return s.inTx(ctx, func(q *db.Queries) error {
 				if _, err := readLease(ctx, q, "stk-a", id, digest); err != nil {
@@ -32,7 +43,7 @@ func TestIdleStackHoldCommit(t *testing.T) {
 				return checkMutates(ctx, q, "stk-a", id)
 			})
 		},
-	})
+	}
 }
 
 // A writer that took the stack lock first can still be invisible to a plain
@@ -49,13 +60,13 @@ func TestStackReleaseWaitsForUpdateStart(t *testing.T) {
 	}
 	_, err := write.Exec(
 		ctx,
-		"UPDATE updates SET status = 'running', ended_at_ms = 0 WHERE id = 'up-1'",
+		"UPDATE updates SET status = 'running', version = 2, job_claim = 7, ended_at_ms = 0 WHERE id = 'up-1'",
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- s.releaseIdleStackHolds(ctx, in) }()
+	go func() { done <- s.releaseStackHolds(ctx, in) }()
 	for !BlocksASession(t, write) {
 		select {
 		case err := <-done:

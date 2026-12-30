@@ -1,6 +1,7 @@
 package changehold
 
 import (
+	"math"
 	"strings"
 	"time"
 
@@ -57,4 +58,23 @@ func (r *Release) PrepareStack(
 	}
 
 	return &StackRelease{Active: active, Ends: ends, Entry: entry}, nil
+}
+
+// CanceledUpdate prepares the running writer checked by PrepareStack for
+// the store's revision compare-and-swap. Follow stack.Update.cancel: keep the
+// digest for retries, but expire the lease. The transaction must still refuse
+// unbuilt journal batches before it commits the end of the update.
+func (p *StackRelease) CanceledUpdate() (stack.Update, error) {
+	if p == nil || p.Active == nil || !runningChange(p.Active) ||
+		p.Active.Revision < 1 || p.Active.Revision == math.MaxInt64 ||
+		p.Active.ReadAt.IsZero() || !p.Active.ReadAt.Equal(p.Entry.At) || !p.Active.EndedAt.IsZero() {
+		return stack.Update{}, ErrInvalid
+	}
+	u := *p.Active
+	u.Status = stack.StatusCanceled
+	u.EndedAt = u.ReadAt
+	u.Lease.ExpiresAt = time.Time{}
+	u.Revision++
+
+	return u, nil
 }

@@ -53,6 +53,9 @@ func prepareStackRelease(ctx context.Context, q *db.Queries, in *changehold.Rele
 		return nil, err
 	}
 
+	if active != nil && active.Version <= row.Version {
+		return nil, stack.ErrUpdateConflict
+	}
 	return in.PrepareStack(&locked, active, rows, in.Fence, now)
 }
 

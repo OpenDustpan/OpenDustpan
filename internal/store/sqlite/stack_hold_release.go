@@ -24,10 +24,16 @@ func prepareStackRelease(ctx context.Context, q *db.Queries, in *changehold.Rele
 		return nil, fenceErr
 	}
 
-	id, err := stackIDFor(ctx, q, ref)
+	row, err := q.GetStack(ctx, db.GetStackParams{
+		Namespace: ref.Namespace.String(), Project: ref.Project.String(), Name: ref.Stack.String(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, stack.ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
+	id := row.ID
 	if id != in.Unit.UnitID() {
 		return nil, stack.ErrNotFound
 	}
@@ -47,6 +53,9 @@ func prepareStackRelease(ctx context.Context, q *db.Queries, in *changehold.Rele
 		return nil, err
 	}
 
+	if active != nil && active.Version <= row.Version {
+		return nil, stack.ErrUpdateConflict
+	}
 	return in.PrepareStack(&locked, active, rows, in.Fence, now)
 }
 

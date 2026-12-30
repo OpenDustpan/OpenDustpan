@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -12,19 +13,22 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
-// IdleStackStore reads the effects of the release after the transaction.
-type IdleStackStore interface {
+// StackHoldStore reads the effects of the release after the transaction.
+type StackHoldStore interface {
 	audit.Store
 	changehold.UnitReader
+	GetStack(ctx context.Context, ref stack.Ref) (stack.Stack, error)
+	GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID) (stack.Update, error)
 }
 
 const (
+	seededHolds     = 3
 	idleStackID     = "stk-a"
 	releasedJobsKey = "jobs"
 )
 
-// IdleStackFixture runs the internal transaction and the lease checks of a checkpoint write.
-type IdleStackFixture struct {
+// StackHoldFixture runs the internal transaction and the lease checks of a checkpoint write.
+type StackHoldFixture struct {
 	Seed    func(string, ...any)
 	Fault   func(bool)
 	Commit  func(*changehold.Release) error
@@ -57,7 +61,7 @@ func stackLeaseDigest() []byte {
 
 // CheckIdleStackCommit checks that a failed audit rolls back every end and
 // two concurrent releases can only write one audit entry.
-func CheckIdleStackCommit(t *testing.T, s IdleStackStore, f IdleStackFixture) {
+func CheckIdleStackCommit(t *testing.T, s StackHoldStore, f StackHoldFixture) {
 	t.Helper()
 	in := SeedIdleStack(t, f.Seed)
 	f.Seed("UPDATE change_holds SET namespace_id = 'ns-other' WHERE phase = 2")
@@ -70,11 +74,11 @@ func CheckIdleStackCommit(t *testing.T, s IdleStackStore, f IdleStackFixture) {
 		t.Fatalf("release under a stale fence: %v", err)
 	}
 	in.Fence.FailoverVersion--
-	f.Seed("UPDATE updates SET status = 'running', ended_at_ms = 0 WHERE id = 'up-1'")
+	f.Seed("UPDATE updates SET status = 'running', version = 2, job_claim = 7, ended_at_ms = 0 WHERE id = 'up-1'")
 	if err := f.Commit(in); !errors.Is(err, stack.ErrUpdateConflict) {
-		t.Fatalf("release with the held job still listed as the writer: %v", err)
+		t.Fatalf("release with the another claim still listed as the writer: %v", err)
 	}
-	f.Seed("UPDATE updates SET status = 'failed', ended_at_ms = 7 WHERE id = 'up-1'")
+	f.Seed("UPDATE updates SET status = 'failed', version = 1, job_claim = 8, ended_at_ms = 7 WHERE id = 'up-1'")
 
 	f.Fault(true)
 	err := f.Commit(in)
@@ -82,7 +86,7 @@ func CheckIdleStackCommit(t *testing.T, s IdleStackStore, f IdleStackFixture) {
 	if err == nil || !strings.Contains(err.Error(), "injected fault") {
 		t.Fatalf("audit append: %v", err)
 	}
-	const seededHolds = 3
+
 	checkStackReleaseCounts(t, s, seededHolds, 0)
 	raceStackRelease(t, in, f.Commit)
 	checkStackReleaseCounts(t, s, 0, 1)
@@ -114,7 +118,7 @@ func raceStackRelease(t *testing.T, in *changehold.Release, commit func(*changeh
 	}
 }
 
-func checkStackReleaseCounts(t *testing.T, s IdleStackStore, holds, entries int) {
+func checkStackReleaseCounts(t *testing.T, s StackHoldStore, holds, entries int) {
 	t.Helper()
 	open, err := s.OpenUnitHolds(t.Context(), releaseNS, []string{idleStackID})
 	if err != nil || len(open) != holds {
@@ -138,5 +142,75 @@ func checkStackReleaseAudit(t *testing.T, e *audit.Entry) {
 	if e.ObjectID != idleStackID || e.FenceVersion != 1 || e.Subject != releaseActor || e.Reason != releaseReason ||
 		e.Outcome != audit.OutcomeSuccess || len(e.Changes) != 2 || e.Changes[1].Key != releasedJobsKey || e.Changes[1].New != `["job-a"]` {
 		t.Fatalf("wrong release audit entry: %+v", e)
+	}
+}
+
+// CheckActiveStackCommit verifies that the terminal update and all hold
+// ends share the commit of the release entry.
+func CheckActiveStackCommit(t *testing.T, s StackHoldStore, f StackHoldFixture) {
+	t.Helper()
+	in := SeedIdleStack(t, f.Seed)
+	ref, targetErr := in.StackTarget()
+	if targetErr != nil {
+		t.Fatal(targetErr)
+	}
+	f.Seed(`UPDATE updates SET status = 'running', version = 2, ended_at_ms = 0, journal_version = 1,
+ lease_expires_at_ms = 9999999999999, job_fence = 2 WHERE id = 'up-1'`)
+	if err := f.Commit(in); !errors.Is(err, stack.ErrUpdateConflict) {
+		t.Fatalf("release across fences: %v", err)
+	}
+	f.Seed("UPDATE updates SET job_fence = 1 WHERE id = 'up-1'")
+	f.Seed(
+		`INSERT INTO update_journal (stack_id,update_id,arrival,blob_key,sha256,md5,size,lowest_sequence,sequence_ids,operation_ids)
+ VALUES ('stk-a','up-1',1,'pending',$1,$2,1,1,'[1]','[]')`,
+		stackLeaseDigest(),
+		stackLeaseDigest(),
+	)
+	if err := f.Commit(in); !errors.Is(err, stack.ErrUpdateConflict) {
+		t.Fatalf("release with pending batches: %v", err)
+	}
+	checkWriterUnchanged(t, s, ref)
+	f.Seed("DELETE FROM update_journal WHERE stack_id = 'stk-a' AND update_id = 'up-1'")
+	f.Fault(true)
+	err := f.Commit(in)
+	f.Fault(false)
+	if err == nil || !strings.Contains(err.Error(), "injected fault") {
+		t.Fatalf("active release audit: %v", err)
+	}
+	checkWriterUnchanged(t, s, ref)
+	if err := f.Commit(in); err != nil {
+		t.Fatal(err)
+	}
+	checkStackReleaseCounts(t, s, 0, 1)
+	checkCanceledWriter(t, s, ref)
+	if saveErr := f.CanSave("up-1", stackLeaseDigest()); !errors.Is(saveErr, stack.ErrWrongUpdateState) {
+		t.Fatalf("checkpoint after cancellation: %v", saveErr)
+	}
+}
+
+func checkWriterUnchanged(t *testing.T, s StackHoldStore, ref stack.Ref) {
+	t.Helper()
+	checkStackReleaseCounts(t, s, seededHolds, 0)
+	u, err := s.GetUpdate(t.Context(), ref, "up-1")
+	if err != nil || u.Status != stack.StatusRunning || u.Revision != 3 || !u.EndedAt.IsZero() ||
+		u.Lease.ExpiresAt.IsZero() {
+		t.Fatalf("writer after rollback: %s revision %d, %v", u.Status, u.Revision, err)
+	}
+	st, err := s.GetStack(t.Context(), ref)
+	if err != nil || st.Version != 1 {
+		t.Fatalf("stack after rollback: version %d, %v", st.Version, err)
+	}
+}
+
+func checkCanceledWriter(t *testing.T, s StackHoldStore, ref stack.Ref) {
+	t.Helper()
+	u, err := s.GetUpdate(t.Context(), ref, "up-1")
+	if err != nil || u.Status != stack.StatusCanceled || u.Revision != 4 || u.EndedAt.IsZero() ||
+		!u.Lease.ExpiresAt.IsZero() {
+		t.Fatalf("released writer: %s revision %d, %v", u.Status, u.Revision, err)
+	}
+	st, err := s.GetStack(t.Context(), ref)
+	if err != nil || st.Version != 2 {
+		t.Fatalf("stack after release: version %d, %v", st.Version, err)
 	}
 }
