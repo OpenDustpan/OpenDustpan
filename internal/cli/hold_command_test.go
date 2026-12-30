@@ -15,10 +15,10 @@ import (
 
 const (
 	holdViewPath = "/api/dustpan/v1/namespaces/acme/units/ws-1/change-hold"
-	holdView     = `{"namespace":"acme","unitID":"ws-1","changeHolds":[` +
-		`{"jobID":"job-a","reason":"lease-ended","openedAt":"2026-01-02T03:04:05Z"},` +
-		`{"jobID":"job-b","reason":"restored","openedAt":"2026-01-02T03:04:06Z"},` +
-		`{"jobID":"job-a","reason":"restored","openedAt":"2026-01-02T03:04:07Z"}]}`
+	holdView     = `{"namespace":"acme","unitId":"ws-1","changeHolds":[` +
+		`{"jobId":"job-a","reason":"lease-ended","openedAt":"2026-01-02T03:04:05Z"},` +
+		`{"jobId":"job-b","reason":"restored","openedAt":"2026-01-02T03:04:06Z"},` +
+		`{"jobId":"job-a","reason":"restored","openedAt":"2026-01-02T03:04:07Z"}]}`
 	holdExplanation = "private operator notes"
 )
 
@@ -128,12 +128,12 @@ func TestReleaseHoldRejectsPreview(t *testing.T) {
 		{"extra document", 200, holdView + "{}"},
 		{"unknown field", 200, strings.Replace(holdView, "{", `{"extra":false,`, 1)},
 		{"duplicate", 200, strings.Replace(holdView, "{", `{"namespace":"other",`, 1)},
-		{"nested duplicate", 200, strings.Replace(holdView, `"jobID"`, `"jobID":"job-hidden","jobID"`, 1)},
-		{"case", 200, strings.Replace(holdView, "jobID", "JobID", 1)},
+		{"nested duplicate", 200, strings.Replace(holdView, `"jobId"`, `"jobId":"job-hidden","jobId"`, 1)},
+		{"case", 200, strings.Replace(holdView, "jobId", "JobID", 1)},
 		{"wrong unit", 200, strings.Replace(holdView, "ws-1", "ws-2", 1)},
 		{"wrong namespace", 200, strings.Replace(holdView, "acme", "other", 1)},
 		{"hidden job", 200, strings.Replace(holdView, "job-a", `job-a\n`, 1)},
-		{"no jobs", 200, `{"namespace":"acme","unitID":"ws-1","changeHolds":[]}`},
+		{"no jobs", 200, `{"namespace":"acme","unitId":"ws-1","changeHolds":[]}`},
 		{"bad time", 200, strings.Replace(holdView, "2026", holdExplanation, 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

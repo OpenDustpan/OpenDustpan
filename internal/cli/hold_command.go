@@ -136,7 +136,7 @@ func setHoldFlag(fs *flag.FlagSet, arg string, rest []string) (int, bool) {
 }
 
 type holdViewRow struct {
-	Job      string              `json:"jobID"`
+	Job      string              `json:"jobId"` //nolint:tagliatelle // The v1 schema requires jobId.
 	Reason   changehold.OpenCode `json:"reason"`
 	OpenedAt time.Time           `json:"openedAt"`
 }
@@ -157,7 +157,7 @@ func (conn inventoryConn) previewHolds(ctx context.Context, p HoldPrompt) (HoldP
 	}
 	var wire struct {
 		Namespace string        `json:"namespace"`
-		UnitID    string        `json:"unitID"`
+		UnitID    string        `json:"unitId"` //nolint:tagliatelle // The v1 schema requires unitId.
 		Holds     []holdViewRow `json:"changeHolds"`
 	}
 	if json.Unmarshal(raw, &wire, json.RejectUnknownMembers(true)) != nil || wire.Holds == nil {

@@ -34,11 +34,15 @@ type holdTarget struct {
 	owner namespace.ID
 }
 
-// HoldReleaseHandler builds the POST handler for a namespace and unitID.
+// HoldReleaseHandler builds the POST handler for a namespace and unit_id.
 // It registers no route.
 func (h *Handler) HoldReleaseHandler(service HoldReleaseService) http.HandlerFunc {
+	return route.Enforce(h.kit(), HoldReleaseErrors(h.logger).Write, h.holdReleaseSteps(service))
+}
+
+func (h *Handler) holdReleaseSteps(service HoldReleaseService) route.Steps[holdTarget] {
 	writer := HoldReleaseErrors(h.logger)
-	return route.Enforce(h.kit(), writer.Write, route.Steps[holdTarget]{
+	return route.Steps[holdTarget]{
 		Scope: route.ScopeAuthorized,
 		Actions: []identity.Action{
 			identity.ActionNamespaceRead,
@@ -75,10 +79,10 @@ func (h *Handler) HoldReleaseHandler(service HoldReleaseService) http.HandlerFun
 			}
 			w.WriteHeader(http.StatusNoContent)
 		},
-	})
+	}
 }
 
-func (h *Handler) resolveHoldRelease(w http.ResponseWriter, r *http.Request) (holdTarget, error) {
+func (h *Handler) resolveHoldRelease(_ http.ResponseWriter, r *http.Request) (holdTarget, error) {
 	var target holdTarget
 	target.obj = identity.ServerObject()
 	name, err := namespace.ParseName(r.PathValue("namespace"))
@@ -102,7 +106,8 @@ func (h *Handler) resolveHoldRelease(w http.ResponseWriter, r *http.Request) (ho
 
 	target.obj = identity.NamespaceObject(name)
 	target.owner = ns.ID
-	unit, err := h.resolveUnitByID(w, r)
+	id := r.PathValue("unit_id")
+	unit, err := h.liveUnitByID(r.Context(), id)
 	if errors.Is(err, coreinventory.ErrUnitNotFound) {
 		return target, nil
 	}
@@ -113,8 +118,8 @@ func (h *Handler) resolveHoldRelease(w http.ResponseWriter, r *http.Request) (ho
 		return target, nil
 	}
 
-	// resolveUnitByID compared the ID from the store with this path value.
-	target.obj = unit.WithUnitID(r.PathValue("unitID"))
+	// liveUnitByID compared the ID from the store with this path value.
+	target.obj = unit.WithUnitID(id)
 	target.fence = ns.Fence()
 
 	return target, nil

@@ -20,10 +20,10 @@ func TestReleaseUsesForcedUnlockGates(t *testing.T) {
 				wrongIDReader{Reader: nil, row: releaseUnit()},
 				"",
 				log,
-				holdAccess{auth: releaseCaller{tokenAuthenticator{}}, guard: guard},
+				holdAccess{auth: releaseCaller{tokenAuthenticator{}}, guard: guard, sessions: nil},
 			)
 			var svc releaseStub
-			rec := callRelease(t, h.HoldReleaseHandler(&svc), "acme", "ws-1", releaseBody)
+			rec := postHold(t, registeredHolds(t, h, log, &svc), releaseBody)
 			if rec.Code != rf.status || svc.calls != 0 || len(guard.seen) != 1 || len(log.entries) != 1 {
 				t.Fatalf(
 					"status %d, releases %d, checks %d, audit entries %d",
@@ -47,14 +47,15 @@ func TestReleaseUsesForcedUnlockGates(t *testing.T) {
 func TestReleaseFailsClosedWhenGuardIsDown(t *testing.T) {
 	t.Parallel()
 	var svc releaseStub
+	log := newTestAudit()
 	h := newReleaseHandlerWithAuth(
 		t,
 		wrongIDReader{Reader: nil, row: releaseUnit()},
 		"",
-		newTestAudit(),
-		holdAccess{auth: releaseCaller{tokenAuthenticator{}}, guard: newRecordingGuard(errGuardDown)},
+		log,
+		holdAccess{auth: releaseCaller{tokenAuthenticator{}}, guard: newRecordingGuard(errGuardDown), sessions: nil},
 	)
-	rec := callRelease(t, h.HoldReleaseHandler(&svc), "acme", "ws-1", releaseBody)
+	rec := postHold(t, registeredHolds(t, h, log, &svc), releaseBody)
 	if rec.Code != http.StatusServiceUnavailable || svc.calls != 0 {
 		t.Fatalf("status %d, releases %d", rec.Code, svc.calls)
 	}

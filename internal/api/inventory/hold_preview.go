@@ -15,23 +15,27 @@ import (
 )
 
 type previewOpening struct {
-	Job      string              `json:"jobID"`
+	Job      string              `json:"jobId"` //nolint:tagliatelle // The v1 schema requires jobId.
 	Reason   changehold.OpenCode `json:"reason"`
 	OpenedAt time.Time           `json:"openedAt"`
 }
 
 type releasePreview struct {
 	Namespace string           `json:"namespace"`
-	UnitID    string           `json:"unitID"`
+	UnitID    string           `json:"unitId"` //nolint:tagliatelle // The v1 schema requires unitId.
 	Holds     []previewOpening `json:"changeHolds"`
 }
 
 // HoldPreviewHandler builds the read for a person preparing to release
 // holds. It registers no route. Ordinary inventory reads omit job IDs.
 func (h *Handler) HoldPreviewHandler(store changeholdsvc.PreviewStore, log audit.Store) http.HandlerFunc {
+	return route.Enforce(h.kit(), HoldReleaseErrors(h.logger).Write, h.holdPreviewSteps(store, log))
+}
+
+func (h *Handler) holdPreviewSteps(store changeholdsvc.PreviewStore, log audit.Store) route.Steps[holdTarget] {
 	guard := changeholdsvc.ReleaseGuard{Authorizer: h.authz, Audit: log}
 	writer := HoldReleaseErrors(h.logger)
-	return route.Enforce(h.kit(), writer.Write, route.Steps[holdTarget]{
+	return route.Steps[holdTarget]{
 		Scope: route.ScopeAuthorized,
 		Actions: []identity.Action{
 			identity.ActionNamespaceRead,
@@ -64,7 +68,7 @@ func (h *Handler) HoldPreviewHandler(store changeholdsvc.PreviewStore, log audit
 			w.Header().Set("Cache-Control", "no-store")
 			h.writeJSON(ctx, w, http.StatusOK, body)
 		},
-	})
+	}
 }
 
 func (h *Handler) authorizeHoldPreview(r *http.Request, p identity.Principal, target holdTarget) error {

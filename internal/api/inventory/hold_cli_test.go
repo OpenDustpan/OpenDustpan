@@ -3,13 +3,11 @@ package inventory_test
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
-	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/changeholdsvc"
 	"opendustpan.org/opendustpan/internal/cli"
@@ -70,13 +68,14 @@ func TestHoldReleaseFromCLI(t *testing.T) {
 	}
 }
 
-// Only the test mux binds the routes. The CLI must speak the real preview
+// Use the separate hold mux. The CLI must speak the real preview
 // and release formats, including the target and the displayed job IDs.
 func (tc holdCLIUse) check(t *testing.T) {
 	t.Helper()
 	log := newTestAudit()
+	guard := newRecordingGuard(nil)
 	h := newReleaseHandlerWithAuth(t, wrongIDReader{Reader: nil, row: releaseUnit()}, "", log, holdAccess{
-		auth: holdCLIAuth{tc.kind}, guard: stategate.Off("the test keeps no gates"),
+		auth: holdCLIAuth{tc.kind}, guard: guard, sessions: nil,
 	})
 	var store previewStore
 	var tx holdCLITransaction
@@ -85,16 +84,19 @@ func (tc holdCLIUse) check(t *testing.T) {
 		Guard:    changeholdsvc.ReleaseGuard{Authorizer: releasePolicy{identity.AdminOnly{}, ""}, Audit: log},
 		Releaser: &tx,
 	}
-	const path = "/api/dustpan/v1/namespaces/{namespace}/units/{unitID}/change-hold"
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+path, h.HoldPreviewHandler(&store, log))
-	mux.HandleFunc("POST "+path+"/release", h.HoldReleaseHandler(svc))
-	srv := httptest.NewServer(mux)
+	api, buildErr := h.HoldAPI(&store, log, svc)
+	if buildErr != nil {
+		t.Fatal(buildErr)
+	}
+	srv := httptest.NewServer(api)
 	args := []string{"--server", srv.URL, "--namespace", "acme", "ws-1", "--reason", cliReason}
 	var out, diagnostic strings.Builder
 	err := cli.ReleaseHold(strings.NewReader(tc.answer))(t.Context(), args, &out, &diagnostic)
 	srv.Close()
 	tc.checkReport(t, out.String(), diagnostic.String(), err)
+	if len(guard.seen) != tc.transactions {
+		t.Fatalf("state checks %d, want %d", len(guard.seen), tc.transactions)
+	}
 	if store.calls != tc.previews || tx.calls != tc.transactions || len(log.entries) != tc.denials {
 		t.Fatalf("previews %d, transactions %d, denials %d", store.calls, tx.calls, len(log.entries))
 	}

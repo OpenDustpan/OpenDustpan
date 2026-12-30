@@ -52,7 +52,7 @@ func TestHoldPreviewRequiresJobReadAndReleaseAuthority(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 			req.Header.Set("Authorization", "Bearer test-token")
 			req.SetPathValue("namespace", "acme")
-			req.SetPathValue("unitID", "ws-1")
+			req.SetPathValue("unit_id", "ws-1")
 			rec := httptest.NewRecorder()
 			h.HoldPreviewHandler(&store, log)(rec, req)
 			if rec.Code != tc.want {
@@ -72,7 +72,7 @@ func checkPreviewBody(t *testing.T, rec *httptest.ResponseRecorder, calls, wantS
 		}
 		return
 	}
-	const want = `{"namespace":"acme","unitID":"ws-1","changeHolds":[{"jobID":"job-private","reason":"restored","openedAt":"1970-01-01T00:00:01Z"}]}`
+	const want = `{"namespace":"acme","unitId":"ws-1","changeHolds":[{"jobId":"job-private","reason":"restored","openedAt":"1970-01-01T00:00:01Z"}]}`
 	if calls != 1 || strings.TrimSpace(body) != want || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("preview %s, calls %d", body, calls)
 	}

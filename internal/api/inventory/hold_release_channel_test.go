@@ -36,7 +36,7 @@ func TestHoldReleaseChannel(t *testing.T) {
 			serve := holdHandler(t, &svc, wrongIDReader{Reader: nil, row: releaseUnit()}, tc.deny, log)
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(tc.body))
 			r.SetPathValue("namespace", "acme")
-			r.SetPathValue("unitID", "ws-1")
+			r.SetPathValue("unit_id", "ws-1")
 			r.Header.Set("Authorization", "Bearer test-token")
 			for _, line := range tc.headers {
 				r.Header.Add("Dustpan-Channel", line)

@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
@@ -105,13 +106,14 @@ func newReleaseHandler(
 ) *apiinventory.Handler {
 	t.Helper()
 	return newReleaseHandlerWithAuth(t, units, deny, log, holdAccess{
-		auth: releaseCaller{tokenAuthenticator{}}, guard: stategate.Off("the test keeps no gates"),
+		auth: releaseCaller{tokenAuthenticator{}}, guard: stategate.Off("the test keeps no gates"), sessions: nil,
 	})
 }
 
 type holdAccess struct {
-	auth  identity.Authenticator
-	guard stategate.Guard
+	auth     identity.Authenticator
+	guard    stategate.Guard
+	sessions *sessionauth.Checker
 }
 
 func newReleaseHandlerWithAuth(
@@ -136,6 +138,7 @@ func newReleaseHandlerWithAuth(
 	cfg.Lifecycles = testLifecycles()
 	cfg.ReadScope = fixedScope{err: nil, ids: nil, all: true}
 	cfg.Authenticator = access.auth
+	cfg.Sessions = access.sessions
 	cfg.Authorizer = releasePolicy{identity.AdminOnly{}, deny}
 	cfg.Logger = slog.New(slog.DiscardHandler)
 	cfg.Audit = log
@@ -159,7 +162,7 @@ func callRelease(t *testing.T, serve http.HandlerFunc, name, id, body string) *h
 	t.Helper()
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(body))
 	r.SetPathValue("namespace", name)
-	r.SetPathValue("unitID", id)
+	r.SetPathValue("unit_id", id)
 	r.Header.Set("Authorization", "Bearer test-token")
 	rec := httptest.NewRecorder()
 	serve(rec, r)
@@ -253,7 +256,7 @@ func TestHoldReleaseHandlerNeedsSignedInPOST(t *testing.T) {
 	serve := holdHandler(t, &svc, wrongIDReader{Reader: nil, row: releaseUnit()}, "", newTestAudit())
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(releaseBody))
 	r.SetPathValue("namespace", "acme")
-	r.SetPathValue("unitID", "ws-1")
+	r.SetPathValue("unit_id", "ws-1")
 	rec := httptest.NewRecorder()
 	serve(rec, r)
 	if rec.Code != http.StatusUnauthorized || svc.calls != 0 {
