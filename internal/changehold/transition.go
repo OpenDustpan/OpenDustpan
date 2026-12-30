@@ -14,7 +14,7 @@ import (
 // time. The caller must supply the subject of the person it authorized and
 // check the complete set of holds and competing writers in the transaction
 // that saves the change and its audit entry.
-func (h Hold) Release(subject, reason string, now time.Time) (Hold, error) {
+func (h *Hold) Release(subject, reason string, now time.Time) (Hold, error) {
 	if err := h.Validate(); err != nil {
 		return Hold{}, err
 	}
@@ -34,8 +34,9 @@ func (h Hold) Release(subject, reason string, now time.Time) (Hold, error) {
 		return Hold{}, fmt.Errorf("%w: %w", ErrInvalidRelease, err)
 	}
 
-	h.EndedAt, h.EndKind = now, EndReleased
-	h.EndedBy, h.EndReason = subject, reason
+	released := *h
+	released.EndedAt, released.EndKind = now, EndReleased
+	released.EndedBy, released.EndReason = subject, reason
 
-	return h, nil
+	return released, nil
 }
