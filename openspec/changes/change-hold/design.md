@@ -139,6 +139,7 @@ finish reads the mark when it ends the hold. This avoids comparing the clocks of
 | `operation_id`, `claim_token` | the durable operation and the claim that recorded the start; they give the lease when the job is missing |
 | `started_at_ms` | the time of the recorded start |
 | `opened_at_ms`, `open_code` | the time when the hold opened and its reason code, or NULL |
+| `accepted_outcome` | The result of a signed finish that the server accepted for this open hold: `succeeded` or `failed`. Empty means unknown. A restore keeps this evidence and cannot infer a result from the state of the job. |
 | `ended_at_ms`, `end_kind`, `ended_by`, `end_reason` | the end: `confirmed` or `released`; the person; the reason |
 
 The row must survive the job and its claims, so it has no foreign key to them. It has none to the unit or the
