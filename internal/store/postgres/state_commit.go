@@ -70,18 +70,7 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 		if liveErr != nil {
 			return liveErr
 		}
-		// A streamed upload declares a placeholder. Under an exclusive claim
-		// the document supplies the final serial, including the first one.
-		if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace {
-			if sv.Force || live.Force {
-				return workspace.ErrJobWrite
-			}
-			if attemptErr := checkWholeAttempt(ctx, q, wrow.ID, &live); attemptErr != nil {
-				return attemptErr
-			}
-			live.ClientSerial = row.Serial
-		}
-		if serialErr := recordClientSerial(ctx, q, &live); serialErr != nil {
+		if serialErr := recordFinalizeSerial(ctx, q, &live, &sv); serialErr != nil {
 			return serialErr
 		}
 		if writeErr := writeFinalize(ctx, tx.unitStateTx, wrow, row); writeErr != nil {
@@ -131,6 +120,26 @@ func recordMerge(ctx context.Context, locked auditlock.Tx, m codec.MergeRecord) 
 		return fmt.Errorf("record merge: %w", err)
 	}
 	return nil
+}
+
+// recordFinalizeSerial checks the durable attempt for an exclusive write.
+// A stream declared a placeholder. Its final serial comes from the document.
+func recordFinalizeSerial(
+	ctx context.Context,
+	q *db.Queries,
+	live *db.GetLiveClaimOfStateVersionRow,
+	sv *workspace.StateVersion,
+) error {
+	if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace {
+		if sv.Force || live.Force {
+			return workspace.ErrJobWrite
+		}
+		if err := checkWholeAttempt(ctx, q, sv.Workspace.String(), live); err != nil {
+			return err
+		}
+		live.ClientSerial = sv.Serial
+	}
+	return recordClientSerial(ctx, q, live)
 }
 
 // recordClientSerial checks the client serial of the pending version against

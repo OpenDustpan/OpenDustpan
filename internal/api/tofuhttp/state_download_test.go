@@ -24,8 +24,9 @@ const downloadState = `{"version":4,"serial":1}`
 
 // stateUnits is a fakeUnits that holds one state version.
 type stateUnits struct {
-	wantJob string
 	*fakeUnits
+
+	wantJob string
 }
 
 // ReadStateForClaim answers the state version.
