@@ -443,7 +443,8 @@ the request, and the server writes nothing to the job.
    while `freshAuthEnabled` is on.
 4. An agent cannot approve. An agent can reject. An approval with an access token
    counts only for a gate that names the principal in `machineIds`, has no window
-   and has `humansOnly` absent or false.
+   and has `humansOnly` absent or false. A machine that started the job cannot
+   approve it, even when the gate has `allowSelf`.
    Any other token answers 403. A job token and a trust token cannot approve.
 5. The person who started the job cannot approve it, also when an agent started it for that
    person, unless the gate has `allowSelf`. That person can reject.
@@ -462,8 +463,8 @@ the request, and the server writes nothing to the job.
    the dispatch refuses the approvals then.
 
 One approval keeps the job in `awaiting-approval` until the gate has all the approvals
-that it needs from distinct people. The last approval moves the job to `queued`. A
-rejection moves the job to `rejected` at once. A caller with `job:approve` on the unit
+that it needs from distinct principals. Two tokens of one machine count as one
+approver. The last approval moves the job to `queued`. A rejection moves the job to `rejected` at once. A caller with `job:approve` on the unit
 can reject, including a caller who cannot fill any gate, because a rejection only
 stops the change. A caller who did not start the job also needs `job:cancel` on the unit.
 Without it the answer is 403 with the code `access.denied`, and it names `job:cancel`. Each verdict adds one entry of the kind `change` to the audit log of the namespace. The
@@ -509,7 +510,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | 403 | `access.denied` | The caller lacks `job:approve` on the unit, or lacks `job:cancel` for a rejection of a job that another caller started |
 | 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. For example, each requirement names only machines and the caller is a person. Or no requirement names the machine that calls. The message names the requirements |
 | 403 | `job.agent-denied` | An agent tried to approve |
-| 403 | `job.self-approval` | The person who started the job tried to approve it |
+| 403 | `job.self-approval` | The person or machine that started the job tried to approve it. Only a person can use `allowSelf`. |
 | 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step. Or the step of the caller does not meet the `freshAuthSeconds` of any requirement. Or each requirement that names the machine has a window |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
 | 409 | `job.already-approved` | The caller approved this phase already |
