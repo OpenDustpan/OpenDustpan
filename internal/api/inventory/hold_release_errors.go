@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -110,6 +111,9 @@ func classifyHoldReleaseInUse(err error) (problem.Problem, bool) {
 		if lock, ok := workspace.RefusingLock(err); ok && lock.Locked() {
 			return classifyHoldInUse(lock.Holder, holdLockDetail), true
 		}
+	}
+	if errors.Is(err, changehold.ErrInUse) {
+		return classifyHoldInUse(holdername.Other, "uses the unit."), true
 	}
 
 	return problem.Pass()

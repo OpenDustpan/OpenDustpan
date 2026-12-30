@@ -51,7 +51,7 @@ func TestHoldReleaseHidesUnreadableUnits(t *testing.T) {
 	errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, 404, []byte(want), code(errcode.LockTargetNotFound))
 	for _, e := range []error{
 		read, nsRead, manuallock.ErrTargetNotFound, namespace.ErrNotFound, workspace.ErrNotFound,
-		stack.ErrNotFound, errors.Join(read, changehold.ErrJobRuns),
+		stack.ErrNotFound, errors.Join(read, changehold.ErrJobRuns), errors.Join(read, changehold.ErrInUse),
 	} {
 		if got := holdFailure(t, e, 404); got != want {
 			t.Fatalf("different answers for a missing and a hidden unit: %s vs %s", got, want)
@@ -113,5 +113,18 @@ func TestHoldReleaseErrorCodes(t *testing.T) {
 				t.Fatalf("missing %q in %s", tc.text, body)
 			}
 		})
+	}
+}
+
+func TestHoldReleaseWithoutHolderDetails(t *testing.T) {
+	t.Parallel()
+	body := holdFailure(t, changehold.ErrInUse, 409)
+	errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, 409, []byte(body), errcodetest.Want{
+		Code:        errcode.ChangeHoldInUse,
+		Args:        map[string]any{"holder": "another-principal"},
+		RequestBody: nil,
+	})
+	if strings.Contains(body, "force-unlock") {
+		t.Fatal("recommended unlocking without evidence of a lock")
 	}
 }
