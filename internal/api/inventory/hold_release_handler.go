@@ -129,6 +129,19 @@ func (h *Handler) resolveHoldRelease(_ http.ResponseWriter, r *http.Request) (ho
 }
 
 func (h *Handler) authorizeHoldRelease(r *http.Request, p identity.Principal, target holdTarget) error {
+	if err := h.authorizeHoldActor(r, p, target); err != nil {
+		return err
+	}
+	// A selector for a different inventory snapshot must never fall
+	// through to the live unit, even if its stable ID matches.
+	if q := queryOf(r); q.Err() != nil || len(q.Except()) != 0 {
+		h.recordHoldRefusal(r, p, target.obj, errcode.RequestInvalidQuery, "unexpected change hold selector")
+		return errInvalidQuery
+	}
+	return nil
+}
+
+func (h *Handler) authorizeHoldActor(r *http.Request, p identity.Principal, target holdTarget) error {
 	if !target.obj.IsUnit() {
 		h.recordHoldRefusal(r, p, target.obj, errcode.LockTargetNotFound, "change hold target not found")
 		return coreinventory.ErrUnitNotFound
@@ -152,13 +165,6 @@ func (h *Handler) authorizeHoldRelease(r *http.Request, p identity.Principal, ta
 	if !holdcaller.Person(r, p, &by) {
 		h.recordHoldRefusal(r, p, target.obj, errcode.AccessDenied, "only a person can release a change hold")
 		return identity.ErrDenied
-	}
-
-	// A selector for a different inventory snapshot must never fall
-	// through to the live unit, even if its stable ID matches.
-	if q := queryOf(r); q.Err() != nil || len(q.Except()) != 0 {
-		h.recordHoldRefusal(r, p, target.obj, errcode.RequestInvalidQuery, "unexpected change hold selector")
-		return errInvalidQuery
 	}
 
 	return nil

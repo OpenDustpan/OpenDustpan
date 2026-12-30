@@ -42,6 +42,29 @@ func NewDeletedReleaseService(guard ReleaseGuard, store DeletedCommitStore) *Del
 // Release re-resolves the stable ID and binds the transaction to the exact
 // owner and deletion seen here. Hidden units are indistinguishable from misses.
 func (s *DeletedService) Release(ctx context.Context, input *changehold.Release) error {
+	return s.releaseDeleted(ctx, input, nil)
+}
+
+// ReleaseAt pins an HTTP release to the exact deletion and namespace
+// incarnation observed by its resolver, including across gate checks.
+func (s *DeletedService) ReleaseAt(
+	ctx context.Context,
+	owner namespace.ID,
+	at time.Time,
+	input *changehold.Release,
+) error {
+	if input == nil || !validDeletedPreview(input, owner, at) {
+		return identity.ErrInvalidObject
+	}
+	expected := DeletedPreview{Unit: input.Unit, Owner: owner, Fence: input.Fence, DeletedAt: at}
+	return s.releaseDeleted(ctx, input, &expected)
+}
+
+func (s *DeletedService) releaseDeleted(
+	ctx context.Context,
+	input *changehold.Release,
+	expected *DeletedPreview,
+) error {
 	if s == nil || s.store == nil || s.guard.Authorizer == nil || s.guard.Audit == nil {
 		return ErrMissingDependency
 	}
@@ -62,33 +85,23 @@ func (s *DeletedService) Release(ctx context.Context, input *changehold.Release)
 		in.By.Origin = &origin
 	}
 	in.Request.Jobs = slices.Clone(in.Request.Jobs)
-	return s.authorizeDeleted(ctx, &in)
+	return s.authorizeDeleted(ctx, &in, expected)
 }
 
-func (s *DeletedService) authorizeDeleted(ctx context.Context, in *changehold.Release) error {
-	ns, err := s.store.GetNamespace(ctx, in.Fence.Namespace)
-	if errors.Is(err, namespace.ErrNotFound) {
-		return inventory.ErrUnitNotFound
-	}
+func (s *DeletedService) authorizeDeleted(ctx context.Context, in *changehold.Release, expected *DeletedPreview) error {
+	ns, err := s.deletedOwner(ctx, in, expected)
 	if err != nil {
-		return fmt.Errorf("resolve deleted unit namespace: %w", err)
+		return err
 	}
-	if ns.Name != in.Fence.Namespace {
-		return inventory.ErrUnitNotFound
-	}
-	if _, parseErr := namespace.ParseID(ns.ID.String()); parseErr != nil {
-		return namespace.ErrFenced
-	}
-	if ns.Fence() != in.Fence {
-		return namespace.ErrFenced
-	}
-
 	if readErr := s.read(ctx, in, identity.ActionNamespaceRead, identity.NamespaceObject(ns.Name)); readErr != nil {
 		return readErr
 	}
 	deleted, err := s.resolve(ctx, in)
 	if err != nil {
 		return err
+	}
+	if expected != nil && !deleted.Equal(expected.DeletedAt) {
+		return s.guard.deny(ctx, in, "change hold target not found", inventory.ErrUnitNotFound)
 	}
 	if readErr := s.read(ctx, in, identity.ActionUnitRead, in.Unit); readErr != nil {
 		return readErr
@@ -139,4 +152,38 @@ func matchesDeletion(unit identity.Object, d *inventory.DeletedEntry) bool {
 	}
 	resolved, err := identity.UnitObject(d.Tool, d.Namespace, d.Name)
 	return err == nil && resolved.WithUnitID(d.UnitID) == unit
+}
+
+func (s *DeletedService) deletedOwner(
+	ctx context.Context,
+	in *changehold.Release,
+	expected *DeletedPreview,
+) (namespace.Namespace, error) {
+	ns, err := s.store.GetNamespace(ctx, in.Fence.Namespace)
+	if errors.Is(err, namespace.ErrNotFound) {
+		return namespace.Namespace{}, missingDeletedOwner(expected)
+	}
+	if err != nil {
+		return namespace.Namespace{}, fmt.Errorf("resolve deleted unit namespace: %w", err)
+	}
+	if ns.Name != in.Fence.Namespace || (expected != nil && ns.ID != expected.Owner) {
+		return namespace.Namespace{}, missingDeletedOwner(expected)
+	}
+	if _, parseErr := namespace.ParseID(ns.ID.String()); parseErr != nil {
+		return namespace.Namespace{}, namespace.ErrFenced
+	}
+	if ns.Fence() != in.Fence {
+		return namespace.Namespace{}, namespace.ErrFenced
+	}
+
+	return ns, nil
+}
+
+// The HTTP adapter records this miss in the server scope. A name and
+// failover version alone cannot identify the original audit namespace.
+func missingDeletedOwner(expected *DeletedPreview) error {
+	if expected != nil {
+		return namespace.ErrNotFound
+	}
+	return inventory.ErrUnitNotFound
 }

@@ -57,16 +57,7 @@ func (h *Handler) holdPreviewSteps(store changeholdsvc.PreviewStore, log audit.S
 				writer.Write(ctx, w, err)
 				return
 			}
-			body := releasePreview{
-				Namespace: in.Fence.Namespace.String(),
-				UnitID:    in.Unit.UnitID(),
-				Holds:     make([]previewOpening, len(rows)),
-			}
-			for i, row := range rows {
-				body.Holds[i] = previewOpening{Job: row.Job, Reason: row.Reason, OpenedAt: row.OpenedAt.UTC()}
-			}
-			w.Header().Set("Cache-Control", "no-store")
-			h.writeJSON(ctx, w, http.StatusOK, body)
+			h.writeHoldPreview(w, r, &in, rows)
 		},
 	}
 }
@@ -75,8 +66,30 @@ func (h *Handler) authorizeHoldPreview(r *http.Request, p identity.Principal, ta
 	if err := h.authorizeHoldRelease(r, p, target); err != nil {
 		return err
 	}
+	return h.authorizeHoldJobs(r, p, target)
+}
+
+func (h *Handler) authorizeHoldJobs(r *http.Request, p identity.Principal, target holdTarget) error {
 	return h.kit().AuthorizeUnit(r.Context(), r, p, target.obj, route.Checks{
 		Namespace: identity.NamespaceObject(target.fence.Namespace), Reads: []identity.Action{identity.ActionJobRead},
 		Actions: nil, NotFound: coreinventory.ErrUnitNotFound, RequireAction: false,
 	})
+}
+
+func (h *Handler) writeHoldPreview(
+	w http.ResponseWriter,
+	r *http.Request,
+	in *changehold.Release,
+	rows []changeholdsvc.ReleaseOpening,
+) {
+	body := releasePreview{
+		Namespace: in.Fence.Namespace.String(),
+		UnitID:    in.Unit.UnitID(),
+		Holds:     make([]previewOpening, len(rows)),
+	}
+	for i, row := range rows {
+		body.Holds[i] = previewOpening{Job: row.Job, Reason: row.Reason, OpenedAt: row.OpenedAt.UTC()}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	h.writeJSON(r.Context(), w, http.StatusOK, body)
 }
