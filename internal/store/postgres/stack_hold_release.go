@@ -1,0 +1,86 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/stack"
+)
+
+// prepareStackRelease runs inside the release write transaction. Take the
+// audit lock before the namespace and stack locks. The transaction must keep
+// the locks through the update, hold ends and success entry.
+func prepareStackRelease(ctx context.Context, q *db.Queries, in *changehold.Release) (*changehold.StackRelease, error) {
+	ref, err := in.StackTarget()
+	if err != nil {
+		return nil, err
+	}
+	if fenceErr := checkFenceForShare(ctx, q, in.Fence); fenceErr != nil {
+		return nil, fenceErr
+	}
+
+	row, err := lockStack(ctx, q, ref)
+	if errors.Is(err, stack.ErrUpdateNotFound) {
+		return nil, stack.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	id := row.ID
+	if id != in.Unit.UnitID() {
+		return nil, stack.ErrNotFound
+	}
+
+	var locked stack.Stack
+	locked.ID, locked.Ref = stack.ID(id), ref
+	now, err := databaseNow(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := standingHolds(ctx, q, id, now)
+	if err != nil {
+		return nil, err
+	}
+	active, err := activeForStackRelease(ctx, q, &locked, now)
+	if err != nil && !errors.Is(err, stack.ErrUpdateNotFound) {
+		return nil, err
+	}
+
+	return in.PrepareStack(&locked, active, rows, in.Fence, now)
+}
+
+// The unique index updates_one_running covers the predicate of ActiveUpdate.
+// Starts and ends take the same stack lock. Previews are outside the predicate.
+func activeForStackRelease(
+	ctx context.Context,
+	q *db.Queries,
+	locked *stack.Stack,
+	now time.Time,
+) (*stack.Update, error) {
+	row, err := q.ActiveUpdate(ctx, db.ActiveUpdateParams{
+		Namespace: locked.Ref.Namespace.String(), Project: locked.Ref.Project.String(), Name: locked.Ref.Stack.String(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, stack.ErrUpdateNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the running stack update for release: %w", err)
+	}
+	if row.StackID != locked.ID.String() {
+		return nil, stack.ErrNotFound
+	}
+
+	u, err := fromUpdateRow(row, codec.Millis(now), locked.Ref)
+	if err != nil {
+		return nil, err
+	}
+
+	return &u, nil
+}
