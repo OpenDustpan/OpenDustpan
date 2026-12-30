@@ -24,11 +24,17 @@ func (s *Store) CommitWorkspaceHolds(
 	if f == nil || in.Unit.Tool() != workspace.InventoryTool {
 		return identity.ErrDenied
 	}
-	if f.Expect == "" || f.Candidate.ID == "" {
-		if f.Expect != "" || f.Candidate.ID != "" || f.Before != f.After {
+	if f.Candidate.ID == "" {
+		if f.Before != f.After {
 			return identity.ErrDenied
 		}
+		if f.Expect != "" {
+			return s.releaseEncryptedWorkspaceHolds(ctx, in, f.Before, f.Expect)
+		}
 		return s.releaseWorkspaceHoldsWithoutState(ctx, in, f.Before)
+	}
+	if f.Expect == "" {
+		return identity.ErrDenied
 	}
 	return s.releaseWorkspaceHolds(ctx, in, &workspaceHoldFence{
 		before: f.Before, after: f.After, current: f.Expect, version: f.Candidate,
