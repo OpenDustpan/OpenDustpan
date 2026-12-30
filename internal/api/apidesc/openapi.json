@@ -1610,6 +1610,22 @@
         ],
         "type": "object"
       },
+      "ChangeHoldResponse": {
+        "properties": {
+          "openedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "openedAt",
+          "reason"
+        ],
+        "type": "object"
+      },
       "ChangeOrder": {
         "properties": {
           "authors": {
@@ -5498,6 +5514,16 @@
           "breakGlass": {
             "$ref": "#/components/schemas/JobBreakGlass"
           },
+          "changeHold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ChangeHoldResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cleanup": {
             "$ref": "#/components/schemas/JobCleanup"
           },
@@ -5549,6 +5575,12 @@
             "type": "string"
           },
           "operation": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "outcomeCode": {
             "type": "string"
           },
           "phases": {

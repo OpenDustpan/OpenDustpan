@@ -113,6 +113,29 @@ func (w *openingWorld) check(t *testing.T, want int) {
 
 	records := openingRecords{unit: w.in.Unit, id: w.in.Candidate.Key.Job, code: code}
 	records.check(t, &w.h.Harness)
+	w.checkDocument(t, code)
+}
+
+// checkDocument reads through the same job store as the authorized GET.
+func (w *openingWorld) checkDocument(t *testing.T, code string) {
+	t.Helper()
+
+	reader, ok := w.h.Jobs.(changehold.JobReader)
+	if !ok {
+		t.Fatal("the job store cannot read the opening")
+	}
+
+	k := w.in.Candidate.Key
+	got, err := reader.JobChangeHold(t.Context(), k.UnitID, k.Job)
+	if err != nil || string(got.Reason) != code || got.OpenedAt.IsZero() != (code == "") {
+		t.Errorf("job hold = %+v, %v, want %q", got, err, code)
+	}
+
+	var none changehold.JobHold
+	other, err := reader.JobChangeHold(t.Context(), k.UnitID, "job-other")
+	if err != nil || other != none {
+		t.Errorf("another job got %+v, %v", other, err)
+	}
 }
 
 // openingRecords checks one job. Each case uses a single phase.
