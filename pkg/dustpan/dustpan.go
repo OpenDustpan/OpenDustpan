@@ -902,6 +902,7 @@ type Server struct {
 
 // services holds the domain services that NewServer wires together.
 type services struct {
+	holdRelease *holdReleaseInputs
 	// forgeSvc is the Git host service, or nil when no Git host store is set.
 	// prepareBackground sets it.
 	forgeSvc   *forge.Service
@@ -1087,7 +1088,7 @@ func defaultSettings() *settings {
 		operationLease: 0,
 		watch:          nil,
 		builtinStore: builtinStoreSettings{
-			source: builtinStoreNone, path: "", dsn: "", config: defaultStoreConfig(), handle: nil,
+			source: builtinStoreNone, path: "", dsn: "", config: defaultStoreConfig(), handle: nil, jobs: nil,
 			open: nil, close: nil,
 		},
 		observed: nil,
@@ -2460,7 +2461,7 @@ func checkAuditStores(cfg *settings) error {
 // state with secrets.
 func newWorkspaceService(
 	cfg *settings, namespaces *namespace.Service, secrets *secret.Service, manual *manuallock.Service,
-) (*workspace.Service, error) {
+) (*workspace.Service, *workspace.Config, error) {
 	var locks workspace.ManualLocks
 	if manual != nil {
 		locks = manual
@@ -2475,17 +2476,17 @@ func newWorkspaceService(
 
 	refusals, err := blobRefusals(cfg, workspace.StateBlobFamily())
 	if err != nil {
-		return nil, fmt.Errorf("workspace service: %w", err)
+		return nil, nil, fmt.Errorf("workspace service: %w", err)
 	}
 
 	sweepPrincipal, err := housekeepingPrincipalOf("blob-sweep")
 	if err != nil {
-		return nil, fmt.Errorf("workspace service: %w", err)
+		return nil, nil, fmt.Errorf("workspace service: %w", err)
 	}
 
 	sweepAudit, err := serverAuditOf(cfg.namespaceStore)
 	if err != nil {
-		return nil, fmt.Errorf("workspace service: %w", err)
+		return nil, nil, fmt.Errorf("workspace service: %w", err)
 	}
 
 	config := workspace.Config{
@@ -2518,10 +2519,10 @@ func newWorkspaceService(
 		workspaces, err = workspace.NewService(config)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("workspace service: %w", err)
+		return nil, nil, fmt.Errorf("workspace service: %w", err)
 	}
 
-	return workspaces, nil
+	return workspaces, &config, nil
 }
 
 // noCollections is the membership of a store that holds no collections.
@@ -2550,7 +2551,7 @@ func clockOf(cfg *settings) func() time.Time {
 func newUpdateService(
 	cfg *settings, namespaces *namespace.Service, journal *stack.JournalEntries, tokens *accesstoken.Service,
 	manual *manuallock.Service,
-) (*stack.Updates, error) {
+) (*stack.Updates, *stack.UpdatesConfig, error) {
 	var checker stack.TokenChecker
 	if tokens != nil {
 		checker = tokens
@@ -2574,20 +2575,20 @@ func newUpdateService(
 
 	sealer, err := newItemSealer(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("update service: %w", err)
+		return nil, nil, fmt.Errorf("update service: %w", err)
 	}
 
 	sweepPrincipal, err := housekeepingPrincipalOf("checkpoint-sweep")
 	if err != nil {
-		return nil, fmt.Errorf("update service: %w", err)
+		return nil, nil, fmt.Errorf("update service: %w", err)
 	}
 
 	sweepAudit, err := serverAuditOf(cfg.namespaceStore)
 	if err != nil {
-		return nil, fmt.Errorf("update service: %w", err)
+		return nil, nil, fmt.Errorf("update service: %w", err)
 	}
 
-	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+	config := stack.UpdatesConfig{
 		SupersededGrace: supersededGraceOf(newSettingService(cfg, cfg.namespaceStore)),
 		CheckpointSweep: stack.SweepAccess{
 			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
@@ -2611,12 +2612,13 @@ func newUpdateService(
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 		Sealer:             sealer,
-	})
+	}
+	updates, err := stack.NewUpdates(config)
 	if err != nil {
-		return nil, fmt.Errorf("update service: %w", err)
+		return nil, nil, fmt.Errorf("update service: %w", err)
 	}
 
-	return updates, nil
+	return updates, &config, nil
 }
 
 // checkTLSAndAllowlist validates the TLS pair, the IP allowlist switch and the
@@ -2678,7 +2680,7 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		return services{}, err
 	}
 
-	updates, err := newUpdateService(cfg, namespaces, journal, tokens, manual)
+	updates, writer, err := newUpdateService(cfg, namespaces, journal, tokens, manual)
 	if err != nil {
 		return services{}, err
 	}
@@ -2707,12 +2709,13 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		return services{}, fmt.Errorf("secret service: %w", err)
 	}
 
-	workspaces, err := newWorkspaceService(cfg, namespaces, secrets, manual)
+	workspaces, states, err := newWorkspaceService(cfg, namespaces, secrets, manual)
 	if err != nil {
 		return services{}, err
 	}
 
 	return services{
+		holdRelease: holdReleaseInputsOf(cfg, authz, states, writer),
 		forgeSvc:    nil,
 		manualLocks: manual,
 		namespaces:  namespaces,
