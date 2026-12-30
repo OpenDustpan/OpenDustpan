@@ -17,6 +17,7 @@ import (
 // with unchecked data keeps: the store refuses each leave that names none.
 type keptState struct {
 	maintenance.Store
+
 	running bool
 	called  bool
 }
