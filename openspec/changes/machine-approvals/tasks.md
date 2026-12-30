@@ -40,4 +40,4 @@
 ## 5. Records
 
 - [x] 5.1 ADR 435 and ADR 431 record the answers to the six questions. The proposal says "Open questions: none".
-- [ ] 5.2 Write the OpenSpec changes for the opt-in limits (ADR 435 decision 8) and for the effect of a shared change (ADR 435 decision 10). Check: `make openspec-validate` passes.
+- [x] 5.2 Write the OpenSpec changes for the opt-in limits (ADR 435 decision 8) and for the effect of a shared change (ADR 435 decision 10). See [limit-machine-approvals](../limit-machine-approvals/proposal.md) and [shared-setting-effects](../shared-setting-effects/proposal.md). Both are drafts. Check: `make openspec-validate` passes.
