@@ -24,11 +24,67 @@ type workspaceHoldFence struct {
 // releaseWorkspaceHolds is the commit step for an authorized release with a
 // staged plaintext fence. No blob operation can run under these locks.
 func (s *Store) releaseWorkspaceHolds(ctx context.Context, in *changehold.Release, f *workspaceHoldFence) error {
-	if in == nil || f == nil || f.current == "" || in.Unit.UnitID() != f.version.Workspace.String() {
+	if f == nil || f.current == "" || f.before.ID != f.version.Workspace {
 		return workspace.ErrUploadDenied
 	}
 
-	return s.WithClaims(ctx, f.version.Workspace, in.Fence, func(tx workspace.ClaimTx) error {
+	return s.commitWorkspaceHolds(
+		ctx,
+		in,
+		f.before,
+		func(t *workspaceClaimTx, pub publicationTx, p *preparedWorkspaceRelease) error {
+			if err := t.checkHoldFence(ctx, p, f); err != nil {
+				return err
+			}
+
+			return t.commitHoldFence(ctx, pub, p, f)
+		},
+	)
+}
+
+// releaseWorkspaceHoldsWithoutState rechecks the publication pointer under
+// the writer lock. The first state could have appeared since the service read.
+func (s *Store) releaseWorkspaceHoldsWithoutState(
+	ctx context.Context, in *changehold.Release, before workspace.Workspace,
+) error {
+	return s.commitWorkspaceHolds(
+		ctx,
+		in,
+		before,
+		func(t *workspaceClaimTx, pub publicationTx, p *preparedWorkspaceRelease) error {
+			stored, err := pub.workspace(ctx, t.ws.String())
+			if err != nil {
+				return err
+			}
+			if stored.CurrentStateVersionID != "" {
+				return workspace.ErrConcurrentModification
+			}
+
+			after, err := changehold.WorkspaceAfterRelease(&p.workspace, p.entry.At, &p.entry)
+			if err != nil {
+				return err
+			}
+
+			return t.commitPreparedHolds(ctx, p, func() error {
+				if !p.workspace.Lock.Locked() {
+					return nil
+				}
+
+				return saveWorkspaceRow(ctx, pub.unitStateTx, after, &p.entry)
+			})
+		},
+	)
+}
+
+func (s *Store) commitWorkspaceHolds(
+	ctx context.Context, in *changehold.Release, before workspace.Workspace,
+	commit func(*workspaceClaimTx, publicationTx, *preparedWorkspaceRelease) error,
+) error {
+	if in == nil || in.Unit.UnitID() != before.ID.String() {
+		return workspace.ErrUploadDenied
+	}
+
+	return s.WithClaims(ctx, before.ID, in.Fence, func(tx workspace.ClaimTx) error {
 		t, ok := tx.(*workspaceClaimTx)
 		if !ok {
 			return workspace.ErrUploadDenied
@@ -40,11 +96,11 @@ func (s *Store) releaseWorkspaceHolds(ctx context.Context, in *changehold.Releas
 		if err := t.checkVisibleOpenings(ctx, p); err != nil {
 			return err
 		}
-		if err := t.checkHoldFence(ctx, p, f); err != nil {
-			return err
+		if p.workspace != before {
+			return workspace.ErrConcurrentModification
 		}
 
-		return t.commitHoldFence(ctx, s.publication(t.locked, t.fence), p, f)
+		return commit(t, s.publication(t.locked, t.fence), p)
 	})
 }
 
@@ -72,9 +128,6 @@ func (t *workspaceClaimTx) checkVisibleOpenings(ctx context.Context, p *prepared
 func (t *workspaceClaimTx) checkHoldFence(
 	ctx context.Context, p *preparedWorkspaceRelease, f *workspaceHoldFence,
 ) error {
-	if p.workspace != f.before {
-		return workspace.ErrConcurrentModification
-	}
 	row, err := t.q.GetCurrentStateVersion(ctx, t.ws.String())
 	if errors.Is(err, pgx.ErrNoRows) {
 		return workspace.ErrNoState
@@ -107,10 +160,25 @@ func (t *workspaceClaimTx) checkHoldFence(
 func (t *workspaceClaimTx) commitHoldFence(
 	ctx context.Context, pub publicationTx, p *preparedWorkspaceRelease, f *workspaceHoldFence,
 ) error {
-	if err := changehold.CheckWorkspaceRelease(&p.workspace, &f.after, f.version.FinalizedAt, &p.entry); err != nil {
+	after, err := changehold.WorkspaceAfterRelease(&p.workspace, f.version.FinalizedAt, &p.entry)
+	if err != nil {
 		return err
 	}
+	if after != f.after {
+		return workspace.ErrUploadDenied
+	}
 	p.entry.Version = strconv.FormatInt(f.version.Serial, 10)
+
+	return t.commitPreparedHolds(ctx, p, func() error {
+		return f.publish(ctx, pub, p.entry.Reason)
+	})
+}
+
+func (t *workspaceClaimTx) commitPreparedHolds(
+	ctx context.Context,
+	p *preparedWorkspaceRelease,
+	publish func() error,
+) error {
 	if err := checkFencedEntry(t.fence, p.entry); err != nil {
 		return err
 	}
@@ -119,7 +187,7 @@ func (t *workspaceClaimTx) commitHoldFence(
 			return err
 		}
 	}
-	if err := f.publish(ctx, pub, p.entry.Reason); err != nil {
+	if err := publish(); err != nil {
 		return err
 	}
 	// WithClaims already holds the namespace audit lock. Append after

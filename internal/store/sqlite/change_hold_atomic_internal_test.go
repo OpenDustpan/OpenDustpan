@@ -23,3 +23,11 @@ func (s *Store) CommitHoldForTest(
 		before: pair.Before, after: pair.After, current: expected, version: sv,
 	})
 }
+
+func (s *Store) CommitWithoutStateForTest(
+	ctx context.Context,
+	in *changehold.Release,
+	before workspace.Workspace,
+) error {
+	return s.releaseWorkspaceHoldsWithoutState(ctx, in, before)
+}

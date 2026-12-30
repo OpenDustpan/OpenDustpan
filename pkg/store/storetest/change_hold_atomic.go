@@ -178,7 +178,7 @@ func checkHoldCommitRollback(t *testing.T, s holdCommitStore, in *holdCommit) {
 
 func checkHoldCount(t *testing.T, s holdCommitStore, in *holdCommit, want int) {
 	t.Helper()
-	ids := []string{in.Version.Workspace.String()}
+	ids := []string{in.Before.ID.String()}
 	rows, err := s.OpenUnitHolds(t.Context(), in.Release.Fence.Namespace.String(), ids)
 	if err != nil || len(rows) != want {
 		t.Fatalf("got %d open holds, want %d: %v", len(rows), want, err)
