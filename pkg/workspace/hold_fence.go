@@ -29,7 +29,10 @@ type HoldRelease struct {
 // can change after. The candidate row is still pending. When expect is
 // empty, the transaction must confirm under lock that there is still no
 // current state. Then candidate is zero and before and after are identical.
-// The transaction derives any lock release at database time.
+// An empty candidate with a nonempty expect requires a client-encrypted
+// parent. The transaction must verify both forced-write switches and append
+// the override audit as well as the release audit. In either case it derives
+// any lock release at database time.
 type holdCommit func(ctx context.Context, before, after Workspace, candidate StateVersion, expect StateVersionID) (refused bool, err error)
 
 // holdReleaseStore is an optional extension of StateStore. Authorization
@@ -45,7 +48,8 @@ type holdReleaseStore interface {
 	) (refused bool, err error), error)
 }
 
-// FenceHeldUnit stages a new lineage when a held workspace has state.
+// FenceHeldUnit stages a new lineage for readable state. For client-encrypted
+// state it requires both forced-write switches and an audited override.
 // With no current state, it still requires the atomic release transaction.
 // It requires a StateStore whose AuthorizeHoldRelease authenticates
 // the request and returns its atomic transaction. An ordinary state store
@@ -82,20 +86,36 @@ func (s *Service) commitHeldWorkspace(ctx context.Context, w Workspace, in *Hold
 	cur, err := s.states.CurrentStateVersion(ctx, w.ID)
 	switch {
 	case errors.Is(err, ErrNoState):
-		var empty StateVersion
-		refused, commitErr := commit(ctx, w, w, empty, "")
-		if refused && commitErr == nil {
-			return fmt.Errorf("%w: held workspace transaction refused without an error", ErrInvalidState)
-		}
-
-		return commitErr
+		return commitWithoutCandidate(ctx, w, "", commit)
 	case err != nil:
 		return fmt.Errorf("held workspace current state: %w", err)
-	case cur.ID == "":
-		return fmt.Errorf("%w: current state has no ID", ErrInvalidState)
+	case cur.ID == "" || cur.Workspace != w.ID || cur.Status != StatusFinalized:
+		return fmt.Errorf("%w: invalid current state", ErrInvalidState)
+	case cur.ClientEncrypted == ClientEncryptedYes:
+		ns, readErr := s.writable(ctx, w.Ref.Namespace)
+		if readErr != nil {
+			return readErr
+		}
+		if ns.Fence() != in.Fence {
+			return namespace.ErrFenced
+		}
+		if !ns.Overrides.Forced || !w.Overrides.Forced {
+			return ErrClientEncrypted
+		}
+		return commitWithoutCandidate(ctx, w, cur.ID, commit)
 	default:
 		return s.commitFence(ctx, w, cur, in.plan(commit))
 	}
+}
+
+func commitWithoutCandidate(ctx context.Context, w Workspace, expect StateVersionID, commit holdCommit) error {
+	var empty StateVersion
+	refused, err := commit(ctx, w, w, empty, expect)
+	if refused && err == nil {
+		return fmt.Errorf("%w: held workspace transaction refused without an error", ErrInvalidState)
+	}
+
+	return err
 }
 
 func (in *HoldRelease) snapshot() *HoldRelease {

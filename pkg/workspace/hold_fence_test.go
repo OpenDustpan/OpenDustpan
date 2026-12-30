@@ -251,3 +251,42 @@ func TestFenceHeldUnitStateReadFailureIsNotAnEmptyWorkspace(t *testing.T) {
 	}
 	s.unchanged(t, 0)
 }
+
+func TestFenceHeldUnitEncryptedOverride(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		ns, unit bool
+	}{
+		{"namespace only", true, false},
+		{"unit only", false, true},
+		{"both", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := unlockedFenceStage(t, envelope)
+			s.lockForHold(t, "job-held")
+			s.f.store.mu.Lock()
+			ns := s.f.store.namespaces[s.w.Ref.Namespace]
+			ns.Overrides.Forced = tc.ns
+			s.f.store.namespaces[ns.Name] = ns
+			s.w.Overrides.Forced = tc.unit
+			s.f.store.workspaces[s.w.ID] = s.w
+			s.f.store.mu.Unlock()
+
+			a := s.holdAdapter()
+			err := s.f.sealed.FenceHeldUnit(t.Context(), s.holdInput(t))
+			if tc.ns && tc.unit {
+				var empty workspace.StateVersion
+				if !errors.Is(err, workspace.ErrConcurrentModification) || a.staged == nil ||
+					a.staged.Before != s.w || a.staged.After != s.w || a.staged.Expect != s.cur.ID ||
+					!reflect.DeepEqual(a.staged.Candidate, empty) {
+					t.Fatalf("expected a refused override bound to the encrypted parent, got %v", err)
+				}
+			} else if !errors.Is(err, workspace.ErrClientEncrypted) || a.staged != nil {
+				t.Fatalf("one switch allowed a transaction, got %v", err)
+			}
+			s.unchanged(t, 0)
+		})
+	}
+}
