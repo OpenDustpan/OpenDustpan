@@ -55,6 +55,19 @@ type builtSave struct {
 func (s *Updates) buildJournalCheckpoint(
 	ctx context.Context, bl *scopedBlobs, ref Ref, u Update, batches [][]byte,
 ) (Checkpoint, error) {
+	return s.replayJournal(ctx, ref, u, batches, func(ctx context.Context) ([]byte, []string, error) {
+		return s.journalBase(ctx, bl, ref, u)
+	})
+}
+
+// A held writer supplies a pinned base. Ordinary replay uses journalBase.
+func (s *Updates) replayJournal(
+	ctx context.Context,
+	ref Ref,
+	u Update,
+	batches [][]byte,
+	baseOf func(context.Context) ([]byte, []string, error),
+) (Checkpoint, error) {
 	var zero Checkpoint
 
 	if s.replayer == nil || s.journal == nil {
@@ -73,7 +86,7 @@ func (s *Updates) buildJournalCheckpoint(
 	buildCtx, cancel := context.WithTimeout(ctx, MaxJournalBuildDuration)
 	defer cancel()
 
-	base, baseFeatures, err := s.journalBase(buildCtx, bl, ref, u)
+	base, baseFeatures, err := baseOf(buildCtx)
 	if err != nil {
 		if errors.Is(buildCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 			return zero, fmt.Errorf("build checkpoint of update %s: %w", u.ID, ErrJournalBuildTimeout)
