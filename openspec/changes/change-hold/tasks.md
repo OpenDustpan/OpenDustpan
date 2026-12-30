@@ -24,7 +24,7 @@
 - [x] 2.0b Show the held units of a restore in its report and in its API answer, as for the changed runners. Check: a restore with a held unit lists it. See `TestRestoreAuditsHeldUnits`, `TestRestoreAnswerReportsHeldUnits` and `TestRestorePrintsHeldUnits`.
 - [ ] 2.1 SECURITY. Add the release route, the service and the CLI command. Check: a hostile table for each layer, and a denied audit entry for each refusal.
 - [ ] 2.2 SECURITY. Refuse the force-unlock without a reason and the cancel of a Pulumi update on a held unit. Check: the real CLIs show the command of the release. Pulumi shows it. OpenTofu 1.10.10, 1.11.14 and 1.12.12 hide the 409 detail on both backends. `TestTofuForceUnlockUnderHold` checks the command in the response and verifies that the lock stays. Display in OpenTofu remains open.
-- [ ] 2.3 Add the fields of the job document and the unit document, the wait reason and the notification. Check: each opening gives one event and one audit entry.
+- [x] 2.3 Add the fields of the job document and the unit document, the wait reason and the notification. Check: each opening gives one event and one audit entry. On SQLite and PostgreSQL, `TestChangeHoldConformance`, `TestChangeHoldStopsTheJobs` and `TestChangeHoldRestore` check the phase ends, wait reason, sweep and restore. A restore keeps the fence without disclosing a job to a missing or mismatched owner. `TestJobDocumentReportsOpenHold` and `TestUnitHoldPage` check the two documents.
 
 ## 3. End to end and docs
 
