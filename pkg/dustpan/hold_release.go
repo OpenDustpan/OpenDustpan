@@ -2,6 +2,7 @@ package dustpan
 
 import (
 	inventoryapi "opendustpan.org/opendustpan/internal/api/inventory"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/changeholdsvc"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -25,6 +26,7 @@ type holdReleaseStore interface {
 type holdReleaseInputs struct {
 	authorizer identity.Authorizer
 	store      holdReleaseStore
+	denials    audit.Store
 	states     *workspace.Config
 	writer     *stack.UpdatesConfig
 }
@@ -38,6 +40,22 @@ func holdReleaseInputsOf(
 	if handle == nil || cfg.jobStore == nil || cfg.jobStore != cfg.builtinStore.jobs {
 		return nil
 	}
+	store := holdStoreOf(handle)
+	if store == nil || !sameHoldAuthority(cfg, store) || states == nil || states.Namespaces == nil ||
+		cfg.denialLimiter == nil {
+		return nil
+	}
+	rec, err := refusal.New(authz, store, states.Namespaces, cfg.logger, nil)
+	if err != nil {
+		return nil
+	}
+	return &holdReleaseInputs{
+		authorizer: authz, store: store, states: states, writer: writer,
+		denials: rec.WithLimiter(cfg.denialLimiter).FencedDenials(),
+	}
+}
+
+func holdStoreOf(handle *BuiltinStore) holdReleaseStore {
 	var store holdReleaseStore
 	switch st := handle.StorePorts.(type) {
 	case *sqlite.Store:
@@ -53,10 +71,7 @@ func holdReleaseInputsOf(
 	default:
 		return nil
 	}
-	if !sameHoldAuthority(cfg, store) {
-		return nil
-	}
-	return &holdReleaseInputs{authorizer: authz, store: store, states: states, writer: writer}
+	return store
 }
 
 func sameHoldAuthority(cfg *settings, store holdReleaseStore) bool {
@@ -73,10 +88,10 @@ func (in *holdReleaseInputs) sameStateStore() bool {
 // newHoldReleaseService only constructs the checked entry point. The caller
 // must still resolve the unit and check read access before calling Release.
 func newHoldReleaseService(in *holdReleaseInputs) (*changeholdsvc.AuthorizedService, error) {
-	if in == nil || in.authorizer == nil || in.store == nil || !in.sameStateStore() {
+	if in == nil || in.authorizer == nil || in.store == nil || in.denials == nil || !in.sameStateStore() {
 		return nil, changeholdsvc.ErrMissingDependency
 	}
-	guard := changeholdsvc.ReleaseGuard{Authorizer: in.authorizer, Audit: in.store}
+	guard := changeholdsvc.ReleaseGuard{Authorizer: in.authorizer, Audit: in.denials}
 	return changeholdsvc.NewReleaseServiceWithJournal(guard, in.states, in.store, in.writer), nil
 }
 
@@ -113,7 +128,7 @@ func newHoldReleaseAPI(svc *services, cfg *settings, onFailure func()) (*invento
 	if err != nil {
 		return nil, err
 	}
-	guard := changeholdsvc.ReleaseGuard{Authorizer: in.authorizer, Audit: in.store}
+	guard := changeholdsvc.ReleaseGuard{Authorizer: in.authorizer, Audit: in.denials}
 	deleted := changeholdsvc.NewDeletedReleaseService(guard, in.store).WithWorkspaceState(*in.states)
-	return handler.HoldAPIWithDeleted(in.store, in.store, release, deleted)
+	return handler.HoldAPIWithDeleted(in.store, in.denials, release, deleted)
 }

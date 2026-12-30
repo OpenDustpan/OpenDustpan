@@ -119,3 +119,20 @@ func holdDenialEntries(t *testing.T, cfg *settings, scope namespace.Name) []audi
 	}
 	return entries.Entries
 }
+
+// ADR 382 requires repeatable domain denials to use the same limiter as
+// the HTTP guard. A stale release can be retried while the hold stays open.
+func TestMountedHoldReleaseAggregatesStaleDenials(t *testing.T) {
+	t.Parallel()
+	client, target, cfg := deniedHoldFixture(t, "")
+	const body = `{"jobs":["job-other"],"reason":"private-input"}`
+	before := cfg.denialLimiter.Len()
+	for range 2 {
+		client.call(t, target+"/release", holdPersonalKey("a"), body, http.StatusConflict)
+		entries := holdDenialEntries(t, cfg, "acme")
+		checkHoldDenial(t, entries, "user:al", "tok-a", identity.ActionUnitWriteForced)
+	}
+	if cfg.denialLimiter.Len() != before+1 {
+		t.Fatal("stale release bypassed the shared denial limiter")
+	}
+}
