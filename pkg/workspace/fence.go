@@ -40,20 +40,50 @@ func (s *Service) releaseWithFence(
 		return Workspace{}, err
 	}
 
-	sv, err := s.stageFence(ctx, w, cur, by, fence)
-	if err != nil {
+	var released Workspace
+	commit := func(ctx context.Context, before Workspace, sv StateVersion, expect StateVersionID, guard namespace.Fence) (bool, error) {
+		released = before.released(sv.FinalizedAt, by, ReleaseForced)
+		entry.Version = strconv.FormatInt(sv.Serial, 10)
+		err := s.states.FenceAndUnlock(ctx, released, sv, expect, guard, entry)
+
+		return unlockRefused(err), err
+	}
+	if err := s.commitFence(ctx, w, cur, fencePlan{by: by, fence: fence, commit: commit}); err != nil {
 		return Workspace{}, fmt.Errorf("force-unlock %s: %w", w.Ref, err)
 	}
 
-	released := w.released(sv.FinalizedAt, by, ReleaseForced)
+	return released, nil
+}
 
-	entry.Version = strconv.FormatInt(sv.Serial, 10)
+// The transaction checks the original workspace revision, current version ID
+// and namespace fence before it publishes the candidate. It returns refused
+// only when it knows the candidate did not become current.
+type fencePlan struct {
+	by     string
+	fence  namespace.Fence
+	commit func(context.Context, Workspace, StateVersion, StateVersionID, namespace.Fence) (refused bool, err error)
+}
 
-	if fenceErr := s.states.FenceAndUnlock(ctx, released, sv, cur.ID, fence, entry); fenceErr != nil {
-		return Workspace{}, s.fenceRefused(ctx, w, sv, fence, fenceErr)
+func (s *Service) commitFence(ctx context.Context, w Workspace, cur StateVersion, plan fencePlan) error {
+	if plan.commit == nil {
+		return fmt.Errorf("%w: fence transaction", ErrMissingDependency)
+	}
+	sv, err := s.stageFence(ctx, w, cur, plan.by, plan.fence)
+	if err != nil {
+		return err
 	}
 
-	return released, nil
+	refused, err := plan.commit(ctx, w, sv, cur.ID, plan.fence)
+	if !refused {
+		// On an unknown outcome the blob may be current. The sweep can
+		// remove it later if the row stays pending.
+		return err
+	}
+	if err == nil {
+		return fmt.Errorf("%w: fence transaction refused without an error", ErrInvalidState)
+	}
+
+	return errors.Join(err, s.dropFence(ctx, w, sv, plan.fence))
 }
 
 // stageFence uploads the sealed fence of cur under the caller's namespace
@@ -262,20 +292,10 @@ func fenceContent(plain []byte, lineage string, serial int64) ([]byte, error) {
 	return out, nil
 }
 
-// fenceRefused removes the content and the pending row of a fence that the
-// store refused without writing it. An error with an unknown outcome keeps
-// both, because the version may have become current; the expired-version
-// sweep then owns them.
-func (s *Service) fenceRefused(
-	ctx context.Context, w Workspace, sv StateVersion, fence namespace.Fence, err error,
-) error {
-	refused := errors.Is(err, ErrLocked) || errors.Is(err, ErrNotLocked) || errors.Is(err, ErrConcurrentModification) ||
+// unlockRefused identifies the definite refusals of FenceAndUnlock.
+func unlockRefused(err error) bool {
+	return errors.Is(err, ErrLocked) || errors.Is(err, ErrNotLocked) || errors.Is(err, ErrConcurrentModification) ||
 		errors.Is(err, ErrStaleSerial) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrUploadDenied)
-	if !refused {
-		return fmt.Errorf("force-unlock %s: %w", w.Ref, err)
-	}
-
-	return fmt.Errorf("force-unlock %s: %w", w.Ref, errors.Join(err, s.dropFence(ctx, w, sv, fence)))
 }
 
 // dropFence deletes the content of the pending fence sv, then its row. When

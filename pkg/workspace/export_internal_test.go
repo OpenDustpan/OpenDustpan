@@ -314,3 +314,11 @@ func (s *Service) StageFenceForTest(
 ) (StateVersion, error) {
 	return s.stageFence(ctx, w, cur, by, fence)
 }
+
+// CommitFenceForTest lets tests simulate transaction outcomes after staging.
+func (s *Service) CommitFenceForTest(
+	ctx context.Context, w Workspace, cur StateVersion, fence namespace.Fence,
+	commit func(context.Context, Workspace, StateVersion, StateVersionID, namespace.Fence) (bool, error),
+) error {
+	return s.commitFence(ctx, w, cur, fencePlan{by: "admin", fence: fence, commit: commit})
+}
