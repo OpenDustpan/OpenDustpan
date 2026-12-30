@@ -322,3 +322,6 @@ func (s *Service) CommitFenceForTest(
 ) error {
 	return s.commitFence(ctx, w, cur, fencePlan{by: "admin", fence: fence, commit: commit})
 }
+
+// SetStatesForTest substitutes a state adapter on an isolated service.
+func (s *Service) SetStatesForTest(states StateStore) { s.states = states }
