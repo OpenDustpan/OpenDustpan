@@ -185,7 +185,10 @@ without a lock normally returns 409. A repeat by the same person within
 24 hours of a forced unlock can return 200 without a change.
 
 `tofu force-unlock` sends no reason. On a workspace with an open hold,
-it gets 409. Use `opendustpan units release-hold --namespace acme ws-test123 --reason "checked resources"`
+the server returns 409 and keeps the lock. The OpenTofu cloud backend
+can report `workspace already unlocked` for this refusal. Check the
+[lock and the hold](guides/runners.md#release-a-change-hold) on the server.
+Use `opendustpan units release-hold --namespace acme ws-test123 --reason "checked resources"`
 to see the jobs. Type `yes` to release the holds.
 
 ## One token for each CI job

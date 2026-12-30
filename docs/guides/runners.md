@@ -301,6 +301,12 @@ Leave the hold in place until the process has stopped and you have
 accounted for its effects. Neither `tofu force-unlock` nor `pulumi cancel`
 clears the hold. Do not edit the database or retry outside the server.
 
+OpenTofu can report `workspace already unlocked` even when the lock
+remains. With the HTTP backend, it can show only the 409 status.
+Check both `lock` and `changeHolds` in the
+[unit document](../reference/inventory-api.md) before another run.
+A workspace can have a hold without a lock.
+
 A person with `unit:write-forced` and the read permissions above can use
 the [release API](../reference/inventory-api.md#release-a-change-hold).
 Check the unit ID and every job in the preview before release.
