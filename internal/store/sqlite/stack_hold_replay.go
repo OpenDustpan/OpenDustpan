@@ -21,6 +21,15 @@ func readStackReplay(ctx context.Context, q *db.Queries, in *changehold.Release)
 	if err != nil {
 		return nil, err
 	}
+	return lockedStackReplay(ctx, q, in, p)
+}
+
+func lockedStackReplay(
+	ctx context.Context,
+	q *db.Queries,
+	in *changehold.Release,
+	p *changehold.StackRelease,
+) (*changehold.StackReplay, error) {
 	if checkErr := checkStackOpenings(ctx, q, in, p); checkErr != nil {
 		return nil, checkErr
 	}

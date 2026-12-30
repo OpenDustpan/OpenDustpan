@@ -29,18 +29,21 @@ func (s *Store) releaseStackHolds(ctx context.Context, in *changehold.Release) e
 		if p.Active == nil {
 			return commitStackEnds(ctx, locked, p)
 		}
-		id := in.Unit.UnitID()
-		canceled, err := cancelHeldWriter(ctx, q, id, p)
-		if err != nil {
-			return err
-		}
-		if err := commitStackEnds(ctx, locked, p); err != nil {
-			return err
-		}
-
-		// The inventory change sequence takes a row lock. Publish last.
-		return endMutatingUpdate(ctx, unitStateTx{q: q, locked: locked, logger: s.logger}, *canceled, id)
+		return finishHeldWriter(ctx, unitStateTx{q: q, locked: locked, logger: s.logger}, in.Unit.UnitID(), p)
 	})
+}
+
+func finishHeldWriter(ctx context.Context, tx unitStateTx, id string, p *changehold.StackRelease) error {
+	canceled, err := cancelHeldWriter(ctx, tx.q, id, p)
+	if err != nil {
+		return err
+	}
+	if err := commitStackEnds(ctx, tx.locked, p); err != nil {
+		return err
+	}
+
+	// The inventory change sequence takes a row lock. Publish last.
+	return endMutatingUpdate(ctx, tx, *canceled, id)
 }
 
 // The inventory join checks the namespace ID and tool on every opening.

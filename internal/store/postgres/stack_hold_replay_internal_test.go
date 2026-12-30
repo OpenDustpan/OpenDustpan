@@ -11,10 +11,15 @@ import (
 func TestHeldStackReplayInputs(t *testing.T) {
 	t.Parallel()
 	s := openChangeOrderStore(t)
-	ctx := t.Context()
 	storetest.CheckHeldStackReplay(t, func(stmt string, args ...any) {
 		coExec(t, s, stmt, args...)
-	}, func(in *changehold.Release) (*changehold.StackReplay, error) {
+	}, readHeldInputs(t, s))
+}
+
+func readHeldInputs(t *testing.T, s *Store) func(in *changehold.Release) (*changehold.StackReplay, error) {
+	t.Helper()
+	return func(in *changehold.Release) (*changehold.StackReplay, error) {
+		ctx := t.Context()
 		var out *changehold.StackReplay
 		err := s.inTx(ctx, func(q *db.Queries) error {
 			var readErr error
@@ -22,5 +27,11 @@ func TestHeldStackReplayInputs(t *testing.T) {
 			return readErr
 		})
 		return out, err
-	})
+	}
+}
+
+func TestPublishHeldStack(t *testing.T) {
+	t.Parallel()
+	s := openChangeOrderStore(t)
+	storetest.CheckPublishHeldStack(t, s, stackHoldFixture(t, s), readHeldInputs(t, s), s.publishHeldStack)
 }

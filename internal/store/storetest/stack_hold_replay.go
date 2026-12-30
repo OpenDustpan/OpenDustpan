@@ -16,15 +16,7 @@ func CheckHeldStackReplay(
 	read func(in *changehold.Release) (*changehold.StackReplay, error),
 ) {
 	t.Helper()
-	in := SeedIdleStack(t, seed)
-	seed(`UPDATE updates SET status = 'running', version = 3, ended_at_ms = 0, journal_version = 1
-WHERE id = 'up-1'`)
-	seed(
-		`INSERT INTO update_journal (stack_id,update_id,arrival,blob_key,sha256,md5,size,lowest_sequence,sequence_ids,operation_ids)
-VALUES ('stk-a','up-1',1,'namespaces/ns-a/pulumi/stk-a/up-1/journal/1-attempta',$1,$2,1,1,'[1]','[]')`,
-		stackLeaseDigest(),
-		stackLeaseDigest(),
-	)
+	in := seedHeldJournal(t, seed)
 	snapshot := func() *changehold.StackReplay {
 		t.Helper()
 		got, err := read(in)
@@ -95,4 +87,18 @@ SELECT stack_id,update_id,2,'namespaces/ns-a/pulumi/stk-a/up-1/journal/2-attempt
 	if err := before.Check(snapshot()); !errors.Is(err, changehold.ErrChanged) {
 		t.Fatalf("same key with changed digest: %v", err)
 	}
+}
+
+func seedHeldJournal(t *testing.T, seed func(string, ...any)) *changehold.Release {
+	t.Helper()
+	in := SeedIdleStack(t, seed)
+	seed(`UPDATE updates SET status = 'running', version = 3, ended_at_ms = 0, journal_version = 1
+WHERE id = 'up-1'`)
+	seed(
+		`INSERT INTO update_journal (stack_id,update_id,arrival,blob_key,sha256,md5,size,lowest_sequence,sequence_ids,operation_ids)
+VALUES ('stk-a','up-1',1,'namespaces/ns-a/pulumi/stk-a/up-1/journal/1-attempta',$1,$2,1,1,'[1]','[]')`,
+		stackLeaseDigest(),
+		stackLeaseDigest(),
+	)
+	return in
 }
