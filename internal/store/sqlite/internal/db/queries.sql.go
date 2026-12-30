@@ -22583,6 +22583,79 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]ListE
 	return items, nil
 }
 
+const listExpiredChangeHolds = `-- name: ListExpiredChangeHolds :many
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.namespace_id, h.tool
+FROM change_holds AS h
+WHERE h.ended_at_ms IS NULL AND h.opened_at_ms IS NULL
+  AND (h.unit_id, h.cause, h.job_id, h.phase) >
+      (CAST(?1 AS TEXT), CAST(?2 AS TEXT),
+       CAST(?3 AS TEXT), CAST(?4 AS INTEGER))
+  AND NOT EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.id = h.operation_id AND o.state = 'running' AND o.claim_token = h.claim_token
+        AND o.claim_expires_at_ms > CAST(?5 AS INTEGER)
+  )
+ORDER BY h.unit_id, h.cause, h.job_id, h.phase
+LIMIT ?6
+`
+
+type ListExpiredChangeHoldsParams struct {
+	AfterUnit  string
+	AfterCause string
+	AfterJob   string
+	AfterPhase int64
+	NowMs      int64
+	PageSize   int64
+}
+
+type ListExpiredChangeHoldsRow struct {
+	UnitID      string
+	Cause       string
+	JobID       string
+	Phase       int64
+	NamespaceID string
+	Tool        string
+}
+
+// Only unopened holds whose original claim is no longer live. The hold
+// survives a damaged or missing job, so this scan never reads that job.
+func (q *Queries) ListExpiredChangeHolds(ctx context.Context, arg ListExpiredChangeHoldsParams) ([]ListExpiredChangeHoldsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredChangeHolds,
+		arg.AfterUnit,
+		arg.AfterCause,
+		arg.AfterJob,
+		arg.AfterPhase,
+		arg.NowMs,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredChangeHoldsRow
+	for rows.Next() {
+		var i ListExpiredChangeHoldsRow
+		if err := rows.Scan(
+			&i.UnitID,
+			&i.Cause,
+			&i.JobID,
+			&i.Phase,
+			&i.NamespaceID,
+			&i.Tool,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExpiredInventory = `-- name: ListExpiredInventory :many
 SELECT namespace, tool, unit_id, name, deleted_at_ms, purge_after_ms
 FROM inventory_deleted

@@ -279,3 +279,28 @@ func refuseStateOfJob(ctx context.Context, q *db.Queries, wrow db.Workspace) err
 func refuseAnyUnderHold(ctx context.Context, q *db.Queries, u changehold.Unit, base error) error {
 	return refuseUnderHold(ctx, q, changehold.Write{Job: "", NewClaim: false}, u, base)
 }
+
+// ExpiredHolds implements jobstore.HoldTx.
+func (t *jobTx) ExpiredHolds(
+	ctx context.Context, after changehold.Key, limit int32, now time.Time,
+) ([]changehold.Candidate, error) {
+	rows, err := t.q.ListExpiredChangeHolds(ctx, db.ListExpiredChangeHoldsParams{
+		AfterUnit: after.UnitID, AfterCause: string(after.Cause), AfterJob: after.Job, AfterPhase: int64(after.Phase),
+		NowMs: codec.Millis(now), PageSize: limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("select expired change holds: %w", err)
+	}
+
+	out := make([]changehold.Candidate, len(rows))
+	for i, r := range rows {
+		out[i] = changehold.Candidate{
+			Key: changehold.Key{
+				UnitID: r.UnitID, Cause: changehold.Cause(r.Cause), Job: r.JobID, Phase: int(r.Phase),
+			},
+			NamespaceID: r.NamespaceID, Tool: r.Tool,
+		}
+	}
+
+	return out, nil
+}

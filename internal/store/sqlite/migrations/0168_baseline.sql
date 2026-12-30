@@ -518,6 +518,8 @@ CREATE TABLE change_holds (
     CHECK (end_kind <> 'released' OR (opened_at_ms IS NOT NULL AND ended_by <> '' AND end_reason <> ''))
 ) STRICT;
 
+CREATE INDEX change_holds_unopened ON change_holds (unit_id, cause, job_id, phase)
+    WHERE ended_at_ms IS NULL AND opened_at_ms IS NULL;
 CREATE INDEX change_holds_job ON change_holds (job_id);
 CREATE INDEX change_holds_not_ended ON change_holds (unit_id) WHERE ended_at_ms IS NULL;
 

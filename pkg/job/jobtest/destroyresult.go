@@ -206,7 +206,8 @@ func testDestroyResult(t *testing.T, h Harness) {
 
 		got := jobOf(t, h, a.Claim.Job)
 		if got.State != tc.state || !strings.Contains(got.Reason, tc.reason) ||
-			(tc.reason == "") != (got.Reason == "") {
+			!strings.HasSuffix(got.Reason, missingStateReason) ||
+			(tc.reason == "" && got.Reason != missingStateReason) {
 			t.Fatalf("job, %s = %s, %q; want %s, %q", tc.name, got.State, got.Reason, tc.state, tc.reason)
 		}
 

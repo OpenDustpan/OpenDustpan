@@ -532,6 +532,10 @@ func (f *fakeTx) InsertHold(context.Context, namespace.Name, string, *changehold
 	return nil
 }
 
+func (f *fakeTx) ExpiredHolds(context.Context, changehold.Key, int32, time.Time) ([]changehold.Candidate, error) {
+	return nil, nil
+}
+
 func (f *fakeTx) StandingHolds(context.Context, string, time.Time) ([]changehold.Row, error) {
 	return nil, nil
 }

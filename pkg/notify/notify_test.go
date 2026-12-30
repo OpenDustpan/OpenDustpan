@@ -313,6 +313,35 @@ func TestSinkValidate(t *testing.T) {
 	}
 }
 
+func TestJobEndNotConfirmed(t *testing.T) {
+	t.Parallel()
+
+	n := sample()
+	n.Type = notify.JobEndNotConfirmed
+	n.Severity = notify.SeverityCritical
+	n.Summary = "The runner did not confirm the end of the change."
+	n.DedupeKey = "job-1/0/lease-lost-reported"
+	if err := n.Validate(); err != nil {
+		t.Fatalf("validate a change hold notification: %v", err)
+	}
+
+	unit := notify.FilterUnit{ID: n.ObjectID, Tool: notify.ToolOpenTofu, Reference: n.Object, CollectionID: ""}
+	for _, typ := range []string{"job.end-not-confirmed", "job.*"} {
+		f := notify.Filter{Types: []string{typ}, Objects: nil, Tools: nil, MinSeverity: notify.SeverityCritical}
+		if err := f.Validate(); err != nil {
+			t.Fatalf("validate filter %q: %v", typ, err)
+		}
+		if !f.Match(n, unit) {
+			t.Errorf("filter %q missed the critical notification", typ)
+		}
+	}
+
+	failed := notify.Filter{Types: []string{"job.failed"}, Objects: nil, Tools: nil, MinSeverity: 0}
+	if failed.Match(n, unit) {
+		t.Error("job.failed matched a change hold notification")
+	}
+}
+
 func TestFilterMatch(t *testing.T) {
 	t.Parallel()
 
@@ -1107,6 +1136,7 @@ func TestUnitActions(t *testing.T) {
 		notify.JobRejected:         "[unit:read job:read]",
 		notify.JobExpired:          "[unit:read job:read]",
 		notify.JobBlocked:          "[unit:read job:read]",
+		notify.JobEndNotConfirmed:  "[unit:read job:read]",
 		notify.LockHeldTooLong:     "[unit:read]",
 		notify.CostEstimated:       "[unit:read]",
 	} {

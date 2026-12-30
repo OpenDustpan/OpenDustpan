@@ -247,10 +247,12 @@ func workspaceHoldDelete(name string, mode workspace.DeleteMode) holdPath {
 
 // stackHoldPaths returns the write paths of a stack.
 func stackHoldPaths() []holdPath {
-	start := func(plan stack.Plan) func(*testing.T, fixture) func() error {
+	start := func(template stack.Plan) func(*testing.T, fixture) func() error {
 		return func(t *testing.T, f fixture) func() error {
 			t.Helper()
 
+			// Parallel cases restore from their own fixture.
+			plan := template
 			if plan.Kind == stack.KindRestore {
 				prior := f.end(t, f.run(t, f.ref, "prior", mutating()), stack.StatusSucceeded)
 				plan.RestoredFrom = prior.Version

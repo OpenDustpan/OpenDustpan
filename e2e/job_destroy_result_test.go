@@ -133,6 +133,13 @@ func (r *launched) endsAsDestroy(t *testing.T, state, reason string) {
 		)
 	})
 
+	// These fixtures seed the state before the destroy. The job itself writes no version.
+	if reason != "" {
+		reason += ": "
+	}
+
+	reason += "no state was stored after the apply"
+
 	r.env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "read the destroy job", Method: http.MethodGet,
 		Path: jobPath(e2e.Namespace, r.job), Body: "", Want: http.StatusOK, Scheme: "token",

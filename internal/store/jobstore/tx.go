@@ -394,6 +394,8 @@ type LogRow struct {
 // HoldTx writes the change holds of one transaction. The Tx of every adapter
 // implements it.
 type HoldTx interface {
+	// ExpiredHolds finds unopened holds whose claim is no longer live at now.
+	ExpiredHolds(ctx context.Context, after changehold.Key, limit int32, now time.Time) ([]changehold.Candidate, error)
 	// InsertHold stores the hold h in the namespace ns. The parameter tool names the
 	// tool of the unit. It changes nothing when a hold with the key of h exists.
 	InsertHold(ctx context.Context, ns namespace.Name, tool string, h *changehold.Hold) error

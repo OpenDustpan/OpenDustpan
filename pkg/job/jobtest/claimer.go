@@ -1297,7 +1297,7 @@ func testFinishCancel(t *testing.T, h Harness) {
 		{"a plan that was complete", job.OperationPlan, nil, "", succeeded(), job.StateCanceled, canceledBy},
 		{
 			"the last phase done after a change", job.OperationRefresh, changeSteps(), "",
-			succeeded(), job.StateSucceeded, "",
+			succeeded(), job.StateSucceeded, missingStateReason,
 		},
 		{"a phase that is not the last", job.OperationApply, nil, "", succeeded(), job.StateCanceled, canceledBy},
 	}

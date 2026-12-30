@@ -699,6 +699,23 @@ SELECT EXISTS (
     WHERE id = sqlc.arg(job_id) AND unit_id = sqlc.arg(unit_id) AND NOT current_changes AND state = 'running'
 );
 
+-- name: ListExpiredChangeHolds :many
+-- Only unopened holds whose original claim is no longer live. The hold
+-- survives a damaged or missing job, so this scan never reads that job.
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.namespace_id, h.tool
+FROM change_holds AS h
+WHERE h.ended_at_ms IS NULL AND h.opened_at_ms IS NULL
+  AND (h.unit_id, h.cause, h.job_id, h.phase) >
+      (CAST(sqlc.arg(after_unit) AS TEXT), CAST(sqlc.arg(after_cause) AS TEXT),
+       CAST(sqlc.arg(after_job) AS TEXT), CAST(sqlc.arg(after_phase) AS BIGINT))
+  AND NOT EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.id = h.operation_id AND o.state = 'running' AND o.claim_token = h.claim_token
+        AND o.claim_expires_at_ms > CAST(sqlc.arg(now_ms) AS BIGINT)
+  )
+ORDER BY h.unit_id, h.cause, h.job_id, h.phase
+LIMIT sqlc.arg(page_size);
+
 -- name: ListStandingChangeHolds :many
 -- The holds of one unit that did not end, with the live claim that the
 -- operation of each hold has now, and whether the job of the hold has a live

@@ -15,6 +15,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
+const lostLeaseHold = "0/lease-lost-reported/"
+
 // holdRow is the stored change hold of one phase, as the suite reads it.
 type holdRow struct {
 	Phase int
@@ -23,6 +25,8 @@ type holdRow struct {
 	// EndKind is the kind of the end, or empty.
 	EndKind string
 }
+
+const missingStateReason = "no state was stored after the apply"
 
 // String returns the row in the form that RunChangeHolds takes.
 func (r holdRow) String() string {
@@ -66,11 +70,25 @@ func RunChangeHolds(
 ) {
 	t.Helper()
 
+	t.Run("a lease ends without a poll and the job is then damaged", func(t *testing.T) {
+		t.Parallel()
+
+		h, _ := newHarness(t)
+		testHoldWithoutPoll(t, h)
+	})
+
 	t.Run("a new lock races the opening of a hold", func(t *testing.T) {
 		t.Parallel()
 
 		h, holds := newHarness(t)
 		testLockDuringHoldOpening(t, h, holds)
+	})
+
+	t.Run("a wrapper claim survives the opening of a hold but a new claim is refused", func(t *testing.T) {
+		t.Parallel()
+
+		h, holds := newHarness(t)
+		testWrapperClaimDuringHold(t, h, holds)
 	})
 
 	t.Run("a successful drift check keeps an open hold", func(t *testing.T) {
@@ -106,6 +124,77 @@ func RunChangeHolds(
 
 		if !jobOf(t, h.Harness, j.ID).State.Terminal() {
 			cancelJob(t, h.Harness, f, j.ID)
+		}
+	}
+}
+
+// testWrapperClaimDuringHold registers a disjoint claim while the runner
+// holds a claim, then opens the hold by reporting a lost lease.
+func testWrapperClaimDuringHold(t *testing.T, h RecorderHarness, holds func(*testing.T, string) []string) {
+	t.Helper()
+
+	store, ok := h.Namespaces.(workspace.ClaimStore)
+	if !ok {
+		t.Fatal("the store has no claim port")
+	}
+
+	h.Claims = store
+	f := setUp(t, h.Harness)
+	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
+	a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
+	registerJobClaim(t, h.Harness, f, j.ID, "null_resource.runner")
+	runSteps(t, h, a, 0)
+
+	if got := holds(t, f.unit.UnitID()); !slices.Equal(got, []string{"0//"}) {
+		t.Fatalf("holds before registration = %v, want one live change", got)
+	}
+
+	c, e := wrapperClaim(f)
+	insertClaim(t, h.Harness, f, c, e)
+	finishPhase(t, h, a, true, true)
+
+	if got := holds(t, f.unit.UnitID()); !slices.Equal(got, []string{lostLeaseHold}) {
+		t.Fatalf("holds after finish = %v, want one open hold", got)
+	}
+
+	ctx := t.Context()
+	r := workspace.ClaimRenewal{
+		Workspace: c.WorkspaceID, ClaimID: c.ID, Principal: c.Principal,
+		Now: c.StartedAt.Add(time.Minute), Lease: time.Hour,
+	}
+	if _, err := store.RenewClaim(ctx, f.fence, r); err != nil {
+		t.Fatalf("renew existing wrapper claim: %v", err)
+	}
+
+	testDisjointClaimRefused(t, h.Harness, f)
+
+	got := claimState(t, h.Harness, f, c.ID)
+	if got.State != workspace.ClaimAccepted || !got.LeaseEndsAt.Equal(r.Now.Add(r.Lease)) {
+		t.Fatalf("wrapper claim after renewal = %+v, want the accepted claim with its new lease", got)
+	}
+}
+
+// testDisjointClaimRefused checks that the open hold blocks registration
+// even when neither existing claim covers the requested address.
+func testDisjointClaimRefused(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	c, e := wrapperClaim(f)
+	c.ID = "clm-after"
+	c.Addresses = []string{"null_resource.after"}
+	e.ObjectID = c.ID
+	ctx := t.Context()
+	err := h.Claims.WithClaims(ctx, c.WorkspaceID, f.fence, func(tx workspace.ClaimTx) error {
+		return tx.Insert(ctx, c, e)
+	})
+	if !errors.Is(err, changehold.ErrHeld) {
+		t.Fatalf("register a new claim = %v, want ErrHeld", err)
+	}
+
+	list := claimsOf(t, h, f)
+	for i := range list {
+		if list[i].ID == c.ID {
+			t.Fatalf("found the refused claim %s", c.ID)
 		}
 	}
 }
@@ -160,7 +249,7 @@ func testLockDuringHoldOpening(t *testing.T, h RecorderHarness, holds func(*test
 		t.Fatalf("new lock = %v, want the change hold to refuse it", lockErr)
 	}
 
-	if got := holds(t, f.unit.UnitID()); !slices.Equal(got, []string{"0/lease-lost-reported/"}) {
+	if got := holds(t, f.unit.UnitID()); !slices.Equal(got, []string{lostLeaseHold}) {
 		t.Fatalf("holds = %v, want one open hold after the loss of the lease", got)
 	}
 
@@ -182,7 +271,7 @@ func testDriftKeepsHold(t *testing.T, h RecorderHarness, holds func(*testing.T, 
 	finishPhase(t, h, lost, true, true)
 
 	before := holds(t, f.unit.UnitID())
-	if !slices.Equal(before, []string{"0/lease-lost-reported/"}) {
+	if !slices.Equal(before, []string{lostLeaseHold}) {
 		t.Fatalf("holds before the drift check = %v, want one open hold", before)
 	}
 
@@ -235,6 +324,18 @@ func RunHeldUnit(
 
 		return heldHarness{RecorderHarness: h, Exec: exec}
 	}
+
+	t.Run("the lease of another claim does not keep the hold live", func(t *testing.T) {
+		t.Parallel()
+
+		testReplacedClaim(t, newHarness(t))
+	})
+
+	t.Run("the sweep pages through holds with no operation", func(t *testing.T) {
+		t.Parallel()
+
+		testHoldScanPages(t, newHarness(t))
+	})
 
 	t.Run("a change waits in the queue", func(t *testing.T) {
 		t.Parallel()
@@ -632,9 +733,9 @@ func testHoldReason(t *testing.T, h RecorderHarness, f fixture, holds func(*test
 		t.Errorf("holds = %v, want one confirmed end", got)
 	}
 
-	const missing = "no state was stored after the apply"
 	stored := w.when == holdDuring || w.when == holdJournal
-	if !j.State.Terminal() || strings.Contains(j.Reason, missing) == stored || !strings.Contains(j.Reason, message) {
+	missing := strings.Contains(j.Reason, missingStateReason)
+	if !j.State.Terminal() || missing == stored || !strings.Contains(j.Reason, message) {
 		t.Errorf("job = %s, reason = %q, write = %s", j.State, j.Reason, w.when)
 	}
 }
