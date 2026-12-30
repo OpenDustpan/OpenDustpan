@@ -311,8 +311,10 @@ For a live unit, replace the namespace and ID in this command.
 opendustpan units release-hold --namespace acme ws-1 --reason "The process stopped and I checked the state"
 ```
 
-For a deleted unit, use the [release API](../reference/inventory-api.md#release-a-change-hold)
-with the exact deletion time. Release does not restore the unit.
+For a deleted unit, add `--deleted-at TIME`. Copy the exact UTC time
+from [deleted inventory](../reference/inventory-api.md#release-a-change-hold).
+The command checks that the preview names the same deletion.
+Release does not restore the unit.
 
 For an OpenTofu workspace with readable state, the server writes a new
 lineage. Get fresh state before planning again. For state encrypted

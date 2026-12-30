@@ -40,17 +40,9 @@ func (d deletedHTTP) check(t *testing.T, ws workspace.Workspace, fence namespace
 		t.Fatal("missing deleted workspace store")
 	}
 	entry.Action = "unit:restore"
-	if _, err := restore.RestoreWorkspace(
-		t.Context(),
-		ws.ID,
-		"",
-		fence,
-		entry,
-	); !errors.Is(
-		err,
-		changehold.ErrInvalid,
-	) {
-		t.Fatalf("restore under hold: %v", err)
+	_, restoreErr := restore.RestoreWorkspace(t.Context(), ws.ID, "", fence, entry)
+	if !errors.Is(restoreErr, changehold.ErrInvalid) {
+		t.Fatalf("restore under hold: %v", restoreErr)
 	}
 	path := "/api/dustpan/v1/namespaces/acme/units/" + ws.ID.String() + "/change-hold"
 	checkDeletedCalls(t, holdHTTPClient{handler: d.handler}, path, at)
