@@ -298,3 +298,10 @@ func MaskedPageAt(key []byte, paths []string, offset int) (MaskedPage, error) {
 
 // CountRemaining is countInstances for the tests.
 func CountRemaining(state []byte) (int64, error) { return countInstances(state) }
+
+// BuildFenceForTest builds the candidate only. It writes no version.
+func BuildFenceForTest(
+	ctx context.Context, s *Service, w Workspace, cur StateVersion, by string,
+) (StateVersion, []byte, error) {
+	return s.buildFence(ctx, w, cur, by)
+}

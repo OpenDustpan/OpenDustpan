@@ -455,3 +455,67 @@ func sweepUnnamedBlobs(t *testing.T, f fixture, blobs blob.Store) {
 		}
 	}
 }
+
+// TestBuildFenceWithoutLock separates preparation from publication. A tool
+// can release its lock before a person examines a change hold. The server
+// can still prepare a fence from the sealed state without taking a lock.
+func TestBuildFenceWithoutLock(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newSealFixture(t)
+	f.pushSealed(t, stateDoc, nil, 1)
+
+	w, err := f.sealed.GetByID(ctx, f.ws.ID)
+	if err != nil || w.Lock.Locked() {
+		t.Fatalf("workspace after the ordinary unlock: locked = %t, %v", w.Lock.Locked(), err)
+	}
+
+	cur, err := f.store.CurrentStateVersion(ctx, w.ID)
+	if err != nil {
+		t.Fatalf("current state: %v", err)
+	}
+
+	candidate, plain, err := workspace.BuildFenceForTest(ctx, f.sealed, w, cur, "admin")
+	if err != nil {
+		t.Fatalf("build the fence: %v", err)
+	}
+
+	assertPreparedLineage(t, plain, cur.Lineage, &candidate)
+
+	if candidate.LockID != "" || candidate.UnlockedWrite || !candidate.Sealed || candidate.FenceBy != "admin" {
+		t.Fatal("the candidate must be a sealed fence with no lock or unlocked-write override")
+	}
+
+	after, err := f.store.CurrentStateVersion(ctx, w.ID)
+	if err != nil || after.ID != cur.ID {
+		t.Fatalf("current version after preparation = %s, %v, want %s", after.ID, err, cur.ID)
+	}
+
+	if _, err := f.store.GetStateVersion(ctx, candidate.ID); !errors.Is(err, workspace.ErrStateVersionNotFound) {
+		t.Fatalf("the candidate before staging = %v, want no stored row", err)
+	}
+}
+
+func assertPreparedLineage(t *testing.T, plain []byte, previous string, candidate *workspace.StateVersion) {
+	t.Helper()
+
+	var doc struct {
+		Lineage   string            `json:"lineage"`
+		Resources []json.RawMessage `json:"resources"`
+	}
+	if err := json.Unmarshal(plain, &doc); err != nil {
+		t.Fatalf("read candidate: %v", err)
+	}
+
+	if candidate.Status != workspace.StatusPending {
+		t.Fatalf("candidate status = %s, want pending", candidate.Status)
+	}
+
+	if doc.Lineage == "" || doc.Lineage == "lin-old" || doc.Lineage == previous || doc.Lineage != candidate.Lineage {
+		t.Fatalf("candidate lineage = %q, want a new lineage in the document and its row", doc.Lineage)
+	}
+	if len(doc.Resources) != 1 || !strings.Contains(string(doc.Resources[0]), "null_resource") {
+		t.Fatal("the fence lost the resource")
+	}
+}

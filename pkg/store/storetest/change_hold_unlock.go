@@ -154,3 +154,47 @@ func testHeldFenceCleanup(t *testing.T, w ChangeHoldWorld) {
 		t.Fatal("the refused force-unlock changed the current version")
 	}
 }
+
+// testHeldFenceWithoutLock protects the commit boundary. A staged fence
+// on a held workspace is not permission to publish it. The ordinary
+// force-unlock still needs a lock, even with a reason.
+func testHeldFenceWithoutLock(t *testing.T, w ChangeHoldWorld) {
+	t.Helper()
+
+	ctx := t.Context()
+	ns, ws := holdWorkspace(t, w)
+	svc := serviceOver(t, w.Workspaces)
+	if _, err := svc.LockWithID(ctx, ws.ID, "alice", "apply", "lock-first"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	cur := pushThrough(t, svc, ws.ID, 1, `{"version":4,"serial":1,"lineage":"l1","resources":[]}`)
+	free, err := svc.UnlockLock(ctx, ws.ID, "lock-first", "alice")
+	if err != nil {
+		t.Fatalf("ordinary unlock: %v", err)
+	}
+
+	w.Exec(t, OpenHoldStatement(ws.ID.String()))
+	fence := newFenceVersion(t, free, 2, now().Add(2*time.Hour))
+	stageFence(t, w.Workspaces, ns, fence)
+	assertPendingCount(t, w.Workspaces, ws.ID, 1)
+
+	released := releasedWorkspace(free, fence.FinalizedAt)
+	err = w.Workspaces.FenceAndUnlock(ctx, released, fence, cur.ID, ns.Fence(), releaseEntry(ns.Name))
+	if !errors.Is(err, workspace.ErrNotLocked) {
+		t.Fatalf("ordinary fence without a lock = %v, want ErrNotLocked", err)
+	}
+
+	after, err := w.Workspaces.GetWorkspaceByID(ctx, ws.ID)
+	if err != nil {
+		t.Fatalf("read the workspace: %v", err)
+	}
+	assertWorkspace(t, after, free)
+	assertPendingCount(t, w.Workspaces, ws.ID, 1)
+	if currentVersionID(t, w.Workspaces, ws.ID) != cur.ID {
+		t.Fatal("the ordinary force-unlock published a fence without a lock")
+	}
+	if err := saveWithLock(t, w, ns, after, "lock-new"); !errors.Is(err, changehold.ErrHeld) {
+		t.Fatalf("lock after the refused fence = %v, want the open hold", err)
+	}
+}
