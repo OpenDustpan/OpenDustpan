@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -31,6 +32,7 @@ func (d deletedHTTP) check(t *testing.T, ws workspace.Workspace, fence namespace
 	if err := workspacetest.ForceDelete(t.Context(), st, ws.Ref, fence, deletion); err != nil {
 		t.Fatal(err)
 	}
+	d.checkHeldRestore(t, ws.ID, at)
 	// A normal delete refuses an open hold. Recreate a restored snapshot
 	// with an unknown opening code on an already deleted workspace.
 	d.seed(strings.NewReplacer("job-lost", "job-deleted", "op-lost", "op-deleted", "lease-ended", "future-code",
@@ -69,4 +71,38 @@ func checkDeletedCalls(t *testing.T, client holdHTTPClient, path string, at time
 		t.Fatalf("unexpected preview %s", data)
 	}
 	client.call(t, path+"/release"+query, key, body, 204)
+}
+
+// A change hold on a deleted unit prevents the inventory restore. Check
+// the error through the mounted route, including the tool lifecycle wrapper.
+// Release this hold before testing an opening with an unknown code.
+func (d deletedHTTP) checkHeldRestore(t *testing.T, id workspace.ID, at time.Time) {
+	t.Helper()
+	d.seed(strings.NewReplacer("job-lost", "job-known", "op-lost", "op-known",
+		"FROM inventory i", "FROM inventory_deleted i").Replace(seedHTTPHold))
+	client := holdHTTPClient{handler: d.handler}
+	key := holdPersonalKey("a")
+	path := "/api/inventory/deleted-units/opentofu/" + id.String() + "/restore?organization=acme"
+	data := client.call(t, path, key, `{}`, http.StatusConflict)
+	var refusal struct {
+		Code    string            `json:"errorCode"`
+		Args    map[string]string `json:"errorArgs"`
+		Message string            `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(data), &refusal); err != nil {
+		t.Fatal(err)
+	}
+	if refusal.Code != "change-hold.held" || refusal.Args["namespace"] != "acme" ||
+		refusal.Args["unit"] != id.String() {
+		t.Fatalf("unexpected restore refusal: %s", data)
+	}
+	command := "opendustpan units release-hold --namespace acme " + id.String() + " --reason TEXT --deleted-at TIME"
+	if !strings.Contains(refusal.Message, command) || strings.Contains(data, "job-known") ||
+		strings.Contains(data, "op-known") {
+		t.Fatalf("unexpected restore guidance: %s", data)
+	}
+	release := "/api/dustpan/v1/namespaces/acme/units/" + id.String() + "/change-hold/release?deletedAt=" + at.Format(
+		time.RFC3339Nano,
+	)
+	client.call(t, release, key, strings.ReplaceAll(holdReleaseJSON, "job-lost", "job-known"), http.StatusNoContent)
 }
