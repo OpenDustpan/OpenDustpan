@@ -548,6 +548,15 @@ func forceUnlockEntry(r *http.Request, p identity.Principal, obj identity.Object
 	})
 }
 
+func readForceUnlockAttributes(w http.ResponseWriter, r *http.Request) (forceUnlockAttributes, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		return forceUnlockAttributes{}, errInvalidBody
+	}
+
+	return parseForceUnlock(body)
+}
+
 // forceUnlockWorkspace serves POST
 // /api/v2/workspaces/{id}/actions/force-unlock. It releases the lock whoever
 // holds it. The body is optional: `tofu force-unlock` sends none. A body can
@@ -568,14 +577,7 @@ func (h *Handler) forceUnlockWorkspace(
 	ctx := r.Context()
 	id := workspace.ID(r.PathValue("id"))
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	if err != nil {
-		h.writeError(ctx, w, errInvalidBody)
-
-		return
-	}
-
-	attrs, err := parseForceUnlock(body)
+	attrs, err := readForceUnlockAttributes(w, r)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
