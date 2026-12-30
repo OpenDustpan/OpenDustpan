@@ -3646,6 +3646,9 @@ SELECT CAST(COALESCE(MIN(sequence), 1) AS INTEGER) FROM audit_entries WHERE name
 
 -- name: LockDeletedStackForHoldRelease :one
 -- Verify the deletion and exclude journal debris and orphan checkpoints.
+-- A built journal closes with its checkpoint (ADR 43, 6.7). buildBeforeEnd
+-- skips an empty journal. It has neither a close marker nor a checkpoint.
+-- Both cases must also pass the terminal update and no-debris checks.
 -- The caller decodes every writer under this lock before releasing any hold.
 SELECT s.id,
        (SELECT COUNT(*) FROM change_holds AS h
@@ -3668,7 +3671,12 @@ WHERE s.id = sqlc.arg(stack_id) AND s.namespace = sqlc.arg(namespace)
                   AND (u.id = '' OR u.lease_expires_at_ms <> 0 OR u.ended_at_ms <= 0
                        OR u.ended_at_ms > s.deleted_at_ms
                        OR NOT ((u.journal_version = 0 AND NOT u.journal_closed AND NOT u.journal_records_changed)
-                               OR (u.journal_version = 1 AND u.journal_closed))))
+                               OR (u.journal_version IN (1, 2)
+                                   AND (u.journal_closed = FALSE AND u.journal_records_changed = FALSE
+                                        OR u.journal_closed = TRUE AND u.journal_records_changed IN (TRUE, FALSE))
+                                   AND u.journal_closed = EXISTS (
+                                       SELECT 1 FROM checkpoints AS built
+                                       WHERE built.stack_id = u.stack_id AND built.update_id = u.id)))))
   AND NOT EXISTS (SELECT 1 FROM updates AS u JOIN durable_operations AS o ON o.id = u.job_operation
                   WHERE u.stack_id = s.id AND o.state = 'running')
   AND NOT EXISTS (SELECT 1 FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation

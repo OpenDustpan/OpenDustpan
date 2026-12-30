@@ -310,3 +310,57 @@ func checkHistoricalClaim(t *testing.T, c *deletedStackRelease) {
 		`UPDATE durable_operations SET state='succeeded',claim_owner=NULL,claim_expires_at_ms=NULL WHERE id='op-old'`,
 	)
 }
+
+// A terminal update can have negotiated journaling but sent no batches.
+// A built journal instead leaves a checkpoint and a close marker.
+func checkDeletedJournals(t *testing.T, src, dst ChangeHoldRestoreWorld) {
+	t.Helper()
+	w := restoredStackWorld(t, src)
+	f := newFixture(t, w.Updates)
+	f.end(t, f.runJournaled(t, f.ref, "empty"), stack.StatusCanceled)
+	u := f.create(t, f.ref, "built", mutating())
+	u.JournalVersion = 2
+	u = f.start(t, u)
+	row := journalRow(t, f.s, u, 1, 1)
+	if _, err := f.s.PutJournalRow(t.Context(), row, f.fence); err != nil {
+		t.Fatal(err)
+	}
+	cp := f.checkpoint(t, u, 0, emptyDeployment)
+	keys, err := f.s.PutBuiltCheckpoint(t.Context(), cp, f.fence)
+	if err != nil || len(keys) != 1 || keys[0] != row.BlobKey {
+		t.Fatalf("close journal: keys %v, error %v", keys, err)
+	}
+	f.end(t, u, stack.StatusSucceeded)
+	want, err := f.s.LatestCheckpoint(t.Context(), f.ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := deletedStackWithGuard(t, w, f, countedGuard(u, emptyDeployment))
+	restoreHistoricalStack(t, src, dst, c)
+	checkDamagedJournals(t, c)
+	checkDeletedStackRestore(t, c)
+	f.s = c.world.Updates
+	assertCheckpoint(t, f, f.ref, want)
+}
+
+func checkDamagedJournals(t *testing.T, c *deletedStackRelease) {
+	t.Helper()
+	for _, tc := range []struct{ id, damage, repair string }{
+		{"empty", "journal_records_changed=true", "journal_records_changed=false"},
+		{"empty", "journal_closed=true", "journal_closed=false"},
+		{"built", "journal_version=3", "journal_version=2"},
+		{"built", "journal_closed=false", "journal_closed=true"},
+	} {
+		c.world.Exec(t, "UPDATE updates SET "+tc.damage+" WHERE id='"+tc.id+"'")
+		if err := c.commit(t.Context()); !errors.Is(err, stack.ErrNotFound) {
+			t.Fatalf("damaged journal %s: %v", tc.damage, err)
+		}
+		c.world.Exec(t, "UPDATE updates SET "+tc.repair+" WHERE id='"+tc.id+"'")
+	}
+	c.world.Exec(t, `INSERT INTO update_journal_refusals(stack_id,update_id,arrival,sequence_ids,status,reason)
+ SELECT stack_id,id,1,'[1]',400,'incomplete' FROM updates WHERE id='empty'`)
+	if err := c.commit(t.Context()); !errors.Is(err, stack.ErrNotFound) {
+		t.Fatalf("journal refusal: %v", err)
+	}
+	c.world.Exec(t, "DELETE FROM update_journal_refusals WHERE update_id='empty'")
+}

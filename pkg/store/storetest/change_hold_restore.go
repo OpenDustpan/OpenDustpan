@@ -60,6 +60,11 @@ func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRe
 		src, dst := newPair(t)
 		testRestoreOpenings(t, src, dst)
 	})
+	t.Run("deleted stack with journals", func(t *testing.T) {
+		t.Parallel()
+		src, dst := newPair(t)
+		checkDeletedJournals(t, src, dst)
+	})
 	t.Run("deleted stack with history", func(t *testing.T) {
 		t.Parallel()
 		src, dst := newPair(t)
