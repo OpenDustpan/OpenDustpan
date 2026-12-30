@@ -82,6 +82,8 @@ func refusalReason(err error) string {
 		return "invalid change hold release request"
 	case errors.Is(err, changehold.ErrNone):
 		return changehold.ErrNone.Error()
+	case errors.Is(err, changehold.ErrOpeningPending):
+		return "the change hold opening is pending"
 	case errors.Is(err, changehold.ErrChanged):
 		return changehold.ErrChanged.Error()
 	case errors.Is(err, changehold.ErrJobRuns):

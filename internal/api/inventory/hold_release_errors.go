@@ -57,6 +57,9 @@ func classifyHoldRelease(err error) (problem.Problem, bool) {
 		}
 		return problem.New(http.StatusBadRequest, errcode.RequestBodyInvalid,
 			"Send the job IDs of all open holds and a reason of 1 to 500 characters."), true
+	case errors.Is(err, changehold.ErrOpeningPending):
+		return problem.New(http.StatusConflict, errcode.ChangeHoldChanged,
+			"The server is recording the opening. Read the holds again before release."), true
 	case errors.Is(err, changehold.ErrChanged):
 		return problem.New(http.StatusConflict, errcode.ChangeHoldChanged, changehold.ErrChanged.Error()), true
 	case errors.Is(err, changehold.ErrNone):
@@ -77,18 +80,24 @@ func classifyHoldReleaseInUse(err error) (problem.Problem, bool) {
 	if c, ok := errors.AsType[*changehold.ClaimInUseError](err); ok && c != nil {
 		return classifyHoldInUse(c.Principal, "has a live apply claim. Wait for the claim to end."), true
 	}
+	if l, ok := errors.AsType[*changehold.LockInUseError](err); ok && l != nil {
+		return holdLockConflict(l.Principal), true
+	}
 	if errors.Is(err, workspace.ErrLockedByOther) {
 		if lock, ok := workspace.RefusingLock(err); ok && lock.Locked() {
-			return classifyHoldInUse(
-				lock.Holder,
-				"holds the state lock. If the run stopped, use the TFE-compatible force-unlock with a reason first.",
-			), true
+			return holdLockConflict(lock.Holder), true
 		}
 	}
+
 	return problem.Pass()
 }
 
 func classifyHoldInUse(holder, detail string) problem.Problem {
 	return problem.New(http.StatusConflict, errcode.ChangeHoldInUse, fmt.Sprintf("%q %s", holder, detail),
 		errcode.Identifier("holder", holder))
+}
+
+func holdLockConflict(holder string) problem.Problem {
+	return classifyHoldInUse(holder,
+		"holds the state lock. If the run stopped, use the TFE-compatible force-unlock with a reason first.")
 }
