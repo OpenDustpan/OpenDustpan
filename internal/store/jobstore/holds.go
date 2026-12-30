@@ -59,7 +59,7 @@ func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 
 	key := holdKey(cur, cur.Current)
 
-	if end != nil && end.Reported && !end.LeaseLost && changes.ended {
+	if changes.confirmedBy(end) {
 		// A hold that already opened stays open: ConfirmHold does not match it.
 		missing, err := tx.ConfirmHold(ctx, key, end.Claim, now)
 		if missing {
@@ -109,6 +109,12 @@ type phaseChanges struct {
 	began bool
 	// ended is true when each such step ended by itself.
 	ended bool
+}
+
+// confirmedBy requires the runner's report and a natural exit for each
+// changing step. The store also checks that the hold is still unopened.
+func (c phaseChanges) confirmedBy(end *job.OperationEnd) bool {
+	return end != nil && end.Reported && !end.LeaseLost && c.ended
 }
 
 // changesOf returns what the steps of the current phase of j did.

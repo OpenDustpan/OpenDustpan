@@ -335,6 +335,18 @@ func RunHeldUnit(
 		return heldHarness{RecorderHarness: h, Exec: exec}
 	}
 
+	t.Run("a failed hold insert rolls back the changing step", func(t *testing.T) {
+		t.Parallel()
+
+		testHoldInsertRollback(t, newHarness(t))
+	})
+
+	t.Run("a signed result cannot end a restored hold", func(t *testing.T) {
+		t.Parallel()
+
+		testFinishAfterOpening(t, newHarness(t))
+	})
+
 	t.Run("the lease of another claim does not keep the hold live", func(t *testing.T) {
 		t.Parallel()
 
@@ -390,6 +402,53 @@ func RunHeldUnit(
 
 		testClaimAfterHoldFails(t, newHarness(t))
 	})
+}
+
+// testHoldInsertRollback removes the table for the first attempt only.
+// The same claim must be able to retry the step from the original version.
+func testHoldInsertRollback(t *testing.T, h heldHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: changeSteps()})
+	a := claim(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
+	mustBegin(t, h.RecorderHarness, &a, stepPrepare)
+	mustEnd(t, h.RecorderHarness, &a, stepPrepare, 0)
+	before := jobOf(t, h.Harness, j.ID)
+
+	h.Exec(t, "ALTER TABLE change_holds RENAME TO unavailable_holds")
+	err := h.Recorder.BeginStep(t.Context(), a.Claim, stepApply)
+	h.Exec(t, "ALTER TABLE unavailable_holds RENAME TO change_holds")
+	if err == nil {
+		t.Fatal("a changing step began without a hold")
+	}
+
+	after := jobOf(t, h.Harness, j.ID)
+	if after.Version != before.Version || after.CurrentPhaseChangeBegan() {
+		t.Fatal("the failed insert changed the job or recorded the changing step")
+	}
+
+	mustBegin(t, h.RecorderHarness, &a, stepApply)
+	if retried := jobOf(t, h.Harness, j.ID); !retried.CurrentPhaseChangeBegan() {
+		t.Fatal("the retry did not record the changing step")
+	}
+}
+
+// testFinishAfterOpening models a restore that opened the hold while
+// the original lease was still live. The result belongs to the job only.
+func testFinishAfterOpening(t *testing.T, h heldHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
+	a := claim(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
+	runSteps(t, h.RecorderHarness, &a, 0)
+	h.Exec(t, "UPDATE change_holds SET opened_at_ms = started_at_ms, open_code = 'restored'")
+	finishPhase(t, h.RecorderHarness, &a, true, false)
+	assertState(t, h.Harness, j.ID, job.StateSucceeded)
+
+	next := create(t, h.Harness, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+	waitsAt(t, h.Harness, f, next.ID, job.WaitHold{Reason: job.WaitChangeHold, For: string(j.ID)})
 }
 
 // testClaimAfterHoldFails proves that no runner gets a change that was dispatched
