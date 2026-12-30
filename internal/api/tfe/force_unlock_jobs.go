@@ -46,7 +46,7 @@ func decodeForceUnlock(body []byte, req *forceUnlockBody) error {
 // also rejects duplicate names, invalid UTF-8 and lone surrogates.
 func namesUnlockJobs(body []byte) (bool, error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(body))
-	var jobs, null bool
+	var jobs, null, selector bool
 	for {
 		tok, err := dec.ReadToken()
 		if errors.Is(err, io.EOF) {
@@ -58,16 +58,27 @@ func namesUnlockJobs(body []byte) (bool, error) {
 		if tok.Kind() == jsontext.KindNull {
 			null = true
 		}
-		if tok.Kind() == jsontext.KindString {
-			kind, n := dec.StackIndex(dec.StackDepth())
-			if kind == jsontext.KindBeginObject && n%2 == 1 && strings.EqualFold(tok.String(), "jobs") {
-				jobs = true
-			}
-		}
+		name := unlockMember(dec, tok)
+		jobs = jobs || strings.EqualFold(name, "jobs")
+		selector = selector || name == "lock-id" || name == "lock-holder"
 	}
-	if jobs && null {
+	// The release transaction cannot verify caller lock selectors. Reject
+	// the fields even when their values are empty.
+	if jobs && (null || selector) {
 		return false, errInvalidBody
 	}
 
 	return jobs, nil
+}
+
+// Ignore strings in values. A reason can contain a field name.
+func unlockMember(dec *jsontext.Decoder, tok jsontext.Token) string {
+	if tok.Kind() != jsontext.KindString {
+		return ""
+	}
+	kind, n := dec.StackIndex(dec.StackDepth())
+	if kind == jsontext.KindBeginObject && n%2 == 1 {
+		return tok.String()
+	}
+	return ""
 }

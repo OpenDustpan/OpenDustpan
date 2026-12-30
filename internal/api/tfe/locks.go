@@ -595,17 +595,14 @@ func (h *Handler) forceUnlockWorkspace(
 
 	attrs, err := readForceUnlockAttributes(w, r)
 	if err != nil {
+		h.recordHoldUnlockDenial(r, p, obj, "invalid force-unlock request")
 		h.writeError(ctx, w, err)
-
 		return
 	}
-
-	// A request naming jobs requires an atomic hold release. Until this
-	// route supports that transaction, never drop the list and perform
-	// an ordinary force-unlock.
+	// A caller naming jobs requests only an atomic hold release. Even a
+	// missing hold or a lost response must never trigger a second unlock.
 	if attrs.Jobs != nil {
-		h.writeError(ctx, w, fmt.Errorf("%w: this route cannot yet release change holds", errInvalidBody))
-
+		h.forceReleaseHolds(w, r, p, obj, attrs)
 		return
 	}
 

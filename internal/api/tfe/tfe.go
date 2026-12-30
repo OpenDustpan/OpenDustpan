@@ -372,6 +372,7 @@ type Handler struct {
 	logger         *slog.Logger
 	namespaces     *namespace.Service
 	workspaces     WorkspaceService
+	releaseHolds   holdReleaseFunc
 	outputs        outputshare.Checker
 	baseURL        baseurl.Resolver
 	audit          audit.Store
@@ -449,6 +450,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		logger:         cfg.Logger,
 		namespaces:     cfg.Namespaces,
 		workspaces:     cfg.Workspaces,
+		releaseHolds:   nil,
 		outputs:        cfg.OutputChecker,
 		baseURL:        cfg.BaseURL,
 		audit:          cfg.Audit,
