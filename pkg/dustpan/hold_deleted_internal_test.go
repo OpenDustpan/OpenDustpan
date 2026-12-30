@@ -24,7 +24,7 @@ type deletedHTTP struct {
 func (d deletedHTTP) check(t *testing.T, ws workspace.Workspace, fence namespace.Fence) {
 	t.Helper()
 	st := d.store
-	at := time.Now().UTC().Truncate(time.Millisecond)
+	at := time.Date(2026, 12, 1, 13, 0, 0, 123000000, time.UTC)
 	entry := storetest.ServerChange(at, "opentofu:acme/web")
 	entry.Namespace, entry.Action = ws.Ref.Namespace, "unit:manage"
 	deletion := inventory.Deletion{Entry: entry, PurgeAfter: at.Add(inventory.DeletedRetention)}
