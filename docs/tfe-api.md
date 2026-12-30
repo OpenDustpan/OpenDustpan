@@ -20,7 +20,7 @@ behavior differs from TFE. It is checked against the route table in
 | GET | /api/v2/organizations/{organization}/workspaces | Token, `namespace:read` | Lists the workspaces of one namespace the caller may `unit:read`. Supports the search query. `page[size]` caps at 100. |
 | POST | /api/v2/workspaces/{id}/actions/lock | Token, `unit:write` | Locks one workspace for the caller. Locked workspaces answer 409. |
 | POST | /api/v2/workspaces/{id}/actions/unlock | Token, `unit:write` | Releases the caller lock. Another holder answers 409. |
-| POST | /api/v2/workspaces/{id}/actions/force-unlock | Token, `unit:write-forced` | Releases the lock whoever holds it. The body is optional, and `tofu force-unlock` sends none. A body can hold `data.attributes.reason` (1 to 500 Unicode code points, with no control character, format character or line or paragraph separator), `data.attributes.lock-id` and `data.attributes.lock-holder`. The reason goes to the audit entry of the release. When the body names a lock ID, and the lock of the workspace has another ID or another holder, the answer is 409 and nothing changes. A `lock-holder` without a `lock-id` answers 422, and so does a reason that is too long or holds a control character. Unlocked workspaces answer 409. A client-encrypted state keeps its lock (409) unless both forced-write switches are on. |
+| POST | /api/v2/workspaces/{id}/actions/force-unlock | Token, `unit:write-forced` | Releases a lock. A person can also [release change holds](#force-unlock-and-change-holds) with the job IDs and a reason. Returns 200 with the workspace. |
 | GET | /api/v2/workspaces/{id}/override-switches | Token, `unit:read` | Reads the unit switches `allow-forced-writes` and `allow-unlocked-writes`. Both are off by default. An override needs the namespace switch and the unit switch. |
 | PUT | /api/v2/workspaces/{id}/override-switches | Token, `unit:set-overrides` | Sets the unit switches from a JSON body with the same two booleans. An empty or malformed body answers 400 and changes no switch. A change writes one audit entry with the old and the new values. |
 | GET | /api/v2/workspaces/{id}/current-state-version | Token, `unit:read` | Reads the current state version. Workspaces without state answer 404. |
@@ -74,7 +74,7 @@ The server keeps remote state and locks for local execution only.
 - A force upload never skips the lock check.
 - Errors are JSON:API documents with `status`, `title`, and `detail`.
   Some errors also hold the JSON:API member `code`, a stable machine code.
-  Today these codes exist: `workspace.not-locked` (a force-unlock of a workspace
+  Examples include `workspace.not-locked` (a force-unlock of a workspace
   that is not locked), `workspace.lock-mismatch` (the `lock-id` or the
   `lock-holder` of a force-unlock differs from the lock of the workspace) and
   `workspace.client-encrypted` (the server cannot do the action because the
@@ -107,6 +107,86 @@ The server keeps remote state and locks for local execution only.
   `changed-secrets`. A path is sensitive when the masked read would mask it
   on either side. A `from` version of another workspace answers 404 as if it
   did not exist. A state either side encrypted answers 409.
+
+## Force-unlock and change holds
+
+A state lock and a change hold are separate. A change hold means that
+the server has no record of how a change ended. Check the infrastructure
+and the stored state before you release a hold.
+
+### Release the holds
+
+Only a person can release holds. Use a personal access token with
+`namespace:read`, `unit:read` and `unit:write-forced`. A job token, a trust
+token or an agent request cannot release a hold. The state gates for
+a forced unlock also apply.
+
+Read the [hold preview](reference/inventory-api.md#release-a-change-hold)
+for the live workspace. The preview also needs `job:read`. Copy each
+distinct `changeHolds[].job` value once. For example, if you see
+`job-a` and `job-b`, send this request.
+
+```http
+POST /api/v2/workspaces/ws-test123/actions/force-unlock HTTP/1.1
+Host: dustpan.example.com
+Authorization: Bearer <personal-access-token>
+Content-Type: application/vnd.api+json
+Content-Length: 78
+
+{"data":{"attributes":{"jobs":["job-a","job-b"],"reason":"operator checked"}}}
+```
+
+Use only `jobs` and `reason` in `data.attributes`. The list must name all
+the jobs with open holds. Give a nonblank reason of 1 to 500 Unicode
+code points. Omit control characters, format characters and line or
+paragraph separators. The audit log records the reason. Omit secrets.
+
+The workspace can have no lock or a lock that belongs to a job in the
+list. The server releases the holds and that lock in one transaction.
+A successful request returns 200 with the workspace. The server never
+tries an ordinary unlock if the release fails. If you lose the response,
+read the holds again before you act.
+
+| Status | Meaning |
+| --- | --- |
+| 403 | The caller cannot release holds, or a state gate refused the write. |
+| 404 | The workspace is missing or the caller cannot read it or its namespace. |
+| 409 `change-hold.changed` | The job list changed or the server is recording a hold. Read the preview again. |
+| 409 `change-hold.none` | No open hold remains. A repeat can give this answer. |
+| 409 `change-hold.job-runs` | A job still runs. Wait for it to stop. |
+| 409 `change-hold.in-use` | Another holder has a state lock or a live apply claim. Wait for a live claim to end. |
+| 409 `workspace.changed-concurrently` | The workspace changed. Check its state and read the holds again. |
+| 409 `workspace.client-encrypted` | The client encrypted the state. Both the namespace and workspace forced-write switches must be on. |
+| 422 | The request is invalid or the server lacks hold release support. Do not send query parameters, extra fields, duplicate IDs, an empty list, `lock-id` or `lock-holder` with `jobs`. |
+
+### Remove a stale lock
+
+If another run left a lock, first check that the run stopped. To remove
+only that lock, send a reason without `jobs`. The holds stay open.
+For example, this request leaves the holds in place.
+
+```http
+POST /api/v2/workspaces/ws-test123/actions/force-unlock HTTP/1.1
+Host: dustpan.example.com
+Authorization: Bearer <personal-access-token>
+Content-Type: application/vnd.api+json
+Content-Length: 54
+
+{"data":{"attributes":{"reason":"checked resources"}}}
+```
+
+To check a specific lock, add `lock-id` and optionally `lock-holder`
+to `data.attributes`. A mismatch returns 409. A holder without an ID
+or an invalid reason returns 422. A reason alone cannot remove the
+lock of a job with an open hold.
+
+On a workspace without a change hold, the body is optional. A workspace
+without a lock normally returns 409. A repeat by the same person within
+24 hours of a forced unlock can return 200 without a change.
+
+`tofu force-unlock` sends no reason. On a workspace with an open hold,
+it gets 409. Use `opendustpan units release-hold --namespace acme ws-test123 --reason "checked resources"`
+to see the jobs. Type `yes` to release the holds.
 
 ## One token for each CI job
 
