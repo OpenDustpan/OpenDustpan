@@ -13,7 +13,7 @@ page is relative to that prefix.
 | Method and path | Action | Answer |
 | --- | --- | --- |
 | `GET /namespaces/{namespace}/units` | `namespace:read`, then `unit:read` on each unit | One page of the units that the caller can read |
-| `GET /namespaces/{namespace}/units/{unit_id}/change-hold` | `namespace:read`, `unit:read`, `job:read` and `unit:write-forced` | The [open holds](#release-a-change-hold) of a live unit |
+| `GET /namespaces/{namespace}/units/{unit_id}/change-hold` | `namespace:read`, `unit:read`, `job:read` and `unit:write-forced` | The [open holds](#release-a-change-hold) of a live unit or a deleted unit selected by `deletedAt` |
 | `POST /namespaces/{namespace}/units/{unit_id}/change-hold/release` | `namespace:read`, `unit:read` and `unit:write-forced` | `204` after the release |
 | `GET /namespaces/{namespace}/units/{unit_id}/dependents` | `unit:read` on the source | Direct declared followers |
 | `GET /namespaces/-/units/{unit_id}` | `unit:read` on the unit, and `namespace:read` on its namespace | One unit |
@@ -246,9 +246,9 @@ printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
 ## Release a change hold
 
 The built-in SQLite and PostgreSQL stores support release by a person.
-Both calls require the stable unit ID. The preview gives the namespace,
-the unit ID and all recorded openings. For example, a workspace can have
-one opening after a restore.
+Both calls require the stable unit ID. Omit the query for a live unit.
+The preview gives the namespace, the unit ID and all recorded openings.
+For example, a workspace can have one opening after a restore.
 
 ```json
 {"namespace":"acme","unit":"ws-1","changeHolds":[{"job":"job-a","reason":"restored","openedAt":"2026-12-01T10:00:00Z"}]}

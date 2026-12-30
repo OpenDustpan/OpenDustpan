@@ -9,7 +9,7 @@ to `PUT /runner/v1/session/sweep-report`.
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
 The examples use a token in `$TOKEN`, the host `dustpan.example.com` and the
-namespace `acme`. The token needs the actions `namespace:read`,
+namespace `acme`. For the pool commands, the token needs the actions `namespace:read`,
 `namespace:read-runners` and `namespace:manage-runners` on the namespace. The
 [runner API reference](../reference/runner-api.md) has the fields and the
 limits.
@@ -25,9 +25,8 @@ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS https://dustpan.example.
 ```
 
 The answer lists each pool with its `name`, `id` and `purpose`. Use a pool
-with `"purpose":"sweeps"`. An update of a pool can change its purpose, so the
-claim and the report check the purpose again: a pool that lost the sweep
-purpose refuses the report with 409 `claim-lost`. A sweep
+with `"purpose":"sweeps"`. You cannot change the purpose of an existing
+pool. The server checks the pool again at claim and report time. A sweep
 target names the pool by name. A runner of the pool polls and claims the
 sweep, then uploads the report. The [runner pools guide](runner-pools.md)
 shows how to make a pool and a join token.
@@ -259,6 +258,8 @@ A runner can lose its lease after a tool changes resources. The tool might
 still run. The stored state might lack those changes. If the server has
 no proof that the change ended, a **change hold** blocks new changes to the
 whole stack or workspace. The hold can stay after the state lock ends.
+The server records a [critical notification](../reference/notification-destinations-api.md#job-notifications)
+of type `job.end-not-confirmed` when the hold opens.
 
 ### Find the hold
 
@@ -305,11 +306,21 @@ the [release API](../reference/inventory-api.md#release-a-change-hold).
 Check the unit ID and every job in the preview before release.
 The release allows another change. It cannot undo work at the provider.
 
-For a live unit, replace the namespace and ID in this command.
+Set `DUSTPAN_SERVER` to the server URL. Give the CLI your personal access
+token through `DUSTPAN_ADMIN_TOKEN_FILE` or `DUSTPAN_ADMIN_TOKEN`. See
+[client commands](../reference/configuration.md#client-commands).
+
+For a live unit, replace the namespace, ID and reason in this command.
+Keep secrets out of the reason. The server writes it to the audit log.
 
 ```sh
 opendustpan units release-hold --namespace acme ws-1 --reason "The process stopped and I checked the state"
 ```
+
+Type `yes` only if you can account for every job. The option `--yes`
+skips the question. If you get 403 or 404, check the namespace, unit ID
+and your access. If the response goes missing, read the holds again
+before you try another release.
 
 For a deleted unit, add `--deleted-at TIME`. Copy the exact UTC time
 from [deleted inventory](../reference/inventory-api.md#release-a-change-hold).

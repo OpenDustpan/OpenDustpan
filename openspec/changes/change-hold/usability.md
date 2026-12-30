@@ -84,3 +84,22 @@ I ran the suggested command. It listed the personal token, the four
 permissions and the source of the deletion time. Each refused preview
 sent one GET and no POST. The confirmed live and deleted releases still
 sent one POST each.
+
+## Commands in the runner guide
+
+I ran all five shell examples from the [runner guide](../../../docs/guides/runners.md)
+in order on Linux. I used the SQLite server and personal token from the walk
+above. I set its public URL to `https://dustpan.example.com` to mount the pool
+routes. I created a pool named `build` for jobs and one named `scan` for sweeps.
+For curl, I used `--connect-to` to send the example host to a loopback TLS
+listener and trusted its test certificate. The CLI used the same server on
+loopback through `DUSTPAN_SERVER`. I left the shell examples unchanged.
+
+| Command | Result |
+| --- | --- |
+| List the pools, then list them again under Refusals | Both responses included `build` for jobs and `scan` for sweeps. |
+| Read `build` | `podCheck` was `designed`. |
+| Set `podCheck` on `build` | The response showed `strict`. |
+| Release the hold on `acme/ws-1` | The CLI showed `job-lost` and `lease-ended`. After `yes`, it sent one POST. Another GET returned `"changeHolds":[]`. |
+
+The hold came from the test fixture. This run did not start or kill an apply.
