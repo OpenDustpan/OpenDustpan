@@ -8,13 +8,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-func (s *Store) HoldCommitFaultForTest(t *testing.T, on bool) {
+func (s *Store) HoldCommitFaultForTest(t *testing.T) func() {
 	t.Helper()
-	if on {
-		armHousekeepingAuditFault(t, s)
-	} else {
-		disarmHousekeepingAuditFault(t, s)
-	}
+	armHousekeepingAuditFault(t, s)
+
+	return func() { disarmHousekeepingAuditFault(t, s) }
 }
 
 func (s *Store) CommitHoldForTest(

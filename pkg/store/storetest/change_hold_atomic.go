@@ -33,7 +33,7 @@ func checkHoldCommit(t *testing.T, world ChangeHoldWorld) {
 	t.Helper()
 	type adapter interface {
 		holdCommitStore
-		HoldCommitFaultForTest(t *testing.T, on bool)
+		HoldCommitFaultForTest(t *testing.T) func()
 		CommitHoldForTest(
 			ctx context.Context,
 			in *changehold.Release,
@@ -77,9 +77,9 @@ func checkHoldCommit(t *testing.T, world ChangeHoldWorld) {
 	}
 	exec("UPDATE change_holds SET namespace_id = (SELECT id FROM namespaces WHERE name = 'acme')")
 	checkHoldCommitRefusals(t, &in, exec, commit)
-	s.HoldCommitFaultForTest(t, true)
+	disarm := s.HoldCommitFaultForTest(t)
 	err = commit(&in)
-	s.HoldCommitFaultForTest(t, false)
+	disarm()
 	if err == nil || !strings.Contains(err.Error(), "injected fault") {
 		t.Fatalf("audit append: %v", err)
 	}
