@@ -7,8 +7,8 @@ Changed by:
 - ADR 286 changes: the words catalog and promotion become self-service and
   failover.
 - ADR 310 extends decision 1: sources and units that have no git commit.
-- ADR 474 extends decision 2: the sealed manifest of an upload includes a value derived from its upload token.
-- ADR 474 changes decision 3: identical bytes are reproducible within one upload.
+- ADR 475 extends decision 2: the sealed manifest of an upload includes a value derived from its upload token.
+- ADR 475 changes decision 3: identical bytes are reproducible within one upload.
 
 ## Context
 

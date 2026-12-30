@@ -2,13 +2,13 @@
 rfc: 152
 title: The digest of an uploaded file set confirms a guess of a small secret
 status: accepted
-adr: 474
+adr: 475
 created: 2026-12-26
 ---
 
 # RFC 152. The digest of an uploaded file set confirms a guess of a small secret
 
-Status: accepted. [ADR 474](../adr/0474-the-digest-of-an-uploaded-file-set.md) records the confidentiality decision and the use of option A. Issue #4117.
+Status: accepted. [ADR 475](../adr/0475-the-digest-of-an-uploaded-file-set.md) records the confidentiality decision and the use of option A. Issue #4117.
 
 ## Problem
 
@@ -74,5 +74,5 @@ redaction keeps the manifest (ADR 199 decision 9). So a person must change a lea
 
 Option A, for uploads only. The producer in the manifest decides whether the value must be there, and
 the writer and the launcher refuse a file set that breaks this rule. The value is in no log, audit
-entry, error or column. The OpenSpec change `upload-digest-confirms-no-guess` holds the design. ADR 474
+entry, error or column. The OpenSpec change `upload-digest-confirms-no-guess` holds the design. ADR 475
 extends ADR 199 decision 2 and changes its decision 3.

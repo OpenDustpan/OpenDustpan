@@ -39,10 +39,10 @@ Not in the database, and not a part of this change: the spool file, which is on 
 
 ## ADR check
 
-- **ADR 474** implements the confidentiality decision with RFC 152 option A. “A database copy on its own must not let a reader confirm a guess of an uploaded secret.”
-- **ADR 199: File sets.** Current rule includes ADR 286, ADR 310 and ADR 474.
+- **ADR 475** implements the confidentiality decision with RFC 152 option A. “A database copy on its own must not let a reader confirm a guess of an uploaded secret.”
+- **ADR 199: File sets.** Current rule includes ADR 286, ADR 310 and ADR 475.
   - Decision 2: "The digest of a file set is `sha256:` and the SHA-256 of the manifest bytes." It stays.
-  - Decision 3: "The same content gives the same bytes." ADR 474 changes this rule for uploads only. Retries of one upload give the same bytes. Files rendered by the server retain the original rule.
+  - Decision 3: "The same content gives the same bytes." ADR 475 changes this rule for uploads only. Retries of one upload give the same bytes. Files rendered by the server retain the original rule.
   - Decision 5: "Two writes of one key give one record." It stays, and a repeated upload uses it.
   - Decision 9: "It keeps the manifest." It stays.
 - **RFC 74**, accepted by the owner. Constraint 1: "Two writes of the same content give the same digest." Constraint 3: "The same revision, blueprint version and renderer version give the same bytes and so the same digest". Section 7 on the plain digest: "We propose to keep the plaintext digest." For uploads, this change reverses section 7.
@@ -56,7 +56,7 @@ none
 
 ## Questions considered
 
-- Why change the digest? The owner requires confidentiality within the authorization boundary. ADR 474 uses option A to preserve retries and protect the content when a backup is copied.
+- Why change the digest? The owner requires confidentiality within the authorization boundary. ADR 475 uses option A to preserve retries and protect the content when a backup is copied.
 
 - Is a random value for each conversion better? No. A repeat after a crash between the two transactions of an upload would make a second file set, and somebody must then redact one. A wrong choice there destroys the file set in use.
 - Does the manifest need a new schema version? No. No release has the format, and no launcher unpacks a file set yet.

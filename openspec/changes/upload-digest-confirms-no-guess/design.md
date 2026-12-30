@@ -46,7 +46,7 @@ CLI task 2.6a compares the tar hashes after opening the authorized unit’s seal
 
 ## ADR check
 
-ADR 474 extends ADR 199 decision 2 and changes decision 3 for uploads. The token and configuration version ID produce a stable value within one upload. The launcher can verify the manifest without the token. ADR 199 decision 5 still gives one record per key. ADR 286 and ADR 310 leave this rule intact.
+ADR 475 extends ADR 199 decision 2 and changes decision 3 for uploads. The token and configuration version ID produce a stable value within one upload. The launcher can verify the manifest without the token. ADR 199 decision 5 still gives one record per key. ADR 286 and ADR 310 leave this rule intact.
 
 ## Who can read the digest
 

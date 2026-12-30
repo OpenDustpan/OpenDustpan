@@ -1,6 +1,6 @@
 # Tasks
 
-ADR 474 records the decision. Keep the upload route disabled until the guards below pass.
+ADR 475 records the decision. Keep the upload route disabled until the guards below pass.
 
 Each guard task names its removal test. The removal test sends the hostile input straight to that layer and fails when the guard is removed.
 
