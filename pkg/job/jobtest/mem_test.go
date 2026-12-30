@@ -1707,22 +1707,30 @@ func checkApprover(j *job.Job, ap *job.Approval, kind identity.Kind) error {
 	machinesOnly := slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool {
 		return g.MachinesOnly() && slices.Contains(ap.For, g.Name)
 	})
-	if ap.Credential == identity.CredentialSession && kind == identity.KindPerson && !machinesOnly {
+	if ap.Credential == identity.CredentialSession && ap.MachineID == "" &&
+		kind == identity.KindPerson && !machinesOnly {
 		return nil
 	}
 
-	if kind == identity.KindService && machineNamed(&j.Phases[j.Current], ap) {
+	if machineNamed(j, ap, kind) {
 		return nil
 	}
 
 	return job.ErrApproverCredential
 }
 
-// machineNamed reports whether each gate that ap names accepts its machine.
-func machineNamed(p *job.Phase, ap *job.Approval) bool {
+// machineNamed reports whether an access token belongs to a person or
+// service other than the starter and each named gate accepts the machine.
+func machineNamed(j *job.Job, ap *job.Approval, kind identity.Kind) bool {
+	if (kind != identity.KindService && kind != identity.KindPerson) || ap.Agent != "" || ap.Subject == j.StartedBy {
+		return false
+	}
+
 	if !ap.Machine() || ap.MachineID != "prn-"+ap.Subject || len(ap.For) == 0 {
 		return false
 	}
+
+	p := &j.Phases[j.Current]
 
 	return !slices.ContainsFunc(ap.For, func(name string) bool {
 		return !slices.ContainsFunc(p.Gates, func(g job.Gate) bool {

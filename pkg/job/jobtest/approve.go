@@ -23,6 +23,7 @@ func approveCases() []suiteCase {
 			testApprovalSeveralGates,
 		},
 		{"approval: a named machine keeps its marks, and another machine is refused", testMachineApproval},
+		{"approval: a machine never approves its own job", testMachineStarter},
 		{"approval: a disabled machine approves nothing", testDisabledMachineApproval},
 		{"approval: unit owners keep the scope of the default after a reload", testApprovalOwnerScope},
 		{"approval: named users and approval evidence survive a reload", testApprovalUserIDs},
@@ -490,6 +491,55 @@ func testMachineApproval(t *testing.T, h Harness) {
 	ap := got.Phases[1].Approvals[0]
 	if !ap.Machine() || ap.MachineID != ids[bot] || ap.Subject != bot {
 		t.Fatalf("stored approval = %+v, want the marks of the machine", ap)
+	}
+}
+
+// testMachineStarter checks the store directly. AllowSelf never admits the
+// machine that started the job. A named person with a token is a machine too.
+func testMachineStarter(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	starter := serviceID(t, h, "al")
+	person, err := h.Domain.IDOf(t.Context(), "cy")
+	if err != nil || person == "" {
+		t.Fatalf("ID of cy = %q, %v", person, err)
+	}
+
+	gates := severalGates()
+	gates[0].MachineIDs, gates[0].AllowSelf = []string{starter, person}, true
+	gates[1].MachineIDs = []string{person}
+	gates[1].FreshAuth = gate.FreshAuth{Set: true, Seconds: caseWindowSeconds}
+	j := waitingForStarter(t, h, f, approvalSpec{op: job.OperationApply, key: "", gates: gates}, starter)
+
+	machine := func(subject, id string, names ...string) job.Change {
+		c := verdictFor(&j, subject, job.EventApprovalRecorded, names...)
+		c.Approval.Credential, c.Approval.MachineID = identity.CredentialAccessToken, id
+
+		return c
+	}
+
+	agent := machine("cy", person, gates[0].Name)
+	agent.Approval.Agent = "bot"
+	session := machine("cy", person, gates[0].Name)
+	session.Approval.Credential = identity.CredentialSession
+
+	refuse := func(name string, c job.Change) {
+		t.Helper()
+
+		if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrApproverCredential) {
+			t.Fatalf("%s: Apply = %v, want ErrApproverCredential", name, err)
+		}
+	}
+	refuse("job starter", machine(j.StartedBy, starter, gates[0].Name))
+	refuse("empty ID", machine("cy", "", gates[0].Name))
+	refuse("stored window", machine("cy", person, gates[0].Name, gates[1].Name))
+	refuse("agent", agent)
+	refuse("session with a machine ID", session)
+
+	got := apply(t, h, f, machine("cy", person, gates[0].Name))
+	if approvals := got.Phases[1].Approvals; len(approvals) != 1 || approvals[0].MachineID != person {
+		t.Fatalf("approvals = %+v, want only the named person's token", approvals)
 	}
 }
 
