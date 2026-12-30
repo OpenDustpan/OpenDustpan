@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// PreviewUnknown labels an opaque reason only in a release preview.
+// It is not a valid reason for opening a hold.
+const PreviewUnknown = "unknown"
+
 // The job package imports changehold. Use the same ID form as job.ValidID
 // for a damaged opening, where neither a display name nor a path is safe.
 var (

@@ -121,3 +121,14 @@ func TestHoldPromptPostsOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestHoldPromptShowsOpaqueOpening(t *testing.T) {
+	t.Parallel()
+	p, v := holdCase()
+	v.Holds[0].Reason = "unknown"
+	var out strings.Builder
+	req, err := p.Confirm(v, strings.NewReader("yes\n"), &out)
+	if err != nil || !strings.Contains(out.String(), "unknown") || !slices.Equal(req.Jobs, []string{"job-a", "job-b"}) {
+		t.Fatalf("preview %q, jobs %v, error %v", out.String(), req.Jobs, err)
+	}
+}

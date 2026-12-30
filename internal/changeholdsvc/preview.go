@@ -77,12 +77,22 @@ func (g ReleaseGuard) Preview(
 }
 
 func checkedOpenings(rows []ReleaseOpening) ([]ReleaseOpening, error) {
-	for _, row := range rows {
-		if !job.ValidID(job.ID(row.Job)) || !row.Reason.Valid() || row.OpenedAt.IsZero() {
+	out := make([]ReleaseOpening, len(rows))
+	for i, row := range rows {
+		if !job.ValidID(job.ID(row.Job)) || row.OpenedAt.IsZero() {
 			return nil, changehold.ErrInvalid
 		}
+		// Keep opaque recovery codes out of terminals. The release transaction
+		// still validates the original record and compares its exact code.
+		if !row.Reason.Valid() {
+			if !changehold.KnownUnitID(string(row.Reason)) {
+				return nil, changehold.ErrInvalid
+			}
+			row.Reason = changehold.PreviewUnknown
+		}
+		out[i] = row
 	}
-	return rows, nil
+	return out, nil
 }
 
 func (g ReleaseGuard) checkPreviewReads(ctx context.Context, in *changehold.Release) error {

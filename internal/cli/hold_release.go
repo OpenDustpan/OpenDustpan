@@ -88,7 +88,8 @@ func (p HoldPrompt) request(rows []HoldOpening) (changehold.ReleaseRequest, erro
 	seen := make(map[string]bool)
 	req := changehold.ReleaseRequest{Jobs: nil, Reason: p.Reason}
 	for _, h := range rows {
-		if !job.ValidID(job.ID(h.Job)) || h.OpenedAt.IsZero() || !h.Reason.Valid() {
+		if !job.ValidID(job.ID(h.Job)) || h.OpenedAt.IsZero() ||
+			(!h.Reason.Valid() && h.Reason != changehold.PreviewUnknown) {
 			return zero, changehold.ErrInvalid
 		}
 		if !seen[h.Job] {
