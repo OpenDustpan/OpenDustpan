@@ -1197,19 +1197,8 @@ func (s *Service) ForceUnlockLock(
 	ctx context.Context, id ID, expect Lock, by string, allow namespace.Overrides, record func() error,
 	entry audit.Entry,
 ) (Workspace, bool, error) {
-	if err := audit.ValidateReason(entry.Reason); err != nil {
-		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", id, err)
-	}
-
-	// Defense in depth: the rule of job tokens gives no job the forced action. This
-	// check does not rely on that rule, on the state guard or on the phase of the
-	// job. It comes first, so a repeat on a free workspace is refused too.
-	if JobFrom(ctx) != "" {
-		return Workspace{}, false, fmt.Errorf(
-			"force-unlock %s: %w: no job forces the release of a lock",
-			id,
-			ErrJobWrite,
-		)
+	if err := validateForceUnlock(ctx, id, entry.Reason); err != nil {
+		return Workspace{}, false, err
 	}
 
 	w, err := s.GetByID(ctx, id)
@@ -1217,10 +1206,8 @@ func (s *Service) ForceUnlockLock(
 		return Workspace{}, false, err
 	}
 
-	if checker, ok := s.workspaces.(forceUnlockChecker); ok && strings.TrimSpace(entry.Reason) == "" {
-		if holdErr := checker.CheckForceUnlock(ctx, w); holdErr != nil {
-			return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", id, holdErr)
-		}
+	if holdErr := s.checkForceUnlock(ctx, w, entry.Reason); holdErr != nil {
+		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", id, holdErr)
 	}
 
 	if !w.Lock.Locked() {
@@ -3489,6 +3476,33 @@ func (s *Service) repeatedLock(ctx context.Context, id ID, req LockRequest) (Wor
 	}
 
 	return w, true, nil
+}
+
+func validateForceUnlock(ctx context.Context, id ID, reason string) error {
+	if err := audit.ValidateReason(reason); err != nil {
+		return fmt.Errorf("force-unlock %s: %w", id, err)
+	}
+
+	// Defense in depth: the rule of job tokens gives no job the forced action. This
+	// check does not rely on that rule, on the state guard or on the phase of the
+	// job. It comes first, so a repeat on a free workspace is refused too.
+	if JobFrom(ctx) != "" {
+		return fmt.Errorf(
+			"force-unlock %s: %w: no job forces the release of a lock",
+			id,
+			ErrJobWrite,
+		)
+	}
+
+	return nil
+}
+
+func (s *Service) checkForceUnlock(ctx context.Context, w Workspace, reason string) error {
+	if checker, ok := s.workspaces.(forceUnlockChecker); ok && strings.TrimSpace(reason) == "" {
+		return checker.CheckForceUnlock(ctx, w)
+	}
+
+	return nil
 }
 
 // repeatedForceUnlock answers a force-unlock of the free workspace w. A

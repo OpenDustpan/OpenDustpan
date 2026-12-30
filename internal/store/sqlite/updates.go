@@ -309,7 +309,7 @@ type updateSave struct {
 // whose audit entry does not fit the update and the stack of the transaction, and a leased
 // save of an update whose job lost its claim.
 func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, save updateSave) error {
-	u, restore := save.u, save.restore
+	u := save.u
 
 	stackID, err := stackIDFor(ctx, q, u.Ref)
 	if errors.Is(err, stack.ErrNotFound) {
@@ -319,6 +319,28 @@ func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, save updateSave
 	if err != nil {
 		return err
 	}
+
+	if err := save.check(ctx, q, stackID); err != nil {
+		return err
+	}
+
+	if saveErr := saveUpdate(ctx, q, u, stackID); saveErr != nil {
+		return saveErr
+	}
+
+	if journalErr := finishJournalEnd(ctx, q, stackID, u); journalErr != nil {
+		return journalErr
+	}
+
+	if !u.Mutates() || !u.Status.Terminal() || u.Version == 0 {
+		return nil
+	}
+
+	return endMutatingUpdate(ctx, q, s.logger, u, stackID)
+}
+
+func (save updateSave) check(ctx context.Context, q *db.Queries, stackID string) error {
+	u, restore := save.u, save.restore
 
 	if restore != nil {
 		if entryErr := stack.CheckRestoreEntry(u, stack.ID(stackID), *restore); entryErr != nil {
@@ -340,19 +362,7 @@ func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, save updateSave
 		}
 	}
 
-	if saveErr := saveUpdate(ctx, q, u, stackID); saveErr != nil {
-		return saveErr
-	}
-
-	if journalErr := finishJournalEnd(ctx, q, stackID, u); journalErr != nil {
-		return journalErr
-	}
-
-	if !u.Mutates() || !u.Status.Terminal() || u.Version == 0 {
-		return nil
-	}
-
-	return endMutatingUpdate(ctx, q, s.logger, u, stackID)
+	return nil
 }
 
 // endMutatingUpdate moves the stack version and the inventory entry of the

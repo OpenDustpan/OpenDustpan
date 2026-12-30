@@ -895,8 +895,15 @@ func (s *Store) FenceAndUnlock(
 	}
 
 	return s.inFencedAuditedTxWith(ctx, fence, &e, func(locked auditlock.Tx) error {
-		return fenceAndUnlockInTx(ctx, s.publication(locked, fence), w, row, expect, e.Reason)
+		return s.publication(locked, fence).fenceAndUnlockInTx(ctx, w, row, expect, e.Reason)
 	})
+}
+
+// publicationTx carries the namespace of the checked fence into the workspace lookup.
+type publicationTx struct {
+	unitStateTx
+
+	namespace namespace.Name
 }
 
 // fenceAndUnlockInTx writes the release of w's lock and finalizes the fence
@@ -904,8 +911,8 @@ func (s *Store) FenceAndUnlock(
 // concurrent write waits for this one. The stored workspace must be locked, and
 // its stored revision must be w.Revision-1; a write that fails either check
 // changes nothing.
-func fenceAndUnlockInTx(
-	ctx context.Context, tx publicationTx, w workspace.Workspace, row codec.StateVersionRow,
+func (tx publicationTx) fenceAndUnlockInTx(
+	ctx context.Context, w workspace.Workspace, row codec.StateVersionRow,
 	expect workspace.StateVersionID, reason string,
 ) error {
 	if w.ID.String() != row.WorkspaceID || w.Ref.Namespace != tx.namespace {
@@ -1037,13 +1044,6 @@ func publishFencedState(
 		w.Ref,
 		unitWrite{unitID: id, atMs: row.FinalizedAtMs, kind: inventory.ChangeChanged},
 	)
-}
-
-// publicationTx carries the namespace of the checked fence into the workspace lookup.
-type publicationTx struct {
-	unitStateTx
-
-	namespace namespace.Name
 }
 
 func (s *Store) publication(locked auditlock.Tx, fence namespace.Fence) publicationTx {

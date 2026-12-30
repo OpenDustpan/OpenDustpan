@@ -362,19 +362,7 @@ func RunHeldUnit(
 	t.Run("a change waits in the queue", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t)
-		f := setUp(t, h.Harness)
-		h.Exec(t, openHoldOf(f.unit.UnitID()))
-
-		waiting := create(t, h.Harness, f, newJob(f.unit, job.OperationRefresh, ""), nil)
-
-		_, err := h.Jobs.Apply(t.Context(), dispatch(&waiting), f.fence, nil)
-		if !errors.Is(err, job.ErrChangeHold) || !errors.Is(err, changehold.ErrHeld) {
-			t.Fatalf("dispatch on a held unit = %v, want ErrChangeHold and ErrHeld", err)
-		}
-
-		assertState(t, h.Harness, waiting.ID, job.StateQueued)
-		waitsAt(t, h.Harness, f, waiting.ID, job.WaitHold{Reason: job.WaitChangeHold, For: "job-lost"})
+		testQueuedChangeWaits(t, newHarness(t))
 	})
 
 	t.Run("a claim that expires during a cancel holds the unit", func(t *testing.T) {
@@ -402,6 +390,22 @@ func RunHeldUnit(
 
 		testClaimAfterHoldFails(t, newHarness(t))
 	})
+}
+
+func testQueuedChangeWaits(t *testing.T, h heldHarness) {
+	t.Helper()
+	f := setUp(t, h.Harness)
+	h.Exec(t, openHoldOf(f.unit.UnitID()))
+
+	waiting := create(t, h.Harness, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+
+	_, err := h.Jobs.Apply(t.Context(), dispatch(&waiting), f.fence, nil)
+	if !errors.Is(err, job.ErrChangeHold) || !errors.Is(err, changehold.ErrHeld) {
+		t.Fatalf("dispatch on a held unit = %v, want ErrChangeHold and ErrHeld", err)
+	}
+
+	assertState(t, h.Harness, waiting.ID, job.StateQueued)
+	waitsAt(t, h.Harness, f, waiting.ID, job.WaitHold{Reason: job.WaitChangeHold, For: "job-lost"})
 }
 
 // testHoldInsertRollback removes the table for the first attempt only.

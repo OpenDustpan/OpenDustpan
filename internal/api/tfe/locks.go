@@ -485,6 +485,17 @@ type forceUnlockAttributes struct {
 	LockHolder string `json:"lock-holder"` //nolint:tagliatelle // The TFE wire name; it must not change.
 }
 
+func (attrs forceUnlockAttributes) expectedLock() workspace.Lock {
+	return workspace.Lock{
+		LockedAt: time.Time{},
+		ID:       attrs.LockID,
+		Holder:   attrs.LockHolder,
+		Reason:   "",
+		TokenID:  "",
+		JobID:    "",
+	}
+}
+
 // forceUnlockData holds the data object of a force-unlock body.
 type forceUnlockData struct {
 	Attributes forceUnlockAttributes `json:"attributes"`
@@ -598,17 +609,8 @@ func (h *Handler) forceUnlockWorkspace(
 	// release, and a failed entry stops it (ADR 41, decision 5).
 	record := func() error { return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "") }
 
-	expect := workspace.Lock{
-		LockedAt: time.Time{},
-		ID:       attrs.LockID,
-		Holder:   attrs.LockHolder,
-		Reason:   "",
-		TokenID:  "",
-		JobID:    "",
-	}
-
 	unlocked, _, err := h.workspaces.ForceUnlockLock(
-		workspace.WithJob(ctx, p.JobMark()), id, expect, p.Subject, allow, record,
+		workspace.WithJob(ctx, p.JobMark()), id, attrs.expectedLock(), p.Subject, allow, record,
 		forceUnlockEntry(r, p, obj, attrs.Reason),
 	)
 	if err != nil {

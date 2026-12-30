@@ -1077,16 +1077,23 @@ func (s *Store) FenceAndUnlock(
 	}
 
 	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		return fenceAndUnlockInTx(ctx, s.publication(q, fence), w, row, expect, e.Reason)
+		return s.publication(q, fence).fenceAndUnlockInTx(ctx, w, row, expect, e.Reason)
 	})
+}
+
+// publicationTx carries the namespace of the checked fence into the workspace lookup.
+type publicationTx struct {
+	unitStateTx
+
+	namespace namespace.Name
 }
 
 // fenceAndUnlockInTx writes the release of w's lock and finalizes the fence
 // version row in the caller's transaction. The workspace must be locked, and its stored
 // revision must be w.Revision-1; a write that fails either check changes
 // nothing.
-func fenceAndUnlockInTx(
-	ctx context.Context, tx publicationTx, w workspace.Workspace, row codec.StateVersionRow,
+func (tx publicationTx) fenceAndUnlockInTx(
+	ctx context.Context, w workspace.Workspace, row codec.StateVersionRow,
 	expect workspace.StateVersionID, reason string,
 ) error {
 	if w.ID.String() != row.WorkspaceID || w.Ref.Namespace != tx.namespace {
@@ -1262,13 +1269,6 @@ func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersi
 	}
 
 	return nil
-}
-
-// publicationTx carries the namespace of the checked fence into the workspace lookup.
-type publicationTx struct {
-	unitStateTx
-
-	namespace namespace.Name
 }
 
 func (s *Store) publication(q *db.Queries, fence namespace.Fence) publicationTx {
