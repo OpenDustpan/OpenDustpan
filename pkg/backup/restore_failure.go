@@ -60,7 +60,8 @@ func recordedRestoreFailure(op durable.Operation) (*restoreFailureError, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(rec.Result))
 	decoder.DisallowUnknownFields()
 
-	if err := decoder.Decode(&out); err != nil || !validFailureText(out.Text) {
+	// Decode reads only the first value. The record must hold exactly one.
+	if !json.Valid(rec.Result) || decoder.Decode(&out) != nil || !validFailureText(out.Text) {
 		return &restoreFailureError{Text: unknownRestoreFailureText, Code: ""}, true
 	}
 
