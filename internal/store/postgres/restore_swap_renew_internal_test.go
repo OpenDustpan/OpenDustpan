@@ -166,6 +166,7 @@ func checkSlowSwapKeepsClaim(t *testing.T, set func(s *Store, hold func(context.
 				Version:    backup.RestoreOperationVersion,
 				MinVersion: backup.RestoreOperationVersion,
 				Steps:      []durable.Step{{Name: backup.RestoreStepSwap, Run: swap}},
+				EndStuck:   nil,
 			},
 		},
 		Lease:                slowSwapLease,

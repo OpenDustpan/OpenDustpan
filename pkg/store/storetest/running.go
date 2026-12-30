@@ -228,8 +228,8 @@ func testRunningRestore(t *testing.T, newStore RestoreFactory) {
 
 	_, err := ops.FinishRestore(t.Context(), held.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreSucceeded, Error: "", EndedAt: now().Add(2 * time.Minute), DevReport: nil,
-		LeaveMaintenance: false,
-		LiveUnchanged:    false,
+		LeaveMaintenance: false, Audit: nil,
+		LiveUnchanged: false,
 	})
 	if err != nil {
 		t.Fatalf("finish restore %s: %v", id, err)

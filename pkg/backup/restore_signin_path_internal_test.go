@@ -27,17 +27,19 @@ func TestRestoreRefusalOfTheSignInPath(t *testing.T) {
 		t.Fatalf("stored text = %q, want the text of the rule", got)
 	}
 
-	reason := refusalReason(cause)
-	if !strings.Contains(reason, localuser.ErrNoSignInPath.Error()) {
-		t.Fatalf("reason = %q, want the text of the rule", reason)
+	reason := endReasonOf(cause)
+	if !strings.Contains(reason.text, localuser.ErrNoSignInPath.Error()) || !reason.denied {
+		t.Fatalf("reason = %+v, want the text of the rule and a denial", reason)
 	}
 
-	if got := refusalReason(fmt.Errorf("apply: %w", ErrCorrupt)); got != "" {
-		t.Fatalf("reason of a plain corrupt backup = %q, want none", got)
+	none := endReason{text: "", denied: false}
+
+	if got := endReasonOf(fmt.Errorf("apply: %w", ErrCorrupt)); got != none {
+		t.Fatalf("reason of a plain corrupt backup = %+v, want none", got)
 	}
 
-	if got := refusalReason(errOtherCause); got != "" {
-		t.Fatalf("reason of another cause = %q, want none", got)
+	if got := endReasonOf(errOtherCause); got != none {
+		t.Fatalf("reason of another cause = %+v, want none", got)
 	}
 }
 

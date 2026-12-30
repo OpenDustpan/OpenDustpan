@@ -31,6 +31,7 @@ The command takes only `--server` and `--ca-file`. The command prints the backup
 ```text
 backup bkp-opx3krqgb4d7iqglf5gq succeeded (SQL 163840 bytes)
 claim expiries: 0
+claim expiries with a live process since the last recorded step: 0
 registry files: 3 files, 1024 bytes
 A backup cannot decrypt secrets without DUSTPAN_KEY_ENCRYPTION_KEY.
 A backup holds OpenTofu state that the server encrypted: protect the target.
@@ -103,7 +104,11 @@ The command takes only `--server`, `--ca-file` and `--backup`. A complete backup
 The backup report and `backup check` print the count as `claim expiries: N`.
 A failed check prints the line before the error.
 The status and check APIs return the count in the field `expiryCount`.
-It counts how many times a worker took over the backup after a claim expired.
+It counts how many times a worker took over the backup after a claim expired and its process stopped.
+The next line and the field `livingExpiryCount` count the claims that expired since the last recorded step while the process lived.
+A recorded step sets this count to 0. At 20, the backup ends failed, and the error names the step. The answer then still shows 20.
+A backup can also hang with a count of 0. See [A step that does not end](several-instances.md#a-step-that-does-not-end).
+On PostgreSQL, a backup ends failed when the target takes no data of a table file for 15 minutes. The error says that the target took no data. The server does not try again. Check the target, then start a new backup. No such bound applies to SQLite or to the copy of the blobs.
 A clean stop releases the claim and does not increase the count.
 A backup without an operation has zero recorded expiries.
 
@@ -240,6 +245,18 @@ Each of these texts starts with the lost state, when there is any: missing state
 Each of these stops has an error code in the restore answer (`errorCode`): `restore.live-blobs-damaged` or `restore.live-blobs-missing`. `opendustpan restore` chooses its next step from the code.
 
 A restore always takes a new backup before restore. A pre-backup ID can name a backup that exists, or a backup that another restore started. Then the restore stops before any live change with the code `restore.pre-backup-foreign`. Run the restore again.
+
+A step of a restore can fail to end while the process that runs it lives. After 20 claims that expired in this step, the server ends the restore failed. The code says what is live:
+
+| Code | Live data | What to do |
+| --- | --- | --- |
+| `restore.stuck-step` | The data from before the restore | Run the restore again |
+| `restore.data-not-checked` | The restored data, and nothing checked it | Run `opendustpan backup` and `opendustpan backup check`, or restore the backup before restore |
+| `restore.data-live` | The restored data, and the restore checked it | Do not run the restore again |
+
+A restore that the server ends after the swap leaves the maintenance mode that it entered. With the code `restore.data-not-checked`, the installation then accepts writes on data that nothing checked. Check the data at once, or restore again. While a change of the audit chain waits, the mode stays. When that change ends, an administrator must leave the mode.
+
+The audit log holds an entry for the end of each failed restore. Before the swap and at `after-apply`, the server writes the end and its entries in one transaction. When the database is too slow or full for that write, the server tries again as a counted failure. At the last of 5 attempts it writes the end without the entries. The log then has the line `audit append failed`. After the swap, the report of the restore also has the warning `audit-append-failed`.
 
 No setting changes the bound. The answers of `POST /api/dustpan/v1/restores` and `GET /api/dustpan/v1/restores/{id}` show it as `missingBlobLimit`, with `count` (10), `percent` (20) and `percentAbove` (1).
 
