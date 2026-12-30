@@ -253,6 +253,51 @@ and its count.
 
 The [audit log guide](audit-log.md) shows how to read the entries.
 
+## A change with no proof of completion
+
+A runner can lose its lease after a tool changes resources. The tool might
+still run. The stored state might lack those changes. If the server has
+no proof that the change ended, a **change hold** blocks new changes to the
+whole stack or workspace. The hold can stay after the state lock ends.
+
+### Find the hold
+
+You need `namespace:read` on the namespace. Use `unit:read` on the stack
+or workspace for the inventory and `job:read` there for the job.
+
+1. Read the [current inventory](../reference/inventory-api.md#one-unit-by-its-id)
+   by ID. A new stack or workspace can take the same name.
+   Each entry in `changeHolds` gives the time in UTC (`openedAt`) and the
+   `reason`, for example `lease-ended`. The list contains no job IDs.
+   A view at a past time omits this field.
+2. If `wait` on a queued job is `change-hold`, check `waitsFor`.
+   It can give the ID of the job that caused the hold.
+3. Read the [job document](../reference/jobs-api.md#the-job-document)
+   for the job that caused the hold.
+   Check `changeHold` and look for `end-not-confirmed` in `outcomeCode`.
+   The job list omits `changeHold`.
+
+After a backup restore, check `heldUnits` in the restore API response.
+It lists up to 500 IDs. If `moreHeldUnits` is true, the list is incomplete.
+A hold can survive the loss of the job record.
+
+### Check the effects before another change
+
+Only a result that the server accepted and recorded tells you whether
+the attempt succeeded or failed. If `outcome` is absent or `unknown`,
+treat the result as unknown. A restore can mark the job as failed even
+when the server received no result. A failed tool can leave changed
+resources. A late success does not clear an open hold.
+
+Keep the job ID, the stack or workspace ID and the time of the hold.
+Ask the runner operator to check whether the tool still runs. Compare
+the resources at the provider with the stored state. A drift check can
+help with this comparison. It does not clear the hold.
+
+This version has no supported way to release a change hold. Leave the
+hold in place. Do not retry the change outside the server or edit the
+database. Neither a force-unlock nor a Pulumi cancel clears the hold.
+
 ## Errors
 
 A caller who cannot read the namespace gets `404`. A caller who can read the
