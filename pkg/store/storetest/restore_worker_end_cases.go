@@ -154,6 +154,11 @@ func (l endingLive) FinishRestore(
 	ctx context.Context, f durable.StepFence, end backup.RestoreEnd,
 ) (backup.RestoreRecord, error) {
 	row, err := l.RestoreLive.FinishRestore(ctx, f, end)
+	// The audit entries of a failed end now commit with the end of the row.
+	// Check the audit case only when the transaction included those entries.
+	if end.State == backup.RestoreFailed && len(end.Audit) != 0 && l.at == commitAudit {
+		return row, l.after(ctx, commitAudit, err)
+	}
 
 	return row, l.after(ctx, commitEnd, err)
 }

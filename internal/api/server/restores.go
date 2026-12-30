@@ -642,8 +642,13 @@ func devDataOf(record backup.RestoreRecord) *devDataJSON {
 // version or a changed report can hold any string: an unknown code answers
 // the generic catalog code, and the stored string is never shown.
 func errorCodeOf(record backup.RestoreRecord) string {
-	// A restore that stopped with no end write has no report with a code.
+	// A step that stopped before the checks has its own recovery code.
+	// The maintenance answer still names the hold on the installation.
 	if record.DataUnchecked && record.State == backup.RestoreFailed {
+		if record.DevReport != nil && record.DevReport.ErrorCode == backup.CodeDataNotChecked {
+			return errcode.RestoreDataNotChecked
+		}
+
 		return errcode.RestoreDataUnchecked
 	}
 

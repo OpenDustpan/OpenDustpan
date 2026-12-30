@@ -22,6 +22,18 @@ const RestoreLiveBlobsMissing = "restore.live-blobs-missing"
 // live data.
 const RestorePreBackupForeign = "restore.pre-backup-foreign"
 
+// RestoreDataNotChecked means that a restore stopped after its swap, before
+// the end of the check of the restored data. The restored data is live.
+const RestoreDataNotChecked = "restore.data-not-checked"
+
+// RestoreDataLive means that a restore stopped after the check of the restored
+// data, before its last steps ended. The restored data is live and checked.
+const RestoreDataLive = "restore.data-live"
+
+// RestoreStuckStep means that a step of a restore did not end while the process
+// that ran it lived.
+const RestoreStuckStep = "restore.stuck-step"
+
 // RestoreAlreadyRunning means that a start came while a restore runs. The
 // answer names the running restore, which the server continues on its own.
 const RestoreAlreadyRunning = "restore.already-running"
@@ -72,6 +84,21 @@ func restoreSpecs() []Spec {
 		{
 			Code:    RestorePreBackupForeign,
 			Meaning: "the backup before the restore is not one that the restore started, so it changed nothing",
+			Args:    nil,
+		},
+		{
+			Code:    RestoreDataNotChecked,
+			Meaning: "a step of the restore did not end after the swap, so the restored data is live and not checked",
+			Args:    nil,
+		},
+		{
+			Code:    RestoreDataLive,
+			Meaning: "the restored data is live and checked, but the last steps of the restore did not end",
+			Args:    nil,
+		},
+		{
+			Code:    RestoreStuckStep,
+			Meaning: "a step of the restore did not end while its process lived, so the server ended the restore",
 			Args:    nil,
 		},
 		{

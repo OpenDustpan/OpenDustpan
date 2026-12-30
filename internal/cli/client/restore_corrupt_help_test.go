@@ -149,6 +149,12 @@ func TestRestoreStoppedAtLiveBlobsNamesTheRepair(t *testing.T) {
 			errText: "backup data is corrupt; the restored data is live and did not pass its checks, so the " +
 				"installation stays in maintenance mode: restore another backup, or check the data and leave maintenance mode",
 		},
+		{
+			name: "live data that is checked", code: "restore.data-live",
+			help: "do not run the restore again; the next restore of another backup drops the staging data that stays",
+			errText: `the restored data is live and checked, but the last steps of the restore did not end: ` +
+				`a step did not end`,
+		},
 	} {
 		srv := serveCodedRestore(t, tc.errText, tc.code)
 

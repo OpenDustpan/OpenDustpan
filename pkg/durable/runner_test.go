@@ -66,9 +66,11 @@ func (r *recorder) count(name string) int {
 // attempts, no jitter.
 func testConfig(store durable.Store, owner string, steps ...durable.Step) durable.RunnerConfig {
 	return durable.RunnerConfig{
-		Store:                store,
-		Owner:                owner,
-		Kinds:                []durable.KindSpec{{Kind: testKind, Version: 1, MinVersion: 1, Steps: steps}},
+		Store: store,
+		Owner: owner,
+		Kinds: []durable.KindSpec{
+			{Kind: testKind, Version: 1, MinVersion: 1, Steps: steps, EndStuck: nil},
+		},
 		Lease:                testLease,
 		RenewEvery:           testRenew,
 		PollEvery:            testPoll,
@@ -294,6 +296,9 @@ func TestNewRunnerValidates(t *testing.T) {
 		}),
 		"record-only step no name": with(func(c *durable.RunnerConfig) {
 			c.Kinds[0].Steps = []durable.Step{ok, durable.RecordOnly("")}
+		}),
+		"reserved step name": with(func(c *durable.RunnerConfig) {
+			c.Kinds[0].Steps = []durable.Step{{Name: durable.StepFailed, Run: ok.Run}}
 		}),
 		"duplicate step": with(func(c *durable.RunnerConfig) { c.Kinds[0].Steps = []durable.Step{ok, ok} }),
 		"duplicate kind": with(func(c *durable.RunnerConfig) { c.Kinds = append(slices.Clone(c.Kinds), c.Kinds...) }),
@@ -864,6 +869,63 @@ func TestRunnerNeverRunsARecordOnlyStep(t *testing.T) {
 	if !decided.Load() || rec.count("one") != 2 {
 		t.Fatalf("decision read = %t, runs = %d; want the step to run and to read the decision",
 			decided.Load(), rec.count("one"))
+	}
+}
+
+// TestRunnerEndsARecordedFailure proves that an operation whose failed end
+// committed with a lost answer runs no step again and ends failed, also when
+// every step of its kind is recorded.
+func TestRunnerEndsARecordedFailure(t *testing.T) {
+	t.Parallel()
+
+	for name, steps := range map[string][]string{
+		"open step": {durable.StepFailed}, "recorded step": {"one", durable.StepFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			endWithLostAnswer(t, steps)
+		})
+	}
+}
+
+// endWithLostAnswer runs an operation whose step records steps and then gets no
+// answer, and checks the end of the next claim.
+func endWithLostAnswer(t *testing.T, steps []string) {
+	t.Helper()
+
+	store := durabletest.NewMem().Store()
+	rec := newRecorder()
+	r := newTestRunner(
+		t,
+		store,
+		"a",
+		rec.step("one", func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
+			for _, name := range steps {
+				if err := store.RecordStep(ctx, sc.Operation.Claim.Step(name), nil); err != nil {
+					return nil, err
+				}
+			}
+
+			return nil, gapError()
+		}),
+	)
+
+	op := start(t, store, "k")
+
+	if err := r.RunOnce(t.Context()); !errors.Is(err, durable.ErrDeferred) {
+		t.Fatalf("first run = %v, want ErrDeferred", err)
+	}
+
+	if err := r.RunOnce(t.Context()); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+
+	got := mustGet(t, store, op.ID)
+	if got.State != durable.StateFailed || !strings.Contains(got.LastError, durable.ErrFailureRecorded.Error()) ||
+		rec.count("one") != 1 {
+		t.Fatalf("operation = %+v after %d steps, want failed with %v after 1", got, rec.count("one"),
+			durable.ErrFailureRecorded)
 	}
 }
 

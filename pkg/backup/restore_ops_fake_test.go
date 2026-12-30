@@ -333,7 +333,7 @@ func (l *restoreServiceLive) AppendRestoreAudit(
 		return nil, appendErr
 	}
 
-	if err := l.recordFence(ctx, f, id, nil); err != nil {
+	if err := l.recordFence(ctx, f, id, backup.RestoreAuditResult(entries)); err != nil {
 		return nil, err
 	}
 
@@ -392,11 +392,32 @@ func (l *restoreServiceLive) FinishRestore(
 		return backup.RestoreRecord{}, backup.ErrRestoreLiveChanged
 	}
 
-	if err := l.recordFence(ctx, f, end.ID, nil); err != nil {
+	l.mu.Lock()
+	finishErr, loseErr := l.dev.finishErr, l.dev.loseErr
+
+	if finishErr == nil && len(end.Audit) > 0 {
+		finishErr = l.dev.appendErr
+	}
+	l.mu.Unlock()
+
+	if finishErr != nil {
+		return backup.RestoreRecord{}, finishErr
+	}
+
+	if fenceErr := l.recordFence(ctx, f, end.ID, nil); fenceErr != nil {
+		return backup.RestoreRecord{}, fenceErr
+	}
+
+	l.mu.Lock()
+	l.dev.appends = append(l.dev.appends, end.Audit...)
+	l.mu.Unlock()
+
+	row, err := l.end(ctx, end)
+	if err != nil {
 		return backup.RestoreRecord{}, err
 	}
 
-	return l.end(ctx, end)
+	return row, loseErr
 }
 
 // end ends the row of end.ID, and leaves the maintenance mode that the
@@ -441,33 +462,29 @@ func (l *restoreServiceLive) FailEndedRestores(
 		return nil, fmt.Errorf("list operations: %w", err)
 	}
 
-	texts := make(map[string]string, len(ops))
+	stopped := make(map[string]durable.Operation, len(ops))
 
 	for i := range ops {
-		text, ended, textErr := backup.EndedRestoreText(ops[i])
-		if textErr != nil {
-			return nil, textErr
-		}
-
-		if ended {
-			texts[ops[i].Key] = text
+		if ops[i].State == durable.StateCanceled || ops[i].State == durable.StateFailed {
+			stopped[ops[i].Key] = ops[i]
 		}
 	}
 
 	var failed []backup.RestoreRecord
 
 	for i := range rows {
-		text, ended := texts[backup.RestoreOperationKey(rows[i].ID)]
+		op, ended := stopped[backup.RestoreOperationKey(rows[i].ID)]
 		if !ended || !slices.Contains(ids, rows[i].ID) ||
 			(rows[i].State != backup.RestoreChecking && rows[i].State != backup.RestoreApplying) {
 			continue
 		}
 
+		text, report := backup.StoppedRestoreEnd(op)
+
 		row, err := l.end(ctx, backup.RestoreEnd{
-			ID: rows[i].ID, State: backup.RestoreFailed, Error: text,
-			EndedAt: endedAt, DevReport: nil,
-			LeaveMaintenance: leave,
-			LiveUnchanged:    false,
+			ID: rows[i].ID, State: backup.RestoreFailed, Error: text, EndedAt: endedAt, DevReport: report,
+			LeaveMaintenance: leave, Audit: nil,
+			LiveUnchanged: false,
 		})
 		if err != nil {
 			return failed, err

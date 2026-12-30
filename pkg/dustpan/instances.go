@@ -67,8 +67,7 @@ func checkInstanceName(name string) error {
 type instanceState struct {
 	store installation.InstanceStore
 	// id and version are the fields of the row. The ID is the instance name
-	// when the program sets one, else the instance ID of the server, else a
-	// new instance ID.
+	// when the program sets one, else the instance ID of the server.
 	id string
 	// named is true when id is an instance name, so a row of an earlier
 	// start can hold it.
@@ -85,10 +84,6 @@ func newInstanceState(cfg *settings) instanceState {
 	id, named := cfg.instanceName, cfg.instanceName != ""
 	if !named {
 		id = cfg.instanceID
-	}
-
-	if id == "" {
-		id = instance.NewID()
 	}
 
 	version := cfg.version

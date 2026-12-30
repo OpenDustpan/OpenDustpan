@@ -248,8 +248,14 @@ func testWindowStalePass(t *testing.T, newStore RestoreFactory) {
 
 	// A restore whose data did not pass its checks cannot end succeeded.
 	_, err := r.st.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
-		ID: id, State: backup.RestoreSucceeded, Error: "", EndedAt: now(), DevReport: nil, LeaveMaintenance: true,
-		LiveUnchanged: false,
+		ID:               id,
+		State:            backup.RestoreSucceeded,
+		Error:            "",
+		EndedAt:          now(),
+		DevReport:        nil,
+		LeaveMaintenance: true,
+		Audit:            nil,
+		LiveUnchanged:    false,
 	})
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("end the restore succeeded before the checks: %v, want ErrCorrupt", err)

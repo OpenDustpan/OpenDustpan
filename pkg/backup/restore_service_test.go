@@ -176,6 +176,11 @@ type devLiveState struct {
 	order *orderLog
 	// appendErr fails the audit appends after the swap.
 	appendErr error
+	// finishErr fails the end write of a restore.
+	finishErr error
+	// loseErr is the error of an end write that committed and whose answer
+	// was lost.
+	loseErr error
 
 	stageOpts []backup.StageOptions
 	strips    []backup.DevStripMode
@@ -2310,6 +2315,8 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 			runners:       noRunnerChanges(),
 			order:         nil,
 			appendErr:     nil,
+			finishErr:     nil,
+			loseErr:       nil,
 			stageOpts:     nil,
 			strips:        nil,
 			records:       nil,

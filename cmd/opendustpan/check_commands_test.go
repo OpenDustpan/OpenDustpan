@@ -450,7 +450,13 @@ func backupCheckBody(t *testing.T, id string, complete bool, checkErr string) st
 	t.Helper()
 
 	body, err := json.Marshal(checkBackupAnswer{
-		ExpiryCount: nil, ID: id, Complete: complete, Error: checkErr, NotHeld: nil, LeftOutJobs: nil,
+		ExpiryCount:       nil,
+		LivingExpiryCount: nil,
+		ID:                id,
+		Complete:          complete,
+		Error:             checkErr,
+		NotHeld:           nil,
+		LeftOutJobs:       nil,
 	})
 	if err != nil {
 		t.Fatalf("encode backup check answer: %v", err)

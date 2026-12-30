@@ -74,6 +74,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/githostevent"
+	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/issuersvc"
 	"opendustpan.org/opendustpan/internal/itemkeycleanup"
 	"opendustpan.org/opendustpan/internal/jobattempt"
@@ -378,8 +379,9 @@ type settings struct {
 	// console sign-in. newAdapters sets it with sessionCookies. Empty before
 	// that, which is off.
 	consoleSignIn consolesignin.Condition
-	// instanceID names this server process in the sink leases of its audit
-	// shipper. See WithInstanceID.
+	// instanceID names this server process in its claims, its heartbeat and
+	// its sink leases. It is never empty: defaultSettings makes a random ID,
+	// and WithInstanceID ignores an empty one.
 	instanceID string
 	// instanceName is the stable ID of the version row of this process.
 	// Empty means the instance ID. See WithInstanceName.
@@ -1065,20 +1067,24 @@ func defaultSettings() *settings {
 		drainPeriod:                 0,
 		ipAllowlists:                defaultIPAllowlistSettings(),
 		auditSinks:                  nil,
-		instanceID:                  "",
-		instanceName:                "",
-		auditShipper:                nil,
-		auditSigner:                 nil,
-		durableStore:                nil,
-		runners:                     nil,
-		sourceFilters:               nil,
-		trustRules:                  trustRuleSettings{store: nil, cas: nil, loopback: false},
-		selfService:                 selfServiceSettings{store: nil},
-		jobClaimer:                  nil,
-		jobRecorder:                 nil,
-		components:                  AllComponents(),
-		operationLease:              0,
-		watch:                       nil,
+		// One ID names this process in every claim, every lease and the worker
+		// heartbeat. The store compares the owner of an expired claim with
+		// the owner of a heartbeat, so two IDs in one process would count a
+		// gap as a crash.
+		instanceID:     instance.NewID(),
+		instanceName:   "",
+		auditShipper:   nil,
+		auditSigner:    nil,
+		durableStore:   nil,
+		runners:        nil,
+		sourceFilters:  nil,
+		trustRules:     trustRuleSettings{store: nil, cas: nil, loopback: false},
+		selfService:    selfServiceSettings{store: nil},
+		jobClaimer:     nil,
+		jobRecorder:    nil,
+		components:     AllComponents(),
+		operationLease: 0,
+		watch:          nil,
 		builtinStore: builtinStoreSettings{
 			source: builtinStoreNone, path: "", dsn: "", config: defaultStoreConfig(), handle: nil,
 			open: nil, close: nil,
@@ -1198,7 +1204,7 @@ func buildServer(cfg *settings) (*Server, error) {
 	// get the watch.
 	backups, err := newBackupService(backupInputs{
 		settings: cfg.backup, store: cfg.namespaceStore, blobs: cfg.blobStore, workspaces: svc.workspaces,
-		watch: nil, owner: durableOwner(cfg), lease: cfg.operationLease, version: cfg.version,
+		watch: nil, owner: cfg.instanceID, lease: cfg.operationLease, version: cfg.version,
 		now: cfg.now, logger: cfg.logger,
 	})
 	if err != nil {
@@ -1474,7 +1480,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		signInProviders: bindingOf(cfg, mount.signIn),
 		kind:            newKindState(cfg), instances: newInstanceState(cfg),
 		durable: cfg.durableStore, sourceSweeper: workers.sourceSweeper,
-		durableOwner: durableOwner(cfg), profilePurger: workers.purger, sourceFetches: workers.fetches,
+		durableOwner: cfg.instanceID, profilePurger: workers.purger, sourceFetches: workers.fetches,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
 		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews, reviewEnded: workers.reviewEnded,
 		itemKeyCleaner:    workers.itemKeys,
@@ -3878,7 +3884,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 	restores, err := newRestoreService(restoreInputs{
 		settings: cfg.backup, store: cfg.namespaceStore, blobs: cfg.blobStore, watch: cfg.watch,
 		backups: deps.backups, maint: deps.maint, chain: deps.chain, key: cfg.secretWrapper,
-		installation: cfg.installation.String(), owner: durableOwner(cfg), lease: cfg.operationLease,
+		installation: cfg.installation.String(), owner: cfg.instanceID, lease: cfg.operationLease,
 		now: cfg.now, logger: cfg.logger, accessSetting: restoreAccessSettingReader(cfg),
 		accessSettingStatic: restoreAccessSettingStaticReader(cfg),
 		signInPath:          signInPathOf(cfg),

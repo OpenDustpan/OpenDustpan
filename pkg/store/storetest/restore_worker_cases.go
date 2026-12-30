@@ -79,6 +79,8 @@ func restoreWorkerCases() []restoreCase {
 	cases = append(cases, restoreEndCases()...)
 	cases = append(cases, restoreUncheckedCases()...)
 	cases = append(cases, restoreWindowCases()...)
+	cases = append(cases, restoreGapCases()...)
+	cases = append(cases, restoreStuckCases()...)
 	cases = append(cases, restoreEndAuditCases()...)
 	cases = append(cases, restoreDamagedCases()...)
 	cases = append(cases, restoreMFARefusalCases()...)

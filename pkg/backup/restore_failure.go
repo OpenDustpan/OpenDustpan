@@ -21,12 +21,8 @@ const (
 	// commits before the audit entry, the cleanup and the end of the row, so a
 	// worker that takes the restore over ends it failed too.
 	restoreRecordFailure = "failure"
-	// restoreRecordFailureEnd is the end of the row of that restore. It is not
-	// the finish step: an operation whose steps are all recorded ends
-	// succeeded.
-	restoreRecordFailureEnd = "failure-end"
 	// restoreRecordCount is the count of these records.
-	restoreRecordCount = 2
+	restoreRecordCount = 1
 )
 
 // maxRestoreFailureText bounds the error text that a worker takes from the

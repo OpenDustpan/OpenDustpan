@@ -380,6 +380,33 @@ The adapters treat these failures as a database that does not answer:
 
 Other errors of the database stay errors with status 500. For example, 08P01 (protocol violation) is a bug. The codes 53200 (out of memory) and 53100 (disk full) are server faults. A new try is likely to meet them again.
 
+### Background work during a gap
+
+A backup, a restore, a store check and a scheduled job are background operations. An instance holds a claim on the operation that it runs. The claim lasts 30 seconds, and the instance renews it. A gap in the database has these effects:
+
+- **A gap shorter than the claim.** The step goes on. The next renewal after the gap extends the claim.
+- **A gap longer than the claim.** The instance stops the step. When the database answers again, any instance claims the operation and runs the step again.
+- **The limits.** A gap does not count as a failed attempt. It does not count as a crash either, because the instance writes a heartbeat after the gap. An instance that crashes writes no heartbeat, so a crash counts. After 3 crashes the operation ends failed. A step that returns only after its claim ended, while its instance lives, has its own limit. After 20 such claims with no recorded step between them, the operation ends failed. See [A step that does not end](#a-step-that-does-not-end). A backup or a restore that failed for another reason stays failed. This holds also when the gap comes while the server stores the failure.
+- **The retention sweep.** The sweep stops when the database closed the connection of its lock. The next sweep does the rest.
+- **The waits.** Each instance waits longer after each failed call, with a random part. So the instances do not all call the database at the same moment after the gap.
+
+The times of the claims come from the clock of the database. After a failover, the clock of the new primary counts. Keep the clocks of the primary and the standby less than 10 seconds apart. With a larger difference, two instances can hold the same operation for a short time.
+
+The delivery of notifications uses the clock of each instance. A difference between the clocks of two instances can send one notification two times.
+
+### A step that does not end
+
+The limit of 20 covers a step that returns late, after its claim ended. It does not cover a step that never returns. The server does not stop such a step, and it does not start the operation a second time in the same process. There are two cases:
+
+| Case | What shows it |
+| --- | --- |
+| The step hangs, and the instance still renews the claim. For example, a disk or an object store stopped answering. | `GET /api/dustpan/v1/backups` or `GET /api/dustpan/v1/restores` shows the backup or the restore with the state `running`, `checking` or `applying` and an old `startedAt`. The metrics and `GET /health/ready` show nothing. For another background operation, nothing shows this case. |
+| The step hangs, and its claim ended. For example, the database was away at the same time. | `GET /api/dustpan/v1/worker` lists the operation with the state `running` and the seconds since the claim ended. The metric `dustpan_oldest_unclaimed_operation_age_seconds` grows. The log of the instance has the line `durable operation lease is near its end with no renewal` with the operation. `GET /health/ready` stays ready. |
+
+In the second case, another instance can claim the operation. It hangs too while the cause stays.
+
+To end the step, repair the cause, then restart the process. The process may not end on `SIGTERM` while the step hangs. End it with `SIGKILL` then. The next claim runs the step again. When the cause stays, that step hangs too.
+
 ### How long a CLI command retries
 
 The Pulumi CLI and OpenTofu retry a request that gets 503. The retry has a limit. A database outage that is longer than the limit makes the running command fail. The command fails with a message that has the status 503.

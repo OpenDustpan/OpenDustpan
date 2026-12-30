@@ -103,6 +103,7 @@ func NewReviewEnded(cfg ReviewEndedConfig) (*ReviewEnded, error) {
 func (r *ReviewEnded) Kind() durable.KindSpec {
 	return durable.KindSpec{
 		Kind: KindReviewEnded, Version: ReviewEndedVersion, MinVersion: ReviewEndedVersion,
+		EndStuck: nil,
 		Steps: []durable.Step{
 			{Name: "act", Run: func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 				hint, err := ParseHint(sc.Operation.Input)
