@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -81,5 +82,35 @@ func TestFencedDenialsRetryAfterFailure(t *testing.T) {
 	if err != nil || len(store.entries) != 1 || store.fenceSeen != fence ||
 		!strings.Contains(saved.Reason, "1 further refusals") {
 		t.Fatalf("retry: got %+v, error %v, fence %+v, entries %d", saved, err, store.fenceSeen, len(store.entries))
+	}
+}
+
+// A failed overflow write may be the last request before shutdown. The
+// server drains the limiter through a different recorder, without a retry.
+func TestFencedOverflowSurvivesUntilShutdown(t *testing.T) {
+	t.Parallel()
+	lim := denylimit.New(denylimit.Config{
+		Window: time.Hour, MaxKeys: 1, MaxFlush: 0, MaxKeysPerPrincipal: 1, Now: nil,
+	})
+	store, failures := newFakeStore(nil), 0
+	rec := newRecorder(t, store, lim, &failures)
+	deny(t, rec, request(t, "/api/x"), person("bo"), identity.NamespaceObject("team"))
+
+	store.failWith = errDiskFull
+	fence, entry := fencedDenial()
+	if _, err := rec.FencedDenials().Append(t.Context(), fence, entry); err == nil || failures != 1 {
+		t.Fatalf("failed aggregate append: got %v and %d failures", err, failures)
+	}
+	store.failWith = nil
+	shutdown := newRecorder(t, store, lim, &failures)
+	shutdown.Flush(t.Context())
+	shutdown.Flush(t.Context())
+	if len(store.entries) != 2 {
+		t.Fatalf("got %d entries, want the first denial and one aggregate", len(store.entries))
+	}
+	count := store.entries[1]
+	if count.Namespace != audit.ServerScope || count.Action != "denials:suppressed" ||
+		count.Reason != denylimit.OverflowReason(1) {
+		t.Fatalf("missing overflow denial: %+v", count)
 	}
 }
