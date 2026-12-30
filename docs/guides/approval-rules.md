@@ -145,9 +145,12 @@ The rules are:
   does not remove an ID from a job that waits. To stop the machine, disable the
   principal, or cancel the job.
 
-The save refuses a value that is not the ID of an enabled service principal or person
-with 422 and the code `gate.approvers-machine-missing`. An approval that the server
-refuses answers 403 and writes an entry with the outcome `denied` to the audit log.
+If the ID does not name an enabled service principal or person, the save returns 422.
+With `server:read-principals`, the code is `gate.approvers-machine-missing`.
+Without that permission, the code is `gate.approvers-unmet`.
+
+If no requirement accepts the machine, the server returns 403 and writes an entry
+with the outcome `denied` to the audit log.
 
 To see which machines a namespace names and whether it requires a person, read the default:
 
