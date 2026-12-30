@@ -352,6 +352,7 @@ func RunHeldUnit(
 		}
 
 		assertState(t, h.Harness, waiting.ID, job.StateQueued)
+		waitsAt(t, h.Harness, f, waiting.ID, job.WaitHold{Reason: job.WaitChangeHold, For: "job-lost"})
 	})
 
 	t.Run("a claim that expires during a cancel holds the unit", func(t *testing.T) {
