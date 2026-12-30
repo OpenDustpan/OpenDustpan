@@ -55,7 +55,7 @@ func TestStartBackupNeedsAWorker(t *testing.T) {
 
 			stores := openBackupDeps(t)
 			fix := newBackupFixtureWorkers(t, stores, stores.registry, time.Now, backupFixtureOptions{
-				workers: tc.workers(), authz: nil,
+				workers: tc.workers(), authz: nil, noWork: false,
 			})
 
 			status, body := serveBackup(t, fix.handler, http.MethodPost, "/api/dustpan/v1/backups")

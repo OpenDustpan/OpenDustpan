@@ -16,10 +16,9 @@ import (
 
 // Column names that the change holds share with other tables.
 const (
-	pgColCause      = "cause"
-	pgColPhase      = "phase"
-	pgColClaimToken = "claim_token"
-	pgColEndReason  = "end_reason"
+	pgColCause     = "cause"
+	pgColPhase     = "phase"
+	pgColEndReason = "end_reason"
 )
 
 // changeHoldTable is the name of the table of the change holds.

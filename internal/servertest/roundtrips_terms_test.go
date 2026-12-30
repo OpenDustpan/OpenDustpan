@@ -123,6 +123,9 @@ func restoreTerms() []tripTerm {
 		// data does not hold, under the lock of the control tables. A restore that drops a
 		// credential also appends one audit entry; the restores of this test drop none.
 		{"droppedRunnerCredential", 2},
+		// The restore checks the columns of durable_expiries once and leaves it empty.
+		// That takes one round trip where perOther gives two.
+		{"durableExpiriesTable", -1},
 		// The change in the fixed part for the write that marks ended backups failed. It was one
 		// statement, and is now a transaction that checks the minimum binary version first:
 		// begin, minimum version, write, commit. The count does not grow with the units.

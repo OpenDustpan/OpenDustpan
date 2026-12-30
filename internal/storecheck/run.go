@@ -192,22 +192,18 @@ func caseSpecs() []caseSpec {
 // deleteCaseName is the name of the last case: the delete of the prefix.
 const deleteCaseName = "delete of the prefix removes every object"
 
-// all runs the cases and the measurements. It returns the report so far and,
-// when the run stopped before its end, the fixed text of the reason.
-func (r *run) all(ctx context.Context, in input) (Report, string) {
-	report := Report{
-		StartedAt: r.now().
-			UTC(),
+// emptyReport returns the report of a check of target under prefix that started
+// at now and ran no case.
+func emptyReport(target Target, prefix string, now time.Time) Report {
+	return Report{
+		StartedAt:         now,
 		FinishedAt:        time.Time{},
-		Target:            in.Target,
-		Prefix:            blob.Key(strings.TrimSuffix(r.prefix, "/")),
+		Target:            target,
+		Prefix:            blob.Key(strings.TrimSuffix(prefix, "/")),
 		Passed:            false,
 		ConditionalWrites: ConditionalWritesUnknown,
 		Cases:             nil,
-		PutLatency: Latency{
-			P50: 0,
-			P99: 0,
-		},
+		PutLatency:        Latency{P50: 0, P99: 0},
 		GetLatency:        Latency{P50: 0, P99: 0},
 		DeleteLatency:     Latency{P50: 0, P99: 0},
 		PutBytesPerSecond: 0,
@@ -216,6 +212,12 @@ func (r *run) all(ctx context.Context, in input) (Report, string) {
 		ThrottlingSeen:    false,
 		PrefixDeleted:     false,
 	}
+}
+
+// all runs the cases and the measurements. It returns the report so far and,
+// when the run stopped before its end, the fixed text of the reason.
+func (r *run) all(ctx context.Context, in input) (Report, string) {
+	report := emptyReport(in.Target, r.prefix, r.now().UTC())
 
 	stop := ""
 

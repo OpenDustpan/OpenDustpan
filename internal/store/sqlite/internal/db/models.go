@@ -389,6 +389,13 @@ type DriftResult struct {
 	ResourcesJson string
 }
 
+type DurableExpiry struct {
+	OperationID string
+	ClaimToken  int64
+	Owner       string
+	ExpiredAtMs int64
+}
+
 type DurableHeartbeat struct {
 	Owner   string
 	AtMs    int64
@@ -404,6 +411,7 @@ type DurableOperation struct {
 	State               string
 	Attempt             int64
 	Expiries            int64
+	LivingExpiries      int64
 	DeadlineReleases    int64
 	Failures            int64
 	LastError           string

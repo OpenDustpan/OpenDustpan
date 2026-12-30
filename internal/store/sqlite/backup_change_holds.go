@@ -14,10 +14,9 @@ import (
 
 // Column names that the change holds share with other tables.
 const (
-	backupColCause      = "cause"
-	backupColPhase      = "phase"
-	backupColClaimToken = "claim_token"
-	backupColEndReason  = "end_reason"
+	backupColCause     = "cause"
+	backupColPhase     = "phase"
+	backupColEndReason = "end_reason"
 )
 
 // changeHoldTable is the name of the table of the change holds.
