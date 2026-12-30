@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
@@ -39,7 +40,7 @@ func target(t *testing.T) (identity.Object, namespace.Fence) {
 	t.Helper()
 
 	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 7}
-	unit, err := identity.UnitObject("tofu", fence.Namespace, "network")
+	unit, err := identity.UnitObject(workspace.InventoryTool, fence.Namespace, "network")
 	if err != nil {
 		t.Fatal(err)
 	}
