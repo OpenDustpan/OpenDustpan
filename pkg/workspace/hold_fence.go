@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,7 +26,10 @@ type HoldRelease struct {
 
 // A holdCommit belongs to one authorized request. The transaction verifies
 // the revision and lock acquisition in before. Only a held job's own lock
-// can change after. The candidate row is still pending.
+// can change after. The candidate row is still pending. When expect is
+// empty, the transaction must confirm under lock that there is still no
+// current state. Then candidate is zero and before and after are identical.
+// The transaction derives any lock release at database time.
 type holdCommit func(ctx context.Context, before, after Workspace, candidate StateVersion, expect StateVersionID) (refused bool, err error)
 
 // holdReleaseStore is an optional extension of StateStore. Authorization
@@ -41,8 +45,9 @@ type holdReleaseStore interface {
 	) (refused bool, err error), error)
 }
 
-// FenceHeldUnit stages a new lineage for a held workspace with current
-// state. It requires a StateStore whose AuthorizeHoldRelease authenticates
+// FenceHeldUnit stages a new lineage when a held workspace has state.
+// With no current state, it still requires the atomic release transaction.
+// It requires a StateStore whose AuthorizeHoldRelease authenticates
 // the request and returns its atomic transaction. An ordinary state store
 // returns ErrMissingDependency. There is no fallback to force unlock.
 func (s *Service) FenceHeldUnit(ctx context.Context, input *HoldRelease) error {
@@ -69,12 +74,28 @@ func (s *Service) FenceHeldUnit(ctx context.Context, input *HoldRelease) error {
 	if err != nil {
 		return err
 	}
-	cur, err := s.states.CurrentStateVersion(ctx, w.ID)
-	if err != nil {
-		return fmt.Errorf("held workspace current state: %w", err)
-	}
 
-	return s.commitFence(ctx, w, cur, in.plan(commit))
+	return s.commitHeldWorkspace(ctx, w, in, commit)
+}
+
+func (s *Service) commitHeldWorkspace(ctx context.Context, w Workspace, in *HoldRelease, commit holdCommit) error {
+	cur, err := s.states.CurrentStateVersion(ctx, w.ID)
+	switch {
+	case errors.Is(err, ErrNoState):
+		var empty StateVersion
+		refused, commitErr := commit(ctx, w, w, empty, "")
+		if refused && commitErr == nil {
+			return fmt.Errorf("%w: held workspace transaction refused without an error", ErrInvalidState)
+		}
+
+		return commitErr
+	case err != nil:
+		return fmt.Errorf("held workspace current state: %w", err)
+	case cur.ID == "":
+		return fmt.Errorf("%w: current state has no ID", ErrInvalidState)
+	default:
+		return s.commitFence(ctx, w, cur, in.plan(commit))
+	}
 }
 
 func (in *HoldRelease) snapshot() *HoldRelease {

@@ -3,6 +3,7 @@ package workspace_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -194,4 +195,59 @@ func TestFenceHeldUnitRefusesBeforeStaging(t *testing.T) {
 			s.unchanged(t, 0)
 		})
 	}
+}
+
+func TestFenceHeldUnitNoStateStillRequiresAtomicCommit(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"unlocked", "held job lock"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newSealFixture(t)
+			ctx := t.Context()
+			ns, err := f.namespaces.WritableHere(ctx, f.ws.Ref.Namespace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, err := f.sealed.GetByID(ctx, f.ws.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var empty workspace.StateVersion
+			s := fenceStage{f: f, w: w, cur: empty, fence: ns.Fence()}
+			if name == "held job lock" {
+				s.lockForHold(t, "job-held")
+			}
+			a := s.holdAdapter()
+			err = f.sealed.FenceHeldUnit(ctx, s.holdInput(t))
+			if !errors.Is(err, workspace.ErrConcurrentModification) || a.staged == nil {
+				t.Fatalf("expected no-state transaction refusal, got %v", err)
+			}
+			s.checkNoStateRefusal(t, a.staged)
+		})
+	}
+}
+
+func (s *fenceStage) checkNoStateRefusal(t *testing.T, staged *stagedHold) {
+	t.Helper()
+	if staged.Before != s.w || staged.After != s.w || staged.Expect != "" ||
+		!reflect.ValueOf(staged.Candidate).IsZero() {
+		t.Fatal("expected unchanged workspace, no prior version and no candidate")
+	}
+	after, err := s.f.sealed.GetByID(t.Context(), s.w.ID)
+	if err != nil || after != s.w || pendingCount(s.f.store) != 0 {
+		t.Fatalf("no-state refusal changed the workspace or staged a version: %v", err)
+	}
+}
+
+func TestFenceHeldUnitStateReadFailureIsNotAnEmptyWorkspace(t *testing.T) {
+	t.Parallel()
+	s := unlockedFenceStage(t, stateDoc)
+	a := s.holdAdapter()
+	s.f.store.failCurrent = context.DeadlineExceeded
+	err := s.f.sealed.FenceHeldUnit(t.Context(), s.holdInput(t))
+	s.f.store.failCurrent = nil
+	if !errors.Is(err, context.DeadlineExceeded) || a.staged != nil {
+		t.Fatalf("state read failure reached release transaction: %v", err)
+	}
+	s.unchanged(t, 0)
 }
