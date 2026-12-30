@@ -12,4 +12,6 @@
   Then read `GET /api/dustpan/v1/maintenance`, check the data, and send the ID.
   The page `docs/guides/backup-restore-upgrade.md` has the steps.
 - Do not start an upgrade while a restore runs. Do not start a restore while
-  nodes of two versions run.
+  nodes of two versions run. An older node can finish a restore that a newer
+  node started and leave maintenance mode before anyone checks the data.
+  Wait until every node runs the new version before you start a restore.

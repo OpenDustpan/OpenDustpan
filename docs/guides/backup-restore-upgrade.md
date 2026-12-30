@@ -401,20 +401,22 @@ There are 2 ways out:
   The server writes an audit entry that names the person who left the mode, the
   restore and its code.
 
-A leave that names no restore, or another one, answers 409 with the code
-`maintenance.restore-unchecked` and the ID of the restore that keeps the mode.
-A leave that names a restore when none keeps the mode answers 409 with the
-code `maintenance.no-unchecked-restore`. Each of these refusals changes nothing
-and writes a denied audit entry. When the installation is already in normal
-operation, a leave answers 200 and changes nothing. A leave that names a restore
-needs a server with a backup target (`--backup-target`). A server with no target
-answers 503, and its `GET /api/dustpan/v1/maintenance` names no restore. Restart
-it with `--backup-target`, then send the leave again.
+An empty body or `{}` names no restore. To name one, copy the ID from
+`uncheckedRestore.id`. A server that receives a restore ID needs a backup
+target, even in normal operation.
 
-While the server checks the live data, the restore still runs. In this time each
-leave answers 409 with the code `maintenance.restore-unchecked`, also a leave
-that names this restore, and `GET /api/dustpan/v1/maintenance` names no restore.
-Wait for the end of the restore: it leaves the mode, or it ends `failed`.
+| Request and installation state | Answer from the server |
+| --- | --- |
+| The body has an invalid restore ID, for example an empty string. | 400 `request.body-invalid`. Check the ID and the JSON. |
+| The request names a restore but the server has no backup target. | 503. Restart the server with `--backup-target`, then send the request again. |
+| The installation is already in normal operation and the request is valid. | 200. Nothing changes. |
+| The server still checks the live data, even if the request names the running restore. | 409 `maintenance.restore-unchecked`. Wait for the restore to end. |
+| A failed restore keeps the mode and the request omits its ID or names another restore. | 409 `maintenance.restore-unchecked`. The answer gives the ID of the restore that keeps the mode. |
+| The installation is in maintenance mode but no unchecked restore keeps it, and the request names a restore. | 409 `maintenance.no-unchecked-restore`. Read the maintenance state again. |
+
+Each of these 409 answers leaves the mode unchanged and writes a denied audit
+entry. While the checks run, `GET /api/dustpan/v1/maintenance` names no restore.
+A server with no backup target also names no restore.
 
 A change of the audit chain does not end this maintenance mode either.
 
