@@ -349,15 +349,7 @@ func TestHumansOnlyCount(t *testing.T) {
 				t.Fatalf("save = %v and %v, want %v", defErr, ruleErr, tc.want)
 			}
 			if tc.want == nil {
-				if len(st.writes) != 2 || st.def == nil || st.rule == nil {
-					t.Fatal("want one stored default and one stored rule")
-				}
-
-				for _, got := range []gate.Approvers{st.def.Approvers, st.rule.Approvers} {
-					if !got.HumansOnly || !slices.Equal(got.MachineIDs, []string{tc.machine}) {
-						t.Fatalf("stored approvers = %+v, want humans only and machine ID %q", got, tc.machine)
-					}
-				}
+				checkStoredHumansOnly(t, st, tc.machine)
 
 				return
 			}
@@ -365,5 +357,21 @@ func TestHumansOnlyCount(t *testing.T) {
 				t.Fatalf("writes = %d, want none", len(st.writes))
 			}
 		})
+	}
+}
+
+// checkStoredHumansOnly verifies that both settings keep the named machine
+// even though it cannot contribute an approval.
+func checkStoredHumansOnly(t *testing.T, st *recordingStore, machine string) {
+	t.Helper()
+
+	if len(st.writes) != 2 || st.def == nil || st.rule == nil {
+		t.Fatal("want one stored default and one stored rule")
+	}
+
+	for _, got := range []*gate.Approvers{&st.def.Approvers, &st.rule.Approvers} {
+		if !got.HumansOnly || !slices.Equal(got.MachineIDs, []string{machine}) {
+			t.Fatalf("stored approvers = %+v, want humans only and machine ID %q", got, machine)
+		}
 	}
 }
