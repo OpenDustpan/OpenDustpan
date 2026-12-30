@@ -4,6 +4,8 @@ Each part is one pull request with its own security review. They land in this or
 
 Another pull request builds the first refusals of a configuration version (`speculative` `false` and the like). Read it before part 5, and do not build them again.
 
+Part 5 must keep the upload route disabled until the security guards and tests of `upload-digest-confirms-no-guess` pass. Task 2.6a compares the tar hashes inside the sealed manifests. The storage and orphan sweep tasks of #6298 supply the records and the cleanup contract.
+
 ## 0. Confirm against the code first
 
 - [x] 0.1 Read each fact of "What main already does" on main. The section "What main does not have" of the proposal lists what the first version of this change missed.
@@ -29,7 +31,7 @@ Two pull requests: 2.1 to 2.3, and then 2.4 to 2.8.
 - [ ] 2.5 The table `file_sets` with its port in `pkg/source` and its conformance suite. Check: two units with one digest have two records, and two writes of one key give one record.
 - [ ] 2.6 The history item `file-set`: the expiry, the redaction and the purge of RFC 74 section 8. Check: `historytest.RunRedactor` passes, an upload with no run expires after 24 hours, and a redacted tar file is not readable after a restore.
 - [ ] 2.6b The rows have a bound. A sweep removes a configuration version that no run uses, when its upload never came or was refused, with a record. A workspace has a limit of its runs and versions, with the effective value in the API. Check: a loop of creates and refused uploads reaches the limit and gets a 4xx, and the sweep reads an index and not the whole table. It merges before, or with, the route that creates versions (5.2).
-- [ ] 2.6a SECURITY. The copies of a redacted upload. Test: `TestRedactListsCopies`: three uploads of one content and one of another, a redaction of one lists the other two, and `sameContent` redacts all three. A copy in another unit is never in the answer. Removal test: remove the compare of the unit, and it fails. Denial entry: covered by the redaction routes.
+- [ ] 2.6a SECURITY. Compare copies of an upload by opening only the sealed manifests of the authorized unit. The record has no separate tar hash. Test: `TestRedactListsCopies`: three uploads of one content and one of another, a redaction of one lists the other two, and `sameContent` redacts all three. A copy in another unit is never in the answer. The answer names each file set whose manifest does not open, because it can be a copy. Removal test: remove the compare of the unit, and it fails. Denial entry: covered by the redaction routes.
 - [ ] 2.7 The five limits of a pool, with the effective values in the API. Check: a pool with a lower limit refuses an upload that the defaults accept, and the error names the limit and the setting.
 
 - [ ] 2.8 SECURITY. The limit of the stored bytes of a workspace. Test: `TestStorageLimit`, at the limit and one byte above it, and with two uploads at the same time, on SQLite and PostgreSQL. `TestStorageLimitMakesRoom`: the oldest ended plan goes first, only as many go as needed, and each has one audit entry with the cause `storage-limit`. An upload stays when its run is open, waits or applied, and when no run used it yet. With too little room in total, nothing is redacted and the answer is 422. A failed insert redacts nothing. Removal tests: remove the count, and then the check of the runs, and each time a test fails. Denial entry: none, the limit is a 422.
