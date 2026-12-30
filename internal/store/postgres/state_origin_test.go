@@ -107,6 +107,7 @@ func queuedWriteBackJob(
 		},
 		Phases:      make([]job.Phase, len(phases)),
 		StartedByID: "", Restored: nil,
+		StartedWith: "",
 	}
 
 	for i, kind := range phases {

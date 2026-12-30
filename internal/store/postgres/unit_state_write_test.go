@@ -272,6 +272,7 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 		},
 		Phases:      make([]job.Phase, len(phases)),
 		StartedByID: "", Restored: nil,
+		StartedWith: "",
 	}
 
 	for i, kind := range phases {

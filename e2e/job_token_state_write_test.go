@@ -18,9 +18,9 @@ import (
 // runner, so each case uses the job token of a plan phase. On a workspace, the
 // token takes the lock of its plan and cannot force-unlock it. On a stack, the
 // token cannot import a checkpoint or restore a version. Each refusal answers
-// 403. The force-unlock has the code access.denied, because the list of actions
-// of a job token refuses it first. The import and the restore have the code
-// gate.denied.
+// 403. The force-unlock has the code access.denied, because the route list
+// refuses it before the action check. The import has the code gate.denied. The restore
+// has the code access.denied, because no job token calls that route.
 func TestJobTokenStateWrite(t *testing.T) {
 	t.Parallel()
 

@@ -463,6 +463,7 @@ func artifactRouteJobValue(t *testing.T, ns namespace.Name, log job.LogRef) job.
 		ProxyLogs:  nil, Refusals: nil,
 		Waits:     0,
 		HeldToken: 0,
+		Decision:  nil,
 	}
 
 	var spec job.Spec

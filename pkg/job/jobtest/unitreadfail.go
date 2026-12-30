@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -86,17 +87,20 @@ func readFailStart(
 	t.Helper()
 
 	svc, err := job.NewService(job.ServiceConfig{
+		Store: fx.Harness.Jobs, Units: readFailUnits{unit: unit}, Planner: readFailPlanner{},
+		Executors:     []job.Executor{readFailExecutor{}},
+		Decider:       readFailDecider{},
+		Authorizer:    identity.AdminOnly{},
+		FreshAccess:   access.WithRequestCache,
 		Reviews:       nil,
 		DeletedLimits: nil,
-		Store:         fx.Harness.Jobs, Units: readFailUnits{unit: unit}, Planner: readFailPlanner{},
-		Executors:    []job.Executor{readFailExecutor{}},
-		Decider:      readFailDecider{},
-		Authorizer:   identity.AdminOnly{},
-		Gates:        readFailGates{},
-		Fences:       readFailFences{fence: fence},
-		Denials:      fx.Denials,
-		RefProtected: nil,
-		Freezes:      fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
+		Gates:         readFailGates{},
+		Fences:        readFailFences{fence: fence},
+		Denials:       fx.Denials,
+		SourceLimit:   job.NewSourceLimit(),
+		RefProtected:  nil,
+		ResolveCommit: nil, SourceFilter: nil,
+		Freezes: fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
 		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,

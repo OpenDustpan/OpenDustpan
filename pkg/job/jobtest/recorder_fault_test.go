@@ -141,6 +141,7 @@ func newPlanJob(unit identity.Object) *job.Job {
 		},
 		Phases:      make([]job.Phase, len(phases)),
 		StartedByID: "", Restored: nil,
+		StartedWith: "",
 	}
 
 	for i, k := range phases {
