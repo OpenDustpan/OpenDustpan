@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -225,20 +226,67 @@ func TestPlanGatesRefuseHostileJobs(t *testing.T) {
 	}
 }
 
-// TestReconcileAsksTheGateService runs the reconcile of a server with its real
-// gate service. This version has no producer of the input keys of a change, so
-// the evaluation ends in an error with a decision record. The job waits, names
-// the record, and does not dispatch.
-func TestReconcileAsksTheGateService(t *testing.T) {
-	t.Parallel()
-
-	env := artifactWiring(t)
+// queuedPlanForGates creates a stored plan and wires the real gate service.
+func queuedPlanForGates(t *testing.T, env *artifactEnv) job.Job {
+	t.Helper()
 
 	var plan job.PlanRef
 
 	plan.ID, plan.CreatedAt = "pln-1", env.ns.CreatedAt
-	made := queuedApplyWith(t, &env, func(j *job.Job) { j.Phases[0].Plan = &plan })
-	wireGateService(t, &env)
+	made := queuedApplyWith(t, env, func(j *job.Job) { j.Phases[0].Plan = &plan })
+	wireGateService(t, env)
+
+	return made
+}
+
+// TestPlanGatesWithoutInputKeys checks that an unknown set of keys does not
+// block an unrelated plan. The decision must still record that the keys are unknown.
+func TestPlanGatesWithoutInputKeys(t *testing.T) {
+	t.Parallel()
+
+	env := artifactWiring(t)
+	j := queuedPlanForGates(t, &env)
+	decide := newPlanDecider(env.svc, env.cfg)
+	if decide == nil {
+		t.Fatal("no plan decider")
+	}
+
+	d, err := decide(t.Context(), &j, env.ns.Fence())
+	if err != nil || d.Result != gate.ResultAllow {
+		t.Fatalf("plan decision = %+v, %v, want allow", d, err)
+	}
+
+	rec, err := env.store.Records().Get(t.Context(), env.ns.Name, d.Record)
+	if err != nil || rec.Change.ID != string(j.ID) || len(rec.Units) != 1 {
+		t.Fatalf("record = %+v, %v, want the decision for the job", rec, err)
+	}
+
+	facts := rec.Units[0].Facts
+	if facts.Schema.Minor != 1 || facts.Change.Available || len(facts.Change.InputKeys) != 0 {
+		t.Fatalf("schema = %v, change = %+v, want unknown keys", facts.Schema, facts.Change)
+	}
+}
+
+// TestReconcileAsksTheGateService checks a stored gate from before the
+// availability check. Its unguarded read must keep the job waiting with an
+// error record even when the server does not know the input keys.
+func TestReconcileAsksTheGateService(t *testing.T) {
+	t.Parallel()
+
+	env := artifactWiring(t)
+	made := queuedPlanForGates(t, &env)
+	g := gate.Gate{
+		Scope: gate.NamespaceScope(env.ns.Name), ID: "legacy", Version: 0,
+		DecisionPoint: gate.PointChangePlanned, Condition: `context.change.inputKeys.contains("cidr")`,
+		Unless: "", Outcome: gate.OutcomeDeny, Message: "", Mode: gate.ModeEnforce, OnError: gate.OnErrorFail,
+		Final: false, Reads: nil, State: "",
+		CheckedWith: gate.CheckedWith{
+			Engine: "", Schema: gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		},
+	}
+	if _, err := env.store.Gates().Put(t.Context(), g, 0, env.ns.Fence(), namespaceChange(env.ns.Name)); err != nil {
+		t.Fatalf("store the legacy gate: %v", err)
+	}
 
 	r, err := newJobReconciler(env.svc, env.cfg)
 	if err != nil || r == nil {
@@ -271,6 +319,11 @@ func checkPlanRecord(t *testing.T, env *artifactEnv, j *job.Job) {
 	rec, err := env.store.Records().Get(t.Context(), env.ns.Name, d.Record)
 	if err != nil || rec.Point != gate.PointChangePlanned || rec.Change.ID != string(j.ID) {
 		t.Fatalf("record = %+v, %v; want the record of the job", rec, err)
+	}
+
+	if len(rec.Units) != 1 || len(rec.Units[0].Gates) != 1 ||
+		!strings.Contains(rec.Units[0].Gates[0].Diagnostic, "context.change.available") {
+		t.Fatalf("want a diagnostic for the unguarded input keys, got %+v", rec.Units)
 	}
 }
 
