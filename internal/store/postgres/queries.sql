@@ -3952,6 +3952,30 @@ WHERE stack_id = $1;
 DELETE FROM updates
 WHERE stack_id = $1;
 
+-- name: LockDeletedWorkspaceForHoldRelease :one
+-- Bind the authorized deleted inventory entry to the original namespace and
+-- deletion. A live or ambiguous name must never identify the target. No
+-- current or pending state may bypass the live state publication path.
+SELECT w.id, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms,
+       (SELECT COUNT(*) FROM change_holds AS h
+        WHERE h.unit_id = w.id AND h.ended_at_ms IS NULL AND h.opened_at_ms IS NOT NULL
+          AND h.namespace_id = n.id AND h.tool = d.tool) AS visible_holds
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+JOIN inventory_deleted AS d ON d.unit_id = w.id AND d.namespace = w.namespace
+    AND d.tool = 'opentofu' AND d.name = w.deleted_name AND d.deleted_at_ms = w.deleted_at_ms
+WHERE w.id = sqlc.arg(workspace_id) AND w.namespace = sqlc.arg(namespace)
+  AND n.id = sqlc.arg(namespace_id) AND d.name = sqlc.arg(original_name)
+  AND d.deleted_at_ms = sqlc.arg(deleted_at_ms) AND w.deleted_at_ms IS NOT NULL
+  AND w.name = 'deleted:' || w.id AND w.current_state_version_id = '' AND w.state_generation = 0
+  AND NOT EXISTS (SELECT 1 FROM state_versions AS sv WHERE sv.workspace_id = w.id)
+  AND NOT EXISTS (SELECT 1 FROM workspaces AS other
+                  WHERE other.namespace = w.namespace AND other.id <> w.id
+                    AND (other.name = d.name OR other.deleted_name = d.name))
+  AND NOT EXISTS (SELECT 1 FROM inventory AS i
+                  WHERE i.unit_id = w.id OR (i.namespace = w.namespace AND i.tool = d.tool AND i.name = d.name))
+FOR UPDATE OF w;
+
 -- name: GetDeletedWorkspace :one
 -- A deleted workspace of one namespace by its ID (ADR 47), for a restore or
 -- a purge. A live workspace matches no row.

@@ -32024,6 +32024,72 @@ func (q *Queries) LockChangeOrderCreates(ctx context.Context, namespace string) 
 	return err
 }
 
+const lockDeletedWorkspaceForHoldRelease = `-- name: LockDeletedWorkspaceForHoldRelease :one
+SELECT w.id, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms,
+       (SELECT COUNT(*) FROM change_holds AS h
+        WHERE h.unit_id = w.id AND h.ended_at_ms IS NULL AND h.opened_at_ms IS NOT NULL
+          AND h.namespace_id = n.id AND h.tool = d.tool) AS visible_holds
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+JOIN inventory_deleted AS d ON d.unit_id = w.id AND d.namespace = w.namespace
+    AND d.tool = 'opentofu' AND d.name = w.deleted_name AND d.deleted_at_ms = w.deleted_at_ms
+WHERE w.id = $1 AND w.namespace = $2
+  AND n.id = $3 AND d.name = $4
+  AND d.deleted_at_ms = $5 AND w.deleted_at_ms IS NOT NULL
+  AND w.name = 'deleted:' || w.id AND w.current_state_version_id = '' AND w.state_generation = 0
+  AND NOT EXISTS (SELECT 1 FROM state_versions AS sv WHERE sv.workspace_id = w.id)
+  AND NOT EXISTS (SELECT 1 FROM workspaces AS other
+                  WHERE other.namespace = w.namespace AND other.id <> w.id
+                    AND (other.name = d.name OR other.deleted_name = d.name))
+  AND NOT EXISTS (SELECT 1 FROM inventory AS i
+                  WHERE i.unit_id = w.id OR (i.namespace = w.namespace AND i.tool = d.tool AND i.name = d.name))
+FOR UPDATE OF w
+`
+
+type LockDeletedWorkspaceForHoldReleaseParams struct {
+	WorkspaceID  string
+	Namespace    string
+	NamespaceID  string
+	OriginalName string
+	DeletedAtMs  int64
+}
+
+type LockDeletedWorkspaceForHoldReleaseRow struct {
+	ID           string
+	LockID       string
+	LockHolder   string
+	LockReason   string
+	LockTokenID  string
+	LockJobID    string
+	LockedAtMs   int64
+	VisibleHolds int64
+}
+
+// Bind the authorized deleted inventory entry to the original namespace and
+// deletion. A live or ambiguous name must never identify the target. No
+// current or pending state may bypass the live state publication path.
+func (q *Queries) LockDeletedWorkspaceForHoldRelease(ctx context.Context, arg LockDeletedWorkspaceForHoldReleaseParams) (LockDeletedWorkspaceForHoldReleaseRow, error) {
+	row := q.db.QueryRow(ctx, lockDeletedWorkspaceForHoldRelease,
+		arg.WorkspaceID,
+		arg.Namespace,
+		arg.NamespaceID,
+		arg.OriginalName,
+		arg.DeletedAtMs,
+	)
+	var i LockDeletedWorkspaceForHoldReleaseRow
+	err := row.Scan(
+		&i.ID,
+		&i.LockID,
+		&i.LockHolder,
+		&i.LockReason,
+		&i.LockTokenID,
+		&i.LockJobID,
+		&i.LockedAtMs,
+		&i.VisibleHolds,
+	)
+	return i, err
+}
+
 const lockDueFollowsDelivery = `-- name: LockDueFollowsDelivery :one
 SELECT namespace_id, trigger_id, source_unit_id, version_id, target_unit_id, run_as_id, outcome, reason, limit_name, limit_value, job_id, started_by, newer_version_id, published_at_ms, ended_at_ms, attempt_count, next_attempt_ms, claim_id, outage_since_ms, notified_at_ms FROM follows_deliveries
 WHERE namespace_id = $1 AND outcome = 'pending'

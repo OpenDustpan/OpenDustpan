@@ -100,6 +100,17 @@ func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRe
 		testHoldOfRestoredStack(t, src, dst)
 	})
 
+	t.Run("release a deleted workspace", func(t *testing.T) {
+		t.Parallel()
+		src, dst := newPair(t)
+		testReleaseDeletedWorkspace(t, src, dst)
+	})
+	t.Run("refuse a deleted workspace with state", func(t *testing.T) {
+		t.Parallel()
+		src, _ := newPair(t)
+		testRefuseDeletedState(t, src)
+	})
+
 	t.Run("a hold stays with the deleted workspace when another takes its name", func(t *testing.T) {
 		t.Parallel()
 
@@ -176,6 +187,10 @@ func testHoldOfDeletedWorkspace(t *testing.T, src, dst ChangeHoldRestoreWorld) {
 	}
 
 	checkDeletedHoldIdentity(t, dst, owner.Name, id)
+	c := deletedRelease(t, dst, owner, gone)
+	if err = c.commit(t.Context()); !errors.Is(err, workspace.ErrNotFound) {
+		t.Fatalf("reused name: %v", err)
+	}
 
 	_, err = dst.Workspaces.RestoreWorkspace(
 		t.Context(), gone.ID, "restored", owner.Fence(), lifecycleEntry(owner.Name, "unit:restore"),
