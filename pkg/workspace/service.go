@@ -1165,15 +1165,16 @@ func (s *Service) ForceUnlock(
 }
 
 // forceUnlockChecker lets a store with change holds refuse a force-unlock
-// before a repeat, a fence upload or an override. A release must check
+// before any repeat, a fence upload or an override. A release must check
 // again in its own transaction. An open hold returns ErrLocked.
 type forceUnlockChecker interface {
 	CheckForceUnlock(ctx context.Context, w Workspace) error
 }
 
 // ForceUnlockLock is ForceUnlock for the lock expect names. On an open
-// change hold, the built-in stores refuse a request without a reason,
-// including a repeat, with ErrLocked. Otherwise an empty expect.ID
+// change hold, the built-in stores refuse repeats and requests without
+// a reason with ErrLocked. A reason permits a person to remove only an
+// unrelated lock when no competing claim is live. Otherwise an empty expect.ID
 // releases whatever lock the unit holds. A different lock, or the same ID under
 // another holder, is refused with ErrLockMismatch. On a unit that is not
 // locked, a request that repeats the last forced release by the same principal
@@ -3498,7 +3499,7 @@ func validateForceUnlock(ctx context.Context, id ID, reason string) error {
 }
 
 func (s *Service) checkForceUnlock(ctx context.Context, w Workspace, reason string) error {
-	if checker, ok := s.workspaces.(forceUnlockChecker); ok && strings.TrimSpace(reason) == "" {
+	if checker, ok := s.workspaces.(forceUnlockChecker); ok && (!w.Lock.Locked() || strings.TrimSpace(reason) == "") {
 		return checker.CheckForceUnlock(ctx, w)
 	}
 

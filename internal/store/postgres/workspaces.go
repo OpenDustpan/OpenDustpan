@@ -895,7 +895,7 @@ func (s *Store) FenceAndUnlock(
 	}
 
 	return s.inFencedAuditedTxWith(ctx, fence, &e, func(locked auditlock.Tx) error {
-		return s.publication(locked, fence).fenceAndUnlockInTx(ctx, w, row, expect, e.Reason)
+		return s.publication(locked, fence).fenceAndUnlockInTx(ctx, w, row, expect, &e)
 	})
 }
 
@@ -913,7 +913,7 @@ type publicationTx struct {
 // changes nothing.
 func (tx publicationTx) fenceAndUnlockInTx(
 	ctx context.Context, w workspace.Workspace, row codec.StateVersionRow,
-	expect workspace.StateVersionID, reason string,
+	expect workspace.StateVersionID, entry *audit.Entry,
 ) error {
 	if w.ID.String() != row.WorkspaceID || w.Ref.Namespace != tx.namespace {
 		return workspace.ErrUploadDenied
@@ -936,7 +936,7 @@ func (tx publicationTx) fenceAndUnlockInTx(
 		return fenceErr
 	}
 
-	if holdErr := refuseForceUnlock(ctx, tx.q, w, reason); holdErr != nil {
+	if holdErr := refuseForceUnlock(ctx, tx.q, workspaceFromRow(wrow, w.NamespaceID.String()), entry); holdErr != nil {
 		return holdErr
 	}
 
@@ -1898,7 +1898,8 @@ func releasesLock(ctx context.Context, q *db.Queries, w workspace.Workspace, ent
 	// A normal unlock does not record an entry. A settings change
 	// records one but does not release the lock.
 	if released && entry != nil {
-		if holdErr := refuseForceUnlock(ctx, q, w, entry.Reason); holdErr != nil {
+		before := workspaceFromRow(stored, w.NamespaceID.String())
+		if holdErr := refuseForceUnlock(ctx, q, before, entry); holdErr != nil {
 			return false, holdErr
 		}
 	}

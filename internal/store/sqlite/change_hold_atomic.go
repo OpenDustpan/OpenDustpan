@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -177,7 +178,7 @@ func (t *workspaceClaimTx) commitHoldFence(
 	p.entry.Version = strconv.FormatInt(f.version.Serial, 10)
 
 	return t.commitPreparedHolds(ctx, p, func() error {
-		return f.publish(ctx, pub, p.entry.Reason)
+		return f.publish(ctx, pub, &p.entry)
 	})
 }
 
@@ -208,7 +209,7 @@ func (t *workspaceClaimTx) commitPreparedHolds(
 
 // publish preserves the forced-release record only for a lock owned by an
 // observed held job. An unlocked workspace keeps its previous record.
-func (f *workspaceHoldFence) publish(ctx context.Context, pub publicationTx, reason string) error {
+func (f *workspaceHoldFence) publish(ctx context.Context, pub publicationTx, entry *audit.Entry) error {
 	if !f.before.Lock.Locked() {
 		return pub.fenceUnlockedInTx(ctx, f.before, f.version, f.current)
 	}
@@ -218,5 +219,5 @@ func (f *workspaceHoldFence) publish(ctx context.Context, pub publicationTx, rea
 		return err
 	}
 
-	return pub.fenceAndUnlockInTx(ctx, f.after, row, f.current, reason)
+	return pub.fenceAndUnlockInTx(ctx, f.after, row, f.current, entry)
 }

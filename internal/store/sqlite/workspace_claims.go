@@ -70,13 +70,17 @@ type workspaceClaimTx struct {
 // and renewals. The caller must also check the exact open holds, running
 // jobs and state lock, and publish in this same transaction.
 func (t *workspaceClaimTx) CheckHoldReleaseClaims(ctx context.Context) error {
-	now, err := storeNow(ctx, t.q)
+	return checkHoldReleaseClaims(ctx, t.q, t.ws)
+}
+
+func checkHoldReleaseClaims(ctx context.Context, q *db.Queries, ws workspace.ID) error {
+	now, err := storeNow(ctx, q)
 	if err != nil {
 		return fmt.Errorf("read the time for a change hold: %w", err)
 	}
 
-	c, err := t.q.GetCompetingChangeHoldClaim(ctx, db.GetCompetingChangeHoldClaimParams{
-		WorkspaceID: t.ws.String(), NowMs: now,
+	c, err := q.GetCompetingChangeHoldClaim(ctx, db.GetCompetingChangeHoldClaimParams{
+		WorkspaceID: ws.String(), NowMs: now,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

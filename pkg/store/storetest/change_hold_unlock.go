@@ -125,6 +125,10 @@ func testHeldRepeat(t *testing.T, w ChangeHoldWorld) {
 	if err := force(); !errors.Is(err, changehold.ErrHeld) {
 		t.Fatalf("repeat = %v, want changehold.ErrHeld", err)
 	}
+	entry.Reason = "checked the remote state"
+	if err := force(); !errors.Is(err, changehold.ErrHeld) {
+		t.Fatalf("reasoned repeat = %v, want changehold.ErrHeld", err)
+	}
 }
 
 // testHeldFenceCleanup hides the optional early check, so the service

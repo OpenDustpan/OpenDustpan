@@ -1,11 +1,13 @@
 package changehold
 
 import (
+	"context"
 	"maps"
 	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -59,4 +61,30 @@ func unlockAction(lock workspace.Lock, open map[string]struct{}) UnlockAction {
 	}
 
 	return RemoveOtherLock
+}
+
+// CanRemoveOtherLock limits an already authorized ordinary force-unlock
+// on a held workspace to another holder's lock. The transaction supplies
+// the stored lock, never the proposed unlocked workspace. It must still
+// refuse competing claims. The audit facts cannot grant forced access.
+func CanRemoveOtherLock(
+	ctx context.Context,
+	w *workspace.Workspace,
+	rows []Row,
+	now time.Time,
+	entry *audit.Entry,
+) bool {
+	if w == nil || entry == nil || entry.ObjectID != w.ID.String() || entry.Namespace != w.Ref.Namespace ||
+		entry.Action != string(identity.ActionUnitWriteForced) || entry.Subject == "" {
+		return false
+	}
+	var actor identity.Principal
+	actor.Kind, actor.JobID = identity.Kind(entry.PrincipalKind), entry.JobID
+	if workspace.JobFrom(ctx) != "" || AgentChannel(audit.ChannelFrom(ctx)) || !ReleasePerson(actor, entry) {
+		return false
+	}
+	req := ReleaseRequest{Jobs: nil, Reason: entry.Reason}
+	action, err := req.CheckHeldUnlock(w, rows, now)
+
+	return err == nil && action == RemoveOtherLock
 }

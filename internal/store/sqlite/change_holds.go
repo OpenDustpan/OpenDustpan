@@ -5,12 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -103,24 +103,19 @@ func (t *jobTx) OpenHold(
 	return n == 1, nil
 }
 
-// CheckForceUnlock checks for an open hold before a force-unlock without
-// a reason. A repeat writes nothing, so this is its only check.
+// CheckForceUnlock checks each repeat and force-unlock without a reason.
+// A repeat writes nothing, so this is its only check.
 func (s *Store) CheckForceUnlock(ctx context.Context, w workspace.Workspace) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return refuseForceUnlock(ctx, s.queries, w, "")
+	return refuseForceUnlock(ctx, s.queries, w, nil)
 }
 
-// refuseForceUnlock also runs in the transaction that releases the lock.
-// Defense in depth: an open hold can appear after the service checks.
-// This check does not rely on that read.
-// A person can still remove an unrelated lock with a reason.
-func refuseForceUnlock(ctx context.Context, q *db.Queries, w workspace.Workspace, reason string) error {
-	if strings.TrimSpace(reason) != "" {
-		return nil
-	}
-
+// refuseForceUnlock checks the stored lock before either ordinary force
+// write. A hold can open after admission but before this transaction.
+// An authorized release already ended its holds in this transaction.
+func refuseForceUnlock(ctx context.Context, q *db.Queries, w workspace.Workspace, entry *audit.Entry) error {
 	now, err := databaseNow(ctx, q)
 	if err != nil {
 		return err
@@ -131,12 +126,19 @@ func refuseForceUnlock(ctx context.Context, q *db.Queries, w workspace.Workspace
 		return err
 	}
 
-	err = changehold.RefuseOpen(rows, holdUnitOfWorkspace(w.Ref, w.ID.String()), now)
-	if errors.Is(err, changehold.ErrHeld) {
-		return fmt.Errorf("%w: %w", workspace.ErrLocked, err)
+	held := changehold.RefuseOpen(rows, holdUnitOfWorkspace(w.Ref, w.ID.String()), now)
+	if !errors.Is(held, changehold.ErrHeld) {
+		return held
+	}
+	if !changehold.CanRemoveOtherLock(ctx, &w, rows, now, entry) {
+		return fmt.Errorf("%w: %w", workspace.ErrLocked, held)
+	}
+	claimErr := checkHoldReleaseClaims(ctx, q, w.ID)
+	if errors.Is(claimErr, changehold.ErrInUse) {
+		return fmt.Errorf("%w: %w", workspace.ErrLocked, claimErr)
 	}
 
-	return err
+	return claimErr
 }
 
 // refuseUnderHold returns an error that matches base and changehold.ErrHeld when

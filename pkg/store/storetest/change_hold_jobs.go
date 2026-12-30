@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -214,9 +215,14 @@ func testForceUnlockOfPlan(t *testing.T, w ChangeHoldWorld) {
 	lockTestWorkspace(t, w.Workspaces, ns, stored, "plan")
 	w.Exec(t, "UPDATE jobs SET state = 'failed'")
 
-	unlocked, _, err := svc.ForceUnlock(
-		t.Context(), ws.ID, "admin", namespace.Overrides{Forced: false, Unlocked: false}, nil, releaseEntry(ns.Name),
-	)
+	entry := releaseEntry(ns.Name)
+	allow := namespace.Overrides{Forced: false, Unlocked: false}
+	_, _, forceErr := svc.ForceUnlock(t.Context(), ws.ID, "admin", allow, nil, entry)
+	if !errors.Is(forceErr, changehold.ErrHeld) {
+		t.Fatalf("force-unlock without a person: %v, want the retained hold", forceErr)
+	}
+	entry.PrincipalKind = string(identity.KindPerson)
+	unlocked, _, err := svc.ForceUnlock(t.Context(), ws.ID, "admin", allow, nil, entry)
 	if err != nil || unlocked.Lock.Locked() {
 		t.Fatalf("force-unlock = lock %+v, %v; want no lock", unlocked.Lock, err)
 	}
