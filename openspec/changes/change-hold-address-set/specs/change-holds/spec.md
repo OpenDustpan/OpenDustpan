@@ -12,7 +12,17 @@ The server SHALL limit the change hold of an apply that held only apply claims t
 #### Scenario: Overlap
 
 - **WHEN** a new apply claim shares an address with the held set
-- **THEN** the server refuses it and names the ended claim and the address
+- **THEN** the server returns HTTP 409 and names the ended claim, the address and the command to release the hold
+
+#### Scenario: The job takes the state lock after an apply claim
+
+- **WHEN** a job with an address set takes the state lock during a changing step
+- **THEN** the transaction that grants the lock widens the scope to the whole unit
+
+#### Scenario: A later claim cannot narrow the scope
+
+- **WHEN** a job that held the state lock during a changing step now holds only an apply claim
+- **THEN** the scope stays on the whole unit
 
 #### Scenario: Set that the caller sent
 
