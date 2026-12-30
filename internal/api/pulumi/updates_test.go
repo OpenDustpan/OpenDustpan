@@ -93,6 +93,8 @@ type memUpdateStore struct {
 	readAt time.Time
 	// failNextGet makes the next GetUpdate fail.
 	failNextGet atomic.Bool
+	// failNextEntry refuses the next atomic save with its audit entry.
+	failNextEntry atomic.Bool
 	// jobEnded ends the job of every update.
 	jobEnded atomic.Bool
 }
@@ -113,22 +115,23 @@ func (p *placementSwitch) CollectionOf(context.Context, stack.Ref) (string, bool
 
 func newMemUpdateStore() *memUpdateStore {
 	return &memUpdateStore{
-		updates:      map[stack.UpdateID]stack.Update{},
-		stackVersion: map[stack.Ref]int64{},
-		checkpoints:  map[stack.UpdateID]stack.Checkpoint{},
-		events:       map[stack.UpdateID][]stack.Event{},
-		journal:      map[stack.UpdateID][]stack.JournalBatchRef{},
-		refusals:     map[stack.UpdateID][]stack.JournalRefusal{},
-		seqs:         map[stack.UpdateID][]int64{},
-		stacks:       nil,
-		placement:    nil,
-		mu:           sync.Mutex{},
-		gatesMoved:   0,
-		revisions:    nil,
-		restores:     nil,
-		readAt:       time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC),
-		failNextGet:  atomic.Bool{},
-		jobEnded:     atomic.Bool{},
+		updates:       map[stack.UpdateID]stack.Update{},
+		stackVersion:  map[stack.Ref]int64{},
+		checkpoints:   map[stack.UpdateID]stack.Checkpoint{},
+		events:        map[stack.UpdateID][]stack.Event{},
+		journal:       map[stack.UpdateID][]stack.JournalBatchRef{},
+		refusals:      map[stack.UpdateID][]stack.JournalRefusal{},
+		seqs:          map[stack.UpdateID][]int64{},
+		stacks:        nil,
+		placement:     nil,
+		mu:            sync.Mutex{},
+		gatesMoved:    0,
+		revisions:     nil,
+		restores:      nil,
+		readAt:        time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC),
+		failNextGet:   atomic.Bool{},
+		failNextEntry: atomic.Bool{},
+		jobEnded:      atomic.Bool{},
 	}
 }
 
@@ -237,6 +240,10 @@ func (m *memUpdateStore) SaveUpdateWithEntry(
 ) error {
 	if err := e.Validate(); err != nil {
 		return fmt.Errorf("audit entry: %w", err)
+	}
+
+	if m.failNextEntry.Swap(false) {
+		return errAuditBroken
 	}
 
 	if err := m.SaveUpdate(ctx, u, fence); err != nil {

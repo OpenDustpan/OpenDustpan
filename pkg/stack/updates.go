@@ -632,7 +632,8 @@ func (s *Updates) Start(ctx context.Context, ref Ref, id UpdateID) (Started, err
 
 // StartWithJournalVersion starts the update like Start, and keeps the journal
 // version that the server negotiated for it (ADR 43, decision 1.3). The store
-// writes the version in the same fenced transaction as the start.
+// writes the version in the same fenced transaction as the start. To check
+// a gate revision in that transaction, use StartBy.
 func (s *Updates) StartWithJournalVersion(
 	ctx context.Context, ref Ref, id UpdateID, journalVersion int64,
 ) (Started, error) {
@@ -714,6 +715,8 @@ type StartedBy struct {
 }
 
 // StartBy starts the update like StartWithJournalVersion, for the caller by.
+// For a mutating update, if by.GateRevision is set and differs from the
+// stored revision, it returns ErrGatesChanged and stores nothing.
 func (s *Updates) StartBy(
 	ctx context.Context, ref Ref, id UpdateID, by StartedBy, journalVersion int64,
 ) (Started, error) {

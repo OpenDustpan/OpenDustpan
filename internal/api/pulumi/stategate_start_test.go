@@ -187,6 +187,43 @@ func TestUpdateStartRefusal(t *testing.T) {
 	}
 }
 
+// TestUpdateStartAfterFailedEnd checks the gate refusal when the store cannot
+// commit the end and its audit entry. The next start must ask the gates again.
+func TestUpdateStartAfterFailedEnd(t *testing.T) {
+	t.Parallel()
+
+	guard := newStateGuard("", refusal())
+	f := guardedFixture(t, guard)
+	f.mem.failNextEntry.Store(true)
+
+	status, body := sendStartOf(t, f, "tester")
+	if status != http.StatusForbidden || !strings.Contains(body, "gate.denied") || strings.Contains(body, `"token"`) {
+		t.Fatalf("first start = %d %s, want the gate refusal and no lease", status, body)
+	}
+
+	checkEnd(t, f, stack.StatusNotStarted)
+	if f.mem.failNextEntry.Load() || len(ends(f)) != 0 || deniedCount(f) != 1 {
+		t.Fatal("want one failed end, no entry of an end and one denied start")
+	}
+
+	if !strings.Contains(f.audit.logs.String(), "refused update not ended") {
+		t.Fatal("missing warning for the failed end")
+	}
+
+	u := storedUpdate(t, f)
+	path := "/api/stacks/" + f.ref.String() + "/update/" + string(u.ID)
+	status, body = f.doUpdate(t, accessRequest(http.MethodPost, path, `{}`))
+	if status != http.StatusForbidden || !strings.Contains(body, "gate.denied") || strings.Contains(body, `"token"`) {
+		t.Fatalf("second start = %d %s, want the gate refusal and no lease", status, body)
+	}
+
+	checkEnd(t, f, stack.StatusCanceled)
+	// The refusal limiter combines repeated denials but each start must check.
+	if n := len(guard.checks()); n != 2 {
+		t.Fatalf("gate checks = %d, want two", n)
+	}
+}
+
 // TestUpdateStartChecksAgainWhenTheGatesMove changes the gates after the check
 // of a start. The handler checks again, three times at most, and then answers
 // 503 and leaves the update.
