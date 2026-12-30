@@ -35253,6 +35253,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "For a deleted unit, send its exact UTC deletion time from deleted inventory. Omit for a live unit.",
+            "in": "query",
+            "name": "deletedAt",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -35316,6 +35325,15 @@
             "in": "path",
             "name": "unit_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "For a deleted unit, send its exact UTC deletion time from deleted inventory. Omit for a live unit.",
+            "in": "query",
+            "name": "deletedAt",
+            "required": false,
             "schema": {
               "type": "string"
             }

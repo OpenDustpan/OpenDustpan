@@ -23,7 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// These steps are deliberately not registered. ADR 474 has one release path.
+// ADR 474 has one release path.
 // Only an explicit deletion timestamp can select this branch of that path.
 type deletedHoldTarget struct {
 	holdTarget

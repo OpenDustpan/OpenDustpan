@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/holdcaller"
 	"opendustpan.org/opendustpan/internal/api/refusal"
@@ -32,6 +33,8 @@ type holdTarget struct {
 	obj   identity.Object
 	fence namespace.Fence
 	owner namespace.ID
+	// Non-nil even on a deleted lookup miss. Never retry a selector as live.
+	deletedAt *time.Time
 }
 
 // HoldReleaseHandler builds the POST handler for a namespace and unit_id.

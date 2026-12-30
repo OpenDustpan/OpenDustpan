@@ -34,14 +34,8 @@ const (
 //
 //nolint:gochecknoglobals // A fixed table; Go has no constant maps.
 var operationLabels = map[string]apidesc.Label{
-	apidesc.Pattern(http.MethodGet, holdPath): apidesc.Name("previewUnitChangeHolds", tagUnits).
-		On(apidesc.KindUnit).
-		WithBodies(apidesc.NoBody,
-			apidesc.Typed[releasePreview]("UnitChangeHoldPreview", apidesc.Named[previewOpening]("ChangeHoldOpening"))),
-	apidesc.Pattern(http.MethodPost, holdPath+"/release"): apidesc.Name("releaseUnitChangeHolds", tagUnits).
-		On(apidesc.KindUnit).
-		WithStatus(http.StatusNoContent).
-		WithBodies(apidesc.Typed[holdReleaseBody]("ReleaseUnitChangeHoldsRequest"), apidesc.NoBody),
+	apidesc.Pattern(http.MethodGet, holdPath):             holdPreviewLabel(),
+	apidesc.Pattern(http.MethodPost, holdPath+"/release"): holdReleaseLabel(),
 	apidesc.Pattern(http.MethodGet, namespacePath+"/units"): apidesc.Name("listUnits", tagUnits).
 		On(apidesc.KindNamespace).
 		WithQuery(append(

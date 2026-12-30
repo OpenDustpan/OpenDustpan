@@ -219,8 +219,8 @@ func checkHoldHTTP(t *testing.T, handler http.Handler, url string) {
 		t.Fatalf("wrong preview: %s", data)
 	}
 	path := url + "/release"
-	client.call(t, url+"?deletedAt=1", holdPersonalKey("a"), "", http.StatusBadRequest)
-	client.call(t, path+"?deletedAt=1", holdPersonalKey("a"), holdReleaseJSON, http.StatusBadRequest)
+	client.call(t, url+"?deletedAt=1", holdPersonalKey("a"), "", http.StatusNotFound)
+	client.call(t, path+"?deletedAt=1", holdPersonalKey("a"), holdReleaseJSON, http.StatusNotFound)
 	stale := strings.Replace(holdReleaseJSON, "job-lost", "job-other", 1)
 	if data = client.call(t, path, holdPersonalKey("a"), stale, 409); !strings.Contains(data, "change-hold.changed") {
 		t.Fatal("expected changed set")

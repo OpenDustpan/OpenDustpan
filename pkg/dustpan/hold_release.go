@@ -15,6 +15,7 @@ type holdReleaseStore interface {
 	StorePorts
 	audit.Store
 	changeholdsvc.CommitStore
+	changeholdsvc.DeletedCommitStore
 	changeholdsvc.PreviewStore
 }
 
@@ -103,5 +104,7 @@ func newHoldReleaseAPI(svc *services, cfg *settings, onFailure func()) (*invento
 	if err != nil {
 		return nil, err
 	}
-	return handler.HoldAPI(in.store, in.store, release)
+	guard := changeholdsvc.ReleaseGuard{Authorizer: in.authorizer, Audit: in.store}
+	deleted := changeholdsvc.NewDeletedReleaseService(guard, in.store).WithWorkspaceState(*in.states)
+	return handler.HoldAPIWithDeleted(in.store, in.store, release, deleted)
 }
