@@ -173,7 +173,7 @@ func (h *Handler) refuseWrite(
 
 	h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
 	h.recordWriteRefusal(r, c, obj, err)
-	h.writeStateRefusal(ctx, w, c, err)
+	h.writeStateRefusal(ctx, w, c, target.ws.ID, err)
 }
 
 // writeBody runs the checks of a state write before the transaction, and
@@ -481,10 +481,16 @@ func (h *Handler) writeBusy(w http.ResponseWriter, err error) {
 // a write without the lock ID of a locked unit, answers 423 with the current
 // lock info. A lock ID other than the current lock answers 409 with the current
 // lock info (ADR 49, decision 6).
-func (h *Handler) writeStateRefusal(ctx context.Context, w http.ResponseWriter, c call, refused error) {
+func (h *Handler) writeStateRefusal(
+	ctx context.Context,
+	w http.ResponseWriter,
+	c call,
+	id workspace.ID,
+	refused error,
+) {
 	switch {
 	case errors.Is(refused, workspace.ErrLocked), errors.Is(refused, workspace.ErrLockedByOther):
-		h.writeHeld(ctx, w, c, refused)
+		h.writeHeld(ctx, w, c, id, refused)
 	case errors.Is(refused, workspace.ErrLockMismatch):
 		h.writeHeldOrConflict(ctx, w, c, refused)
 	default:

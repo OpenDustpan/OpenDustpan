@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -427,6 +428,9 @@ func classifyNamespace(err error) (errorClass, bool) {
 // the cases decides the code of an error that matches more than one case.
 func classifyConflict(err error) (errorClass, bool) {
 	switch {
+	case errors.Is(err, changehold.ErrHeld):
+		// An upload capability proves no right to read the job or the workspace.
+		return holdConflict("A change hold stopped this write."), true
 	case errors.Is(err, outputshare.ErrClientEncrypted):
 		// The detail names the reason and no object: the error of the
 		// checker holds the check and the unit for the audit log.
@@ -810,4 +814,28 @@ func wholeUnitLockedText(err error) string {
 
 	return "The claim " + held.Claim + " of job " + held.Job + " holds the workspace, case " +
 		string(held.Case) + ". " + wait
+}
+
+func holdConflict(detail string) errorClass {
+	return errorClass{
+		status: http.StatusConflict,
+		title:  titleConflict,
+		detail: detail,
+		code:   errcode.WorkspaceLocked,
+		args:   nil,
+	}
+}
+
+func (h *Handler) writeChangeHold(
+	ctx context.Context,
+	w http.ResponseWriter,
+	p identity.Principal,
+	unit identity.Object,
+	err error,
+) bool {
+	detail, held := h.rules().HoldRefusal(ctx, p, unit, err)
+	if held {
+		h.writeClassError(ctx, w, holdConflict(detail))
+	}
+	return held
 }

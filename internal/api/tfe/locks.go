@@ -363,6 +363,10 @@ func (h *Handler) writeLockRefusal(ctx context.Context, c lockCall, err error) {
 		return
 	}
 
+	if h.writeChangeHold(ctx, c.w, c.p, c.obj.WithUnitID(c.id.String()), err) {
+		return
+	}
+
 	lock, ok := workspace.RefusingLock(err)
 	if !ok {
 		ws, readErr := h.lockTarget(ctx, c.id, c.obj)

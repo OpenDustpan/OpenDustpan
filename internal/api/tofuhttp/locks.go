@@ -119,21 +119,20 @@ func manualLockInfo(e *manuallock.LockedError) lockInfo {
 // holder in Who, and the unit, the holder and the reason in Info, which the
 // backend shows to the user.
 func (h *Handler) writeManualLocked(ctx context.Context, w http.ResponseWriter, e *manuallock.LockedError) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusLocked)
-
-	if err := json.NewEncoder(w).Encode(manualLockInfo(holdername.Manual(ctx, e))); err != nil {
-		h.logger.WarnContext(ctx, "write lock info", slog.String("error", err.Error()))
-	}
+	h.writeLockInfo(ctx, w, manualLockInfo(holdername.Manual(ctx, e)))
 }
 
 // writeLocked answers 423 with the lock info of the current lock, which the
 // backend shows to the user (ADR 49, decision 6).
 func (h *Handler) writeLocked(ctx context.Context, w http.ResponseWriter, held workspace.Lock) {
+	h.writeLockInfo(ctx, w, lockInfoOf(ctx, held))
+}
+
+func (h *Handler) writeLockInfo(ctx context.Context, w http.ResponseWriter, info lockInfo) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusLocked)
 
-	if err := json.NewEncoder(w).Encode(lockInfoOf(ctx, held)); err != nil {
+	if err := json.NewEncoder(w).Encode(info); err != nil {
 		h.logger.WarnContext(ctx, "write lock info", slog.String("error", err.Error()))
 	}
 }
@@ -176,7 +175,7 @@ func (h *Handler) lockWorkspace(w http.ResponseWriter, r *http.Request, c call) 
 
 	_, err = h.ws.LockWithIDForJob(ctx, ws.ID, req)
 	if errors.Is(err, workspace.ErrLocked) || errors.Is(err, workspace.ErrConcurrentModification) {
-		h.writeHeld(ctx, w, c, err)
+		h.writeHeld(ctx, w, c, ws.ID, err)
 
 		return
 	}
@@ -227,10 +226,24 @@ func (h *Handler) writeFirstRefusal(
 
 // writeHeld answers a refused LOCK with the lock that holds the workspace now.
 // A lock that cannot be read answers with the refusal.
-func (h *Handler) writeHeld(ctx context.Context, w http.ResponseWriter, c call, refused error) {
+func (h *Handler) writeHeld(ctx context.Context, w http.ResponseWriter, c call, id workspace.ID, refused error) {
 	if manual, ok := errors.AsType[*manuallock.LockedError](refused); ok {
 		h.writeManualLocked(ctx, w, manual)
 
+		return
+	}
+
+	obj, objErr := unitObject(c.ref)
+	if objErr != nil {
+		h.writeError(ctx, w, objErr)
+		return
+	}
+
+	if detail, held := h.rules().HoldRefusal(ctx, c.principal, obj.WithUnitID(id.String()), refused); held {
+		h.writeLockInfo(ctx, w, lockInfo{
+			ID: "A change hold blocks this run.", Operation: "change hold", Info: detail,
+			Who: "", Version: "", Created: time.Time{}.Format(time.RFC3339), Path: "",
+		})
 		return
 	}
 
