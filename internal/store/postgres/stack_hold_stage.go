@@ -34,18 +34,8 @@ func (s *Store) releaseStackWithWriter(ctx context.Context, in *changehold.Relea
 			snapshot, err = lockedStackReplay(ctx, q, in, p)
 			return err
 		}
-		if checkErr := checkStackOpenings(ctx, q, in, p); checkErr != nil {
-			return checkErr
-		}
-		if p.Active == nil {
-			err = commitStackEnds(ctx, tx, p)
-		} else {
-			err = finishHeldWriter(ctx, unitStateTx{q: q, locked: tx, logger: s.logger}, in.Unit.UnitID(), p)
-		}
-		if err != nil {
-			return err
-		}
-		return finishCompletion(ctx, q, nil)
+		direct := unitStateTx{q: q, locked: tx, logger: s.logger}
+		return commitDirectStackRelease(ctx, direct, in, p)
 	})
 	if err != nil || snapshot == nil {
 		return err
@@ -75,4 +65,27 @@ func heldJournalPending(
 		return false, fmt.Errorf("check held journal before replay: %w", err)
 	}
 	return pending, nil
+}
+
+// commitDirectStackRelease finishes the request after any writer and
+// inventory changes. A staged replay has a separate final attempt check.
+func commitDirectStackRelease(
+	ctx context.Context,
+	tx unitStateTx,
+	in *changehold.Release,
+	p *changehold.StackRelease,
+) error {
+	if err := checkStackOpenings(ctx, tx.q, in, p); err != nil {
+		return err
+	}
+	var err error
+	if p.Active == nil {
+		err = commitStackEnds(ctx, tx.locked, p)
+	} else {
+		err = finishHeldWriter(ctx, tx, in.Unit.UnitID(), p)
+	}
+	if err != nil {
+		return err
+	}
+	return finishCompletion(ctx, tx.q, nil)
 }

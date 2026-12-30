@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"io"
@@ -82,9 +83,7 @@ func CheckHeldJournalWriter(
 		guard.Start(blobguard.Work{Kind: blobguard.Backup, ID: "bkp-1"})
 		defer guard.End()
 	}
-	if retryErr := service.Release(ctx, in); retryErr != nil {
-		t.Fatalf("release journal: %v", retryErr)
-	}
+	checkReleaseKey(t, f.Keys, func(ctx context.Context) error { return service.Release(ctx, in) })
 	assertVisibleHolds(t, fixture.Store, 0)
 	want := blob.ErrNotFound
 	if fixture.Backup {
@@ -217,9 +216,7 @@ func CheckDirectStackWithWriter(t *testing.T, s HoldServiceStore, f StackHoldFix
 		s,
 		&writer,
 	)
-	if err := service.Release(t.Context(), in); err != nil {
-		t.Fatal(err)
-	}
+	checkReleaseKey(t, f.Keys, func(ctx context.Context) error { return service.Release(ctx, in) })
 	ref, err := in.StackTarget()
 	if err != nil {
 		t.Fatal(err)

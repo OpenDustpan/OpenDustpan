@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -29,6 +30,7 @@ const (
 
 // StackHoldFixture runs the internal transaction and the lease checks of a checkpoint write.
 type StackHoldFixture struct {
+	Keys    idempotency.Store
 	Seed    func(string, ...any)
 	Fault   func(bool)
 	Commit  func(*changehold.Release) error

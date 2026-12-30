@@ -7,6 +7,7 @@ import (
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storetest"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -26,6 +27,7 @@ func stackHoldFixture(t *testing.T, s *Store) storetest.StackHoldFixture {
 	t.Helper()
 	ctx := t.Context()
 	return storetest.StackHoldFixture{
+		Keys: s.Idempotency(idempotencytest.TestWrapper(t, 1)),
 		Seed: func(stmt string, args ...any) { coExec(t, s, stmt, args...) },
 		Fault: func(on bool) {
 			if on {
