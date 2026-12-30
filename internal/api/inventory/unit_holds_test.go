@@ -50,8 +50,12 @@ func TestUnitHoldPage(t *testing.T) {
 	t.Parallel()
 
 	r := newHoldReader()
+	entries := r.entries["acme"]
+	if len(entries) == 0 {
+		t.Fatal("expected a seed unit in acme")
+	}
 	for _, name := range []string{"denied", "second", "third"} {
-		e := r.entries["acme"][0]
+		e := entries[0]
 		e.UnitID, e.Name = "stk-"+name, "web/"+name
 		r.entries["acme"] = append(r.entries["acme"], e)
 	}

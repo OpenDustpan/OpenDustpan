@@ -464,7 +464,9 @@ func TestBuildFenceWithoutLock(t *testing.T) {
 
 	ctx := t.Context()
 	f := newSealFixture(t)
-	f.pushSealed(t, stateDoc, nil, 1)
+	// Exercise an existing state beyond the initial upload.
+	content := strings.Replace(stateDoc, `"serial":1`, `"serial":7`, 1)
+	f.pushSealed(t, content, nil, 7)
 
 	w, err := f.sealed.GetByID(ctx, f.ws.ID)
 	if err != nil || w.Lock.Locked() {
