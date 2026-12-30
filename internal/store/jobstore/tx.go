@@ -1003,7 +1003,8 @@ type RedactTarget struct {
 	Rule func() error
 	// Mark writes the redaction time of the item, in the rows that hold it.
 	Mark func() error
-	// What names the kind of the item in an error, for example "plan".
+	// What names the item in errors. The caller includes the ID only when
+	// it is safe to print. The ID of a file set is a private digest.
 	What string
 	// ItemKey is the ID of the item key that the item names.
 	ItemKey secret.ItemKeyID
@@ -1042,7 +1043,7 @@ func RedactIn(
 	}
 
 	if found {
-		return existing, fmt.Errorf("%s %s: %w", target.What, r.Item.Item, history.ErrRedacted)
+		return existing, fmt.Errorf("%s: %w", target.What, history.ErrRedacted)
 	}
 
 	if ruleErr := target.Rule(); ruleErr != nil {
@@ -1087,7 +1088,7 @@ func redactedKeyRef(
 
 	keyRef, err := r.Item.KeyRef()
 	if err != nil {
-		return secret.ItemRef{}, fmt.Errorf("item key reference of %s %s: %w", t.What, r.Item.Item, err)
+		return secret.ItemRef{}, fmt.Errorf("item key reference of %s: %w", t.What, err)
 	}
 
 	// Defense in depth: the record and the fence name one namespace (the
@@ -1095,19 +1096,19 @@ func redactedKeyRef(
 	// never shredded. This check stays so that the shred is scoped to the fence
 	// by itself.
 	if keyRef.Scope.Namespace != in.Fence.Namespace {
-		return secret.ItemRef{}, fmt.Errorf("shred item key of %s %s: %w", t.What, r.Item.Item,
+		return secret.ItemRef{}, fmt.Errorf("shred item key of %s: %w", t.What,
 			namespace.ErrFenced)
 	}
 
 	key, err := tx.ItemKeys(in.Fence).GetItemKey(ctx, keyRef)
 	if err != nil && !errors.Is(err, secret.ErrShredded) {
-		return secret.ItemRef{}, fmt.Errorf("item key of %s %s: %w", t.What, r.Item.Item, err)
+		return secret.ItemRef{}, fmt.Errorf("item key of %s: %w", t.What, err)
 	}
 
 	// The record names the key that it shreds, and the item names the same key.
 	if key.ID != r.ItemKey || t.ItemKey != r.ItemKey {
-		return secret.ItemRef{}, fmt.Errorf("%w: the record names another item key than %s %s",
-			history.ErrInvalidRedaction, t.What, r.Item.Item)
+		return secret.ItemRef{}, fmt.Errorf("%w: the record names another item key than %s",
+			history.ErrInvalidRedaction, t.What)
 	}
 
 	return keyRef, nil
@@ -1135,7 +1136,7 @@ func logTargetOf(ctx context.Context, tx Tx, in *RedactInput) (RedactTarget, err
 	}
 
 	return RedactTarget{
-		What: "log version", ItemKey: spot.ref.ItemKey,
+		What: "log version " + r.Item.Item, ItemKey: spot.ref.ItemKey,
 		Rule: func() error { return job.CheckLogRedaction(spot.ref, j.State, spot.current, r.Cause) },
 		Mark: func() error {
 			spot.ref.RedactedAt = r.At
@@ -1198,7 +1199,7 @@ func planTargetOf(ctx context.Context, tx Tx, in *RedactInput) (RedactTarget, er
 	}
 
 	return RedactTarget{
-		What: "plan", ItemKey: secret.ItemKeyID(body.ItemKey),
+		What: "plan " + r.Item.Item, ItemKey: secret.ItemKeyID(body.ItemKey),
 		Rule: func() error { return job.CheckPlanRedaction(j.State) },
 		Mark: func() error {
 			return markPlanRedacted(ctx, tx, &planMark{ns: in.Fence.Namespace, row: row, body: body, j: &j, at: r.At})
