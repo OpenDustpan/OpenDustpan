@@ -15,11 +15,12 @@ func (s *Store) ReleaseOpenings(
 	ctx context.Context,
 	target changeholdsvc.PreviewTarget,
 ) ([]changeholdsvc.ReleaseOpening, error) {
-	unit, owner, fence, err := target.Resolve()
+	unit, owner, err := target.Resolve()
 	if err != nil {
 		return nil, err
 	}
 
+	fence := target.Fence()
 	rows, err := s.queries.ListReleaseOpenings(ctx, db.ListReleaseOpeningsParams{
 		UnitID: unit.UnitID(), Tool: unit.Tool(), UnitName: unit.UnitName(), OwnerID: string(owner),
 		Namespace: fence.Namespace.String(), FailoverVersion: fence.FailoverVersion,

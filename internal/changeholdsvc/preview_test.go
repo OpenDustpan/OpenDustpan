@@ -15,6 +15,7 @@ import (
 
 type previewAccess struct {
 	identity.AdminOnly
+
 	deny identity.Action
 }
 
@@ -40,7 +41,7 @@ func (r *previewReader) ReleaseOpenings(
 	target changeholdsvc.PreviewTarget,
 ) ([]changeholdsvc.ReleaseOpening, error) {
 	r.calls++
-	if _, _, _, err := target.Resolve(); err != nil {
+	if _, _, err := target.Resolve(); err != nil {
 		return nil, err
 	}
 	return []changeholdsvc.ReleaseOpening{{Job: r.id, Reason: changehold.OpenRestored, OpenedAt: time.Unix(1, 0)}}, nil
@@ -67,7 +68,7 @@ func TestPreviewRequiresAllReadsAndReleaseAuthority(t *testing.T) {
 	}
 }
 
-func TestPreviewRefusesAgentAndInvalidJob(t *testing.T) {
+func TestPreviewRefusesServiceAndInvalidJob(t *testing.T) {
 	t.Parallel()
 	var log logStore
 	guard := changeholdsvc.ReleaseGuard{Authorizer: previewAccess{identity.AdminOnly{}, ""}, Audit: &log}
@@ -75,24 +76,14 @@ func TestPreviewRefusesAgentAndInvalidJob(t *testing.T) {
 	in.Principal.Kind = identity.KindService
 	var reader previewReader
 	reader.id = "job-a"
-	if _, err := guard.Preview(
-		t.Context(),
-		&reader,
-		namespace.NewID(),
-		&in,
-	); !errors.Is(err, identity.ErrDenied) ||
-		reader.calls != 0 {
+	_, err := guard.Preview(t.Context(), &reader, namespace.NewID(), &in)
+	if !errors.Is(err, identity.ErrDenied) || reader.calls != 0 {
 		t.Fatalf("service preview: %v", err)
 	}
 	in.Principal.Kind = identity.KindPerson
 	reader.id = "job-hidden\njob-b"
-	if rows, err := guard.Preview(
-		t.Context(),
-		&reader,
-		namespace.NewID(),
-		&in,
-	); !errors.Is(err, changehold.ErrInvalid) ||
-		rows != nil {
+	rows, err := guard.Preview(t.Context(), &reader, namespace.NewID(), &in)
+	if !errors.Is(err, changehold.ErrInvalid) || rows != nil {
 		t.Fatalf("invalid job: %v", err)
 	}
 }

@@ -29,16 +29,19 @@ type PreviewTarget struct {
 }
 
 // Resolve rejects an unissued target before the store reads any job IDs.
-func (t PreviewTarget) Resolve() (identity.Object, namespace.ID, namespace.Fence, error) {
+func (t PreviewTarget) Resolve() (identity.Object, namespace.ID, error) {
 	if !resolvedUnit(t.unit, t.fence) || t.owner == "" {
-		return identity.Object{}, "", namespace.Fence{}, identity.ErrDenied
+		return identity.Object{}, "", identity.ErrDenied
 	}
-	return t.unit, t.owner, t.fence, nil
+	return t.unit, t.owner, nil
 }
+
+// Fence returns the namespace version observed at authorization.
+func (t PreviewTarget) Fence() namespace.Fence { return t.fence }
 
 // PreviewStore reads all recorded openings on one live unit, without paging.
 type PreviewStore interface {
-	ReleaseOpenings(context.Context, PreviewTarget) ([]ReleaseOpening, error)
+	ReleaseOpenings(ctx context.Context, target PreviewTarget) ([]ReleaseOpening, error)
 }
 
 // Preview checks job visibility separately from permission to release. Ordinary
@@ -70,6 +73,10 @@ func (g ReleaseGuard) Preview(
 	if err != nil {
 		return nil, fmt.Errorf("read held jobs: %w", err)
 	}
+	return checkedOpenings(rows)
+}
+
+func checkedOpenings(rows []ReleaseOpening) ([]ReleaseOpening, error) {
 	for _, row := range rows {
 		if !job.ValidID(job.ID(row.Job)) || !row.Reason.Valid() || row.OpenedAt.IsZero() {
 			return nil, changehold.ErrInvalid
