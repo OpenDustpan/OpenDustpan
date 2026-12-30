@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -126,7 +127,7 @@ func TestReleaseRefusesBeforeTransaction(t *testing.T) {
 func TestReleaseRecordsRefusalsAfterRollback(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []error{
-		changehold.ErrOpeningPending,
+		changehold.ErrOpeningPending, stack.ErrUpdateConflict, workspace.ErrConcurrentModification,
 		changehold.ErrNone, changehold.ErrChanged, changehold.ErrJobRuns, changehold.ErrInUse,
 		changehold.ErrInvalid, changehold.ErrInvalidRelease, workspace.ErrLockedByOther,
 		workspace.ErrClientEncrypted, identity.ErrDenied, inventory.ErrUnitNotFound,

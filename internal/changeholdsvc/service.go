@@ -90,6 +90,10 @@ func refusalReason(err error) string {
 		return changehold.ErrJobRuns.Error()
 	case errors.Is(err, changehold.ErrInUse), errors.Is(err, workspace.ErrLockedByOther):
 		return changehold.ErrInUse.Error()
+	case errors.Is(err, stack.ErrUpdateConflict):
+		return "running update ownership not confirmed"
+	case errors.Is(err, workspace.ErrConcurrentModification):
+		return "workspace changed during release"
 	case errors.Is(err, workspace.ErrClientEncrypted):
 		return "the client encrypted the workspace state"
 	default:

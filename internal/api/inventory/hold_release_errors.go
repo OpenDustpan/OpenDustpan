@@ -66,6 +66,12 @@ func classifyHoldRelease(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusConflict, errcode.ChangeHoldNone, changehold.ErrNone.Error()), true
 	case errors.Is(err, changehold.ErrJobRuns):
 		return problem.New(http.StatusConflict, errcode.ChangeHoldJobRuns, changehold.ErrJobRuns.Error()), true
+	case errors.Is(err, stack.ErrUpdateConflict):
+		return problem.New(http.StatusConflict, errcode.UpdateConflict,
+			"The server cannot verify that the running update belongs to the held job."), true
+	case errors.Is(err, workspace.ErrConcurrentModification):
+		return problem.New(http.StatusConflict, errcode.WorkspaceChangedConcurrently,
+			"The workspace changed. Read the current state and holds again."), true
 	case errors.Is(err, workspace.ErrClientEncrypted):
 		return problem.New(http.StatusConflict, errcode.WorkspaceClientEncrypted,
 			"The client encrypted the state. Release needs both forced-write switches on."), true

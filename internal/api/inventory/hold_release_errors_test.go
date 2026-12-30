@@ -94,6 +94,8 @@ func TestHoldReleaseErrorCodes(t *testing.T) {
 		{"changed", changehold.ErrChanged, 409, code(errcode.ChangeHoldChanged), "again"},
 		{"none", changehold.ErrNone, 409, code(errcode.ChangeHoldNone), "no change hold"},
 		{"running", changehold.ErrJobRuns, 409, code(errcode.ChangeHoldJobRuns), "cancel"},
+		{"update", stack.ErrUpdateConflict, 409, code(errcode.UpdateConflict), "running update"},
+		{"stale state", workspace.ErrConcurrentModification, 409, code(errcode.WorkspaceChangedConcurrently), "again"},
 		{"encrypted", workspace.ErrClientEncrypted, 409, code(errcode.WorkspaceClientEncrypted), "forced-write"},
 		{"claim", claim, 409, inUse, "Wait"},
 		{"other job", &changehold.LockInUseError{Principal: holder, Job: "private-job"}, 409, inUse, "force-unlock"},
