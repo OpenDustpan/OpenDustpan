@@ -41,6 +41,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/dependency"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -1699,6 +1700,20 @@ func updateConflictText(err error) string {
 	return stack.ErrUpdateConflict.Error() + ": " + updateConflictHint
 }
 
+// holdConflictText never includes the storage error or a job ID. Starting
+// an update or deleting a stack does not grant permission to read jobs.
+func holdConflictText(held *changehold.HeldError) string {
+	if held.Running {
+		return "A job is changing this stack. Wait for it to end, then try again."
+	}
+	const message = "This stack has an open change hold."
+	if _, err := namespace.ParseName(held.Namespace); err != nil || !changehold.KnownUnitID(held.UnitID) ||
+		!strings.HasPrefix(held.UnitID, "stk-") || held.UnitID == "stk-" {
+		return message
+	}
+	return message + " Examine the infrastructure. Then run " + held.ReleaseCommand()
+}
+
 // classifyUpdate maps the errors of the update cycle to an HTTP status, a
 // message safe to show callers and a code. A manual lock comes first: the
 // refusal of a manual lock also wraps stack.ErrUpdateConflict.
@@ -1710,6 +1725,10 @@ func classifyUpdate(err error) failure {
 			err: aerr, answer: answer, code: errcode.LockLocked, message: refusal.LockedText(manual),
 			status: http.StatusConflict,
 		}
+	}
+
+	if held, ok := errors.AsType[*changehold.HeldError](err); ok && held != nil {
+		return coded(http.StatusConflict, holdConflictText(held), errcode.UpdateConflict)
 	}
 
 	for _, try := range []func(error) (failure, bool){classifyUpdateState, classifyJournal, classifyAttempt, classifyItemKey} {

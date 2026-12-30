@@ -742,13 +742,6 @@ func (h *Handler) cancelUpdate(w http.ResponseWriter, r *http.Request, p identit
 	}
 
 	if _, err := h.updates.Cancel(changehold.WithPulumiCancel(ctx), ref, id); err != nil {
-		if held, ok := errors.AsType[*changehold.HeldError](err); ok {
-			message := "This stack has an open change hold. Examine the infrastructure. Then run " + held.ReleaseCommand()
-			h.writeFailure(ctx, w, coded(http.StatusConflict, message, errcode.UpdateConflict))
-
-			return
-		}
-
 		h.writeStateError(w, r, p, obj, err)
 
 		return

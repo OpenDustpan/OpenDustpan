@@ -91,8 +91,9 @@ type memUpdateStore struct {
 	// failNextGet makes the next GetUpdate fail.
 	failNextGet atomic.Bool
 	// jobEnded ends the job of every update.
-	jobEnded   atomic.Bool
-	cancelHold *changehold.HeldError
+	jobEnded     atomic.Bool
+	startFailure error
+	cancelHold   *changehold.HeldError
 }
 
 // placementSwitch is the collection membership of a test: every stack is in a
@@ -125,6 +126,7 @@ func newMemUpdateStore() *memUpdateStore {
 		readAt:       time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC),
 		failNextGet:  atomic.Bool{},
 		jobEnded:     atomic.Bool{},
+		startFailure: nil,
 		cancelHold:   nil,
 	}
 }
@@ -182,6 +184,10 @@ var errUpdateRead = errors.New("read of the update failed")
 func (m *memUpdateStore) StartUpdate(_ context.Context, u stack.Update, _ namespace.Fence) (stack.Update, error) {
 	if err := m.refusePlacement(u.Ref); err != nil {
 		return stack.Update{}, err
+	}
+
+	if m.startFailure != nil {
+		return stack.Update{}, m.startFailure
 	}
 
 	if m.jobEnded.Load() {
