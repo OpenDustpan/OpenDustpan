@@ -705,6 +705,37 @@ WHERE i.unit_id = sqlc.arg(unit_id) AND i.tool = sqlc.arg(tool) AND i.name = sql
   AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
 ORDER BY h.opened_at_ms, h.job_id, h.phase;
 
+-- name: ListDeletedReleaseOpenings :many
+-- An authorized tombstone without holds yields one row with no opening.
+-- An absent, replaced or ambiguous target yields none. Check the physical
+-- deletion and the inventory entry together, never a live lookup by name.
+SELECT COALESCE(h.job_id, '') AS job_id, h.opened_at_ms, COALESCE(h.open_code, '') AS open_code
+FROM inventory_deleted AS d
+JOIN namespaces AS n ON n.name = d.namespace
+LEFT JOIN change_holds AS h
+  ON h.unit_id = d.unit_id AND h.tool = d.tool AND h.namespace_id = n.id
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+WHERE d.unit_id = sqlc.arg(unit_id) AND d.tool = sqlc.arg(tool) AND d.name = sqlc.arg(unit_name)
+  AND d.deleted_at_ms = sqlc.arg(deleted_at_ms)
+  AND n.id = sqlc.arg(owner_id) AND n.name = sqlc.arg(namespace)
+  AND n.failover_version = sqlc.arg(failover_version)
+  AND NOT EXISTS (SELECT 1 FROM inventory AS i WHERE i.unit_id = d.unit_id
+                  OR (i.namespace = d.namespace AND i.tool = d.tool AND i.name = d.name))
+  AND NOT EXISTS (SELECT 1 FROM inventory_deleted AS other WHERE other.unit_id <> d.unit_id
+                  AND other.namespace = d.namespace AND other.tool = d.tool AND other.name = d.name)
+  AND ((d.tool = 'opentofu' AND EXISTS (
+        SELECT 1 FROM workspaces AS w WHERE w.id = d.unit_id AND w.namespace = d.namespace
+          AND w.deleted_at_ms = d.deleted_at_ms AND w.deleted_name = d.name AND w.name = 'deleted:' || w.id
+          AND NOT EXISTS (SELECT 1 FROM workspaces AS x WHERE x.namespace = w.namespace AND x.id <> w.id
+                          AND (x.name = w.deleted_name OR x.deleted_name = w.deleted_name))))
+    OR (d.tool = 'pulumi' AND EXISTS (
+        SELECT 1 FROM stacks AS s WHERE s.id = d.unit_id AND s.namespace = d.namespace
+          AND s.deleted_at_ms = d.deleted_at_ms AND s.project || '/' || s.deleted_name = d.name
+          AND s.name = 'deleted:' || s.id
+          AND NOT EXISTS (SELECT 1 FROM stacks AS x WHERE x.namespace = s.namespace AND x.project = s.project
+                          AND x.id <> s.id AND (x.name = s.deleted_name OR x.deleted_name = s.deleted_name)))))
+ORDER BY h.opened_at_ms, h.job_id, h.phase;
+
 -- name: ListStandingChangeHolds :many
 -- The holds of one unit that did not end, with the live claim that the
 -- operation of each hold has now, and whether the job of the hold has a live

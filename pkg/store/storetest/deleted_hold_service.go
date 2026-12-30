@@ -19,6 +19,7 @@ type deletedServiceStore interface {
 
 func testAuthorizedDeleted(t *testing.T, newWorld ChangeHoldFactory) {
 	t.Helper()
+	testDeletedPreviews(t, newWorld)
 	t.Run("authorized deleted/plaintext", func(t *testing.T) {
 		t.Parallel()
 		testDeletedFenceRelease(t, newWorld(t))

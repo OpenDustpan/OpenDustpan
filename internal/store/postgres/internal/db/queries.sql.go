@@ -23341,6 +23341,82 @@ func (q *Queries) ListDeletedProfiles(ctx context.Context, arg ListDeletedProfil
 	return items, nil
 }
 
+const listDeletedReleaseOpenings = `-- name: ListDeletedReleaseOpenings :many
+SELECT COALESCE(h.job_id, '') AS job_id, h.opened_at_ms, COALESCE(h.open_code, '') AS open_code
+FROM inventory_deleted AS d
+JOIN namespaces AS n ON n.name = d.namespace
+LEFT JOIN change_holds AS h
+  ON h.unit_id = d.unit_id AND h.tool = d.tool AND h.namespace_id = n.id
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+WHERE d.unit_id = $1 AND d.tool = $2 AND d.name = $3
+  AND d.deleted_at_ms = $4
+  AND n.id = $5 AND n.name = $6
+  AND n.failover_version = $7
+  AND NOT EXISTS (SELECT 1 FROM inventory AS i WHERE i.unit_id = d.unit_id
+                  OR (i.namespace = d.namespace AND i.tool = d.tool AND i.name = d.name))
+  AND NOT EXISTS (SELECT 1 FROM inventory_deleted AS other WHERE other.unit_id <> d.unit_id
+                  AND other.namespace = d.namespace AND other.tool = d.tool AND other.name = d.name)
+  AND ((d.tool = 'opentofu' AND EXISTS (
+        SELECT 1 FROM workspaces AS w WHERE w.id = d.unit_id AND w.namespace = d.namespace
+          AND w.deleted_at_ms = d.deleted_at_ms AND w.deleted_name = d.name AND w.name = 'deleted:' || w.id
+          AND NOT EXISTS (SELECT 1 FROM workspaces AS x WHERE x.namespace = w.namespace AND x.id <> w.id
+                          AND (x.name = w.deleted_name OR x.deleted_name = w.deleted_name))))
+    OR (d.tool = 'pulumi' AND EXISTS (
+        SELECT 1 FROM stacks AS s WHERE s.id = d.unit_id AND s.namespace = d.namespace
+          AND s.deleted_at_ms = d.deleted_at_ms AND s.project || '/' || s.deleted_name = d.name
+          AND s.name = 'deleted:' || s.id
+          AND NOT EXISTS (SELECT 1 FROM stacks AS x WHERE x.namespace = s.namespace AND x.project = s.project
+                          AND x.id <> s.id AND (x.name = s.deleted_name OR x.deleted_name = s.deleted_name)))))
+ORDER BY h.opened_at_ms, h.job_id, h.phase
+`
+
+type ListDeletedReleaseOpeningsParams struct {
+	UnitID          string
+	Tool            string
+	UnitName        string
+	DeletedAtMs     int64
+	OwnerID         string
+	Namespace       string
+	FailoverVersion int64
+}
+
+type ListDeletedReleaseOpeningsRow struct {
+	JobID      string
+	OpenedAtMs pgtype.Int8
+	OpenCode   string
+}
+
+// An authorized tombstone without holds yields one row with no opening.
+// An absent, replaced or ambiguous target yields none. Check the physical
+// deletion and the inventory entry together, never a live lookup by name.
+func (q *Queries) ListDeletedReleaseOpenings(ctx context.Context, arg ListDeletedReleaseOpeningsParams) ([]ListDeletedReleaseOpeningsRow, error) {
+	rows, err := q.db.Query(ctx, listDeletedReleaseOpenings,
+		arg.UnitID,
+		arg.Tool,
+		arg.UnitName,
+		arg.DeletedAtMs,
+		arg.OwnerID,
+		arg.Namespace,
+		arg.FailoverVersion,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDeletedReleaseOpeningsRow
+	for rows.Next() {
+		var i ListDeletedReleaseOpeningsRow
+		if err := rows.Scan(&i.JobID, &i.OpenedAtMs, &i.OpenCode); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueFollowsNamespaces = `-- name: ListDueFollowsNamespaces :many
 WITH cursor_id AS (SELECT CAST($4 AS TEXT) AS after_id)
 SELECT n.id, n.name
