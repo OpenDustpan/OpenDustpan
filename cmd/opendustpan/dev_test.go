@@ -189,6 +189,15 @@ func mustStartDev(t *testing.T, proc *devTestProcess, home string, args ...strin
 		}
 	})
 
+	// The dev start hook runs before the background workers start. Wait for
+	// readiness before the first request, without retrying the request itself.
+	// The TLS tests use their own certificate and client.
+	if strings.HasPrefix(r.url, "http://") {
+		if _, err := healthWhenReady(t, "--listen", healthListenOf(t, r.url), "--tls-cert="); err != nil {
+			t.Fatalf("dev did not become ready: %v", err)
+		}
+	}
+
 	return r
 }
 
