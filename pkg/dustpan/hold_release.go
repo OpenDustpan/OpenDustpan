@@ -87,7 +87,7 @@ func inventoryWithHolds(svc services, cfg *settings, onFailure func()) (*invento
 	return newHoldReleaseAPI(&svc, cfg, onFailure)
 }
 
-func newHoldReleaseAPI(svc *services, cfg *settings, onFailure func()) (*inventoryapi.Handler, error) {
+func serverHoldService(svc *services, cfg *settings) (*changeholdsvc.AuthorizedService, error) {
 	if svc == nil || cfg == nil || svc.holdRelease == nil {
 		return nil, changeholdsvc.ErrMissingDependency
 	}
@@ -100,6 +100,15 @@ func newHoldReleaseAPI(svc *services, cfg *settings, onFailure func()) (*invento
 		svc.stateWrite.svc == nil || svc.stateWrite.svc != cfg.accessLimits.svc || svc.stateWrite.guard != svc.stateWrite.svc {
 		return nil, changeholdsvc.ErrMissingDependency
 	}
+	return release, nil
+}
+
+func newHoldReleaseAPI(svc *services, cfg *settings, onFailure func()) (*inventoryapi.Handler, error) {
+	release, err := serverHoldService(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+	in := svc.holdRelease
 	handler, err := newInventoryHandler(*svc, cfg, onFailure)
 	if err != nil {
 		return nil, err

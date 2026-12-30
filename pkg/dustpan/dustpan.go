@@ -2319,6 +2319,13 @@ func newTFEHandler(
 		return nil, fmt.Errorf("tfe api: %w", err)
 	}
 
+	if svc.holdRelease != nil {
+		release, releaseErr := serverHoldService(&svc, cfg)
+		if releaseErr != nil {
+			return nil, releaseErr
+		}
+		handler.SetHoldRelease(release)
+	}
 	handler.SetFreshPolicy(freshPolicyOf(cfg))
 
 	return handler, nil
