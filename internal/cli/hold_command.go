@@ -176,11 +176,13 @@ func (conn inventoryConn) previewHolds(ctx context.Context, p HoldPrompt) (HoldP
 			holdCommand, ErrInventoryRequest)
 	}
 	var wire struct {
-		Namespace string        `json:"namespace"`
-		UnitID    string        `json:"unit"`
-		Holds     []holdViewRow `json:"changeHolds"`
+		Namespace string             `json:"namespace"`
+		UnitID    string             `json:"unit"`
+		Holds     []holdViewRow      `json:"changeHolds"`
+		DeletedAt stdjson.RawMessage `json:"deletedAt"`
 	}
-	if json.Unmarshal(raw, &wire, json.RejectUnknownMembers(true)) != nil || wire.Holds == nil {
+	if json.Unmarshal(raw, &wire, json.RejectUnknownMembers(true)) != nil || wire.Holds == nil ||
+		!p.matchesDeletion(wire.DeletedAt) {
 		return preview, fmt.Errorf("%s: %w: invalid hold preview", holdCommand, ErrInventoryRequest)
 	}
 	preview.Namespace, preview.UnitID = wire.Namespace, wire.UnitID
@@ -201,4 +203,14 @@ func setHoldDeletion(p *HoldPrompt, value string) error {
 	}
 	p.DeletedAt = at
 	return nil
+}
+
+// matchesDeletion distinguishes an omitted field from null or a blank
+// timestamp. A server that ignores the selector cannot confirm a deletion.
+func (p HoldPrompt) matchesDeletion(raw stdjson.RawMessage) bool {
+	if p.DeletedAt.IsZero() {
+		return raw == nil
+	}
+	var stamp string
+	return json.Unmarshal(raw, &stamp) == nil && stamp == p.DeletedAt.UTC().Format(time.RFC3339Nano)
 }

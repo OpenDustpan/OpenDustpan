@@ -366,7 +366,8 @@ change, check them again before you run the command again.
 
 For a deleted unit, copy the exact UTC `deletedAt` value from the deleted units list.
 For example, add `--deleted-at 2026-12-01T10:00:00.123Z`. The command sends the same
-time with the preview and release. Omit this flag for a live unit. If the server cannot
+time with the preview and release. The preview must return that exact time.
+Omit this flag for a live unit. If the server cannot
 find that deletion, check the list again before you proceed.
 
 `opendustpan key generate` calls no server and opens no database. It writes a

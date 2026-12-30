@@ -198,7 +198,7 @@ func TestReleaseHoldDeletedAt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("DUSTPAN_ALLOW_TLS12", "false")
-			s := newHoldResponder(t, tc.read, tc.write, holdView)
+			s := newHoldResponder(t, tc.read, tc.write, previewWithDeletion(`"`+stamp+`"`))
 			s.query = "?deletedAt=2026-12-01T10%3A00%3A00.123Z"
 			out, err := s.run(
 				"yes\n",
@@ -218,7 +218,7 @@ func TestReleaseHoldDeletedAt(t *testing.T) {
 			}
 		})
 	}
-	s := newHoldResponder(t, 200, 204, holdView)
+	s := newHoldResponder(t, 200, 204, previewWithDeletion(`"2026-12-01T10:00:00Z"`))
 	s.query = "?deletedAt=2026-12-01T10%3A00%3A00Z"
 	_, err := s.run(
 		"",
@@ -256,5 +256,49 @@ func TestReleaseHoldRejectsDeletionSelectorBeforePreview(t *testing.T) {
 		if _, err := s.run("", args...); err == nil || s.gets.Load() != 0 || s.posts.Load() != 0 {
 			t.Fatal("invalid deleted-at reached server")
 		}
+	}
+}
+
+func previewWithDeletion(value string) string {
+	return `{"deletedAt":` + value + `,` + strings.TrimPrefix(holdView, "{")
+}
+
+func TestReleaseHoldRejectsUnexpectedDeletionEcho(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", holdSecret())
+	const stamp = "2026-12-01T10:00:00.123Z"
+	for _, tc := range []struct {
+		name string
+		body string
+		live bool
+	}{
+		{"ignored selector", holdView, false},
+		{"different deletion", previewWithDeletion(`"2026-12-01T10:00:00.124Z"`), false},
+		{"different precision", previewWithDeletion(`"2026-12-01T10:00:00.1230Z"`), false},
+		{"null", previewWithDeletion("null"), false},
+		{"wrong type", previewWithDeletion("123"), false},
+		{"duplicate", previewWithDeletion(`"` + stamp + `","deletedAt":"` + stamp + `"`), false},
+		{"unexpected live timestamp", previewWithDeletion(`"` + stamp + `"`), true},
+		{"unexpected live null", previewWithDeletion("null"), true},
+		{"unexpected live empty", previewWithDeletion(`""`), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DUSTPAN_ALLOW_TLS12", "false")
+			s := newHoldResponder(t, 200, 204, tc.body)
+			args := []string{"--namespace", "acme", "ws-1", "--reason", holdExplanation, "--yes"}
+			if !tc.live {
+				s.query = "?deletedAt=2026-12-01T10%3A00%3A00.123Z"
+				args = append(args, "--deleted-at", stamp)
+			}
+			out, err := s.run("", args...)
+			if err == nil || out != "" || s.gets.Load() != 1 || s.posts.Load() != 0 {
+				t.Fatalf(
+					"unbound preview: output %q, GETs %d, POSTs %d, error %v",
+					out,
+					s.gets.Load(),
+					s.posts.Load(),
+					err,
+				)
+			}
+		})
 	}
 }
