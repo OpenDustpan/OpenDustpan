@@ -76,8 +76,8 @@ type Config struct {
 	Locks *manuallock.Service
 	// Records keeps the replay records of the bulk lock routes: one for each
 	// call and one for each unit of a call. It also keeps the answers of the
-	// changes of a sharing rule. It is optional: nil makes such a request with
-	// the Idempotency-Key header answer 400.
+	// changes of a sharing rule and releases of change holds. With nil, a request with
+	// the Idempotency-Key header gets a 400 response.
 	Records idempotency.Store
 	// OutputSharing serves the routes of the output sharing setting of a
 	// namespace. It is optional: nil serves no such route.
@@ -138,7 +138,7 @@ type Handler struct {
 	placements  *collection.PlacementService
 	locks       *manuallock.Service
 	records     idempotency.Store
-	// keys serves the Idempotency-Key header of the changes of a sharing rule. It
+	// keys serves sharing rule changes and change hold releases. It
 	// is nil when the server keeps no replay records.
 	keys          *idempotent.Middleware
 	outputSharing *outputsharesvc.Service

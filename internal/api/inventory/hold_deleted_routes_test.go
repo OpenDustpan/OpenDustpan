@@ -75,7 +75,8 @@ func checkCombinedRoutes(t *testing.T, api *apiinventory.Handler, before []strin
 	for i := range ops {
 		op := &ops[i]
 		checkHoldActions(t, *op)
-		if op.Public || op.IdempotencyKey || len(op.Query) != 1 || op.Query[0].Name != "deletedAt" ||
+		if op.Public || op.IdempotencyKey != (op.Method == http.MethodPost) || len(op.Query) != 1 ||
+			op.Query[0].Name != "deletedAt" ||
 			op.Query[0].Type != apidesc.QueryString ||
 			op.Query[0].Required ||
 			op.Query[0].Repeated {

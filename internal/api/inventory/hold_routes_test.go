@@ -60,7 +60,8 @@ func TestHoldRouteDescription(t *testing.T) {
 		t.Fatal("expected one preview and one release")
 	}
 	for i, op := range ops {
-		if op.Public || op.IdempotencyKey || apidesc.Pattern(op.Method, op.Path) != patterns[i] {
+		if op.Public || op.IdempotencyKey != (op.Method == http.MethodPost) ||
+			apidesc.Pattern(op.Method, op.Path) != patterns[i] {
 			t.Fatal("wrong path or authentication metadata")
 		}
 		checkHoldActions(t, op)

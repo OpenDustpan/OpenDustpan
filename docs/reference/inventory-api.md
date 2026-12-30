@@ -282,6 +282,13 @@ jobs returns `409 change-hold.changed`. A live claim, another holder's lock
 or a running job can also prevent release. Read the holds again after a
 conflict or a lost response. Never retry a release blindly.
 
+The release accepts an optional `Idempotency-Key` header. If you lose the
+response, repeat the same request with the same key, query and body.
+The server checks your permissions and the state gates again. A replay
+of a successful release returns `204` and `Idempotent-Replayed: true`.
+It does not release a new hold. A different reason or list of jobs
+with the same key returns `422`.
+
 ## Declared followers
 
 Use `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/dependents`.

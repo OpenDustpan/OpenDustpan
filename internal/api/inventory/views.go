@@ -531,7 +531,7 @@ func (h *Handler) deleteView(w http.ResponseWriter, r *http.Request, p identity.
 	}
 
 	h.keyed(w, r, c, keyedCall{
-		build: deletedViewAnswer, keepsID: false,
+		build: noContentAnswer, keepsID: false,
 		serve: func(w http.ResponseWriter, r *http.Request) { h.removeView(w, r, c, ns) },
 	})
 }
@@ -559,7 +559,7 @@ func (h *Handler) removeView(w http.ResponseWriter, r *http.Request, c *savedvie
 		return
 	}
 
-	answer, _ := deletedViewAnswer(v) //nolint:errcheck // The answer of a delete has no body and cannot fail.
+	answer, _ := noContentAnswer(v) //nolint:errcheck // The answer of a delete has no body and cannot fail.
 	idempotent.Write(w, answer)
 }
 
@@ -582,8 +582,8 @@ func createdViewAnswer(result any) (idempotency.Answer, error) {
 	}, nil
 }
 
-// deletedViewAnswer answers a delete: 204 with no body.
-func deletedViewAnswer(any) (idempotency.Answer, error) {
+// noContentAnswer records a successful write with no response body.
+func noContentAnswer(any) (idempotency.Answer, error) {
 	return idempotency.Answer{Status: http.StatusNoContent, Headers: map[string]string{}, Body: nil}, nil
 }
 

@@ -80,6 +80,6 @@ func holdPreviewLabel() apidesc.Label {
 
 func holdReleaseLabel() apidesc.Label {
 	return apidesc.Name("releaseUnitChangeHolds", tagUnits).On(apidesc.KindUnit).WithQuery(holdDeletionParam()).
-		WithStatus(http.StatusNoContent).
+		WithKey().WithStatus(http.StatusNoContent).
 		WithBodies(apidesc.Typed[holdReleaseBody]("ReleaseUnitChangeHoldsRequest"), apidesc.NoBody)
 }

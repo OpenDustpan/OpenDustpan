@@ -1,13 +1,16 @@
 package inventory
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/holdcaller"
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/changehold"
@@ -59,6 +62,12 @@ func (h *Handler) holdReleaseSteps(service HoldReleaseService) route.Steps[holdT
 				writer.Write(r.Context(), w, ErrMissingDependency)
 				return
 			}
+			// Capture only the bytes read by the bounded decoder. A keyed
+			// replay still has to pass validation and the current state gates.
+			var body bytes.Buffer
+			if idempotent.Present(r) && r.Body != nil {
+				r.Body = io.NopCloser(io.TeeReader(r.Body, &body))
+			}
 			req, err := DecodeHoldRelease(w, r)
 			if err != nil {
 				// Use the response code as the limiter key so an oversized
@@ -79,11 +88,19 @@ func (h *Handler) holdReleaseSteps(service HoldReleaseService) route.Steps[holdT
 			facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
 			in.By.SourceIP, in.By.UserAgent = facts.SourceIP(), facts.UserAgent()
 			in.By.RequestID, in.By.Channel = facts.RequestID(), facts.Channel()
-			if err := service.Release(r.Context(), &in); err != nil {
-				writer.Write(r.Context(), w, err)
+			serve := func(w http.ResponseWriter, r *http.Request) {
+				if err := service.Release(r.Context(), &in); err != nil {
+					writer.Write(r.Context(), w, err)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}
+			if !idempotent.Present(r) {
+				serve(w, r)
 				return
 			}
-			w.WriteHeader(http.StatusNoContent)
+			r.Body = io.NopCloser(&body)
+			h.keyedHoldRelease(w, r, target, p, serve)
 		},
 	}
 }
@@ -177,4 +194,26 @@ func (h *Handler) recordHoldRefusal(r *http.Request, p identity.Principal, obj i
 	h.guard.RecordKeyed(r.Context(), r, p, refusal.Denial{
 		Action: identity.ActionUnitWriteForced, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
 	}, refusal.KeyHint{Code: code, ByClient: false})
+}
+
+// keyedHoldRelease binds the answer to the namespace incarnation and unit.
+// The middleware also fingerprints the deletedAt selector and exact body.
+func (h *Handler) keyedHoldRelease(
+	w http.ResponseWriter,
+	r *http.Request,
+	t holdTarget,
+	p identity.Principal,
+	serve http.HandlerFunc,
+) {
+	if h.keys == nil {
+		h.writeError(r.Context(), w, errIdempotencyKeyOff)
+		return
+	}
+	id := string(t.owner) + "/" + t.obj.UnitID()
+	err := h.keys.HandleObject(w, r, id, idempotent.Call{
+		Principal: p.Subject, Build: noContentAnswer, Serve: serve, SecretAnswer: nil, Required: false,
+	})
+	if err != nil {
+		h.writeError(r.Context(), w, err)
+	}
 }
