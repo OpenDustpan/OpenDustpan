@@ -195,6 +195,22 @@ func TestMaintenanceRefusesAHostileUncheckedID(t *testing.T) {
 			t.Fatalf("%s %s answers %d %s, want a server error with no stored ID", method, path, status, body)
 		}
 	}
+
+	if state, err := stores.registry.GetState(t.Context()); err != nil || state != maintenance.StateMaintenance {
+		t.Fatalf("state after refused leave = %q, %v, want maintenance", state, err)
+	}
+
+	leaveObject(t, stores.path, 0)
+
+	fix.audit.mu.Lock()
+	defer fix.audit.mu.Unlock()
+
+	for i := range fix.audit.entries {
+		entry := &fix.audit.entries[i]
+		if strings.Contains(entry.Object, "hostile") || strings.Contains(entry.Reason, "hostile") {
+			t.Fatal("the stored restore ID reached the audit log")
+		}
+	}
 }
 
 // TestMaintenanceHidesTheUncheckedRestore proves that a caller with no
