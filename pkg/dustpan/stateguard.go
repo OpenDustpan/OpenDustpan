@@ -511,7 +511,8 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 	// limits as each other credential does.
 	breakGlass := e.record.BreakGlass && e.credential == gate.CredentialSession
 
-	// Only the internal server credential of an exact built-in record qualifies.
+	// An exact match with a built-in record, and the credential that no client
+	// can present: an access token or a look-alike record never counts.
 	housekeeping := e.credential == gate.CredentialServer && principal.IsBuiltinHousekeeping(e.record)
 
 	return gate.Subject{
