@@ -44,11 +44,15 @@ func classifyHoldTargetMissing() problem.Problem {
 	)
 }
 
+func releaseTargetMissing(err error) bool {
+	return errors.Is(err, namespace.ErrNotFound) || errors.Is(err, coreinventory.ErrUnitNotFound) ||
+		errors.Is(err, manuallock.ErrTargetNotFound) || errors.Is(err, access.ErrUnitMissing) ||
+		errors.Is(err, workspace.ErrNotFound) || errors.Is(err, stack.ErrNotFound)
+}
+
 func classifyHoldRelease(err error) (problem.Problem, bool) {
 	switch {
-	case errors.Is(err, namespace.ErrNotFound), errors.Is(err, coreinventory.ErrUnitNotFound),
-		errors.Is(err, manuallock.ErrTargetNotFound), errors.Is(err, access.ErrUnitMissing),
-		errors.Is(err, workspace.ErrNotFound), errors.Is(err, stack.ErrNotFound):
+	case releaseTargetMissing(err):
 		return classifyHoldTargetMissing(), true
 	case errors.Is(err, changehold.ErrInvalidRelease):
 		if large, ok := errors.AsType[*textbody.TooLargeError](err); ok && large != nil {

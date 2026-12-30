@@ -67,14 +67,18 @@ func checkRequest(req changehold.ReleaseRequest) error {
 	return req.Validate()
 }
 
+func missingTarget(err error) bool {
+	return errors.Is(err, inventory.ErrUnitNotFound) || errors.Is(err, namespace.ErrNotFound) ||
+		errors.Is(err, stack.ErrNotFound) || errors.Is(err, workspace.ErrNotFound)
+}
+
 // Record only definite refusals. An unknown commit outcome must not leave
 // both a success and a denial for the same transaction.
 func refusalReason(err error) string {
 	switch {
 	case errors.Is(err, identity.ErrDenied):
 		return "change hold release denied by policy"
-	case errors.Is(err, inventory.ErrUnitNotFound), errors.Is(err, namespace.ErrNotFound),
-		errors.Is(err, stack.ErrNotFound), errors.Is(err, workspace.ErrNotFound):
+	case missingTarget(err):
 		return "change hold target not found"
 	case errors.Is(err, changehold.ErrInvalid):
 		return "invalid stored change hold"
