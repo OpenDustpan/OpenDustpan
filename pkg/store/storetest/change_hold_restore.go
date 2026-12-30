@@ -7,6 +7,8 @@ import (
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -92,6 +94,13 @@ func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRe
 		testHoldOfRestoredStack(t, src, dst)
 	})
 
+	t.Run("a hold stays with the deleted workspace when another takes its name", func(t *testing.T) {
+		t.Parallel()
+
+		src, dst := newPair(t)
+		testHoldOfDeletedWorkspace(t, src, dst)
+	})
+
 	for name, row := range map[string]func(unitID string) string{
 		"an unknown code": func(unitID string) string {
 			return restoreHoldRow(unitID, "job-1", "3, 'no-such-code', NULL, '', '', ''")
@@ -113,6 +122,82 @@ func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRe
 				t.Fatalf("stage a damaged hold = %v, want backup.ErrCorrupt", err)
 			}
 		})
+	}
+}
+
+// A backup can predate an undelete and the job that left the hold.
+// The swap must leave the deleted unit addressable by ID for release.
+func testHoldOfDeletedWorkspace(t *testing.T, src, dst ChangeHoldRestoreWorld) {
+	t.Helper()
+
+	ns := newWorkspaceNamespace(t, src.Workspaces, "acme")
+	gone := deleteTestWorkspace(t, src.Workspaces, ns)
+	replacement := createTestWorkspace(t, src.Workspaces, ns, "network")
+	id := gone.ID.String()
+
+	files, sum, descs := PortableFiles(t, src.Store)
+	dst.Exec(t, restoreHoldRow(id, "job-1", holdIsOpen))
+
+	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	if err != nil {
+		t.Fatalf("stage the portable backup: %v", err)
+	}
+
+	keeper, ok := storeAs[backup.AccessKeepingApplier](dst.Store)
+	if !ok {
+		t.Fatal("the store cannot keep the access tables")
+	}
+
+	result, err := keeper.ApplyStagingKeepingAccess(t.Context())
+	if err != nil || !slices.Equal(result.HeldUnits, []string{id}) {
+		t.Fatalf("apply = held units %v, %v, want only %s", result.HeldUnits, err, id)
+	}
+
+	owner, err := dst.Workspaces.GetNamespace(t.Context(), ns.Name)
+	if err != nil {
+		t.Fatalf("get the restored namespace: %v", err)
+	}
+
+	want := []StoredHold{{Job: "job-1", NamespaceID: owner.ID.String(), OpenCode: "lease-ended", EndKind: ""}}
+	if got := dst.Holds(t); !slices.Equal(got, want) {
+		t.Fatalf("holds after the restore = %+v, want %+v", got, want)
+	}
+
+	checkDeletedHoldIdentity(t, dst, owner.Name, id)
+
+	_, err = dst.Workspaces.RestoreWorkspace(
+		t.Context(), gone.ID, "restored", owner.Fence(), lifecycleEntry(owner.Name, "unit:restore"),
+	)
+	if !errors.Is(err, changehold.ErrHeld) {
+		t.Fatalf("undelete under a free name = %v, want changehold.ErrHeld", err)
+	}
+
+	live, err := dst.Workspaces.GetWorkspace(t.Context(), replacement.Ref)
+	if err != nil || live.ID != replacement.ID {
+		t.Fatalf("live workspace = %v, %v, want %v", live.ID, err, replacement.ID)
+	}
+
+	w := ChangeHoldWorld{
+		Workspaces: dst.Workspaces, Updates: nil, Claims: nil, Exec: dst.Exec, EmptyBytes: "", CountHolds: nil,
+	}
+	if err := saveWithLock(t, w, owner, live, "lock-new"); err != nil {
+		t.Fatalf("lock the replacement: %v", err)
+	}
+}
+
+// checkDeletedHoldIdentity reads the object used for authorization after the swap.
+func checkDeletedHoldIdentity(t *testing.T, dst ChangeHoldRestoreWorld, ns namespace.Name, id string) {
+	t.Helper()
+
+	reader, ok := storeAs[inventory.DeletedReader](dst.Store)
+	if !ok {
+		t.Fatal("the store cannot read deleted units")
+	}
+
+	entry, err := reader.GetDeletedUnit(t.Context(), ns, "opentofu", id)
+	if err != nil || entry.UnitID != id || entry.Name != "network" || entry.Namespace != ns ||
+		entry.Tool != "opentofu" {
+		t.Fatalf("deleted workspace %s after the swap = %+v, %v", id, entry, err)
 	}
 }
 
