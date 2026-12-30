@@ -70,3 +70,17 @@ The viewer refusal, missing selector and stale time all gave
 to check the required access or how to select a deletion. A useful hint
 must keep an unreadable target indistinguishable from a missing one.
 The human walk remains open in [person-steps](../person-steps/tasks.md).
+
+## Repeat after the help change
+
+I repeated the same walk with the updated binary. The viewer's 403 and
+the missing or stale target's 404 now gave the same next step.
+
+```text
+opendustpan: units release-hold: request failed: check the namespace, unit ID and your access. For a deleted unit, verify --deleted-at against deleted inventory. Run opendustpan units release-hold --help
+```
+
+I ran the suggested command. It listed the personal token, the four
+permissions and the source of the deletion time. Each refused preview
+sent one GET and no POST. The confirmed live and deleted releases still
+sent one POST each.

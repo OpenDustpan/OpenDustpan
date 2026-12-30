@@ -22,6 +22,12 @@ const holdUsage = "--namespace NAME UNIT_ID --reason TEXT [--deleted-at TIME] [-
 
 const holdAccessHelp = "Set DUSTPAN_ADMIN_TOKEN or DUSTPAN_ADMIN_TOKEN_FILE to a personal access token."
 
+var errHoldUnavailable = fmt.Errorf(
+	"%s: %w: check the namespace, unit ID and your access. For a deleted unit, verify --deleted-at against deleted inventory. Run opendustpan units release-hold --help",
+	holdCommand,
+	ErrInventoryRequest,
+)
+
 // ReleaseHoldCommand declares the client flags for a unit hold release.
 func ReleaseHoldCommand(run RunFunc) Command {
 	return Command{
@@ -50,6 +56,9 @@ func ReleaseHold(input io.Reader) RunFunc {
 			return err
 		}
 		err = conn.releaseHolds(ctx, p, preview, input, stdout)
+		if errors.Is(err, errHoldUnavailable) {
+			return errHoldUnavailable
+		}
 		if errors.Is(err, ErrInventoryRequest) {
 			// A refusal can quote the request. A lost answer can also mean
 			// the release committed. Never print the reply or repeat the POST.
@@ -78,6 +87,8 @@ func parseHoldCommand(ctx context.Context, args []string, stderr io.Writer) (inv
 	id, err := holdOperand(fs, args)
 	if err != nil {
 		helpErr := writeLine(stderr, holdCommand, "Usage: opendustpan %s %s\n%s\n"+
+			"You need namespace:read, unit:read, job:read and unit:write-forced.\n"+
+			"Use the stable unit ID. For a deleted unit, copy deletedAt exactly from deleted inventory.\n"+
 			"Check the infrastructure before you confirm. Type yes to release the displayed holds.\n", holdCommand, holdUsage, holdAccessHelp)
 		if helpErr != nil {
 			return conn, p, helpErr
@@ -171,6 +182,9 @@ func (conn inventoryConn) previewHolds(ctx context.Context, p HoldPrompt) (HoldP
 		path: inventoryPath("namespaces", p.Namespace, "units", p.UnitID, "change-hold") + p.deletionQuery(),
 		body: nil, want: http.StatusOK, out: &raw, maxAnswer: inventoryMaxAnswerBytes,
 	})
+	if errors.Is(err, errHoldUnavailable) {
+		return preview, errHoldUnavailable
+	}
 	if err != nil {
 		return preview, fmt.Errorf("%s: %w: cannot read holds, check the server and token",
 			holdCommand, ErrInventoryRequest)

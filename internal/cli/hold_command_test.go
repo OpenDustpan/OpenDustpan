@@ -302,3 +302,53 @@ func TestReleaseHoldRejectsUnexpectedDeletionEcho(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseHoldHiddenAndMissingGiveTheSameNextStep(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", holdSecret())
+	const stamp = "2026-12-01T10:00:00Z"
+	var first string
+	for _, tc := range []struct {
+		read, write int
+		posts       int32
+	}{
+		{403, 204, 0}, {404, 204, 0}, {200, 403, 1}, {200, 404, 1},
+	} {
+		body := previewWithDeletion(`"` + stamp + `"`)
+		if tc.read != 200 {
+			body = "job-hidden " + holdSecret() + holdExplanation
+		}
+		s := newHoldResponder(t, tc.read, tc.write, body)
+		s.query = "?deletedAt=2026-12-01T10%3A00%3A00Z"
+		out, err := s.run("yes\n", "--namespace", "acme", "ws-1", "--reason", holdExplanation, "--deleted-at", stamp)
+		if err == nil || s.gets.Load() != 1 || s.posts.Load() != tc.posts || (tc.posts == 0 && out != "") {
+			t.Fatal("unexpected output, retry or fallback after refusal")
+		}
+		if first == "" {
+			first = err.Error()
+		}
+		if err.Error() != first {
+			t.Fatal("refusal distinguished a missing target")
+		}
+	}
+	checkHoldHelp(t, first, stamp)
+}
+
+func checkHoldHelp(t *testing.T, message, stamp string) {
+	t.Helper()
+	if strings.Contains(message, "job-") || strings.Contains(message, "ws-1") || strings.Contains(message, stamp) {
+		t.Fatal("refusal exposed target details")
+	}
+	const next = "opendustpan units release-hold --help"
+	if !strings.Contains(message, next) || !strings.Contains(message, "--deleted-at") {
+		t.Fatalf("no actionable help: %s", message)
+	}
+	var help strings.Builder
+	if err := cli.ReleaseHold(nil)(t.Context(), []string{"--help"}, io.Discard, &help); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"namespace:read", "unit:read", "job:read", "unit:write-forced", "deletedAt", "--deleted-at"} {
+		if !strings.Contains(help.String(), part) {
+			t.Fatalf("missing help for %s", part)
+		}
+	}
+}
