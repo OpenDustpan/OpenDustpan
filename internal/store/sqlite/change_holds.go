@@ -322,3 +322,31 @@ func (t *jobTx) ExpiredHolds(
 
 	return out, nil
 }
+
+// HoldForOpening implements jobstore.HoldTx.
+func (t *jobTx) HoldForOpening(ctx context.Context, in changehold.Opening) (*changehold.Hold, bool, error) {
+	k := in.Candidate.Key
+	row, err := t.q.GetChangeHoldForOpening(ctx, db.GetChangeHoldForOpeningParams{
+		UnitID: k.UnitID, Cause: string(k.Cause), JobID: k.Job, Phase: int64(k.Phase),
+		NamespaceID: in.Candidate.NamespaceID, Tool: in.Candidate.Tool,
+		Namespace: in.Fence.Namespace.String(), UnitName: in.Unit.UnitName(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read change hold for opening: %w", err)
+	}
+
+	h := &changehold.Hold{
+		Key: k, Operation: row.OperationID, Token: row.ClaimToken, StartedAt: time.UnixMilli(row.StartedAtMs).UTC(),
+		OpenedAt: holdTime(row.OpenedAtMs), OpenCode: changehold.OpenCode(row.OpenCode),
+		EndedAt: holdTime(row.EndedAtMs), EndKind: changehold.EndKind(row.EndKind),
+		EndedBy: row.EndedBy, EndReason: row.EndReason,
+	}
+	if validateErr := h.Validate(); validateErr != nil {
+		return nil, false, validateErr
+	}
+
+	return h, true, nil
+}

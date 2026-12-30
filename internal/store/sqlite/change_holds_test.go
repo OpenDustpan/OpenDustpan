@@ -34,6 +34,8 @@ func TestChangeHoldStopsTheJobs(t *testing.T) {
 
 		r := newRecorderHarness(t)
 
+		r.h.Outbox = r.store.Notifications()
+
 		return r.h, func(t *testing.T, statement string) {
 			t.Helper()
 

@@ -589,6 +589,19 @@ RETURNING state_stored;
 -- Deletes the change holds of a unit that is purged, with the ended ones.
 DELETE FROM change_holds WHERE unit_id = ?;
 
+-- name: GetChangeHoldForOpening :one
+-- Recheck the authorized live unit and its namespace by name and stable ID.
+-- The write transaction already holds the namespace fence. The operation
+-- must still be locked and checked before the conditional opening.
+SELECT h.* FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE h.unit_id = sqlc.arg(unit_id) AND h.cause = sqlc.arg(cause)
+  AND h.job_id = sqlc.arg(job_id) AND h.phase = sqlc.arg(phase)
+  AND h.namespace_id = sqlc.arg(namespace_id) AND h.tool = sqlc.arg(tool)
+  AND i.namespace = sqlc.arg(namespace) AND i.name = sqlc.arg(unit_name)
+  AND h.opened_at_ms IS NULL AND h.ended_at_ms IS NULL;
+
 -- name: HasStandingChangeHold :one
 -- Reports whether a unit has a hold that did not end. Almost no unit has one, so
 -- the write paths ask this first and read the clock and the rows only for a hold.

@@ -362,6 +362,7 @@ func RunHeldUnit(
 	})
 
 	testNextStepOnHold(t, newHarness)
+	runOpeningCases(t, newHarness)
 
 	t.Run("a plan goes on", func(t *testing.T) {
 		t.Parallel()

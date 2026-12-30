@@ -9313,6 +9313,64 @@ func (q *Queries) GetBreakGlassReviewByUse(ctx context.Context, arg GetBreakGlas
 	return i, err
 }
 
+const getChangeHoldForOpening = `-- name: GetChangeHoldForOpening :one
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.namespace_id, h.tool, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code, h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason, h.state_stored FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE h.unit_id = $1 AND h.cause = $2
+  AND h.job_id = $3 AND h.phase = $4
+  AND h.namespace_id = $5 AND h.tool = $6
+  AND i.namespace = $7 AND i.name = $8
+  AND h.opened_at_ms IS NULL AND h.ended_at_ms IS NULL
+`
+
+type GetChangeHoldForOpeningParams struct {
+	UnitID      string
+	Cause       string
+	JobID       string
+	Phase       int64
+	NamespaceID string
+	Tool        string
+	Namespace   string
+	UnitName    string
+}
+
+// Recheck the authorized live unit and its namespace by name and stable ID.
+// The write transaction already holds the namespace fence. The operation
+// must still be locked and checked before the conditional opening.
+func (q *Queries) GetChangeHoldForOpening(ctx context.Context, arg GetChangeHoldForOpeningParams) (ChangeHold, error) {
+	row := q.db.QueryRow(ctx, getChangeHoldForOpening,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+		arg.NamespaceID,
+		arg.Tool,
+		arg.Namespace,
+		arg.UnitName,
+	)
+	var i ChangeHold
+	err := row.Scan(
+		&i.UnitID,
+		&i.Cause,
+		&i.JobID,
+		&i.Phase,
+		&i.NamespaceID,
+		&i.Tool,
+		&i.OperationID,
+		&i.ClaimToken,
+		&i.StartedAtMs,
+		&i.OpenedAtMs,
+		&i.OpenCode,
+		&i.EndedAtMs,
+		&i.EndKind,
+		&i.EndedBy,
+		&i.EndReason,
+		&i.StateStored,
+	)
+	return i, err
+}
+
 const getChangeOrder = `-- name: GetChangeOrder :one
 SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
        o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
