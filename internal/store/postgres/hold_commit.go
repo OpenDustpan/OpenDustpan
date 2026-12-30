@@ -24,6 +24,12 @@ func (s *Store) CommitWorkspaceHolds(
 	if f == nil || in.Unit.Tool() != workspace.InventoryTool {
 		return identity.ErrDenied
 	}
+	if f.Expect == "" || f.Candidate.ID == "" {
+		if f.Expect != "" || f.Candidate.ID != "" || f.Before != f.After {
+			return identity.ErrDenied
+		}
+		return s.releaseWorkspaceHoldsWithoutState(ctx, in, f.Before)
+	}
 	return s.releaseWorkspaceHolds(ctx, in, &workspaceHoldFence{
 		before: f.Before, after: f.After, current: f.Expect, version: f.Candidate,
 	})
@@ -38,5 +44,5 @@ func (s *Store) CommitStackHolds(ctx context.Context, grant *changeholdsvc.Autho
 	if in.Unit.Tool() != stack.InventoryTool {
 		return identity.ErrDenied
 	}
-	return s.releaseIdleStackHolds(ctx, in)
+	return s.releaseStackHolds(ctx, in)
 }

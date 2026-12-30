@@ -19,8 +19,12 @@ type testCommitter struct {
 }
 
 func (s *testCommitter) CommitWorkspaceHolds(_ context.Context, a *Authorization, _ *WorkspaceFence) error {
-	if _, err := a.Take(); err != nil {
+	in, err := a.Take()
+	if err != nil {
 		return err
+	}
+	if in == nil || in.Principal.Subject != "user:al" || in.Request.Reason != "checked" {
+		return identity.ErrDenied
 	}
 	s.calls++
 	return s.err
