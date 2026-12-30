@@ -1727,10 +1727,6 @@ func classifyUpdate(err error) failure {
 		}
 	}
 
-	if held, ok := errors.AsType[*changehold.HeldError](err); ok && held != nil {
-		return coded(http.StatusConflict, holdConflictText(held), errcode.UpdateConflict)
-	}
-
 	for _, try := range []func(error) (failure, bool){classifyUpdateState, classifyJournal, classifyAttempt, classifyItemKey} {
 		if f, ok := try(err); ok {
 			return f
@@ -1784,6 +1780,10 @@ func classifyItemKey(err error) (failure, bool) {
 // blocks, or that changed or holds another state than the request needs. ok is
 // false for any other error.
 func classifyUpdateState(err error) (failure, bool) {
+	if held, ok := errors.AsType[*changehold.HeldError](err); ok && held != nil {
+		return coded(http.StatusConflict, holdConflictText(held), errcode.UpdateConflict), true
+	}
+
 	switch {
 	case errors.Is(err, stack.ErrUpdateConflict):
 		return coded(http.StatusConflict, updateConflictText(err), errcode.UpdateConflict), true
