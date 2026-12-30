@@ -3769,7 +3769,7 @@ func checkRetention(d time.Duration) error {
 // tool (ADR 47). Every SQL adapter also reads the deleted units through the
 // inventory reader. A custom reader that keeps no deleted units fails here
 // with a clear error.
-func newInventoryHandler(svc services, cfg *settings, onFailure func()) (http.Handler, error) {
+func newInventoryHandler(svc services, cfg *settings, onFailure func()) (*inventoryapi.Handler, error) {
 	neutralAudit, err := auditStoreOf(cfg)
 	if err != nil {
 		return nil, err

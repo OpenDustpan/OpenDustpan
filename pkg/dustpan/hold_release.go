@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	inventoryapi "opendustpan.org/opendustpan/internal/api/inventory"
 	"opendustpan.org/opendustpan/internal/changeholdsvc"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -14,6 +15,7 @@ type holdReleaseStore interface {
 	StorePorts
 	audit.Store
 	changeholdsvc.CommitStore
+	changeholdsvc.PreviewStore
 }
 
 // holdReleaseInputs keeps the configurations accepted by the ordinary
@@ -75,4 +77,27 @@ func newHoldReleaseService(in *holdReleaseInputs) (*changeholdsvc.AuthorizedServ
 	}
 	guard := changeholdsvc.ReleaseGuard{Authorizer: in.authorizer, Audit: in.store}
 	return changeholdsvc.NewReleaseServiceWithJournal(guard, in.states, in.store, in.writer), nil
+}
+
+// newHoldReleaseAPI builds the private pair for a server that has a complete
+// release store. The ordinary inventory mux does not register these routes.
+// Callers without holdRelease inputs must leave both routes unmounted.
+func newHoldReleaseAPI(svc *services, cfg *settings, onFailure func()) (*inventoryapi.HoldAPI, error) {
+	if svc == nil || cfg == nil || svc.holdRelease == nil {
+		return nil, changeholdsvc.ErrMissingDependency
+	}
+	in := svc.holdRelease
+	release, err := newHoldReleaseService(in)
+	if err != nil {
+		return nil, err
+	}
+	if svc.namespaces != in.states.Namespaces || !sameHoldAuthority(cfg, in.store) ||
+		svc.stateWrite.svc == nil || svc.stateWrite.svc != cfg.accessLimits.svc || svc.stateWrite.guard != svc.stateWrite.svc {
+		return nil, changeholdsvc.ErrMissingDependency
+	}
+	handler, err := newInventoryHandler(*svc, cfg, onFailure)
+	if err != nil {
+		return nil, err
+	}
+	return handler.HoldAPI(in.store, in.store, release)
 }
