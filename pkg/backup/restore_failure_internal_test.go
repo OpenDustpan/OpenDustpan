@@ -24,6 +24,9 @@ func TestRecordedRestoreFailureOfABadRecord(t *testing.T) {
 
 	for _, tc := range []struct{ name, result, text, code string }{
 		{"empty", ``, unknownRestoreFailureText, ""},
+		{"empty object", `{}`, unknownRestoreFailureText, ""},
+		{"hidden character", `{"error":"x\u0000y"}`, unknownRestoreFailureText, ""},
+		{"invalid UTF-8", `{"error":"x` + "\xff" + `y","code":"restore.blobs-missing"}`, unknownRestoreFailureText, ""},
 		{"not JSON", `backup data is corrupt`, unknownRestoreFailureText, ""},
 		{"trailing garbage", `{"error":"x"}bad`, unknownRestoreFailureText, ""},
 		{"second value", `{"error":"x","code":"restore.blobs-missing"}{}`, unknownRestoreFailureText, ""},

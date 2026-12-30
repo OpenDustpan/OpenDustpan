@@ -61,7 +61,9 @@ func recordedRestoreFailure(op durable.Operation) (*restoreFailureError, bool) {
 	decoder.DisallowUnknownFields()
 
 	// Decode reads only the first value. The record must hold exactly one.
-	if !json.Valid(rec.Result) || decoder.Decode(&out) != nil || !validFailureText(out.Text) {
+	// Check the bytes first. Decode replaces invalid UTF-8 in a JSON string.
+	if !utf8.Valid(rec.Result) || !json.Valid(rec.Result) ||
+		decoder.Decode(&out) != nil || !validFailureText(out.Text) {
 		return &restoreFailureError{Text: unknownRestoreFailureText, Code: ""}, true
 	}
 
@@ -74,8 +76,7 @@ func recordedRestoreFailure(op durable.Operation) (*restoreFailureError, bool) {
 
 // validFailureText reports whether text can be the error of a restore row.
 func validFailureText(text string) bool {
-	return text != "" && len(text) <= maxRestoreFailureText && utf8.ValidString(text) &&
-		!ident.HasHidden(text)
+	return text != "" && len(text) <= maxRestoreFailureText && !ident.HasHidden(text)
 }
 
 // recordFailure records that the restore of sc failed with failure, under the
