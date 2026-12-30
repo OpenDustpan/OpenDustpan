@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // holdRow is the stored change hold of one phase, as the suite reads it.
@@ -64,6 +65,13 @@ func RunChangeHolds(
 ) {
 	t.Helper()
 
+	t.Run("a new lock races the opening of a hold", func(t *testing.T) {
+		t.Parallel()
+
+		h, holds := newHarness(t)
+		testLockDuringHoldOpening(t, h, holds)
+	})
+
 	t.Run("a successful drift check keeps an open hold", func(t *testing.T) {
 		t.Parallel()
 
@@ -98,6 +106,66 @@ func RunChangeHolds(
 		if !jobOf(t, h.Harness, j.ID).State.Terminal() {
 			cancelJob(t, h.Harness, f, j.ID)
 		}
+	}
+}
+
+// testLockDuringHoldOpening races a different holder against a runner that
+// reports a lost lease. Both the live change and the open hold block the lock.
+func testLockDuringHoldOpening(t *testing.T, h RecorderHarness, holds func(*testing.T, string) []string) {
+	t.Helper()
+
+	store, ok := h.Namespaces.(workspace.Store)
+	if !ok {
+		t.Fatal("the store has no workspace port")
+	}
+
+	f := setUp(t, h.Harness)
+	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
+	a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
+	runSteps(t, h, a, 0)
+
+	ctx := t.Context()
+	ws, err := store.GetWorkspaceByID(ctx, workspace.ID(f.unit.UnitID()))
+	if err != nil {
+		t.Fatalf("read workspace: %v", err)
+	}
+
+	ws.Revision++
+	ws.UpdatedAt = ws.UpdatedAt.Add(time.Second)
+	ws.Lock = workspace.Lock{
+		LockedAt: ws.UpdatedAt, ID: "lock-new", Holder: "bob", Reason: "apply", TokenID: "tok-bob", JobID: "",
+	}
+
+	if got := holds(t, f.unit.UnitID()); !slices.Equal(got, []string{"0//"}) {
+		t.Fatalf("holds before the race = %v, want one live change", got)
+	}
+
+	start := make(chan struct{})
+	locked := make(chan error, 1)
+	go func() {
+		<-start
+		locked <- store.SaveWorkspace(ctx, ws, f.fence)
+	}()
+
+	start <- struct{}{}
+	result := job.Outcome{Succeeded: true, LeaseLost: true, Message: "", ResourcesLeft: nil}
+	finishErr := h.Claimer.Finish(ctx, a.Claim, result)
+	lockErr := <-locked
+	if finishErr != nil {
+		t.Fatalf("report lost lease: %v", finishErr)
+	}
+
+	if !errors.Is(lockErr, changehold.ErrHeld) {
+		t.Fatalf("new lock = %v, want the change hold to refuse it", lockErr)
+	}
+
+	if got := holds(t, f.unit.UnitID()); !slices.Equal(got, []string{"0/lease-lost-reported/"}) {
+		t.Fatalf("holds = %v, want one open hold after the loss of the lease", got)
+	}
+
+	got, err := store.GetWorkspaceByID(ctx, ws.ID)
+	if err != nil || got.Lock.ID != "" {
+		t.Fatalf("stored lock = %q, %v, want no lock", got.Lock.ID, err)
 	}
 }
 
