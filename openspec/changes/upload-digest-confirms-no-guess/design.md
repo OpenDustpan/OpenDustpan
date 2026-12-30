@@ -48,6 +48,8 @@ ADR 474 extends ADR 199 decision 2 and changes decision 3 for uploads. The token
 
 The unit and job checks precede any disclosure of the digest, including through a blob key, history or audit entry. The server checks the job assignment before it gives the launcher the digest. A caller outside that scope gets neither the digest nor a key that contains it. The server records denials without the digest. A failure at the vault or blob store must not include the digest in the error or in general logs.
 
+The same rule applies to background work. The orphan sweep and the removal of unused uploads may use a digest or a blob key to find the stored object. They omit both from logs, errors and metric labels, including on a failed delete. Operators can use the operation name and a count of failures to diagnose cleanup.
+
 ## The bytes of the manifest are secret
 
 `Set.Manifest` returns the manifest, with the salt and the hashes of the files. The vault needs it to seal the manifest, and the route of the launcher sends it. No other code calls it.
@@ -55,7 +57,7 @@ The unit and job checks precede any disclosure of the digest, including through 
 `fmt` prints unexported fields. `Set` has the manifest, the paths and hashes of the files, and the hash of the tar file. A plain hash of a file confirms a guess with no token. So two layers keep them out of a text:
 
 - `Set` and `Producer` get `Format` and `LogValue` methods with value receivers. They print a fixed label for a set, and the name and the version of a producer. Each other method of the two types gets a value receiver too, so that the linter accepts the mix.
-- `fmt` does not call a method on an unexported field of another type. So `Set` keeps one unexported function that returns the digest, the manifest, the entries, the directories and the tar file. `Producer` keeps its salt in the same way. `fmt` prints a function as an address with each verb. A pointer to a struct is not enough: with `%s`, `%q` and `%t`, `fmt` follows it.
+- `fmt` does not call a method on an unexported field of another type. So `Set` keeps one unexported function that returns the digest, the manifest, the entries, the directories and the tar file. `Producer` keeps its salt in the same way. For a function field, Go's `fmt` calls `fmtPointer` (`src/fmt/print.go`). The address points to code. See `reflect.Value.UnsafePointer` and `reflect.Value.Pointer` for why equal code pointers can have different behavior. The tests check the output for the captured values. A pointer to a struct is not enough: with `%s`, `%q` and `%t`, `fmt` follows it.
 
 ## Contract
 

@@ -34,8 +34,12 @@ The server SHALL end with one file set for a configuration version that gets the
 
 ### Requirement: Only authorized readers see the file set digest
 
-The server SHALL disclose the digest only within the authorized unit or job. General logs, errors and denial entries SHALL omit the digest and any blob key that contains it.
+The server SHALL disclose the digest only within the authorized unit or job. General logs, errors, metric labels and denial entries SHALL omit the digest and any blob key that contains it.
 
 #### Scenario: a request from another job
 - **WHEN** a launcher asks for a file set outside its job assignment
 - **THEN** the server refuses the request and writes a denied audit entry, and neither the answer nor the entry includes the digest or blob key
+
+#### Scenario: a background delete fails
+- **WHEN** a blob store returns the blob key in an error during orphan cleanup or the removal of an unused upload
+- **THEN** the worker reports the failure without the key or digest in its errors, logs or metric labels
