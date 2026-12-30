@@ -70,6 +70,13 @@ func classifyHoldRelease(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusConflict, errcode.ChangeHoldNone, changehold.ErrNone.Error()), true
 	case errors.Is(err, changehold.ErrJobRuns):
 		return problem.New(http.StatusConflict, errcode.ChangeHoldJobRuns, changehold.ErrJobRuns.Error()), true
+	default:
+		return classifyReleaseStateConflict(err)
+	}
+}
+
+func classifyReleaseStateConflict(err error) (problem.Problem, bool) {
+	switch {
 	case errors.Is(err, stack.ErrUpdateConflict):
 		return problem.New(http.StatusConflict, errcode.UpdateConflict,
 			"The server cannot verify that the running update belongs to the held job."), true

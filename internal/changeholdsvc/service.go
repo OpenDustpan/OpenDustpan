@@ -94,6 +94,13 @@ func refusalReason(err error) string {
 		return changehold.ErrJobRuns.Error()
 	case errors.Is(err, changehold.ErrInUse), errors.Is(err, workspace.ErrLockedByOther):
 		return changehold.ErrInUse.Error()
+	default:
+		return stateRefusalReason(err)
+	}
+}
+
+func stateRefusalReason(err error) string {
+	switch {
 	case errors.Is(err, stack.ErrUpdateConflict):
 		return "running update ownership not confirmed"
 	case errors.Is(err, workspace.ErrConcurrentModification):
