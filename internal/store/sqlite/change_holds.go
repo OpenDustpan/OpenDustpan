@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/changehold"
@@ -83,6 +84,42 @@ func (t *jobTx) OpenHold(
 	return n == 1, nil
 }
 
+// CheckForceUnlock checks for an open hold before a force-unlock without
+// a reason. A repeat writes nothing, so this is its only check.
+func (s *Store) CheckForceUnlock(ctx context.Context, w workspace.Workspace) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return refuseForceUnlock(ctx, s.queries, w, "")
+}
+
+// refuseForceUnlock also runs in the transaction that releases the lock.
+// Defense in depth: an open hold can appear after the service checks.
+// This check does not rely on that read.
+// A person can still remove an unrelated lock with a reason.
+func refuseForceUnlock(ctx context.Context, q *db.Queries, w workspace.Workspace, reason string) error {
+	if strings.TrimSpace(reason) != "" {
+		return nil
+	}
+
+	now, err := databaseNow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	rows, err := standingHolds(ctx, q, w.ID.String(), now)
+	if err != nil {
+		return err
+	}
+
+	err = changehold.RefuseOpen(rows, holdUnitOfWorkspace(w.Ref, w.ID.String()), now)
+	if errors.Is(err, changehold.ErrHeld) {
+		return fmt.Errorf("%w: %w", workspace.ErrLocked, err)
+	}
+
+	return err
+}
+
 // refuseUnderHold returns an error that matches base and changehold.ErrHeld when
 // a change hold of the unit u stops the write w, in the transaction of the
 // write. A read that fails refuses the write.
@@ -135,7 +172,7 @@ func refusePulumiCancel(ctx context.Context, q *db.Queries, ref stack.Ref, id st
 		return err
 	}
 
-	return changehold.RefusePulumiCancel(rows, holdUnitOfStack(ref, id), now)
+	return changehold.RefuseOpen(rows, holdUnitOfStack(ref, id), now)
 }
 
 // standingHolds returns the holds of the unit unitID that did not end.

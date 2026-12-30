@@ -224,7 +224,7 @@ func (s *Store) ReleaseUnfenced(
 			return switchErr
 		}
 
-		return saveWorkspaceRow(ctx, unitStateTx{q: q, logger: s.logger}, w)
+		return saveWorkspaceRow(ctx, unitStateTx{q: q, logger: s.logger}, w, &e)
 	})
 }
 
@@ -237,7 +237,7 @@ func (s *Store) SaveWorkspaceRecording(
 	defer s.mu.RUnlock()
 
 	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		return saveWorkspaceRow(ctx, unitStateTx{q: q, logger: s.logger}, w)
+		return saveWorkspaceRow(ctx, unitStateTx{q: q, logger: s.logger}, w, &e)
 	})
 }
 
@@ -248,7 +248,7 @@ func (s *Store) SaveWorkspace(ctx context.Context, w workspace.Workspace, fence 
 	defer s.mu.RUnlock()
 
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		return saveWorkspaceRow(ctx, unitStateTx{q: q, logger: s.logger}, w)
+		return saveWorkspaceRow(ctx, unitStateTx{q: q, logger: s.logger}, w, nil)
 	})
 }
 
@@ -1077,7 +1077,7 @@ func (s *Store) FenceAndUnlock(
 	}
 
 	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		return fenceAndUnlockInTx(ctx, s.publication(q, fence), w, row, expect)
+		return fenceAndUnlockInTx(ctx, s.publication(q, fence), w, row, expect, e.Reason)
 	})
 }
 
@@ -1087,7 +1087,7 @@ func (s *Store) FenceAndUnlock(
 // nothing.
 func fenceAndUnlockInTx(
 	ctx context.Context, tx publicationTx, w workspace.Workspace, row codec.StateVersionRow,
-	expect workspace.StateVersionID,
+	expect workspace.StateVersionID, reason string,
 ) error {
 	if w.ID.String() != row.WorkspaceID || w.Ref.Namespace != tx.namespace {
 		return workspace.ErrUploadDenied
@@ -1108,6 +1108,10 @@ func fenceAndUnlockInTx(
 
 	if fenceErr := checkFenceCurrent(ctx, tx.q, wrow.ID, expect, row.Serial); fenceErr != nil {
 		return fenceErr
+	}
+
+	if holdErr := refuseForceUnlock(ctx, tx.q, w, reason); holdErr != nil {
+		return holdErr
 	}
 
 	released := codec.ToWorkspaceRow(w)
@@ -2031,7 +2035,7 @@ func checkFenceCurrent(
 // workspace: the stored row holds a lock and w holds none. A release is the
 // lock that ends, not the record of a release: a write that carries the record
 // of an earlier release releases nothing.
-func releasesLock(ctx context.Context, q *db.Queries, w workspace.Workspace) (bool, error) {
+func releasesLock(ctx context.Context, q *db.Queries, w workspace.Workspace, entry *audit.Entry) (bool, error) {
 	if w.Lock.Locked() {
 		return false, nil
 	}
@@ -2046,7 +2050,16 @@ func releasesLock(ctx context.Context, q *db.Queries, w workspace.Workspace) (bo
 		return false, fmt.Errorf("read workspace: %w", err)
 	}
 
-	return stored.LockHolder != "", nil
+	released := stored.LockHolder != ""
+	// A normal unlock does not record an entry. A settings change
+	// records one but does not release the lock.
+	if released && entry != nil {
+		if holdErr := refuseForceUnlock(ctx, q, w, entry.Reason); holdErr != nil {
+			return false, holdErr
+		}
+	}
+
+	return released, nil
 }
 
 // lockNounWorkspace is the word that a manual lock refusal uses for a
@@ -2115,14 +2128,14 @@ func refuseToolLockUnderManualLock(ctx context.Context, q *db.Queries, w workspa
 // its inventory entry and lock. It is the compare-and-swap of SaveWorkspace. A
 // write that releases the lock also marks the current state version of the
 // unit final.
-func saveWorkspaceRow(ctx context.Context, tx unitStateTx, w workspace.Workspace) error {
+func saveWorkspaceRow(ctx context.Context, tx unitStateTx, w workspace.Workspace, entry *audit.Entry) error {
 	row := codec.ToWorkspaceRow(w)
 
 	if lockErr := refuseToolLock(ctx, tx.q, w); lockErr != nil {
 		return lockErr
 	}
 
-	released, err := releasesLock(ctx, tx.q, w)
+	released, err := releasesLock(ctx, tx.q, w, entry)
 	if err != nil {
 		return err
 	}

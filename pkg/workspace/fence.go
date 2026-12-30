@@ -246,7 +246,7 @@ func fenceContent(plain []byte, lineage string, serial int64) ([]byte, error) {
 func (s *Service) fenceRefused(
 	ctx context.Context, w Workspace, sv StateVersion, fence namespace.Fence, err error,
 ) error {
-	refused := errors.Is(err, ErrNotLocked) || errors.Is(err, ErrConcurrentModification) ||
+	refused := errors.Is(err, ErrLocked) || errors.Is(err, ErrNotLocked) || errors.Is(err, ErrConcurrentModification) ||
 		errors.Is(err, ErrStaleSerial) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrUploadDenied)
 	if !refused {
 		return fmt.Errorf("force-unlock %s: %w", w.Ref, err)

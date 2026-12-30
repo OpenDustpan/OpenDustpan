@@ -246,10 +246,10 @@ func TestRefusePulumiCancel(t *testing.T) {
 		Hold: running(), Lease: changehold.Lease{Token: token, Until: at(5)}, HasClaim: false,
 	}
 	rows := []changehold.Row{live}
-	if err := changehold.RefusePulumiCancel(rows, unit, at(4)); err != nil {
+	if err := changehold.RefuseOpen(rows, unit, at(4)); err != nil {
 		t.Fatalf("cancel with a live lease: %v", err)
 	}
-	if err := changehold.RefusePulumiCancel(rows, unit, at(5)); !errors.Is(err, changehold.ErrHeld) {
+	if err := changehold.RefuseOpen(rows, unit, at(5)); !errors.Is(err, changehold.ErrHeld) {
 		t.Fatalf("cancel at the lease deadline = %v, want a refusal", err)
 	}
 
@@ -257,8 +257,28 @@ func TestRefusePulumiCancel(t *testing.T) {
 	lost.Hold = opened()
 	lost.Hold.Job = "job-b"
 	lost.Hold.OpenCode = changehold.OpenLeaseLost
-	err := changehold.RefusePulumiCancel([]changehold.Row{live, lost}, unit, at(4))
+	err := changehold.RefuseOpen([]changehold.Row{live, lost}, unit, at(4))
 	if !errors.Is(err, changehold.ErrHeld) {
 		t.Fatalf("cancel with an open hold after a live one = %v, want a refusal", err)
+	}
+}
+
+func TestRefuseOpen(t *testing.T) {
+	t.Parallel()
+
+	unit := changehold.Unit{Noun: "Workspace", Namespace: "acme", Name: "network", ID: "unit-1"}
+	live := changehold.Row{Hold: running(), Lease: changehold.Lease{Token: token, Until: at(5)}, HasClaim: false}
+	other := live
+	other.Hold = opened()
+	other.Hold.Job = "job-b"
+
+	if err := changehold.RefuseOpen([]changehold.Row{live}, unit, at(1)); err != nil {
+		t.Fatalf("live hold = %v, want no open hold", err)
+	}
+
+	err := changehold.RefuseOpen([]changehold.Row{live, other}, unit, at(1))
+	held, ok := errors.AsType[*changehold.HeldError](err)
+	if !ok || held == nil || held.Running || held.Job != other.Hold.Job {
+		t.Fatalf("live and open holds = %v, want the open hold", err)
 	}
 }

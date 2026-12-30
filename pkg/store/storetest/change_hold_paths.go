@@ -56,7 +56,20 @@ func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 	testHoldOfJobs(t, newWorld)
 	testPulumiCancelHolds(t, newWorld)
 
-	for _, p := range append(workspaceHoldPaths(), stackHoldPaths()...) {
+	t.Run("force-unlock refused after a fence upload", func(t *testing.T) {
+		t.Parallel()
+
+		testHeldFenceCleanup(t, newWorld(t))
+	})
+
+	t.Run("force-unlock repeat after a hold opens", func(t *testing.T) {
+		t.Parallel()
+
+		testHeldRepeat(t, newWorld(t))
+	})
+
+	paths := append(workspaceHoldPaths(), stackHoldPaths()...)
+	for _, p := range append(paths, forceUnlockPaths()...) {
 		for _, h := range holdStates() {
 			t.Run(p.name+"/"+h.name, func(t *testing.T) {
 				t.Parallel()

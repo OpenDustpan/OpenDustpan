@@ -614,6 +614,14 @@ func (h *Handler) forceUnlockWorkspace(
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.rules().RecordJobUnlockRefusal(ctx, r, p, obj, err)
+		if detail, held := tofuunit.ForceUnlockRefusal(err); held {
+			h.writeClassError(ctx, w, errorClass{
+				status: http.StatusConflict, title: titleConflict, detail: detail,
+				code: errcode.WorkspaceLocked, args: nil,
+			})
+			return
+		}
+
 		h.writeError(ctx, w, err)
 
 		return

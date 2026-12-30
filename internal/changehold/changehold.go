@@ -336,3 +336,11 @@ func (e *HeldError) ReleaseCommand() string {
 func (e *HeldError) Is(target error) bool {
 	return target == ErrHeld
 }
+
+// RefuseOpen checks a Pulumi cancel or a force-unlock without a reason. Only an open hold
+// stops it. A live job can share the unit with a job whose hold opened.
+func RefuseOpen(rows []Row, u Unit, now time.Time) error {
+	return checkRows(rows, u, now, func(h *Hold, s Standing) bool {
+		return !h.Ended() && !h.Live(s.Lease, s.Now)
+	})
+}

@@ -12,7 +12,10 @@ import (
 func TestChangeHoldWritePaths(t *testing.T) {
 	t.Parallel()
 
+	force := []string{"force-unlock without state", "force-unlock without a fence", "force-unlock with a fence"}
 	rows := map[stategate.WritePath][]string{
+		stategate.PathTFEForceUnlock:   force,
+		stategate.PathHTTPForceUnlock:  force,
 		stategate.PathTFELock:          {"workspace lock"},
 		stategate.PathHTTPLock:         {"workspace lock"},
 		stategate.PathTFERollback:      {"workspace lock"},
@@ -29,15 +32,14 @@ func TestChangeHoldWritePaths(t *testing.T) {
 	}
 
 	cases := make(map[string]bool)
-	for _, p := range append(workspaceHoldPaths(), stackHoldPaths()...) {
+	paths := append(workspaceHoldPaths(), stackHoldPaths()...)
+	for _, p := range append(paths, forceUnlockPaths()...) {
 		cases[p.name] = p.goesOn
 	}
 
 	for _, path := range append(stategate.CheckedPaths(), stategate.UncheckedPaths()...) {
-		// These end an existing lock or update. Their release checks
-		// belong to task 2.2, separately from the checks of new writes.
-		if path == stategate.PathTFEForceUnlock || path == stategate.PathHTTPForceUnlock ||
-			path == stategate.PathPulumiCancel {
+		// Task 2.2 also covers the cancel of a Pulumi update.
+		if path == stategate.PathPulumiCancel {
 			continue
 		}
 

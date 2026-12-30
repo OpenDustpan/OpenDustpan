@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -601,6 +602,11 @@ func (h *Handler) releaseForced(w http.ResponseWriter, r *http.Request, c call, 
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
 		h.rules().RecordJobUnlockRefusal(ctx, r, c.principal, obj, err)
+		if detail, held := tofuunit.ForceUnlockRefusal(err); held {
+			http.Error(w, detail, http.StatusConflict)
+			return
+		}
+
 		h.writeError(ctx, w, err)
 
 		return
