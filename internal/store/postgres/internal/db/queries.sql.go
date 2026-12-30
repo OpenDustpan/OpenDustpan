@@ -29108,6 +29108,62 @@ func (q *Queries) ListRegistryReleases(ctx context.Context, arg ListRegistryRele
 	return items, nil
 }
 
+const listReleaseOpenings = `-- name: ListReleaseOpenings :many
+SELECT h.job_id, h.opened_at_ms, h.open_code
+FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE i.unit_id = $1 AND i.tool = $2 AND i.name = $3
+  AND n.id = $4 AND n.name = $5
+  AND n.failover_version = $6
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+ORDER BY h.opened_at_ms, h.job_id, h.phase
+`
+
+type ListReleaseOpeningsParams struct {
+	UnitID          string
+	Tool            string
+	UnitName        string
+	OwnerID         string
+	Namespace       string
+	FailoverVersion int64
+}
+
+type ListReleaseOpeningsRow struct {
+	JobID      string
+	OpenedAtMs pgtype.Int8
+	OpenCode   string
+}
+
+// Only the separately authorized release preview may read the held job IDs.
+// Bind the live inventory row and namespace incarnation to the lookup.
+func (q *Queries) ListReleaseOpenings(ctx context.Context, arg ListReleaseOpeningsParams) ([]ListReleaseOpeningsRow, error) {
+	rows, err := q.db.Query(ctx, listReleaseOpenings,
+		arg.UnitID,
+		arg.Tool,
+		arg.UnitName,
+		arg.OwnerID,
+		arg.Namespace,
+		arg.FailoverVersion,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReleaseOpeningsRow
+	for rows.Next() {
+		var i ListReleaseOpeningsRow
+		if err := rows.Scan(&i.JobID, &i.OpenedAtMs, &i.OpenCode); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRemoteRuns = `-- name: ListRemoteRuns :many
 SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
 FROM remote_runs WHERE workspace_id = $1

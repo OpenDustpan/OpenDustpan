@@ -759,6 +759,19 @@ WHERE i.namespace = sqlc.arg(namespace) AND i.unit_id = ANY(sqlc.arg(unit_ids)::
   AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
 ORDER BY i.unit_id, h.opened_at_ms, h.job_id, h.phase;
 
+-- name: ListReleaseOpenings :many
+-- Only the separately authorized release preview may read the held job IDs.
+-- Bind the live inventory row and namespace incarnation to the lookup.
+SELECT h.job_id, h.opened_at_ms, h.open_code
+FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE i.unit_id = sqlc.arg(unit_id) AND i.tool = sqlc.arg(tool) AND i.name = sqlc.arg(unit_name)
+  AND n.id = sqlc.arg(owner_id) AND n.name = sqlc.arg(namespace)
+  AND n.failover_version = sqlc.arg(failover_version)
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+ORDER BY h.opened_at_ms, h.job_id, h.phase;
+
 -- name: ListStandingChangeHolds :many
 -- The holds of one unit that did not end, with the live claim that the
 -- operation of each hold has now, and whether the job of the hold has a live

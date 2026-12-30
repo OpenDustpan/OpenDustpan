@@ -9,12 +9,14 @@ import (
 	"opendustpan.org/opendustpan/internal/changeholdsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 type authorizedWorkspaceStore interface {
 	holdCommitStore
 	changeholdsvc.CommitStore
+	changeholdsvc.PreviewStore
 	audit.Store
 }
 
@@ -51,6 +53,7 @@ func testAuthorizedWorkspaceRelease(t *testing.T, world ChangeHoldWorld) {
 	in.Principal.Kind, in.Principal.Subject, in.Principal.Admin = identity.KindPerson, "admin", true
 	in.By.Channel = audit.ChannelAPI
 	in.Request = changehold.ReleaseRequest{Jobs: []string{lostJob}, Reason: releaseReason}
+	checkReleasePreview(t, s, ns.ID, &in)
 	service := changeholdsvc.NewReleaseService(
 		changeholdsvc.ReleaseGuard{Authorizer: identity.AdminOnly{}, Audit: s},
 		&cfg,
@@ -85,4 +88,27 @@ func checkSealedHoldState(t *testing.T, svc *workspace.Service, sv workspace.Sta
 	if decodeErr != nil || closeErr != nil || body.Lineage != sv.Lineage || body.Marker != "original" {
 		t.Fatalf("fence lost state or disagrees with metadata: %v, %v", decodeErr, closeErr)
 	}
+}
+
+func checkReleasePreview(t *testing.T, s authorizedWorkspaceStore, owner namespace.ID, in *changehold.Release) {
+	t.Helper()
+	ctx := t.Context()
+	var zero changeholdsvc.PreviewTarget
+	if _, err := s.ReleaseOpenings(ctx, zero); !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("unissued preview target: %v", err)
+	}
+	guard := changeholdsvc.ReleaseGuard{Authorizer: identity.AdminOnly{}, Audit: s}
+	if rows, err := guard.Preview(ctx, s, namespace.NewID(), in); err != nil || len(rows) != 0 {
+		t.Fatalf("stale owner: %d rows, %v", len(rows), err)
+	}
+	stale := *in
+	stale.Fence.FailoverVersion++
+	if rows, err := guard.Preview(ctx, s, owner, &stale); err != nil || len(rows) != 0 {
+		t.Fatalf("stale fence: %d rows, %v", len(rows), err)
+	}
+	rows, err := guard.Preview(ctx, s, owner, in)
+	if err != nil || len(rows) != 1 || rows[0].Job != lostJob || rows[0].Reason != changehold.OpenLeaseEnded {
+		t.Fatalf("release preview: %d rows, %v", len(rows), err)
+	}
+	in.Request.Jobs = []string{rows[0].Job}
 }
