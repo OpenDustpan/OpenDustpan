@@ -68,7 +68,18 @@ func testAuthorizedWorkspaceRelease(t *testing.T, world ChangeHoldWorld, want ch
 	if err := service.Release(ctx, &in); !errors.Is(err, changehold.ErrNone) {
 		t.Fatalf("replayed release: %v", err)
 	}
-	after, err := s.CurrentStateVersion(ctx, w.ID)
+	checkReleasedState(t, s, svc, w.ID, cur)
+}
+
+func checkReleasedState(
+	t *testing.T,
+	s authorizedWorkspaceStore,
+	svc *workspace.Service,
+	id workspace.ID,
+	cur workspace.StateVersion,
+) {
+	t.Helper()
+	after, err := s.CurrentStateVersion(t.Context(), id)
 	if err != nil || after.ID == cur.ID || after.Lineage == cur.Lineage || !after.Sealed || after.FenceBy != "admin" {
 		t.Fatalf("expected a sealed fence by the checked person: %v", err)
 	}
