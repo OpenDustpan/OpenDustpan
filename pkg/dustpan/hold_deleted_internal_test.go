@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -104,5 +105,25 @@ func (d deletedHTTP) checkHeldRestore(t *testing.T, id workspace.ID, at time.Tim
 	release := "/api/dustpan/v1/namespaces/acme/units/" + id.String() + "/change-hold/release?deletedAt=" + at.Format(
 		time.RFC3339Nano,
 	)
-	client.call(t, release, key, strings.ReplaceAll(holdReleaseJSON, "job-lost", "job-known"), http.StatusNoContent)
+	checkDeletedReplay(t, client, release, key)
+}
+
+// The first release consumes the hold. A second 204 must come from the
+// stored answer, not a second attempt to release the now empty set.
+func checkDeletedReplay(t *testing.T, client holdHTTPClient, url, token string) {
+	t.Helper()
+	body := strings.ReplaceAll(holdReleaseJSON, "job-lost", "job-known")
+	for _, want := range []string{"", "true"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "release-deleted")
+		rec := httptest.NewRecorder()
+		client.handler.ServeHTTP(rec, req)
+		replay := rec.Header().Get("Idempotent-Replayed")
+		if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || replay != want {
+			t.Fatalf("release status %d, replay %q, want empty 204 with replay %q", rec.Code, replay, want)
+		}
+	}
 }
