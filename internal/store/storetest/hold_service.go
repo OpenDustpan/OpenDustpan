@@ -12,7 +12,7 @@ import (
 
 // HoldServiceStore exposes the atomic store only to the internal SQL suite.
 type HoldServiceStore interface {
-	IdleStackStore
+	StackHoldStore
 	changeholdsvc.CommitStore
 }
 
@@ -49,7 +49,7 @@ func CheckHoldService(t *testing.T, s HoldServiceStore, seed func(string, ...any
 	}
 }
 
-func assertVisibleHolds(t *testing.T, s IdleStackStore, want int) {
+func assertVisibleHolds(t *testing.T, s StackHoldStore, want int) {
 	t.Helper()
 	rows, err := s.OpenUnitHolds(t.Context(), releaseNS, []string{idleStackID})
 	if err != nil || len(rows) != want {
