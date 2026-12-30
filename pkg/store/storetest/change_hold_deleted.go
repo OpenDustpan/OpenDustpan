@@ -195,10 +195,10 @@ func checkDeletedAudit(t *testing.T, c *deletedHold, ns namespace.Name) {
 	}
 }
 
-func testRefuseDeletedState(t *testing.T, w ChangeHoldRestoreWorld) {
+func testDeletedWorkspaceState(t *testing.T, w ChangeHoldRestoreWorld) {
 	t.Helper()
 	ns := newWorkspaceNamespace(t, w.Workspaces, "acme")
-	ws, _ := lockedWithState(t, w.Workspaces, ns)
+	ws, current := lockedWithState(t, w.Workspaces, ns)
 	unlockTestWorkspace(t, w.Workspaces, ns, ws.Ref)
 	err := workspacetest.ForceDelete(t.Context(), w.Workspaces, ws.Ref, ns.Fence(), inventory.Deletion{
 		Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt(),
@@ -210,6 +210,53 @@ func testRefuseDeletedState(t *testing.T, w ChangeHoldRestoreWorld) {
 	w.Exec(t, "UPDATE change_holds SET namespace_id=(SELECT id FROM namespaces WHERE name='acme')")
 	c := deletedRelease(t, w, ns, ws)
 	if err = c.commit(t.Context()); !errors.Is(err, workspace.ErrNotFound) {
-		t.Fatalf("stateful deleted workspace release: %v", err)
+		t.Fatalf("plaintext deleted workspace released without a fence: %v", err)
+	}
+	checkDeletedOverride(t, w, c, ws, current.ID)
+}
+
+func checkDeletedOverride(
+	t *testing.T,
+	w ChangeHoldRestoreWorld,
+	c *deletedHold,
+	ws workspace.Workspace,
+	parent workspace.StateVersionID,
+) {
+	t.Helper()
+	ctx := t.Context()
+	check := func(stmt string, want error) {
+		t.Helper()
+		w.Exec(t, stmt)
+		if err := c.commit(ctx); !errors.Is(err, want) {
+			t.Fatalf("%s: got %v, want %v", stmt, err, want)
+		}
+	}
+	check("UPDATE state_versions SET client_encrypted=NULL", workspace.ErrStateBitUnknown)
+	check("UPDATE state_versions SET client_encrypted=TRUE", workspace.ErrClientEncrypted)
+	check("UPDATE namespaces SET allow_forced_writes=TRUE", workspace.ErrClientEncrypted)
+	w.Exec(t, "UPDATE namespaces SET allow_forced_writes=FALSE")
+	check("UPDATE workspaces SET allow_forced_writes=TRUE", workspace.ErrClientEncrypted)
+	w.Exec(t, "UPDATE namespaces SET allow_forced_writes=TRUE")
+	check("UPDATE workspaces SET lock_holder='other'", changehold.ErrInUse)
+	w.Exec(t, "UPDATE workspaces SET lock_holder=''")
+	c.request.Principal.TokenID = "trusted-token"
+	checkDeletedRollback(t, w, c)
+	count := len(listReleaseEntries(t, c.store, ws.Ref.Namespace))
+	if err := c.commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	entries := listReleaseEntries(t, c.store, ws.Ref.Namespace)
+	if len(entries) != count+2 || entries[0].Kind != audit.KindChange || entries[1].Kind != audit.KindOverride {
+		t.Fatal("missing override and change")
+	}
+	var in holdCommit
+	in.Before = ws
+	checkOverrideActor(t, &in, entries[:2])
+	if _, err := c.store.GetWorkspaceByID(ctx, ws.ID); !errors.Is(err, workspace.ErrNotFound) {
+		t.Fatalf("workspace became live: %v", err)
+	}
+	cur, err := c.store.CurrentStateVersion(ctx, ws.ID)
+	if err != nil || cur.ID != parent || !cur.ClientEncrypted.Encrypted() {
+		t.Fatalf("override changed state: %v", err)
 	}
 }

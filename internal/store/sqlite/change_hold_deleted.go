@@ -38,51 +38,83 @@ func (s *Store) releaseDeletedWorkspaceHolds(
 func (t *workspaceClaimTx) releaseDeletedHolds(
 	ctx context.Context, in *changehold.Release, owner namespace.ID, deletedAt time.Time,
 ) error {
+	stored, p, err := t.lockDeletedHolds(ctx, in, owner, deletedAt)
+	if err != nil {
+		return err
+	}
+	if current := stored.CurrentStateVersionID; current != "" {
+		checkErr := t.checkEncryptedParent(ctx, *stored, workspace.StateVersionID(current))
+		if errors.Is(checkErr, workspace.ErrUploadDenied) {
+			return workspace.ErrNotFound
+		}
+		if checkErr != nil {
+			return checkErr
+		}
+		if overrideErr := t.appendHoldOverride(ctx, p); overrideErr != nil {
+			return overrideErr
+		}
+	}
+	// No current state or a checked client-encrypted override. Never
+	// republish live inventory or release a lock on a deleted workspace.
+	return t.commitPreparedHolds(ctx, p, func() error { return nil })
+}
+
+func (t *workspaceClaimTx) prepareDeletedHolds(
+	ctx context.Context,
+	in *changehold.Release,
+	visible int64,
+) (*preparedWorkspaceRelease, error) {
+	now, err := databaseNow(ctx, t.q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := standingHolds(ctx, t.q, t.ws.String(), now)
+	if err != nil {
+		return nil, err
+	}
+	ends, entry, err := in.Prepare(rows, t.fence, now)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(ends)) != visible {
+		return nil, changehold.ErrChanged
+	}
+	if claimErr := t.CheckHoldReleaseClaims(ctx); claimErr != nil {
+		return nil, claimErr
+	}
+	for i := range rows {
+		if rows[i].HasClaim || rows[i].Lease.Token != 0 || rows[i].Lease.Until.After(now) {
+			return nil, changehold.ErrInUse
+		}
+	}
+
+	var p preparedWorkspaceRelease
+	p.ends, p.entry = ends, entry
+	return &p, nil
+}
+
+func (t *workspaceClaimTx) lockDeletedHolds(
+	ctx context.Context,
+	in *changehold.Release,
+	owner namespace.ID,
+	deletedAt time.Time,
+) (*db.Workspace, *preparedWorkspaceRelease, error) {
 	row, err := t.q.LockDeletedWorkspaceForHoldRelease(ctx, db.LockDeletedWorkspaceForHoldReleaseParams{
 		WorkspaceID: t.ws.String(), Namespace: t.fence.Namespace.String(), NamespaceID: owner.String(),
 		OriginalName: in.Unit.UnitName(), DeletedAtMs: deletedAt.UnixMilli(),
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return workspace.ErrNotFound
+		return nil, nil, workspace.ErrNotFound
 	}
 	if err != nil {
-		return fmt.Errorf("lock deleted workspace for hold release: %w", err)
+		return nil, nil, fmt.Errorf("lock deleted workspace for hold release: %w", err)
 	}
-	if row.LockID != "" || row.LockHolder != "" || row.LockReason != "" || row.LockTokenID != "" ||
-		row.LockJobID != "" || row.LockedAtMs != 0 {
-		return changehold.ErrInUse
+	stored := row.Workspace
+	if stored.LockID != "" || stored.LockHolder != "" || stored.LockReason != "" || stored.LockTokenID != "" ||
+		stored.LockJobID != "" || stored.LockedAtMs != 0 {
+		return nil, nil, changehold.ErrInUse
 	}
 
-	return t.commitDeletedHolds(ctx, in, row.VisibleHolds)
-}
-
-func (t *workspaceClaimTx) commitDeletedHolds(ctx context.Context, in *changehold.Release, visible int64) error {
-	now, err := databaseNow(ctx, t.q)
-	if err != nil {
-		return err
-	}
-	rows, err := standingHolds(ctx, t.q, t.ws.String(), now)
-	if err != nil {
-		return err
-	}
-	ends, entry, err := in.Prepare(rows, t.fence, now)
-	if err != nil {
-		return err
-	}
-	if int64(len(ends)) != visible {
-		return changehold.ErrChanged
-	}
-	if claimErr := t.CheckHoldReleaseClaims(ctx); claimErr != nil {
-		return claimErr
-	}
-	for i := range rows {
-		if rows[i].HasClaim || rows[i].Lease.Token != 0 || rows[i].Lease.Until.After(now) {
-			return changehold.ErrInUse
-		}
-	}
-
-	// The locked lookup excluded all state. Keep the tombstone intact.
-	var p preparedWorkspaceRelease
-	p.ends, p.entry = ends, entry
-	return t.commitPreparedHolds(ctx, &p, func() error { return nil })
+	p, err := t.prepareDeletedHolds(ctx, in, row.VisibleHolds)
+	return &stored, p, err
 }

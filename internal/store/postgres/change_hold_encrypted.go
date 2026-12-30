@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -28,18 +29,9 @@ func (s *Store) releaseEncryptedWorkspaceHolds(
 				return err
 			}
 
-			// ADR 239 keeps the override entry in addition to the change entry.
-			// Both derive from the same authorized person and locked read. There
-			// is no new serial to report on an unfenced release.
-			override := p.entry
-			override.Kind, override.Changes = audit.KindOverride, nil
-			if err := checkFencedEntry(t.fence, override); err != nil {
+			if err := t.appendHoldOverride(ctx, p); err != nil {
 				return err
 			}
-			if _, err := appendAuditEntry(ctx, t.locked, override); err != nil {
-				return fmt.Errorf("append encrypted release override: %w", err)
-			}
-
 			return t.commitUnfencedHolds(ctx, pub, p)
 		},
 	)
@@ -52,6 +44,14 @@ func (t *workspaceClaimTx) checkEncryptedRelease(
 	if err != nil {
 		return err
 	}
+	return t.checkEncryptedParent(ctx, stored, expected)
+}
+
+func (t *workspaceClaimTx) checkEncryptedParent(
+	ctx context.Context,
+	stored db.Workspace,
+	expected workspace.StateVersionID,
+) error {
 	if stored.CurrentStateVersionID != expected.String() {
 		return workspace.ErrConcurrentModification
 	}
@@ -77,4 +77,20 @@ func (t *workspaceClaimTx) checkEncryptedRelease(
 	}
 
 	return err
+}
+
+func (t *workspaceClaimTx) appendHoldOverride(ctx context.Context, p *preparedWorkspaceRelease) error {
+	// ADR 239 keeps the override entry in addition to the change entry.
+	// Both derive from the same authorized person and locked read. There
+	// is no new serial to report on an unfenced release.
+	override := p.entry
+	override.Kind, override.Changes = audit.KindOverride, nil
+	if err := checkFencedEntry(t.fence, override); err != nil {
+		return err
+	}
+	if _, err := appendAuditEntry(ctx, t.locked, override); err != nil {
+		return fmt.Errorf("append encrypted release override: %w", err)
+	}
+
+	return nil
 }

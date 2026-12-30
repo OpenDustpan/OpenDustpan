@@ -31899,7 +31899,7 @@ func (q *Queries) LockDeletedStackForHoldRelease(ctx context.Context, arg LockDe
 }
 
 const lockDeletedWorkspaceForHoldRelease = `-- name: LockDeletedWorkspaceForHoldRelease :one
-SELECT w.id, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms,
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.state_generation, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms,
        (SELECT COUNT(*) FROM change_holds AS h
         WHERE h.unit_id = w.id AND h.ended_at_ms IS NULL AND h.opened_at_ms IS NOT NULL
           AND h.namespace_id = n.id AND h.tool = d.tool) AS visible_holds
@@ -31910,8 +31910,14 @@ JOIN inventory_deleted AS d ON d.unit_id = w.id AND d.namespace = w.namespace
 WHERE w.id = ?1 AND w.namespace = ?2
   AND n.id = ?3 AND d.name = ?4
   AND d.deleted_at_ms = ?5 AND w.deleted_at_ms IS NOT NULL
-  AND w.name = 'deleted:' || w.id AND w.current_state_version_id = '' AND w.state_generation = 0
-  AND NOT EXISTS (SELECT 1 FROM state_versions AS sv WHERE sv.workspace_id = w.id)
+  AND w.name = 'deleted:' || w.id
+  AND ((w.current_state_version_id = '' AND w.state_generation = 0
+        AND NOT EXISTS (SELECT 1 FROM state_versions AS sv WHERE sv.workspace_id = w.id))
+       OR (w.current_state_version_id <> '' AND w.state_generation > 0
+           AND EXISTS (SELECT 1 FROM state_versions AS v WHERE v.workspace_id = w.id
+                       AND v.id = w.current_state_version_id AND v.status = 'finalized')
+           AND NOT EXISTS (SELECT 1 FROM state_versions AS p WHERE p.workspace_id = w.id
+                           AND p.status <> 'finalized')))
   AND NOT EXISTS (SELECT 1 FROM workspaces AS other
                   WHERE other.namespace = w.namespace AND other.id <> w.id
                     AND (other.name = d.name OR other.deleted_name = d.name))
@@ -31928,19 +31934,12 @@ type LockDeletedWorkspaceForHoldReleaseParams struct {
 }
 
 type LockDeletedWorkspaceForHoldReleaseRow struct {
-	ID           string
-	LockID       string
-	LockHolder   string
-	LockReason   string
-	LockTokenID  string
-	LockJobID    string
-	LockedAtMs   int64
+	Workspace    Workspace
 	VisibleHolds int64
 }
 
-// Bind the authorized deleted inventory entry to the original namespace and
-// deletion. A live or ambiguous name must never identify the target. No
-// current or pending state may bypass the live state publication path.
+// Bind the authorized deleted entry to the original owner and deletion.
+// Require an empty history or a valid current parent and no pending write.
 func (q *Queries) LockDeletedWorkspaceForHoldRelease(ctx context.Context, arg LockDeletedWorkspaceForHoldReleaseParams) (LockDeletedWorkspaceForHoldReleaseRow, error) {
 	row := q.db.QueryRowContext(ctx, lockDeletedWorkspaceForHoldRelease,
 		arg.WorkspaceID,
@@ -31951,13 +31950,29 @@ func (q *Queries) LockDeletedWorkspaceForHoldRelease(ctx context.Context, arg Lo
 	)
 	var i LockDeletedWorkspaceForHoldReleaseRow
 	err := row.Scan(
-		&i.ID,
-		&i.LockID,
-		&i.LockHolder,
-		&i.LockReason,
-		&i.LockTokenID,
-		&i.LockJobID,
-		&i.LockedAtMs,
+		&i.Workspace.ID,
+		&i.Workspace.Namespace,
+		&i.Workspace.Name,
+		&i.Workspace.Revision,
+		&i.Workspace.LockID,
+		&i.Workspace.LockHolder,
+		&i.Workspace.LockReason,
+		&i.Workspace.LockTokenID,
+		&i.Workspace.LockJobID,
+		&i.Workspace.LockedAtMs,
+		&i.Workspace.CurrentStateVersionID,
+		&i.Workspace.StateGeneration,
+		&i.Workspace.CreatedAtMs,
+		&i.Workspace.UpdatedAtMs,
+		&i.Workspace.AllowForcedWrites,
+		&i.Workspace.AllowUnlockedWrites,
+		&i.Workspace.DeletedAtMs,
+		&i.Workspace.DeletedName,
+		&i.Workspace.LastReleaseLockID,
+		&i.Workspace.LastReleaseHolder,
+		&i.Workspace.LastReleaseBy,
+		&i.Workspace.LastReleaseKind,
+		&i.Workspace.LastReleaseAtMs,
 		&i.VisibleHolds,
 	)
 	return i, err
