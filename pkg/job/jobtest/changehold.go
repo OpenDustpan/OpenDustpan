@@ -64,6 +64,13 @@ func RunChangeHolds(
 ) {
 	t.Helper()
 
+	t.Run("a successful drift check keeps an open hold", func(t *testing.T) {
+		t.Parallel()
+
+		h, holds := newHarness(t)
+		testDriftKeepsHold(t, h, holds)
+	})
+
 	h, holds := newHarness(t)
 	f := setUp(t, h.Harness)
 
@@ -92,6 +99,55 @@ func RunChangeHolds(
 			cancelJob(t, h.Harness, f, j.ID)
 		}
 	}
+}
+
+// testDriftKeepsHold runs a read-only refresh on the unit of a runner that
+// lost its lease. The check must finish, but a changing refresh must still wait.
+func testDriftKeepsHold(t *testing.T, h RecorderHarness, holds func(*testing.T, string) []string) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	first := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
+	lost := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&first))
+	runSteps(t, h, lost, 0)
+	finishPhase(t, h, lost, true, true)
+
+	before := holds(t, f.unit.UnitID())
+	if !slices.Equal(before, []string{"0/lease-lost-reported/"}) {
+		t.Fatalf("holds before the drift check = %v, want one open hold", before)
+	}
+
+	check := newJob(f.unit, job.OperationRefresh, "")
+	check.Spec.Purpose = job.PurposeDriftCheck
+	check.Spec.Steps[0].Args = []string{toolTofu, stepPlan, "-refresh-only"}
+	kinds, err := job.PhasesFor(check.Spec.Executor, check.Spec.Operation, check.Spec.Purpose)
+	if err != nil || !slices.Equal(kinds, []job.PhaseKind{job.PhasePlan}) {
+		t.Fatalf("drift phases = %v, %v, want one plan", kinds, err)
+	}
+
+	check.Phases[0].Kind = kinds[0]
+	queued := create(t, h.Harness, f, check, nil)
+	ready := apply(t, h.Harness, f, dispatch(&queued))
+	a := claimOf(t, h.Harness, runnerTwo, time.Minute, runnerKind(&ready))
+	if a.Claim.Job != check.ID || a.Job.Spec.Purpose != job.PurposeDriftCheck {
+		t.Fatalf("claim = %s (%s), want drift check %s", a.Claim.Job, a.Job.Spec.Purpose, check.ID)
+	}
+
+	mustBegin(t, h, a, stepPlan)
+	mustEnd(t, h, a, stepPlan, 0)
+	finishPhase(t, h, a, true, false)
+	assertState(t, h.Harness, check.ID, job.StateSucceeded)
+
+	if after := holds(t, f.unit.UnitID()); !slices.Equal(after, before) {
+		t.Fatalf("holds after the drift check = %v, want %v", after, before)
+	}
+
+	next := create(t, h.Harness, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+	if _, err = h.Jobs.Apply(t.Context(), dispatch(&next), f.fence, nil); !errors.Is(err, job.ErrChangeHold) {
+		t.Fatalf("dispatch after the drift check = %v, want ErrChangeHold", err)
+	}
+
+	assertState(t, h.Harness, next.ID, job.StateQueued)
 }
 
 // RunHeldUnit tests that a change hold stops the dispatch and the claim of a
