@@ -205,7 +205,8 @@ func TestStoppedRestoreReportsTheRunners(t *testing.T) {
 		ActiveRunners: 2, OpenJoinTokens: 1,
 	}
 	kept := backup.KeepAccessResult{
-		ExpiredUpdateLeases: 0, Jobs: backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0}, Runners: want,
+		ExpiredUpdateLeases: 0, HeldUnits: nil,
+		Jobs: backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0}, Runners: want,
 	}
 
 	for name, tc := range map[string]struct {
