@@ -65,7 +65,8 @@ func (p releasePolicy) Authorize(
 	if a == identity.ActionNamespaceRead && obj == identity.NamespaceObject("acme") {
 		return nil
 	}
-	if (a == identity.ActionUnitRead || a == identity.ActionUnitWriteForced) && obj.UnitID() == "ws-1" &&
+	if (a == identity.ActionUnitRead || a == identity.ActionJobRead || a == identity.ActionUnitWriteForced) &&
+		obj.UnitID() == "ws-1" &&
 		obj.String() == "opentofu:acme/network" {
 		return nil
 	}
@@ -81,10 +82,36 @@ func holdHandler(
 	log *testAudit,
 ) http.HandlerFunc {
 	t.Helper()
+	return newReleaseHandler(t, units, deny, log).HoldReleaseHandler(svc)
+}
+
+type releaseNamespaceStore struct {
+	homedNamespaceStore
+
+	id namespace.ID
+}
+
+func (s releaseNamespaceStore) GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
+	ns, err := s.homedNamespaceStore.GetNamespace(ctx, name)
+	ns.ID = s.id
+	return ns, err
+}
+
+func newReleaseHandler(
+	t *testing.T,
+	units coreinventory.Reader,
+	deny identity.Action,
+	log *testAudit,
+) *apiinventory.Handler {
+	t.Helper()
 	var cfg apiinventory.Config
 	var err error
 	cfg.Namespaces, err = namespace.NewService(
-		namespace.Config{Store: homedNamespaceStore{}, Now: nil, Installation: "test-region"},
+		namespace.Config{
+			Store:        releaseNamespaceStore{homedNamespaceStore{}, namespace.NewID()},
+			Now:          nil,
+			Installation: "test-region",
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +130,7 @@ func holdHandler(
 		t.Fatal(err)
 	}
 
-	return h.HoldReleaseHandler(svc)
+	return h
 }
 
 func releaseUnit() coreinventory.Entry {
