@@ -60,7 +60,7 @@ func (d *DeletedSnapshot) Fence(
 		staged:     atomic.Bool{}, refused: false,
 	}
 	cfg.States = adapter
-	t := transactions{cfg: cfg, store: adapter}
+	t := transactions{cfg: cfg, writer: nil, store: adapter}
 	return t.ReleaseChangeHolds(ctx, in)
 }
 
