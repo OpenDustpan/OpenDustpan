@@ -185,6 +185,10 @@ func testRecheckAddsLiving(t *testing.T, h Harness) {
 
 	taken := claimWhenExpired(t, b)
 	checkLiving(t, a, taken, durable.ExpiryCounts{Expiries: 2, Living: 0})
+
+	// A takeover can occur at the exact millisecond of expiry. Only a
+	// heartbeat strictly after that expiry proves the holder lived past it.
+	waitClockPast(t, a, held.Claim)
 	beatAs(t, a, ownerA)
 
 	want := durable.ExpiryCounts{Expiries: 0, Living: 1}
