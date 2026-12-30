@@ -154,12 +154,12 @@ the scope adds the address set and the ID of the claim.
 | Status | Code | When |
 | --- | --- | --- |
 | 204 | | released |
-| 400 | `invalid-body` | no reason, no job, an unknown field |
-| 403 | `forbidden` | no `unit:write-forced`; or the caller is not a person |
+| 400 | `request.body-invalid` | no reason, no job, an unknown field |
+| 403 | `access.denied` | no `unit:write-forced`; or the caller is not a person |
 | 404 | `lock.target-not-found` | the unit does not exist, or the caller cannot read it |
 | 409 | `change-hold.changed` | the open holds are not the ones of the request |
 | 409 | `change-hold.none` | the unit has no hold that did not end |
-| 409 | the code of the force-unlock | the forced-write switch is off for a client-encrypted state |
+| 409 | `workspace.client-encrypted` | the forced-write switch is off for a client-encrypted state |
 | 409 | `change-hold.in-use` | another holder has a state lock or a live apply claim; the text names it |
 | 409 | `change-hold.job-runs` | the job of the hold is still live; the text names the cancel |
 

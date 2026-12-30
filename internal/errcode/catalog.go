@@ -90,6 +90,7 @@ func firstAreas() []func() []Spec {
 		authSpecs,
 		backupSpecs,
 		breakGlassSpecs,
+		changeHoldSpecs,
 		changeOrderSpecs,
 		uploadSpecs,
 		collectionSpecs,
