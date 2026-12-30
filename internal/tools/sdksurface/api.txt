@@ -3972,6 +3972,7 @@ func (*pkg/workspace.Service).Current(ctx context.Context, id pkg/workspace.ID) 
 func (*pkg/workspace.Service).DeletePurgedBlobs(ctx context.Context, ns pkg/namespace.ID, id pkg/workspace.ID) error
 func (*pkg/workspace.Service).DiffStates(ctx context.Context, to pkg/workspace.StateVersionID, from pkg/workspace.StateVersionID, cursor string, size int) (pkg/workspace.StateDiff, error)
 func (*pkg/workspace.Service).DiscardJSONRendering(ctx context.Context, id pkg/workspace.StateVersionID, tok internal/token.Token, content io.Reader) error
+func (*pkg/workspace.Service).FenceHeldUnit(ctx context.Context, input *pkg/workspace.HoldRelease) error
 func (*pkg/workspace.Service).ForBackup(owners pkg/workspace.StateOwners) (*pkg/workspace.BackupStates, error)
 func (*pkg/workspace.Service).ForceDelete(ctx context.Context, ref pkg/workspace.Ref, checked pkg/workspace.CheckedState, e pkg/audit.Entry) error
 func (*pkg/workspace.Service).ForceUnlock(ctx context.Context, id pkg/workspace.ID, by string, allow pkg/namespace.Overrides, record func() error, entry pkg/audit.Entry) (pkg/workspace.Workspace, bool, error)
@@ -9137,6 +9138,7 @@ type pkg/workspace.DeleteMode uint8
 type pkg/workspace.DeletedStore interface{PurgeWorkspace(ctx context.Context, id pkg/workspace.ID, fence pkg/namespace.Fence, dueBy time.Time, e pkg/audit.Entry) error; RestoreWorkspace(ctx context.Context, id pkg/workspace.ID, newName pkg/workspace.Name, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/workspace.Ref, error)}
 type pkg/workspace.EncryptedStateError struct{Name string}
 type pkg/workspace.ExpectedRestore struct{Current pkg/workspace.StateVersionID; Entry pkg/audit.Entry}
+type pkg/workspace.HoldRelease struct{Unit pkg/identity.Object; Fence pkg/namespace.Fence; Principal pkg/identity.Principal; By pkg/audit.Entry; Jobs []string; Reason string}
 type pkg/workspace.ID string
 type pkg/workspace.ItemBlame struct{Workspace pkg/workspace.ID; StateVersion pkg/workspace.StateVersionID; Changes []pkg/workspace.ResourceChange; Ordinal int64; ResourceCount int64; Opaque bool; LineageChanged bool}
 type pkg/workspace.ItemSummary struct{Ordinal int64; ResourceCount int64; Created int64; Updated int64; Replaced int64; Deleted int64; Opaque bool; LineageChanged bool}
