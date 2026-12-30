@@ -1000,10 +1000,9 @@ type Finish struct {
 	// LeaseLost is true when the launcher counted the claim as lost before
 	// this report and ended its steps. The claim can still be live on the
 	// server, because the answer to a renewal can get lost. The last state
-	// write of the step can be missing then. The server does not read this field
-	// yet. While the claim is live, the server takes the result as a normal one,
-	// and the apply claims of the job end with the job. A state lock that the step
-	// still holds stays, as after each job.
+	// write of the step can be missing then. If a changing step began,
+	// the server keeps the change hold on the unit even when this report
+	// says the phase succeeded. A state lock that the step still holds stays.
 	LeaseLost bool `json:"leaseLost,omitempty"`
 }
 
