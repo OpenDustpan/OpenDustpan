@@ -253,6 +253,18 @@ func TestForceUnlockWithFailedPutLeavesNoFence(t *testing.T) {
 		t.Fatalf("push v1: %v", err)
 	}
 
+	failingSvc, failing := failedFenceService(t, f)
+	_, _, err := failingSvc.ForceUnlock(ctx, f.ws.ID, "admin", noOverrides(), nil, forceEntry())
+	if !errors.Is(err, errPutFailed) {
+		t.Fatalf("force unlock with a failed content write: err = %v, want the failed write", err)
+	}
+
+	assertFailedFenceCleanup(t, f, failing)
+}
+
+func failedFenceService(t *testing.T, f fixture) (*workspace.Service, *failPutBlobs) {
+	t.Helper()
+
 	failing := &failPutBlobs{Store: f.blobs, mu: sync.Mutex{}, keys: nil}
 
 	failingSvc, err := workspace.NewService(workspace.Config{
@@ -277,11 +289,12 @@ func TestForceUnlockWithFailedPutLeavesNoFence(t *testing.T) {
 		t.Fatalf("service: %v", err)
 	}
 
-	_, _, err = failingSvc.ForceUnlock(ctx, f.ws.ID, "admin", noOverrides(), nil, forceEntry())
-	if !errors.Is(err, errPutFailed) {
-		t.Fatalf("force unlock with a failed content write: err = %v, want the failed write", err)
-	}
+	return failingSvc, failing
+}
 
+func assertFailedFenceCleanup(t *testing.T, f fixture, failing *failPutBlobs) {
+	t.Helper()
+	ctx := t.Context()
 	keys := failing.attempted()
 	if len(keys) != 1 {
 		t.Fatalf("attempted content writes = %d, want 1", len(keys))

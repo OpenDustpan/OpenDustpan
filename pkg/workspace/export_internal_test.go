@@ -10,6 +10,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // The reveal lookup over bytes and over an opener, and the masked set, for
@@ -304,4 +306,11 @@ func BuildFenceForTest(
 	ctx context.Context, s *Service, w Workspace, cur StateVersion, by string,
 ) (StateVersion, []byte, error) {
 	return s.buildFence(ctx, w, cur, by)
+}
+
+// StageFenceForTest uploads a pending fence without publishing it.
+func (s *Service) StageFenceForTest(
+	ctx context.Context, w Workspace, cur StateVersion, by string, fence namespace.Fence,
+) (StateVersion, error) {
+	return s.stageFence(ctx, w, cur, by, fence)
 }

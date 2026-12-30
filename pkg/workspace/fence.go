@@ -40,9 +40,42 @@ func (s *Service) releaseWithFence(
 		return Workspace{}, err
 	}
 
-	sv, content, err := s.buildFence(ctx, w, cur, by)
+	sv, err := s.stageFence(ctx, w, cur, by, fence)
 	if err != nil {
 		return Workspace{}, fmt.Errorf("force-unlock %s: %w", w.Ref, err)
+	}
+
+	released := w.released(sv.FinalizedAt, by, ReleaseForced)
+
+	entry.Version = strconv.FormatInt(sv.Serial, 10)
+
+	if fenceErr := s.states.FenceAndUnlock(ctx, released, sv, cur.ID, fence, entry); fenceErr != nil {
+		return Workspace{}, s.fenceRefused(ctx, w, sv, fence, fenceErr)
+	}
+
+	return released, nil
+}
+
+// stageFence uploads the sealed fence of cur under the caller's namespace
+// fence. The row stays pending. The returned version is ready for the
+// transaction that checks the workspace and publishes it. The caller must
+// clean up a definite refusal and keep the blob on an unknown outcome.
+func (s *Service) stageFence(
+	ctx context.Context, w Workspace, cur StateVersion, by string, fence namespace.Fence,
+) (StateVersion, error) {
+	if fence.Namespace != w.Ref.Namespace {
+		return StateVersion{}, fmt.Errorf("%w: fence belongs to another namespace", namespace.ErrFenced)
+	}
+	if by == "" || cur.Workspace != w.ID || cur.Status != StatusFinalized {
+		return StateVersion{}, fmt.Errorf(
+			"%w: a fence needs a principal and the current workspace state",
+			ErrInvalidState,
+		)
+	}
+
+	sv, content, err := s.buildFence(ctx, w, cur, by)
+	if err != nil {
+		return StateVersion{}, err
 	}
 
 	// The pending row names the key before the bytes land, so no sweep
@@ -51,7 +84,7 @@ func (s *Service) releaseWithFence(
 	// A force-unlock is the way out of a stuck lock, so the pending cap does
 	// not stop it.
 	if stageErr := s.states.CreateStateVersion(ctx, sv, fence, math.MaxInt); stageErr != nil {
-		return Workspace{}, fmt.Errorf("force-unlock %s: %w", w.Ref, stageErr)
+		return StateVersion{}, stageErr
 	}
 
 	size, err := s.store(ctx, storeInput{
@@ -65,9 +98,7 @@ func (s *Service) releaseWithFence(
 		unchecked:   false,
 	})
 	if err != nil {
-		return Workspace{}, fmt.Errorf(
-			"force-unlock %s: %w", w.Ref, errors.Join(err, s.dropFence(ctx, w, sv, fence)),
-		)
+		return StateVersion{}, errors.Join(err, s.dropFence(ctx, w, sv, fence))
 	}
 
 	sv.Status = StatusFinalized
@@ -75,19 +106,11 @@ func (s *Service) releaseWithFence(
 	sv.Size = size
 	// A fence changes the plain serial and lineage of the state, so its
 	// content is always plaintext: fenceContent refuses a state the client
-	// encrypted. The pending placeholder holds no bit; this finalize sets the
-	// plaintext bit.
+	// encrypted. The pending row holds no bit. Only the version
+	// passed to the final transaction has the plaintext bit.
 	sv.ClientEncrypted = ClientEncryptedNo
 
-	released := w.released(sv.FinalizedAt, by, ReleaseForced)
-
-	entry.Version = strconv.FormatInt(sv.Serial, 10)
-
-	if fenceErr := s.states.FenceAndUnlock(ctx, released, sv, cur.ID, fence, entry); fenceErr != nil {
-		return Workspace{}, s.fenceRefused(ctx, w, sv, fence, fenceErr)
-	}
-
-	return released, nil
+	return sv, nil
 }
 
 // buildFence returns the pending fence version of w that follows cur, and the
@@ -130,8 +153,8 @@ func (s *Service) buildFence(
 		Size:            0,
 		Force:           false,
 		Sealed:          true,
-		// The placeholder is pending: it holds no bit yet. releaseWithFence
-		// sets the plaintext bit when it finalizes the version.
+		// The placeholder is pending. stageFence sets the plaintext bit
+		// on the candidate only after a successful upload.
 		ClientEncrypted: ClientEncryptedUnknown,
 		RestoredFrom:    "",
 		SensitiveMarks:  cur.SensitiveMarks,
