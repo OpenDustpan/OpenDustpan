@@ -379,15 +379,17 @@ maintenance mode, because nobody checked the live data.
 }
 ```
 
-The answer holds no detail of the failed check. Read the error text in
-`GET /api/dustpan/v1/restores/{id}`. There are 2 ways out:
+Read `uncheckedRestore.id` for the restore ID and `uncheckedRestore.failureCode`
+for the reason the installation stays in maintenance mode. Read
+`GET /api/dustpan/v1/restores/{id}` for the error text of the failed check.
+There are 2 ways out:
 
 - Restore another backup, for example the backup that the server took before
   the restore. When the data of that restore passes its checks, the server
   leaves maintenance mode. If an operator entered the mode before the failed
   restore, the mode stays: end it with a leave that names no restore.
-- Check the data, then leave maintenance mode. Name the restore whose data you
-  checked:
+- Check the data, then leave maintenance mode. Set `uncheckedRestore` in the
+  request to the ID of the restore whose data you checked.
 
   ```sh
   curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
@@ -884,17 +886,19 @@ When the manifest or a blob changes before the swap, the restore ends `failed`
 and the live data stays as it was. After the swap, the server copies each blob
 that the restored data names and that is missing in its blob store. When the
 manifest or such a blob changed, the server writes no changed bytes, and the
-restore ends `failed` with a text like this one:
+restore ends `failed`. For example, the error text can start with this message.
 
 ```text
 object "blobs/<key>" of the backup has other bytes than the manifest names: backup data is corrupt: the database is restored, and blobs that it names can be missing: make sure that nobody else can write to the backup target, then run opendustpan restore --backup bkp-<id> to restore the data from before this restore
 ```
 
-The restored database is then live, and the server leaves the maintenance mode
-that it entered. Keep users out of the installation, because a stack or a
-workspace whose blob is missing cannot be read. Never copy an object that a text
-or a check names as changed into the blob store of the server. Then do these
-steps in this order:
+The restored database is live. The installation stays in maintenance mode
+because the restored data did not pass its checks. A stack or workspace with
+a missing blob cannot be read. Keep maintenance mode on while you check the
+backups. See [A restore that failed after the swap](#a-restore-that-failed-after-the-swap).
+
+Never copy an object that a text or a check names as changed into the blob store
+of the server. Do these steps in this order:
 
 1. Find out who can write to the backup target, and take the write access away
    from everybody but the server. A backup has no signature. So a backup in a
