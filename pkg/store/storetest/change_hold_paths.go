@@ -46,6 +46,7 @@ type holdPath struct {
 // damaged hold.
 func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 	t.Helper()
+	testWorkspaceHoldRelease(t, newWorld)
 
 	t.Run("a purge removes the holds of the unit", func(t *testing.T) {
 		t.Parallel()
