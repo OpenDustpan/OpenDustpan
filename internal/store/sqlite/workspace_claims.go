@@ -65,6 +65,29 @@ type workspaceClaimTx struct {
 	fence   namespace.Fence
 }
 
+// CheckHoldReleaseClaims refuses a new lineage while another holder can
+// still upload state. The workspace lock orders this read with new claims
+// and renewals. The caller must also check the exact open holds, running
+// jobs and state lock, and publish in this same transaction.
+func (t *workspaceClaimTx) CheckHoldReleaseClaims(ctx context.Context) error {
+	now, err := storeNow(ctx, t.q)
+	if err != nil {
+		return fmt.Errorf("read the time for a change hold: %w", err)
+	}
+
+	c, err := t.q.GetCompetingChangeHoldClaim(ctx, db.GetCompetingChangeHoldClaimParams{
+		WorkspaceID: t.ws.String(), NowMs: now,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read a competing apply claim: %w", err)
+	}
+
+	return &changehold.ClaimInUseError{Claim: c.ID, Job: c.JobID, Principal: c.Principal}
+}
+
 // Workspace implements workspace.ClaimTx. It reads the row in the
 // transaction, after the claim lock, so a lock that committed before the claim
 // lock is in it.

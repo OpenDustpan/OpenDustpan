@@ -9754,6 +9754,43 @@ func (q *Queries) GetCollectionOfUnit(ctx context.Context, arg GetCollectionOfUn
 	return i, err
 }
 
+const getCompetingChangeHoldClaim = `-- name: GetCompetingChangeHoldClaim :one
+SELECT c.id, c.job_id, c.principal FROM workspace_claims AS c
+WHERE c.workspace_id = $1 AND c.state = 'accepted'
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > $2)
+  AND (c.job_id = '' OR NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = c.workspace_id AND h.job_id = c.job_id AND h.ended_at_ms IS NULL
+        AND (h.opened_at_ms IS NOT NULL OR NOT EXISTS (
+            SELECT 1 FROM durable_operations AS o
+            WHERE o.id = h.operation_id AND o.state = 'running' AND o.claim_token = h.claim_token
+              AND o.claim_expires_at_ms > $2
+        ))
+  ))
+ORDER BY c.seq LIMIT 1
+`
+
+type GetCompetingChangeHoldClaimParams struct {
+	WorkspaceID string
+	NowMs       int64
+}
+
+type GetCompetingChangeHoldClaimRow struct {
+	ID        string
+	JobID     string
+	Principal string
+}
+
+// A new lineage affects every claim, even one on disjoint addresses. Only
+// the jobs of open holds of this workspace are not other holders. A wrapper
+// has no job. A lost operation opens its hold even before the sweep.
+func (q *Queries) GetCompetingChangeHoldClaim(ctx context.Context, arg GetCompetingChangeHoldClaimParams) (GetCompetingChangeHoldClaimRow, error) {
+	row := q.db.QueryRow(ctx, getCompetingChangeHoldClaim, arg.WorkspaceID, arg.NowMs)
+	var i GetCompetingChangeHoldClaimRow
+	err := row.Scan(&i.ID, &i.JobID, &i.Principal)
+	return i, err
+}
+
 const getConfigVersion = `-- name: GetConfigVersion :one
 SELECT id, workspace_id, created_by, created_at_ms, speculative, state, upload_digest, upload_expires_at_ms,
        uploaded_at_ms, body_mac, file_set, reason

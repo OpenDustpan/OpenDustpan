@@ -60,6 +60,7 @@ func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 	})
 
 	testHoldOfJobs(t, newWorld)
+	testHoldReleaseClaims(t, newWorld)
 	testPulumiCancelHolds(t, newWorld)
 
 	t.Run("a staged fence on a held workspace without a lock", func(t *testing.T) {

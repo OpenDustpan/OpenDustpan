@@ -602,6 +602,24 @@ WHERE h.unit_id = sqlc.arg(unit_id) AND h.cause = sqlc.arg(cause)
   AND i.namespace = sqlc.arg(namespace) AND i.name = sqlc.arg(unit_name)
   AND h.opened_at_ms IS NULL AND h.ended_at_ms IS NULL;
 
+-- name: GetCompetingChangeHoldClaim :one
+-- A new lineage affects every claim, even one on disjoint addresses. Only
+-- the jobs of open holds of this workspace are not other holders. A wrapper
+-- has no job. A lost operation opens its hold even before the sweep.
+SELECT c.id, c.job_id, c.principal FROM workspace_claims AS c
+WHERE c.workspace_id = sqlc.arg(workspace_id) AND c.state = 'accepted'
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms))
+  AND (c.job_id = '' OR NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = c.workspace_id AND h.job_id = c.job_id AND h.ended_at_ms IS NULL
+        AND (h.opened_at_ms IS NOT NULL OR NOT EXISTS (
+            SELECT 1 FROM durable_operations AS o
+            WHERE o.id = h.operation_id AND o.state = 'running' AND o.claim_token = h.claim_token
+              AND o.claim_expires_at_ms > sqlc.arg(now_ms)
+        ))
+  ))
+ORDER BY c.seq LIMIT 1;
+
 -- name: HasStandingChangeHold :one
 -- Reports whether a unit has a hold that did not end. Almost no unit has one, so
 -- the write paths ask this first and read the clock and the rows only for a hold.

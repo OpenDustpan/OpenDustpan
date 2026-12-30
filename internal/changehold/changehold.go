@@ -29,6 +29,8 @@ var (
 	// ErrChanged reports a release whose jobs are not the jobs of the open
 	// holds. Nothing changed.
 	ErrChanged = errors.New("the change holds are not the ones of the request: read them again")
+	// ErrInUse reports a release that would stop another holder from uploading state.
+	ErrInUse = errors.New("another holder uses the workspace")
 	// ErrJobRuns reports a release while the job of a hold still runs.
 	ErrJobRuns = errors.New("the job of the change hold still runs: cancel the job first")
 	// ErrInvalid reports a hold with a value that no write stores.
@@ -343,4 +345,21 @@ func RefuseOpen(rows []Row, u Unit, now time.Time) error {
 	return checkRows(rows, u, now, func(h *Hold, s Standing) bool {
 		return !h.Ended() && !h.Live(s.Lease, s.Now)
 	})
+}
+
+// ClaimInUseError identifies the first other live claim of the workspace.
+// Job is empty for the local wrapper.
+type ClaimInUseError struct {
+	Claim     string
+	Job       string
+	Principal string
+}
+
+func (e *ClaimInUseError) Error() string {
+	return fmt.Sprintf("%s: claim %q of %q", ErrInUse, e.Claim, e.Principal)
+}
+
+// Is reports whether target is ErrInUse.
+func (e *ClaimInUseError) Is(target error) bool {
+	return target == ErrInUse
 }
