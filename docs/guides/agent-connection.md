@@ -35,7 +35,7 @@ Use the token of a person with the role `installation-operator` or
 Send the name and the value. The value is at most 16 KiB.
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"name":"openai-key","value":"<the key>"}' \
   "$SERVER/api/agent/secrets"
 ```
@@ -54,7 +54,7 @@ Send the new value to the reference. The answer holds the metadata with
 the new time.
 
 ```
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PUT -H @- -H "Content-Type: application/json" \
   -d '{"value":"<the new key>"}' \
   "$SERVER/api/agent/secrets/itm-abc1"
 ```
@@ -62,7 +62,7 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json
 ## Read the items
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/agent/secrets"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/agent/secrets"
 ```
 
 The answer holds `secrets`: the reference, the name and the time of each
@@ -71,7 +71,7 @@ item, newest first, and no value.
 ## Read the connection document
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/agent/connection"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/agent/connection"
 ```
 
 The answer holds `document` and `version`. The document holds references
@@ -82,7 +82,7 @@ credential exists.
 ## Read the formats
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/agent/formats"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/agent/formats"
 ```
 
 The answer is an object with one key, `formats`, that holds the list of the
@@ -101,13 +101,13 @@ rule that names the range and the port of the model server. Send the whole list:
 replaces the stored list.
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/server/egress-allowlist"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/server/egress-allowlist"
 ```
 
 A new installation answers `{"hosts":[],"cidrs":[]}`.
 
 ```
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PUT -H @- -H "Content-Type: application/json" \
   -d '{"hosts":["models.example.com"],"cidrs":[{"cidr":"10.0.0.0/8","port":443,"http":false}]}' \
   "$SERVER/api/server/egress-allowlist"
 ```
@@ -122,18 +122,66 @@ holds no document, it answers 404 with the code
 `agent-connection.not-connected`, and the item has no reference to delete.
 
 ```
-curl -X DELETE -H "Authorization: Bearer $TOKEN" "$SERVER/api/agent/connection"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X DELETE -H @- "$SERVER/api/agent/connection"
 ```
 
 Then delete the item.
 
 ```
-curl -X DELETE -H "Authorization: Bearer $TOKEN" "$SERVER/api/agent/secrets/itm-abc1"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X DELETE -H @- "$SERVER/api/agent/secrets/itm-abc1"
 ```
 
 A delete while a stored document refers to the item answers 409 with the
 code `agent-connection.secret-in-use`, and the item stays. Disconnect with
 `DELETE /api/agent/connection` first, then delete it.
+
+## The agent HMAC key
+
+The installation holds one agent HMAC key. It is a random key of 32 bytes,
+sealed with an installation key. No route reads, changes or lists it.
+
+The server makes the key at the first start that can write, and writes the
+audit entry `agent:hmac-key:create` with the subject `@server` in the scope of
+the server. Each later start opens the stored key and does not change it.
+
+| At the start | What the server does |
+| --- | --- |
+| No key, production | It makes the key. |
+| No key, maintenance mode | It starts, and logs a warning. The next start after maintenance mode ends makes the key. |
+| No key, `opendustpan dev` | It starts, and logs that it makes no key. So a backup of a new trial server does not depend on the key of `dev`. |
+| A key that does not open | It stops, and the error names the cause. |
+| A key that does not open, maintenance mode | It starts, and logs an error with the cause, so that you can restore a backup. |
+
+The error starts with `cannot initialize the agent HMAC key` and ends with
+the cause:
+
+| Cause | What to check |
+| --- | --- |
+| `the read of the stored key or of its installation key failed` | The database and its log, and the key wrapper. |
+| `the stored key is not valid` | The table `agent_hmac_key`. |
+| `the installation key does not open the stored key` | The key-encryption key, and the tables `installation_secret_keys` and `agent_hmac_key`. They must come from the same installation. |
+| `the server cannot confirm the maintenance state` | The database and its log. |
+| `the server cannot make and store a key` | The database, the audit log and the key wrapper. |
+
+When the stored key is damaged or its installation key is lost, take both from a
+backup.
+The server must run for a restore. Use one of these ways:
+
+- The server is in maintenance mode. It starts with the bad key, so restore a
+  backup.
+- The server is not in maintenance mode. It does not start on this database.
+  Start it on an empty database with the same key-encryption key, then restore a
+  backup, as for a recovery on a new machine. Keep the old database until the
+  restore ends.
+
+The caller of the restore must hold `server:restore-access`, or be the bootstrap
+administrator. A restore by another caller keeps the bad key of the database,
+unless the setting
+[`restore.replace-access-tables`](restore-access-setting.md) is `true`.
+
+A restore keeps or replaces the key together with the installation key that
+seals it. The secret items always come from the backup, with their installation key. See
+[Back up, restore and upgrade](backup-restore-upgrade.md).
 
 ## Errors
 

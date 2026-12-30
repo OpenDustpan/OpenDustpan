@@ -15,8 +15,8 @@
 //
 // A sign-in through the browser runs in two requests: the start, which
 // sends the browser to the identity provider, and the callback. A Request
-// carries the state of the flow between the two. A callback takes its
-// request once.
+// carries the state of the flow between the two, in a sealed cookie of the
+// browser. The server stores no request.
 //
 // Each change of a session writes its audit entry in the same transaction
 // as the change (fail closed): both commit, or neither.
@@ -35,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -119,23 +120,26 @@ const (
 // time of the authentication at the identity provider: it can be before
 // CreatedAt. LastSeenAt is the time of the last recorded use. EndedAt is
 // zero for a session that no sign-out and no administrator ended, and
-// EndReason is empty then. SourceIP and UserAgent describe the browser at
+// EndReason is empty then. SignInReason is the text that a person typed at the
+// sign-in of a break-glass account, and is empty for every other session: a
+// break-glass session with no valid one authenticates nothing. SourceIP and UserAgent describe the browser at
 // the sign-in, for a person who reviews the sessions. Generation is the
 // session generation of the principal that the sign-in read: the session
 // authenticates only while it is the stored generation. A new session with
 // the generation 0 takes the stored generation in the write that stores it.
 type Session struct {
-	CreatedAt   time.Time
-	LastSeenAt  time.Time
-	AuthTime    time.Time
-	EndedAt     time.Time
-	ID          string
-	PrincipalID string
-	Provider    string
-	EndReason   EndReason
-	SourceIP    string
-	UserAgent   string
-	Generation  uint64
+	CreatedAt    time.Time
+	LastSeenAt   time.Time
+	AuthTime     time.Time
+	EndedAt      time.Time
+	ID           string
+	PrincipalID  string
+	Provider     string
+	EndReason    EndReason
+	SignInReason string
+	SourceIP     string
+	UserAgent    string
+	Generation   uint64
 }
 
 // ActiveBounds are the times after which the last use and the creation of
@@ -200,13 +204,16 @@ type Owner struct {
 // time of the lookup. The policies come from the same read as the session,
 // so a change applies to the next lookup on every instance. Generation is
 // the stored session generation of the owner, from the same read.
+// RequestRecorded is true when Sessions.Authenticate wrote the audit entry of
+// the request; a store leaves it false.
 type Match struct {
-	Session    Session
-	Owner      Owner
-	Digest     Digest
-	Policy     Policy
-	Accounts   AccountPolicy
-	Generation uint64
+	Session         Session
+	Owner           Owner
+	Digest          Digest
+	Policy          Policy
+	Accounts        AccountPolicy
+	Generation      uint64
+	RequestRecorded bool
 }
 
 // AccountPolicy is the part of the access token policy that a console
@@ -219,12 +226,14 @@ type AccountPolicy struct {
 // Request is the state of one sign-in between its start and its callback.
 // Provider names the sign-in method. Nonce goes into the ID token, and
 // Verifier is the PKCE code verifier (RFC 7636): both are secret until the
-// callback. ReturnPath is where the browser goes after the sign-in: a path
+// callback. A request to a CAS server has neither, because the protocol has no
+// place for them: a CAS ticket is valid only for its service URL, which holds
+// the state. ReturnPath is where the browser goes after the sign-in: a path
 // of this server. MaxAge is the max_age that the start sent to the provider,
 // when HasMaxAge is true: the callback refuses an authentication older
-// than it. A request expires at ExpiresAt. A stored request works once. A
-// request in a sealed sign-in request cookie works until ExpiresAt, and the
-// identity provider gives each code once.
+// than it. The sealed sign-in request cookie holds the request, and it works
+// until ExpiresAt. The callback deletes the cookie, each server sends one token
+// request for each state, and the identity provider accepts each code once.
 type Request struct {
 	CreatedAt  time.Time
 	ExpiresAt  time.Time
@@ -240,17 +249,21 @@ type Request struct {
 // callback.
 const RequestLifetime = 10 * time.Minute
 
+// MaxReturnPathLength is the longest return path of a sign-in, in bytes. The
+// sign-in request cookie holds the path, and a browser keeps at most 4096 bytes
+// of a cookie.
+const MaxReturnPathLength = 1024
+
 // Limits of the text fields, in bytes, and of the IDs.
 const (
-	maxIDLength         = 64
-	maxProviderLength   = 64
-	maxSourceIPLength   = 64
-	maxUserAgentLength  = 512
-	maxReturnPathLength = 2048
-	minVerifierLength   = 43
-	maxVerifierLength   = 128
-	minNonceLength      = 16
-	maxNonceLength      = 128
+	maxIDLength        = 64
+	maxProviderLength  = 64
+	maxSourceIPLength  = 64
+	maxUserAgentLength = 512
+	minVerifierLength  = 43
+	maxVerifierLength  = 128
+	minNonceLength     = 16
+	maxNonceLength     = 128
 )
 
 // idPrefix starts each session ID. An ID is opaque: never parse it.
@@ -269,6 +282,13 @@ func (s Session) Validate() error {
 
 	if err := s.validateTimes(); err != nil {
 		return err
+	}
+
+	// Defense in depth: the sign-in checks the reason that the person typed.
+	// This check stays so that no caller can store a reason that the audit log
+	// refuses; it does not rely on the sign-in.
+	if err := audit.ValidateReason(s.SignInReason); err != nil {
+		return fmt.Errorf("%w: sign-in reason: %w", ErrInvalid, err)
 	}
 
 	return s.validateBrowser()
@@ -335,12 +355,23 @@ func (r Request) Validate() error {
 	switch {
 	case !ident.Valid(r.Provider, maxProviderLength):
 		return fmt.Errorf("%w: provider %q", ErrInvalid, r.Provider)
+	case r.Nonce == "" && r.Verifier == "":
+		// BeginRequest lets only a request to a CAS server have neither.
+		return r.validateReturn()
 	case !unreserved(r.Nonce, minNonceLength, maxNonceLength):
 		return fmt.Errorf("%w: the nonce is not %d to %d unreserved characters", ErrInvalid,
 			minNonceLength, maxNonceLength)
 	case !unreserved(r.Verifier, minVerifierLength, maxVerifierLength):
 		return fmt.Errorf("%w: the PKCE verifier is not %d to %d unreserved characters (RFC 7636)", ErrInvalid,
 			minVerifierLength, maxVerifierLength)
+	default:
+		return r.validateReturn()
+	}
+}
+
+// validateReturn checks the return path, the times and the max_age of r.
+func (r Request) validateReturn() error {
+	switch {
 	case !ValidReturnPath(r.ReturnPath):
 		return fmt.Errorf("%w: return path %q is not a path of this server", ErrInvalid, r.ReturnPath)
 	case r.CreatedAt.IsZero() || !r.ExpiresAt.After(r.CreatedAt):
@@ -374,15 +405,17 @@ func unreserved(v string, minLen, maxLen int) bool {
 }
 
 // ValidReturnPath reports whether p is a path of this server that a sign-in
-// can send the browser to: it starts with one slash, it is not a
+// can send the browser to: it has at most MaxReturnPathLength bytes, it starts
+// with one slash, it is not a
 // protocol-relative URL, and it holds no backslash and no control
 // character. So a callback can never send the browser to another host.
 func ValidReturnPath(p string) bool {
-	if len(p) > maxReturnPathLength || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
+	rest, ok := strings.CutPrefix(p, "/")
+	if !ok || len(p) > MaxReturnPathLength || strings.HasPrefix(rest, "/") {
 		return false
 	}
 
-	for _, c := range []byte(p) {
+	for _, c := range []byte(rest) {
 		if c == '\\' || c < 0x20 || c == 0x7f {
 			return false
 		}

@@ -83,7 +83,8 @@ func testManifest(t *testing.T, blobs []ManifestBlob, damaged []DamagedBlob) Man
 	}
 
 	return Manifest{
-		CreatedAt: time.Unix(1700000000, 0).UTC(), ID: preBackupID, Attempt: preAttempt, Dialect: DialectSQLite,
+		LeftOutJobs: nil,
+		CreatedAt:   time.Unix(1700000000, 0).UTC(), ID: preBackupID, Attempt: preAttempt, Dialect: DialectSQLite,
 		PrimaryInstallations: nil, WrapperIDs: nil, Blobs: blobs, Version: "test",
 		SQLSHA256: hex.EncodeToString(sha[:]),
 		Format:    FormatVersion, SchemaVersion: BaselineSchemaVersion, SQLSize: size, RowCounts: counts,
@@ -418,7 +419,7 @@ func TestLiveBlobsErrorQuotesHostileKeys(t *testing.T) {
 			Keys:     []string{"a\r\nINFO forged", `b"c`},
 		}
 
-		text := sanitizeRestoreError(refused)
+		text := stableRestoreText(refused)
 		if strings.ContainsAny(text, "\r\n") || !strings.Contains(text, `"a\r\nINFO forged"`) {
 			t.Errorf("text of %v = %q, want the keys quoted", sentinel, text)
 		}

@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -62,6 +63,12 @@ var (
 	// ErrClaimEnded reports a use of a claim that already ended. The server
 	// refuses the request.
 	ErrClaimEnded = errors.New("claim already ended")
+	// ErrClaimNoApply reports a claim of a job that has no apply phase. A claim
+	// reserves the resources of an apply, so such a job would only block the
+	// applies of others. It wraps identity.ErrDenied. The server answers 403 and
+	// stores no claim. Code rule: only a job with an apply phase registers an
+	// apply claim.
+	ErrClaimNoApply = fmt.Errorf("%w: the job has no apply phase", identity.ErrDenied)
 	// ErrClaimRequired reports an apply of a job that has no accepted claim:
 	// its claim ended, or it has none. The server answers 409. Code rule: the
 	// apply of an OpenTofu job needs an accepted claim, the apply of a Pulumi
@@ -116,8 +123,12 @@ type Claim struct {
 	WorkspaceID ID
 	// Base is the state version that the plan of the claim used.
 	Base StateVersionID
+	// NoState is set when the plan of the claim found a workspace with no
+	// state. Base is then empty. Only a claim of the whole workspace can have it.
+	NoState bool
 	// Addresses is the normalized address set of the claim: trimmed,
-	// sorted and deduplicated. Compare only against accepted claims.
+	// sorted and deduplicated. Compare only against accepted claims. It is empty
+	// for a claim of the whole workspace, which holds every address.
 	Addresses []string
 	// Principal is the subject that registered the claim.
 	Principal string
@@ -133,8 +144,19 @@ type Claim struct {
 	// set for a refused claim only.
 	BlockerID string
 	// OverlapAddress is the first address that this claim shares with the
-	// blocker. It is set for a refused claim only.
+	// blocker. It is set for a refused claim only, and is empty when the claim
+	// has a RefusalCase.
 	OverlapAddress string
+	// StrictCase is why the claim takes turns with every other claim of the
+	// workspace, or empty.
+	StrictCase StrictCase
+	// RefusalCase is the strict case that refused this claim. It is set only
+	// for a refused claim that shares no address with the blocker.
+	RefusalCase StrictCase
+	// PlanID is the ID of the stored plan that the server read for the claim of
+	// a job. The claim holds for that plan only. It is empty for a claim with no
+	// job, and for a claim whose plan the server could not read.
+	PlanID string
 	// StartedAt is when the server accepted the claim.
 	StartedAt time.Time
 	// EndedAt is when the job of the claim ended or its lease expired.
@@ -146,15 +168,26 @@ type Claim struct {
 	// RenewedAt is when the wrapper last renewed the lease. It is zero for a
 	// claim that no one renewed.
 	RenewedAt time.Time
+	// LastClientSerial is the serial that the client declared for the last
+	// committed upload under the claim. It is nil before the first commit. The
+	// server gives the merged version another serial. A direct write of the job
+	// of a strict claim counts too: it raises this serial to its own, and a
+	// forced one sets it.
+	LastClientSerial *int64
 }
 
 // OverlapError is the refusal of a claim that shares an address with an
-// accepted claim. Blocker is the ID of the accepted claim.
+// accepted claim, or that takes turns with it. Blocker is the ID of the
+// accepted claim.
 type OverlapError struct {
 	// Blocker is the ID of the accepted claim that blocks the request.
 	Blocker string
-	// Address is the first address that the request shares with the blocker.
+	// Address is the first address that the request shares with the blocker, or
+	// empty when the two take turns for Case.
 	Address string
+	// Case is the strict case for which the two claims take turns, or empty
+	// when they share Address.
+	Case StrictCase
 	// Refused is the refused claim that the registry committed, or the zero
 	// claim when it stored none (a request with no job).
 	Refused Claim
@@ -162,6 +195,10 @@ type OverlapError struct {
 
 // Error reports the refusal with the blocking claim.
 func (e *OverlapError) Error() string {
+	if e.Address == "" && e.Case != StrictNone {
+		return fmt.Sprintf("claim takes turns with an accepted claim: blocked by %s, case %s", e.Blocker, e.Case)
+	}
+
 	if e.Address == "" {
 		return fmt.Sprintf("%s: blocked by %s", ErrClaimOverlap, e.Blocker)
 	}
@@ -247,7 +284,7 @@ type RegisterClaimRequest struct {
 }
 
 // ClaimRegistryConfig holds the dependencies of a ClaimRegistry. Every
-// port but Deleted and Manual is required.
+// port but Deleted, Manual, Plans and CheckApplyJob is required.
 type ClaimRegistryConfig struct {
 	// Workspaces reads the workspace of a claim.
 	Workspaces ClaimWorkspaces
@@ -259,6 +296,16 @@ type ClaimRegistryConfig struct {
 	// Manual refuses a claim on a workspace that a manual lock covers.
 	// Nil turns the check off.
 	Manual ManualLocks
+	// Plans reads the stored plan of the job of a claim. Nil proves nothing, so
+	// each claim of a job is then strict and takes turns.
+	Plans claimPlans
+	// CheckApplyJob returns nil when the job jobID holds the workspace id and has
+	// an apply phase. It returns an error that matches ErrClaimNoApply for a job
+	// with no apply phase, and an error that wraps identity.ErrDenied for a job
+	// that does not exist, that ended or that holds another unit. Any other error
+	// means that the answer is not known, and it refuses the claim too. Nil refuses
+	// each claim of a job, because the registry then cannot know if the job applies.
+	CheckApplyJob func(ctx context.Context, jobID string, id ID) error
 	// Store persists the claims. It is required: the registry has no
 	// default store, so a server never holds claims in memory by accident.
 	Store ClaimStore
@@ -280,6 +327,8 @@ type ClaimRegistry struct {
 	versions   ClaimVersions
 	deleted    ClaimDeleted
 	manual     ManualLocks
+	plans      claimPlans
+	applyJob   func(ctx context.Context, jobID string, id ID) error
 	store      ClaimStore
 }
 
@@ -312,6 +361,8 @@ func NewClaimRegistry(cfg ClaimRegistryConfig) (*ClaimRegistry, error) {
 		versions:   cfg.Versions,
 		deleted:    cfg.Deleted,
 		manual:     cfg.Manual,
+		plans:      cfg.Plans,
+		applyJob:   cfg.CheckApplyJob,
 		store:      cfg.Store,
 	}, nil
 }
@@ -342,8 +393,12 @@ func NormalizeClaimAddresses(addresses []string) []string {
 // ErrClaimReplace for a replace plan, ErrClaimNotFound for a missing
 // workspace, ErrClaimDeleted for a deleted workspace, ErrClaimLocked for
 // a locked workspace, ErrClaimBadBase for an unknown base, an
-// OverlapError for a shared address, a TouchedBaseError for a base that
-// a later version touched, or namespace.ErrFenced for a stale fence.
+// OverlapError for a shared address or a claim that takes turns, a
+// TouchedBaseError for a base that a later version touched and for a strict
+// claim whose base is not the current state version, or namespace.ErrFenced
+// for a stale fence. For the claim of a job it also returns ErrClaimNoApply
+// when the job has no apply phase, and identity.ErrDenied when the job cannot
+// hold the workspace.
 func (r *ClaimRegistry) Register(
 	ctx context.Context, req *RegisterClaimRequest, fence namespace.Fence,
 ) (Claim, error) {
@@ -354,13 +409,22 @@ func (r *ClaimRegistry) Register(
 
 	w := checked.workspace
 
+	// The stored plan is in the blob store: read it here, before the
+	// transaction, so that no blob read runs under the claim lock. A plan does
+	// not change after its commit, so the answer stays true.
+	proof, err := r.proofOf(ctx, w, req.JobID)
+	if err != nil {
+		return Claim{}, err
+	}
+
 	var out Claim
 
 	// The start of the phase of the job comes from the lock service, which has
 	// a store of its own: read it here, before the transaction, so that the
 	// check under the claim lock calls no service.
 	call := &registerCall{
-		req: req, normalized: checked.normalized, base: checked.base, phaseStart: r.phaseStart(ctx, w, req.JobID),
+		req: req, normalized: checked.normalized, base: checked.base, proof: proof,
+		phaseStart: r.phaseStart(ctx, w, req.JobID),
 	}
 
 	err = r.store.WithClaims(ctx, w.ID, fence, func(tx ClaimTx) error {
@@ -388,15 +452,22 @@ func (r *ClaimRegistry) Register(
 
 // refusalOf returns the OverlapError that a stored refused claim answers.
 func refusalOf(refused *Claim) *OverlapError {
-	return &OverlapError{Blocker: refused.BlockerID, Address: refused.OverlapAddress, Refused: *refused}
+	return &OverlapError{
+		Blocker: refused.BlockerID,
+		Address: refused.OverlapAddress,
+		Case:    refused.RefusalCase,
+		Refused: *refused,
+	}
 }
 
-// ApplyClaim checks that the job holds an accepted claim on the workspace, for
-// the start of its apply. It returns nil for a job with an accepted claim. It
+// ApplyClaim checks that the job holds an accepted claim on the workspace for
+// the plan planID, which is the newest stored plan of the job, for the start of
+// its apply. It returns nil for a job with such a claim. A claim of another plan
+// of the job does not count: the job planned again after it registered. It
 // returns the OverlapError of the stored refusal for a job whose claim was
 // refused, and an error that matches ErrClaimRequired for a job whose claim
 // ended or whose lease ended, and for a job with no claim. It fails closed on a store error.
-func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID string) error {
+func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID, planID string) error {
 	// Defense in depth: the callers pass the job ID of a job that they read. This
 	// check stays so that an empty ID never matches the accepted claim of the
 	// local wrapper, which has no job ID, and it does not rely on the callers.
@@ -427,7 +498,7 @@ func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID st
 			continue
 		}
 
-		if c.State == ClaimAccepted {
+		if c.State == ClaimAccepted && c.PlanID == planID {
 			return nil
 		}
 
@@ -517,11 +588,21 @@ func (r *ClaimRegistry) ExpireLeases(ctx context.Context, fence namespace.Fence,
 // an error that matches ErrClaimNotFound for a claim that does not exist on the
 // workspace or that another principal registered, ErrClaimEnded for a claim
 // that ended or whose lease ended, and ErrClaimInvalid for a claim of a job,
-// which has no lease.
+// which has no lease. It returns ErrClaimNotFound for a principal with a mark of
+// a job token.
 func (r *ClaimRegistry) Renew(
-	ctx context.Context, ws ID, claimID, principal string, fence namespace.Fence,
+	ctx context.Context, ws ID, claimID string, principal *identity.Principal, fence namespace.Fence,
 ) (Claim, error) {
-	renewal := ClaimRenewal{Workspace: ws, ClaimID: claimID, Principal: principal, Now: r.now(), Lease: r.lease}
+	// Defense in depth: the handler refuses a job token too. This check stays
+	// because a job token has the subject of the person who started the job, so
+	// the store cannot tell the two apart.
+	if principal.ClaimsJob() {
+		return Claim{}, fmt.Errorf("%w: a job token renews no claim", ErrClaimNotFound)
+	}
+
+	renewal := ClaimRenewal{
+		Workspace: ws, ClaimID: claimID, Principal: principal.Subject, Now: r.now(), Lease: r.lease,
+	}
 
 	claim, err := r.store.RenewClaim(ctx, fence, renewal)
 	if errors.Is(err, ErrNotFound) {
@@ -543,37 +624,6 @@ func (r *ClaimRegistry) Renew(
 	return claim, nil
 }
 
-// NoteCommitted records that the version sv committed on its workspace with
-// the touched addresses, so later claims with an older base fail the
-// touched-base check. The touch carries the finalize time that the store
-// stamped on sv: NoteCommitted reads sv again, because the store can stamp a
-// later time than the caller holds. The merge path calls it right after its
-// commit transaction; tests call it to stand in for a later version.
-func (r *ClaimRegistry) NoteCommitted(
-	ctx context.Context, fence namespace.Fence, sv *StateVersion, addresses []string,
-) error {
-	stored, err := r.versions.GetWorkspaceStateVersion(ctx, fence.Namespace, sv.Workspace, sv.ID)
-	if err != nil {
-		return fmt.Errorf("note committed version %s: %w", sv.ID, err)
-	}
-
-	// Defense in depth: the version store reads the version of the workspace
-	// by its ID, and the store of the touch refuses a touch with no finalize
-	// time. This check stays so that a store that returns another version, or
-	// a version that did not commit, never gives the touch a wrong time.
-	if stored.ID != sv.ID || stored.Workspace != sv.Workspace || stored.Status != StatusFinalized {
-		return fmt.Errorf("%w: version %s is not a committed version of workspace %s",
-			ErrClaimInvalid, sv.ID, sv.Workspace)
-	}
-
-	touch := ClaimTouch{Version: sv.ID, FinalizedAt: stored.FinalizedAt, Addresses: addresses, All: false}
-	if err := r.store.AddClaimTouch(ctx, fence, sv.Workspace, touch); err != nil {
-		return fmt.Errorf("note committed version %s: %w", sv.ID, err)
-	}
-
-	return nil
-}
-
 // registerCall is what a register call carries into its transaction: the
 // request, its normalized set and the start of the phase of its job.
 type registerCall struct {
@@ -581,6 +631,8 @@ type registerCall struct {
 	normalized []string
 	// base is the base state version of the request, as checkBase read it.
 	base StateVersion
+	// proof is what the stored plan of the job proves for the claim.
+	proof claimProof
 	// phaseStart is when the phase of the job started, or the zero time.
 	phaseStart time.Time
 }
@@ -602,8 +654,6 @@ func (r *ClaimRegistry) phaseStart(ctx context.Context, w Workspace, jobID strin
 func (r *ClaimRegistry) registerIn(
 	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall,
 ) (Claim, error) {
-	req, normalized := call.req, call.normalized
-
 	if err := r.checkLocksIn(ctx, tx, call.phaseStart); err != nil {
 		return Claim{}, err
 	}
@@ -613,8 +663,41 @@ func (r *ClaimRegistry) registerIn(
 		return Claim{}, fmt.Errorf("read claims: %w", err)
 	}
 
-	if stored, ok := findClaimRetry(claims, req.JobID, req.Principal, req.Base, normalized); ok {
-		return stored, nil
+	if holderErr := checkClaimHolders(claims, w.ID); holderErr != nil {
+		return Claim{}, holderErr
+	}
+
+	waits, err := tx.Waits(ctx)
+	if err != nil {
+		return Claim{}, fmt.Errorf("read registration waits: %w", err)
+	}
+	stored, ok := findClaimRetry(claims, call)
+	var retry *Claim
+	if ok {
+		retry = &stored
+	}
+	if err := checkWaitRetry(waits, retry, call); err != nil {
+		return Claim{}, err
+	}
+	if ok {
+		return checkedClaimRetry(stored, w.ID)
+	}
+
+	return r.registerFresh(ctx, tx, w, call, registrationQueue{claims: claims, next: int64(len(waits)) + 1})
+}
+
+type registrationQueue struct {
+	claims []Claim
+	next   int64
+}
+
+func (r *ClaimRegistry) registerFresh(
+	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, queue registrationQueue,
+) (Claim, error) {
+	req := call.req
+	claims, err := r.endSuperseded(ctx, tx, queue.claims, call)
+	if err != nil {
+		return Claim{}, err
 	}
 
 	touches, err := tx.Touches(ctx)
@@ -622,27 +705,80 @@ func (r *ClaimRegistry) registerIn(
 		return Claim{}, fmt.Errorf("read touches: %w", err)
 	}
 
-	disjointErr := checkClaimDisjoint(claims, touches, &call.base, normalized)
+	cause, disjointErr := checkClaimDisjoint(claims, touches, call)
 	if overlap, ok := errors.AsType[*OverlapError](disjointErr); ok && req.JobID != "" {
 		// The refusal commits: the claim of a job is stored as refused, so that
 		// the job stays blocked and a retry gets the same answer. A claim with no
 		// job has no row that the schema can hold, so it stores nothing.
-		return r.insertRefused(ctx, tx, w, call, overlap)
+		refused, err := r.insertRefused(ctx, tx, w, call, claimConflict{overlap: overlap, cause: cause})
+		if err != nil || cause == StrictNone {
+			return refused, err
+		}
+		queue.claims = claims
+		return queue.appendRefusalWait(ctx, tx, &w, &refused)
 	}
 
 	if disjointErr != nil {
 		return Claim{}, disjointErr
 	}
 
-	return r.insert(ctx, tx, w, req, normalized)
+	if err := checkStrictBase(ctx, tx, call.proof.strict, call.base.ID); err != nil {
+		return Claim{}, err
+	}
+
+	return r.insert(ctx, tx, w, call)
+}
+
+// endSuperseded ends each live claim that the job of the call holds for an older
+// plan, with its audit entry, and returns the other claims. Without it, the old
+// claim of a job that planned again would refuse the new one, and the refusal
+// would block the job for good. The end and the new claim commit together.
+//
+// A job that has no newest plan while it holds a claim for one is planning
+// again. That is ErrClaimPlanChanged and not a refusal, because a refusal would
+// block the job behind its own claim. ErrClaimPlanChanged also follows a call
+// that read an older plan than the claim: it must not end the claim of an apply
+// that runs.
+func (r *ClaimRegistry) endSuperseded(
+	ctx context.Context, tx ClaimTx, claims []Claim, call *registerCall,
+) ([]Claim, error) {
+	now := r.now().UTC().Truncate(time.Millisecond)
+	kept := make([]Claim, 0, len(claims))
+
+	for i := range claims {
+		if !claims[i].supersededBy(call.req.JobID, call.proof) {
+			kept = append(kept, claims[i])
+
+			continue
+		}
+
+		// Defense in depth: ClaimTx.EndSuperseded refuses an empty plan too. This
+		// check does not rely on the store; it stays so that a store that skips
+		// its check cannot end the claim of a job that is planning again.
+		if call.proof.planID == "" {
+			return nil, fmt.Errorf("%w: job %s has no newest plan", ErrClaimPlanChanged, call.req.JobID)
+		}
+
+		if err := tx.EndSuperseded(ctx, claims[i].ID, call.proof.planID, now); err != nil {
+			return nil, fmt.Errorf("end the claim %s of the older plan: %w", claims[i].ID, err)
+		}
+	}
+
+	return kept, nil
+}
+
+type claimConflict struct {
+	overlap *OverlapError
+	cause   StrictCase
 }
 
 // insertRefused stores the refused claim of a job that overlapped the accepted
 // claim of overlap, with its audit entry, in the transaction tx. The refused
 // claim has no lease and no end time.
 func (r *ClaimRegistry) insertRefused(
-	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, overlap *OverlapError,
+	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, conflict claimConflict,
 ) (Claim, error) {
+	overlap, cause := conflict.overlap, conflict.cause
 	req, normalized := call.req, call.normalized
 	now := r.now().UTC().Truncate(time.Millisecond)
 
@@ -650,6 +786,7 @@ func (r *ClaimRegistry) insertRefused(
 		ID:             ident.NewID(ClaimIDPrefix),
 		WorkspaceID:    w.ID,
 		Base:           req.Base,
+		NoState:        false,
 		Addresses:      normalized,
 		Principal:      req.Principal,
 		JobID:          req.JobID,
@@ -657,15 +794,28 @@ func (r *ClaimRegistry) insertRefused(
 		State:          ClaimRefused,
 		BlockerID:      overlap.Blocker,
 		OverlapAddress: overlap.Address,
+		StrictCase:     call.proof.strict,
+		RefusalCase:    overlap.Case,
+		PlanID:         call.proof.planID,
 		StartedAt:      now,
 		EndedAt:        time.Time{},
 		LeaseEndsAt:    time.Time{},
 		RenewedAt:      time.Time{},
+
+		LastClientSerial: nil,
 	}
 
 	entry, err := ClaimRefusalEntry(w.Ref.Namespace, w.Ref.Name, &claim, now)
 	if err != nil {
 		return Claim{}, err
+	}
+
+	// The address wins in the protocol, but a strict conflict still needs
+	// a turn. Keep the decision in the same audit entry on either path.
+	if cause != StrictNone {
+		entry.Changes = append(entry.Changes, audit.Change{
+			Key: "strictConflict", Old: nil, New: string(cause), Layer: "", TakesEffect: "",
+		})
 	}
 
 	if err := tx.Insert(ctx, claim, entry); err != nil {
@@ -764,12 +914,42 @@ func (r *ClaimRegistry) checkRequest(
 		return checkedRequest{}, err
 	}
 
+	if err := r.checkApplyJob(ctx, req); err != nil {
+		return checkedRequest{}, err
+	}
+
 	base, baseErr := r.checkBase(ctx, w, req.Base)
 	if baseErr != nil {
 		return checkedRequest{}, baseErr
 	}
 
 	return checkedRequest{workspace: w, normalized: normalized, base: base}, nil
+}
+
+// checkApplyJob refuses the claim of a job that has no apply phase. A claim with
+// no job, the claim of the local wrapper, passes.
+//
+// Defense in depth: the handler checks the job too. This check does not rely on
+// it, so a new caller of the registry cannot store a claim for a job that never
+// applies.
+func (r *ClaimRegistry) checkApplyJob(ctx context.Context, req *RegisterClaimRequest) error {
+	if r.applyJob == nil {
+		if req.ViaJobToken || req.JobID != "" {
+			return fmt.Errorf("%w: the registry cannot read the job", identity.ErrDenied)
+		}
+
+		return nil
+	}
+
+	if req.JobID == "" {
+		return nil
+	}
+
+	if err := r.applyJob(ctx, req.JobID, req.WorkspaceID); err != nil {
+		return fmt.Errorf("claim of job %s: %w", req.JobID, err)
+	}
+
+	return nil
 }
 
 // checkRegistration checks the workspace of a register call: the fence
@@ -843,22 +1023,33 @@ func (r *ClaimRegistry) checkBase(ctx context.Context, w Workspace, base StateVe
 }
 
 // findClaimRetry returns the stored claim when the same job sends the same
-// base and the same normalized set again: the retry is idempotent. The match
+// base and the same normalized set again for the same plan: the retry is
+// idempotent. A job that planned again sends a new claim. The strict case is no
+// part of the match: a plan does not change, so a retry that reads it better or
+// worse than the first call still gets the stored claim. The match
 // includes the principal, so the local wrapper, which registers with no job
 // ID, never gets the claim of another person.
 func findClaimRetry(
-	claims []Claim, jobID, principal string, base StateVersionID, normalized []string,
+	claims []Claim, call *registerCall,
 ) (Claim, bool) {
+	req := call.req
+
 	for i := range claims {
 		stored := &claims[i]
+
+		// The server made the claim of the whole workspace for this plan when a
+		// runner took the phase. It covers each address that the runner can name.
+		if stored.HoldsWhole(req.JobID, call.proof.planID) {
+			return *stored, true
+		}
 
 		// An ended claim is no claim to retry: a claim whose lease ended is
 		// registered again as a new claim. A refused claim is a retry: the job
 		// gets the same refusal, also after the blocker ended.
 		retryable := stored.State == ClaimAccepted || stored.State == ClaimRefused
-		if retryable && stored.JobID == jobID && stored.Principal == principal &&
-			stored.Base == base &&
-			slices.Equal(stored.Addresses, normalized) {
+		if retryable && stored.JobID == req.JobID && stored.Principal == req.Principal &&
+			stored.Base == req.Base && stored.PlanID == call.proof.planID &&
+			slices.Equal(stored.Addresses, call.normalized) {
 			return *stored, true
 		}
 	}
@@ -868,18 +1059,67 @@ func findClaimRetry(
 	return missing, false
 }
 
-// checkClaimDisjoint refuses a set that shares an address with an accepted
-// claim, or with a version committed after the base of the call.
-func checkClaimDisjoint(claims []Claim, touches []ClaimTouch, base *StateVersion, normalized []string) error {
+// checkedClaimRetry validates the refusal before returning its blocker.
+// Unlike a live claim, a refusal is immutable and cannot have been renewed.
+func checkedClaimRetry(stored Claim, ws ID) (Claim, error) {
+	if stored.State == ClaimRefused && (stored.WorkspaceID != ws || ValidateNewClaim(stored) != nil) {
+		return Claim{}, ErrClaimInvalid
+	}
+
+	return stored, nil
+}
+
+// checkClaimHolders rejects a corrupt or misplaced holder before a retry,
+// replacement or refusal can copy its identity or case into another record.
+func checkClaimHolders(claims []Claim, ws ID) error {
+	for i := range claims {
+		c := &claims[i]
+		if c.State != ClaimAccepted {
+			continue
+		}
+
+		if c.WorkspaceID != ws || !validStoredHolder(*c) {
+			return ErrClaimInvalid
+		}
+	}
+
+	return nil
+}
+
+// validStoredHolder checks a stored holder against the rules at registration.
+// A job can upload state after registration. A wrapper can renew its lease
+// but cannot record a client serial. Check the serial before clearing the
+// fields that can change on the copy.
+func validStoredHolder(holder Claim) bool {
+	if holder.LastClientSerial != nil && (holder.JobID == "" || *holder.LastClientSerial < 0) {
+		return false
+	}
+	holder.LastClientSerial = nil
+	holder.RenewedAt = time.Time{}
+	return ValidateNewClaim(holder) == nil
+}
+
+// checkClaimDisjoint refuses a claim that shares an address with an accepted
+// claim, that takes turns with one, or that shares an address with a version
+// committed after the base of the call. A strict claim takes turns with every
+// accepted claim, whichever of the two came first.
+// Return the strict cause separately because the address takes precedence
+// in the refusal, even when either claim requires the entire unit.
+func checkClaimDisjoint(claims []Claim, touches []ClaimTouch, call *registerCall) (StrictCase, error) {
+	normalized := call.normalized
+
 	for i := range claims {
 		if claims[i].State != ClaimAccepted {
 			continue
 		}
 
+		strict := strictConflict(&claims[i], call.proof.strict)
 		if shared := firstShared(claims[i].Addresses, normalized); shared != "" {
-			var stored Claim // an overlap found here has no stored claim yet
+			return strict, overlapWith(&claims[i], shared, StrictNone)
+		}
 
-			return &OverlapError{Blocker: claims[i].ID, Address: shared, Refused: stored}
+		if strict != StrictNone {
+			return strict, overlapWith(&claims[i], "", strict)
 		}
 	}
 
@@ -887,29 +1127,39 @@ func checkClaimDisjoint(claims []Claim, touches []ClaimTouch, base *StateVersion
 	// after the base makes the base stale.
 	for i := range touches {
 		touch := &touches[i]
-		if !touch.AfterBase(base) {
+		if !touch.AfterBase(&call.base) {
 			continue
 		}
 
 		if _, shared := touch.Touches(normalized); shared {
-			return &TouchedBaseError{Version: touch.Version}
+			return StrictNone, &TouchedBaseError{Version: touch.Version}
 		}
 	}
 
-	return nil
+	return StrictNone, nil
+}
+
+// overlapWith returns the refusal for the accepted claim live, at a shared
+// address or for a strict case. No refused claim is stored yet.
+func overlapWith(live *Claim, address string, strict StrictCase) *OverlapError {
+	var stored Claim
+
+	return &OverlapError{Blocker: live.ID, Address: address, Case: strict, Refused: stored}
 }
 
 // insert builds one accepted claim and stores it with its audit entry in the
 // transaction tx. A store error, an invalid entry included, stores no claim.
 func (r *ClaimRegistry) insert(
-	ctx context.Context, tx ClaimTx, w Workspace, req *RegisterClaimRequest, normalized []string,
+	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall,
 ) (Claim, error) {
+	req, normalized := call.req, call.normalized
 	now := r.now().UTC().Truncate(time.Millisecond)
 
 	claim := Claim{
 		ID:          ident.NewID(ClaimIDPrefix),
 		WorkspaceID: w.ID,
 		Base:        req.Base,
+		NoState:     false,
 		Addresses:   normalized,
 		Principal:   req.Principal,
 		JobID:       req.JobID,
@@ -920,8 +1170,12 @@ func (r *ClaimRegistry) insert(
 		LeaseEndsAt: time.Time{},
 		RenewedAt:   time.Time{},
 
-		BlockerID:      "",
-		OverlapAddress: "",
+		BlockerID:        "",
+		OverlapAddress:   "",
+		LastClientSerial: nil,
+		StrictCase:       call.proof.strict,
+		RefusalCase:      StrictNone,
+		PlanID:           call.proof.planID,
 	}
 
 	if claim.JobID == "" {
@@ -932,6 +1186,12 @@ func (r *ClaimRegistry) insert(
 	entry.At = now
 	entry.ObjectID = claim.ID
 	entry.JobID = claim.JobID
+
+	if claim.StrictCase != StrictNone {
+		entry.Changes = append(slices.Clone(entry.Changes), audit.Change{
+			Key: "strictCase", Old: nil, New: string(claim.StrictCase), Layer: "", TakesEffect: "",
+		})
+	}
 
 	if err := tx.Insert(ctx, claim, entry); err != nil {
 		return Claim{}, fmt.Errorf("record the accept of claim %s: %w", claim.ID, err)

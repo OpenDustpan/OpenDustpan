@@ -163,7 +163,8 @@ type checkLive struct {
 
 func (checkLive) ExportPortable(context.Context, PortableSink) (Summary, []PortableFile, error) {
 	return Summary{
-		Dialect: DialectSQLite, PrimaryInstallations: nil, WrapperIDs: nil, RowCounts: nil, Blobs: nil,
+		LeftOutJobs: LeftOutJobs{Count: 0, Jobs: nil},
+		Dialect:     DialectSQLite, PrimaryInstallations: nil, WrapperIDs: nil, RowCounts: nil, Blobs: nil,
 		RegistryFiles: nil, Unverified: nil, SchemaVersion: BaselineSchemaVersion,
 	}, nil, nil
 }
@@ -311,7 +312,7 @@ func TestRefusedPreBackupEndsTheRestore(t *testing.T) {
 		t.Error("each invalid operation ends a restore, want the refused backup only")
 	}
 
-	if got := sanitizeRestoreError(err); !strings.Contains(got, ErrPreBackupNotRun.Error()) {
+	if got := stableRestoreText(err); !strings.Contains(got, ErrPreBackupNotRun.Error()) {
 		t.Errorf("text of the restore row = %q, want %q", got, ErrPreBackupNotRun)
 	}
 }

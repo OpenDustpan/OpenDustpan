@@ -46,6 +46,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // Sentinel errors returned by this package and by Store implementations.
@@ -69,13 +70,14 @@ var (
 	// ErrInUse reports a delete of a custom role that a grant holds.
 	ErrInUse = errors.New("role in use")
 	// ErrLastSiteAdministrator reports a change that would leave the
-	// installation with no site administrator: the delete or the disable of
-	// the last one, or the end of the last grant, membership or group that
-	// gives the role.
+	// installation with no site administrator, or with none that can sign in
+	// and whose role has no end: the delete or the disable of the last one, or
+	// the end of the last grant, membership or group that gives the role.
 	//
 	// Code rule: docs/reference/code-rules.md lists it.
 	ErrLastSiteAdministrator = errors.New(
-		"cannot remove the last site administrator: give the site-administrator role to a second person first",
+		"cannot remove the last site administrator that can sign in: first give the site-administrator role, " +
+			"with no end, to a second person that can sign in",
 	)
 	// ErrEscalation reports a grant that gives more than the granter holds
 	// on its object.
@@ -132,12 +134,16 @@ var families = map[identity.Action]Family{
 	identity.ActionInstallationReadGates: FamilyOperator,
 	// The gates, the access limits and the approval rules of the installation
 	// act on every namespace, so a write of them is an operator action.
-	identity.ActionInstallationManageGates:             FamilyOperator,
+	identity.ActionInstallationManageGates: FamilyOperator,
+	// The break-glass for a final gate of the installation in error. No
+	// built-in role holds it.
+	identity.ActionInstallationBreakGateError:          FamilyOperator,
 	identity.ActionServerMaintenance:                   FamilyOperator,
 	identity.ActionServerObserve:                       FamilyOperator,
 	identity.ActionServerSweepArtifacts:                FamilyOperator,
 	identity.ActionServerSweepBlobs:                    FamilyOperator,
 	identity.ActionServerSweepCheckpoints:              FamilyOperator,
+	identity.ActionServerSweepSource:                   FamilyOperator,
 	identity.ActionServerExpireGrants:                  FamilyOperator,
 	identity.ActionServerPruneNameLocks:                FamilyOperator,
 	identity.ActionServerExpireTemporaryAdministrators: FamilyOperator,
@@ -202,8 +208,10 @@ var families = map[identity.Action]Family{
 	identity.ActionNamespaceManageTrustRules:      FamilyData,
 	identity.ActionNamespaceReadGates:             FamilyData,
 	identity.ActionNamespaceManageGates:           FamilyData,
-	identity.ActionNamespaceReadSettings:          FamilyData,
-	identity.ActionNamespaceManageSettings:        FamilyData,
+	// The break-glass for a gate in error. No built-in role holds it.
+	identity.ActionNamespaceBreakGateError: FamilyData,
+	identity.ActionNamespaceReadSettings:   FamilyData,
+	identity.ActionNamespaceManageSettings: FamilyData,
 	// The connections of a namespace to a Git host.
 	identity.ActionNamespaceReadGitHostConnections:   FamilyData,
 	identity.ActionNamespaceManageGitHostConnections: FamilyData,
@@ -245,6 +253,7 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitReadAccess:                    FamilyData,
 	identity.ActionUnitSetContext:                    FamilyData,
 	identity.ActionCollectionSetContext:              FamilyData,
+	identity.ActionCollectionSetUnitDefaults:         FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,
 	identity.ActionBlueprintRead:                     FamilyData,
 	identity.ActionBlueprintPublish:                  FamilyData,
@@ -261,11 +270,13 @@ var families = map[identity.Action]Family{
 	identity.ActionNamespaceReadRunners:              FamilyData,
 	identity.ActionNamespaceManageRunners:            FamilyData,
 	identity.ActionNamespaceManageAgentRuns:          FamilyData,
+	identity.ActionNamespaceCleanUpItemKeys:          FamilyData,
 	identity.ActionUnitDefineSteps:                   FamilyData,
 	identity.ActionProfileRead:                       FamilyData,
 	identity.ActionProfileWrite:                      FamilyData,
 	identity.ActionProfileOpen:                       FamilyData,
 	identity.ActionProfileManage:                     FamilyData,
+	identity.ActionProfileAttach:                     FamilyData,
 	identity.ActionProfilePurge:                      FamilyData,
 	identity.ActionNamespaceManageNotifications:      FamilyData,
 	identity.ActionViewCreate:                        FamilyData,
@@ -358,9 +369,9 @@ func sensitiveFamily(family Family) bool {
 }
 
 // accessGivingActions returns the data actions that create a principal, issue
-// a credential, grant a role or let a workload act as a principal. Inside one
-// namespace such an action is confined to it. On the installation it covers
-// every namespace, so it protects a group there as a sensitive action does.
+// a credential, grant a role or let a workload act as a principal. An agent
+// can never hold a role with one of them (IsProtectedRole). On the
+// installation each of them protects a group too (protectsGroup).
 func accessGivingActions() []identity.Action {
 	return []identity.Action{
 		identity.ActionNamespaceManageAccess,
@@ -372,9 +383,9 @@ func accessGivingActions() []identity.Action {
 	}
 }
 
-// protectsInstallWide reports whether action makes a group protected when the
-// group holds it on an object that is not confined to one namespace.
-func protectsInstallWide(action identity.Action) bool {
+// protectsRole reports whether a role that holds action is a protected role,
+// which an agent can never hold.
+func protectsRole(action identity.Action) bool {
 	return IsSensitive(action) || slices.Contains(accessGivingActions(), action)
 }
 
@@ -395,6 +406,54 @@ func readOnlyServer(action identity.Action) bool {
 		identity.ActionServerReadInstances,
 		identity.ActionServerReadGitHost,
 		identity.ActionServerReadFirstAdministrator,
+	}, action)
+}
+
+// protectsGroup reports whether a group that holds action on the
+// installation or on a principal of the installation is protected: each
+// sensitive action, and each data action that is not in readOnlyData. A data
+// action on the installation acts on each namespace. A new data action
+// protects until somebody puts it in readOnlyData.
+//
+// It is wider than protectsRole, which decides the roles that an agent can
+// never hold: it adds each other data action that is not in readOnlyData.
+//
+// Code rule: docs/reference/code-rules.md lists it.
+func protectsGroup(action identity.Action) bool {
+	if IsSensitive(action) {
+		return true
+	}
+
+	family, ok := FamilyOf(action)
+
+	return ok && family == FamilyData && !readOnlyData(action)
+}
+
+// readOnlyData reports whether action is a data action of the roles viewer
+// and auditor. These roles read, and they keep their own saved views. They
+// give no write to a unit and no secret value, so a group that holds one on
+// the installation is not protected, and the identity provider can still
+// manage the group. Each other data action protects, also a read of secrets,
+// logs, plans or settings.
+func readOnlyData(action identity.Action) bool {
+	return slices.Contains([]identity.Action{
+		identity.ActionBlueprintRead,
+		identity.ActionChangeOrderRead,
+		identity.ActionCollectionRead,
+		identity.ActionCollectionReadAccess,
+		identity.ActionJobRead,
+		identity.ActionNamespaceRead,
+		identity.ActionNamespaceReadAccess,
+		identity.ActionNamespaceReadAudit,
+		identity.ActionNamespaceReadGates,
+		identity.ActionNamespaceReadRunners,
+		identity.ActionProfileRead,
+		identity.ActionUnitRead,
+		identity.ActionUnitReadAccess,
+		identity.ActionUnitReadOutputs,
+		identity.ActionViewCreate,
+		identity.ActionViewDelete,
+		identity.ActionViewRead,
 	}, action)
 }
 
@@ -568,6 +627,14 @@ type ListedGrant struct {
 	Grant  Grant
 }
 
+// TrustDecision is a decision on the trust of a group that goes with a grant to
+// the group. A zero Trust is the decision not to trust the identity provider.
+type TrustDecision struct {
+	// Entry is the audit entry of the decision on the group.
+	Entry audit.Entry
+	Trust principal.GroupTrust
+}
+
 // GrantStore keeps the grants.
 //
 // Each write takes the fence of the namespace of the grant and the audit
@@ -594,6 +661,18 @@ type GrantStore interface {
 	// with no record at all is the Service's to check. It runs check, when
 	// it is not nil, as a GrantCheck runs, and returns its error.
 	CreateGrant(ctx context.Context, g Grant, fence namespace.Fence, e audit.Entry, check GrantCheck) error
+	// CreateGrantWithTrust is CreateGrant for a grant on the installation or
+	// on a principal of the installation to a group, with the decision d on the
+	// trust of that group. The grant, the trust and the two entries commit
+	// together, or none does. The entry of d gets GroupTrustChange with the value
+	// that the write replaced. A zero trust for a group that is not trusted writes the entry and
+	// keeps the group. It returns ErrInvalid for a nil check, for a subject
+	// that is not a group and for an object in a namespace. It returns the
+	// error of principal.GroupTrustStore.SetGroupTrust for a group that takes
+	// no trust.
+	CreateGrantWithTrust(
+		ctx context.Context, g Grant, d TrustDecision, e audit.Entry, check GrantCheck,
+	) error
 	// GetGrant returns the current grant with the ID id, or ErrNotFound.
 	GetGrant(ctx context.Context, id string) (Grant, error)
 	// RevokeGrant ends the current grant with the ID id at e.At. fence

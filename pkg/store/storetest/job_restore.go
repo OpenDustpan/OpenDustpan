@@ -133,6 +133,7 @@ func reconcileRestored(t *testing.T, b JobBackup, seeded restoredJobs) {
 	t.Helper()
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
 		},
@@ -140,6 +141,7 @@ func reconcileRestored(t *testing.T, b JobBackup, seeded restoredJobs) {
 		Namespaces: b.Namespaces, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
 		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, FreshGuard: freshstep.Guard{},
 		Batch: 0, Now: nil, Log: nil,
+		DecidePlan: nil,
 	})
 	if err != nil {
 		t.Fatalf("new reconciler: %v", err)
@@ -188,7 +190,10 @@ func restoreJob(unit identity.Object) job.Job {
 		phases[i] = job.Phase{
 			Kind: k, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil, Gates: nil,
 			Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Refusals: 0,
+			ProxyLogs: nil, Refusals: nil,
+			Waits:     0,
+			HeldToken: 0,
+			Decision:  nil,
 		}
 	}
 
@@ -216,21 +221,24 @@ func restoreJob(unit identity.Object) job.Job {
 		Current:   0,
 		StartedBy: "al",
 		Intent:    nil, Cleanup: nil,
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		Trigger:        nil,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		Trigger:          nil,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
+		StartedWith:      "",
+		Restored:         nil,
 	}
 }
 

@@ -1,12 +1,12 @@
 ---
-version: 6
+version: 7
 ---
 
-Issue: #4096. Roadmap: `docs/roadmap.md:393` (the job proxy).
+Issue: #4094. Roadmap: `docs/roadmap.md:393` (the job proxy).
 
 ## Why
 
-**Persona: developer.** A developer runs a job of a unit with proxy rules. The job proxy refuses a request, or the job calls a host that nobody expected. The developer wants to see each request of the job after the job ended. Today the job proxy makes one record for each request, and the record is lost: the coordinator gives the proxy a sink that writes only the blocked lines of the job log.
+**Persona: developer.** A developer runs a job of a unit with proxy rules. The job proxy refuses a request, or the job calls a host that nobody expected. The developer wants to see each request of the job after the job ended. The record path has shipped. The developer also needs the proxy to authenticate to a service without giving the job the credential.
 
 The user path this change must make work:
 
@@ -34,13 +34,14 @@ Errors the person may hit, and the one command that helps:
 - One audit entry for each phase with a job proxy, in the transaction that ends the phase.
 - NEW route `GET .../jobs/{job_id}/proxy-records`.
 
+- Restore the credential path of #4094 from 8e4836437. First refuse an unbound reference before proxy handoff, assignment or upstream reveal. Later deliver credentials from attached profiles to the proxy alone and verify the whole path with a real job.
+
 Out of scope:
 
-- **The delivery of credentials to the job proxy.** The parts in the job proxy are on main: injection, header strip and response scan. No credential can reach them, because a job cannot open a profile. `openspec/changes/open-profile-serve-open-sessions/proposal.md` says: "the job open with a job token (owner, 2026-11-20: a session belongs to a principal only, and job sessions wait until job opens are specified)". A later change delivers `exports.proxy` when job opens are specified.
 - The redaction of a proxy log. A record holds no header, no body and no query value.
 - The console.
 
-Depends on: nothing that is not on main. `job-proxy-sandbox-isolation` and this change edit different parts of the coordinator.
+Live delivery depends on the attachment, pin and session work in `open-profiles-in-runner-jobs`. `job-proxy-sandbox-isolation` and this change edit different parts of the coordinator.
 
 ## Usability
 
@@ -50,7 +51,7 @@ Where the path still costs the person time or surprises them:
 - A record that the job proxy made just before the end of the phase can be missing, if the server did not take it in time.
 - The records show the path of a request. A person who can read them can read each path that the job used. For this reason the route needs `job:read-logs`, as the job log does.
 
-## What main already does
+## Record implementation baseline (before the record changes)
 
 - `pkg/launcher/proxy/record.go:76` has the record of a request. `pkg/launcher/proxy/record.go:104` has a buffer of 10,000 records, and the job proxy refuses a new request when it is full.
 - `pkg/launcher/proxy/inject.go` strips the headers of the job and adds a credential. `internal/runnerproxysvc/proxy.go:334` and `:410` set `Credentials: nil`, so no rule with a credential passes.
@@ -60,6 +61,9 @@ Where the path still costs the person time or surprises them:
 - `internal/api/jobs/routes.go:150` has the route of the job log with `job:read` and `job:read-logs`.
 
 ## ADR check
+
+- ADR 330 decision 5 and ADR 353 require proxy-only exports. ADR 451 gives no proxy authority for `outputs/opendustpan`. Keep that source unavailable even through imports, pending RFC 150 (#5929). No new output permission.
+
 
 - **ADR 330** (owner). Current rule: this ADR, with ADR 353 and ADR 430.
   - Decision 10: "The job proxy writes one record for each request: the job, the phase, the unit, the operation, the mode, the method, the host, the path when it is canonical, the proxy rule, the decision, a fixed reason, the status, the bytes and the time. A record never holds a header, a body, a query value, a credential or the error text of a library. The records of a phase are a new kind of job log, under the retention of job logs, and are sealed with an item key. The audit log gets one entry for each phase, with the counts of allowed and denied requests and the digest of the proxy rule set. If the job proxy cannot send its records, it refuses new requests when its buffer of 10,000 records is full. No request passes without a record." This change builds it. The start and the end of one request are two writes of its one record: the read route and the job log show one record.
@@ -74,8 +78,8 @@ none
 
 Questions considered and answered:
 
-- What happens to a record that the job proxy makes after the phase ended? The session is no longer valid, so the server refuses it. The launcher ends the phase over a new connection, and that connection starts a send of the waiting records, so the case is small. It is not zero: the connection does not wait for the send. ADR 330 gives one stop only, the full buffer.
-- Can the launcher end the phase over a connection that was open before? Yes, so the launcher closes its idle connections first. The next request then opens a new one and starts the send.
+- What happens to a record that the job proxy makes after the phase ended? The session is no longer valid, so the server refuses it. The launcher ends the phase over a new connection, and that connection starts a send of the waiting records, so the case is small for a step that does not aim at it. A step can cause it on purpose with a request just before its end, because the connection does not wait for the send. The coordinator logs the number of lost records. ADR 330 gives one stop only, the full buffer.
+- Can the launcher end the phase over a connection that was open before? No, the launcher sends the end of a phase on a new connection, and that connection starts the send.
 - Who counts the requests for the audit entry? The server, from the records that it stored. A count that the job proxy sends could differ from the records.
-- Can a step fill the log with records? The proxy log has the limits of one step log (`protocol.MaxLogChunksPerStep`, `protocol.MaxLogBytesPerStep`). At the limit the server refuses the next batch, the buffer of the job proxy fills, and the job proxy refuses new requests. ADR 330 asks for this.
+- Can a step fill the log with records? The proxy log has its own limits (`protocol.MaxProxyRecordBatches`, `protocol.MaxProxyRecordBytes`). At the limit the server refuses the next batch for good, and the job proxy refuses each new request at once. ADR 330 asks for this.
 - Which action reads the records? `job:read-logs`, because the ADR calls the records a kind of job log.

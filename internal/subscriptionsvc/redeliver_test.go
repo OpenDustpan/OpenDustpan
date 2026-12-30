@@ -22,8 +22,8 @@ type redeliverDeliveries struct {
 
 func (f redeliverDeliveries) Redeliver(
 	context.Context, string, time.Time, namespace.Fence, audit.Entry,
-) error {
-	return f.err
+) (notify.Delivery, notify.Sink, error) {
+	return notify.Delivery{}, notify.Sink{}, f.err
 }
 
 func TestRedeliverErrors(t *testing.T) {
@@ -79,7 +79,9 @@ func redeliverWith(t *testing.T, in error) error {
 
 	caller := &subscriptionsvc.Caller{Principal: principal, PrincipalID: "", By: by}
 
-	return svc.Redeliver(t.Context(), caller, "acme", "dlv-1")
+	_, _, err = svc.Redeliver(t.Context(), caller, "acme", "dlv-1")
+
+	return err
 }
 
 // checkTooSoonMapping checks that err keeps the wait and the service sentinel.

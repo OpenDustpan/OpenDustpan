@@ -125,7 +125,7 @@ func checkPlannedValues(c Change) error {
 	}, c.Operation):
 		return fmt.Errorf("%w: the operation %q has no plan", ErrInvalid, c.Operation)
 	case !slices.Contains([]SourceKind{
-		SourceAPI, SourceCLI, SourceForge, SourceSelfService, SourceAgent, SourceSchedule,
+		SourceAPI, SourceCLI, SourceForge, SourceSelfService, SourceAgent, SourceSchedule, SourceTrigger,
 	}, c.Source.Kind):
 		return fmt.Errorf("%w: unknown source kind %q", ErrInvalid, c.Source.Kind)
 	case !slices.Contains([]PrincipalKind{PrincipalPerson, PrincipalService, PrincipalAgent}, c.Subject.Kind):
@@ -205,11 +205,12 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 			return nil, nil, &factsError{unit: i, cause: unitCause(err), err: err}
 		}
 
-		for _, sc := range chain {
-			if !slices.Contains(scopes, sc) {
-				scopes = append(scopes, sc)
-			}
+		id, err := s.stableIDOf(ctx, u)
+		if err != nil {
+			return nil, nil, &factsError{unit: i, cause: unitCause(err), err: err}
 		}
+
+		scopes = addScopes(scopes, chain)
 
 		var f Facts
 
@@ -218,7 +219,7 @@ func (s *Service) plannedUnits(ctx context.Context, c Change) ([]unitEval, []Sco
 		f.Source = c.Source
 		f.Unit = UnitFacts{Tool: u.Tool(), Collection: coll.String(), Labels: known}
 		f.Operation = OperationFacts{Kind: c.Operation}
-		units = append(units, unitEval{unit: u, scopes: chain, facts: f, doc: nil, pathSets: nil})
+		units = append(units, unitEval{unit: u, id: id, scopes: chain, facts: f, doc: nil, pathSets: nil})
 	}
 
 	return units, scopes, nil
@@ -361,7 +362,12 @@ func (s *Service) produceGroup(ctx context.Context, c Change, i int, g Group, f 
 		}
 	}
 
-	return fmt.Sprintf("%s.* facts of %s are not available: the producer failed", g, c.Units[i]), nil
+	cause := "the producer failed"
+	if errors.Is(err, ErrFactsNoAnswer) {
+		cause = fmt.Sprintf("the %s storage did not answer", g)
+	}
+
+	return fmt.Sprintf("%s.* facts of %s are not available: %s", g, c.Units[i], cause), nil
 }
 
 // producedGroup is one group of facts that a producer made.

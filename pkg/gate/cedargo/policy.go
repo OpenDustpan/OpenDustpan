@@ -34,6 +34,10 @@ var errPolicy = errors.New("policy refused")
 type compiled struct {
 	policy           *cedar.Policy
 	stateIndependent bool
+	// parsed is the policy for a partial evaluation, and unknowable holds the groups
+	// with a flag that it reads. An access limit reads none.
+	parsed     *xast.Policy
+	unknowable []gate.Group
 }
 
 // build returns the Cedar policy of p, checked against ts. It returns an
@@ -70,6 +74,7 @@ func build(ts *typedSchema, p *gate.Policy) (*compiled, error) {
 	}
 
 	return &compiled{
+		parsed: xp, unknowable: groupsRead(xp),
 		policy:           cedar.NewPolicyFromAST(toRoot(xp)),
 		stateIndependent: p.Kind == gate.PolicyGate && p.Point == gate.PointStateWrite && independentOfState(xp),
 	}, nil
@@ -79,9 +84,9 @@ func build(ts *typedSchema, p *gate.Policy) (*compiled, error) {
 // Stop at a read of the flag or of another group. A use of the whole context
 // or state record can read the contents indirectly.
 //
-// Defense in depth: checkReads refuses the whole context first. The check here
-// stays and does not rely on it, so that such a policy never counts as
-// independent of the state.
+// Defense in depth: checkWholeContext refuses a gate with the whole context
+// before this. The check here stays and does not rely on it, so that such a gate
+// never counts as independent of the state.
 func independentOfState(p *xast.Policy) bool {
 	independent := true
 	visit := func(n xast.IsNode) bool {
@@ -138,8 +143,18 @@ func buildGate(ts *typedSchema, p *gate.Policy) (*xast.Policy, error) {
 		xp.Unless(unless)
 	}
 
+	if err := checkWholeContext(xp); err != nil {
+		return nil, err
+	}
+
 	if err := checkNoAction(xp); err != nil {
 		return nil, err
+	}
+
+	if p.Point == gate.PointStateWrite {
+		if err := checkImportKind(xp); err != nil {
+			return nil, err
+		}
 	}
 
 	return xp, nil
@@ -223,6 +238,10 @@ func buildLimit(ts *typedSchema, p *gate.Policy) (*xast.Policy, error) {
 		return nil, fmt.Errorf("%w: an access limit has the effect forbid", errPolicy)
 	}
 
+	if err := checkWholeContext(policies[0]); err != nil {
+		return nil, err
+	}
+
 	return policies[0], nil
 }
 
@@ -278,11 +297,11 @@ func forEachNode(p *xast.Policy, fn func(xast.IsNode)) {
 // flag of the group itself, and the flag in the other clause does not count.
 func checkReads(p *xast.Policy) error {
 	for _, c := range p.Conditions {
-		if err := checkWholeContext(xast.NewNode(c.Body)); err != nil {
+		if err := checkClauseReads(xast.NewNode(c.Body)); err != nil {
 			return err
 		}
 
-		if err := checkClauseReads(xast.NewNode(c.Body)); err != nil {
+		if err := checkPathSetReads(xast.NewNode(c.Body)); err != nil {
 			return err
 		}
 	}
@@ -290,26 +309,27 @@ func checkReads(p *xast.Policy) error {
 	return nil
 }
 
-// checkWholeContext refuses a use of context that does not name a group. A
-// condition that puts the whole context in a record, a set, a comparison or an if
-// can read a fact in a form that checkClauseReads does not see.
-func checkWholeContext(body xast.Node) error {
-	contexts, groups := 0, 0
+// checkWholeContext requires gates and access limits to name a fact or group
+// directly after context. A record, set, comparison or conditional can hide
+// reads from the checks of individual fields.
+func checkWholeContext(p *xast.Policy) error {
+	contexts, named := 0, 0
 
-	xast.Inspect(body, func(n xast.IsNode) bool {
+	forEachNode(p, func(n xast.IsNode) {
 		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == contextVariable {
 			contexts++
 		}
 
 		if _, ok := contextGroup(n); ok {
-			groups++
+			named++
 		}
-
-		return true
 	})
 
-	if contexts > groups {
-		return fmt.Errorf("%w: name one fact or group after context, for example context.principal", errPolicy)
+	// Each named fact holds one context, so a greater count is a context with no name.
+	if contexts > named {
+		return fmt.Errorf(
+			"%w: name one fact or group directly after context, for example context.principal", errPolicy,
+		)
 	}
 
 	return nil
@@ -369,6 +389,58 @@ func checkClauseReads(body xast.Node) error {
 	}
 
 	return nil
+}
+
+// checkPathSetReads refuses a clause that uses touches or only as a whole
+// record, or context.paths with no field after it, which gives them another name.
+// The clause would read each path set and name none, so the server could not say
+// which path sets the gate depends on.
+func checkPathSetReads(body xast.Node) error {
+	groups, fields, records, named := 0, 0, 0, 0
+
+	xast.Inspect(body, func(n xast.IsNode) bool {
+		acc, ok := n.(xast.NodeTypeAccess)
+		if !ok {
+			return true
+		}
+
+		if g, ok := contextGroup(acc); ok && g == gate.GroupPaths {
+			groups++
+		} else if g, ok := contextGroup(acc.Arg); ok && g == gate.GroupPaths {
+			fields++
+		}
+
+		if isPathSetRecord(acc) {
+			records++
+		} else if isPathSetRecord(acc.Arg) {
+			named++
+		}
+
+		return true
+	})
+
+	if groups > fields {
+		return fmt.Errorf("%w: write the name of a field directly after context.paths", errPolicy)
+	}
+
+	if records > named {
+		return fmt.Errorf("%w: context.paths.touches and context.paths.only need the ID of a path set", errPolicy)
+	}
+
+	return nil
+}
+
+// isPathSetRecord reports whether n is context.paths.touches or
+// context.paths.only.
+func isPathSetRecord(n xast.IsNode) bool {
+	acc, ok := n.(xast.NodeTypeAccess)
+	if !ok || acc.Value != "touches" && acc.Value != "only" {
+		return false
+	}
+
+	group, ok := contextGroup(acc.Arg)
+
+	return ok && group == gate.GroupPaths
 }
 
 // contextGroup reports the group g when n is context.g.

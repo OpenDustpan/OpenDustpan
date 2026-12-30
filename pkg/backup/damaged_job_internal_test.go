@@ -28,6 +28,10 @@ func (f fakeJobChecker) CheckJobRow(row JobRow) error {
 		return f.other
 	}
 
+	if row.Body == LeftOutJobBody && row.State == "failed" {
+		return nil
+	}
+
 	if row.Body != "ok" {
 		return NewDamagedJobError(row.ID, row.UnitID, "the body is not JSON")
 	}
@@ -204,7 +208,7 @@ func TestCheckBackupJobsRefusesDamagedRows(t *testing.T) {
 			t.Parallel()
 
 			f := newJobsFixture(t, tc.jobs)
-			err := checkBackupJobs(t.Context(), tc.checker, f.open, f.manifest)
+			_, err := checkBackupJobs(t.Context(), tc.checker, f.open, f.manifest)
 
 			damaged, ok := errors.AsType[*DamagedJobError](err)
 			if !ok || damaged == nil || !errors.Is(err, ErrCorrupt) {
@@ -235,7 +239,7 @@ func TestCheckBackupJobsAcceptsRowsThatRead(t *testing.T) {
 			t.Parallel()
 
 			f := newJobsFixture(t, jobs)
-			if err := checkBackupJobs(t.Context(), fakeJobChecker{other: nil}, f.open, f.manifest); err != nil {
+			if _, err := checkBackupJobs(t.Context(), fakeJobChecker{other: nil}, f.open, f.manifest); err != nil {
 				t.Fatalf("check = %v, want nil", err)
 			}
 		})
@@ -272,7 +276,7 @@ func TestCheckBackupJobsFailsClosed(t *testing.T) {
 			f := newJobsFixture(t, []map[string]any{jobEntry("job-1", "ws-1", "ok")})
 			tc.mutate(f)
 
-			if err := checkBackupJobs(t.Context(), tc.checker, f.open, f.manifest); !errors.Is(err, tc.want) {
+			if _, err := checkBackupJobs(t.Context(), tc.checker, f.open, f.manifest); !errors.Is(err, tc.want) {
 				t.Fatalf("check = %v, want %v", err, tc.want)
 			}
 		})
@@ -309,7 +313,7 @@ func TestRestoreErrorTextOfADamagedJob(t *testing.T) {
 
 	damaged := NewDamagedJobError("job-1", "ws-1", "r")
 
-	got := sanitizeRestoreError(errors.Join(errFixtureDriver, damaged))
+	got := stableRestoreText(errors.Join(errFixtureDriver, damaged))
 	if got != damaged.Error() {
 		t.Fatalf("stored text = %q, want only the damaged job text", got)
 	}
@@ -358,7 +362,7 @@ func TestCheckBackupJobsDuplicateNamespace(t *testing.T) {
 	f.writeFixtureTable(t, "namespaces", []map[string]any{twice, other})
 	f.writeFixtureTable(t, "jobs", nil)
 
-	err := checkBackupJobs(t.Context(), fakeJobChecker{other: nil}, f.open, f.manifest)
+	_, err := checkBackupJobs(t.Context(), fakeJobChecker{other: nil}, f.open, f.manifest)
 	if !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("check = %v, want ErrCorrupt", err)
 	}

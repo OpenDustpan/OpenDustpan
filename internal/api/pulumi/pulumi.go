@@ -35,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -52,6 +53,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/freshstep"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
@@ -59,6 +61,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -348,8 +351,36 @@ type deltaCheckpointConfig struct {
 	CheckpointCutoffSizeBytes int `json:"checkpointCutoffSizeBytes"`
 }
 
+// schemaVersionCapability advertises the newest format version of a deployment
+// that the server keeps. The CLI reads it as deployment-schema-version. For a
+// server without it, the CLI writes version 3 and leaves out the features that
+// a CLI must know to read the state.
+const schemaVersionCapability = "deployment-schema-version"
+
+// schemaVersionConfig is the configuration of the format version capability as
+// the CLI reads it.
+type schemaVersionConfig struct {
+	Version int `json:"version"`
+}
+
+const (
+	// schemaVersionCapabilityVersion is the version of the capability itself.
+	schemaVersionCapabilityVersion = 1
+	// newestSchemaVersion is the newest format version of a deployment. The
+	// journal replay writes it too.
+	newestSchemaVersion = 4
+)
+
 func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	caps := []apiCapabilityConfig{{Capability: batchEncryptionCapability, Version: 0, Configuration: nil}}
+
+	if cfg, err := json.Marshal(schemaVersionConfig{Version: newestSchemaVersion}); err == nil {
+		caps = append(caps, apiCapabilityConfig{
+			Capability:    schemaVersionCapability,
+			Version:       schemaVersionCapabilityVersion,
+			Configuration: cfg,
+		})
+	}
 
 	if h.deltaCutoff > 0 {
 		cfg, err := json.Marshal(deltaCheckpointConfig{CheckpointCutoffSizeBytes: h.deltaCutoff})
@@ -512,7 +543,7 @@ func (h *Handler) includeNamespace(
 ) (bool, string, error) {
 	obj := identity.NamespaceObject(ns)
 
-	authorizeErr := h.authz.Authorize(ctx, p, identity.ActionNamespaceRead, obj)
+	authorizeErr := identity.Probe(ctx, h.authz, p, identity.ActionNamespaceRead, obj)
 	if authorizeErr == nil {
 		return true, "", nil
 	}
@@ -531,7 +562,24 @@ func (h *Handler) includeNamespace(
 		return false, "", authorizeErr
 	}
 
+	// An access limit refused a caller whom a grant on the namespace allows, so
+	// a grant inside the namespace must not lift the limit.
+	//
+	// Defense in depth: the question about the limits after the check of the
+	// inner grants refuses this caller too. This check does not rely on it.
+	if _, limited := errors.AsType[*gate.RefusalError](authorizeErr); limited {
+		return false, "", nil
+	}
+
 	ok, via, holdsErr := h.holdsGrantInNamespace(ctx, p, ns)
+
+	// The Authorizer refuses a holder of only a collection or unit grant before
+	// it checks the address, so the lookup of the grant refuses the address. The
+	// namespace is skipped for the same reason as above.
+	if errors.Is(holdsErr, ipallow.ErrAddressNotAllowed) {
+		return false, "", nil
+	}
+
 	if holdsErr != nil {
 		// Fail closed: the read of the grants failed, so the request is
 		// refused and the refusal gets an audit entry.
@@ -550,7 +598,18 @@ func (h *Handler) includeNamespace(
 		return false, "", holdsErr
 	}
 
-	return ok, via, nil
+	if !ok {
+		return false, "", nil
+	}
+
+	// The grants refused the read above, so no limit was asked yet. The grant
+	// inside the namespace allows it now, and a limit can still refuse it.
+	limitErr := gate.ProbeLimits(ctx, h.authz, p, identity.ActionNamespaceRead, obj)
+	if errors.Is(limitErr, identity.ErrDenied) {
+		return false, "", nil
+	}
+
+	return limitErr == nil, via, limitErr
 }
 
 // holdsGrantInNamespace reports whether p holds a grant on a collection in
@@ -724,7 +783,7 @@ func (h *Handler) mayListStacksIn(ctx context.Context, p identity.Principal, ns 
 	obj := identity.NamespaceObject(ns)
 
 	for _, action := range []identity.Action{identity.ActionNamespaceRead, identity.ActionUnitRead} {
-		err := h.authz.Authorize(ctx, p, action, obj)
+		err := identity.Probe(ctx, h.authz, p, action, obj)
 
 		switch {
 		case err == nil:
@@ -916,6 +975,18 @@ func (h *Handler) updateStackTags(
 ) {
 	ctx := r.Context()
 
+	// The tags are part of the control of a stack, for example an incident tag, so
+	// no job changes them in any phase. No command of the Pulumi CLI that a job
+	// runs sends this request.
+	//
+	// Defense in depth: the stack service refuses a job too. This check does not
+	// rely on it, or on the rule of job tokens.
+	if p.ClaimsJob() {
+		h.writeStateError(w, r, p, obj, fmt.Errorf("%w: a job changes no tags", stack.ErrJobWrite))
+
+		return
+	}
+
 	ref, err := stack.ParseRef(r.PathValue("namespace"), r.PathValue("project"), r.PathValue("stack"))
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -954,7 +1025,7 @@ func (h *Handler) updateStackTags(
 	})
 
 	if _, err := h.stacks.UpdateTags(ctx, ref, tags, entry); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeStateError(w, r, p, obj, err)
 
 		return
 	}
@@ -1084,7 +1155,11 @@ func (h *Handler) forceDelete(
 
 	if has {
 		authErr := h.guard.Authorize(ctx, r, principal, identity.ActionUnitDeleteForced, obj)
-		if errors.Is(authErr, identity.ErrDenied) {
+		// A caller that an access limit refuses has the action, so the text that
+		// names the action does not help. That error stays, and its answer names
+		// the limit.
+		_, limited := errors.AsType[*gate.RefusalError](authErr)
+		if errors.Is(authErr, identity.ErrDenied) && !limited {
 			// The CLI prints the message of the answer, so a policy refusal
 			// answers the text that names the action and the next command.
 			// The recorder wrote the denied entry already.
@@ -1324,6 +1399,12 @@ func (h *Handler) writeAnswer(
 }
 
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok {
+		// The text and the arguments name the holder only to a caller that may
+		// see it.
+		err = holdername.Manual(ctx, manual)
+	}
+
 	f := classify(err)
 
 	if f.status == http.StatusInternalServerError {
@@ -1366,6 +1447,9 @@ func (h *Handler) logRefusal(ctx context.Context, err error) {
 // authorization of a request. ok is false for any other error.
 func classifyAuth(err error) (failure, bool) {
 	switch {
+	case errors.Is(err, session.ErrRequestUnrecorded):
+		return coded(http.StatusServiceUnavailable, problem.RequestUnrecordedMessage,
+			errcode.BreakGlassRequestUnrecorded), true
 	case errors.Is(err, identity.ErrRateLimited):
 		return coded(http.StatusTooManyRequests, "too many failed sign-ins from this address: try again later",
 			errcode.AuthRateLimited), true
@@ -1378,8 +1462,10 @@ func classifyAuth(err error) (failure, bool) {
 		return coded(http.StatusForbidden, err.Error(), errcode.UpdateConsoleSession), true
 	case errors.Is(err, errSessionSecrets):
 		return coded(http.StatusForbidden, err.Error(), errcode.SecretConsoleSession), true
+	case identity.JobTokenRefusalText(err) != "":
+		return coded(http.StatusForbidden, identity.JobTokenRefusalText(err), errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrDenied):
-		return coded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
+		return coded(http.StatusForbidden, errcode.ForbiddenText(err, "forbidden"), errcode.Forbidden(err)), true
 	}
 
 	return unmatched(), false
@@ -1698,10 +1784,13 @@ func classifyUpdateState(err error) (failure, bool) {
 }
 
 // classifyAttempt maps the refusal of a write attempt that ran past its
-// deadline. The CLI sends the request again, and the new attempt has a new
-// start time. ok is false for any other error.
+// deadline. The CLI sends a checkpoint or a journal batch again, and the new
+// attempt has a new start time. It does not send the create of an update again. An
+// item key that passed its deadline can follow a commit of the create: then that
+// update never starts, and a new command makes another one. ok is false for any
+// other error.
 func classifyAttempt(err error) (failure, bool) {
-	if errors.Is(err, blob.ErrAttemptExpired) {
+	if errors.Is(err, blob.ErrAttemptExpired) || errors.Is(err, secret.ErrItemKeyAttemptExpired) {
 		return coded(http.StatusServiceUnavailable, blob.ErrAttemptExpired.Error()+": try again",
 			errcode.UpdateAttemptExpired), true
 	}

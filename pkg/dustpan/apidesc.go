@@ -27,7 +27,7 @@ type routeSource struct {
 // allHandlers lists every adapter field by name, nil ones included. A new
 // http.Handler field of adapters needs a row here: TestEveryHandlerFieldIsListed
 // fails without it.
-func (a adapters) allHandlers() []namedHandler {
+func (a *adapters) allHandlers() []namedHandler {
 	return []namedHandler{
 		{name: "server", handler: a.server, label: metrics.AdapterServer},
 		{name: "inventory", handler: a.inventory, label: metrics.AdapterInventory},
@@ -58,7 +58,7 @@ func (a adapters) allHandlers() []namedHandler {
 
 // handlers lists the mounted adapters by name. A module that is off has a nil
 // handler and is left out.
-func (a adapters) handlers() []namedHandler {
+func (a *adapters) handlers() []namedHandler {
 	var out []namedHandler
 
 	for _, h := range a.allHandlers() {
@@ -91,7 +91,7 @@ var errLabelNoHandler = errors.New("adapter has no handler row")
 // root mux, which knows a mounted route by its path only. It returns
 // errLabelConflict, with the key and both adapters, when one key would get two
 // labels, so that a server never starts with an ambiguous label.
-func (a adapters) adapterLabels(root labelSet) (map[string]string, error) {
+func (a *adapters) adapterLabels(root labelSet) (map[string]string, error) {
 	return buildAdapterLabels(a.routeSources(), a.allHandlers(), root)
 }
 
@@ -171,7 +171,7 @@ func isNilHandler(h http.Handler) bool { return h == nil }
 
 // operations joins the operations of the adapters that the server mounts.
 // The result is not sorted: the writer of the document sorts it.
-func (a adapters) operations() []apidesc.Operation {
+func (a *adapters) operations() []apidesc.Operation {
 	return joinOperations(a.handlers())
 }
 
@@ -193,7 +193,7 @@ func joinOperations(handlers []namedHandler) []apidesc.Operation {
 
 // routeSources lists the route patterns of each mounted adapter that has
 // them.
-func (a adapters) routeSources() []routeSource {
+func (a *adapters) routeSources() []routeSource {
 	var out []routeSource
 
 	for _, h := range a.handlers() {
@@ -213,7 +213,7 @@ func (a adapters) routeSources() []routeSource {
 // the first operation that leaves a body unmarked, or the first handler that hides its routes, so that a server never
 // starts
 // with a description that the writer would refuse or that misses a route.
-func (a adapters) describeOperations() ([]apidesc.Operation, error) {
+func (a *adapters) describeOperations() ([]apidesc.Operation, error) {
 	return describeHandlers(a.handlers())
 }
 

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
-	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -73,19 +72,9 @@ const (
 	kindNameLockPrune durable.Kind = nameLockPruneScheduleName
 )
 
-// durableOwner returns the owner name of the job runner: the instance ID
-// when set, else a new ID, so each process still holds its own claims.
-func durableOwner(cfg *settings) string {
-	if cfg.instanceID != "" {
-		return cfg.instanceID
-	}
-
-	return instance.NewID()
-}
-
 // servicePruneSchedules returns the schedules that prune the data of the
 // services of the server: the inactivity of sessions, the deleted units, the
-// sign-in requests and the idempotency keys. Each one is left out when its
+// used sign-in responses and the idempotency keys. Each one is left out when its
 // service is nil.
 func (s *Server) servicePruneSchedules() []durable.ScheduleSpec {
 	var specs []durable.ScheduleSpec
@@ -118,7 +107,7 @@ func (s *Server) servicePruneSchedules() []durable.ScheduleSpec {
 		})
 	}
 
-	if s.signInRequests != nil {
+	if s.usedTickets != nil {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: signInPruneScheduleName, Kind: kindSignInPrune, Version: jobScheduleVersion,
 			Interval: s.signInPruneEvery, Input: nil,
@@ -175,6 +164,8 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 		})
 	}
 
+	specs = append(specs, s.sourceSweepSchedule()...)
+
 	if s.supersededSweeper != nil {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: stack.SupersededSweepName, Kind: stack.KindSupersededSweep, Version: stack.SupersededSweepVersion,
@@ -184,7 +175,9 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 
 	specs = append(specs, s.claimSweepSchedule()...)
 	specs = append(specs, s.profilePurgeSchedule()...)
+	specs = append(specs, s.itemKeyCleanupSchedule()...)
 	specs = append(specs, s.grantExpirySchedule()...)
+	specs = append(specs, s.historyExpirySchedule()...)
 	specs = append(specs, s.lockWatchSchedule()...)
 
 	return append(specs, s.issuerRotateSchedule()...)
@@ -222,8 +215,8 @@ func (s *Server) jobKinds() []durable.KindSpec {
 
 	kinds = append(kinds, s.expirySweepKinds()...)
 
-	if s.signInRequests != nil {
-		kinds = append(kinds, jobKind(kindSignInPrune, s.pruneSignInRequestsOnce))
+	if s.usedTickets != nil {
+		kinds = append(kinds, jobKind(kindSignInPrune, s.pruneUsedTicketsOnce))
 	}
 
 	if s.idempotency != nil {
@@ -250,11 +243,15 @@ func (s *Server) jobKinds() []durable.KindSpec {
 		kinds = append(kinds, s.artifactSweepKind())
 	}
 
+	kinds = append(kinds, s.sourceSweepKind()...)
+
 	if s.supersededSweeper != nil {
 		kinds = append(kinds, s.supersededSweepKind())
 	}
 
 	kinds = append(kinds, s.profilePurgeKind()...)
+	kinds = append(kinds, s.itemKeyCleanupKind()...)
+	kinds = append(kinds, s.historyExpiryKind()...)
 	kinds = append(kinds, s.lockWatchKind()...)
 
 	return append(kinds, s.issuerRotateKindSpec()...)
@@ -296,6 +293,7 @@ func (s *Server) reconcileKind() durable.KindSpec {
 				return nil, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -331,6 +329,7 @@ func (s *Server) artifactSweepKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -378,6 +377,7 @@ func (s *Server) supersededSweepKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -420,6 +420,7 @@ func (s *Server) nameLockPruneKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -456,6 +457,7 @@ func (s *Server) decisionRecordPruneKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -510,6 +512,7 @@ func jobKind(kind durable.Kind, body func(context.Context)) durable.KindSpec {
 				return nil, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -554,6 +557,7 @@ func (s *Server) newJobRunner() (*durable.Scheduler, *durable.Runner, error) {
 	scheduler, err := durable.NewScheduler(durable.SchedulerConfig{
 		Store:         s.tracked(),
 		Schedules:     specs,
+		Owner:         s.durableOwner,
 		MaxFirstDelay: 0,
 		ErrorBackoff:  durable.Backoff{Base: 0, Max: 0},
 		Logger:        s.logger,
@@ -618,7 +622,7 @@ func (s *Server) startSweeps(ctx context.Context, sweeps *sync.WaitGroup) error 
 		sweeps.Go(func() { s.sweepInactive(ctx) })
 		sweeps.Go(func() { s.sweepDeleted(ctx) })
 		sweeps.Go(func() { s.sweepClaims(ctx) })
-		sweeps.Go(func() { s.pruneSignInRequests(ctx) })
+		sweeps.Go(func() { s.pruneUsedTickets(ctx) })
 		sweeps.Go(func() { s.sweepIdempotency(ctx) })
 		sweeps.Go(func() { s.sweepProfileSessions(ctx) })
 

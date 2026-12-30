@@ -8,6 +8,7 @@
 package triggers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 // ErrMissingDependency reports a Config without a required dependency.
@@ -65,6 +67,10 @@ type Config struct {
 	// Limits reads the live trigger limits and counts, for the check of a save
 	// before the manager is called.
 	Limits trigger.LimitReader
+	// Settings reads the settings of a unit, for the paths that a trigger with
+	// no filter of its own watches. Nil means that the server keeps no unit
+	// settings: such a trigger then watches the root of the repository.
+	Settings SettingsReader
 	// Workers tells the start of a durable operation whether a worker runs.
 	// Nil admits every start.
 	Workers       admit.Source
@@ -89,6 +95,14 @@ type Config struct {
 	Logger        *slog.Logger
 }
 
+// SettingsReader reads the settings record of a unit. unitsettings.Store
+// implements it.
+type SettingsReader interface {
+	// Get returns the record of unit, or unitsettings.ErrNotFound for a unit
+	// with no record.
+	Get(ctx context.Context, unit identity.Object) (unitsettings.Settings, error)
+}
+
 // Handler serves the trigger API under /api/dustpan/v1/.
 type Handler struct {
 	namespaces *namespace.Service
@@ -96,6 +110,7 @@ type Handler struct {
 	store      trigger.Store
 	manager    *trigger.Manager
 	limits     trigger.LimitReader
+	settings   SettingsReader
 	workers    admit.Source
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
@@ -107,8 +122,8 @@ type Handler struct {
 	routes    []Route
 }
 
-// NewHandler returns a Handler. Every Config field except Sessions is
-// required.
+// NewHandler returns a Handler. Every Config field except Settings,
+// Workers, OnAuditFailure, DenialLimiter and Sessions is required.
 func NewHandler(cfg Config) (*Handler, error) {
 	switch {
 	case cfg.Audit == nil:
@@ -142,6 +157,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		store:      cfg.Store,
 		manager:    cfg.Manager,
 		limits:     cfg.Limits,
+		settings:   cfg.Settings,
 		workers:    cfg.Workers,
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
@@ -289,7 +305,7 @@ func classifyRule(err error) (problem.Problem, bool) {
 		), true
 	}
 
-	return classifyJob(err)
+	return classifyExecution(err)
 }
 
 // classifyLocked maps the refusal of a manual lock. The arguments name the
@@ -302,15 +318,24 @@ func classifyLocked(manual *manuallock.LockedError) problem.Problem {
 		errcode.LockLocked, a, err)
 }
 
+// classifyExecution maps a refusal of the execution settings of the unit. Any other error
+// goes on to classifyJob.
+func classifyExecution(err error) (problem.Problem, bool) {
+	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
+		return problem.RefusedText(refused.Detail, http.StatusConflict,
+			cmp.Or(errcode.ExecutionCode(refused.Reason), errcode.ExecutionInvalid)), true
+	}
+
+	return classifyJob(err)
+}
+
 // classifyJob maps the refusals of the job service to a manual fire.
 func classifyJob(err error) (problem.Problem, bool) {
+	if p, ok := problem.UnitRefusal(err); ok {
+		return p, true
+	}
+
 	switch {
-	case errors.Is(err, job.ErrUnitOutsideFence):
-		// The text of this refusal can hold the text of a driver error. Send a
-		// fixed text. Defense in depth: this case does not rely on the store to
-		// keep driver text, a namespace name or a unit ID out of its error.
-		return problem.RefusedText("the unit is not a live unit of this namespace",
-			http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, runner.ErrPoolRequired):
@@ -335,7 +360,7 @@ func classifyJob(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusNotFound, errcode.TriggerNotFound), true
 	}
 
-	return problem.Pass()
+	return problem.JobCode(err)
 }
 
 func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, body any) {

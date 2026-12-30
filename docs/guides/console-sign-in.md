@@ -84,12 +84,43 @@ one line ending at the end of the file.
 The issuer must use HTTPS. It must have no user information, no query and
 no fragment. The server refuses the start with such an issuer, and it does not
 change the issuer. The IDs `dev`, `housekeeping`,
-`identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses
-them for `--oidc-provider` and `--ldap-provider` at start. The server reads the
+`identity-provider`, `local`, `namespace-principal`, `scim-token`, `sign-in`,
+`system` and `token` are reserved: the server refuses them for `--oidc-provider` and `--ldap-provider` at start. The server reads the
 discovery document of the
 provider at the first sign-in, not at start. So the server starts while the
 provider is down. When the provider does not answer, the start of a
 sign-in answers 502.
+
+### How the server authenticates at the token endpoint
+
+The server sends the client ID and the client secret with the method that the
+discovery document of the provider names in
+`token_endpoint_auth_methods_supported`:
+
+| Methods in the document | Method of the server |
+| --- | --- |
+| none, or a list with `client_secret_basic` | `client_secret_basic` |
+| a list with `client_secret_post` and without `client_secret_basic` | `client_secret_post` |
+| a list with neither | none: the start of a sign-in answers 502 |
+
+For a list with neither, the log line `identity provider not available` names
+the methods of the document.
+
+The server sends the code of a sign-in one time. It tries no second method and
+follows no redirect of the token endpoint.
+Some providers let you choose one method for each client, for example the
+setting "Token endpoint authentication method". Choose `client_secret_basic`
+there when the document names it. Else the sign-in fails, and the log line
+`sign-in refused` holds the status and the error code of the provider, for
+example `invalid_client`. The log leaves out an error code that OAuth 2.0 does
+not define, because it can hold a secret.
+
+The server follows no redirect of the token endpoint, because the request holds
+the code and the client secret. A provider that answers the token request with
+a redirect does not work, and the log line holds the status, for example 307.
+
+A provider whose document names no method, but that takes the client secret only
+in the body of the request, does not work.
 
 ## Set providers through the API
 
@@ -102,6 +133,14 @@ ID, issuer and client, so several providers can work side by side. The
 examples send the session cookie, the `csrfToken` value of `GET
 /api/server/session` and the `Origin` header, as the console does. A write
 with the session cookie and no `Origin` header is refused.
+
+Before you add the first provider, make sure that an administrator can still
+sign in after it. Beside an identity provider, the server refuses each password
+sign-in. So do one of these first:
+
+- [Add a passkey](passkeys.md) to your own local user. This is the short way.
+- Create the provider with `"enabled": false`, and follow the steps for an
+  installation with no passkey routes, in the rules below.
 
 ```sh
 curl -X POST https://dustpan.example/api/server/sign-in-providers \
@@ -117,9 +156,10 @@ curl -X POST https://dustpan.example/api/server/sign-in-providers \
 | --- | --- |
 | `GET /api/server/sign-in-providers` | `server:read-tokens` |
 | `GET /api/server/sign-in-providers/{id}` | `server:read-tokens` |
-| `POST /api/server/sign-in-providers` | `server:manage-sign-in` |
-| `PATCH /api/server/sign-in-providers/{id}` | `server:manage-sign-in` |
+| `POST /api/server/sign-in-providers` | `server:manage-sign-in`, and the reach of each person of the ID |
+| `PATCH /api/server/sign-in-providers/{id}` | `server:manage-sign-in`, and for some changes the reach of each person |
 | `DELETE /api/server/sign-in-providers/{id}` | `server:manage-sign-in` |
+| `POST /api/server/sign-in-providers/{id}/rebind` | `server:manage-sign-in`, and the reach of each person of the provider |
 
 The rules:
 
@@ -137,11 +177,38 @@ The rules:
   has another version, the change answers 409. Read the provider again
   and send the change again.
 - A change applies at the next sign-in, with no restart.
+- Whoever controls an identity provider can sign in as each person of its
+  provider ID. So a create needs more than `server:manage-sign-in` when the ID
+  has people or mapped groups. You must also hold each action that these people
+  and groups hold. A disabled person counts, because a person can enable it
+  again. An ID with no people and no mapped group needs
+  `server:manage-sign-in` only.
+- A site administrator holds each action while
+  `access.installationGrantsReachNamespaces` is `true`, the default. With
+  `false`, a site administrator holds no action inside a namespace. The change
+  then answers 403 when a person of the provider has a role in a namespace.
+  See [Grants on the installation and namespaces](roles-and-grants.md#grants-on-the-installation-and-namespaces).
+- The rule does not protect a person with no role and no group. A holder of
+  `server:manage-sign-in` can create a provider for the ID of such a person and
+  sign in as that person.
+- The same rule applies to a `PATCH` that can change who signs in. These
+  changes are a new `issuer`, `clientID`, `clientSecret`, `scopes`,
+  `authorizationURL`, `tokenURL` or `userinfoURL`, and `enabled` or
+  `autoCreate` from `false` to `true`. A change of `displayName` or `claims`,
+  and a change of `enabled` or `autoCreate` to `false`, need
+  `server:manage-sign-in` only.
+- When you do not hold these actions, the answer is 403 and the server stores
+  nothing. The audit entry has the outcome `denied` and names the missing
+  actions. Ask a person who holds them to make the change, or use the bootstrap
+  administrator token.
+- A restore changes the providers and their records only when the caller holds
+  `server:restore-access`, or when `restore.replace-access-tables` is `true`.
+  Any other restore keeps the current ones.
 - The issuer must be an `https` URL, with no user name or password, no query
   and no fragment. The server accepts an `http` URL only on a loopback host,
   for tests. The IDs `dev`, `housekeeping`,
-  `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token`
-  are reserved: the server refuses them.
+  `identity-provider`, `local`, `namespace-principal`, `scim-token`,
+  `sign-in`, `system` and `token` are reserved: the server refuses them.
 - The server does not read the discovery document of a new provider. The
   first sign-in through a provider with a bad issuer answers 502.
 - At a sign-in, the server reads the discovery document from the issuer.
@@ -152,30 +219,81 @@ The rules:
   `issuerRefused: true` for it. That provider cannot sign a person in.
   Disable it with `"enabled": false`, which works with any stored value,
   and make a new provider with a new ID for the issuer.
+- A stored provider that the server cannot read or that its rules refuse is
+  damaged. Only this provider is off. The answer gives the reason in `damage`,
+  and names a list that the server cannot read in `unreadable`: `scopes` or
+  `header.trustedProxies`. Set the wrong setting again with a `PATCH`, or
+  disable or delete the provider.
 - Disable a provider with `"enabled": false`. A disabled provider answers
   404 at the start of a sign-in. The disable also ends every active
   session of a person with a subject of the provider, and its audit entry
   holds the count as `sessionsEnded`. A sign-in through the provider that
   is in progress gets no session. The server deletes a provider only
-  when no principal has a subject of its ID. Else the delete answers 409.
+  when no principal has a subject of its ID. Else the delete answers 409 with
+  the number of these principals.
   So a provider that the server deletes has no session.
 - The server refuses to disable or delete the last enabled identity
   provider while `signIn.localPassword.enabled` is `"false"`. The answer is
   409 with the code `local-user.no-sign-in-path`, the server changes
   nothing, and it writes an audit entry with the outcome `denied`. Else no
-  person could sign in. Set `signIn.localPassword.enabled` to `"true"` or
-  to `null` first, or add another identity provider. When the server
+  person could sign in. Set `signIn.localPassword.enabled` to `null` first,
+  or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
+- A rebind is for LDAP providers only. See
+  [Move to another directory](ldap-sign-in.md#move-to-another-directory).
+- The server refuses a change after which no site administrator whose role has
+  no end could sign in. Two changes can cause this:
+  - You disable the provider of the last site administrator that can sign in.
+  - You add or enable a provider while each site administrator signs in with a
+    password only. Beside an identity provider, the server refuses each
+    password sign-in.
+
+  The answer is 409 with the code `access.last-site-administrator`. The server
+  changes nothing and writes an audit entry with the outcome `denied`. First
+  add a [passkey](passkeys.md) to a site administrator that is a local user.
+  You can also add a break-glass account with a passkey and give it the role.
+  Then send the change again.
+
+  An installation can have no passkey routes, for example when the host of its
+  public URL is an IP address. Then add the first provider in these steps:
+  1. Create the provider with `"enabled": false`.
+  2. Create a person with the subject `<provider ID>:<subject at the provider>`
+     ([Principals and groups](principals-and-groups.md)).
+  3. Give the person the role `site-administrator` with no end.
+  4. Enable the provider with `"enabled": true`.
+
+  Check the issuer, the client ID and the client secret before step 4. The
+  server cannot check them before the first sign-in.
+
+  The rule applies in maintenance mode too, and maintenance mode refuses a new
+  passkey and a new account. Leave maintenance mode first, then do the steps.
+
+  One caller has an exception: a temporary administrator of the host command can
+  disable such a provider, and change nothing else of it. The answer then has a
+  text in `warnings`, and the audit entry has the reason
+  `sign-in-provider.no-administrator-left`. Use it when the provider is broken or
+  in wrong hands ([Nobody can sign in](nobody-can-sign-in.md)).
 - A change from a console session needs a sign-in inside the token
   freshness window, as a new token does.
+- Each create, change or delete of a provider writes an audit entry, and
+  then one WARN line `sign-in provider changed` in the server log. The line
+  names the provider ID, the kind of the change and the changed settings,
+  and never a value. When the server cannot write the audit entry, the
+  request answers 500 and the provider stays as it was.
 
 ## Plain OAuth 2.0 providers
 
-A provider with no OpenID Connect, for example GitHub, signs persons in
-through plain OAuth 2.0. Such a provider has no discovery document and no
-ID token. So the server calls its user-info endpoint with the access
-token, and a claim of the answer identifies the person.
+A provider with no OpenID Connect signs persons in through plain OAuth 2.0.
+Such a provider has no discovery document and no ID token. So the server
+calls its user-info endpoint with the access token. The `sub` claim of the
+answer identifies the person.
+
+The provider must send a `sub` claim that never changes for a person. The
+server uses no other claim as the subject, and it has no setting for one. A
+name or an email address can move to another person, who would then sign in
+as the first one. The user API of GitHub sends `id` and no `sub`, so GitHub
+does not work as a plain OAuth 2.0 provider.
 
 Create such a provider through the API with `"mode": "oauth"`. It needs
 the authorization URL, the token URL and the user-info URL, and no
@@ -187,12 +305,12 @@ curl -X POST https://dustpan.example/api/server/sign-in-providers \
   -H "Origin: https://dustpan.example" \
   -H "X-Dustpan-CSRF: $CSRF" \
   -H "Content-Type: application/json" \
-  -d '{"id":"github","mode":"oauth","displayName":"GitHub",
-       "clientID":"...","clientSecret":"...","scopes":["read:user"],
-       "authorizationURL":"https://github.com/login/oauth/authorize",
-       "tokenURL":"https://github.com/login/oauth/access_token",
-       "userinfoURL":"https://api.github.com/user",
-       "claims":{"subject":"id","name":"name","username":"login","email":"email"},
+  -d '{"id":"accounts","mode":"oauth","displayName":"Example accounts",
+       "clientID":"...","clientSecret":"...","scopes":["profile"],
+       "authorizationURL":"https://accounts.example.com/oauth/authorize",
+       "tokenURL":"https://accounts.example.com/oauth/token",
+       "userinfoURL":"https://accounts.example.com/oauth/userinfo",
+       "claims":{"name":"name","username":"login","email":"email"},
        "autoCreate":false}'
 ```
 
@@ -200,22 +318,27 @@ The rules:
 
 - Each URL must be an `https` URL. The server accepts an `http` URL only
   on a loopback host, for tests.
-- `claims.subject` names the claim that identifies the person. Its value
-  must be a string or a whole number, and it must never change for a
-  person. Use an ID, not a name or an email address. The defaults are
-  `sub`, `name`, `preferred_username` and `email`.
-- The subject of a person is `<provider ID>:<value of the subject claim>`.
+- `claims` names the claims that give the name of the person that the
+  console shows: `name`, `username` and `email`. The defaults are `name`, `preferred_username` and `email`.
+  They never identify a person. A request with `claims.subject` answers 400.
+- The subject of a person is `<provider ID>:<value of the sub claim>`. The
+  value must be a string or a whole number.
+- When the answer has no usable `sub` claim, the callback answers 400 with
+  `sign-in failed: start the sign-in again`, and no session starts. The
+  audit entry of the refusal has the reason `sign-in.subject-missing`.
 - `autoCreate` is false when absent: any account at such a provider, for
-  example any GitHub user, can complete a sign-in. So an administrator
+  example any customer of it, can complete a sign-in. So an administrator
   makes the principal of each person first, with that subject. Set
   `"autoCreate": true` only for a provider whose accounts are all your
   people.
-- The server records the user-info URL and the subject claim of each
-  provider ID. A change of either one answers 409, as a change of the
-  issuer of an OpenID provider does. A change of the mode answers 400.
+- The server records the user-info URL of each provider ID. A change of it
+  answers 409, as a change of the issuer of an OpenID provider does. A change of the mode answers 400.
   Make a new provider ID for another identity provider.
 - The server sends a PKCE challenge and a state, as for an OpenID
   provider.
+- The server authenticates at the token URL with HTTP Basic
+  (`client_secret_basic`). A provider that takes the client secret only in the
+  body of the request does not work.
 
 ### A fresh sign-in through a plain OAuth 2.0 provider
 
@@ -227,11 +350,11 @@ the provider.
 
 Thus a sign-in through a plain OAuth 2.0 provider gives no fresh step,
 except for the steps that do not read the record of the access cookie yet.
-A person of such a provider does a fresh step with a passkey that the
-person enrolled with the server (see [Passkeys](passkeys.md)). A person
-with no passkey cannot do a change that needs a fresh step: the change
-answers 403 with `mfa.fresh-step-required`, and the message names the route
-that enrolls a passkey. See "Which sign-in gives a fresh step".
+A person of such a provider cannot make a change that needs a fresh step yet:
+the change answers 403 with `mfa.fresh-step-required`. A passkey does not help
+this person, because only a local user or a break-glass account can sign in
+with one. Make the change as a local user with a passkey (see
+[Passkeys](passkeys.md)). See "Which sign-in gives a fresh step".
 
 ## Keep the provider ID
 
@@ -244,9 +367,26 @@ grant.
 The issuer is not part of the subject. So the server records the issuer
 of each provider ID at its first start. A later start that gives a
 recorded provider ID another issuer stops before it serves, and the
-error names the provider ID and both issuers. The server compares the
+error names the provider ID and both issuers. In maintenance mode, the
+server records nothing. A provider with no recorded issuer then stays
+off, and the server starts. A sign-in through it answers 503, and the
+list of the sign-in providers shows `"enabled": false` with
+`"offReason": "issuer-not-recorded"`. The server records the issuer and
+turns the provider on within 10 seconds after the mode ends. If another
+instance recorded another issuer first, the provider stays off with the
+reason `issuer-changed`: correct the issuer and restart the server. The
+server compares the
 issuers with a lowercase scheme and host and with no trailing slash, so
 `https://IdP.example/` and `https://idp.example` are the same issuer.
+
+The server also checks the issuer at each sign-in, because a restore can
+change the record while the server runs. When the restored backup has no
+record of the provider, the next sign-in writes it only if no account
+with that provider ID has signed in before. Otherwise, the server
+refuses the sign-in. Restore a backup with the original record or use
+a new provider ID. When the backup has another issuer, the server
+refuses each sign-in of the provider until you correct the setting or
+restore another backup.
 
 If the issuer changed by mistake, set `--oidc-issuer` back to the
 recorded issuer. Set a new provider ID only when you move to another
@@ -285,14 +425,27 @@ a service principal.
 
 1. The console sends the browser to
    `GET /api/server/sign-in/<provider ID>?return=<path>`. The return path
-   must be a path of this server, for example `/console`.
-2. The server stores the sign-in request for 10 minutes. It sets the
-   `__Host-dustpan_signin` cookie and sends the browser to the provider.
-3. The provider sends the browser back to the callback. The server checks
-   the state against the cookie, uses the request once, and checks the ID
-   token.
+   must be a path of this server, for example `/console`, of at most 1024
+   bytes.
+2. The server encrypts the sign-in request into the `__Host-dustpan_signin`
+   cookie and sends the browser to the provider. The server stores no
+   request. The cookie works for 10 minutes.
+3. The provider sends the browser back to the callback. The server deletes
+   the cookie, checks the state against it, and checks the ID token. Each
+   server sends the code of a callback once. It keeps the used callbacks in
+   memory for 10 minutes, and does not share them with the other servers of
+   the installation. So the provider must accept each code only once too. If
+   it does not, a copy of the callback URL and of the cookie can sign in again
+   on another server, or after a restart, until the cookie expires.
 4. The server sets the `__Host-dustpan_session` cookie and sends the
    browser to the return path.
+
+Each server exchanges at most 64 codes at once with each provider. A sign-in over
+this limit waits up to 3 seconds for a place. Without a place, the answer is `503`
+with the code `sign-in.provider-busy`. Start the sign-in again after 5 seconds. The
+metric `dustpan_signin_exchange_limit_total` counts these sign-ins. Local users and
+break-glass accounts do not use this path, so they can sign in while a provider is
+busy.
 
 Both cookies are `Secure` and `HttpOnly`, with the path `/` and no domain.
 The `__Host-dustpan_signin` cookie is `SameSite=Lax`, so the browser sends it
@@ -401,11 +554,11 @@ and the person has none, no new sign-in helps, and the message says how to
 enroll a passkey. The answer then has no `reauthenticate` field, except for the
 approval or the confirmation of a job, which names the sign-in with a passkey.
 
-A person with a passkey, who did not sign in through an OpenID, SAML or CAS
-provider, gets the `reauthenticate` field
-`/api/dustpan/v1/sign-in/passkey/begin`: a new password or a new plain OAuth
-2.0 sign-in gives no fresh step, so the person signs in again with the
-passkey.
+For a person with a passkey who did not sign in through OpenID Connect or
+CAS, the server can return `/api/dustpan/v1/sign-in/passkey/begin` in
+`reauthenticate`. Only a local user or a break-glass account can sign in
+with a passkey. For an LDAP, plain OAuth 2.0 or trusted-header account, see
+[Which method fits](choose-sign-in.md#which-method-fits).
 
 The same rule holds for these changes:
 
@@ -438,27 +591,28 @@ record in the fields `freshKind` and `freshAt`.
 
 | Sign-in of the session | Gives a fresh step |
 | --- | --- |
-| A passkey with user verification | Yes, for each sign-in method. |
+| A passkey with user verification | Yes. Only a local user or a break-glass account can sign in with a passkey. |
 | A password and a second factor | Yes, for each sign-in method. |
-| A new authentication at an OpenID, SAML or CAS provider | Yes. |
-| A password alone, local or LDAP | Only for a person with no passkey, when the installation has no identity provider and `mfa.requireForAll` is off. |
-| A plain OAuth 2.0 provider or the trusted header of a proxy | No. Do the step with a passkey. |
+| A new authentication at an OpenID Connect, SAML or CAS provider | Yes. |
+| A password alone, local or LDAP | Only for a person with no factor. A configured or enabled identity provider or a policy that requires a factor for all users rules this out. A damaged provider still counts. The policy requires a factor when both `mfa.enabled` and `mfa.requireForAll` are on. |
+| A plain OAuth 2.0 provider or the trusted header of a proxy | No. Make the change as a local user with a passkey. |
 | A dev sign-in, or a session renewed after a password change | No. |
 
 An agent never does a fresh step.
 
-Some steps do not read this record yet. They read only the time of the
-last sign-in of the session: the reveal of a state value through the
-Pulumi Cloud-compatible API or the TFE-compatible API, the reveal of a
-profile value, a change of an issuer, and a change of a trust rule bundle.
-For these steps, each new sign-in in the table gives a fresh step, also a
-password alone, a plain OAuth 2.0 sign-in with `fresh=1` and a sign-in
-through the trusted header.
+Some steps read this record only while built-in MFA is on (`mfa.enabled`):
+the reveal of a state value through the Pulumi Cloud-compatible API or the
+TFE-compatible API, the reveal of a profile value, and a change of an issuer,
+a trust rule or a trust rule bundle.
+While built-in MFA is off, these steps read only the time of the last sign-in
+of the session. Each new sign-in then gives a fresh step, also a password
+alone, a plain OAuth 2.0 sign-in with `fresh=1` and a sign-in through the
+trusted header.
 
 A person who has no step that counts gets 403 with `mfa.fresh-step-required`
 and the message `this change needs a fresh step with a factor, and this
-person has no factor`. Enroll a passkey with
-`POST /api/dustpan/v1/me/passkeys/register/begin`, then sign in with it.
+person has no factor`. A local user enrolls a passkey with
+`POST /api/dustpan/v1/me/passkeys/register/begin`, then signs in with it.
 
 An access token answers 403 with `mfa.fresh-step-required`. A session with an
 old sign-in, and a session under a window of 0, answer 403 with
@@ -490,32 +644,44 @@ the limit. The audit entry of each refused sign-in records the real reason,
 the provider ID and the method kind (`oidc` or `oauth`) in its changes with
 the keys `reason`, `provider` and `method`. The reason is one of these:
 
-- `callback does not match the sign-in request`: the state, the sign-in
-  cookie or the stored sign-in request does not match, or the request was
-  used before.
+- `callback does not match the sign-in request`: the sign-in cookie is
+  missing, changed or older than 10 minutes, or the state or the provider
+  does not match it. A reload of the callback page gives this reason, because
+  the first callback deleted the cookie. A restore, the end of all sessions and
+  a key ring that the server cannot read give it too. The server log then has
+  the line `the sign-in request cookie does not open` with the cause. A forged cookie
+  that names an unknown key writes this line too.
 - `identity provider answered an error`: the provider sent an error in the
-  callback, or its token endpoint refused the code.
+  callback, or its token endpoint refused the code. A copy of
+  a used callback gives this reason when another server of the installation
+  answered the first one.
 - `ID token was refused`: an OpenID Connect provider sent an ID token that
   failed a check. A plain OAuth 2.0 provider has no ID token and never has
   this reason.
 - `identity provider answer failed a check`: another answer of the provider
   failed a check, for example the user-info answer of a plain OAuth 2.0
   provider.
-- `identity provider is not available`: the provider did not answer, or the
-  network refused the connection.
+- `identity provider is not available`: the provider did not answer, the
+  network refused the connection, or all 64 places for a sign-in through this
+  provider on this server were in use.
 - `sign-in provider is off`: the provider is turned off.
 - `sign-in assertion is not valid`: the sign-in method accepted the answer,
   and the second check of the server refused it. The password sign-in of a
   local user has this check and this reason too.
 - `sign-in input is not valid`: the callback failed the form check of the
   method.
-- `sign-in value was used before`: a one-use value came a second time.
+- `sign-in value was used before`: a one-use value came a second time. A copy
+  of a used callback with its cookie gives this reason.
 - `sign-in method failed for a reason that the service does not know`: the
   method returned an error of no known class. The sign-in fails closed.
 - `no principal`, `principal is disabled`, `principal cannot sign in through
   an identity provider`, `subject is not valid` and `subject over 255
   bytes`: the answer was good, and the server refused the person. These
   refusals answer `403` with the reason.
+- `sign-in provider does not match its record`: the database has another
+  issuer or directory URL for the provider, for example after a restore or a
+  rebind. Or the record is gone and people signed in before. The server log has the
+  values and says what to do.
 - `assertion names another provider than the route` and `assertion method is
   not the method of the provider`: the method returned a person of another
   provider or of another kind than the provider of the route.

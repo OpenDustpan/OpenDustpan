@@ -29,7 +29,7 @@ Non-goal: a producer of the keys or of the paths.
 | Layer | Guard | Test |
 | --- | --- | --- |
 | Save | A clause that reads the keys or the paths names the flag of the same group | Conformance case `check-refuses-unread-available` |
-| Save | A gate or an access limit cannot use `context` as a whole value | Conformance cases `check-refuses-unread-available` and `check-refuses-whole-context` |
+| Save | A gate or an access limit cannot use `context` as a whole value | Conformance cases `check-refuses-unread-available` and `check-refuses-whole-context`, plus `check-refuses-indirect-context` for the access limit |
 | Evaluation | A producer that fails or says "not known" leaves no value | `TestChangePlannedWithoutTheInputKeys` |
 | Evaluation | A failed producer of a group with no flag stops the evaluation | `TestChangePlannedNeedsTheExternalChecks` |
 | Engine | The engine refuses another minor version | `TestSchemaMinorPerSubject` |
