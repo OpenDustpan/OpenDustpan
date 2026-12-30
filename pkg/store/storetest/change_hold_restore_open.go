@@ -12,7 +12,8 @@ import (
 )
 
 type holdSwapDomain interface {
-	HoldSwapPorts() (notify.Outbox, func(error))
+	notify.Outbox
+	SetHoldSwapFailure(error)
 }
 
 func testRestoreOpenings(t *testing.T, src, dst ChangeHoldRestoreWorld) {
@@ -50,29 +51,28 @@ func testRestoreOpenings(t *testing.T, src, dst ChangeHoldRestoreWorld) {
 	if !ok {
 		t.Fatal("the test domain has no swap fault or outbox")
 	}
-	outbox, failSwap := domain.HoldSwapPorts()
 	fault := errSwapFault
-	failSwap(fault)
+	domain.SetHoldSwapFailure(fault)
 	applyErr := dst.Store.ApplyStaging(t.Context())
-	failSwap(nil)
+	domain.SetHoldSwapFailure(nil)
 	if !errors.Is(applyErr, fault) || !slices.Equal(dst.Holds(t), before) {
 		t.Fatalf("failed swap changed live holds or missed fault: %v", applyErr)
 	}
-	scopes, scopeErr := outbox.Scopes(t.Context(), "restore-test")
+	scopes, scopeErr := domain.Scopes(t.Context(), "restore-test")
 	if scopeErr != nil || len(scopes) != 0 {
 		t.Fatalf("outbox after failure: %v, %v", scopes, scopeErr)
 	}
 	if retryErr := dst.Store.ApplyStaging(t.Context()); retryErr != nil {
 		t.Fatal(retryErr)
 	}
-	checkRestoreRecords(t, dst, outbox, id, []string{"job-backup", "job-live"})
+	checkRestoreRecords(t, dst, domain, id, []string{"job-backup", "job-live"})
 	// An identical backup rolls the outbox and audit back to their snapshot.
 	// The installation already has the openings. Never recreate these events.
 	stage()
 	if repeatErr := dst.Store.ApplyStaging(t.Context()); repeatErr != nil {
 		t.Fatal(repeatErr)
 	}
-	checkRestoreRecords(t, dst, outbox, id, nil)
+	checkRestoreRecords(t, dst, domain, id, nil)
 }
 
 func checkRestoreRecords(t *testing.T, dst ChangeHoldRestoreWorld, outbox notify.Outbox, unit string, want []string) {

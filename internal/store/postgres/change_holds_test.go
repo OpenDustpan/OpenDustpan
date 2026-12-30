@@ -126,7 +126,10 @@ func holdRestoreWorld(t *testing.T, base string) storetest.ChangeHoldRestoreWorl
 	s := open(t, base)
 
 	return storetest.ChangeHoldRestoreWorld{
-		Store: s, Jobs: s.Jobs(), Domain: &jobDomain{s: s}, Namespaces: s,
+		Store:      s,
+		Jobs:       s.Jobs(),
+		Domain:     &holdSwapDomain{jobDomain: &jobDomain{s: s}, Outbox: s.Notifications()},
+		Namespaces: s,
 		Workspaces: s,
 		Exec: func(t *testing.T, statement string) {
 			t.Helper()
@@ -184,9 +187,12 @@ func holdRows(t *testing.T, s *postgres.Store, unitID string) []string {
 	return out
 }
 
-// HoldSwapPorts exposes the outbox and the pre-commit fault of the same store.
-//
-//nolint:ireturn // The shared restore suite takes the notification port of either adapter.
-func (d *jobDomain) HoldSwapPorts() (notify.Outbox, func(error)) {
-	return d.s.Notifications(), func(err error) { postgres.SetHoldSwapFailure(d.s, err) }
+// The restore fixture uses the same store for the job and its notifications.
+type holdSwapDomain struct {
+	*jobDomain
+	notify.Outbox
+}
+
+func (d *holdSwapDomain) SetHoldSwapFailure(err error) {
+	postgres.SetHoldSwapFailure(d.s, err)
 }
