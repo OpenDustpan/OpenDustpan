@@ -285,14 +285,16 @@ A gate that refuses the start of an update by its creator ends the update as
 canceled. The Pulumi CLI shows the message of the gate, and the stack is free
 for the next command. The server writes an audit entry with the ID of the update
 and the reason of the end. A later start of that update answers `409` with the
-same reason.
+same reason. The server saves the cancellation and the audit entry together.
+If either write fails, the server logs the error and saves neither. The CLI
+still gets the refusal. The server checks the gates again on the next start.
 
 These refusals leave the update as it is:
 
 - A gate refuses the start of an update that another person created, because the
   gate can let the creator pass.
-- An access limit refuses the start. The access limits hold at each start too,
-  and such a refusal is about the person.
+- An access limit or the job model refuses the start. These checks apply to
+  the caller at each start.
 - A gate refuses a start with the token of a job, because a job must not end the
   update of a person.
 
