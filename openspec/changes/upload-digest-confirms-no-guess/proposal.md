@@ -13,11 +13,11 @@ The user path does not change: no command, API field, message or docs step is ne
 - The manifest of an upload holds an HMAC-SHA256 with the upload token as the key. The server stores only the hash of the token.
 - The format has a list of its producers. The producer decides whether the value must be there. The writer and the reader refuse the other case, and a producer that is not on the list.
 - The server checks the token, its end and the bytes of an earlier upload before it converts an archive. Only a refusal of the archive ends the version. A fault of the server does not.
-- The text forms of a file set and of its producer show no byte of the manifest.
+- The text forms of a file set and of its producer omit the digest and all bytes of the manifest. Only the authorized unit or job can read the digest. General logs, errors and denial entries omit it.
 
 It is part of #4117. The code comes with, or right before, part 5 of `cli-driven-remote-execution`, which adds the upload route. The route does not go live before this change.
 
-**It needs `body_mac` first.** Main has no table for uploads yet. The branch of #6298 still has `body_sha256`, a hash with no key of the uploaded bytes, which confirms a guess of the whole body. #5899 replaces it with `body_mac`. #6298 stays a draft until it has that change.
+The configuration version stores `body_mac` for retries. #5899 landed this prerequisite on 27 December. Both SQL schemas on main and on #6298 use it. The MAC covers the body. The separate manifest digest still needs this change.
 
 ## What the server keeps about an upload
 
@@ -39,8 +39,8 @@ Not in the database, and not a part of this change: the spool file, which is on 
 
 ## ADR check
 
-- **RFC 152** (discussing). This change is its option A. After a yes of the owner, an ADR records it.
-- **ADR 199: File sets.** Its decisions have no owner tag of their own, but the owner accepted option A of RFC 74 as a whole. So this change treats ADR 199 as owner-tagged, as `cli-driven-remote-execution` does, and asks the owner. Chain: ADR 286, ADR 310.
+- **ADR 474** implements the confidentiality decision with RFC 152 option A. “A database copy on its own must not let a reader confirm a guess of an uploaded secret.”
+- **ADR 199: File sets.** Current rule includes ADR 286, ADR 310 and ADR 474.
   - Decision 2: "The digest of a file set is `sha256:` and the SHA-256 of the manifest bytes." It stays.
   - Decision 3: "The same content gives the same bytes." Option A limits it to one upload and to a file set that the server renders.
   - Decision 5: "Two writes of one key give one record." It stays, and a repeated upload uses it.
@@ -52,9 +52,11 @@ Not in the database, and not a part of this change: the spool file, which is on 
 
 ## Open questions
 
-1. Does the owner accept option A of RFC 152? The owner decides. No task starts on main before the answer.
+none
 
-Considered and answered:
+## Questions considered
+
+- Why change the digest? The owner requires confidentiality within the authorization boundary. ADR 474 uses option A to preserve retries and protect the content when a backup is copied.
 
 - Is a random value for each conversion better? No. A repeat after a crash between the two transactions of an upload would make a second file set, and somebody must then redact one. A wrong choice there destroys the file set in use.
 - Does the manifest need a new schema version? No. No release has the format, and no launcher unpacks a file set yet.

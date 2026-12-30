@@ -40,14 +40,22 @@ What stays after a fault:
 
 No request redacts a file set because of a repeat or a race. So a repeat never destroys the file set in use. The storage limit of the workspace still redacts old uploads whose runs all ended with no apply phase, as `cli-driven-remote-execution` says.
 
+## ADR check
+
+ADR 474 extends ADR 199 decision 2 and changes decision 3 for uploads. The token and configuration version ID produce a stable value within one upload. The launcher can verify the manifest without the token. ADR 199 decision 5 still gives one record per key. ADR 286 and ADR 310 leave this rule intact.
+
+## Who can read the digest
+
+The unit and job checks precede any disclosure of the digest, including through a blob key, history or audit entry. The server checks the job assignment before it gives the launcher the digest. A caller outside that scope gets neither the digest nor a key that contains it. The server records denials without the digest. A failure at the vault or blob store must not include the digest in the error or in general logs.
+
 ## The bytes of the manifest are secret
 
 `Set.Manifest` returns the manifest, with the salt and the hashes of the files. The vault needs it to seal the manifest, and the route of the launcher sends it. No other code calls it.
 
 `fmt` prints unexported fields. `Set` has the manifest, the paths and hashes of the files, and the hash of the tar file. A plain hash of a file confirms a guess with no token. So two layers keep them out of a text:
 
-- `Set` and `Producer` get `Format` and `LogValue` methods with value receivers. They print the digest of a set, and the name and the version of a producer. Each other method of the two types gets a value receiver too, so that the linter accepts the mix.
-- `fmt` does not call a method on an unexported field of another type. So `Set` keeps the digest and one unexported function that returns the rest: the manifest, the entries, the directories and the tar file. `Producer` keeps its salt in the same way. `fmt` prints a function as an address with each verb. A pointer to a struct is not enough: with `%s`, `%q` and `%t`, `fmt` follows it.
+- `Set` and `Producer` get `Format` and `LogValue` methods with value receivers. They print a fixed label for a set, and the name and the version of a producer. Each other method of the two types gets a value receiver too, so that the linter accepts the mix.
+- `fmt` does not call a method on an unexported field of another type. So `Set` keeps one unexported function that returns the digest, the manifest, the entries, the directories and the tar file. `Producer` keeps its salt in the same way. `fmt` prints a function as an address with each verb. A pointer to a struct is not enough: with `%s`, `%q` and `%t`, `fmt` follows it.
 
 ## Contract
 
@@ -59,7 +67,7 @@ package fileset
 // for a zero token.
 func UploadProducer(version string, capability token.Token) (Producer, error)
 
-// Format and LogValue print the digest and no byte of the manifest.
+// Format and LogValue print only a fixed label.
 func (s Set) Format(f fmt.State, verb rune)
 func (s Set) LogValue() slog.Value
 
@@ -106,6 +114,7 @@ The manifest gets one field:
 | Upload route | A fault of the server, or a second request, ends a good upload | only a refusal of the archive ends a version | A blob store that fails one time, and one that fails for the slower of two requests |
 | Launcher and server, on read | A manifest of an upload with no salt, or of the server with one | check at the reader | Give `Read` each manifest with its own correct digest |
 | Reader | An unknown producer | allowlist | `tfe.upload2`, an empty name, and a name in capitals |
+| Caller outside the unit or job | The digest leaves its scope | Check access before returning a reference | Deny a different unit and a different job, then inspect the answer, error, denial entry and logs for the digest and blob key |
 | Logs, audit, errors | The salt or a hash of a file leaves the seal | text forms with no manifest, and content behind a function | Print `Set`, `*Set`, `Producer` and a struct that has each in an unexported field, with each verb, and search for the salt, a path, the hash of a file and the hash of the tar file, as text, as hexadecimal and as decimal bytes |
 
 **The limit that stays:** a person with a copy of the database and with the upload token can test a guess. `body_mac` has the same limit. The token is a part of the upload URL, so the log of a proxy can hold it. The docs page says this and tells the operator not to log the path of an upload. The server keeps the URL in no stored answer: a route that makes one is a secret answer for the store of repeated requests.
