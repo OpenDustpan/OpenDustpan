@@ -976,6 +976,10 @@ func (s *Store) CheckpointByVersion(
 		return stack.Checkpoint{}, fmt.Errorf("select checkpoint: %w", readConflict(err))
 	}
 
+	return decodeVersionCheckpoint(row, ref)
+}
+
+func decodeVersionCheckpoint(row db.GetCheckpointByVersionRow, ref stack.Ref) (stack.Checkpoint, error) {
 	return codec.FromCheckpointRow(codec.CheckpointRow{
 		StackID:       row.StackID,
 		NamespaceID:   row.NamespaceID,
