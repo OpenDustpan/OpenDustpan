@@ -559,7 +559,13 @@ func (h *Handler) removeView(w http.ResponseWriter, r *http.Request, c *savedvie
 		return
 	}
 
-	answer, _ := noContentAnswer(v) //nolint:errcheck // The answer of a delete has no body and cannot fail.
+	answer, answerErr := noContentAnswer(v)
+	if answerErr != nil {
+		h.writeError(ctx, w, answerErr)
+
+		return
+	}
+
 	idempotent.Write(w, answer)
 }
 
