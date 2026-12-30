@@ -3958,7 +3958,7 @@ SELECT CAST(COALESCE(MIN(sequence), 1) AS BIGINT) FROM audit_entries WHERE names
 
 -- name: LockDeletedStackForHoldRelease :one
 -- Verify the deletion and exclude journal debris and orphan checkpoints.
--- A built journal closes with its checkpoint (ADR 43, 6.7). buildBeforeEnd
+-- A built journal closes with its checkpoint. buildBeforeEnd
 -- skips an empty journal. It has neither a close marker nor a checkpoint.
 -- Both cases must also pass the terminal update and no-debris checks.
 -- The caller decodes every writer under this lock before releasing any hold.

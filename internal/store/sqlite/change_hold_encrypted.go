@@ -80,7 +80,7 @@ func (t *workspaceClaimTx) checkEncryptedParent(
 }
 
 func (t *workspaceClaimTx) appendHoldOverride(ctx context.Context, p *preparedWorkspaceRelease) error {
-	// ADR 239 keeps the override entry in addition to the change entry.
+	// Record the override separately from the change itself.
 	// Both derive from the same authorized person and locked read. There
 	// is no new serial to report on an unfenced release.
 	override := p.entry

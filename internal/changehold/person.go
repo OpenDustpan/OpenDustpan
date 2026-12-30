@@ -6,7 +6,7 @@ import (
 )
 
 // ReleasePerson checks a principal and the resolved channel of a release.
-// ActsAsPerson also accepts an unknown kind. ADR 474 needs an explicit
+// ActsAsPerson also accepts an unknown kind. Release needs an explicit
 // person, with neither a job mark nor an agent acting on the person's behalf.
 func ReleasePerson(p identity.Principal, by *audit.Entry) bool {
 	if by == nil || p.Kind != identity.KindPerson || p.ClaimsJob() {

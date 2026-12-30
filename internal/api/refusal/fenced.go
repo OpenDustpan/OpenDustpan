@@ -19,7 +19,7 @@ type FencedStore struct {
 	recorder *Recorder
 }
 
-// FencedDenials counts repeatable domain denials under ADR 382. Use only
+// FencedDenials counts repeatable domain denials. Use only
 // with fixed, server-authored reasons. The caller has already resolved
 // the namespace and must retain that exact fence for the first append.
 // A counted denial returns a zero entry because no new row was written.

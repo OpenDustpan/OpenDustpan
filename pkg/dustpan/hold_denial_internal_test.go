@@ -120,7 +120,7 @@ func holdDenialEntries(t *testing.T, cfg *settings, scope namespace.Name) []audi
 	return entries.Entries
 }
 
-// ADR 382 requires repeatable domain denials to use the same limiter as
+// Repeatable domain denials must use the same limiter as
 // the HTTP guard. A stale release can be retried while the hold stays open.
 func TestMountedHoldReleaseAggregatesStaleDenials(t *testing.T) {
 	t.Parallel()

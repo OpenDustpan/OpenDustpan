@@ -11,7 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
-// HoldAPIWithDeleted registers the single pair of ADR 474 routes instead
+// HoldAPIWithDeleted registers both preview and release routes instead
 // of HoldAPI. A deletion is selected explicitly, never by a live miss.
 func (h *Handler) HoldAPIWithDeleted(
 	store changeholdsvc.PreviewStore,
