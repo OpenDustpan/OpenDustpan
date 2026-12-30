@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -55,6 +56,12 @@ func (h *Handler) HoldReleaseHandler(service HoldReleaseService) http.HandlerFun
 			if err != nil {
 				h.recordHoldRefusal(r, p, target.obj, errcode.RequestBodyInvalid, "invalid change hold release request")
 				writer.Write(r.Context(), w, err)
+				return
+			}
+			// Both the workspace fence and Pulumi cancellation are forced
+			// unlocks. They must pass the same state gates as the tool APIs.
+			check := stateCheck{action: identity.ActionUnitWriteForced, op: gate.OperationUnlock}
+			if !h.guardStateWrite(w, r, p, target.obj, check) {
 				return
 			}
 			var in changehold.Release

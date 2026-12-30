@@ -23,8 +23,8 @@ type stateCheck struct {
 	op     gate.OperationKind
 }
 
-// guardStateWrite asks the state guard before the restore or the final
-// delete of a unit. It returns true when the call may go on. When it returns
+// guardStateWrite asks the state guard before a restore, final delete or
+// hold release. It returns true when the call may go on. When it returns
 // false, the answer is written in the error shape of this API: a refusal by a
 // gate or an access limit answers 403, a gate in error 409, and an engine that
 // does not answer 503. A store that cannot take the decision record answers

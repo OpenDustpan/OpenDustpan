@@ -117,7 +117,7 @@ type Config struct {
 	PublicURL string
 	Logger    *slog.Logger
 	Now       func() time.Time
-	// StateGuard checks the restore and the final delete of a unit against
+	// StateGuard checks restore, final delete and hold release against
 	// the access limits and the gates of state.write. It is required. A
 	// server whose store keeps no gates gives the guard of stategate.Off
 	// with its reason.
