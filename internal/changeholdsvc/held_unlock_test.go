@@ -78,7 +78,7 @@ func TestHeldUnlockChecksLockedWorkspaceAndClaims(t *testing.T) {
 			if in.Request.Jobs != nil {
 				in.Request.Jobs[0] = "job-forged"
 			}
-			now := time.Now().UTC()
+			now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 			var row changehold.Row
 			h := &row.Hold
 			h.UnitID, h.Cause, h.Job = "ws-1", changehold.CauseEndNotConfirmed, "job-a"
@@ -89,7 +89,7 @@ func TestHeldUnlockChecksLockedWorkspaceAndClaims(t *testing.T) {
 			if got != want || err != nil {
 				t.Fatalf("got %d, %v, want %d", got, err, want)
 			}
-			checkUnlockRefusals(t, &tx, plan, in.Fence, rows)
+			checkUnlockRefusals(t, &tx, plan, in.Fence, rows, now)
 		})
 	}
 }
@@ -100,11 +100,12 @@ func checkUnlockRefusals(
 	plan *changeholdsvc.HeldUnlock,
 	fence namespace.Fence,
 	rows []changehold.Row,
+	now time.Time,
 ) {
 	t.Helper()
 	check := func(want error) {
 		t.Helper()
-		got, err := plan.Decide(t.Context(), tx, fence, rows, time.Now().UTC())
+		got, err := plan.Decide(t.Context(), tx, fence, rows, now)
 		if got != changehold.NoUnlock || !errors.Is(err, want) {
 			t.Fatalf("got %d, %v, want refusal %v", got, err, want)
 		}
