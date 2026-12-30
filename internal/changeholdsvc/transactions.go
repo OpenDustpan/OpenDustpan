@@ -46,13 +46,6 @@ func (a *Authorization) Take() (*changehold.Release, error) {
 // AuthorizedService exposes only the checked entry point.
 type AuthorizedService struct{ service Service }
 
-func (s *AuthorizedService) Release(ctx context.Context, in *changehold.Release) error {
-	if s == nil {
-		return ErrMissingDependency
-	}
-	return s.service.Release(ctx, in)
-}
-
 // NewReleaseService builds a service for stores that support atomic release.
 // Its transaction adapter is private. It can only receive the validated
 // snapshot from Service.Release after the person and permission checks.
@@ -61,6 +54,14 @@ func NewReleaseService(guard ReleaseGuard, cfg *workspace.Config, store CommitSt
 		return nil
 	}
 	return &AuthorizedService{service: Service{Guard: guard, Releaser: &transactions{cfg: *cfg, store: store}}}
+}
+
+// Release checks a resolved unit before opening its transaction.
+func (s *AuthorizedService) Release(ctx context.Context, in *changehold.Release) error {
+	if s == nil {
+		return ErrMissingDependency
+	}
+	return s.service.Release(ctx, in)
 }
 
 type transactions struct {
@@ -105,6 +106,7 @@ func (t *transactions) ReleaseChangeHolds(ctx context.Context, in *changehold.Re
 
 type authorizedStates struct {
 	workspace.StateStore
+
 	store     CommitStore
 	grant     *Authorization
 	issued    atomic.Bool

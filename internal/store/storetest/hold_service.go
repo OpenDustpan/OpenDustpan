@@ -37,7 +37,8 @@ func CheckHoldService(t *testing.T, s HoldServiceStore, seed func(string, ...any
 	if err := service.Release(ctx, in); !errors.Is(err, identity.ErrDenied) {
 		t.Fatalf("missing permission: %v", err)
 	}
-	assertVisibleHolds(t, s, 3)
+	const seededHolds = 3
+	assertVisibleHolds(t, s, seededHolds)
 	in.Principal.Admin = true
 	if err := service.Release(ctx, in); err != nil {
 		t.Fatalf("authorized release: %v", err)

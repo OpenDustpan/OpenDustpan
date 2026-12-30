@@ -13,6 +13,7 @@ import (
 
 type testCommitter struct {
 	CommitStore
+
 	calls int
 	err   error
 }
@@ -49,23 +50,17 @@ func TestBoundTransaction(t *testing.T) {
 	} {
 		modified := req
 		change(&modified)
-		if fn, err := states.AuthorizeHoldRelease(
-			t.Context(),
-			&modified,
-		); fn != nil ||
-			!errors.Is(err, identity.ErrDenied) {
-			t.Fatalf("modified request accepted: %v", err)
+		got, denied := states.AuthorizeHoldRelease(t.Context(), &modified)
+		if got != nil || !errors.Is(denied, identity.ErrDenied) {
+			t.Fatalf("modified request accepted: %v", denied)
 		}
 	}
 	fn, err := states.AuthorizeHoldRelease(t.Context(), &req)
 	if err != nil || fn == nil {
 		t.Fatalf("matching request: %v", err)
 	}
-	if second, again := states.AuthorizeHoldRelease(
-		t.Context(),
-		&req,
-	); second != nil ||
-		!errors.Is(again, identity.ErrDenied) {
+	second, issueErr := states.AuthorizeHoldRelease(t.Context(), &req)
+	if second != nil || !errors.Is(issueErr, identity.ErrDenied) {
 		t.Fatal("issued two transactions")
 	}
 	var w workspace.Workspace
