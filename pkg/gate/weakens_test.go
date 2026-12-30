@@ -74,6 +74,34 @@ func TestOwnershipWeaken(t *testing.T) {
 	}
 }
 
+// TestOwnershipWeakenMachines checks membership by stable ID, regardless of order.
+func TestOwnershipWeakenMachines(t *testing.T) {
+	t.Parallel()
+
+	stored := storedRule()
+	stored.FreshAuth = gate.NoFreshAuth()
+	stored.Approvers.MachineIDs = []string{"prn-a", "prn-b"}
+
+	for name, tt := range map[string]struct {
+		ids    []string
+		weaker bool
+	}{
+		"added":     {[]string{"prn-a", "prn-b", "prn-c"}, true},
+		"removed":   {[]string{"prn-a"}, true},
+		"cleared":   {nil, true},
+		"replaced":  {[]string{"prn-a", "prn-c"}, true},
+		"reordered": {[]string{"prn-b", "prn-a"}, false},
+	} {
+		next := stored
+		next.Approvers.MachineIDs = tt.ids
+
+		step := gate.OwnershipChangeStepForTest(stored, next)
+		if step.Weaker != tt.weaker || step.Needed() != tt.weaker {
+			t.Errorf("%s: step = %+v, want weaker %v", name, step, tt.weaker)
+		}
+	}
+}
+
 // TestOwnershipWeakenMode proves that the stored mode and the new mode each ask
 // for the step, that a create in enforce mode does not, and that a delete does.
 func TestOwnershipWeakenMode(t *testing.T) {

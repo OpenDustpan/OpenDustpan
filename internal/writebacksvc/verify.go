@@ -33,6 +33,7 @@ const (
 func (s *Reviews) VerifyKind() durable.KindSpec {
 	return durable.KindSpec{
 		Kind: job.KindVerify, Version: VerifyVersion, MinVersion: VerifyVersion,
+		EndStuck: nil,
 		Steps: []durable.Step{
 			{Name: "verify", Run: func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 				return nil, s.verify(ctx, &sc.Operation)

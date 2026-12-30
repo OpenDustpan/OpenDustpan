@@ -97,10 +97,14 @@ type SweepResult struct {
 type SweepLocker interface {
 	// TryLockSweep takes the sweep lock of the store without a wait. It
 	// returns ErrSweepRunning when a sweep of any server process holds the
-	// lock. Otherwise it returns a release function. The caller calls it
-	// one time, when its sweep ends, also after its ctx ended. A server
-	// process that stops without a release gives up the lock too.
-	TryLockSweep(ctx context.Context) (release func(), err error)
+	// lock. Otherwise it returns two functions. check returns nil while the
+	// store still holds the lock. An error of check means that another sweep
+	// can hold the lock now, so the sweep must stop. It wraps
+	// namespace.ErrUnreachable when the database cannot be reached. release
+	// gives the lock back. The caller calls it one time, when its sweep ends,
+	// also after its ctx ended. A server process that stops without a release
+	// gives up the lock too.
+	TryLockSweep(ctx context.Context) (check func(ctx context.Context) error, release func(), err error)
 }
 
 // SweeperConfig holds the ports of a Sweeper. Tools maps each stored tool
@@ -167,15 +171,18 @@ func NewSweeper(cfg SweeperConfig) (*Sweeper, error) {
 // a warning with its error kind, and the next sweep tries again. When ctx
 // ends, Sweep stops and returns what it did, without an error. Sweep returns
 // ErrSweepRunning at once when another sweep holds the sweep lock of the
-// store, also a sweep of another server process, and another error only when
-// it cannot take the lock, or cannot read the units or the records.
+// store, also a sweep of another server process. It checks the lock before each
+// batch of units or records, and stops with an error when the store lost the
+// lock: another sweep can run then. The result holds what the sweep did before.
+// Sweep returns another error only when it cannot take the lock, or cannot
+// read the units or the records.
 func (s *Sweeper) Sweep(ctx context.Context, e audit.Entry) (SweepResult, error) {
 	res := SweepResult{
 		Purged: []DeletedEntry{}, Failed: 0, Skipped: 0, FinishedBlobPurges: 0, PendingBlobPurges: 0,
 		WaitingBlobPurges: 0, WaitingFor: "",
 	}
 
-	release, lockErr := s.cfg.Lock.TryLockSweep(ctx)
+	check, release, lockErr := s.cfg.Lock.TryLockSweep(ctx)
 	if lockErr != nil {
 		return res, fmt.Errorf("take the sweep lock: %w", lockErr)
 	}
@@ -183,11 +190,11 @@ func (s *Sweeper) Sweep(ctx context.Context, e audit.Entry) (SweepResult, error)
 
 	now := s.cfg.Now()
 
-	if err := s.purgeExpired(ctx, now, e, &res); err != nil {
+	if err := s.purgeExpired(ctx, check, now, e, &res); err != nil {
 		return res, err
 	}
 
-	if err := s.finishBlobPurges(ctx, now, &res); err != nil {
+	if err := s.finishBlobPurges(ctx, check, now, &res); err != nil {
 		return res, err
 	}
 
@@ -228,12 +235,31 @@ func stopped(ctx context.Context) bool {
 	return ctx.Err() != nil
 }
 
+// lockCheck is the check of a held sweep lock.
+type lockCheck func(ctx context.Context) error
+
+// checkLock checks the sweep lock before a batch. It returns nil when ctx has
+// ended: the caller stops then too, with no error.
+func checkLock(ctx context.Context, check lockCheck) error {
+	if err := check(ctx); err != nil && !stopped(ctx) {
+		return fmt.Errorf("check the sweep lock: %w", err)
+	}
+
+	return nil
+}
+
 // purgeExpired purges every deleted unit whose retention period ended at or
 // before now, page by page.
-func (s *Sweeper) purgeExpired(ctx context.Context, now time.Time, e audit.Entry, res *SweepResult) error {
+func (s *Sweeper) purgeExpired(
+	ctx context.Context, check lockCheck, now time.Time, e audit.Entry, res *SweepResult,
+) error {
 	var cursor *ExpiredCursor
 
 	for !stopped(ctx) {
+		if err := checkLock(ctx, check); err != nil {
+			return err
+		}
+
 		page, err := s.cfg.Expired.ListExpiredDeleted(ctx, now, cursor, SweepPageSize)
 		if stopped(ctx) {
 			return nil
@@ -301,10 +327,16 @@ func (s *Sweeper) purgeOne(ctx context.Context, d DeletedEntry, now time.Time, e
 // BlobPurgeGrace again and finishes the record when no blob remains. It
 // reads the records page by page, so records whose delete keeps failing do
 // not hide the newer ones.
-func (s *Sweeper) finishBlobPurges(ctx context.Context, now time.Time, res *SweepResult) error {
+func (s *Sweeper) finishBlobPurges(
+	ctx context.Context, check lockCheck, now time.Time, res *SweepResult,
+) error {
 	var cursor *BlobPurgeCursor
 
 	for !stopped(ctx) {
+		if err := checkLock(ctx, check); err != nil {
+			return err
+		}
+
 		records, err := s.cfg.BlobPurges.ListBlobPurges(ctx, cursor, SweepPageSize)
 		if stopped(ctx) {
 			return nil

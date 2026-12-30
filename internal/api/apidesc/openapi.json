@@ -1812,6 +1812,10 @@
           "leftOutJobs": {
             "$ref": "#/components/schemas/LeftOutJobs"
           },
+          "livingExpiryCount": {
+            "format": "int64",
+            "type": "integer"
+          },
           "notHeld": {
             "$ref": "#/components/schemas/BlobFindings"
           }
@@ -1819,7 +1823,8 @@
         "required": [
           "complete",
           "expiryCount",
-          "id"
+          "id",
+          "livingExpiryCount"
         ],
         "type": "object"
       },
@@ -4285,10 +4290,13 @@
           "request.precondition-required",
           "restore.already-running",
           "restore.blobs-missing",
+          "restore.data-live",
+          "restore.data-not-checked",
           "restore.ended",
           "restore.live-blobs-damaged",
           "restore.live-blobs-missing",
           "restore.pre-backup-foreign",
+          "restore.stuck-step",
           "restore.swapped",
           "runner.immutable",
           "runner.invalid",
@@ -4858,6 +4866,10 @@
           "id": {
             "type": "string"
           },
+          "livingExpiryCount": {
+            "format": "int64",
+            "type": "integer"
+          },
           "manifest": {
             "$ref": "#/components/schemas/BackupManifest"
           },
@@ -4885,6 +4897,7 @@
         "required": [
           "expiryCount",
           "id",
+          "livingExpiryCount",
           "startedAt",
           "state",
           "target",

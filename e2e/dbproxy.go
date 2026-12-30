@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -35,6 +36,8 @@ type DBProxy struct {
 	port     string
 	url      string
 	conns    map[net.Conn]struct{}
+	// held blocks both directions until a resume, pause or shutdown.
+	held chan struct{}
 	// paused makes the proxy close each accepted connection at once.
 	paused bool
 	// shut marks the end of the test: the listener is closed.
@@ -75,6 +78,7 @@ func startDBProxy(ctx context.Context, tb testing.TB, directURL string) (*DBProx
 		port:     port,
 		url:      proxiedPostgresURL(tb, directURL, port),
 		conns:    map[net.Conn]struct{}{},
+		held:     nil,
 		paused:   false,
 		shut:     false,
 	}
@@ -178,6 +182,18 @@ func dialDatabase(ctx context.Context, target string) (net.Conn, error) {
 	return conn, nil
 }
 
+// Hold keeps live and new connections open but stops traffic in both
+// directions. It simulates a database that goes silent without a TCP reset.
+func (p *DBProxy) Hold() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if !p.shut && p.held == nil {
+		p.paused = false
+		p.held = make(chan struct{})
+	}
+}
+
 // Pause stops the database for the server: it drops every forwarded
 // connection, so pooled connections break, and it closes each new connection
 // at once. The listener stays bound, so no other process can take the port.
@@ -190,13 +206,40 @@ func (p *DBProxy) Pause() {
 	p.dropConnsLocked()
 }
 
-// Resume forwards new connections again on the same listener, so the pool can
-// connect. It is idempotent.
+// Resume releases held traffic and forwards new connections on the same
+// listener. It is idempotent.
 func (p *DBProxy) Resume() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	p.paused = false
+	p.releaseLocked()
+}
+
+// PointAt sends new connections to the given port of the local
+// PostgreSQL pair without disturbing live connections.
+func (p *DBProxy) PointAt(port string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.target = net.JoinHostPort("127.0.0.1", port)
+}
+
+// ReconnectAt forces the pool to reconnect to a different PostgreSQL server.
+func (p *DBProxy) ReconnectAt(port string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.target = net.JoinHostPort("127.0.0.1", port)
+	p.dropConnsLocked()
+}
+
+// releaseLocked wakes both directions of every held connection.
+func (p *DBProxy) releaseLocked() {
+	if p.held != nil {
+		close(p.held)
+		p.held = nil
+	}
 }
 
 // dropConnsLocked closes every forwarded connection. The caller holds p.mu.
@@ -206,6 +249,7 @@ func (p *DBProxy) dropConnsLocked() {
 	}
 
 	p.conns = map[net.Conn]struct{}{}
+	p.releaseLocked()
 }
 
 // serve accepts connections until the listener closes.
@@ -225,16 +269,51 @@ func (p *DBProxy) serve(ctx context.Context, listener net.Listener) {
 			continue
 		}
 
+		target := p.target
 		p.conns[client] = struct{}{}
 		p.mu.Unlock()
 
-		go p.forward(ctx, client)
+		go p.forward(ctx, client, target)
 	}
+}
+
+// proxyReader waits after each read, so a connection already waiting for
+// bytes when the hold begins cannot forward the next message. io.Copy holds
+// one buffer per direction, and TCP applies back pressure to the sender.
+type proxyReader struct {
+	proxy *DBProxy
+	src   net.Conn
+}
+
+func (r proxyReader) Read(buf []byte) (int, error) {
+	n, err := r.src.Read(buf)
+
+	for {
+		r.proxy.mu.Lock()
+		held := r.proxy.held
+		_, live := r.proxy.conns[r.src]
+		r.proxy.mu.Unlock()
+
+		if held == nil || !live {
+			break
+		}
+
+		<-held
+	}
+
+	if errors.Is(err, io.EOF) {
+		return n, io.EOF
+	}
+	if err != nil {
+		return n, fmt.Errorf("read database proxy stream: %w", err)
+	}
+
+	return n, nil
 }
 
 // forward dials the database and copies both directions until one side ends.
 // It removes both connections from the tracked set when done.
-func (p *DBProxy) forward(ctx context.Context, client net.Conn) {
+func (p *DBProxy) forward(ctx context.Context, client net.Conn, target string) {
 	defer func() {
 		p.mu.Lock()
 		delete(p.conns, client)
@@ -242,7 +321,7 @@ func (p *DBProxy) forward(ctx context.Context, client net.Conn) {
 		_ = client.Close() //nolint:errcheck // The forwarding ends; the result is not checked.
 	}()
 
-	upstream, err := dialDatabase(ctx, p.target)
+	upstream, err := dialDatabase(ctx, target)
 	if err != nil {
 		return
 	}
@@ -268,19 +347,18 @@ func (p *DBProxy) forward(ctx context.Context, client net.Conn) {
 		_ = upstream.Close() //nolint:errcheck // The forwarding ends; the result is not checked.
 	}()
 
-	var wg sync.WaitGroup
+	// Stop both directions on EOF, a copy error or cancellation of the test.
+	// Returning closes both sockets and unblocks the other read.
+	stream, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	copyStream := func(dst, src net.Conn) {
+		_, copyErr := io.Copy(dst, proxyReader{proxy: p, src: src})
+		stop(copyErr)
+	}
 
-	wg.Go(func() {
-		_, _ = io.Copy(upstream, client) //nolint:errcheck // A copy error only ends forwarding.
-		_ = upstream.Close()             //nolint:errcheck // The copy ended; the result is not checked.
-		_ = client.Close()               //nolint:errcheck // The copy ended; the result is not checked.
-	})
-
-	_, _ = io.Copy(client, upstream) //nolint:errcheck // A copy error only ends forwarding.
-	_ = upstream.Close()             //nolint:errcheck // The copy ended; the result is not checked.
-	_ = client.Close()               //nolint:errcheck // The copy ended; the result is not checked.
-
-	wg.Wait()
+	go copyStream(client, upstream)
+	go copyStream(upstream, client)
+	<-stream.Done()
 }
 
 // shutdown permanently closes the proxy at the end of the test.
@@ -296,6 +374,18 @@ func (p *DBProxy) shutdown() {
 	}
 
 	p.dropConnsLocked()
+}
+
+// HoldDatabase stops traffic through the PostgreSQL proxy without closing
+// connections. StartDatabase releases the traffic again.
+func (e *Env) HoldDatabase(tb testing.TB) {
+	tb.Helper()
+
+	if e.dbProxy == nil {
+		tb.Fatalf("HoldDatabase needs a PostgreSQL environment with a proxy")
+	}
+
+	e.dbProxy.Hold()
 }
 
 // StopDatabase pauses the database proxy, so the database stops for this
@@ -341,4 +431,28 @@ func (e *Env) SkipStep(name, reason string) {
 		Passed:   false,
 		Skipped:  true,
 	})
+}
+
+// FailoverRoutes lets instance zero use a stale route while its peers
+// reach the promoted standby.
+type FailoverRoutes struct {
+	First  *DBProxy
+	Others *DBProxy
+}
+
+// NewFailoverEnv starts the HA cluster on a disposable PostgreSQL pair.
+// Its directory goes away with the pair, so cleanup never needs a connection
+// to the original primary. The first proxy serves instance zero only.
+func NewFailoverEnv(ctx context.Context, tb testing.TB, base string, n int) (*Env, FailoverRoutes) {
+	tb.Helper()
+
+	schema := randomSchema(tb)
+	createSchema(ctx, tb, base, schema)
+	direct := schemaURL(tb, base, schema)
+	first, _ := startDBProxy(ctx, tb, direct)
+	others, _ := startDBProxy(ctx, tb, direct)
+
+	in := defaultEnvInput(tb, NoCLI(), StorePostgres)
+
+	return startHAWithProxies(ctx, in, n, others, first), FailoverRoutes{First: first, Others: others}
 }

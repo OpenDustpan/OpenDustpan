@@ -188,6 +188,7 @@ func (f *fileEdit) heldBy(now []byte) bool {
 func (s *Reviews) Kind() durable.KindSpec {
 	return durable.KindSpec{
 		Kind: job.KindReviewWatch, Version: WatchVersion, MinVersion: WatchVersion,
+		EndStuck: nil,
 		Steps: []durable.Step{
 			{Name: "read-review", Run: func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 				id, ok := job.WatchedJob(sc.Operation.Key)
