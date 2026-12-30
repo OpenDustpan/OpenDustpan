@@ -47,6 +47,10 @@ type holdPath struct {
 func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 	t.Helper()
 	testWorkspaceHoldRelease(t, newWorld)
+	t.Run("commit an unlocked hold release", func(t *testing.T) {
+		t.Parallel()
+		checkHoldCommit(t, newWorld(t))
+	})
 	t.Run("publish a fence without a state lock", func(t *testing.T) {
 		t.Parallel()
 		testUnlockedFence(t, newWorld(t))

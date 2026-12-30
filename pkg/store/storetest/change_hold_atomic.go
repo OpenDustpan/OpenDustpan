@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -13,25 +14,42 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// HoldCommit captures the values read before staging the fence.
-type HoldCommit struct {
-	Release  changehold.Release
-	Revision int64
-	Parent   workspace.StateVersionID
-	Version  workspace.StateVersion
+// holdCommit captures the values read before staging the fence.
+type holdCommit struct {
+	Release changehold.Release
+	Before  workspace.Workspace
+	Parent  workspace.StateVersionID
+	Version workspace.StateVersion
 }
 
-// HoldCommitStore provides the state, audit and open hold reads after commit.
-type HoldCommitStore interface {
+// holdCommitStore provides the state, audit and open hold reads after commit.
+type holdCommitStore interface {
 	WorkspaceStore
 	changehold.UnitReader
 }
 
-// CheckHoldCommit exercises only the private transaction with existing plaintext state.
-func CheckHoldCommit(
-	t *testing.T, s HoldCommitStore, exec func(string), fault func(bool), commit func(*HoldCommit) error,
-) {
+// checkHoldCommit exercises only the private transaction with existing plaintext state.
+func checkHoldCommit(t *testing.T, world ChangeHoldWorld) {
 	t.Helper()
+	type adapter interface {
+		holdCommitStore
+		HoldCommitFaultForTest(t *testing.T, on bool)
+		CommitHoldForTest(
+			ctx context.Context,
+			in *changehold.Release,
+			before workspace.Workspace,
+			expected workspace.StateVersionID,
+			sv workspace.StateVersion,
+		) error
+	}
+	s, ok := world.Workspaces.(adapter)
+	if !ok {
+		t.Fatalf("no hold release test adapter on %T", world.Workspaces)
+	}
+	exec := func(stmt string) { world.Exec(t, stmt) }
+	commit := func(c *holdCommit) error {
+		return s.CommitHoldForTest(t.Context(), &c.Release, c.Before, c.Parent, c.Version)
+	}
 	ns := newWorkspaceNamespace(t, s, "acme")
 	locked, current := lockedWithState(t, s, ns)
 	unlockTestWorkspace(t, s, ns, locked.Ref)
@@ -45,8 +63,8 @@ func CheckHoldCommit(
 	sv := newFenceVersion(t, w, 2, now().Add(2*time.Hour))
 	stageFence(t, s, ns, sv)
 
-	var in HoldCommit
-	in.Revision, in.Parent, in.Version = w.Revision, current.ID, sv
+	var in holdCommit
+	in.Before, in.Parent, in.Version = w, current.ID, sv
 	in.Release.Unit = releaseTarget(t, w.Ref, w.ID, workspace.InventoryTool)
 	in.Release.Fence = ns.Fence()
 	in.Release.Principal.Kind, in.Release.Principal.Subject = identity.KindPerson, sv.FenceBy
@@ -59,9 +77,9 @@ func CheckHoldCommit(
 	}
 	exec("UPDATE change_holds SET namespace_id = (SELECT id FROM namespaces WHERE name = 'acme')")
 	checkHoldCommitRefusals(t, &in, exec, commit)
-	fault(true)
+	s.HoldCommitFaultForTest(t, true)
 	err = commit(&in)
-	fault(false)
+	s.HoldCommitFaultForTest(t, false)
 	if err == nil || !strings.Contains(err.Error(), "injected fault") {
 		t.Fatalf("audit append: %v", err)
 	}
@@ -73,23 +91,23 @@ func CheckHoldCommit(
 	checkHoldCount(t, s, &in, 0)
 }
 
-func checkHoldCommitRefusals(t *testing.T, in *HoldCommit, exec func(string), commit func(*HoldCommit) error) {
+func checkHoldCommitRefusals(t *testing.T, in *holdCommit, exec func(string), commit func(*holdCommit) error) {
 	t.Helper()
 	for _, tc := range []struct {
 		name  string
-		alter func(*HoldCommit)
+		alter func(*holdCommit)
 		want  error
 	}{
-		{"revision", func(c *HoldCommit) { c.Revision-- }, workspace.ErrConcurrentModification},
-		{"parent", func(c *HoldCommit) { c.Parent = c.Version.ID }, workspace.ErrConcurrentModification},
-		{"namespace fence", func(c *HoldCommit) { c.Release.Fence.FailoverVersion++ }, namespace.ErrFenced},
-		{"actor", func(c *HoldCommit) { c.Release.Principal.Subject = "user:other" }, workspace.ErrUploadDenied},
-		{"staged actor", func(c *HoldCommit) {
+		{"revision", func(c *holdCommit) { c.Before.Revision-- }, workspace.ErrConcurrentModification},
+		{"parent", func(c *holdCommit) { c.Parent = c.Version.ID }, workspace.ErrConcurrentModification},
+		{"namespace fence", func(c *holdCommit) { c.Release.Fence.FailoverVersion++ }, namespace.ErrFenced},
+		{"actor", func(c *holdCommit) { c.Release.Principal.Subject = "user:other" }, workspace.ErrUploadDenied},
+		{"staged actor", func(c *holdCommit) {
 			c.Release.Principal.Subject = "user:other"
 			c.Version.FenceBy = c.Release.Principal.Subject
 		}, workspace.ErrUploadDenied},
-		{"staged content", func(c *HoldCommit) { c.Version.MD5[0]++ }, workspace.ErrUploadDenied},
-		{"encrypted fence", func(c *HoldCommit) { c.Version.ClientEncrypted = workspace.ClientEncryptedYes }, workspace.ErrUploadDenied},
+		{"staged content", func(c *holdCommit) { c.Version.MD5[0]++ }, workspace.ErrUploadDenied},
+		{"encrypted fence", func(c *holdCommit) { c.Version.ClientEncrypted = workspace.ClientEncryptedYes }, workspace.ErrUploadDenied},
 	} {
 		c := *in
 		tc.alter(&c)
@@ -108,7 +126,7 @@ func checkHoldCommitRefusals(t *testing.T, in *HoldCommit, exec func(string), co
 	exec("UPDATE state_versions SET client_encrypted = FALSE WHERE status = 'finalized'")
 }
 
-func checkHoldCommitRollback(t *testing.T, s HoldCommitStore, in *HoldCommit) {
+func checkHoldCommitRollback(t *testing.T, s holdCommitStore, in *holdCommit) {
 	t.Helper()
 	if got := currentVersionID(t, s, in.Version.Workspace); got != in.Parent {
 		t.Fatalf("current version after rollback: %s", got)
@@ -123,7 +141,7 @@ func checkHoldCommitRollback(t *testing.T, s HoldCommitStore, in *HoldCommit) {
 	checkHoldCount(t, s, in, 2)
 }
 
-func checkHoldCount(t *testing.T, s HoldCommitStore, in *HoldCommit, want int) {
+func checkHoldCount(t *testing.T, s holdCommitStore, in *holdCommit, want int) {
 	t.Helper()
 	ids := []string{in.Version.Workspace.String()}
 	rows, err := s.OpenUnitHolds(t.Context(), in.Release.Fence.Namespace.String(), ids)
@@ -132,7 +150,7 @@ func checkHoldCount(t *testing.T, s HoldCommitStore, in *HoldCommit, want int) {
 	}
 }
 
-func raceHoldCommit(t *testing.T, in *HoldCommit, commit func(*HoldCommit) error) {
+func raceHoldCommit(t *testing.T, in *holdCommit, commit func(*holdCommit) error) {
 	t.Helper()
 	start := make(chan struct{})
 	done := make(chan error, 2)

@@ -1,25 +1,27 @@
 package postgres
 
 import (
+	"context"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/store/storetest"
+	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-func TestUnlockedHoldCommit(t *testing.T) {
-	t.Parallel()
-	s := openChangeOrderStore(t)
-	exec := func(statement string) { coExec(t, s, statement) }
-	fault := func(on bool) {
-		if on {
-			armHousekeepingAuditFault(t, s)
-		} else {
-			disarmHousekeepingAuditFault(t, s)
-		}
+func (s *Store) HoldCommitFaultForTest(t *testing.T, on bool) {
+	t.Helper()
+	if on {
+		armHousekeepingAuditFault(t, s)
+	} else {
+		disarmHousekeepingAuditFault(t, s)
 	}
-	storetest.CheckHoldCommit(t, s, exec, fault, func(c *storetest.HoldCommit) error {
-		return s.releaseUnlockedHolds(t.Context(), &c.Release, &unlockedHoldFence{
-			revision: c.Revision, current: c.Parent, version: c.Version,
-		})
+}
+
+func (s *Store) CommitHoldForTest(
+	ctx context.Context, in *changehold.Release, before workspace.Workspace,
+	expected workspace.StateVersionID, sv workspace.StateVersion,
+) error {
+	return s.releaseUnlockedHolds(ctx, in, &unlockedHoldFence{
+		revision: before.Revision, current: expected, version: sv,
 	})
 }
