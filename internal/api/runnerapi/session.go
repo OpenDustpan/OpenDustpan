@@ -2057,6 +2057,11 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// leaseLossReporter accepts a verified loss without accepting a finish.
+type leaseLossReporter interface {
+	ReportLeaseLoss(ctx context.Context, pc job.PhaseClaim) error
+}
+
 // finishPhase ends the phase of sp with the outcome o. It refuses a success that
 // the step records or the stored plan of the job do not support.
 //
@@ -2071,7 +2076,7 @@ func (h *Handler) finishPhase(ctx context.Context, sp *sessionPhase, o job.Outco
 		}
 
 		if err = job.CheckSuccess(&j, sp.claim.Phase, sp.claim.Claim.Token); err != nil {
-			return fmt.Errorf("check the success of the phase: %w", err)
+			return h.refuseSuccess(ctx, sp, o, err)
 		}
 	}
 
@@ -2080,6 +2085,20 @@ func (h *Handler) finishPhase(ctx context.Context, sp *sessionPhase, o job.Outco
 	}
 
 	return nil
+}
+
+// refuseSuccess keeps the reported loss even though the runner has no
+// proof of success. phaseOf has checked the session and operation owner.
+// The store rechecks the fence and claim before opening anything.
+func (h *Handler) refuseSuccess(ctx context.Context, sp *sessionPhase, o job.Outcome, proofErr error) error {
+	if store, ok := h.jobs.(leaseLossReporter); ok && o.LeaseLost && errors.Is(proofErr, job.ErrUnprovenSuccess) {
+		write, cancel := context.WithTimeout(context.WithoutCancel(ctx), endRefusalReadTimeout)
+		defer cancel()
+		if err := store.ReportLeaseLoss(write, sp.claim); err != nil {
+			return fmt.Errorf("record the reported lease loss: %w", err)
+		}
+	}
+	return fmt.Errorf("check the success of the phase: %w", proofErr)
 }
 
 // recordUnprovenFinish writes the audit entry of a success that the job record

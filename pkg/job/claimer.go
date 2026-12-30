@@ -918,7 +918,19 @@ func (c *DurableClaimer) checkOutcome(ctx context.Context, j *Job, pc *PhaseClai
 		return fmt.Errorf("%w: %w: job %s", ErrClaimLost, durable.ErrClaimLost, pc.Job)
 	}
 
+	// The unproven success cannot end the phase, but the verified
+	// holder's loss report must still fence an already started change.
+	if store, ok := c.jobs.(leaseLossReporter); ok && o.LeaseLost && errors.Is(refusal, ErrUnprovenSuccess) {
+		if lossErr := store.ReportLeaseLoss(ctx, *pc); lossErr != nil {
+			return fmt.Errorf("record the reported lease loss: %w", lossErr)
+		}
+	}
+
 	return refusal
+}
+
+type leaseLossReporter interface {
+	ReportLeaseLoss(ctx context.Context, pc PhaseClaim) error
 }
 
 // requireApplyClaim denies the end of an apply phase without an accepted

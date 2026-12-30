@@ -313,6 +313,14 @@ func runOpeningCases(t *testing.T, newHarness func(*testing.T) heldHarness) {
 	const openingWorkspaceTool = "opentofu"
 
 	runHoldResults(t, newHarness)
+	t.Run("unproven success reports lease loss", func(t *testing.T) {
+		t.Parallel()
+		testUnprovenLoss(t, newHarness(t))
+	})
+	t.Run("lease loss needs the same live attempt", func(t *testing.T) {
+		t.Parallel()
+		testWrongLossAttempt(t, newHarness(t))
+	})
 
 	t.Run("concurrent opening", func(t *testing.T) {
 		t.Parallel()
