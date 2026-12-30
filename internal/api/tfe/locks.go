@@ -480,10 +480,12 @@ func (h *Handler) recordLockBindingDenied(r *http.Request, p identity.Principal,
 // forceUnlockAttributes holds the attributes of a force-unlock body. Every
 // attribute is optional.
 type forceUnlockAttributes struct {
-	Jobs       []string `json:"jobs"`
-	Reason     string   `json:"reason"`
-	LockID     string   `json:"lock-id"`     //nolint:tagliatelle // The TFE wire name; it must not change.
-	LockHolder string   `json:"lock-holder"` //nolint:tagliatelle // The TFE wire name; it must not change.
+	// Jobs binds a hold release to the openings the person saw.
+	Jobs []string `json:"jobs"`
+
+	Reason     string `json:"reason"`
+	LockID     string `json:"lock-id"`     //nolint:tagliatelle // The TFE wire name; it must not change.
+	LockHolder string `json:"lock-holder"` //nolint:tagliatelle // The TFE wire name; it must not change.
 }
 
 func (attrs forceUnlockAttributes) expectedLock() workspace.Lock {
