@@ -5,7 +5,6 @@ import (
 
 	"opendustpan.org/opendustpan/internal/changeholdsvc"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -43,12 +42,9 @@ func (s *Store) CommitWorkspaceHolds(
 
 // CommitStackHolds consumes a release issued for a visible stack.
 func (s *Store) CommitStackHolds(ctx context.Context, grant *changeholdsvc.Authorization) error {
-	in, err := grant.Take()
+	in, cfg, err := grant.TakeStack()
 	if err != nil {
 		return err
 	}
-	if in.Unit.Tool() != stack.InventoryTool {
-		return identity.ErrDenied
-	}
-	return s.releaseStackHolds(ctx, in)
+	return s.releaseStackWithWriter(ctx, in, cfg)
 }

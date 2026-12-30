@@ -19,8 +19,14 @@ func TestHeldJournalWriter(t *testing.T) {
 				t,
 				stackHoldFixture(t, s),
 				&cfg,
-				storetest.JournalWriterFixture{Namespaces: s, Rows: s, Release: s.releaseHeldJournal, Backup: backup},
+				storetest.JournalWriterFixture{Namespaces: s, Rows: s, Store: s, Backup: backup},
 			)
 		})
 	}
+}
+
+func TestDirectStackWithWriter(t *testing.T) {
+	t.Parallel()
+	s := openInternalTemplated(t)
+	storetest.CheckDirectStackWithWriter(t, s, stackHoldFixture(t, s))
 }

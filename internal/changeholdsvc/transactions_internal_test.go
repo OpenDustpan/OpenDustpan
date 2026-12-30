@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -44,7 +45,7 @@ func TestBoundTransaction(t *testing.T) {
 	var store testCommitter
 	store.err = context.DeadlineExceeded
 	var states authorizedStates
-	states.grant, states.store = &Authorization{request: &p}, &store
+	states.grant, states.store = &Authorization{request: &p, writer: nil}, &store
 	for _, change := range []func(*workspace.HoldRelease){
 		func(r *workspace.HoldRelease) { r.Jobs = []string{"job-2"} },
 		func(r *workspace.HoldRelease) { r.Reason = "other" },
@@ -85,7 +86,7 @@ func TestGrantCanOnlyBeConsumedOnce(t *testing.T) {
 	}
 	var request atomic.Pointer[changehold.Release]
 	request.Store(new(changehold.Release))
-	a := Authorization{request: &request}
+	a := Authorization{request: &request, writer: nil}
 	done := make(chan error, 2)
 	for range 2 {
 		go func(copyOfGrant Authorization) { _, err := copyOfGrant.Take(); done <- err }(a)
@@ -96,5 +97,30 @@ func TestGrantCanOnlyBeConsumedOnce(t *testing.T) {
 	}
 	if first != nil || !errors.Is(second, identity.ErrDenied) {
 		t.Fatalf("concurrent takes: %v and %v", first, second)
+	}
+}
+
+func TestStackGrantSingleUse(t *testing.T) {
+	t.Parallel()
+	unit, err := identity.UnitObject(stack.InventoryTool, "acme", "web/prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in changehold.Release
+	in.Unit = unit.WithUnitID("stk-a")
+	var request atomic.Pointer[changehold.Release]
+	request.Store(&in)
+	var writer stack.UpdatesConfig
+	grant := Authorization{request: &request, writer: &writer}
+	other := grant
+	got, cfg, err := grant.TakeStack()
+	if err != nil || got != &in || cfg == nil || cfg == &writer {
+		t.Fatalf("take stack grant: %v", err)
+	}
+	if _, _, again := other.TakeStack(); !errors.Is(again, identity.ErrDenied) {
+		t.Fatalf("stack grant reused: %v", again)
+	}
+	if _, again := other.Take(); !errors.Is(again, identity.ErrDenied) {
+		t.Fatalf("grant reused: %v", again)
 	}
 }

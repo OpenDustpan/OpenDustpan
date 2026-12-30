@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"fmt"
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/changeholdsvc"
@@ -10,21 +11,38 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
-// releaseHeldJournal is only for an authorized release whose writer left
-// pending batches. Never hold a transaction or store mutex during replay.
-func (s *Store) releaseHeldJournal(ctx context.Context, in *changehold.Release, cfg *stack.UpdatesConfig) error {
+// releaseStackWithWriter either commits directly or captures pending inputs
+// under the same release locks. Never keep locks across blob I/O. The direct
+// path rechecks for late batches under the revision write lock.
+func (s *Store) releaseStackWithWriter(ctx context.Context, in *changehold.Release, cfg *stack.UpdatesConfig) error {
 	if _, err := in.StackTarget(); err != nil {
 		return err
 	}
 	var snapshot *changehold.StackReplay
 	s.mu.RLock()
 	err := s.inFencedTx(ctx, in.Fence, func(q *db.Queries) error {
-		var readErr error
-		snapshot, readErr = readStackReplay(ctx, q, in)
-		return readErr
+		p, err := prepareStackRelease(ctx, q, in)
+		if err != nil {
+			return err
+		}
+		pending, err := heldJournalPending(ctx, q, in.Unit.UnitID(), p.Active, cfg)
+		if err != nil {
+			return err
+		}
+		if pending {
+			snapshot, err = lockedStackReplay(ctx, q, in, p)
+			return err
+		}
+		if checkErr := checkStackOpenings(ctx, q, in, p); checkErr != nil {
+			return checkErr
+		}
+		if p.Active == nil {
+			return commitStackEnds(ctx, q, p)
+		}
+		return finishHeldWriter(ctx, unitStateTx{q: q, logger: s.logger}, in.Unit.UnitID(), p)
 	})
 	s.mu.RUnlock()
-	if err != nil {
+	if err != nil || snapshot == nil {
 		return err
 	}
 	return changeholdsvc.PublishHeldJournal(
@@ -35,4 +53,21 @@ func (s *Store) releaseHeldJournal(ctx context.Context, in *changehold.Release, 
 			return s.publishHeldStack(ctx, in, staged)
 		},
 	)
+}
+
+func heldJournalPending(
+	ctx context.Context,
+	q *db.Queries,
+	id string,
+	active *stack.Update,
+	cfg *stack.UpdatesConfig,
+) (bool, error) {
+	if active == nil || cfg == nil || active.JournalVersion < 1 {
+		return false, nil
+	}
+	pending, err := q.HasJournalBatches(ctx, db.HasJournalBatchesParams{StackID: id, UpdateID: active.ID.String()})
+	if err != nil {
+		return false, fmt.Errorf("check held journal before replay: %w", err)
+	}
+	return pending, nil
 }

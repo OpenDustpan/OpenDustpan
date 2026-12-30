@@ -29,6 +29,7 @@ type WorkspaceFence struct {
 // Copies share the same single use. A zero value grants nothing.
 type Authorization struct {
 	request *atomic.Pointer[changehold.Release]
+	writer  *stack.UpdatesConfig
 }
 
 // Take consumes the authorization, even when the subsequent write fails.
@@ -43,6 +44,23 @@ func (a *Authorization) Take() (*changehold.Release, error) {
 	return in, nil
 }
 
+// TakeStack consumes the same single use as Take. The caller cannot
+// supply a different writer when it presents a grant.
+func (a *Authorization) TakeStack() (*changehold.Release, *stack.UpdatesConfig, error) {
+	in, err := a.Take()
+	if err != nil {
+		return nil, nil, err
+	}
+	if in.Unit.Tool() != stack.InventoryTool {
+		return nil, nil, identity.ErrDenied
+	}
+	if a.writer == nil {
+		return in, nil, nil
+	}
+	writer := *a.writer
+	return in, &writer, nil
+}
+
 // AuthorizedService exposes only the checked entry point.
 type AuthorizedService struct{ service Service }
 
@@ -50,10 +68,26 @@ type AuthorizedService struct{ service Service }
 // Its transaction adapter is private. It can only receive the validated
 // snapshot from Service.Release after the person and permission checks.
 func NewReleaseService(guard ReleaseGuard, cfg *workspace.Config, store CommitStore) *AuthorizedService {
+	return NewReleaseServiceWithJournal(guard, cfg, store, nil)
+}
+
+// NewReleaseServiceWithJournal adds a trusted writer for held stacks with
+// pending journal batches. A nil writer keeps those releases blocked.
+func NewReleaseServiceWithJournal(
+	guard ReleaseGuard,
+	cfg *workspace.Config,
+	store CommitStore,
+	writer *stack.UpdatesConfig,
+) *AuthorizedService {
 	if cfg == nil || store == nil {
 		return nil
 	}
-	return &AuthorizedService{service: Service{Guard: guard, Releaser: &transactions{cfg: *cfg, store: store}}}
+	tx := &transactions{cfg: *cfg, store: store, writer: nil}
+	if writer != nil {
+		snapshot := *writer
+		tx.writer = &snapshot
+	}
+	return &AuthorizedService{service: Service{Guard: guard, Releaser: tx}}
 }
 
 // Release checks a resolved unit before opening its transaction.
@@ -65,17 +99,19 @@ func (s *AuthorizedService) Release(ctx context.Context, in *changehold.Release)
 }
 
 type transactions struct {
-	cfg   workspace.Config
-	store CommitStore
+	cfg    workspace.Config
+	writer *stack.UpdatesConfig
+	store  CommitStore
 }
 
 func (t *transactions) ReleaseChangeHolds(ctx context.Context, in *changehold.Release) error {
 	var request atomic.Pointer[changehold.Release]
 	request.Store(in)
 	defer request.Store(nil)
-	grant := &Authorization{request: &request}
+	grant := &Authorization{request: &request, writer: nil}
 	switch in.Unit.Tool() {
 	case stack.InventoryTool:
+		grant.writer = t.writer
 		return t.store.CommitStackHolds(ctx, grant)
 	case workspace.InventoryTool:
 		if t.cfg.States == nil {

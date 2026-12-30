@@ -12,26 +12,7 @@ import (
 // releaseStackHolds ends only the writer proven by prepareStackRelease.
 // Keep the stack locked through the update, hold ends and success entry.
 func (s *Store) releaseStackHolds(ctx context.Context, in *changehold.Release) error {
-	if _, err := in.StackTarget(); err != nil {
-		return err
-	}
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	return s.inFencedTx(ctx, in.Fence, func(q *db.Queries) error {
-		p, err := prepareStackRelease(ctx, q, in)
-		if err != nil {
-			return err
-		}
-		if checkErr := checkStackOpenings(ctx, q, in, p); checkErr != nil {
-			return checkErr
-		}
-		if p.Active == nil {
-			return commitStackEnds(ctx, q, p)
-		}
-		return finishHeldWriter(ctx, unitStateTx{q: q, logger: s.logger}, in.Unit.UnitID(), p)
-	})
+	return s.releaseStackWithWriter(ctx, in, nil)
 }
 
 func finishHeldWriter(ctx context.Context, tx unitStateTx, id string, p *changehold.StackRelease) error {

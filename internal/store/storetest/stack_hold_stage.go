@@ -2,7 +2,6 @@ package storetest
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"errors"
 	"io"
@@ -11,18 +10,19 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/internal/changeholdsvc"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/stack/stacktest"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
-
-type journalRelease func(ctx context.Context, in *changehold.Release, cfg *stack.UpdatesConfig) error
 
 const heldUpdateID = "up-1"
 
@@ -30,7 +30,7 @@ const heldUpdateID = "up-1"
 type JournalWriterFixture struct {
 	Namespaces namespace.Store
 	Rows       stack.JournalStore
-	Release    journalRelease
+	Store      HoldServiceStore
 	Backup     bool
 }
 
@@ -62,12 +62,13 @@ func CheckHeldJournalWriter(
 		t.Fatal(err)
 	}
 	checkUnboundReplay(t, ordinary, ref)
-	refused := fixture.Release(stack.WithJob(ctx, "job-a"), in, cfg)
+	service := heldWriterService(t, fixture.Store, in, cfg)
+	refused := service.Release(stack.WithJob(ctx, releaseJob), in)
 	if !errors.Is(refused, stack.ErrJobWrite) {
 		t.Fatalf("job replay: %v", refused)
 	}
 	f.Fault(true)
-	err = fixture.Release(ctx, in, cfg)
+	err = service.Release(ctx, in)
 	f.Fault(false)
 	if err == nil || !strings.Contains(err.Error(), "injected fault") {
 		t.Fatalf("publication rollback: %v", err)
@@ -80,7 +81,7 @@ func CheckHeldJournalWriter(
 		guard.Start(blobguard.Work{Kind: blobguard.Backup, ID: "bkp-1"})
 		defer guard.End()
 	}
-	if retryErr := fixture.Release(ctx, in, cfg); retryErr != nil {
+	if retryErr := service.Release(ctx, in); retryErr != nil {
 		t.Fatalf("release journal: %v", retryErr)
 	}
 	want := blob.ErrNotFound
@@ -172,4 +173,55 @@ func checkReplayExport(t *testing.T, ordinary *stack.Updates, ref stack.Ref) {
 		!bytes.Contains(saved.Deployment, []byte("urn:pulumi:dev::web::t:mod:T::a")) {
 		t.Fatalf("export after publication: %v", err)
 	}
+}
+
+func heldWriterService(
+	t *testing.T,
+	store HoldServiceStore,
+	in *changehold.Release,
+	cfg *stack.UpdatesConfig,
+) *changeholdsvc.AuthorizedService {
+	t.Helper()
+	var ws workspace.Config
+	guard := changeholdsvc.ReleaseGuard{Authorizer: identity.AdminOnly{}, Audit: store}
+	svc := changeholdsvc.NewReleaseServiceWithJournal(guard, &ws, store, cfg)
+	in.Principal.Admin = false
+	if err := svc.Release(t.Context(), in); !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("unprivileged replay: %v", err)
+	}
+	in.Principal.Admin = true
+	missing := changeholdsvc.NewReleaseService(guard, &ws, store)
+	if err := missing.Release(t.Context(), in); !errors.Is(err, stack.ErrUpdateConflict) {
+		t.Fatalf("release without writer: %v", err)
+	}
+	assertVisibleHolds(t, store, seededHolds)
+	// The service owns its configuration, even if the caller reuses cfg.
+	cfg.Journal = nil
+	return svc
+}
+
+// CheckDirectStackWithWriter verifies that configuring replay does not
+// require blob access for an active update with no pending batches.
+func CheckDirectStackWithWriter(t *testing.T, s HoldServiceStore, f StackHoldFixture) {
+	t.Helper()
+	in := SeedIdleStack(t, f.Seed)
+	f.Seed("UPDATE updates SET status = 'running', version = 2, ended_at_ms = 0, journal_version = 1 WHERE id = 'up-1'")
+	in.Principal.Admin = true
+	var ws workspace.Config
+	var writer stack.UpdatesConfig
+	service := changeholdsvc.NewReleaseServiceWithJournal(
+		changeholdsvc.ReleaseGuard{Authorizer: identity.AdminOnly{}, Audit: s},
+		&ws,
+		s,
+		&writer,
+	)
+	if err := service.Release(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := in.StackTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCanceledWriter(t, s, ref)
+	checkStackReleaseCounts(t, s, 0, 1)
 }
