@@ -227,6 +227,7 @@ func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 		ProxyLogs: nil, Refusals: nil,
 		Waits:     0,
 		HeldToken: 0,
+		Decision:  nil,
 	})
 
 	if op := f.operation.Load(); op != nil {

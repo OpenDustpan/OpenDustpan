@@ -172,7 +172,12 @@ type locationResponse struct {
 	Ref        string `json:"ref,omitempty"`
 	Directory  string `json:"directory,omitempty"`
 	Revision   string `json:"revision,omitempty"`
-	Source     string `json:"source,omitempty"`
+	// RevisionSource tells how the server got Revision: request for a commit of
+	// the request, server for a commit that the server chose for the job, for
+	// example the base commit of edits, branch for the head of the branch that Ref
+	// names, and ref for another ref.
+	RevisionSource string `json:"revisionSource,omitempty"`
+	Source         string `json:"source,omitempty"`
 }
 
 // The sources of the effective code location of a job.
@@ -212,11 +217,42 @@ type phaseResponse struct {
 	Plan         *planResponse        `json:"plan,omitempty"`
 	Gates        []gateResponse       `json:"gates"`
 	Approvals    []approvalResponse   `json:"approvals"`
-	StartedAt    *time.Time           `json:"startedAt,omitempty"`
-	FinishedAt   *time.Time           `json:"finishedAt,omitempty"`
+	// Decision is the decision of the gates for the plan of the phase before. It
+	// is there for an apply phase whose plan has one.
+	Decision   *decisionResponse `json:"decision,omitempty"`
+	StartedAt  *time.Time        `json:"startedAt,omitempty"`
+	FinishedAt *time.Time        `json:"finishedAt,omitempty"`
 	// ProxyRecords says if the connection records of the phase are complete. It is
 	// absent for a phase with no job proxy.
 	ProxyRecords *recordsCompleteness `json:"proxyRecords,omitempty"`
+}
+
+// decisionResponse names the decision record of a stored plan and its result:
+// allow, warn, awaiting-approval, deny or error.
+type decisionResponse struct {
+	Record string    `json:"record"`
+	Result string    `json:"result"`
+	At     time.Time `json:"at"`
+	// NextEvaluationAt is the first time at which the server asks the gates
+	// again. Only the result error has it.
+	NextEvaluationAt *time.Time `json:"nextEvaluationAt,omitempty"`
+}
+
+// decisionOf returns the answer for d, or nil for a phase with no valid decision.
+func decisionOf(d *job.PlanDecision) *decisionResponse {
+	// Defense in depth: the store validates a decision before it keeps it. This
+	// check stays so that a restored row cannot put text into the answer. Such a
+	// decision decides nothing. The check does not rely on the store.
+	if d.Validate() != nil {
+		return nil
+	}
+
+	out := &decisionResponse{Record: string(d.Record), Result: string(d.Result), At: d.At, NextEvaluationAt: nil}
+	if next, again := d.NextEvaluation(); again {
+		out.NextEvaluationAt = &next
+	}
+
+	return out
 }
 
 // recordsCompleteness says if the server has each connection record of a phase.
@@ -347,26 +383,68 @@ type closedResponse struct {
 // getJob answers GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}
 // with the job. The route wrapper already allowed namespace:read on the
 // namespace and job:read on the unit of the job.
-func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, _ identity.Principal, t *target) {
+//
+// A job token gets the document of its own job with no name of a person.
+func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	if h.refuseDamaged(r.Context(), w, t) {
 		return
 	}
 
+	if !p.ClaimsJob() {
+		setETag(w, &t.job)
+		h.answerJob(r.Context(), w, http.StatusOK, &t.job)
+
+		return
+	}
+
+	// Defense in depth: the route wrapper compares the job in the path with the job
+	// of the token before the lookup. This check compares the job that the lookup
+	// found, and does not rely on the wrapper.
+	if string(t.job.ID) != p.JobTokenID() {
+		h.writeError(r.Context(), w, errNotFound)
+
+		return
+	}
+
 	setETag(w, &t.job)
-	h.answerJob(r.Context(), w, http.StatusOK, &t.job)
+	h.answerOwnJob(r.Context(), w, &t.job)
 }
 
 // answerJob writes the document of j with the status. It names the pool of
 // the job. A failed read of the pool answers 500, and never a document with a
 // silent blank in place of the name.
 func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status int, j *job.Job) {
-	out := h.jobResponse(j, h.freshGuard.Required(ctx))
-
-	name, err := h.poolName(ctx, j)
+	out, err := h.document(ctx, j)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
+	}
+
+	h.writeJSON(ctx, w, status, out)
+}
+
+// answerOwnJob writes the document of j for the job token of j. The document names
+// no person.
+func (h *Handler) answerOwnJob(ctx context.Context, w http.ResponseWriter, j *job.Job) {
+	out, err := h.document(ctx, j)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, withoutPersons(&out))
+}
+
+// document returns the document of j with the name of its pool and its missing
+// labels.
+func (h *Handler) document(ctx context.Context, j *job.Job) (jobResponse, error) {
+	out := h.jobResponse(j, h.freshGuard.Required(ctx))
+
+	name, err := h.poolName(ctx, j)
+	if err != nil {
+		return jobResponse{}, err
 	}
 
 	out.Pool = name
@@ -374,12 +452,10 @@ func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status i
 	// A failed list of the runners answers 500, and never a document that
 	// says that no label is missing.
 	if err := h.fillMissingLabels(ctx, j, &out); err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return jobResponse{}, err
 	}
 
-	h.writeJSON(ctx, w, status, out)
+	return out, nil
 }
 
 // answerStartedJob writes the document of a job that the start stored. A
@@ -487,7 +563,7 @@ func answerLocation(s *job.Spec) locationResponse {
 	l := s.Location
 	out := locationResponse{
 		Connection: l.Connection, Repository: l.Repository, Ref: l.Ref, Directory: l.Directory,
-		Revision: l.Revision, Source: "",
+		Revision: l.Revision, RevisionSource: string(s.RevisionSource()), Source: "",
 	}
 
 	if !l.IsZero() {
@@ -710,8 +786,8 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
 		Refusals: toRefusals(p.Refusals),
 		Steps:    make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
-		Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: timeOrNil(p.StartedAt),
-		FinishedAt: timeOrNil(p.FinishedAt), ProxyRecords: nil,
+		Approvals: make([]approvalResponse, 0, len(p.Approvals)), Decision: decisionOf(p.Decision),
+		StartedAt: timeOrNil(p.StartedAt), FinishedAt: timeOrNil(p.FinishedAt), ProxyRecords: nil,
 	}
 
 	for i := range p.Steps {

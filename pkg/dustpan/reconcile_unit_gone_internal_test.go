@@ -47,6 +47,7 @@ func queuedApplyWith(t *testing.T, env *artifactEnv, change func(*job.Job)) job.
 	j := artifactRouteJobValue(t, env.ns.Name, logRef)
 	j.Spec.Operation, j.Spec.Unit, j.Current = job.OperationApply, live, 1
 	j.Phases = append(j.Phases, phase)
+	j.StartedWith = identity.CredentialAccessToken
 	change(&j)
 
 	created, _, err := env.cfg.jobStore.Create(t.Context(), j, nil, env.ns.Fence(), nil)
