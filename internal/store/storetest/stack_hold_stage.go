@@ -73,6 +73,7 @@ func CheckHeldJournalWriter(
 	if err == nil || !strings.Contains(err.Error(), "injected fault") {
 		t.Fatalf("publication rollback: %v", err)
 	}
+	assertVisibleHolds(t, fixture.Store, seededHolds)
 	checkBatchBlob(t, cfg.Blobs, batch, nil)
 	if _, readErr := cfg.Checkpoints.CheckpointByUpdate(ctx, ref, heldUpdateID); !errors.Is(readErr, stack.ErrNoState) {
 		t.Fatalf("checkpoint after failure: %v", readErr)
@@ -84,6 +85,7 @@ func CheckHeldJournalWriter(
 	if retryErr := service.Release(ctx, in); retryErr != nil {
 		t.Fatalf("release journal: %v", retryErr)
 	}
+	assertVisibleHolds(t, fixture.Store, 0)
 	want := blob.ErrNotFound
 	if fixture.Backup {
 		want = nil
