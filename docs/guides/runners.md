@@ -294,16 +294,25 @@ Ask the runner operator to check whether the tool still runs. Compare
 the resources at the provider with the stored state. A drift check can
 help with this comparison. It does not clear the hold.
 
-### Release a hold on a live unit
+### Release a change hold
 
 Leave the hold in place until the process has stopped and you have
-accounted for its effects. Neither a force-unlock nor a Pulumi cancel
+accounted for its effects. Neither `tofu force-unlock` nor `pulumi cancel`
 clears the hold. Do not edit the database or retry outside the server.
 
 A person with `unit:write-forced` and the read permissions above can use
 the [release API](../reference/inventory-api.md#release-a-change-hold).
 Check the unit ID and every job in the preview before release.
 The release allows another change. It cannot undo work at the provider.
+
+For a live unit, replace the namespace and ID in this command.
+
+```sh
+opendustpan units release-hold --namespace acme ws-1 --reason "The process stopped and I checked the state"
+```
+
+For a deleted unit, use the [release API](../reference/inventory-api.md#release-a-change-hold)
+with the exact deletion time. Release does not restore the unit.
 
 For an OpenTofu workspace with readable state, the server writes a new
 lineage. Get fresh state before planning again. For state encrypted

@@ -66,8 +66,8 @@ func checkSQLiteHoldHTTP(t *testing.T) {
 	exerciseHoldHTTP(
 		t,
 		"sqlite:"+path,
-		func() {
-			if _, e := db.ExecContext(t.Context(), seedHTTPHold); e != nil {
+		func(query string) {
+			if _, e := db.ExecContext(t.Context(), query); e != nil {
 				t.Fatal(e)
 			}
 		},
@@ -90,8 +90,8 @@ func checkPostgresHoldHTTP(t *testing.T) {
 			t.Error(closeErr)
 		}
 	})
-	exerciseHoldHTTP(t, url, func() {
-		if _, e := db.Exec(t.Context(), seedHTTPHold); e != nil {
+	exerciseHoldHTTP(t, url, func(query string) {
+		if _, e := db.Exec(t.Context(), query); e != nil {
 			t.Fatal(e)
 		}
 	})
@@ -149,7 +149,7 @@ func holdHTTPServer(t *testing.T, st *BuiltinStore) (*Server, *settings) {
 	return srv, cfg
 }
 
-func exerciseHoldHTTP(t *testing.T, database string, seed func()) {
+func exerciseHoldHTTP(t *testing.T, database string, seed func(string)) {
 	t.Helper()
 	st, err := OpenStore(t.Context(), database, WithStoreInsecureTransport())
 	if err != nil {
@@ -175,8 +175,9 @@ func exerciseHoldHTTP(t *testing.T, database string, seed func()) {
 		t.Fatal(err)
 	}
 	before := seedHoldHTTPState(t, srv.workspaces, ws.ID)
-	seed()
+	seed(seedHTTPHold)
 	path := "/api/dustpan/v1/namespaces/acme/units/" + ws.ID.String() + "/change-hold"
+	checkOtherHoldNamespace(t, srv, st, path)
 	checkHoldHTTP(t, srv.Handler(), path)
 	after, err := st.CurrentStateVersion(t.Context(), ws.ID)
 	if err != nil || !after.Sealed || after.Lineage == before.Lineage || after.ID == before.ID ||
@@ -185,6 +186,8 @@ func exerciseHoldHTTP(t *testing.T, database string, seed func()) {
 	}
 	checkHoldHTTPAudit(t, st, ws.ID)
 	checkIncompleteHoldHTTP(t, &svc, cfg)
+	deleted := deletedHTTP{store: st, seed: seed, handler: srv.Handler()}
+	deleted.check(t, ws, ns.Fence())
 }
 
 func seedHoldHTTPState(t *testing.T, svc *workspace.Service, id workspace.ID) workspace.StateVersion {
@@ -296,4 +299,13 @@ func checkIncompleteHoldHTTP(t *testing.T, svc *services, cfg *settings) {
 			t.Fatal("incomplete hold API")
 		}
 	}
+}
+
+func checkOtherHoldNamespace(t *testing.T, srv *Server, st *BuiltinStore, path string) {
+	t.Helper()
+	createNamespaceOverHTTP(t, srv, st, "other")
+	wrong := strings.Replace(path, "/acme/", "/other/", 1)
+	client := holdHTTPClient{handler: srv.Handler()}
+	client.call(t, wrong, holdPersonalKey("a"), "", http.StatusNotFound)
+	client.call(t, wrong+"/release", holdPersonalKey("a"), holdReleaseJSON, http.StatusNotFound)
 }

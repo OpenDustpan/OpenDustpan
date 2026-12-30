@@ -254,6 +254,16 @@ one opening after a restore.
 {"namespace":"acme","unit":"ws-1","changeHolds":[{"job":"job-a","reason":"restored","openedAt":"2026-12-01T10:00:00Z"}]}
 ```
 
+For a deleted unit, copy `deletedAt` from the row with that unit ID in
+`GET /namespaces/{namespace}/deleted-units`. Send the same query on the
+preview and the release, for example `?deletedAt=2026-12-01T10:00:00Z`.
+Check that the preview returns that exact time. A stale selection returns
+`404`. Neither request falls back to a live unit. Release leaves the unit
+in deleted inventory.
+
+An opening with reason `unknown` has a code the server cannot read.
+Check the job and its effects before you decide whether to release it.
+
 Check the [effects of the interrupted change](../guides/runners.md#check-the-effects-before-another-change).
 Send the distinct job IDs from the preview and a reason of 1 to 500 characters.
 The server records the reason in the audit log. Keep secrets out of it.

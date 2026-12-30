@@ -1,0 +1,80 @@
+package dustpan
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
+	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
+)
+
+type deletedHTTP struct {
+	store   *BuiltinStore
+	seed    func(string)
+	handler http.Handler
+}
+
+func (d deletedHTTP) check(t *testing.T, ws workspace.Workspace, fence namespace.Fence) {
+	t.Helper()
+	st := d.store
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	entry := storetest.ServerChange(at, "opentofu:acme/web")
+	entry.Namespace, entry.Action = ws.Ref.Namespace, "unit:manage"
+	deletion := inventory.Deletion{Entry: entry, PurgeAfter: at.Add(inventory.DeletedRetention)}
+	if err := workspacetest.ForceDelete(t.Context(), st, ws.Ref, fence, deletion); err != nil {
+		t.Fatal(err)
+	}
+	// A normal delete refuses an open hold. Recreate a restored snapshot
+	// with an unknown opening code on an already deleted workspace.
+	d.seed(strings.NewReplacer("job-lost", "job-deleted", "op-lost", "op-deleted", "lease-ended", "future-code",
+		"FROM inventory i", "FROM inventory_deleted i").Replace(seedHTTPHold))
+	restore, ok := st.StorePorts.(workspace.DeletedStore)
+	if !ok {
+		t.Fatal("missing deleted workspace store")
+	}
+	entry.Action = "unit:restore"
+	if _, err := restore.RestoreWorkspace(
+		t.Context(),
+		ws.ID,
+		"",
+		fence,
+		entry,
+	); !errors.Is(
+		err,
+		changehold.ErrInvalid,
+	) {
+		t.Fatalf("restore under hold: %v", err)
+	}
+	path := "/api/dustpan/v1/namespaces/acme/units/" + ws.ID.String() + "/change-hold"
+	checkDeletedCalls(t, holdHTTPClient{handler: d.handler}, path, at)
+	if _, err := restore.RestoreWorkspace(t.Context(), ws.ID, "", fence, entry); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkDeletedCalls(t *testing.T, client holdHTTPClient, path string, at time.Time) {
+	t.Helper()
+	key := holdPersonalKey("a")
+	query := "?deletedAt=" + at.Format(time.RFC3339Nano)
+	body := strings.ReplaceAll(holdReleaseJSON, "job-lost", "job-deleted")
+	client.call(t, path, key, "", 404)
+	client.call(t, path+"/release", key, body, 404)
+	client.call(t, path+"/release?deletedAt="+at.Add(time.Millisecond).Format(time.RFC3339Nano), key, body, 404)
+	client.call(t, path+query, holdPersonalKey("b"), "", 404)
+	data := client.call(t, path+query, key, "", 200)
+	if !strings.Contains(data, `"deletedAt":"`+at.Format(time.RFC3339Nano)+`"`) {
+		t.Fatal("missing deletion time")
+	}
+	if !strings.Contains(data, "job-deleted") || !strings.Contains(data, "unknown") ||
+		strings.Contains(data, "future-code") {
+		t.Fatalf("unexpected preview %s", data)
+	}
+	client.call(t, path+"/release"+query, key, body, 204)
+}

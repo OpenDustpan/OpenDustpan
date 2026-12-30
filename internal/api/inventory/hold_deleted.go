@@ -205,7 +205,7 @@ func (h *Handler) deletedHoldPreviewSteps(s *changeholdsvc.DeletedService) route
 				HoldReleaseErrors(h.logger).Write(r.Context(), w, err)
 				return
 			}
-			h.writeHoldPreview(w, r, &in, rows)
+			h.writeHoldPreview(w, r, &in, rows, formatTime(t.at))
 		},
 	}
 }

@@ -21,6 +21,7 @@ type previewOpening struct {
 }
 
 type releasePreview struct {
+	DeletedAt string           `json:"deletedAt,omitempty"`
 	Namespace string           `json:"namespace"`
 	UnitID    string           `json:"unit"`
 	Holds     []previewOpening `json:"changeHolds"`
@@ -57,7 +58,7 @@ func (h *Handler) holdPreviewSteps(store changeholdsvc.PreviewStore, log audit.S
 				writer.Write(ctx, w, err)
 				return
 			}
-			h.writeHoldPreview(w, r, &in, rows)
+			h.writeHoldPreview(w, r, &in, rows, "")
 		},
 	}
 }
@@ -81,8 +82,10 @@ func (h *Handler) writeHoldPreview(
 	r *http.Request,
 	in *changehold.Release,
 	rows []changeholdsvc.ReleaseOpening,
+	deletedAt string,
 ) {
 	body := releasePreview{
+		DeletedAt: deletedAt,
 		Namespace: in.Fence.Namespace.String(),
 		UnitID:    in.Unit.UnitID(),
 		Holds:     make([]previewOpening, len(rows)),

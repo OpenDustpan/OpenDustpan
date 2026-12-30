@@ -136,7 +136,7 @@ func TestDeletedHoldHTTPBindsBothRequests(t *testing.T) {
 		len(f.guard.seen) != 0 {
 		t.Fatalf("preview %d: %s, grant %+v", w.Code, w.Body, p)
 	}
-	checkPreviewBody(t, w, 1, http.StatusOK)
+	checkPreviewBody(t, w, 1, http.StatusOK, "1970-01-01T00:00:00.123Z")
 	checkDeletedPost(t, f, p)
 }
 

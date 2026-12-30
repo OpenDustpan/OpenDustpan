@@ -58,12 +58,12 @@ func TestHoldPreviewRequiresJobReadAndReleaseAuthority(t *testing.T) {
 			if rec.Code != tc.want {
 				t.Fatalf("status %d, want %d", rec.Code, tc.want)
 			}
-			checkPreviewBody(t, rec, store.calls, tc.want)
+			checkPreviewBody(t, rec, store.calls, tc.want, "")
 		})
 	}
 }
 
-func checkPreviewBody(t *testing.T, rec *httptest.ResponseRecorder, calls, wantStatus int) {
+func checkPreviewBody(t *testing.T, rec *httptest.ResponseRecorder, calls, wantStatus int, deletedAt string) {
 	t.Helper()
 	body := rec.Body.String()
 	if wantStatus != http.StatusOK {
@@ -72,7 +72,10 @@ func checkPreviewBody(t *testing.T, rec *httptest.ResponseRecorder, calls, wantS
 		}
 		return
 	}
-	const want = `{"namespace":"acme","unit":"ws-1","changeHolds":[{"job":"job-private","reason":"restored","openedAt":"1970-01-01T00:00:01Z"}]}`
+	want := `{"namespace":"acme","unit":"ws-1","changeHolds":[{"job":"job-private","reason":"restored","openedAt":"1970-01-01T00:00:01Z"}]}`
+	if deletedAt != "" {
+		want = `{"deletedAt":"` + deletedAt + `",` + want[1:]
+	}
 	if calls != 1 || strings.TrimSpace(body) != want || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("preview %s, calls %d", body, calls)
 	}

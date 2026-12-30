@@ -14366,6 +14366,9 @@
             },
             "type": "array"
           },
+          "deletedAt": {
+            "type": "string"
+          },
           "namespace": {
             "type": "string"
           },
