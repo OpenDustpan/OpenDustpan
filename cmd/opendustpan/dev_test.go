@@ -294,9 +294,9 @@ func trialArgs(t *testing.T, dir string) []string {
 // start of a data directory holds the sign-in link, never the token, that the
 // code of the link signs a browser in one time, and that the banner is the
 // first text on stderr.
+//
+//nolint:paralleltest // Concurrent dev starts under -race can exhaust the database deadline on the first request.
 func TestDevFirstStartPrintsALinkThatWorksOnce(t *testing.T) {
-	t.Parallel()
-
 	dir := filepath.Join(t.TempDir(), "trial")
 	r := mustStartDev(t, newDevTestProcess(true), t.TempDir(), trialArgs(t, dir)...)
 	banner := r.stderr.String()
@@ -436,9 +436,9 @@ func TestDevLaterStartPrintsNoLink(t *testing.T) {
 // TestDevSignInLinkNeedsTerminalAndConsole proves the banner prints no link,
 // and the server mounts no route for the code, without a terminal, and that it
 // names --console-dir without a console.
+//
+//nolint:paralleltest // Concurrent dev starts under -race can exhaust the database deadline on the first request.
 func TestDevSignInLinkNeedsTerminalAndConsole(t *testing.T) {
-	t.Parallel()
-
 	tests := []struct {
 		name     string
 		terminal bool
@@ -452,8 +452,6 @@ func TestDevSignInLinkNeedsTerminalAndConsole(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
 			dir := filepath.Join(t.TempDir(), "trial")
 			args := []string{"--data-dir", dir, "--listen", "127.0.0.1:0"}
 
@@ -921,9 +919,9 @@ func TestDevRefusesBadFlags(t *testing.T) {
 // on plain HTTP the link works only from a loopback origin, so dev on an
 // address that is not a loopback address makes no code and no link, and says
 // to set --tls. With --tls, dev makes the link for any address.
+//
+//nolint:paralleltest // Concurrent dev starts under -race can exhaust the database deadline on the first request.
 func TestDevSignInLinkNeedsLoopbackOrTLS(t *testing.T) {
-	t.Parallel()
-
 	tests := []struct {
 		name     string
 		listen   string
@@ -937,8 +935,6 @@ func TestDevSignInLinkNeedsLoopbackOrTLS(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
 			args := []string{
 				"--data-dir", filepath.Join(t.TempDir(), "trial"), "--listen", tt.listen,
 				"--console-dir", consoleDir(t), "--log-format", "text",

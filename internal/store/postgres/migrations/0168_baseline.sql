@@ -302,6 +302,13 @@ CREATE TABLE drift_results (
     CONSTRAINT drift_results_status_check CHECK ((status = ANY (ARRAY['drifted'::text, 'in-sync'::text])))
 );
 
+CREATE TABLE durable_expiries (
+    operation_id text NOT NULL,
+    claim_token bigint NOT NULL,
+    owner text NOT NULL,
+    expired_at_ms bigint NOT NULL
+);
+
 CREATE TABLE durable_heartbeats (
     owner text NOT NULL,
     at_ms bigint NOT NULL,
@@ -317,6 +324,7 @@ CREATE TABLE durable_operations (
     state text NOT NULL,
     attempt bigint NOT NULL,
     expiries bigint DEFAULT 0 NOT NULL,
+    living_expiries bigint DEFAULT 0 NOT NULL,
     deadline_releases bigint DEFAULT 0 NOT NULL,
     failures bigint DEFAULT 0 NOT NULL,
     last_error text NOT NULL,
@@ -2591,6 +2599,9 @@ ALTER TABLE ONLY configuration_versions
 ALTER TABLE ONLY drift_results
     ADD CONSTRAINT drift_results_pkey PRIMARY KEY (unit_id);
 
+ALTER TABLE ONLY durable_expiries
+    ADD CONSTRAINT durable_expiries_pkey PRIMARY KEY (operation_id, claim_token);
+
 ALTER TABLE ONLY durable_heartbeats
     ADD CONSTRAINT durable_heartbeats_pkey PRIMARY KEY (owner);
 
@@ -3444,6 +3455,9 @@ ALTER TABLE ONLY configuration_versions
 
 ALTER TABLE ONLY drift_results
     ADD CONSTRAINT drift_results_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
+ALTER TABLE ONLY durable_expiries
+    ADD CONSTRAINT durable_expiries_operation_id_fkey FOREIGN KEY (operation_id) REFERENCES durable_operations(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY durable_steps
     ADD CONSTRAINT durable_steps_operation_id_fkey FOREIGN KEY (operation_id) REFERENCES durable_operations(id) ON DELETE CASCADE;

@@ -46,9 +46,9 @@ func devRules(t *testing.T, url, token string) devRuleList {
 // makes the collection everything and one catch-all rule for Pulumi stacks and
 // one for OpenTofu workspaces in the namespace dev, and that the banner names the rule and the command that
 // removes it.
+//
+//nolint:paralleltest // Concurrent dev starts under -race can exhaust the database deadline on the first request.
 func TestDevFirstStartMakesThePlacementRule(t *testing.T) {
-	t.Parallel()
-
 	dir := filepath.Join(t.TempDir(), "trial")
 	r := mustStartDev(t, newDevTestProcess(false), t.TempDir(), trialArgs(t, dir)...)
 	token := readToken(t, dir)

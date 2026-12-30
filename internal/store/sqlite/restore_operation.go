@@ -722,7 +722,8 @@ func (s *Store) AppendRestoreAudit(
 func appendRestoreEntries(
 	ctx context.Context, q *db.Queries, f durable.StepFence, id backup.RestoreID, entries []audit.Entry,
 ) ([]audit.Entry, error) {
-	if err := recordedRestore(ctx, q, f, id); err != nil {
+	result := backup.RestoreAuditResult(entries)
+	if err := recordedRestoreWith(ctx, q, f, id, result); err != nil {
 		return nil, err
 	}
 
@@ -735,6 +736,11 @@ func appendRestoreEntries(
 		return nil, backup.ErrRestoreNotRunning
 	}
 
+	return appendEntries(ctx, q, entries)
+}
+
+// appendEntries appends entries, in order, in the transaction of q.
+func appendEntries(ctx context.Context, q *db.Queries, entries []audit.Entry) ([]audit.Entry, error) {
 	stored := make([]audit.Entry, 0, len(entries))
 
 	for i := range entries {
@@ -757,43 +763,61 @@ func (s *Store) FinishRestore(
 		return backup.RestoreRecord{}, backup.ErrRestoreNotRunning
 	}
 
+	if err := validServerEntries(end.Audit); err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	var out backup.RestoreRecord
 
 	err := s.inControlTx(ctx, func(q *db.Queries) error {
-		if err := recordedRestore(ctx, q, f, end.ID); err != nil {
-			return err
-		}
+		var finishErr error
 
-		if err := refuseSwappedEnd(ctx, q, f, end); err != nil {
-			return err
-		}
+		out, finishErr = s.finishRestoreIn(ctx, q, f, end)
 
-		row, err := runningRestore(ctx, q, end.ID)
-		if err != nil {
-			return err
-		}
-
-		if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
-			return endErr
-		}
-
-		got, err := q.GetRestore(ctx, end.ID.String())
-		if err != nil {
-			return fmt.Errorf("select finished restore: %w", err)
-		}
-
-		out, err = restoreFromRow(got)
-
-		return err
+		return finishErr
 	})
 	if err != nil {
 		return backup.RestoreRecord{}, err
 	}
 
 	return out, nil
+}
+
+// finishRestoreIn records the step, checks for a late swap and writes the
+// end and its audit entries in the same transaction.
+func (s *Store) finishRestoreIn(
+	ctx context.Context, q *db.Queries, f durable.StepFence, end backup.RestoreEnd,
+) (backup.RestoreRecord, error) {
+	if err := recordedRestore(ctx, q, f, end.ID); err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	if err := refuseSwappedEnd(ctx, q, f, end); err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	row, err := runningRestore(ctx, q, end.ID)
+	if err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
+		return backup.RestoreRecord{}, endErr
+	}
+
+	if _, appendErr := appendEntries(ctx, q, end.Audit); appendErr != nil {
+		return backup.RestoreRecord{}, appendErr
+	}
+
+	got, err := q.GetRestore(ctx, end.ID.String())
+	if err != nil {
+		return backup.RestoreRecord{}, fmt.Errorf("select finished restore: %w", err)
+	}
+
+	return restoreFromRow(got)
 }
 
 // refuseSwappedEnd refuses the end of a restore that says that the live data
@@ -921,6 +945,20 @@ func (s *Store) FailEndedRestores(ctx context.Context, endedAt time.Time, leave 
 	return failed, nil
 }
 
+// restoreOperationEnded reports whether an operation in state ended canceled or
+// failed.
+func restoreOperationEnded(id backup.RestoreID, state string) (bool, error) {
+	switch durable.State(state) {
+	case durable.StateCanceled, durable.StateFailed:
+		return true, nil
+	case durable.StatePending, durable.StateRunning, durable.StateSucceeded:
+		return false, nil
+	default:
+		return false, fmt.Errorf("durable operation of restore %s has the unknown state %q: %w", id, state,
+			errUnknownDurableState)
+	}
+}
+
 // failEndedRestore marks the running restore id failed when its operation
 // ended canceled or failed, in one transaction. It reports whether it did.
 func (s *Store) failEndedRestore(
@@ -939,6 +977,7 @@ func (s *Store) failEndedRestore(
 
 		end := backup.RestoreEnd{
 			ID: id, State: backup.RestoreFailed, Error: "", EndedAt: endedAt, DevReport: nil, LeaveMaintenance: leave,
+			Audit:         nil,
 			LiveUnchanged: false,
 		}
 
@@ -951,7 +990,8 @@ func (s *Store) failEndedRestore(
 }
 
 // failEndedRestoreIn is failEndedRestore in the transaction of q, for the
-// end of the restore end.ID with the error text of its operation.
+// end of the restore end.ID with the text and the report that its operation
+// gives.
 func (s *Store) failEndedRestoreIn(
 	ctx context.Context, q *db.Queries, end backup.RestoreEnd,
 ) (backup.RestoreRecord, bool, error) {
@@ -968,18 +1008,9 @@ func (s *Store) failEndedRestoreIn(
 		return none, false, fmt.Errorf("select the operation of restore %s: %w", id, err)
 	}
 
-	loaded, err := loadDurable(ctx, q, op)
-	if err != nil {
-		return none, false, fmt.Errorf("read the operation of restore %s: %w", id, err)
-	}
-
-	text, ended, err := backup.EndedRestoreText(loaded)
-	if err != nil {
-		return none, false, fmt.Errorf("end restore %s: %w", id, err)
-	}
-
-	if !ended {
-		return none, false, nil
+	ended, err := restoreOperationEnded(id, op.State)
+	if err != nil || !ended {
+		return none, false, err
 	}
 
 	row, err := runningRestore(ctx, q, id)
@@ -991,7 +1022,12 @@ func (s *Store) failEndedRestoreIn(
 		return none, false, err
 	}
 
-	end.Error = text
+	stopped, err := loadDurable(ctx, q, op)
+	if err != nil {
+		return none, false, err
+	}
+
+	end.Error, end.DevReport = backup.StoppedRestoreEnd(stopped)
 
 	if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
 		return none, false, endErr

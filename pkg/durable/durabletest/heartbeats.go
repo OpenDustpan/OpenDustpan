@@ -46,6 +46,7 @@ func RunHeartbeats(t *testing.T, newHarness HeartbeatFactory) {
 		{"a lease that is not positive is not valid", testBeatInvalidLease},
 		{"the beat that stays valid the longest wins over a later beat", testLongestValidWins},
 		{"the long lease wins after the later short lease expires", testShortLeaseExpiresFirst},
+		{"a beat at the time of an expiry does not take the expiry back", testBeatAtExpiryCounts},
 	}
 
 	for _, tc := range cases {
@@ -309,5 +310,29 @@ func testShortLeaseExpiresFirst(t *testing.T, h HeartbeatHarness) {
 				t.Errorf("LastBeat = %+v, want owner %q with lease %v", beat, tc.wantOwner, tc.wantLease)
 			}
 		})
+	}
+}
+
+// testBeatAtExpiryCounts proves that only a beat after the expiry shows that
+// the holder lived, at the takeover and at the second check. A handle that
+// implements no durable.Store has no claims, so it skips the case.
+func testBeatAtExpiryCounts(t *testing.T, h HeartbeatHarness) {
+	t.Helper()
+
+	s, ok := h.Open(t, 0).(durable.Store)
+	if !ok {
+		t.Skip("the store of the heartbeats has no operations")
+	}
+
+	mustStart(t, s, "k", kindA)
+
+	held := mustClaim(t, s, ownerA, shortLease, kindA)
+	h.Seed(t, ownerA, held.Claim.ExpiresAt, beatLease)
+
+	taken := claimWhenExpired(t, s)
+	checkExpiries(t, s, taken, 1)
+
+	if n := mustRecheck(t, s, taken.Claim); n != 1 {
+		t.Fatalf("RecheckExpiries with a beat at the time of the expiry = %d, want 1", n)
 	}
 }
