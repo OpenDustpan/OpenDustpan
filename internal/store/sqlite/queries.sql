@@ -662,6 +662,18 @@ WHERE h.ended_at_ms IS NULL AND h.opened_at_ms IS NULL
 ORDER BY h.unit_id, h.cause, h.job_id, h.phase
 LIMIT sqlc.arg(page_size);
 
+-- name: ListOpenUnitHolds :many
+-- The recorded openings for one authorized page of live units. A hold can
+-- survive a restore without its unit. Check the owner and tool as well as the
+-- unit ID. No job identity or release text leaves the query.
+SELECT i.unit_id, i.namespace, i.tool, i.name, h.opened_at_ms, h.open_code
+FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE i.namespace = sqlc.arg(namespace) AND i.unit_id IN (sqlc.slice(unit_ids))
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+ORDER BY i.unit_id, h.opened_at_ms, h.job_id, h.phase;
+
 -- name: ListStandingChangeHolds :many
 -- The holds of one unit that did not end, with the live claim that the
 -- operation of each hold has now, and whether the job of the hold has a live

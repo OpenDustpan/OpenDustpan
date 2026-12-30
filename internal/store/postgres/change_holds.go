@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -172,6 +173,38 @@ func refusePulumiCancel(ctx context.Context, q *db.Queries, ref stack.Ref, id st
 	}
 
 	return changehold.RefuseOpen(rows, holdUnitOfStack(ref, id), now)
+}
+
+// OpenUnitHolds implements changehold.UnitReader. One query reads a whole
+// page, including units with more than one open hold.
+func (s *Store) OpenUnitHolds(ctx context.Context, ns string, ids []string) ([]changehold.UnitOpening, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	// Defense in depth: bound the query without relying on the HTTP page limit.
+	if !changehold.KnownUnitIDs(ids, inventory.MaxUnitQueryLimit) {
+		return nil, changehold.ErrInvalid
+	}
+
+	rows, err := s.queries.ListOpenUnitHolds(ctx, db.ListOpenUnitHoldsParams{Namespace: ns, UnitIds: ids})
+	if err != nil {
+		return nil, fmt.Errorf("list open holds of units: %w", err)
+	}
+
+	out := make([]changehold.UnitOpening, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out[i] = changehold.UnitOpening{
+			UnitID: r.UnitID, Reference: r.Tool + ":" + r.Namespace + "/" + r.Name,
+			OpenedAt: holdTime(r.OpenedAtMs), Reason: changehold.OpenCode(r.OpenCode),
+		}
+		if !out[i].Reason.Valid() || out[i].OpenedAt.IsZero() {
+			return nil, changehold.ErrInvalid
+		}
+	}
+
+	return out, nil
 }
 
 // standingHolds returns the holds of the unit unitID that did not end.

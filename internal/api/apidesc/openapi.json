@@ -14147,6 +14147,12 @@
       },
       "Unit": {
         "properties": {
+          "changeHolds": {
+            "items": {
+              "$ref": "#/components/schemas/UnitChangeHold"
+            },
+            "type": "array"
+          },
           "collection": {
             "type": "string"
           },
@@ -14214,6 +14220,22 @@
           "states",
           "tool",
           "unitID"
+        ],
+        "type": "object"
+      },
+      "UnitChangeHold": {
+        "properties": {
+          "openedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "openedAt",
+          "reason"
         ],
         "type": "object"
       },

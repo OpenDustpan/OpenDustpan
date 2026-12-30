@@ -27221,6 +27221,60 @@ func (q *Queries) ListOpenJobs(ctx context.Context, arg ListOpenJobsParams) ([]L
 	return items, nil
 }
 
+const listOpenUnitHolds = `-- name: ListOpenUnitHolds :many
+SELECT i.unit_id, i.namespace, i.tool, i.name, h.opened_at_ms, h.open_code
+FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE i.namespace = $1 AND i.unit_id = ANY($2::text[])
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+ORDER BY i.unit_id, h.opened_at_ms, h.job_id, h.phase
+`
+
+type ListOpenUnitHoldsParams struct {
+	Namespace string
+	UnitIds   []string
+}
+
+type ListOpenUnitHoldsRow struct {
+	UnitID     string
+	Namespace  string
+	Tool       string
+	Name       string
+	OpenedAtMs pgtype.Int8
+	OpenCode   string
+}
+
+// The recorded openings for one authorized page of live units. A hold can
+// survive a restore without its unit. Check the owner and tool as well as the
+// unit ID. No job identity or release text leaves the query.
+func (q *Queries) ListOpenUnitHolds(ctx context.Context, arg ListOpenUnitHoldsParams) ([]ListOpenUnitHoldsRow, error) {
+	rows, err := q.db.Query(ctx, listOpenUnitHolds, arg.Namespace, arg.UnitIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenUnitHoldsRow
+	for rows.Next() {
+		var i ListOpenUnitHoldsRow
+		if err := rows.Scan(
+			&i.UnitID,
+			&i.Namespace,
+			&i.Tool,
+			&i.Name,
+			&i.OpenedAtMs,
+			&i.OpenCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOrphanJobs = `-- name: ListOrphanJobs :many
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,

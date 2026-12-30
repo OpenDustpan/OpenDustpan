@@ -252,6 +252,7 @@ var (
 	unitList = apidesc.Typed[listUnitsResponse](
 		"ListUnitsResponse",
 		apidesc.Named[unitEntry]("Unit"),
+		apidesc.Named[unitOpening]("UnitChangeHold"),
 		apidesc.Named[coreinventory.VersionRecord]("VersionRecord"),
 		apidesc.Named[stateEntry]("UnitState"),
 		apidesc.Named[lockEntry]("UnitLock"),

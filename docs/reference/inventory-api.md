@@ -95,6 +95,7 @@ The [saved views guide](../guides/saved-views.md) describes the view routes.
 | `resourceCount` | The count of resources. The field is not there when the count is not known. |
 | `lock` | `holder`, `since` (an RFC 3339 time in UTC) and `operation`. The field is not there when the unit is not locked. |
 | `lastRelease` | The last released lock of an OpenTofu workspace: `id` (the lock ID), `holder`, `releasedBy`, `releasedAt` (an RFC 3339 time in UTC) and `kind` (`normal` or `forced`). A repeated unlock of the same lock succeeds for 24 hours after `releasedAt`, because of this record. The field is not there when the workspace never released a lock, and it is never there for a Pulumi stack. The TFE workspace document does not show it. |
+| `changeHolds` | Each open change hold gives its recorded `openedAt` time in UTC and its `reason` code. The list omits job IDs. This field is absent when no opening is recorded or when you request a view at a past time. |
 | `manualLock` | The manual lock that covers the unit: `kind` (`unit`, `collection` or `namespace`), `object`, `holder`, `reason` and `since` (an RFC 3339 time in UTC). The field is not there when no manual lock covers the unit. It is separate from `lock`. |
 | `collection` | The name of the collection. The field is not there when the unit has none. |
 | `labels` | The labels of the unit, as an object of strings. The field is not there when the unit has no label. |

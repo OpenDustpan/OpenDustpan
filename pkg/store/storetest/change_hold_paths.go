@@ -53,6 +53,12 @@ func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 		testPurgeRemovesHolds(t, newWorld(t))
 	})
 
+	t.Run("unit openings", func(t *testing.T) {
+		t.Parallel()
+
+		testUnitOpenings(t, newWorld(t))
+	})
+
 	testHoldOfJobs(t, newWorld)
 	testPulumiCancelHolds(t, newWorld)
 
