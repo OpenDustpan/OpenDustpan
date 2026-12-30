@@ -290,13 +290,40 @@ func trialArgs(t *testing.T, dir string) []string {
 	}
 }
 
-// TestDevFirstStartPrintsALinkThatWorksOnce proves the banner of the first
+// TestDevFirstRequest runs these starts in sequence. Starting several dev
+// servers at once under the race detector can exhaust the database deadline
+// before the first request. Each case must still succeed on the first try.
+func TestDevFirstRequest(t *testing.T) {
+	t.Parallel()
+
+	var server sync.Mutex
+
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"placement rule", testDevFirstStartMakesThePlacementRule},
+		{"one-time link", testDevFirstStartPrintsALinkThatWorksOnce},
+		{"terminal and console", testDevSignInLinkNeedsTerminalAndConsole},
+		{"loopback or TLS", testDevSignInLinkNeedsLoopbackOrTLS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			server.Lock()
+			t.Cleanup(server.Unlock)
+			tc.run(t)
+		})
+	}
+}
+
+// testDevFirstStartPrintsALinkThatWorksOnce proves the banner of the first
 // start of a data directory holds the sign-in link, never the token, that the
 // code of the link signs a browser in one time, and that the banner is the
 // first text on stderr.
-//
-//nolint:paralleltest // Concurrent dev starts under -race can exhaust the database deadline on the first request.
-func TestDevFirstStartPrintsALinkThatWorksOnce(t *testing.T) {
+func testDevFirstStartPrintsALinkThatWorksOnce(t *testing.T) {
+	t.Helper()
+
 	dir := filepath.Join(t.TempDir(), "trial")
 	r := mustStartDev(t, newDevTestProcess(true), t.TempDir(), trialArgs(t, dir)...)
 	banner := r.stderr.String()
@@ -433,12 +460,12 @@ func TestDevLaterStartPrintsNoLink(t *testing.T) {
 	}
 }
 
-// TestDevSignInLinkNeedsTerminalAndConsole proves the banner prints no link,
+// testDevSignInLinkNeedsTerminalAndConsole proves the banner prints no link,
 // and the server mounts no route for the code, without a terminal, and that it
 // names --console-dir without a console.
-//
-//nolint:paralleltest // Concurrent dev starts under -race can exhaust the database deadline on the first request.
-func TestDevSignInLinkNeedsTerminalAndConsole(t *testing.T) {
+func testDevSignInLinkNeedsTerminalAndConsole(t *testing.T) {
+	t.Helper()
+
 	tests := []struct {
 		name     string
 		terminal bool
@@ -915,13 +942,13 @@ func TestDevRefusesBadFlags(t *testing.T) {
 	}
 }
 
-// TestDevSignInLinkNeedsLoopbackOrTLS proves the rule of the Secure cookie:
+// testDevSignInLinkNeedsLoopbackOrTLS proves the rule of the Secure cookie:
 // on plain HTTP the link works only from a loopback origin, so dev on an
 // address that is not a loopback address makes no code and no link, and says
 // to set --tls. With --tls, dev makes the link for any address.
-//
-//nolint:paralleltest // Concurrent dev starts under -race can exhaust the database deadline on the first request.
-func TestDevSignInLinkNeedsLoopbackOrTLS(t *testing.T) {
+func testDevSignInLinkNeedsLoopbackOrTLS(t *testing.T) {
+	t.Helper()
+
 	tests := []struct {
 		name     string
 		listen   string
