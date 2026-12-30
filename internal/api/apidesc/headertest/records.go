@@ -126,6 +126,7 @@ func fullAnswers() []string {
 		"putProfileTag",
 		"reauthorizeProfileAttachment",
 		"redeliverNotification",
+		"releaseUnitChangeHolds",
 		"replaceCollectionSharingRule",
 		"replaceNamespaceSharingRule",
 		"replaceNotificationSink",
