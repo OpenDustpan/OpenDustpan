@@ -14,15 +14,16 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-type unlockedHoldFence struct {
-	revision int64
-	current  workspace.StateVersionID
-	version  workspace.StateVersion
+type workspaceHoldFence struct {
+	before  workspace.Workspace
+	after   workspace.Workspace
+	current workspace.StateVersionID
+	version workspace.StateVersion
 }
 
-// releaseUnlockedHolds is the commit step for an authorized release with a
+// releaseWorkspaceHolds is the commit step for an authorized release with a
 // staged plaintext fence. No blob operation can run under these locks.
-func (s *Store) releaseUnlockedHolds(ctx context.Context, in *changehold.Release, f *unlockedHoldFence) error {
+func (s *Store) releaseWorkspaceHolds(ctx context.Context, in *changehold.Release, f *workspaceHoldFence) error {
 	if in == nil || f == nil || f.current == "" || in.Unit.UnitID() != f.version.Workspace.String() {
 		return workspace.ErrUploadDenied
 	}
@@ -69,9 +70,9 @@ func (t *workspaceClaimTx) checkVisibleOpenings(ctx context.Context, p *prepared
 }
 
 func (t *workspaceClaimTx) checkHoldFence(
-	ctx context.Context, p *preparedWorkspaceRelease, f *unlockedHoldFence,
+	ctx context.Context, p *preparedWorkspaceRelease, f *workspaceHoldFence,
 ) error {
-	if p.workspace.Revision != f.revision || p.workspace.Lock.Locked() {
+	if p.workspace != f.before {
 		return workspace.ErrConcurrentModification
 	}
 	row, err := t.q.GetCurrentStateVersion(ctx, t.ws.String())
@@ -104,8 +105,11 @@ func (t *workspaceClaimTx) checkHoldFence(
 }
 
 func (t *workspaceClaimTx) commitHoldFence(
-	ctx context.Context, pub publicationTx, p *preparedWorkspaceRelease, f *unlockedHoldFence,
+	ctx context.Context, pub publicationTx, p *preparedWorkspaceRelease, f *workspaceHoldFence,
 ) error {
+	if err := changehold.CheckWorkspaceRelease(&p.workspace, &f.after, f.version.FinalizedAt, &p.entry); err != nil {
+		return err
+	}
 	p.entry.Version = strconv.FormatInt(f.version.Serial, 10)
 	if err := checkFencedEntry(t.fence, p.entry); err != nil {
 		return err
@@ -115,7 +119,7 @@ func (t *workspaceClaimTx) commitHoldFence(
 			return err
 		}
 	}
-	if err := pub.fenceUnlockedInTx(ctx, p.workspace, f.version, f.current); err != nil {
+	if err := f.publish(ctx, pub, p.entry.Reason); err != nil {
 		return err
 	}
 	// WithClaims already holds the namespace audit lock. Append after
@@ -125,4 +129,19 @@ func (t *workspaceClaimTx) commitHoldFence(
 	}
 
 	return nil
+}
+
+// publish preserves the forced-release record only for a lock owned by an
+// observed held job. An unlocked workspace keeps its previous record.
+func (f *workspaceHoldFence) publish(ctx context.Context, pub publicationTx, reason string) error {
+	if !f.before.Lock.Locked() {
+		return pub.fenceUnlockedInTx(ctx, f.before, f.version, f.current)
+	}
+
+	row, err := codec.FinalizeStateVersionRow(f.version)
+	if err != nil {
+		return err
+	}
+
+	return pub.fenceAndUnlockInTx(ctx, f.after, row, f.current, reason)
 }

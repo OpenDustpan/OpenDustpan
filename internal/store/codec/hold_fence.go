@@ -34,6 +34,11 @@ func checkStagedHoldFence(staged, next *workspace.StateVersion, by string) error
 	if !personFence(staged) || !personFence(next) || staged.ClientEncrypted.Encrypted() {
 		return workspace.ErrUploadDenied
 	}
+	// The workspace service uses the creation time of the staged version
+	// as its finalization and forced-release time. The store keeps milliseconds.
+	if !next.FinalizedAt.Equal(next.CreatedAt) || Millis(next.CreatedAt) != Millis(staged.CreatedAt) {
+		return workspace.ErrUploadDenied
+	}
 	if !sameHoldContent(staged, next) {
 		return workspace.ErrUploadDenied
 	}

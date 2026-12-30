@@ -18,6 +18,7 @@ import (
 type holdCommit struct {
 	Release changehold.Release
 	Before  workspace.Workspace
+	After   workspace.Workspace
 	Parent  workspace.StateVersionID
 	Version workspace.StateVersion
 }
@@ -28,48 +29,69 @@ type holdCommitStore interface {
 	changehold.UnitReader
 }
 
-// checkHoldCommit exercises only the private transaction with existing plaintext state.
-func checkHoldCommit(t *testing.T, world ChangeHoldWorld) {
+type holdCommitAdapter interface {
+	holdCommitStore
+	HoldCommitFaultForTest(t *testing.T) func()
+	CommitHoldForTest(
+		ctx context.Context,
+		in *changehold.Release,
+		pair *struct{ Before, After workspace.Workspace },
+		expected workspace.StateVersionID,
+		sv workspace.StateVersion,
+	) error
+}
+
+func unlockedHoldState(
+	t *testing.T, s WorkspaceStore, ns namespace.Namespace,
+) (workspace.Workspace, workspace.StateVersion) {
 	t.Helper()
-	type adapter interface {
-		holdCommitStore
-		HoldCommitFaultForTest(t *testing.T) func()
-		CommitHoldForTest(
-			ctx context.Context,
-			in *changehold.Release,
-			before workspace.Workspace,
-			expected workspace.StateVersionID,
-			sv workspace.StateVersion,
-		) error
-	}
-	s, ok := world.Workspaces.(adapter)
+	w, state := lockedWithState(t, s, ns)
+	unlockTestWorkspace(t, s, ns, w.Ref)
+
+	return w, state
+}
+
+// checkHoldCommit exercises only the private transaction with existing plaintext state.
+func checkHoldCommit(t *testing.T, world ChangeHoldWorld,
+	setup func(*testing.T, WorkspaceStore, namespace.Namespace) (workspace.Workspace, workspace.StateVersion),
+) {
+	t.Helper()
+	s, ok := world.Workspaces.(holdCommitAdapter)
 	if !ok {
 		t.Fatalf("no hold release test adapter on %T", world.Workspaces)
 	}
 	exec := func(stmt string) { world.Exec(t, stmt) }
 	commit := func(c *holdCommit) error {
-		return s.CommitHoldForTest(t.Context(), &c.Release, c.Before, c.Parent, c.Version)
+		pair := struct{ Before, After workspace.Workspace }{Before: c.Before, After: c.After}
+		return s.CommitHoldForTest(t.Context(), &c.Release, &pair, c.Parent, c.Version)
 	}
 	ns := newWorkspaceNamespace(t, s, "acme")
-	locked, current := lockedWithState(t, s, ns)
-	unlockTestWorkspace(t, s, ns, locked.Ref)
-	w, err := s.GetWorkspace(t.Context(), locked.Ref)
+	initial, current := setup(t, s, ns)
+	w, err := s.GetWorkspace(t.Context(), initial.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec(OpenHoldStatement(w.ID.String()))
+	owner := lostJob
+	if w.Lock.Locked() {
+		owner = w.Lock.JobID
+		insertHoldClaim(t, world, ns, w.ID, holdClaim("clm-held", owner, "null_resource.held"))
+	}
+	exec(openHoldOfJob(w.ID.String(), owner))
 	const otherJob = "job-second-held"
 	exec(openHoldOfJob(w.ID.String(), otherJob))
 	sv := newFenceVersion(t, w, 2, now().Add(2*time.Hour))
 	stageFence(t, s, ns, sv)
 
 	var in holdCommit
-	in.Before, in.Parent, in.Version = w, current.ID, sv
+	in.Before, in.After, in.Parent, in.Version = w, w, current.ID, sv
+	if w.Lock.Locked() {
+		in.After = forcedRelease(w, sv.FinalizedAt)
+	}
 	in.Release.Unit = releaseTarget(t, w.Ref, w.ID, workspace.InventoryTool)
 	in.Release.Fence = ns.Fence()
 	in.Release.Principal.Kind, in.Release.Principal.Subject = identity.KindPerson, sv.FenceBy
 	in.Release.By.Channel = audit.ChannelAPI
-	in.Release.Request = changehold.ReleaseRequest{Jobs: []string{lostJob, otherJob}, Reason: releaseReason}
+	in.Release.Request = changehold.ReleaseRequest{Jobs: []string{owner, otherJob}, Reason: releaseReason}
 
 	exec("UPDATE change_holds SET tool = 'opentofu'")
 	if outside := commit(&in); !errors.Is(outside, changehold.ErrChanged) {
@@ -77,6 +99,9 @@ func checkHoldCommit(t *testing.T, world ChangeHoldWorld) {
 	}
 	exec("UPDATE change_holds SET namespace_id = (SELECT id FROM namespaces WHERE name = 'acme')")
 	checkHoldCommitRefusals(t, &in, exec, commit)
+	if w.Lock.Locked() {
+		checkLockedCommitRefusals(t, &in, exec, commit)
+	}
 	disarm := s.HoldCommitFaultForTest(t)
 	err = commit(&in)
 	disarm()
@@ -84,10 +109,15 @@ func checkHoldCommit(t *testing.T, world ChangeHoldWorld) {
 		t.Fatalf("audit append: %v", err)
 	}
 	checkHoldCommitRollback(t, s, &in)
+	assertReadsBack(t, s, w)
 	raceHoldCommit(t, &in, commit)
 	assertFenceCurrent(t, s, sv)
 	assertFenceHistory(t, s, w.ID, sv, current)
-	checkReleaseEntry(t, s, ns.Name, w, "2")
+	if w.Lock.Locked() {
+		checkForcedHoldRelease(t, s, &in)
+	} else {
+		checkReleaseEntry(t, s, ns.Name, w, "2")
+	}
 	checkHoldCount(t, s, &in, 0)
 }
 
@@ -135,7 +165,12 @@ func checkHoldCommitRollback(t *testing.T, s holdCommitStore, in *holdCommit) {
 	if err != nil || v.Status != workspace.StatusPending {
 		t.Fatalf("staged fence after rollback: %s, %v", v.Status, err)
 	}
-	if len(listReleaseEntries(t, s, in.Release.Fence.Namespace)) != 0 {
+	entries := listReleaseEntries(t, s, in.Release.Fence.Namespace)
+	if in.Before.Lock.Locked() {
+		if len(entries) != 1 || entries[0].Action != string(identity.ActionUnitClaimRegister) {
+			t.Fatal("expected only the prior claim registration after rollback")
+		}
+	} else if len(entries) != 0 {
 		t.Fatal("rolled back release has an audit entry")
 	}
 	checkHoldCount(t, s, in, 2)

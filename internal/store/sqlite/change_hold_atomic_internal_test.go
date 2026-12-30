@@ -16,10 +16,10 @@ func (s *Store) HoldCommitFaultForTest(t *testing.T) func() {
 }
 
 func (s *Store) CommitHoldForTest(
-	ctx context.Context, in *changehold.Release, before workspace.Workspace,
+	ctx context.Context, in *changehold.Release, pair *struct{ Before, After workspace.Workspace },
 	expected workspace.StateVersionID, sv workspace.StateVersion,
 ) error {
-	return s.releaseUnlockedHolds(ctx, in, &unlockedHoldFence{
-		revision: before.Revision, current: expected, version: sv,
+	return s.releaseWorkspaceHolds(ctx, in, &workspaceHoldFence{
+		before: pair.Before, after: pair.After, current: expected, version: sv,
 	})
 }

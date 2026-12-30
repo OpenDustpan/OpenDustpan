@@ -49,7 +49,11 @@ func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 	testWorkspaceHoldRelease(t, newWorld)
 	t.Run("commit an unlocked hold release", func(t *testing.T) {
 		t.Parallel()
-		checkHoldCommit(t, newWorld(t))
+		checkHoldCommit(t, newWorld(t), unlockedHoldState)
+	})
+	t.Run("commit a locked hold release", func(t *testing.T) {
+		t.Parallel()
+		checkHoldCommit(t, newWorld(t), lockedWithState)
 	})
 	t.Run("publish a fence without a state lock", func(t *testing.T) {
 		t.Parallel()
