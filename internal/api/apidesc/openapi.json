@@ -1610,6 +1610,47 @@
         ],
         "type": "object"
       },
+      "ChangeHoldInUseError": {
+        "description": "The error answer with the code change-hold.in-use.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/ChangeHoldInUseErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "change-hold.in-use"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "ChangeHoldInUseErrorArgs": {
+        "description": "The arguments of the text of the error with the code change-hold.in-use.",
+        "properties": {
+          "holder": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "holder"
+        ],
+        "type": "object"
+      },
       "ChangeHoldResponse": {
         "properties": {
           "openedAt": {
@@ -3792,6 +3833,7 @@
             "backup.corrupt": "#/components/schemas/BackupCorruptError",
             "backup.registry-files-too-large": "#/components/schemas/BackupRegistryFilesTooLargeError",
             "backup.too-many-unverified": "#/components/schemas/BackupTooManyUnverifiedError",
+            "change-hold.in-use": "#/components/schemas/ChangeHoldInUseError",
             "context.field-from-code": "#/components/schemas/ContextFieldFromCodeError",
             "gate.approvers-count-above": "#/components/schemas/GateApproversCountAboveError",
             "job.log-match-not-found": "#/components/schemas/JobLogMatchNotFoundError",
@@ -3844,6 +3886,9 @@
           },
           {
             "$ref": "#/components/schemas/BackupTooManyUnverifiedError"
+          },
+          {
+            "$ref": "#/components/schemas/ChangeHoldInUseError"
           },
           {
             "$ref": "#/components/schemas/ContextFieldFromCodeError"
@@ -3981,6 +4026,10 @@
           "break-glass.not-found",
           "break-glass.request-unrecorded",
           "break-glass.self-review",
+          "change-hold.changed",
+          "change-hold.in-use",
+          "change-hold.job-runs",
+          "change-hold.none",
           "changeorder.agent-denied",
           "changeorder.applying",
           "changeorder.conflict",
