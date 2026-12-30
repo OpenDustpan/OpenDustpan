@@ -28,7 +28,7 @@ func (s *Store) releaseWorkspaceHolds(ctx context.Context, in *changehold.Releas
 		return workspace.ErrUploadDenied
 	}
 
-	return s.commitWorkspaceHolds(
+	return s.publishWorkspaceHolds(
 		ctx,
 		in,
 		f.before,
@@ -47,7 +47,7 @@ func (s *Store) releaseWorkspaceHolds(ctx context.Context, in *changehold.Releas
 func (s *Store) releaseWorkspaceHoldsWithoutState(
 	ctx context.Context, in *changehold.Release, before workspace.Workspace,
 ) error {
-	return s.commitWorkspaceHolds(
+	return s.publishWorkspaceHolds(
 		ctx,
 		in,
 		before,
@@ -76,7 +76,7 @@ func (s *Store) releaseWorkspaceHoldsWithoutState(
 	)
 }
 
-func (s *Store) commitWorkspaceHolds(
+func (s *Store) publishWorkspaceHolds(
 	ctx context.Context, in *changehold.Release, before workspace.Workspace,
 	commit func(*workspaceClaimTx, publicationTx, *preparedWorkspaceRelease) error,
 ) error {
