@@ -187,12 +187,18 @@ func TestMaintenanceRefusesAHostileUncheckedID(t *testing.T) {
 	plantUncheckedID(t, stores.path, hostile, "backup data is corrupt")
 	enterForUnchecked(t, stores, fix.handler)
 
+	// A database outage can also hide the ID. Check why the read failed.
+	id, found, err := stores.registry.UncheckedRestore(t.Context())
+	if !errors.Is(err, backup.ErrCorrupt) || found || id != "" {
+		t.Fatalf("read a hostile restore ID = %q, %t, %v, want no ID and ErrCorrupt", id, found, err)
+	}
+
 	for method, path := range map[string]string{
 		http.MethodGet: maintenanceURL, http.MethodPost: maintenanceURL + "/leave",
 	} {
 		status, body := serveRestore(t, fix.handler, method, path, "")
-		if status < http.StatusInternalServerError || strings.Contains(body, "hostile") {
-			t.Fatalf("%s %s answers %d %s, want a server error with no stored ID", method, path, status, body)
+		if status != http.StatusInternalServerError || strings.Contains(body, "hostile") {
+			t.Fatalf("%s %s answers %d %s, want 500 with no stored ID", method, path, status, body)
 		}
 	}
 

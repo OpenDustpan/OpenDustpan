@@ -17,11 +17,15 @@ import (
 // with unchecked data keeps: the store refuses each leave that names none.
 type keptState struct {
 	maintenance.Store
+	running bool
+	called  bool
 }
 
 // LeaveMaintenance implements maintenance.Store.
-func (keptState) LeaveMaintenance(context.Context) error {
-	return &maintenance.UncheckedRestoreError{Restore: "rst-aaaaaaaaaaaaaaaaaaaa", Running: false}
+func (s *keptState) LeaveMaintenance(context.Context) error {
+	s.called = true
+
+	return &maintenance.UncheckedRestoreError{Restore: "rst-aaaaaaaaaaaaaaaaaaaa", Running: s.running}
 }
 
 // TestAuditChainKeepsTheModeOfAnUncheckedRestore proves that the two automatic
@@ -41,23 +45,25 @@ func TestAuditChainKeepsTheModeOfAnUncheckedRestore(t *testing.T) {
 			return c.leaveAfterMigration(ctx)
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+		for phase, running := range map[string]bool{"running": true, "failed": false} {
+			t.Run(name+"/"+phase, func(t *testing.T) {
+				t.Parallel()
 
-			chain, state, rec := keptChain(t)
+				chain, state, rec := keptChain(t, running)
 
-			if err := leave(chain, t.Context(), rec); err != nil {
-				t.Fatalf("leave of the chain: %v", err)
-			}
+				if err := leave(chain, t.Context(), rec); err != nil {
+					t.Fatalf("leave of the chain: %v", err)
+				}
 
-			mustKeepMode(t, chain, state)
-		})
+				mustKeepMode(t, chain, state)
+			})
+		}
 	}
 }
 
 // keptChain returns a chain that entered the maintenance mode that a restore
 // keeps, its store and its record.
-func keptChain(t *testing.T) (*auditChain, keptState, audit.ChainRecord) {
+func keptChain(t *testing.T, running bool) (*auditChain, *keptState, audit.ChainRecord) {
 	t.Helper()
 
 	chain := newTestAuditChain(t, audit.ChainOn)
@@ -67,8 +73,9 @@ func keptChain(t *testing.T) (*auditChain, keptState, audit.ChainRecord) {
 		t.Fatal("chain store holds no installation state")
 	}
 
+	kept := &keptState{Store: state, running: running, called: false}
 	maint, err := maintenance.NewService(maintenance.Config{
-		Store: keptState{Store: state}, Namespaces: new(namespace.Service), Stacks: new(stack.Service),
+		Store: kept, Namespaces: new(namespace.Service), Stacks: new(stack.Service),
 		Updates: new(stack.Updates), Workspaces: new(workspace.Service), Jobs: nil, Hold: nil,
 	})
 	if err != nil {
@@ -91,13 +98,17 @@ func keptChain(t *testing.T) (*auditChain, keptState, audit.ChainRecord) {
 		t.Fatalf("save chain record: %v", err)
 	}
 
-	return chain, keptState{Store: state}, rec
+	return chain, kept, rec
 }
 
 // mustKeepMode fails the test unless the installation is in maintenance mode and
 // the chain keeps its note.
-func mustKeepMode(t *testing.T, chain *auditChain, state keptState) {
+func mustKeepMode(t *testing.T, chain *auditChain, state *keptState) {
 	t.Helper()
+
+	if !state.called {
+		t.Fatal("the chain never tried to leave maintenance mode")
+	}
 
 	got, err := state.GetState(t.Context())
 	if err != nil || got != maintenance.StateMaintenance {
