@@ -3,6 +3,7 @@ package storetest
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/changehold"
@@ -19,6 +20,8 @@ type authorizedWorkspaceStore interface {
 	changeholdsvc.PreviewStore
 	audit.Store
 }
+
+const originalHeldState = `{"version":4,"lineage":"l1","serial":1,"marker":"original"}`
 
 // Exercise the same sealer, blob store and database through both services.
 func testAuthorizedWorkspaceRelease(t *testing.T, world ChangeHoldWorld, want changehold.OpenCode) {
@@ -37,7 +40,7 @@ func testAuthorizedWorkspaceRelease(t *testing.T, world ChangeHoldWorld, want ch
 	if _, err := svc.Lock(ctx, w.ID, "alice", "apply"); err != nil {
 		t.Fatal(err)
 	}
-	cur := pushThrough(t, svc, w.ID, 1, `{"version":4,"lineage":"l1","serial":1,"marker":"original"}`)
+	cur := pushThrough(t, svc, w.ID, 1, originalHeldState)
 	if _, err := svc.Unlock(ctx, w.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +88,39 @@ func checkReleasedState(
 	}
 	checkSealedHoldState(t, svc, cur)
 	checkSealedHoldState(t, svc, after)
+	checkOldUploadAfterRelease(t, s, svc, id, after.ID)
+}
+
+// A fresh lock must not let an old client replace the fenced state, even
+// if it has advanced the serial locally since the hold opened.
+func checkOldUploadAfterRelease(
+	t *testing.T,
+	s authorizedWorkspaceStore,
+	svc *workspace.Service,
+	id workspace.ID,
+	current workspace.StateVersionID,
+) {
+	t.Helper()
+	ctx := t.Context()
+	locked, err := svc.Lock(ctx, id, "alice", "apply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := workspace.StreamInput{Holder: "alice", LockID: locked.Lock.ID, MD5: "", ExpectCurrent: nil}
+	var auth workspace.StreamAuthority
+	for _, body := range []string{originalHeldState, `{"version":4,"lineage":"l1","serial":999,"marker":"edited"}`} {
+		_, writeErr := svc.WriteState(ctx, id, input, auth, strings.NewReader(body))
+		if !errors.Is(writeErr, workspace.ErrLineageMismatch) {
+			t.Fatalf("upload after release: %v, want lineage mismatch", writeErr)
+		}
+		got, err := s.CurrentStateVersion(ctx, id)
+		if err != nil || got.ID != current {
+			t.Fatalf("current state changed after refused upload: %v", err)
+		}
+	}
+	if _, err := svc.Unlock(ctx, id, "alice"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func checkSealedHoldState(t *testing.T, svc *workspace.Service, sv workspace.StateVersion) {
