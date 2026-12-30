@@ -1,0 +1,133 @@
+package inventory
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/route"
+	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/requestfacts"
+	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/identity"
+	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+// HoldReleaseService checks the person and the permission again. It records
+// its own refusals and returns nil only after the release commits.
+type HoldReleaseService interface {
+	Release(ctx context.Context, in *changehold.Release) error
+}
+
+// holdTarget keeps the fence of the lookup. When the unit is missing, obj
+// names only the scope where the authorization step records the refusal.
+type holdTarget struct {
+	obj   identity.Object
+	fence namespace.Fence
+}
+
+// HoldReleaseHandler builds the POST handler for a namespace and unitID.
+// It registers no route.
+func (h *Handler) HoldReleaseHandler(service HoldReleaseService) http.HandlerFunc {
+	writer := HoldReleaseErrors(h.logger)
+	return route.Enforce(h.kit(), writer.Write, route.Steps[holdTarget]{
+		Scope: route.ScopeAuthorized,
+		Actions: []identity.Action{
+			identity.ActionNamespaceRead,
+			identity.ActionUnitRead,
+			identity.ActionUnitWriteForced,
+		},
+		Resolve:   h.resolveHoldRelease,
+		Authorize: h.authorizeHoldRelease,
+		Serve: func(w http.ResponseWriter, r *http.Request, p identity.Principal, target holdTarget) {
+			if service == nil {
+				writer.Write(r.Context(), w, ErrMissingDependency)
+				return
+			}
+			req, err := DecodeHoldRelease(w, r)
+			if err != nil {
+				h.recordHoldRefusal(r, p, target.obj, errcode.RequestBodyInvalid, "invalid change hold release request")
+				writer.Write(r.Context(), w, err)
+				return
+			}
+			var in changehold.Release
+			in.Unit, in.Fence, in.Principal, in.Request = target.obj, target.fence, p, req
+			facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+			in.By.SourceIP, in.By.UserAgent = facts.SourceIP(), facts.UserAgent()
+			in.By.RequestID, in.By.Channel = facts.RequestID(), facts.Channel()
+			if err := service.Release(r.Context(), &in); err != nil {
+				writer.Write(r.Context(), w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		},
+	})
+}
+
+func (h *Handler) resolveHoldRelease(w http.ResponseWriter, r *http.Request) (holdTarget, error) {
+	var target holdTarget
+	target.obj = identity.ServerObject()
+	name, err := namespace.ParseName(r.PathValue("namespace"))
+	if errors.Is(err, namespace.ErrInvalidName) {
+		return target, nil
+	}
+	if err != nil {
+		return target, fmt.Errorf("parse release namespace: %w", err)
+	}
+
+	ns, err := h.namespaces.Get(r.Context(), name)
+	if errors.Is(err, namespace.ErrNotFound) {
+		return target, nil
+	}
+	if err != nil {
+		return target, fmt.Errorf("read change hold namespace: %w", err)
+	}
+	if ns.Name != name {
+		return target, nil
+	}
+
+	target.obj = identity.NamespaceObject(name)
+	unit, err := h.resolveUnitByID(w, r)
+	if errors.Is(err, coreinventory.ErrUnitNotFound) {
+		return target, nil
+	}
+	if err != nil {
+		return target, err
+	}
+	if unit.Namespace() != name {
+		return target, nil
+	}
+
+	// resolveUnitByID compared the ID from the store with this path value.
+	target.obj = unit.WithUnitID(r.PathValue("unitID"))
+	target.fence = ns.Fence()
+
+	return target, nil
+}
+
+func (h *Handler) authorizeHoldRelease(r *http.Request, p identity.Principal, target holdTarget) error {
+	if !target.obj.IsUnit() {
+		h.recordHoldRefusal(r, p, target.obj, errcode.LockTargetNotFound, "change hold target not found")
+		return coreinventory.ErrUnitNotFound
+	}
+
+	return h.kit().AuthorizeObject(r.Context(), r, p, target.obj, route.Checks{
+		Namespace: identity.NamespaceObject(target.fence.Namespace),
+		Reads:     []identity.Action{identity.ActionUnitRead},
+		Actions: []identity.Action{
+			identity.ActionUnitWriteForced,
+		},
+		NotFound:      coreinventory.ErrUnitNotFound,
+		RequireAction: true,
+	})
+}
+
+func (h *Handler) recordHoldRefusal(r *http.Request, p identity.Principal, obj identity.Object, code, reason string) {
+	h.guard.RecordKeyed(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWriteForced, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
+	}, refusal.KeyHint{Code: code, ByClient: false})
+}
