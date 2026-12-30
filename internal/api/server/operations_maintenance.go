@@ -17,9 +17,10 @@ const (
 		"has at most 64 characters, and holds lowercase letters, digits, . and - only."
 	uncheckedMessageDescription = "A fixed text of the server for a person. It has 1 to 1000 characters. " +
 		"It holds no part of the stored error."
-	leaveRestoreDescription = "The ID of the restore that keeps maintenance mode, " +
-		"as the maintenance answer names it. It is necessary while a restore keeps the mode, and refused when " +
-		"no restore keeps it."
+	leaveRestoreDescription = "If restore checks failed, supply the unchecked restore ID from the maintenance status. " +
+		"While checks run, no one can leave maintenance mode. Omit the ID for manual maintenance. " +
+		"With a backup target configured, repeating a successful leave with the same ID has no effect " +
+		"while the server remains in normal operation."
 )
 
 // maintenanceStateBody is the body of the answers with the installation state.
@@ -49,7 +50,7 @@ func maintenanceOperationLabels() map[string]apidesc.Label {
 		apidesc.Pattern(http.MethodPost, maintenanceLeavePath): apidesc.Name("leaveMaintenance", tagInstallation).
 			On(apidesc.KindServer).
 			WithBodies(
-				apidesc.Typed[leaveMaintenanceRequest](
+				apidesc.OptionalRequest[leaveMaintenanceRequest](
 					"LeaveMaintenanceRequest",
 					apidesc.DescribeField[leaveMaintenanceRequest]("uncheckedRestore", leaveRestoreDescription),
 				),

@@ -6829,7 +6829,7 @@
       "LeaveMaintenanceRequest": {
         "properties": {
           "uncheckedRestore": {
-            "description": "The ID of the restore that keeps maintenance mode, as the maintenance answer names it. It is necessary while a restore keeps the mode, and refused when no restore keeps it.",
+            "description": "If restore checks failed, supply the unchecked restore ID from the maintenance status. While checks run, no one can leave maintenance mode. Omit the ID for manual maintenance. With a backup target configured, repeating a successful leave with the same ID has no effect while the server remains in normal operation.",
             "type": "string"
           }
         },
@@ -18303,7 +18303,7 @@
               }
             }
           },
-          "required": true
+          "required": false
         },
         "responses": {
           "200": {

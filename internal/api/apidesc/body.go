@@ -54,7 +54,8 @@ const (
 // Body describes a JSON body, a binary request or the absence of a body.
 // Build refuses the zero value so that a route cannot omit a declaration.
 type Body struct {
-	kind bodyKind
+	optional bool
+	kind     bodyKind
 	// name is the name of the schema in components.schemas: UpperCamelCase.
 	name string
 	typ  reflect.Type
@@ -85,12 +86,12 @@ func (o Operation) bodies() Bodies {
 // response body.
 //
 //nolint:gochecknoglobals // A fixed value; Go has no constant structs.
-var NoBody = Body{kind: bodyNone, name: "", typ: nil, declared: nil}
+var NoBody = Body{optional: false, kind: bodyNone, name: "", typ: nil, declared: nil}
 
 // BinaryRequest declares a required POST body of raw bytes.
 // The client generator refuses this media type until it can send a stream.
 func BinaryRequest() Body {
-	return Body{kind: bodyBinary, name: "", typ: nil, declared: nil}
+	return Body{optional: false, kind: bodyBinary, name: "", typ: nil, declared: nil}
 }
 
 // Typed returns the body of a route whose JSON is the encoding of T. The name
@@ -98,14 +99,22 @@ func BinaryRequest() Body {
 // has an explicit name, so that a rename of a Go type never renames a type
 // in a client. The declarations cover each type in T with its own JSON form.
 func Typed[T any](name string, declared ...Declaration) Body {
-	return Body{kind: bodyTyped, name: name, typ: reflect.TypeFor[T](), declared: declared}
+	return Body{optional: false, kind: bodyTyped, name: name, typ: reflect.TypeFor[T](), declared: declared}
+}
+
+// OptionalRequest describes a typed request body that callers may omit.
+func OptionalRequest[T any](name string, declared ...Declaration) Body {
+	b := Typed[T](name, declared...)
+	b.optional = true
+
+	return b
 }
 
 // Free returns the body of a route whose JSON object has members that the
 // description does not list, for example the document of the description
 // itself. The schema is an object with any member.
 func Free(name string) Body {
-	return Body{kind: bodyTyped, name: name, typ: reflect.TypeFor[freeObject](), declared: nil}
+	return Body{optional: false, kind: bodyTyped, name: name, typ: reflect.TypeFor[freeObject](), declared: nil}
 }
 
 // freeObject is the type of Free: a JSON object with any member.
