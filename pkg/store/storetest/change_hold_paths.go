@@ -50,7 +50,11 @@ func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 	testReleaseWithoutState(t, newWorld)
 	t.Run("authorized sealed workspace release", func(t *testing.T) {
 		t.Parallel()
-		testAuthorizedWorkspaceRelease(t, newWorld(t))
+		testAuthorizedWorkspaceRelease(t, newWorld(t), changehold.OpenLeaseEnded)
+	})
+	t.Run("authorized sealed workspace recovery with opaque opening", func(t *testing.T) {
+		t.Parallel()
+		testAuthorizedWorkspaceRelease(t, newWorld(t), changehold.PreviewUnknown)
 	})
 	testEncryptedRelease(t, newWorld)
 	t.Run("commit an unlocked hold release", func(t *testing.T) {

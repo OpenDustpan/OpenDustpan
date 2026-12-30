@@ -21,7 +21,7 @@ type authorizedWorkspaceStore interface {
 }
 
 // Exercise the same sealer, blob store and database through both services.
-func testAuthorizedWorkspaceRelease(t *testing.T, world ChangeHoldWorld) {
+func testAuthorizedWorkspaceRelease(t *testing.T, world ChangeHoldWorld, want changehold.OpenCode) {
 	t.Helper()
 	s, ok := world.Workspaces.(authorizedWorkspaceStore)
 	if !ok {
@@ -53,7 +53,10 @@ func testAuthorizedWorkspaceRelease(t *testing.T, world ChangeHoldWorld) {
 	in.Principal.Kind, in.Principal.Subject, in.Principal.Admin = identity.KindPerson, "admin", true
 	in.By.Channel = audit.ChannelAPI
 	in.Request = changehold.ReleaseRequest{Jobs: []string{lostJob}, Reason: releaseReason}
-	checkReleasePreview(t, s, ns.ID, &in)
+	if want == changehold.PreviewUnknown {
+		world.Exec(t, "UPDATE change_holds SET open_code = 'future-code'")
+	}
+	checkReleasePreview(t, s, ns.ID, &in, want)
 	service := changeholdsvc.NewReleaseService(
 		changeholdsvc.ReleaseGuard{Authorizer: identity.AdminOnly{}, Audit: s},
 		&cfg,
@@ -90,7 +93,13 @@ func checkSealedHoldState(t *testing.T, svc *workspace.Service, sv workspace.Sta
 	}
 }
 
-func checkReleasePreview(t *testing.T, s authorizedWorkspaceStore, owner namespace.ID, in *changehold.Release) {
+func checkReleasePreview(
+	t *testing.T,
+	s authorizedWorkspaceStore,
+	owner namespace.ID,
+	in *changehold.Release,
+	want changehold.OpenCode,
+) {
 	t.Helper()
 	ctx := t.Context()
 	var zero changeholdsvc.PreviewTarget
@@ -107,7 +116,7 @@ func checkReleasePreview(t *testing.T, s authorizedWorkspaceStore, owner namespa
 		t.Fatalf("stale fence: %d rows, %v", len(rows), err)
 	}
 	rows, err := guard.Preview(ctx, s, owner, in)
-	if err != nil || len(rows) != 1 || rows[0].Job != lostJob || rows[0].Reason != changehold.OpenLeaseEnded {
+	if err != nil || len(rows) != 1 || rows[0].Job != lostJob || rows[0].Reason != want {
 		t.Fatalf("release preview: %d rows, %v", len(rows), err)
 	}
 	in.Request.Jobs = []string{rows[0].Job}
