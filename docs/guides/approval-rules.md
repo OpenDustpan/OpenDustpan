@@ -243,8 +243,9 @@ rule:
   enabled persons of each named group. A disabled principal does not count,
   and a member who left the group does not count. A person in two groups counts
   twice. A service principal or a workload in `users` or in a group counts no
-  one. The save counts each ID in `machineIds` once. When `humansOnly` is true,
-  make sure that enough people can approve without a token. With
+  one. The server counts each ID in `machineIds` once unless `humansOnly` is
+  true. Then it checks the IDs but counts only people who can approve in a
+  session. With
   `unitOwners` true, or with no approver named, the server checks no count,
   because the owners or the holders of the approve action are not known when
   you save.

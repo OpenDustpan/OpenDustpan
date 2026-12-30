@@ -314,3 +314,43 @@ func saveMachines(t *testing.T, ids []string, count int, fresh gate.FreshAuth, w
 		t.Fatalf("stored = %+v and %+v, want the machine IDs", st.def.Approvers, st.rule.Approvers)
 	}
 }
+
+// TestHumansOnlyCount checks that a named machine is valid but cannot
+// increase the number of people available for a humans-only rule.
+func TestHumansOnlyCount(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		machine string
+		count   int
+		want    error
+	}{
+		{"one person", "prn-bot", 1, nil},
+		{"machine cannot fill a second slot", "prn-bot", 2, gate.ErrApprovers},
+		{"machine ID still needs validation", "prn-gone", 1, gate.ErrApprovers},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			svc, st := newConfigService(t)
+			d := goodDefault(gate.NamespaceScope("acme"))
+			d.Count, d.FreshAuth = tc.count, gate.NoFreshAuth()
+			d.Approvers = gate.Approvers{
+				Groups: nil, GroupIDs: nil, Users: []string{"alice"}, UserIDs: nil,
+				MachineIDs: []string{tc.machine}, HumansOnly: true, UnitOwners: false,
+			}
+			r := goodRule(d.Scope)
+			r.Count, r.FreshAuth, r.Approvers = d.Count, d.FreshAuth, d.Approvers
+
+			_, defErr := svc.PutApprovalDefault(t.Context(), d, 0, callerEntry())
+			_, ruleErr := svc.PutApprovalRule(t.Context(), r, 0, callerEntry())
+			if !errors.Is(defErr, tc.want) || !errors.Is(ruleErr, tc.want) {
+				t.Fatalf("save = %v and %v, want %v", defErr, ruleErr, tc.want)
+			}
+			if tc.want != nil && len(st.writes) != 0 {
+				t.Fatalf("writes = %d, want none", len(st.writes))
+			}
+		})
+	}
+}

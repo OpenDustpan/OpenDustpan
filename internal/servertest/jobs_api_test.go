@@ -138,17 +138,6 @@ func TestHumansOnlyJobsAPI(t *testing.T) {
 	}
 }
 
-// machineAnswer permits the principal ID only in the explicit machine list.
-// The rest of the response must still contain no session or principal data.
-func (p jobPerson) machineAnswer(h *rtHarness, method, path, body string, want int) string {
-	h.t.Helper()
-
-	answer := p.send(h, method, path, body, want)
-	p.checkBody(h.t, strings.Replace(answer, `"machineIds":["`+p.id+`"]`, "", 1))
-
-	return answer
-}
-
 // checkHumansOnlyDenial verifies the stored gate, unchanged approval list and audit entry.
 func checkHumansOnlyDenial(h *rtHarness, body, id string) {
 	h.t.Helper()
@@ -569,6 +558,17 @@ func (p jobPerson) personalToken(h *rtHarness) string {
 	}
 
 	return token.Secret
+}
+
+// machineAnswer permits the principal ID only in the explicit machine list.
+// The rest of the response must still contain no session or principal data.
+func (p jobPerson) machineAnswer(h *rtHarness, method, path, body string, want int) string {
+	h.t.Helper()
+
+	answer := p.send(h, method, path, body, want)
+	p.checkBody(h.t, strings.Replace(answer, `"machineIds":["`+p.id+`"]`, "", 1))
+
+	return answer
 }
 
 // request reads the job at path, or approves it when path ends in /approvals.

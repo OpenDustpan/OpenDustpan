@@ -427,6 +427,9 @@ func checkApproverFieldNames(t *testing.T) {
 
 	for field := range reflect.TypeFor[gate.Approvers]().Fields() {
 		switch name := field.Name; name {
+		case "HumansOnly":
+			// Keep the restriction. It names no principal, and removing it
+			// could let a machine approve after the restore.
 		case "Users", "UserIDs", "Groups", "GroupIDs", "UnitOwners", "MachineIDs":
 			// Strip Users and UserIDs together. Keep the groups and owner flag.
 			// Keep the machine IDs. The strip deletes the row of each dev principal, so its

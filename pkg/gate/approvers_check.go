@@ -63,6 +63,9 @@ func (s *ConfigService) checkApprovers(
 		return a, err
 	}
 
+	// Validate the machine IDs even when only a person can approve. In
+	// that case the machines add no slots to the count.
+	persons := len(named)
 	if err := s.resolveMachines(ctx, a.MachineIDs, named); err != nil {
 		return a, err
 	}
@@ -75,6 +78,9 @@ func (s *ConfigService) checkApprovers(
 	}
 
 	people := int64(len(named)) + members
+	if a.HumansOnly {
+		people = int64(persons) + members
+	}
 
 	if a.Empty() || a.UnitOwners || int64(count) <= people {
 		return a, nil
