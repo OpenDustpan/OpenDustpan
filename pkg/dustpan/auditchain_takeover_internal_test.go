@@ -387,6 +387,7 @@ func runTakeoverChainRunner(t *testing.T, chain *auditChain) *atomic.Int32 {
 					return chain.runMigrationStep(ctx, sc)
 				},
 			}},
+			EndStuck: nil,
 		}},
 		Lease:                takeoverHeldLease,
 		RenewEvery:           0,

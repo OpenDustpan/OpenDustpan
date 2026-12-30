@@ -398,9 +398,9 @@ const createTries = 4
 // CreateWith makes the namespace of New for name and gives it to write, which
 // stores it. When the store refuses the failover version with a
 // VersionTooLowError, it calls write again with the version that the error
-// names. So the namespace that it returns is the one that write stored. It
-// returns the error of write unchanged. write must store nothing when it
-// returns an error.
+// names. After four failed tries it returns the last error. On success it
+// returns the namespace that write stored. The write must store nothing
+// when it returns an error.
 func (s *Service) CreateWith(
 	ctx context.Context, name Name, write func(ctx context.Context, ns Namespace) error,
 ) (Namespace, error) {

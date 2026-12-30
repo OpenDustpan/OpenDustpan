@@ -84,7 +84,7 @@ func sourceRunnerConfig(cfg *settings, kind durable.KindSpec) durable.RunnerConf
 
 	return durable.RunnerConfig{
 		Store:                ops,
-		Owner:                durableOwner(cfg),
+		Owner:                cfg.instanceID,
 		Kinds:                []durable.KindSpec{kind},
 		Lease:                cfg.operationLease,
 		RenewEvery:           0,

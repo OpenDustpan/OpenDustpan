@@ -648,8 +648,10 @@ func testSwapWithNoVersionLeft(t *testing.T, newStore RestoreFactory) {
 	r.setVersion(t, math.MaxInt64)
 	r.stage(t, b)
 
-	if err := r.s.ApplyStaging(t.Context()); err == nil {
-		t.Fatal("the swap succeeded, want an error")
+	err := r.s.ApplyStaging(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "no failover version is left") ||
+		!strings.Contains(err.Error(), strconv.FormatInt(math.MaxInt64, 10)) {
+		t.Fatalf("swap at the highest failover version = %v, want exhaustion at %d", err, math.MaxInt64)
 	}
 
 	r.wantVersion(t, "acme", math.MaxInt64)

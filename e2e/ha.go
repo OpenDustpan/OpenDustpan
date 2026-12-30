@@ -117,6 +117,8 @@ var instanceIDPattern = regexp.MustCompile(`instance_id"?[=:]\s*"?([A-Za-z0-9_-]
 // haInstance is one server binary of an HA cluster. The port stays the same
 // over restarts, so the proxy target and the saved CLI logins stay valid.
 type haInstance struct {
+	// dbURL overrides the common proxy for a test of a stale database route.
+	dbURL   string
 	port    string
 	url     string
 	healthy atomic.Bool
@@ -195,6 +197,7 @@ func newHACluster(cfg backendConfig, n int) (*HACluster, error) {
 
 	for range n {
 		inst := &haInstance{
+			dbURL:     "",
 			port:      "0",
 			url:       "",
 			healthy:   atomic.Bool{},
@@ -634,7 +637,12 @@ func (c *HACluster) bootAll(ctx context.Context) error {
 // of "0" lets the server pick one, and the instance keeps it for restarts.
 // The process ends with the cluster, not with ctx.
 func (c *HACluster) boot(ctx context.Context, inst *haInstance, port string) error {
-	cmd, logs, err := spawnBinaryBackend(context.WithoutCancel(ctx), c.cfg, port)
+	cfg := c.cfg
+	if inst.dbURL != "" {
+		cfg.dbURL = inst.dbURL
+	}
+
+	cmd, logs, err := spawnBinaryBackend(context.WithoutCancel(ctx), cfg, port)
 	if err != nil {
 		return err
 	}
