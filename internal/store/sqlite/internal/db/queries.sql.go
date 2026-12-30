@@ -16418,6 +16418,25 @@ func (q *Queries) HasGateObjectOfKind(ctx context.Context, kind string) (bool, e
 	return found, err
 }
 
+const hasJournalBatches = `-- name: HasJournalBatches :one
+SELECT EXISTS (
+    SELECT 1 FROM update_journal WHERE stack_id = ? AND update_id = ?
+)
+`
+
+type HasJournalBatchesParams struct {
+	StackID  string
+	UpdateID string
+}
+
+// Release must preserve every stored batch, even a restored arrival of zero.
+func (q *Queries) HasJournalBatches(ctx context.Context, arg HasJournalBatchesParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasJournalBatches, arg.StackID, arg.UpdateID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const hasSourceSnapshot = `-- name: HasSourceSnapshot :one
 SELECT EXISTS (SELECT 1 FROM source_snapshots WHERE id = ?1)
 `

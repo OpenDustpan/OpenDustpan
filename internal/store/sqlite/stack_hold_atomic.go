@@ -85,11 +85,11 @@ func cancelHeldWriter(
 	}
 	// A journal with batches needs the blob-backed checkpoint builder.
 	// Roll back the cancellation rather than discard any pending state.
-	next, err := q.NextJournalArrival(ctx, db.NextJournalArrivalParams{StackID: id, UpdateID: u.ID.String()})
+	pending, err := q.HasJournalBatches(ctx, db.HasJournalBatchesParams{StackID: id, UpdateID: u.ID.String()})
 	if err != nil {
 		return nil, fmt.Errorf("check pending journal at release: %w", err)
 	}
-	if next != 1 {
+	if pending {
 		return nil, fmt.Errorf("stack checkpoint build pending: %w", stack.ErrUpdateConflict)
 	}
 	if err := finishJournalEnd(ctx, q, id, u); err != nil {

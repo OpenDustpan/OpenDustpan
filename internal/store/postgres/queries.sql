@@ -2512,6 +2512,12 @@ WHERE namespace = $1 AND sequence > $2
 ORDER BY sequence ASC
 LIMIT $3;
 
+-- name: HasJournalBatches :one
+-- Release must preserve every stored batch, even a restored arrival of zero.
+SELECT EXISTS (
+    SELECT 1 FROM update_journal WHERE stack_id = $1 AND update_id = $2
+);
+
 -- name: JournalSequenceSHA :one
 SELECT sha256 FROM update_journal_sequences
 WHERE stack_id = $1 AND update_id = $2 AND sequence = $3;

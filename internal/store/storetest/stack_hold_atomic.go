@@ -170,6 +170,13 @@ func CheckActiveStackCommit(t *testing.T, s StackHoldStore, f StackHoldFixture) 
 		t.Fatalf("release with pending batches: %v", err)
 	}
 	checkWriterUnchanged(t, s, ref)
+	// A restored batch may have arrival zero. The next arrival then
+	// looks the same as for an empty journal.
+	f.Seed("UPDATE update_journal SET arrival = 0 WHERE stack_id = 'stk-a' AND update_id = 'up-1'")
+	if err := f.Commit(in); !errors.Is(err, stack.ErrUpdateConflict) {
+		t.Fatalf("release with a zero arrival batch: %v", err)
+	}
+	checkWriterUnchanged(t, s, ref)
 	f.Seed("DELETE FROM update_journal WHERE stack_id = 'stk-a' AND update_id = 'up-1'")
 	f.Fault(true)
 	err := f.Commit(in)
