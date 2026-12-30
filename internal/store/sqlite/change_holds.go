@@ -118,6 +118,26 @@ func refuseUnderHold(ctx context.Context, q *db.Queries, w changehold.Write, u c
 	return err
 }
 
+// refusePulumiCancel guards the writes of the tool in their transactions.
+// The internal cleanup of an import or restore must still be able to end it.
+func refusePulumiCancel(ctx context.Context, q *db.Queries, ref stack.Ref, id string) error {
+	if !changehold.IsPulumiCancel(ctx) {
+		return nil
+	}
+
+	now, err := databaseNow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	rows, err := standingHolds(ctx, q, id, now)
+	if err != nil {
+		return err
+	}
+
+	return changehold.RefusePulumiCancel(rows, holdUnitOfStack(ref, id), now)
+}
+
 // standingHolds returns the holds of the unit unitID that did not end.
 func standingHolds(ctx context.Context, q *db.Queries, unitID string, now time.Time) ([]changehold.Row, error) {
 	stored, err := q.ListStandingChangeHolds(ctx, db.ListStandingChangeHoldsParams{

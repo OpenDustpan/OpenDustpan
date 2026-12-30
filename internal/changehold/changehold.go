@@ -271,6 +271,14 @@ type Unit struct {
 // at now. A damaged row returns an error that wraps ErrInvalid, so the write
 // fails.
 func Refuse(rows []Row, w Write, u Unit, now time.Time) error {
+	return checkRows(rows, u, now, func(h *Hold, s Standing) bool {
+		return h.Blocks(w, s)
+	})
+}
+
+// checkRows checks each row before deciding whether it stops the write. A
+// release by the tool needs only the open rows, but must check damaged rows too.
+func checkRows(rows []Row, u Unit, now time.Time, blocks func(*Hold, Standing) bool) error {
 	for i := range rows {
 		h := &rows[i].Hold
 		if err := h.Validate(); err != nil {
@@ -283,7 +291,7 @@ func Refuse(rows []Row, w Write, u Unit, now time.Time) error {
 			return fmt.Errorf("%w: the hold is on another unit than %s", ErrInvalid, u.ID)
 		}
 
-		if h.Blocks(w, Standing{Lease: rows[i].Lease, HasClaim: rows[i].HasClaim, Now: now}) {
+		if blocks(h, Standing{Lease: rows[i].Lease, HasClaim: rows[i].HasClaim, Now: now}) {
 			return &HeldError{
 				Noun: u.Noun, Name: u.Name, Namespace: u.Namespace, UnitID: u.ID, Job: h.Job,
 				Running: h.Live(rows[i].Lease, now),
@@ -314,8 +322,14 @@ func (e *HeldError) Error() string {
 	}
 
 	return fmt.Sprintf("%s %s has a change hold: the end of the job %s is not confirmed. "+
-		"Examine the infrastructure, then run opendustpan units release-hold --namespace %s %s --reason TEXT",
-		e.Noun, e.Name, e.Job, e.Namespace, e.UnitID)
+		"Examine the infrastructure, then run %s",
+		e.Noun, e.Name, e.Job, e.ReleaseCommand())
+}
+
+// ReleaseCommand names only the target of the request, without the job of
+// the hold. A person who can cancel an update may lack permission to read jobs.
+func (e *HeldError) ReleaseCommand() string {
+	return fmt.Sprintf("opendustpan units release-hold --namespace %s %s --reason TEXT", e.Namespace, e.UnitID)
 }
 
 // Is reports whether target is ErrHeld.

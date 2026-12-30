@@ -54,6 +54,7 @@ func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 	})
 
 	testHoldOfJobs(t, newWorld)
+	testPulumiCancelHolds(t, newWorld)
 
 	for _, p := range append(workspaceHoldPaths(), stackHoldPaths()...) {
 		for _, h := range holdStates() {

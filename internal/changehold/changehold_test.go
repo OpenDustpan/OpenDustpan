@@ -235,3 +235,30 @@ func TestRefuse(t *testing.T) {
 		})
 	}
 }
+
+// TestRefusePulumiCancel checks both ways a hold can open. A reported loss
+// blocks even before the lease ends. An expired lease needs no report.
+func TestRefusePulumiCancel(t *testing.T) {
+	t.Parallel()
+
+	unit := changehold.Unit{Noun: "Stack", Namespace: "acme", Name: "web/prod", ID: "unit-1"}
+	live := changehold.Row{
+		Hold: running(), Lease: changehold.Lease{Token: token, Until: at(5)}, HasClaim: false,
+	}
+	rows := []changehold.Row{live}
+	if err := changehold.RefusePulumiCancel(rows, unit, at(4)); err != nil {
+		t.Fatalf("cancel with a live lease: %v", err)
+	}
+	if err := changehold.RefusePulumiCancel(rows, unit, at(5)); !errors.Is(err, changehold.ErrHeld) {
+		t.Fatalf("cancel at the lease deadline = %v, want a refusal", err)
+	}
+
+	lost := live
+	lost.Hold = opened()
+	lost.Hold.Job = "job-b"
+	lost.Hold.OpenCode = changehold.OpenLeaseLost
+	err := changehold.RefusePulumiCancel([]changehold.Row{live, lost}, unit, at(4))
+	if !errors.Is(err, changehold.ErrHeld) {
+		t.Fatalf("cancel with an open hold after a live one = %v, want a refusal", err)
+	}
+}

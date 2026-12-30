@@ -381,6 +381,14 @@ func saveUpdateTx(ctx context.Context, tx unitStateTx, save updateSave) error {
 		}
 	}
 
+	// Defense in depth: a hold can open after the checkpoint build.
+	// A cancel without a journal never runs that build.
+	if u.Status == stack.StatusCanceled {
+		if holdErr := refusePulumiCancel(ctx, q, u.Ref, locked.ID); holdErr != nil {
+			return holdErr
+		}
+	}
+
 	if saveErr := saveUpdate(ctx, q, u, locked.ID); saveErr != nil {
 		return saveErr
 	}
@@ -686,6 +694,12 @@ func (s *Store) writeCheckpoint(
 func (s *Store) writeBuiltCheckpoint(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, stackID string, row codec.CheckpointRow,
 ) (bool, error) {
+	// Defense in depth: the later check at the end of the update
+	// cannot undo this transaction, which removes the journal.
+	if err := refusePulumiCancel(ctx, tx.q, cp.Ref, stackID); err != nil {
+		return false, err
+	}
+
 	// This write does not check the job that started the update: the built
 	// checkpoint holds only batches that the store accepted while the claim of
 	// the job lived, and a cancel by a person builds it after the job ended.

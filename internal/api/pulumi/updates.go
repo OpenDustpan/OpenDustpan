@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/holdername"
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -740,7 +741,14 @@ func (h *Handler) cancelUpdate(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 
-	if _, err := h.updates.Cancel(ctx, ref, id); err != nil {
+	if _, err := h.updates.Cancel(changehold.WithPulumiCancel(ctx), ref, id); err != nil {
+		if held, ok := errors.AsType[*changehold.HeldError](err); ok {
+			message := "This stack has an open change hold. Examine the infrastructure. Then run " + held.ReleaseCommand()
+			h.writeFailure(ctx, w, coded(http.StatusConflict, message, errcode.UpdateConflict))
+
+			return
+		}
+
 		h.writeStateError(w, r, p, obj, err)
 
 		return
