@@ -16,7 +16,9 @@ func TestReleaseRequest(t *testing.T) {
 	const checked = "checked the infrastructure"
 	one := []string{jobA}
 	u := changehold.Unit{Noun: "Workspace", Namespace: "acme", Name: "network", ID: "unit-1"}
-	rows := []changehold.Row{{Hold: opened(), Lease: changehold.Lease{Token: 0, Until: time.Time{}}, HasClaim: false}}
+	rows := []changehold.Row{
+		{Hold: opened(), Lease: changehold.Lease{Token: 0, Until: time.Time{}}, HasClaim: false, AcceptedOutcome: ""},
+	}
 	for name, req := range map[string]changehold.ReleaseRequest{
 		"missing jobs":         {Jobs: nil, Reason: checked},
 		"empty job":            {Jobs: []string{jobA, ""}, Reason: checked},
@@ -52,11 +54,16 @@ func TestReleaseChecksExactJobs(t *testing.T) {
 	const jobB = "job-b"
 	u := changehold.Unit{Noun: "Stack", Namespace: "acme", Name: "web/prod", ID: "unit-1"}
 	one, both := []string{jobA}, []string{jobB, jobA}
-	a := changehold.Row{Hold: opened(), Lease: changehold.Lease{Token: token, Until: at(6)}, HasClaim: true}
+	a := changehold.Row{
+		Hold:            opened(),
+		Lease:           changehold.Lease{Token: token, Until: at(6)},
+		HasClaim:        true,
+		AcceptedOutcome: "",
+	}
 	b, second, damaged, wrongUnit := a, a, a, a
 	b.Hold.Job, second.Hold.Phase = jobB, 2
 	damaged.Hold.OpenCode, wrongUnit.Hold.UnitID = "unknown", "unit-2"
-	live := changehold.Row{Hold: running(), Lease: a.Lease, HasClaim: false}
+	live := changehold.Row{Hold: running(), Lease: a.Lease, HasClaim: false, AcceptedOutcome: ""}
 	expired, lost, missing, ended := live, live, live, a
 	expired.Lease.Until = at(5)
 	lost.Lease.Token = token + 1
