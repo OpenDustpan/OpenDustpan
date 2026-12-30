@@ -16,6 +16,8 @@ func TestChangeHoldConformance(t *testing.T) {
 
 		r := newRecorderHarness(t)
 
+		r.h.Outbox = r.store.Notifications()
+
 		return r.h, func(t *testing.T, unitID string) []string {
 			t.Helper()
 

@@ -18,13 +18,22 @@ import (
 
 var _ changehold.Opener = (*Store)(nil)
 
+// holdActor is the server principal for both paths that open a hold.
+// An ordinary opening is an effect of an authorized phase end. The
+// periodic sweep authorizes its own write before the transaction.
+func holdActor() (identity.Principal, bool) {
+	purpose, ok := principal.HousekeepingPurposeNamed("job-reconcile")
+
+	return principal.Housekeeping(purpose), ok
+}
+
 // OpenExpiredHold implements changehold.Opener. Check the same grant as
 // job.reconcile before taking the write fence. Inside it, match the exact
 // unit that was authorized, even if its job is missing or damaged.
 func (s *Store) OpenExpiredHold(
 	ctx context.Context, in changehold.Opening, auth identity.Authorizer,
 ) (bool, error) {
-	purpose, ok := principal.HousekeepingPurposeNamed("job-reconcile")
+	actor, ok := holdActor()
 	if !ok || auth == nil {
 		return false, identity.ErrDenied
 	}
@@ -35,7 +44,6 @@ func (s *Store) OpenExpiredHold(
 		return false, changehold.ErrInvalid
 	}
 
-	actor := principal.Housekeeping(purpose)
 	if err := auth.Authorize(ctx, actor, identity.ActionJobReconcile, unit); err != nil {
 		return false, fmt.Errorf("authorize change hold opening: %w", err)
 	}
@@ -76,21 +84,9 @@ func openExpiredHold(ctx context.Context, tx Tx, in changehold.Opening, by strin
 		return false, err
 	}
 
-	opened, err := tx.OpenHold(ctx, h.Key, changehold.OpenLeaseEnded, now)
-	if err != nil || !opened {
-		return false, err
-	}
-
 	event := holdOpening{key: h.Key, unit: in.Unit, at: now, by: by, code: changehold.OpenLeaseEnded}
-	if err := tx.AppendNotice(ctx, in.Fence.Namespace, event.notice()); err != nil {
-		return false, err
-	}
 
-	if err := tx.AppendAudit(ctx, []audit.Entry{event.entry()}); err != nil {
-		return false, err
-	}
-
-	return true, nil
+	return event.open(ctx, tx)
 }
 
 // holdOpening carries only the public fields of a hold. The claim token and
@@ -101,6 +97,25 @@ type holdOpening struct {
 	at   time.Time
 	by   string
 	code changehold.OpenCode
+}
+
+// open writes both records in the transaction of the opening. A phase
+// end and the sweep can see the same hold. Only one can open it.
+func (e holdOpening) open(ctx context.Context, tx Tx) (bool, error) {
+	opened, err := tx.OpenHold(ctx, e.key, e.code, e.at)
+	if err != nil || !opened {
+		return false, err
+	}
+
+	if err := tx.AppendNotice(ctx, e.unit.Namespace(), e.notice()); err != nil {
+		return false, err
+	}
+
+	if err := tx.AppendAudit(ctx, []audit.Entry{e.entry()}); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // entry records why the server opened the hold.

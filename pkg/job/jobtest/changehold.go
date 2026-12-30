@@ -64,7 +64,7 @@ type holdCase struct {
 // call of newHarness returns stores on an empty database, and a function that
 // returns the stored holds of a unit by phase. Each hold is a text: the number of
 // the phase, the code of the opening and the kind of the end, with "/" between
-// them.
+// them. With an outbox, the suite also checks the opening records.
 func RunChangeHolds(
 	t *testing.T, newHarness func(t *testing.T) (RecorderHarness, func(t *testing.T, unitID string) []string),
 ) {
@@ -113,6 +113,16 @@ func RunChangeHolds(
 		want := holdRowStrings(tc.want)
 		if got := holds(t, j.Spec.Unit.UnitID()); !slices.Equal(got, want) {
 			t.Errorf("%s: holds = %v, want %v (job %s, %q)", tc.name, got, want, j.State, j.Reason)
+		}
+
+		if h.Outbox != nil {
+			code := ""
+			if len(tc.want) != 0 {
+				code = tc.want[0].OpenCode
+			}
+
+			records := openingRecords{unit: j.Spec.Unit, id: string(j.ID), code: code}
+			records.check(t, &h.Harness)
 		}
 
 		// A case that leaves its phase claimed must not give it to the next case.

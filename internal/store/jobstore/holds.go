@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -72,7 +73,13 @@ func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 		return err
 	}
 
-	_, err := tx.OpenHold(ctx, key, openCode(cur, end), now)
+	actor, ok := holdActor()
+	if !ok {
+		return identity.ErrDenied
+	}
+
+	event := holdOpening{key: key, unit: cur.Spec.Unit, at: now, by: actor.Subject, code: openCode(cur, end)}
+	_, err := event.open(ctx, tx)
 
 	return err
 }

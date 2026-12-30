@@ -2,6 +2,7 @@ package jobtest
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,29 +106,54 @@ func (w *openingWorld) check(t *testing.T, want int) {
 		t.Errorf("remaining holds = %v, %v", rows, err)
 	}
 
-	audits, count := w.audits(t), w.notices(t)
+	code := ""
+	if want == 1 {
+		code = string(changehold.OpenLeaseEnded)
+	}
+
+	records := openingRecords{unit: w.in.Unit, id: w.in.Candidate.Key.Job, code: code}
+	records.check(t, &w.h.Harness)
+}
+
+// openingRecords checks one job. Each case uses a single phase.
+type openingRecords struct {
+	unit identity.Object
+	id   string
+	code string
+}
+
+func (r *openingRecords) check(t *testing.T, h *Harness) {
+	t.Helper()
+
+	want := 0
+	if r.code != "" {
+		want = 1
+	}
+
+	audits, count := r.audits(t, h), r.notices(t, h)
 	if audits != want || count != want {
-		t.Errorf("opening records = %d audits and %d notices, want %d each", audits, count, want)
+		t.Errorf("opening %q of %s = %d audits and %d notices, want %d each", r.code, r.id, audits, count, want)
 	}
 }
 
 // audits checks the service principal and the unit of each recorded opening.
-func (w *openingWorld) audits(t *testing.T) int {
+func (r *openingRecords) audits(t *testing.T, h *Harness) int {
 	t.Helper()
 
-	entries, err := w.h.Domain.AuditEntries(t.Context(), w.in.Fence.Namespace)
+	entries, err := h.Domain.AuditEntries(t.Context(), r.unit.Namespace())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	id := w.in.Candidate.Key.Job
+	id := r.id
 	actor := HousekeepingPrincipal(t, "job-reconcile")
 	audits := 0
 	for i := range entries {
 		e := &entries[i]
-		if e.JobID == id && e.Reason == "change-hold.open: lease-ended" {
+		if e.JobID == id && strings.HasPrefix(e.Reason, "change-hold.open:") {
 			audits++
-			if e.Subject != actor.Subject || e.ObjectID != w.in.Unit.UnitID() || e.Kind != audit.KindChange ||
+			if e.Reason != "change-hold.open: "+r.code || e.PrincipalKind != audit.PrincipalKindService ||
+				e.Subject != actor.Subject || e.ObjectID != r.unit.UnitID() || e.Kind != audit.KindChange ||
 				e.Action != string(identity.ActionJobReconcile) || e.Outcome != audit.OutcomeSuccess {
 				t.Error("opening audit has the wrong actor, action, scope or outcome")
 			}
@@ -138,19 +164,20 @@ func (w *openingWorld) audits(t *testing.T) int {
 }
 
 // notices checks the key and scope of each critical opening event.
-func (w *openingWorld) notices(t *testing.T) int {
+func (r *openingRecords) notices(t *testing.T, h *Harness) int {
 	t.Helper()
 
-	id := w.in.Candidate.Key.Job
+	id := r.id
 	actor := HousekeepingPrincipal(t, "job-reconcile")
-	all := notices(t, w.h.Harness, w.in.Fence.Namespace)
+	all := notices(t, *h, r.unit.Namespace())
 	count := 0
 	for i := range all {
 		n := &all[i]
-		if n.Type == notify.JobEndNotConfirmed {
+		if n.Type == notify.JobEndNotConfirmed && n.Attributes["job.id"] == id {
 			count++
 			if n.Severity != notify.SeverityCritical || n.DedupeKey != id+"/0/end-not-confirmed" ||
-				n.Subject != actor.Subject || n.ObjectID != w.in.Unit.UnitID() || n.Attributes["job.id"] != id {
+				n.Subject != actor.Subject || n.ObjectID != r.unit.UnitID() || n.Attributes["hold.reason"] != r.code ||
+				n.Attributes["job.phase"] != "0" {
 				t.Error("opening notice has the wrong severity, key, actor, scope or job")
 			}
 		}
@@ -209,6 +236,53 @@ func testOpeningRollback(t *testing.T, w *openingWorld, table string) {
 	testHoldOpening(t, w)
 }
 
+// testPhaseOpening retries a phase end after a failed append. The sweep
+// already read this candidate. Only the transaction that opens it emits.
+func testPhaseOpening(t *testing.T, w *openingWorld, table string) {
+	t.Helper()
+
+	ctx := t.Context()
+	before := jobOf(t, w.h.Harness, job.ID(w.in.Candidate.Key.Job))
+	end := change(&before, job.EventPhaseFailed)
+	applyEnd := func() error {
+		_, err := w.h.Jobs.Apply(ctx, end, w.in.Fence, nil)
+
+		return err
+	}
+
+	if table == "" {
+		testHoldOpening(t, w)
+		if err := applyEnd(); err != nil {
+			t.Fatalf("phase end after sweep: %v", err)
+		}
+
+		w.check(t, 1)
+		return
+	}
+
+	w.h.Exec(t, "ALTER TABLE "+table+" RENAME TO opening_fault")
+	err := applyEnd()
+	w.h.Exec(t, "ALTER TABLE opening_fault RENAME TO "+table)
+	if err == nil {
+		t.Fatalf("phase end succeeded without %s", table)
+	}
+	if after := jobOf(t, w.h.Harness, before.ID); after.Version != before.Version || after.State != before.State {
+		t.Fatal("the failed opening changed the job")
+	}
+
+	w.check(t, 0)
+	if err := applyEnd(); err != nil {
+		t.Fatalf("retry phase end: %v", err)
+	}
+
+	if opened, err := w.writer.OpenExpiredHold(ctx, w.in, AllowAll{}); opened || err != nil {
+		t.Fatalf("stale sweep after phase end = %t, %v", opened, err)
+	}
+
+	records := openingRecords{unit: w.in.Unit, id: string(before.ID), code: string(changehold.OpenReconciled)}
+	records.check(t, &w.h.Harness)
+}
+
 // runOpeningCases checks the mutation separately from the scanner.
 func runOpeningCases(t *testing.T, newHarness func(*testing.T) heldHarness) {
 	t.Helper()
@@ -231,7 +305,15 @@ func runOpeningCases(t *testing.T, newHarness func(*testing.T) heldHarness) {
 		t.Parallel()
 		testOpeningRefusals(t, newOpeningWorld(t, newHarness(t), openingWorkspaceTool))
 	})
+	t.Run("phase end after the sweep", func(t *testing.T) {
+		t.Parallel()
+		testPhaseOpening(t, newOpeningWorld(t, newHarness(t), openingWorkspaceTool), "")
+	})
 	for _, table := range []string{"notifications", "audit_entries"} {
+		t.Run("phase opening rolls back without "+table, func(t *testing.T) {
+			t.Parallel()
+			testPhaseOpening(t, newOpeningWorld(t, newHarness(t), openingWorkspaceTool), table)
+		})
 		t.Run("opening rolls back without "+table, func(t *testing.T) {
 			t.Parallel()
 			testOpeningRollback(t, newOpeningWorld(t, newHarness(t), openingWorkspaceTool), table)
