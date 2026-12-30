@@ -104,6 +104,21 @@ func newReleaseHandler(
 	log *testAudit,
 ) *apiinventory.Handler {
 	t.Helper()
+	return newReleaseHandlerWithAuth(t, units, deny, log, holdAccess{
+		auth: releaseCaller{tokenAuthenticator{}}, guard: stategate.Off("the test keeps no gates"),
+	})
+}
+
+type holdAccess struct {
+	auth  identity.Authenticator
+	guard stategate.Guard
+}
+
+func newReleaseHandlerWithAuth(
+	t *testing.T, units coreinventory.Reader, deny identity.Action, log *testAudit,
+	access holdAccess,
+) *apiinventory.Handler {
+	t.Helper()
 	var cfg apiinventory.Config
 	var err error
 	cfg.Namespaces, err = namespace.NewService(
@@ -120,11 +135,11 @@ func newReleaseHandler(
 	cfg.Deleted = &memDeleted{entries: nil}
 	cfg.Lifecycles = testLifecycles()
 	cfg.ReadScope = fixedScope{err: nil, ids: nil, all: true}
-	cfg.Authenticator = releaseCaller{tokenAuthenticator{}}
+	cfg.Authenticator = access.auth
 	cfg.Authorizer = releasePolicy{identity.AdminOnly{}, deny}
 	cfg.Logger = slog.New(slog.DiscardHandler)
 	cfg.Audit = log
-	cfg.StateGuard = stategate.Off("the test keeps no gates")
+	cfg.StateGuard = access.guard
 	h, err := apiinventory.NewHandler(cfg)
 	if err != nil {
 		t.Fatal(err)
