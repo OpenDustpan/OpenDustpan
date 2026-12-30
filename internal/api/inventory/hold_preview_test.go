@@ -72,7 +72,7 @@ func checkPreviewBody(t *testing.T, rec *httptest.ResponseRecorder, calls, wantS
 		}
 		return
 	}
-	const want = `{"namespace":"acme","unitId":"ws-1","changeHolds":[{"jobId":"job-private","reason":"restored","openedAt":"1970-01-01T00:00:01Z"}]}`
+	const want = `{"namespace":"acme","unit":"ws-1","changeHolds":[{"job":"job-private","reason":"restored","openedAt":"1970-01-01T00:00:01Z"}]}`
 	if calls != 1 || strings.TrimSpace(body) != want || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("preview %s, calls %d", body, calls)
 	}

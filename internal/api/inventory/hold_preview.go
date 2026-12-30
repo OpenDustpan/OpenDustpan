@@ -15,14 +15,14 @@ import (
 )
 
 type previewOpening struct {
-	Job      string              `json:"jobId"` //nolint:tagliatelle // The v1 schema requires jobId.
+	Job      string              `json:"job"`
 	Reason   changehold.OpenCode `json:"reason"`
 	OpenedAt time.Time           `json:"openedAt"`
 }
 
 type releasePreview struct {
 	Namespace string           `json:"namespace"`
-	UnitID    string           `json:"unitId"` //nolint:tagliatelle // The v1 schema requires unitId.
+	UnitID    string           `json:"unit"`
 	Holds     []previewOpening `json:"changeHolds"`
 }
 
