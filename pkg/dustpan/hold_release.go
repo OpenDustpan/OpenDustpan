@@ -79,10 +79,14 @@ func newHoldReleaseService(in *holdReleaseInputs) (*changeholdsvc.AuthorizedServ
 	return changeholdsvc.NewReleaseServiceWithJournal(guard, in.states, in.store, in.writer), nil
 }
 
-// newHoldReleaseAPI builds the private pair for a server that has a complete
-// release store. The ordinary inventory mux does not register these routes.
-// Callers without holdRelease inputs must leave both routes unmounted.
-func newHoldReleaseAPI(svc *services, cfg *settings, onFailure func()) (*inventoryapi.HoldAPI, error) {
+func inventoryWithHolds(svc services, cfg *settings, onFailure func()) (*inventoryapi.Handler, error) {
+	if svc.holdRelease == nil {
+		return newInventoryHandler(svc, cfg, onFailure)
+	}
+	return newHoldReleaseAPI(&svc, cfg, onFailure)
+}
+
+func newHoldReleaseAPI(svc *services, cfg *settings, onFailure func()) (*inventoryapi.Handler, error) {
 	if svc == nil || cfg == nil || svc.holdRelease == nil {
 		return nil, changeholdsvc.ErrMissingDependency
 	}

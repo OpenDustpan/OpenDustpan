@@ -154,6 +154,13 @@ func (h *Handler) authorizeHoldRelease(r *http.Request, p identity.Principal, ta
 		return identity.ErrDenied
 	}
 
+	// A selector for a different inventory snapshot must never fall
+	// through to the live unit, even if its stable ID matches.
+	if q := queryOf(r); q.Err() != nil || len(q.Except()) != 0 {
+		h.recordHoldRefusal(r, p, target.obj, errcode.RequestInvalidQuery, "unexpected change hold selector")
+		return errInvalidQuery
+	}
+
 	return nil
 }
 

@@ -5,10 +5,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -17,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/changeholdsvc"
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/placementtest"
 	"opendustpan.org/opendustpan/internal/sqlitetest"
@@ -160,16 +157,12 @@ func exerciseHoldHTTP(t *testing.T, database string, seed func()) {
 	}
 	srv, cfg := holdHTTPServer(t, st)
 	// Use the server's post-wrapping authentication, authorization and gates.
-	// The private routes are not part of the server's ordinary handler.
+	// Check mismatched dependencies separately from the mounted routes.
 	svc, err := newServices(cfg, srv.tokens, cfg.authorizer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = svc.addCollectionServices(cfg, cfg.accessLimits); err != nil {
-		t.Fatal(err)
-	}
-	api, err := newHoldReleaseAPI(&svc, cfg, nil)
-	if err != nil {
 		t.Fatal(err)
 	}
 	ns := createNamespaceOverHTTP(t, srv, st, "acme")
@@ -184,19 +177,7 @@ func exerciseHoldHTTP(t *testing.T, database string, seed func()) {
 	before := seedHoldHTTPState(t, srv.workspaces, ws.ID)
 	seed()
 	path := "/api/dustpan/v1/namespaces/acme/units/" + ws.ID.String() + "/change-hold"
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
-	req.Header.Set("Authorization", "Bearer "+itemKeyCleanupTestToken)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("default route returned %d", rec.Code)
-	}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := clientip.WithAddr(r.Context(), netip.MustParseAddr("127.0.0.1"))
-		api.ServeHTTP(w, r.WithContext(ctx))
-	}))
-	defer listener.Close()
-	checkHoldHTTP(t, listener.URL+path)
+	checkHoldHTTP(t, srv.Handler(), path)
 	after, err := st.CurrentStateVersion(t.Context(), ws.ID)
 	if err != nil || !after.Sealed || after.Lineage == before.Lineage || after.ID == before.ID ||
 		after.FenceBy != "user:al" {
@@ -227,57 +208,55 @@ func seedHoldHTTPState(t *testing.T, svc *workspace.Service, id workspace.ID) wo
 
 const holdReleaseJSON = `{"jobs":["job-lost"],"reason":"operator checked resources"}`
 
-func checkHoldHTTP(t *testing.T, url string) {
+func checkHoldHTTP(t *testing.T, handler http.Handler, url string) {
 	t.Helper()
-	if data := holdCall(t, url, holdPersonalKey("b"), "", 404); strings.Contains(data, "job-lost") {
+	client := holdHTTPClient{handler: handler}
+	if data := client.call(t, url, holdPersonalKey("b"), "", 404); strings.Contains(data, "job-lost") {
 		t.Fatal("disclosed jobs")
 	}
-	data := holdCall(t, url, holdPersonalKey("a"), "", 200)
+	data := client.call(t, url, holdPersonalKey("a"), "", 200)
 	if !strings.Contains(data, `"job-lost"`) || strings.Contains(data, "op-lost") {
 		t.Fatalf("wrong preview: %s", data)
 	}
 	path := url + "/release"
+	client.call(t, url+"?deletedAt=1", holdPersonalKey("a"), "", http.StatusBadRequest)
+	client.call(t, path+"?deletedAt=1", holdPersonalKey("a"), holdReleaseJSON, http.StatusBadRequest)
 	stale := strings.Replace(holdReleaseJSON, "job-lost", "job-other", 1)
-	if data = holdCall(t, path, holdPersonalKey("a"), stale, 409); !strings.Contains(data, "change-hold.changed") {
+	if data = client.call(t, path, holdPersonalKey("a"), stale, 409); !strings.Contains(data, "change-hold.changed") {
 		t.Fatal("expected changed set")
 	}
-	holdCall(t, path, holdPersonalKey("a"), holdReleaseJSON, 204)
-	if data = holdCall(t, url, holdPersonalKey("a"), "", 200); !strings.Contains(data, `"changeHolds":[]`) {
+	client.call(t, path, holdPersonalKey("a"), holdReleaseJSON, 204)
+	if data = client.call(t, url, holdPersonalKey("a"), "", 200); !strings.Contains(data, `"changeHolds":[]`) {
 		t.Fatal("still held")
 	}
-	data = holdCall(t, path, holdPersonalKey("a"), holdReleaseJSON, 409)
+	data = client.call(t, path, holdPersonalKey("a"), holdReleaseJSON, 409)
 	if !strings.Contains(data, "change-hold.none") {
 		t.Fatal("expected no remaining hold")
 	}
 }
 
-func holdCall(t *testing.T, url, token, body string, want int) string {
+type holdHTTPClient struct{ handler http.Handler }
+
+func (client holdHTTPClient) call(t *testing.T, url, token, body string, want int) string {
 	t.Helper()
 	method := http.MethodGet
 	if body != "" {
 		method = http.MethodPost
 	}
-	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := httptest.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:12345"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	resp := httptest.NewRecorder()
+	client.handler.ServeHTTP(resp, req)
+	b := resp.Body.String()
+	if strings.Contains(b, token) {
+		t.Fatal("exposed token")
 	}
-	b, err := io.ReadAll(resp.Body)
-	if closeErr := resp.Body.Close(); closeErr != nil {
-		t.Fatal(closeErr)
+	if resp.Code != want {
+		t.Fatalf("%s got %d, want %d: %s", method, resp.Code, want, b)
 	}
-	if err != nil || strings.Contains(string(b), token) {
-		t.Fatal("read error or exposed token")
-	}
-	if resp.StatusCode != want {
-		t.Fatalf("%s got %d, want %d: %s", method, resp.StatusCode, want, b)
-	}
-	return string(b)
+	return b
 }
 
 func checkHoldHTTPAudit(t *testing.T, st *BuiltinStore, id workspace.ID) {

@@ -1,6 +1,7 @@
 package dustpan_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/devcode"
@@ -74,7 +75,11 @@ func newDevModuleServer(t *testing.T) *dustpan.Server {
 func newModuleServer(t *testing.T, extra ...dustpan.Option) *dustpan.Server {
 	t.Helper()
 
-	return newModuleServerOn(t, newPorts(t), extra...)
+	// The hold release service requires the single transactional handle
+	// used in production. Separate store options do not activate it.
+	opts := append([]dustpan.Option{dustpan.WithPublicURL("https://dustpan.example")}, extra...)
+	srv, _ := newBuiltinSQLiteServer(t, filepath.Join(t.TempDir(), "dustpan.db"), opts...)
+	return srv
 }
 
 // newModuleServerOn is newModuleServer over the ports p.

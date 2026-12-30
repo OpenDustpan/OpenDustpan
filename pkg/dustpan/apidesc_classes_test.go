@@ -58,6 +58,8 @@ var outsideByDesign = []string{
 //
 //nolint:gochecknoglobals,gosec // A fixed table; Go has no constant maps. The paths name tokens and hold no secret.
 var notMoved = map[string]string{
+	"GET /api/server/instances":                                                      "/api/dustpan/v1/instances",
+	"DELETE /api/server/instances/{id}":                                              "/api/dustpan/v1/instances/{id}",
 	"POST /api/server/namespaces":                                                    "/api/dustpan/v1/namespaces",
 	"GET /api/server/namespaces":                                                     "/api/dustpan/v1/namespaces",
 	"GET /api/server/metrics":                                                        "/metrics",

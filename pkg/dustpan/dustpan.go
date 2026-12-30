@@ -1853,7 +1853,7 @@ func newNeutralHandlers(
 ) (neutralHandlers, error) {
 	onFailure := func() { observed.IncAuditAppendFailure() }
 
-	units, err := newInventoryHandler(svc, cfg, onFailure)
+	units, err := inventoryWithHolds(svc, cfg, onFailure)
 	if err != nil {
 		return neutralHandlers{}, err
 	}

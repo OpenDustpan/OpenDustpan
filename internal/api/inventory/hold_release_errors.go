@@ -52,6 +52,12 @@ func releaseTargetMissing(err error) bool {
 
 func classifyHoldRelease(err error) (problem.Problem, bool) {
 	switch {
+	case errors.Is(err, errInvalidQuery):
+		return problem.New(
+			http.StatusBadRequest,
+			errcode.RequestInvalidQuery,
+			"Send the live unit path without query parameters.",
+		), true
 	case releaseTargetMissing(err):
 		return classifyHoldTargetMissing(), true
 	case errors.Is(err, changehold.ErrInvalidRelease):

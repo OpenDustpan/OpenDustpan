@@ -294,9 +294,21 @@ Ask the runner operator to check whether the tool still runs. Compare
 the resources at the provider with the stored state. A drift check can
 help with this comparison. It does not clear the hold.
 
-This version has no supported way to release a change hold. Leave the
-hold in place. Do not retry the change outside the server or edit the
-database. Neither a force-unlock nor a Pulumi cancel clears the hold.
+### Release a hold on a live unit
+
+Leave the hold in place until the process has stopped and you have
+accounted for its effects. Neither a force-unlock nor a Pulumi cancel
+clears the hold. Do not edit the database or retry outside the server.
+
+A person with `unit:write-forced` and the read permissions above can use
+the [release API](../reference/inventory-api.md#release-a-change-hold).
+Check the unit ID and every job in the preview before release.
+The release allows another change. It cannot undo work at the provider.
+
+For an OpenTofu workspace with readable state, the server writes a new
+lineage. Get fresh state before planning again. For state encrypted
+by the client, the server needs the forced-write override and cannot
+change the lineage. Discard old local copies and saved plans.
 
 ## Errors
 
