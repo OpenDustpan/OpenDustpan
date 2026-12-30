@@ -819,6 +819,7 @@ var Settings = []*Setting{
 		"namespace that the command reads on the server",
 		referenceNone,
 	),
+	boolSetting("yes", "", "show the holds and release them without prompting", referenceNone),
 	stringSetting(
 		"output", "", "",
 		"the value json prints the result as json",

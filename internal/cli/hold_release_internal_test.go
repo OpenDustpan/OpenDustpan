@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/internal/servertext"
 )
 
 func holdCase() (HoldPrompt, HoldPreview) {
@@ -34,7 +35,8 @@ func TestHoldPromptShowsEveryPhaseAndNamesEachJobOnce(t *testing.T) {
 		if !yes {
 			input = strings.NewReader("yes\r\n")
 		}
-		req, err := p.Confirm(preview, input, &out)
+		// A person must see the question before execute flushes its writer at exit.
+		req, err := p.Confirm(preview, input, servertext.NewWriter(&out, servertext.New()))
 		if err != nil || !slices.Equal(req.Jobs, []string{"job-a", "job-b"}) || req.Reason != p.Reason {
 			t.Fatalf("release %#v, error %v", req, err)
 		}

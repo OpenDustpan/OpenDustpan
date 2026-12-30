@@ -38,6 +38,7 @@ var ErrUsage = errors.New(
 		"  opendustpan placement delete <namespace> <rule-id>\n" +
 		"  opendustpan runner pools list --namespace <namespace>\n" +
 		"  opendustpan job plan --namespace <namespace> <job-id>\n" +
+		"  opendustpan units release-hold --namespace <namespace> <unit-id> --reason <text> [--yes]\n" +
 		"  opendustpan registry release list --namespace <namespace>\n" +
 		"  opendustpan registry release show --namespace <namespace>\n" +
 		"  opendustpan registry keys list --namespace <namespace>\n" +

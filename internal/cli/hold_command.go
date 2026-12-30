@@ -22,15 +22,24 @@ const holdUsage = "--namespace NAME UNIT_ID --reason TEXT [--yes] [--server URL]
 
 const holdAccessHelp = "Set DUSTPAN_ADMIN_TOKEN or DUSTPAN_ADMIN_TOKEN_FILE to a personal access token."
 
+// ReleaseHoldCommand declares the client flags for a unit hold release.
+func ReleaseHoldCommand(run RunFunc) Command {
+	return Command{
+		Path:     []string{"units", "release-hold"},
+		Synopsis: "Show and release the change holds on one unit.",
+		Settings: SettingsFor("server", "ca-file", "allow-tls12", "namespace", "reason", "yes"),
+		Run:      run,
+	}
+}
+
 // ReleaseHold builds a command with an explicit confirmation input. The
 // server checks that the access token belongs to a person with permission
 // to see the jobs and release the holds.
 func ReleaseHold(input io.Reader) RunFunc {
 	return func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-		conn, p, err := parseHoldCommand(ctx, args)
+		conn, p, err := parseHoldCommand(ctx, args, stderr)
 		if errors.Is(err, flag.ErrHelp) {
-			return writeLine(stderr, holdCommand, "Usage: opendustpan %s %s\n%s\n",
-				holdCommand, holdUsage, holdAccessHelp)
+			return nil
 		}
 		if err != nil {
 			return err
@@ -50,20 +59,29 @@ func ReleaseHold(input io.Reader) RunFunc {
 	}
 }
 
-func parseHoldCommand(ctx context.Context, args []string) (inventoryConn, HoldPrompt, error) {
+func parseHoldCommand(ctx context.Context, args []string, stderr io.Writer) (inventoryConn, HoldPrompt, error) {
 	var conn inventoryConn
 	var p HoldPrompt
 	var server serverFlags
 	fs := flag.NewFlagSet(holdCommand, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	if err := server.register(fs); err != nil {
-		return conn, p, argumentError(holdCommand, "a valid TLS setting", holdUsage)
+		return conn, p, err
 	}
 	ByFlag("namespace").String(fs, &p.Namespace)
-	ByFlag("reason").String(fs, &p.Reason)
-	fs.BoolVar(&p.Yes, "yes", false, "show the holds and release them without prompting")
+	fs.StringVar(&p.Reason, "reason", "", "why it is safe to release the holds, recorded in the audit log")
+	if err := ByFlag("yes").Bool(fs, &p.Yes); err != nil {
+		return conn, p, err
+	}
 	id, err := holdOperand(fs, args)
 	if err != nil {
+		helpErr := writeLine(stderr, holdCommand, "Usage: opendustpan %s %s\n%s\n"+
+			"Check the infrastructure before you confirm. Type yes to release the displayed holds.\n", holdCommand, holdUsage, holdAccessHelp)
+		if helpErr != nil {
+			return conn, p, helpErr
+		}
+		fs.SetOutput(stderr)
+		fs.PrintDefaults()
 		return conn, p, err
 	}
 	p.UnitID = id

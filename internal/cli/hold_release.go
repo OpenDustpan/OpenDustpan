@@ -61,7 +61,8 @@ func (p HoldPrompt) Confirm(preview HoldPreview, input io.Reader, output io.Writ
 		fmt.Fprintf(&text, "  %s  %s  %s\n", h.Job, h.OpenedAt.UTC().Format(time.RFC3339Nano), h.Reason)
 	}
 	if !p.Yes {
-		text.WriteString("Check the infrastructure before releasing these holds. Type yes to release: ")
+		// The CLI credential filter buffers partial lines until the command exits.
+		text.WriteString("Check the infrastructure before releasing these holds. Type yes to release.\n")
 	}
 	if output == nil {
 		return zero, errHoldNotConfirmed

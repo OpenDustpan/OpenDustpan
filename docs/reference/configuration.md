@@ -301,8 +301,8 @@ set a variable with the prefix `DUSTPAN_`: the launcher refuses it.
 `opendustpan namespace create`, the `opendustpan collection` and
 `opendustpan placement` commands, `opendustpan backup`, `opendustpan backup
 check`, `opendustpan upgrade check`, `opendustpan restore`, the
-`opendustpan audit-chain` commands, `opendustpan runner pools list` and
-`opendustpan job plan` call
+`opendustpan audit-chain` commands, `opendustpan runner pools list`,
+`opendustpan job plan` and `opendustpan units release-hold` call
 a running server. They read the
 server URL from `--server` or
 `DUSTPAN_SERVER`, and the token from `DUSTPAN_ADMIN_TOKEN` or
@@ -323,6 +323,7 @@ Each client command takes only the flags in its row:
 | `opendustpan placement delete <namespace> <rule-id>` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan runner pools list --namespace <namespace>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--output` |
 | `opendustpan job plan --namespace <namespace> <job-id>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--output` |
+| `opendustpan units release-hold --namespace <namespace> <unit-id> --reason <text>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--reason`, `--yes` |
 | `opendustpan backup` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan backup check --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup` |
 | `opendustpan restore --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup`, `--check-only`, `--force` |
@@ -357,6 +358,11 @@ sorted by name. `--output json` prints the server answer unchanged. The
 changes that need attention first and with the sensitive values masked. `--output json`
 prints the summary of the jobs API with all of its changes. The
 [jobs guide](../guides/jobs.md#read-what-a-job-will-change) shows the command.
+
+`opendustpan units release-hold` needs a personal access token. Check the infrastructure
+before you release the holds. The command shows the jobs and asks you to type `yes`.
+`--yes` skips the question. The server records the reason in the audit log. If the jobs
+change, check them again before you run the command again.
 
 `opendustpan key generate` calls no server and opens no database. It writes a
 new key-encryption key file to the path in `--out` and refuses a file that
