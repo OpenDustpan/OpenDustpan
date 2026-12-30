@@ -826,6 +826,7 @@ type Server struct {
 	// reconciler does the periodic work of the job model: the schedule
 	// job.reconcile. It is nil without a job store or a namespace service.
 	reconciler *job.Reconciler
+	holdSweep  *holdSweep
 	// artifactSweeper deletes the plan and log blobs of jobs that no row names:
 	// the schedule job.artifact-sweep. It is nil without the ports that it
 	// needs.
@@ -1481,6 +1482,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		kind:            newKindState(cfg), instances: newInstanceState(cfg),
 		durable: cfg.durableStore, sourceSweeper: workers.sourceSweeper,
 		durableOwner: cfg.instanceID, profilePurger: workers.purger, sourceFetches: workers.fetches,
+		holdSweep:  newHoldSweep(cfg),
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
 		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews, reviewEnded: workers.reviewEnded,
 		itemKeyCleaner:    workers.itemKeys,
