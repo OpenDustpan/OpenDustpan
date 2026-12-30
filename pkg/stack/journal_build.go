@@ -257,12 +257,30 @@ func (s *Updates) builtCheckpoint(ref Ref, u Update, document []byte) (Checkpoin
 	}, nil
 }
 
-// storeBuiltCheckpoint writes the blob of save through the checkpoint write
+// builtPublisher commits the staged checkpoint and removes the journal rows
+// in one fenced transaction. Return the removed keys only after commit.
+// The caller owns cleanup under the backup and restore delete lease.
+type builtPublisher func(ctx context.Context, cp Checkpoint, fence namespace.Fence) ([]blob.Key, error)
+
+// publishBuiltCheckpoint uses the ordinary build transaction.
+func (s *Updates) publishBuiltCheckpoint(
+	ctx context.Context,
+	cp Checkpoint,
+	fence namespace.Fence,
+) ([]blob.Key, error) {
+	built, ok := s.checkpoints.(BuiltCheckpointStore)
+	if !ok {
+		return nil, ErrMissingDependency
+	}
+	return built.PutBuiltCheckpoint(ctx, cp, fence)
+}
+
+// stageBuiltCheckpoint writes the blob of save through the checkpoint write
 // of an ordinary save, then commits its row with the delete of the journal
 // of the update. The blob has the key of its own attempt. A retry after a
 // first attempt whose commit never landed writes a new blob, and the sweep
 // collects the blob of the first attempt.
-func (s *Updates) storeBuiltCheckpoint(ctx context.Context, save builtSave) error {
+func (s *Updates) stageBuiltCheckpoint(ctx context.Context, save builtSave, publish builtPublisher) error {
 	key, err := checkpointBlobKey(save.blobs, save.stackID, save.id, 0)
 	if err != nil {
 		return fmt.Errorf("save built checkpoint of update %s: %w", save.id, err)
@@ -272,7 +290,7 @@ func (s *Updates) storeBuiltCheckpoint(ctx context.Context, save builtSave) erro
 		op: "save built checkpoint", ref: save.ref, id: save.id, blobs: save.blobs, stackID: save.stackID,
 		key: key, deployment: save.built.Deployment,
 		commit: func(ctx context.Context, size int64, sum [md5.Size]byte, started time.Time) (bool, error) {
-			return false, s.commitBuiltRow(ctx, builtRow(save, key), size, sum, started)
+			return false, s.commitBuiltRow(ctx, builtRow(save, key), size, sum, started, publish)
 		},
 	})
 }
@@ -300,13 +318,8 @@ func builtRow(save builtSave, key blob.Key) checkpointSave {
 // failed blob delete leaves the blob for the sweep and never fails the
 // build.
 func (s *Updates) commitBuiltRow(
-	ctx context.Context, save checkpointSave, size int64, sum [md5.Size]byte, started time.Time,
+	ctx context.Context, save checkpointSave, size int64, sum [md5.Size]byte, started time.Time, publish builtPublisher,
 ) error {
-	built, ok := s.checkpoints.(BuiltCheckpointStore)
-	if !ok {
-		return fmt.Errorf("save built checkpoint of update %s: %w", save.id, ErrMissingDependency)
-	}
-
 	cp := Checkpoint{
 		NamespaceID: "", StackID: "",
 		SavedAt:       s.clock(),
@@ -327,7 +340,7 @@ func (s *Updates) commitBuiltRow(
 		AttemptStartedAt: started,
 	}
 
-	keys, err := built.PutBuiltCheckpoint(ctx, cp, save.fence)
+	keys, err := publish(ctx, cp, save.fence)
 	if err != nil {
 		return fmt.Errorf("save built checkpoint of update %s: %w", save.id, err)
 	}
@@ -440,11 +453,11 @@ func (s *Updates) buildBeforeEnd(ctx context.Context, ref Ref, id UpdateID, u Up
 		return err
 	}
 
-	return s.storeBuiltCheckpoint(
+	return s.stageBuiltCheckpoint(
 		ctx, builtSave{
 			ref: ref, id: id, stackID: st.ID, fence: ns.Fence(),
 			built: built, origin: u.Origin(), blobs: bl,
-		},
+		}, s.publishBuiltCheckpoint,
 	)
 }
 

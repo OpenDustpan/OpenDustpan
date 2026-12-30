@@ -3,8 +3,10 @@ package stack_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -189,5 +191,46 @@ func TestJournalBuildRetrySameBytesCommits(t *testing.T) {
 
 	if keys := f.journalKeys(t, s.Update.ID); len(keys) != 0 {
 		t.Fatalf("journal keys after retry = %v, want none", keys)
+	}
+}
+
+// TestJournalBuildCancelPublicationRollback fails the fenced publication
+// after the blob write. The same writer must still be able to replay and
+// cancel from the same journal.
+func TestJournalBuildCancelPublicationRollback(t *testing.T) {
+	t.Parallel()
+	clk := newClock()
+	f := newRetryFixture(t, clk, pulumijournal.NewReplayer(clk.Now, ""))
+	ctx := t.Context()
+	started := f.startJournaled(t)
+	id := started.Update.ID
+	before := f.journalKeys(t, id)
+	if _, err := f.svc.Cancel(ctx, f.ref, id); !errors.Is(err, stack.ErrCheckpointUnavailable) {
+		t.Fatalf("cancel after refused publication: %v", err)
+	}
+	if _, err := f.store.CheckpointByUpdate(ctx, f.ref, id); !errors.Is(err, stack.ErrNoState) {
+		t.Fatalf("checkpoint after refused publication: %v", err)
+	}
+	if len(before) == 0 || !slices.Equal(before, f.journalKeys(t, id)) {
+		t.Fatal("refused publication changed the journal rows")
+	}
+	active, err := f.svc.Get(ctx, f.ref, id)
+	if err != nil || active.Status != stack.StatusRunning || active.Revision != started.Update.Revision {
+		t.Fatalf("writer after refused publication: %s revision %d, %v", active.Status, active.Revision, err)
+	}
+	want := f.replay(t)
+	f.checkExportAfterPublication(t, want)
+	done, err := f.svc.Cancel(ctx, f.ref, id)
+	if err != nil || done.Status != stack.StatusCanceled || len(f.journalKeys(t, id)) != 0 {
+		t.Fatalf("retry cancel: %s, %v", done.Status, err)
+	}
+	f.checkExportAfterPublication(t, want)
+}
+
+func (f *buildFixture) checkExportAfterPublication(t *testing.T, want []byte) {
+	t.Helper()
+	got, err := f.svc.Export(t.Context(), f.ref)
+	if err != nil || !bytes.Equal(got.Deployment, want) {
+		t.Fatalf("export differs from journal replay: %v", err)
 	}
 }
