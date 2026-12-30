@@ -719,10 +719,23 @@ func TestRestoreAuditsExpiredUpdateLeases(t *testing.T) {
 func TestRestoreAuditsHeldUnits(t *testing.T) {
 	t.Parallel()
 
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keep access %v", keep), func(t *testing.T) {
+			t.Parallel()
+
+			checkHeldUnitAudit(t, keep)
+		})
+	}
+}
+
+// checkHeldUnitAudit checks the report and the audit entries for one swap mode.
+func checkHeldUnitAudit(t *testing.T, keep bool) {
+	t.Helper()
+
 	setup := newRestoreServiceSetupWith(t, func(*backup.RestoreConfig) {})
 	setup.live.dev.heldUnits = slices.Repeat([]string{"ws-1"}, backup.MaxHeldUnits+1)
 
-	id, err := startRestoreOf(t, setup, plainRestore())
+	id, err := startRestoreOf(t, setup, restoreRequestOf(false, keep))
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}

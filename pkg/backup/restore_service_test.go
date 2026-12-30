@@ -285,18 +285,7 @@ func (l *restoreServiceLive) ApplyStagingKeepingAccess(ctx context.Context) (bac
 		return backup.KeepAccessResult{}, keepingErr
 	}
 
-	l.mu.Lock()
-	expired, jobs, runners := l.dev.expiredLeases, l.dev.jobs, l.dev.runners
-	l.mu.Unlock()
-
-	return backup.KeepAccessResult{
-		ExpiredUpdateLeases: expired,
-		HeldUnits:           nil,
-		Jobs:                jobs,
-		Runners:             runners,
-	}, l.ApplyStaging(
-		ctx,
-	)
+	return l.swapWithReport(ctx)
 }
 
 func (l *restoreServiceLive) BumpFailoverVersions(_ context.Context) (int64, error) {
@@ -384,6 +373,20 @@ func (l *restoreServiceLive) AppendServer(_ context.Context, e audit.Entry) (aud
 	l.dev.appends = append(l.dev.appends, e)
 
 	return e, nil
+}
+
+// swapWithReport captures the same swap result for both access modes.
+func (l *restoreServiceLive) swapWithReport(ctx context.Context) (backup.KeepAccessResult, error) {
+	l.mu.Lock()
+	result := backup.KeepAccessResult{
+		ExpiredUpdateLeases: l.dev.expiredLeases,
+		Jobs:                l.dev.jobs,
+		HeldUnits:           slices.Clone(l.dev.heldUnits),
+		Runners:             l.dev.runners,
+	}
+	l.mu.Unlock()
+
+	return result, l.ApplyStaging(ctx)
 }
 
 // devSnapshot returns a copy of the dev state, under the lock.
