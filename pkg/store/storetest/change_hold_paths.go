@@ -48,6 +48,10 @@ func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 	t.Helper()
 	testWorkspaceHoldRelease(t, newWorld)
 	testReleaseWithoutState(t, newWorld)
+	t.Run("authorized sealed workspace release", func(t *testing.T) {
+		t.Parallel()
+		testAuthorizedWorkspaceRelease(t, newWorld(t))
+	})
 	t.Run("commit an unlocked hold release", func(t *testing.T) {
 		t.Parallel()
 		checkHoldCommit(t, newWorld(t), unlockedHoldState)
