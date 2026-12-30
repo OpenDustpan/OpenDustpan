@@ -35,8 +35,7 @@ func (g ReleaseGuard) Authorize(
 		return ErrMissingDependency
 	case strings.TrimSpace(p.Subject) == "":
 		return identity.ErrUnauthenticated
-	case !unit.IsUnit() || !changehold.KnownUnitID(unit.UnitID()) ||
-		fence.Namespace == "" || unit.Namespace() != fence.Namespace:
+	case !resolvedUnit(unit, fence):
 		return identity.ErrInvalidObject
 	}
 
@@ -66,6 +65,11 @@ func (g ReleaseGuard) Authorize(
 	}
 
 	return denial
+}
+
+func resolvedUnit(unit identity.Object, fence namespace.Fence) bool {
+	return unit.IsUnit() && changehold.KnownUnitID(unit.UnitID()) &&
+		fence.Namespace != "" && unit.Namespace() == fence.Namespace
 }
 
 func deniedEntry(
