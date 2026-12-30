@@ -428,6 +428,8 @@ The body is one JSON object. A field that is not in this table fails the request
 | `verdict` | `approve` or `reject`. Any other value fails with 422 and the code `job.invalid`. |
 | `planBinding` | The plan that the caller saw. Send it with `approve` when a plan phase comes before the current phase. It has the fields `plan`, `displaySha256`, `applySha256` and `stateVersion`. Take them from the plan in the job document: its `id`, the `sha256` of its `plan-display` part, the `sha256` of its `plan-apply` part, and its `stateVersion`. When you read the [plan summary](#read-what-a-job-will-change), copy its `planBinding` and not the values of the job document, which can hold a newer plan. A `reject` needs no binding. |
 | `comment` | Optional text, at most 500 characters, with no control character and no line break. The server keeps it in the approval and in the audit log. |
+| `machine` | Optional boolean. The server ignores the value. The credential of the caller determines whether this is a machine approval. |
+| `for` | Optional list of strings. The server ignores the list. It selects the requirements that the caller can satisfy. |
 
 The server applies these rules in this order. The first rule that fails ends
 the request, and the server writes nothing to the job.

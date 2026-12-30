@@ -37,8 +37,12 @@ func (e *ApproversError) Error() string {
 	return fmt.Sprintf("%s: %s", ErrApprovers.Error(), e.detail)
 }
 
-// Is reports whether target is ErrApprovers.
-func (e *ApproversError) Is(target error) bool { return target == ErrApprovers }
+// Is matches ErrApprovers. An entry that names no eligible machine is
+// also an invalid principal ID. Keep the specific reason for callers
+// that must hide the result of the directory lookup.
+func (e *ApproversError) Is(target error) bool {
+	return target == ErrApprovers || (target == ErrInvalid && e.Reason == ApproversMachineMissing)
+}
 
 // newApproversError returns the error of reason with its detail text.
 func newApproversError(reason ApproversReason, detail string) *ApproversError {

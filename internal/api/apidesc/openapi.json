@@ -684,6 +684,15 @@
           "comment": {
             "type": "string"
           },
+          "for": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "boolean"
+          },
           "planBinding": {
             "oneOf": [
               {

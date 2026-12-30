@@ -258,7 +258,7 @@ func TestConfigMachines(t *testing.T) {
 	}{
 		{"one machine", []string{"prn-bot"}, 1, gate.NoFreshAuth(), nil},
 		{"two machines", []string{"prn-bot", "prn-bot-2"}, 2, gate.NoFreshAuth(), nil},
-		{"a name", []string{"bot"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
+		{"a name", []string{"bot"}, 1, gate.NoFreshAuth(), gate.ErrInvalid},
 		{"the ID of no principal", []string{"prn-gone"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
 		{"one good ID and one of no principal", []string{"prn-bot", "prn-gone"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
 		{"the ID of a group", []string{"grp-platform"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},

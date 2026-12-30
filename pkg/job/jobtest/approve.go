@@ -474,7 +474,15 @@ func testMachineApproval(t *testing.T, h Harness) {
 		verdictFor(&j, "bo", job.EventApprovalRecorded, only.Name))
 	refuse("no stored principal", machine("missing", ids[bot], gates[0].Name))
 
-	got := apply(t, h, f, machine(bot, ids[bot], gates[0].Name))
+	apply(t, h, f, machine(bot, ids[bot], gates[0].Name))
+
+	got, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil {
+		t.Fatalf("read the machine approval: %v", err)
+	}
+	if len(got.Phases) < 2 || len(got.Phases[1].Approvals) != 1 {
+		t.Fatal("want one stored approval on the apply phase")
+	}
 
 	ap := got.Phases[1].Approvals[0]
 	if !ap.Machine() || ap.MachineID != ids[bot] || ap.Subject != bot {

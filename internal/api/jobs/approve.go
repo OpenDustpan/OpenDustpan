@@ -49,6 +49,10 @@ type approveBody struct {
 	Verdict     string       `json:"verdict"`
 	PlanBinding *bindingBody `json:"planBinding"`
 	Comment     string       `json:"comment"`
+	// The server derives these fields from the caller and the waiting job.
+	// Accept the fields on input, but never pass them to the approval service.
+	Machine bool     `json:"machine,omitempty"`
+	For     []string `json:"for,omitempty"`
 }
 
 // bindingBody is the wire form of job.PlanBinding.

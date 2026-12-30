@@ -78,21 +78,30 @@ func TestMachineApprovalJobsAPI(t *testing.T) {
 
 	path := waitingRefresh(h)
 
+	// A client cannot choose the credential or the requirement that its approval fills.
+	const body = `{"verdict":"approve","machine":false,"for":["other"]}`
 	h.token = other.secret
-	refusal := h.call(http.MethodPost, path+"/approvals", approveBody, http.StatusForbidden)
+	refusal := h.call(http.MethodPost, path+"/approvals", body, http.StatusForbidden)
 	if !strings.Contains(refusal, `"errorCode":"job.no-requirement"`) {
 		t.Fatalf("machine that is not named = %s, want job.no-requirement", refusal)
 	}
 
 	h.token = named.secret
-	h.call(http.MethodPost, path+"/approvals", `{"verdict":"approve","machine":false}`, http.StatusBadRequest)
-	h.call(http.MethodPost, path+"/approvals", approveBody, http.StatusCreated)
+	h.call(http.MethodPost, path+"/approvals", body, http.StatusCreated)
 
 	var doc machineJob
 	h.decode(h.call(http.MethodGet, path, "", http.StatusOK), &doc)
 
+	checkMachineVerdict(t, &doc, named.id)
+	checkApproveDenials(t, h, 1)
+	checkMachineAudit(t, h, named.id, named.tokenID)
+}
+
+func checkMachineVerdict(t *testing.T, doc *machineJob, id string) {
+	t.Helper()
+
 	if len(doc.Phases) != 1 || len(doc.Phases[0].Gates) != 1 || len(doc.Phases[0].Approvals) != 1 ||
-		!slices.Equal(doc.Phases[0].Gates[0].MachineIDs, []string{named.id}) || !doc.Phases[0].Approvals[0].Machine {
+		!slices.Equal(doc.Phases[0].Gates[0].MachineIDs, []string{id}) || !doc.Phases[0].Approvals[0].Machine {
 		t.Fatalf("job = %+v, want one gate that names the machine and one machine approval", doc)
 	}
 
@@ -100,8 +109,11 @@ func TestMachineApprovalJobsAPI(t *testing.T) {
 		t.Fatalf("state = %s, want queued or dispatched", doc.State)
 	}
 
-	checkApproveDenials(t, h, 1)
-	checkMachineAudit(t, h, named.id)
+	phase := doc.Phases[0]
+	name := phase.Gates[0].Name
+	if name == "" || name == "other" || !slices.Equal(phase.Approvals[0].For, []string{name}) {
+		t.Fatalf("approval fills %v, want the stored requirement %q", phase.Approvals[0].For, name)
+	}
 }
 
 // TestHumansOnlyJobsAPI uses both credentials of the same named person.
@@ -164,17 +176,19 @@ type machinePhase struct {
 }
 
 type machineGate struct {
+	Name       string   `json:"name"`
 	HumansOnly bool     `json:"humansOnly"`
 	MachineIDs []string `json:"machineIds"`
 }
 
 type machineVerdict struct {
-	Machine bool `json:"machine"`
+	For     []string `json:"for"`
+	Machine bool     `json:"machine"`
 }
 
 // checkMachineAudit checks that one audit entry marks the approval of the
 // machine id.
-func checkMachineAudit(t *testing.T, h *rtHarness, id string) {
+func checkMachineAudit(t *testing.T, h *rtHarness, id, tokenID string) {
 	t.Helper()
 
 	listing, err := h.cluster.Store(t, 0).List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
@@ -189,7 +203,7 @@ func checkMachineAudit(t *testing.T, h *rtHarness, id string) {
 		}
 
 		if got["machine"] == "true" && got["machineId"] == id &&
-			got["credential"] == string(identity.CredentialAccessToken) && listing.Entries[i].TokenID != "" {
+			got["credential"] == string(identity.CredentialAccessToken) && listing.Entries[i].TokenID == tokenID {
 			// The admin issued the token and started the job. The machine is
 			// a different principal, so the approval counts and gets a mark.
 			if got["tokenCreatedByStarter"] != "true" {
@@ -212,24 +226,25 @@ func approverRole(h *rtHarness) string {
 }
 
 // tokenOf issues an access token of the principal id.
-func tokenOf(h *rtHarness, id string) string {
+func tokenOf(h *rtHarness, id string) approvalCredentials {
 	h.t.Helper()
 
 	var token struct {
+		ID     string `json:"id"`
 		Secret string `json:"secret"`
 	}
 	h.decode(h.call(http.MethodPost, "/api/server/principals/"+id+"/tokens", `{"name":"approver"}`,
 		http.StatusCreated), &token)
 
-	if token.Secret == "" {
-		h.t.Fatal("missing the token")
+	if token.ID == "" || token.Secret == "" {
+		h.t.Fatal("missing the token ID or secret")
 	}
 
-	return token.Secret
+	return approvalCredentials{id: id, tokenID: token.ID, secret: token.Secret}
 }
 
 type approvalCredentials struct {
-	id, secret string
+	id, tokenID, secret string
 }
 
 // approvalCaller issues a service token and grants namespace administration.
@@ -245,7 +260,7 @@ func approvalCaller(h *rtHarness, subject string) approvalCredentials {
 	h.call(http.MethodPost, "/api/server/namespaces/acme/grants",
 		`{"subject":"principal:`+principal.ID+`","role":"admin"}`, http.StatusCreated)
 
-	return approvalCredentials{id: principal.ID, secret: tokenOf(h, principal.ID)}
+	return tokenOf(h, principal.ID)
 }
 
 type workspaceMembership struct{ reader inventory.Reader }

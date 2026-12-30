@@ -337,6 +337,8 @@ func TestApproveRefusesHostileBodies(t *testing.T) {
 		{"not JSON", `approve`, http.StatusBadRequest, "request.body-invalid"},
 		{"an array", `[]`, http.StatusBadRequest, "request.body-invalid"},
 		{"unknown field", `{"verdict":"approve","actor":"root"}`, http.StatusBadRequest, "request.body-invalid"},
+		{"machine type", `{"verdict":"approve","machine":"false"}`, http.StatusBadRequest, "request.body-invalid"},
+		{"for type", `{"verdict":"approve","for":"default"}`, http.StatusBadRequest, "request.body-invalid"},
 		{"agent in the body", `{"verdict":"reject","agent":"dusty"}`, http.StatusBadRequest, "request.body-invalid"},
 		{"MFA in the body", `{"verdict":"approve","confirmAuth":"mfa"}`, http.StatusBadRequest, "request.body-invalid"},
 		{"second document", `{"verdict":"reject"}{"verdict":"approve"}`, http.StatusBadRequest, "request.body-invalid"},
