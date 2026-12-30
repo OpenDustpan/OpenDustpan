@@ -631,7 +631,7 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 		c.Event = EventApprovalRecorded
 	}
 
-	e, err := s.approvalEntry(j, a, ap, as, c.Event)
+	e, err := s.approvalEntry(ctx, j, a, ap, as, c.Event)
 	if err != nil {
 		return Job{}, fmt.Errorf("record approval: %w", err)
 	}
@@ -666,7 +666,7 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 // and the authentication when there are any. The comment is the reason. An
 // agent reference that the block cannot hold fails here, before any write.
 func (s *service) approvalEntry(
-	j *Job, a Actor, ap *Approval, as recordAs, ev Event,
+	ctx context.Context, j *Job, a Actor, ap *Approval, as recordAs, ev Event,
 ) (audit.Entry, error) {
 	changes := []audit.Change{
 		{Key: "job", Old: nil, New: string(j.ID), Layer: "", TakesEffect: ""},
@@ -695,16 +695,7 @@ func (s *service) approvalEntry(
 	}
 
 	if ap.Machine() {
-		changes = append(changes,
-			audit.Change{Key: "machine", Old: nil, New: "true", Layer: "", TakesEffect: ""},
-			audit.Change{Key: "credential", Old: nil, New: string(ap.Credential), Layer: "", TakesEffect: ""},
-		)
-
-		// A rejection needs no machine ID. checkRejector checks the right to cancel.
-		if ap.MachineID != "" {
-			changes = append(changes,
-				audit.Change{Key: "machineId", Old: nil, New: ap.MachineID, Layer: "", TakesEffect: ""})
-		}
+		changes = append(changes, s.machineChanges(ctx, j, a.Principal.TokenID, ap)...)
 	}
 
 	if ap.Plan != nil {

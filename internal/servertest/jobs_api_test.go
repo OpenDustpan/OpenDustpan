@@ -190,6 +190,12 @@ func checkMachineAudit(t *testing.T, h *rtHarness, id string) {
 
 		if got["machine"] == "true" && got["machineId"] == id &&
 			got["credential"] == string(identity.CredentialAccessToken) && listing.Entries[i].TokenID != "" {
+			// The admin issued the token and started the job. The machine is
+			// a different principal, so the approval counts and gets a mark.
+			if got["tokenCreatedByStarter"] != "true" {
+				t.Fatalf("tokenCreatedByStarter = %q, want true", got["tokenCreatedByStarter"])
+			}
+
 			return
 		}
 	}

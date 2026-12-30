@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -114,4 +115,22 @@ func (g jobGroups) GroupIDOf(ctx context.Context, name string) (string, error) {
 	}
 
 	return rows[0].ID, nil
+}
+
+// ApprovalToken reads the metadata of the exact token for the audit entry.
+// Only the principal store has this information. It reads no token digest.
+func (g jobGroups) ApprovalToken(ctx context.Context, id string) (accesstoken.Token, error) {
+	store, ok := g.principals.(interface {
+		GetToken(ctx context.Context, id string) (accesstoken.Token, error)
+	})
+	if !ok {
+		return accesstoken.Token{}, errNoPrincipalStore
+	}
+
+	token, err := store.GetToken(ctx, id)
+	if err != nil {
+		return accesstoken.Token{}, fmt.Errorf("read the approving token: %w", err)
+	}
+
+	return token, nil
 }

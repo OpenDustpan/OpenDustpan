@@ -160,6 +160,12 @@ Do this for each collection and unit that has a default, too. The job document s
 `machineIds` for each gate, `humansOnly` when true and `machine` for each approval. The audit entry of an
 approval has the changes `credential`, `machine` and `machineId`, and the ID of the token.
 
+The starter of a job can issue a token to a different principal that approves
+the job. The audit entry then shows `tokenCreatedByStarter` as `true`. A token
+from another issuer gives `false`. When the server cannot compare the issuer
+with the starter, it records `unknown`. This check never grants or refuses
+an approval.
+
 ### Read the eligibility of each machine
 
 When a rule or a default names machines, read `approvers.machineEligibility`.

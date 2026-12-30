@@ -218,7 +218,7 @@ func checkMachineEntry(t *testing.T, r *rig) {
 	}
 
 	if got["machine"] != "true" || got["credential"] != string(identity.CredentialAccessToken) ||
-		got["machineId"] != machineID {
+		got["machineId"] != machineID || got["tokenCreatedByStarter"] != "unknown" {
 		t.Errorf("changes of the entry = %v, want the marks of a machine", got)
 	}
 }
