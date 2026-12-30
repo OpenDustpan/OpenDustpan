@@ -18,6 +18,12 @@ func (h *Hold) Release(subject, reason string, now time.Time) (Hold, error) {
 	if err := h.Validate(); err != nil {
 		return Hold{}, err
 	}
+
+	return h.releaseChecked(subject, reason, now)
+}
+
+// releaseChecked requires a validated opening or the complete recovery check.
+func (h *Hold) releaseChecked(subject, reason string, now time.Time) (Hold, error) {
 	switch {
 	case h.Ended():
 		return Hold{}, ErrNone

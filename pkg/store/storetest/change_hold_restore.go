@@ -107,6 +107,12 @@ func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRe
 		testHoldOfDeletedWorkspace(t, src, dst)
 	})
 
+	t.Run("recover an unknown opening", func(t *testing.T) {
+		t.Parallel()
+		src, dst := newPair(t)
+		testUnknownHoldRecovery(t, src, dst)
+	})
+
 	for name, row := range map[string]func(unitID string) string{
 		"an unknown code": func(unitID string) string {
 			return restoreHoldRow(unitID, "job-1", "3, 'no-such-code', NULL, '', '', ''")

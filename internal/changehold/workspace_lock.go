@@ -34,7 +34,7 @@ func (r ReleaseRequest) CheckWorkspaceLock(w *workspace.Workspace, rows []Row, n
 	u := Unit{
 		Noun: "Workspace", Namespace: w.Ref.Namespace.String(), Name: w.Ref.Name.String(), ID: w.ID.String(),
 	}
-	if err := r.CheckHolds(rows, u, now); err != nil {
+	if err := r.checkForRelease(rows, u, now); err != nil {
 		return err
 	}
 

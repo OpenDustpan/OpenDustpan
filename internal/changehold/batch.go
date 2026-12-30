@@ -17,7 +17,7 @@ var ErrOpeningPending = errors.New("a change hold still needs its opening record
 // and check competing writers in the transaction that saves these ends and
 // the release audit entry. Use database time for now.
 func (r ReleaseRequest) Prepare(rows []Row, u Unit, subject string, now time.Time) ([]Hold, error) {
-	if err := r.CheckHolds(rows, u, now); err != nil {
+	if err := r.checkForRelease(rows, u, now); err != nil {
 		return nil, err
 	}
 
@@ -33,7 +33,7 @@ func (r ReleaseRequest) Prepare(rows []Row, u Unit, subject string, now time.Tim
 			return nil, ErrOpeningPending
 		}
 
-		end, err := h.Release(subject, r.Reason, now)
+		end, err := h.releaseChecked(subject, r.Reason, now)
 		if err != nil {
 			return nil, err
 		}

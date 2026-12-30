@@ -119,20 +119,17 @@ type Hold struct {
 // stores. A store calls it on each row that it reads, so that a damaged row
 // fails the read and the write that asked for it.
 func (h *Hold) Validate() error {
-	switch {
-	case h.UnitID == "" || h.Job == "" || h.Operation == "":
-		return fmt.Errorf("%w: the unit, the job or the operation is missing", ErrInvalid)
-	case !KnownUnitID(h.UnitID):
-		return fmt.Errorf("%w: the unit ID has an unknown form", ErrInvalid)
-	case h.Cause != CauseEndNotConfirmed:
-		return fmt.Errorf("%w: unknown cause", ErrInvalid)
-	case h.Phase < 0 || h.Token < 1 || h.StartedAt.IsZero():
-		return fmt.Errorf("%w: the phase, the claim or the start is missing", ErrInvalid)
-	case h.OpenedAt.IsZero() != (h.OpenCode == ""), h.OpenCode != "" && !h.OpenCode.Valid():
-		return fmt.Errorf("%w: the opening has no time or no known code", ErrInvalid)
-	default:
-		return h.validateEnd()
+	if h.unknownOpening() {
+		// An authorized release preserves the original code. Backups must
+		// still be able to read that history, never an open damaged row.
+		if h.EndKind == EndReleased {
+			return h.ValidateRelease()
+		}
+
+		return fmt.Errorf("%w: unknown opening code", ErrInvalid)
 	}
+
+	return h.validateRecord()
 }
 
 // maxUnitIDBytes bounds the stable ID of a held unit.
@@ -216,6 +213,23 @@ func (h *Hold) Blocks(w Write, s Standing) bool {
 		return false
 	default:
 		return !w.NewClaim || !s.HasClaim
+	}
+}
+
+func (h *Hold) validateRecord() error {
+	switch {
+	case h.UnitID == "" || h.Job == "" || h.Operation == "":
+		return fmt.Errorf("%w: the unit, the job or the operation is missing", ErrInvalid)
+	case !KnownUnitID(h.UnitID):
+		return fmt.Errorf("%w: the unit ID has an unknown form", ErrInvalid)
+	case h.Cause != CauseEndNotConfirmed:
+		return fmt.Errorf("%w: unknown cause", ErrInvalid)
+	case h.Phase < 0 || h.Token < 1 || h.StartedAt.IsZero():
+		return fmt.Errorf("%w: the phase, the claim or the start is missing", ErrInvalid)
+	case h.OpenedAt.IsZero() != (h.OpenCode == ""):
+		return fmt.Errorf("%w: the opening has no time or no known code", ErrInvalid)
+	default:
+		return h.validateEnd()
 	}
 }
 
