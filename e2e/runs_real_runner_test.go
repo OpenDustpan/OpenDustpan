@@ -506,9 +506,15 @@ func realRunRead(t *testing.T, env *e2e.Env, id string) realRunDoc {
 func realRunWait(t *testing.T, env *e2e.Env, id string) {
 	t.Helper()
 
-	realRunWaitFor(t, env, id, "a job that succeeded", func(doc *realRunDoc) bool {
-		return doc.State == "succeeded"
-	})
+	realRunWaitState(t, env, id, "succeeded")
+}
+
+// realRunWaitState waits until the job id has the final state want. It fails at
+// once on another final state.
+func realRunWaitState(t *testing.T, env *e2e.Env, id, want string) {
+	t.Helper()
+
+	realRunWaitFor(t, env, id, "a job with the state "+want, func(doc *realRunDoc) bool { return doc.State == want })
 }
 
 // realRunWaitSecondStep waits until the job id runs and its plan phase began the

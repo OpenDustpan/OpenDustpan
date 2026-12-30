@@ -137,6 +137,8 @@ func (s *Service) purgeOne(ctx context.Context, by *Actor, d *Deleted, now time.
 		e.Reason = "denied: " + by.Principal.Subject + " may not " + string(identity.ActionProfilePurge)
 
 		if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
+			s.lostRefusal(ctx, identity.ActionProfilePurge, audit.OutcomeDenied)
+
 			return fmt.Errorf("record denied purge of %s: %w", d.ID, appendErr)
 		}
 

@@ -59,7 +59,7 @@ func (m *Mem) Harness() Harness {
 // It changes nothing for an operation that is pending or runs. It returns
 // durable.ErrFinished for a failed or canceled operation, and
 // durable.ErrNotFound for an unknown one.
-func (m *Mem) Restart(id durable.ID) error {
+func (m *Mem) Restart(id durable.ID, last int64) error {
 	m.db.mu.Lock()
 	defer m.db.mu.Unlock()
 
@@ -68,6 +68,8 @@ func (m *Mem) Restart(id durable.ID) error {
 	switch {
 	case op == nil:
 		return durable.ErrNotFound
+	case last >= 0 && op.Attempt != 0 && int64(op.Attempt) != last:
+		return durable.ErrFinished
 	case op.State == durable.StatePending || op.State == durable.StateRunning:
 		return nil
 	case op.State != durable.StateSucceeded:
@@ -76,9 +78,10 @@ func (m *Mem) Restart(id durable.ID) error {
 
 	now := m.db.clock(0)
 	op.State, op.Steps, op.NotBefore, op.UpdatedAt = durable.StatePending, nil, now, now
-	op.Failures, op.Expiries, op.DeadlineReleases = 0, 0, 0
+	op.Failures, op.Expiries, op.LivingExpiries, op.DeadlineReleases = 0, 0, 0, 0
 	op.LastError, op.CancelRequested = "", false
 	delete(m.db.avoided, op)
+	delete(m.db.expired, op)
 
 	return nil
 }
@@ -174,6 +177,31 @@ const (
 	breakTxStart = "tx-start"
 	// breakExpiryCount counts every claim as an expiry.
 	breakExpiryCount = "expiry-count"
+	// breakGapCount counts an expiry also when its owner beat after it.
+	breakGapCount = "gap-count"
+	// breakBeatBefore takes a beat from before the expiry as a sign of life.
+	breakBeatBefore = "beat-before"
+	// breakBeatEqual takes a beat at the expiry as a sign of life.
+	breakBeatEqual = "beat-equal"
+	// breakBeatOwner takes the beat of any owner as a sign of life.
+	breakBeatOwner = "beat-owner"
+	// breakRecheck changes no count at a second check.
+	breakRecheck = "recheck"
+	// breakRecheckBefore takes a beat from before the expiry as a sign of life
+	// at a second check only.
+	breakRecheckBefore = "recheck-before"
+	// breakLivingCount counts no expiry of a living holder.
+	breakLivingCount = "living-count"
+	// breakLivingDead counts the expiry of a stopped holder as a living one too.
+	breakLivingDead = "living-dead"
+	// breakLivingReset keeps the count of living expiries at a recorded step.
+	breakLivingReset = "living-reset"
+	// breakLivingEnd sets the count of living expiries to 0 at the record of a
+	// failure too.
+	breakLivingEnd = "living-end"
+	// breakRecheckLiving counts an expiry from before the last step in the
+	// second check.
+	breakRecheckLiving = "recheck-living"
 	// breakMaxVersions ignores the version limits of a claim.
 	breakMaxVersions = "max-versions"
 	// breakAvoid lets an owner claim an operation that it must leave to
@@ -205,6 +233,8 @@ type memDB struct {
 	// operation itself, so that a rollback, which puts the old maps of ops
 	// back, cannot give the labels of a rolled-back operation to another one.
 	labels map[*durable.Operation]map[string]string
+	// expired holds the expired claims that Expiries of each operation counts.
+	expired map[*durable.Operation][]durable.Claim
 	// avoided holds the owners that must leave an operation to another owner,
 	// with the key of labels.
 	avoided   map[*durable.Operation]memAvoid
@@ -227,6 +257,7 @@ func newMemDB(broken string) *memDB {
 		ops:       map[durable.ID]*durable.Operation{},
 		byKey:     map[string]durable.ID{},
 		labels:    map[*durable.Operation]map[string]string{},
+		expired:   map[*durable.Operation][]durable.Claim{},
 		avoided:   map[*durable.Operation]memAvoid{},
 		schedules: map[string]*memSchedule{},
 		beats:     map[string]memBeat{},
@@ -378,6 +409,7 @@ func (m *memDB) start(req durable.StartRequest, now time.Time) (durable.Operatio
 		Steps:            nil,
 		Attempt:          0,
 		Expiries:         0,
+		LivingExpiries:   0,
 		DeadlineReleases: 0,
 		Failures:         0,
 		LastError:        "",
@@ -524,11 +556,57 @@ func (m *memDB) takeOver(op *durable.Operation, due dueKind, req durable.ClaimRe
 		op.Steps = nil
 	}
 
-	if due == dueTakeover || m.broken == breakExpiryCount {
+	if m.broken == breakExpiryCount {
 		op.Expiries++
 	}
 
+	if due == dueTakeover && m.broken != breakExpiryCount {
+		m.countExpiry(op)
+	}
+
 	m.take(op, req, now)
+}
+
+// livedPast reports whether the owner of the expired claim c wrote a
+// heartbeat after the expiry of c.
+func (m *memDB) livedPast(c durable.Claim) bool {
+	switch m.broken {
+	case breakGapCount:
+		return false
+	case breakBeatBefore:
+		return !m.beats[c.Owner].at.IsZero()
+	case breakBeatEqual:
+		return !m.beats[c.Owner].at.Before(c.ExpiresAt)
+	case breakBeatOwner:
+		for _, beat := range m.beats {
+			if beat.at.After(c.ExpiresAt) {
+				return true
+			}
+		}
+
+		return false
+	default:
+		return m.beats[c.Owner].at.After(c.ExpiresAt)
+	}
+}
+
+// countExpiry counts the expiry of the claim of op: a living one when its
+// holder wrote a heartbeat after it.
+func (m *memDB) countExpiry(op *durable.Operation) {
+	if m.livedPast(op.Claim) {
+		if m.broken != breakLivingCount {
+			op.LivingExpiries++
+		}
+
+		return
+	}
+
+	op.Expiries++
+	m.expired[op] = append(m.expired[op], op.Claim)
+
+	if m.broken == breakLivingDead {
+		op.LivingExpiries++
+	}
 }
 
 // dueKind says whether a claim can take an operation, and how.
@@ -629,6 +707,12 @@ func (s memStore) RecordStep(_ context.Context, f durable.StepFence, result []by
 	op.Steps = append(op.Steps, durable.StepRecord{Name: f.Step, Result: slices.Clone(result), DoneAt: now})
 	op.UpdatedAt = now
 
+	_, failed := op.Step(durable.StepFailed)
+
+	if (!failed || s.db.broken == breakLivingEnd) && s.db.broken != breakLivingReset {
+		op.LivingExpiries = 0
+	}
+
 	return nil
 }
 
@@ -689,6 +773,57 @@ func (s memStore) GiveBack(_ context.Context, c durable.Claim) error {
 		op.State = durable.StatePending
 		op.NotBefore = now
 		op.DeadlineReleases = 0
+	})
+}
+
+func (s memStore) RecheckExpiries(_ context.Context, c durable.Claim) (durable.ExpiryCounts, error) {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+
+	op, err := s.db.live(c, s.db.clock(s.skew), checkExpiry)
+	if err != nil {
+		return durable.ExpiryCounts{}, err
+	}
+
+	if s.db.broken == breakRecheck {
+		return durable.ExpiryCounts{Expiries: op.Expiries, Living: op.LivingExpiries}, nil
+	}
+
+	refuted := s.db.livedPast
+	if s.db.broken == breakRecheckBefore {
+		refuted = func(c durable.Claim) bool { return !s.db.beats[c.Owner].at.IsZero() }
+	}
+
+	counted := s.db.expired[op]
+	stay := slices.DeleteFunc(slices.Clone(counted), refuted)
+
+	op.Expiries -= len(counted) - len(stay)
+	s.db.expired[op] = stay
+
+	for _, claim := range counted {
+		if refuted(claim) && (s.db.broken == breakRecheckLiving || afterLastStep(op, claim.ExpiresAt)) {
+			op.LivingExpiries++
+		}
+	}
+
+	return durable.ExpiryCounts{Expiries: op.Expiries, Living: op.LivingExpiries}, nil
+}
+
+// afterLastStep reports whether at is after the last recorded step of op.
+func afterLastStep(op *durable.Operation, at time.Time) bool {
+	return len(op.Steps) == 0 || at.After(op.Steps[len(op.Steps)-1].DoneAt)
+}
+
+func (s memStore) FailStuck(_ context.Context, c durable.Claim, stuck durable.StuckStepError) error {
+	if err := stuck.Validate(); err != nil {
+		return err
+	}
+
+	return s.end(c, endOnCancel, func(op *durable.Operation, _ time.Time) {
+		op.State = durable.StateFailed
+		op.DeadlineReleases = 0
+		op.Failures++
+		op.LastError = stuck.Error()
 	})
 }
 

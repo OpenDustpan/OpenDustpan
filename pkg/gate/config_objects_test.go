@@ -145,7 +145,7 @@ func (*fakeEngine) Evaluate(_ context.Context, _ gate.PolicySet, requests []gate
 	answers := make([]gate.Answer, 0, len(requests))
 	for i := range requests {
 		answers = append(answers, gate.Answer{
-			RequestID: requests[i].ID, Matched: nil, Diagnostics: nil, StateIndependent: nil,
+			RequestID: requests[i].ID, Matched: nil, Diagnostics: nil, StateIndependent: nil, Unchecked: nil,
 		})
 	}
 

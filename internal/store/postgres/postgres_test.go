@@ -554,6 +554,21 @@ func TestItemKeysConformance(t *testing.T) {
 	})
 }
 
+func TestItemKeyBlobRecordsConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	secrettest.RunItemKeyBlobRecords(t, func(t *testing.T) *postgres.Store {
+		t.Helper()
+
+		return open(t, base)
+	})
+}
+
 func TestItemSealerConformance(t *testing.T) {
 	t.Parallel()
 
@@ -871,6 +886,8 @@ func tamperAuditColumn(field string) (string, bool) {
 		"value_path",
 		"value_count",
 		"object_id",
+		"subject_name",
+		"subject_namespace",
 		"idp_subject",
 		"token_id",
 		"version",
@@ -1143,6 +1160,23 @@ func TestBlobDeleteDuringBackup(t *testing.T) {
 	}
 
 	storetest.RunBlobDelete(t, func(t *testing.T) storetest.BlobDeleteStore {
+		t.Helper()
+
+		return openBackup(t, base)
+	})
+}
+
+// TestTwoSweepsAtOnce runs two retention sweeps at the same time, as after a
+// failover that lost the sweep lock.
+func TestTwoSweepsAtOnce(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL suite", envURL)
+	}
+
+	storetest.RunTwoSweeps(t, func(t *testing.T) storetest.BlobDeleteStore {
 		t.Helper()
 
 		return openBackup(t, base)
@@ -1935,6 +1969,15 @@ func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string,
 	}
 
 	return nil
+}
+
+var _ storetest.ClaimFinalizeReopener = (*auditedWorkspaces)(nil)
+
+// Reopen implements storetest.ClaimFinalizeReopener.
+func (s *auditedWorkspaces) Reopen(t *testing.T) {
+	t.Helper()
+
+	s.Store = openURL(t, s.url)
 }
 
 var _ storetest.VersionClaimForcer = (*auditedWorkspaces)(nil)

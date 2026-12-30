@@ -466,6 +466,10 @@ const (
 	// ActionCollectionUpdate allows putting a unit into a collection, or
 	// taking one out of it. Its object is the collection (ADR 51, decision 6).
 	ActionCollectionUpdate Action = "collection:update"
+	// ActionCollectionSetUnitDefaults allows setting the defaults that a
+	// collection gives its units, for example the apply timing. Its object is
+	// the collection. ActionCollectionUpdate does not include it.
+	ActionCollectionSetUnitDefaults Action = "collection:set-unit-defaults"
 	// ActionCollectionDelete allows deleting an empty collection. Its object is
 	// the collection.
 	ActionCollectionDelete Action = "collection:delete"
@@ -515,6 +519,9 @@ const (
 	// ActionServerSweepCheckpoints allows the sweep of superseded
 	// checkpoints. Its object is the installation.
 	ActionServerSweepCheckpoints Action = "server:sweep-checkpoints"
+	// ActionServerSweepSource allows the sweep of the old code of runner jobs.
+	// Its object is the installation.
+	ActionServerSweepSource Action = "server:sweep-source"
 	// ActionServerPruneNameLocks allows the prune of expired name locks. Its
 	// object is the installation.
 	ActionServerPruneNameLocks Action = "server:prune-name-locks"
@@ -614,6 +621,10 @@ const (
 	// of other persons that started in a namespace. Its object is a
 	// namespace.
 	ActionNamespaceManageAgentRuns Action = "namespace:manage-agent-runs"
+	// ActionNamespaceCleanUpItemKeys allows the delete of the item key blobs of
+	// a namespace that no record names. Only the housekeeping principal of the
+	// orphan cleanup holds it. Its object is a namespace.
+	ActionNamespaceCleanUpItemKeys Action = "namespace:clean-up-item-keys"
 	// ActionNamespaceManageAgent allows changing the agent settings of a
 	// namespace: the opt-in for direct changes, the opt-in for secret
 	// values, the default change mode and lower limits. Its object is a
@@ -706,6 +717,12 @@ const (
 	// ActionProfileManage allows deleting a profile. Its object is the
 	// namespace that holds the profile.
 	ActionProfileManage Action = "profile:manage"
+	// ActionProfileAttach allows attaching a profile to a namespace, a
+	// collection or a unit, and detaching it. Its object is the profile. Each
+	// job of the object then reads the config and the secrets of the profile,
+	// so an attach also needs profile:open on the profile and unit:manage on
+	// the object.
+	ActionProfileAttach Action = "profile:attach"
 	// ActionProfilePurge allows the final delete of a deleted profile whose
 	// recovery window ended. Only the housekeeping role of the purge of
 	// profiles holds it. Its object is the namespace that holds the profile.
@@ -823,21 +840,23 @@ func Actions() []Action {
 		ActionUnitMove, ActionServerManageAudit, ActionServerManageTokenPolicy,
 		ActionServerManageSignIn, ActionServerRestoreAccess,
 		ActionServerSweepArtifacts, ActionServerSweepBlobs, ActionServerSweepCheckpoints,
+		ActionServerSweepSource,
 		ActionServerPruneNameLocks, ActionServerExpireTemporaryAdministrators, ActionServerSweepAgentReveals,
 		ActionServerExpireGrants, ActionChangeOrderRead, ActionChangeOrderAuthor,
 		ActionUnitRunPlan,
 		ActionUnitRunApply, ActionUnitRunDestroy, ActionUnitWriteBack, ActionUnitDefineSteps,
 		ActionJobRead, ActionJobReadLogs, ActionJobReadPlans, ActionJobCancel, ActionJobApprove, ActionJobReconcile,
-		ActionJobCleanUp,
+		ActionJobCleanUp, ActionNamespaceCleanUpItemKeys,
 		ActionNamespaceManageFreezes, ActionNamespaceBreakFreeze, ActionNamespaceManageRunners,
 		ActionRunnerClaim, ActionAgentUse, ActionAgentStartRun, ActionNamespaceManageAgentRuns,
 		ActionNamespaceManageAgent, ActionServerManageAgent, ActionServerAcceptAgentSecretAccess,
 		ActionCallerManageAgentOptIns, ActionUnitObserve, ActionNamespaceReadRunners,
 		ActionRunnerJoin, ActionNamespaceReadUnmanaged, ActionNamespaceTriageUnmanaged,
 		ActionNamespaceManageSweeps, ActionNamespaceStartSweep, ActionServerLinkNamespaces,
-		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext,
+		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext, ActionCollectionSetUnitDefaults,
 		ActionBlueprintRead, ActionBlueprintPublish, ActionBlueprintRetire, ActionBlueprintSetContext, ActionUnitRedact,
-		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfilePurge,
+		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfileAttach,
+		ActionProfilePurge,
 		ActionNamespaceManageNotifications, ActionViewCreate, ActionViewRead, ActionViewDelete,
 		ActionNamespaceReadGitHostConnections, ActionNamespaceManageGitHostConnections,
 		ActionNamespaceUseGitHostConnection, ActionServerReadGitHost, ActionServerManageGitHost,
@@ -1294,6 +1313,26 @@ type Authorizer interface {
 	ListObjects(ctx context.Context, p Principal, action Action) (Scope, error)
 }
 
+// prober is an Authorizer that can answer a question that refuses nothing. A
+// decorator that keeps a record of each refusal implements it.
+type prober interface {
+	// Probe gives the answer of Authorize and keeps no record of it.
+	Probe(ctx context.Context, p Principal, action Action, obj Object) error
+}
+
+// Probe asks authz whether p may do action on obj, for a filter of a list or
+// for a flag of an answer. Nobody asked for the action, so a refusal is no
+// event and gets no record. An authz with no method Probe answers with
+// Authorize.
+// Use Authorize for an action that the caller asked for.
+func Probe(ctx context.Context, authz Authorizer, p Principal, action Action, obj Object) error {
+	if quiet, ok := authz.(prober); ok {
+		return quiet.Probe(ctx, p, action, obj)
+	}
+
+	return authz.Authorize(ctx, p, action, obj)
+}
+
 // DeniedError is the error of a denied action: the principal Subject may not
 // perform Action on Object. It unwraps to ErrDenied, so errors.Is(err,
 // ErrDenied) holds for it. ObjectKind names the kind of the object, so an
@@ -1319,8 +1358,8 @@ func (e *DeniedError) Error() string {
 func (e *DeniedError) Unwrap() error { return ErrDenied }
 
 // ObjectKind returns the kind of the object of the denial in the words of
-// the API: "namespace", "unit", "collection", "principal", "caller" or
-// "server". It names no object. It returns the empty string for an object
+// the API: "namespace", "unit", "collection", "principal", "profile", "caller"
+// or "server". It names no object. It returns the empty string for an object
 // that names no kind.
 func (e *DeniedError) ObjectKind() string {
 	switch {
@@ -1334,6 +1373,8 @@ func (e *DeniedError) ObjectKind() string {
 		return "unit"
 	case e.Object.IsCollection():
 		return "collection"
+	case e.Object.IsProfile():
+		return "profile"
 	case e.Object.IsNamespace():
 		return "namespace"
 	default:

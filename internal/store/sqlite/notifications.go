@@ -1535,14 +1535,16 @@ func (k NotificationStore) CountBefore(
 // Redeliver implements notify.Deliveries.
 func (k NotificationStore) Redeliver(
 	ctx context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry,
-) error {
+) (notify.Delivery, notify.Sink, error) {
+	var out notifystore.Redelivery
+
 	k.s.mu.RLock()
 	defer k.s.mu.RUnlock()
 
 	base := e
 	w := scopedWrite{scope: deliveryScope(id), mismatch: notify.ErrNotFound, label: "delivery " + id, entry: &e}
 
-	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope notify.Scope) error {
+	err := k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope notify.Scope) error {
 		row, err := q.GetNotificationDelivery(ctx, id)
 		if err != nil {
 			return fmt.Errorf("select delivery: %w", err)
@@ -1570,12 +1572,51 @@ func (k NotificationStore) Redeliver(
 			return fmt.Errorf("redeliver %s: %w", id, err)
 		}
 
-		if rowErr := redeliverRow(ctx, q, id, scope); rowErr != nil {
-			return rowErr
-		}
+		out, err = k.redelivered(ctx, q, id, scope)
 
-		return finishCompletion(ctx, q, id)
+		return err
 	})
+	if err != nil {
+		return notify.Delivery{}, notify.Sink{}, err
+	}
+
+	return out.Delivery, out.Sink, nil
+}
+
+// redelivered makes the delivery id pending in the transaction of q. It reads the
+// stored delivery and its sink, and gives them to the Completion of ctx. A sink that
+// is gone or fails its checks refuses nothing here: the attempt then stops the
+// delivery and records why. A delivery to a contact goes to a person, so it names no
+// sink, also when its row holds the ID of one.
+func (k NotificationStore) redelivered(
+	ctx context.Context, q *db.Queries, id string, scope notify.Scope,
+) (notifystore.Redelivery, error) {
+	var none notifystore.Redelivery
+
+	if err := redeliverRow(ctx, q, id, scope); err != nil {
+		return none, err
+	}
+
+	row, err := q.GetNotificationDelivery(ctx, id)
+	if err != nil {
+		return none, fmt.Errorf("select the stored delivery: %w", err)
+	}
+
+	d, err := notifystore.Delivery(deliveryRow(&row))
+	if err != nil {
+		return none, fmt.Errorf("delivery %s: %w", id, err)
+	}
+
+	out := notifystore.Redelivery{Delivery: d, Sink: none.Sink}
+
+	if d.Sink != "" && d.Contact == "" {
+		out.Sink, _, err = k.claimedSink(ctx, q, scope, d.Sink)
+		if err != nil && !errors.Is(err, notify.ErrPermanent) {
+			return none, err
+		}
+	}
+
+	return out, finishCompletion(ctx, q, out)
 }
 
 // redeliverRow runs the update of a redeliver of the delivery id in scope. The

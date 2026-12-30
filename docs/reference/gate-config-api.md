@@ -124,16 +124,97 @@ The example gate in version 1 uses `evaluate` mode. It matches at
 `change.planned` when the plan summary is unavailable for review.
 The pack has no approval rule.
 
+## The source of a change
+
+At `change.planned`, `context.source.kind` says how the job started:
+
+| Value | The job started from |
+| --- | --- |
+| `api` | A call of the API |
+| `cli` | A command-line client. No runner job has this value. |
+| `forge` | A push to a Git host |
+| `self-service` | A self-service order |
+| `agent` | An agent |
+| `schedule` | A schedule |
+| `trigger` | The change of another unit that this unit follows |
+
+A condition on `schedule` does not cover `trigger`. A person and a service
+token can both start a job through the API, so `api` alone cannot tell you
+who started it. This condition matches starts from schedules, changes to
+followed units, pushes and agents:
+
+```cedar
+["schedule", "trigger", "forge", "agent"].contains(context.source.kind)
+```
+
+## The counts of a plan
+
+At `change.planned`, the group `context.plan` describes the stored plan that the
+job applies:
+
+| Fact | Meaning |
+| --- | --- |
+| `context.plan.available` | `true` when the server read the whole plan. When it is `false`, each count is 0 and says nothing about the plan. |
+| `context.plan.add` | The resources that the plan creates |
+| `context.plan.change` | The resources that the plan updates, imports, moves, or takes out of the state and keeps |
+| `context.plan.replace` | The resources that the plan deletes and creates again. They are not in `destroy`. |
+| `context.plan.destroy` | The resources that the plan deletes |
+| `context.plan.resourceTypes` | The types of all these resources |
+
+A plan can also change only outputs, or only record a drift of the resources. The
+facts have no count for these. So a count of 0 everywhere does not mean that the plan
+changes nothing.
+
+To hold a plan that deletes something, and also a plan that the server cannot read,
+use this condition:
+
+```cedar
+!context.plan.available || context.plan.destroy > 0 || context.plan.replace > 0
+```
+
+A condition such as `context.plan.available && context.plan.destroy > 0` does not match
+a plan that the server cannot read. Use it only when such a plan may go on. The
+answer of the save warns about it. When such a gate then lets an unknown plan go on,
+the decision record has a `note` at the gate: `The gate did not check the plan,
+because the server does not know these facts.` The job shows the same text under `unchecked`.
+
+The plan is unknown when the runner stored no readable part (`plan-display`), when a
+person redacted the plan, when the plan is larger than 64 MiB, or when it holds
+something that the server does not know. It is also unknown when the server has no
+key for the content of the plan.
+
+The server tries again when the storage of the plans gives an error. After three
+errors, or after one minute with no answer, the plan is unknown too. The warning in
+the decision record then says that the plan storage did not answer. To try again,
+start a new job.
+
+For an unknown plan, the decision warns that the `plan` facts are not available. If
+no gate decides against the plan, the apply waits for a person who
+[starts it](jobs-api.md#start-an-apply-after-a-warn). This version has no source for
+the facts `context.change`, so today each such evaluation ends with the result
+`error` before the server reads the plan.
+
+The readable part of a Pulumi plan is the output of
+`pulumi preview --json --show-sames --show-replacement-steps`. Without these flags,
+the output leaves out some changes, and the server cannot see that they are missing.
+
+The counts come from the readable part that the runner stored. The server cannot
+compare that part with the plan file that the runner applies. So a gate on counts
+trusts the runner.
+
 ## Install a starter pack
 
 `POST /namespaces/{namespace}/gate-packs/{id}/install` needs
 `namespace:manage-gates` on the namespace. It takes no body. It adds the gate of
 the pack to the namespace in `evaluate` mode, and a gate in that mode refuses
-no change. The server does not evaluate gates at `change.planned` for a job yet,
-so the gate of the pack `change-plan` writes no decision record in this version.
+no change. The server evaluates gates at `change.planned` for the stored plan of a
+runner job, before the apply. The decision record shows if the gate matched.
+This version has no source for the facts `context.change`. So each evaluation at
+`change.planned` of a job ends with the result `error`, and the record names no
+gate.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   "$DUSTPAN_URL/api/dustpan/v1/namespaces/acme/gate-packs/change-plan/install"
 ```
 
@@ -240,7 +321,7 @@ approval default has no installation row.
 A gate:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/gates"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/gates"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"decisionPoint":"state.write","condition":"context.operation.kind == \"unlock\"","outcome":"deny","message":"Unlocks are denied"}' \
@@ -250,7 +331,7 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
 An access limit:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/access-limits"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/access-limits"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"policy":"forbid (principal, action == OpenDustpan::Action::\"unit:write\", resource);"}' \
@@ -261,7 +342,7 @@ An approval rule. The group `platform` must exist, with at least one member (see
 [Principals and groups](../guides/principals-and-groups.md)):
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/approval-rules"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"count":1,"approvers":{"groups":["platform"]}}' \
@@ -271,7 +352,7 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
 An approval default, for a namespace, a collection or a unit:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/approval-default"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"count":1,"approvers":{"groups":["platform"]}}' \
@@ -281,7 +362,7 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
 A path set. The first `PUT` makes it:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/path-sets"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/path-sets"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"globs":["modules/net/**"]}' \
@@ -292,8 +373,8 @@ An ownership rule. The group `platform` must exist, with at least one member. Th
 first `PUT` makes the rule, and an access token can send it:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/ownership-rules?pageSize=50"
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/ownership-rules?pageSize=50"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PUT -H @- -H "Content-Type: application/json" \
   -d '{"count":1,"approvers":{"groups":["platform"]},"paths":["modules/net/**"]}' \
   "$SCOPE/ownership-rules/network"
 ```
@@ -386,6 +467,11 @@ names both.
 An answer also holds `id`, `version`, and `checkedWith`: the `engine` and the
 `schema` that the gate passed when the server saved it. An answer shows the
 effective `mode` and `onError`, also when the request left them empty.
+
+The answer of a save can hold `warnings`. The server stored the gate, but a change
+passes it while the server does not know some facts, for example the plan. Each
+warning names the flag, such as `context.plan.available`. Only a gate that denies or
+needs an approval gives this warning. Do not send `warnings` in a request.
 
 The server checks the condition and the `unless` clause against the fact schema
 of the decision point before it stores the gate. A gate that does not parse, that
@@ -750,25 +836,25 @@ Each answer holds the field `errorCode`.
 | Status | `errorCode` | Cause | The command that helps |
 | --- | --- | --- | --- |
 | 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send no `id` and no `scope`. See [the gate document](#the-gate-document), [the access limit document](#the-access-limit-document), [the path set document](#the-path-set-document) or [the ownership rule document](#the-ownership-rule-document) |
-| 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/collections"` |
+| 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `GET $SERVER/api/dustpan/v1/namespaces/acme/collections` |
 | 400 | `request.if-match-invalid` | The `If-Match` header is not one version in quotes | Send `-H 'If-Match: "1"'` |
 | 400 | `request.if-none-match-invalid` | The `If-None-Match` header is not `*`, or the request has an `If-Match` header too | Send `-H 'If-None-Match: *'` to only make an object, or `-H 'If-Match: "1"'` to replace one |
 | 400 | `request.invalid-query` | A query parameter of the list of ownership rules is not valid | Send the request again without `pageToken`, with a `pageSize` from 1 to 256 |
 | 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header is not one valid key | Send one key of 1 to 255 printable ASCII characters |
 | 400 | `request.idempotency-key-unavailable` | The server keeps no `Idempotency-Key` records | Send the request without the header |
-| 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/me/grants"` |
+| 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `GET $SERVER/api/dustpan/v1/me/grants` |
 | 403 | `mfa.fresh-step-required` | The setting `freshAuthEnabled` is on, and the change has no recent sign-in or uses an access token. For an ownership rule, see [the changes that an access token can make](#changes-that-an-access-token-can-make). | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
-| 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"` |
+| 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `GET $SCOPE/approval-rules` |
 | 404 | `unit.not-found` | A `PUT` names a stack or a workspace that does not exist now, or a deleted one | Make the stack or the workspace first, then repeat the call |
-| 409 | `gate.version-conflict` | The stored version is not the version of `If-Match`. For an access limit: also when another limit of the installation or of the namespace changed during the save. | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
+| 409 | `gate.version-conflict` | The stored version is not the version of `If-Match`. For an access limit: also when another limit of the installation or of the namespace changed during the save. | Read the version with `GET $SCOPE/approval-default`, then repeat the change with `If-Match` |
 | 409 | `gate.held-locks` | A gate at `state.write`, and tools hold locks on stacks or workspaces in its scope. The answer lists each lock. The server stores nothing. | Repeat the call with `"acceptHeldLocks": true` in the body (see [Held locks](#held-locks)) |
-| 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
-| 412 | `gate.object-exists` | The `PUT` has `If-None-Match: *` and the object exists | Read the object with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then choose another ID or replace it with `If-Match` |
+| 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `GET $SERVER/api/dustpan/v1/namespaces/acme/approval-rules`, then choose another ID |
+| 412 | `gate.object-exists` | The `PUT` has `If-None-Match: *` and the object exists | Read the object with `GET $SCOPE/approval-rules`, then choose another ID or replace it with `If-Match` |
 | 409 | `request.idempotency-key-in-progress` | The first request with this `Idempotency-Key` has not ended | Send the same request again later |
 | 409 | `request.idempotency-key-lost` | A newer request took the `Idempotency-Key` before this request ended. The server stores nothing. | Send the same request again later |
 | 422 | `request.idempotency-key-reused` | The `Idempotency-Key` was used with another request | Send a new key for a new request |
-| 428 | `request.precondition-required` | A replace or a delete of a path set or of an ownership rule has no `If-Match` header | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/path-sets/network"`, then repeat the change with `If-Match` |
+| 428 | `request.precondition-required` | A replace or a delete of a path set or of an ownership rule has no `If-Match` header | Read the version with `GET $SCOPE/path-sets/network`, then repeat the change with `If-Match` |
 | 422 | `gate.invalid` | A field is not valid, an ID is not valid, or the engine refuses the policy. The message names the first problem. | Fix the field that the message names, then repeat the call |
-| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB. The globs of a path set, or the `paths` of an ownership rule, are over 8 KiB. The scope holds the most objects of the kind. For approval rules and path sets the most is 64, and for ownership rules it is 256. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
+| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB. The globs of a path set, or the `paths` of an ownership rule, are over 8 KiB. The scope holds the most objects of the kind. For approval rules and path sets the most is 64, and for ownership rules it is 256. | List the scope with `GET $SCOPE/approval-rules`, then delete an object that you do not need |
 | 403 | `gate.limit-group-reach` | An access limit names a group, and the caller may not manage groups with `server:manage-groups`. The server stores nothing. | Ask a holder of `server:manage-groups` to save the limit |
 | 503 | `gate.unavailable` | The server has no policy engine, or the engine does not answer. For a gate at `state.write`: the server cannot read the held locks. For an access limit that names a group: the server cannot decide if the caller may manage groups. The server stores nothing. | Check the server with `curl "$SERVER/health/ready"`, then repeat the call |

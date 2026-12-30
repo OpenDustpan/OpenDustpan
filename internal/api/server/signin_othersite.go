@@ -42,10 +42,12 @@ const (
 )
 
 // Causes in the key of the limiter of the audit. Each one is a fixed text, so
-// a refusal of one cause does not hide a refusal of the other.
+// a refusal of one cause does not hide a refusal of another.
 const (
 	causeOtherSite       = "other-site"
 	causeSignInMediaType = "media-type"
+	causeProviderBuild   = "provider-build"
+	causeReturnPath      = "return-path"
 )
 
 // otherSiteLogWindow is the time for which the server writes no second log
@@ -68,18 +70,18 @@ func (l *otherSiteLog) allow(now time.Time) bool {
 }
 
 // refuseSignInOrigin records the refusal cause of the check against login CSRF
-// and returns its answer. The audit entry names actor, the sign-in route.
-func (h *Handler) refuseSignInOrigin(r *http.Request, actor string, cause error) error {
+// and returns its answer. The audit entry names the actor of the sign-in route.
+func (h *Handler) refuseSignInOrigin(r *http.Request, route signInRoute, cause error) error {
 	ctx := r.Context()
 
 	if errors.Is(cause, sessionauth.ErrSignInMediaType) {
-		h.recordSignInOrigin(ctx, r, actor, causeSignInMediaType, reasonSignInMediaType)
+		h.recordSignInDenial(ctx, r, route, causeSignInMediaType, reasonSignInMediaType)
 
 		return errSignInMediaType
 	}
 
-	h.recordSignInOrigin(ctx, r, actor, causeOtherSite, reasonOtherSite+h.signIn.publicOrigin())
-	h.logOtherSite(ctx, actor)
+	h.recordSignInDenial(ctx, r, route, causeOtherSite, reasonOtherSite+h.signIn.publicOrigin())
+	h.logOtherSite(ctx, route.actor)
 
 	return errSignInOtherSite
 }
@@ -96,32 +98,33 @@ func (h *Handler) logOtherSite(ctx context.Context, actor string) {
 		slog.String("route", actor), slog.String("public_url", h.signIn.publicOrigin()))
 }
 
-// recordSignInOrigin writes the audit entry of a sign-in that the check
-// against login CSRF refused. The request has no principal yet, so the entry
-// names actor, the sign-in route. The limiter of the denial recorder bounds
+// recordSignInDenial writes the audit entry of a sign-in that a sign-in route
+// refused before the sign-in service ran. The request has no principal yet, so the entry
+// names the actor of the sign-in route. The limiter of the denial recorder bounds
 // the entries: under a burst it writes the first refusal of each cause in a
 // window and counts the others.
-func (h *Handler) recordSignInOrigin(ctx context.Context, r *http.Request, actor, cause, reason string) {
+func (h *Handler) recordSignInDenial(ctx context.Context, r *http.Request, route signInRoute, cause, reason string) {
 	var p identity.Principal
 
-	p.Subject = actor
+	p.Subject = route.actor
 
-	// The limiter keys the entry by the client address, the cause and the actor.
-	// The actor is a fixed sign-in route or a configured provider, and the cause
-	// is one of two fixed texts. Neither one comes from the request, so a client
-	// writes at most two entries for each route in a window. A refusal does not
-	// hide one of another client, another route or the other cause.
+	// The limiter keys the entry by the client address, the cause and the route kind.
+	// The route is fixed or names a provider that exists, and the cause
+	// is one of four fixed texts. The actor names no text that only the request
+	// holds, so a client writes at most four entries for each route in a window.
+	// A refusal does not hide one of another client, another route or another
+	// cause.
 	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
 		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(), Reason: reason,
 		ReasonWithin: nil, Window: 0,
-	}, denials.KeyHint{Code: signInOriginCode(actor, cause), ByClient: true})
+	}, denials.KeyHint{Code: signInOriginCode(route.limiterCode(), cause), ByClient: true})
 }
 
 // signInOriginCode returns the code of the limiter key of a refusal. The cause
 // comes first: the recorder cuts a long code, and the ID of a provider can be
 // long.
-func signInOriginCode(actor, cause string) string {
-	return cause + ":" + actor
+func signInOriginCode(routeCode, cause string) string {
+	return cause + ":" + routeCode
 }
 
 // publicOrigin returns the origin of the public URL, the first of the allowed

@@ -203,6 +203,8 @@ type fakeServer struct {
 	// credentials answers the request for the credentials of a step when it
 	// is not nil. The default answer holds the token stubBearer.
 	credentials func(step string) *session.Response
+	// variables answers the request for the run variables when it is not nil.
+	variables func() *session.Response
 	// credentialCalls holds the step of each request for credentials.
 	credentialCalls []string
 	renewals        int
@@ -229,24 +231,24 @@ func newFake(steps ...protocol.Step) *fakeServer {
 	return &fakeServer{
 		mu: sync.Mutex{}, version: 1,
 		assignment: protocol.Assignment{
-			Namespace:      "acme",
-			Unit:           "opentofu/acme/net",
-			Tool:           "opentofu",
-			Job:            "job-1",
-			Phase:          "plan",
-			Sweep:          "",
-			ServerURL:      server,
-			Source:         nil,
-			FileSet:        nil,
-			Variables:      false,
-			Steps:          steps,
+			Namespace: "acme",
+			Unit:      "opentofu/acme/net",
+			Tool:      "opentofu",
+			Job:       "job-1",
+			Phase:     "plan",
+			Sweep:     "",
+			ServerURL: server,
+			Source:    nil,
+			FileSet:   nil,
+			Variables: false,
+			TimeLimit: 0, Steps: steps,
 			Plan:           nil,
 			GitCredentials: "none",
 			GitHelper:      "",
 			Profile:        "",
 		},
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
-		begun: nil, credentials: nil, credentialCalls: nil,
+		begun: nil, credentials: nil, variables: nil, credentialCalls: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
 		planParts: map[string]string{}, code: nil, commits: nil, commitAnswer: nil, streamAnswer: nil, streams: 0,
 	}
@@ -381,8 +383,13 @@ func (f *fakeServer) credentialsAnswer(req *session.Request) *session.Response {
 
 // runBegin runs the begin hook for req and returns its answer, or nil when
 // there is no hook and no answer. The hook runs without the lock, so that a
-// renewal is answered while it waits.
+// renewal is answered while it waits. It also answers the request for the run
+// variables.
 func (f *fakeServer) runBegin(req *session.Request) *session.Response {
+	if req.Path == protocol.PathSessionVariables && f.variables != nil {
+		return f.variables()
+	}
+
 	name, ok := beginName(req.Path)
 	if !ok {
 		return nil

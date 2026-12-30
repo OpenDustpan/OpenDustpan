@@ -123,6 +123,9 @@ type Service struct {
 	bootstrap  []string
 	settings   Settings
 	limits     LimitGroups
+	// accessLimits is nil when the server keeps no access limits. See
+	// SetAccessLimits.
+	accessLimits limitProber
 	// holder reads the holder of a grant in the transaction of a write,
 	// when the Service runs in one. Nil reads the directory.
 	holder principalReader
@@ -156,18 +159,19 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}
 
 	return &Service{
-		store:      cfg.Store,
-		directory:  cfg.Directory,
-		namespaces: cfg.Namespaces,
-		authz:      cfg.Authorizer,
-		reach:      cfg.Reach,
-		now:        now,
-		newID:      newID,
-		bootstrap:  slices.Clone(cfg.BootstrapAdmins),
-		settings:   cfg.Settings,
-		limits:     cfg.LimitGroups,
-		holder:     nil,
-		trustFresh: freshstep.Guard{},
+		store:        cfg.Store,
+		directory:    cfg.Directory,
+		namespaces:   cfg.Namespaces,
+		authz:        cfg.Authorizer,
+		reach:        cfg.Reach,
+		now:          now,
+		newID:        newID,
+		bootstrap:    slices.Clone(cfg.BootstrapAdmins),
+		settings:     cfg.Settings,
+		limits:       cfg.LimitGroups,
+		holder:       nil,
+		accessLimits: nil,
+		trustFresh:   freshstep.Guard{},
 	}, nil
 }
 
@@ -271,10 +275,13 @@ func (s *Service) UpdateRole(
 		return Role{}, err
 	}
 
+	w := *s
+	w.snapshotLimits(ctx, caller)
+
 	// The store runs the checks in the transaction of the write, so a
 	// revoke, a membership change, a grant or a role update that commits
 	// first is visible to them.
-	if err := s.store.UpdateRole(ctx, r, change(e, r.UpdatedAt, RoleRef(id)), s.roleCheck(caller, r)); err != nil {
+	if err := s.store.UpdateRole(ctx, r, change(e, r.UpdatedAt, RoleRef(id)), w.roleCheck(caller, r)); err != nil {
 		return Role{}, fmt.Errorf("update role %q: %w", id, err)
 	}
 
@@ -422,7 +429,7 @@ func grantWithReference(
 		return Grant{}, nil, agentErr
 	}
 
-	s, chain, err := s.prepareGrantWrite(ctx, in.Object)
+	s, chain, err := s.prepareGrantWrite(ctx, granter, in.Object, in.moreActions()...)
 	if err != nil {
 		return Grant{}, nil, err
 	}
@@ -487,7 +494,7 @@ func compareThenDecide(
 // of the object of g before the write. It meets the grant checks port of the
 // agent service.
 func (s *Service) ConnectGrantCheck(ctx context.Context, granter identity.Principal, g Grant) (GrantCheck, error) {
-	s, chain, err := s.prepareGrantWrite(ctx, g.Object)
+	s, chain, err := s.prepareGrantWrite(ctx, granter, g.Object)
 	if err != nil {
 		return nil, err
 	}
@@ -915,7 +922,14 @@ func RoleRef(id string) string {
 // entry still says what a grant gave after a revoke:
 // "grant:<id> <subject> <role> <object>".
 func GrantRef(g Grant) string {
-	return "grant:" + g.ID + " " + g.Subject.String() + " " + g.Role + " " + g.Object.String()
+	return GrantRowRef(g.ID, g.Subject.String(), g.Role, g.Object.String())
+}
+
+// GrantRowRef is GrantRef for the stored texts of a grant. A store uses it to
+// end a grant without a decode of the row, so that a row that does not decode
+// cannot keep the grant alive.
+func GrantRowRef(id, subject, role, object string) string {
+	return "grant:" + id + " " + subject + " " + role + " " + object
 }
 
 // GrantIDRef returns the audit object of the grant id when the grant is not
@@ -1338,9 +1352,12 @@ func (s *Service) getRoleFromReads(ctx context.Context, id string) (Role, error)
 	return s.GetRole(ctx, id)
 }
 
-// isSiteAdministrator is IsSiteAdministrator with the authorizer of s.
+// isSiteAdministrator is IsSiteAdministrator with the grants and the access limits
+// that s asks.
 func (s *Service) isSiteAdministrator(ctx context.Context, caller identity.Principal) (bool, error) {
-	return IsSiteAdministrator(ctx, s.authz, caller)
+	return holdsSiteAdministrator(caller, func(action identity.Action) error {
+		return s.allowed(ctx, caller, action, identity.ServerObject())
+	})
 }
 
 // IsSiteAdministrator reports whether the access decision of authz makes caller
@@ -1350,12 +1367,20 @@ func (s *Service) isSiteAdministrator(ctx context.Context, caller identity.Princ
 // administrator. It returns the error of a decision that fails for another
 // reason than a denial.
 func IsSiteAdministrator(ctx context.Context, authz identity.Authorizer, caller identity.Principal) (bool, error) {
+	return holdsSiteAdministrator(caller, func(action identity.Action) error {
+		return authz.Authorize(ctx, caller, action, identity.ServerObject())
+	})
+}
+
+// holdsSiteAdministrator is the rule of IsSiteAdministrator. ask decides one
+// action of caller on the installation.
+func holdsSiteAdministrator(caller identity.Principal, ask func(identity.Action) error) (bool, error) {
 	if caller.Admin {
 		return true, nil
 	}
 
 	for _, action := range builtInActions(RoleSiteAdministrator) {
-		err := authz.Authorize(ctx, caller, action, identity.ServerObject())
+		err := ask(action)
 		if err == nil {
 			continue
 		}
@@ -1439,7 +1464,7 @@ func (s *Service) limitReadable(ctx context.Context, caller identity.Principal, 
 		return false
 	}
 
-	return s.authz.Authorize(ctx, caller, identity.ActionNamespaceReadGates, identity.NamespaceObject(ns)) == nil
+	return s.allowed(ctx, caller, identity.ActionNamespaceReadGates, identity.NamespaceObject(ns)) == nil
 }
 
 // checkMoveGrant checks one grant of a move target against the unit it would
@@ -1474,7 +1499,7 @@ func (s *Service) revokeStored(
 		return Grant{}, revokeReadError(err)
 	}
 
-	s, chain, err := s.prepareGrantWrite(ctx, g.Object)
+	s, chain, err := s.prepareGrantWrite(ctx, caller, g.Object)
 	if err != nil {
 		return Grant{}, err
 	}
@@ -1610,7 +1635,7 @@ func (s *Service) checkDelegationGranter(ctx context.Context, granter identity.P
 		return nil
 	}
 
-	err := s.authz.Authorize(ctx, granter, identity.ActionServerManageAccess, identity.ServerObject())
+	err := s.allowed(ctx, granter, identity.ActionServerManageAccess, identity.ServerObject())
 	if errors.Is(err, identity.ErrDenied) {
 		return fmt.Errorf("%w: role %q holds a principal action, which needs %s on the installation",
 			ErrEscalation, role.ID, identity.ActionServerManageAccess)
@@ -1754,7 +1779,7 @@ func (s *Service) checkNamespaceTokenGranter(
 	}
 
 	if obj.IsServer() || obj.Namespace() == "" {
-		err := s.authz.Authorize(ctx, granter, identity.ActionServerManageAccess, identity.ServerObject())
+		err := s.allowed(ctx, granter, identity.ActionServerManageAccess, identity.ServerObject())
 		if errors.Is(err, identity.ErrDenied) {
 			return fmt.Errorf("%w: role %q holds %s, which needs %s on the installation",
 				ErrEscalation, role.ID, identity.ActionNamespaceManagePrincipalTokens,
@@ -1764,7 +1789,7 @@ func (s *Service) checkNamespaceTokenGranter(
 		return err
 	}
 
-	if err := s.authz.Authorize(ctx, granter, identity.ActionServerManageAccess, identity.ServerObject()); err == nil {
+	if err := s.allowed(ctx, granter, identity.ActionServerManageAccess, identity.ServerObject()); err == nil {
 		return nil
 	} else if !errors.Is(err, identity.ErrDenied) {
 		return err

@@ -100,17 +100,27 @@ type Error struct {
 	// for any other code. For an answer with no code it is "unavailable" with
 	// the status 429 or 5xx, and else empty.
 	Code string
+	// Supported is the range of the releases that the server accepts, for example
+	// "1.6.x to 1.8.x", when Code is version-unsupported and the answer has a
+	// range of exactly this form, else empty.
+	Supported string
 	// RetryAfter is the value of the header Retry-After of the answer, or 0.
 	RetryAfter time.Duration
 }
 
-// Error returns the status and the code of the answer.
+// Error returns the status and the code of the answer, and the range of the
+// releases that the server accepts.
 func (e *Error) Error() string {
 	if e.Code == "" {
 		return fmt.Sprintf("the server answered %d", e.Status)
 	}
 
-	return fmt.Sprintf("the server answered %d %s", e.Status, e.Code)
+	text := fmt.Sprintf("the server answered %d %s", e.Status, e.Code)
+	if e.Supported != "" {
+		text += ", and accepts the releases " + e.Supported
+	}
+
+	return text
 }
 
 // Is matches the sentinel of the code of e.
@@ -372,7 +382,12 @@ func check(resp *Response, want int) error {
 
 	var body protocol.Error
 	if resp.Status >= statusError && json.Unmarshal(resp.Body, &body) == nil && body.Code != "" {
-		return &Error{Status: resp.Status, Code: knownCode(body.Code), RetryAfter: resp.RetryAfter}
+		return &Error{
+			Status:     resp.Status,
+			Code:       knownCode(body.Code),
+			Supported:  body.SupportedRange(),
+			RetryAfter: resp.RetryAfter,
+		}
 	}
 
 	// A proxy or a load balancer in front of the server answers 429 and
@@ -383,7 +398,7 @@ func check(resp *Response, want int) error {
 		code = protocol.ErrorUnavailable
 	}
 
-	return &Error{Status: resp.Status, Code: code, RetryAfter: resp.RetryAfter}
+	return &Error{Status: resp.Status, Code: code, Supported: "", RetryAfter: resp.RetryAfter}
 }
 
 // unknownCode replaces a code that is not a code of the runner protocol.
@@ -564,6 +579,29 @@ func (s *Session) Credentials(ctx context.Context, step string) (protocol.Creden
 	}
 
 	return cr, nil
+}
+
+// Variables gets the run variables of the job. The answer holds secrets: the
+// caller must mask them before it starts a step. The error holds no part of the
+// answer.
+func (s *Session) Variables(ctx context.Context) (protocol.RunVariables, error) {
+	var none protocol.RunVariables
+
+	resp, err := s.Get(ctx, protocol.PathSessionVariables)
+	if err != nil {
+		return none, err
+	}
+
+	if err = check(resp, statusOK); err != nil {
+		return none, fmt.Errorf("get the run variables: %w", err)
+	}
+
+	var got protocol.RunVariables
+	if err = json.Unmarshal(resp.Body, &got); err != nil {
+		return none, fmt.Errorf("%w: the answer with the run variables is not valid", ErrRefused)
+	}
+
+	return got, nil
 }
 
 // EndStep records the end of the step.

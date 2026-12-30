@@ -72,7 +72,7 @@ func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublis
 		return registry.Release{}, err
 	}
 
-	rec, err := s.publishNamespace(ctx, c, req.Namespace)
+	rec, err := s.publishNamespace(ctx, c, req.Namespace, "")
 	if err != nil {
 		return registry.Release{}, err
 	}
@@ -92,7 +92,8 @@ func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublis
 	}
 
 	p, err := s.prepare(ctx, addr, PublishRequest{
-		Namespace: req.Namespace, Name: req.Name, Version: req.Version, Protocols: nil, Files: req.Files,
+		NamespaceID: "",
+		Namespace:   req.Namespace, Name: req.Name, Version: req.Version, Protocols: nil, Files: req.Files,
 	})
 	if err != nil {
 		return registry.Release{}, s.pluginRefusal(ctx, c, rec, version, err)
@@ -157,7 +158,12 @@ var errPublishRefused = fmt.Errorf("%w: no publish in this namespace", identity.
 // so they go through the shared denial limiter: one entry for each key in a
 // window, and the next entry carries the count. A namespace that does not exist
 // returns errPublishRefused, the error of a caller without the publish action.
-func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespace.Name) (namespace.Namespace, error) {
+func (s *Service) publishNamespace(
+	ctx context.Context,
+	c *Caller,
+	name namespace.Name,
+	id namespace.ID,
+) (namespace.Namespace, error) {
 	var none namespace.Namespace
 
 	ns, err := namespace.ParseName(name.String())
@@ -183,6 +189,12 @@ func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespac
 		s.logger.ErrorContext(ctx, "read of a namespace failed for a publish", slog.Any("cause", err))
 
 		return none, ErrPublishFailed
+	}
+
+	if rec.Name != ns || (id != "" && (!namespace.HasIDForm(string(id)) || id != rec.ID)) {
+		s.denyServerLimited(ctx, c, identity.ActionRegistryPublish, reasonNotFound)
+
+		return none, errPublishRefused
 	}
 
 	return rec, nil

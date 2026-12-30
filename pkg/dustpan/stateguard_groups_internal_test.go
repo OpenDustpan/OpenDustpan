@@ -116,7 +116,7 @@ func newGroupsGuard(t *testing.T, limit gate.AccessLimit) groupsGuard {
 	cfg.installationKind = installation.KindProduction
 	cfg.now = func() time.Time { return time.Unix(1_700_000_000, 0) }
 
-	gates, err := newStateWriteGates(cfg, nss)
+	gates, err := newStateWriteGates(cfg, nss, cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("newStateWriteGates() = %v, %v", gates.svc, err)
 	}

@@ -26,6 +26,8 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -272,7 +274,8 @@ const statePath = "/tofu/state/{namespace}/{workspace}"
 // not read the database first.
 func (h *Handler) enforce(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+		ctx := jobattempt.WithRequest(r.Context())
+		r = r.WithContext(ctx)
 
 		p, err := h.authenticate(r)
 		if err != nil {
@@ -464,8 +467,8 @@ func classifyNamespace(err error) (int, string, bool) {
 	}
 }
 
-// classifyAccess maps the errors of the sign-in, the names and the lock to a
-// status. ok is false for any other error.
+// classifyAccess maps the errors of the sign-in, the names, the lock and
+// the claims to a status. ok is false for any other error.
 func classifyAccess(err error) (int, string, bool) {
 	switch {
 	case errors.Is(err, identity.ErrRateLimited):
@@ -477,7 +480,7 @@ func classifyAccess(err error) (int, string, bool) {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return http.StatusUnauthorized, "unauthenticated", true
 	case errors.Is(err, identity.ErrDenied):
-		return http.StatusForbidden, "permission denied", true
+		return http.StatusForbidden, errcode.ForbiddenText(err, "permission denied"), true
 	case errors.Is(err, workspace.ErrNotFound), errors.Is(err, workspace.ErrNoState),
 		errors.Is(err, namespace.ErrNotFound):
 		return http.StatusNotFound, "not found", true
@@ -488,6 +491,20 @@ func classifyAccess(err error) (int, string, bool) {
 		return http.StatusLocked, "workspace is locked", true
 	case errors.Is(err, workspace.ErrAlreadyExists):
 		return http.StatusConflict, "workspace already exists", true
+	default:
+		return classifyClaim(err)
+	}
+}
+
+// classifyClaim maps the errors of a write that a live claim of a runner job
+// refuses to a status. ok is false for any other error.
+func classifyClaim(err error) (int, string, bool) {
+	switch {
+	case errors.Is(err, workspace.ErrWholeUnitLocked):
+		return http.StatusLocked, wholeUnitLockedText(err), true
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		return http.StatusConflict, "another state version became current after the base of the claim: " +
+			"plan again in a new job", true
 	default:
 		return 0, "", false
 	}
@@ -526,6 +543,18 @@ func refusedWriteText(err error) string {
 	default:
 		return overrideText
 	}
+}
+
+// wholeUnitLockedText returns the text of a 423 for a write while the claim of
+// another apply holds the workspace. It names the claim, its job and its case.
+func wholeUnitLockedText(err error) string {
+	held, ok := errors.AsType[*workspace.WholeUnitHeldError](err)
+	if !ok || held.Case == workspace.StrictNone {
+		return "an apply holds the workspace: wait for it to finish"
+	}
+
+	return "claim " + held.Claim + " of job " + held.Job + " holds the workspace, case " +
+		string(held.Case) + ": wait for the apply to finish"
 }
 
 // classifyState maps the errors of a state write to a status. ok is false for

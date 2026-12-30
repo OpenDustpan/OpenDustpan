@@ -37,6 +37,12 @@ func claimerCases() []suiteCase {
 		{"claimer: release during a cancel ends canceled, or failed after a change", testReleaseCancel},
 		{"claimer: an unknown release reason is refused and releases nothing", testReleaseUnknownReason},
 		{"claimer: a give-back does not count a refusal", testReleaseGiveBackCountsNothing},
+		{"claimer: a postponed deliver phase waits and counts no try", testPostpone},
+		{"claimer: a postponed phase whose commit began needs the search", testPostponeBegun},
+		{"claimer: postpone during a cancel ends the job canceled", testPostponeCancel},
+		{"claimer: a wait is never shorter than asked", testPostponeRoundsUp},
+		{"claimer: a delayed release of a canceled operation does not delay it", testDelayedReleaseCanceled},
+		{"claimer: postpone refuses a bad wait, another phase and a lost claim", testPostponeRefused},
 		{"claimer: the third refusal fails the phase", testReleaseRefusalBound},
 		{"claimer: a refusal during a cancel keeps the cancel", testReleaseRefusalCancel},
 		{"claimer: the third refusal after a change keeps the warning", testReleaseRefusalAfterChange},
@@ -141,7 +147,7 @@ func changeSteps() []job.Step {
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 		},
 		{
-			Name: "apply", Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{toolTofu, "apply"}, Env: nil,
+			Name: stepApply, Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{toolTofu, "apply"}, Env: nil,
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: true, Outputs: nil,
 		},
 	}

@@ -32,6 +32,16 @@ func methods(secret []byte) []method {
 
 			return err
 		}},
+		{"BranchHead", forge.CapFiles, func(ctx context.Context, f forge.Forge, repo string) error {
+			_, err := f.BranchHead(ctx, repo, "main")
+
+			return err
+		}},
+		{"TagCommit", forge.CapFiles, func(ctx context.Context, f forge.Forge, repo string) error {
+			_, err := f.TagCommit(ctx, repo, "v1")
+
+			return err
+		}},
 		{"ReadFile", forge.CapFiles, func(ctx context.Context, f forge.Forge, repo string) error {
 			_, err := f.ReadFile(ctx, repo, validBase, "README.md", 1<<20)
 

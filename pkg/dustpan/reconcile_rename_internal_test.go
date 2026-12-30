@@ -77,7 +77,7 @@ func newRenameEnv(t *testing.T, st *BuiltinStore) *renameEnv {
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	_, gates, err := newCollectionAndGateServices(cfg, namespaces)
+	gates, err := newStateWriteGates(cfg, namespaces, cfg.authorizer)
 	if err != nil {
 		t.Fatalf("gate service: %v", err)
 	}
@@ -89,7 +89,8 @@ func newRenameEnv(t *testing.T, st *BuiltinStore) *renameEnv {
 	return &renameEnv{store: st, cfg: cfg, svc: svc, ns: ns, unit: seedStack(t, st, ns, renameOld, renameID)}
 }
 
-// create stores a queued apply job of the stack, with a stored plan.
+// create stores a queued apply job of the stack, with a stored plan that the gates
+// allowed.
 func (e *renameEnv) create(t *testing.T) job.Job {
 	t.Helper()
 
@@ -112,6 +113,12 @@ func (e *renameEnv) create(t *testing.T) job.Job {
 		},
 		CreatedAt: made, ExpiresAt: made.Add(time.Hour), RedactedAt: time.Time{},
 	}
+
+	var allowed job.PlanDecision
+
+	allowed.Record, allowed.Result = gate.NewRecordID(), gate.ResultAllow
+	allowed.Plan, allowed.At = j.Phases[0].Plan.Binding(), made
+	j.Phases[1].Decision = &allowed
 
 	created, _, err := e.cfg.jobStore.Create(t.Context(), j, nil, e.ns.Fence(), nil)
 	if err != nil {
@@ -235,7 +242,16 @@ func (e *renameEnv) approve(t *testing.T, j *job.Job) {
 	}
 }
 
-// claim polls once for the job pool, with the claim guard of the server.
+// serverWithAllParts is the claim guard of the server on a server that has each part that
+// a job needs to change resources. The gates stay the gates of the server.
+type serverWithAllParts struct{ job.GateGuard }
+
+// MissingParts implements job.GateGuard.
+func (serverWithAllParts) MissingParts() error { return nil }
+
+// claim polls once for the job pool, with the claim guard of the server. The job of
+// these tests changes resources, and the server refuses such a job while a part is
+// missing, so the guard says that no part is missing.
 func (e *renameEnv) claim(t *testing.T) job.Assignment {
 	t.Helper()
 
@@ -244,7 +260,7 @@ func (e *renameEnv) claim(t *testing.T) job.Assignment {
 		t.Fatalf("claim gates: %v", err)
 	}
 
-	a, err := e.cfg.jobClaimer(guard).Claim(t.Context(), job.ClaimRequest{
+	a, err := e.cfg.jobClaimer(serverWithAllParts{guard}).Claim(t.Context(), job.ClaimRequest{
 		Owner: "rn-1", Kinds: []durable.Kind{job.RunnerKind("ci")}, MaxVersions: nil, Lease: time.Minute, Labels: nil,
 	})
 	if err != nil {

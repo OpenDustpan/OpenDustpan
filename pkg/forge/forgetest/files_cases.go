@@ -90,6 +90,61 @@ func caseHeadMissing(t *testing.T, h Harness) {
 	}
 }
 
+// caseBranchHead proves that BranchHead finds a branch by its exact name, and
+// that a tag, a commit ID and a part of a branch name are not branches.
+func caseBranchHead(t *testing.T, h Harness) {
+	t.Helper()
+
+	tagged := push(t, h, map[string][]byte{"a.txt": []byte("a")})
+	if err := h.Fixture.Tag(t.Context(), "v1", tagged.ID); err != nil {
+		t.Fatalf("tag: %v", err)
+	}
+
+	head := push(t, h, map[string][]byte{"a.txt": []byte("b")})
+
+	got, err := h.Forge.BranchHead(t.Context(), h.Repo, "main")
+	if err != nil {
+		t.Fatalf("BranchHead = %v", err)
+	}
+
+	if got != head.ID {
+		t.Fatalf("BranchHead = %q, want %q", got, head.ID)
+	}
+
+	for _, name := range []string{"v1", head.ID, head.ID[:7], "mai", "no-such-branch"} {
+		if id, nameErr := h.Forge.BranchHead(t.Context(), h.Repo, name); !errors.Is(nameErr, forge.ErrNotFound) {
+			t.Errorf("BranchHead(%q) = %q, %v; want ErrNotFound", name, id, nameErr)
+		}
+	}
+}
+
+// caseTagCommit proves that TagCommit finds a tag by its exact name, and that a
+// branch, a commit ID, a revision expression and a part of a tag name are not tags.
+func caseTagCommit(t *testing.T, h Harness) {
+	t.Helper()
+
+	tagged := push(t, h, map[string][]byte{"a.txt": []byte("a")})
+	if err := h.Fixture.Tag(t.Context(), "release/v1", tagged.ID); err != nil {
+		t.Fatalf("tag: %v", err)
+	}
+
+	push(t, h, map[string][]byte{"a.txt": []byte("b")})
+
+	got, err := h.Forge.TagCommit(t.Context(), h.Repo, "release/v1")
+	if err != nil || got != tagged.ID {
+		t.Fatalf("TagCommit = %q, %v; want %q", got, err, tagged.ID)
+	}
+
+	for _, name := range []string{
+		"main", tagged.ID, tagged.ID[:7], "x-g" + tagged.ID, "x-g" + tagged.ID[:7], "tags/release/v1", "release", "v1",
+		"pull/1/head", "no-such-tag",
+	} {
+		if id, nameErr := h.Forge.TagCommit(t.Context(), h.Repo, name); !errors.Is(nameErr, forge.ErrNotFound) {
+			t.Errorf("TagCommit(%q) = %q, %v; want ErrNotFound", name, id, nameErr)
+		}
+	}
+}
+
 func caseReadFile(t *testing.T, h Harness) {
 	t.Helper()
 

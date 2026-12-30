@@ -316,26 +316,31 @@ type Handler struct {
 	auditSinks     AuditSinkSource
 	workers        WorkerSource
 	signIn         *signInState
-	consoleSignIn  consolesignin.Condition
-	kind           installation.Kind
-	stateWrite     stategate.Effective
-	preferences    *preferences.Service
-	gitHostLinks   *forgelinksvc.Service
-	localUsers     *localusersvc.Service
-	firstAdmin     FirstAdministratorService
+	// headers are the trusted headers of the enabled header providers.
+	headers       *headerRuleCache
+	consoleSignIn consolesignin.Condition
+	kind          installation.Kind
+	stateWrite    stategate.Effective
+	preferences   *preferences.Service
+	gitHostLinks  *forgelinksvc.Service
+	localUsers    *localusersvc.Service
+	firstAdmin    FirstAdministratorService
 	// passkeys is the passkey service of the console sign-in. With no
 	// sign-in there is no service.
 	passkeys      PasskeyService
 	passkeyBegins *beginLimiter
 	settings      *setting.Service
-	gitHost       *forge.Service
-	idem          *idempotent.Middleware
-	instances     installation.InstanceStore
-	agreement     *Agreement
-	storeChecks   *storecheck.Service
-	cursors       secret.Wrapper
-	proxyRules    *jobproxysvc.Service
-	agent         *agentsvc.Service
+	// protection is what the settings of the installation show about the
+	// limits for callers who have not signed in, or nil.
+	protection  *SignInProtection
+	gitHost     *forge.Service
+	idem        *idempotent.Middleware
+	instances   installation.InstanceStore
+	agreement   *Agreement
+	storeChecks *storecheck.Service
+	cursors     secret.Wrapper
+	proxyRules  *jobproxysvc.Service
+	agent       *agentsvc.Service
 	// freshGuard says if a change needs a fresh authentication. Without a
 	// SetFreshPolicy call it requires the step (fail closed).
 	freshGuard freshstep.Guard
@@ -359,6 +364,10 @@ func NewHandler(cfg *Config) (*Handler, error) {
 	// sign-in with no sealer fails at the start, never later with no cookie.
 	if cfg.SignIn != nil && cfg.SignIn.Sealer == nil {
 		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
+	}
+
+	if cfg.SignIn != nil && cfg.SignIn.StateSealer == nil {
+		return nil, fmt.Errorf("%w: sign-in sealer of the request cookie", ErrMissingDependency)
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -420,7 +429,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		sessionKeys:      cfg.SessionKeys,
 		epochs:           cfg.CheckpointEpochs,
 		onAuditFailure:   cfg.OnAuditFailure,
-		now:              cfg.Now,
+		now:              cfg.handlerClock(),
 		auditSinks:       cfg.AuditSinks,
 		workers:          cfg.Workers,
 		signIn:           signIn,
@@ -431,24 +440,26 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		preferences:      cfg.Preferences,
 		localUsers:       cfg.LocalUsers,
 		firstAdmin:       cfg.FirstAdministrator,
-		passkeys:         nil, passkeyBegins: newBeginLimiter(),
+		passkeys:         nil,
+		passkeyBegins:    newBeginLimiter(),
 
 		lockRecorder:      cfg.LockRecorder,
 		namespaceRecorder: cfg.NamespaceRecorder,
 
-		settings:  cfg.Settings,
-		gitHost:   cfg.GitHost,
-		idem:      cfg.Idempotency,
-		instances: cfg.Instances, agreement: cfg.Agreement, storeChecks: cfg.StoreChecks, cursors: cfg.Cursors,
-		proxyRules: cfg.ProxyRules,
-		agent:      cfg.Agent,
-		freshGuard: newFreshGuard(freshstep.PolicyFunc(nil)),
-		mux:        newPatternMux(),
-		routes:     nil,
-	}
-
-	if h.now == nil {
-		h.now = time.Now
+		settings:    cfg.Settings,
+		gitHost:     cfg.GitHost,
+		idem:        cfg.Idempotency,
+		instances:   cfg.Instances,
+		agreement:   cfg.Agreement,
+		storeChecks: cfg.StoreChecks,
+		cursors:     cfg.Cursors,
+		proxyRules:  cfg.ProxyRules,
+		agent:       cfg.Agent,
+		freshGuard:  newFreshGuard(freshstep.PolicyFunc(nil)),
+		mux:         newPatternMux(),
+		headers:     newHeaderRuleCache(),
+		routes:      nil,
+		protection:  nil,
 	}
 
 	if signIn != nil {
@@ -456,6 +467,15 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 	}
 
 	return h
+}
+
+// handlerClock selects the system clock when the caller provides none.
+func (cfg *Config) handlerClock() func() time.Time {
+	if cfg.Now == nil {
+		return time.Now
+	}
+
+	return cfg.Now
 }
 
 // newGuard returns the recorder of the refused requests of the installation
@@ -689,6 +709,7 @@ func problemFor(err error) (problem.Problem, bool) {
 		// bug is in the server and not in the request, so the writer answers
 		// the internal error.
 		p := problem.New(coded.status, coded.code, coded.message, coded.args...)
+		p.RetryAfter = retryAfter(err)
 		p.NoSignIn = errors.Is(err, errNoFactorStep)
 
 		return p, true
@@ -719,12 +740,17 @@ func forbiddenCode(f failure, err error) string {
 }
 
 // retryAfter returns the wait that the answer to err names in Retry-After: a
-// refusal of maintenance mode names maintenanceRetryAfter, any other error 0.
+// refusal of maintenance mode names maintenanceRetryAfter, a busy identity
+// provider exchangeRetryAfter, any other error 0.
 // A failure with its own wait, for example the refusal of a drain, names that
 // wait through failure.retryAfter.
 func retryAfter(err error) time.Duration {
 	if errors.Is(err, maintenance.ErrInMaintenance) || errors.Is(err, maintenance.ErrBusy) {
 		return maintenanceRetryAfter
+	}
+
+	if errors.Is(err, errSignInBusy) {
+		return exchangeRetryAfter
 	}
 
 	return 0
@@ -751,6 +777,11 @@ func deniedFailure(err error) (failure, bool) {
 // cause.
 func keepDenied(err error) (problem.Problem, bool) {
 	switch {
+	case errors.Is(err, access.ErrProviderReach):
+		// The refusal wraps ErrEscalation too, whose text is about a grant.
+		return keptForbidden(err, access.ErrProviderReach.Error()), true
+	case errors.Is(err, access.ErrProviderReachUnknown):
+		return keptForbidden(err, access.ErrProviderReachUnknown.Error()), true
 	case errors.Is(err, access.ErrEscalation):
 		// checkMoveGrant in pkg/access wraps this refusal in identity.ErrDenied
 		// when a grant of a move target gives more than the caller holds. The
@@ -822,7 +853,7 @@ func classifyRequest(err error) (failure, bool) {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.Unauthenticated(err)), true
 	case errors.Is(err, identity.ErrDenied):
-		return failCoded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
+		return failCoded(http.StatusForbidden, errcode.ForbiddenText(err, "forbidden"), errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrInvalidObject):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestInvalidObject), true
 	case errors.Is(err, errInvalidBody):
@@ -941,7 +972,7 @@ func classifyNamespace(err error) (failure, bool) {
 
 // classifyMaintenance maps the maintenance errors to their status and
 // message: an invalid state value answers 400, active work answers 409
-// naming each update and run, a leave while a change of the audit chain
+// naming each update, run and job, a leave while a change of the audit chain
 // holds maintenance mode answers 409, a refused approval of an audit chain
 // change answers 409 or, without a fresh MFA step or when a service
 // principal approves turning the chain off, 403, an approval while the
@@ -1007,7 +1038,7 @@ func belowMinimumText(err error) (string, []errcode.Value) {
 }
 
 // activeWorkArgs returns the arguments of maintenance.active-work: the number
-// of units with active work and the number of units that a forced enter
+// of units and jobs with active work and the number of units that a forced enter
 // canceled. An error that does not carry the units gives zero for both.
 func activeWorkArgs(err error) []errcode.Value {
 	var work, canceled int

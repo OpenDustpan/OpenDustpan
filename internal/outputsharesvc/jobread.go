@@ -355,9 +355,9 @@ func (c *Checker) jobGrants(
 	}
 	in := triggerRead(j, req)
 	in.Caller = &caller
-	// Memberships and roles of both the saver and the caller can change
-	// between the check before a checkpoint load and the final read.
-	if err := c.jobs.triggers.Allow(access.WithoutRequestCache(ctx), in); err != nil {
+	// checkJob gives a context that reads the memberships and roles of both the
+	// saver and the caller again for each check.
+	if err := c.jobs.triggers.Allow(ctx, in); err != nil {
 		g.outputsErr = triggerCause(err)
 		return g
 	}
@@ -399,7 +399,10 @@ func (c *Checker) checkJob(
 			Hidden:   true,
 		}
 	}
-	p := c.probeJob(ctx, req, j)
+	// The route and the check before the load can have read the callers earlier.
+	// Each check reads the starter, its groups and the saver of a trigger again.
+	current := access.WithCurrentCallers(ctx, access.Maker{ID: j.StartedByID, Subject: j.StartedBy})
+	p := c.probeJob(current, req, j)
 	if latest != nil {
 		*latest = p.grants.state.ID
 		if req.Latest == "" {

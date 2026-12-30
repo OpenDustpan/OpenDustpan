@@ -164,7 +164,7 @@ server counts the values before it drops duplicates, so 10 values answer 400
 also when they hold duplicates. The answer names the valid values.
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/units?state=locked"
 ```
 
@@ -194,7 +194,7 @@ whether a unit exists. The server answers 401 when the request has no valid
 token.
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/-/units/$UNIT_ID"
 ```
 
@@ -236,7 +236,7 @@ not exist and a reference of a unit that the caller cannot read give the same
 answer: the unit is not in the list.
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/units?label=app=web&label=team=payments&pageSize=50"
 ```
 

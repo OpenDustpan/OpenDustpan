@@ -58,7 +58,11 @@ const (
 func grantsOf(subject string) []identity.Action {
 	switch subject {
 	case "admin":
-		return []identity.Action{read, write, open, manage}
+		return []identity.Action{
+			read, write, open, manage, identity.ActionProfileAttach, identity.ActionUnitManage,
+		}
+	case "bootstrap":
+		return []identity.Action{identity.ActionProfileAttach, open, identity.ActionUnitManage}
 	case "writer":
 		return []identity.Action{read, write}
 	case "reader":
@@ -338,6 +342,7 @@ func buildFixtureOn(
 		OnAuditFailure: nil,
 		Profiles:       svc,
 		Diffs:          diffs,
+		Attachments:    testAttachments(t, store, store, svc, authz),
 		Opens:          nil,
 		Authenticator:  testAuthn{},
 		Authorizer:     authz,
@@ -982,7 +987,14 @@ func TestAuthentication(t *testing.T) {
 // routeTarget fills the path values of a route.
 func routeTarget(rt apiprofile.Route) string {
 	return strings.NewReplacer(
-		"{namespace}", "acme", "{profile}", "prf-aaaaaaaaaaaaaaaaaaaa", "{revision}", "1",
+		"{namespace}",
+		"acme",
+		"{profile}",
+		"prf-aaaaaaaaaaaaaaaaaaaa",
+		"{revision}",
+		"1",
+		"{attachment}",
+		"pat-aaaaaaaaaaaaaaaaaaaa",
 	).Replace(rt.Path)
 }
 
@@ -1141,6 +1153,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		OnAuditFailure: nil,
 		Profiles:       nil,
 		Diffs:          nil,
+		Attachments:    nil,
 		Opens:          nil,
 		Authenticator:  nil,
 		Authorizer:     nil,

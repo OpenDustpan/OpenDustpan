@@ -74,6 +74,7 @@ func emptyAnswers() []string {
 		"deletePathSet",
 		"deleteProfile",
 		"deleteProfileTag",
+		"deleteRunnerPool",
 		"deleteUnitAccessLimit",
 		"deleteUnitApprovalDefault",
 		"deleteUnitApprovalRule",
@@ -81,11 +82,12 @@ func emptyAnswers() []string {
 		"deleteUnitOwnershipRule",
 		"deleteUnitPathSet",
 		"deleteView",
+		"detachProfile",
 		"drainRunner",
-		"redeliverNotification",
 		"removeRegistryKey",
 		"resetUnitSettings",
 		"retireRunner",
+		"revokeRunnerJoinToken",
 	}
 }
 
@@ -102,6 +104,7 @@ func emptyAnswers() []string {
 func fullAnswers() []string {
 	return []string{
 		"addRegistryKey",
+		"attachProfile",
 		"bulkLockUnits",
 		"bulkReplaceUnitSettings",
 		"bulkUnlockUnits",
@@ -111,6 +114,7 @@ func fullAnswers() []string {
 		"createNotificationSubscription",
 		"createProfile",
 		"createProfileRevision",
+		"createRunnerPool",
 		"fireTrigger",
 		"installGatePack",
 		"makeGitHostConnectionDefault",
@@ -120,10 +124,13 @@ func fullAnswers() []string {
 		"putGitHostApp",
 		"putGitHostInstallation",
 		"putProfileTag",
+		"reauthorizeProfileAttachment",
+		"redeliverNotification",
 		"replaceCollectionSharingRule",
 		"replaceNamespaceSharingRule",
 		"replaceNotificationSink",
 		"replaceNotificationSubscription",
+		"replaceCollectionUnitDefaults",
 		"replaceUnitDefaults",
 		"replaceUnitSettings",
 		"replaceUnitSharingRule",
@@ -154,28 +161,34 @@ func fullAnswers() []string {
 		"setUnitOwnershipRule",
 		"setUnitPathSet",
 		"startJob",
+		"startJobApply",
 		"testNotificationSink",
 		"updateNamespaceIPAllowlist",
 		"updateNamespaceSettings",
 		"updateProfileLabels",
 		"updateProfileSettings",
+		"updateRunnerPool",
 		"updateSettings",
 	}
 }
 
 // objectIDAnswers returns the operations whose answer the record does not keep.
-// The answers of these hold a signing key, a token or the values of a profile,
+// The answers of these hold a signing key, a token, a passkey challenge,
+// session cookies or the values of a profile,
 // except createView: a view belongs to one person, and it can hold a label
 // value that names something private.
 func objectIDAnswers() []string {
 	return []string{
 		"addNotificationSinkSigningKey",
+		"beginSecondFactorPasskey",
 		"createNotificationSink",
 		"createOwnToken",
+		"createRunnerJoinToken",
 		"createView",
 		"issueBreakGlassPass",
 		"openProfile",
 		"rotateOwnToken",
+		"signInWithSecondFactor",
 	}
 }
 

@@ -74,7 +74,7 @@ func TestCheckReservedBindsTheReserve(t *testing.T) {
 
 			tx := &reserveTx{
 				Tx:  nil,
-				row: jobstore.PlanRow{ID: "pln-1", Job: "job-1", Body: body(tc.binding), CreatedMs: 0},
+				row: jobstore.PlanRow{ID: "pln-1", Job: "job-1", Body: body(tc.binding), CreatedMs: 0, ExpiresMs: 0},
 				ok:  true,
 			}
 			p := job.PlanRef{

@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 var (
@@ -272,8 +273,19 @@ func (s *Store) swapLockedTx(
 		return err
 	}
 
+	return s.endSwapTx(ctx, tx, plan, *kept)
+}
+
+// endSwapTx runs the last step of plan and the hook before the commit in tx.
+func (s *Store) endSwapTx(ctx context.Context, tx pgx.Tx, plan swapPlan, kept backup.KeepAccessResult) error {
 	if plan.after != nil {
-		return plan.after(tx, *kept)
+		if err := plan.after(tx, kept); err != nil {
+			return err
+		}
+	}
+
+	if s.swapBeforeCommitHook != nil {
+		return s.swapBeforeCommitHook(ctx)
 	}
 
 	return nil
@@ -400,11 +412,13 @@ type swapNames struct {
 // server audit transaction of tx: it keeps the audit chain state of this
 // installation, keeps the durable control tables of the live installation,
 // takes away the access that ended before the swap (see settleRestoredAccess),
-// drops the schema previous when names.drop says so and the control schema of
-// the staging area, and fences the restored schema live (see fenceRestored).
-// It sets kept.ExpiredUpdateLeases and kept.Runners. The installation,
-// backups, restores and revocation journal tables live in the control schema,
-// which the swap never renames, so they stay across the swap with no copy.
+// keeps the locks of earlier restores, drops the schema previous when
+// names.drop says so and the control schema of the staging area, fences the
+// restored schema live (see fenceRestored), and ends the open jobs of the
+// backup (see endRestoredJobs). It sets kept.ExpiredUpdateLeases, kept.Runners
+// and kept.Jobs. The installation, backups, restores and revocation journal
+// tables live in the control schema, which the swap never renames, so they stay
+// across the swap with no copy.
 //
 // The check of the step fence under the lock of the row of the operation
 // comes after all of this, at the end of the swap transaction. So a renewal
@@ -426,12 +440,16 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	changes, err := s.settleRestoredAccess(ctx, tx, srv, names)
-	if err != nil {
-		return err
+	changes, accessErr := s.settleRestoredAccess(ctx, tx, srv, names)
+	if accessErr != nil {
+		return accessErr
 	}
 
 	kept.Runners = changes
+
+	if err := keepRestoreLocks(ctx, tx, live, previous); err != nil {
+		return err
+	}
 
 	// The drop stays in the swap transaction. It waits for each statement in
 	// flight that still reads an old table, so no statement reads the old
@@ -459,7 +477,18 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	return endRestoredSelfService(ctx, srv.q, names.restore)
+	if err := endRestoredSelfService(ctx, srv.q, names.restore); err != nil {
+		return err
+	}
+
+	ended, err := endRestoredJobs(ctx, tx, live, names.restore)
+	if err != nil {
+		return err
+	}
+
+	kept.Jobs = ended
+
+	return nil
 }
 
 // deriveRestored writes, in tx, the rows of the restored schema live that come
@@ -573,8 +602,9 @@ func deriveUnitState(ctx context.Context, tx pgx.Tx, live string, logger *slog.L
 }
 
 // fenceRestored increments the failover version of every namespace of the
-// restored schema live, releases the workspace locks, expires the lease of
-// every running update and resets the audit sink cursors and leases, in tx. It
+// restored schema live, releases the workspace locks, ends the upload
+// capability of every configuration version, expires the lease of every running
+// update and resets the audit sink cursors and leases, in tx. It
 // sets kept.ExpiredUpdateLeases to the count of the expired leases. The
 // control tables stay across the swap, so the running restore row of this
 // installation stays readable during the swap and no restored running row
@@ -589,11 +619,13 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 	// The client picks the lock ID of a workspace, so the ID alone cannot tell
 	// a lock from before the restore from a lock after it. The restore
 	// releases every workspace lock, and a client from before the restore
-	// takes a new lock.
+	// takes a new lock. A lock that an earlier restore set stays: no client
+	// holds it, and only a person who examined the workspace ends it.
 	releaseLocks := "UPDATE " + pgIdent(live) + ".workspaces " +
-		"SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0 WHERE lock_id <> '' OR lock_holder <> ''"
+		"SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0 " +
+		"WHERE (lock_id <> '' OR lock_holder <> '') AND lock_holder <> $1"
 
-	if _, err := statementOf(releaseLocks).exec(ctx, tx); err != nil {
+	if _, err := statementOf(releaseLocks).exec(ctx, tx, workspace.RestoreLockHolder); err != nil {
 		return fmt.Errorf("release workspace locks after restore: %w", err)
 	}
 
@@ -602,6 +634,16 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 
 	if _, err := statementOf(clearInventory).exec(ctx, tx, inventoryToolOpenTofu); err != nil {
 		return fmt.Errorf("clear workspace inventory locks after restore: %w", err)
+	}
+
+	// A configuration version that waits in the backup can have taken a content
+	// after the backup. With its old end, the capability would take a second
+	// content.
+	endUploads := "UPDATE " + pgIdent(live) + ".configuration_versions " +
+		"SET upload_expires_at_ms = 0 WHERE upload_expires_at_ms <> 0"
+
+	if _, err := statementOf(endUploads).exec(ctx, tx); err != nil {
+		return fmt.Errorf("end configuration uploads after restore: %w", err)
 	}
 
 	// The backup holds the lease columns of an update that ran when the backup
@@ -903,13 +945,10 @@ func runnerIDsOf(ctx context.Context, tx pgx.Tx, query string) ([]string, error)
 	return out, nil
 }
 
-// endRestoredSessions ends every console session of the restored schema live,
-// in tx, and deletes every sign-in request, also the request of a signed-in
-// person that proves the sign-in again. It appends one audit entry in srv, the
-// locked server audit transaction of tx, when it changed a row. The rows of a
-// backup can hold a session that ended later, or a request that was used
-// later, so none from before the restore stays. It runs after the replay of
-// the revocations, which keeps the time and the reason of an earlier end.
+// endRestoredSessions ends each console session in the restore transaction
+// and records one audit entry if it changed a row. It runs after replay of
+// the revocations, so the time and reason of an earlier end survive.
+// The restore drops the session key ring that opened sign-in cookies.
 //
 // Defense in depth: the replay ends the sessions that were revoked in this
 // stay in maintenance mode, and the empty session key ring ends the access
@@ -929,17 +968,12 @@ func endRestoredSessions(
 		return fmt.Errorf("end restored sessions: %w", err)
 	}
 
-	pending, err := statementOf("DELETE FROM "+pgIdent(live)+".sign_in_requests").exec(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("delete restored sign-in requests: %w", err)
-	}
-
-	if sessions.RowsAffected() == 0 && pending.RowsAffected() == 0 {
+	if sessions.RowsAffected() == 0 {
 		return nil
 	}
 
 	entry := backup.EndedSessionsEntry(
-		restore, sessions.RowsAffected(), pending.RowsAffected(), codec.FromMillis(nowMs),
+		restore, sessions.RowsAffected(), 0, codec.FromMillis(nowMs),
 	)
 	if _, err := appendServerEntry(ctx, srv, entry); err != nil {
 		return fmt.Errorf("append ended sessions entry: %w", err)

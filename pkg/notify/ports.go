@@ -491,7 +491,14 @@ type Deliveries interface {
 	// ErrConflict for a pending delivery, which a claim can hold, and for a
 	// delivery whose subscription fails these conditions;
 	// namespace.ErrFenced and namespace.ErrNotFound.
-	Redeliver(ctx context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry) error
+	// The result is the stored delivery, pending and with no attempts, and its sink
+	// at the time of the write. Both come from the transaction of the write. A later
+	// change of the place skips the pending delivery, so it goes to the place of that
+	// sink or to no place. The sink is the zero Sink for a delivery to a contact, and
+	// when the sink is gone or fails its checks.
+	Redeliver(
+		ctx context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry,
+	) (Delivery, Sink, error)
 }
 
 // DeliveryCursor names one delivery of the history of a subscription: the

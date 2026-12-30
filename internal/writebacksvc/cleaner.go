@@ -152,7 +152,39 @@ func (c *Cleaner) Kind() durable.KindSpec {
 				return nil, c.secondLook(ctx, &sc.Operation)
 			}},
 		},
+		EndStuck: c.endStuck,
 	}
+}
+
+// endStuck records the same uncertainty as a last failed look without
+// contacting the Git host. A retry after a lost answer finds the result
+// already recorded. The runner records the failure of the operation.
+func (c *Cleaner) endStuck(ctx context.Context, sc durable.StepContext, cause error) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("end the cleanup: %w", err)
+	}
+
+	j, needed, err := c.target(ctx, &sc.Operation)
+	if err != nil || !needed {
+		return err
+	}
+
+	if j.Cleanup != nil && (j.Cleanup.State == job.CleanupDeleted || j.Cleanup.State == job.CleanupKept) {
+		return nil
+	}
+
+	fence, err := c.fenceOf(ctx, &j)
+	if err != nil {
+		return err
+	}
+
+	if err := c.cfg.Ready(ctx); err != nil {
+		return fmt.Errorf("ask for the state of the installation: %w", err)
+	}
+
+	l := &look{c: c, job: &j, fence: fence, host: nil}
+
+	return l.gaveUp(ctx, cause)
 }
 
 func (c *Cleaner) firstLook(ctx context.Context, op *durable.Operation) error {

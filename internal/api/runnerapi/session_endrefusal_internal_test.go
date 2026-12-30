@@ -58,10 +58,10 @@ func TestUnphasedEndRefusalFactsHaveADeadline(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		ns, jobID := h.unphasedEndRefusalFacts(ctx, &runner.Session{
+		ns, jobID := h.unphasedEndRefusalFacts(ctx, lateSessionOf(&runner.Session{
 			ID: "ses-1", Kind: runner.SessionKindLauncher, Operation: "op-1", Token: 1, Runner: "rn-1",
 			Key: runner.Key{Public: nil, CreatedAt: time.Time{}}, CreatedAt: time.Time{}, StepUser: nil,
-		})
+		}))
 
 		if ns != "" || jobID != "(unknown)" {
 			t.Fatalf("facts = %q %q, want no namespace and the placeholder job", ns, jobID)
@@ -210,10 +210,10 @@ func TestUnphasedEndRefusalFactsOutliveTheClient(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	ns, jobID := h.unphasedEndRefusalFacts(ctx, &runner.Session{
+	ns, jobID := h.unphasedEndRefusalFacts(ctx, lateSessionOf(&runner.Session{
 		ID: "ses-1", Kind: runner.SessionKindLauncher, Operation: "op-1", Token: 1, Runner: "rn-1",
 		Key: runner.Key{Public: nil, CreatedAt: time.Time{}}, CreatedAt: time.Time{}, StepUser: nil,
-	})
+	}))
 
 	if ns != "acme" || jobID != "job-1" {
 		t.Fatalf("facts = %q %q, want acme and job-1", ns, jobID)

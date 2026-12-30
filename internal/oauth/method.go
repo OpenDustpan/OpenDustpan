@@ -2,7 +2,6 @@ package oauth
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net"
@@ -128,8 +127,16 @@ func (m *Method) Begin(ctx context.Context, in session.BeginInput) (session.Redi
 	}
 
 	return session.Redirect{URL: authURL, Pending: session.PendingRedirect{
-		StartedAt: startedAt, ProviderID: m.providerID, State: p.State, Nonce: p.Nonce, Verifier: p.Verifier,
-		RequestID: "", PrincipalID: "", SignInID: "", Fresh: in.Fresh,
+		StartedAt:   startedAt,
+		ProviderID:  m.providerID,
+		State:       p.State,
+		StateDigest: session.StateDigest(p.State),
+		Nonce:       p.Nonce,
+		Verifier:    p.Verifier,
+		RequestID:   "",
+		PrincipalID: "",
+		SignInID:    "",
+		Fresh:       in.Fresh,
 	}}, nil
 }
 
@@ -217,8 +224,7 @@ func (m *Method) bind(cb session.Callback) error {
 		return fmt.Errorf("%w: the sign-in request is of another provider", session.ErrRequestBinding)
 	}
 
-	if cb.State == "" || cb.Pending.State == "" ||
-		subtle.ConstantTimeCompare([]byte(cb.State), []byte(cb.Pending.State)) != 1 {
+	if !cb.Pending.MatchState(cb.State) {
 		return fmt.Errorf("%w: the state does not match", session.ErrRequestBinding)
 	}
 

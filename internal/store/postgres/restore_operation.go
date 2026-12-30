@@ -15,6 +15,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -340,7 +341,10 @@ func (s *Store) ConfirmRestoreMaintenance(
 
 		state, err := q.GetInstallationState(ctx)
 		if err != nil {
-			return fmt.Errorf("read installation state postgres database: %w", maintenance.ErrUnavailable)
+			return fmt.Errorf(
+				"read installation state postgres database: %w",
+				storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+			)
 		}
 
 		if maintenance.State(state) != want {
@@ -730,7 +734,8 @@ func (s *Store) AppendRestoreAudit(
 func appendRestoreEntries(
 	ctx context.Context, tx serverAuditTx, f durable.StepFence, id backup.RestoreID, entries []audit.Entry,
 ) ([]audit.Entry, error) {
-	if err := recordedRestore(ctx, tx.q, f, id); err != nil {
+	result := backup.RestoreAuditResult(entries)
+	if err := recordedRestoreWith(ctx, tx.q, f, id, result); err != nil {
 		return nil, err
 	}
 
@@ -743,6 +748,11 @@ func appendRestoreEntries(
 		return nil, backup.ErrRestoreNotRunning
 	}
 
+	return appendServerEntries(ctx, tx, entries)
+}
+
+// appendServerEntries appends entries, in order, in the locked transaction tx.
+func appendServerEntries(ctx context.Context, tx serverAuditTx, entries []audit.Entry) ([]audit.Entry, error) {
 	stored := make([]audit.Entry, 0, len(entries))
 
 	for i := range entries {
@@ -765,36 +775,94 @@ func (s *Store) FinishRestore(
 		return backup.RestoreRecord{}, backup.ErrRestoreNotRunning
 	}
 
+	if err := validServerEntries(end.Audit); err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
 	var out backup.RestoreRecord
 
-	err := s.inControlTx(ctx, func(q *db.Queries) error {
-		if err := recordedRestore(ctx, q, f, end.ID); err != nil {
-			return err
-		}
+	finish := func(q *db.Queries) error {
+		var err error
 
-		row, err := runningRestore(ctx, q, end.ID)
-		if err != nil {
-			return err
-		}
-
-		if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
-			return endErr
-		}
-
-		got, err := q.GetRestore(ctx, end.ID.String())
-		if err != nil {
-			return fmt.Errorf("select finished restore: %w", err)
-		}
-
-		out, err = restoreRecord(got)
+		out, err = s.finishRestoreIn(ctx, q, f, end)
 
 		return err
-	})
+	}
+
+	// Only an end with entries takes the lock of the server audit log.
+	var err error
+	if len(end.Audit) == 0 {
+		err = s.inControlTx(ctx, finish)
+	} else {
+		err = runServerAuditTx(ctx, s.inControlTx, func(tx serverAuditTx) error {
+			if finishErr := finish(tx.q); finishErr != nil {
+				return finishErr
+			}
+
+			_, appendErr := appendServerEntries(ctx, tx, end.Audit)
+
+			return appendErr
+		})
+	}
+
 	if err != nil {
 		return backup.RestoreRecord{}, err
 	}
 
 	return out, nil
+}
+
+// finishRestoreIn ends the running restore of end under the fence f, records
+// the step of f and returns the finished row.
+func (s *Store) finishRestoreIn(
+	ctx context.Context, q *db.Queries, f durable.StepFence, end backup.RestoreEnd,
+) (backup.RestoreRecord, error) {
+	if err := recordedRestore(ctx, q, f, end.ID); err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	if err := refuseSwappedEnd(ctx, q, f, end); err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	row, err := runningRestore(ctx, q, end.ID)
+	if err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
+	if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
+		return backup.RestoreRecord{}, endErr
+	}
+
+	got, err := q.GetRestore(ctx, end.ID.String())
+	if err != nil {
+		return backup.RestoreRecord{}, fmt.Errorf("select finished restore: %w", err)
+	}
+
+	return restoreRecord(got)
+}
+
+// refuseSwappedEnd refuses the end of a restore that says that the live data
+// did not change, when the operation of f has a record of the swap. The caller
+// checked f in the transaction of q, so it holds the lock of the operation row,
+// and a swap that still commits ended before this read.
+func refuseSwappedEnd(ctx context.Context, q *db.Queries, f durable.StepFence, end backup.RestoreEnd) error {
+	if !end.LiveUnchanged {
+		return nil
+	}
+
+	swapped, err := q.DurableStepExists(ctx, db.DurableStepExistsParams{
+		OperationID: string(f.Operation), Name: backup.RestoreStepSwap,
+	})
+	if err != nil {
+		return fmt.Errorf("read the swap record of restore %s: %w", end.ID, err)
+	}
+
+	if swapped {
+		return backup.ErrRestoreLiveChanged
+	}
+
+	return nil
 }
 
 // closeRestore ends the running restore end.ID in the transaction of q. With
@@ -833,7 +901,11 @@ func (s *Store) leaveAtRestoreEnd(ctx context.Context, q *db.Queries, id backup.
 		State: string(maintenance.StateNormal), State_2: string(maintenance.StateMaintenance),
 	}
 	if _, err := q.SetInstallationStateIf(ctx, params); err != nil {
-		return fmt.Errorf("leave maintenance mode at the end of restore %s: %w", id, maintenance.ErrUnavailable)
+		return fmt.Errorf(
+			"leave maintenance mode at the end of restore %s: %w",
+			id,
+			storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+		)
 	}
 
 	return nil
@@ -899,18 +971,16 @@ func (s *Store) FailEndedRestores(ctx context.Context, endedAt time.Time, leave 
 	return failed, nil
 }
 
-// endedRestoreText returns the error text of a restore whose operation is in
-// state, and false while the operation has not ended canceled or failed.
-func endedRestoreText(state string) (string, bool, error) {
+// restoreOperationEnded reports whether an operation in state ended canceled or
+// failed.
+func restoreOperationEnded(state string) (bool, error) {
 	switch durable.State(state) {
-	case durable.StateCanceled:
-		return backup.RestoreCanceledText, true, nil
-	case durable.StateFailed:
-		return backup.RestoreStoppedText, true, nil
+	case durable.StateCanceled, durable.StateFailed:
+		return true, nil
 	case durable.StatePending, durable.StateRunning, durable.StateSucceeded:
-		return "", false, nil
+		return false, nil
 	default:
-		return "", false, fmt.Errorf("%w: state %q", errUnknownDurableState, state)
+		return false, fmt.Errorf("%w: state %q", errUnknownDurableState, state)
 	}
 }
 
@@ -929,6 +999,8 @@ func (s *Store) failEndedRestore(
 
 		end := backup.RestoreEnd{
 			ID: id, State: backup.RestoreFailed, Error: "", EndedAt: endedAt, DevReport: nil, LeaveMaintenance: leave,
+			Audit:         nil,
+			LiveUnchanged: false,
 		}
 
 		out, ended, failErr = s.failEndedRestoreIn(ctx, q, end)
@@ -940,7 +1012,8 @@ func (s *Store) failEndedRestore(
 }
 
 // failEndedRestoreIn is failEndedRestore in the transaction of q, for the
-// end of the restore end.ID with the error text of its operation.
+// end of the restore end.ID with the text and the report that its operation
+// gives.
 func (s *Store) failEndedRestoreIn(
 	ctx context.Context, q *db.Queries, end backup.RestoreEnd,
 ) (backup.RestoreRecord, bool, error) {
@@ -957,7 +1030,7 @@ func (s *Store) failEndedRestoreIn(
 		return none, false, fmt.Errorf("select the operation of restore %s: %w", id, err)
 	}
 
-	text, ended, err := endedRestoreText(op.State)
+	ended, err := restoreOperationEnded(op.State)
 	if err != nil || !ended {
 		return none, false, err
 	}
@@ -971,7 +1044,12 @@ func (s *Store) failEndedRestoreIn(
 		return none, false, err
 	}
 
-	end.Error = text
+	stopped, err := withSteps(ctx, q, op)
+	if err != nil {
+		return none, false, err
+	}
+
+	end.Error, end.DevReport = backup.StoppedRestoreEnd(stopped)
 
 	if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
 		return none, false, endErr
@@ -1205,7 +1283,10 @@ func (s *Store) checkSwapStart(
 	// during it. The lock holds the state until the commit.
 	state, err := q.LockInstallationState(ctx)
 	if err != nil {
-		return fmt.Errorf("read installation state postgres database: %w", maintenance.ErrUnavailable)
+		return fmt.Errorf(
+			"read installation state postgres database: %w",
+			storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+		)
 	}
 
 	if maintenance.State(state) != maintenance.StateMaintenance {

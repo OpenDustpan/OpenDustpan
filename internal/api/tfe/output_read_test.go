@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -352,6 +353,7 @@ func (jobTokenAuthenticator) AuthenticateToken(ctx context.Context, raw string) 
 	p.Credential = identity.CredentialJobToken
 	p.JobID = "job-1"
 	p.TokenExpiresAt = time.UnixMilli(1_790_000_000_000).Add(time.Hour)
+	jobattempt.Bind(ctx, p.JobID, identity.NewJobAttempt("op-1", 1))
 
 	return p, nil
 }

@@ -8,9 +8,16 @@ import (
 
 // Tables of the unit settings.
 const (
-	tableUnitSettings = "unit_settings"
-	tableUnitDefaults = "unit_defaults"
+	tableUnitSettings       = "unit_settings"
+	tableUnitDefaults       = "unit_defaults"
+	tableCollectionDefaults = "collection_defaults"
 )
+
+// portColApplyTiming is the apply timing column of the defaults tables.
+const portColApplyTiming = "apply_timing"
+
+// portColCollectionID is the column of the stable ID of a collection.
+const portColCollectionID = "collection_id"
 
 // portableUnitSettingsTables is the portable description of the unit settings
 // tables, in the order of Tables.
@@ -33,7 +40,18 @@ func portableUnitSettingsTables() []PortableTable {
 			Columns: []Column{
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: "pool", Kind: KindText},
-				{Name: "apply_timing", Kind: KindText},
+				{Name: portColApplyTiming, Kind: KindText},
+				{Name: "forbid_timing_override", Kind: KindBool},
+				{Name: portColVersion, Kind: KindInteger},
+				{Name: portColUpdatedAtMs, Kind: KindTime},
+			},
+		},
+		{
+			Table:   tableCollectionDefaults,
+			OrderBy: []string{portColCollectionID},
+			Columns: []Column{
+				{Name: portColCollectionID, Kind: KindText},
+				{Name: portColApplyTiming, Kind: KindText},
 				{Name: "forbid_timing_override", Kind: KindBool},
 				{Name: portColVersion, Kind: KindInteger},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
@@ -50,13 +68,18 @@ func checkUnitSettingsValue(table, column string, value any) error {
 		return checkUnitSettingsBody(value)
 	case table == tableUnitDefaults && column == "pool":
 		return checkUnitDefaultsPool(value)
-	case table == tableUnitDefaults && column == "apply_timing":
+	case hasUnitDefaults(table) && column == portColApplyTiming:
 		return checkUnitDefaultsTiming(value)
-	case (table == tableUnitSettings || table == tableUnitDefaults) && column == portColVersion:
+	case (table == tableUnitSettings || hasUnitDefaults(table)) && column == portColVersion:
 		return checkUnitSettingsVersion(table, value)
 	default:
 		return nil
 	}
+}
+
+// hasUnitDefaults reports whether table holds the unit defaults of a level.
+func hasUnitDefaults(table string) bool {
+	return table == tableUnitDefaults || table == tableCollectionDefaults
 }
 
 // checkUnitSettingsBody refuses a unit settings row whose body is not a
@@ -99,8 +122,9 @@ func checkUnitDefaultsPool(value any) error {
 	return nil
 }
 
-// checkUnitDefaultsTiming refuses a unit defaults row whose apply timing is neither
-// empty nor a known one. It returns ErrCorrupt, wrapped with unitsettings.ErrInvalid.
+// checkUnitDefaultsTiming refuses a defaults row of a namespace or of a collection whose
+// apply timing is neither empty nor a known one. It returns ErrCorrupt, wrapped with
+// unitsettings.ErrInvalid.
 //
 // Defense in depth: the staged check of the restore and the store check the timing
 // too. This check stays so that a restored backup fails before it reaches the

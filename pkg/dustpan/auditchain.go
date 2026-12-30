@@ -308,13 +308,14 @@ func newChainRunner(cfg *settings, chain *auditChain) (*durable.Runner, error) {
 
 	runner, err := durable.NewRunner(durable.RunnerConfig{
 		Store: ops,
-		Owner: auditChainOwner(cfg),
+		Owner: cfg.instanceID,
 		Kinds: []durable.KindSpec{
 			{
 				Kind:       auditChainKind,
 				Version:    auditChainVersion,
 				MinVersion: auditChainVersion,
 				Steps:      []durable.Step{{Name: auditChainStep, Run: chain.runMigrationStep}},
+				EndStuck:   nil,
 			},
 		},
 		Lease:                cfg.operationLease,
@@ -373,16 +374,6 @@ func bindChainApproval(chain *auditChain, s namespace.Store) bool {
 	chain.approve = approval
 
 	return true
-}
-
-// auditChainOwner names this instance in the claims of the migration.
-// The owner is for status only.
-func auditChainOwner(cfg *settings) string {
-	if cfg.instanceID != "" {
-		return cfg.instanceID
-	}
-
-	return "audit-chain"
 }
 
 // newCheckpoints answers the signed checkpoints of cfg, or nil while they
@@ -981,7 +972,8 @@ func (c *auditChain) enterMaintenance(ctx context.Context) error {
 
 	_, err = c.maint.Enter(ctx, false)
 	if errors.Is(err, maintenance.ErrActiveWork) {
-		c.logger.WarnContext(ctx, "audit chain change found active work; maintenance mode starts at the approval")
+		c.logger.WarnContext(ctx, "audit chain change found active work; maintenance mode starts at the approval",
+			slog.Any("error", err))
 
 		return nil
 	}

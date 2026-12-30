@@ -134,7 +134,8 @@ CREATE TABLE state_versions (
     received_size INTEGER NOT NULL DEFAULT 0 CHECK (received_size >= 0),
     parent_version_id TEXT NOT NULL DEFAULT '',
     base_version_id TEXT NOT NULL DEFAULT '',
-    claim_id TEXT NOT NULL DEFAULT '') STRICT;
+    claim_id TEXT NOT NULL DEFAULT '',
+    origin_attempt TEXT NOT NULL DEFAULT '') STRICT;
 
 CREATE TABLE backups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -208,6 +209,26 @@ CREATE TABLE agent_sponsor (
     PRIMARY KEY (principal_id, sponsor_id)
 ) STRICT;
 
+CREATE TABLE preview_exemptions (
+    id             TEXT NOT NULL PRIMARY KEY,
+    namespace_id   TEXT NOT NULL,
+    unit_id        TEXT NOT NULL,
+    rule_id        TEXT NOT NULL,
+    revision       TEXT NOT NULL,
+    class_id       TEXT NOT NULL,
+    principal_id   TEXT NOT NULL,
+    creator_id     TEXT NOT NULL,
+    reason         TEXT NOT NULL,
+    created_at_ms  INTEGER NOT NULL,
+    expiry         TEXT NOT NULL,
+    end_ms         INTEGER NOT NULL,
+    revoked_at_ms  INTEGER NOT NULL
+) STRICT;
+
+CREATE UNIQUE INDEX preview_exemptions_current ON preview_exemptions
+    (namespace_id, unit_id, rule_id, revision, class_id, principal_id)
+    WHERE revoked_at_ms = 0;
+
 CREATE TABLE principals (
     id            TEXT    NOT NULL PRIMARY KEY,
     subject       TEXT    NOT NULL,
@@ -217,7 +238,14 @@ CREATE TABLE principals (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1))) STRICT;
+, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1)),
+    name          TEXT,
+    CONSTRAINT principals_name CHECK (CASE
+        WHEN kind = 'service' AND namespace_id IS NOT NULL
+            THEN name IS NOT NULL AND length(CAST(name AS BLOB)) BETWEEN 1 AND 128 AND length(name) = length(CAST(name AS BLOB))
+                AND name GLOB '[A-Za-z0-9]*' AND name NOT GLOB '*[^A-Za-z0-9._@+-]*' AND subject = 'namespace-principal:' || id
+        ELSE name IS NULL AND lower(substr(subject, 1, 20)) <> 'namespace-principal:'
+    END)) STRICT;
 
 CREATE TABLE principal_groups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -293,6 +321,7 @@ CREATE TABLE "audit_entries" (
     prev_hash    TEXT    NOT NULL DEFAULT '',
     hash         TEXT    NOT NULL,
     value_count  INTEGER, changes TEXT, object_id TEXT NOT NULL DEFAULT '', fence_version INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', principal_kind TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '',
+    subject_name TEXT NOT NULL DEFAULT '', subject_namespace TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (namespace, sequence)
 ) STRICT;
 
@@ -513,6 +542,14 @@ CREATE TABLE collections (
     UNIQUE (namespace, id)
 ) STRICT;
 
+CREATE TABLE collection_defaults (
+    collection_id          TEXT    NOT NULL PRIMARY KEY REFERENCES collections (id),
+    apply_timing           TEXT    NOT NULL,
+    forbid_timing_override INTEGER NOT NULL CHECK (forbid_timing_override IN (0, 1)),
+    version                INTEGER NOT NULL CHECK (version >= 1),
+    updated_at_ms          INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE collection_members (
     unit_id        TEXT    NOT NULL PRIMARY KEY,
     namespace      TEXT    NOT NULL,
@@ -546,16 +583,6 @@ CREATE TABLE sessions (
     source_ip       TEXT    NOT NULL DEFAULT '',
     user_agent      TEXT    NOT NULL DEFAULT ''
 , generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0)) STRICT;
-
-CREATE TABLE sign_in_requests (
-    digest        TEXT    NOT NULL PRIMARY KEY,
-    provider      TEXT    NOT NULL,
-    nonce         TEXT    NOT NULL,
-    verifier      TEXT    NOT NULL,
-    return_path   TEXT    NOT NULL,
-    created_at_ms INTEGER NOT NULL,
-    expires_at_ms INTEGER NOT NULL
-, max_age_ms INTEGER) STRICT;
 
 CREATE TABLE session_policy (
     id            INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
@@ -656,8 +683,8 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
-    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth', 'cas', 'header')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '', cas_server_url TEXT NOT NULL DEFAULT '', cas_subject_attribute TEXT NOT NULL DEFAULT '', header_preset TEXT NOT NULL DEFAULT '', header_name TEXT NOT NULL DEFAULT '', header_issuer TEXT NOT NULL DEFAULT '', header_audience TEXT NOT NULL DEFAULT '', header_key_url TEXT NOT NULL DEFAULT '', header_signer_arn TEXT NOT NULL DEFAULT '', header_client_id TEXT NOT NULL DEFAULT '', header_trusted_proxies TEXT NOT NULL DEFAULT '[]',
+    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'namespace-principal', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
     id                  TEXT    NOT NULL PRIMARY KEY,
@@ -669,6 +696,7 @@ CREATE TABLE durable_operations (
         CHECK (state IN ('pending', 'running', 'succeeded', 'failed', 'canceled')),
     attempt             INTEGER NOT NULL,
     expiries            INTEGER NOT NULL DEFAULT 0,
+    living_expiries     INTEGER NOT NULL DEFAULT 0,
     deadline_releases   INTEGER NOT NULL DEFAULT 0,
     failures            INTEGER NOT NULL DEFAULT 0,
     last_error          TEXT    NOT NULL,
@@ -687,6 +715,16 @@ CREATE TABLE durable_operations (
     avoid_owners        TEXT    NOT NULL DEFAULT '[]'
         CHECK (json_valid(avoid_owners) AND json_type(avoid_owners) = 'array'),
     avoid_until_ms      INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+-- The expired claims that durable_operations.expiries counts, so that a later
+-- heartbeat of the owner can take one back.
+CREATE TABLE durable_expiries (
+    operation_id  TEXT    NOT NULL REFERENCES durable_operations (id) ON DELETE CASCADE,
+    claim_token   INTEGER NOT NULL,
+    owner         TEXT    NOT NULL,
+    expired_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (operation_id, claim_token)
 ) STRICT;
 
 CREATE TABLE durable_steps (
@@ -955,6 +993,32 @@ CREATE TABLE profiles (
     CHECK ((deleted_at_ms = 0 AND purge_after_ms = 0) OR (deleted_at_ms <> 0 AND purge_after_ms > deleted_at_ms))
 ) STRICT;
 
+CREATE TABLE profile_attachments (
+    namespace_id  TEXT    NOT NULL,
+    id            TEXT    NOT NULL,
+    profile_id    TEXT    NOT NULL,
+    object_kind   TEXT    NOT NULL,
+    object_id     TEXT    NOT NULL,
+    tag           TEXT    NOT NULL,
+    position      INTEGER NOT NULL,
+    authority_id  TEXT    NOT NULL,
+    created_by    TEXT    NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    version       INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, id),
+    UNIQUE (namespace_id, object_kind, object_id, position),
+    UNIQUE (namespace_id, object_kind, object_id, profile_id),
+    FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles (namespace_id, id),
+    -- length and GLOB stop at a NUL, so instr looks for one.
+    CHECK (id GLOB 'pat-?*' AND id NOT GLOB '*[^a-z0-9-]*' AND length(id) <= 67 AND instr(id, char(0)) = 0),
+    CHECK ((object_kind = 'namespace' AND object_id = '')
+        OR (object_kind IN ('collection', 'unit') AND object_id <> '')),
+    CHECK (length(tag) BETWEEN 1 AND 63),
+    CHECK (position BETWEEN 1 AND 100),
+    CHECK (authority_id <> '' AND created_by <> ''),
+    CHECK (version >= 1)
+) STRICT;
+
 CREATE TABLE profile_labels (
     namespace_id TEXT NOT NULL,
     profile_id   TEXT NOT NULL,
@@ -1197,11 +1261,31 @@ CREATE TABLE workspace_claim_touches (
     PRIMARY KEY (workspace_id, seq)
 ) STRICT;
 
+CREATE TABLE workspace_claim_waits (
+    workspace_id TEXT NOT NULL REFERENCES workspaces (id),
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    namespace_id TEXT NOT NULL CHECK (namespace_id <> ''),
+    job_id TEXT NOT NULL CHECK (job_id <> ''),
+    claim_id TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    holder_id TEXT NOT NULL,
+    principal TEXT NOT NULL CHECK (principal <> ''),
+    trigger_name TEXT NOT NULL,
+    strict_case TEXT NOT NULL,
+    holder_case TEXT NOT NULL,
+    successor_id TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, seq),
+    UNIQUE (workspace_id, job_id)
+) STRICT;
+
+CREATE UNIQUE INDEX workspace_claim_waits_successor ON workspace_claim_waits (workspace_id, successor_id)
+    WHERE successor_id <> '';
+
 CREATE TABLE workspace_claims (
     id            TEXT    NOT NULL PRIMARY KEY CHECK (id <> ''),
     workspace_id  TEXT    NOT NULL REFERENCES workspaces (id),
     seq           INTEGER NOT NULL CHECK (seq >= 1),
-    base          TEXT    NOT NULL CHECK (base <> ''),
+    base          TEXT    NOT NULL,
     addresses     TEXT    NOT NULL,
     principal     TEXT    NOT NULL CHECK (principal <> ''),
     job_id        TEXT    NOT NULL DEFAULT '',
@@ -1213,9 +1297,22 @@ CREATE TABLE workspace_claims (
     renewed_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (renewed_at_ms >= 0),
     blocker_id    TEXT    NOT NULL DEFAULT '',
     overlap_address TEXT  NOT NULL DEFAULT '',
+    last_client_serial INTEGER NOT NULL DEFAULT -1 CHECK (last_client_serial >= -1),
+    strict_case   TEXT    NOT NULL DEFAULT ''
+        CHECK (strict_case IN ('', 'data-source', 'data-source-unproven', 'whole-workspace')),
+    refusal_case  TEXT    NOT NULL DEFAULT ''
+        CHECK (refusal_case IN ('', 'data-source', 'data-source-unproven', 'whole-workspace')),
+    plan_id       TEXT    NOT NULL DEFAULT '',
+    no_state      INTEGER NOT NULL DEFAULT 0 CHECK (no_state IN (0, 1)),
+    CHECK ((base = '') = (no_state = 1)),
+    CHECK (no_state = 0 OR strict_case = 'whole-workspace'),
+    CHECK ((addresses = '[]') = (strict_case = 'whole-workspace')),
     CHECK ((job_id = '') = (lease_ends_at_ms > 0)),
     CHECK ((state = 'refused') = (blocker_id <> '')),
-    CHECK ((blocker_id = '') = (overlap_address = '')),
+    CHECK ((blocker_id = '') = (overlap_address = '' AND refusal_case = '')),
+    CHECK (overlap_address = '' OR refusal_case = ''),
+    CHECK (job_id <> '' OR (strict_case = '' AND plan_id = '')),
+    CHECK (job_id = '' OR plan_id <> '' OR strict_case IN ('data-source-unproven', 'whole-workspace')),
     CHECK (state <> 'refused' OR job_id <> ''),
     UNIQUE (workspace_id, seq)
 ) STRICT;
@@ -1223,6 +1320,47 @@ CREATE TABLE workspace_claims (
 CREATE INDEX workspace_claims_job ON workspace_claims (job_id) WHERE state = 'accepted';
 
 CREATE INDEX workspace_claims_lease ON workspace_claims (lease_ends_at_ms) WHERE state = 'accepted' AND lease_ends_at_ms > 0;
+
+CREATE TABLE configuration_versions (
+    id                   TEXT    NOT NULL PRIMARY KEY CHECK (id <> ''),
+    workspace_id         TEXT    NOT NULL REFERENCES workspaces (id),
+    created_by           TEXT    NOT NULL CHECK (created_by <> ''),
+    created_at_ms        INTEGER NOT NULL,
+    speculative          INTEGER NOT NULL CHECK (speculative IN (0, 1)),
+    state                TEXT    NOT NULL CHECK (state IN ('pending', 'uploaded', 'errored')),
+    upload_digest        BLOB    NOT NULL CHECK (length(upload_digest) = 32),
+    -- 0 after a restore, which ends each upload capability of the backup.
+    upload_expires_at_ms INTEGER NOT NULL,
+    uploaded_at_ms       INTEGER NOT NULL DEFAULT 0,
+    -- The HMAC of the hash of the body. Its key is the upload token.
+    body_mac             BLOB    NOT NULL DEFAULT x'' CHECK (length(body_mac) IN (0, 32)),
+    file_set             TEXT    NOT NULL DEFAULT '',
+    reason               TEXT    NOT NULL DEFAULT '',
+    CHECK (upload_expires_at_ms = 0 OR upload_expires_at_ms - created_at_ms BETWEEN 1 AND 900000),
+    CHECK ((state = 'pending') = (length(body_mac) = 0)),
+    CHECK ((state = 'uploaded') = (file_set <> '')),
+    CHECK ((state = 'errored') = (reason <> '')),
+    UNIQUE (id, workspace_id)
+) STRICT;
+
+CREATE INDEX configuration_versions_workspace ON configuration_versions (workspace_id, state);
+
+CREATE TABLE remote_runs (
+    id                       TEXT    NOT NULL PRIMARY KEY CHECK (id <> ''),
+    workspace_id             TEXT    NOT NULL REFERENCES workspaces (id),
+    configuration_version_id TEXT    NOT NULL,
+    created_by               TEXT    NOT NULL CHECK (created_by <> ''),
+    created_at_ms            INTEGER NOT NULL,
+    message                  TEXT    NOT NULL,
+    end_state                TEXT    NOT NULL DEFAULT '' CHECK (end_state IN ('', 'errored', 'canceled')),
+    reason                   TEXT    NOT NULL DEFAULT '',
+    ended_at_ms              INTEGER NOT NULL DEFAULT 0,
+    CHECK ((end_state = '') = (reason = '')),
+    CHECK ((end_state = '') = (ended_at_ms = 0)),
+    FOREIGN KEY (configuration_version_id, workspace_id) REFERENCES configuration_versions (id, workspace_id)
+) STRICT;
+
+CREATE INDEX remote_runs_workspace ON remote_runs (workspace_id, created_at_ms DESC, id DESC);
 
 CREATE TABLE workspace_resource_changes (
     workspace_id     TEXT    NOT NULL,
@@ -1494,7 +1632,10 @@ CREATE TABLE job_plans (
     namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
     job_id        TEXT    NOT NULL,
     body          TEXT    NOT NULL,
-    created_at_ms INTEGER NOT NULL
+    created_at_ms INTEGER NOT NULL,
+    -- The end of the retention period, or 0 for a plan that is reserved or
+    -- redacted: the retention sweep has nothing to redact then.
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms >= 0)
 ) STRICT;
 
 CREATE TABLE job_logs (
@@ -1504,7 +1645,10 @@ CREATE TABLE job_logs (
     phase         INTEGER NOT NULL CHECK (phase >= 0),
     step          TEXT    NOT NULL,
     token         INTEGER NOT NULL,
-    created_at_ms INTEGER NOT NULL
+    created_at_ms INTEGER NOT NULL,
+    -- The end of the retention period, or 0 for a version that is reserved or
+    -- redacted: the retention sweep has nothing to redact then.
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms >= 0)
 ) STRICT;
 
 CREATE TABLE job_log_chunks (
@@ -1710,6 +1854,7 @@ CREATE TABLE self_service_requests (
     unit_name         TEXT    NOT NULL,
     unit_tool         TEXT    NOT NULL,
     unit_id           TEXT    NOT NULL,
+    unit_revision     INTEGER NOT NULL CHECK (unit_revision >= 0 AND unit_revision <= last_revision),
     quota_scopes_json TEXT    NOT NULL,
     last_revision     INTEGER NOT NULL CHECK (last_revision >= 1),
     applied_revision  INTEGER NOT NULL CHECK (applied_revision >= 0 AND applied_revision <= last_revision),
@@ -1717,7 +1862,7 @@ CREATE TABLE self_service_requests (
     created_at_ms     INTEGER NOT NULL,
     updated_at_ms     INTEGER NOT NULL,
     UNIQUE (namespace_id, blueprint, name),
-    CHECK ((unit_tool = '') = (unit_id = ''))
+    CHECK ((unit_tool = '') = (unit_id = '') AND (unit_id = '') = (unit_revision = 0))
 ) STRICT;
 
 CREATE TABLE self_service_revisions (
@@ -1744,6 +1889,23 @@ CREATE TABLE self_service_revisions (
     created_at_ms     INTEGER NOT NULL,
     updated_at_ms     INTEGER NOT NULL,
     PRIMARY KEY (request_id, number)
+) STRICT;
+
+-- The check of the ID and of the revision lets the server name and delete a rule
+-- whose other values it cannot read.
+CREATE TABLE service_classification_rules (
+    id                  TEXT    NOT NULL PRIMARY KEY CHECK (
+        length(CAST(id AS BLOB)) BETWEEN 5 AND 64 AND length(CAST(id AS BLOB)) = length(id)
+        AND id GLOB 'scr-?*'
+        AND id NOT GLOB '*[^A-Za-z0-9_.-]*'
+    ),
+    glob                TEXT    NOT NULL,
+    existing_principals TEXT    NOT NULL CHECK (existing_principals IN ('refuse', 'skip')),
+    owner_id            TEXT    NOT NULL,
+    created_by          TEXT    NOT NULL,
+    created_at_ms       INTEGER NOT NULL,
+    updated_at_ms       INTEGER NOT NULL,
+    revision            INTEGER NOT NULL CHECK (revision >= 1)
 ) STRICT;
 
 CREATE TABLE quota_keys (
@@ -2057,17 +2219,12 @@ CREATE TABLE local_user_resets (
 
 CREATE TABLE passkey_challenges (
     digest        TEXT    NOT NULL PRIMARY KEY CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
-    kind          TEXT    NOT NULL CHECK (kind IN ('register', 'sign-in', 'second-factor', 'fresh')),
-    principal_id  TEXT    NOT NULL DEFAULT '' CHECK (length(principal_id) <= 128),
+    kind          TEXT    NOT NULL CHECK (kind IN ('register', 'second-factor', 'fresh')),
+    principal_id  TEXT    NOT NULL CHECK (length(principal_id) BETWEEN 1 AND 128),
     pending_id    TEXT    NOT NULL DEFAULT '' CHECK (length(pending_id) <= 128),
     session_id    TEXT    NOT NULL DEFAULT '' CHECK (length(session_id) <= 128),
-    source        TEXT    NOT NULL DEFAULT '' CHECK (length(source) <= 64 AND source NOT GLOB '*[^ -~]*'),
-    source_group  TEXT    NOT NULL DEFAULT '' CHECK (length(source_group) <= 64 AND source_group NOT GLOB '*[^ -~]*'),
     created_at_ms INTEGER NOT NULL,
-    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms AND expires_at_ms - created_at_ms <= 300000),
-    CHECK ((kind = 'sign-in') = (principal_id = '')),
-    CHECK ((kind = 'sign-in') = (source <> '')),
-    CHECK ((kind = 'sign-in') = (source_group <> ''))
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms AND expires_at_ms - created_at_ms <= 300000)
 ) STRICT;
 
 CREATE TABLE passkeys (
@@ -2164,6 +2321,19 @@ CREATE TABLE name_lock_key (
     key BLOB    NOT NULL CHECK (length(key) = 32)
 ) STRICT;
 
+-- Records of the SAML assertions that a server used. An assertion gives one
+-- sign-in only, at every server of the installation and after a restart. The
+-- table keeps the SHA-256 of an assertion ID in lower-case hex, never the ID. A
+-- record ends at until_ms and refuses nothing at or after it.
+CREATE TABLE used_assertions (
+    provider_id      TEXT    NOT NULL CHECK (length(provider_id) BETWEEN 1 AND 256),
+    assertion_digest TEXT    NOT NULL CHECK (length(assertion_digest) = 64 AND assertion_digest NOT GLOB '*[^0-9a-f]*'),
+    until_ms         INTEGER NOT NULL CHECK (until_ms > 0),
+    PRIMARY KEY (provider_id, assertion_digest)
+) STRICT;
+
+CREATE INDEX used_assertions_until ON used_assertions (until_ms);
+
 -- Records of the CAS tickets that a server used. A ticket gives one sign-in
 -- only, at every server of the installation and after a restart. The table
 -- keeps the SHA-256 of a ticket in lower-case hex, never the ticket. A record
@@ -2176,6 +2346,20 @@ CREATE TABLE used_tickets (
 ) STRICT;
 
 CREATE INDEX used_tickets_until ON used_tickets (until_ms);
+
+-- The last username of an account of a sign-in provider, the classification and
+-- the owner. The values are not columns of principals: a lookup of a principal
+-- by its ID runs for each request, and a wide row makes the planner of the other
+-- dialect leave the primary key. A row with no rule belongs to a person.
+CREATE TABLE external_principals (
+    principal_id           TEXT    NOT NULL PRIMARY KEY REFERENCES principals (id),
+    username               TEXT    NOT NULL CHECK (username <> ''),
+    classification_rule_id TEXT    NOT NULL,
+    classified_at_ms       INTEGER NOT NULL,
+    classified_by          TEXT    NOT NULL,
+    owner_id               TEXT    NOT NULL,
+    CHECK ((classification_rule_id = '') = (classified_at_ms = 0) AND (classification_rule_id = '') = (classified_by = ''))
+) STRICT;
 
 -- The marker "first administrator made": the one fact that closes the route of
 -- the one-time code for good. It holds stable IDs only, never names. The IDs
@@ -2414,11 +2598,12 @@ CREATE UNIQUE INDEX sessions_digest ON sessions (digest);
 
 CREATE INDEX sessions_principal ON sessions (principal_id, created_at_ms DESC, id DESC);
 
-CREATE INDEX sign_in_requests_expiry ON sign_in_requests (expires_at_ms);
-
 CREATE INDEX blob_purges_age ON blob_purges (purged_at_ms, tool, unit_id);
 
 CREATE INDEX principals_namespace ON principals (namespace_id, subject) WHERE deleted_at_ms IS NULL;
+
+CREATE UNIQUE INDEX principals_namespace_name ON principals (namespace_id, COALESCE(name, subject))
+    WHERE deleted_at_ms IS NULL AND namespace_id IS NOT NULL;
 
 CREATE UNIQUE INDEX backups_one_running ON backups ((state = 'running'))
     WHERE state = 'running';
@@ -2458,6 +2643,8 @@ CREATE INDEX imports_created ON imports (namespace_id, created_at_ms, id);
 CREATE INDEX import_ledger_order ON import_ledger (namespace_id, import_id, import_unit_id, committed_at_ms, version);
 
 CREATE INDEX inventory_labels_namespace ON inventory_labels (namespace, unit_id);
+
+CREATE INDEX profile_attachments_profile ON profile_attachments (namespace_id, profile_id);
 
 CREATE INDEX profile_labels_key ON profile_labels (namespace_id, label_key, label_value);
 
@@ -2519,7 +2706,11 @@ CREATE INDEX item_keys_scope ON item_keys (namespace_id, scope_id, id);
 
 CREATE INDEX item_keys_wrapper ON item_keys (wrapper_id) WHERE shredded_at_ms = 0;
 
+CREATE INDEX job_plans_expiry ON job_plans (namespace_id, expires_at_ms, id) WHERE expires_at_ms > 0;
+
 CREATE INDEX job_plans_job ON job_plans (job_id);
+
+CREATE INDEX job_logs_expiry ON job_logs (namespace_id, expires_at_ms, id) WHERE expires_at_ms > 0;
 
 CREATE INDEX job_logs_job ON job_logs (job_id);
 
@@ -2531,6 +2722,9 @@ CREATE INDEX follows_deliveries_due ON follows_deliveries (namespace_id, next_at
 
 CREATE INDEX follows_deliveries_ended ON follows_deliveries (namespace_id, ended_at_ms)
     WHERE outcome IN ('refused', 'canceled', 'superseded', 'expired');
+
+CREATE INDEX follows_deliveries_latest ON follows_deliveries
+    (namespace_id, trigger_id, published_at_ms DESC, version_id DESC);
 
 CREATE INDEX follows_deliveries_source ON follows_deliveries (namespace_id, source_unit_id) WHERE outcome = 'pending';
 
@@ -2611,9 +2805,6 @@ CREATE INDEX placement_rules_order ON placement_rules (namespace, position);
 CREATE INDEX local_user_resets_expiry ON local_user_resets (expires_at_ms);
 
 CREATE INDEX passkey_challenges_expiry ON passkey_challenges (expires_at_ms);
-CREATE INDEX passkey_challenges_kind_expiry ON passkey_challenges (kind, expires_at_ms);
-CREATE INDEX passkey_challenges_source ON passkey_challenges (source, expires_at_ms);
-CREATE INDEX passkey_challenges_source_group ON passkey_challenges (source_group, expires_at_ms);
 
 CREATE INDEX passkeys_principal ON passkeys (principal_id, created_at_ms, id);
 CREATE UNIQUE INDEX mfa_totp_factors_active ON mfa_totp_factors (person_id) WHERE pending = 0;
@@ -2666,10 +2857,12 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-grant-expiry', 'housekeeping:grant-expiry', 'housekeeping:grant-expiry', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-history-retention', 'housekeeping:history-retention', 'housekeeping:history-retention', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-issuer-rotation', 'housekeeping:issuer-rotation', 'housekeeping:issuer-rotation', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-item-key-cleanup', 'housekeeping:item-key-cleanup', 'housekeeping:item-key-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-source-sweep', 'housekeeping:source-sweep', 'housekeeping:source-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-write-back-cleanup', 'housekeeping:write-back-cleanup', 'housekeeping:write-back-cleanup', 'service', 'builtin', 0, 0);

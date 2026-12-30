@@ -42,6 +42,10 @@ dispatched job with no runner claim goes to `canceled` at once. A running job
 goes to `canceling` while the runner stops. A second request during
 `canceling` has no effect.
 
+A job that writes config values to git can wait in `dispatched` after its commit or
+its pull request began. A cancel then ends it `canceled` at once, and `reason` tells
+you what to search for.
+
 ## Check the result
 
 ```sh
@@ -56,6 +60,7 @@ Read `state` in the response.
 | `canceled` | The job stopped, and the server has no record of a step that changes resources. The runner sends these records. If the job was running, `reason` names the person who canceled it and the time. A canceled plan job can still show a plan. The server stores a plan only when it is complete. For a job that writes config values to git, read `cleanup` to see if its branch stays. |
 | `succeeded` | The change finished before the runner saw the request. Check the result. |
 | `failed` | A change began: a step that changes resources, a direct push, or the open of a pull request or merge request. Or the server has no record that shows that none began. Read `reason`. When the server does not know if a push or a request arrived, `reason` says so and tells you what to search for. Check the job logs and the resources before you retry. |
+| `rejected` | A person closed the pull request or merge request, or merged it without the change of the job. The `reason` says which. |
 | `awaiting-state` | The job already delivered its commit. If its pull request or merge request is not merged, you can send the cancel request again. Otherwise, wait for the state version and read the job again. |
 
 ## What the job can still do
@@ -69,6 +74,9 @@ credential. The job token that a step already has can do three things only:
 - Release this lock.
 - Encrypt values for the stack of the job, while a step of the apply phase runs.
   The state of a Pulumi stack needs this.
+
+An [access limit](state-write-gates.md) can refuse both. The state then misses the
+resources of the last step, and the lock stays.
 
 The server refuses each other request with the job token, for example a read, a
 new lock or a request for another unit. A request that the job token does not

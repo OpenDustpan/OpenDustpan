@@ -36,7 +36,7 @@ Give each instance the same key. The server makes no key, so an instance with a 
 
 The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks in sync (see [Clocks](#clocks)).
 
-A start with a different key stops with an error. The first start of an installation wraps a session key with the key-encryption key. So the server can compare the keys before the database holds a secret. The error names the ID of the key that the database needs. Start the instance with the key that wrapped the database. No command rewraps a database yet. For a new installation, start one instance first. Start the others when it is ready. Two first starts at the same time with different keys can each store a session key, and then neither key opens all of them.
+A start with a different key stops with an error. The first start of an installation wraps a session key with the key-encryption key. So the server can compare the keys before the database holds a secret. The error names the ID of the key that the database needs. Start the instance with the key that wrapped the database. No command rewraps a database yet. On a new installation, several instances can start at the same time. One of them stores the first session key, and an instance with a different key stops with this error.
 
 ## Bootstrap admin tokens
 
@@ -57,7 +57,7 @@ The record is empty on a new database and after you delete its rows. The next st
 A change to the list needs a restart of each instance. The API shows the record:
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" https://dustpan.example/api/dustpan/v1/bootstrap-tokens
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- https://dustpan.example/api/dustpan/v1/bootstrap-tokens
 ```
 
 ### Replace a token
@@ -380,6 +380,33 @@ The adapters treat these failures as a database that does not answer:
 
 Other errors of the database stay errors with status 500. For example, 08P01 (protocol violation) is a bug. The codes 53200 (out of memory) and 53100 (disk full) are server faults. A new try is likely to meet them again.
 
+### Background work during a gap
+
+A backup, a restore, a store check and a scheduled job are background operations. An instance holds a claim on the operation that it runs. The claim lasts 30 seconds, and the instance renews it. A gap in the database has these effects:
+
+- **A gap shorter than the claim.** The step goes on. The next renewal after the gap extends the claim.
+- **A gap longer than the claim.** The instance stops the step. When the database answers again, any instance claims the operation and runs the step again.
+- **The limits.** A gap does not count as a failed attempt. It does not count as a crash either, because the instance writes a heartbeat after the gap. An instance that crashes writes no heartbeat, so a crash counts. After 3 crashes the operation ends failed. A step that returns only after its claim ended, while its instance lives, has its own limit. After 20 such claims with no recorded step between them, the operation ends failed. See [A step that does not end](#a-step-that-does-not-end). A backup or a restore that failed for another reason stays failed. This holds also when the gap comes while the server stores the failure.
+- **The retention sweep.** The sweep stops when the database closed the connection of its lock. The next sweep does the rest.
+- **The waits.** Each instance waits longer after each failed call, with a random part. So the instances do not all call the database at the same moment after the gap.
+
+The times of the claims come from the clock of the database. After a failover, the clock of the new primary counts. Keep the clocks of the primary and the standby less than 10 seconds apart. With a larger difference, two instances can hold the same operation for a short time.
+
+The delivery of notifications uses the clock of each instance. A difference between the clocks of two instances can send one notification two times.
+
+### A step that does not end
+
+The limit of 20 covers a step that returns late, after its claim ended. It does not cover a step that never returns. The server does not stop such a step, and it does not start the operation a second time in the same process. There are two cases:
+
+| Case | What shows it |
+| --- | --- |
+| The step hangs, and the instance still renews the claim. For example, a disk or an object store stopped answering. | `GET /api/dustpan/v1/backups` or `GET /api/dustpan/v1/restores` shows the backup or the restore with the state `running`, `checking` or `applying` and an old `startedAt`. The metrics and `GET /health/ready` show nothing. For another background operation, nothing shows this case. |
+| The step hangs, and its claim ended. For example, the database was away at the same time. | `GET /api/dustpan/v1/worker` lists the operation with the state `running` and the seconds since the claim ended. The metric `dustpan_oldest_unclaimed_operation_age_seconds` grows. The log of the instance has the line `durable operation lease is near its end with no renewal` with the operation. `GET /health/ready` stays ready. |
+
+In the second case, another instance can claim the operation. It hangs too while the cause stays.
+
+To end the step, repair the cause, then restart the process. The process may not end on `SIGTERM` while the step hangs. End it with `SIGKILL` then. The next claim runs the step again. When the cause stays, that step hangs too.
+
 ### How long a CLI command retries
 
 The Pulumi CLI and OpenTofu retry a request that gets 503. The retry has a limit. A database outage that is longer than the limit makes the running command fail. The command fails with a message that has the status 503.
@@ -558,7 +585,8 @@ These limits count in the memory of one instance. The limit of the installation 
 | Audit entries of refused requests | One audit entry for each refused action, object kind and scope in each minute, with a count of the others. | Each instance writes its own first entry for a key in a minute. The entries of the same denial can be as many as the instances. |
 | Checks of a Git host connection, and calls that the key of the app signs | One check of a connection in 10 seconds. 30 checks of an installation of the Git host in 1 minute. 80 signed calls of the app in 1 minute, for all its installations. | Each instance applies the limits. The checks that the Git host receives can be as many as the instances times the limit. The sum of the signed calls of the app can pass the GitHub limit of 5,000 in an hour. |
 | Memory of password hashes, `--password-hash-memory-budget-kib` | The memory that password hashes use at one time. | Each instance keeps its own budget. This is the intended effect: the limit protects the memory of one process. |
-| Requests that wait after too many failed sign-ins | 4 waiting requests at one time for each source address (the /64 for IPv6) and each kind of sign-in. A passkey sign-in over its budget gets a refusal at once and does not wait. | Each instance counts its own waiting requests. The failures of all instances count in the database. An instance applies a spent budget after the next failed sign-in that it gets from that address. When an instance cannot write the count, only its own budget applies. |
+| Requests that wait after too many failed sign-ins | 4 waiting requests at one time for each source address (the /64 for IPv6) and each kind of sign-in. A passkey sign-in does not wait here. | Each instance counts its own waiting requests. The failures of all instances count in the database. An instance applies a spent budget after the next failed sign-in that it gets from that address. When an instance cannot write the count, only its own budget applies. |
+| Passkey sign-in: the starts, the places for the checks and the used challenges | See [Limits of the sign-in](../reference/settings-api.md#limits-of-the-sign-in). | Each instance has its own counts. A challenge gives one try for each instance. A response that passed works once for all instances. The failures of all instances count in the database. |
 | Start of a passkey registration | 10 in 5 minutes for each person. | Each instance counts the requests that it gets. |
 | Exchange of a client certificate | 30 in 1 minute for each client address, and 600 in 1 minute for all addresses. Refused requests count too. | Each instance counts the requests that it gets. |
 | Requests of runners | 10 polls in 1 second for each runner, and 50 calls in 1 second for each job session of a launcher. One open poll for each runner. | Each instance counts the requests that it gets. A phase still goes to one runner only, because the claim is in the database. |

@@ -664,6 +664,16 @@ func subscriptionMakeSteps(t *testing.T, env *e2e.Env, member string, hook sinkD
 	return sub
 }
 
+// redeliveredBody checks that the answer of a redelivery is the pending delivery with
+// the host of its destination.
+func redeliveredBody(body string) error {
+	if !strings.Contains(body, `"state":"pending"`) || !strings.Contains(body, `"sinkHost":"`) {
+		return fmt.Errorf("%w: a redelivery shows the pending delivery and its host: %s", errSinkAnswer, body)
+	}
+
+	return nil
+}
+
 // redeliverSteps stores a pending delivery, a delivery that stopped long ago
 // and a delivery that stopped just now, reads the history in pages, and sends
 // the long-stopped delivery again with a key. It returns the ID of the
@@ -713,10 +723,18 @@ func redeliverSteps(t *testing.T, env *e2e.Env, sub subscriptionDoc, history str
 
 		return nil
 	}))
-	sinkStep(t, env, sinkCase("send the delivered delivery again", http.MethodPost,
-		deliveriesBase+"/"+delivered+"/redeliver", http.StatusNoContent).withKey("e2e-redeliver-key"))
-	sinkStep(t, env, sinkCase("the same redeliver with the same key answers the same", http.MethodPost,
-		deliveriesBase+"/"+delivered+"/redeliver", http.StatusNoContent).withKey("e2e-redeliver-key"))
+	sinkStep(t, env, sinkCase(
+		"send the delivered delivery again",
+		http.MethodPost,
+		deliveriesBase+"/"+delivered+"/redeliver",
+		http.StatusOK,
+	).withKey("e2e-redeliver-key").checking(redeliveredBody))
+	sinkStep(t, env, sinkCase(
+		"the same redeliver with the same key answers the same",
+		http.MethodPost,
+		deliveriesBase+"/"+delivered+"/redeliver",
+		http.StatusOK,
+	).withKey("e2e-redeliver-key").checking(redeliveredBody))
 	sinkStep(t, env, sinkCase("the delivery is pending again", http.MethodGet, history, http.StatusOK).
 		checking(func(body string) error {
 			states, err := deliveryStates(body)

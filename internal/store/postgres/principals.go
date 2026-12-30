@@ -45,6 +45,13 @@ func insertPrincipal(ctx context.Context, q *db.Queries, p principal.Principal) 
 		return principal.ErrReservedSubject
 	}
 
+	// Defense in depth: the service makes the subject and checks the name, and
+	// the table has a constraint. This check stays so that no caller of the
+	// store writes a subject with the prefix of another principal.
+	if err := principal.CheckNamespaceSubject(p); err != nil {
+		return err
+	}
+
 	if p.BreakGlass && p.Kind != principal.KindPerson {
 		return fmt.Errorf("%w: kind %q", principal.ErrBreakGlassKind, p.Kind)
 	}
@@ -59,6 +66,7 @@ func insertPrincipal(ctx context.Context, q *db.Queries, p principal.Principal) 
 		UpdatedAtMs: codec.Millis(p.UpdatedAt),
 		Namespace:   p.Namespace.String(),
 		BreakGlass:  p.BreakGlass,
+		Name:        p.Name(),
 	})
 	if err != nil {
 		return fmt.Errorf("insert principal: %w", err)
@@ -87,7 +95,7 @@ func (s *Store) GetPrincipal(ctx context.Context, id string) (principal.Principa
 
 // GetPrincipalBySubject implements principal.Store.
 func (s *Store) GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) {
-	row, err := s.queries.GetPrincipalBySubject(ctx, subject)
+	row, err := principalRowBySubject(ctx, s.queries, subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return principal.Principal{}, principal.ErrNotFound
 	}
@@ -99,12 +107,35 @@ func (s *Store) GetPrincipalBySubject(ctx context.Context, subject string) (prin
 	return principalOf(principalRow(row)), nil
 }
 
+// principalRowBySubject reads the row of the principal with the subject. It
+// returns pgx.ErrNoRows for no row.
+//
+// Defense in depth: the unique index on the subject refuses a second
+// principal. This read stays strict so that a database without the index
+// never answers with one of two principals by the order of the rows.
+func principalRowBySubject(
+	ctx context.Context, q *db.Queries, subject string,
+) (db.GetPrincipalBySubjectRow, error) {
+	rows, err := q.GetPrincipalBySubject(ctx, subject)
+
+	switch {
+	case err != nil:
+		return db.GetPrincipalBySubjectRow{}, err
+	case len(rows) == 0:
+		return db.GetPrincipalBySubjectRow{}, pgx.ErrNoRows
+	case len(rows) > 1:
+		return db.GetPrincipalBySubjectRow{}, principal.ErrAmbiguousSubject
+	}
+
+	return rows[0], nil
+}
+
 // ListPrincipals implements principal.Store. It reads the page and the
 // total in one REPEATABLE READ snapshot.
 func (s *Store) ListPrincipals(
 	ctx context.Context, pq principal.Query, kind principal.Kind, source principal.Source,
 ) ([]principal.Principal, int64, error) {
-	filter := principalFilter{kind: kind, source: source, ns: ""}
+	filter := principalFilter{kind: kind, source: source}
 
 	return listPage(ctx, s, pq, pageReads[db.ListPrincipalsRow, principal.Principal]{
 		list: func(ctx context.Context, q *db.Queries, pq principal.Query) ([]db.ListPrincipalsRow, error) {
@@ -118,12 +149,10 @@ func (s *Store) ListPrincipals(
 }
 
 // principalFilter is the filter of the reads of the principals. An empty kind,
-// source or namespace keeps every value, and an empty namespace reads the
-// principals of every namespace and of the installation.
+// source keeps every value.
 type principalFilter struct {
 	kind   principal.Kind
 	source principal.Source
-	ns     namespace.Name
 }
 
 // listPrincipalRows reads one page of principals.
@@ -137,7 +166,6 @@ func listPrincipalRows(
 			Low:              pq.Low,
 			High:             pq.High,
 			Kind:             string(f.kind),
-			Namespace:        f.ns.String(),
 			InstallationOnly: pq.InstallationOnly,
 			RowLimit:         rowLimit(pq.Limit),
 			Source:           string(f.source),
@@ -149,13 +177,17 @@ func countPrincipalRows(
 	ctx context.Context, q *db.Queries, pq principal.Query, f principalFilter,
 ) (int64, error) {
 	return q.CountPrincipals(ctx, db.CountPrincipalsParams{
-		Low: pq.Low, High: pq.High, Kind: string(f.kind), Namespace: f.ns.String(),
+		Low: pq.Low, High: pq.High, Kind: string(f.kind),
 		InstallationOnly: pq.InstallationOnly,
 		Source:           string(f.source),
 	})
 }
 
 func principalFromList(r db.ListPrincipalsRow) principal.Principal {
+	return principalOf(principalRow(r))
+}
+
+func principalFromNamespaceList(r db.ListNamespacePrincipalsRow) principal.Principal {
 	return principalOf(principalRow(r))
 }
 
@@ -832,7 +864,7 @@ func (s *Store) ListMembers(
 				Principal: principalOf(principalFields{
 					id: r.ID, subject: r.Subject, displayName: r.DisplayName, kind: r.Kind, source: r.Source,
 					createdAtMs: r.CreatedAtMs, updatedAtMs: r.UpdatedAtMs, groupCount: r.GroupCount,
-					disabledAtMs: r.DisabledAtMs.Int64, namespace: r.Namespace, breakGlass: r.BreakGlass,
+					disabledAtMs: r.DisabledAtMs.Int64, namespace: r.Namespace, breakGlass: r.BreakGlass, name: r.Name,
 				}),
 			}
 		})
@@ -968,23 +1000,26 @@ type principalFields struct {
 	disabledAtMs int64
 	namespace    string
 	breakGlass   bool
+	name         string
 }
 
 // principalRow maps any generated principal row to its fields. The reads
 // select the same columns, so sqlc generates one type for each of them.
-func principalRow[T db.GetPrincipalRow | db.GetPrincipalBySubjectRow | db.ListPrincipalsRow](row T) principalFields {
+func principalRow[T db.GetPrincipalRow | db.GetPrincipalBySubjectRow | db.ListNamespacePrincipalsRow | db.ListPrincipalsRow](
+	row T,
+) principalFields {
 	r := db.GetPrincipalRow(row)
 
 	return principalFields{
 		id: r.ID, subject: r.Subject, displayName: r.DisplayName, kind: r.Kind, source: r.Source,
 		createdAtMs: r.CreatedAtMs, updatedAtMs: r.UpdatedAtMs, groupCount: r.GroupCount,
-		disabledAtMs: r.DisabledAtMs.Int64, namespace: r.Namespace, breakGlass: r.BreakGlass,
+		disabledAtMs: r.DisabledAtMs.Int64, namespace: r.Namespace, breakGlass: r.BreakGlass, name: r.Name,
 	}
 }
 
 // principalOf maps the columns of a principal to a principal.
 func principalOf(f principalFields) principal.Principal {
-	return principal.Principal{
+	p := principal.Principal{
 		CreatedAt:   codec.FromMillis(f.createdAtMs),
 		UpdatedAt:   codec.FromMillis(f.updatedAtMs),
 		DisabledAt:  codec.FromOptionalMillis(f.disabledAtMs),
@@ -997,6 +1032,8 @@ func principalOf(f principalFields) principal.Principal {
 		GroupCount:  f.groupCount,
 		BreakGlass:  f.breakGlass,
 	}
+
+	return p.WithStoredName(f.name)
 }
 
 // groupRow maps any generated group row to the row of GetGroup.
@@ -1071,8 +1108,8 @@ func isCheckViolation(err error) bool {
 }
 
 // guardSiteAdministrator returns the body of a transaction that runs change,
-// which ends a principal, a membership or a grant, and returns
-// access.ErrLastSiteAdministrator when the change takes the last site
+// which ends a principal, a membership, a grant or a way to sign in, and
+// returns access.ErrLastSiteAdministrator when the change takes the last site
 // administrator, or the last one that can sign in and whose role has no end.
 // The count runs in the transaction of the change, so a change that commits
 // first is in the count. An installation with no site administrator before the
@@ -1088,6 +1125,18 @@ func isCheckViolation(err error) bool {
 // race: take the lock first.
 func guardSiteAdministrator(
 	ctx context.Context, facts signinpath.Facts, change func(q *db.Queries) error,
+) func(q *db.Queries) error {
+	return guardSiteAdministratorExcept(ctx, facts, change, func(*db.Queries) error {
+		return access.ErrLastSiteAdministrator
+	})
+}
+
+// guardSiteAdministratorExcept is guardSiteAdministrator for a change with an
+// exception. When the change takes the last site administrator that can sign
+// in, noneLasting decides: nil lets the change pass. The end of the last holder
+// of the role has no exception.
+func guardSiteAdministratorExcept(
+	ctx context.Context, facts signinpath.Facts, change, noneLasting func(q *db.Queries) error,
 ) func(q *db.Queries) error {
 	return func(q *db.Queries) error {
 		before, err := countSiteAdministrators(ctx, facts, q)
@@ -1108,12 +1157,26 @@ func guardSiteAdministrator(
 			return err
 		}
 
-		if after.Holders == 0 || (before.Lasting > 0 && after.Lasting == 0) {
+		if after.Holders == 0 {
 			return access.ErrLastSiteAdministrator
+		}
+
+		if before.Lasting > 0 && after.Lasting == 0 {
+			return noneLasting(q)
 		}
 
 		return nil
 	}
+}
+
+// inGuardedServerAuditTx is inServerAuditTx for a write that can take the
+// sign-in of a site administrator: it refuses the write with
+// access.ErrLastSiteAdministrator, as guardSiteAdministrator does. The lock of
+// the server audit scope comes before the first count.
+func (s *Store) inGuardedServerAuditTx(ctx context.Context, fn func(tx serverAuditTx) error) error {
+	return s.inServerAuditTx(ctx, func(tx serverAuditTx) error {
+		return guardSiteAdministrator(ctx, s.facts(), func(*db.Queries) error { return fn(tx) })(tx.q)
+	})
 }
 
 // countSiteAdministrators counts the holders of the role site-administrator,

@@ -68,10 +68,13 @@ const unknownBackupHelp = "set --backup to an ID that opendustpan backup printed
 // configured target holds every object the manifest names with the recorded
 // size and checksum, with the first missing, short or changed object in Error.
 type CheckBackupAnswer struct {
-	ExpiryCount *int64 `json:"expiryCount"`
-	ID          string `json:"id"`
-	Complete    bool   `json:"complete"`
-	Error       string `json:"error"`
+	ExpiryCount       *int64 `json:"expiryCount"`
+	LivingExpiryCount *int64 `json:"livingExpiryCount"`
+	ID                string `json:"id"`
+	Complete          bool   `json:"complete"`
+	Error             string `json:"error"`
+	// LeftOutJobs names the ended jobs whose body the backup left out.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs"`
 	// NotHeld is what the backup found missing or damaged and holds no copy
 	// of. Only a backup before a restore can have it.
 	NotHeld *LiveFindings `json:"notHeld"`
@@ -147,18 +150,19 @@ func writeCheckVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) er
 
 	if !answer.Complete {
 		// The count goes to stdout before the verdict, so the error stays one line.
-		if _, err := io.WriteString(stdout, backupExpiryLine(answer.ExpiryCount)); err != nil {
+		line := backupExpiryLine(answer.ExpiryCount, answer.LivingExpiryCount)
+		if _, err := io.WriteString(stdout, line); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
 		return checkFailure(id, answer.Error)
 	}
 
-	line := backupExpiryLine(answer.ExpiryCount)
+	line := backupExpiryLine(answer.ExpiryCount, answer.LivingExpiryCount)
 	if _, err := fmt.Fprintf(stdout, "backup %s is complete\n%s", id, line); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
 
-	return nil
+	return writeLeftOutJobs(stdout, answer.LeftOutJobs)
 }
 
 // ErrBackupNotFull reports a backup before a restore that holds no copy of
@@ -170,11 +174,16 @@ var ErrBackupNotFull = errors.New("backup is not complete: it holds no copy of s
 // writeNotHeldVerdict prints the files that the backup holds no copy of, and
 // returns ErrBackupNotFull.
 func writeNotHeldVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) error {
-	if _, err := io.WriteString(stdout, backupExpiryLine(answer.ExpiryCount)); err != nil {
+	line := backupExpiryLine(answer.ExpiryCount, answer.LivingExpiryCount)
+	if _, err := io.WriteString(stdout, line); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
 
 	if err := writeLiveFindings(stdout, heldBy(id, "the backup"), answer.NotHeld); err != nil {
+		return err
+	}
+
+	if err := writeLeftOutJobs(stdout, answer.LeftOutJobs); err != nil {
 		return err
 	}
 

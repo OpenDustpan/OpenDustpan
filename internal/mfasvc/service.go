@@ -2,9 +2,12 @@
 // ceremony that adds a passkey, the assertion ceremonies of a sign-in, a
 // second factor and a fresh step, and the removal of a passkey.
 //
-// The service makes each challenge from crypto/rand, stores only its SHA-256
-// digest with the kind, the person and the session of the ceremony, and
-// takes it back once at the end. The relying party port checks each response
+// The service makes each challenge from crypto/rand. For a ceremony of a known
+// person it stores only the SHA-256 digest with the kind, the person and the
+// session of the ceremony, and takes it back once at the end. The start of a
+// passkey sign-in needs no account, so it stores nothing: the caller keeps the
+// challenge in a sealed cookie, and the service writes one replay record after
+// a good response. The relying party port checks each response
 // against the relying party ID and the origin of the external URL. The store
 // keeps each passkey and compares the signature counter.
 //
@@ -16,22 +19,24 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	"strconv"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Audit actions of the passkeys. They are not authorization actions.
@@ -51,6 +56,9 @@ const (
 // the service found.
 const unknownObject = "passkey:unknown"
 
+// causeKey is the key of the change that names the cause of a refusal.
+const causeKey = "cause"
+
 // Object returns the audit object of the passkey id.
 func Object(id string) string {
 	return "passkey:" + id
@@ -63,14 +71,32 @@ type Auditor interface {
 	AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error)
 }
 
-// Config holds the dependencies of a Service. Every field but Now, Reach,
-// Authorizer, FreshWindow and Log is required. A nil FreshWindow is
+// UsedResponses records the responses of the passkey sign-ins that passed, so
+// that a response gives one session only. All servers of an installation share
+// the records. session.TicketStore meets it.
+type UsedResponses interface {
+	// UseTicket records the digest d of providerID until the time until, in
+	// one atomic step. It returns session.ErrReplay when a record exists.
+	UseTicket(ctx context.Context, providerID string, d session.TicketDigest, at, until time.Time) error
+}
+
+// Config holds the dependencies of a Service. Every field but Now, Lanes,
+// Reach, Authorizer, FreshWindow and Log is required. A nil FreshWindow is
 // accepted and fails closed.
 type Config struct {
 	Store mfa.PasskeyStore
-	RP    mfa.RelyingParty
-	Audit Auditor
-	Now   func() time.Time
+	// Used holds the replay records of the passkey sign-ins.
+	Used UsedResponses
+	// Principals reads the person of a passkey. The passkeys of break-glass
+	// accounts have their own lane at a sign-in. It lists the break-glass
+	// accounts, whose passkeys have their own queue.
+	Principals PrincipalRecords
+	RP         mfa.RelyingParty
+	Audit      Auditor
+	Now        func() time.Time
+	// Lanes holds the places for the ends of the sign-ins. Nil means NewLanes
+	// with the CPU cores that the process can use.
+	Lanes *Lanes
 	// Log receives the errors of the refusals whose audit entry cannot be
 	// written. Nil means slog.Default().
 	Log *slog.Logger
@@ -108,6 +134,7 @@ var ErrMissingActor = errors.New("mfasvc: missing actor")
 // Service is the service of the passkeys.
 type Service struct {
 	store mfa.PasskeyStore
+	used  UsedResponses
 	rp    mfa.RelyingParty
 	audit Auditor
 	now   func() time.Time
@@ -122,6 +149,16 @@ type Service struct {
 	// watch counts the failed assertions for break-glass accounts. Nil
 	// counts nothing.
 	watch *breakGlassWatch
+	// principals reads the person of a passkey and the break-glass accounts.
+	principals PrincipalRecords
+	// lanes holds the places for the ends of the sign-ins.
+	lanes *Lanes
+	// glass holds the break-glass passkeys that the process knows.
+	glass *glassHints
+	// failures joins the failed assertions of the break-glass accounts.
+	failures *glassFailures
+	// decoy is the public key for the check of a passkey that does not exist.
+	decoy []byte
 }
 
 // New returns a Service. It returns ErrMissingDependency for a required
@@ -130,6 +167,10 @@ func New(cfg Config) (*Service, error) {
 	switch {
 	case cfg.Store == nil:
 		return nil, fmt.Errorf("%w: store", ErrMissingDependency)
+	case cfg.Used == nil:
+		return nil, fmt.Errorf("%w: used responses", ErrMissingDependency)
+	case cfg.Principals == nil:
+		return nil, fmt.Errorf("%w: principals", ErrMissingDependency)
 	case cfg.RP == nil:
 		return nil, fmt.Errorf("%w: relying party", ErrMissingDependency)
 	case cfg.Audit == nil:
@@ -146,9 +187,20 @@ func New(cfg Config) (*Service, error) {
 		log = slog.Default()
 	}
 
+	lanes := cfg.Lanes
+	if lanes == nil {
+		lanes = defaultLanes()
+	}
+
+	decoy, err := newDecoyKey()
+	if err != nil {
+		return nil, err
+	}
+
 	return &Service{
-		store: cfg.Store, rp: cfg.RP, audit: cfg.Audit, now: now, log: log,
+		store: cfg.Store, used: cfg.Used, rp: cfg.RP, audit: cfg.Audit, now: now, log: log,
 		authz: cfg.Authorizer, reach: cfg.Reach, freshWindow: cfg.FreshWindow, watch: nil,
+		principals: cfg.Principals, lanes: lanes, glass: newGlassHints(), failures: newGlassFailures(), decoy: decoy,
 	}, nil
 }
 
@@ -217,7 +269,7 @@ func (s *Service) BeginRegistration(ctx context.Context, a Actor, p mfa.Person) 
 
 	c, err := s.newChallenge(ctx, &mfa.Challenge{
 		CreatedAt: time.Time{}, ExpiresAt: time.Time{}, Kind: mfa.CeremonyRegister, PersonID: p.ID, PendingID: "",
-		SessionID: a.SessionID, Source: "", SourceGroup: "",
+		SessionID: a.SessionID,
 	})
 	if err != nil {
 		return nil, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "challenge cannot be stored", err)
@@ -316,21 +368,20 @@ func (s *Service) FinishRegistration(
 		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "store refused the passkey", err)
 	}
 
+	s.noteGlassPasskey(ctx, key.PersonID, key.CredentialID)
+
 	return key, nil
 }
 
 // BeginAssertion starts an assertion ceremony of the kind k and returns the
-// JSON of the request options. A sign-in names no person. A second factor
-// names the person and the pending sign-in in b. A fresh step is of the
-// person and the session of the caller.
+// JSON of the request options. A second factor names the person and the
+// pending sign-in in b. A fresh step is of the person and the session of the
+// caller. A sign-in names no person and starts with BeginSignIn, so it is
+// refused here: it would store a challenge for a caller with no account.
 func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b Binding) ([]byte, error) {
-	var (
-		personID, pendingID, sessionID string
-		allow                          []mfa.Passkey
-	)
+	var personID, pendingID, sessionID string
 
 	switch k {
-	case mfa.CeremonySignIn:
 	case mfa.CeremonySecondFactor:
 		personID, pendingID = b.PersonID, b.PendingID
 	case mfa.CeremonyFresh:
@@ -338,31 +389,20 @@ func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b
 	case mfa.CeremonyRegister:
 		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "register is no assertion",
 			mfa.ErrInvalid)
+	case mfa.CeremonySignIn:
+		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject),
+			"a sign-in starts with no stored challenge", mfa.ErrInvalid)
 	default:
 		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "unknown ceremony", mfa.ErrInvalid)
 	}
 
-	if k != mfa.CeremonySignIn {
-		keys, err := s.usable(ctx, personID)
-		if err != nil {
-			return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, principal.Ref(personID)),
-				"no passkey to assert", err)
-		}
-
-		allow = keys
+	allow, err := s.usable(ctx, personID)
+	if err != nil {
+		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, principal.Ref(personID)),
+			"no passkey to assert", err)
 	}
 
-	keys := challengeSource(k, a.Entry.SourceIP)
-
-	c, err := s.newChallenge(ctx, &mfa.Challenge{
-		CreatedAt: time.Time{}, ExpiresAt: time.Time{}, Kind: k, PersonID: personID, PendingID: pendingID,
-		SessionID: sessionID, Source: keys.source, SourceGroup: keys.group,
-	})
-	if errors.Is(err, mfa.ErrSourceChallengeLimit) {
-		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject),
-			"source holds the most open sign-in challenges", err)
-	}
-
+	c, err := randomChallenge()
 	if err != nil {
 		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "challenge cannot be stored", err)
 	}
@@ -373,7 +413,53 @@ func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b
 			err)
 	}
 
+	// Build the options before committing the challenge and its keyed result.
+	at := s.now()
+	challenge := mfa.Challenge{
+		CreatedAt: at, ExpiresAt: mfa.ChallengeExpiry(at), Kind: k, PersonID: personID, PendingID: pendingID,
+		SessionID: sessionID,
+	}
+	if err := s.store.CreateChallenge(ctx, challenge, mfa.DigestOf(c)); err != nil {
+		return nil, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "challenge cannot be stored", err)
+	}
+
 	return options, nil
+}
+
+// SignInStart is the start of a passkey sign-in: the JSON of the request
+// options for the browser, and the challenge that the caller seals into the
+// cookie of the browser.
+type SignInStart struct {
+	Options   []byte
+	Challenge signinchallenge.Claims
+}
+
+// BeginSignIn starts a passkey sign-in. The options name no person. The start
+// is public, so it stores nothing: the caller seals the challenge into a
+// cookie, and gives it back to FinishSignIn. A failure wraps ErrNotRecorded: the
+// caller records it through a limiter.
+func (s *Service) BeginSignIn() (SignInStart, error) {
+	var none SignInStart
+
+	b, err := randomChallenge()
+	if err != nil {
+		return none, fmt.Errorf("%w: challenge cannot be made: %w", ErrNotRecorded, err)
+	}
+
+	options, err := s.rp.RequestOptions(mfa.CeremonySignIn, b, nil)
+	if err != nil {
+		return none, fmt.Errorf("%w: request options cannot be made: %w", ErrNotRecorded, err)
+	}
+
+	at := s.now()
+
+	return SignInStart{
+		Options: options,
+		Challenge: signinchallenge.Claims{
+			CreatedAt: at, ExpiresAt: mfa.ChallengeExpiry(at), Kind: string(mfa.CeremonySignIn),
+			Challenge: [signinchallenge.Size]byte(b),
+		},
+	}, nil
 }
 
 // bound reports whether the challenge c of a ceremony of the kind k belongs
@@ -382,23 +468,15 @@ func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b
 func bound(k mfa.Ceremony, c mfa.Challenge, a Actor, b Binding) bool {
 	binds := map[mfa.Ceremony]mfa.Challenge{
 		mfa.CeremonySignIn: {
-			CreatedAt: time.Time{},
-			ExpiresAt: time.Time{},
-			Kind:      k,
-			PersonID:  "",
-			PendingID: "",
-			SessionID: "",
-			Source:    "",
-
-			SourceGroup: "",
+			CreatedAt: time.Time{}, ExpiresAt: time.Time{}, Kind: k, PersonID: "", PendingID: "", SessionID: "",
 		},
 		mfa.CeremonySecondFactor: {
 			CreatedAt: time.Time{}, ExpiresAt: time.Time{}, Kind: k, PersonID: b.PersonID, PendingID: b.PendingID,
-			SessionID: "", Source: "", SourceGroup: "",
+			SessionID: "",
 		},
 		mfa.CeremonyFresh: {
 			CreatedAt: time.Time{}, ExpiresAt: time.Time{}, Kind: k, PersonID: a.PrincipalID, PendingID: "",
-			SessionID: a.SessionID, Source: "", SourceGroup: "",
+			SessionID: a.SessionID,
 		},
 	}
 
@@ -427,10 +505,15 @@ func bound(k mfa.Ceremony, c mfa.Challenge, a Actor, b Binding) bool {
 // The service does not read the principal of the passkey. Before it makes a
 // session or gives a fresh step, the caller checks that the principal exists
 // and is not disabled.
+//
+// A sign-in ends with FinishSignIn and is refused here, because its challenge
+// is not in the store.
 func (s *Service) FinishAssertion(
 	ctx context.Context, a Actor, k mfa.Ceremony, b Binding, response []byte,
 ) (mfa.Passkey, error) {
-	key, _, err := finishCeremony(ctx, s, &finishInput{response: response, bind: b, actor: a, kind: k})
+	key, _, err := finishCeremony(ctx, ctx, s, &finishInput{
+		response: response, bind: b, actor: a, kind: k, signIn: nil,
+	})
 
 	return key, err
 }
@@ -443,28 +526,12 @@ type SignedIn struct {
 	UserVerified bool
 }
 
-// FinishSignIn ends the sign-in ceremony of the response. It is
-// FinishAssertion for mfa.CeremonySignIn, and it also returns the user
-// verification that the relying party saw, so that the sign-in service can
-// check it again. The person of the passkey is the person of the user handle
-// of the response. Before it makes a session, the caller checks that the
-// principal exists and is not disabled.
-func (s *Service) FinishSignIn(ctx context.Context, a Actor, response []byte) (SignedIn, error) {
-	var none SignedIn
-
-	key, got, err := finishCeremony(ctx, s, &finishInput{
-		response: response, bind: Binding{PersonID: "", PendingID: ""}, actor: a, kind: mfa.CeremonySignIn,
-	})
-	if err != nil {
-		return none, err
-	}
-
-	return SignedIn{Passkey: key, UserVerified: got.UserVerified}, nil
-}
-
 // finishInput is what the end of an assertion ceremony needs: the caller, the
-// kind of the ceremony, what the ceremony binds to, and the response.
+// kind of the ceremony, what the ceremony binds to, and the response. signIn is
+// what only a sign-in has, and nil for every other kind, whose challenge is in
+// the store.
 type finishInput struct {
+	signIn   *signInInput
 	response []byte
 	bind     Binding
 	actor    Actor
@@ -483,6 +550,11 @@ func openCeremony(ctx context.Context, s *Service, in *finishInput) (mfa.Passkey
 	)
 
 	a := in.actor
+
+	if in.kind == mfa.CeremonySignIn {
+		return none, noHead, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, unknownObject), "no open ceremony",
+			fmt.Errorf("%w: a sign-in without its start", mfa.ErrInvalid))
+	}
 
 	h, c, err := s.take(ctx, in.response)
 	if err != nil {
@@ -521,13 +593,15 @@ func openCeremony(ctx context.Context, s *Service, in *finishInput) (mfa.Passkey
 
 // finishCeremony is FinishAssertion with the result of the relying party. A
 // failure after the lookup of the passkey is counted for the account of the
-// passkey, when the service watches break-glass accounts.
-func finishCeremony(ctx context.Context, s *Service, in *finishInput) (mfa.Passkey, mfa.Assertion, error) {
+// passkey, when the service watches break-glass accounts. An outage is no
+// failure of the account, so it is not counted. The waits of a sign-in end with
+// wait, and its work ends with ctx.
+func finishCeremony(ctx, wait context.Context, s *Service, in *finishInput) (mfa.Passkey, mfa.Assertion, error) {
 	var seen mfa.Passkey
 
-	key, got, err := checkCeremony(ctx, s, in, &seen)
-	if err != nil && seen.ID != "" {
-		s.noteFailure(ctx, in.actor.Entry, &seen)
+	key, got, err := checkCeremony(ctx, wait, s, in, &seen)
+	if err != nil && seen.ID != "" && !errors.Is(err, mfa.ErrUnavailable) {
+		s.noteFailure(in.actor.Entry, &seen)
 	}
 
 	return key, got, err
@@ -537,8 +611,79 @@ func finishCeremony(ctx context.Context, s *Service, in *finishInput) (mfa.Passk
 // of the response as soon as it found it, so that the caller can count a
 // failure for its account.
 func checkCeremony(
-	ctx context.Context, s *Service, in *finishInput, seen *mfa.Passkey,
+	ctx, wait context.Context, s *Service, in *finishInput, seen *mfa.Passkey,
 ) (mfa.Passkey, mfa.Assertion, error) {
+	var (
+		none mfa.Passkey
+		zero mfa.Assertion
+	)
+
+	key, got, err := checkSignature(ctx, wait, s, in, seen)
+	if err != nil {
+		return none, zero, err
+	}
+
+	a, k, object := in.actor, in.kind, Object(key.ID)
+
+	// Defense in depth: the relying party adapter requires user
+	// verification of these kinds. This check stays so that a sign-in and a
+	// fresh step never pass without it.
+	if mfa.VerificationOf(k) == mfa.VerificationRequired && !got.UserVerified {
+		return none, zero, s.refuseCeremony(ctx, in, &ceremonyRefusal{
+			err: mfa.ErrVerification, object: object, cause: "no user verification",
+		})
+	}
+
+	if in.signIn != nil {
+		if err := s.useOnce(ctx, in.signIn.start); err != nil {
+			return none, zero, s.refuseCeremony(ctx, in, &ceremonyRefusal{
+				err: err, object: object, cause: useCause(err),
+			})
+		}
+	}
+
+	at := s.now()
+	use := mfa.PasskeyUse{At: at, PasskeyID: key.ID, SignCount: got.SignCount}
+
+	suspended := s.entry(a.Entry, ActionPasskeySuspended, object, audit.KindSecurity, audit.OutcomeDenied)
+	stored, next := strconv.FormatUint(uint64(key.SignCount), 10), strconv.FormatUint(uint64(got.SignCount), 10)
+	suspended.Changes = []audit.Change{{Key: "signCount", Old: &stored, New: next, Layer: "", TakesEffect: ""}}
+
+	if err := s.store.RecordUse(ctx, use, suspended); err != nil {
+		if errors.Is(err, mfa.ErrCounterRegressed) {
+			// The store wrote the entry of the suspension. The failure still
+			// counts for the address.
+			if in.signIn != nil {
+				in.signIn.spendOne(ctx)
+			}
+
+			s.log.WarnContext(ctx, "a passkey counter went back; the passkey is suspended",
+				slog.String("passkey", key.ID))
+
+			return none, zero, err
+		}
+
+		return none, zero, s.refuseCeremony(ctx, in, &ceremonyRefusal{
+			err: err, object: object, cause: "store refused the use",
+		})
+	}
+
+	key.SignCount = got.SignCount
+	key.LastUsedAt = at
+
+	return key, got, nil
+}
+
+// checkSignature runs the checks of the ceremony of in up to the signature, and
+// returns the passkey with the result of the relying party. A sign-in has its
+// own way, because its caller has not signed in.
+func checkSignature(
+	ctx, wait context.Context, s *Service, in *finishInput, seen *mfa.Passkey,
+) (mfa.Passkey, mfa.Assertion, error) {
+	if in.signIn != nil {
+		return checkSignIn(ctx, wait, s, in, seen)
+	}
+
 	var (
 		none mfa.Passkey
 		zero mfa.Assertion
@@ -551,43 +696,13 @@ func checkCeremony(
 		return none, zero, err
 	}
 
-	a, k, object := in.actor, in.kind, Object(key.ID)
-
 	owner := mfa.Person{ID: key.PersonID, Name: key.PersonID, DisplayName: ""}
 
-	got, err := s.rp.VerifyAssertion(k, owner, key, h.Challenge, in.response)
+	got, err := s.rp.VerifyAssertion(in.kind, owner, key, h.Challenge, in.response)
 	if err != nil {
-		return none, zero, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, object), "response failed a check", err)
+		return none, zero, s.refuse(ctx, in.actor.Entry, on(ActionCeremonyRefused, Object(key.ID)),
+			"response failed a check", err)
 	}
-
-	// Defense in depth: the relying party adapter requires user
-	// verification of these kinds. This check stays so that a sign-in and a
-	// fresh step never pass without it.
-	if mfa.VerificationOf(k) == mfa.VerificationRequired && !got.UserVerified {
-		return none, zero, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, object), "no user verification",
-			mfa.ErrVerification)
-	}
-
-	at := s.now()
-	use := mfa.PasskeyUse{At: at, PasskeyID: key.ID, SignCount: got.SignCount}
-
-	suspended := s.entry(a.Entry, ActionPasskeySuspended, object, audit.KindSecurity, audit.OutcomeDenied)
-	stored, next := strconv.FormatUint(uint64(key.SignCount), 10), strconv.FormatUint(uint64(got.SignCount), 10)
-	suspended.Changes = []audit.Change{{Key: "signCount", Old: &stored, New: next, Layer: "", TakesEffect: ""}}
-
-	if err := s.store.RecordUse(ctx, use, suspended); err != nil {
-		if errors.Is(err, mfa.ErrCounterRegressed) {
-			s.log.WarnContext(ctx, "a passkey counter went back; the passkey is suspended",
-				slog.String("passkey", key.ID))
-
-			return none, zero, err
-		}
-
-		return none, zero, s.refuse(ctx, a.Entry, on(ActionCeremonyRefused, object), "store refused the use", err)
-	}
-
-	key.SignCount = got.SignCount
-	key.LastUsedAt = at
 
 	return key, got, nil
 }
@@ -725,6 +840,8 @@ func (s *Service) AddBreakGlassPerson(
 		)
 	}
 
+	s.glass.add(first.CredentialID)
+
 	return p, first, nil
 }
 
@@ -810,6 +927,8 @@ func (s *Service) RotatePasskey(ctx context.Context, a *Actor, personID, oldID s
 	if err := s.store.RotatePasskey(ctx, personID, oldID, next, e); err != nil {
 		return s.refuse(ctx, a.Entry, on(ActionRotateRefused, object), "store refused the rotation", err)
 	}
+
+	s.glass.add(next.CredentialID)
 
 	return nil
 }
@@ -927,7 +1046,8 @@ func (s *Service) checkManagePrincipals(ctx context.Context, a *Actor, refused, 
 
 // checkFreshSignIn refuses a caller whose console session has no sign-in in
 // the window: a zero time, a sign-in older than the window, and a sign-in
-// after now all refuse. The HTTP adapter checks the same session; this check
+// after now all refuse, and so does an actor whose fresh step did not count
+// (Actor.Fresh), for example a sign-in with a recovery code. The HTTP adapter checks the same session; this check
 // does not rely on it. The window is the fresh-authentication window of the session
 // policy, passed through Config.FreshWindow; no second window exists. With no
 // window wired, or a window of 0, no sign-in is fresh: this fails closed. The
@@ -938,7 +1058,7 @@ func (s *Service) checkFreshSignIn(ctx context.Context, a *Actor, refused, objec
 		window = s.freshWindow(ctx)
 	}
 
-	if sessionauth.Fresh(s.now(), a.SignedInAt, window) {
+	if a.Fresh && sessionauth.Fresh(s.now(), a.SignedInAt, window) {
 		return nil
 	}
 
@@ -1029,6 +1149,13 @@ func on(action, object string) target {
 	return target{action: action, object: object}
 }
 
+// denyTimeout is the longest time that the append of a refusal takes.
+const denyTimeout = 5 * time.Second
+
+// finishTimeout is the longest time that the checks of the end of a sign-in
+// take. It applies also to a client that waits.
+const finishTimeout = 10 * time.Second
+
 // refuse appends the entry of a refusal of the target with the cause, and
 // returns err. A refusal that shows a check of a response or of the owner of
 // a ceremony is a security entry. A refused append joins its error to err:
@@ -1041,12 +1168,22 @@ func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause
 
 	kind := audit.KindChange
 	if errors.Is(err, mfa.ErrVerification) || errors.Is(err, mfa.ErrWrongPerson) ||
-		errors.Is(err, mfa.ErrSuspended) || errors.Is(err, mfa.ErrSourceChallengeLimit) {
+		errors.Is(err, mfa.ErrSuspended) {
 		kind = audit.KindSecurity
 	}
 
 	e := s.entry(base, tg.action, tg.object, kind, outcome)
-	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+
+	// A client that goes away cannot stop the entry of its own refusal.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
+	defer cancel()
+
+	if errors.Is(err, access.ErrLastSiteAdministrator) {
+		// The provider and the settings routes write the same reason, so one
+		// search finds each refusal of the rule.
+		e.Reason = errcode.AccessLastSiteAdministrator
+	}
 
 	if _, appendErr := s.audit.AppendServer(ctx, e); appendErr != nil {
 		s.log.ErrorContext(ctx, "append the audit entry of a passkey refusal", slog.String("action", tg.action),
@@ -1075,54 +1212,13 @@ func (s *Service) refuseNilActor(ctx context.Context, refused string) error {
 	return s.refuse(ctx, base, on(refused, unknownObject), "no actor", ErrMissingActor)
 }
 
-// challengeSource returns the budget key of the source and the key of the site
-// group of a challenge of the kind k that starts from the address address,
-// which the HTTP adapter took with the trusted-proxy rules. Only a sign-in has
-// them: its start is public, so its open challenges are counted for each
-// source (an IPv4 address or the /64 of an IPv6 address) and for each site
-// group (the /48 of an IPv6 address).
-//
-// Defense in depth: this check does not rely on the HTTP adapter or on
-// clientip. Only text that parses as an IP address, with no zone, gets a key
-// of its own. Any other text, whatever its characters, gets mfa.UnknownSource
-// for both keys, which has one shared budget. A sender that varies the text
-// cannot open a new budget with each value, and a request that hides its
-// address is limited and never free. The store checks both keys again.
-func challengeSource(k mfa.Ceremony, address string) sourceKeys {
-	unknown := sourceKeys{source: mfa.UnknownSource, group: mfa.UnknownSource}
-
-	if k != mfa.CeremonySignIn {
-		return sourceKeys{source: "", group: ""}
-	}
-
-	addr, err := netip.ParseAddr(address)
-	if err != nil || addr.Zone() != "" {
-		return unknown
-	}
-
-	keys := sourceKeys{source: authgate.SourceKey(addr.String()), group: authgate.SourceGroupKey(addr.String())}
-
-	if !mfa.ValidSource(keys.source) || !mfa.ValidSource(keys.group) {
-		return unknown
-	}
-
-	return keys
-}
-
-// sourceKeys are the budget key of the source of a sign-in start and the key
-// of its site group.
-type sourceKeys struct {
-	source string
-	group  string
-}
-
 // newChallenge stores a new challenge for the kind, the person, the pending
-// sign-in, the session and the source of want, and returns its bytes. It sets
+// sign-in and the session of want, and returns its bytes. It sets
 // the times of the challenge.
 func (s *Service) newChallenge(ctx context.Context, want *mfa.Challenge) ([]byte, error) {
-	b := make([]byte, mfa.ChallengeBytes)
-	if _, err := rand.Read(b); err != nil {
-		return nil, fmt.Errorf("%w: random bytes: %w", mfa.ErrUnavailable, err)
+	b, err := randomChallenge()
+	if err != nil {
+		return nil, err
 	}
 
 	at := s.now()
@@ -1136,20 +1232,91 @@ func (s *Service) newChallenge(ctx context.Context, want *mfa.Challenge) ([]byte
 	return b, nil
 }
 
+// randomChallenge returns the bytes of a new challenge.
+func randomChallenge() ([]byte, error) {
+	b := make([]byte, mfa.ChallengeBytes)
+	if _, err := rand.Read(b); err != nil {
+		return nil, fmt.Errorf("%w: random bytes: %w", mfa.ErrUnavailable, err)
+	}
+
+	return b, nil
+}
+
+// replayMargin is how long a replay record lives after the end of its
+// challenge. It is far above the difference between the clocks of two servers,
+// so no server deletes a record while another one still accepts the cookie.
+const replayMargin = mfa.ChallengeLifetime
+
+// useOnce writes the replay record of the sign-in start. It returns
+// mfa.ErrVerification for a start that a response used before, and
+// mfa.ErrUnavailable for a record that cannot be written: without it, nothing
+// proves that the response is new.
+func (s *Service) useOnce(ctx context.Context, start *signinchallenge.Claims) error {
+	d := session.TicketDigest(mfa.DigestOf(start.Challenge[:]))
+
+	err := s.used.UseTicket(ctx, signinchallenge.Records, d, s.now(), start.ExpiresAt.Add(replayMargin))
+
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, session.ErrReplay):
+		return fmt.Errorf("%w: %w", mfa.ErrVerification, err)
+	default:
+		return fmt.Errorf("%w: record the used response: %w", mfa.ErrUnavailable, err)
+	}
+}
+
+// useCause returns the cause of the refusal entry of an error of useOnce.
+func useCause(err error) string {
+	if errors.Is(err, session.ErrReplay) {
+		return "response used before"
+	}
+
+	return "use of the response cannot be recorded"
+}
+
+// matchSignIn reads the head of response and compares its challenge with the
+// challenge of start. The head that it returns holds the challenge of start,
+// so the relying party checks the response against the sealed value and never
+// against a value of the request.
+func (s *Service) matchSignIn(
+	start *signinchallenge.Claims, response []byte,
+) (mfa.ResponseHead, mfa.Challenge, error) {
+	var (
+		noHead mfa.ResponseHead
+		none   mfa.Challenge
+	)
+
+	h, err := s.head(response)
+	if err != nil {
+		return noHead, none, err
+	}
+
+	// Defense in depth: the open of the cookie checks the expiry too. This
+	// check stays so that a caller that keeps a start cannot use it after its
+	// end, and it also refuses a start with a longer life than a ceremony has.
+	if !s.now().Before(start.ExpiresAt) || start.ExpiresAt.After(mfa.ChallengeExpiry(start.CreatedAt)) {
+		return noHead, none, fmt.Errorf("%w: the challenge expired", mfa.ErrNotFound)
+	}
+
+	if subtle.ConstantTimeCompare(h.Challenge, start.Challenge[:]) != 1 {
+		return noHead, none, fmt.Errorf("%w: the response has the challenge of another start", mfa.ErrNotFound)
+	}
+
+	h.Challenge = start.Challenge[:]
+
+	return h, mfa.Challenge{
+		CreatedAt: start.CreatedAt, ExpiresAt: start.ExpiresAt, Kind: mfa.Ceremony(start.Kind),
+		PersonID: "", PendingID: "", SessionID: "",
+	}, nil
+}
+
 // take reads the head of response and takes its challenge from the store,
 // so that the challenge works once, also when a later check fails.
 func (s *Service) take(ctx context.Context, response []byte) (mfa.ResponseHead, mfa.Challenge, error) {
-	// Defense in depth: the HTTP adapter limits the body, and the relying
-	// party adapter checks the size too. This check stays so that no parser
-	// reads a larger response from a new caller.
-	if len(response) == 0 || len(response) > mfa.MaxResponseBytes {
-		return mfa.ResponseHead{}, mfa.Challenge{}, fmt.Errorf("%w: the response has %d bytes", mfa.ErrInvalid,
-			len(response))
-	}
-
-	h, err := s.rp.Head(response)
+	h, err := s.head(response)
 	if err != nil {
-		return mfa.ResponseHead{}, mfa.Challenge{}, fmt.Errorf("read the response: %w", err)
+		return mfa.ResponseHead{}, mfa.Challenge{}, err
 	}
 
 	c, err := s.store.TakeChallenge(ctx, mfa.DigestOf(h.Challenge), s.now())
@@ -1158,6 +1325,23 @@ func (s *Service) take(ctx context.Context, response []byte) (mfa.ResponseHead, 
 	}
 
 	return h, c, nil
+}
+
+// head reads the head of response.
+func (s *Service) head(response []byte) (mfa.ResponseHead, error) {
+	// Defense in depth: the HTTP adapter limits the body, and the relying
+	// party adapter checks the size too. This check stays so that no parser
+	// reads a larger response from a new caller.
+	if len(response) == 0 || len(response) > mfa.MaxResponseBytes {
+		return mfa.ResponseHead{}, fmt.Errorf("%w: the response has %d bytes", mfa.ErrInvalid, len(response))
+	}
+
+	h, err := s.rp.Head(response)
+	if err != nil {
+		return mfa.ResponseHead{}, fmt.Errorf("read the response: %w", err)
+	}
+
+	return h, nil
 }
 
 // usable returns the passkeys of the person that are not suspended, or

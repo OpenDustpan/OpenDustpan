@@ -204,6 +204,18 @@ func triggerHarness(base string) triggertest.Factory {
 	}
 }
 
+func TestClaimDueCounts(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database not configured")
+	}
+	var noSource graph.Unit
+
+	tr := triggerOf("s1", trigger.KindSchedule, graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"}, noSource)
+	storetest.CheckClaimCounts(t, triggerHarness(base), tr, triggerEntry())
+}
+
 func hourlyClaimStore(t *testing.T) (*postgres.Store, namespace.Fence) {
 	t.Helper()
 

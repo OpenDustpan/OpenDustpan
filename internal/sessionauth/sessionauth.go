@@ -86,6 +86,8 @@ type Checker struct {
 	onRefused func(ctx context.Context, subject string)
 	// sealer opens the access cookie. Nil gives no fresh fact.
 	sealer session.Sealer
+	// stepRule is the rule of built-in MFA for a fresh step, or nil.
+	stepRule StepRule
 	// methods finds the sign-in method of a session. See WithStepMethods.
 	methods StepMethods
 }
@@ -122,8 +124,13 @@ func New(sessions Sessions, origins []string, opts ...Option) (*Checker, error) 
 	}
 
 	c := &Checker{
-		sessions: sessions, origins: slices.Clone(origins), refuse: false, onRefused: nil, sealer: nil,
-		methods: nil,
+		sessions:  sessions,
+		origins:   slices.Clone(origins),
+		refuse:    false,
+		onRefused: nil,
+		sealer:    nil,
+		stepRule:  nil,
+		methods:   nil,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -147,7 +154,10 @@ type Caller struct {
 
 // SignIn returns the sign-in of the session of c.
 func (c *Caller) SignIn() SignIn {
-	return SignIn{At: c.Match.Session.AuthTime, Provider: c.Match.Session.Provider, checker: c.checker}
+	return SignIn{
+		At: c.Match.Session.AuthTime, Provider: c.Match.Session.Provider, Fresh: c.Fresh, Owner: c.Match.Owner,
+		checker: c.checker,
+	}
 }
 
 // Authenticate resolves the session cookie of r to its owner. A nil Checker,
@@ -313,7 +323,8 @@ const jsonMediaType = "application/json"
 // refuseOwner returns identity.ErrUnauthenticated, wrapped, for the owner of a
 // session that no session can act as. A dev person is refused when the Checker
 // has the option RefuseDevSubjects. The namespace service principal is refused
-// for each kind of installation: the sign-in refuses its subject too.
+// for each kind of installation: the sign-in refuses its subject too. So is a
+// housekeeping principal and a service principal of a namespace.
 func (c *Checker) refuseOwner(ctx context.Context, subject string) error {
 	if c.refuse && principal.IsDevSubject(subject) {
 		if c.onRefused != nil {
@@ -335,6 +346,14 @@ func (c *Checker) refuseOwner(ctx context.Context, subject string) error {
 	if principal.IsHousekeepingSubject(subject) {
 		return fmt.Errorf("%w: a session cannot act as a housekeeping principal: %w", identity.ErrUnauthenticated,
 			principal.ErrHousekeepingPrincipal)
+	}
+
+	// Defense in depth: the sign-in refuses the subject of a service principal
+	// of a namespace too. This check stays so that a session row of a restore
+	// never acts as such a principal, and it does not rely on the sign-in.
+	if principal.IsNamespaceSubject(subject) {
+		return fmt.Errorf("%w: a session cannot act as a service principal of a namespace",
+			identity.ErrUnauthenticated)
 	}
 
 	return nil
@@ -415,6 +434,10 @@ func AuditChannel(r *http.Request, header string) audit.Channel {
 type SignIn struct {
 	At       time.Time
 	Provider string
+	// Fresh is the fresh fact of the access cookie of the session, and Owner
+	// is the person that owns the session. The rule of built-in MFA reads them.
+	Fresh FreshFact
+	Owner session.Owner
 	// checker finds the sign-in method of Provider. A SignIn that no Checker
 	// made has none.
 	checker *Checker

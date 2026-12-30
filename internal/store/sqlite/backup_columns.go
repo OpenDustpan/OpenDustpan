@@ -70,6 +70,7 @@ const (
 	backupColOwnerID      = "owner_id"
 	backupColOwnerKind    = "owner_kind"
 	backupColSealed       = "sealed"
+	backupColClaimID      = "claim_id"
 	backupColSeq          = "seq"
 	backupColJobID        = "job_id"
 	backupColPoolID       = "pool_id"
@@ -397,16 +398,24 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"hash",
 				"value_count",
 				"changes",
-				"object_id",
+				backupColObjectID,
 				"fence_version",
 				"principal_kind",
 				backupColJobID,
 				backupColReason,
+				"subject_name",
+				"subject_namespace",
 			},
 		},
 	}
 
-	return slices.Concat(base, sqliteWorkspaceBackupTables(), audit, sqliteLaterBackupTables())
+	return slices.Concat(
+		base,
+		sqliteWorkspaceBackupTables(),
+		sqliteRemoteRunBackupTables(),
+		audit,
+		sqliteLaterBackupTables(),
+	)
 }
 
 // sqliteWorkspaceBackupTables lists the column lists of the workspace tables,
@@ -468,7 +477,8 @@ func sqliteWorkspaceBackupTables() []sqliteBackupTable {
 				"origin_job",
 				"client_encrypted",
 				"received_md5",
-				"received_size", "parent_version_id", "base_version_id", "claim_id",
+				"received_size", "parent_version_id", "base_version_id", backupColClaimID,
+				"origin_attempt",
 			},
 		},
 	}
@@ -489,6 +499,26 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqlitePreferenceBackupTables(),
 		sqliteForgeLinkBackupTables(),
 		sqliteFirstAdministratorBackupTables(),
+		[]sqliteBackupTable{
+			{
+				table: backup.TablePreviewExemptions,
+				columns: []string{
+					"id",
+					"namespace_id",
+					backupColUnitID,
+					"rule_id",
+					backupColRevision,
+					"class_id",
+					backupColPrincipalID,
+					backupColCreatorID,
+					backupColReason,
+					backupColCreatedAtMs,
+					"expiry",
+					"end_ms",
+					backupColRevokedAtMs,
+				},
+			},
+		},
 		sqliteLocalUserBackupTables(),
 		sqliteMFABackupTables(),
 		sqliteSavedViewBackupTables(),
@@ -507,6 +537,7 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteSelfServiceBackupTables(),
 		sqliteQuotaBackupTables(),
 		sqliteTrustRuleBackupTables(),
+		sqliteClassificationBackupTables(),
 		sqliteAgentRecordBackupTables(),
 		sqliteUnmanagedBackupTables(),
 		sqliteBreakGlassReviewBackupTables(),
@@ -616,9 +647,9 @@ func sqliteControlTables() []sqliteBackupTable {
 			table: backup.TableDurableOperations,
 			columns: []string{
 				"id", "start_key", backupColKind, "input", backupColVersion, "state", colAttempt, "expiries",
-				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token", "claim_expires_at_ms",
-				"cancel_requested", "cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms",
-				"required_labels", "avoid_owners", "avoid_until_ms",
+				"living_expiries", "deadline_releases", "failures", "last_error", "claim_owner", backupColClaimToken,
+				"claim_expires_at_ms", "cancel_requested", "cancel_requested_at_ms", "not_before_ms", "created_at_ms",
+				"updated_at_ms", "required_labels", "avoid_owners", "avoid_until_ms",
 			},
 		},
 		{
@@ -695,6 +726,10 @@ func sqliteNameLockControlTables() []sqliteBackupTable {
 		{
 			table:   backup.TableNameLockKey,
 			columns: []string{"id", "key"},
+		},
+		{
+			table:   backup.TableUsedAssertions,
+			columns: []string{"provider_id", "assertion_digest", "until_ms"},
 		},
 		{
 			table:   backup.TableUsedTickets,
@@ -811,7 +846,7 @@ func sqliteEmptiedTables() []sqliteBackupTable {
 				backupColEndedAtMs,
 				"attempt_count",
 				"next_attempt_ms",
-				"claim_id",
+				backupColClaimID,
 				"outage_since_ms",
 				"notified_at_ms",
 			},
@@ -876,24 +911,38 @@ func sqliteUploadAttemptTables() []sqliteBackupTable {
 	}
 }
 
+// backupColClaimToken is the column that holds the token of a claim.
+const backupColClaimToken = "claim_token"
+
+// sqliteDurableExpiries is the emptied table of the counted expiries.
+func sqliteDurableExpiries() sqliteBackupTable {
+	return sqliteBackupTable{
+		table:   backup.TableDurableExpiries,
+		columns: []string{"operation_id", backupColClaimToken, backupColOwner, "expired_at_ms"},
+	}
+}
+
+// sqliteDurableHeartbeats is the emptied table of the heartbeats.
+func sqliteDurableHeartbeats() sqliteBackupTable {
+	return sqliteBackupTable{
+		table:   backup.TableDurableHeartbeats,
+		columns: []string{backupColOwner, backupColAtMs, "lease_ms"},
+	}
+}
+
 // sqliteEmptiedBaseTables lists the emptied tables that are not claim tables.
 func sqliteEmptiedBaseTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
-			table: backup.TableIdempotencyRecords,
-			columns: []string{
-				"principal", "method", "path", "idem_key", "fingerprint", "token", "status", "headers", backupColBody,
-				backupColCreatedAtMs,
-			},
+			table:   backup.TableIdempotencyRecords,
+			columns: sqliteIdempotencyRecordColumns(),
 		},
 		{
 			table:   backup.TableIdempotencyServerKey,
 			columns: []string{"id", "wrapped_key", backupColWrapperID},
 		},
-		{
-			table:   backup.TableDurableHeartbeats,
-			columns: []string{"owner", backupColAtMs, "lease_ms"},
-		},
+		sqliteDurableExpiries(),
+		sqliteDurableHeartbeats(),
 		{
 			table:   backup.TableGitHostEventReceiptCount,
 			columns: []string{"id", "receipts", "max_receipts"},
@@ -921,7 +970,7 @@ func sqliteEmptiedBaseTables() []sqliteBackupTable {
 			table: backup.TableJobTokens,
 			columns: []string{
 				backupColDigest, backupColNamespaceID, "starter_id", backupColJobID, backupColUnitTool,
-				backupColUnitID, "claim_operation", "claim_token", backupColExpiresAtMs,
+				backupColUnitID, "claim_operation", backupColClaimToken, backupColExpiresAtMs,
 				backupColCreatedAtMs,
 			},
 		},
@@ -981,18 +1030,41 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
+			table: backup.TableWorkspaceClaimWaits,
+			columns: []string{
+				backupColWorkspaceID, backupColSeq, "namespace_id", "job_id", backupColClaimID, "plan_id",
+				"holder_id", sinkColPrincipal, "trigger_name", "strict_case", "holder_case", "successor_id",
+			},
+		},
+		{
 			table: backup.TableWorkspaceClaims,
 			columns: []string{
-				"id", backupColWorkspaceID, backupColSeq, "base", "addresses", "principal", "job_id", "trigger_name",
-				backupColState, "started_at_ms", backupColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
-				"blocker_id", "overlap_address",
+				"id",
+				backupColWorkspaceID,
+				backupColSeq,
+				"base",
+				"addresses",
+				sinkColPrincipal,
+				"job_id",
+				"trigger_name",
+				backupColState,
+				"started_at_ms",
+				backupColEndedAtMs,
+				"lease_ends_at_ms",
+				"renewed_at_ms",
+				"blocker_id",
+				"overlap_address",
+				"last_client_serial",
+				"strict_case",
+				"refusal_case",
+				"plan_id",
+				"no_state",
 			},
 		},
 	}
 }
 
-// sqliteSessionBackupTables lists the column lists of the session and
-// sign-in request tables.
+// sqliteSessionBackupTables lists the column lists of the session tables.
 func sqliteSessionBackupTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
@@ -1014,19 +1086,6 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
-			table: "sign_in_requests",
-			columns: []string{
-				backupColDigest,
-				"provider",
-				"nonce",
-				"verifier",
-				"return_path",
-				backupColCreatedAtMs,
-				backupColExpiresAtMs,
-				"max_age_ms",
-			},
-		},
-		{
 			table:   "oidc_providers",
 			columns: []string{backupColProviderID, backupColIssuer, backupColCreatedAtMs},
 		},
@@ -1034,28 +1093,44 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 			table:   "installation_secret_keys",
 			columns: []string{backupColScopeID, backupColWrapperID, "ciphertext", backupColCreatedAtMs},
 		},
-		{
-			table: "sign_in_providers",
-			columns: []string{
-				backupColProviderID,
-				"issuer",
-				backupColDisplayName,
-				"client_id",
-				"client_secret",
-				"scopes",
-				"auto_create",
-				backupColEnabled,
-				backupColCreatedAtMs,
-				"updated_at_ms",
-				"version",
-				"mode",
-				"authorization_url",
-				"token_url",
-				"userinfo_url",
-				"name_claim",
-				"username_claim",
-				"email_claim",
-			},
+		sqliteProviderBackupTable(),
+	}
+}
+
+// sqliteProviderBackupTable returns the column list of the stored sign-in
+// providers.
+func sqliteProviderBackupTable() sqliteBackupTable {
+	return sqliteBackupTable{
+		table: "sign_in_providers",
+		columns: []string{
+			backupColProviderID,
+			"issuer",
+			backupColDisplayName,
+			"client_id",
+			"client_secret",
+			"scopes",
+			"auto_create",
+			backupColEnabled,
+			backupColCreatedAtMs,
+			"updated_at_ms",
+			"version",
+			"mode",
+			"authorization_url",
+			"token_url",
+			"userinfo_url",
+			"name_claim",
+			"username_claim",
+			"email_claim",
+			"cas_server_url",
+			"cas_subject_attribute",
+			"header_preset",
+			"header_name",
+			"header_issuer",
+			"header_audience",
+			"header_key_url",
+			"header_signer_arn",
+			"header_client_id",
+			"header_trusted_proxies",
 		},
 	}
 }
@@ -1084,6 +1159,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				"last_sign_in_at_ms",
 				backupColNamespaceID,
 				"break_glass",
+				backupColName,
 			},
 		},
 		{
@@ -1290,5 +1366,44 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 			table:   "agent_egress_allowlist_rules",
 			columns: []string{"id", "cidr", "port", "http"},
 		},
+	}
+}
+
+const backupColCreatorID = "creator_id"
+
+// sqliteRemoteRunBackupTables lists the columns of the tables of the remote runs and their
+// configuration versions, in the order of backup.Tables.
+func sqliteRemoteRunBackupTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: "configuration_versions",
+			columns: []string{
+				"id", backupColWorkspaceID, backupColCreatedBy, backupColCreatedAtMs, "speculative", backupColState,
+				"upload_digest", "upload_expires_at_ms", "uploaded_at_ms", "body_mac", "file_set",
+				backupColReason,
+			},
+		},
+		{
+			table: "remote_runs",
+			columns: []string{
+				"id", backupColWorkspaceID, "configuration_version_id", backupColCreatedBy, backupColCreatedAtMs,
+				"message", "end_state", backupColReason, backupColEndedAtMs,
+			},
+		},
+	}
+}
+
+func sqliteIdempotencyRecordColumns() []string {
+	return []string{
+		sinkColPrincipal,
+		"method",
+		"path",
+		"idem_key",
+		"fingerprint",
+		"token",
+		"status",
+		"headers",
+		backupColBody,
+		backupColCreatedAtMs,
 	}
 }
