@@ -507,7 +507,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | 401 | `auth.unauthenticated` | The caller did not sign in |
 | 401 | `session.ended-by-time` | The console session of the caller ended by its idle limit or its maximum length |
 | 403 | `access.denied` | The caller lacks `job:approve` on the unit, or lacks `job:cancel` for a rejection of a job that another caller started |
-| 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase, or no requirement names the machine. The message names the requirements |
+| 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. For example, each requirement names only machines and the caller is a person. Or no requirement names the machine that calls. The message names the requirements |
 | 403 | `job.agent-denied` | An agent tried to approve |
 | 403 | `job.self-approval` | The person who started the job tried to approve it |
 | 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step. Or the step of the caller does not meet the `freshAuthSeconds` of any requirement. Or each requirement that names the machine has a window |

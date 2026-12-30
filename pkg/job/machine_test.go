@@ -256,6 +256,10 @@ func TestApproveStoreRefusalIsADenial(t *testing.T) {
 
 	_, err := r.svc.Approve(t.Context(), actorOf("carol"), approveID, job.VerdictApprove, r.binding(), "")
 
+	if len(r.store.applies) != 1 {
+		t.Fatalf("store received %d changes, want one attempted approval", len(r.store.applies))
+	}
+
 	denied, ok := errors.AsType[*job.DeniedError](err)
 	if !ok || denied.Action != job.ActionJobApprove || !errors.Is(err, identity.ErrDenied) ||
 		!errors.Is(err, job.ErrApproverCredential) {
@@ -277,6 +281,27 @@ func TestRejectByAnUnnamedMachine(t *testing.T) {
 	}, "")
 	if err != nil || len(r.store.applies) != 1 || r.store.applies[0].Event != job.EventRejected {
 		t.Fatalf("reject = %v with %d changes, want one rejection", err, len(r.store.applies))
+	}
+}
+
+// TestMachineWithFreshEvidence checks a damaged backup. Even a valid MFA
+// timestamp cannot make an access token eligible for a windowed gate.
+func TestMachineWithFreshEvidence(t *testing.T) {
+	t.Parallel()
+
+	g := namedGate("a")
+	g.FreshAuth = windowOf(windowSeconds)
+	ap := matchApproval("bot", "a")
+	ap.Credential, ap.MachineID = identity.CredentialAccessToken, machineID
+	step := confirmation("bot", 0)
+	ap.At, ap.Auth, ap.AuthAt = step.At, step.Auth, step.AuthAt
+	if !g.AcceptsStep(ap.Auth, ap.AuthAt, ap.At) {
+		t.Fatal("the test must supply a step inside the window")
+	}
+
+	policy := gate.ApproverPolicy{Production: false, IsDev: nil}
+	if got := job.GatesStatus([]job.Gate{g}, []job.Approval{ap}, "al", policy, true); got != job.GateWaiting {
+		t.Fatalf("GatesStatus = %s, want a machine to leave the gate waiting", got)
 	}
 }
 
