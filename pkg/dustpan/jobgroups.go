@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -114,4 +115,38 @@ func (g jobGroups) GroupIDOf(ctx context.Context, name string) (string, error) {
 	}
 
 	return rows[0].ID, nil
+}
+
+// ApprovalTokenMadeBy compares the maker of the approving token with the
+// job starter. Keep the token record in the server. The job needs only the
+// answer for its audit entry.
+func (g jobGroups) ApprovalTokenMadeBy(
+	ctx context.Context, tokenID, principalID, starterID, starter string,
+) (bool, error) {
+	store, ok := g.principals.(interface {
+		GetToken(ctx context.Context, id string) (accesstoken.Token, error)
+	})
+	if !ok {
+		return false, errNoPrincipalStore
+	}
+
+	token, err := store.GetToken(ctx, tokenID)
+	if err != nil {
+		return false, fmt.Errorf("read the approving token: %w", err)
+	}
+
+	if token.ID != tokenID || token.PrincipalID != principalID {
+		return false, fmt.Errorf("%w: inconsistent approval token", principal.ErrInvalid)
+	}
+
+	// Prefer stable IDs so that reusing a subject cannot transfer authorship.
+	// A bootstrap administrator can have a subject but no principal record.
+	switch {
+	case token.MakerID != "" && starterID != "":
+		return token.MakerID == starterID, nil
+	case token.MakerID == "" && starterID == "" && token.CreatedBy != "" && starter != "":
+		return token.CreatedBy == starter, nil
+	default:
+		return false, fmt.Errorf("%w: cannot compare the token maker and the starter", principal.ErrInvalid)
+	}
 }

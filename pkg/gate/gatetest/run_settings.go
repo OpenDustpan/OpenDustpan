@@ -50,7 +50,7 @@ func approvalDefault(scope gate.Scope, count int) gate.ApprovalDefault {
 			GroupIDs:   nil,
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 		},
 		Unless: "",
 		Reads:  nil,
@@ -91,7 +91,7 @@ func caseDefaultFieldsValid(t *testing.T, e *env) {
 				GroupIDs:   nil,
 				Users:      []string{""},
 				UnitOwners: false,
-				UserIDs:    nil,
+				UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 			}
 		}},
 	}

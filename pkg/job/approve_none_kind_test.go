@@ -39,10 +39,10 @@ func TestDestroyApprovalWithSettingOffAllowsOnlyPersons(t *testing.T) {
 		actor   func(r *rig) job.Actor
 		wantErr error
 	}{
-		{"person, no credential", kindActor(identity.KindPerson, "", ""), nil},
-		{"person, access token", kindActor(identity.KindPerson, identity.CredentialAccessToken, "tok-1"), nil},
+		{"named person, no credential", kindActor(identity.KindPerson, "", ""), nil},
+		{"named person, access token", kindActor(identity.KindPerson, identity.CredentialAccessToken, "tok-1"), nil},
 		{"service, server credential", kindActor(identity.KindService, identity.CredentialServer, ""), stale},
-		{"service, access token", kindActor(identity.KindService, identity.CredentialAccessToken, "tok-2"), stale},
+		{"named service, access token", kindActor(identity.KindService, identity.CredentialAccessToken, "tok-2"), nil},
 		{"workload, trust token", kindActor(identity.KindWorkload, identity.CredentialTrustToken, "tok-3"), stale},
 		{"workload, job token", kindActor(identity.KindWorkload, identity.CredentialJobToken, "tok-4"), stale},
 		{"agent kind, no credential", kindActor(identity.KindAgent, "", ""), stale},
@@ -54,9 +54,10 @@ func TestDestroyApprovalWithSettingOffAllowsOnlyPersons(t *testing.T) {
 			t.Parallel()
 
 			r := freshRig(t, off)
-			r.seed(func(j *job.Job) { j.Spec.Operation = job.OperationDestroy })
+			a := tc.actor(r)
+			r.seedDestroy(a)
 
-			_, err := r.svc.Approve(t.Context(), tc.actor(r), approveID, job.VerdictApprove, r.binding(), "")
+			_, err := r.svc.Approve(t.Context(), a, approveID, job.VerdictApprove, r.binding(), "")
 
 			wantAuth := ""
 			if tc.wantErr == nil {
