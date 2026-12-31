@@ -355,6 +355,9 @@ suffix" for each reason that gets this text.
     `local-user.demo-fixed` first.
 - One person holds at most 20 passkeys (`mfa.MaxPasskeys`). The server
   answers 409 with the code `mfa.passkey-limit` and the argument `limit`.
+- The limits of the sign-in with a passkey are fixed numbers in the code. The
+  settings of the installation show them in `passkeySignInLimits`: see
+  [Limits of the sign-in](settings-api.md#limits-of-the-sign-in).
 
 ## Break-glass accounts: kind and review
 
@@ -496,11 +499,12 @@ records `unit:write` with outcome `denied` in the audit log.
   the outcome `denied`. A write under the lock of another caller gets 409 or 423.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
-  phase sets `allowSelf`. This also covers a person who approves a job that
+  phase sets `allowSelf`. For an approval with an access token, `allowSelf` has no
+  effect: a machine never approves a job that it started. The rule also covers a person who approves a job that
   their agent started. The service tests for an agent before it tests for the starter. An agent
   that tries to approve gets `job.agent-denied`, not `job.self-approval`. The server answers 403 with the code `job.self-approval`
   and writes an audit entry for the action `job:approve` with the outcome
-  `denied` and the reason `the person who started the job cannot approve it`,
+  `denied` and the reason `the principal that started the job cannot approve it`,
   with the route suffix.
 <!-- code-rule: job.ErrAgentDenied -->
 - An agent cannot approve or confirm a job, cannot ask for break-glass, cannot
@@ -690,6 +694,74 @@ records `unit:write` with outcome `denied` in the audit log.
   (`namespace.ErrUnreachable`), or an error that the `Deferred` function of the
   runner matches. The server releases the operation with no count, and the
   count goes to 0. A database gap does not fail an operation with this limit.
+- A step that fails because the database cannot be reached
+  (`namespace.ErrUnreachable`) gives its attempt back. The server counts no
+  failure, and the operation runs again. This holds for every background
+  operation that runs again after an error. These jobs are the exceptions:
+  - The warning that a temporary administrator expires as the last site
+    administrator does not run again after a gap. The next tick of its schedule
+    does the work, so that one tick writes at most one audit entry for each person.
+  - The warning that a token expires counts a gap as a failure. When the server
+    cannot read the permissions of the job in a gap, the job ends failed at once.
+    The next tick of its schedule does the work.
+  - A sweep that runs on a schedule stops, and its next tick does the rest.
+- A statement timeout, a server that refuses more connections and a
+  full connection pool count as a failure, and at 5 failures the operation ends
+  failed. A pool can be full because its connections stopped answering in a gap.
+  A step that waits 30 seconds for such a pool counts as a failure too.
+- A failed end of a backup or a restore records `failed` on its operation, in the
+  transaction that ends the row. When the server loses the answer of that
+  transaction, the next claim finds the record, runs no step and ends the
+  operation failed. The audit entries of a failed restore are in the same
+  transaction.
+- The server writes the end entry of a `store-check` object after the transaction that
+  stores the result. When the answer of that transaction is lost, or the instance
+  stops before the entry, the audit log has no such entry. The result stays.
+- A restore counts each try of its swap before the swap starts. A database gap
+  that stops a swap uses one of the 3 tries.
+- An expiry is a claim that ends with no end write of its holder. The server
+  counts the expiries of each operation, and at 3 it ends the operation failed.
+  An expiry does not count when the instance that held the claim wrote a
+  heartbeat after the claim expired: that instance lived through a gap, and it
+  did not crash. The server compares the two times when an instance takes the
+  operation over. It compares them again for each counted expiry before it ends
+  an operation with this limit. The log has a line when the count goes down. No grant, setting or
+  administrator changes the limit of 3.
+- A living expiry is an expiry whose holder wrote a heartbeat after it: the
+  instance lived, but the step did not end in the claim. The server counts the
+  living expiries since the last recorded step. Only a recorded step sets the
+  count to 0. The record of a failure keeps it.
+  The expiry of an instance that crashed does not change it. A database gap gives
+  one living expiry, because no instance claims while the database is away. At
+  20, the server does not run the step again and ends the operation failed. The
+  error names the step and the count: "durable operation step did not end". The
+  audit log gets one entry with the action `operation:end-stuck-step`. The answer
+  of a backup shows the count as `livingExpiryCount`. No grant, setting or
+  administrator changes the limit of 20. The limit covers a step that returns
+  late, after its claim ended. A step that never returns holds its process, and
+  a step that hangs while its claim is renewed has no expiry. A restart of the
+  process ends both.
+- A restore that reaches this limit after its swap, before the end of the step
+  `after-apply`, has the error code `restore.data-not-checked`: the restored data
+  is live, and that step did not end. After the end of `after-apply`, the code is
+  `restore.data-live`. Before the swap, the code is `restore.stuck-step`. The
+  restore never ends succeeded. After the swap, it leaves the maintenance mode
+  that it entered, unless a change of the audit chain waits.
+- A restore whose operation ended with no end write gets the same two codes after
+  its swap. A record of `after-apply` with no result from an older server
+  can also come from a failure. The server then says `restore.data-not-checked`
+  unless it has a record of the next step. Before the swap, its text says to
+  start the restore again.
+- The end of a failed restore and its audit entries are one write. A database that
+  is too slow or full for the write counts as a failure, and the next attempt
+  writes again. At the last of 5 attempts, the server writes the end without the
+  entries, and the log names the restore.
+- On PostgreSQL, a write to the backup target that takes more than 15 minutes ends
+  the backup failed. The database ends an idle transaction at the same bound. The
+  end of a session at a bound of the server is no database gap.
+- Before each batch of 100 units or records, the retention sweep sends a query on
+  the database connection that holds its lock. When the query fails, the sweep
+  stops, and the next sweep does the rest.
 
 ## Credential file variables
 

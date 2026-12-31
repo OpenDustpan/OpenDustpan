@@ -172,8 +172,9 @@ func New(cfg Config) (*Method, error) {
 		return nil, err
 	}
 
-	// Fail closed: a mode of another version, for example one that reads a
-	// header with no signature, makes no method.
+	// Defense in depth: the provider settings restrict the stored mode.
+	// A caller can also build a method directly. Refuse any mode that
+	// would read a header without a signature.
 	if cfg.Mode != ModeJWT {
 		return nil, fmt.Errorf("%w: the mode must be %q", ErrConfig, ModeJWT)
 	}
@@ -339,9 +340,10 @@ func (m *Method) assertionFromRequest(ctx context.Context, f session.RequestFact
 		return none, err
 	}
 
-	// Layer 1: the peer. The address is the TCP peer of the connection,
-	// never the client address that the server read from a forwarded
-	// header.
+	// Defense in depth: the removal before the routes can keep a shared
+	// header for another provider. Check this provider's TCP peer list
+	// independently of that removal and of the signature. A forwarded
+	// address does not identify the peer.
 	if !m.trusted(f.Peer) {
 		return none, fmt.Errorf("%w: the peer is not in the proxy list of the provider", session.ErrUntrustedSource)
 	}
@@ -379,6 +381,8 @@ func contains(proxies []netip.Prefix, peer netip.Addr) bool {
 // checkEnabled returns ErrProviderDisabled for a provider that is off or
 // that has no proxy.
 func (m *Method) checkEnabled(ctx context.Context) error {
+	// Defense in depth: the provider settings refuse an empty list.
+	// A method built directly must also stay off without a proxy.
 	if len(m.proxies) == 0 {
 		return fmt.Errorf("%w: the proxy list of the provider is empty", session.ErrProviderDisabled)
 	}

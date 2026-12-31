@@ -93,8 +93,26 @@ jobs:
             ~/.cache/opendustpan-e2e/pulumi-v${{ steps.latest-clis.outputs.pulumi }}-*
             ~/.cache/opendustpan-e2e/tofu_${{ steps.latest-clis.outputs.tofu }}_*
           key: e2e-clis-latest-${{ runner.os }}-${{ runner.arch }}-pulumi-${{ steps.latest-clis.outputs.pulumi }}-tofu-${{ steps.latest-clis.outputs.tofu }}
+      # The service container runs the shared database. The promotion test
+      # starts two separate servers on private ports on the runner.
+      - name: Prepare PostgreSQL 18 for the replication test
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=/usr/lib/postgresql/18/bin
+          if [[ ! -x "$bin/postgres" ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-common
+            # Leave port 5432 to the service container.
+            echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcluster.conf
+            sudo apt-get install -y --no-install-recommends postgresql-18
+          fi
+          for command in postgres initdb pg_ctl pg_basebackup; do
+            "$bin/$command" --version
+          done
       - name: High availability end-to-end suite
         env:
+          DUSTPAN_TEST_PG_BIN: /usr/lib/postgresql/18/bin
           DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
           # The size of the exit test: 500 MB of checkpoint data in the backup.
           E2E_HA_BACKUP_MB: "500"

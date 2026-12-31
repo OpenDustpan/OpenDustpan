@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
-	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -72,16 +71,6 @@ const (
 
 	kindNameLockPrune durable.Kind = nameLockPruneScheduleName
 )
-
-// durableOwner returns the owner name of the job runner: the instance ID
-// when set, else a new ID, so each process still holds its own claims.
-func durableOwner(cfg *settings) string {
-	if cfg.instanceID != "" {
-		return cfg.instanceID
-	}
-
-	return instance.NewID()
-}
 
 // servicePruneSchedules returns the schedules that prune the data of the
 // services of the server: the inactivity of sessions, the deleted units, the
@@ -304,6 +293,7 @@ func (s *Server) reconcileKind() durable.KindSpec {
 				return nil, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -339,6 +329,7 @@ func (s *Server) artifactSweepKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -386,6 +377,7 @@ func (s *Server) supersededSweepKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -428,6 +420,7 @@ func (s *Server) nameLockPruneKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -464,6 +457,7 @@ func (s *Server) decisionRecordPruneKind() durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 
@@ -518,6 +512,7 @@ func jobKind(kind durable.Kind, body func(context.Context)) durable.KindSpec {
 				return nil, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }
 

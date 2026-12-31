@@ -211,6 +211,7 @@ func noOperation() durable.Operation {
 		Attempt:          0,
 		Failures:         0,
 		Expiries:         0,
+		LivingExpiries:   0,
 		DeadlineReleases: 0,
 		LastError:        "",
 		Claim:            durable.Claim{Operation: "", Owner: "", Token: 0, ExpiresAt: time.Time{}},

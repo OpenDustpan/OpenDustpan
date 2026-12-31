@@ -149,7 +149,7 @@ func checkPanicRecord(t *testing.T, callers requestCaller, path string) {
 	root := &rootMux{mux: http.NewServeMux(), patterns: nil, mounted: nil, labels: labels}
 	handler := withRequestLog(
 		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(peerText) }),
-		requestAddr{resolver: nil, warns: nil}, slog.New(slog.NewTextHandler(&out, nil)), callers,
+		requestAddr{resolver: nil, warns: nil, untrusted: nil}, slog.New(slog.NewTextHandler(&out, nil)), callers,
 		requestMetrics{observed: nil, root: root, labels: nil},
 	)
 	rec := httptest.NewRecorder()

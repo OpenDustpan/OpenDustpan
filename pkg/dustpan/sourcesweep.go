@@ -113,6 +113,7 @@ func (s *Server) sourceSweepKind() []durable.KindSpec {
 
 	return []durable.KindSpec{{
 		Kind: sourcesvc.KindSweep, Version: sourcesvc.SweepVersion, MinVersion: sourcesvc.SweepVersion,
-		Steps: []durable.Step{{Name: jobStepName, Run: run}},
+		EndStuck: nil,
+		Steps:    []durable.Step{{Name: jobStepName, Run: run}},
 	}}
 }

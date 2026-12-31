@@ -10,5 +10,6 @@ mfa.passkey-suspended
 mfa.rate-limited
 mfa.second-factor-failed
 mfa.session-required
+mfa.sign-in-busy
 mfa.sign-in-failed
 mfa.unavailable

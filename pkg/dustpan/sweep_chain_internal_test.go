@@ -56,6 +56,7 @@ func sweepChainServer(
 		writeBackCleaner:  nil,
 		writeBackReviews:  nil, reviewEnded: nil, supersededSweeper: nil,
 		storedSettings:       storedSettingsStart{settings: nil, lockoutAllowed: false},
+		passkeys:             nil,
 		itemKeyCleaner:       nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
