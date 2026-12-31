@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
@@ -26,6 +28,7 @@ import (
 type fakeMaintenance struct {
 	state    maintenance.State
 	canceled []string
+	left     []string
 	enterErr error
 	getErr   error
 	leaveErr error
@@ -47,9 +50,10 @@ func (f *fakeMaintenance) Enter(_ context.Context, force bool) (maintenance.Ente
 		return maintenance.EnterResult{}, f.enterErr
 	}
 
+	entered := f.state != maintenance.StateMaintenance
 	f.state = maintenance.StateMaintenance
 
-	return maintenance.EnterResult{Canceled: f.canceled}, nil
+	return maintenance.EnterResult{Entered: entered, Canceled: f.canceled, Left: f.left}, nil
 }
 
 func (f *fakeMaintenance) Leave(context.Context) error {
@@ -68,6 +72,7 @@ func newFakeMaintenance(state maintenance.State) *fakeMaintenance {
 	return &fakeMaintenance{
 		state:    state,
 		canceled: nil,
+		left:     nil,
 		enterErr: nil,
 		getErr:   nil,
 		leaveErr: nil,
@@ -80,7 +85,18 @@ func newFakeMaintenance(state maintenance.State) *fakeMaintenance {
 func newMaintenanceHandler(t *testing.T, fake *fakeMaintenance) testHandler {
 	t.Helper()
 
+	return newAuditedMaintenanceHandler(t, fake, newTestAudit(), nil)
+}
+
+// newAuditedMaintenanceHandler is newMaintenanceHandler with the audit log and
+// the call for a lost entry of the test.
+func newAuditedMaintenanceHandler(
+	t *testing.T, fake *fakeMaintenance, entries audit.ServerStore, onFailure func(),
+) testHandler {
+	t.Helper()
+
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -111,8 +127,8 @@ func newMaintenanceHandler(t *testing.T, fake *fakeMaintenance) testHandler {
 		Principals:         nil,
 		Access:             nil,
 		Tokens:             nil,
-		Audit:              newTestAudit(),
-		OnAuditFailure:     nil,
+		Audit:              entries,
+		OnAuditFailure:     onFailure,
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
@@ -125,6 +141,7 @@ func newMaintenanceHandler(t *testing.T, fake *fakeMaintenance) testHandler {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -197,6 +214,7 @@ type maintenanceState struct {
 type enterState struct {
 	State    string   `json:"state"`
 	Canceled []string `json:"canceled"`
+	JobsLeft []string `json:"jobsLeft"`
 }
 
 func TestMaintenanceRoutesDeclareMaintenance(t *testing.T) {
@@ -284,6 +302,10 @@ func TestEnterMaintenanceWithoutForce(t *testing.T) {
 		t.Fatalf("enter canceled = %v, want an empty list, never null", doc.Canceled)
 	}
 
+	if doc.JobsLeft == nil || len(doc.JobsLeft) != 0 {
+		t.Fatalf("enter jobsLeft = %v, want an empty list, never null", doc.JobsLeft)
+	}
+
 	if len(fake.forces) != 1 || fake.forces[0] {
 		t.Fatalf("enter force flags = %v, want one enter without force", fake.forces)
 	}
@@ -318,6 +340,162 @@ func TestEnterMaintenanceWithForceNamesCanceled(t *testing.T) {
 	}
 }
 
+// TestForcedEnterIsInTheAuditLog proves that an enter with force writes one
+// entry of the installation that names who asked and each job that can lose its
+// result, that a long list ends with the count of the others, and that an enter
+// without force writes no such entry.
+func TestForcedEnterIsInTheAuditLog(t *testing.T) {
+	t.Parallel()
+
+	many := make([]string, 103)
+	for i := range many {
+		many[i] = fmt.Sprintf("job job-%d of opentofu:acme/network (phase apply)", i)
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+		left []string
+		want []string
+	}{
+		{name: "no force", body: "", left: nil, want: nil},
+		{name: "force with no job", body: `{"force":true}`, left: nil, want: []string{}},
+		{name: "force with two jobs", body: `{"force":true}`, left: many[:2], want: many[:2]},
+		{name: "force with 100 jobs", body: `{"force":true}`, left: many[:100], want: many[:100]},
+		{
+			name: "force with 103 jobs", body: `{"force":true}`, left: many,
+			want: append(slices.Clone(many[:100]), "3 more jobs"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake, entries := newFakeMaintenance(maintenance.StateNormal), newTestAudit()
+			fake.left = tc.left
+			handler := newAuditedMaintenanceHandler(t, fake, entries, nil)
+
+			status, body := serveMaintenance(t, handler, http.MethodPost, "/api/dustpan/v1/maintenance/enter", tc.body)
+
+			var doc enterState
+			if err := json.Unmarshal([]byte(body), &doc); err != nil || status != http.StatusOK {
+				t.Fatalf("POST enter = %d, %v (%s), want 200", status, err, body)
+			}
+
+			if !slices.Equal(doc.JobsLeft, tc.left) {
+				t.Fatalf("jobsLeft = %v, want %v", doc.JobsLeft, tc.left)
+			}
+
+			wantForcedEntry(t, entries.entries, tc.want)
+		})
+	}
+}
+
+// wantForcedEntry fails unless entries is the one entry of a forced enter that
+// names the jobs of want. A nil want means no entry.
+func wantForcedEntry(t *testing.T, entries []audit.Entry, want []string) {
+	t.Helper()
+
+	if want == nil {
+		if len(entries) != 0 {
+			t.Fatalf("entries = %+v, want none", entries)
+		}
+
+		return
+	}
+
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+
+	got := []string{}
+
+	e := entries[0]
+	for _, c := range e.Changes {
+		if c.Key == "jobsLeft" {
+			got = append(got, strings.Split(c.New, "\n")...)
+		}
+	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("jobs of the entry = %v, want %v", got, want)
+	}
+
+	if e.Action != string(identity.ActionServerMaintenance) || e.Outcome != audit.OutcomeSuccess ||
+		e.Subject == "" || e.Namespace != audit.ServerScope {
+		t.Fatalf("entry = %+v, want the action, the caller and the scope of the installation", e)
+	}
+}
+
+// goneCaller is an audit log that ends the request before each append and
+// refuses an append of a request that ended, as a SQL store does.
+type goneCaller struct {
+	*testAudit
+
+	leave context.CancelFunc
+}
+
+func (g goneCaller) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	g.leave()
+
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
+	}
+
+	return g.testAudit.AppendServer(ctx, e)
+}
+
+// TestForcedEnterIsRecordedWhenTheCallerLeaves proves that the entry of a
+// forced enter does not depend on the connection of the caller.
+func TestForcedEnterIsRecordedWhenTheCallerLeaves(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	entries := goneCaller{testAudit: newTestAudit(), leave: cancel}
+	handler := newAuditedMaintenanceHandler(t, newFakeMaintenance(maintenance.StateNormal), entries, nil)
+
+	req := httptest.NewRequestWithContext(
+		ctx, http.MethodPost, "/api/dustpan/v1/maintenance/enter", strings.NewReader(`{"force":true}`),
+	)
+	req.Header.Set("Authorization", "Bearer test-token")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	wantForcedEntry(t, entries.entries, []string{})
+}
+
+// TestForcedEnterThatEnteredNothing proves that an enter with force while
+// maintenance mode is on already writes no entry that says it started.
+func TestForcedEnterThatEnteredNothing(t *testing.T) {
+	t.Parallel()
+
+	entries := newTestAudit()
+	handler := newAuditedMaintenanceHandler(t, newFakeMaintenance(maintenance.StateMaintenance), entries, nil)
+
+	status, body := serveMaintenance(
+		t, handler, http.MethodPost, "/api/dustpan/v1/maintenance/enter", `{"force":true}`,
+	)
+	if status != http.StatusOK || len(entries.entries) != 0 {
+		t.Fatalf("POST enter = %d (%s) with the entries %+v, want 200 and none", status, body, entries.entries)
+	}
+}
+
+// TestForcedEnterWithALostEntry proves that a forced enter whose entry is not
+// stored keeps its answer and counts the loss.
+func TestForcedEnterWithALostEntry(t *testing.T) {
+	t.Parallel()
+
+	lost := 0
+	handler := newAuditedMaintenanceHandler(
+		t, newFakeMaintenance(maintenance.StateNormal), failingAudit{}, func() { lost++ },
+	)
+
+	status, body := serveMaintenance(
+		t, handler, http.MethodPost, "/api/dustpan/v1/maintenance/enter", `{"force":true}`,
+	)
+	if status != http.StatusOK || lost != 1 {
+		t.Fatalf("POST enter = %d (%s) with %d counted losses, want 200 and 1", status, body, lost)
+	}
+}
+
 func TestEnterMaintenanceRefusesActiveWork(t *testing.T) {
 	t.Parallel()
 
@@ -349,7 +527,7 @@ func TestEnterMaintenanceListsCanceledWorkWhenForceGivesUp(t *testing.T) {
 
 	fake := newFakeMaintenance(maintenance.StateNormal)
 	fake.enterErr = fmt.Errorf("enter: %w", &maintenance.ActiveWorkError{
-		Work: []string{"pulumi:acme/web/racer3"}, Canceled: []string{"pulumi:acme/web/prod"},
+		Work: []string{"pulumi:acme/web/racer3"}, HasJobs: false, Canceled: []string{"pulumi:acme/web/prod"},
 	})
 	handler := newMaintenanceHandler(t, fake)
 
@@ -527,6 +705,7 @@ func TestNewHandlerRequiresMaintenance(t *testing.T) {
 	t.Parallel()
 
 	_, err := apiserver.NewHandler(&apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -571,6 +750,7 @@ func TestNewHandlerRequiresMaintenance(t *testing.T) {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,

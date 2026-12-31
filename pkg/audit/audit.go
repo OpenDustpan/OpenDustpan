@@ -84,8 +84,9 @@ const (
 	ChannelAPI Channel = "api"
 	// ChannelConsole is a request from the web console.
 	ChannelConsole Channel = "console"
-	// ChannelStartup is the entry that an instance writes at each start with
-	// its settings (ADR 63 decision 10).
+	// ChannelStartup is an entry of the start of an instance: the entry with
+	// its settings that it writes at each start, and the entry of a schedule
+	// whose interval the start changed (see ScheduleIntervalEntry).
 	ChannelStartup Channel = "startup"
 	// ChannelConfigFile is the entry of a reload of the configuration file
 	// that changed a setting (ADR 63 decision 9).
@@ -138,11 +139,33 @@ const MaxAgentFieldLen = 256
 // MaxReasonLen caps the reason of an entry, in Unicode code points.
 const MaxReasonLen = 500
 
+// MaxFieldLen caps each text field of an entry that has no smaller limit, in
+// bytes. It equals MaxChangeValueLen. The server reads at most 64 KiB of
+// request line and headers, so a value from there never reaches the limit and
+// a caller cannot suppress the entry of a refused request with a long path.
+// The recorder of refused requests also cuts the subject to 255 bytes and the
+// object to 512 bytes before the append.
+//
+// The limit bounds one field and not the memory of an entry: the changes of
+// one entry can hold MaxChanges values of MaxChangeValueLen bytes each.
+const MaxFieldLen = 1 << 20
+
 // DefaultPageSize is the page size of a list that names none.
 const DefaultPageSize = 50
 
 // MaxPageSize caps the page size of a list.
 const MaxPageSize = 200
+
+// MaxObjectIDLen caps the object ID that a list filters on, in bytes. No
+// stable ID of an object is longer.
+const MaxObjectIDLen = 128
+
+// MaxEntryObjectIDLen caps the object ID of an entry, in bytes. It is larger
+// than MaxObjectIDLen, because the entry of a refusal can hold an object ID
+// that the server only cut to a length and did not check against the form of an ID.
+// The cap keeps the object ID below the size limit of an index row, so a long
+// value is a clear refusal and never a driver error.
+const MaxEntryObjectIDLen = 512
 
 // CheckPageSize bounds the memory of a chain check: Check reads the chain
 // oldest first in pages of this many entries, so a namespace with a large
@@ -170,6 +193,8 @@ var (
 	ErrInvalidReason = errors.New("invalid reason")
 	// ErrInvalidPage reports a Page that Normalized refuses.
 	ErrInvalidPage = errors.New("invalid audit page")
+	// ErrInvalidFilter reports an object ID that CheckObjectID refuses.
+	ErrInvalidFilter = errors.New("invalid audit filter")
 )
 
 // ValidateReason reports whether reason can be the reason of an entry. An
@@ -377,10 +402,11 @@ func (o *Origin) DelegationID() string {
 // client address (internal/clientip): the TCP peer, or the address that a
 // trusted proxy forwarded. UserAgent is the client user agent, capped at
 // MaxUserAgentLen bytes. Channel is where the request came from.
-// RequestID is the X-Request-Id of the request (ADR 32). ObjectID is the
-// stable ID of the unit that Object names (ADR 19, ADR 47), so the history of
-// one unit can be found across a rename or a reuse of its name; it is empty
-// when the object is not a unit or the ID is not known. PrevHash holds the
+// RequestID is the X-Request-Id of the request. ObjectID is the stable ID of
+// the object of the entry, for example a unit, a claim or a grant, so the
+// history of one object can be found across a rename or a reuse of its name.
+// It has at most MaxEntryObjectIDLen bytes, and it is empty when the ID is not
+// known. PrevHash holds the
 // hash of the previous entry of the namespace and is empty for the first
 // entry. Hash holds the SHA-256 of this entry (see ComputeHash).
 // FenceVersion is the failover version of the namespace when the store
@@ -388,6 +414,7 @@ func (o *Origin) DelegationID() string {
 // transaction of the append, and the hash covers it, so a verifier can see
 // where a forced failover forked the chain of a namespace. Reason is the
 // free text that a person gave for the action, for example for a force-unlock,
+// or the text that the server gives, for example the pack that made a gate,
 // at most MaxReasonLen Unicode code points with no control characters; it
 // stays empty when the action had none. PrincipalKind is the kind of the
 // principal record that acted: "person", "service", "workload" or "agent",
@@ -423,6 +450,50 @@ type Entry struct {
 	JobID         string
 	Reason        string
 	Origin        *Origin
+
+	label *subjectLabel
+}
+
+// subjectLabel is the short name and the namespace of a subject that is a
+// service principal of a namespace. It is nil for each other subject.
+type subjectLabel struct {
+	name string
+	home namespace.Name
+}
+
+// WithSubjectName returns e with the short name and the namespace of a subject
+// that is a service principal of a namespace. The subject of such a principal
+// holds only its ID. A store calls it in the transaction of the append with
+// the values of the principal row, and for each entry that it reads. It
+// ignores the values that a caller of the append set.
+func (e Entry) WithSubjectName(name string, ns namespace.Name) Entry {
+	e.label = nil
+	if name != "" || ns != "" {
+		e.label = &subjectLabel{name: name, home: ns}
+	}
+
+	return e
+}
+
+// SubjectName returns the short name that the subject had at the time of the
+// action, or an empty text for a subject that is not a service principal of a
+// namespace. It is a label for people: Subject is the reference.
+func (e Entry) SubjectName() string {
+	if e.label == nil {
+		return ""
+	}
+
+	return e.label.name
+}
+
+// SubjectNamespace returns the namespace of SubjectName, by its name at the
+// time of the action.
+func (e Entry) SubjectNamespace() namespace.Name {
+	if e.label == nil {
+		return ""
+	}
+
+	return e.label.home
 }
 
 // AtMs returns the time of the entry in Unix milliseconds, as stored.
@@ -433,6 +504,10 @@ func (e Entry) AtMs() int64 {
 // Validate reports whether the entry holds usable values. It does not check
 // Sequence, PrevHash or Hash: the store assigns them on append.
 func (e Entry) Validate() error {
+	if err := e.validateLengths(); err != nil {
+		return err
+	}
+
 	if err := e.validateWho(); err != nil {
 		return err
 	}
@@ -448,6 +523,33 @@ func (e Entry) Validate() error {
 // is not nil. Only then does the hash hold the agent/1 block.
 func (e Entry) HasAgentBlock() bool {
 	return e.Origin != nil
+}
+
+// validateLengths checks the byte limit of each text field that has no
+// smaller limit of its own.
+func (e Entry) validateLengths() error {
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{name: "namespace", value: e.Namespace.String()},
+		{name: "subject", value: e.Subject},
+		{name: "identity provider subject", value: e.IDPSubject},
+		{name: "token ID", value: e.TokenID},
+		{name: "action", value: e.Action},
+		{name: "object", value: e.Object},
+		{name: "object ID", value: e.ObjectID},
+		{name: "version", value: e.Version},
+		{name: "value path", value: e.ValuePath},
+		{name: "source IP address", value: e.SourceIP},
+		{name: "request ID", value: e.RequestID},
+	} {
+		if len(field.value) > MaxFieldLen {
+			return fmt.Errorf("%w: %s longer than %d bytes", ErrInvalidEntry, field.name, MaxFieldLen)
+		}
+	}
+
+	return nil
 }
 
 // validateWho checks the namespace, subject and time of the entry.
@@ -478,6 +580,8 @@ func (e Entry) validateWhat() error {
 		return fmt.Errorf("%w: object holds a hidden character", ErrInvalidEntry)
 	case ident.HasHidden(e.ObjectID):
 		return fmt.Errorf("%w: object ID holds a hidden character", ErrInvalidEntry)
+	case len(e.ObjectID) > MaxEntryObjectIDLen:
+		return fmt.Errorf("%w: object ID longer than %d bytes", ErrInvalidEntry, MaxEntryObjectIDLen)
 	case len(e.UserAgent) > MaxUserAgentLen:
 		return fmt.Errorf("%w: user agent longer than %d bytes", ErrInvalidEntry, MaxUserAgentLen)
 	case !utf8.ValidString(e.UserAgent) || ident.HasHidden(e.UserAgent):
@@ -648,7 +752,8 @@ const agentBlockVersion = "agent/1"
 // token ID, action, object, version, value path, time (Unix milliseconds),
 // source IP, user agent, channel, kind, outcome, request ID, previous hash,
 // value count, object ID, changes (the canonical JSON of EncodeChanges, empty
-// when e has no changes), fence version, principal kind, job ID and reason.
+// when e has no changes), fence version, principal kind, subject name, subject
+// namespace, job ID and reason.
 // Numeric fields use decimal text. The reason stays last. No tag shipped an
 // audit entry, so an entry from an earlier build does not keep its hash.
 // A value count that is not set writes one "-" in place of the field, so no
@@ -716,6 +821,8 @@ func hashWithChanges(e Entry, prevHash, changesText string) string {
 	write(changesText)
 	write(strconv.FormatInt(e.FenceVersion, 10))
 	write(e.PrincipalKind)
+	write(e.SubjectName())
+	write(e.SubjectNamespace().String())
 	write(e.JobID)
 	write(e.Reason)
 
@@ -762,6 +869,18 @@ func (p Page) Normalized() (Page, error) {
 	}
 
 	return out, nil
+}
+
+// CheckObjectID returns nil when id has the form of a stable object ID: 1 to
+// MaxObjectIDLen ASCII letters, digits, '-', '_' and '.', and not '-' or '.'
+// first. Else it returns ErrInvalidFilter. It does not tell whether the
+// object exists.
+func CheckObjectID(id string) error {
+	if err := ident.Check(id, MaxObjectIDLen); err != nil {
+		return fmt.Errorf("%w: objectID %w", ErrInvalidFilter, err)
+	}
+
+	return nil
 }
 
 // Listing is one page of an audit list: the entries newest first, and More,
@@ -823,6 +942,18 @@ type EntryReader interface {
 	// false when the scope holds none. It is the same method as
 	// ChainStore.LastEntry.
 	LastEntry(ctx context.Context, scope namespace.Name) (Entry, bool, error)
+}
+
+// ObjectLister reads the entries of one object of a scope. It is a port of its
+// own, so a store that cannot find the entries of one object still meets
+// Store. The SQL stores implement it next to Store.
+type ObjectLister interface {
+	// ListObject answers one page of the entries of ns whose ObjectID is
+	// objectID, newest first. An object with no entries reads as an empty
+	// listing. ns can be ServerScope. It returns ErrInvalidPage for a page
+	// that Normalized refuses, and ErrInvalidFilter for an objectID that
+	// CheckObjectID refuses.
+	ListObject(ctx context.Context, ns namespace.Name, objectID string, page Page) (Listing, error)
 }
 
 // ServerStore appends the entries of ServerScope. It is a port of its own,
@@ -888,15 +1019,51 @@ type ConditionalAppender interface {
 	) (Entry, bool, error)
 }
 
-// NamespaceRecorder creates a namespace and a conditional audit entry in one
-// transaction. The conditional append runs after the create in the same
-// transaction, in the audit scope of the new namespace. A failed append rolls
-// the namespace back. The port is in pkg/audit, not pkg/namespace, because
-// pkg/audit imports pkg/namespace and the other direction is an import cycle.
+// NamespaceRecorder writes a namespace and its audit entry in one transaction,
+// in the audit scope of the namespace. A failed append rolls the write back.
+// The port is in pkg/audit, not pkg/namespace, because pkg/audit imports
+// pkg/namespace and the other direction is an import cycle.
 type NamespaceRecorder interface {
 	// CreateNamespaceRecording persists ns and appends rec in the audit scope
 	// of the new namespace in the same transaction. It returns
 	// namespace.ErrAlreadyExists when the name is taken. A failed conditional
 	// append rolls the whole transaction back.
 	CreateNamespaceRecording(ctx context.Context, ns namespace.Namespace, rec Conditional) error
+	// SetOverridesRecording replaces the override switches of the namespace
+	// called name with ov and appends e in the same transaction. The store adds
+	// OverrideChanges to the changes of e, with the old values that it reads in
+	// that transaction. A write that changes no switch appends no entry. It
+	// returns ErrInvalidEntry if e fails validation or names another namespace
+	// than fence, namespace.ErrFenced if fence is stale or names another
+	// namespace than name, and namespace.ErrNotFound if the namespace does not
+	// exist. On every error nothing changes. The port of a namespace has no
+	// other write of the switches, so no caller can change them without an entry.
+	SetOverridesRecording(
+		ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence, e Entry,
+	) error
+}
+
+// Keys of the changes of an entry of the override switches.
+const (
+	// ChangeAllowForcedWrites is the key of the forced-write switch.
+	ChangeAllowForcedWrites = "allowForcedWrites"
+	// ChangeAllowUnlockedWrites is the key of the unlocked-write switch.
+	ChangeAllowUnlockedWrites = "allowUnlockedWrites"
+)
+
+// OverrideChanges returns the changes of an entry that records a write of the
+// override switches: each switch with its value before and after the write.
+// It returns both switches, also when only one changes, so that the entry
+// shows the full state that the write leaves.
+func OverrideChanges(from, to namespace.Overrides) []Change {
+	change := func(key string, before, after bool) Change {
+		old := strconv.FormatBool(before)
+
+		return Change{Key: key, Old: &old, New: strconv.FormatBool(after), Layer: "", TakesEffect: ""}
+	}
+
+	return []Change{
+		change(ChangeAllowForcedWrites, from.Forced, to.Forced),
+		change(ChangeAllowUnlockedWrites, from.Unlocked, to.Unlocked),
+	}
 }

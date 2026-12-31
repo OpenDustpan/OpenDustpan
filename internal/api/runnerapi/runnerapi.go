@@ -117,6 +117,11 @@ type Config struct {
 	// PollInterval is the time between two tries of a claim in a long poll.
 	// Zero takes five seconds.
 	PollInterval time.Duration
+	// Stopping is closed when the HTTP server of this instance shuts down.
+	// Then each waiting poll answers 204 at once: a shutdown waits for the
+	// open requests and does not cancel them. A poll that comes later takes no
+	// claim. Nil never ends a poll.
+	Stopping <-chan struct{}
 	// Plans stores the plan of a plan phase. Without it, the upload and the
 	// commit of a plan answer not-found. Plans needs Jobs: NewHandler refuses
 	// the one without the other.
@@ -125,6 +130,9 @@ type Config struct {
 	// Without it, the read of a plan part answers not-found. Artifacts needs
 	// Jobs too.
 	Artifacts job.ArtifactReader
+	// Sources reads the code of the jobs. Without it, the source path answers
+	// source-failed for a job that names a commit.
+	Sources SourceReader
 	// Proxies serves the proxy session of a job proxy: its assignment and the
 	// upstream credential of the pool. Without it, the paths of the job proxy
 	// answer not-found.
@@ -188,19 +196,23 @@ type Handler struct {
 	onHandoffSuppressed func()
 	// refusals writes the audit entries of the refused log chunks, through
 	// limiter.
-	refusals      *refusal.Recorder
-	logger        *slog.Logger
-	release       runner.Release
-	serverURL     string
-	now           func() time.Time
-	interval      time.Duration
+	refusals  *refusal.Recorder
+	logger    *slog.Logger
+	release   runner.Release
+	serverURL string
+	now       func() time.Time
+	interval  time.Duration
+	// stopping is closed when the HTTP server shuts down, or is nil.
+	stopping      <-chan struct{}
 	pollRate      *limiter
 	sessionRate   *limiter
 	polls         sync.Map
+	ignored       ignoredLog
 	mux           *patternMux
 	routes        []Route
 	plans         job.PlanRecorder
 	artifacts     job.ArtifactReader
+	sources       *jobSources
 	proxies       *proxysessionsvc.Service
 	claims        *workspace.ClaimRegistry
 	authenticator identity.Authenticator
@@ -216,6 +228,15 @@ func (cfg Config) handlerClock() func() time.Time {
 	}
 
 	return func() time.Time { return clock().UTC().Truncate(time.Millisecond) }
+}
+
+// pollInterval returns the time between two looks for a job in one poll.
+func (cfg Config) pollInterval() time.Duration {
+	if cfg.PollInterval <= 0 {
+		return defaultPollInterval
+	}
+
+	return cfg.PollInterval
 }
 
 // handoffTokenChecker is the read-only check of a handoff token. The session
@@ -339,11 +360,6 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 	now := cfg.handlerClock()
 
-	interval := cfg.PollInterval
-	if interval <= 0 {
-		interval = defaultPollInterval
-	}
-
 	h := &Handler{
 		namespaces:          cfg.Namespaces,
 		pools:               cfg.Pools,
@@ -369,14 +385,17 @@ func NewHandler(cfg Config) (*Handler, error) {
 		release:             cfg.Release,
 		serverURL:           cfg.ServerURL,
 		now:                 now,
-		interval:            interval,
+		interval:            cfg.pollInterval(),
+		stopping:            cfg.Stopping,
 		pollRate:            newLimiter(pollLimit),
 		sessionRate:         newLimiter(sessionLimit),
 		polls:               sync.Map{},
+		ignored:             ignoredLog{mu: sync.Mutex{}, seen: nil},
 		mux:                 newPatternMux(),
 		routes:              nil,
 		plans:               cfg.Plans,
 		artifacts:           cfg.Artifacts,
+		sources:             newJobSources(cfg.Sources),
 		proxies:             cfg.Proxies,
 		claims:              cfg.Claims,
 		authenticator:       cfg.Authenticator,

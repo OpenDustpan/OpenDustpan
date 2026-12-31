@@ -1,30 +1,23 @@
-## 0. Confirm against the code first
+## 1. Live lock and holder
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 1.1 Check the baseline against main and record differences in the PR.
+- [x] 1.2 Test the real TFE routes with stored token IDs, repeat refusal, holder visibility, unlock and reacquisition.
+- [x] 1.3 Set the local reason and report the visible acquisition ID without changing the client retry detail. Document the behavior.
+- [ ] 1.4 Test real OpenTofu with a fake provider in e2e/local_run_without_wrapper_test.go, including a second plain caller, timeout and wrapper guidance. Add the wrapper hint when usable.
+- [ ] 1.5 Verify the laptop guide and the full check suite.
 
-## 1. Failing tests first
+## 2. Claim exclusion and upload safety
 
-- [ ] 1.1 Add failing e2e test in e2e/claim_gate_test.go for plain tofu apply taking the whole-unit lock at the lock call, through the TFE-compatible route /api/v2/workspaces/{}/actions/lock with an access token. Check: TestPlainApplyTakesWholeUnitLock fails on main, passes after fix.
-- [ ] 1.2 Add failing e2e test in e2e/fence_test.go for a runner job that meets a plain holder and ends as blocked, and for a new job that applies after the release; the plain lock uses the TFE-compatible route /api/v2/workspaces/{}/actions/lock with an access token. Check: TestRunnerJobBlockedByPlainHolder fails on main, passes after fix.
-- [ ] 1.3 Add failing test in e2e/fence_test.go for holder principal, interval, end cause, and reason on workspace row and history, through the TFE-compatible route /api/v2/workspaces/{}/actions/lock with an access token. Check: TestHistoryNamesPlainHolder fails on main, passes after fix.
-- [ ] 1.4 Add failing test in e2e/claim_gate_test.go for a plain lock refused while a runner claim is active. BLOCKED by two-disjoint-claims, which adds the claim record. Check: TestPlainLockRefusedDuringClaim fails on main, passes after fix.
-- [ ] 1.5 Add failing test in e2e/fence_test.go for expiry and force-unlock with unit:manage, fence version, and audit entry, through /api/v2/workspaces/{}/actions/force-unlock with an access token. Check: TestPlainLockReleaseOnDisconnect fails on main, passes after fix.
-- [ ] 1.6 Add failing test in pkg/durable/runner_claimed_test.go for the reason of a runner job that a plain holder blocks: the holder, the start of the lock and the request that starts a new job, and no automatic restart after the release. Check: TestPlainHolderBlocksJob fails on main, passes after fix.
-- [ ] 1.7 SECURITY. Add a store-level hostile test in e2e/fence_test.go that sends an upload with another lock ID straight to the store after lock expiry and after force-unlock. No route: the test calls the store only. Check: TestStoreRefusesUploadWithOtherLockID fails on main, passes after fix.
+- [ ] 2.1 Depend on two-disjoint-claims for current claim identity and runner-job-overlapping-claim-refused for conflict semantics. Add failing e2e/claim_gate_test.go cases for both race directions and plain lock authorization.
+- [ ] 2.2 Enforce atomic exclusion in SQLite and PostgreSQL. Verify the claim path separately. Refuse stale authority and cross-unit or cross-owner substitutions without disclosure.
+- [ ] 2.3 Add hostile store and e2e/fence_test.go upload tests for wrong ID, absent lock, token mismatch and restored rows. Enforce binding through finalization and preserve authorized overrides.
 
-## 2. Implementation
+## 3. Live runner FIFO and history
 
-- [ ] 2.1 Implement strict lock path at the OpenTofu lock call in internal/api/runnerapi for requests with no associated claim. Check: Lock with no associated claim returns the lock with reason local-without-wrapper, and a runner job that meets the holder ends as blocked with a reason that names the holder, the start of the lock and the request that starts a new job.
-- [ ] 2.2 Implement refusal of a plain lock while a runner claim is active in internal/api/runnerapi, with the error in internal/errcode/catalog_workspace.go. Check: Plain lock during active claim is refused with the claim identity.
-- [ ] 2.3 Implement expiry reuse and operator force-unlock with fence and audit in internal/api/runnerapi. Check: Expired or force-unlocked plain lock writes fence version and audit entry with unit:manage, and switch check only for client-encrypted state; a blocked job stays blocked.
-- [ ] 2.4 Record plain holder on workspace row, history, job reason, and audit in internal/api/runnerapi. Check: Workspace read shows live holder and reason, the reason of the blocked job names the holder, and history shows holder principal, interval, end cause, and reason.
-- [ ] 2.5 SECURITY. Build the port adapter guard in internal/api/runnerapi: the store keeps the holder identity and reason on the lock row and enforces holder match on unlock and upload. Check: TestStoreRefusesUploadWithOtherLockID in e2e/fence_test.go passes.
-- [ ] 2.6 End the runner job as blocked in `internal/api/runnerapi` when `ClaimRegistry.Register` in `pkg/workspace` refuses its claim with `ErrClaimLocked` and the lock has the reason `local-without-wrapper`. For each other lock, do not change the job. Keep the 422 answer and store no claim. Update the locked workspace row in `docs/guides/claims.md`. Check: TestPlainHolderBlocksJob passes, a claim with no job still gets 422 with no job change, and a job that meets the publish lock of another job or a manual lock gets 422 and can register again.
-
-## 3. Definition of done
-
-- [ ] 3.1 Wire route with authorization actions and audit entries. Check: TFE-compatible lock route checks run-plan or run-apply on the workspace object and upload checks run-apply; route test passes.
-- [ ] 3.2 Add e2e step in the NEW file e2e/local_run_without_wrapper_test.go against real OpenTofu and fake cloud provider, using the route /api/v2/workspaces/{}/actions/lock with an access token and a runner job through /runner/v1 with a job token. Check: e2e step replays plain tofu apply during a running runner apply, and a runner job that starts during a plain tofu apply and ends as blocked, and checks provider log order on Linux with PostgreSQL.
-- [ ] 3.3 Write guide section for plain run lock behavior. Check: Docs page runs as written from a developer laptop. Confirmed by: CI (an e2e step in the NEW file e2e/local_run_without_wrapper_docs_test.go runs each command of the docs page against the e2e test server).
-- [ ] 3.4 Agent pre-run (human run-through in person-steps (local-run-without-wrapper 3.4)): Run usability check of user path. Check: Developer completes plain apply and reads holder from docs page alone; each error names one command. Record the transcript in the pull request body.
-- [ ] 3.5 Run full check suite. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [ ] 3.1 Add failing TestRunnerWaitsForPlainHolder in e2e/fence_test.go and TestPlainHolderFIFO in pkg/durable/runner_claimed_test.go. Check zero runner allocations and claims, shared FIFO order, restart, failover, competing callers and all entry points.
+- [ ] 3.2 Implement durable admission and automatic reconsideration after release, fenced expiry and force-unlock. Removal and denial test TestPlainWaitAdmission varies permissions, gates, plan freshness, approval, binding, fence and dependency failures at each layer. Check a scoped denial reason and zero dispatch for each failure. Check one dispatch of the same eligible job on duplicate wake.
+- [ ] 3.3 Define safe expiry and renewal. Test and implement fencing and exact audit on expiry and operator force-unlock with unit:write-forced and the client-encrypted switch. Reject late uploads.
+- [ ] 3.4 Persist holder, interval, reason and end cause in workspace and unit history and audit. Removal and denial test TestPlainWaitRead checks holder, lock ID, lock start and cause for authorized readers, omitted hidden details and a denied audit entry for forbidden reads.
+- [ ] 3.5 Add TestCancelPlainWait before implementation. Race cancellation against wake. Check no allocation after committed cancellation across restart and progress for the next waiter. Remove each permission guard and verify the test fails. Check denied audit and unchanged wait on unauthorized cancel.
+- [ ] 3.6 Add TestPlainHolderWinsClaimRace in e2e/claim_gate_test.go. Verify server-bound origin at each layer. Removal and denial cases include copied reason text, wrong job and stale attempt. For a verified race, check refusal audit, 422 claim-locked, no claim or provider calls, terminal block and visible new-job request. Check no retry or successor after release or restart. Preserve manual, publish and jobless refusals without job changes.
+- [ ] 3.7 Keep the queue task open until milestone 8 exit test 6 passes. Run TestRunnerWaitsForPlainHolder with plain tofu apply, real runners and a fake provider log on SQLite and PostgreSQL. Verify order for all three end causes, holder history, cancellation, stale authority, failed reads and the separate acquisition race. Document the job read, cancel, new-job request and local `-lock-timeout` in the guide.

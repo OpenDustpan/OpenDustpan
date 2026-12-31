@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
@@ -293,6 +294,17 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	return newAccessFixtureStore(t, parts, func(s access.Store) access.Store { return s })
 }
 
+// accessFixtureKeys enables keyed retries only for fixtures with a second factor.
+func accessFixtureKeys(t *testing.T, st *sqlite.Store, signIn *apiserver.SignIn) *idempotent.Middleware {
+	t.Helper()
+
+	if signIn.SecondFactor == nil {
+		return nil
+	}
+
+	return newHostMiddleware(t, st)
+}
+
 func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(access.Store) access.Store) accessFixture {
 	t.Helper()
 
@@ -344,6 +356,8 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		t.Fatalf("access service: %v", err)
 	}
 
+	grants = grants.WithTrustDecisions(noFreshStepGuard(t))
+
 	principals, err := principal.NewService(
 		principal.Config{
 			TempAdmins: nil,
@@ -371,7 +385,8 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		})
 	}
 
-	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod)
+	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod).
+		WithGroupTrust(grants, sessionStepGuard(t, time.Now))
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     grants,
@@ -403,12 +418,18 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		t.Fatalf("sessions: %v", err)
 	}
 
-	passwords := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	passwords := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
 	signIn := &apiserver.SignIn{
+		Rebind:              nil,
+		CASAllowedRanges:    nil,
 		Service:             newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),
+		StateSealer:         testStateSealer(),
+		OnExchangeLimit:     nil,
+		ChallengeSealer:     nil,
+		Switch:              nil,
 		DevCode:             nil,
 		DevAdmin:            noBootstrapAdmin,
 		Sessions:            sessions,
@@ -421,8 +442,9 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		PasswordLimiter:     passwords,
 		Passkeys:            passkeys,
 		PasskeySignIn:       nil,
-		PasskeyBeginLimiter: nil,
-		PasskeyLimiter:      nil,
+		PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
+		PasskeyLimiter: nil,
+		SecondFactor:   nil, MFA: nil,
 	}
 	if parts.tweak != nil {
 		parts.tweak(signIn, st)
@@ -434,6 +456,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -443,7 +466,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		GitHostLinks:       links(st),
 		Settings:           nil,
 		GitHost:            nil,
-		Idempotency:        nil,
+		Idempotency:        accessFixtureKeys(t, st, signIn),
 		Workers:            nil,
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
@@ -477,6 +500,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		Reach:              routeReach(st),
 		LockRecorder:       nil,

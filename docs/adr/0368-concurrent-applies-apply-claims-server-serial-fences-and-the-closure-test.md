@@ -8,6 +8,10 @@ Changes:
 - Changes ADR 299 decision 19: a closure test replaces the rule that a replacement is never disjoint.
 - Extends ADR 302 decision 6: answers the points of the RFC, except one principal for each job on the TFE-compatible path.
 
+Changed by:
+
+- ADR 478 changes decision 2: the client supplies the serial under a whole-workspace claim.
+
 ## Context
 
 ADR 302 decision 6 (owner) asks for an RFC before the code of milestone 8.

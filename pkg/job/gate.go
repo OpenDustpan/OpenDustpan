@@ -62,8 +62,9 @@ const (
 	// ConfirmAuthNone is the record of an approval of a destroy that needed no
 	// fresh step, because the installation setting freshAuthEnabled is off and
 	// the service recorded it for a person. It is not a fresh authentication:
-	// Valid is false for it. The gate accepts it only while the setting is off:
-	// the setting is read when the gate is evaluated, not when it is recorded.
+	// Valid is false for it. A gate with a window and a confirmation gate accept
+	// it only while the setting is off: the setting is read when the gate is
+	// evaluated, not when it is recorded. A gate with no window reads no step.
 	ConfirmAuthNone ConfirmAuth = "none"
 )
 
@@ -114,6 +115,11 @@ type Gate struct {
 	// UserIDs holds the stable principal ID of each user in Users, at the
 	// same index.
 	UserIDs []string
+	// MachineIDs holds the stable principal IDs of the machines that may
+	// approve with an access token. No other field of the gate admits one.
+	MachineIDs []string
+	// HumansOnly keeps access tokens out of this requirement, even for a principal in MachineIDs.
+	HumansOnly bool
 	// UnitOwners names the owners of the unit in its context as approvers.
 	UnitOwners bool
 	// Scope is the scope of the requirement of the gate. A gate with
@@ -122,6 +128,10 @@ type Gate struct {
 	// AllowSelf lets the principal that started the job approve it. It has
 	// no effect on a confirmation gate.
 	AllowSelf bool
+	// FreshAuth is the fresh authentication window of the requirement of the
+	// gate. While the installation requires a fresh step, an approval fills a
+	// slot of the gate only when AcceptsStep allows its step.
+	FreshAuth gate.FreshAuth
 	// Timeout is the time from the start of the wait to its expiry. Zero
 	// takes DefaultApprovalTimeout.
 	Timeout time.Duration
@@ -139,6 +149,8 @@ func checkApproverIDs(g *Gate) error {
 		return fmt.Errorf("%w: the gate has incomplete user IDs", identity.ErrDenied)
 	case len(g.GroupIDs) != len(g.Groups) || slices.Contains(g.GroupIDs, ""):
 		return fmt.Errorf("%w: the gate names groups with no group IDs", identity.ErrDenied)
+	case slices.Contains(g.MachineIDs, ""):
+		return fmt.Errorf("%w: the gate has an empty machine ID", identity.ErrDenied)
 	}
 
 	return nil
@@ -153,8 +165,10 @@ func ConfirmationGate(bindPlan bool) Gate {
 		BindPlan:   bindPlan,
 		Users:      nil,
 		UserIDs:    nil,
+		MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 }
 
@@ -173,6 +187,7 @@ func CloneGates(gates []Gate) []Gate {
 		g.GroupIDs = slices.Clone(g.GroupIDs)
 		g.Users = slices.Clone(g.Users)
 		g.UserIDs = slices.Clone(g.UserIDs)
+		g.MachineIDs = slices.Clone(g.MachineIDs)
 	}
 
 	return out
@@ -233,6 +248,13 @@ type Approval struct {
 	// no slot of an approval gate.
 	For     []string
 	Subject string
+	// Credential is the kind of the credential of the request that gave the
+	// verdict. The server sets it, and never reads it from the client. An
+	// approval with no credential fills no slot of an approval gate.
+	Credential identity.Credential
+	// MachineID is the stable principal ID of the machine that approved, and
+	// empty for a person in a console session.
+	MachineID string
 	// Agent names the agent that recorded the verdict for Subject, or is
 	// empty. An agent can record a rejection, never an approval.
 	Agent   string
@@ -337,6 +359,28 @@ func (g Gate) Status(
 	return GateWaiting
 }
 
+// AcceptsStep reports whether an approval at the time at, with the fresh
+// authentication auth of the time authAt, meets the window of g. A gate with
+// no window accepts each approval. Otherwise the approval needs a valid step
+// that is not after it and not older than the window. No window is longer than
+// ConfirmFreshness. An installation that requires no fresh step enforces no
+// window, so its callers do not ask.
+//
+// A window of 0 asks for a new step at each approval. The server cannot prove
+// that a step was used once only, so no step meets that window.
+func (g Gate) AcceptsStep(auth ConfirmAuth, authAt, at time.Time) bool {
+	if !g.FreshAuth.Set {
+		return true
+	}
+
+	window := min(time.Duration(g.FreshAuth.Seconds)*time.Second, ConfirmFreshness)
+	if window <= 0 {
+		return false
+	}
+
+	return auth.Valid() && !authAt.IsZero() && !authAt.After(at) && at.Sub(authAt) <= window
+}
+
 // counts reports whether the approval a counts for g, in a job that
 // startedBy started.
 func (g Gate) counts(a *Approval, startedBy string, policy gate.ApproverPolicy, freshRequired bool) bool {
@@ -355,13 +399,22 @@ func (g Gate) counts(a *Approval, startedBy string, policy gate.ApproverPolicy, 
 		return a.Subject == startedBy && freshAuth(a, freshRequired)
 	}
 
-	return a.Subject != startedBy || g.AllowSelf
+	// Defense in depth: the handler, the service and the store check the step
+	// of an approval against the window when a person signs. This check stays
+	// so that a stored approval of a restored or damaged job fills no slot of
+	// a gate whose window its step does not meet. It relies on none of them.
+	windowed := freshRequired && g.FreshAuth.Set
+	if windowed && !g.AcceptsStep(a.Auth, a.AuthAt, a.At) {
+		return false
+	}
+
+	return g.admits(a, startedBy)
 }
 
 // freshAuth reports whether a has a valid fresh authentication at most
 // ConfirmFreshness before a, and not after it. An approval that the service
 // recorded with the authentication none counts only while freshRequired is
-// false.
+// false. Only a confirmation gate and a gate with a window use this rule.
 //
 // Defense in depth: the handler, the service and the store each check the
 // setting and the kind of the approver before they record none. This gate

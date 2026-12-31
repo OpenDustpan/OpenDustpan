@@ -49,6 +49,9 @@ const (
 	// maxSignInCounterOperations holds one series for each operation of
 	// the shared sign-in failure counter.
 	maxSignInCounterOperations = 2
+	// maxExchangeLimitResults holds one series for each result of the limit of
+	// the token requests of the sign-in callbacks.
+	maxExchangeLimitResults = 2
 )
 
 // Label names of the request families. No label holds a namespace, a
@@ -72,6 +75,13 @@ const (
 const (
 	SignInCounterAdd   = "add"
 	SignInCounterPrune = "prune"
+)
+
+// Results of the limit of the token requests that run at once for one identity
+// provider: a callback that had to wait, and one that got no place.
+const (
+	ExchangeLimitWaited  = "waited"
+	ExchangeLimitRefused = "refused"
 )
 
 // Results of a reload of the configuration file (ADR 63 decision 5).
@@ -115,6 +125,7 @@ type ServerMetrics struct {
 	deleted    *Counter
 	blobWait   *Counter
 	signin     *Counter
+	exchange   *Counter
 	gitHost    *Counter
 	gitEvent   *Counter
 	claimSkip  *Counter
@@ -180,6 +191,7 @@ func NewServerMetrics(version string, startedAt time.Time) *ServerMetrics {
 		deleted:    newDeletedSweepCounter(reg),
 		blobWait:   newBlobDeleteWaitCounter(reg),
 		signin:     newSignInCounterErrors(reg),
+		exchange:   newExchangeLimitCounter(reg),
 		gitHost:    newGitHostRefusedCounter(reg),
 		gitEvent:   newGitHostEventRejectedCounter(reg),
 		claimSkip:  newClaimPollSkippedCounter(reg),
@@ -734,6 +746,27 @@ func (m *ServerMetrics) IncSignInCounterError(operation string) {
 	m.signin.Inc(operation)
 }
 
+// newExchangeLimitCounter creates dustpan_signin_exchange_limit_total in reg.
+func newExchangeLimitCounter(reg *Registry) *Counter {
+	return reg.NewCounter(
+		"dustpan_signin_exchange_limit_total",
+		"Sign-in callbacks that found every place for a token request in use, by result.",
+		[]string{labelResult},
+		maxExchangeLimitResults,
+	)
+}
+
+// IncSignInExchangeLimit adds one to the sign-in callbacks that met the limit of
+// the token requests, for result: ExchangeLimitWaited or ExchangeLimitRefused.
+// Any other result counts nothing. A refused callback counts as waited too.
+func (m *ServerMetrics) IncSignInExchangeLimit(result string) {
+	if result != ExchangeLimitWaited && result != ExchangeLimitRefused {
+		return
+	}
+
+	m.exchange.Inc(result)
+}
+
 // Reasons of dustpan_git_host_connection_refused_total.
 const (
 	// GitHostRefusedNotAssigned counts a connection whose installation the map
@@ -800,12 +833,13 @@ const (
 	GitHostEventNotPrimary      = "not-primary"
 	GitHostEventSecretNotOpened = "secret-not-opened"
 	GitHostEventReceiptsFull    = "receipts-full"
+	GitHostEventHandled         = "already-handled"
 	// GitHostEventOther counts any other reason, so the label set stays fixed.
 	GitHostEventOther = "other"
 )
 
 // maxGitHostEventRejectedReasons holds one series for each reason.
-const maxGitHostEventRejectedReasons = 12
+const maxGitHostEventRejectedReasons = 13
 
 // newGitHostEventRejectedCounter creates dustpan_git_host_event_rejected_total
 // in reg.
@@ -827,7 +861,7 @@ func (m *ServerMetrics) ObserveGitHostEventRejected(reason string) {
 	switch reason {
 	case GitHostEventUnknownHook, GitHostEventNoRegistration, GitHostEventSignature, GitHostEventTooLarge,
 		GitHostEventMalformed, GitHostEventUnsupported, GitHostEventDuplicate, GitHostEventNotAssigned,
-		GitHostEventNotPrimary, GitHostEventSecretNotOpened, GitHostEventReceiptsFull:
+		GitHostEventNotPrimary, GitHostEventSecretNotOpened, GitHostEventReceiptsFull, GitHostEventHandled:
 	default:
 		reason = GitHostEventOther
 	}

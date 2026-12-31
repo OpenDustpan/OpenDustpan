@@ -22,6 +22,7 @@ func coverageTofuHTTPRoutes(tb testing.TB, namespaces *namespace.Service) []Rout
 	tb.Helper()
 
 	handler, err := tofuhttpapi.NewHandler(tofuhttpapi.Config{
+		AddressGate:    nil,
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -111,7 +112,11 @@ func (coverageTofuHTTPWorkspaces) ForceUnlockLock(
 	return workspace.Workspace{}, false, workspace.ErrNotFound
 }
 
-func (coverageTofuHTTPWorkspaces) Current(_ context.Context, _ workspace.ID) (workspace.StateVersion, error) {
+func (coverageTofuHTTPWorkspaces) ReadStateForClaim(
+	_ context.Context,
+	_ workspace.ID,
+	_ string,
+) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, workspace.ErrNoState
 }
 

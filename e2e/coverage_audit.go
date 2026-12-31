@@ -22,6 +22,7 @@ func coverageAuditRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRe
 		Namespaces:     namespaces,
 		Entries:        coverageAuditStore{},
 		EntryReader:    nil,
+		ObjectLister:   nil,
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
 		Sessions:       nil,

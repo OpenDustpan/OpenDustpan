@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"io"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -13,6 +14,19 @@ import (
 // whether the error is a refusal.
 func ReasonOfRefusal(err error) (string, bool) {
 	return refusalReason(err)
+}
+
+// SetPublishWait sets the bound of the wait of a publish for a delete of the
+// same content.
+func (s *Service) SetPublishWait(d time.Duration) { s.publishWait = d }
+
+// NamespaceOfRefusal returns the name of the namespace of a refusal, and whether c
+// holds a grant that applies to it, so that the external tests can send a
+// request to that check that no other method lets through.
+func (s *Service) NamespaceOfRefusal(ctx context.Context, c *Caller, ns namespace.Name) (namespace.Name, bool) {
+	rec, held := s.grantedNamespace(ctx, c, ns)
+
+	return rec.Name, held
 }
 
 // MisroutedPluginRef returns a reference whose download is the archive of rel in
@@ -107,7 +121,14 @@ func VerifyPluginRoles(ctx context.Context, s *Service, c *Caller, rec namespace
 	}
 
 	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: "aws-extra", System: ""}
-	req := PublishRequest{Namespace: rec.Name, Name: "aws-extra", Version: "1.0.0", Protocols: nil, Files: staged}
+	req := PublishRequest{
+		NamespaceID: "",
+		Namespace:   rec.Name,
+		Name:        "aws-extra",
+		Version:     "1.0.0",
+		Protocols:   nil,
+		Files:       staged,
+	}
 
 	_, err = s.verifyPlugin(ctx, c, publishing{view: view, req: req, addr: addr, files: files, rec: rec})
 

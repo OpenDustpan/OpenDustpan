@@ -630,6 +630,8 @@ func tamperAuditColumn(field string) (string, bool) {
 		"value_path",
 		"value_count",
 		"object_id",
+		"subject_name",
+		"subject_namespace",
 		"idp_subject",
 		"token_id",
 		"version",
@@ -889,6 +891,16 @@ func TestItemKeysConformance(t *testing.T) {
 	})
 }
 
+func TestItemKeyBlobRecordsConformance(t *testing.T) {
+	t.Parallel()
+
+	secrettest.RunItemKeyBlobRecords(t, func(t *testing.T) *sqlite.Store {
+		t.Helper()
+
+		return open(t)
+	})
+}
+
 func TestItemSealerConformance(t *testing.T) {
 	t.Parallel()
 
@@ -1042,6 +1054,23 @@ func TestBackupConformance(t *testing.T) {
 		t.Helper()
 
 		return openBackup(t)
+	})
+}
+
+// TestTwoSweepsAtOnce runs two retention sweeps at the same time, as after a
+// failover that lost the sweep lock.
+func TestTwoSweepsAtOnce(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunTwoSweeps(t, func(t *testing.T) storetest.BlobDeleteStore {
+		t.Helper()
+
+		st, ok := openBackup(t).(storetest.BlobDeleteStore)
+		if !ok {
+			t.Fatal("the backup store is not a storetest.BlobDeleteStore")
+		}
+
+		return st
 	})
 }
 
@@ -1502,6 +1531,31 @@ func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string,
 	}
 
 	return nil
+}
+
+var _ storetest.ClaimFinalizeReopener = (*auditedWorkspaces)(nil)
+
+// Reopen implements storetest.ClaimFinalizeReopener.
+func (s *auditedWorkspaces) Reopen(t *testing.T) {
+	t.Helper()
+
+	// One process at a time holds the database file.
+	if err := s.Close(); err != nil {
+		t.Fatalf("close the first store: %v", err)
+	}
+
+	again, err := sqlite.Open(t.Context(), s.path)
+	if err != nil {
+		t.Fatalf("open the store again: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := again.Close(); closeErr != nil {
+			t.Errorf("close the second store: %v", closeErr)
+		}
+	})
+
+	s.Store = again
 }
 
 var _ storetest.VersionClaimForcer = (*auditedWorkspaces)(nil)

@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // ErrMissingDependency reports a Config without a required dependency.
@@ -53,8 +56,10 @@ type Namespaces interface {
 // SecretSealer seals and opens the values of installation scopes. Each value
 // is bound to the binding that the caller gives: the AEAD authenticates it as
 // associated data, so a value opens only with the binding that sealed it.
-// *secret.InstallationSecrets implements it. OpenBound returns an error for a
-// value that does not open.
+// *secret.InstallationSecrets implements it. OpenBound returns
+// secret.ErrDecrypt for a value that does not open. Open treats any other
+// error as a failure that a retry can pass, apart from secret.ErrTooLarge and
+// secret.ErrInvalidScope.
 type SecretSealer interface {
 	SealBound(ctx context.Context, id string, binding, plaintext []byte) ([]byte, error)
 	OpenBound(ctx context.Context, id string, binding, ciphertext []byte) ([]byte, error)
@@ -86,6 +91,21 @@ type Config struct {
 	OnRefused func(reason string)
 	// CheckLimits bounds the Check calls. Nil means DefaultCheckLimits.
 	CheckLimits *CheckLimits
+	// EventPlanners gives the durable operation that acts on an event, for each
+	// kind of event that has a consumer. An event of a kind with no planner
+	// gets a receipt and starts nothing. A planner gets the kind and the API
+	// address of the Git host from the registration that verified the event. It
+	// returns false for an event that needs no operation. The service sets the
+	// key of the request.
+	//
+	// The input holds IDs, names and hashes, and never the text of a comment, a
+	// title or a branch: the store keeps it. A planner runs in the request of the
+	// delivery, so it makes no call to a store or to a Git host. The operation
+	// does that work: it reads the installation map and the primary installation
+	// of the namespace again, takes a fence for its writes, and reads the object
+	// through the API before it changes a record. An error refuses the delivery
+	// and stores no receipt.
+	EventPlanners map[EventKind]func(ev Event, kind Kind, apiAddress string) (durable.StartRequest, bool, error)
 	// Logger receives the warnings of the service. Nil means a logger that
 	// discards.
 	Logger *slog.Logger
@@ -110,6 +130,8 @@ type Service struct {
 	onRefused  func(reason string)
 	onAuditErr func()
 	checks     *checkLimiter
+	kept       *keptForges
+	planners   map[EventKind]eventPlanner
 	now        func() time.Time
 	logger     *slog.Logger
 }
@@ -117,13 +139,14 @@ type Service struct {
 // nilOpener reports whether o is a nil interface or an interface that holds a
 // nil pointer. Kind is never called on either.
 func nilOpener(o Opener) bool {
-	if o == nil {
-		return true
-	}
+	return o == nil || nilPointer(o)
+}
 
-	v := reflect.ValueOf(o)
+// nilPointer reports whether v holds a nil pointer.
+func nilPointer(v any) bool {
+	r := reflect.ValueOf(v)
 
-	return v.Kind() == reflect.Pointer && v.IsNil()
+	return r.Kind() == reflect.Pointer && r.IsNil()
 }
 
 // openersByKind maps each opener to its kind. It returns ErrMissingDependency
@@ -149,22 +172,33 @@ func openersByKind(list []Opener) (map[Kind]Opener, error) {
 	return openers, nil
 }
 
-// NewService returns a Service. It returns ErrMissingDependency when a
-// required dependency is missing.
-func NewService(cfg Config) (*Service, error) {
+// check refuses a configuration with no required part, or with a planner that
+// can never run.
+func (cfg Config) check() error {
 	switch {
 	case cfg.Store == nil:
-		return nil, fmt.Errorf("%w: Git host store", ErrMissingDependency)
+		return fmt.Errorf("%w: Git host store", ErrMissingDependency)
 	case cfg.Namespaces == nil:
-		return nil, fmt.Errorf("%w: namespaces", ErrMissingDependency)
+		return fmt.Errorf("%w: namespaces", ErrMissingDependency)
 	case cfg.Secrets == nil:
-		return nil, fmt.Errorf("%w: installation secrets", ErrMissingDependency)
+		return fmt.Errorf("%w: installation secrets", ErrMissingDependency)
 	case cfg.Audit == nil:
-		return nil, fmt.Errorf("%w: audit store", ErrMissingDependency)
+		return fmt.Errorf("%w: audit store", ErrMissingDependency)
 	case cfg.CheckURL == nil:
-		return nil, fmt.Errorf("%w: outbound address check", ErrMissingDependency)
+		return fmt.Errorf("%w: outbound address check", ErrMissingDependency)
 	case len(cfg.Openers) == 0:
-		return nil, fmt.Errorf("%w: Git host adapter", ErrMissingDependency)
+		return fmt.Errorf("%w: Git host adapter", ErrMissingDependency)
+	}
+
+	return checkPlanners(cfg.EventPlanners)
+}
+
+// NewService returns a Service. It returns ErrMissingDependency when a
+// required dependency is missing, and ErrInvalid for a planner of an event that
+// names no object.
+func NewService(cfg Config) (*Service, error) {
+	if err := cfg.check(); err != nil {
+		return nil, err
 	}
 
 	openers, err := openersByKind(cfg.Openers)
@@ -192,10 +226,10 @@ func NewService(cfg Config) (*Service, error) {
 	}
 
 	return &Service{
-		checks: newCheckLimiter(limits),
-		store:  cfg.Store, namespaces: cfg.Namespaces, secrets: cfg.Secrets, audit: cfg.Audit, openers: openers,
+		checks: newCheckLimiter(limits), kept: newKeptForges(now),
+		store: cfg.Store, namespaces: cfg.Namespaces, secrets: cfg.Secrets, audit: cfg.Audit, openers: openers,
 		checkURL: cfg.CheckURL, onRefused: cfg.OnRefused, onAuditErr: cfg.OnAuditFailure, now: now,
-		logger: logger,
+		logger: logger, planners: maps.Clone(cfg.EventPlanners),
 	}, nil
 }
 
@@ -257,7 +291,7 @@ func (s *Service) CreateConnection(
 		return ConnectionView{}, fmt.Errorf("get registration: %w", err)
 	}
 
-	if assignErr := s.requireAssigned(ctx, in.InstallationID, ns); assignErr != nil {
+	if _, assignErr := s.requireAssigned(ctx, in.InstallationID, ns); assignErr != nil {
 		return ConnectionView{}, assignErr
 	}
 
@@ -325,7 +359,8 @@ func (s *Service) ListConnections(ctx context.Context, ns namespace.Name) ([]Con
 
 // DeleteConnection removes the connection id of ns. A version above 0 is the
 // version that the caller read. It returns ErrConnectionNotFound,
-// ErrDefaultConnection, ErrVersionConflict and namespace.ErrFenced.
+// ErrDefaultConnection, ErrConnectionInUse, ErrVersionConflict and
+// namespace.ErrFenced.
 func (s *Service) DeleteConnection(
 	ctx context.Context, e audit.Entry, ns namespace.Name, id string, ifVersion int64,
 ) error {
@@ -343,6 +378,8 @@ func (s *Service) DeleteConnection(
 	if delErr := s.store.DeleteConnection(ctx, ns, id, ifVersion, n.Fence(), entry); delErr != nil {
 		return fmt.Errorf("delete connection: %w", delErr)
 	}
+
+	s.kept.drop(keptKey{namespace: ns, connection: id})
 
 	return nil
 }
@@ -368,6 +405,9 @@ func (s *Service) MakeDefault(
 		return ConnectionView{}, fmt.Errorf("make default: %w", err)
 	}
 
+	// The connection that was the default changes too.
+	s.kept.dropNamespace(ns)
+
 	return s.view(ctx, rec)
 }
 
@@ -375,49 +415,67 @@ func (s *Service) MakeDefault(
 // installation-level app it reads the map at each call, and refuses with an
 // error that wraps ErrAuth when the map does not assign the installation to
 // ns or cannot be read. The refusal is audited and counted, and no older
-// credential applies. The API address and the app ID come from the registration
+// credential applies. When a read of the map or of the registration failed, the
+// error wraps ErrUnavailable too, so that a caller can tell that a retry can help. The API address and the app ID come
+// from the registration
 // and never from the connection. e is the entry of the caller for the audit
 // of a refusal.
 //
+// Two Opens of one connection can return the same Forge, so that they share
+// its installation tokens. Every check runs at each call. Only a Forge that was
+// made from the values that this call read is returned again.
+//
 //nolint:ireturn // The port is the interface: the adapter type stays hidden.
 func (s *Service) Open(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (Forge, error) {
-	rec, err := s.connectionRecord(ctx, ns, id)
+	o, err := s.admit(ctx, e, ns, id)
 	if err != nil {
 		return nil, err
 	}
 
-	// Defense in depth: the store checks a record when it reads it. This check
-	// stays so that a store that serves an invalid record cannot make Open send
-	// a credential for it.
-	if validErr := rec.Validate(); validErr != nil || rec.Namespace != ns || rec.ID != id {
-		return nil, fmt.Errorf("%w: the stored connection is not valid", ErrConnectionNotFound)
+	key, now := keyOf(&o.rec), s.now()
+
+	if k := s.kept.take(key, &o.from, now); k != nil {
+		clear(o.key)
+
+		return k.forge, nil
 	}
 
-	if assignErr := s.requireAssigned(ctx, rec.InstallationID, ns); assignErr != nil {
-		s.refuse(ctx, e, rec, ReasonInstallationNotAssigned)
-
-		return nil, fmt.Errorf("%w: %w", ErrAuth, ErrInstallationNotAssigned)
-	}
-
-	reg, err := s.store.GetRegistration(ctx, rec.Kind)
+	f, err := s.openWith(ctx, o)
 	if err != nil {
-		s.refuse(ctx, e, rec, ReasonNoRegistration)
-
-		return nil, fmt.Errorf("%w: %w", ErrAuth, ErrNoRegistration)
+		return nil, err
 	}
 
-	// Defense in depth: the store checks the digest when it reads the
-	// registration. This check stays so that a store that skips it, or a code
-	// path that changed the address without a new key, cannot send the key to
-	// the new address. The routes of a namespace and the adapter do not rely on
-	// it, and it does not rely on them.
-	if reg.AddressDigest != AddressDigest(reg.Kind, reg.BaseURL, reg.AppID) {
-		s.refuse(ctx, e, rec, ReasonAddressChanged)
-
-		return nil, fmt.Errorf("%w: %w", ErrAuth, ErrAddressChanged)
+	if k := s.kept.keep(key, &o.from, f, now); k != nil {
+		return k.forge, nil
 	}
 
-	return s.openWith(ctx, e, rec, &reg)
+	return f, nil
+}
+
+// openRefusal returns the refusal of Open for the reason want. cause is the
+// error of the read. Its text can come from the database, so it stays out.
+func openRefusal(want, cause error) error {
+	if errors.Is(cause, want) {
+		return fmt.Errorf("%w: %w", ErrAuth, want)
+	}
+
+	return fmt.Errorf("%w: %w: %w", ErrAuth, want, ErrUnavailable)
+}
+
+// keyRefusal returns the refusal of Open for a key that did not open. Only a
+// value that does not fit its key, its binding or its limits is final. For any
+// other error, for example of the store or of the key service, a retry can
+// help. The text of such an error stays out.
+func keyRefusal(cause error) error {
+	for _, final := range []error{
+		secret.ErrDecrypt, secret.ErrTooLarge, secret.ErrInvalidScope,
+	} {
+		if errors.Is(cause, final) {
+			return fmt.Errorf("%w: %w: %w", ErrAuth, ErrKeyNotOpened, cause)
+		}
+	}
+
+	return fmt.Errorf("%w: %w: %w", ErrAuth, ErrKeyNotOpened, ErrUnavailable)
 }
 
 // Check opens the connection id of ns, calls the Git host and returns the
@@ -437,7 +495,14 @@ func (s *Service) Check(ctx context.Context, e audit.Entry, ns namespace.Name, i
 		return CheckResult{}, &RateLimitedError{After: wait}
 	}
 
-	f, err := s.Open(ctx, e, ns, id)
+	// A Check tests the credential that the server holds now, so it never uses
+	// a Forge that Open kept, and it keeps none.
+	o, err := s.admit(ctx, e, ns, id)
+	if err != nil {
+		return CheckResult{}, err
+	}
+
+	f, err := s.openWith(ctx, o)
 	if err != nil {
 		return CheckResult{}, err
 	}
@@ -446,6 +511,10 @@ func (s *Service) Check(ctx context.Context, e audit.Entry, ns namespace.Name, i
 	s.recordCheck(ctx, e, ns, id, checkErr)
 
 	if checkErr != nil {
+		if errors.Is(checkErr, ErrAuth) {
+			s.kept.drop(keyOf(&o.rec))
+		}
+
 		s.warnAppBudget(ctx, ns, id, checkErr)
 
 		return CheckResult{}, fmt.Errorf("check connection: %w", checkErr)
@@ -459,6 +528,63 @@ func (s *Service) Check(ctx context.Context, e audit.Entry, ns namespace.Name, i
 	}
 
 	return CheckResult{Account: account, Capabilities: caps, Needs: needs}, nil
+}
+
+// admitted is a connection that passed every check of Open, with the unsealed
+// key.
+type admitted struct {
+	rec  ConnectionRecord
+	reg  Registration
+	from forgeOrigin
+	key  []byte
+}
+
+// admit runs every check of Open for the connection id of ns and unseals the
+// key of the registration.
+func (s *Service) admit(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (*admitted, error) {
+	rec, err := s.connectionRecord(ctx, ns, id)
+	if err != nil {
+		return nil, err
+	}
+
+	// Defense in depth: the store checks a record when it reads it. This check
+	// stays so that a store that serves an invalid record cannot make Open send
+	// a credential for it.
+	if validErr := rec.Validate(); validErr != nil || rec.Namespace != ns || rec.ID != id {
+		return nil, fmt.Errorf("%w: the stored connection is not valid", ErrConnectionNotFound)
+	}
+
+	assignment, assignErr := s.requireAssigned(ctx, rec.InstallationID, ns)
+	if assignErr != nil {
+		s.refuse(ctx, e, rec, ReasonInstallationNotAssigned)
+
+		return nil, openRefusal(ErrInstallationNotAssigned, assignErr)
+	}
+
+	reg, err := s.store.GetRegistration(ctx, rec.Kind)
+	if err != nil {
+		s.refuse(ctx, e, rec, ReasonNoRegistration)
+
+		return nil, openRefusal(ErrNoRegistration, err)
+	}
+
+	// Defense in depth: the store checks the digest when it reads the
+	// registration. This check stays so that a store that skips it, or a code
+	// path that changed the address without a new key, cannot send the key to
+	// the new address. The routes of a namespace and the adapter do not rely on
+	// it, and it does not rely on them.
+	if reg.AddressDigest != AddressDigest(reg.Kind, reg.BaseURL, reg.AppID) {
+		s.refuse(ctx, e, rec, ReasonAddressChanged)
+
+		return nil, fmt.Errorf("%w: %w", ErrAuth, ErrAddressChanged)
+	}
+
+	key, err := s.unseal(ctx, e, rec, &reg)
+	if err != nil {
+		return nil, err
+	}
+
+	return &admitted{rec: rec, reg: reg, from: originOf(&rec, &assignment, &reg), key: key}, nil
 }
 
 // warnAppBudget writes one warning when err reports that the app used its
@@ -494,27 +620,32 @@ func (s *Service) validateInput(in ConnectionInput) error {
 	return nil
 }
 
-// requireAssigned returns ErrInstallationNotAssigned unless the map assigns the
+// requireAssigned returns the assignment of the installation to ns. It returns
+// ErrInstallationNotAssigned unless the map assigns the
 // installation to ns. It fails closed: an error of the map also refuses.
-func (s *Service) requireAssigned(ctx context.Context, installationID string, ns namespace.Name) error {
+func (s *Service) requireAssigned(ctx context.Context, installationID string, ns namespace.Name) (Assignment, error) {
 	a, err := s.store.GetAssignment(ctx, installationID)
 	if err != nil {
 		if errors.Is(err, ErrAssignmentNotFound) {
-			return fmt.Errorf("%w: installation %s has no assignment", ErrInstallationNotAssigned, installationID)
+			return Assignment{}, fmt.Errorf(
+				"%w: installation %s has no assignment",
+				ErrInstallationNotAssigned,
+				installationID,
+			)
 		}
 
-		return fmt.Errorf("read the installation map: %w", err)
+		return Assignment{}, fmt.Errorf("read the installation map: %w", err)
 	}
 
 	// Defense in depth: the query matched the installation. This check stays so
 	// that a store that returns another assignment cannot give an installation
 	// of one namespace to another.
 	if a.InstallationID != installationID || a.Namespace != ns {
-		return fmt.Errorf("%w: installation %s is not assigned to namespace %s",
+		return Assignment{}, fmt.Errorf("%w: installation %s is not assigned to namespace %s",
 			ErrInstallationNotAssigned, installationID, ns)
 	}
 
-	return nil
+	return a, nil
 }
 
 // view adds the values of the registration to rec.
@@ -542,18 +673,41 @@ func (s *Service) connectionRecord(ctx context.Context, ns namespace.Name, id st
 	return rec, nil
 }
 
-// openWith unseals the key of reg and opens the Forge of rec with the address
-// and the app ID of reg.
+// openWith makes a new Forge of o with the address and the app ID of the
+// registration.
 //
 //nolint:ireturn // The port is the interface: the adapter type stays hidden.
-func (s *Service) openWith(
-	ctx context.Context, e audit.Entry, rec ConnectionRecord, reg *Registration,
-) (Forge, error) {
-	opener, ok := s.openers[rec.Kind]
+func (s *Service) openWith(ctx context.Context, o *admitted) (Forge, error) {
+	opener, ok := s.openers[o.rec.Kind]
 	if !ok {
-		return nil, fmt.Errorf("%w: the connection kind %q is not supported", ErrInvalid, rec.Kind)
+		return nil, fmt.Errorf("%w: the connection kind %q is not supported", ErrInvalid, o.rec.Kind)
 	}
 
+	conn := Connection{
+		ID: o.rec.ID, Kind: o.rec.Kind, Auth: o.rec.Auth, BaseURL: o.reg.BaseURL,
+		Params: map[string]string{ParamAppID: o.reg.AppID, ParamInstallationID: o.rec.InstallationID}, Push: o.rec.Push,
+	}
+
+	f, err := opener.Open(ctx, conn, Credential{
+		SetID: o.reg.KeySetID, Secret: o.key, CreatedAt: o.reg.KeyCreatedAt,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open the connection: %w", err)
+	}
+
+	return f, nil
+}
+
+// unseal checks the address of reg against the outbound rules and unseals the
+// key of reg.
+//
+// It runs at each Open, also when Open then returns a Forge that it kept. The
+// key service can take the right to the key away, or stop: the next Open must
+// refuse then, count it and audit it, and not hide it behind a Forge that
+// still works. The unseal is no call to the Git host.
+func (s *Service) unseal(
+	ctx context.Context, e audit.Entry, rec ConnectionRecord, reg *Registration,
+) ([]byte, error) {
 	// Defense in depth: the adapter checks the resolved address of each
 	// connection again. This check stays so that an address that the rules
 	// refuse never reaches an adapter, whatever the adapter does.
@@ -573,27 +727,23 @@ func (s *Service) openWith(
 	if err != nil {
 		s.refuse(ctx, e, rec, ReasonKeyNotOpened)
 
-		return nil, fmt.Errorf("%w: %w: %w", ErrAuth, ErrKeyNotOpened, err)
+		return nil, keyRefusal(err)
 	}
 
-	conn := Connection{
-		ID: rec.ID, Kind: rec.Kind, Auth: rec.Auth, BaseURL: reg.BaseURL,
-		Params: map[string]string{ParamAppID: reg.AppID, ParamInstallationID: rec.InstallationID}, Push: rec.Push,
-	}
-
-	f, err := opener.Open(ctx, conn, Credential{SetID: reg.KeySetID, Secret: key, CreatedAt: reg.KeyCreatedAt})
-	if err != nil {
-		return nil, fmt.Errorf("open the connection: %w", err)
-	}
-
-	return f, nil
+	return key, nil
 }
 
 // refuse counts and audits a refused Open. Neither the count nor the entry
 // holds a part of a credential or an address: the reason names the class of the
 // refusal only. A failure of the audit append does not change
 // the refusal.
+//
+// It also drops the Forge that Open kept for the connection. Defense in depth:
+// Open compares everything that a kept Forge was made from. This step stays so
+// that a connection that comes back after a refusal starts with a new Forge.
 func (s *Service) refuse(ctx context.Context, e audit.Entry, rec ConnectionRecord, reason string) {
+	s.kept.drop(keyOf(&rec))
+
 	if s.onRefused != nil {
 		s.onRefused(reason)
 	}

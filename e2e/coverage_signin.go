@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/devcode"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
@@ -24,11 +25,14 @@ import (
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -46,15 +50,10 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 	st := coverageStore(tb)
 	settings := coverageSettings(tb, st)
 	principals, sessions := coverageSignInServices(tb, st)
-	admin := coverageProviderAdmin(tb, st)
-
-	// A one-time code mounts the dev sign-in route, so the route table holds it.
-	code, _, err := devcode.Make(nil)
-	if err != nil {
-		tb.Fatalf("make dev sign-in code: %v", err)
-	}
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
+		Agreement:          nil,
+		AddressGate:        nil,
 		ProxyRules:         nil,
 		FirstAdministrator: nil,
 		LocalUsers:         coverageLocalUsers(tb, st, principals, settings),
@@ -93,22 +92,42 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		Agent:              nil,
-		SignIn: coverageSignIn(
-			coverageSignInService(tb, st, principals, sessions), sessions, admin, code, coveragePasskeys(tb, st),
-		), ConsoleSignIn: consolesignin.Stored,
-		CheckpointEpochs:  nil,
-		Cursors:           nil,
-		InstallationKind:  installation.KindDev,
-		StateWriteGates:   stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
-		DenialLimiter:     nil,
-		LockRecorder:      nil,
-		NamespaceRecorder: nil,
+		SignIn:             coverageStoreSignIn(tb, st, principals, sessions),
+		ConsoleSignIn:      consolesignin.Stored,
+		CheckpointEpochs:   nil,
+		Cursors:            nil,
+		InstallationKind:   installation.KindDev,
+		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
+		DenialLimiter:      nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		tb.Fatalf("server handler with the sign-in: %v", err)
 	}
 
 	return signInRows(handler)
+}
+
+// coverageStoreSignIn returns the sign-in of the coverage handler over st.
+func coverageStoreSignIn(
+	tb testing.TB, st *sqlite.Store, principals *principal.Service, sessions *session.Sessions,
+) *serverapi.SignIn {
+	tb.Helper()
+
+	// A one-time code mounts the dev sign-in route, so the route table holds it.
+	code, _, err := devcode.Make(nil)
+	if err != nil {
+		tb.Fatalf("make dev sign-in code: %v", err)
+	}
+
+	signIn := coverageSignIn(
+		coverageSignInService(tb, st, principals, sessions), sessions, coverageProviderAdmin(tb, st), code,
+		coveragePasskeys(tb, st),
+	)
+	signIn.Rebind = coverageRebind(tb, st)
+
+	return signIn
 }
 
 // coverageStore opens a temporary SQLite store and closes it in a cleanup.
@@ -199,6 +218,7 @@ func coverageLocalUsers(
 		Keys:          st,
 		Settings:      nil,
 		SSO:           nil,
+		MFA:           nil,
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Settings: settings,
@@ -226,7 +246,19 @@ func coveragePasskeys(tb testing.TB, st *sqlite.Store) *mfasvc.Service {
 	}
 
 	svc, err := mfasvc.New(
-		mfasvc.Config{Store: st, RP: rp, Audit: st, Now: nil, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: nil},
+		mfasvc.Config{
+			Store:       st,
+			Used:        st,
+			Principals:  st,
+			Lanes:       nil,
+			RP:          rp,
+			Audit:       st,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
+			FreshWindow: nil,
+		},
 	)
 	if err != nil {
 		tb.Fatalf("passkey service: %v", err)
@@ -252,6 +284,18 @@ func signInRows(handler *serverapi.Handler) []RouteRef {
 	return out
 }
 
+// coverageRebind returns a service of the rebind of the sign-in providers of st.
+func coverageRebind(tb testing.TB, st *sqlite.Store) *dirrebind.Service {
+	tb.Helper()
+
+	rebind, err := dirrebind.NewService(st, time.Now)
+	if err != nil {
+		tb.Fatalf("rebind of the sign-in providers: %v", err)
+	}
+
+	return rebind
+}
+
 // coverageProviderAdmin returns a service of the sign-in providers of the
 // API over st, so the handler mounts the provider routes.
 func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdmin {
@@ -263,7 +307,10 @@ func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdm
 	}
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: st, Binder: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
+		Store: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
+		Logger:    slog.New(slog.DiscardHandler),
+		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
+		PublicURL: "https://dustpan.example", CASAllowed: nil,
 	})
 	if err != nil {
 		tb.Fatalf("sign-in provider service: %v", err)
@@ -279,6 +326,8 @@ type coveragePasswordLimiter struct{}
 func (coveragePasswordLimiter) Admit(context.Context) error { return nil }
 
 func (coveragePasswordLimiter) Fail(context.Context) {}
+
+func (coveragePasswordLimiter) Spend(context.Context) (bool, error) { return false, nil }
 
 // coveragePasswordMethod is the method of the password provider of the
 // coverage handler. The coverage test calls no route, so it checks nothing.
@@ -315,6 +364,12 @@ func coveragePasswordProvider() serverapi.PasswordProvider {
 	}
 }
 
+// coverageBindings is a signinsvc.Bindings in which each provider has its
+// record. The coverage handler completes no sign-in.
+type coverageBindings struct{}
+
+func (coverageBindings) Bind(context.Context, string) error { return nil }
+
 // coverageSignInService returns the sign-in service over st.
 func coverageSignInService(
 	tb testing.TB, st *sqlite.Store, principals *principal.Service, sessions *session.Sessions,
@@ -322,9 +377,21 @@ func coverageSignInService(
 	tb.Helper()
 
 	service, err := signinsvc.New(signinsvc.Config{
-		Principals: principals, Disabler: st, Generations: st, Sessions: sessions, Audit: st,
-		TempAdmins: st, Groups: nil,
-		Removals: nil, States: st, Locks: st, NameKeys: st, Logger: slog.New(slog.DiscardHandler),
+		Bindings:       coverageBindings{},
+		Principals:     principals,
+		Disabler:       st,
+		Generations:    st,
+		Sessions:       sessions,
+		Audit:          st,
+		TempAdmins:     st,
+		Groups:         nil,
+		Removals:       nil,
+		States:         st,
+		SecondFactor:   nil,
+		NextToSSO:      nil,
+		Locks:          st,
+		NameKeys:       st,
+		Logger:         slog.New(slog.DiscardHandler),
 		OnAuditFailure: nil,
 	})
 	if err != nil {
@@ -342,13 +409,19 @@ func coverageSignIn(
 	passkeys *mfasvc.Service,
 ) *serverapi.SignIn {
 	return &serverapi.SignIn{
+		CASAllowedRanges:  nil,
 		Service:           service,
 		OnDevRefused:      nil,
+		OnExchangeLimit:   nil,
 		Sealer:            coverageSealer(),
+		StateSealer:       coverageStateSealer(),
+		ChallengeSealer:   coverageRing().StateSealer(),
+		Switch:            nil,
 		Sessions:          sessions,
 		Limiter:           nil,
 		Stored:            nil,
 		Admin:             admin,
+		Rebind:            nil, // The caller sets it.
 		Providers:         nil,
 		PasswordProviders: []serverapi.PasswordProvider{coveragePasswordProvider()}, Origins: nil,
 		PasswordLimiter: coveragePasswordLimiter{},
@@ -358,9 +431,46 @@ func coverageSignIn(
 		// budget for the starts and a budget for the failures.
 		PasskeyBeginLimiter: coveragePasswordLimiter{},
 		PasskeyLimiter:      coveragePasswordLimiter{},
+		SecondFactor:        coverageSecondFactor{},
+		MFA:                 nil,
 		DevCode:             code,
 		DevAdmin:            identity.Principal{}, //nolint:exhaustruct_v5 // The coverage test calls no route.
+
+		SecondFactorBeginLimiter: coveragePasswordLimiter{},
 	}
+}
+
+// coverageSecondFactor mounts the routes of the second factor. The coverage
+// test calls no route.
+type coverageSecondFactor struct{}
+
+func (coverageSecondFactor) PendingBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
+	return mfasvc.Binding{}, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) PasskeyBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
+	return mfasvc.Binding{}, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) PasskeyOptions(
+	context.Context,
+	audit.Entry,
+	string,
+	func(context.Context) error,
+) ([]byte, error) {
+	return nil, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) Finish(
+	context.Context, audit.Entry, string, *mfasvc.FactorAnswer,
+) (mfasvc.SecondFactorSignIn, error) {
+	var none mfasvc.SecondFactorSignIn
+
+	return none, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) HasFactor(context.Context, string) (bool, error) {
+	return false, mfa.ErrUnavailable
 }
 
 // coverageSessionPolicyStore holds the default session policy: the route
@@ -407,10 +517,17 @@ func coverageSessionKeys(tb testing.TB) *sessionkeysvc.Ring {
 // coverageKeyBytes is the length of a key-encryption key of the coverage.
 const coverageKeyBytes = 32
 
-// coverageSealer returns the sealer of a loaded session key ring over a
-// store in memory, for the sign-in of the coverage handler. It panics on an
-// error: the coverage helpers have no test to fail.
-func coverageSealer() sessionkeysvc.RingSealer {
+// coverageSealer returns the sealer of the access cookie of the coverage
+// handler.
+func coverageSealer() sessionkeysvc.RingSealer { return coverageRing().Sealer() }
+
+// coverageStateSealer returns the sealer of the sign-in request cookie of the
+// coverage handler.
+func coverageStateSealer() sessionkeysvc.RingStateSealer { return coverageRing().StateSealer() }
+
+// coverageRing returns a loaded session key ring over a store in memory, for
+// the sign-in of the coverage handler. It panics on an error: the coverage helpers have no test to fail.
+func coverageRing() *sessionkeysvc.Ring {
 	key := make([]byte, coverageKeyBytes)
 	_, _ = rand.Read(key)
 
@@ -430,7 +547,7 @@ func coverageSealer() sessionkeysvc.RingSealer {
 		panic(err)
 	}
 
-	return ring.Sealer()
+	return ring
 }
 
 // sessionKeyAllowEntries returns the session key routes. No CLI reads or
@@ -529,7 +646,12 @@ func signInProviderAllowEntries() []AllowEntry {
 		{http.MethodDelete, one},
 	}
 
-	out := make([]AllowEntry, 0, len(routes))
+	// The step of TestLDAPSignIn binds a real directory again.
+	out := make([]AllowEntry, 0, 1+len(routes))
+	out = append(out, AllowEntry{
+		Method: http.MethodPost, Path: one + "/rebind", CoveringTest: "TestLDAPSignIn", Reason: reason,
+	})
+
 	for _, r := range routes {
 		out = append(out, AllowEntry{
 			Method: r.method, Path: r.path, CoveringTest: "TestSignIn", Reason: reason,

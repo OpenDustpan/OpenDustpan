@@ -386,8 +386,11 @@ func (s *Sender) content(n notify.Notification) Content {
 
 	add("By", n.Subject)
 
-	for _, k := range slices.Sorted(maps.Keys(n.Attributes)) {
-		add(k, n.Attributes[k])
+	// Defense in depth: the dispatcher removes the private attributes before
+	// it calls a sender. This filter does not rely on it.
+	attrs := post.Attributes(n.Type, n.Attributes)
+	for _, k := range slices.Sorted(maps.Keys(attrs)) {
+		add(k, attrs[k])
 	}
 
 	for _, l := range n.Links {

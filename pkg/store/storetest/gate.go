@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,12 +16,14 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/gatetest"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // GateStore is every port that RunGate needs: the gate store, and the ports
@@ -31,7 +34,7 @@ type GateStore interface {
 	collection.Store
 	stack.Store
 	workspace.Store
-	workspace.DeletedStore
+	workspace.StateStore
 	audit.Store
 	// BumpFailoverVersions adds 1 to the failover version of every namespace.
 	BumpFailoverVersions(ctx context.Context) (int64, error)
@@ -40,10 +43,14 @@ type GateStore interface {
 // GateFactory returns a fresh, empty store for one subtest.
 type GateFactory func(t *testing.T) GateStore
 
+// GateRecords returns the replay records of keyed requests in the database of
+// a store that a GateFactory made.
+type GateRecords func(t *testing.T, s GateStore) idempotency.Store
+
 // RunGate executes the conformance cases of the gate store on stores from
 // newStore: the rules of one scope for each kind of object, then the rules
 // across scopes, the settings, the snapshot and the decision records.
-func RunGate(t *testing.T, newStore GateFactory) {
+func RunGate(t *testing.T, newStore GateFactory, records GateRecords) {
 	t.Helper()
 
 	newHarness := func(t *testing.T) gatetest.Harness {
@@ -51,7 +58,7 @@ func RunGate(t *testing.T, newStore GateFactory) {
 
 		s := newStore(t)
 
-		return gatetest.Harness{Store: s, Domain: gateDomain{s: s}}
+		return gatetest.Harness{Store: s, Domain: gateDomain{s: s}, Records: records(t, s)}
 	}
 
 	t.Run("objects", func(t *testing.T) {
@@ -86,8 +93,8 @@ func RunGate(t *testing.T, newStore GateFactory) {
 
 	t.Run("approvers", func(t *testing.T) {
 		t.Parallel()
-		gatetest.RunApprovers(t, kindHarness(newStore, installation.KindProduction),
-			kindHarness(newStore, installation.KindDev))
+		gatetest.RunApprovers(t, kindHarness(newStore, records, installation.KindProduction),
+			kindHarness(newStore, records, installation.KindDev))
 	})
 
 	// The store of each dialect keeps the break-glass passes too: the suite
@@ -181,6 +188,17 @@ func RunGate(t *testing.T, newStore GateFactory) {
 			})
 		}
 	})
+
+	t.Run("a unit cannot join a collection with a rule or a path set of the same ID", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range gateUnitCases() {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				testGateJoinSameID(t, newStore(t), tc)
+			})
+		}
+	})
 }
 
 // putGateAt stores a gate and a path set at scope, with the fence of its
@@ -248,7 +266,7 @@ func testGatePurgeUnit(t *testing.T, s GateStore) {
 	}
 
 	del := inventory.Deletion{Entry: gateEntry("acme", "workspace:delete"), PurgeAfter: gateTime()}
-	if err = s.DeleteWorkspace(t.Context(), ref, fence, del); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), s, ref, fence, del); err != nil {
 		t.Fatalf("DeleteWorkspace() = %v", err)
 	}
 
@@ -327,7 +345,7 @@ func testGateDeleteCollection(t *testing.T, s GateStore) {
 // kind want. It claims the kind first, and skips the case when the store
 // cannot claim or read a kind, or holds another one: the check of the
 // approvers reads the kind of the database through ReadKind.
-func kindHarness(newStore GateFactory, want installation.Kind) gatetest.Factory {
+func kindHarness(newStore GateFactory, records GateRecords, want installation.Kind) gatetest.Factory {
 	return func(t *testing.T) gatetest.Harness {
 		t.Helper()
 
@@ -341,7 +359,7 @@ func kindHarness(newStore GateFactory, want installation.Kind) gatetest.Factory 
 		if want == installation.KindProduction && !ok || !readable {
 			// A store that reads no kind counts as production: the check
 			// fails closed.
-			return gatetest.Harness{Store: s, Domain: gateDomain{s: s}}
+			return gatetest.Harness{Store: s, Domain: gateDomain{s: s}, Records: records(t, s)}
 		}
 
 		if !ok || !readable {
@@ -356,7 +374,7 @@ func kindHarness(newStore GateFactory, want installation.Kind) gatetest.Factory 
 			t.Skipf("the store holds the kind %q (%v), the case needs %q", got, err, want)
 		}
 
-		return gatetest.Harness{Store: s, Domain: gateDomain{s: s}}
+		return gatetest.Harness{Store: s, Domain: gateDomain{s: s}, Records: records(t, s)}
 	}
 }
 
@@ -533,7 +551,7 @@ func (d gateDomain) DeleteUnit(ctx context.Context, ns namespace.Name, tool, nam
 		return "", fmt.Errorf("get workspace %s: %w", name, err)
 	}
 
-	if err = d.s.DeleteWorkspace(ctx, ref, n.Fence(), del); err != nil {
+	if err = workspacetest.ForceDelete(ctx, d.s, ref, n.Fence(), del); err != nil {
 		return "", fmt.Errorf("delete workspace %s: %w", name, err)
 	}
 
@@ -655,7 +673,7 @@ func testGateFields(t *testing.T, s GateStore) {
 		GroupIDs:   []string{"id-sre", "id-dba"},
 		Users:      []string{"alice"},
 		UnitOwners: true,
-		UserIDs:    nil,
+		UserIDs:    []string{"prn-alice"}, MachineIDs: nil, HumansOnly: true,
 	}
 	fresh := gate.FreshAuth{Set: true, Seconds: 300}
 
@@ -673,13 +691,16 @@ func testGateFields(t *testing.T, s GateStore) {
 		Version: 1,
 		Mode:    gate.ModeEnforce,
 		Paths:   []string{"modules/net/**"},
-		When:    "context.plan.destroy > 0",
+		When: []gate.OwnershipEntry{
+			{If: "context.plan.available && context.plan.destroy > 0", Result: gate.ResultNever},
+			{If: `context.source.kind == "schedule"`, Result: gate.ResultAuto},
+		},
 		Approvers: gate.Approvers{
 			Groups:     []string{"net"},
 			GroupIDs:   []string{"id-net"},
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: []string{"prn-bot"}, HumansOnly: false,
 		},
 		Count:     1,
 		FreshAuth: gate.NoFreshAuth(),
@@ -826,11 +847,26 @@ func testGateDeletedUnitFacts(t *testing.T, s GateStore, tc gateUnitCase) {
 	id := softDeleteUnitID(t, s, tc, fence)
 
 	got, err := facts.GetDeletedUnitFacts(t.Context(), "acme", tc.tool, id)
-	if err != nil || got.Collection != "payments" || len(got.Labels) != wantLabels {
-		t.Fatalf("GetDeletedUnitFacts() = %+v, %v, want collection payments and %d labels", got, err, wantLabels)
+	if err != nil || got.Name != tc.unit || got.Collection != "payments" ||
+		len(got.Labels) != wantLabels {
+		t.Fatalf("GetDeletedUnitFacts() = %+v, %v, want the name %s, collection payments and %d labels",
+			got, err, tc.unit, wantLabels)
 	}
 
 	wantFactsNotFound(t, facts, tc.tool, "unknown-id")
+
+	// The ID of the unit finds nothing for another tool or in another namespace.
+	wantFactsNotFound(t, facts, "another-tool", id)
+
+	if _, err = d.CreateNamespace(t.Context(), "globex"); err != nil {
+		t.Fatalf("CreateNamespace(globex) = %v", err)
+	}
+
+	got, err = facts.GetDeletedUnitFacts(t.Context(), "globex", tc.tool, id)
+	if !errors.Is(err, inventory.ErrNotFound) {
+		t.Fatalf("GetDeletedUnitFacts() of another namespace = %+v, %v, want ErrNotFound", got, err)
+	}
+
 	purgeGateUnit(t, s, tc, id, fence)
 	wantFactsNotFound(t, facts, tc.tool, id)
 }
@@ -944,7 +980,7 @@ func softDeleteUnitID(t *testing.T, s GateStore, tc gateUnitCase, fence namespac
 		t.Fatalf("GetWorkspace() = %v", err)
 	}
 
-	if err = s.DeleteWorkspace(t.Context(), ref, fence, del); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), s, ref, fence, del); err != nil {
 		t.Fatalf("DeleteWorkspace() = %v", err)
 	}
 
@@ -1401,13 +1437,9 @@ func testGateJoinFinal(t *testing.T, s GateStore, tc gateUnitCase) {
 	d := gateDomain{s: s}
 
 	fence, err := d.CreateNamespace(t.Context(), "acme")
-	if err != nil {
-		t.Fatalf("CreateNamespace() = %v", err)
-	}
-
-	if err = d.CreateCollection(t.Context(), "acme", "prod"); err != nil {
-		t.Fatalf("CreateCollection() = %v", err)
-	}
+	mustJoin(t, "CreateNamespace()", err)
+	mustJoin(t, "CreateCollection()", d.CreateCollection(t.Context(), "acme", "prod"))
+	mustJoin(t, "CreateCollection()", d.CreateCollection(t.Context(), "acme", "dev"))
 
 	for _, unit := range []string{tc.unit, tc.unit + "-b"} {
 		if err = d.CreateUnit(t.Context(), "acme", tc.tool, unit, ""); err != nil {
@@ -1441,21 +1473,24 @@ func testGateJoinFinal(t *testing.T, s GateStore, tc gateUnitCase) {
 		t.Fatalf("Put(final gate) = %v", err)
 	}
 
-	target, err := s.GetCollection(t.Context(), collection.Ref{Namespace: "acme", Name: "prod"})
-	if err != nil {
-		t.Fatalf("GetCollection() = %v", err)
-	}
+	// The gate of dev has the same ID, and it is not final.
+	putGateAt(t, s, gate.CollectionScope("acme", "dev"), fence)
 
 	tests := []struct {
 		name string
 		unit string
+		to   collection.Name
 		want error
 	}{
-		{"a unit with a gate of the same ID", tc.unit, gate.ErrFinal},
-		{"a unit with no gate", tc.unit + "-b", nil},
+		{"a unit with a gate of the ID of a final gate", tc.unit, "prod", gate.ErrFinal},
+		{"a unit with no gate", tc.unit + "-b", "prod", nil},
+		{"a unit with a gate of the ID of another gate", tc.unit, "dev", nil},
 	}
 
 	for _, tt := range tests {
+		target, terr := s.GetCollection(t.Context(), collection.Ref{Namespace: "acme", Name: tt.to})
+		mustJoin(t, "GetCollection()", terr)
+
 		move := collection.Move{
 			Unit: collection.UnitRef{Namespace: "acme", Tool: tc.tool, Name: tt.unit}, From: "", To: target.Ref,
 			ToID: target.ID, EndsLock: false,
@@ -1465,5 +1500,115 @@ func testGateJoinFinal(t *testing.T, s GateStore, tc gateUnitCase) {
 		if !errors.Is(err, tt.want) {
 			t.Fatalf("SetUnitCollection(%s) = %v, want %v", tt.name, err, tt.want)
 		}
+
+		if tt.want != nil && !errors.Is(err, collection.ErrGateConflict) {
+			t.Fatalf("SetUnitCollection(%s) = %v, want ErrGateConflict too", tt.name, err)
+		}
 	}
+}
+
+// testGateJoinSameID moves units into a collection that has an approval rule, an
+// ownership rule and a path set. Only the units that have one with the same ID and of the same
+// kind are refused, and they stay in no collection.
+func testGateJoinSameID(t *testing.T, s GateStore, tc gateUnitCase) {
+	t.Helper()
+
+	d := gateDomain{s: s}
+
+	fence, err := d.CreateNamespace(t.Context(), "acme")
+	mustJoin(t, "CreateNamespace()", err)
+	mustJoin(t, "CreateCollection()", d.CreateCollection(t.Context(), "acme", "prod"))
+
+	prod := gate.CollectionScope("acme", "prod")
+	putJoinRule(t, s, prod, "two-eyes", fence)
+	putJoinSet(t, s, prod, "network", fence)
+	putJoinOwners(t, s, prod, "owners", fence)
+
+	target, err := s.GetCollection(t.Context(), collection.Ref{Namespace: "acme", Name: "prod"})
+	mustJoin(t, "GetCollection()", err)
+
+	tests := []struct {
+		name   string
+		rule   gate.ID
+		set    gate.ID
+		owners gate.ID
+		want   error
+	}{
+		{"the rule", "two-eyes", "other", "other", collection.ErrGateConflict},
+		{"the path set", "other", "network", "other", collection.ErrGateConflict},
+		{"the ownership rule", "other", "other", "owners", collection.ErrGateConflict},
+		{"the ID of the other kind", "network", "owners", "two-eyes", nil},
+	}
+
+	for i, tt := range tests {
+		name := tc.unit + "-" + strconv.Itoa(i)
+		mustJoin(t, "CreateUnit()", d.CreateUnit(t.Context(), "acme", tc.tool, name, ""))
+
+		scope, serr := gate.UnitScope("acme", tc.tool, name)
+		mustJoin(t, "UnitScope()", serr)
+		putJoinRule(t, s, scope, tt.rule, fence)
+		putJoinSet(t, s, scope, tt.set, fence)
+		putJoinOwners(t, s, scope, tt.owners, fence)
+
+		unit := collection.UnitRef{Namespace: "acme", Tool: tc.tool, Name: name}
+		move := collection.Move{Unit: unit, From: "", To: target.Ref, ToID: target.ID, EndsLock: false}
+
+		err = s.SetUnitCollection(t.Context(), move, fence, gateEntry("acme", "unit:set-collection"))
+		if !errors.Is(err, tt.want) {
+			t.Fatalf("SetUnitCollection() with the same ID of %s = %v, want %v", tt.name, err, tt.want)
+		}
+
+		_, err = s.UnitCollection(t.Context(), unit)
+		if errors.Is(err, collection.ErrNoCollection) != (tt.want != nil) {
+			t.Fatalf("UnitCollection() after the same ID of %s = %v", tt.name, err)
+		}
+	}
+}
+
+func mustJoin(t *testing.T, call string, err error) {
+	t.Helper()
+
+	if err != nil {
+		t.Fatalf("%s = %v", call, err)
+	}
+}
+
+func putJoinRule(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence namespace.Fence) {
+	t.Helper()
+
+	rule := gate.ApprovalRule{
+		Scope: scope, ID: id, Version: 0,
+		Approvers: gate.Approvers{
+			Groups: nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil,
+			MachineIDs: nil, HumansOnly: false,
+		},
+		Count: 1, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
+	}
+	_, err := s.ApprovalRules().Put(t.Context(), rule, 0, fence, gateEntry("acme", "namespace:manage-gates"))
+	mustJoin(t, "Put(approval rule)", err)
+}
+
+// putJoinOwners stores the ownership rule id at scope.
+func putJoinOwners(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence namespace.Fence) {
+	t.Helper()
+
+	rule := gate.OwnershipRule{
+		Scope: scope, ID: id, Version: 0, Mode: gate.ModeEvaluate, Paths: nil, When: nil,
+		Approvers: gate.Approvers{
+			MachineIDs: nil, HumansOnly: false,
+			Groups: []string{"net"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil,
+		},
+		Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
+	}
+
+	_, err := s.OwnershipRules().Put(t.Context(), rule, 0, fence, gateEntry("acme", "namespace:manage-gates"))
+	mustJoin(t, "Put(ownership rule)", err)
+}
+
+func putJoinSet(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence namespace.Fence) {
+	t.Helper()
+
+	set := gate.PathSet{Scope: scope, ID: id, Version: 0, Globs: []string{"net/**"}}
+	_, err := s.PathSets().Put(t.Context(), set, 0, fence, gateEntry("acme", "namespace:manage-gates"))
+	mustJoin(t, "Put(path set)", err)
 }

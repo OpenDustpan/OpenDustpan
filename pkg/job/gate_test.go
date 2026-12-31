@@ -33,7 +33,7 @@ func TestGateStatus(t *testing.T) {
 			Plan:    nil,
 			At:      time.Time{},
 			Auth:    "",
-			AuthAt:  time.Time{},
+			AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 		}
 	}
 	reject := func(subject string) job.Approval {
@@ -92,16 +92,17 @@ func TestGateStatus(t *testing.T) {
 
 			g := job.Gate{
 				Type: job.GateApproval, Name: "",
-				Approvals:  tt.need,
-				Groups:     nil,
-				GroupIDs:   nil,
-				AllowSelf:  tt.allowSelf,
-				Timeout:    0,
-				BindPlan:   false,
-				Users:      nil,
-				UserIDs:    nil,
+				Approvals: tt.need,
+				Groups:    nil,
+				GroupIDs:  nil,
+				AllowSelf: tt.allowSelf,
+				Timeout:   0,
+				BindPlan:  false,
+				Users:     nil,
+				UserIDs:   nil, MachineIDs: nil, HumansOnly: false,
 				UnitOwners: false,
 				Scope:      gate.Scope{},
+				FreshAuth:  gate.NoFreshAuth(),
 			}
 			if got := g.Status(tt.approvals, "al", devInstallation, true); got != tt.want {
 				t.Fatalf("Status() = %s, want %s", got, tt.want)
@@ -201,18 +202,19 @@ func TestGatesStatus(t *testing.T) {
 	t.Parallel()
 
 	policy := job.Gate{
-		Type:       job.GateApproval,
-		Name:       "",
-		Approvals:  1,
-		Groups:     nil,
-		GroupIDs:   nil,
-		AllowSelf:  false,
-		Timeout:    0,
-		BindPlan:   false,
-		Users:      nil,
-		UserIDs:    nil,
+		Type:      job.GateApproval,
+		Name:      "",
+		Approvals: 1,
+		Groups:    nil,
+		GroupIDs:  nil,
+		AllowSelf: false,
+		Timeout:   0,
+		BindPlan:  false,
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 	both := []job.Gate{policy, job.ConfirmationGate(false)}
 	approved := withGate(confirmation("bo", 0), job.GateApproval)
@@ -257,18 +259,19 @@ func TestPhaseGates(t *testing.T) {
 	t.Parallel()
 
 	policy := job.Gate{
-		Type:       "",
-		Name:       "",
-		Approvals:  2,
-		Groups:     nil,
-		GroupIDs:   nil,
-		AllowSelf:  false,
-		Timeout:    0,
-		BindPlan:   true,
-		Users:      nil,
-		UserIDs:    nil,
+		Type:      "",
+		Name:      "",
+		Approvals: 2,
+		Groups:    nil,
+		GroupIDs:  nil,
+		AllowSelf: false,
+		Timeout:   0,
+		BindPlan:  true,
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 	none := job.Decision{Allow: true, Reason: "", Gates: nil, PolicyVersion: ""}
 	gated := job.Decision{
@@ -549,7 +552,7 @@ func confirmation(subject string, authAge time.Duration) job.Approval {
 		Plan:    nil,
 		At:      at,
 		Auth:    job.ConfirmAuthMFA,
-		AuthAt:  at.Add(-authAge),
+		AuthAt:  at.Add(-authAge), Credential: identity.CredentialSession, MachineID: "",
 	}
 }
 
@@ -884,18 +887,19 @@ func TestPolicyGatesSeveral(t *testing.T) {
 	t.Parallel()
 
 	a := job.Gate{
-		Type:       "",
-		Name:       "default/ns",
-		Approvals:  2,
-		Groups:     nil,
-		GroupIDs:   nil,
-		AllowSelf:  false,
-		Timeout:    0,
-		BindPlan:   true,
-		Users:      nil,
-		UserIDs:    nil,
+		Type:      "",
+		Name:      "default/ns",
+		Approvals: 2,
+		Groups:    nil,
+		GroupIDs:  nil,
+		AllowSelf: false,
+		Timeout:   0,
+		BindPlan:  true,
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 	b := a
 	b.Name, b.Approvals = "default", 1
@@ -960,10 +964,11 @@ func TestCheckGates(t *testing.T) {
 			out = append(out, job.Gate{
 				Type: job.GateApproval, Name: n, Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false,
 				Timeout: 0, BindPlan: false,
-				Users:      nil,
-				UserIDs:    nil,
+				Users:   nil,
+				UserIDs: nil, MachineIDs: nil, HumansOnly: false,
 				UnitOwners: false,
 				Scope:      gate.Scope{},
+				FreshAuth:  gate.NoFreshAuth(),
 			})
 		}
 

@@ -67,6 +67,21 @@ func (g Guard) AuthorizeObject(
 		return err
 	}
 
+	return g.AuthorizeUnit(ctx, r, p, obj, c)
+}
+
+// AuthorizeUnit is AuthorizeObject without the read on c.Namespace. It is for a job
+// token, which can read the unit of its job and no namespace. The caller first
+// makes sure that the request names only what that token may know.
+func (g Guard) AuthorizeUnit(
+	ctx context.Context,
+	r *http.Request,
+	p identity.Principal,
+	obj identity.Object,
+	c Checks,
+) error {
+	var err error
+
 	for _, action := range c.Reads {
 		err = readRefusal(action, g.Refusals.Authorize(ctx, r, p, action, obj), c.NotFound)
 		if err != nil {
@@ -106,7 +121,7 @@ func readRefusal(action identity.Action, err, notFound error) error {
 	}
 }
 
-// checkAddress refuses a client address that is outside the IP allowlist of
+// CheckAddress refuses a client address that is outside the IP allowlist of
 // the namespace in the path, before the resolver reads the target. The answer
 // is the same 403 for a name that exists and for a name that does not exist,
 // so it does not tell whether a namespace, a unit or another object exists.
@@ -121,21 +136,25 @@ func readRefusal(action identity.Action, err, notFound error) error {
 // error stop the request here, with one audit entry. Decide writes no entry,
 // so this check records the refusal itself.
 //
+// Enforce calls it for its routes. An API with an enforcement wrapper of its
+// own calls it after the sign-in and before its first lookup.
+//
 // Defense in depth: the authorizer checks the allowlist again on every action
 // of the route, on the found object. This check stays so that the order of
 // the lookup never decides the answer.
-func (g Guard) checkAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
+func (g Guard) CheckAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
 	name, parseErr := namespace.ParseName(r.PathValue("namespace"))
 	if parseErr == nil {
-		return g.checkNamespaceAddress(ctx, r, p, name)
+		return g.CheckNamespaceAddress(ctx, r, p, name)
 	}
 
 	return nil
 }
 
-// checkNamespaceAddress is the address check of checkAddress for the
-// namespace name.
-func (g Guard) checkNamespaceAddress(
+// CheckNamespaceAddress is the address check of CheckAddress for the namespace
+// name. A route that takes its namespace from the query calls it before it
+// asks the policy about the object.
+func (g Guard) CheckNamespaceAddress(
 	ctx context.Context, r *http.Request, p identity.Principal, name namespace.Name,
 ) error {
 	action := identity.ActionNamespaceRead

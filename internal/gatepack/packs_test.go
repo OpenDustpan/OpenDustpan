@@ -26,6 +26,33 @@ func TestStarterPacks(t *testing.T) {
 	}
 }
 
+// TestStarterPacksHoldAnUnknownChange proves that no gate of a pack lets a change pass
+// because the server does not know facts.
+func TestStarterPacksHoldAnUnknownChange(t *testing.T) {
+	t.Parallel()
+
+	packs, err := gatepack.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range packs {
+		g := &packs[i].File.Gate
+		schema := gate.Schema{
+			Version: gate.SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}, PathSets: nil,
+		}
+		p := gate.Policy{
+			ID: g.PolicyID(), Version: 1, Kind: gate.PolicyGate, Point: g.DecisionPoint, Condition: g.Condition,
+			Unless: g.Unless, Text: "",
+		}
+
+		groups, err := cedargo.New().NeededGroups(t.Context(), schema, p)
+		if err != nil || len(groups) != 0 {
+			t.Errorf("pack %s: NeededGroups() = %v, %v, want none", packs[i].ID, groups, err)
+		}
+	}
+}
+
 func TestStarterPackRefusals(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*gatepack.Pack){
@@ -54,7 +81,27 @@ func TestStarterPackRefusals(t *testing.T) {
 			if !errors.Is(packs[0].Validate(), gate.ErrInvalid) {
 				t.Fatal("accepted a changed pack")
 			}
+			// The install checks the pack without the check of List.
+			if g, err := packs[0].GateAt(gate.NamespaceScope("acme")); !errors.Is(err, gate.ErrInvalid) || g.ID != "" {
+				t.Fatal("made a gate from a changed pack")
+			}
 		})
+	}
+}
+
+func TestFindAndGateAt(t *testing.T) {
+	t.Parallel()
+	if _, err := gatepack.Find("other"); !errors.Is(err, gatepack.ErrNotFound) {
+		t.Fatalf("Find(other) = %v, want ErrNotFound", err)
+	}
+	p, err := gatepack.Find("change-plan")
+	if err != nil {
+		t.Fatalf("Find(change-plan) = %v", err)
+	}
+	scope := gate.NamespaceScope("acme")
+	g, err := p.GateAt(scope)
+	if err != nil || g.Scope != scope || g.Mode != gate.ModeEvaluate || !p.File.Gate.Scope.IsZero() {
+		t.Fatalf("GateAt() = %+v, %v, want the gate at the scope and the pack unchanged", g, err)
 	}
 }
 
@@ -152,5 +199,32 @@ func TestRunTestFileMissingInputs(t *testing.T) {
 	}
 	if !errors.Is(gate.RunTestFile(t.Context(), cedargo.New(), file.Gate, nil), gate.ErrInvalid) {
 		t.Fatal("accepted a missing case source")
+	}
+}
+
+// TestStarterPacksHoldForEachSource proves that no gate of a starter pack lets a
+// job through because of where the job comes from: each case keeps its match for
+// each source kind, also for the start of a run trigger.
+func TestStarterPacksHoldForEachSource(t *testing.T) {
+	t.Parallel()
+
+	packs, err := gatepack.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range packs {
+		for _, kind := range []gate.SourceKind{
+			gate.SourceAPI, gate.SourceCLI, gate.SourceForge, gate.SourceSelfService, gate.SourceAgent,
+			gate.SourceSchedule, gate.SourceTrigger,
+		} {
+			for i := range p.File.Cases {
+				p.File.Cases[i].Facts.Source.Kind = kind
+			}
+
+			if err := gate.RunTestFile(t.Context(), cedargo.New(), p.File.Gate, p.File.All); err != nil {
+				t.Errorf("pack %s, source %s: %v", p.ID, kind, err)
+			}
+		}
 	}
 }

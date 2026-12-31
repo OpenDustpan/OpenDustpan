@@ -114,7 +114,7 @@ func checkJournalRow(ctx context.Context, q *db.Queries, stackID string, row sta
 		return err
 	}
 
-	if err := checkLease(ctx, q, stackID, row.Update, codec.EncodeDigest(row.Lease)); err != nil {
+	if err := checkJobLease(ctx, q, stackID, row.Update, codec.EncodeDigest(row.Lease)); err != nil {
 		return err
 	}
 
@@ -605,7 +605,8 @@ func (s *Store) JournalSweepable(ctx context.Context, stackID stack.ID, update s
 
 // PutBuiltCheckpoint implements stack.BuiltCheckpointStore. The checkpoint write is the
 // one of PutCheckpoint, and the journal rows of the update are deleted in the same
-// transaction after it. A failed check deletes nothing.
+// transaction after it. A failed check deletes nothing. It does not check the job that
+// started the update, as the port tells.
 func (s *Store) PutBuiltCheckpoint(
 	ctx context.Context,
 	cp stack.Checkpoint,

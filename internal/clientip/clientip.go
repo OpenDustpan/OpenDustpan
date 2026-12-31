@@ -302,6 +302,32 @@ func (r *Resolver) TrustedPeerWithoutHeader(req *http.Request) bool {
 	return len(apidesc.HeaderValues(req, r.headerKey())) == 0
 }
 
+// UntrustedForwarder reports whether req has a forwarding header and its peer is
+// not a trusted proxy. The peer may be a reverse proxy that the operator did not
+// name, and then all of its clients read as one address. Each client can send
+// such a header, so the answer proves nothing and gives no trust.
+func (r *Resolver) UntrustedForwarder(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+
+	peer := peerAddr(req.RemoteAddr)
+	if !peer.IsValid() || r.contains(peer) {
+		return false
+	}
+
+	return len(apidesc.HeaderValues(req, xffHeader)) > 0 || len(apidesc.HeaderValues(req, forwardedHeader)) > 0
+}
+
+// Trusted returns the trusted proxies.
+func (r *Resolver) Trusted() []netip.Prefix {
+	if r == nil {
+		return nil
+	}
+
+	return slices.Clone(r.trusted)
+}
+
 // headerKey returns the wire name of the header the resolver reads.
 func (r *Resolver) headerKey() string {
 	if r.Header() == HeaderForwarded {

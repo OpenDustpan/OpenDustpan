@@ -164,7 +164,7 @@ func TestHostResetSessionLimit(t *testing.T) {
 
 	_, err = svc.Patch(t.Context(), setting.InstallationScope(),
 		setting.Patch{{Key: tempadmin.SettingSessionLimit, Value: "2h", Delete: false}},
-		setting.PatchRequest{Entry: resetEntry(), IfMatch: 0, Fresh: true})
+		setting.PatchRequest{Entry: resetEntry(), IfMatch: 0, Fresh: setting.FreshStepPassed})
 	if err != nil {
 		t.Fatalf("store the limit: %v", err)
 	}

@@ -2,18 +2,12 @@ package settings
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/idempotent"
-	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/requestid"
-	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/ipallow"
-	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // Scope names how a route is protected. Every route declares one explicitly
@@ -82,7 +76,9 @@ type Route struct {
 const (
 	unitSettingsPath = "/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/settings"
 	suggestionsPath  = unitSettingsPath + "/suggestions"
+	executionPath    = unitSettingsPath + "/execution"
 	defaultsPath     = "/api/dustpan/v1/namespaces/{namespace}/settings/unit-defaults"
+	collectionPath   = "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/settings/unit-defaults"
 	bulkPath         = "/api/dustpan/v1/namespaces/{namespace}/unit-settings/bulk-put"
 )
 
@@ -91,7 +87,9 @@ const (
 func (h *Handler) buildRoutes() []Route {
 	read := []identity.Action{identity.ActionUnitRead}
 	manage := []identity.Action{identity.ActionUnitManage}
-	extra := []identity.Action{identity.ActionNamespaceUseGitHostConnection, identity.ActionUnitDefineSteps}
+	extra := []identity.Action{
+		identity.ActionNamespaceUseGitHostConnection, identity.ActionUnitDefineSteps, identity.ActionProfileRead,
+	}
 
 	return []Route{
 		{
@@ -104,11 +102,16 @@ func (h *Handler) buildRoutes() []Route {
 		},
 		{
 			Method: http.MethodDelete, Path: unitSettingsPath, Scope: ScopeAuthorized, Reads: read,
-			Actions: manage, Extra: nil, Keyed: true, Resolve: h.resolveUnit, Serve: h.deleteSettings,
+			Actions: manage, Extra: []identity.Action{identity.ActionUnitDefineSteps}, Keyed: true,
+			Resolve: h.resolveUnit, Serve: h.deleteSettings,
 		},
 		{
 			Method: http.MethodGet, Path: suggestionsPath, Scope: ScopeAuthorized, Reads: read, Actions: nil,
 			Extra: nil, Keyed: false, Resolve: h.resolveUnit, Serve: h.getSuggestions,
+		},
+		{
+			Method: http.MethodGet, Path: executionPath, Scope: ScopeAuthorized, Reads: read, Actions: nil,
+			Extra: nil, Keyed: false, Resolve: h.resolveUnit, Serve: h.getExecution,
 		},
 		{
 			Method: http.MethodGet, Path: defaultsPath, Scope: ScopeAuthorized, Reads: nil, Actions: nil,
@@ -118,6 +121,17 @@ func (h *Handler) buildRoutes() []Route {
 			Method: http.MethodPut, Path: defaultsPath, Scope: ScopeAuthorized, Reads: nil,
 			Actions: []identity.Action{identity.ActionNamespaceAdmin}, Extra: nil, Keyed: true,
 			Resolve: h.resolveNamespace, Serve: h.putDefaults,
+		},
+		{
+			Method: http.MethodGet, Path: collectionPath, Scope: ScopeAuthorized,
+			Reads: []identity.Action{identity.ActionCollectionRead}, Actions: nil, Extra: nil, Keyed: false,
+			Resolve: h.resolveCollection, Serve: h.getCollectionDefaults,
+		},
+		{
+			Method: http.MethodPut, Path: collectionPath, Scope: ScopeAuthorized,
+			Reads:   []identity.Action{identity.ActionCollectionRead},
+			Actions: []identity.Action{identity.ActionCollectionSetUnitDefaults}, Extra: nil, Keyed: true,
+			Resolve: h.resolveCollection, Serve: h.putCollectionDefaults,
 		},
 		{
 			Method: http.MethodPost, Path: bulkPath, Scope: ScopeAuthorized, Reads: nil, Actions: nil,
@@ -192,17 +206,15 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
-		p, session, err := h.authenticate(r)
+		p, caller, err := h.authenticate(r)
 		if err != nil {
 			h.writeError(ctx, w, err)
 
 			return
 		}
 
-		if session {
-			ctx = sessionauth.WithSession(ctx)
-			r = r.WithContext(ctx)
-		}
+		ctx = route.WithCaller(ctx, caller)
+		r = r.WithContext(ctx)
 
 		// A route that does not take the key answers 400: the server never
 		// ignores the key without an error.
@@ -212,7 +224,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 		// reaches this check today. It stays so that a new row for a write that
 		// forgets the key still refuses the header, and it relies on neither the
 		// route table nor the method of the mux pattern.
-		if !rt.Keyed && r.Method != http.MethodGet && idempotent.Present(r) {
+		if !rt.Keyed && route.Mutating(r) && idempotent.Present(r) {
 			h.writeError(ctx, w, errKeyUnsupported)
 
 			return
@@ -231,7 +243,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 			return
 		}
 
-		g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: nil}
+		g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
 		checks := route.Checks{
 			Namespace:     identity.NamespaceObject(t.ns.Name),
 			Reads:         rt.Reads,
@@ -250,44 +262,15 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 }
 
 // checkAddress refuses a client address that is outside the IP allowlist of
-// the namespace in the path, before any lookup of the namespace or of the
-// unit. The answer is the same 403 for a name that exists and for a name that
-// does not exist, so it does not tell whether the unit exists. Every other
-// result, also an invalid name, continues. An authorizer error stops the
-// request here and writes one entry, also for a namespace that does not exist.
-// A policy refusal continues, so that the later check records it once. It asks
-// through Decide, which writes no entry.
+// the namespace in the path of r, with the check that the other APIs share. It
+// runs before the lookup, so the answer to a refused address does not tell
+// whether the object exists.
 //
 // Defense in depth: AuthorizeObject checks the allowlist again on the found
 // namespace. This check stays so that the order of the lookup never decides
 // the answer.
-func (h *Handler) checkAddress(
-	ctx context.Context, r *http.Request, p identity.Principal,
-) error {
-	action := identity.ActionNamespaceRead
+func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
+	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
 
-	// An invalid name names no namespace and has no allowlist: the lookup that
-	// follows answers 404 for it.
-	if name, parseErr := namespace.ParseName(r.PathValue("namespace")); parseErr == nil {
-		obj := identity.NamespaceObject(name)
-
-		err := h.guard.Decide(ctx, p, action, obj)
-		if errors.Is(err, ipallow.ErrAddressNotAllowed) {
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
-			})
-
-			return fmt.Errorf("authorize %s: %w", action, err)
-		}
-
-		if err != nil && !errors.Is(err, identity.ErrDenied) {
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
-			})
-
-			return fmt.Errorf("authorize %s: %w", action, err)
-		}
-	}
-
-	return nil
+	return g.CheckAddress(ctx, r, p)
 }

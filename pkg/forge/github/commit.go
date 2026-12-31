@@ -146,7 +146,7 @@ func (f *gitHub) commitAfterMove(
 	conflict := fmt.Errorf("%w: the branch moved after the base commit", forge.ErrConflict)
 
 	for range maxMoves {
-		head, err := f.branchHead(ctx, r, bearer, req.Branch)
+		head, err := f.headOfBranch(ctx, r, bearer, req.Branch, f.commitStatus)
 		if err != nil {
 			return forge.Commit{}, err
 		}
@@ -748,13 +748,15 @@ type refRequest struct {
 	SHA string `json:"sha"`
 }
 
-// refAnswer is the part of the answer for a branch that the adapter reads.
+// refAnswer is the part of the answer for a branch or a tag that the adapter reads.
 type refAnswer struct {
+	Ref    string    `json:"ref"`
 	Object refObject `json:"object"`
 }
 
 type refObject struct {
-	SHA string `json:"sha"`
+	SHA  string `json:"sha"`
+	Type string `json:"type"`
 }
 
 // refStatus maps the status of the call that makes a branch. GitHub answers
@@ -795,7 +797,7 @@ func (f *gitHub) startBranch(ctx context.Context, r repoName, bearer string, req
 		return err
 	}
 
-	head, err := f.branchHead(ctx, r, bearer, req.Branch)
+	head, err := f.headOfBranch(ctx, r, bearer, req.Branch, f.commitStatus)
 	if err != nil {
 		return err
 	}
@@ -807,11 +809,14 @@ func (f *gitHub) startBranch(ctx context.Context, r repoName, bearer string, req
 	return nil
 }
 
-// branchHead returns the commit at the head of the branch.
-func (f *gitHub) branchHead(ctx context.Context, r repoName, bearer, branch string) (string, error) {
+// headOfBranch returns the commit at the head of the branch. status maps the
+// status of the answer.
+func (f *gitHub) headOfBranch(
+	ctx context.Context, r repoName, bearer, branch string, status func(response) error,
+) (string, error) {
 	resp, err := f.send(ctx, call{
 		method: http.MethodGet, path: r.path() + "/git/ref/heads/" + escapePath(branch), bearer: bearer, body: nil,
-		status: f.commitStatus, oversize: nil, target: "",
+		status: status, oversize: nil, target: "",
 	})
 	if err != nil {
 		return "", err
@@ -820,6 +825,12 @@ func (f *gitHub) branchHead(ctx context.Context, r repoName, bearer, branch stri
 	var head refAnswer
 	if decodeErr := decode(resp.body, &head); decodeErr != nil {
 		return "", decodeErr
+	}
+
+	// The answer must be the one for this branch: a caller trusts the commit
+	// because the branch holds it.
+	if head.Ref != "refs/heads/"+branch {
+		return "", forge.Unavailable(0, "GitHub gave an answer for another ref")
 	}
 
 	if forge.ValidateCommitID(head.Object.SHA) != nil {
@@ -863,17 +874,23 @@ func (f *gitHub) FindCommit(
 		return forge.Commit{}, f.forget(r, err)
 	}
 
-	want := delivery{repo: r, bearer: bearer, Delivery: d}
+	return f.searchDelivery(ctx, search{repo: r, bearer: bearer, ref: ref, since: since}, d)
+}
+
+// searchDelivery returns the commit of the delivery d in the history that
+// from names.
+func (f *gitHub) searchDelivery(ctx context.Context, from search, d forge.Delivery) (forge.Commit, error) {
+	want := delivery{repo: from.repo, bearer: from.bearer, Delivery: d}
 
 	for page := 1; page <= maxCommitPages; page++ {
-		list, full, listErr := f.listCommits(ctx, search{repo: r, bearer: bearer, ref: ref, since: since}, page)
+		list, full, listErr := f.listCommits(ctx, from, page)
 		if listErr != nil {
-			return forge.Commit{}, f.forget(r, listErr)
+			return forge.Commit{}, f.forget(from.repo, listErr)
 		}
 
 		found, delivered, deliveryErr := f.deliveryIn(ctx, list, want)
 		if deliveryErr != nil {
-			return forge.Commit{}, f.forget(r, deliveryErr)
+			return forge.Commit{}, f.forget(from.repo, deliveryErr)
 		}
 
 		if delivered {

@@ -72,9 +72,22 @@ func approveRigWithReaders(
 // approvePhase returns a phase of kind with the plan and the gates.
 func approvePhase(kind job.PhaseKind, plan *job.PlanRef, gates []job.Gate) job.Phase {
 	return job.Phase{
-		Kind: kind, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: plan, Gates: gates,
-		Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		Kind:         kind,
+		Operation:    "",
+		Claims:       0,
+		Executor:     "",
+		Steps:        nil,
+		ProxyLogs:    nil,
+		StateVersion: "",
+		Plan:         plan,
+		Gates:        gates,
+		Approvals:    nil,
+		StartedAt:    time.Time{},
+		FinishedAt:   time.Time{},
+		Refusals:     nil,
+		Waits:        0,
+		HeldToken:    0,
+		Decision:     nil,
 	}
 }
 
@@ -87,11 +100,12 @@ func partOf(kind job.OutputKind, hash string) job.PlanPart {
 func twoApprovals() job.Gate {
 	return job.Gate{
 		Type: job.GateApproval, Name: "", Approvals: 2, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   true,
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan: true,
+		Users:    nil,
+		UserIDs:  nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 }
 
@@ -102,22 +116,43 @@ func (r *rig) seed(mod func(*job.Job)) job.Job {
 	plan := r.storedPlan()
 
 	j := job.Job{
-		ID: approveID, NamespaceID: "",
+		ID:          approveID,
+		NamespaceID: "",
 		Spec: job.Spec{
 			Unit: r.unit, Operation: job.OperationApply, Purpose: "", Executor: job.ExecutorRunner,
 			Location: emptyLocation(), Steps: nil, Pool: "pool-1", Profile: "", Edits: nil, Delivery: "",
 			Defaulted: nil, LocationSource: "",
 			RefProtected: false,
 		},
-		State: job.StateAwaitingApproval, Wait: job.WaitNone, Reason: "",
+		State: job.StateAwaitingApproval,
+		Wait:  job.WaitNone, WaitsFor: "",
+		Reason: "",
 		Phases: []job.Phase{
 			approvePhase(job.PhasePlan, &plan, nil),
 			approvePhase(job.PhaseApply, nil, []job.Gate{twoApprovals()}),
 		},
-		Current: 1, StartedBy: "alice", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
-		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
-		RequestHash: "", Version: 5, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
-		StartedByID: "",
+		Current:          1,
+		StartedBy:        "alice",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          5,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
+		StartedWith:      "",
+		Restored:         nil,
 	}
 
 	if mod != nil {
@@ -159,13 +194,14 @@ func approvedBy(subject string) job.Approval {
 		Plan:    nil,
 		At:      time.Time{},
 		Auth:    "",
-		AuthAt:  time.Time{},
+		AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}
 }
 
 // actorWithToken is actorOf with the ID of the access token of the request.
 func actorWithToken(subject, tokenID string) job.Actor {
 	a := actorOf(subject)
+	a.Principal.Credential = identity.CredentialAccessToken
 	a.Principal.TokenID = tokenID
 
 	return a

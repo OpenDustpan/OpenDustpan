@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sync"
 
+	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -136,6 +137,14 @@ func (r PluginRef) Request() PluginRequest { return r.req }
 // the namespace, or in the installation scope when the request names no
 // namespace record.
 func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req PluginRequest) (PluginRef, error) {
+	return s.findPluginArchive(ctx, c, req, nil)
+}
+
+// findPluginArchive is ResolvePluginArchive for the request of the signed
+// URL url, or for a request with a credential when url is nil.
+func (s *Service) findPluginArchive(
+	ctx context.Context, c *Caller, req PluginRequest, url *pluginurl.Verified,
+) (PluginRef, error) {
 	var none PluginRef
 
 	// A caller with no subject writes no entry here: the route refuses such a
@@ -159,36 +168,25 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}
 
-	// The name, the version and the platform are checked before any read of a
-	// store. A request that fails names no namespace record yet, so the refusal
-	// is recorded in the installation scope with the fixed reason, and the entry
-	// holds no text of the request. A caller can repeat this refusal, so it goes
-	// through the denial limiter.
+	// The name, the version and the platform are checked before any read for the
+	// answer. The entry has the fixed reason and no text of the request. A caller
+	// can repeat this refusal, so it goes through the denial limiter, to the log
+	// that denyInNamespace selects.
 	raw := registry.Address{Namespace: req.Namespace, Kind: registry.KindPlugin, Name: req.Name, System: ""}
 	if !validPluginRequest(raw, req) {
-		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonInvalidRequest)
+		s.denyInNamespace(ctx, c, req.Namespace, serverDenial{
+			action:  identity.ActionRegistryRead,
+			outcome: audit.OutcomeDenied,
+			reason:  reasonInvalidRequest,
+			changes: nil,
+		})
 
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}
 
-	rec, err := s.namespaces.GetNamespace(ctx, req.Namespace)
+	rec, err := s.pluginNamespace(ctx, c, req.Namespace, url)
 	if err != nil {
-		// A namespace that does not exist has no audit scope of its own, so the
-		// refusal is recorded in the installation scope, through the denial
-		// limiter, because a caller can repeat it.
-		if errors.Is(err, namespace.ErrNotFound) {
-			s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNotFound)
-
-			return none, registry.ErrNotFound
-		}
-
-		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeFailure, reasonStoreRead)
-
-		// The cause goes to the log only: the error of the store can hold a host, a
-		// user or a statement.
-		s.logger.ErrorContext(ctx, "read of a namespace failed for a plugin read", slog.Any("cause", err))
-
-		return none, errReleaseRead
+		return none, err
 	}
 
 	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: req.Name, System: ""}
@@ -214,7 +212,61 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, authErr
 	}
 
+	// The grants go into the facts of the URL directly after the authorization,
+	// so that each later entry of the download names them.
+	if c.urlFacts != nil {
+		grants, err := s.readGrants(ctx, c, rec)
+		if err != nil {
+			s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeFailure, reasonGrantsRead)
+
+			return none, err
+		}
+
+		c.urlFacts = append(c.urlFacts, grants)
+	}
+
 	return s.resolvePlugin(ctx, c, rec, req, addr)
+}
+
+// pluginNamespace reads the record of the namespace ns for a plugin read. For
+// the signed URL url it refuses a record with another ID than the ID in the
+// URL. A nil url is a request with a credential. Each refusal writes its audit
+// entry in the installation scope.
+func (s *Service) pluginNamespace(
+	ctx context.Context, c *Caller, ns namespace.Name, url *pluginurl.Verified,
+) (namespace.Namespace, error) {
+	rec, err := s.namespaces.GetNamespace(ctx, ns)
+	if err != nil {
+		// A namespace that does not exist has no audit scope of its own, so the
+		// refusal is recorded in the installation scope, through the denial
+		// limiter, because a caller can repeat it.
+		if errors.Is(err, namespace.ErrNotFound) {
+			s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNotFound)
+
+			return namespace.Namespace{}, registry.ErrNotFound
+		}
+
+		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeFailure, reasonStoreRead)
+
+		// The cause goes to the log only: the error of the store can hold a host, a
+		// user or a statement.
+		s.logger.ErrorContext(ctx, "read of a namespace failed for a plugin read", slog.Any("cause", err))
+
+		return namespace.Namespace{}, errReleaseRead
+	}
+
+	// The URL names the namespace by its stable ID. A namespace that was deleted
+	// and made again under the same name has another ID, and the URL opens
+	// nothing in it. The check comes before the authorization and the read of the
+	// release, so a URL of the old namespace writes no entry in the log of the
+	// new one: the entry is in the installation scope.
+	if url != nil && rec.ID != url.NamespaceID() {
+		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNamespaceMoved)
+
+		return namespace.Namespace{}, registry.ErrNotFound
+	}
+
+	return rec, nil
 }
 
 func (s *Service) resolvePlugin(
@@ -261,9 +313,8 @@ func (s *Service) resolvePlugin(
 // answer does not tell whether the plugin exists. Every other error of the
 // authorizer refuses too, with registry.ErrAuthorizeFailed: the text of the
 // cause goes to the log only. Each refusal writes its audit entry, with the
-// fields of req that are in their allowlists. A denial writes its entry in the
-// installation scope through the shared denial limiter, and none in the
-// namespace.
+// fields of req that are in their allowlists. The entry goes
+// through the shared denial limiter to the log that denyInNamespace selects.
 func (s *Service) authorizePluginRead(
 	ctx context.Context, c *Caller, rec namespace.Namespace, req *PluginRequest,
 ) error {
@@ -277,11 +328,8 @@ func (s *Service) authorizePluginRead(
 	}
 
 	if errors.Is(err, identity.ErrDenied) {
-		// A caller without the read action must not write into the audit log of
-		// the namespace, and the caller can repeat the request. So the entry is in
-		// the installation scope, through the shared denial limiter. The answer is
-		// the answer of an unknown plugin.
-		s.denyServerLimitedWith(ctx, c, serverDenial{
+		// The answer is the answer of an unknown plugin.
+		s.denyInNamespace(ctx, c, rec.Name, serverDenial{
 			action: identity.ActionRegistryRead, outcome: audit.OutcomeDenied, reason: reasonReadDenied,
 			changes: readDenialChanges(rec, req),
 		})
@@ -293,9 +341,7 @@ func (s *Service) authorizePluginRead(
 	// name of a store or a host.
 	s.logger.ErrorContext(ctx, "authorizer failed for a plugin read", slog.Any("cause", err))
 
-	// The read action of the caller is not proven, so the entry is in the
-	// installation scope, through the denial limiter, and none in the namespace.
-	s.denyServerLimitedWith(ctx, c, serverDenial{
+	s.denyInNamespace(ctx, c, rec.Name, serverDenial{
 		action: identity.ActionRegistryRead, outcome: audit.OutcomeFailure, reason: reasonAuthorizeError,
 		changes: readDenialChanges(rec, req),
 	})
@@ -448,8 +494,8 @@ func requireSpool(spool *spoolFile) error {
 // checkedSpool copies the blob of dl into a spool file and checks its size and
 // its SHA-256 against the stored values. It returns the spool at its start and
 // the verified digest. Each refusal writes its audit entry. A refusal because
-// all spools are in use writes its entry in the installation scope through the
-// shared denial limiter, because a caller can repeat it.
+// all spools are in use writes its entry through the shared denial limiter,
+// because a caller can repeat it, in the log that denyInNamespace selects.
 func (s *Service) checkedSpool(
 	ctx context.Context,
 	c *Caller,
@@ -462,7 +508,7 @@ func (s *Service) checkedSpool(
 	}
 
 	if refused.limited {
-		s.denyServerLimitedWith(ctx, c, serverDenial{
+		s.denyInNamespace(ctx, c, dl.rec.Name, serverDenial{
 			action: identity.ActionRegistryRead, outcome: refused.outcome, reason: refused.reason,
 			changes: readDenialChanges(dl.rec, &req),
 		})
@@ -859,6 +905,8 @@ func (s *Service) recordPlugin(
 		e.Changes = append(e.Changes,
 			audit.Change{Key: "registry.archiveSha256", Old: nil, New: arch.SHA256, Layer: "", TakesEffect: ""})
 	}
+
+	e.Changes = append(e.Changes, c.urlFacts...)
 
 	if _, err := s.auditor.Append(context.WithoutCancel(ctx), rec.Fence(), e); err != nil {
 		// The cause is a fixed text: the error of the audit store can hold a host,

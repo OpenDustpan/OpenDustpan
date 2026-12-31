@@ -48,7 +48,7 @@ func portableLocalUserTables() []PortableTable {
 			Columns: []Column{
 				{Name: "id", Kind: KindText},
 				{Name: portColPrincipalID, Kind: KindText},
-				{Name: "name", Kind: KindText},
+				{Name: portColName, Kind: KindText},
 				{Name: "credential_id", Kind: KindBytes},
 				{Name: "public_key", Kind: KindBytes},
 				{Name: "transports", Kind: KindText},

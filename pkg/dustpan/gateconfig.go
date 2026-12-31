@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/agentsvc"
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/limitgroups"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -21,12 +22,21 @@ import (
 // gate configuration. Both SQL adapters keep it. The server then mounts no
 // route of the gate configuration.
 func newGateConfigService(
-	cfg *settings, namespaces *namespace.Service, principals *principal.Service,
+	cfg *settings, namespaces *namespace.Service, principals *principal.Service, grants *access.Service,
 ) (*gate.ConfigService, error) {
 	store, ok := cfg.namespaceStore.(gate.Store)
 	if !ok {
 		return nil, nil //nolint:nilnil // A store without gate configuration is a valid setup: the routes stay unmounted.
 	}
+
+	// The guard reads the setting freshAuthEnabled, the time of the sign-in of
+	// the console session, and the step check of the request.
+	guard, err := gateFreshGuardOf(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("gate config service: %w", err)
+	}
+
+	fresh := func(ctx context.Context) error { return guard.Require(ctx, "") }
 
 	dirs := NewApprovalDirectories(groupDirectory{groups: principals}, principalStoreOf(cfg))
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
@@ -38,6 +48,8 @@ func newGateConfigService(
 		// The service checks the groups of an access limit for each save
 		// path, with the same decision as the route.
 		LimitGroups: limitgroups.NewReach(cfg.authorizer).CheckLimitGroupReach,
+		Managers:    newGateManagers(cfg, grants),
+		Fresh:       fresh,
 		Now:         cfg.now,
 	})
 	if err != nil {
@@ -101,6 +113,32 @@ func (d userDirectory) ResolveUser(ctx context.Context, name string) (gate.UserR
 		return gate.UserRef{ID: p.ID, Name: p.Subject, Person: p.Kind == principal.KindPerson}, nil
 	default:
 		return gate.UserRef{}, fmt.Errorf("%w: unknown approver kind", gate.ErrUnavailable)
+	}
+}
+
+// ResolveMachine implements gate.UserResolver. Only a service principal and a
+// person can approve with an access token.
+func (d userDirectory) ResolveMachine(ctx context.Context, id string) (gate.UserRef, error) {
+	if d.principals == nil {
+		return gate.UserRef{}, fmt.Errorf("%w: %w", gate.ErrUnavailable, errNoPrincipalStore)
+	}
+
+	p, err := d.principals.GetPrincipal(ctx, id)
+
+	switch {
+	case errors.Is(err, principal.ErrNotFound):
+		return gate.UserRef{}, fmt.Errorf("%w: machine", gate.ErrNotFound)
+	case err != nil:
+		return gate.UserRef{}, fmt.Errorf("read the machine: %w", err)
+	case p.ID == "" || p.ID != id:
+		// Defense in depth: the gate refuses an answer with another ID too.
+		// This check stays so that it does not rely on
+		// ConfigService.resolveMachines.
+		return gate.UserRef{}, fmt.Errorf("%w: inconsistent machine identity", gate.ErrUnavailable)
+	case !p.DisabledAt.IsZero() || (p.Kind != principal.KindPerson && p.Kind != principal.KindService):
+		return gate.UserRef{}, fmt.Errorf("%w: ineligible machine", gate.ErrNotFound)
+	default:
+		return gate.UserRef{ID: p.ID, Name: p.Subject, Person: p.Kind == principal.KindPerson}, nil
 	}
 }
 
@@ -235,7 +273,7 @@ func newInstallationServices(
 ) (installationServices, error) {
 	var none installationServices
 
-	gates, err := newGateConfigService(cfg, deps.services.namespaces, principals)
+	gates, err := newGateConfigService(cfg, deps.services.namespaces, principals, deps.services.access)
 	if err != nil {
 		return none, err
 	}

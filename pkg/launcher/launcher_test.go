@@ -319,6 +319,13 @@ func TestOpenTofuAnswer(t *testing.T) {
 	if _, err := launcher.OpenTofuAnswer("x", "not a url", "tok"); err == nil {
 		t.Error("OpenTofuAnswer with a bad server URL succeeded")
 	}
+
+	const secret = "not-a-real-word"
+
+	_, err := launcher.OpenTofuAnswer("x", fakecred.URL("https", "user", secret, "server.example:port", ""), "tok")
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Error("OpenTofuAnswer accepted a bad server URL with a password, or its error holds the password")
+	}
 }
 
 func TestPulumiCredentials(t *testing.T) {
@@ -332,9 +339,14 @@ func TestPulumiCredentials(t *testing.T) {
 	var got struct {
 		Current      string            `json:"current"`
 		AccessTokens map[string]string `json:"accessTokens"`
+		Accounts     map[string]struct {
+			AccessToken string `json:"accessToken"`
+		} `json:"accounts"`
 	}
 
-	if err := json.Unmarshal(b, &got); err != nil || got.Current != server || got.AccessTokens[server] != "tok" {
+	// Some releases of the CLI read accounts, and older ones read accessTokens.
+	if err := json.Unmarshal(b, &got); err != nil || got.Current != server || got.AccessTokens[server] != "tok" ||
+		got.Accounts[server].AccessToken != "tok" {
 		t.Fatalf("PulumiCredentials = %s, %v", b, err)
 	}
 }
@@ -357,6 +369,35 @@ func TestGitConfig(t *testing.T) {
 		got := string(b)
 		if got != tc.want || strings.Contains(got, "!") {
 			t.Errorf("GitConfig(%q) = %q, want %q", tc.helper, got, tc.want)
+		}
+	}
+}
+
+// TestForgeGitConfig proves the git configuration of the mode forge: only the
+// helper of the launcher, and the path of a request for the one host. A host
+// that could add a line or a section gives no configuration.
+//
+// Removal test: remove the check of the host, and each hostile host gives a
+// configuration.
+func TestForgeGitConfig(t *testing.T) {
+	t.Parallel()
+
+	for _, host := range []string{"github.com", "git.example.test:8443", "[2001:db8::1]:443"} {
+		got, err := launcher.ForgeGitConfig(host)
+		want := "[credential]\n\thelper =\n\thelper = dustpan\n[credential \"https://" + host + "\"]\n\tuseHttpPath = true\n"
+
+		if err != nil || string(got) != want {
+			t.Errorf("ForgeGitConfig(%q) = %q, %v, want %q", host, got, err, want)
+		}
+	}
+
+	for _, host := range []string{
+		"", "a\"]\n[core]\n\tsshCommand = evil", "a\nb", "a\rb", "a\x00b", `a\b`, `a"b`, "a b", "a/b", "ada@a", "a*",
+		"g\u0456t.example.test",
+	} {
+		got, err := launcher.ForgeGitConfig(host)
+		if !errors.Is(err, launcher.ErrUnsafeGitHost) || got != nil {
+			t.Errorf("ForgeGitConfig(%q) = %q, %v, want no configuration and ErrUnsafeGitHost", host, got, err)
 		}
 	}
 }
@@ -665,7 +706,7 @@ func TestCheckSandboxSpecRefuses(t *testing.T) {
 			t.Parallel()
 
 			spec := runner.SandboxSpec{
-				Name: "claim-a", Image: "img", Args: tt.args, Env: nil, Deadline: 0, Grace: 0,
+				Name: "claim-a", Image: "img", Args: tt.args, Env: nil, ProxySocket: "", Deadline: 0, Grace: 0,
 				MemoryVolumeSize: 0, CPU: 0, Memory: 0, StepUID: tt.uid, StepGID: tt.gid,
 			}
 

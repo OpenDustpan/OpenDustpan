@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -43,7 +43,7 @@ type devRefusalWorld struct {
 func newDevRefusalWorld(t *testing.T, kind installation.Kind) *devRefusalWorld {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -56,7 +56,7 @@ func newDevRefusalWorld(t *testing.T, kind installation.Kind) *devRefusalWorld {
 
 	w := &devRefusalWorld{cfg: defaultSettings(), st: st, now: time.Date(2026, 10, 20, 8, 0, 0, 0, time.UTC)}
 	w.cfg.installationKind = kind
-	w.cfg.namespaceStore = st
+	w.cfg.namespaceStore, w.cfg.inventoryReader = st, st
 	w.cfg.logger = slog.New(slog.DiscardHandler)
 	w.cfg.denialLimiter = denylimit.New(denylimit.Config{
 		Window: time.Minute, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: func() time.Time { return w.now },
@@ -96,6 +96,8 @@ func (w *devRefusalWorld) signIn(t *testing.T, subject string) error {
 	t.Helper()
 
 	w.cfg.authenticator = subjectAuthenticator{subject: subject}
+
+	w.cfg.installation = "local"
 
 	ports, err := newAuthPorts(w.cfg, nil)
 	if err != nil {
@@ -337,7 +339,7 @@ func TestDevRefusalHostileSubject(t *testing.T) {
 				t.Fatalf("list installation entries: %v", err)
 			}
 
-			// The list holds the eight install entries and the refusal. The
+			// The list holds the install entries and the refusal. The
 			// list is newest first, so entry 0 is the refusal.
 			if len(list.Entries) != installGrantCount+1 {
 				t.Fatalf(
@@ -358,7 +360,7 @@ func TestDevRefusalHostileSubject(t *testing.T) {
 
 // installGrantCount is the number of entries in the installation scope that
 // the install of a new store writes.
-const installGrantCount = 8
+const installGrantCount = 9
 
 // TestDevRefusalFloodBounds proves the flood limits: 1000 refusals of one
 // person in one hour write one entry with the count after the hour, and

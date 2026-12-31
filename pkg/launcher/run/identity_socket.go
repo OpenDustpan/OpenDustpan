@@ -16,18 +16,36 @@ import (
 // step.
 const profileDir = "profile"
 
+// stepDirItself names the directory of a step as the directory of a file.
+const stepDirItself = "."
+
 // ownerFileMode is the mode of each file that the launcher or the child writes
 // for a step.
 const ownerFileMode = 0o600
 
 // mkdirProfile makes the directory profile in the directory of a step.
 func (s stepIdentity) mkdirProfile(sDir string) error {
+	return s.mkdirStep(sDir, profileDir)
+}
+
+// mkdirStep makes the directory name in the directory of a step. With a step
+// user, a child makes it and a second child checks it: the launcher has no
+// permission on the directory of the step user.
+func (s stepIdentity) mkdirStep(sDir, name string) error {
+	if s.user != nil {
+		if err := s.runChild([]string{"mkdir", sDir, name}, nil, io.Discard); err != nil {
+			return mapMkdirError(err)
+		}
+
+		return s.checkByChild(sDir, name)
+	}
+
 	root, err := os.OpenRoot(sDir)
 	if err != nil {
 		return fmt.Errorf("%w: open the directory of the step: %w", ErrStepOwner, err)
 	}
 
-	err = s.mkdirIn(root, sDir, profileDir)
+	err = s.mkdir(root, name)
 
 	if cerr := root.Close(); cerr != nil && err == nil {
 		err = fmt.Errorf("close the directory of the step: %w", cerr)
@@ -36,26 +54,37 @@ func (s stepIdentity) mkdirProfile(sDir string) error {
 	return err
 }
 
-// mkdirIn makes name in root. For a step user the child gets the directory of
-// the step as its parent argument.
-func (s stepIdentity) mkdirIn(root *os.Root, sDir, name string) error {
-	if s.user == nil {
-		return s.mkdir(root, name)
+// checkByChild checks an entry of the directory of a step with a child of the
+// step user: the type, the mode, the owner and the group.
+func (s stepIdentity) checkByChild(sDir string, entry ...string) error {
+	if err := s.runChild(append([]string{"check", sDir}, entry...), nil, io.Discard); err != nil {
+		return fmt.Errorf("%w: %w", ErrStepOwner, err)
 	}
 
-	if err := s.runChild([]string{"mkdir", sDir, name}, nil, io.Discard); err != nil {
-		return mapMkdirError(err)
+	return nil
+}
+
+// checkStepFile checks a file that writeStepFile made.
+func (s stepIdentity) checkStepFile(sDir, dir, name string) error {
+	if s.user != nil {
+		return s.checkByChild(sDir, dir, name)
 	}
 
-	return s.checkDir(root, name)
+	return checkOwnedFile(filepath.Join(sDir, dir), name, s.owner())
 }
 
 // writeProfile writes the content to a new file with mode 0600 in the profile
 // directory of a step. The file must not exist, and a link is not followed.
 // The content has at most stepchild.MaxWriteBytes bytes.
 func (s stepIdentity) writeProfile(sDir, name string, content io.Reader) error {
+	return s.writeStepFile(sDir, profileDir, name, content)
+}
+
+// writeStepFile is writeProfile for the directory dir of the step: profileDir,
+// or stepDirItself for the directory of the step.
+func (s stepIdentity) writeStepFile(sDir, dir, name string, content io.Reader) error {
 	if s.user != nil {
-		return s.runChild([]string{"write", sDir, profileDir, name}, content, io.Discard)
+		return s.runChild([]string{"write", sDir, dir, name}, content, io.Discard)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(content, stepchild.MaxWriteBytes+1))
@@ -67,9 +96,9 @@ func (s stepIdentity) writeProfile(sDir, name string, content io.Reader) error {
 		return fmt.Errorf("%w: the content has more than %d bytes", ErrStepChild, stepchild.MaxWriteBytes)
 	}
 
-	root, err := os.OpenRoot(filepath.Join(sDir, profileDir))
+	root, err := os.OpenRoot(filepath.Join(sDir, dir))
 	if err != nil {
-		return fmt.Errorf("open the profile directory: %w", err)
+		return fmt.Errorf("open the directory of the file: %w", err)
 	}
 
 	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, ownerFileMode)
@@ -85,7 +114,7 @@ func (s stepIdentity) writeProfile(sDir, name string, content io.Reader) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("write the profile file: %w", err)
+		return fmt.Errorf("write the file: %w", err)
 	}
 
 	return nil

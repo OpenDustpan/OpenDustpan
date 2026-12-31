@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/firstadminsvc"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -277,9 +278,10 @@ func newFAFixture(t *testing.T) faFixture {
 	}
 
 	spy := &faSpy{inner: svc, fail: nil, mu: sync.Mutex{}, offers: 0, redeems: 0}
-	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	limiter := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:      nil,
 		Agent:            nil,
 		ProxyRules:       nil,
 		Cursors:          testCursors(t),
@@ -318,6 +320,8 @@ func newFAFixture(t *testing.T) faFixture {
 		SessionPolicy:    policies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
+			Rebind:           nil,
+			CASAllowedRanges: nil,
 			Service: newTestSignInService(
 				t,
 				st,
@@ -326,6 +330,10 @@ func newFAFixture(t *testing.T) faFixture {
 			),
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),
+			StateSealer:         testStateSealer(),
+			OnExchangeLimit:     nil,
+			ChallengeSealer:     nil,
+			Switch:              nil,
 			DevCode:             nil,
 			DevAdmin:            noBootstrapAdmin,
 			Sessions:            sessions,
@@ -338,12 +346,14 @@ func newFAFixture(t *testing.T) faFixture {
 			PasswordLimiter:     nil,
 			Passkeys:            nil,
 			PasskeySignIn:       nil,
-			PasskeyBeginLimiter: nil,
-			PasskeyLimiter:      nil,
+			PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
+			PasskeyLimiter: nil,
+			SecondFactor:   nil, MFA: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		Reach:              reach,
 		FirstAdministrator: spy,
@@ -875,6 +885,27 @@ func faSeamRows() []faSeamRow {
 	}
 }
 
+// TestRefusedSessionOfTheStoreNamesTheSignIn makes the store refuse the session
+// that the handler accepted. The answer names the sign-in of that session.
+func TestRefusedSessionOfTheStoreNamesTheSignIn(t *testing.T) {
+	t.Parallel()
+
+	for _, cause := range []error{firstadmin.ErrSessionInvalid, firstadmin.ErrStaleSignIn} {
+		f := newFAFixture(t)
+		f.spy.fail = cause
+
+		rec := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(faWrongCode), asSession("alice"))
+		faWant(t, cause.Error(), rec, http.StatusForbidden, "mfa.fresh-step-required")
+
+		var body faErrorBody
+		decodeInto(t, rec.Body.String(), &body)
+
+		if body.Reauthenticate != "/api/server/sign-in/corp?fresh=1" {
+			t.Errorf("%v: reauthenticate = %q, want the sign-in of the session", cause, body.Reauthenticate)
+		}
+	}
+}
+
 // TestUnavailableServiceGivesA500WithNoDetail makes the service fail with an
 // error that no row of the mapping names, and with ErrUnavailable. The answer
 // is a 500 that holds nothing of the cause and no coded text. A mutant that
@@ -1122,6 +1153,92 @@ func TestRedeemIgnoresFreshAuthEnabled(t *testing.T) {
 		if bytes.Contains(source, []byte(banned)) {
 			t.Fatalf("firstadmin.go names %q: the redeem must not ask the setting", banned)
 		}
+	}
+}
+
+// TestRedeemNeedsAFactorThatCounts: while built-in MFA is on, a recent sign-in
+// that gave no second factor cannot redeem the code, and a policy that cannot be
+// read refuses too. The code stays open, so the same session redeems it after
+// the setting goes off.
+func TestRedeemNeedsAFactorThatCounts(t *testing.T) {
+	t.Parallel()
+
+	f := newFAFixture(t)
+	code := f.offer(t)
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: true, err: nil})
+
+	// With no access cookie, the session has no record of a factor.
+	bare := f
+	bare.handler.jar = nil
+
+	noFactor := bare.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), asSession("alice"))
+	faWant(t, "a sign-in with no second factor", noFactor, http.StatusForbidden, "mfa.fresh-step-required")
+
+	// A session of a provider that is gone can give no step of any kind.
+	apiserver.SetSecondFactorForTest(f.handler.Handler, new(fakeSecondFactor))
+
+	base := accessFixture{
+		store: f.store, path: f.path, sessions: f.sessions, handler: f.handler, passwords: f.limiter, tokens: nil,
+	}
+	cookie, csrf, _ := base.sessionWith(t, "alice", "gone", faNow(), sessionauth.SignInPassword)
+	gone := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), faCaller{
+		headers: map[string]string{
+			"Cookie": cookie.String(), "Sec-Fetch-Site": "same-origin", apiserver.CSRFHeader: csrf,
+		},
+		token: "", session: "", age: 0, noCSRF: false,
+	})
+	faWant(t, "a session of an unknown provider", gone, http.StatusForbidden, "mfa.fresh-step-required")
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: true, err: errNoAnswer})
+
+	if rec := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), asSession("alice")); rec.Code < 500 {
+		t.Fatalf("redeem with no policy answer = %d, want a server error: %s", rec.Code, rec.Body)
+	}
+
+	if got := f.state(t); got.made {
+		t.Fatal("the redeem made a first administrator with no fresh step")
+	}
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: false, err: nil})
+
+	passed := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), asSession("alice"))
+	faWant(t, "built-in MFA off", passed, http.StatusOK, "")
+}
+
+// personWithNoFactor is a gate of the second factor for a person with no factor.
+type personWithNoFactor struct{ *fakeSecondFactor }
+
+func (personWithNoFactor) HasFactor(context.Context, string) (bool, error) { return false, nil }
+
+// TestRedeemNamesNoSignInThatCannotHelp: while built-in MFA is on, a local user
+// with no factor gets no step from a new sign-in with the password. So the refusal
+// tells the person to enroll a passkey and names no path of a sign-in.
+func TestRedeemNamesNoSignInThatCannotHelp(t *testing.T) {
+	t.Parallel()
+
+	f := newFAFixture(t)
+	code := f.offer(t)
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: true, err: nil})
+	apiserver.SetSecondFactorForTest(f.handler.Handler, personWithNoFactor{fakeSecondFactor: new(fakeSecondFactor)})
+
+	base := accessFixture{
+		store: f.store, path: f.path, sessions: f.sessions, handler: f.handler, passwords: f.limiter, tokens: nil,
+	}
+	cookie, csrf, _ := base.sessionWith(t, "alice", "local", faNow(), sessionauth.SignInPassword)
+
+	rec := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), faCaller{
+		headers: map[string]string{
+			"Cookie": cookie.String(), "Sec-Fetch-Site": "same-origin", apiserver.CSRFHeader: csrf,
+		},
+		token: "", session: "", age: 0, noCSRF: false,
+	})
+	faWant(t, "a person with no factor", rec, http.StatusForbidden, "mfa.fresh-step-required")
+
+	if body := rec.Body.String(); strings.Contains(body, "reauthenticate") ||
+		!strings.Contains(body, "enroll a passkey") {
+		t.Errorf("body = %s, want the enrollment of a passkey and no path of a sign-in", body)
 	}
 }
 
@@ -1382,7 +1499,6 @@ func faDumpQueries() map[string]string {
 		"principals":                "SELECT * FROM principals",
 		"sessions":                  "SELECT * FROM sessions",
 		"sign_in_failures":          "SELECT * FROM sign_in_failures",
-		"sign_in_requests":          "SELECT * FROM sign_in_requests",
 		"temp_admins":               "SELECT * FROM temp_admins",
 	}
 }

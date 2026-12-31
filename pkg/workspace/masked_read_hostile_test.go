@@ -201,7 +201,7 @@ func hostileCursors(t *testing.T, h *maskedHostile, good string) []cursorCase {
 
 	return []cursorCase{
 		{"signature of another key", mint([]byte(strings.Repeat("!", 32)), same)},
-		{"altered signature", goodPayload + "." + goodSig[:len(goodSig)-2] + "AA"},
+		{"altered signature", goodPayload + "." + alterFirst(goodSig)},
 		{"payload of another offset with the old signature", otherPayload + "." + goodSig},
 		{"bound to another unit", mint(key, func(s *workspace.MaskedCursorSpec) { s.Unit += "x" })},
 		{"bound to another version", mint(key, func(s *workspace.MaskedCursorSpec) { s.Version += "x" })},
@@ -215,6 +215,16 @@ func hostileCursors(t *testing.T, h *maskedHostile, good string) []cursorCase {
 		{"signature of a short size", goodPayload + ".AAAA"},
 		{"signed, bound and over the length cap", overlong},
 	}
+}
+
+// alterFirst returns text with another first character. The first character of a
+// base64 text holds six bits of the first byte, so the decoded value always changes.
+func alterFirst(text string) string {
+	if strings.HasPrefix(text, "A") {
+		return "B" + text[1:]
+	}
+
+	return "A" + text[1:]
 }
 
 // TestMaskedReadCursorIsHostileProof sends each bad cursor to the service: a

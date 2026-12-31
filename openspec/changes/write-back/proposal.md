@@ -100,10 +100,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "A review request that a person closes without a merge ends the job `rejected`, as a rejection in OpenDustpan does."
 - Effect: This change records the merge and the close. It adds the handlers of `job.abandon` and `job.verify`.
 - Extension of decision 12: `job.abandon` runs "after a cancel, a rejection or an expiry of a job that delivered". A commit can exist with no record of the delivery, so this change starts it also for a failed job and for a job with no record. The operation also writes a comment, keeps a branch that has another head, and stores its result in the job. The result does not change the state of the ended job: the store writes it with a fence and no event, as it writes the verification.
-- Decisions 7 and 14 stay: a canceled job ends `canceled`, and its reason says that the commit of a direct push can be on the branch.
+- ADR 464 changes decisions 7 and 14: a canceled job ends `canceled` when no change began. A canceled direct push that began ends `failed`, and its reason says that it is not known if the commit is on the branch.
+- Extension of decision 6: a queued job has a wait reason when something holds it. A `dispatched` write-back job gets one too, `git-host-budget`, while it waits for its share of the calls to the Git host.
+- ADR 439 changes decisions 7, 9 and 14 for an apply or a destroy that holds a state lock. A write-back holds no state lock, so ADR 439 does not apply to it. When nobody knows the result of a direct push, the reason of the job says so and never says that nothing was pushed. The next claim searches the branch before it commits.
 - Conflict: none. The change adds cases and removes none.
 
-- Decision 15 compares the state commit with the delivered commit. After a squash or a rebase the delivered commit is not in the history, so the check uses the merge commit that the host gives.
+- ADR 472 changes decision 15. After a squash or a rebase the delivered commit is not in the history. The check asks for the delivered commit, then for the merge commit that the host gives, and then for the edited values in the files. It records the rule that answered.
 
 **ADR 336: The GitHub App is the author of a write-back commit** (owner-tagged, 2026-11-07).
 
@@ -116,7 +118,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 299: Review requests and change orders** (decision 30, not owner-tagged; decision 29, owner-tagged).
 
 - Quote: "The `job.review-watch` poll of ADR 100 decisions 12 and 15 ends."
-- Effect: The webhook and one catch-up read at start record the merge and the close. The operation `job.review-watch` reads one time after the delivery and does not poll.
+- Effect: The webhook and one catch-up read at a start, after a maintenance and after a store failure record the merge and the close. The operation `job.review-watch` reads one time after the delivery and does not poll.
 - Conflict: none.
 
 **ADR 407: decision 5** (owner-tagged, 2026-12-05).
@@ -151,7 +153,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 - Current rule: this ADR, with ADR 286, 299, 300, 303, 336, 374.
 - Quote: "Every adapter implements every method."
-- Effect: The port `Reviews` gets two methods, and `Prover` moves to the port package. Each has conformance cases, and the GitHub adapter implements them.
+- Effect: The port `Reviews` gets two methods, and the interface `Prover` of the adapter gets a conformance suite. Each method has conformance cases, and the GitHub adapter implements them.
 - Conflict: none.
 
 ## Open questions

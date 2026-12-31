@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -182,7 +183,7 @@ func setLocalBounds(ctx context.Context, tx pgx.Tx, bound longBound) error {
 	idle := strconv.FormatInt(bound.idle.Milliseconds(), 10)
 
 	if _, err := statementOf(query).exec(ctx, tx, statement, idle); err != nil {
-		return fmt.Errorf("set the bounds of the %s: %w", bound.name, translate(err))
+		return fmt.Errorf("set the bounds of the %s: %w", bound.name, translateFor(ctx.Err(), err))
 	}
 
 	return nil
@@ -204,7 +205,7 @@ func (s *Store) inLongTx(
 
 	tx, err := conn.BeginTx(ctx, opts)
 	if err != nil {
-		return fmt.Errorf("begin %s transaction: %w", bound.name, translate(err))
+		return fmt.Errorf("begin %s transaction: %w", bound.name, translateFor(ctx.Err(), err))
 	}
 
 	if err := setLocalBounds(ctx, tx, bound); err != nil {
@@ -212,23 +213,37 @@ func (s *Store) inLongTx(
 	}
 
 	if err := fn(tx); err != nil {
+		// A canceled ctx also closes the connection: that is a stop of the
+		// caller and no gap.
+		if ctx.Err() == nil && lostInGap(conn.Conn()) {
+			err = lostSession(err)
+		}
+
 		return errors.Join(err, rollback(ctx, tx, bound))
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit %s transaction: %w", bound.name, translate(err))
+		return fmt.Errorf("commit %s transaction: %w", bound.name, translateFor(ctx.Err(), err))
 	}
 
 	return nil
 }
 
-// rollback rolls tx back and names bound in its error.
+// rollback rolls tx back and names bound in its error. A session that ended has
+// nothing to roll back: its connection is closed, and the error before the
+// rollback says why. The closed connection alone would look like a gap, also
+// when the server ended the session at one of its bounds.
 func rollback(ctx context.Context, tx pgx.Tx, bound longBound) error {
-	if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
-		return fmt.Errorf("roll back %s transaction: %w", bound.name, translate(err))
-	}
+	err := tx.Rollback(ctx)
 
-	return nil
+	switch {
+	case err == nil, errors.Is(err, pgx.ErrTxClosed):
+		return nil
+	case errors.Is(err, pgconn.ErrConnClosed) && ctx.Err() == nil:
+		return nil
+	default:
+		return fmt.Errorf("roll back %s transaction: %w", bound.name, translateFor(ctx.Err(), err))
+	}
 }
 
 // defaultTx returns the options of a transaction with the defaults of the

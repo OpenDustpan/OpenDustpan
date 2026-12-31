@@ -79,6 +79,8 @@ var notMoved = map[string]string{
 	"GET /api/server/groups/{id}":                                                    "/api/dustpan/v1/groups/{id}",
 	"PATCH /api/server/groups/{id}":                                                  "/api/dustpan/v1/groups/{id}",
 	"DELETE /api/server/groups/{id}":                                                 "/api/dustpan/v1/groups/{id}",
+	"PUT /api/server/groups/{id}/trust":                                              "/api/dustpan/v1/groups/{id}/trust",
+	"DELETE /api/server/groups/{id}/trust":                                           "/api/dustpan/v1/groups/{id}/trust",
 	"GET /api/server/groups/{id}/members":                                            "/api/dustpan/v1/groups/{id}/members",
 	"POST /api/server/groups/{id}/members":                                           "/api/dustpan/v1/groups/{id}/members",
 	"DELETE /api/server/groups/{id}/members/{principal}":                             "/api/dustpan/v1/groups/{id}/members/{principal}",
@@ -137,6 +139,7 @@ var notMoved = map[string]string{
 	"POST /api/server/sign-in-providers":                                             "/api/dustpan/v1/sign-in-providers",
 	"GET /api/server/sign-in-providers/{id}":                                         "/api/dustpan/v1/sign-in-providers/{id}",
 	"PATCH /api/server/sign-in-providers/{id}":                                       "/api/dustpan/v1/sign-in-providers/{id}",
+	"POST /api/server/sign-in-providers/{id}/rebind":                                 "/api/dustpan/v1/sign-in-providers/{id}/rebind",
 	"DELETE /api/server/sign-in-providers/{id}":                                      "/api/dustpan/v1/sign-in-providers/{id}",
 	"POST /api/inventory/deleted-units/{tool}/{unitID}/restore":                      "/api/dustpan/v1/namespaces/{namespace}/deleted-units/{unit_id}/restore",
 	"DELETE /api/inventory/deleted-units/{tool}/{unitID}":                            "/api/dustpan/v1/namespaces/{namespace}/deleted-units/{unit_id}",
@@ -192,6 +195,7 @@ func keyOfPattern(pattern string) string {
 	}
 
 	return apidesc.Operation{
+		Description:     "",
 		ID:              "",
 		Method:          method,
 		Path:            path,
@@ -202,6 +206,7 @@ func keyOfPattern(pattern string) string {
 		IdempotencyKey:  false,
 		IfMatch:         false,
 		IfMatchRequired: false,
+		CreateOnly:      false,
 		ETag:            false,
 		Query:           nil,
 		Statuses:        []int{200},

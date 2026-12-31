@@ -2,6 +2,11 @@
 
 Status: accepted · 2026-12-15. Records decisions of the project owner of 15 December 2026 on [RFC 145](../rfc/0145-one-environment-per-operation.md).
 
+Changed by:
+
+- ADR 438 changes decision 3: the pinned branch of the execution settings can be a branch with no protection.
+- ADR 438 extends decision 2: the file, its fields and the action for each selector.
+
 Changes:
 
 - Extends ADR 411 decision 4: select the source of execution settings independently of the rules.

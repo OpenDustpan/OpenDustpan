@@ -97,8 +97,8 @@ type PatchRequest struct {
 	Entry audit.Entry
 	// IfMatch is the revision that the caller read.
 	IfMatch int64
-	// Fresh says that the caller has a fresh authentication.
-	Fresh bool
+	// Fresh says what the caller knows about its fresh authentication.
+	Fresh FreshStep
 }
 
 // Patch applies patch to scope. A change that reduces security and has no

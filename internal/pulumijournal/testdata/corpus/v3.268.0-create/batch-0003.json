@@ -1,0 +1,1 @@
+{"entries":[{"version":1,"kind":0,"sequenceID":4,"operationID":2,"removeOld":null,"removeNew":null,"operation":{"resource":{"urn":"urn:pulumi:dev::corpus::pulumi:providers:corpus::default","custom":true,"type":"pulumi:providers:corpus"},"type":"creating"}}]}

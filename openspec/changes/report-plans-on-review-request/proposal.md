@@ -21,6 +21,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | A unit write of pre-merge apply while a wider level forbids overrides | The server answers 409 with a message that names the level that forbids the override. Nothing changes. | `GET /api/dustpan/v1/namespaces/{namespace}/settings` |
 | A timing value that is not post-merge or pre-merge | The server answers 400 and changes nothing. | `GET /api/dustpan/v1/namespaces/{namespace}/settings` |
+| The match of the review request to stacks and workspaces failed | The summary check stays pending. Its text says why and names the command. | `POST /api/dustpan/v1/namespaces/{namespace}/review-requests/{review_request_id}/match` |
 | The Git host does not answer on a check or comment write | The write fails with the answer of the Git host. The summary check is not reported as passed. | `GET /api/dustpan/v1/namespaces/{namespace}/units` |
 
 Evidence for the claims above:
@@ -34,13 +35,15 @@ Evidence for the claims above:
 ## What Changes
 
 - The Forge port gets a method to create or update one check, with conformance cases.
-- The summary check name is the constant opendustpan/plans, documented for branch protection. Unit checks use the name of the summary, a slash and the unit name.
+- The summary check name is the constant opendustpan/plans, documented for branch protection. Unit checks use the name of the summary, a slash and the stable unit ID.
 - A comment renderer builds one table with a row for each unit and shows no value. It truncates a long list of addresses to 60,000 characters for the whole comment and links to the change order.
 - The setting applyTiming (post-merge or pre-merge) with allowOverride is new at namespace and collection level, with a unit value. It uses the generic settings API and writes audit entries.
+- The summary check stays pending while a plan waits for a preview approval, and while the match of the review request failed. It passes when all the changes of the review request affect no unit.
 - Each check and comment write binds to the head commit of the plans and carries a version, so an older write cannot replace a newer one.
 
 Out of scope:
 
+- The preview approval itself. No change builds it yet, so its state has unit tests with a fake and no e2e step here
 - Comment commands, including plan, apply and state commands (a later change)
 - Redaction of a plan comment
 - Approval mirroring between a review request and its change order
@@ -99,7 +102,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 436: The summary check of a review request and the values of the apply timing** (owner-tagged: decisions 1, 2, 3, 5 and 6).
 
-- Decisions that apply: 1 to 6.
+- Decisions that apply: 1 to 8.
 - Changed by: none.
 - Current rule: this ADR.
 - Quote: "The check passes only when every plan succeeded or found no changes. A failed plan or a missing plan fails it."
@@ -107,6 +110,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "If a namespace or a collection forbids overrides, its setting wins. If both forbid them, the widest one wins. Else the setting closest to the stack or workspace wins."
 - Effect: The name, the states of the summary check, the timing values and their resolution follow this ADR.
 - Conflict: none.
+
+**ADR 413: A static secret has an access, and a flag allows untrusted previews** (owner-tagged: decisions 1, 2 and 7).
+
+- Decisions that apply: 2 (extended by ADR 418).
+- Changed by: ADR 418 extends decision 2. Current rule: this ADR, with ADR 418.
+- Quote: "An unflagged entry previews an untrusted ref only after a preview approval."
+- Effect: the check waits only for a plan that needs the approval.
+- Conflict: none. RFC 143 direction 6 (owner, 2026-12-05) gives the pending state.
 
 **ADR 214: A user-facing feature needs its docs page in the same pull request** (not owner-tagged).
 
@@ -129,5 +140,7 @@ Questions considered and answered:
 - Which commit does the check bind to? The head commit that the plans ran on. ADR 299 decision 18 reads the head fresh, and a difference fails closed.
 - What is the summary check name? `opendustpan/plans` (ADR 436 decision 1, owner).
 - Does a unit that waits for an approval fail the summary check? No (ADR 436 decision 3, owner).
+- What does the check show while a preview approval is due? Pending, with a text that says who can approve (ADR 436 decision 7, lead).
+- What does the check show when the review request affects no unit? It passes, only after a match with no error (ADR 436 decision 8, lead).
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

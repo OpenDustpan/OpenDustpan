@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -73,15 +74,35 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 	t.Helper()
 
 	p := session.ProviderConfig{
-		CreatedAt: now(), UpdatedAt: now(), ID: id, Mode: session.ModeOIDC, Issuer: "https://" + id + ".example",
-		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed secret"), Scopes: nil,
+		CreatedAt:    now(),
+		UpdatedAt:    now(),
+		ID:           id,
+		Mode:         session.ModeOIDC,
+		Issuer:       "https://" + id + ".example",
+		DisplayName:  "Corp",
+		ClientID:     "dustpan",
+		SealedSecret: []byte("sealed secret"),
+		Scopes:       nil,
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, Version: 1, AutoCreate: false, Enabled: enabled,
+		},
+		CASServerURL:         "",
+		CASSubjectAttribute:  "",
+		HeaderPreset:         "",
+		HeaderName:           "",
+		HeaderIssuer:         "",
+		HeaderAudience:       "",
+		HeaderKeyURL:         "",
+		HeaderSignerARN:      "",
+		HeaderClientID:       "",
+		HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    1,
+		AutoCreate: false,
+		Enabled:    enabled,
 	}
 
-	if err := ports.providers.CreateProviderConfig(t.Context(), p, signInEntry(id)); err != nil {
+	if err := ports.providers.CreateProviderConfig(t.Context(), p, signInEntry(id), allowReach); err != nil {
 		t.Fatalf("create sign-in provider %s: %v", id, err)
 	}
 }
@@ -91,11 +112,32 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 // time of it.
 func disableOf(id string, version int64, at time.Time) session.ProviderConfig {
 	return session.ProviderConfig{
-		CreatedAt: time.Time{}, UpdatedAt: at, ID: id, Mode: "", Issuer: "", DisplayName: "", ClientID: "",
-		SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+		CreatedAt:    time.Time{},
+		UpdatedAt:    at,
+		ID:           id,
+		Mode:         "",
+		Issuer:       "",
+		DisplayName:  "",
+		ClientID:     "",
+		SealedSecret: nil,
+		Scopes:       nil,
+		OAuth: session.OAuthSettings{
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, Version: version + 1, AutoCreate: false, Enabled: false,
+		},
+		CASServerURL:         "",
+		CASSubjectAttribute:  "",
+		HeaderPreset:         "",
+		HeaderName:           "",
+		HeaderIssuer:         "",
+		HeaderAudience:       "",
+		HeaderKeyURL:         "",
+		HeaderSignerARN:      "",
+		HeaderClientID:       "",
+		HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    version + 1,
+		AutoCreate: false,
+		Enabled:    false,
 	}
 }
 
@@ -131,7 +173,7 @@ func writeSignInSetting(t *testing.T, store setting.Store, value string, guards 
 			Registry: reg, Static: nil,
 			Patch:   setting.Patch{{Key: localuser.SettingEnabled, Value: value, Delete: false}},
 			Entry:   entry,
-			IfMatch: current.Revision, Fresh: true, AtMs: time.Now().UnixMilli(), Guards: guards,
+			IfMatch: current.Revision, Fresh: setting.FreshStepPassed, AtMs: time.Now().UnixMilli(), Guards: guards,
 		})
 	if err != nil {
 		return fmt.Errorf("change the password sign-in setting: %w", err)
@@ -185,8 +227,7 @@ func disableAllProviders(t *testing.T, ports signInPathPorts) {
 			continue
 		}
 
-		err := ports.providers.DisableProviderConfig(
-			t.Context(),
+		err := disableProvider(t.Context(), ports.providers,
 			disableOf(list[i].ID, list[i].Version, now()),
 			signInEntry(list[i].ID),
 			signinpath.New(false, nil),
@@ -263,7 +304,7 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 	entry := signInEntry(signInPathProvider)
 	disable := disableOf(signInPathProvider, 1, now())
 
-	err := ports.providers.DisableProviderConfig(ctx, disable, entry, strict)
+	err := disableProvider(ctx, ports.providers, disable, entry, strict)
 	if !errors.Is(err, localuser.ErrNoSignInPath) {
 		t.Fatalf("disable the last provider = %v, want localuser.ErrNoSignInPath", err)
 	}
@@ -276,7 +317,7 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 	disabled := p
 	disabled.Enabled, disabled.Version, disabled.UpdatedAt = false, p.Version+1, now()
 
-	err = ports.providers.UpdateProviderConfig(ctx, disabled, entry, strict)
+	err = ports.providers.UpdateProviderConfig(ctx, disabled, entry, strict, allowReach)
 	if !errors.Is(err, localuser.ErrNoSignInPath) {
 		t.Fatalf("update the last provider to disabled = %v, want localuser.ErrNoSignInPath", err)
 	}
@@ -291,7 +332,7 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 	}
 
 	// A provider of the configuration keeps a sign-in path.
-	err = ports.providers.DisableProviderConfig(ctx, disable, entry, signinpath.New(true, nil))
+	err = disableProvider(ctx, ports.providers, disable, entry, signinpath.New(true, nil))
 	if err != nil {
 		t.Fatalf("disable with a provider of the configuration = %v, want nil", err)
 	}
@@ -344,8 +385,7 @@ func testSignInPathConcurrent(t *testing.T, newStore RestoreFactory) {
 		wg.Go(func() {
 			<-start
 
-			disabErr = ports.providers.DisableProviderConfig(
-				t.Context(),
+			disabErr = disableProvider(t.Context(), ports.providers,
 				disableOf(signInPathProvider, 1, now()),
 				signInEntry(signInPathProvider),
 				signinpath.New(false, nil),
@@ -492,3 +532,20 @@ func testSignInPathRestoreWorker(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("denied end entries of restore %s that name the rule = %d, want 1", row.ID, denied)
 	}
 }
+
+// disableProvider disables the provider p for a caller that is no temporary
+// administrator, so the store never reports that no administrator is left.
+func disableProvider(
+	ctx context.Context, s session.ProviderConfigStore, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
+) error {
+	noneLeft, err := s.DisableProviderConfig(ctx, p, e, guard)
+	if noneLeft {
+		return errors.Join(errNoAdministratorLeft, err)
+	}
+
+	return err
+}
+
+// errNoAdministratorLeft reports a disable with the exception of a temporary
+// administrator for another caller.
+var errNoAdministratorLeft = errors.New("the disable reports that no administrator is left")

@@ -12,6 +12,7 @@ import (
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -28,16 +29,34 @@ func newPolicyHandler(t *testing.T, jobs job.Store, policy freshstep.Policy) tes
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate: nil,
-		Principals:  nil,
-		Namespaces:  namespaces, Jobs: jobs, Units: nil, Artifacts: nil, Starter: nil,
-		Workers: nil, Pools: nil, Runners: nil,
-		Authenticator: tokenAuthenticator{}, Authorizer: newAuthorizer(holdsBoth()...),
-		Audit: newTestAudit(), OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,
-		Logger: slog.New(slog.DiscardHandler), Logs: nil, Cursors: nil,
-		Freezes: nil, Now: nil,
-		Approvers:   gate.ApproverPolicy{Production: false, IsDev: nil},
-		FreshPolicy: policy,
+		Idempotency:    nil,
+		AddressGate:    nil,
+		Edits:          nil,
+		Decisions:      nil,
+		Principals:     nil,
+		Namespaces:     namespaces,
+		Jobs:           jobs,
+		Units:          nil,
+		Artifacts:      nil,
+		PlanReaders:    nil,
+		PlanRevealers:  nil,
+		Starter:        nil,
+		Workers:        nil,
+		Pools:          nil,
+		Runners:        nil,
+		Authenticator:  tokenAuthenticator{},
+		Authorizer:     newAuthorizer(holdsBoth()...),
+		Audit:          newTestAudit(),
+		OnAuditFailure: nil,
+		DenialLimiter:  nil,
+		Sessions:       nil,
+		Logger:         slog.New(slog.DiscardHandler),
+		Logs:           nil,
+		Cursors:        nil,
+		Freezes:        nil,
+		Now:            nil,
+		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
+		FreshPolicy:    policy,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -80,10 +99,22 @@ func TestGetJobShowsNoneConfirmationAsOpenOnlyWhileTheSettingIsOff(t *testing.T)
 
 			stored := runningJob(t, testJob)
 			stored.Phases[0].Gates = []job.Gate{job.ConfirmationGate(false)}
-			stored.Phases[0].Approvals = []job.Approval{{
-				Gate: job.GateConfirmation, For: []string{""}, Subject: "ada", Agent: "", Verdict: job.VerdictApprove,
-				Comment: "", Plan: nil, At: at, Auth: tc.auth, AuthAt: tc.authAt,
-			}}
+			stored.Phases[0].Approvals = []job.Approval{
+				{
+					Gate:       job.GateConfirmation,
+					For:        []string{""},
+					Subject:    "ada",
+					Agent:      "",
+					Verdict:    job.VerdictApprove,
+					Comment:    "",
+					Plan:       nil,
+					At:         at,
+					Auth:       tc.auth,
+					AuthAt:     tc.authAt,
+					Credential: identity.CredentialSession,
+					MachineID:  "",
+				},
+			}
 
 			handler := newPolicyHandler(t, newFakeJobs(stored), tc.policy)
 			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})

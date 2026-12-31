@@ -37,6 +37,15 @@ var (
 	// ErrLimited reports a call that an access limit forbids. The error
 	// names the limit.
 	ErrLimited = errors.New("an access limit forbids the call")
+	// ErrLimitPrincipal reports a call of a principal that the server cannot
+	// evaluate an access limit for, for example an agent, on an object that an
+	// access limit covers. The error names each limit.
+	ErrLimitPrincipal = errors.New("an access limit covers the object, and it cannot be evaluated for the principal")
+	// ErrPrincipalUnsupported reports a principal of a kind, or a credential of a
+	// kind, that has no name in the policies. A SubjectSource wraps it with
+	// identity.ErrDenied. It is not used for a principal that is refused for
+	// another reason, for example a disabled one.
+	ErrPrincipalUnsupported = errors.New("the policies have no name for the kind of the principal")
 	// ErrNotApprover reports an approval from a principal that is not an
 	// eligible approver of an open requirement.
 	ErrNotApprover = errors.New("the principal is not an eligible approver")
@@ -50,6 +59,9 @@ var (
 	// ErrFinal reports a write that a final gate of a wider scope forbids,
 	// or a final gate made weaker with no reason.
 	ErrFinal = errors.New("a final gate forbids the change")
+	// ErrFreshRequired reports a write that needs a fresh authentication, from
+	// a caller with none.
+	ErrFreshRequired = errors.New("the change needs a fresh authentication")
 	// ErrInvalid reports a gate, a limit, a rule, a path set, a setting or
 	// an identifier that is not valid.
 	ErrInvalid = errors.New("the gate configuration is not valid")
@@ -74,6 +86,14 @@ var (
 	// ErrUnavailable reports a policy engine or a store that does not
 	// answer, or an external engine whose answer does not authenticate.
 	ErrUnavailable = errors.New("the policy engine is unavailable")
+	// ErrNoAnswer reports a policy engine that gives no answer, for example
+	// because of a refused connection or a timeout. It is an ErrUnavailable.
+	// An answer that the server refuses is not an ErrNoAnswer.
+	ErrNoAnswer = fmt.Errorf("%w: it does not answer", ErrUnavailable)
+	// ErrFactsNoAnswer reports a Producer whose storage gave an error or no
+	// answer. The facts can exist, so the warning of the decision says that the
+	// storage did not answer.
+	ErrFactsNoAnswer = errors.New("the storage of the facts did not answer")
 	// ErrNotFound reports a gate, a limit, a rule, a path set or a decision
 	// record that does not exist in the scope that the call names.
 	ErrNotFound = errors.New("gate: object not found")
@@ -99,6 +119,7 @@ func codes() []errorCode {
 	return []errorCode{
 		{ErrDenied, "gate.denied"},
 		{ErrLimited, "gate.limited"},
+		{ErrLimitPrincipal, "gate.limit-principal"},
 		{ErrNotApprover, "gate.not-approver"},
 		{ErrAuthorApproval, "gate.author-approval"},
 		{ErrRuleFailed, "gate.rule-failed"},
@@ -130,8 +151,8 @@ func Code(err error) (string, bool) {
 // (Err) and names the decision record that explains it. Each tool adapter
 // writes Messages, the code of Err and Record in its own error shape.
 type RefusalError struct {
-	// Err is the sentinel: ErrDenied, ErrLimited, ErrRuleFailed, ErrFinal
-	// or ErrUnavailable.
+	// Err is the sentinel: ErrDenied, ErrLimited, ErrLimitPrincipal,
+	// ErrRuleFailed, ErrFinal, ErrUnavailable or ErrNoAnswer.
 	Err error
 	// Record is the ID of the decision record.
 	Record RecordID
@@ -163,6 +184,28 @@ func (r *RefusalError) Error() string {
 // Unwrap returns the sentinel.
 func (r *RefusalError) Unwrap() error {
 	return r.Err
+}
+
+// UnrecordedRefusalError says that the gates refused a change and that the
+// store then failed to write the decision record. It is in the chain of the
+// *RefusalError of the lost record, so that a caller can still tell the audit
+// log what the gates decided. Unwrap gives only Err, so Code and errors.Is
+// answer for the lost record and never for the refusal.
+type UnrecordedRefusalError struct {
+	// Refusal is the refusal of the gates. It is never nil.
+	Refusal *RefusalError
+	// Err is the error of the store.
+	Err error
+}
+
+// Error returns the text of the error of the store.
+func (e *UnrecordedRefusalError) Error() string {
+	return e.Err.Error()
+}
+
+// Unwrap returns the error of the store.
+func (e *UnrecordedRefusalError) Unwrap() error {
+	return e.Err
 }
 
 // DecisionPoint is a fixed moment where the server evaluates the gates of
@@ -225,11 +268,20 @@ const (
 
 // ParseMode returns the mode s, or ErrInvalid.
 func ParseMode(s string) (Mode, error) {
-	switch m := Mode(s); m {
+	if err := Mode(s).validate(); err != nil {
+		return "", err
+	}
+
+	return Mode(s), nil
+}
+
+// validate returns ErrInvalid for a mode that is not known.
+func (m Mode) validate() error {
+	switch m {
 	case ModeEnforce, ModeEvaluate:
-		return m, nil
+		return nil
 	default:
-		return "", fmt.Errorf("%w: unknown mode %q", ErrInvalid, s)
+		return fmt.Errorf("%w: unknown mode %q", ErrInvalid, string(m))
 	}
 }
 
@@ -241,8 +293,10 @@ const (
 	// OnErrorFail stops the change with ErrRuleFailed, or with
 	// ErrUnavailable when the engine does not answer.
 	OnErrorFail OnError = "fail"
-	// OnErrorSkip counts an error, or an engine that does not answer, as
-	// no match. The record shows the error and that the gate was skipped.
+	// OnErrorSkip counts an error of the gate, or an engine that gives
+	// ErrNoAnswer, as no match. The record shows the error and that the gate
+	// was skipped. Each other engine error, and state facts that the server
+	// cannot read, still stop the change.
 	OnErrorSkip OnError = "skip"
 )
 
