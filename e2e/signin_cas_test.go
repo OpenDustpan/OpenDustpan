@@ -27,10 +27,6 @@ const casSubject = e2e.CASSignInProvider + ":E1001"
 func TestCASSignIn(t *testing.T) {
 	t.Parallel()
 
-	if e2e.UseBinaryServer() {
-		t.Skip("runs against the in-process server: the binary refuses the test CAS server, which is on the loopback")
-	}
-
 	fetcher := sharedFetcher(t)
 
 	databases, err := e2e.Databases()
@@ -57,6 +53,13 @@ func TestCASSignIn(t *testing.T) {
 
 			if db == e2e.StorePostgres && e2e.PostgresURL() == "" {
 				t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL suite")
+			}
+
+			if e2e.UseBinaryServer() {
+				if _, ok := e2e.PrivateAddress(); !ok {
+					t.Skip("this host has no private address for the CAS server: the server binary refuses loopback " +
+						"addresses")
+				}
 			}
 
 			runCASOnStore(t, pulumi, tofu, db)
@@ -103,6 +106,8 @@ func checkCASRefusals(t *testing.T, env *e2e.Env, used string) {
 	b, srv := newBrowser(t, env), env.CASIdentityProvider(t)
 	replay := withTicketOf(t, casCallback(t, b, casPerson("E1001")), used)
 	before := srv.Validations()
+	usedWant := refusalWant{provider: e2e.CASSignInProvider, reason: "sign-in value was used before", kind: "cas"}
+	usedBefore := len(usedWant.entries(t, env))
 
 	wantCASRefusal(t, b, "used ticket", replay)
 
@@ -110,7 +115,14 @@ func checkCASRefusals(t *testing.T, env *e2e.Env, used string) {
 		t.Errorf("the server sent the used ticket to the CAS server %d times, want 0", got-before)
 	}
 
+	checkOneMoreRefusal(t, env, usedWant, usedBefore)
+
+	answerWant := refusalWant{
+		provider: e2e.CASSignInProvider, reason: "identity provider answer failed a check", kind: "cas",
+	}
+	answerBefore := len(answerWant.entries(t, env))
 	wantCASRefusal(t, b, "no subject attribute", casCallback(t, b, casPerson()))
+	checkOneMoreRefusal(t, env, answerWant, answerBefore)
 }
 
 // withTicketOf returns the callback URL target with the ticket of the callback
@@ -156,7 +168,7 @@ func checkCASToken(t *testing.T, b browser, tofu e2e.Install) {
 	t.Helper()
 
 	ctx := t.Context()
-	expires := b.env.Clock(t).Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	expires := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	tok := b.ownToken(t, `{"name":"cas","expiresAt":"`+expires+`"}`)
 
 	status, body := b.env.FreshAdminAPIStatus(ctx, t, e2e.SessionRequest{
@@ -177,11 +189,11 @@ func checkCASToken(t *testing.T, b browser, tofu e2e.Install) {
 		t.Fatalf("tofu init with the token of the CAS session = %+v, %v", init, err)
 	}
 
-	entries, _ := b.env.ServerRecords(ctx, t)
+	entries := readAuditEntries(ctx, t, b.env, "@server")
 	found := 0
 
 	for i := range entries {
-		if entries[i].Action == session.ActionSignIn && entries[i].Outcome == audit.OutcomeSuccess &&
+		if entries[i].Action == string(session.ActionSignIn) && entries[i].Outcome == string(audit.OutcomeSuccess) &&
 			strings.HasPrefix(entries[i].Object, "principal:"+tok.PrincipalID+"#session:") {
 			found++
 		}

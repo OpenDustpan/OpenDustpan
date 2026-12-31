@@ -310,7 +310,7 @@ func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdm
 		Store: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
 		Logger:    slog.New(slog.DiscardHandler),
 		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
-		PublicURL: "https://dustpan.example", CASAllowed: nil,
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil,
 	})
 	if err != nil {
 		tb.Fatalf("sign-in provider service: %v", err)
@@ -409,21 +409,22 @@ func coverageSignIn(
 	passkeys *mfasvc.Service,
 ) *serverapi.SignIn {
 	return &serverapi.SignIn{
-		CASAllowedRanges:  nil,
-		Service:           service,
-		OnDevRefused:      nil,
-		OnExchangeLimit:   nil,
-		Sealer:            coverageSealer(),
-		StateSealer:       coverageStateSealer(),
-		ChallengeSealer:   coverageRing().StateSealer(),
-		Switch:            nil,
-		Sessions:          sessions,
-		Limiter:           nil,
-		Stored:            nil,
-		Admin:             admin,
-		Rebind:            nil, // The caller sets it.
-		Providers:         nil,
-		PasswordProviders: []serverapi.PasswordProvider{coveragePasswordProvider()}, Origins: nil,
+		CASAllowedRanges:    nil,
+		HeaderAllowedRanges: nil,
+		Service:             service,
+		OnDevRefused:        nil,
+		OnExchangeLimit:     nil,
+		Sealer:              coverageSealer(),
+		StateSealer:         coverageStateSealer(),
+		ChallengeSealer:     coverageRing().StateSealer(),
+		Switch:              nil,
+		Sessions:            sessions,
+		Limiter:             nil,
+		Stored:              nil,
+		Admin:               admin,
+		Rebind:              nil, // The caller sets it.
+		Providers:           nil,
+		PasswordProviders:   []serverapi.PasswordProvider{coveragePasswordProvider()}, Origins: nil,
 		PasswordLimiter: coveragePasswordLimiter{},
 		Passkeys:        passkeys,
 		PasskeySignIn:   passkeys,

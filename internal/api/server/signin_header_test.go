@@ -402,7 +402,7 @@ func checkHeaderChanges(t *testing.T, e *providerEnv, path, valid string) {
 
 	const settings = `"header":{"preset":"custom","name":"X-Auth-Token","issuer":"https://proxy.example",` +
 		`"audience":"dustpan","keyURL":"https://proxy.example/jwks.json","signerArn":"","clientID":"",` +
-		`"trustedProxies":["10.0.0.5/32","2001:db8::/32"],"algorithms":["`
+		`"trustedProxies":["10.0.0.5/32","2001:db8::/32"],"allowedRanges":[],"algorithms":["`
 
 	rec := e.adminDo(t, http.MethodPost, path, valid)
 	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), settings) ||

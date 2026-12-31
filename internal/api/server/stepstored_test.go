@@ -85,7 +85,7 @@ func stepCheckStored(t *testing.T, configs stepConfigs, provider string, kind se
 		Store: configs, Secrets: stepSecrets{SecretSealer: nil},
 		Now: f.sessions.Now, Static: nil, Guard: nil, Logger: slog.New(slog.DiscardHandler),
 		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
-		PublicURL: "https://dustpan.example", CASAllowed: nil,
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)

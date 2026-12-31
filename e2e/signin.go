@@ -8,10 +8,12 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -103,6 +105,9 @@ type signInSetup struct {
 	cas   *castest.Server
 	proxy *proxytest.Proxy
 	clock *TestClock
+	// bindIP is the private address of the CAS server and the trusted-header
+	// key server of a binary env, or nil when they listen on the loopback.
+	bindIP net.IP
 	// ldap is the test LDAP directory of the LDAP providers, or nil.
 	ldap *ldaptest.Server
 	// ldapGroups turns the group source memberOf on for the LDAP providers.
@@ -151,8 +156,12 @@ func (s *signInSetup) loopbackRoots() *x509.CertPool {
 
 // newSignInSetup starts a test provider for a server at publicURL. With a
 // shared clock, the provider runs on it and the server shares it; with
-// nil, the provider runs on the real time, as a binary server does.
-func newSignInSetup(tb testing.TB, publicURL string, shared *TestClock) *signInSetup {
+// nil, the provider runs on the real time, as a binary server does. bindIP is
+// the address of the test CAS server and of the test trusted-header key
+// server, or nil for the loopback.
+func newSignInSetup(
+	ctx context.Context, tb testing.TB, publicURL string, shared *TestClock, bindIP net.IP,
+) *signInSetup {
 	tb.Helper()
 
 	clock, now := shared, time.Now
@@ -194,14 +203,22 @@ func newSignInSetup(tb testing.TB, publicURL string, shared *TestClock) *signInS
 		Mode:        oauthtest.ModeOAuth, Faults: noFaults(), TLS: false,
 	})
 
+	if bindIP == nil {
+		bindIP = net.ParseIP("127.0.0.1")
+	}
+
+	cas := castest.NewOn(ctx, tb, castest.Config{Now: now, RedirectTo: "", SlowFor: 0}, bindIP)
+	proxy := proxytest.NewOn(ctx, tb, now, bindIP)
+
 	return &signInSetup{
 		publicURL:  publicURL,
 		idp:        idp,
 		beta:       beta,
 		hub:        hub,
-		cas:        castest.New(tb, castest.Config{Now: now, RedirectTo: "", SlowFor: 0}),
-		proxy:      proxytest.New(tb, now),
+		cas:        cas,
+		proxy:      proxy,
 		clock:      clock,
+		bindIP:     bindIP,
 		ldap:       nil,
 		ldapGroups: false,
 		shared:     shared != nil,
@@ -245,6 +262,14 @@ func writeBinarySignIn(tb testing.TB, dir string, s *signInSetup, secretInVariab
 		ca,
 		pem.EncodeToMemory(&pem.Block{Type: pemCertificate, Headers: nil, Bytes: s.beta.Certificate().Raw})...,
 	)
+	ca = append(
+		ca,
+		pem.EncodeToMemory(&pem.Block{Type: pemCertificate, Headers: nil, Bytes: s.cas.Certificate().Raw})...,
+	)
+	ca = append(
+		ca,
+		pem.EncodeToMemory(&pem.Block{Type: pemCertificate, Headers: nil, Bytes: s.proxy.Certificate().Raw})...,
+	)
 
 	if err := os.WriteFile(caFile, ca, 0o600); err != nil {
 		tb.Fatalf("write the certificate of the test provider: %v", err)
@@ -260,6 +285,18 @@ func writeBinarySignIn(tb testing.TB, dir string, s *signInSetup, secretInVariab
 		tb.Fatalf("read the client secret: %v", err)
 	}
 
+	casAllowed, headerAllowed := "", ""
+	if ip := s.bindIP; ip != nil {
+		bits := net.IPv6len * bitsPerByte
+		if ip.To4() != nil {
+			bits = net.IPv4len * bitsPerByte
+		}
+
+		// One address: the narrowest range that the server accepts.
+		prefix := ip.String() + "/" + strconv.Itoa(bits)
+		casAllowed, headerAllowed = prefix, prefix
+	}
+
 	return &binarySignIn{
 		publicURL:        s.publicURL,
 		issuer:           s.idp.Issuer(),
@@ -267,6 +304,8 @@ func writeBinarySignIn(tb testing.TB, dir string, s *signInSetup, secretInVariab
 		secretFile:       secretFile,
 		secret:           strings.TrimSpace(string(secret)),
 		secretInVariable: secretInVariable,
+		casAllowed:       casAllowed,
+		headerAllowed:    headerAllowed,
 	}
 }
 
@@ -447,13 +486,14 @@ func (e *Env) PlainIdentityProvider(tb testing.TB) *oauthtest.Provider {
 
 // CASIdentityProvider returns the test CAS server of an env from
 // NewEnvWithSignIn, which a test creates through the API as the provider
-// CASSignInProvider. It fails the test for any other env. The server binary
-// refuses a CAS server on the loopback, so only the in-process server can use it.
+// CASSignInProvider. It fails the test for any other env. In a binary env the
+// server listens on a private address of this host when one exists, or on the
+// loopback when the host has none: the binary refuses a loopback CAS server.
 func (e *Env) CASIdentityProvider(tb testing.TB) *castest.Server {
 	tb.Helper()
 
-	if e.signIn == nil || e.signIn.cas == nil || UseBinaryServer() {
-		tb.Fatal("the env has no test CAS server: use NewEnvWithSignIn with the in-process server")
+	if e.signIn == nil || e.signIn.cas == nil {
+		tb.Fatal("the env has no test CAS server: use NewEnvWithSignIn")
 	}
 
 	return e.signIn.cas
@@ -461,16 +501,29 @@ func (e *Env) CASIdentityProvider(tb testing.TB) *castest.Server {
 
 // HeaderIdentityProvider returns the test issuer of the trusted header of an env
 // from NewEnvWithSignIn, which a test creates through the API as the provider
-// HeaderSignInProvider. It fails the test for any other env. The server binary
-// refuses a key URL on the loopback, so only the in-process server can use it.
+// HeaderSignInProvider. It fails the test for any other env. In a binary env
+// the server listens on a private address of this host when one exists, or on
+// the loopback when the host has none: the binary refuses a loopback key URL.
 func (e *Env) HeaderIdentityProvider(tb testing.TB) *proxytest.Proxy {
 	tb.Helper()
 
-	if e.signIn == nil || e.signIn.proxy == nil || UseBinaryServer() {
-		tb.Fatal("the env has no test issuer of the trusted header: use NewEnvWithSignIn with the in-process server")
+	if e.signIn == nil || e.signIn.proxy == nil {
+		tb.Fatal("the env has no test issuer of the trusted header: use NewEnvWithSignIn")
 	}
 
 	return e.signIn.proxy
+}
+
+// SignInFixtureAddress returns the address of the test CAS server and of the
+// test trusted-header key server of a binary env, or nil when they listen on
+// the loopback because the host has no private address. A binary test skips
+// CAS and trusted-header cases when it is nil.
+func (e *Env) SignInFixtureAddress() net.IP {
+	if e.signIn == nil {
+		return nil
+	}
+
+	return e.signIn.bindIP
 }
 
 // StoredIdentityProvider returns the second test provider of an env from

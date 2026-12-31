@@ -37,6 +37,7 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 	"oidc-scopes":                     "oidcProviders",
 	"oidc-no-auto-create":             "oidcProviders",
 	"cas-allowed-ranges":              "casAllowed",
+	"header-allowed-ranges":           "headerAllowed",
 	"ldap-url":                        "ldapProviders",
 	"ldap-provider":                   "ldapProviders",
 	"ldap-display-name":               "ldapProviders",
@@ -146,7 +147,8 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// provider of the configuration.
 		"setSignInFacts": "api",
 	},
-	"casAllowed": {"newProviderAdmin": "api", "newSignIn": "api", "storedProvidersOf": "api"},
+	"casAllowed":    {"newProviderAdmin": "api", "newSignIn": "api", "storedProvidersOf": "api"},
+	"headerAllowed": {"newProviderAdmin": "api", "newSignIn": "api", "storedProvidersOf": "api"},
 	"ldapProviders": {
 		"staticBinding":     "api",
 		"signInCondition":   "api",
