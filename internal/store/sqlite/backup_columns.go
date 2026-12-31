@@ -681,20 +681,9 @@ func sqliteControlTables() []sqliteBackupTable {
 		{
 			table: backup.TableRestores,
 			columns: []string{
-				"id",
-				backupColState,
-				"backup_id",
-				"pre_backup_id",
-				"requested_by",
-				backupColStartedAtMs,
-				backupColEndedAtMs,
-				"error",
-				"dev_report",
-				"maintenance_entered",
-				"audit_events",
-				"cleanup_deferrals",
-				"cleanup_wait",
-				"swap_tries",
+				"id", backupColState, "backup_id", "pre_backup_id", "requested_by", backupColStartedAtMs,
+				backupColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
+				"cleanup_deferrals", "cleanup_wait", "swap_tries", "data_unchecked",
 			},
 		},
 		{

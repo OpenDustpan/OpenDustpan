@@ -487,7 +487,7 @@ func requestBody(op Operation) object {
 		media = mediaMergePatch
 	}
 
-	return object{keyRequired: true, keyContent: object{media: object{keySchema: request.ref()}}}
+	return object{keyRequired: !request.optional, keyContent: object{media: object{keySchema: request.ref()}}}
 }
 
 // actionList returns the actions of the operation, each with the kind of its

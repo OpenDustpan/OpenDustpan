@@ -217,6 +217,7 @@ const pkg/backup.CodeBlobsNotBacked pkg/backup.RestoreErrorCode = "restore.blobs
 const pkg/backup.CodeBreakGlassPassword pkg/backup.RestoreErrorCode = "principal.break-glass-password"
 const pkg/backup.CodeDataLive pkg/backup.RestoreErrorCode = "restore.data-live"
 const pkg/backup.CodeDataNotChecked pkg/backup.RestoreErrorCode = "restore.data-not-checked"
+const pkg/backup.CodeDataUnchecked pkg/backup.RestoreErrorCode = "restore.data-unchecked"
 const pkg/backup.CodeLiveBlobsDamaged pkg/backup.RestoreErrorCode = "restore.live-blobs-damaged"
 const pkg/backup.CodeLiveBlobsMissing pkg/backup.RestoreErrorCode = "restore.live-blobs-missing"
 const pkg/backup.CodeNoWorkingBreakGlass pkg/backup.RestoreErrorCode = "principal.no-working-break-glass"
@@ -422,6 +423,7 @@ const pkg/backup.TableUsedTickets untyped string = "used_tickets"
 const pkg/backup.TableWorkspaceClaimTouches untyped string = "workspace_claim_touches"
 const pkg/backup.TableWorkspaceClaimWaits untyped string = "workspace_claim_waits"
 const pkg/backup.TableWorkspaceClaims untyped string = "workspace_claims"
+const pkg/backup.UncheckedRestoreMessage untyped string = "the restored data is live and did not pass its checks, so the installation stays in maintenance mode: restore another backup whose data passes its checks, or explicitly leave maintenance mode with the restore ID and acknowledge the risk"
 const pkg/backup.UnknownSwapText untyped string = "the server could not read whether the database is restored"
 const pkg/backup.WarnAuditAppendFailed pkg/backup.RestoreWarningCode = "audit-append-failed"
 const pkg/backup.WarnBlobsNotHeld pkg/backup.RestoreWarningCode = "blobs-not-held"
@@ -3008,11 +3010,13 @@ func (*pkg/backup.RegistryFilesTooLargeError).Error() string
 func (*pkg/backup.RegistryFilesTooLargeError).Is(target error) bool
 func (*pkg/backup.RestoreService).Cancel(ctx context.Context, id pkg/backup.RestoreID) error
 func (*pkg/backup.RestoreService).Get(ctx context.Context, id pkg/backup.RestoreID) (pkg/backup.RestoreRecord, error)
+func (*pkg/backup.RestoreService).LeaveUnchecked(ctx context.Context, id pkg/backup.RestoreID, entry pkg/audit.Entry) error
 func (*pkg/backup.RestoreService).List(ctx context.Context) ([]pkg/backup.RestoreRecord, error)
 func (*pkg/backup.RestoreService).ReadManifest(ctx context.Context, id pkg/backup.ID) (pkg/backup.Manifest, error)
 func (*pkg/backup.RestoreService).RunOnce(ctx context.Context) error
 func (*pkg/backup.RestoreService).Running(ctx context.Context) (bool, error)
 func (*pkg/backup.RestoreService).Start(ctx context.Context, id pkg/backup.RestoreID, req pkg/backup.RestoreRequest) error
+func (*pkg/backup.RestoreService).Unchecked(ctx context.Context) (pkg/backup.RestoreID, bool, error)
 func (*pkg/backup.RestoreService).Work(ctx context.Context)
 func (*pkg/backup.Service).Await(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, error)
 func (*pkg/backup.Service).Check(ctx context.Context, id pkg/backup.ID) (pkg/backup.LeftOutJobs, error)
@@ -3476,6 +3480,8 @@ func (*pkg/maintenance.Service).Held(ctx context.Context) (bool, error)
 func (*pkg/maintenance.Service).Leave(ctx context.Context) error
 func (*pkg/maintenance.Service).LeaveWith(ctx context.Context, w pkg/maintenance.StateWriter) error
 func (*pkg/maintenance.Service).RecheckWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error)
+func (*pkg/maintenance.UncheckedRestoreError).Error() string
+func (*pkg/maintenance.UncheckedRestoreError).Unwrap() error
 func (*pkg/maintenance.Watcher).State(ctx context.Context) pkg/maintenance.State
 func (*pkg/manuallock.LockedError).Error() string
 func (*pkg/manuallock.LockedError).Is(target error) bool
@@ -4114,6 +4120,7 @@ func (pkg/backup.MFARestore).Entries(at time.Time) []pkg/audit.Entry
 func (pkg/backup.MissingBlobLimit).Exceeded(missing int, named int) bool
 func (pkg/backup.NamespaceMismatchError).Error() string
 func (pkg/backup.Record).RequireSucceeded() error
+func (pkg/backup.RestoreEnd).Unchecked() (pkg/backup.RestoreEnd, error)
 func (pkg/backup.RestoreID).String() string
 func (pkg/backup.RestoreRecord).Warnings() []pkg/backup.RestoreWarning
 func (pkg/backup.RestoreState).String() string
@@ -5135,6 +5142,7 @@ func pkg/durable.ErrorClass(err error) string
 func pkg/durable.NewRunner(cfg pkg/durable.RunnerConfig) (*pkg/durable.Runner, error)
 func pkg/durable.NewScheduler(cfg pkg/durable.SchedulerConfig) (*pkg/durable.Scheduler, error)
 func pkg/durable.Permanent(err error) error
+func pkg/durable.RecordOnly(name string) pkg/durable.Step
 func pkg/durable.TickKey(name string, dueAt time.Time) string
 func pkg/durable/durabletest.NewMem() *pkg/durable/durabletest.Mem
 func pkg/durable/durabletest.NewMemAt(now func() time.Time) *pkg/durable/durabletest.Mem
@@ -6926,8 +6934,8 @@ type pkg/backup.RestoreID string
 type pkg/backup.RestoreLive interface{pkg/installation.MinimumChecker; pkg/backup.PortableExporter; pkg/backup.KeyPeeker; pkg/backup.KindReader; pkg/backup.Fencer; pkg/backup.RestoreOperations; pkg/backup.RestoreStaging}
 type pkg/backup.RestoreMaintenance interface{EnterWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error); Get(ctx context.Context) (pkg/maintenance.State, error); Held(ctx context.Context) (bool, error); LeaveWith(ctx context.Context, w pkg/maintenance.StateWriter) error; RecheckWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error)}
 type pkg/backup.RestoreMaintenanceResult struct{Entered bool "json:\"entered\""; Canceled []string "json:\"canceled\""; Token int64 "json:\"token\""}
-type pkg/backup.RestoreOperations interface{AppendRestoreAudit(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); CheckRestoreFence(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID) error; ConfirmRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, want pkg/maintenance.State, canceled []string) (entered bool, err error); CountRestoreSwap(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) (int, error); DeferRestoreCleanup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) (int, error); FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]pkg/backup.RestoreRecord, error); FinishRestore(ctx context.Context, f pkg/durable.StepFence, end pkg/backup.RestoreEnd) (pkg/backup.RestoreRecord, error); GetRestore(ctx context.Context, id pkg/backup.RestoreID) (pkg/backup.RestoreRecord, error); LeaveRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID) error; ListRestores(ctx context.Context) ([]pkg/backup.RestoreRecord, error); MarkRestoreApplying(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, preBackupID pkg/backup.ID, result []byte) error; RecordRestoreEvent(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, object string) error; RecordRestoreReport(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, report pkg/backup.DevStripReport) error; RestoreEvents(ctx context.Context, id pkg/backup.RestoreID) ([]string, error); RestoreMaintenanceEntered(ctx context.Context, id pkg/backup.RestoreID) (bool, error); SetRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, expected pkg/maintenance.State, next pkg/maintenance.State) error; StartRestore(ctx context.Context, r pkg/backup.RestoreRecord, start pkg/durable.StartRequest) error}
-type pkg/backup.RestoreRecord struct{StartedAt time.Time; EndedAt time.Time; ID pkg/backup.RestoreID; BackupID pkg/backup.ID; PreBackupID pkg/backup.ID; RequestedBy string; Error string; State pkg/backup.RestoreState; DevReport *pkg/backup.DevStripReport; CleanupWait string; CleanupDeferrals int}
+type pkg/backup.RestoreOperations interface{AppendRestoreAudit(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); CheckRestoreFence(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID) error; ConfirmRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, want pkg/maintenance.State, canceled []string) (entered bool, err error); CountRestoreSwap(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) (int, error); DeferRestoreCleanup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) (int, error); FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool, ids []pkg/backup.RestoreID) ([]pkg/backup.RestoreRecord, error); FinishRestore(ctx context.Context, f pkg/durable.StepFence, end pkg/backup.RestoreEnd) (pkg/backup.RestoreRecord, error); GetRestore(ctx context.Context, id pkg/backup.RestoreID) (pkg/backup.RestoreRecord, error); LeaveRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID) error; LeaveUncheckedRestore(ctx context.Context, id pkg/backup.RestoreID, entry pkg/audit.Entry) error; ListRestores(ctx context.Context) ([]pkg/backup.RestoreRecord, error); MarkRestoreApplying(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, preBackupID pkg/backup.ID, result []byte) error; PassRestoreChecks(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) error; PassRestoreChecksUnaudited(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, result []byte) error; RecordRestoreEvent(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, object string) error; RecordRestoreReport(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, report pkg/backup.DevStripReport) error; RestoreEvents(ctx context.Context, id pkg/backup.RestoreID) ([]string, error); RestoreMaintenanceEntered(ctx context.Context, id pkg/backup.RestoreID) (bool, error); SetRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, expected pkg/maintenance.State, next pkg/maintenance.State) error; StartRestore(ctx context.Context, r pkg/backup.RestoreRecord, start pkg/durable.StartRequest) error; UncheckedRestore(ctx context.Context) (pkg/backup.RestoreID, bool, error)}
+type pkg/backup.RestoreRecord struct{StartedAt time.Time; EndedAt time.Time; ID pkg/backup.RestoreID; BackupID pkg/backup.ID; PreBackupID pkg/backup.ID; RequestedBy string; Error string; State pkg/backup.RestoreState; DevReport *pkg/backup.DevStripReport; CleanupWait string; CleanupDeferrals int; DataUnchecked bool}
 type pkg/backup.RestoreRequest struct{BackupID pkg/backup.ID; PreBackupID pkg/backup.ID; CheckOnly bool; Force bool; RequestedBy string; KeepAccessTables bool}
 type pkg/backup.RestoreService struct{}
 type pkg/backup.RestoreStageInput struct{Open pkg/backup.PortableOpener; Want pkg/backup.Summary; Files []pkg/backup.PortableFile; Options pkg/backup.StageOptions; Strip bool; StripMode pkg/backup.DevStripMode}
@@ -7913,6 +7921,7 @@ type pkg/maintenance.Service struct{}
 type pkg/maintenance.State string
 type pkg/maintenance.StateWriter interface{Actor() string; Check(ctx context.Context, unit string) error; LeaveMaintenance(ctx context.Context) error; SetStateIf(ctx context.Context, expected pkg/maintenance.State, next pkg/maintenance.State) error}
 type pkg/maintenance.Store interface{GetState(ctx context.Context) (pkg/maintenance.State, error); LeaveMaintenance(ctx context.Context) error; SetState(ctx context.Context, state pkg/maintenance.State) error; SetStateIf(ctx context.Context, expected pkg/maintenance.State, next pkg/maintenance.State) error}
+type pkg/maintenance.UncheckedRestoreError struct{Restore string; Running bool}
 type pkg/maintenance.Watcher struct{}
 type pkg/manuallock.Authorizer interface{Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error}
 type pkg/manuallock.Config struct{Store pkg/manuallock.Store; Namespaces pkg/namespace.Store; Authorizer pkg/manuallock.Authorizer; Phases pkg/manuallock.PhaseClock; Now func() time.Time}
@@ -9812,6 +9821,8 @@ var pkg/maintenance.ErrInMaintenance error
 var pkg/maintenance.ErrInvalidRevocation error
 var pkg/maintenance.ErrInvalidState error
 var pkg/maintenance.ErrMissingDependency error
+var pkg/maintenance.ErrNoUncheckedRestore error
+var pkg/maintenance.ErrRestoreUnchecked error
 var pkg/maintenance.ErrStateChanged error
 var pkg/maintenance.ErrUnavailable error
 var pkg/manuallock.ErrAlreadyLocked error

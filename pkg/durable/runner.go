@@ -100,6 +100,17 @@ const StepFailed = "failed"
 type Step struct {
 	Name string
 	Run  StepFunc
+	// recordOnly marks a step that RecordOnly made.
+	recordOnly bool
+}
+
+// RecordOnly returns a step that the runner never runs and never records. A
+// Run function of the same kind records it with the claim of its operation,
+// for a decision that must outlive the holder and that is not on the normal
+// path, for example that the operation fails. The kind names it, because the
+// runner fails an operation with a recorded step that its kind does not define.
+func RecordOnly(name string) Step {
+	return Step{Name: name, Run: nil, recordOnly: true}
 }
 
 // StepContext is what a step gets: the operation as the runner knows it,
@@ -330,7 +341,7 @@ func checkKind(k KindSpec) error {
 	seen := make(map[string]bool, len(k.Steps))
 
 	for _, st := range k.Steps {
-		if st.Name == "" || st.Run == nil || seen[st.Name] {
+		if st.Name == "" || (st.Run == nil) != st.recordOnly || seen[st.Name] {
 			return fmt.Errorf("%w: kind %q has a step %q with no name, no function or a second definition",
 				ErrInvalid, k.Kind, st.Name)
 		}
@@ -653,11 +664,19 @@ func stopOutcome(err error) outcome {
 	}
 }
 
+// runs reports whether the runner runs st for op: no step of the name is
+// recorded, and the step is not only a record.
+func runs(st Step, op *Operation) bool {
+	_, done := op.Step(st.Name)
+
+	return !done && !st.recordOnly
+}
+
 // runSteps runs the steps of op that are not recorded, in order. It adds
 // each recorded step to op.
 func (r *Runner) runSteps(ctx context.Context, op *Operation, log *slog.Logger) (outcome, error) {
 	for _, st := range r.kinds[op.Kind].Steps {
-		if _, done := op.Step(st.Name); done {
+		if !runs(st, op) {
 			continue
 		}
 

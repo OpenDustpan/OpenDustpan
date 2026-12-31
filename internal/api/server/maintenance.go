@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -27,7 +28,9 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
@@ -65,6 +68,18 @@ type Maintenance interface {
 // maintenanceStateResponse answers the installation state.
 type maintenanceStateResponse struct {
 	State string `json:"state"`
+	// UncheckedRestore is the restore that keeps maintenance mode, because its
+	// live data did not pass its checks. It is absent for any other reason.
+	UncheckedRestore *uncheckedRestoreJSON `json:"uncheckedRestore,omitempty"`
+}
+
+// uncheckedRestoreJSON names a restore whose live data did not pass its
+// checks. FailureCode is an error code of the catalog, and Message a fixed text of the
+// server. The error text of the restore is only in the restore answer.
+type uncheckedRestoreJSON struct {
+	ID          string `json:"id"`
+	FailureCode string `json:"failureCode"`
+	Message     string `json:"message"`
 }
 
 // enterMaintenanceRequest asks to enter maintenance mode. Force cancels the
@@ -108,7 +123,42 @@ func (h *Handler) getMaintenance(
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, maintenanceStateResponse{State: state.String()})
+	doc := maintenanceStateResponse{State: state.String(), UncheckedRestore: nil}
+
+	if state == maintenance.StateMaintenance {
+		restore, found, err := h.uncheckedRestore(ctx)
+		if err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
+
+		if found {
+			doc.UncheckedRestore = &uncheckedRestoreJSON{
+				ID:          restore.String(),
+				FailureCode: errcode.RestoreDataUnchecked,
+				Message:     backup.UncheckedRestoreMessage,
+			}
+		}
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, doc)
+}
+
+// uncheckedRestore returns the newest restore whose live data did not pass its
+// checks. A server with no backup target has no restore service and reports
+// none.
+func (h *Handler) uncheckedRestore(ctx context.Context) (backup.RestoreID, bool, error) {
+	if h.restores == nil {
+		return "", false, nil
+	}
+
+	restore, found, err := h.restores.Unchecked(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("unchecked restore: %w", err)
+	}
+
+	return restore, found, nil
 }
 
 // enterMaintenance moves the installation to maintenance mode. An empty body
@@ -262,17 +312,107 @@ func parseEnterRequest(w http.ResponseWriter, r *http.Request) (enterMaintenance
 	return req, nil
 }
 
-// leaveMaintenance moves the installation back to normal operation.
+// leaveMaintenanceRequest asks to leave maintenance mode. UncheckedRestore is
+// the restore whose live data did not pass its checks, or nil when the caller
+// names none. Naming it is an explicit override that acknowledges the risk; it
+// does not validate the data.
+type leaveMaintenanceRequest struct {
+	UncheckedRestore *string `json:"uncheckedRestore,omitempty"`
+}
+
+// parseLeaveRequest decodes the leave body and returns the restore that it
+// names. An empty body and an empty object name none. An ID with another format
+// than the one of a restore is refused, so it reaches no store and no log.
+func parseLeaveRequest(w http.ResponseWriter, r *http.Request) (backup.RestoreID, error) {
+	var req leaveMaintenanceRequest
+
+	err := textbody.Decode(w, r, maxEnterBodyBytes, &req, textbody.Object(), textbody.AllowEmpty())
+	if err != nil {
+		return "", errInvalidBody
+	}
+
+	if req.UncheckedRestore == nil {
+		return "", nil
+	}
+
+	id, err := backup.ParseRestoreID(*req.UncheckedRestore)
+	if err != nil {
+		return "", errInvalidBody
+	}
+
+	return id, nil
+}
+
+// leaveMaintenance moves the installation back to normal operation. When a
+// restore keeps maintenance mode because its live data did not pass its
+// checks, the body must name this restore. The leave then writes an audit entry
+// that names the restore and its code. A refused leave writes a denied entry.
 func (h *Handler) leaveMaintenance(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object,
 ) {
 	ctx := r.Context()
 
-	if err := h.maintenance.Leave(ctx); err != nil {
+	restore, err := parseLeaveRequest(w, r)
+	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, maintenanceStateResponse{State: maintenance.StateNormal.String()})
+	if err := h.leaveOf(ctx, restore, callerEntry(r, p, identity.ActionServerMaintenance)); err != nil {
+		h.auditRefusedLeave(r, p, err)
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, maintenanceStateResponse{
+		State: maintenance.StateNormal.String(), UncheckedRestore: nil,
+	})
+}
+
+// leaveOf leaves maintenance mode for the caller of entry, who explicitly
+// acknowledges the risk of the unchecked data of restore, or who names no
+// restore. The leave with a restore is an override, not validation. The store
+// compares the restore in the transaction that ends the mode.
+func (h *Handler) leaveOf(ctx context.Context, restore backup.RestoreID, entry audit.Entry) error {
+	if restore == "" {
+		if err := h.maintenance.Leave(ctx); err != nil {
+			return fmt.Errorf("leave maintenance mode: %w", err)
+		}
+
+		return nil
+	}
+
+	if h.restores == nil {
+		return errNoBackupTarget
+	}
+
+	if err := h.restores.LeaveUnchecked(ctx, restore, entry); err != nil {
+		return fmt.Errorf("leave maintenance mode: %w", err)
+	}
+
+	return nil
+}
+
+// auditRefusedLeave writes the denied entry of a leave that names no restore
+// or the wrong one. Each other error writes none, as before.
+func (h *Handler) auditRefusedLeave(r *http.Request, p identity.Principal, err error) {
+	object := "leave maintenance mode"
+
+	var reason string
+
+	switch unchecked, ok := errors.AsType[*maintenance.UncheckedRestoreError](err); {
+	case ok:
+		object += "; restore " + unchecked.Restore + ": " + errcode.RestoreDataUnchecked
+		reason = errcode.MaintenanceRestoreUnchecked
+	case errors.Is(err, maintenance.ErrNoUncheckedRestore):
+		reason = errcode.MaintenanceNoUncheckedRestore
+	default:
+		return
+	}
+
+	h.appendServerChangeReason(r, p, serverChange{
+		at: h.now().UTC(), action: identity.ActionServerMaintenance, object: object, outcome: audit.OutcomeDenied,
+	}, reason)
 }

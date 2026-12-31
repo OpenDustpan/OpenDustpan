@@ -227,6 +227,7 @@ func TestRestoreCancelRefusedAfterRightRevoked(t *testing.T) {
 	deny := map[identity.Action]bool{}
 	fix := newRestoreFixtureWorkers(t, stores, target, nil, restoreFixtureOptions{
 		workers: nil, authz: selectiveAuthorizer{deny: deny},
+		maint: nil,
 	})
 	release := sync.OnceFunc(func() { close(target.gate) })
 	t.Cleanup(release)
@@ -282,6 +283,7 @@ func TestRestoreStartRefusedAfterRightRevoked(t *testing.T) {
 	deny := map[identity.Action]bool{}
 	fix := newRestoreFixtureWorkers(t, stores, stores.target, nil, restoreFixtureOptions{
 		workers: nil, authz: selectiveAuthorizer{deny: deny},
+		maint: nil,
 	})
 
 	first := startRestore(t, fix.handler, request)

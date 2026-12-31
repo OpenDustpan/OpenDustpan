@@ -291,6 +291,12 @@ func TestNewRunnerValidates(t *testing.T) {
 		"step no func": with(func(c *durable.RunnerConfig) {
 			c.Kinds[0].Steps = []durable.Step{{Name: "a", Run: nil}}
 		}),
+		"duplicate record-only step": with(func(c *durable.RunnerConfig) {
+			c.Kinds[0].Steps = []durable.Step{ok, durable.RecordOnly("a")}
+		}),
+		"record-only step no name": with(func(c *durable.RunnerConfig) {
+			c.Kinds[0].Steps = []durable.Step{ok, durable.RecordOnly("")}
+		}),
 		"reserved step name": with(func(c *durable.RunnerConfig) {
 			c.Kinds[0].Steps = []durable.Step{{Name: durable.StepFailed, Run: ok.Run}}
 		}),
@@ -812,6 +818,57 @@ func TestRunnerFailsUnknownStep(t *testing.T) {
 	got := waitFor(t, store, op.ID, "failed", inState(durable.StateFailed))
 	if got.Failures != 1 || rec.count("one") != 0 || !strings.Contains(got.LastError, `"renamed"`) {
 		t.Fatalf("operation = %+v, want failed at once with an error that names the step", got)
+	}
+}
+
+// TestRunnerNeverRunsARecordOnlyStep proves that an operation ends with no
+// record of a record-only step, and that a worker that takes over an
+// operation with that record runs its steps and can read it.
+func TestRunnerNeverRunsARecordOnlyStep(t *testing.T) {
+	t.Parallel()
+
+	store := durabletest.NewMem().Store()
+	plain := start(t, store, "plain")
+
+	var decided atomic.Bool
+
+	rec := newRecorder()
+	one := rec.step("one", func(_ context.Context, sc durable.StepContext) ([]byte, error) {
+		if _, ok := sc.Operation.Step("decision"); ok {
+			decided.Store(true)
+		}
+
+		return nil, nil
+	})
+	stop := runInBackground(t, newTestRunner(t, store, "a", one, durable.RecordOnly("decision")))
+
+	got := waitFor(t, store, plain.ID, "succeeded", inState(durable.StateSucceeded))
+	if _, ok := got.Step("decision"); ok || decided.Load() {
+		t.Fatalf("operation = %+v, want no record of the decision", got)
+	}
+
+	stop()
+
+	op := start(t, store, "decided")
+
+	old, err := store.Claim(t.Context(), durable.ClaimRequest{
+		Owner: "old", Kinds: []durable.Kind{testKind}, MaxVersions: nil, Lease: testLease,
+		TakeCanceled: false,
+	})
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+
+	if err := store.RecordStep(t.Context(), old.Claim.Step("decision"), nil); err != nil {
+		t.Fatalf("RecordStep: %v", err)
+	}
+
+	runInBackground(t, newTestRunner(t, store, "b", one, durable.RecordOnly("decision")))
+	waitFor(t, store, op.ID, "succeeded", inState(durable.StateSucceeded))
+
+	if !decided.Load() || rec.count("one") != 2 {
+		t.Fatalf("decision read = %t, runs = %d; want the step to run and to read the decision",
+			decided.Load(), rec.count("one"))
 	}
 }
 

@@ -462,7 +462,7 @@ func TestParseIsDeterministic(t *testing.T) {
 func coveredOperations() []string {
 	return []string{
 		"createProfile", "createProfileRevision", "getCapabilities", "getNotificationSink",
-		"getPreferences", "getProfile", "listNotificationSinks",
+		"getPreferences", "getProfile", "leaveMaintenance", "listNotificationSinks",
 	}
 }
 
@@ -541,6 +541,9 @@ func publishedChecks() []publishedCheck {
 	return append([]publishedCheck{
 		{"getCapabilities", "is public with no action", func(o model.Operation) bool {
 			return o.Public && len(o.Actions) == 0
+		}},
+		{"leaveMaintenance", "allows leaving without a body or with a restore ID", func(o model.Operation) bool {
+			return o.Body != nil && !o.Body.Required
 		}},
 		{"getNotificationSink", "has its path parameters in the order of the path", func(o model.Operation) bool {
 			return len(o.Parameters) == 2 && o.Parameters[0].Name == "namespace" && o.Parameters[1].Name == "sink_id"
