@@ -348,6 +348,18 @@ func (connections) ListConnections(_ context.Context, ns namespace.Name) ([]forg
 	return []forge.ConnectionRecord{connection(ns, connRW)}, nil
 }
 
+// noConnections is a namespace with no Git host connection, so it has no
+// default connection.
+type noConnections struct{}
+
+func (noConnections) GetConnection(context.Context, namespace.Name, string) (forge.ConnectionRecord, error) {
+	return forge.ConnectionRecord{}, forge.ErrConnectionNotFound
+}
+
+func (noConnections) ListConnections(context.Context, namespace.Name) ([]forge.ConnectionRecord, error) {
+	return nil, nil
+}
+
 type pools struct{}
 
 func (pools) Pool(_ context.Context, id string) (runner.Pool, error) {
@@ -523,6 +535,7 @@ func newRigWith(t *testing.T, sg unitsettingssvc.Suggester, holds ...string) *ri
 			preMergeApply:        false,
 			collection:           nil,
 			withoutCollections:   false,
+			withoutConnections:   false,
 		},
 		holds...,
 	)
@@ -540,6 +553,9 @@ type rigOptions struct {
 	collection *collection.Collection
 	// withoutCollections builds the handler with no collection service.
 	withoutCollections bool
+	// withoutConnections builds the namespace with no Git host connection, so it
+	// has no default connection.
+	withoutConnections bool
 	// serviceAuthorizer is the authorizer of the service. Nil means the one of
 	// the handler.
 	serviceAuthorizer identity.Authorizer
@@ -571,8 +587,13 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 		serviceAuthorizer = r.authz
 	}
 
+	conns := unitsettingssvc.Connections(connections{})
+	if opts.withoutConnections {
+		conns = noConnections{}
+	}
+
 	svc, err := unitsettingssvc.New(unitsettingssvc.Config{
-		Store: r.store, Fences: fences{}, Connections: connections{}, Pools: pools{},
+		Store: r.store, Fences: fences{}, Connections: conns, Pools: pools{},
 		PreMergeApply: opts.preMergeApply,
 		Profiles:      revisions{}, Authorizer: serviceAuthorizer,
 		Now: func() time.Time { return time.Unix(1_800_000_000, 0) },

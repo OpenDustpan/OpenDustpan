@@ -46,12 +46,26 @@ A `PUT` needs more actions when its body asks for them:
 
 | Action | When |
 | --- | --- |
-| `namespace:use-git-host-connection` on the namespace | The body names a connection that the record did not name, or the effective connection changes. |
+| `namespace:use-git-host-connection` on the namespace | The body changes `codeLocation.connection`, `codeLocation.repository` or `codeLocation.ref`: it sets, changes or clears one of them. |
 | `unit:define-steps` on the unit | The body changes the custom steps, or the source or the profile of the execution settings. |
 | `profile:read` on the profile | The body selects a profile that the record did not select. |
 
-A `DELETE` of settings that have custom steps or select a profile needs
-`unit:define-steps` too, because the unit then runs other commands.
+A change of `codeLocation.connection`, `codeLocation.repository` or
+`codeLocation.ref` needs `namespace:use-git-host-connection` also when the
+settings name no connection and when the namespace has no default connection,
+because a default connection or a write-back can make the change consequential.
+A change of only `codeLocation.directory` does not need it. A write that keeps
+these three fields, for example one that changes only the runner pool, needs no
+new action. The answer 403 names the action, the field that triggered it and who
+can grant the action. It does not name a connection that the request names. See
+[Connect GitHub](../guides/connect-github.md#a-person-cannot-change-the-repository-of-a-workspace).
+
+A `DELETE` of settings that name a connection, a repository or a branch needs
+`namespace:use-git-host-connection` too, because it clears those fields. A
+`DELETE` of a record that names none of them, for example one that sets only the
+runner pool or the directory, needs no such action. A `DELETE` of settings that
+have custom steps or select a profile needs `unit:define-steps` too, because the
+unit then runs other commands.
 
 The built-in role `maintainer` holds `namespace:use-git-host-connection` and
 `collection:set-unit-defaults`. The action `collection:update` does not include
@@ -76,19 +90,21 @@ ASCII characters. The server keeps the record of a key for 24 hours.
   It answers the first answer with the header `Idempotent-Replayed: true`.
 - Before it answers, a replay checks the actions again. A caller who lost an
   action gets 403 and not the stored answer. With a key, a `PUT` of the settings
-  needs `namespace:use-git-host-connection` for each connection that the body
-  names, and `unit:define-steps` when the body sets steps or an execution source.
-  It needs `profile:read` on the profile that the body names. A replay cannot
-  compare the body with the record that the first request changed.
+  needs `namespace:use-git-host-connection` when the body names a connection, a
+  repository or a branch. It needs `unit:define-steps` when the body sets steps
+  or an execution source. It needs `profile:read` on the profile that the body
+  names. A replay cannot compare the body with the record that the first request
+  changed.
 - A replay of a `DELETE` checks `unit:manage` only. The first request deleted the
   record, so the server cannot tell if it had steps or an execution source. The
   stored answer has no content.
 - This rule has a cost. A caller who holds `unit:manage` but not
   `namespace:use-git-host-connection` cannot send a `PUT` with a key that names
-  a connection, also when the record already names that connection. The same
-  caller can send the `PUT` without a key, because that path needs the action
-  only when the connection changes. A workflow engine that retries calls sends
-  a key, so its identity needs the action.
+  a connection, a repository or a branch, also when the record already names
+  it. The same caller can send the `PUT` without a key, because that path needs
+  the action only when the connection, the repository or the branch changes. A
+  workflow engine that retries calls sends a key, so its identity needs the
+  action.
 - The server compares a request with the first request by the body, the query,
   the `If-Match` header and the `If-None-Match` header. The same key and the
   same body with another value of one of these headers is another request: it fails with 422 and the code

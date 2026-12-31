@@ -122,6 +122,7 @@ func TestCollectionTimingAgainstTheOtherLevels(t *testing.T) {
 		preMergeApply:        true,
 		collection:           nil,
 		withoutCollections:   false,
+		withoutConnections:   false,
 	}
 
 	r := newRigFull(t, suggester{err: nil}, able, fullAccess()...)
@@ -159,6 +160,7 @@ func TestCollectionPathFailsClosed(t *testing.T) {
 		preMergeApply:        false,
 		collection:           nil,
 		withoutCollections:   false,
+		withoutConnections:   false,
 	}
 	none := same
 	none.withoutCollections = true
@@ -245,6 +247,7 @@ func TestKeyedCollectionDefaultsOfANewCollection(t *testing.T) {
 		preMergeApply:        false,
 		collection:           row,
 		withoutCollections:   false,
+		withoutConnections:   false,
 	}, fullAccess()...)
 	header := keyedHeader("again-1", `"0"`)
 	body := timingBody("post-merge", false)
