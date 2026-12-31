@@ -35,7 +35,14 @@ func runningLatestCases() []runningLatestCase {
 					t.Fatalf("latest state version of the base: %v", err)
 				}
 
-				plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+				plan := stack.Plan{
+					Kind:         stack.KindUpdate,
+					DryRun:       false,
+					CreatedBy:    "",
+					RestoredFrom: 0,
+					GitHead:      "",
+					GateBasis:    "",
+				}
 
 				u, err := f.svc.Create(t.Context(), f.ref, plan)
 				if err != nil {
@@ -54,7 +61,14 @@ func runningLatestCases() []runningLatestCase {
 			start: func(t *testing.T, f *buildFixture) (int64, []byte) {
 				t.Helper()
 
-				plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+				plan := stack.Plan{
+					Kind:         stack.KindUpdate,
+					DryRun:       false,
+					CreatedBy:    "",
+					RestoredFrom: 0,
+					GitHead:      "",
+					GateBasis:    "",
+				}
 
 				u, err := f.svc.Create(t.Context(), f.ref, plan)
 				if err != nil {

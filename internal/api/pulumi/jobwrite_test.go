@@ -71,7 +71,7 @@ func newUpdatePath(t *testing.T, f updateFixture, job string) string {
 	t.Helper()
 
 	u, err := f.updates.Create(stack.WithJob(t.Context(), job), f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""})
+		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}

@@ -51,6 +51,13 @@ func (g *fakeGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate.
 	return g.decision, g.err
 }
 
+// GuardStateStart answers as GuardStateWrite does.
+func (g *fakeGuard) GuardStateStart(
+	ctx context.Context, w gate.StateWrite, _ string,
+) (gate.Decision, error) {
+	return g.GuardStateWrite(ctx, w)
+}
+
 // GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
 func (g *fakeGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
 	_, err := g.GuardStateWrite(ctx, w)
@@ -90,7 +97,15 @@ func (r *recorder) entries() []string {
 
 // decision returns a decision with the result and the record ID.
 func decision(result gate.Result, rec gate.RecordID) gate.Decision {
-	return gate.Decision{Record: rec, Result: result, Requirements: nil, Warnings: nil, AutoApply: false}
+	return gate.Decision{
+		Record:       rec,
+		Result:       result,
+		Requirements: nil,
+		Warnings:     nil,
+		AutoApply:    false,
+		Basis:        "",
+		Revision:     "",
+	}
 }
 
 // principal returns a principal with the credential and the job ID.
@@ -270,6 +285,7 @@ func TestAdmitAdmitsAPassedBreakGlass(t *testing.T) {
 	d := gate.Decision{
 		Record: "rec-bg", Result: gate.ResultWarn, Requirements: nil, AutoApply: false,
 		Warnings: []string{"a break-glass pass let the write through a gate in error"},
+		Basis:    "", Revision: "",
 	}
 	guard := &fakeGuard{mu: sync.Mutex{}, decision: d, err: nil, got: nil}
 	rec := &recorder{mu: sync.Mutex{}, reasons: nil}
@@ -979,6 +995,56 @@ func TestStateUnreadableLimit(t *testing.T) {
 
 			if len(guard.asked()) != 0 {
 				t.Fatalf("the guard was asked %d times, want 0", len(guard.asked()))
+			}
+		})
+	}
+}
+
+// TestGatesRefusedOnlyForADefinitiveDenial proves that only a definitive gate
+// denial counts as a refusal that can end an update. An evaluation failure and
+// an access limit do not, and a refusal with no decision record does not.
+func TestGatesRefusedOnlyForADefinitiveDenial(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		refusal *gate.RefusalError
+		want    bool
+	}{
+		"a definitive gate denial": {
+			refusal: &gate.RefusalError{Err: gate.ErrDenied, Record: "gdr-1", Messages: nil, Job: nil},
+			want:    true,
+		},
+		"a gate in error": {
+			refusal: &gate.RefusalError{Err: gate.ErrRuleFailed, Record: "gdr-1", Messages: nil, Job: nil},
+			want:    false,
+		},
+		"an engine that does not answer": {
+			refusal: &gate.RefusalError{Err: gate.ErrNoAnswer, Record: "gdr-1", Messages: nil, Job: nil},
+			want:    false,
+		},
+		"an access limit": {
+			refusal: &gate.RefusalError{Err: gate.ErrLimited, Record: "gdr-1", Messages: nil, Job: nil},
+			want:    false,
+		},
+		"an access limit that cannot be evaluated": {
+			refusal: &gate.RefusalError{Err: gate.ErrLimitPrincipal, Record: "gdr-1", Messages: nil, Job: nil},
+			want:    false,
+		},
+		"a denial with no decision record": {
+			refusal: &gate.RefusalError{Err: gate.ErrDenied, Record: "", Messages: nil, Job: nil},
+			want:    false,
+		},
+		"no refusal": {refusal: nil, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			out := stategate.Outcome{
+				Allowed: false, Unavailable: nil, Refusal: tc.refusal, Code: "", Detail: "",
+				Record: "", Basis: "", Revision: "", SubjectID: "",
+			}
+			if got := out.GatesRefused(); got != tc.want {
+				t.Errorf("GatesRefused() = %t, want %t", got, tc.want)
 			}
 		})
 	}

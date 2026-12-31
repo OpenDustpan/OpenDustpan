@@ -2362,6 +2362,7 @@ CREATE TABLE updates (
     ended_at_ms bigint NOT NULL,
     stack_id text NOT NULL,
     created_by text DEFAULT ''::text NOT NULL,
+    created_by_principal_id text DEFAULT ''::text NOT NULL,
     restored_from bigint DEFAULT 0 NOT NULL,
     journal_version bigint DEFAULT 0 NOT NULL,
     journal_closed boolean DEFAULT false NOT NULL,
@@ -2372,7 +2373,9 @@ CREATE TABLE updates (
     job_claim bigint DEFAULT 0 NOT NULL,
     job_fence bigint DEFAULT 0 NOT NULL,
     git_head text DEFAULT ''::text NOT NULL,
-    cli_version text DEFAULT ''::text NOT NULL
+    cli_version text DEFAULT ''::text NOT NULL,
+    gate_basis text DEFAULT ''::text NOT NULL,
+    end_reason text DEFAULT ''::text NOT NULL
 );
 
 CREATE TABLE used_assertions (
@@ -3832,6 +3835,8 @@ CREATE TABLE installation (
     state text DEFAULT 'normal'::text NOT NULL,
     kind text,
     housekeeping_installed_at_ms bigint,
+    failover_version_floor bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT installation_failover_version_floor_check CHECK ((failover_version_floor >= 0)),
     CONSTRAINT installation_id_check CHECK ((id = 1)),
     CONSTRAINT installation_kind_check CHECK (((kind IS NULL) OR (kind = ANY (ARRAY['dev'::text, 'production'::text])))),
     CONSTRAINT installation_state_check CHECK ((state = ANY (ARRAY['normal'::text, 'maintenance'::text])))

@@ -214,6 +214,7 @@ func (s storeSessions) signIn() *apiserver.SignIn {
 	return &apiserver.SignIn{
 		Rebind:              nil,
 		CASAllowedRanges:    nil,
+		HeaderAllowedRanges: nil,
 		Service:             s.service,
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),

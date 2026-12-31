@@ -77,15 +77,17 @@ type StateWrite struct {
 func (s *Service) GuardStateWrite(ctx context.Context, w StateWrite) (Decision, error) {
 	ctx = withFactMemo(ctx)
 
-	subject, err := s.subjects.Subject(ctx, w.Principal)
+	subject, err := s.writeSubject(ctx, w)
 	if err != nil {
 		return Decision{}, fmt.Errorf("state.write: %w", err)
 	}
 
 	d, err := s.guardSubjectWrite(ctx, w, subject)
 	if err != nil {
-		return Decision{}, withJobClaim(err, subject.Job)
+		return Decision{}, WithSubjectID(withJobClaim(err, subject.Job), subject.PrincipalID)
 	}
+
+	d.subjectID = subject.PrincipalID
 
 	return d, nil
 }
@@ -107,7 +109,7 @@ func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
 		return nil
 	}
 
-	subject, err := s.subjects.Subject(ctx, w.Principal)
+	subject, err := s.writeSubject(ctx, w)
 	if err != nil {
 		return fmt.Errorf("state.write under a lock: %w", err)
 	}
@@ -131,6 +133,28 @@ func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
 	}
 
 	return nil
+}
+
+// writeSubject returns the subject of the principal of w. It returns an error
+// that wraps identity.ErrDenied for a principal with a job ID or a job token
+// whose subject has another credential than a job token.
+func (s *Service) writeSubject(ctx context.Context, w StateWrite) (Subject, error) {
+	subject, err := s.subjects.Subject(ctx, w.Principal)
+	if err != nil {
+		return Subject{}, err
+	}
+
+	// Defense in depth: the authenticator sets a job ID only with the
+	// credential of a job token, and the HTTP adapters refuse another
+	// credential with a job ID. The subject source keeps the credential of a
+	// job token. This check does not rely on them: without it, such a
+	// principal is a person here and skips the job model.
+	job := w.Principal.JobID != "" || w.Principal.Credential == identity.CredentialJobToken
+	if job && subject.Credential != CredentialJobToken {
+		return Subject{}, fmt.Errorf("%w: the principal has a job and no job token", identity.ErrDenied)
+	}
+
+	return subject, nil
 }
 
 // withJobClaim returns err with the job claim on its refusal. A refusal of
@@ -167,12 +191,8 @@ func withJobClaim(err error, job *JobClaim) error {
 // guardSubjectWrite checks the access limits and evaluates the gates of w
 // for subject.
 func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject Subject) (Decision, error) {
-	if !subject.BreakGlassAccount {
-		call := AccessCall{Principal: w.Principal, Action: w.Action, Object: w.Unit}
-
-		if limitErr := s.checkLimits(ctx, subject, call, recordRefusal); limitErr != nil {
-			return Decision{}, limitErr
-		}
+	if err := s.checkWriteLimits(ctx, w, subject); err != nil {
+		return Decision{}, err
 	}
 
 	// The fence is read for each credential: a write with a job token that the
@@ -182,7 +202,31 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 		return Decision{}, fmt.Errorf("state.write: fence: %w", err)
 	}
 
-	return s.Evaluate(ctx, Change{
+	c := stateWriteChange(w, subject)
+	c.Fence = fence
+
+	return s.Evaluate(ctx, c)
+}
+
+// checkWriteLimits checks the access limits of the action of w. A session of a
+// break-glass account is outside the limits.
+func (s *Service) checkWriteLimits(ctx context.Context, w StateWrite, subject Subject) error {
+	if subject.BreakGlassAccount {
+		return nil
+	}
+
+	return s.checkLimits(
+		ctx,
+		subject,
+		AccessCall{Principal: w.Principal, Action: w.Action, Object: w.Unit},
+		recordRefusal,
+	)
+}
+
+// stateWriteChange returns the change of w at state.write, with no fence. The
+// caller sets the fence before the evaluation writes a record.
+func stateWriteChange(w StateWrite, subject Subject) Change {
+	return Change{
 		Point:      PointStateWrite,
 		Namespace:  w.Unit.Namespace(),
 		Ref:        ChangeRef{Kind: ChangeStateWrite, ID: ""},
@@ -195,10 +239,10 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 		PlanLock:   w.PlanLock,
 		BreakGlass: w.BreakGlass,
 		Caller:     &w.Principal,
-		Fence:      fence,
+		Fence:      namespace.Fence{Namespace: "", FailoverVersion: 0},
 		State:      w.State,
 		PathSets:   nil,
-	})
+	}
 }
 
 // unitEval holds what the evaluation of one unit needs.
@@ -237,6 +281,10 @@ type gateRun struct {
 	// refusal: no deny, no approval and no engine failure that
 	// stops the change.
 	onlyErrors bool
+	// basis and revision describe what the gates of state.write read. They
+	// are the zero value at each other point.
+	basis    string
+	revision string
 }
 
 // unitEffect collects what the enforced gates say about one unit.
@@ -359,6 +407,9 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 		Requirements: nil,
 		Warnings:     run.warnings,
 		AutoApply:    false,
+		Basis:        run.basis,
+		Revision:     run.revision,
+		subjectID:    "",
 	}, nil
 }
 
@@ -403,25 +454,20 @@ func (r *gateRun) storeRefused(ctx context.Context, rec Record) error {
 
 // newStateWriteRun reads the configuration and asks the engine.
 func (s *Service) newStateWriteRun(ctx context.Context, c Change, policy ApproverPolicy) (*gateRun, error) {
-	units, scopes, err := s.stateWriteUnits(ctx, c)
+	in, err := s.readWriteInputs(ctx, c)
 	if err != nil {
 		return nil, err
-	}
-
-	cfg, err := s.snapshot(ctx, scopes)
-	if err != nil {
-		return nil, fmt.Errorf("%w: gate configuration: %w", ErrUnavailable, err)
 	}
 
 	run := &gateRun{
 		svc:     s,
 		change:  c,
-		units:   units,
-		cfg:     cfg,
+		units:   in.units,
+		cfg:     in.cfg,
 		invalid: nil,
 		engine:  engineRun{gateErrs: nil, unitErrs: nil, answers: nil, fault: nil},
 		gates: slices.DeleteFunc(
-			slices.Clone(cfg.Gates),
+			slices.Clone(in.cfg.Gates),
 			func(g Gate) bool { return g.DecisionPoint != PointStateWrite },
 		),
 		requires:   nil,
@@ -432,6 +478,8 @@ func (s *Service) newStateWriteRun(ctx context.Context, c Change, policy Approve
 		policy:     policy,
 
 		onlyErrors: false,
+		basis:      in.basis,
+		revision:   in.revision,
 	}
 
 	schema := Schema{Version: stateWriteSchema(), PathSets: nil}

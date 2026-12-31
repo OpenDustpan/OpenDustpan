@@ -51,6 +51,18 @@ func WithCASAllowedRanges(ranges ...netip.Prefix) Option {
 	return func(o *settings) { o.casAllowed = slices.Clone(ranges) }
 }
 
+// WithHeaderAllowedRanges sets the address ranges that a connection to the
+// key URL of a trusted header may reach in addition to public addresses, for
+// example the range of a key server on a private network. A range opens
+// private-network addresses only (RFC 1918 and unique local). The server never
+// opens loopback, link-local, cloud metadata, unspecified or multicast
+// addresses, also inside a range, and NewServer refuses a range that is too
+// wide (see egress.ParseAllowedRanges). The ranges are for the trusted-header
+// key URLs only, and the provider API shows them.
+func WithHeaderAllowedRanges(ranges ...netip.Prefix) Option {
+	return func(o *settings) { o.headerAllowed = slices.Clone(ranges) }
+}
+
 // providerStores is a store that keeps the sign-in providers of the API:
 // their records, their issuer bindings and the data keys of their client
 // secrets. Both SQL adapters are one.
@@ -74,6 +86,15 @@ func newProviderAdmin(cfg *settings, s providerStores, base string) (*session.Pr
 		}
 	}
 
+	// Defense in depth: the flag parser refuses a range that is too wide, and the
+	// egress rules never open loopback or metadata addresses. This check stays so
+	// that an embedder cannot pass a wide range.
+	for _, r := range cfg.headerAllowed {
+		if err := egress.CheckAllowedRange(r); err != nil {
+			return nil, fmt.Errorf("%w: header key allowed ranges: %w", errSignInSetup, err)
+		}
+	}
+
 	secrets, err := secret.NewInstallationSecrets(secret.InstallationConfig{
 		Keys: s, Wrapper: cfg.secretWrapper, Now: cfg.now,
 	})
@@ -91,6 +112,7 @@ func newProviderAdmin(cfg *settings, s providerStores, base string) (*session.Pr
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: s, Secrets: secrets, Now: cfg.now, Static: static, Guard: signInPathOf(cfg),
 		Logger: cfg.logger, Egress: signInEgress(cfg.signInLoopback), PublicURL: base, CASAllowed: cfg.casAllowed,
+		HeaderAllowed: cfg.headerAllowed,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sign-in provider service: %w", err)
@@ -142,8 +164,11 @@ type storedProvidersConfig struct {
 	RootCAs    *x509.CertPool
 	// CASAllowed are the private-network ranges of a CAS server.
 	CASAllowed []netip.Prefix
-	Base       string
-	Loopback   bool
+	// HeaderAllowed are the private-network ranges of the key URL of a
+	// trusted header.
+	HeaderAllowed []netip.Prefix
+	Base          string
+	Loopback      bool
 }
 
 // cachedProvider is the client of one stored record of a provider.
@@ -156,10 +181,13 @@ func newStoredProviders(cfg *storedProvidersConfig) *storedProviders {
 	casRules := signInEgress(cfg.Loopback)
 	casRules.Allow = slices.Clone(cfg.CASAllowed)
 
+	headerRules := signInEgress(cfg.Loopback)
+	headerRules.Allow = slices.Clone(cfg.HeaderAllowed)
+
 	return &storedProviders{
 		admin: cfg.Admin, http: cfg.HTTPClient, tls: cfg.TLS, now: cfg.Now, tickets: cfg.Tickets,
 		roots: cfg.RootCAs, cache: map[string]cachedProvider{}, base: cfg.Base,
-		casRules: casRules, headerRules: signInEgress(cfg.Loopback), mu: sync.Mutex{},
+		casRules: casRules, headerRules: headerRules, mu: sync.Mutex{},
 	}
 }
 

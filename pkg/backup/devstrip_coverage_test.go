@@ -215,7 +215,11 @@ var devColumnDecisions = map[string]devDecision{
 		strip:  false,
 		reason: "history text of a lock; an unlock needs its own authorization",
 	},
-	"updates.created_by":                     {strip: false, reason: "history text of who started the update"},
+	"updates.created_by": {strip: false, reason: "history text of who started the update"},
+	"updates.created_by_principal_id": {
+		strip:  false,
+		reason: "stable ID of the creator of an update; it grants no authority and a removed principal cannot return with the same ID",
+	},
 	"workspace_resource_changes.by_job_id":   {strip: false, reason: "ID of a job, not of a person"},
 	"workspace_resource_changes.by_subject":  {strip: false, reason: "history text of who made the change"},
 	"workspace_resource_changes.by_token_id": {strip: false, reason: "ID of a token, not of a person"},

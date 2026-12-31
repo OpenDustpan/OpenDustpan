@@ -106,7 +106,8 @@ func (q *Queries) ActivateTOTPFactor(ctx context.Context, arg ActivateTOTPFactor
 const activeUpdate = `-- name: ActiveUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -115,29 +116,32 @@ WHERE u.stack_id = ?
 `
 
 type ActiveUpdateRow struct {
-	StackID          string
-	ID               string
-	Kind             string
-	DryRun           bool
-	Status           string
-	Version          int64
-	Revision         int64
-	LeaseDigest      []byte
-	LeaseExpiresAtMs int64
-	CreatedAtMs      int64
-	StartedAtMs      int64
-	EndedAtMs        int64
-	CreatedBy        string
-	RestoredFrom     int64
-	JournalVersion   int64
-	TokenID          string
-	JobID            string
-	JobOperation     string
-	JobClaim         int64
-	JobFence         int64
-	GitHead          string
-	CliVersion       string
-	CheckpointBytes  int64
+	StackID              string
+	ID                   string
+	Kind                 string
+	DryRun               bool
+	Status               string
+	Version              int64
+	Revision             int64
+	LeaseDigest          []byte
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	CreatedBy            string
+	CreatedByPrincipalID string
+	RestoredFrom         int64
+	JournalVersion       int64
+	TokenID              string
+	JobID                string
+	JobOperation         string
+	JobClaim             int64
+	JobFence             int64
+	GitHead              string
+	CliVersion           string
+	GateBasis            string
+	EndReason            string
+	CheckpointBytes      int64
 }
 
 func (q *Queries) ActiveUpdate(ctx context.Context, stackID string) (ActiveUpdateRow, error) {
@@ -157,6 +161,7 @@ func (q *Queries) ActiveUpdate(ctx context.Context, stackID string) (ActiveUpdat
 		&i.StartedAtMs,
 		&i.EndedAtMs,
 		&i.CreatedBy,
+		&i.CreatedByPrincipalID,
 		&i.RestoredFrom,
 		&i.JournalVersion,
 		&i.TokenID,
@@ -166,6 +171,8 @@ func (q *Queries) ActiveUpdate(ctx context.Context, stackID string) (ActiveUpdat
 		&i.JobFence,
 		&i.GitHead,
 		&i.CliVersion,
+		&i.GateBasis,
+		&i.EndReason,
 		&i.CheckpointBytes,
 	)
 	return i, err
@@ -175,7 +182,8 @@ const activeUpdatesInNamespace = `-- name: ActiveUpdatesInNamespace :many
 SELECT st.project, st.name AS stack_name,
        u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -186,31 +194,34 @@ ORDER BY st.project, st.name, u.id
 `
 
 type ActiveUpdatesInNamespaceRow struct {
-	Project          string
-	StackName        string
-	StackID          string
-	ID               string
-	Kind             string
-	DryRun           bool
-	Status           string
-	Version          int64
-	Revision         int64
-	LeaseDigest      []byte
-	LeaseExpiresAtMs int64
-	CreatedAtMs      int64
-	StartedAtMs      int64
-	EndedAtMs        int64
-	CreatedBy        string
-	RestoredFrom     int64
-	JournalVersion   int64
-	TokenID          string
-	JobID            string
-	JobOperation     string
-	JobClaim         int64
-	JobFence         int64
-	GitHead          string
-	CliVersion       string
-	CheckpointBytes  int64
+	Project              string
+	StackName            string
+	StackID              string
+	ID                   string
+	Kind                 string
+	DryRun               bool
+	Status               string
+	Version              int64
+	Revision             int64
+	LeaseDigest          []byte
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	CreatedBy            string
+	CreatedByPrincipalID string
+	RestoredFrom         int64
+	JournalVersion       int64
+	TokenID              string
+	JobID                string
+	JobOperation         string
+	JobClaim             int64
+	JobFence             int64
+	GitHead              string
+	CliVersion           string
+	GateBasis            string
+	EndReason            string
+	CheckpointBytes      int64
 }
 
 // One statement reads the running mutating update of every live stack in a
@@ -240,6 +251,7 @@ func (q *Queries) ActiveUpdatesInNamespace(ctx context.Context, namespace string
 			&i.StartedAtMs,
 			&i.EndedAtMs,
 			&i.CreatedBy,
+			&i.CreatedByPrincipalID,
 			&i.RestoredFrom,
 			&i.JournalVersion,
 			&i.TokenID,
@@ -249,6 +261,8 @@ func (q *Queries) ActiveUpdatesInNamespace(ctx context.Context, namespace string
 			&i.JobFence,
 			&i.GitHead,
 			&i.CliVersion,
+			&i.GateBasis,
+			&i.EndReason,
 			&i.CheckpointBytes,
 		); err != nil {
 			return nil, err
@@ -3752,7 +3766,9 @@ func (q *Queries) CreateMFARecoveryCode(ctx context.Context, arg CreateMFARecove
 
 const createNamespace = `-- name: CreateNamespace :execrows
 INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
-VALUES (?, ?, ?, ?, ?)
+SELECT CAST(?1 AS TEXT), CAST(?2 AS TEXT),
+    CAST(?3 AS INTEGER), CAST(?4 AS INTEGER), CAST(?5 AS TEXT)
+WHERE CAST(?3 AS INTEGER) >= (SELECT i.failover_version_floor FROM installation AS i WHERE i.id = 1)
 ON CONFLICT DO NOTHING
 `
 
@@ -4350,32 +4366,36 @@ const createUpdate = `-- name: CreateUpdate :exec
 INSERT INTO updates (
     stack_id, id, kind, dry_run, status, version, revision,
     lease_digest, lease_expires_at_ms, created_at_ms, started_at_ms, ended_at_ms,
-    created_by, restored_from, token_id, job_id, job_operation, job_claim, job_fence, git_head, cli_version
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    created_by, restored_from, token_id, job_id, job_operation, job_claim, job_fence, git_head, cli_version, gate_basis, end_reason,
+    created_by_principal_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type CreateUpdateParams struct {
-	StackID          string
-	ID               string
-	Kind             string
-	DryRun           bool
-	Status           string
-	Version          int64
-	Revision         int64
-	LeaseDigest      []byte
-	LeaseExpiresAtMs int64
-	CreatedAtMs      int64
-	StartedAtMs      int64
-	EndedAtMs        int64
-	CreatedBy        string
-	RestoredFrom     int64
-	TokenID          string
-	JobID            string
-	JobOperation     string
-	JobClaim         int64
-	JobFence         int64
-	GitHead          string
-	CliVersion       string
+	StackID              string
+	ID                   string
+	Kind                 string
+	DryRun               bool
+	Status               string
+	Version              int64
+	Revision             int64
+	LeaseDigest          []byte
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	CreatedBy            string
+	RestoredFrom         int64
+	TokenID              string
+	JobID                string
+	JobOperation         string
+	JobClaim             int64
+	JobFence             int64
+	GitHead              string
+	CliVersion           string
+	GateBasis            string
+	EndReason            string
+	CreatedByPrincipalID string
 }
 
 func (q *Queries) CreateUpdate(ctx context.Context, arg CreateUpdateParams) error {
@@ -4401,6 +4421,9 @@ func (q *Queries) CreateUpdate(ctx context.Context, arg CreateUpdateParams) erro
 		arg.JobFence,
 		arg.GitHead,
 		arg.CliVersion,
+		arg.GateBasis,
+		arg.EndReason,
+		arg.CreatedByPrincipalID,
 	)
 	return err
 }
@@ -9685,6 +9708,17 @@ func (q *Queries) GetFailoverVersion(ctx context.Context, name string) (int64, e
 	var failover_version int64
 	err := row.Scan(&failover_version)
 	return failover_version, err
+}
+
+const getFailoverVersionFloor = `-- name: GetFailoverVersionFloor :one
+SELECT failover_version_floor FROM installation WHERE id = 1
+`
+
+func (q *Queries) GetFailoverVersionFloor(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getFailoverVersionFloor)
+	var failover_version_floor int64
+	err := row.Scan(&failover_version_floor)
+	return failover_version_floor, err
 }
 
 const getFileSet = `-- name: GetFileSet :one
@@ -15622,7 +15656,8 @@ func (q *Queries) GetUnmanagedTarget(ctx context.Context, arg GetUnmanagedTarget
 const getUpdate = `-- name: GetUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes,
        CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) AS read_at_ms
 FROM updates AS u
@@ -15636,30 +15671,33 @@ type GetUpdateParams struct {
 }
 
 type GetUpdateRow struct {
-	StackID          string
-	ID               string
-	Kind             string
-	DryRun           bool
-	Status           string
-	Version          int64
-	Revision         int64
-	LeaseDigest      []byte
-	LeaseExpiresAtMs int64
-	CreatedAtMs      int64
-	StartedAtMs      int64
-	EndedAtMs        int64
-	CreatedBy        string
-	RestoredFrom     int64
-	JournalVersion   int64
-	TokenID          string
-	JobID            string
-	JobOperation     string
-	JobClaim         int64
-	JobFence         int64
-	GitHead          string
-	CliVersion       string
-	CheckpointBytes  int64
-	ReadAtMs         int64
+	StackID              string
+	ID                   string
+	Kind                 string
+	DryRun               bool
+	Status               string
+	Version              int64
+	Revision             int64
+	LeaseDigest          []byte
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	CreatedBy            string
+	CreatedByPrincipalID string
+	RestoredFrom         int64
+	JournalVersion       int64
+	TokenID              string
+	JobID                string
+	JobOperation         string
+	JobClaim             int64
+	JobFence             int64
+	GitHead              string
+	CliVersion           string
+	GateBasis            string
+	EndReason            string
+	CheckpointBytes      int64
+	ReadAtMs             int64
 }
 
 // The checkpoint size is the stored uncompressed size: the checkpoints table
@@ -15683,6 +15721,7 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.StartedAtMs,
 		&i.EndedAtMs,
 		&i.CreatedBy,
+		&i.CreatedByPrincipalID,
 		&i.RestoredFrom,
 		&i.JournalVersion,
 		&i.TokenID,
@@ -15692,6 +15731,8 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.JobFence,
 		&i.GitHead,
 		&i.CliVersion,
+		&i.GateBasis,
+		&i.EndReason,
 		&i.CheckpointBytes,
 		&i.ReadAtMs,
 	)
@@ -30853,7 +30894,8 @@ func (q *Queries) ListUnmanagedTargets(ctx context.Context, namespace string) ([
 const listUpdates = `-- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -30870,29 +30912,32 @@ type ListUpdatesParams struct {
 }
 
 type ListUpdatesRow struct {
-	StackID          string
-	ID               string
-	Kind             string
-	DryRun           bool
-	Status           string
-	Version          int64
-	Revision         int64
-	LeaseDigest      []byte
-	LeaseExpiresAtMs int64
-	CreatedAtMs      int64
-	StartedAtMs      int64
-	EndedAtMs        int64
-	CreatedBy        string
-	RestoredFrom     int64
-	JournalVersion   int64
-	TokenID          string
-	JobID            string
-	JobOperation     string
-	JobClaim         int64
-	JobFence         int64
-	GitHead          string
-	CliVersion       string
-	CheckpointBytes  int64
+	StackID              string
+	ID                   string
+	Kind                 string
+	DryRun               bool
+	Status               string
+	Version              int64
+	Revision             int64
+	LeaseDigest          []byte
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	CreatedBy            string
+	CreatedByPrincipalID string
+	RestoredFrom         int64
+	JournalVersion       int64
+	TokenID              string
+	JobID                string
+	JobOperation         string
+	JobClaim             int64
+	JobFence             int64
+	GitHead              string
+	CliVersion           string
+	GateBasis            string
+	EndReason            string
+	CheckpointBytes      int64
 }
 
 func (q *Queries) ListUpdates(ctx context.Context, arg ListUpdatesParams) ([]ListUpdatesRow, error) {
@@ -30918,6 +30963,7 @@ func (q *Queries) ListUpdates(ctx context.Context, arg ListUpdatesParams) ([]Lis
 			&i.StartedAtMs,
 			&i.EndedAtMs,
 			&i.CreatedBy,
+			&i.CreatedByPrincipalID,
 			&i.RestoredFrom,
 			&i.JournalVersion,
 			&i.TokenID,
@@ -30927,6 +30973,8 @@ func (q *Queries) ListUpdates(ctx context.Context, arg ListUpdatesParams) ([]Lis
 			&i.JobFence,
 			&i.GitHead,
 			&i.CliVersion,
+			&i.GateBasis,
+			&i.EndReason,
 			&i.CheckpointBytes,
 		); err != nil {
 			return nil, err
@@ -35164,9 +35212,9 @@ SET status = ?1, version = ?2, revision = ?3,
     started_at_ms = ?6, ended_at_ms = ?7,
     journal_version = ?8, token_id = ?9, job_id = ?10,
     job_operation = ?11, job_claim = ?12, job_fence = ?13,
-    cli_version = ?14
-WHERE stack_id = ?15 AND id = ?16
-  AND revision = ?17
+    cli_version = ?14, end_reason = ?15
+WHERE stack_id = ?16 AND id = ?17
+  AND revision = ?18
 `
 
 type SaveUpdateParams struct {
@@ -35184,6 +35232,7 @@ type SaveUpdateParams struct {
 	JobClaim         int64
 	JobFence         int64
 	CliVersion       string
+	EndReason        string
 	StackID          string
 	ID               string
 	ExpectedRevision int64
@@ -35207,6 +35256,7 @@ func (q *Queries) SaveUpdate(ctx context.Context, arg SaveUpdateParams) (int64, 
 		arg.JobClaim,
 		arg.JobFence,
 		arg.CliVersion,
+		arg.EndReason,
 		arg.StackID,
 		arg.ID,
 		arg.ExpectedRevision,

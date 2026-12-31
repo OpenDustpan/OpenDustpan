@@ -307,12 +307,39 @@ func trialArgs(t *testing.T, dir string) []string {
 	}
 }
 
-// TestDevFirstStartPrintsALinkThatWorksOnce proves the banner of the first
+// TestDevFirstRequest runs these starts in sequence. Starting several dev
+// servers at once under the race detector can exhaust the database deadline
+// before the first request. Each case must still succeed on the first try.
+func TestDevFirstRequest(t *testing.T) {
+	t.Parallel()
+
+	var server sync.Mutex
+
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"placement rule", testDevFirstStartMakesThePlacementRule},
+		{"one-time link", testDevFirstStartPrintsALinkThatWorksOnce},
+		{"terminal and console", testDevSignInLinkNeedsTerminalAndConsole},
+		{"loopback or TLS", testDevSignInLinkNeedsLoopbackOrTLS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			server.Lock()
+			t.Cleanup(server.Unlock)
+			tc.run(t)
+		})
+	}
+}
+
+// testDevFirstStartPrintsALinkThatWorksOnce proves the banner of the first
 // start of a data directory holds the sign-in link, never the token, that the
 // code of the link signs a browser in one time, and that the banner is the
 // first text on stderr.
-func TestDevFirstStartPrintsALinkThatWorksOnce(t *testing.T) {
-	t.Parallel()
+func testDevFirstStartPrintsALinkThatWorksOnce(t *testing.T) {
+	t.Helper()
 
 	dir := filepath.Join(t.TempDir(), "trial")
 	r := mustStartDev(t, newDevTestProcess(true), t.TempDir(), trialArgs(t, dir)...)
@@ -450,11 +477,11 @@ func TestDevLaterStartPrintsNoLink(t *testing.T) {
 	}
 }
 
-// TestDevSignInLinkNeedsTerminalAndConsole proves the banner prints no link,
+// testDevSignInLinkNeedsTerminalAndConsole proves the banner prints no link,
 // and the server mounts no route for the code, without a terminal, and that it
 // names --console-dir without a console.
-func TestDevSignInLinkNeedsTerminalAndConsole(t *testing.T) {
-	t.Parallel()
+func testDevSignInLinkNeedsTerminalAndConsole(t *testing.T) {
+	t.Helper()
 
 	tests := []struct {
 		name     string
@@ -469,8 +496,6 @@ func TestDevSignInLinkNeedsTerminalAndConsole(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
 			dir := filepath.Join(t.TempDir(), "trial")
 			args := []string{"--data-dir", dir, "--listen", "127.0.0.1:0"}
 
@@ -991,12 +1016,12 @@ func TestDevRefusesBadFlags(t *testing.T) {
 	}
 }
 
-// TestDevSignInLinkNeedsLoopbackOrTLS proves the rule of the Secure cookie:
+// testDevSignInLinkNeedsLoopbackOrTLS proves the rule of the Secure cookie:
 // on plain HTTP the link works only from a loopback origin, so dev on an
 // address that is not a loopback address makes no code and no link, and says
 // to set --tls. With --tls, dev makes the link for any address.
-func TestDevSignInLinkNeedsLoopbackOrTLS(t *testing.T) {
-	t.Parallel()
+func testDevSignInLinkNeedsLoopbackOrTLS(t *testing.T) {
+	t.Helper()
 
 	tests := []struct {
 		name     string
@@ -1011,8 +1036,6 @@ func TestDevSignInLinkNeedsLoopbackOrTLS(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
 			args := []string{
 				"--data-dir", filepath.Join(t.TempDir(), "trial"), "--listen", tt.listen,
 				"--console-dir", consoleDir(t), "--log-format", "text",

@@ -151,9 +151,11 @@ func (c OAuthChange) apply(s OAuthSettings) OAuthSettings {
 // a change apply to the server URL of a CAS provider and to the key URL of a
 // trusted header, the same rules as the requests to them. The zero value lets only
 // a public address pass. CASAllowed lists the private-network ranges that a CAS
-// server can be in, in addition; they never apply to a key URL. PublicURL is the
-// public URL of the server. A CAS provider needs one with https, so an empty
-// PublicURL refuses each of them.
+// server can be in, in addition; they never apply to a key URL. HeaderAllowed
+// lists the private-network ranges that the key URL of a trusted header can be
+// in, in addition; they never apply to a CAS server. PublicURL is the public
+// URL of the server. A CAS provider needs one with https, so an empty PublicURL
+// refuses each of them.
 type ProviderAdminConfig struct {
 	Store   ProviderConfigStore
 	Secrets SecretSealer
@@ -161,10 +163,12 @@ type ProviderAdminConfig struct {
 	Guard   setting.Guard
 	Logger  *slog.Logger
 	Static  []string
-	// PublicURL and CASAllowed are for a CAS provider only.
-	PublicURL  string
-	CASAllowed []netip.Prefix
-	Egress     egress.Rules
+	// PublicURL and CASAllowed are for a CAS provider only. HeaderAllowed is
+	// for the key URL of a trusted-header provider only.
+	PublicURL     string
+	CASAllowed    []netip.Prefix
+	HeaderAllowed []netip.Prefix
+	Egress        egress.Rules
 }
 
 // ProviderAdmin manages the sign-in providers that the API keeps. The store
@@ -209,9 +213,12 @@ func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 	casEgress := cfg.Egress
 	casEgress.Allow = slices.Concat(cfg.Egress.Allow, cfg.CASAllowed)
 
+	headerEgress := cfg.Egress
+	headerEgress.Allow = slices.Concat(cfg.Egress.Allow, cfg.HeaderAllowed)
+
 	return &ProviderAdmin{
 		store: cfg.Store, secrets: cfg.Secrets, now: now, static: slices.Clone(cfg.Static),
-		guard: cfg.Guard, logger: cfg.Logger, casEgress: casEgress, egress: cfg.Egress,
+		guard: cfg.Guard, logger: cfg.Logger, casEgress: casEgress, egress: headerEgress,
 		publicURL: cfg.PublicURL,
 	}, nil
 }
@@ -482,7 +489,8 @@ func (a *ProviderAdmin) validate(p ProviderConfig) error {
 
 	if p.Mode == ModeHeader {
 		if err := a.egress.CheckURL(p.HeaderKeyURL, egress.HTTPSOnly); err != nil {
-			return fmt.Errorf("%w: the key URL: %w", ErrInvalidProvider, err)
+			return fmt.Errorf("%w: the key URL: %w (--header-allowed-ranges can open a private-network range)",
+				ErrInvalidProvider, err)
 		}
 	}
 

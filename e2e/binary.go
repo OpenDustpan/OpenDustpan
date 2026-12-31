@@ -216,6 +216,11 @@ type binarySignIn struct {
 	secretFile       string
 	secret           string
 	secretInVariable bool
+	// casAllowed and headerAllowed hold the one-address private ranges of
+	// the test CAS server and of the test trusted-header key server, or are
+	// empty when those servers listen on the loopback.
+	casAllowed    string
+	headerAllowed string
 }
 
 // args returns the serve arguments of the sign-in, or none for nil.
@@ -224,13 +229,23 @@ func (s *binarySignIn) args() []string {
 		return nil
 	}
 
-	return []string{
+	args := []string{
 		"--public-url", s.publicURL,
 		"--oidc-issuer", s.issuer,
 		"--oidc-provider", SignInProvider,
 		"--oidc-display-name", "Corp",
 		"--oidc-client-id", signInClientID,
 	}
+
+	if s.casAllowed != "" {
+		args = append(args, "--cas-allowed-ranges", s.casAllowed)
+	}
+
+	if s.headerAllowed != "" {
+		args = append(args, "--header-allowed-ranges", s.headerAllowed)
+	}
+
+	return args
 }
 
 // env returns the environment of the sign-in, or none for nil.
@@ -1065,7 +1080,9 @@ func waitForBackend(ctx context.Context, tb testing.TB, backendURL string, logs 
 // configureBinaryProxy sets the public URL and starts the test provider for
 // console sign-in. A passkey uses localhost in state links, so the proxy that
 // serves those links needs a certificate for that name.
-func configureBinaryProxy(tb testing.TB, in envInput, proxy *recordingProxy, cfg *backendConfig) *signInSetup {
+func configureBinaryProxy(
+	ctx context.Context, tb testing.TB, in envInput, proxy *recordingProxy, cfg *backendConfig,
+) *signInSetup {
 	tb.Helper()
 
 	if !in.signIn {
@@ -1077,7 +1094,12 @@ func configureBinaryProxy(tb testing.TB, in envInput, proxy *recordingProxy, cfg
 		return nil
 	}
 
-	s := newSignInSetup(tb, proxy.publicURL(), nil)
+	var bindIP net.IP
+	if ip, ok := PrivateAddress(); ok {
+		bindIP = ip
+	}
+
+	s := newSignInSetup(ctx, tb, proxy.publicURL(), nil, bindIP)
 	cfg.signIn = writeBinarySignIn(tb, in.dir, s, in.signInSecretInVariable)
 
 	if in.ldap != nil {
@@ -1321,7 +1343,7 @@ func newBinaryEnv(ctx context.Context, in envInput) *Env {
 	cfg := binaryBackendConfig(in, bin, dbURL, setup, writeBackendCert(tb, in.dir))
 
 	reserved := reserveRecordingProxy(tb, in.rec, in.journalRefuser, in.journalCap)
-	signIn := configureBinaryProxy(tb, in, reserved, &cfg)
+	signIn := configureBinaryProxy(ctx, tb, in, reserved, &cfg)
 
 	handle, backendURL := startBinaryBackend(ctx, tb, cfg)
 
@@ -1418,7 +1440,7 @@ func startHAWithProxies(ctx context.Context, in envInput, n int, dbProxy, first 
 
 	proxy := reserveHAProxy(tb, in.rec, in.journalRefuser, in.journalCap, cluster)
 	reserved := &recordingProxy{server: proxy, target: &url.URL{}}
-	signIn := configureBinaryProxy(tb, in, reserved, &cfg)
+	signIn := configureBinaryProxy(ctx, tb, in, reserved, &cfg)
 
 	// Every instance serves the public URL of the proxy, as the instances
 	// behind one load balancer do.

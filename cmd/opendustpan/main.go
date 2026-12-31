@@ -403,6 +403,7 @@ type serveFlags struct {
 	freshAuthEnabled          bool
 	gitHostAllowedRanges      string
 	casAllowedRanges          string
+	headerAllowedRanges       string
 	allowPlainConnections     bool
 	egressPublicOnly          bool
 	profileProviderNetworks   string
@@ -753,6 +754,7 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) error {
 	freshAuthErr := cli.ByFlag("fresh-auth-enabled").Bool(fs, &f.freshAuthEnabled)
 	cli.ByFlag("git-host-allowed-ranges").String(fs, &f.gitHostAllowedRanges)
 	cli.ByFlag("cas-allowed-ranges").String(fs, &f.casAllowedRanges)
+	cli.ByFlag("header-allowed-ranges").String(fs, &f.headerAllowedRanges)
 	plainConnErr := cli.ByFlag("allow-plain-connections").Bool(fs, &f.allowPlainConnections)
 	egressErr := cli.ByFlag("egress-public-only").Bool(fs, &f.egressPublicOnly)
 	cli.ByFlag("profile-provider-networks").String(fs, &f.profileProviderNetworks)
@@ -1606,6 +1608,22 @@ func (f *serveFlags) casOptions() ([]dustpan.Option, error) {
 	return []dustpan.Option{dustpan.WithCASAllowedRanges(ranges...)}, nil
 }
 
+// headerKeyOptions returns the option of the address ranges that a connection
+// to the key URL of a trusted header may reach. checkEgressFlags refused a bad
+// value, so the parse fails only on a bug.
+func (f *serveFlags) headerKeyOptions() ([]dustpan.Option, error) {
+	if f.runsNoAPI() {
+		return nil, nil
+	}
+
+	ranges, err := parseRanges("header-allowed-ranges", f.headerAllowedRanges)
+	if err != nil {
+		return nil, err
+	}
+
+	return []dustpan.Option{dustpan.WithHeaderAllowedRanges(ranges...)}, nil
+}
+
 // storeOptions returns the options of the components, the Git host and CAS ranges,
 // the settings resource, the sink ports and the installation kind.
 func (f *serveFlags) storeOptions(st store) ([]dustpan.Option, error) {
@@ -1624,8 +1642,14 @@ func (f *serveFlags) storeOptions(st store) ([]dustpan.Option, error) {
 		return nil, err
 	}
 
+	headerKeyOpts, err := f.headerKeyOptions()
+	if err != nil {
+		return nil, err
+	}
+
 	opts := append([]dustpan.Option{dustpan.WithComponents(set)}, gitHostOpts...)
 	opts = append(opts, casOpts...)
+	opts = append(opts, headerKeyOpts...)
 
 	wiring, wireErr := f.settingsWiring(st)
 	if wireErr != nil {
@@ -2445,8 +2469,9 @@ func parseRanges(name, value string) ([]netip.Prefix, error) {
 	return ranges, nil
 }
 
-// checkEgressFlags stops the start for a range of a Git host or of a CAS server, or a value of
-// the profile provider settings that does not parse.
+// checkEgressFlags stops the start for a range of a Git host, of a CAS server or
+// of a trusted-header key URL, or a value of the profile provider settings that
+// does not parse.
 func (f *serveFlags) checkEgressFlags() error {
 	// Workers also connect to Git hosts. Only the API contacts CAS servers.
 	if _, err := parseRanges("git-host-allowed-ranges", f.gitHostAllowedRanges); err != nil {
@@ -2461,6 +2486,12 @@ func (f *serveFlags) checkEgressFlags() error {
 		}
 
 		f.passed("cas-allowed-ranges")
+
+		if _, err := parseRanges("header-allowed-ranges", f.headerAllowedRanges); err != nil {
+			return err
+		}
+
+		f.passed("header-allowed-ranges")
 	}
 
 	if err := checkProviderSettings(f.profileProviderNetworks, f.profileCACertificates); err != nil {

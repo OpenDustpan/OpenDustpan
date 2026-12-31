@@ -34,7 +34,7 @@ func headerLookup(f storedFixture, proxy *proxytest.Proxy, loopback bool) *store
 	return newStoredProviders(&storedProvidersConfig{
 		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: headerNow, Tickets: f.lookup.tickets,
 		RootCAs: proxy.RootCAs(), Base: "https://dustpan.example", Loopback: loopback,
-		CASAllowed: nil,
+		CASAllowed: nil, HeaderAllowed: nil,
 	})
 }
 
@@ -122,6 +122,34 @@ func TestStoredProvidersHeaderEgress(t *testing.T) {
 	}
 }
 
+// TestStoredProvidersHeaderAllowedRanges proves that an allowed range of the
+// trusted-header key URL opens only a private-network address inside it, and
+// that it does not open a CAS server URL.
+func TestStoredProvidersHeaderAllowedRanges(t *testing.T) {
+	t.Parallel()
+
+	f := newStoredFixture(t)
+	lookup := newStoredProviders(&storedProvidersConfig{
+		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: headerNow, Tickets: f.lookup.tickets,
+		RootCAs: nil, Base: "https://dustpan.example", Loopback: false,
+		CASAllowed: nil, HeaderAllowed: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")},
+	})
+
+	if err := lookup.headerRules.CheckAddr(netip.MustParseAddr("10.20.0.5")); err != nil {
+		t.Fatalf("the rules of the key URL refuse 10.20.0.5: %v", err)
+	}
+
+	for _, addr := range []string{"10.21.0.5", "127.0.0.1", "169.254.169.254", "fd00:ec2::254"} {
+		if err := lookup.headerRules.CheckAddr(netip.MustParseAddr(addr)); !errors.Is(err, egress.ErrRefused) {
+			t.Errorf("the rules of the key URL answer %v for %s, want a refusal", err, addr)
+		}
+	}
+
+	if err := lookup.casRules.CheckAddr(netip.MustParseAddr("10.20.0.5")); !errors.Is(err, egress.ErrRefused) {
+		t.Errorf("the rules of the CAS server answer %v for 10.20.0.5, want a refusal", err)
+	}
+}
+
 // TestStoredProvidersHeaderHasNoCASRanges proves that an allowed range of the CAS
 // servers does not open the read of the keys of a trusted header.
 func TestStoredProvidersHeaderHasNoCASRanges(t *testing.T) {
@@ -131,7 +159,7 @@ func TestStoredProvidersHeaderHasNoCASRanges(t *testing.T) {
 	lookup := newStoredProviders(&storedProvidersConfig{
 		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: headerNow, Tickets: f.lookup.tickets,
 		RootCAs: nil, Base: "https://dustpan.example", Loopback: false,
-		CASAllowed: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+		CASAllowed: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, HeaderAllowed: nil,
 	})
 
 	addr := netip.MustParseAddr("10.1.2.3")

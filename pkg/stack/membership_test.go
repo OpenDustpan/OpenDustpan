@@ -100,6 +100,7 @@ func TestWriteEntriesRefuseAStackInNoCollection(t *testing.T) {
 
 				_, err := svc.Create(t.Context(), f.ref, stack.Plan{
 					Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+					GateBasis: "",
 				})
 
 				return err
@@ -112,6 +113,7 @@ func TestWriteEntriesRefuseAStackInNoCollection(t *testing.T) {
 
 				_, err := svc.Create(t.Context(), f.ref, stack.Plan{
 					Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+					GateBasis: "",
 				})
 
 				return err
@@ -187,6 +189,7 @@ func startWithMembership(t *testing.T, f updatesFixture, membership stack.Member
 
 	u, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)

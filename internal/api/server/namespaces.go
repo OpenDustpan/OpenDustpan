@@ -157,20 +157,18 @@ func (h *Handler) createNamespace(w http.ResponseWriter, r *http.Request, p iden
 	})
 }
 
-// storeNamespace makes the namespace name and stores it. It refuses a name that
-// a new namespace cannot have before any write.
+// storeNamespace checks the name before it takes the lock.
 func (h *Handler) storeNamespace(
 	r *http.Request, p identity.Principal, name namespace.Name, defaultPlacement bool,
 ) (namespace.Namespace, error) {
-	ns, err := h.namespaces.New(name)
-	if err != nil {
+	if _, err := namespace.ParseNewName(name.String()); err != nil {
 		return namespace.Namespace{}, err
 	}
 
-	return h.storeNewNamespace(r, p, ns, defaultPlacement)
+	return h.storeNewNamespace(r, p, name, defaultPlacement)
 }
 
-// storeNewNamespace stores the new namespace ns. With an access service, the
+// storeNewNamespace stores the namespace name. With an access service, the
 // namespace, the namespace-admin grant of the creator, the default placement
 // (unless the request opts out) and the audit entries commit together. It
 // does not wrap the error: the error of either service already starts with
@@ -178,36 +176,41 @@ func (h *Handler) storeNamespace(
 func (h *Handler) storeNewNamespace(
 	r *http.Request,
 	p identity.Principal,
-	ns namespace.Namespace,
+	name namespace.Name,
 	defaultPlacement bool,
 ) (namespace.Namespace, error) {
 	ctx := r.Context()
-	rec, locked, err := h.namespaceLock(ctx, ns.Name)
+	rec, locked, err := h.namespaceLock(ctx, name)
 	if !locked && h.access == nil {
-		return h.namespaces.Create(ctx, ns.Name)
+		return h.namespaces.Create(ctx, name)
 	}
 	opts := access.CreateOptions{DefaultPlacement: defaultPlacement}
+	var ns namespace.Namespace
 	if err == nil {
-		switch {
-		case h.access != nil:
-			e := callerEntry(r, p, identity.ActionServerCreateNamespace)
-			if locked {
-				_, err = h.access.CreateNamespaceRecording(
-					ctx,
-					e,
-					p,
-					ns,
-					access.RecordingOptions{Options: opts, Record: rec},
-				)
-			} else {
-				_, err = h.access.CreateNamespace(ctx, e, p, ns, opts)
+		ns, err = h.namespaces.CreateWith(ctx, name, func(ctx context.Context, ns namespace.Namespace) error {
+			var writeErr error
+			switch {
+			case h.access != nil:
+				e := callerEntry(r, p, identity.ActionServerCreateNamespace)
+				if locked {
+					_, writeErr = h.access.CreateNamespaceRecording(
+						ctx,
+						e,
+						p,
+						ns,
+						access.RecordingOptions{Options: opts, Record: rec},
+					)
+				} else {
+					_, writeErr = h.access.CreateNamespace(ctx, e, p, ns, opts)
+				}
+			case h.namespaceRecorder == nil:
+				// Defense in depth: a handler built without the production store must not skip the record.
+				writeErr = access.ErrRecordingUnsupported
+			default:
+				writeErr = h.namespaceRecorder.CreateNamespaceRecording(ctx, ns, rec)
 			}
-		case h.namespaceRecorder == nil:
-			// Defense in depth: a handler built without the production store must not skip the record.
-			err = access.ErrRecordingUnsupported
-		default:
-			err = h.namespaceRecorder.CreateNamespaceRecording(ctx, ns, rec)
-		}
+			return writeErr
+		})
 	}
 	if err != nil {
 		if locked && !errors.Is(err, namespace.ErrAlreadyExists) && !access.IsHousekeepingRefusal(err) {
