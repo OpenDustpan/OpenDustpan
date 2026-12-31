@@ -427,8 +427,7 @@ func (w *jobSourceWorld) runsNoStepAfterRestore(t *testing.T) {
 
 	w.wantCommit(t, waiting, commit)
 
-	w.config.Join.Name = "host-2"
-	w.runner = w.env.StartMachineRunner(ctx, t, w.config)
+	w.runner = w.startRunner("host-2", nil)
 
 	realRunWaitState(t, w.env, waiting, "failed")
 	w.wantNoStep(t, waiting, commit)
