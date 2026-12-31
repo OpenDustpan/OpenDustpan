@@ -2038,6 +2038,7 @@ type Update struct {
 	EndedAtMs             int64
 	StackID               string
 	CreatedBy             string
+	CreatedByPrincipalID  string
 	RestoredFrom          int64
 	JournalVersion        int64
 	JournalClosed         bool

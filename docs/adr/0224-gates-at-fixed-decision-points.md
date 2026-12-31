@@ -22,6 +22,7 @@ Changed by:
 - ADR 377 extends decision 9: the external adapter speaks a small versioned
   format of OpenDustpan.
 - ADR 448 changes decision 16: a Pulumi update never has the kind `import`.
+- ADR 486 extends decision 16: the start checks the gates again, and an unstarted update expires after 24 hours.
 .
 ## Context
 

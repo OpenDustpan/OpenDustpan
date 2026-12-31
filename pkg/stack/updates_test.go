@@ -1422,16 +1422,19 @@ func TestEndUnstartedFailures(t *testing.T) {
 	}
 }
 
+// startLifetimeCase is one age of an update at its start.
+type startLifetimeCase struct {
+	kind    stack.UpdateKind
+	age     time.Duration
+	expired bool
+}
+
 // TestStartLifetime starts an update of each age. An update that waited 24
 // hours or longer ends with a reason and gives no lease.
 func TestStartLifetime(t *testing.T) {
 	t.Parallel()
 
-	for name, tc := range map[string]struct {
-		kind    stack.UpdateKind
-		age     time.Duration
-		expired bool
-	}{
+	for name, tc := range map[string]startLifetimeCase{
 		"one second before":        {stack.KindUpdate, stack.StartLifetime - time.Second, false},
 		"24 hours":                 {stack.KindUpdate, stack.StartLifetime, true},
 		"a preview after 24 hours": {stack.KindPreview, stack.StartLifetime, true},
@@ -1439,32 +1442,57 @@ func TestStartLifetime(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-
-			f := newUpdates(t)
-
-			u, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
-				Kind: tc.kind, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
-			})
-			if err != nil {
-				t.Fatalf("create: %v", err)
-			}
-
-			f.clock.Advance(tc.age)
-
-			started, err := f.svc.Start(t.Context(), f.ref, u.ID)
-			if errors.Is(err, stack.ErrUpdateExpired) != tc.expired || (err != nil) != tc.expired {
-				t.Fatalf("start = %+v, %v, want expired: %t", started, err, tc.expired)
-			}
-
-			u, err = f.svc.Get(t.Context(), f.ref, u.ID)
-			if err != nil {
-				t.Fatalf("get: %v", err)
-			}
-
-			if tc.expired != (u.Status == stack.StatusNotStarted && u.StartedAt.IsZero()) {
-				t.Fatalf("update = %+v, want not started: %t", u, tc.expired)
-			}
+			checkStartLifetime(t, tc)
 		})
+	}
+}
+
+// checkStartLifetime checks one start of an update of the age of tc.
+func checkStartLifetime(t *testing.T, tc startLifetimeCase) {
+	t.Helper()
+
+	f := newUpdates(t)
+
+	u, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
+		Kind: tc.kind, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	f.clock.Advance(tc.age)
+
+	started, err := f.svc.Start(t.Context(), f.ref, u.ID)
+	if errors.Is(err, stack.ErrUpdateExpired) != tc.expired || (err != nil) != tc.expired {
+		t.Fatalf("start = %+v, %v, want expired: %t", started, err, tc.expired)
+	}
+
+	if tc.expired {
+		checkExpiredError(t, err, u)
+	}
+
+	u, err = f.svc.Get(t.Context(), f.ref, u.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+
+	if tc.expired != (u.Status == stack.StatusNotStarted && u.StartedAt.IsZero()) {
+		t.Fatalf("update = %+v, want not started: %t", u, tc.expired)
+	}
+}
+
+// checkExpiredError checks that err names the update, its expiry and the
+// command that creates a new update.
+func checkExpiredError(t *testing.T, err error, u stack.Update) {
+	t.Helper()
+
+	expired, ok := errors.AsType[*stack.ExpiredError](err)
+	if !ok || expired == nil || expired.ID != u.ID || expired.ExpiredAt != u.ExpiredAt() {
+		t.Fatalf("expired error = %+v, want update %s at %s", expired, u.ID, u.ExpiredAt())
+	}
+
+	if !strings.Contains(err.Error(), "run the command again") {
+		t.Errorf("expired error %q does not tell how to create a new update", err)
 	}
 }
 

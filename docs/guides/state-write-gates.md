@@ -276,18 +276,32 @@ the option with the update and refuses each save of state of that update with
 
 The Pulumi CLI creates an update first and starts it with a second request. The
 start gives the lease that saves state. The server checks the gates again at the
-start when something that they read at the create changed: a gate, a path set, an
-approval rule, the collection or the labels of the stack, or the person and
-their groups. When nothing changed, the start writes no second decision record.
-A start with the token of a job always meets the gates again.
+start when any input that the gate decision read changed: the actor and its
+groups, the labels or the collection of the stack, the gates and policy
+configuration, the target, the break-glass pass or the fact document. The start
+uses the stored decision of the create only when every input matches. The server
+always checks the current access limits of the start. When nothing changed, the
+start writes no second decision record. A start with the token of a job always
+meets the gates again.
+
+The store compares the evaluated gate configuration in the transaction of the
+start. When a gate edit commits between the check and the start, the start
+stores nothing and the server checks the current inputs again. After three
+changes of the configuration during one start, the server answers `503` with the
+code `gate.unavailable`, and the update stays not started. Run the command
+again.
 
 A gate that refuses the start of an update by its creator ends the update as
-canceled. The Pulumi CLI shows the message of the gate, and the stack is free
-for the next command. The server writes an audit entry with the ID of the update
-and the reason of the end. A later start of that update answers `409` with the
-same reason. The server saves the cancellation and the audit entry together.
-If either write fails, the server logs the error and saves neither. The CLI
-still gets the refusal. The server checks the gates again on the next start.
+canceled only when the stable ID of the creator's principal record matches the
+caller. A subject alone is not enough, and an update that stores no stable
+creator ID stays not started. The Pulumi CLI shows the message of the gate, the
+code, the ID of the decision record and the path to read the record. The stack
+is free for the next command. The server writes an audit entry with the ID of
+the update and the reason of the end. A later start of that update answers `409`
+with the same reason and the command that creates a new update. The server
+saves the cancellation and the audit entry together. If either write fails, the
+server logs the error and saves neither. The CLI still gets the refusal. The
+server checks the gates again on the next start.
 
 These refusals leave the update as it is:
 
@@ -297,16 +311,17 @@ These refusals leave the update as it is:
   the caller at each start.
 - A gate refuses a start with the token of a job, because a job must not end the
   update of a person.
+- An evaluation fails, because the server cannot decide the gates.
 
-An update waits at most 24 hours for its start. A later start is refused with
-`409` and the code `update.expired`. The start of a person, also of another
-person than the creator, then ends the update as canceled and writes an audit
-entry. The start of a job leaves it. Run the command again. The rule holds for a
-preview too.
-
-When the gates change while the server checks the start, the server checks again.
-After three such changes, it answers `503` with the code `gate.unavailable`, and
-the update did not start. Run the command again.
+An update waits at most 24 hours for its start. At 24 hours after its create, a
+later start is refused with `409` and the code `update.expired`. The answer
+shows the expiry time, the reason and the command that runs again to create a
+new update. An authorized human attempt lazily finalizes the expiry: the server
+ends the update as canceled and writes an audit entry with the expiry time and
+the reason. A start with a job token or another machine credential leaves the
+update not started. A later start of the ended update answers `409` and shows
+the expiry, the reason and how to recreate the update. The rule holds for a
+preview too. No background job ends an update.
 
 A job token can use only a fixed list of actions on the unit of its job. The
 list is shorter before the phase passed the apply decision (see

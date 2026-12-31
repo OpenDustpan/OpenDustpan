@@ -186,6 +186,40 @@ func (r *RefusalError) Unwrap() error {
 	return r.Err
 }
 
+// subjectRefusalError gives the stable ID of the principal record of a refusal's
+// subject without changing the refusal that callers read. The wrapper keeps
+// every error of its chain.
+type subjectRefusalError struct {
+	err error
+	id  string
+}
+
+// Error returns the text of the refusal.
+func (e *subjectRefusalError) Error() string {
+	return e.err.Error()
+}
+
+// Unwrap returns the refusal.
+func (e *subjectRefusalError) Unwrap() error {
+	return e.err
+}
+
+// SubjectID returns the stable ID of the principal record of the subject.
+func (e *subjectRefusalError) SubjectID() string {
+	return e.id
+}
+
+// WithSubjectID wraps err with the stable ID of the principal record of the
+// subject. An empty ID leaves err as it is, so a principal with no record has
+// no stable identity. The returned error keeps every error of err in its chain.
+func WithSubjectID(err error, id string) error {
+	if id == "" {
+		return err
+	}
+
+	return &subjectRefusalError{err: err, id: id}
+}
+
 // UnrecordedRefusalError says that the gates refused a change and that the
 // store then failed to write the decision record. It is in the chain of the
 // *RefusalError of the lost record, so that a caller can still tell the audit

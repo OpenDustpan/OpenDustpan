@@ -84,8 +84,10 @@ func (s *Service) GuardStateWrite(ctx context.Context, w StateWrite) (Decision, 
 
 	d, err := s.guardSubjectWrite(ctx, w, subject)
 	if err != nil {
-		return Decision{}, withJobClaim(err, subject.Job)
+		return Decision{}, WithSubjectID(withJobClaim(err, subject.Job), subject.PrincipalID)
 	}
+
+	d.subjectID = subject.PrincipalID
 
 	return d, nil
 }
@@ -407,6 +409,7 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 		AutoApply:    false,
 		Basis:        run.basis,
 		Revision:     run.revision,
+		subjectID:    "",
 	}, nil
 }
 

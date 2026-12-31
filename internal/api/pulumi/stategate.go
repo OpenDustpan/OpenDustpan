@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -117,7 +118,7 @@ func (h *Handler) guardStart(
 	if !h.writeOutcome(ctx, w, out) {
 		// Another person than the creator can meet a gate that lets the creator
 		// pass. So the refusal of another person leaves the update.
-		if out.GatesRefused() && createdBy(u, p) {
+		if out.GatesRefused() && createdBy(u, out.SubjectID) {
 			h.endUnstarted(r, p, obj, u, "state.write refused the start with "+out.Code+
 				", decision record "+string(out.Refusal.Record))
 		}
@@ -128,13 +129,17 @@ func (h *Handler) guardStart(
 	return out.Revision, true
 }
 
-// createdBy reports whether p created the update u.
+// createdBy reports whether the caller with the stable principal ID
+// principalID created the update u. It compares the stable ID of the principal
+// record and never the subject alone, because a deleted principal can be made
+// again with the same subject. The empty ID of a principal with no record, and
+// the empty ID of an update that stores none, never match.
 //
-// Defense in depth: the authenticator gives no caller without a subject. The
-// check for an empty creator stays so that such a caller is never the creator
-// of an update that names none, and it does not rely on the authenticator.
-func createdBy(u stack.Update, p identity.Principal) bool {
-	return u.CreatedBy != "" && u.CreatedBy == p.Subject
+// Defense in depth: the handler checks the ID before it ends an update. This
+// check stays so that an update that names no stable creator is never ended,
+// and it does not rely on any other layer.
+func createdBy(u stack.Update, principalID string) bool {
+	return u.CreatedByPrincipalID() != "" && u.CreatedByPrincipalID() == principalID
 }
 
 // endUnstarted ends the update u as canceled, so that nobody starts it later,
@@ -212,8 +217,10 @@ func (h *Handler) startChecked(
 }
 
 // unexpiredUpdate returns the update that s starts. It ends an update that
-// waited too long, and returns stack.ErrUpdateExpired then. The gates write no
-// record for such a start.
+// waited too long on an authorized human attempt, and returns
+// stack.ErrUpdateExpired then. A job token or another machine credential only
+// gets the refusal and leaves the update. The gates write no record for such a
+// start.
 func (h *Handler) unexpiredUpdate(
 	r *http.Request, p identity.Principal, obj identity.Object, s updateStart,
 ) (stack.Update, error) {
@@ -229,11 +236,17 @@ func (h *Handler) unexpiredUpdate(
 	}
 
 	err = h.updates.RefuseExpired(u)
-	if errors.Is(err, stack.ErrUpdateExpired) {
-		h.endUnstarted(r, p, obj, u, expiredReason)
+	if errors.Is(err, stack.ErrUpdateExpired) && p.ActsAsPerson() {
+		h.endUnstarted(r, p, obj, u, expiredEndReason(u))
 	}
 
 	return u, err
+}
+
+// expiredEndReason is the end reason of an update that waited too long for
+// its start. It names the reason and the time of the expiry.
+func expiredEndReason(u stack.Update) string {
+	return expiredReason + " (expired at " + u.ExpiredAt().UTC().Format(time.RFC3339) + ")"
 }
 
 // updateStart is one start request of an update: the update, who starts it and
@@ -246,19 +259,31 @@ type updateStart struct {
 }
 
 // guardUpdate asks the state guard about the update of plan before its create.
-// It returns the basis of the decision, to store with the update. When it
-// returns false, the answer is written, as guardStateWrite does.
+// It returns the basis of the decision, to store with the update, and the
+// stable ID of the creator's principal record, or empty when the create met no
+// gate or the caller has no record. When it returns false, the answer is
+// written, as guardStateWrite does.
 func (h *Handler) guardUpdate(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, plan stack.Plan,
-) (string, bool) {
+) (updateGuardAnswer, bool) {
 	check, answer := h.checkPlan(w, r, p, obj, plannedWrite{kind: plan.Kind, dryRun: plan.DryRun})
 	if answer != planAsks {
-		return "", answer == planPasses
+		return updateGuardAnswer{basis: "", creatorID: ""}, answer == planPasses
 	}
 
 	out, ok := h.admitStateWrite(w, r, p, obj, check)
+	if !ok {
+		return updateGuardAnswer{basis: "", creatorID: ""}, false
+	}
 
-	return out.Basis, ok
+	return updateGuardAnswer{basis: out.Basis, creatorID: out.SubjectID}, true
+}
+
+// updateGuardAnswer is the answer of the gates before a create: the basis of
+// the decision and the stable ID of the creator's principal record.
+type updateGuardAnswer struct {
+	basis     string
+	creatorID string
 }
 
 // plannedWrite is what checkPlan reads of an update.

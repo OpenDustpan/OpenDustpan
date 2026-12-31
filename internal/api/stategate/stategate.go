@@ -315,15 +315,19 @@ type Outcome struct {
 	Record      gate.RecordID
 	Basis       string
 	Revision    string
+	// SubjectID is the stable ID of the principal record of the caller of the
+	// decision or refusal, or empty when the principal has no record. The
+	// Pulumi start uses it to know its creator before it ends the update.
+	SubjectID string
 }
 
-// GatesRefused reports whether the gates of state.write decided against the
-// write, and their decision record names it. It is false for a refusal of an
-// access limit or of the job model, which are about the caller, and for a write
-// that the gates could not decide.
+// GatesRefused reports whether the gates of state.write made a definitive
+// denial of the write, and their decision record names it. It is false for an
+// evaluation that failed, for a refusal of an access limit or of the job model,
+// and for a write that the gates could not decide. Only a definitive denial
+// can end a pending Pulumi update.
 func (o Outcome) GatesRefused() bool {
-	return o.Refusal != nil && o.Refusal.Record != "" &&
-		!errors.Is(o.Refusal, gate.ErrLimited) && !errors.Is(o.Refusal, gate.ErrUnavailable)
+	return o.Refusal != nil && o.Refusal.Record != "" && errors.Is(o.Refusal, gate.ErrDenied)
 }
 
 // The messages of the refusals that the Admitter makes. Each one is the
@@ -442,6 +446,7 @@ func (a *Admitter) AdmitStart(ctx context.Context, w Write, basis string, record
 func (a *Admitter) AdmitUnderLock(ctx context.Context, w Write, record Recorder) Outcome {
 	allowed := Outcome{
 		Allowed: true, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: "", Basis: "", Revision: "",
+		SubjectID: "",
 	}
 	if w.Principal.JobID == "" && w.Principal.Credential != identity.CredentialJobToken {
 		return allowed
@@ -548,6 +553,7 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 		Record:      "",
 		Basis:       "",
 		Revision:    "",
+		SubjectID:   "",
 	}, false
 }
 
@@ -569,6 +575,7 @@ func storeLost(ctx context.Context, log *slog.Logger, w Write, record Recorder, 
 		Record:      "",
 		Basis:       "",
 		Revision:    "",
+		SubjectID:   "",
 	}
 }
 
@@ -588,6 +595,41 @@ func stateUnreadable(cause error) *gate.RefusalError {
 	}
 
 	return unavailable(cause, "", StateUnreadableText)
+}
+
+// storeCannotRecord returns the Outcome of a write that the binary cannot
+// decide because the database schema is newer than the binary.
+func storeCannotRecord(ctx context.Context, log *slog.Logger, w Write, record Recorder, err error) Outcome {
+	log.WarnContext(ctx, "state write not decided: the store cannot take the decision record",
+		slog.String("object", w.Unit.String()), slog.Any("error", err))
+	recordLostStore(ctx, record, err, "the store cannot take the decision record")
+
+	return Outcome{
+		Allowed:     false,
+		Unavailable: err,
+		Refusal:     nil,
+		Code:        "",
+		Detail:      "",
+		Record:      "",
+		Basis:       "",
+		Revision:    "",
+		SubjectID:   "",
+	}
+}
+
+// subjectIDOf returns the stable ID of the principal record of the subject
+// of err, when err carries one.
+func subjectIDOf(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	var withID interface{ SubjectID() string }
+	if errors.As(err, &withID) {
+		return withID.SubjectID()
+	}
+
+	return ""
 }
 
 // guardError returns the Outcome of a guard error. Every guard error refuses
@@ -634,6 +676,7 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 				Record:      "",
 				Basis:       "",
 				Revision:    "",
+				SubjectID:   "",
 			}
 		}
 
@@ -647,22 +690,10 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	}
 
 	if belowMinimum {
-		log.WarnContext(ctx, "state write not decided: the store cannot take the decision record",
-			slog.String("object", w.Unit.String()), slog.Any("error", err))
-		recordLostStore(ctx, record, err, "the store cannot take the decision record")
-
-		return Outcome{
-			Allowed:     false,
-			Unavailable: err,
-			Refusal:     nil,
-			Code:        "",
-			Detail:      "",
-			Record:      "",
-			Basis:       "",
-			Revision:    "",
-		}
+		return storeCannotRecord(ctx, log, w, record, err)
 	}
 
+	subjectID := subjectIDOf(err)
 	refused, ok := errors.AsType[*gate.RefusalError](err)
 	if !ok || refused.Err == nil || jobModelDenial(refused) {
 		var job *gate.JobClaim
@@ -674,7 +705,10 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 		refused.Job = job
 	}
 
-	return refuse(ctx, log, w, record, refused)
+	out := refuse(ctx, log, w, record, refused)
+	out.SubjectID = subjectID
+
+	return out
 }
 
 // recordLostStore writes the audit entry of a write that a lost store stopped. A
@@ -763,6 +797,7 @@ func (a *Admitter) admitDecision(
 			Record:      d.Record,
 			Basis:       d.Basis,
 			Revision:    d.Revision,
+			SubjectID:   d.SubjectID(),
 		}
 	}
 
@@ -833,6 +868,7 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 	return Outcome{
 		Allowed: false, Unavailable: nil, Refusal: refused, Code: code,
 		Detail: Detail(refused, code, w.Unit.Namespace().String()), Record: "", Basis: "", Revision: "",
+		SubjectID: "",
 	}
 }
 

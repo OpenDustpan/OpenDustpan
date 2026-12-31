@@ -34,6 +34,9 @@ type stateGuard struct {
 	seen     []gate.StateWrite
 	// bases holds the stored basis of each start check.
 	bases []string
+	// stableID gives the stable ID of a subject. Nil answers "prn-<subject>"
+	// for a subject that is not empty.
+	stableID func(subject string) string
 }
 
 func newStateGuard(result gate.Result, err error) *stateGuard {
@@ -56,8 +59,10 @@ func newStateGuard(result gate.Result, err error) *stateGuard {
 			Basis:        "",
 			Revision:     revision,
 		},
-		err:  err,
-		seen: nil, bases: nil,
+		err:      err,
+		seen:     nil,
+		bases:    nil,
+		stableID: nil,
 	}
 }
 
@@ -67,7 +72,14 @@ func (g *stateGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate
 
 	g.seen = append(g.seen, w)
 
-	return g.decision, g.err
+	id := g.subjectID(w.Principal.Subject)
+	d := g.decision.WithSubjectID(id)
+	err := g.err
+	if err != nil {
+		err = gate.WithSubjectID(err, id)
+	}
+
+	return d, err
 }
 
 // GuardStateStart answers as GuardStateWrite does.
@@ -86,6 +98,19 @@ func (g *stateGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error
 	_, err := g.GuardStateWrite(ctx, w)
 
 	return err
+}
+
+// subjectID returns the stable ID that the guard gives the subject.
+func (g *stateGuard) subjectID(subject string) string {
+	if g.stableID != nil {
+		return g.stableID(subject)
+	}
+
+	if subject == "" {
+		return ""
+	}
+
+	return "prn-" + subject
 }
 
 func (g *stateGuard) checks() []gate.StateWrite {

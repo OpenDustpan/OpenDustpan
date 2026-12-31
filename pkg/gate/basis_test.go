@@ -250,3 +250,49 @@ func TestGuardRefusesAJobWithAnotherCredential(t *testing.T) {
 		})
 	}
 }
+
+// TestGuardStateStartEvaluatesAnotherOperation proves that the operation kind
+// at the start is an input of the digest: a different kind evaluates again.
+func TestGuardStateStartEvaluatesAnotherOperation(t *testing.T) {
+	t.Parallel()
+
+	e := newBasisEnv(t)
+	e.putGate(t, noteGate("One."))
+	stored := e.allowed(t, "alice")
+
+	d, err := e.svc.GuardStateStart(
+		t.Context(), swWrite(t, "alice", "web", gate.OperationDestroy), stored,
+	)
+	if err != nil || d.Record == "" || len(e.records(t)) != 2 {
+		t.Fatalf("GuardStateStart() = %+v, %v with %d records, want a second evaluation",
+			d, err, len(e.records(t)))
+	}
+}
+
+// TestGuardCarriesTheStableSubjectID proves that the guard gives the stable
+// ID of the principal record with its decision and with a wrapped refusal,
+// and that a principal with no record has no stable ID.
+func TestGuardCarriesTheStableSubjectID(t *testing.T) {
+	t.Parallel()
+
+	e := newBasisEnv(t)
+	e.putGate(t, newSWGate(atUnit, "note", "", gate.OutcomeWarn, "One."))
+
+	d, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "recorded", "web", gate.OperationApply))
+	if err != nil || d.SubjectID() != "prn-recorded" {
+		t.Fatalf("GuardStateWrite() = %+v, %v, want SubjectID prn-recorded", d, err)
+	}
+
+	plain, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationApply))
+	if err != nil || plain.SubjectID() != "" {
+		t.Fatalf("GuardStateWrite() = %+v, %v, want no SubjectID for a principal with no record", plain, err)
+	}
+
+	e.putGate(t, newSWGate(atUnit, "freeze", "", gate.OutcomeDeny, "Frozen."))
+	_, err = e.svc.GuardStateWrite(t.Context(), swWrite(t, "recorded", "web", gate.OperationApply))
+
+	var withID interface{ SubjectID() string }
+	if !errors.Is(err, gate.ErrDenied) || !errors.As(err, &withID) || withID.SubjectID() != "prn-recorded" {
+		t.Fatalf("GuardStateWrite() = %v, want a denial that carries SubjectID prn-recorded", err)
+	}
+}

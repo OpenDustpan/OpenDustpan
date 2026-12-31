@@ -1769,7 +1769,12 @@ func classifyUpdateState(err error) (failure, bool) {
 	case errors.Is(err, stack.ErrUpdateConflict):
 		return coded(http.StatusConflict, updateConflictText(err), errcode.UpdateConflict), true
 	case errors.Is(err, stack.ErrUpdateExpired):
-		return coded(http.StatusConflict, stack.ErrUpdateExpired.Error(), errcode.UpdateExpired), true
+		msg := stack.ErrUpdateExpired.Error()
+		if expired, ok := errors.AsType[*stack.ExpiredError](err); ok && expired != nil {
+			msg = expired.Error()
+		}
+
+		return coded(http.StatusConflict, msg, errcode.UpdateExpired), true
 	case errors.Is(err, stack.ErrWrongUpdateState):
 		return coded(http.StatusConflict, err.Error(), errcode.UpdateWrongState), true
 	case errors.Is(err, stack.ErrConcurrentModification):

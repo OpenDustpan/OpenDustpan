@@ -1,12 +1,14 @@
 package pulumi_test
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -36,6 +38,9 @@ type startRefusal struct {
 	creator string
 	code    string
 	status  stack.UpdateStatus
+	// record is the ID of the decision record that the answer must name, when
+	// the case has one.
+	record string
 }
 
 // ends returns the reasons of the audit entries of f that record the end of an
@@ -143,29 +148,47 @@ func TestUpdateStartRefusal(t *testing.T) {
 	for name, tc := range map[string]startRefusal{
 		"a deny gate": {
 			err: refused(gate.ErrDenied, "gdr-test"), creator: "tester", code: "gate.denied", status: stack.StatusCanceled,
+			record: "gdr-test",
 		},
 		"a deny gate for another person": {
 			err: refused(gate.ErrDenied, "gdr-test"), creator: "alice", code: "gate.denied", status: stack.StatusNotStarted,
+			record: "",
 		},
 		"a deny gate and no known creator": {
 			err: refused(gate.ErrDenied, "gdr-test"), creator: "", code: "gate.denied", status: stack.StatusNotStarted,
+			record: "",
 		},
 		"an access limit": {
 			err: refused(gate.ErrLimited, "gdr-test"), creator: "tester", code: "gate.limited", status: stack.StatusNotStarted,
+			record: "",
 		},
 		"gates that could not decide": {
 			err: refused(gate.ErrUnavailable, "gdr-test"), creator: "tester", code: "gate.unavailable",
-			status: stack.StatusNotStarted,
+			status: stack.StatusNotStarted, record: "",
+		},
+		"a gate in error": {
+			err: refused(gate.ErrRuleFailed, "gdr-test"), creator: "tester", code: "gate.rule-failed",
+			status: stack.StatusNotStarted, record: "",
+		},
+		"an access limit that cannot be evaluated": {
+			err: refused(gate.ErrLimitPrincipal, "gdr-test"), creator: "tester", code: "gate.limit-principal",
+			status: stack.StatusNotStarted, record: "",
+		},
+		"an engine that does not answer": {
+			err: refused(gate.ErrNoAnswer, "gdr-test"), creator: "tester", code: "gate.unavailable",
+			status: stack.StatusNotStarted, record: "",
 		},
 		"a decision with no record": {
 			err: refused(gate.ErrDenied, ""), creator: "tester", code: "gate.denied", status: stack.StatusNotStarted,
+			record: "",
 		},
 		"the job model": {
 			err: refused(identity.ErrDenied, "gdr-test"), creator: "tester", code: "gate.denied",
-			status: stack.StatusNotStarted,
+			status: stack.StatusNotStarted, record: "",
 		},
 		"a guard that is down": {
 			err: errGuardDown, creator: "tester", code: "gate.unavailable", status: stack.StatusNotStarted,
+			record: "",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -176,6 +199,10 @@ func TestUpdateStartRefusal(t *testing.T) {
 			status, body := sendStartOf(t, f, tc.creator)
 			if status != http.StatusForbidden || !strings.Contains(body, tc.code) || strings.Contains(body, `"token"`) {
 				t.Fatalf("answer = %d %s, want 403 with %s and no lease", status, body, tc.code)
+			}
+
+			if tc.record != "" && !strings.Contains(body, tc.record) {
+				t.Fatalf("answer = %s, want the decision record %s", body, tc.record)
 			}
 
 			checkEnd(t, f, tc.status)
@@ -299,6 +326,27 @@ func TestUpdateStartLifetime(t *testing.T) {
 		t.Parallel()
 		startExpired(t, jobFixture(t, guard()), "job-1", stack.StatusNotStarted)
 	})
+
+	t.Run("a machine access token", func(t *testing.T) {
+		t.Parallel()
+
+		f := newUpdateFixtureWithAuthenticator(t, allowAll(), machineAuthenticator{}, fixtureOptions{
+			manual: nil, jobs: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil,
+			guard: guard(), placer: nil, placement: nil,
+		})
+		startExpired(t, f, "", stack.StatusNotStarted)
+	})
+}
+
+// machineAuthenticator is tokenAuthenticator with a service principal whose
+// credential is an access token.
+type machineAuthenticator struct{}
+
+func (machineAuthenticator) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
+	p, err := tokenAuthenticator{}.AuthenticateToken(ctx, token)
+	p.Kind, p.Credential = identity.KindService, identity.CredentialAccessToken
+
+	return p, err
 }
 
 // startExpired starts an update of f that waited too long and checks that the
@@ -324,16 +372,52 @@ func startExpired(t *testing.T, f updateFixture, job string, want stack.UpdateSt
 	f.mem.updates[u.ID] = u
 	f.mem.mu.Unlock()
 
-	status, body := f.doUpdate(t,
-		accessRequest(http.MethodPost, "/api/stacks/"+f.ref.String()+"/update/"+string(u.ID), `{}`))
+	path := "/api/stacks/" + f.ref.String() + "/update/" + string(u.ID)
+	status, body := f.doUpdate(t, accessRequest(http.MethodPost, path, `{}`))
 	if status != http.StatusConflict || !strings.Contains(body, "update.expired") || strings.Contains(body, `"token"`) {
 		t.Fatalf("answer = %d %s, want 409 with update.expired and no lease", status, body)
 	}
 
+	expiredAt := u.ExpiredAt().UTC().Format(time.RFC3339)
+	checkExpiredText(t, body, expiredAt)
 	checkEnd(t, f, want)
 
 	if n := deniedCount(f); n != 1 {
 		t.Errorf("denied entries = %d, want one", n)
+	}
+
+	if want == stack.StatusCanceled {
+		checkExpiredEnd(t, f, path, expiredAt)
+	}
+}
+
+// checkExpiredText checks that an answer names the reason, the expiry time and
+// how to create a new update.
+func checkExpiredText(t *testing.T, body, expiredAt string) {
+	t.Helper()
+
+	for _, want := range []string{
+		"not started within 24 hours of its create", "expired at " + expiredAt, "run the command again",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("answer = %s, want %q", body, want)
+		}
+	}
+}
+
+// checkExpiredEnd checks that the end reason holds the expiry and that a second
+// start shows the expiry and how to recreate the update.
+func checkExpiredEnd(t *testing.T, f updateFixture, path, expiredAt string) {
+	t.Helper()
+
+	if !strings.Contains(storedUpdate(t, f).EndReason, expiredAt) {
+		t.Errorf("end reason = %q, want the expiry %s", storedUpdate(t, f).EndReason, expiredAt)
+	}
+
+	status, body := f.doUpdate(t, accessRequest(http.MethodPost, path, `{}`))
+	if status != http.StatusConflict || !strings.Contains(body, "run the command again") ||
+		!strings.Contains(body, expiredAt) {
+		t.Errorf("second start = %d %s, want 409 with the expiry and the command", status, body)
 	}
 }
 
@@ -368,4 +452,66 @@ func TestUpdateStartWithNoRevision(t *testing.T) {
 			t.Fatalf("answer = %d %s, want 200", status, body)
 		}
 	})
+}
+
+// TestUpdateStartRefusalNeedsTheStableCreator proves that a gate denial ends
+// the update only when the caller has the same stable principal ID as the
+// creator. A recycled subject with another ID, and an update with no stored
+// stable ID, stay not started.
+func TestUpdateStartRefusalNeedsTheStableCreator(t *testing.T) {
+	t.Parallel()
+
+	for name, storedID := range map[string]string{
+		"a recycled subject with another stable ID": "prn-old",
+		"an update with no stored stable ID":        "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			guard := newStateGuard("", refusal())
+			guard.stableID = func(string) string { return "prn-new" }
+			f := guardedFixture(t, guard)
+
+			plan := stack.Plan{
+				Kind: stack.KindUpdate, DryRun: false, CreatedBy: "tester", RestoredFrom: 0, GitHead: "",
+				GateBasis: "",
+			}.WithCreatedByPrincipalID(storedID)
+
+			u, err := f.updates.Create(t.Context(), f.ref, plan)
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+
+			path := "/api/stacks/" + f.ref.String() + "/update/" + string(u.ID)
+			status, body := f.doUpdate(t, accessRequest(http.MethodPost, path, `{}`))
+			if status != http.StatusForbidden || !strings.Contains(body, "gate.denied") ||
+				strings.Contains(body, `"token"`) {
+				t.Fatalf("start = %d %s, want 403 with gate.denied and no lease", status, body)
+			}
+
+			checkEnd(t, f, stack.StatusNotStarted)
+
+			if n := deniedCount(f); n != 1 {
+				t.Errorf("denied entries = %d, want one", n)
+			}
+		})
+	}
+}
+
+// TestCreateUpdateStoresTheStableCreatorID checks that a create that met the
+// gates stores the stable ID of the caller's principal record with the update.
+func TestCreateUpdateStoresTheStableCreatorID(t *testing.T) {
+	t.Parallel()
+
+	guard := newStateGuard(gate.ResultAllow, nil)
+	f := guardedFixture(t, guard)
+
+	if status, body := sendCreate(t, f, stack.KindUpdate); status != http.StatusOK {
+		t.Fatalf("create = %d %s, want 200", status, body)
+	}
+
+	u := storedUpdate(t, f)
+	if got := u.CreatedByPrincipalID(); got != "prn-tester" {
+		t.Fatalf("CreatedByPrincipalID = %q, want %q", got, "prn-tester")
+	}
 }

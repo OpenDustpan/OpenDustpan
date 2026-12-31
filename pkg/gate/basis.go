@@ -138,14 +138,16 @@ func basisOf(c Change, u *unitEval, revision, engine string) (string, error) {
 
 	raw, err := json.Marshal(struct {
 		Unit          string         `json:"unit"`
+		UnitID        string         `json:"unitID"`
 		Principal     string         `json:"principal"`
 		Groups        []string       `json:"groups"`
 		Facts         map[string]any `json:"facts"`
 		Configuration string         `json:"configuration"`
 		Engine        string         `json:"engine"`
+		BreakGlass    string         `json:"breakGlass"`
 	}{
-		Unit: u.unit.String(), Principal: c.Subject.PolicyPrincipal(), Groups: groups, Facts: u.doc,
-		Configuration: revision, Engine: engine,
+		Unit: u.unit.String(), UnitID: u.id, Principal: c.Subject.PolicyPrincipal(), Groups: groups,
+		Facts: u.doc, Configuration: revision, Engine: engine, BreakGlass: c.BreakGlass,
 	})
 	if err != nil {
 		return "", fmt.Errorf("%w: basis of the decision: %w", ErrInvalid, err)
@@ -178,15 +180,23 @@ func (s *Service) GuardStateStart(ctx context.Context, w StateWrite, stored stri
 
 	if subject.Credential != CredentialJobToken && stored != "" {
 		d, same, sameErr := s.unchangedStart(ctx, w, subject, stored)
-		if sameErr != nil || same {
-			return d, sameErr
+		if sameErr != nil {
+			return Decision{}, WithSubjectID(sameErr, subject.PrincipalID)
+		}
+
+		if same {
+			d.subjectID = subject.PrincipalID
+
+			return d, nil
 		}
 	}
 
 	d, err := s.guardSubjectWrite(ctx, w, subject)
 	if err != nil {
-		return Decision{}, withJobClaim(err, subject.Job)
+		return Decision{}, WithSubjectID(withJobClaim(err, subject.Job), subject.PrincipalID)
 	}
+
+	d.subjectID = subject.PrincipalID
 
 	return d, nil
 }
@@ -214,6 +224,6 @@ func (s *Service) unchangedStart(
 
 	return Decision{
 		Record: "", Result: ResultAllow, Requirements: nil, Warnings: nil, AutoApply: false,
-		Basis: in.basis, Revision: in.revision,
+		Basis: in.basis, Revision: in.revision, subjectID: "",
 	}, true, nil
 }

@@ -3791,6 +3791,8 @@ func (*pkg/source.Filter).Validate() error
 func (*pkg/stack.CompletedCheckpoint).Outputs(ctx context.Context) ([]pkg/outputshare.Output, error)
 func (*pkg/stack.CompletedCheckpoint).StateID() string
 func (*pkg/stack.CompletedCheckpoint).UpdateRunning() bool
+func (*pkg/stack.ExpiredError).Error() string
+func (*pkg/stack.ExpiredError).Unwrap() error
 func (*pkg/stack.JournalEntries).Append(ctx context.Context, batch pkg/stack.JournalBatch, fence pkg/namespace.Fence) error
 func (*pkg/stack.JournalEntries).Batches(ctx context.Context, ns pkg/namespace.ID, stackID pkg/stack.ID, update pkg/stack.UpdateID) ([][]byte, error)
 func (*pkg/stack.JournalEntries).Incomplete(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) (bool, error)
@@ -4265,6 +4267,8 @@ func (pkg/gate.BreakGlassPass).Valid() bool
 func (pkg/gate.BreakGlassPass).ValidAt(at time.Time) bool
 func (pkg/gate.BreakGlassPass).WithFinalGates() pkg/gate.BreakGlassPass
 func (pkg/gate.BreakGlassPass).WithUnansweredGates() pkg/gate.BreakGlassPass
+func (pkg/gate.Decision).SubjectID() string
+func (pkg/gate.Decision).WithSubjectID(id string) pkg/gate.Decision
 func (pkg/gate.Facts).MarshalJSON() ([]byte, error)
 func (pkg/gate.FreshAuth).MarshalJSON() ([]byte, error)
 func (pkg/gate.Gate).PolicyID() pkg/gate.PolicyID
@@ -4788,12 +4792,17 @@ func (pkg/stack.Name).String() string
 func (pkg/stack.PageQuery).PageLimit() int
 func (pkg/stack.PageQuery).Ranges() []pkg/stack.NamespaceRange
 func (pkg/stack.Placement).Complete(ns pkg/namespace.Name) bool
+func (pkg/stack.Plan).CreatedByPrincipalID() string
 func (pkg/stack.Plan).Mutates() bool
+func (pkg/stack.Plan).WithCreatedByPrincipalID(id string) pkg/stack.Plan
 func (pkg/stack.ProjectName).String() string
 func (pkg/stack.Ref).String() string
 func (pkg/stack.SelectedState).VersionLabel() string
+func (pkg/stack.Update).CreatedByPrincipalID() string
+func (pkg/stack.Update).ExpiredAt() time.Time
 func (pkg/stack.Update).Mutates() bool
 func (pkg/stack.Update).Origin() pkg/identity.StateOrigin
+func (pkg/stack.Update).WithCreatedByPrincipalID(id string) pkg/stack.Update
 func (pkg/stack.UpdateID).String() string
 func (pkg/stack.UpdateStatus).Terminal() bool
 func (pkg/stack/stacktest.Membership).CollectionOf(context.Context, pkg/stack.Ref) (string, bool, error)
@@ -5398,6 +5407,7 @@ func pkg/gate.ScopedDefaultRequirement(scope pkg/gate.Scope) pkg/gate.Requiremen
 func pkg/gate.UnitChain(unit pkg/identity.Object, c pkg/collection.Name) ([]pkg/gate.Scope, error)
 func pkg/gate.UnitScope(ns pkg/namespace.Name, tool string, name string) (pkg/gate.Scope, error)
 func pkg/gate.WithLimitMemo(ctx context.Context) context.Context
+func pkg/gate.WithSubjectID(err error, id string) error
 func pkg/gate.WithoutLimitMemo(ctx context.Context) context.Context
 func pkg/gate/approverdirectorytest.NewMemory(_ *testing.T) pkg/gate/approverdirectorytest.Fixture
 func pkg/gate/approverdirectorytest.Run(t *testing.T, newFixture pkg/gate/approverdirectorytest.Factory)
@@ -8776,6 +8786,7 @@ type pkg/stack.DeltaInput struct{SchemaVersion int; Sequence int64; Hash string;
 type pkg/stack.Event struct{Timestamp time.Time; Payload []byte; Sequence int64}
 type pkg/stack.EventBatch struct{Events []pkg/stack.Event; Ref pkg/stack.Ref; Update pkg/stack.UpdateID; Lease internal/token.Digest}
 type pkg/stack.EventStore interface{AppendEvents(ctx context.Context, batch pkg/stack.EventBatch, fence pkg/namespace.Fence) error; ListEvents(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, after int64, limit int) ([]pkg/stack.Event, error)}
+type pkg/stack.ExpiredError struct{ID pkg/stack.UpdateID; ExpiredAt time.Time}
 type pkg/stack.Filter struct{Namespace pkg/namespace.Name; Project pkg/stack.ProjectName}
 type pkg/stack.ID string
 type pkg/stack.JobClaim struct{Operation string; Token int64; Fence int64}

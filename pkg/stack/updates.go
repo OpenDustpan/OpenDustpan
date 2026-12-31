@@ -556,7 +556,8 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		Version:        0,
 		Revision:       1,
 		// Sizes come from the checkpoint rows on read.
-		CreatedBy: plan.CreatedBy,
+		CreatedBy:            plan.CreatedBy,
+		createdByPrincipalID: plan.createdByPrincipalID,
 		// The job that makes the update is the only job that may start or cancel
 		// it. The start replaces the value with the job that starts it, and sets
 		// the claim of that job.
@@ -656,6 +657,28 @@ const StartLifetime = 24 * time.Hour
 // ErrUpdateExpired reports the start of an update that waited StartLifetime or
 // longer. No later start works, so the client creates a new update.
 var ErrUpdateExpired = errors.New("the update was not started within 24 hours of its create: run the command again")
+
+// ExpiredError reports the update that expired, when it expired and how to
+// make a new one. It matches ErrUpdateExpired.
+type ExpiredError struct {
+	ID        UpdateID
+	ExpiredAt time.Time
+}
+
+// Error returns the reason, the expiry time and the command that makes a new
+// update.
+func (e *ExpiredError) Error() string {
+	return fmt.Sprintf(
+		"update %s was not started within 24 hours of its create and expired at %s: "+
+			"run the command again to create a new update",
+		e.ID, e.ExpiredAt.UTC().Format(time.RFC3339),
+	)
+}
+
+// Unwrap returns ErrUpdateExpired.
+func (e *ExpiredError) Unwrap() error {
+	return ErrUpdateExpired
+}
 
 // maxCLIVersionBytes bounds the CLI version that a start stores.
 const maxCLIVersionBytes = 32
@@ -795,7 +818,9 @@ func (s *Updates) StartBy(
 // nothing: the caller can end the update with EndUnstarted.
 func (s *Updates) RefuseExpired(u Update) error {
 	if u.waitedTooLong(s.clock()) {
-		return fmt.Errorf("start update %s of %s: %w", u.ID, u.Ref, ErrUpdateExpired)
+		return fmt.Errorf("start update %s of %s: %w", u.ID, u.Ref, &ExpiredError{
+			ID: u.ID, ExpiredAt: u.ExpiredAt(),
+		})
 	}
 
 	return nil
@@ -1157,7 +1182,10 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 	u, err := s.Create(
 		ctx,
 		ref,
-		Plan{Kind: KindImport, DryRun: false, CreatedBy: subject, RestoredFrom: 0, GitHead: "", GateBasis: ""},
+		Plan{
+			Kind: KindImport, DryRun: false, CreatedBy: subject, RestoredFrom: 0, GitHead: "", GateBasis: "",
+			createdByPrincipalID: "",
+		},
 	)
 	if err != nil {
 		return Update{}, err
@@ -1221,7 +1249,10 @@ func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject s
 	u, err := s.Create(
 		ctx,
 		ref,
-		Plan{Kind: KindRestore, DryRun: false, CreatedBy: subject, RestoredFrom: version, GitHead: "", GateBasis: ""},
+		Plan{
+			Kind: KindRestore, DryRun: false, CreatedBy: subject, RestoredFrom: version, GitHead: "", GateBasis: "",
+			createdByPrincipalID: "",
+		},
 	)
 	if err != nil {
 		return Update{}, err

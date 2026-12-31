@@ -4,7 +4,7 @@ version: 1
 
 Issue: #1033.
 
-This change does not merge before the project owner says yes to its two parts. The parts are separate commits, so the owner can take one of them alone: the gate check at the start, and the lifetime of an update that no client started.
+The project owner approved both parts on 31 December 2026, including the 24-hour lifetime. ADR 486 records the decision. The parts stay in separate commits so each can be reviewed on its own: the gate check at the start, and the lifetime of an update that no client started.
 
 ## Why
 
@@ -34,12 +34,12 @@ Evidence for the claims above:
 
 ## What Changes
 
-- The create stores a digest of everything that the gates read for its decision.
+- The create stores a digest of everything that the gates read for its decision: the actor and its groups, the labels, collection and target of the unit, the gate configuration and policy, the fact document, the break-glass pass and the engine version.
 - The start compares the digest with the values of that moment. When they are the same, the decision of the create holds. When they differ, or when no digest is stored, the server evaluates the gates again and writes a decision record.
 - The access limits of the action hold at each start.
-- The store compares the revision of the gate configuration in the transaction of the start, so a gate that commits between the check and the start is seen.
-- When the gates refuse the creator, the update ends as canceled and keeps the reason. A refusal of another person, or of a job token, leaves the update.
-- An update that no client started within 24 hours of its create cannot start. The start of a person ends it as canceled with the reason. The start of a job token only refuses. No background job does this.
+- The store compares the evaluated gate configuration revision in the transaction of the start, so a gate that commits between the check and the start is seen. The server evaluates the current inputs again after a concurrent edit, up to three times, and then refuses with `gate.unavailable`.
+- When the gates conclusively refuse the start of the creator, and the stable ID of the creator's principal record matches the caller, the update ends as canceled and keeps the reason and decision record ID. A replay of the subject by another principal, an update with no stable creator ID, a refusal of another person, an access limit, a job token and an evaluation failure leave the update unchanged.
+- An update that no client started within 24 hours of its create cannot start. An authorized human attempt lazily finalizes the expiry and ends the update as canceled with the reason and an audit entry. A job token or another machine credential only refuses. No background job does this. The refusal shows the expiry time, the reason and how to run the command again to create a new update; a later start of the ended update shows the same facts.
 
 Out of scope:
 
@@ -60,10 +60,16 @@ Where the path still costs the person time or surprises them:
 **ADR 224: Gates at fixed decision points** (owner-tagged: decision 16).
 
 - Decisions that apply: 16, as ADR 241, ADR 335, ADR 342, ADR 395 and ADR 448 change or extend it.
-- Current rule: this ADR, with ADR 241, 286, 313, 317, 335, 342, 353, 354, 377, 395, 448.
+- Current rule: this ADR, with ADR 241, 286, 313, 317, 335, 342, 353, 354, 377, 395, 448, 486.
 - Quote: "a Pulumi update that a person's own Pulumi CLI creates | at the create of the update, before the CLI starts it".
-- Effect: the point also runs at the start when an input of the decision changed. This extends an owner-tagged decision.
-- Conflict: none with the text, but it is a new rule. The pull request waits for the owner. After the yes, an ADR that extends decision 16 lands in the same pull request.
+- Effect: the point also runs at the start when an input of the decision changed, and the update has a 24-hour start lifetime. This extends an owner-tagged decision.
+- Conflict: none. The project owner approved both parts on 31 December 2026. ADR 486 records the decision.
+
+**ADR 486: Gates are checked again at the start of a Pulumi update, and an unstarted update expires** (accepted 2026-12-31).
+
+- Extends ADR 224 decision 16 with the gate recheck, stable creator identity, lazy expiry and the 24-hour lifetime.
+- Effect: this change implements ADR 486.
+- Conflict: none.
 
 **ADR 395: A deny gate also stops a job-token write** (owner-tagged: decision 1).
 
@@ -103,5 +109,5 @@ These questions were considered:
 - Does a deleted and new gate with the same ID and version pass as the same gate? No. The digest covers the content of each object and not only its version.
 - Does each refusal end the update? No. A decision of the gates about a start by the creator ends it. The refusal of another person leaves it, because the gate can let the creator pass. An access limit and the job model are about the caller, and a job must not end the update of a person, so these leave it.
 - Does a failed evaluation end the update? No. An error leaves it, so the client can start it again.
-- Does a start under the 24 hour rule need a background job? No (the lead, 2026-12-22): the start checks the age.
-- Can this merge? Only after the owner's yes. That is a condition of the merge and not a question of the design.
+- Does a start under the 24 hour rule need a background job? No (the lead, 2026-12-22): the start checks the age, and an authorized human attempt lazily finalizes the expiry.
+- Has the owner approved this change? Yes, on 31 December 2026, including both parts and the 24-hour lifetime (ADR 486).

@@ -217,7 +217,7 @@ func testUnstartedEndAppends(t *testing.T, f fixture) {
 func testUpdateGateFieldsRoundTrip(t *testing.T, f fixture) {
 	t.Helper()
 
-	plan := mutating()
+	plan := mutating().WithCreatedByPrincipalID("prn-creator")
 	plan.GateBasis = "basis-of-the-create"
 
 	u := f.create(t, f.ref, "u1", plan)
@@ -236,8 +236,10 @@ func testUpdateGateFieldsRoundTrip(t *testing.T, f fixture) {
 		t.Fatalf("list after cancellation: got %d updates, error %v, want one", len(listed), err)
 	}
 
-	if got := listed[0]; got.ID != u.ID || got.GateBasis != plan.GateBasis || got.EndReason != u.EndReason {
-		t.Fatalf("listed update %q: basis %q, reason %q, want %q, %q, %q",
-			got.ID, got.GateBasis, got.EndReason, u.ID, plan.GateBasis, u.EndReason)
+	if got := listed[0]; got.ID != u.ID || got.CreatedByPrincipalID() != plan.CreatedByPrincipalID() ||
+		got.GateBasis != plan.GateBasis || got.EndReason != u.EndReason {
+		t.Fatalf("listed update %q: creator ID %q, basis %q, reason %q, want %q, %q, %q, %q",
+			got.ID, got.CreatedByPrincipalID(), got.GateBasis, got.EndReason,
+			u.ID, plan.CreatedByPrincipalID(), plan.GateBasis, u.EndReason)
 	}
 }

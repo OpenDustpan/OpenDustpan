@@ -3,35 +3,36 @@ package pulumi
 import (
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
-// TestCreatedBy proves that a caller with no subject is not the creator of an
-// update that names no creator.
+// TestCreatedBy proves that only a matching stable creator ID ends an update.
+// A subject alone, the same subject with another stable ID, and an empty ID
+// never match.
 func TestCreatedBy(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		creator string
-		caller  string
-		want    bool
+		name      string
+		creatorID string
+		callerID  string
+		want      bool
 	}{
-		{"alice", "alice", true},
-		{"alice", "bob", false},
-		{"alice", "", false},
-		{"", "bob", false},
-		{"", "", false},
+		{"the same stable ID", "prn-alice", "prn-alice", true},
+		{"another stable ID with the same subject", "prn-alice-old", "prn-alice-new", false},
+		{"a creator with no stable ID", "", "prn-alice", false},
+		{"a caller with no stable ID", "prn-alice", "", false},
+		{"neither has a stable ID", "", "", false},
 	} {
-		var (
-			u stack.Update
-			p identity.Principal
-		)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-		u.CreatedBy, p.Subject = tc.creator, tc.caller
+			var u stack.Update
+			u = u.WithCreatedByPrincipalID(tc.creatorID)
 
-		if got := createdBy(u, p); got != tc.want {
-			t.Errorf("createdBy(%q, %q) = %t, want %t", tc.creator, tc.caller, got, tc.want)
-		}
+			if got := createdBy(u, tc.callerID); got != tc.want {
+				t.Errorf("createdBy(%q, %q) = %t, want %t", tc.creatorID, tc.callerID, got, tc.want)
+			}
+		})
 	}
 }

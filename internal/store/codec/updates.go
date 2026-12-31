@@ -23,22 +23,23 @@ var ErrCorruptRow = errors.New("corrupt row")
 // supplies the current reference. CheckpointBytes is the byte length of the
 // saved deployment, read with the row, not stored with it.
 type UpdateRow struct {
-	StackID          string
-	ID               string
-	Kind             string
-	Status           string
-	LeaseDigest      []byte
-	Version          int64
-	Revision         int64
-	LeaseExpiresAtMs int64
-	CreatedAtMs      int64
-	StartedAtMs      int64
-	EndedAtMs        int64
-	DryRun           bool
-	CreatedBy        string
-	RestoredFrom     int64
-	JournalVersion   int64
-	CLIVersion       string
+	StackID              string
+	ID                   string
+	Kind                 string
+	Status               string
+	LeaseDigest          []byte
+	Version              int64
+	Revision             int64
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	DryRun               bool
+	CreatedBy            string
+	CreatedByPrincipalID string
+	RestoredFrom         int64
+	JournalVersion       int64
+	CLIVersion           string
 	// GateBasis is the digest of what the gates read at the create, or empty.
 	GateBasis string
 	// EndReason says why the server ended an update that did not start.
@@ -118,32 +119,33 @@ func ToUpdateRow(u stack.Update, stackID stack.ID) (UpdateRow, error) {
 	}
 
 	return UpdateRow{
-		StackID:          stackID.String(),
-		ID:               u.ID.String(),
-		Kind:             string(u.Kind),
-		Status:           string(u.Status),
-		LeaseDigest:      EncodeDigest(u.Lease.Digest),
-		Version:          u.Version,
-		Revision:         u.Revision,
-		LeaseExpiresAtMs: OptionalMillis(u.Lease.ExpiresAt),
-		CreatedAtMs:      Millis(u.CreatedAt),
-		StartedAtMs:      OptionalMillis(u.StartedAt),
-		EndedAtMs:        OptionalMillis(u.EndedAt),
-		DryRun:           u.DryRun,
-		CreatedBy:        u.CreatedBy,
-		RestoredFrom:     u.RestoredFrom,
-		JournalVersion:   u.JournalVersion,
-		CLIVersion:       u.CLIVersion,
-		GateBasis:        u.GateBasis,
-		EndReason:        u.EndReason,
-		CheckpointBytes:  u.CheckpointBytes,
-		TokenID:          u.TokenID,
-		JobID:            u.JobID,
-		GitHead:          u.GitHead,
-		ReadAtMs:         0,
-		JobOperation:     u.JobClaim.Operation,
-		JobClaim:         u.JobClaim.Token,
-		JobFence:         u.JobClaim.Fence,
+		StackID:              stackID.String(),
+		ID:                   u.ID.String(),
+		Kind:                 string(u.Kind),
+		Status:               string(u.Status),
+		LeaseDigest:          EncodeDigest(u.Lease.Digest),
+		Version:              u.Version,
+		Revision:             u.Revision,
+		LeaseExpiresAtMs:     OptionalMillis(u.Lease.ExpiresAt),
+		CreatedAtMs:          Millis(u.CreatedAt),
+		StartedAtMs:          OptionalMillis(u.StartedAt),
+		EndedAtMs:            OptionalMillis(u.EndedAt),
+		DryRun:               u.DryRun,
+		CreatedBy:            u.CreatedBy,
+		CreatedByPrincipalID: u.CreatedByPrincipalID(),
+		RestoredFrom:         u.RestoredFrom,
+		JournalVersion:       u.JournalVersion,
+		CLIVersion:           u.CLIVersion,
+		GateBasis:            u.GateBasis,
+		EndReason:            u.EndReason,
+		CheckpointBytes:      u.CheckpointBytes,
+		TokenID:              u.TokenID,
+		JobID:                u.JobID,
+		GitHead:              u.GitHead,
+		ReadAtMs:             0,
+		JobOperation:         u.JobClaim.Operation,
+		JobClaim:             u.JobClaim.Token,
+		JobFence:             u.JobClaim.Fence,
 	}, nil
 }
 
@@ -171,7 +173,7 @@ func FromUpdateRow(row UpdateRow, ref stack.Ref) (stack.Update, error) {
 		return stack.Update{}, fmt.Errorf("decode update %s: %w: invalid CLI version", row.ID, ErrCorruptRow)
 	}
 
-	return stack.Update{
+	u := stack.Update{
 		CreatedAt: FromMillis(row.CreatedAtMs),
 		StartedAt: FromOptionalMillis(row.StartedAtMs),
 		EndedAt:   FromOptionalMillis(row.EndedAtMs),
@@ -197,7 +199,9 @@ func FromUpdateRow(row UpdateRow, ref stack.Ref) (stack.Update, error) {
 		JobID:           row.JobID,
 		GitHead:         row.GitHead,
 		JobClaim:        stack.JobClaim{Operation: row.JobOperation, Token: row.JobClaim, Fence: row.JobFence},
-	}, nil
+	}
+
+	return u.WithCreatedByPrincipalID(row.CreatedByPrincipalID), nil
 }
 
 // FromUpdateRows converts rows into domain updates of ref.

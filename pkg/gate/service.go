@@ -181,6 +181,26 @@ type Decision struct {
 	// allowed write of one unit. They are the zero value at each other point.
 	Basis    string
 	Revision string
+	// subjectID is the stable ID of the principal record of the subject of a
+	// state.write decision. It is empty when the principal has no record. Only
+	// the gate service sets it; read it with SubjectID.
+	subjectID string
+}
+
+// SubjectID returns the stable ID of the principal record of the subject of a
+// state.write decision, or empty when the principal has no record. A recycled
+// subject alone does not identify the principal that made the decision.
+func (d Decision) SubjectID() string {
+	return d.subjectID
+}
+
+// WithSubjectID returns d with the stable ID of the principal record of its
+// subject. The gate service sets it on each decision; tests and other guards
+// use it to give the ID of their subject.
+func (d Decision) WithSubjectID(id string) Decision {
+	d.subjectID = id
+
+	return d
 }
 
 // AccessCall is one call that the grants allowed, for the access limits.

@@ -132,6 +132,25 @@ type Plan struct {
 	// GateBasis is the digest of what the gates read when they allowed the
 	// create, or empty when no gate decided.
 	GateBasis string
+	// createdByPrincipalID is the stable ID of the principal record of the
+	// creator, or empty when the caller has no record. Set it with
+	// WithCreatedByPrincipalID.
+	createdByPrincipalID string
+}
+
+// WithCreatedByPrincipalID returns p with the stable ID of the principal
+// record of the creator. A subject alone is not enough to end an update, because
+// a deleted principal can be made again with the same subject.
+func (p Plan) WithCreatedByPrincipalID(id string) Plan {
+	p.createdByPrincipalID = id
+
+	return p
+}
+
+// CreatedByPrincipalID returns the stable ID of the principal record of the
+// creator of the plan, or empty when the caller has no record.
+func (p Plan) CreatedByPrincipalID() string {
+	return p.createdByPrincipalID
 }
 
 // UpdateStatus is where an update is in its lifecycle.
@@ -288,6 +307,10 @@ type Update struct {
 	// CreatedBy is the subject of the principal that created the update. It
 	// is empty when the caller gave none.
 	CreatedBy string
+	// createdByPrincipalID is the stable ID of the principal record of the
+	// creator, or empty when the caller has no record. Read it with
+	// CreatedByPrincipalID.
+	createdByPrincipalID string
 	// TokenID is the ID of the access token that started the update. It is
 	// empty when no access token started it, as with a bootstrap administrator
 	// token. A lease request checks this token.
@@ -331,6 +354,30 @@ type Update struct {
 	// GetUpdate fill it from the update's checkpoint row; it is not stored
 	// on the update itself.
 	CheckpointBytes int64
+}
+
+// CreatedByPrincipalID returns the stable ID of the principal record of the
+// creator of the update, or empty when the caller had no record or the update
+// was made by a path that sets no creator. A stable ID is required before a
+// refusal can end a pending update: a subject can be used again by a new
+// principal record.
+func (u Update) CreatedByPrincipalID() string {
+	return u.createdByPrincipalID
+}
+
+// WithCreatedByPrincipalID returns u with the stable ID of the principal
+// record of its creator. Stores use it when they decode a row; a create sets it
+// from its plan.
+func (u Update) WithCreatedByPrincipalID(id string) Update {
+	u.createdByPrincipalID = id
+
+	return u
+}
+
+// ExpiredAt returns the time at which an unstarted update reaches the end of
+// its start lifetime.
+func (u Update) ExpiredAt() time.Time {
+	return u.CreatedAt.Add(StartLifetime)
 }
 
 // JobClaim names one claim of a job on the durable operation of one of its
@@ -379,7 +426,8 @@ func (u Update) Origin() identity.StateOrigin {
 // from the time of its read.
 func (u Update) start(digest token.Digest) (Update, error) {
 	if u.Status != StatusNotStarted && u.EndReason != "" {
-		return Update{}, fmt.Errorf("%w: start %s update: %s", ErrWrongUpdateState, u.Status, u.EndReason)
+		return Update{}, fmt.Errorf("%w: start %s update: %s; run the command again to create a new update",
+			ErrWrongUpdateState, u.Status, u.EndReason)
 	}
 
 	if u.Status != StatusNotStarted {

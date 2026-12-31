@@ -999,3 +999,53 @@ func TestStateUnreadableLimit(t *testing.T) {
 		})
 	}
 }
+
+// TestGatesRefusedOnlyForADefinitiveDenial proves that only a definitive gate
+// denial counts as a refusal that can end an update. An evaluation failure and
+// an access limit do not, and a refusal with no decision record does not.
+func TestGatesRefusedOnlyForADefinitiveDenial(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		refusal *gate.RefusalError
+		want    bool
+	}{
+		"a definitive gate denial": {
+			refusal: &gate.RefusalError{Err: gate.ErrDenied, Record: "gdr-1", Messages: nil, Job: nil},
+			want:    true,
+		},
+		"a gate in error": {
+			refusal: &gate.RefusalError{Err: gate.ErrRuleFailed, Record: "gdr-1", Messages: nil, Job: nil},
+			want:    false,
+		},
+		"an engine that does not answer": {
+			refusal: &gate.RefusalError{Err: gate.ErrNoAnswer, Record: "gdr-1", Messages: nil, Job: nil},
+			want:    false,
+		},
+		"an access limit": {
+			refusal: &gate.RefusalError{Err: gate.ErrLimited, Record: "gdr-1", Messages: nil, Job: nil},
+			want:    false,
+		},
+		"an access limit that cannot be evaluated": {
+			refusal: &gate.RefusalError{Err: gate.ErrLimitPrincipal, Record: "gdr-1", Messages: nil, Job: nil},
+			want:    false,
+		},
+		"a denial with no decision record": {
+			refusal: &gate.RefusalError{Err: gate.ErrDenied, Record: "", Messages: nil, Job: nil},
+			want:    false,
+		},
+		"no refusal": {refusal: nil, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			out := stategate.Outcome{
+				Allowed: false, Unavailable: nil, Refusal: tc.refusal, Code: "", Detail: "",
+				Record: "", Basis: "", Revision: "", SubjectID: "",
+			}
+			if got := out.GatesRefused(); got != tc.want {
+				t.Errorf("GatesRefused() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

@@ -244,10 +244,15 @@ func sendStartWith(t *testing.T, f updateFixture, kind stack.UpdateKind, creator
 	if job != "" {
 		ctx = stack.WithJob(ctx, job)
 	}
-	u, err := f.updates.Create(ctx, f.ref, stack.Plan{
+	plan := stack.Plan{
 		Kind: kind, DryRun: false, CreatedBy: creator, RestoredFrom: 0, GitHead: "",
 		GateBasis: "",
-	})
+	}
+	if creator != "" {
+		plan = plan.WithCreatedByPrincipalID("prn-" + creator)
+	}
+
+	u, err := f.updates.Create(ctx, f.ref, plan)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}

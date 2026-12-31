@@ -371,7 +371,7 @@ func testUpdateReadAt(t *testing.T, f fixture) {
 // newUpdate returns a new, not-started update of ref with the given creator
 // and restore source, not yet persisted.
 func newUpdate(ref stack.Ref, id string, plan stack.Plan, createdBy string, restoredFrom int64) stack.Update {
-	return stack.Update{
+	u := stack.Update{
 		TokenID:         "",
 		JournalVersion:  0,
 		CreatedAt:       now(),
@@ -396,6 +396,8 @@ func newUpdate(ref stack.Ref, id string, plan stack.Plan, createdBy string, rest
 		GateBasis:       plan.GateBasis,
 		EndReason:       "",
 	}
+
+	return u.WithCreatedByPrincipalID(plan.CreatedByPrincipalID())
 }
 
 // started returns u moved to running under a fresh lease, not yet persisted.
@@ -3881,10 +3883,20 @@ func sameUpdate(a, b stack.Update) bool {
 
 // sameUpdateRecord compares the fields of an update that are not times.
 func sameUpdateRecord(a, b stack.Update) bool {
+	return sameUpdateFields(a, b) && sameUpdateCreator(a, b) && sameLease(a.Lease, b.Lease)
+}
+
+// sameUpdateFields compares the identity, state and data fields of an update.
+func sameUpdateFields(a, b stack.Update) bool {
 	return a.ID == b.ID && a.Ref == b.Ref && a.Kind == b.Kind && a.Status == b.Status &&
 		a.DryRun == b.DryRun && a.Version == b.Version && a.Revision == b.Revision &&
-		a.CreatedBy == b.CreatedBy && a.RestoredFrom == b.RestoredFrom && a.TokenID == b.TokenID &&
-		a.CheckpointBytes == b.CheckpointBytes && sameLease(a.Lease, b.Lease)
+		a.RestoredFrom == b.RestoredFrom && a.TokenID == b.TokenID && a.CheckpointBytes == b.CheckpointBytes
+}
+
+// sameUpdateCreator compares the subject and the stable principal ID of the
+// creator of an update.
+func sameUpdateCreator(a, b stack.Update) bool {
+	return a.CreatedBy == b.CreatedBy && a.CreatedByPrincipalID() == b.CreatedByPrincipalID()
 }
 
 func sameLease(a, b stack.Lease) bool {

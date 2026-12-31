@@ -150,6 +150,7 @@ func sqliteBackupTables() []sqliteBackupTable {
 				backupColStartedAtMs,
 				backupColEndedAtMs,
 				backupColCreatedBy,
+				"created_by_principal_id",
 				"restored_from",
 				"journal_version",
 				"journal_closed",

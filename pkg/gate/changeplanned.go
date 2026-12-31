@@ -50,7 +50,7 @@ func (s *Service) evaluatePlanned(ctx context.Context, c Change, policy Approver
 
 	return Decision{
 		Record: rec.ID, Result: rec.Result, Requirements: slices.Clone(rec.Requirements), Warnings: run.warnings,
-		AutoApply: false, Basis: "", Revision: "",
+		AutoApply: false, Basis: "", Revision: "", subjectID: "",
 	}, nil
 }
 

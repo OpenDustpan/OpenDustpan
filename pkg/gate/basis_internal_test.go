@@ -14,12 +14,14 @@ func TestBasisOfCoversEachInput(t *testing.T) {
 	t.Parallel()
 
 	type input struct {
-		unit      string
-		principal string
-		groups    []string
-		facts     map[string]any
-		revision  string
-		engine    string
+		unit       string
+		unitID     string
+		principal  string
+		groups     []string
+		facts      map[string]any
+		revision   string
+		engine     string
+		breakGlass string
 	}
 
 	basis := func(in input) string {
@@ -36,9 +38,10 @@ func TestBasisOfCoversEachInput(t *testing.T) {
 		}
 
 		c.Subject.PrincipalID, c.Subject.GroupIDs = in.principal, in.groups
+		c.BreakGlass = in.breakGlass
 
 		b, err := basisOf(c, &unitEval{
-			unit: unit, id: "", scopes: nil, facts: facts, doc: in.facts, pathSets: nil,
+			unit: unit, id: in.unitID, scopes: nil, facts: facts, doc: in.facts, pathSets: nil,
 		}, in.revision, in.engine)
 		if err != nil {
 			t.Fatal(err)
@@ -48,12 +51,14 @@ func TestBasisOfCoversEachInput(t *testing.T) {
 	}
 
 	base := input{
-		unit:      "app/dev",
-		principal: "p1",
-		groups:    []string{"g1", "g2"},
-		facts:     map[string]any{"a": "b"},
-		revision:  "r1",
-		engine:    "e1",
+		unit:       "app/dev",
+		unitID:     "unit-1",
+		principal:  "p1",
+		groups:     []string{"g1", "g2"},
+		facts:      map[string]any{"a": "b"},
+		revision:   "r1",
+		engine:     "e1",
+		breakGlass: "",
 	}
 
 	reordered := base
@@ -64,12 +69,14 @@ func TestBasisOfCoversEachInput(t *testing.T) {
 	}
 
 	for name, change := range map[string]func(*input){
-		"unit":      func(in *input) { in.unit = "app/live" },
-		"principal": func(in *input) { in.principal = "p2" },
-		"groups":    func(in *input) { in.groups = []string{"g1"} },
-		"facts":     func(in *input) { in.facts = map[string]any{"a": "c"} },
-		"revision":  func(in *input) { in.revision = "r2" },
-		"engine":    func(in *input) { in.engine = "e2" },
+		"unit":       func(in *input) { in.unit = "app/live" },
+		"unit ID":    func(in *input) { in.unitID = "unit-2" },
+		"principal":  func(in *input) { in.principal = "p2" },
+		"groups":     func(in *input) { in.groups = []string{"g1"} },
+		"facts":      func(in *input) { in.facts = map[string]any{"a": "c"} },
+		"revision":   func(in *input) { in.revision = "r2" },
+		"engine":     func(in *input) { in.engine = "e2" },
+		"breakGlass": func(in *input) { in.breakGlass = "bgp-a1b2c3d4e5f6g7h8i9j0" },
 	} {
 		other := base
 		change(&other)

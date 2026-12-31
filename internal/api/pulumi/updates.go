@@ -477,9 +477,13 @@ func (h *Handler) createUpdate(
 		GateBasis: "",
 	}
 
-	if plan.GateBasis, ok = h.guardUpdate(w, r, p, obj, plan); !ok {
+	guarded, ok := h.guardUpdate(w, r, p, obj, plan)
+	if !ok {
 		return
 	}
+
+	plan.GateBasis = guarded.basis
+	plan = plan.WithCreatedByPrincipalID(guarded.creatorID)
 
 	u, err := h.updates.Create(ctx, ref, plan)
 	if err != nil {

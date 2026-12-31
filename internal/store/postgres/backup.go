@@ -242,6 +242,7 @@ func pgCopyStackTables() []pgCopyTable {
 				pgColStartedAtMs,
 				pgColEndedAtMs,
 				pgColCreatedBy,
+				"created_by_principal_id",
 				"restored_from",
 				"journal_version",
 				"journal_closed",
