@@ -163,7 +163,8 @@ type ProviderAdminConfig struct {
 	Guard   setting.Guard
 	Logger  *slog.Logger
 	Static  []string
-	// PublicURL and CASAllowed are for a CAS provider only.
+	// PublicURL and CASAllowed are for a CAS provider only. HeaderAllowed is
+	// for the key URL of a trusted-header provider only.
 	PublicURL     string
 	CASAllowed    []netip.Prefix
 	HeaderAllowed []netip.Prefix

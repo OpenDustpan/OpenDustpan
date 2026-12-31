@@ -537,7 +537,7 @@ func checkProbesWithoutProviders(t *testing.T, env *e2e.Env) {
 func checkOrdinaryRequestRefused(t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	status, body, err := env.ServerAPIStatus(t.Context(), http.MethodGet, "/api/server/sign-in-providers", "")
+	status, body, err := env.ServerAPIStatus(t.Context(), http.MethodGet, "/api/user", "")
 	if err != nil || status != http.StatusServiceUnavailable ||
 		!strings.Contains(body, "sign-in.providers-unavailable") {
 		t.Fatalf("ordinary request with the provider table unavailable = %d %q, %v; want 503 "+
@@ -546,8 +546,7 @@ func checkOrdinaryRequestRefused(t *testing.T, env *e2e.Env) {
 }
 
 // checkUnavailableRefusalAudit proves that the refusal wrote one denied audit
-// entry with the reason. It stops and starts the server to read the audit log
-// behind the route that the refusal blocks.
+// entry with the reason. It reads the server audit records from the store.
 func checkUnavailableRefusalAudit(t *testing.T, env *e2e.Env) {
 	t.Helper()
 

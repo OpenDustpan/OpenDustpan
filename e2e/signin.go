@@ -203,12 +203,13 @@ func newSignInSetup(
 		Mode:        oauthtest.ModeOAuth, Faults: noFaults(), TLS: false,
 	})
 
-	if bindIP == nil {
-		bindIP = net.ParseIP("127.0.0.1")
+	fixtureIP := bindIP
+	if fixtureIP == nil {
+		fixtureIP = net.ParseIP("127.0.0.1")
 	}
 
-	cas := castest.NewOn(ctx, tb, castest.Config{Now: now, RedirectTo: "", SlowFor: 0}, bindIP)
-	proxy := proxytest.NewOn(ctx, tb, now, bindIP)
+	cas := castest.NewOn(ctx, tb, castest.Config{Now: now, RedirectTo: "", SlowFor: 0}, fixtureIP)
+	proxy := proxytest.NewOn(ctx, tb, now, fixtureIP)
 
 	return &signInSetup{
 		publicURL:  publicURL,
