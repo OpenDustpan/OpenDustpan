@@ -60,8 +60,8 @@ Each security test below sends hostile input to one layer, as if the other layer
 
 The owner accepted a replacement acceptance procedure for this change on
 31 December 2026. It replaces neither the historical record nor task 5.2.
-- [ ] 6.1 Independent security review of the integrated sign-in implementation.
-- [ ] 6.2 All six authentication methods run through the real server binary on SQLite and PostgreSQL, including CAS and trusted headers.
-- [ ] 6.3 Negative cases and audit attribution through the real binary on both stores.
-- [ ] 6.4 Multi-instance coverage on PostgreSQL.
-- [ ] 6.5 Minimal anonymous health probes with no sign-in provider read; ordinary authenticated requests fail closed.
+- [x] 6.1 Independent security review of the integrated sign-in implementation. Verdict at `16d05e9ae`: no blocking defect in the reviewed CAS/header paths; OIDC/OAuth egress is deferred under ADR 321 Consequences and recorded in `deviations.md`.
+- [x] 6.2 All six authentication methods run through the real server binary on SQLite and PostgreSQL, including CAS and trusted headers. 35 pass, 0 skip at `fca821731bab3bf845900573b788411a8a2d4adc` (merged as `16d05e9ae`); see `deviations.md`.
+- [x] 6.3 Negative cases and audit attribution through the real binary on both stores. `TestCASSignIn`, `TestHeaderSignInRefusals`, `TestSignInBinaryRefusals` and `TestSignInProvidersUnavailable` passed in the same final-head binary run; see `deviations.md`.
+- [x] 6.4 Multi-instance coverage on PostgreSQL. `E2E_INSTANCES=2 ... TestSignInAcrossInstances` passed 1/1 on the final head; see `deviations.md`.
+- [x] 6.5 Minimal anonymous health probes with no sign-in provider read; ordinary authenticated requests fail closed. The binary probe test sends no Authorization header, checks minimal bodies and cold fail-closed 503; see `deviations.md`.
