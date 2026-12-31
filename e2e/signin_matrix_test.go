@@ -81,13 +81,14 @@ func TestSignInMatrix(t *testing.T) {
 func runProviderMatrix(t *testing.T, clis matrixCLIs, store e2e.Store) {
 	t.Helper()
 
-	env, ldap := matrixServer(t, clis, store)
+	server := newMatrixServer(t, clis, store)
+	env := server.env
 	checkReady(t.Context(), t, env)
 	createMatrixProviders(t, env)
 
 	for _, m := range matrixMethods(env) {
 		t.Run(m.name, func(t *testing.T) {
-			if m.provider == e2e.LDAPTLSProvider && !ldap {
+			if m.provider == e2e.LDAPTLSProvider && !server.hasLDAP {
 				t.Skip("the binary needs a private address for the LDAP directory")
 			}
 
@@ -101,16 +102,23 @@ func runProviderMatrix(t *testing.T, clis matrixCLIs, store e2e.Store) {
 	}
 }
 
-// matrixServer returns the server and whether it has an LDAP directory.
+// matrixServer has a working server even when this host has no private address
+// for the LDAP directory.
+type matrixServer struct {
+	env     *e2e.Env
+	hasLDAP bool
+}
+
+// newMatrixServer starts the server with an LDAP directory where possible.
 // The binary only accepts the directory on a private address off the loopback.
-func matrixServer(t *testing.T, clis matrixCLIs, store e2e.Store) (*e2e.Env, bool) {
+func newMatrixServer(t *testing.T, clis matrixCLIs, store e2e.Store) matrixServer {
 	t.Helper()
 
 	var dir *ldaptest.Server
 	if e2e.UseBinaryServer() {
 		ip, ok := e2e.PrivateAddress()
 		if !ok {
-			return e2e.NewEnvWithRealTimeSignIn(t.Context(), t, clis.tofu, store), false
+			return matrixServer{env: e2e.NewEnvWithRealTimeSignIn(t.Context(), t, clis.tofu, store), hasLDAP: false}
 		}
 
 		dir = ldaptest.StartOn(t, ip)
@@ -123,10 +131,10 @@ func matrixServer(t *testing.T, clis matrixCLIs, store e2e.Store) (*e2e.Env, boo
 	})
 
 	if e2e.UseBinaryServer() {
-		return e2e.NewEnvWithLDAPBinary(t.Context(), t, clis.tofu, store, dir), true
+		return matrixServer{env: e2e.NewEnvWithLDAPBinary(t.Context(), t, clis.tofu, store, dir), hasLDAP: true}
 	}
 
-	return e2e.NewEnvWithLDAP(t.Context(), t, clis.tofu, store, dir), true
+	return matrixServer{env: e2e.NewEnvWithLDAP(t.Context(), t, clis.tofu, store, dir), hasLDAP: true}
 }
 
 // checkMatrixMethod checks one sign-in, its token and its audit entry.
