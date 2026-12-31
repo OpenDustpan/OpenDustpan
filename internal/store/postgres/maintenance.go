@@ -335,6 +335,12 @@ func (s *Store) setStateIn(
 		)
 	}
 
+	if expected == maintenance.StateMaintenance && next == maintenance.StateNormal {
+		if err := refuseUnchecked(ctx, q); err != nil {
+			return 0, withinError{err: err}
+		}
+	}
+
 	return n, nil
 }
 

@@ -7,6 +7,8 @@ Changed by:
 - ADR 72 changes decisions 6, 8 and 10: fence_version always hashed and the
   migration claim rule.
 - ADR 210 changes: the route paths and the server: action names.
+- ADR 471 extends decision 5: a change of the audit chain does not end a
+  maintenance mode that an unchecked restore keeps.
 
 ## Context
 

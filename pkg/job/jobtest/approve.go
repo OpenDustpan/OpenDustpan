@@ -40,6 +40,10 @@ func approveCases() []suiteCase {
 		},
 		{"approval: a write on an older version is ErrConflict and records nothing", testApprovalConflict},
 		{"approval: a dispatch refuses an approval bound to another plan", testApprovalOtherPlan},
+		{
+			"approval: a replan clears the approvals of the reviewed plan and keeps that plan in the attempt history",
+			testReplanDropsApprovals,
+		},
 		{"approval: only the requester can reject a destroy confirmation without a step", testRejectConfirmation},
 		{"approval: a destroy confirmation refuses a replacement starter", testReplacedStarter},
 		{"approval: a destroy confirmation accepts SSO only for the requester", testDestroyConfirmation},
@@ -894,6 +898,43 @@ func testApprovalOtherPlan(t *testing.T, h Harness) {
 	_, err := h.Jobs.Apply(t.Context(), c, f.fence, nil)
 	if !errors.Is(err, job.ErrPlanChanged) {
 		t.Fatalf("dispatch with approvals of another plan = %v, want ErrPlanChanged", err)
+	}
+}
+
+// testReplanDropsApprovals proves that the approvals of the reviewed plan do not
+// apply to the next plan attempt, and that the earlier attempt names the plan that
+// was reviewed.
+func testReplanDropsApprovals(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := awaitingApproval(t, h, f)
+
+	for i, subject := range []string{"cy", "di"} {
+		ev := job.EventApprovalRecorded
+		if i == 1 {
+			ev = job.EventApproved
+		}
+
+		j = apply(t, h, f, verdict(&j, subject, job.VerdictApprove, ev))
+	}
+
+	if j.State != job.StateQueued || len(j.Phases[1].Approvals) != needApprovals ||
+		len(j.Phases[0].Earlier) != 0 || j.Phases[0].Earlier != nil {
+		t.Fatalf("job after the approvals = %s, %d approvals, %d earlier attempts; want queued with both approvals",
+			j.State, len(j.Phases[1].Approvals), len(j.Phases[0].Earlier))
+	}
+
+	plan := j.Phases[0].Plan.Binding()
+	back := apply(t, h, f, change(&j, job.EventReplan))
+
+	if len(back.Phases[1].Approvals) != 0 || back.Phases[1].Decision != nil {
+		t.Fatalf("apply phase after the replan = %+v, want no approvals and no decision", back.Phases[1])
+	}
+
+	if len(back.Phases[0].Earlier) != 1 || back.Phases[0].Earlier[0].Plan != plan.Plan {
+		t.Fatalf("earlier attempts after the replan = %+v, want the reviewed plan %q", back.Phases[0].Earlier,
+			plan.Plan)
 	}
 }
 

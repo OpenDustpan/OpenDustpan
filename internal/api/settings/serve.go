@@ -179,9 +179,9 @@ func (h *Handler) replace(
 //
 // Defense in depth: the wrapper checked unit:manage already, and the store
 // checks the fence and the version. This check stays so that a write that
-// names a connection or changes what a job runs never relies on unit:manage
-// alone. The service checks the same actions again, and this check does not rely
-// on it.
+// names a connection, a repository or a branch, or changes what a job runs,
+// never relies on unit:manage alone. The service checks the same actions again,
+// and this check does not rely on it.
 func (h *Handler) authorizeExtra(
 	r *http.Request, p identity.Principal, t *target, needs unitsettingssvc.Needs,
 ) error {
@@ -195,6 +195,10 @@ func (h *Handler) authorizeExtra(
 	for i := range required {
 		req := &required[i]
 		if err := h.guard.Authorize(ctx, r, p, req.Action, req.Object); err != nil {
+			if errors.Is(err, identity.ErrDenied) {
+				return &unitsettingssvc.DeniedError{Requirement: *req, Err: err}
+			}
+
 			return fmt.Errorf("authorize %s: %w", req.Action, err)
 		}
 	}

@@ -127,6 +127,10 @@ func (s *Set) Manifest() []byte { return bytes.Clone(s.manifest) }
 // TarSize returns the size of the tar file in bytes.
 func (s *Set) TarSize() int64 { return s.tar.Size }
 
+// TarSHA256 returns the SHA-256 of the tar file in lowercase hex. Two file sets
+// with the same files have the same value.
+func (s *Set) TarSHA256() string { return s.tar.SHA256 }
+
 // blobRef pins the plain bytes of the tar file.
 type blobRef struct {
 	SHA256 string `json:"sha256"`

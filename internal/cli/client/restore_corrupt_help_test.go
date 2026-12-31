@@ -144,6 +144,13 @@ func TestRestoreStoppedAtLiveBlobsNamesTheRepair(t *testing.T) {
 				`no local password: remove the password first`,
 		},
 		{
+			name: "live data that did not pass its checks", code: "restore.data-unchecked",
+			help: "restore.data-unchecked: run opendustpan restore --server %s with --backup and the ID of another backup",
+			errText: "backup data is corrupt; the restored data is live and did not pass its checks, so the " +
+				"installation stays in maintenance mode: restore another backup whose data passes its checks, " +
+				"or explicitly leave maintenance mode with the restore ID and acknowledge the risk",
+		},
+		{
 			name: "live data that is checked", code: "restore.data-live",
 			help: "do not run the restore again; the next restore of another backup drops the staging data that stays",
 			errText: `the restored data is live and checked, but the last steps of the restore did not end: ` +

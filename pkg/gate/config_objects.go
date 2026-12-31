@@ -329,7 +329,7 @@ func (s *ConfigService) checkGate(ctx context.Context, g Gate) (Gate, error) {
 
 // saveSchema returns the version of the fact schema against which a save checks g.
 func saveSchema(g *Gate) SchemaVersion {
-	return SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}
+	return schemaOf(g.DecisionPoint)
 }
 
 // checkPolicy asks the engine to check p, and returns a *CheckError for a

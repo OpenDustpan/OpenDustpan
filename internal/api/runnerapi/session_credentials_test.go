@@ -415,6 +415,7 @@ func planFixture(in credentialsJob) job.Job {
 			Waits:     0,
 			HeldToken: 0,
 			Decision:  nil,
+			Earlier:   nil,
 		}},
 		Current:          0,
 		StartedBy:        "ada",

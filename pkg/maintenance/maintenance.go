@@ -73,6 +73,14 @@ var (
 	// maintenance mode: a change of the audit chain waits for its approval
 	// or its migration.
 	ErrHeld = errors.New("maintenance mode is held until the audit chain change ends")
+	// ErrRestoreUnchecked reports a leave of the maintenance mode that a restore
+	// keeps, because its live data did not pass its checks, when the leave names
+	// no restore or another one, or when that restore still runs. The error is an
+	// *UncheckedRestoreError.
+	ErrRestoreUnchecked = errors.New("the live data of a restore did not pass its checks")
+	// ErrNoUncheckedRestore reports a leave that names a restore while no
+	// restore keeps maintenance mode.
+	ErrNoUncheckedRestore = errors.New("no restore keeps maintenance mode")
 	// ErrUnavailable reports that the installation state cannot be read or
 	// stored. Store adapters translate driver failures to it, so callers
 	// never see driver text.
@@ -125,21 +133,46 @@ type Store interface {
 	// ordered. It reports ErrStateChanged when the stored state is not
 	// expected and changes nothing, ErrInvalidState for any other expected
 	// or next value, and ErrUnavailable when the state cannot be stored. It
-	// reports ErrBusy as SetState does.
+	// reports ErrBusy as SetState does. A move from maintenance to normal
+	// reports ErrRestoreUnchecked and changes nothing while the live data of a
+	// restore did not pass its checks. The check runs in the transaction of the
+	// move.
 	SetStateIf(ctx context.Context, expected, next State) error
 	// LeaveMaintenance stores normal when the stored state is maintenance and
 	// no change of the audit chain waits. It reads the wait in the
 	// transaction of the write and with a lock on the record of the chain, so
 	// a change that another instance marks at the same time either stops this
 	// leave or enters maintenance mode after it. It reports ErrHeld while a
-	// change waits and ErrStateChanged when the stored state is normal, and
-	// then changes nothing. In the same transaction it clears the note that
+	// change waits, ErrRestoreUnchecked as SetStateIf does, and
+	// ErrStateChanged when the stored state is normal, and then changes
+	// nothing. In the same transaction it clears the note that
 	// the chain entered maintenance mode, because the note is about the stay
 	// that ends. An enter with SetStateIf clears the note of an earlier stay
 	// too. SetStateIf does not read the wait: the rollback of an enter that
 	// found active work must move back to normal also while a change waits.
 	LeaveMaintenance(ctx context.Context) error
 }
+
+// UncheckedRestoreError is an ErrRestoreUnchecked that names the restore.
+type UncheckedRestoreError struct {
+	// Restore is the ID of the restore that keeps maintenance mode.
+	Restore string
+	// Running reports that the restore still checks its live data. No leave
+	// ends the mode before the restore ends.
+	Running bool
+}
+
+// Error implements error.
+func (e *UncheckedRestoreError) Error() string {
+	if e.Running {
+		return "restore " + e.Restore + " still checks its live data: wait for its end to leave maintenance mode"
+	}
+
+	return ErrRestoreUnchecked.Error() + ": name the restore " + e.Restore + " to leave maintenance mode"
+}
+
+// Unwrap returns ErrRestoreUnchecked.
+func (e *UncheckedRestoreError) Unwrap() error { return ErrRestoreUnchecked }
 
 // StateWriter changes the installation state for a caller that holds a
 // claim, for example a restore that runs as a durable operation. The

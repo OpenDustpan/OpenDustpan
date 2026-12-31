@@ -348,6 +348,7 @@ func (f *applyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 		Waits:     0,
 		HeldToken: 0,
 		Decision:  nil,
+		Earlier:   nil,
 	})
 
 	if op := f.operation.Load(); op != nil {
