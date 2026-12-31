@@ -21,6 +21,12 @@ const (
 	// durable claim of the current phase of the job: the runner stopped, its
 	// lease expired or it gave the job back, and the job did not end.
 	ClaimEndedByLostRun = "the durable claim of the job ended"
+	// ClaimEndedByNewPlan is the cause of an end that follows a new plan of the
+	// job of the claim: the job registered a claim for its newer plan.
+	ClaimEndedByNewPlan = "the job planned again"
+	// ClaimEndedByWholeClaim is the cause of an end that follows the claim of the
+	// whole workspace that the server makes for the same plan of the job.
+	ClaimEndedByWholeClaim = "the server claimed the whole workspace for the job"
 )
 
 // ValidClaimEndCause reports whether cause is one of the causes of an
@@ -28,11 +34,21 @@ const (
 // entry never holds a cause that the code did not write.
 func ValidClaimEndCause(cause string) bool {
 	switch cause {
-	case ClaimEndedByJob, ClaimEndedByExpiry, ClaimEndedByLostRun:
+	case ClaimEndedByJob, ClaimEndedByExpiry, ClaimEndedByLostRun, ClaimEndedByNewPlan, ClaimEndedByWholeClaim:
 		return true
 	default:
 		return false
 	}
+}
+
+// SupersededCause returns the cause of the end of a claim of a job for the plan
+// old, when the claim for the plan next replaces it.
+func SupersededCause(old, next string) string {
+	if old == next {
+		return ClaimEndedByWholeClaim
+	}
+
+	return ClaimEndedByNewPlan
 }
 
 // ClaimEnd names one automatic end of a claim: where it was, which claim and
@@ -83,8 +99,8 @@ func ClaimEndEntry(c *ClaimEnd) (audit.Entry, error) {
 }
 
 // ClaimRefusalEntry returns the audit entry of the refusal of a claim: the
-// server subject, the unit, the refused claim, the job, the blocking claim and
-// the overlapping address. The registry appends it in the transaction that
+// server subject, the unit, the refused claim, the job, the blocking claim, and
+// the overlapping address or the strict case. The registry appends it in the transaction that
 // stores the refused claim, so no refusal goes without its record. The address
 // is in a change, not in the reason, so that a hostile address cannot make the
 // reason invalid.
@@ -102,10 +118,12 @@ func ClaimRefusalEntry(ns namespace.Name, ws Name, c *Claim, at time.Time) (audi
 			{Key: "state", Old: nil, New: string(ClaimRefused), Layer: "", TakesEffect: ""},
 			{Key: "blockerId", Old: nil, New: c.BlockerID, Layer: "", TakesEffect: ""},
 			{Key: "overlapAddress", Old: nil, New: c.OverlapAddress, Layer: "", TakesEffect: ""},
+			{Key: "refusalCase", Old: nil, New: string(c.RefusalCase), Layer: "", TakesEffect: ""},
+			{Key: "strictCase", Old: nil, New: string(c.StrictCase), Layer: "", TakesEffect: ""},
 		},
 		SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: c.ID, PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: c.JobID,
-		Reason: "claim " + c.ID + " refused: overlaps claim " + c.BlockerID, Origin: nil,
+		Reason: "claim " + c.ID + " refused: blocked by claim " + c.BlockerID, Origin: nil,
 	}, nil
 }

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -15,6 +17,11 @@ import (
 // stops before any change of the live data. It does not wrap ErrCorrupt:
 // the backup that the restore reads is not at fault.
 var ErrPreBackupForeign = errors.New("the backup before the restore is not one that this restore started")
+
+// ErrPreBackupNotRun reports that the runner of the server refused the backup
+// before a restore and ran nothing. The restore ends failed with it. A new try
+// would find the backup of the first try and wait for it.
+var ErrPreBackupNotRun = errors.New("the server did not run the backup before the restore")
 
 // ErrDamagedListForeign reports a manifest with a damaged list in a backup
 // that no restore of this installation started. Only a backup before a
@@ -31,6 +38,9 @@ type RestoreErrorCode string
 // The codes of the restore refusals that carry one. Each is in the error
 // catalog of the API.
 const (
+	// CodeActiveWork is the code of a restore without force that stopped
+	// because an update, a run or a job that changes resources is active.
+	CodeActiveWork RestoreErrorCode = "maintenance.active-work"
 	// CodeBlobsNotBacked is the code of a backup whose data names blobs that
 	// it does not hold.
 	CodeBlobsNotBacked RestoreErrorCode = "restore.blobs-missing"
@@ -49,13 +59,23 @@ const (
 	// CodeBreakGlassPassword is the code of a restore that stopped because
 	// the restored data holds a break-glass account with a local password.
 	CodeBreakGlassPassword RestoreErrorCode = "principal.break-glass-password"
+	// CodeDataNotChecked is the code of a restore that stopped after its swap,
+	// before the end of the check of the restored data.
+	CodeDataNotChecked RestoreErrorCode = "restore.data-not-checked"
+	// CodeDataLive is the code of a restore that stopped after the check of the
+	// restored data, before its last steps ended.
+	CodeDataLive RestoreErrorCode = "restore.data-live"
+	// CodeStuckStep is the code of a restore whose step did not end while the
+	// process that ran it lived.
+	CodeStuckStep RestoreErrorCode = "restore.stuck-step"
 )
 
 // RestoreErrorCodes lists every code that a restore row can hold.
 func RestoreErrorCodes() []RestoreErrorCode {
 	return []RestoreErrorCode{
-		CodeBlobsNotBacked, CodeLiveBlobsDamaged, CodeLiveBlobsMissing, CodePreBackupForeign,
-		CodeNoWorkingBreakGlass, CodeBreakGlassPassword,
+		CodeActiveWork, CodeBlobsNotBacked, CodeLiveBlobsDamaged, CodeLiveBlobsMissing, CodePreBackupForeign,
+		CodeNoWorkingBreakGlass, CodeBreakGlassPassword, CodeDataNotChecked, CodeDataLive,
+		CodeStuckStep,
 	}
 }
 
@@ -63,6 +83,8 @@ func RestoreErrorCodes() []RestoreErrorCode {
 // an error that has none.
 func restoreErrorCode(err error) RestoreErrorCode {
 	switch {
+	case errors.Is(err, maintenance.ErrActiveWork):
+		return CodeActiveWork
 	case errors.Is(err, ErrPreBackupForeign):
 		return CodePreBackupForeign
 	case errors.Is(err, ErrLiveBlobsDamaged):
@@ -75,6 +97,12 @@ func restoreErrorCode(err error) RestoreErrorCode {
 		return CodeNoWorkingBreakGlass
 	case errors.Is(err, principal.ErrBreakGlassPassword):
 		return CodeBreakGlassPassword
+	case errors.Is(err, ErrRestoreDataNotChecked):
+		return CodeDataNotChecked
+	case errors.Is(err, ErrRestoredDataLive):
+		return CodeDataLive
+	case errors.Is(err, durable.ErrStuckStep):
+		return CodeStuckStep
 	default:
 		return ""
 	}

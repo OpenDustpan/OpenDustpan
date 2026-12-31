@@ -28,6 +28,15 @@ import (
 // The stores keep the SHA-256 of each secret, never the secret.
 //
 // PoolStore holds pools and join tokens.
+//
+// When the context of a write of a PoolStore carries an
+// idempotency.Completion, the store finishes it as the last step of the
+// transaction of the write. The result is the Pool that CreatePool and
+// UpdatePool return, the JoinToken that CreateJoinToken returns, and nil for
+// DeletePool and RevokeJoinToken. A write that fails stores no answer. The
+// write returns idempotency.ErrLost, and changes nothing (no row and no audit
+// entry), when the pending record of the request is not in place. A revoke of
+// a revoked token changes nothing and still stores the answer.
 type PoolStore interface {
 	// CreatePool persists p and returns it. It returns ErrAlreadyExists
 	// for a name that the namespace has, ErrLimit when the namespace has
@@ -120,6 +129,13 @@ type MemberStore interface {
 	RotateKey(ctx context.Context, r Rotation, fence namespace.Fence, e []audit.Entry) (Runner, error)
 	// SetDraining sets or clears the drain of the runner id. A draining
 	// runner claims no new work. It returns ErrNotFound and ErrRetired.
+	//
+	// When the context of a drain or a retire carries an
+	// idempotency.Completion, the store stores the answer of the request as
+	// the last step of the transaction of the write, with a nil result. A
+	// write that fails stores no answer. The write returns
+	// idempotency.ErrLost, and changes nothing (no row and no audit entry),
+	// when the pending record of the request is not in place.
 	SetDraining(ctx context.Context, id string, draining bool, fence namespace.Fence, e []audit.Entry) error
 	// Retire retires the runner id at now. Its key then authenticates
 	// nothing. In the same transaction it expires every live claim of the
@@ -127,9 +143,47 @@ type MemberStore interface {
 	// takeover, and it ends every job session of the runner:
 	// SessionStore.Session returns ErrRetired for them. It
 	// returns ErrNotFound for an unknown runner. A retire of a retired
-	// runner changes nothing. The runner management API accepts a retire
+	// runner changes nothing and appends no audit entry, but it stores the
+	// answer of a Completion, as SetDraining says. A store that does this in
+	// a second transaction checks the fence, the namespace and the
+	// retirement again there. The runner management API accepts a retire
 	// in maintenance mode, because a retire reduces the work of the runners.
 	Retire(ctx context.Context, id string, now time.Time, fence namespace.Fence, e []audit.Entry) error
+}
+
+// EndedSession is what a store tells about a job session whose claim is not
+// live: who held it, with which key, and which claim it was.
+type EndedSession struct {
+	ID    string
+	Kind  SessionKind
+	Key   Key
+	Claim durable.Claim
+	// Job is the ID of the job of the claim. It is empty for a claim of a sweep
+	// and for a claim with no record.
+	Job string
+}
+
+// SessionReader is the part of SessionStore that reads a job session for a request.
+type SessionReader interface {
+	// Session returns the session id, or ErrNotFound. It returns
+	// ErrClaimLost when the claim of the session is no longer live, so a
+	// launcher of a claim that another claim replaced writes nothing, and
+	// ErrRetired when an administrator retired the runner of the session.
+	Session(ctx context.Context, id string) (Session, error)
+	// EndedSession returns the facts of the session id whose claim is not live
+	// now, so that a caller can check who sent a late report. It returns
+	// ErrNotFound for an unknown session and for a session whose claim is live,
+	// and ErrRetired as Session does. Its result is no Session: nothing may
+	// write or read under it.
+	EndedSession(ctx context.Context, id string) (EndedSession, error)
+	// LateProxySession returns the session id of a job proxy whose claim ended its
+	// operation, with the job and the phase of the claim. It is only for the records
+	// that a job proxy sends after the end of its phase: the caller checks the time.
+	// It returns ErrNotFound for an unknown session, and ErrRetired when an
+	// administrator retired the runner. It returns ErrClaimLost for a session of
+	// another kind, for an operation that did not end, and for a claim that a later
+	// claim of the operation replaced.
+	LateProxySession(ctx context.Context, id string) (LateSession, error)
 }
 
 // SessionStore is the persistence port for handoff tokens and job sessions.
@@ -166,8 +220,10 @@ type SessionStore interface {
 	// A second token of one kind for a claim with no session of that kind
 	// replaces the first: the first then opens nothing (ErrNotFound). A token
 	// of the other kind stays. So a pod that waited past HandoffTokenTTL can
-	// get a new one, until MaxSessionWait.
-	IssueHandoffToken(ctx context.Context, t HandoffToken, c durable.Claim) error
+	// get a new one, until MaxSessionWait. The replacement tells the caller
+	// what the new token did to the first (ReplacedBy), so that the caller
+	// writes the audit entry of EventHandoffReplaced.
+	IssueHandoffToken(ctx context.Context, t HandoffToken, c durable.Claim) (HandoffReplacement, error)
 	// OpenSession exchanges the handoff token whose secret has the hash
 	// sha256 for a job session of the given kind with the key k, at now. In
 	// one transaction it checks that the token is of that kind, checks the
@@ -226,34 +282,32 @@ type SessionStore interface {
 	// finish, so its claim must stay live until then, but only for
 	// SessionCancelBound. It returns ErrInvalid for a d that is not positive.
 	SessionRenew(ctx context.Context, id string, fence namespace.Fence, d time.Duration) (durable.Claim, error)
-	// Session returns the session id, or ErrNotFound. It returns
-	// ErrClaimLost when the claim of the session is no longer live, so a
-	// launcher of a claim that another claim replaced writes nothing, and
-	// ErrRetired when an administrator retired the runner of the session.
-	Session(ctx context.Context, id string) (Session, error)
+	SessionReader
 
 	// UseNonce records the nonce of a proof of subject, a runner ID, a
 	// session ID or the hash of a handoff token, and keeps it until
 	// expires (NonceExpiry). It returns ErrReplay when the store holds the
-	// same nonce for subject and now is not after its expiry: up to and
-	// at the expiry, so a replay at exactly the end of ProofWindow, which
-	// CheckProof accepts, still fails. A nonce after its expiry is free
-	// again. The protocol adapter calls it after CheckProof, on the paths
-	// that protocol.NeedsNonce names, with the clock of its instance. The
-	// store deletes a nonce only after its expiry on the clock of the
-	// instance that deletes it. NonceTTL allows for MaxClockSkew between
-	// the instances, so no instance accepts a proof whose nonce another
-	// instance deleted. Nonces are control data, and a backup does not
-	// hold them.
-	UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error
+	// same nonce for subject, and ErrProofStale when expires passed. The
+	// protocol adapter calls it after CheckProof, on the paths that
+	// protocol.NeedsNonce names.
+	//
+	// The clock of the database decides, and no caller passes a time. The
+	// store reads the clock one time, after it recorded the nonce, and then
+	// deletes the nonces whose expiry passed at that time. So a store that
+	// lost a nonce to a delete reads a later time than the delete, and
+	// refuses the proof: a deleted nonce never comes back. This holds for
+	// each difference between the clocks of the instances. Nonces are control
+	// data, and a backup does not hold them.
+	UseNonce(ctx context.Context, subject, nonce string, expires time.Time) error
 }
 
 // ConditionalNonceStore extends SessionStore for poll admission. UseNonceIf
-// checks replay before calling allow once. A replay returns ErrReplay without
-// calling allow. A false result returns ErrLimit and stores no nonce.
+// checks the nonce as UseNonce does before it calls allow once. A replay
+// returns ErrReplay and a stale proof ErrProofStale, without a call of allow.
+// A false result returns ErrLimit and stores no nonce.
 // With nil allow it has the same behavior as UseNonce.
 type ConditionalNonceStore interface {
-	UseNonceIf(ctx context.Context, p Proof, expires, now time.Time, allow func() bool) error
+	UseNonceIf(ctx context.Context, p Proof, expires time.Time, allow func() bool) error
 }
 
 // SweepClaimStore is the persistence port of the claim of a sweep. The SQL
@@ -350,6 +404,15 @@ type ClaimRecord struct {
 	ClaimedAt time.Time
 	// HasSession is true when the claim has a job session.
 	HasSession bool
+}
+
+// LateSession is the session of a job proxy whose claim ended its operation.
+type LateSession struct {
+	Session Session
+	// Job is the ID of the job of the claim, or empty for a sweep, and Phase is the
+	// index of its phase.
+	Job   string
+	Phase int
 }
 
 // JoinAudit returns the audit entries of a join, from its result. The

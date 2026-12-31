@@ -39,7 +39,8 @@ func blueprint(name, title string) selfservice.Blueprint {
 		Description:     "",
 		Tool:            "opentofu",
 		ExprVersion:     "",
-		UnitName:        "'databases/' + request.name",
+		UnitName:        "'databases-' + request.name",
+		CollectionID:    "col-databases",
 		SourcePrincipal: "",
 		Inputs: []selfservice.Input{{
 			Choice: nil, Name: "size", Title: "", Description: "", Type: selfservice.TypeString, Maps: "instance_size",

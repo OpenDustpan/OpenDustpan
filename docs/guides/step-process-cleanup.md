@@ -64,8 +64,9 @@ grep proc /proc/self/mountinfo
 ## The bound
 
 One sweep repeats at most 64 rounds and at most 5 seconds. At the bound, the
-sweep fails closed. A sweep also fails when three rounds in a row leave the same
-processes, for example a process of another user that the launcher cannot end.
+sweep fails closed. A sweep also fails when the same processes stay for 4
+seconds, for example a process of another user that the launcher cannot end. On
+a busy host, a killed process can need some time to end, and the sweep waits for it.
 
 ## The sweep helper
 
@@ -125,7 +126,7 @@ job ID. The list `GET /namespaces/{namespace}/jobs` also shows it. The field
 `cleanupMode` of each step record shows the mode of the step:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
 ```
 
@@ -133,7 +134,7 @@ The audit entry `runner.step.sweep-failed` holds the reason, the job and the
 step:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "$SERVER/api/audit/entries?organization=acme&pageSize=50"
 ```
 

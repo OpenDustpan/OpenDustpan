@@ -82,6 +82,7 @@ func runLDAPSignInOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 
 	c.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
 	c.checkSession(ctx, t)
+	c.checkRebind(ctx, t, dir.LDAPSURL())
 
 	c.signIn(ctx, t, e2e.LDAPPlainProvider, http.StatusServiceUnavailable)
 	setPlainConnections(ctx, t, env, "true")
@@ -172,6 +173,50 @@ func (c ldapClient) checkSession(ctx context.Context, t *testing.T) {
 	if session.Subject != e2e.LDAPTLSProvider+":"+ldapE2EUUID || session.Provider != e2e.LDAPTLSProvider {
 		t.Fatalf("session = %+v, want the subject of alice at %s", session, e2e.LDAPTLSProvider)
 	}
+}
+
+// checkRebind binds the TLS provider to another directory URL and back to back,
+// with a call with no reason first. The first rebind ends the session of
+// alice.
+func (c ldapClient) checkRebind(ctx context.Context, t *testing.T, back string) {
+	t.Helper()
+
+	const other = "ldaps://ldap.new.example"
+
+	rebind := func(url, reason string) (int, string) {
+		return c.env.FreshAdminAPIStatus(ctx, t, e2e.SessionRequest{
+			Method: http.MethodPost, Path: "/api/server/sign-in-providers/" + e2e.LDAPTLSProvider + "/rebind",
+			Body: `{"url":"` + url + `","reason":"` + reason + `"}`,
+		})
+	}
+
+	if status, body := rebind(other, ""); status != http.StatusBadRequest {
+		t.Fatalf("rebind with no reason = %d %s, want 400", status, body)
+	}
+
+	c.checkSession(ctx, t)
+
+	status, body := rebind(other, "the directory moved")
+	if status != http.StatusOK || !strings.Contains(body, `"endedSessions":1`) ||
+		!strings.Contains(body, `"previousURL":"`+back+`"`) {
+		t.Fatalf("rebind = %d %s, want 200 with one ended session and the old URL", status, body)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.env.URL+"/api/server/session", http.NoBody)
+	if err != nil {
+		t.Fatalf("build the session request: %v", err)
+	}
+
+	if status, _ := c.do(t, req); status != http.StatusUnauthorized {
+		t.Fatalf("session after the rebind = %d, want 401", status)
+	}
+
+	if status, body := rebind(back, "the move is off"); status != http.StatusOK {
+		t.Fatalf("rebind back = %d %s, want 200", status, body)
+	}
+
+	c.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
+	c.checkSession(ctx, t)
 }
 
 // setPlainConnections sets egress.allowPlainConnections to value, true or

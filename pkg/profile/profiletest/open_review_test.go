@@ -18,7 +18,12 @@ import (
 
 // rebuildOpenService makes the service of fx again, with the settings that
 // mutate changes. The fixture keeps its stores and its grants.
-func rebuildOpenService(t *testing.T, fx openFixture, mutate func(*profile.Config)) *profile.Service {
+func rebuildOpenService(
+	t *testing.T,
+	fx openFixture,
+	mutate func(*profile.Config),
+	opts ...profile.Option,
+) *profile.Service {
 	t.Helper()
 
 	eval, err := expr.NewWithTimeout(expr.NewLimiter(), expr.MaxTestTimeout)
@@ -43,7 +48,7 @@ func rebuildOpenService(t *testing.T, fx openFixture, mutate func(*profile.Confi
 	}
 	mutate(&cfg)
 
-	svc, err := profile.NewService(cfg)
+	svc, err := profile.NewService(cfg, opts...)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -265,6 +270,8 @@ func TestOpenResolveFailureWritesOneFailureEntry(t *testing.T) {
 // leakyEvaluator fails with a message that holds a value, as the engine does
 // for int(values.password).
 type leakyEvaluator struct{}
+
+func (leakyEvaluator) Reads(string) ([][]string, error) { return nil, nil }
 
 var errLeaky = errors.New("invalid operation: int(" + openSecret + ")")
 

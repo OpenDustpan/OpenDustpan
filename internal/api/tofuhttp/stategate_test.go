@@ -57,6 +57,13 @@ func (g *fakeGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate.
 	return g.decision, g.err
 }
 
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g *fakeGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
+}
+
 func (g *fakeGuard) checks() []gate.StateWrite {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -125,6 +132,7 @@ func TestNilGuardDoesNotStart(t *testing.T) {
 	t.Parallel()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -158,6 +166,7 @@ func newGuardedHandlerGate(t *testing.T, guard *fakeGuard, bodies *bodygate.Gate
 	entries := newTestAudit()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -311,7 +320,10 @@ func TestStateWriteGuard(t *testing.T) {
 				g := newGuardedHandler(t, newFakeGuard(out.result, out.err))
 				route.prepare(g.units.fakeUnits)
 
-				rec := do(g.h, route.method, route.target, route.body, bearer(route.token))
+				headers := bearer(route.token)
+				headers[stategate.BreakGlassHeader] = glassID
+
+				rec := do(g.h, route.method, route.target, route.body, headers)
 				checkGuardCall(t, g.guard.checks(), route)
 
 				if out.passes {
@@ -329,8 +341,11 @@ func TestStateWriteGuard(t *testing.T) {
 	}
 }
 
+// glassID is the break-glass pass that a guarded request presents.
+const glassID = "bgp-a1b2c3d4e5f6g7h8i9j0"
+
 // checkGuardCall checks that the guard saw one check with the operation and
-// the action of route, from the CLI.
+// the action of route, from the CLI, with the pass of the request.
 func checkGuardCall(t *testing.T, seen []gate.StateWrite, route stateWriteRoute) {
 	t.Helper()
 
@@ -342,6 +357,10 @@ func checkGuardCall(t *testing.T, seen []gate.StateWrite, route stateWriteRoute)
 	if w.Operation != route.op || w.Action != route.action || w.Source != gate.SourceCLI ||
 		w.Unit.String() != "opentofu:acme/net" || w.Principal.Subject != "alice" || w.PlanLock {
 		t.Fatalf("check = %+v, want operation %s, action %s, source cli, no plan lock", w, route.op, route.action)
+	}
+
+	if w.BreakGlass != glassID {
+		t.Fatalf("check pass = %q, want the pass of the header", w.BreakGlass)
 	}
 }
 
@@ -587,5 +606,34 @@ func TestStateWriteGuardRunsForALockThatTheCallerDoesNotHold(t *testing.T) {
 					rec.Code, seen, g.units.reached(), rec.Body.String())
 			}
 		})
+	}
+}
+
+// TestRefusedPassHasItsOwnEntry proves that a plain refusal just before does
+// not hide a refused break-glass pass: the limiter of the audit log keeps one
+// key for each of the two.
+func TestRefusedPassHasItsOwnEntry(t *testing.T) {
+	t.Parallel()
+
+	plain := &gate.RefusalError{Err: gate.ErrRuleFailed, Record: "", Messages: []string{"A gate failed."}, Job: nil}
+	pass := &gate.RefusalError{
+		Err:    fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused),
+		Record: "", Messages: []string{"A gate failed."}, Job: nil,
+	}
+
+	g := newGuardedHandler(t, newFakeGuard(gate.ResultError, plain))
+	route, entries := stateWriteRoutes()[0], g.audit
+
+	do(g.h, route.method, route.target, route.body, bearer(route.token))
+	g.guard.err = pass
+	do(g.h, route.method, route.target, route.body, bearer(route.token))
+	do(g.h, route.method, route.target, route.body, bearer(route.token))
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	if len(entries.entries) != 2 || strings.Contains(entries.entries[0].Reason, "break-glass pass") ||
+		!strings.Contains(entries.entries[1].Reason, "the break-glass pass of the request was refused") {
+		t.Fatalf("audit entries = %+v, want a plain refusal and then a refused pass", entries.entries)
 	}
 }

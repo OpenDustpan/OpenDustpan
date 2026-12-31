@@ -3,13 +3,14 @@ package gitfetch
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/gitwire"
-	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/forge"
 )
@@ -23,6 +24,28 @@ type target struct {
 	// secrets holds the token and the forms in which a request carries it.
 	// No error text may hold one of them.
 	secrets []string
+	// name is the repository that token is for. token is the token of the
+	// connection in credential.
+	name  string
+	token forge.Token
+}
+
+// dropRefused tells conn that the Git host refused the token of t, when err is
+// that refusal, so that the next fetch gets a new token. It reports whether err
+// is that refusal.
+func (t target) dropRefused(conn forge.Forge, err error) bool {
+	status, refused := errors.AsType[*gitwire.StatusError](err)
+	if !refused || t.credential == nil {
+		return false
+	}
+
+	if status.Code != http.StatusUnauthorized && status.Code != http.StatusForbidden {
+		return false
+	}
+
+	conn.DropSharedToken(t.name, t.token)
+
+	return true
 }
 
 // urlMark is in a repository that is a URL, and never in one that is a
@@ -76,40 +99,57 @@ func (f *Fetcher) target(ctx context.Context, conn forge.Forge, repository strin
 	name := strings.TrimSuffix(strings.Trim(u.Path, "/"), gitSuffix)
 
 	if !isGitAddress(conn, name, u) {
-		return target{url: repository, credential: nil, secrets: nil}, nil
+		var plain target
+
+		plain.url = repository
+
+		return plain, nil
 	}
 
 	return f.withToken(ctx, conn, name, repository)
 }
 
 // withToken returns the target address with the token of the connection for
-// the repository name.
+// the repository name. The fetch runs in the server and gives the token to
+// the Git host only, so it takes the shared token.
 func (*Fetcher) withToken(ctx context.Context, conn forge.Forge, name, address string) (target, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.Host == "" {
-		return target{}, fmt.Errorf("%w: the git address of the repository has no host", source.ErrFetchFailed)
+		return target{}, failed(errNoHost)
 	}
 
-	tok, err := conn.RepoToken(ctx, name)
+	tok, err := conn.SharedRepoToken(ctx, name)
 	if err != nil {
-		return target{}, forgeError("get a token for the repository", err)
+		// The target has the address for the audit entry of a refusal.
+		var refused target
+
+		refused.url = address
+
+		return refused, forgeError("get a token for the repository", err)
 	}
 
 	cred, err := gitwire.NewCredential(u.Host, tok.Username, tok.Value)
 	if err != nil {
-		return target{}, fmt.Errorf("%w: the token of the connection is not valid for the git protocol",
-			source.ErrFetchFailed)
+		return target{}, failed(errToken)
 	}
 
 	basic := base64.StdEncoding.EncodeToString([]byte(tok.Username + ":" + string(tok.Value)))
 
-	return target{url: address, credential: &cred, secrets: []string{string(tok.Value), basic}}, nil
+	return target{
+		url: address, credential: &cred, secrets: []string{string(tok.Value), basic}, name: name, token: tok,
+	}, nil
 }
 
-// leaks reports whether text holds the token of the target in one of its
-// forms.
+// secretStart is the number of bytes at the start of a token that make a text a leak.
+const secretStart = 8
+
+// leaks reports whether text holds the start of the token of the target in one
+// of its forms. The start is enough, because the git client cuts the message of
+// a Git host, and the cut can be in the middle of the token.
 func (t target) leaks(text string) bool {
-	return slices.ContainsFunc(t.secrets, func(secret string) bool { return strings.Contains(text, secret) })
+	return slices.ContainsFunc(t.secrets, func(secret string) bool {
+		return strings.Contains(text, secret[:min(len(secret), secretStart)])
+	})
 }
 
 // isGitAddress reports whether u is the git address that conn gives for the
@@ -135,3 +175,8 @@ func isGitAddress(conn forge.Forge, name string, u *url.URL) bool {
 func repoPath(u *url.URL) string {
 	return strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), gitSuffix)
 }
+
+var (
+	errNoHost = errors.New("the git address of the repository has no host")
+	errToken  = errors.New("the token of the connection is not valid for the git protocol")
+)

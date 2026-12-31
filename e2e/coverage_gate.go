@@ -11,9 +11,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
-// coverageGateConfig holds no gate, no access limit, no approval default and no approval rule: the route
-// table needs a gate configuration service, and the coverage gate never
-// serves a request.
+// coverageGateConfig holds no gate, no access limit, no approval default, no
+// approval rule, no path set and no ownership rule: the route table needs a gate configuration
+// service, and the coverage gate never serves a request.
 type coverageGateConfig struct{}
 
 func (coverageGateConfig) ApprovalDefault(context.Context, gate.Scope) (gate.ApprovalDefault, error) {
@@ -54,6 +54,10 @@ func (coverageGateConfig) Gates(context.Context, gate.Scope) ([]gate.Gate, error
 
 func (coverageGateConfig) Gate(context.Context, gate.Scope, gate.ID) (gate.Gate, error) {
 	return gate.Gate{}, gate.ErrNotFound
+}
+
+func (coverageGateConfig) GateWarnings(context.Context, gate.Gate) ([]string, error) {
+	return nil, nil
 }
 
 func (coverageGateConfig) PutGate(context.Context, gate.Gate, int64, string, audit.Entry) (gate.Gate, error) {
@@ -130,13 +134,66 @@ func approvalRuleAllowEntries() []AllowEntry {
 // installationPath is the scope of the routes of the installation.
 const installationPath = "/api/dustpan/v1"
 
+// pathSetCoveringTest names the test that proves the path set routes instead of
+// a CLI: no CLI sets a path set.
+const pathSetCoveringTest = "TestPathSetRoutes"
+
+// pathSetAllowEntries returns the routes of the path sets of the four scope
+// levels.
+func pathSetAllowEntries() []AllowEntry {
+	return scopedObjectAllowEntries("path-sets", pathSetCoveringTest)
+}
+
+// ownershipRuleCoveringTest names the test that proves the ownership rule routes
+// instead of a CLI: no CLI sets an ownership rule.
+const ownershipRuleCoveringTest = "TestOwnershipRuleRoutes"
+
+// ownershipRuleAllowEntries returns the routes of the ownership rules of the four
+// scope levels.
+func ownershipRuleAllowEntries() []AllowEntry {
+	return scopedObjectAllowEntries("ownership-rules", ownershipRuleCoveringTest)
+}
+
+// scopedObjectAllowEntries returns the routes of the objects of segment of the
+// four scope levels, which test proves.
+func scopedObjectAllowEntries(segment, test string) []AllowEntry {
+	const namespacePath = "/api/dustpan/v1/namespaces/{namespace}"
+
+	list := "/" + segment
+	item := list + "/{id}"
+
+	reason := "Operator and console route: no CLI manages these objects. " +
+		"The harness step calls it through the real server and checks the answer."
+
+	scopes := []string{
+		namespacePath,
+		namespacePath + "/collections/{collection}",
+		namespacePath + "/units/by-name/{tool}/{name}",
+		installationPath,
+	}
+	routes := []struct{ method, path string }{
+		{http.MethodGet, list}, {http.MethodGet, item}, {http.MethodPut, item}, {http.MethodDelete, item},
+	}
+	out := make([]AllowEntry, 0, len(scopes)*len(routes))
+
+	for _, scope := range scopes {
+		for _, r := range routes {
+			out = append(out, AllowEntry{
+				Method: r.method, Path: scope + r.path, CoveringTest: test, Reason: reason,
+			})
+		}
+	}
+
+	return out
+}
+
 // gateObjectCoveringTest names the test that proves the gate and access limit
 // routes instead of a CLI: no CLI sets a gate.
 const gateObjectCoveringTest = "TestGateRoutes"
 
 // gateObjectAllowEntries returns the routes of the gates and the access limits
 // of a namespace, a collection, a unit and the installation, plus the namespace
-// starter pack list. Each covering test uses the real server.
+// starter pack list and install. Each covering test uses the real server.
 func gateObjectAllowEntries() []AllowEntry {
 	reason := "Operator and console route: no CLI manages gates or access limits. " +
 		"The harness step calls it through the real server and checks the answer."
@@ -152,15 +209,23 @@ func gateObjectAllowEntries() []AllowEntry {
 
 	const item = "/{id}"
 
-	out := make([]AllowEntry, 0, 2*4*len(bases)+1)
+	const testReason = "Neither CLI knows the starter gate packs. The test calls the route on each store."
 
-	// TestGatePackCatalog checks the list with a personal token before and after grant removal.
-	out = append(out, AllowEntry{
-		Method:       http.MethodGet,
-		Path:         namespacePath + "/gate-packs",
-		CoveringTest: "TestGatePackCatalog",
-		Reason:       "Neither CLI lists starter gate packs. The test calls the route on each store.",
-	})
+	// TestGatePackCatalog lists the packs with a personal token before and after
+	// grant removal, and installs one.
+	packs := []AllowEntry{
+		{
+			Method: http.MethodGet, Path: namespacePath + "/gate-packs",
+			CoveringTest: "TestGatePackCatalog", Reason: testReason,
+		},
+		{
+			Method: http.MethodPost, Path: namespacePath + "/gate-packs/{id}/install",
+			CoveringTest: "TestGatePackCatalog", Reason: testReason,
+		},
+	}
+
+	out := make([]AllowEntry, 0, 2*4*len(bases)+len(packs))
+	out = append(out, packs...)
 
 	for _, base := range bases {
 		for _, kind := range []string{"/gates", "/access-limits"} {
@@ -178,4 +243,40 @@ func gateObjectAllowEntries() []AllowEntry {
 	}
 
 	return out
+}
+
+func (coverageGateConfig) PathSets(context.Context, gate.Scope) ([]gate.PathSet, error) {
+	return nil, nil
+}
+
+func (coverageGateConfig) PathSet(context.Context, gate.Scope, gate.ID) (gate.PathSet, error) {
+	return gate.PathSet{}, gate.ErrNotFound
+}
+
+func (coverageGateConfig) PutPathSet(
+	context.Context, gate.PathSet, int64, string, audit.Entry,
+) (gate.PathSet, error) {
+	return gate.PathSet{}, gate.ErrNotFound
+}
+
+func (coverageGateConfig) DeletePathSet(context.Context, gate.ObjectRef, string, audit.Entry) error {
+	return gate.ErrNotFound
+}
+
+func (coverageGateConfig) OwnershipRules(context.Context, gate.Scope) ([]gate.OwnershipRule, error) {
+	return nil, nil
+}
+
+func (coverageGateConfig) OwnershipRule(context.Context, gate.Scope, gate.ID) (gate.OwnershipRule, error) {
+	return gate.OwnershipRule{}, gate.ErrNotFound
+}
+
+func (coverageGateConfig) PutOwnershipRule(
+	context.Context, gate.OwnershipRule, int64, audit.Entry,
+) (gate.OwnershipRule, error) {
+	return gate.OwnershipRule{}, gate.ErrNotFound
+}
+
+func (coverageGateConfig) DeleteOwnershipRule(context.Context, gate.ObjectRef, audit.Entry) error {
+	return gate.ErrNotFound
 }

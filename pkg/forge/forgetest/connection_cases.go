@@ -32,6 +32,16 @@ func methods(secret []byte) []method {
 
 			return err
 		}},
+		{"BranchHead", forge.CapFiles, func(ctx context.Context, f forge.Forge, repo string) error {
+			_, err := f.BranchHead(ctx, repo, "main")
+
+			return err
+		}},
+		{"TagCommit", forge.CapFiles, func(ctx context.Context, f forge.Forge, repo string) error {
+			_, err := f.TagCommit(ctx, repo, "v1")
+
+			return err
+		}},
 		{"ReadFile", forge.CapFiles, func(ctx context.Context, f forge.Forge, repo string) error {
 			_, err := f.ReadFile(ctx, repo, validBase, "README.md", 1<<20)
 
@@ -81,7 +91,7 @@ func methods(secret []byte) []method {
 			return f.CloseReview(ctx, repo, "1")
 		}},
 		{"DeleteBranch", forge.CapReview, func(ctx context.Context, f forge.Forge, repo string) error {
-			return f.DeleteBranch(ctx, repo, "dustpan/j-1")
+			return f.DeleteBranch(ctx, repo, "dustpan/j-1", validBase)
 		}},
 		{"SetStatus", forge.CapStatus, func(ctx context.Context, f forge.Forge, repo string) error {
 			return f.SetStatus(ctx, repo, validBase, forge.Status{
@@ -108,6 +118,11 @@ func methods(secret []byte) []method {
 		}},
 		{"RepoToken", forge.CapGitAccess, func(ctx context.Context, f forge.Forge, repo string) error {
 			_, err := f.RepoToken(ctx, repo)
+
+			return err
+		}},
+		{"SharedRepoToken", forge.CapGitAccess, func(ctx context.Context, f forge.Forge, repo string) error {
+			_, err := f.SharedRepoToken(ctx, repo)
 
 			return err
 		}},

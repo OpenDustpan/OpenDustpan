@@ -84,6 +84,13 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			return probe(r.h, http.MethodPost, confirmURL(testJob), goodConfirm)
 		},
+		"startJobApply": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			r := newActionsRig(t, holdsBoth()...)
+
+			return probe(r.h, http.MethodPost, applyStartURL(), goodApplyStart)
+		},
 		"redactJobLog": func(t *testing.T) headertest.Probe {
 			t.Helper()
 

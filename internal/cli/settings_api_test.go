@@ -31,6 +31,7 @@ func TestSettingDeclarationsAreValidAndCoverTheFileKeys(t *testing.T) {
 		plainconn.SettingAllowPlainConnections: true,
 		providernet.SettingNetworks:            true,
 		providernet.SettingCACertificates:      true,
+		setting.SettingFreshAuthEnabled:        true,
 	}
 
 	for _, s := range cli.ServeSettings() {
@@ -207,6 +208,62 @@ func TestIPAllowlistsFlagIsTheStaticLockOfTheSwitch(t *testing.T) {
 
 	if _, ok := cli.NewStaticLayer(resolved).Lookup(ipallow.SettingEnabled); ok {
 		t.Fatal("a start that sets nothing locks the switch of the IP allowlists")
+	}
+}
+
+// TestFreshAuthOptionIsTheStaticLockOfTheSetting proves the static layers of
+// freshAuthEnabled: the flag wins over the variable, the variable wins over the
+// file, each gives the lock with its source, a value that is not a boolean
+// stops the start, and a start that sets nothing locks nothing.
+func TestFreshAuthOptionIsTheStaticLockOfTheSetting(t *testing.T) {
+	t.Parallel()
+
+	const variable = "DUSTPAN_FRESH_AUTH_ENABLED"
+
+	resolve := func(args []string, env map[string]string, file cli.ConfigFile) (*cli.StaticLayer, error) {
+		resolved, err := cli.Resolve(serveFlagSet(t, args...), cli.ServeSettings(), mapLookup(env), file)
+
+		return cli.NewStaticLayer(resolved), err
+	}
+
+	flagOff := []string{"--fresh-auth-enabled=false"}
+	fileOn := cli.ConfigFile{setting.SettingFreshAuthEnabled: "true"}
+
+	for name, tc := range map[string]struct {
+		args []string
+		env  map[string]string
+		file cli.ConfigFile
+		want staticWant
+	}{
+		"flag": {
+			flagOff,
+			map[string]string{variable: "true"},
+			fileOn,
+			staticWant{setting.SourceFlag, "false", "--fresh-auth-enabled"},
+		},
+		"variable": {nil, map[string]string{variable: "false"}, fileOn, staticWant{setting.SourceEnv, "false", variable}},
+		"file":     {nil, nil, fileOn, staticWant{setting.SourceFile, "true", setting.SettingFreshAuthEnabled}},
+	} {
+		layer, err := resolve(tc.args, tc.env, tc.file)
+		if err != nil {
+			t.Fatalf("%s: Resolve: %v", name, err)
+		}
+
+		checkStatic(t, layer, setting.SettingFreshAuthEnabled, tc.want)
+	}
+
+	layer, err := resolve(nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	if _, ok := layer.Lookup(setting.SettingFreshAuthEnabled); ok {
+		t.Fatal("a start that sets nothing locks freshAuthEnabled")
+	}
+
+	if _, err := resolve(nil, map[string]string{variable: "maybe"}, nil); err == nil ||
+		!strings.Contains(err.Error(), variable) {
+		t.Fatalf("Resolve of a value that is not a boolean = %v, want an error that names %s", err, variable)
 	}
 }
 

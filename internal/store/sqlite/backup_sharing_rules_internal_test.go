@@ -50,6 +50,8 @@ func TestPortableBackupKeepsSharingRules(t *testing.T) {
 		CreatedBy: "tester",
 		Producer:  mustUnit(t, "acme", "a").WithUnitID("ws-a"),
 		Consumer:  outputshare.Consumer{Kind: outputshare.ConsumerUnit, Namespace: "acme", ID: "ws-web"},
+		Shares:    outputshare.AllPlain(),
+		Version:   1,
 	}
 
 	_, err = s.conn.ExecContext(t.Context(), outputsharetest.RawRuleInsertSQLite(), outputsharetest.RawRuleRow(rule)...)

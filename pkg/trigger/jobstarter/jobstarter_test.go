@@ -63,11 +63,22 @@ func (f *fakeJobs) Start(_ context.Context, a job.Actor, req job.StartRequest) (
 	return j, nil
 }
 
-type fakeUnits struct{ err error }
+type fakeUnits struct {
+	err    error
+	result *identity.Object
+	calls  int
+}
 
-func newUnits(err error) fakeUnits { return fakeUnits{err: err} }
+func newUnits(err error) *fakeUnits {
+	return &fakeUnits{err: err, result: nil, calls: 0}
+}
 
-func (u fakeUnits) Object(_ context.Context, unit graph.Unit) (identity.Object, error) {
+func (u *fakeUnits) Object(_ context.Context, unit graph.Unit) (identity.Object, error) {
+	u.calls++
+	if u.result != nil {
+		return *u.result, nil
+	}
+
 	if u.err != nil {
 		return identity.Object{}, u.err
 	}
@@ -80,7 +91,7 @@ func (u fakeUnits) Object(_ context.Context, unit graph.Unit) (identity.Object, 
 	return obj.WithUnitID(unit.ID), nil
 }
 
-func (fakeUnits) Find(context.Context, namespace.Name, string) (graph.Unit, error) {
+func (*fakeUnits) Find(context.Context, namespace.Name, string) (graph.Unit, error) {
 	return graph.Unit{}, errNotUsed
 }
 
@@ -195,7 +206,7 @@ func TestStartPlanErrors(t *testing.T) {
 	tests := []struct {
 		name  string
 		jobs  *fakeJobs
-		units fakeUnits
+		units *fakeUnits
 		req   trigger.PlanRequest
 		want  error
 		calls int
@@ -213,7 +224,7 @@ func TestStartPlanErrors(t *testing.T) {
 			0,
 		},
 		{"a unit that is gone", newJobs(nil), newUnits(trigger.ErrUnitGone), plan(""), job.ErrNotFound, 0},
-		{"a lookup that fails", newJobs(nil), newUnits(errDown), plan(""), nil, 0},
+		{"a lookup that fails", newJobs(nil), newUnits(errDown), plan(""), errDown, 0},
 		{
 			"a trigger ID that is not valid",
 			newJobs(nil),
@@ -252,14 +263,25 @@ func TestStartPlanErrors(t *testing.T) {
 				t.Fatalf("StartPlan = %q, %v; want an error and no job", id, err)
 			}
 
-			if tt.want != nil && !errors.Is(err, tt.want) {
-				t.Errorf("StartPlan = %v, want %v", err, tt.want)
-			}
+			checkStartPlanError(t, err, tt.want, tt.units.calls)
 
 			if tt.jobs.calls != tt.calls {
 				t.Errorf("job service calls = %d, want %d", tt.jobs.calls, tt.calls)
 			}
 		})
+	}
+}
+
+func checkStartPlanError(t *testing.T, err, want error, lookups int) {
+	t.Helper()
+
+	if !errors.Is(err, want) {
+		t.Errorf("StartPlan = %v, want %v", err, want)
+	}
+
+	early := errors.Is(want, trigger.ErrRunAs) || errors.Is(want, trigger.ErrInvalid)
+	if early && lookups != 0 {
+		t.Errorf("unit lookups = %d, want none", lookups)
 	}
 }
 
@@ -288,5 +310,99 @@ func TestStartPlanRequestFacts(t *testing.T) {
 	if got.Channel != "api" || got.SourceIP != "192.0.2.7" || got.UserAgent != "probe-agent" ||
 		got.RequestID != "req-1" {
 		t.Errorf("job request = %+v, want the facts of the request", got)
+	}
+}
+
+func resolvedUnit(t *testing.T, tool string, ns namespace.Name, id string) identity.Object {
+	t.Helper()
+
+	obj, err := identity.UnitObject(tool, ns, "renamed-canary")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return obj.WithUnitID(id)
+}
+
+func TestStartPlanRejectsWrongObject(t *testing.T) {
+	t.Parallel()
+
+	const want = "start plan of opentofu:acme/u1: job not found"
+
+	unit := testUnit()
+	for _, tt := range []struct {
+		name string
+		obj  identity.Object
+	}{
+		{"namespace object", identity.NamespaceObject(unit.Namespace)},
+		{"other namespace", resolvedUnit(t, unit.Tool, "foreign-canary", unit.ID)},
+		{"replacement", resolvedUnit(t, unit.Tool, unit.Namespace, "other-canary")},
+		{"missing ID", resolvedUnit(t, unit.Tool, unit.Namespace, "")},
+		{"other tool", resolvedUnit(t, "pulumi", unit.Namespace, unit.ID)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			units := newUnits(nil)
+			units.result = &tt.obj
+			jobs := newJobs(nil)
+
+			s, err := jobstarter.New(jobs, units)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			id, err := s.StartPlan(t.Context(), noActor(), unit, plan(""))
+			if id != "" || !errors.Is(err, job.ErrNotFound) || err.Error() != want {
+				t.Errorf("StartPlan = %q, %v, want only the missing target error", id, err)
+			}
+
+			if units.calls != 1 || jobs.calls != 0 {
+				t.Errorf("lookups = %d, starts = %d, want 1 and 0", units.calls, jobs.calls)
+			}
+		})
+	}
+}
+
+func TestStartPlanAfterRename(t *testing.T) {
+	t.Parallel()
+
+	unit := testUnit()
+	current := resolvedUnit(t, unit.Tool, unit.Namespace, unit.ID)
+	units := newUnits(nil)
+	units.result = &current
+	jobs := newJobs(nil)
+
+	s, err := jobstarter.New(jobs, units)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := s.StartPlan(t.Context(), noActor(), unit, plan(""))
+	if err != nil || id != "job-42" || jobs.calls != 1 || jobs.req.Unit != current {
+		t.Errorf("StartPlan = %q, %v, starts = %d, unit = %v", id, err, jobs.calls, jobs.req.Unit)
+	}
+}
+
+func TestStartPlanInvalidTarget(t *testing.T) {
+	t.Parallel()
+
+	badNamespace, badTool, missingID := testUnit(), testUnit(), testUnit()
+	badNamespace.Namespace = "bad namespace"
+	badTool.Tool = "bad tool"
+	missingID.ID = ""
+
+	for _, unit := range []graph.Unit{badNamespace, badTool, missingID} {
+		units := newUnits(errDown)
+		jobs := newJobs(nil)
+		s, err := jobstarter.New(jobs, units)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		id, err := s.StartPlan(t.Context(), noActor(), unit, plan(""))
+		if id != "" || !errors.Is(err, trigger.ErrInvalid) || units.calls != 0 || jobs.calls != 0 {
+			t.Errorf("target %v: StartPlan = %q, %v, lookups = %d, starts = %d", unit, id, err, units.calls, jobs.calls)
+		}
 	}
 }

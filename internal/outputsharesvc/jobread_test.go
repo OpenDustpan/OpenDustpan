@@ -1,9 +1,11 @@
 package outputsharesvc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -58,20 +60,29 @@ func (readCollections) GetCollection(_ context.Context, ref collection.Ref) (col
 type storedRules struct {
 	outputshare.Store
 
+	err      error
 	override *outputshare.Rule
-	missing  bool
-	calls    int
+	// all replaces the answer when it is not nil.
+	all     []outputshare.Rule
+	missing bool
+	calls   int
 }
 
-func (s *storedRules) Find(_ context.Context, p, c outputshare.Placement) (outputshare.Rule, error) {
+func (s *storedRules) Find(_ context.Context, p, c outputshare.Placement) ([]outputshare.Rule, error) {
 	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.all != nil {
+		return s.all, nil
+	}
 	if s.override != nil {
-		return *s.override, nil
+		return []outputshare.Rule{*s.override}, nil
 	}
 	if s.missing || p.Unit.UnitID() != "ws-1" || c.Unit.UnitID() != "stk-2" {
-		return outputshare.Rule{}, outputshare.ErrNoRule
+		return nil, outputshare.ErrNoRule
 	}
-	return outputshare.Rule{
+	return []outputshare.Rule{{
 		CreatedAt: time.Time{},
 		ID:        "rule-1",
 		CreatedBy: "admin",
@@ -81,7 +92,9 @@ func (s *storedRules) Find(_ context.Context, p, c outputshare.Placement) (outpu
 			Namespace: c.Unit.Namespace(),
 			ID:        c.Unit.UnitID(),
 		},
-	}, nil
+		Shares:  outputshare.AllPlain(),
+		Version: 1,
+	}}, nil
 }
 
 type jobReadFixture struct {
@@ -93,6 +106,7 @@ type jobReadFixture struct {
 	jobs    *liveJob
 	units   currentUnits
 	clock   *moveClock
+	logs    *bytes.Buffer
 }
 
 // moveClock is a clock that a test moves forward.
@@ -138,7 +152,7 @@ func newJobReadFixtureWith(t *testing.T, triggers *trigger.OutputReadCheck) *job
 	j.State = job.StateRunning
 	j.Spec.Unit = consumer.WithUnitID("stk-2")
 	jobs := &liveJob{Store: nil, current: j}
-	rules := &storedRules{Store: nil, missing: false, calls: 0, override: nil}
+	rules := &storedRules{Store: nil, err: nil, missing: false, calls: 0, override: nil, all: nil}
 	units := currentUnits{Reader: nil, units: map[string]inventory.Entry{}}
 	for _, u := range []*identity.Object{&req.Producer.Unit, &j.Spec.Unit} {
 		var e inventory.Entry
@@ -155,14 +169,14 @@ func newJobReadFixtureWith(t *testing.T, triggers *trigger.OutputReadCheck) *job
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads = reads.WithTriggers(triggers)
-	rig := newCheckerRig(t)
+	reads = reads.WithTriggers(triggers, nil)
+	rig, logs := newCheckerRig(t), new(bytes.Buffer)
 	rig.checker, err = outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
 		Authorizer: rig.authz,
 		States:     rig.states,
 		Namespaces: rig.ns,
 		Audit:      rig.audit,
-		Logger:     slog.New(slog.DiscardHandler),
+		Logger:     slog.New(slog.NewTextHandler(logs, nil)),
 		Now:        clock.Now,
 		JobReads:   reads,
 	})
@@ -170,7 +184,7 @@ func newJobReadFixtureWith(t *testing.T, triggers *trigger.OutputReadCheck) *job
 		t.Fatal(err)
 	}
 	return &jobReadFixture{
-		reads: reads, checkerRig: rig, request: req, rules: rules, jobs: jobs, units: units, clock: clock,
+		reads: reads, checkerRig: rig, request: req, rules: rules, jobs: jobs, units: units, clock: clock, logs: logs,
 	}
 }
 
@@ -228,7 +242,7 @@ func TestDirectJobReadRejectsAnotherNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.jobs.current.Spec.Unit = unit.WithUnitID("stk-2")
-	_, err = f.checker.CheckRead(t.Context(), f.request)
+	_, err = f.checker.CheckRead(t.Context(), &f.request)
 	if !errors.Is(err, outputshare.ErrUnknownProducer) || f.rules.calls != 0 || f.states.calls != 0 {
 		t.Fatalf(
 			"other namespace direct check: %v, rules %d, states %d",
@@ -345,7 +359,7 @@ func TestJobReadChecksStarterAndState(t *testing.T) {
 			t.Parallel()
 			f := newJobReadFixture(t)
 			tc.edit(f)
-			_, err := f.checker.CheckRead(t.Context(), f.request)
+			_, err := f.checker.CheckRead(t.Context(), &f.request)
 			wantDenial(t, err, tc.check, tc.sentinel)
 			if len(f.audit.entries) != 1 || f.audit.entries[0].Outcome != audit.OutcomeDenied {
 				t.Fatalf("audit = %v", f.audit.entries)
@@ -365,14 +379,17 @@ func TestJobReadChecksBothCollectionIDs(t *testing.T) {
 		CreatedAt: time.Time{}, ID: "rule-web", CreatedBy: "admin",
 		Producer: identity.CollectionObject("acme", "web").WithCollectionID("col-web"),
 		Consumer: outputshare.Consumer{Kind: outputshare.ConsumerCollection, Namespace: "acme", ID: "col-web"},
+		Shares:   outputshare.AllPlain(), Version: 1,
 	}
-	if dec, err := f.checker.CheckRead(t.Context(), f.request); err != nil || dec.Rule != "rule-web" || dec.Secrets {
+	f.request.Loaded = []outputshare.OutputName{{Name: "count", Secret: false}}
+	dec, err := f.checker.CheckRead(t.Context(), &f.request)
+	if err != nil || !slices.Equal(dec.Rules, []outputshare.ID{"rule-web"}) || dec.Secrets {
 		t.Fatalf("collection decision = %+v, %v", dec, err)
 	}
 	e := f.units.units["stk-2"]
 	e.Collection = "moved"
 	f.units.units["stk-2"] = e
-	_, err := f.checker.CheckRead(t.Context(), f.request)
+	_, err = f.checker.CheckRead(t.Context(), &f.request)
 	wantDenial(t, err, outputshare.CheckRule, identity.ErrDenied)
 }
 
@@ -381,11 +398,12 @@ func TestJobReadChecksSelfGrant(t *testing.T) {
 	f := newJobReadFixture(t)
 	f.jobs.current.Spec.Unit = f.request.Producer.Unit
 	f.rules.missing = true
-	if dec, err := f.checker.CheckRead(t.Context(), f.request); err != nil || dec.Rule != "" || dec.Secrets {
+	if dec, err := f.checker.CheckRead(t.Context(), &f.request); err != nil || len(dec.Rules) != 0 || dec.Secrets ||
+		!dec.Shares("any") {
 		t.Fatalf("self decision = %+v, %v", dec, err)
 	}
 	f.authz.errs[identity.ActionUnitReadOutputs] = identity.ErrDenied
-	_, err := f.checker.CheckRead(t.Context(), f.request)
+	_, err := f.checker.CheckRead(t.Context(), &f.request)
 	wantDenial(t, err, outputshare.CheckGrant, identity.ErrDenied)
 }
 
@@ -399,7 +417,7 @@ func TestJobReadChecksLiveStarter(t *testing.T) {
 	} {
 		f := newJobReadFixture(t)
 		edit(f)
-		_, err := f.checker.CheckRead(t.Context(), f.request)
+		_, err := f.checker.CheckRead(t.Context(), &f.request)
 		wantDenial(t, err, outputshare.CheckCaller, outputshare.ErrUnknownProducer)
 		if f.rules.calls != 0 {
 			t.Fatal("looked up a sharing rule for an invalid caller")
@@ -434,9 +452,50 @@ func TestTriggerReadWithoutSaverCheck(t *testing.T) {
 	f := newJobReadFixture(t)
 	f.jobs.current.Source = job.SourceAPI
 	f.jobs.current.Trigger = &job.TriggerRef{ID: "trg-1", Saver: "old"}
-	_, err := f.checker.CheckRead(t.Context(), f.request)
+	_, err := f.checker.CheckRead(t.Context(), &f.request)
 	if !errors.Is(err, outputshare.ErrUnknownProducer) || len(f.audit.entries) != 1 ||
 		f.audit.entries[0].Outcome != audit.OutcomeDenied {
 		t.Fatal("want one hidden denial when the saver check is unavailable")
 	}
+}
+
+// TestJobReadNamesEachRule proves that the decision and the audit entry name
+// each rule that matches, ordered by ID, and no rule of another consumer.
+func TestJobReadNamesEachRule(t *testing.T) {
+	t.Parallel()
+
+	f := newJobReadFixture(t)
+	producer := f.request.Producer.Unit
+	ns := producer.Namespace()
+	rule := func(id outputshare.ID, consumer outputshare.Consumer) outputshare.Rule {
+		return outputshare.Rule{
+			CreatedAt: time.Time{}, ID: id, CreatedBy: "admin", Producer: producer, Consumer: consumer,
+			Shares: outputshare.AllPlain(), Version: 1,
+		}
+	}
+	f.rules.all = []outputshare.Rule{
+		rule("rule-c", outputshare.Consumer{Kind: outputshare.ConsumerNamespace, Namespace: ns, ID: ""}),
+		rule("rule-b", outputshare.Consumer{Kind: outputshare.ConsumerUnit, Namespace: ns, ID: "stk-other"}),
+		rule("rule-a", outputshare.Consumer{Kind: outputshare.ConsumerUnit, Namespace: ns, ID: "stk-2"}),
+	}
+
+	f.request.Loaded = []outputshare.OutputName{{Name: "count", Secret: false}}
+
+	dec, err := f.checker.CheckRead(t.Context(), &f.request)
+	if err != nil {
+		t.Fatalf("CheckRead: %v", err)
+	}
+
+	if want := []outputshare.ID{"rule-a", "rule-c"}; !slices.Equal(dec.Rules, want) {
+		t.Errorf("Rules = %q, want %q", dec.Rules, want)
+	}
+
+	if len(f.audit.entries) != 1 || changeText(&f.audit.entries[0], "rules") != "rule-a\nrule-c" ||
+		changeText(&f.audit.entries[0], "outputs") != `"count" rule-a,rule-c` {
+		t.Errorf("entries = %+v, want one entry with the changes outputs and rules", f.audit.entries)
+	}
+
+	f.rules.all = f.rules.all[1:2]
+	_, err = f.checker.CheckRead(t.Context(), &f.request)
+	wantDenial(t, err, outputshare.CheckRule, identity.ErrDenied)
 }

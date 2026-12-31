@@ -8,6 +8,7 @@
 package triggers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -32,6 +34,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 // ErrMissingDependency reports a Config without a required dependency.
@@ -64,11 +67,19 @@ type Config struct {
 	// Limits reads the live trigger limits and counts, for the check of a save
 	// before the manager is called.
 	Limits trigger.LimitReader
+	// Settings reads the settings of a unit, for the paths that a trigger with
+	// no filter of its own watches. Nil means that the server keeps no unit
+	// settings: such a trigger then watches the root of the repository.
+	Settings SettingsReader
 	// Workers tells the start of a durable operation whether a worker runs.
 	// Nil admits every start.
 	Workers       admit.Source
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses.
 	// Required: a handler that cannot write the entry of a refusal does not
 	// start.
@@ -84,6 +95,14 @@ type Config struct {
 	Logger        *slog.Logger
 }
 
+// SettingsReader reads the settings record of a unit. unitsettings.Store
+// implements it.
+type SettingsReader interface {
+	// Get returns the record of unit, or unitsettings.ErrNotFound for a unit
+	// with no record.
+	Get(ctx context.Context, unit identity.Object) (unitsettings.Settings, error)
+}
+
 // Handler serves the trigger API under /api/dustpan/v1/.
 type Handler struct {
 	namespaces *namespace.Service
@@ -91,17 +110,20 @@ type Handler struct {
 	store      trigger.Store
 	manager    *trigger.Manager
 	limits     trigger.LimitReader
+	settings   SettingsReader
 	workers    admit.Source
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
 	guard      *refusal.Recorder
-	logger     *slog.Logger
-	mux        *patternMux
-	routes     []Route
+	// addresses checks the client address before the lookup.
+	addresses route.AddressChecker
+	logger    *slog.Logger
+	mux       *patternMux
+	routes    []Route
 }
 
-// NewHandler returns a Handler. Every Config field except Sessions is
-// required.
+// NewHandler returns a Handler. Every Config field except Settings,
+// Workers, OnAuditFailure, DenialLimiter and Sessions is required.
 func NewHandler(cfg Config) (*Handler, error) {
 	switch {
 	case cfg.Audit == nil:
@@ -135,18 +157,20 @@ func NewHandler(cfg Config) (*Handler, error) {
 		store:      cfg.Store,
 		manager:    cfg.Manager,
 		limits:     cfg.Limits,
+		settings:   cfg.Settings,
 		workers:    cfg.Workers,
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("triggers"),
+		addresses:  cfg.AddressGate,
 		logger:     cfg.Logger,
 		mux:        newPatternMux(),
 		routes:     nil,
 	}
 
 	h.routes = h.buildRoutes()
-	for _, route := range h.routes {
-		h.mux.HandleFunc(route.Method+" "+route.Path, h.enforce(route))
+	for _, rt := range h.routes {
+		h.mux.HandleFunc(rt.Method+" "+rt.Path, h.enforce(rt))
 	}
 
 	return h, nil
@@ -159,15 +183,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // authenticate resolves the "Authorization: token <t>" or the
 // "Authorization: Bearer <t>" header to a principal. A request with no
-// Authorization header uses the console session cookie, and the bool reports
-// that the cookie signed it in. A request with an Authorization header never
+// Authorization header uses the console session cookie, and the caller is
+// its session, nil for a token. A request with an Authorization header never
 // uses the cookie.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error) {
+func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionauth.Caller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		p, _, err := h.sessions.Authenticate(r)
+		p, caller, err := h.sessions.Authenticate(r)
+		if err != nil {
+			return identity.Principal{}, nil, err
+		}
 
-		return p, err == nil, err
+		return p, &caller, nil
 	}
 
 	raw, ok := strings.CutPrefix(header, tokenScheme)
@@ -176,12 +203,12 @@ func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error
 	}
 
 	if !ok || raw == "" {
-		return identity.Principal{}, false, identity.ErrUnauthenticated
+		return identity.Principal{}, nil, identity.ErrUnauthenticated
 	}
 
 	p, err := h.authn.AuthenticateToken(r.Context(), raw)
 
-	return p, false, err
+	return p, nil, err
 }
 
 // errNotFound is the one answer for an unknown namespace, an unknown unit, an
@@ -278,7 +305,7 @@ func classifyRule(err error) (problem.Problem, bool) {
 		), true
 	}
 
-	return classifyJob(err)
+	return classifyExecution(err)
 }
 
 // classifyLocked maps the refusal of a manual lock. The arguments name the
@@ -291,15 +318,24 @@ func classifyLocked(manual *manuallock.LockedError) problem.Problem {
 		errcode.LockLocked, a, err)
 }
 
+// classifyExecution maps a refusal of the execution settings of the unit. Any other error
+// goes on to classifyJob.
+func classifyExecution(err error) (problem.Problem, bool) {
+	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
+		return problem.RefusedText(refused.Detail, http.StatusConflict,
+			cmp.Or(errcode.ExecutionCode(refused.Reason), errcode.ExecutionInvalid)), true
+	}
+
+	return classifyJob(err)
+}
+
 // classifyJob maps the refusals of the job service to a manual fire.
 func classifyJob(err error) (problem.Problem, bool) {
+	if p, ok := problem.UnitRefusal(err); ok {
+		return p, true
+	}
+
 	switch {
-	case errors.Is(err, job.ErrUnitOutsideFence):
-		// The text of this refusal can hold the text of a driver error. Send a
-		// fixed text. Defense in depth: this case does not rely on the store to
-		// keep driver text, a namespace name or a unit ID out of its error.
-		return problem.RefusedText("the unit is not a live unit of this namespace",
-			http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, runner.ErrPoolRequired):
@@ -324,7 +360,7 @@ func classifyJob(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusNotFound, errcode.TriggerNotFound), true
 	}
 
-	return problem.Pass()
+	return problem.JobCode(err)
 }
 
 func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, body any) {

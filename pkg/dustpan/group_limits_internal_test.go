@@ -2,10 +2,10 @@ package dustpan
 
 import (
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -52,7 +52,7 @@ func newGroupLimitFixture(t *testing.T) groupLimitFixture {
 
 	ctx := t.Context()
 
-	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(ctx, sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -421,7 +421,7 @@ func seedGateAndRule(t *testing.T, st *sqlite.Store, gateGroupID, ruleGroupID st
 		Scope: gate.NamespaceScope("acme"), ID: "r1", Version: 0,
 		Approvers: gate.Approvers{
 			Groups: []string{"approved"}, GroupIDs: []string{ruleGroupID}, Users: nil, UnitOwners: false,
-			UserIDs: nil,
+			UserIDs: nil, MachineIDs: nil, HumansOnly: false,
 		},
 		Count: 1, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
 	}, 0, fence, e)
@@ -439,7 +439,7 @@ func seedApprovalDefault(t *testing.T, st *sqlite.Store, groupID string) {
 		Scope: gate.NamespaceScope("acme"), Version: 0, Count: 1, FreshAuth: gate.NoFreshAuth(),
 		Approvers: gate.Approvers{
 			Groups: []string{"defaulted"}, GroupIDs: []string{groupID}, Users: nil, UnitOwners: false,
-			UserIDs: nil,
+			UserIDs: nil, MachineIDs: nil, HumansOnly: false,
 		},
 		Unless: "", Reads: nil,
 	}, 0, namespace.Fence{Namespace: "acme", FailoverVersion: 1}, namespaceChange("acme"))

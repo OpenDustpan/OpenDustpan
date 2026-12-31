@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -243,6 +244,42 @@ func inVerifiedJournalRange(t *testing.T, cliVersion string) bool {
 	}
 
 	return belowNewest && aboveOldest
+}
+
+// checkSavedThroughCheckpoints proves what a person with a CLI outside the
+// verified range gets. Each update start answers journalVersion 0, the CLI
+// saves checkpoints and sends no journal batch, and the server stored the end
+// of the update: the next update finds nothing to change.
+func checkSavedThroughCheckpoints(ctx context.Context, t *testing.T, env *e2e.Env, cliVersion string) {
+	t.Helper()
+
+	env.Step(ctx, t, step("up with no changes", nil, "up", "--yes", "--non-interactive", "--expect-no-changes"))
+	checkJournalingOn(t, env, cliVersion)
+	checkCheckpointsOnly(t, env, cliVersion)
+}
+
+// checkCheckpointsOnly proves that a CLI outside the verified range sent no
+// journal batch, also none that the server refused, and that the server
+// accepted a checkpoint.
+func checkCheckpointsOnly(t *testing.T, env *e2e.Env, cliVersion string) {
+	t.Helper()
+
+	entries := env.Recorder.Entries()
+
+	for i := range entries {
+		if entries[i].Method == http.MethodPatch && strings.HasSuffix(entries[i].Path, "/journalentries") {
+			t.Fatalf("CLI %s is outside the verified range and sent a journal batch, answered %d",
+				cliVersion, entries[i].Status)
+		}
+	}
+
+	saved := slices.ContainsFunc(entries, func(entry e2e.Entry) bool {
+		return entry.Method == http.MethodPatch && strings.Contains(entry.Path, "/checkpoint") &&
+			entry.Status == http.StatusOK
+	})
+	if !saved {
+		t.Fatalf("CLI %s is outside the verified range, and the server accepted no checkpoint", cliVersion)
+	}
 }
 
 // countJournalOn counts what the recorder holds for the on run.

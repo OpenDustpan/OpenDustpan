@@ -25,6 +25,7 @@ func factOf(k session.FreshKind, age time.Duration) sessionauth.FreshFact {
 func personFacts(m sessionauth.StepMethod) sessionauth.StepFacts {
 	return sessionauth.StepFacts{
 		Owner: principal.KindPerson, Method: m, HasFactor: false, SSOProviderExists: false, RequireForAll: false,
+		MFAOn: false,
 	}
 }
 

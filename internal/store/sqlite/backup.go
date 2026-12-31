@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/blobrefs"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -80,7 +81,7 @@ func (s *Store) fetchBackup(ctx context.Context, id backup.ID) (backup.Record, e
 
 // GetBackupStatus implements backup.Registry: the backup row and the claim
 // expiries of its operation, read in one statement.
-func (s *Store) GetBackupStatus(ctx context.Context, id backup.ID) (backup.Record, int64, error) {
+func (s *Store) GetBackupStatus(ctx context.Context, id backup.ID) (backup.Record, durable.ExpiryCounts, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -90,16 +91,18 @@ func (s *Store) GetBackupStatus(ctx context.Context, id backup.ID) (backup.Recor
 		ID:     id.String(),
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return backup.Record{}, 0, backup.ErrNotFound
+		return backup.Record{}, durable.ExpiryCounts{}, backup.ErrNotFound
 	}
 	if err != nil {
-		return backup.Record{}, 0, fmt.Errorf("select backup status: %w", err)
+		return backup.Record{}, durable.ExpiryCounts{}, fmt.Errorf("select backup status: %w", err)
 	}
 	record, err := backupFromRow(row.Backup)
 	if err != nil {
-		return backup.Record{}, 0, err
+		return backup.Record{}, durable.ExpiryCounts{}, err
 	}
-	return record, row.ExpiryCount, nil
+	return record, durable.ExpiryCounts{
+		Expiries: int(row.ExpiryCount), Living: int(row.LivingExpiryCount),
+	}, nil
 }
 
 // ListBackups implements backup.Registry: every backup row, newest first.
@@ -290,48 +293,83 @@ func (s *Store) FinishBackup(
 }
 
 // RecordBackupAttempt implements backup.Registry: it checks the fence f,
-// records its step and stores attempt on the running backup id, in one
-// transaction. A fence that is not the live claim records nothing.
+// records its step, stores attempt on the running backup id and appends
+// entries, in one transaction. A fence that is not the live claim records nothing.
 func (s *Store) RecordBackupAttempt(
-	ctx context.Context, f durable.StepFence, id backup.ID, attempt string,
+	ctx context.Context, f durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
 ) error {
+	// Defense in depth: the service passes valid entries; this check stays so
+	// that no caller appends another entry with an attempt. It does not rely
+	// on the service.
+	if err := validServerEntries(entries); err != nil {
+		return err
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	return s.inStepTx(ctx, func(ctx context.Context, _ *sql.Tx, q *db.Queries) error {
-		// The fence comes first: a stale claim changes nothing and learns
-		// nothing about the row.
-		if err := recordStep(ctx, q, f, nil); err != nil {
+		if err := recordAttempt(ctx, q, f, id, attempt); err != nil {
 			return err
 		}
 
-		// Defense in depth: the fence checked above is live, but it must
-		// belong to the operation of this backup. The service passes the
-		// right fence; this check stays so that no caller records a step of
-		// one backup under the claim of another operation.
-		if err := ownsBackup(ctx, q, f, id); err != nil {
-			return err
-		}
-
-		if err := backup.ValidAttempt(attempt); err != nil {
-			return err
-		}
-
-		if err := checkRecordRow(ctx, q, id, attempt); err != nil {
-			return err
-		}
-
-		n, err := q.RecordBackupAttempt(ctx, db.RecordBackupAttemptParams{Attempt: attempt, ID: id.String()})
-		if err != nil {
-			return fmt.Errorf("set the attempt of backup %s: %w", id, err)
-		}
-
-		if n == 0 {
-			return backup.ErrNotRunning
+		for i := range entries {
+			if _, err := appendAuditEntry(ctx, q, entries[i]); err != nil {
+				return err
+			}
 		}
 
 		return nil
 	})
+}
+
+// validServerEntries returns the error of the first entry that is not a valid
+// entry of the installation.
+func validServerEntries(entries []audit.Entry) error {
+	for i := range entries {
+		if err := validServerEntry(entries[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// recordAttempt checks the fence f, records its step and stores attempt on the
+// running backup id, on the transaction of q.
+func recordAttempt(ctx context.Context, q *db.Queries, f durable.StepFence, id backup.ID, attempt string) error {
+	// The fence comes first: a stale claim changes nothing and learns
+	// nothing about the row.
+	if err := recordStep(ctx, q, f, nil); err != nil {
+		return err
+	}
+
+	// Defense in depth: the fence checked above is live, but it must
+	// belong to the operation of this backup. The service passes the
+	// right fence; this check stays so that no caller records a step of
+	// one backup under the claim of another operation.
+	if err := ownsBackup(ctx, q, f, id); err != nil {
+		return err
+	}
+
+	if err := backup.ValidAttempt(attempt); err != nil {
+		return err
+	}
+
+	if err := checkRecordRow(ctx, q, id, attempt); err != nil {
+		return err
+	}
+
+	n, err := q.RecordBackupAttempt(ctx, db.RecordBackupAttemptParams{Attempt: attempt, ID: id.String()})
+	if err != nil {
+		return fmt.Errorf("set the attempt of backup %s: %w", id, err)
+	}
+
+	if n == 0 {
+		return backup.ErrNotRunning
+	}
+
+	return nil
 }
 
 // ownsBackup returns durable.ErrClaimLost unless the operation of f is the
@@ -453,11 +491,19 @@ func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, e
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	n, err := s.queries.FailEndedBackups(ctx, db.FailEndedBackupsParams{
-		Prefix:    backup.OperationKeyPrefix,
-		Fallback:  backup.EndedWithoutFinishText,
-		EndedAtMs: optionalMillis(endedAt),
-		Kind:      string(backup.OperationKind),
+	var n int64
+
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		n, err = q.FailEndedBackups(ctx, db.FailEndedBackupsParams{
+			Prefix:    backup.OperationKeyPrefix,
+			Fallback:  backup.EndedWithoutFinishText,
+			EndedAtMs: optionalMillis(endedAt),
+			Kind:      string(backup.OperationKind),
+		})
+
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("fail ended backups: %w", err)
@@ -527,6 +573,10 @@ func (s *Store) CheckCoverage(ctx context.Context) error {
 	}
 
 	if err := s.checkListedTables(ctx, backup.EmptiedTables, lists, "emptied"); err != nil {
+		return err
+	}
+
+	if err := s.checkListedTables(ctx, backup.DerivedTables(), lists, "derived"); err != nil {
 		return err
 	}
 
@@ -701,9 +751,17 @@ func (s *Store) SchemaTables(ctx context.Context) ([]string, error) {
 
 // keepStaged makes temp the staging area, discarding the previous one. A failed
 // discard returns the error and keeps the new file out of the staging area.
-func (s *Store) keepStaged(temp string) error {
+//
+// Defense in depth: the steps of a stage stop when its context ends. This
+// check stays so that a stage that outlives Close cannot keep a file that no
+// store removes. It does not rely on those steps.
+func (s *Store) keepStaged(ctx context.Context, temp string) error {
 	s.stagingMu.Lock()
 	defer s.stagingMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("keep the staged file: %w", err)
+	}
 
 	if s.stagingPath != "" {
 		if err := removeSnapshotErr(s.stagingPath); err != nil {
@@ -758,6 +816,15 @@ func (s *Store) PeekPortableInstallationKey(
 	return codec.PeekPortableInstallationKey(ctx, open, file, wrapperID)
 }
 
+// VisitPortableItemKeys implements backup.KeyPeeker: it reads the item key
+// records of a backup without loading it into the store.
+func (s *Store) VisitPortableItemKeys(
+	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
+	visit func(ns namespace.ID, record secret.ItemKey),
+) error {
+	return codec.VisitPortableItemKeys(ctx, open, files, wrapperID, visit)
+}
+
 // capture copies the database into a new file with VACUUM INTO and returns
 // its path. The target must not exist, so it reserves a new name first. The
 // caller removes the file.
@@ -794,8 +861,16 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 		return err
 	}
 
-	if err := s.conn.Close(); err != nil {
-		return fmt.Errorf("close database for restore: %w", err)
+	// The last point where the end of ctx stops the swap: after the close, the
+	// swap goes on to an open database.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("swap the database: %w", err)
+	}
+
+	if err := s.closer.close(s.conn); err != nil {
+		reopenErr := s.reopenDatabase(ctx)
+
+		return errors.Join(fmt.Errorf("close database for restore: %w", err), reopenErr)
 	}
 
 	for _, name := range []string{s.path + "-wal", s.path + "-shm"} {
@@ -805,31 +880,46 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 		}
 	}
 
-	if err := os.Rename(temp, s.path); err != nil {
+	if err := s.renameSwapped(ctx, temp); err != nil {
 		renameErr := fmt.Errorf("move restored database into place: %w", err)
 		reopenErr := s.reopenDatabase(ctx)
 
 		return errors.Join(renameErr, reopenErr)
 	}
 
-	conn, wide, err := openDatabase(ctx, s.path, nil, s.widePolicy(), s.logger)
-	if err != nil {
-		return err
+	return s.reopenDatabase(ctx)
+}
+
+// renameSwapped renames the staged file temp over the live database file.
+func (s *Store) renameSwapped(ctx context.Context, temp string) error {
+	if s.swapBeforeRenameHook != nil {
+		if err := s.swapBeforeRenameHook(ctx); err != nil {
+			return err
+		}
 	}
 
-	s.conn = conn
-	s.queries = db.New(conn)
-
-	// The reopened files get a mode again, so warn again for each wide file.
-	s.warnWideFiles(ctx, wide)
+	if err := os.Rename(temp, s.path); err != nil {
+		return fmt.Errorf("rename the staged file: %w", err)
+	}
 
 	return nil
 }
 
-// reopenDatabase reopens the store on its current path after a swap failure
-// before the rename. Restore runs offline, so the destination stays usable.
-// The caller holds the store lock.
+// reopenLimit is the longest time of one open of reopenDatabase. It is longer
+// than the busy timeout, the longest wait of one statement for a lock of the
+// database.
+const reopenLimit = 30 * time.Second
+
+// reopenDatabase opens the store on its current path after the swap closed the
+// connection: the restored file after the rename, or the old file after a
+// failure before it. Without this open, each later call of the store fails
+// until a restart. So the end of ctx, for example a lost claim or a stop of the
+// server, does not stop the open. The open has its own limit. The caller holds
+// the store lock.
 func (s *Store) reopenDatabase(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reopenLimit)
+	defer cancel()
+
 	conn, wide, err := openDatabase(ctx, s.path, nil, s.widePolicy(), s.logger)
 	if err != nil {
 		return err
@@ -847,9 +937,9 @@ func (s *Store) reopenDatabase(ctx context.Context) error {
 // checkRestoreFile opens the staged file, checks its integrity, reads its
 // summary, and compares the schema version and the row counts with the
 // manifest. It returns the summary of what the swap will load.
-func checkRestoreFile(
-	ctx context.Context, path string, want backup.Summary, restoreAt time.Time,
-) (backup.Summary, error) {
+func checkRestoreFile(ctx context.Context, path string, check portableCheck) (backup.Summary, error) {
+	want := check.want
+
 	conn, err := openSnapshot(ctx, path)
 	if err != nil {
 		return backup.Summary{}, fmt.Errorf("check staged backup: %w", corrupt(err))
@@ -873,7 +963,11 @@ func checkRestoreFile(
 		return backup.Summary{}, fmt.Errorf("check staged backup: %w", sealedErr)
 	}
 
-	if rowsErr := checkStagedRows(ctx, conn, restoreAt); rowsErr != nil {
+	if rowsErr := checkStagedRows(ctx, conn, check.restoreAt); rowsErr != nil {
+		return backup.Summary{}, fmt.Errorf("check staged backup: %w", rowsErr)
+	}
+
+	if rowsErr := checkStagedClassifications(ctx, conn, check.live); rowsErr != nil {
 		return backup.Summary{}, fmt.Errorf("check staged backup: %w", rowsErr)
 	}
 
@@ -1228,6 +1322,7 @@ func summarizeConn(ctx context.Context, conn *sql.DB) (backup.Summary, error) {
 	}
 
 	return backup.Summary{
+		LeftOutJobs:          backup.LeftOutJobs{Count: 0, Jobs: nil},
 		Dialect:              backup.DialectSQLite,
 		PrimaryInstallations: installations,
 		WrapperIDs:           wrappers,
@@ -1484,7 +1579,7 @@ func backupConflict(ctx context.Context, q *db.Queries, id backup.ID) error {
 
 // checkStagedFeatureRows checks the rows of the staged features that have rules
 // of their own: the drift results, the change orders, the unit settings, the registry, the Git host connections,
-// the notification sinks, the triggers, the self-service blueprints, the trust rules, the
+// the notification sinks, the triggers, the self-service blueprints and requests, the trust rules, the
 // agent records and sponsors, the break-glass reviews, the sweep targets and the sweeps.
 func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) error {
 	if err := checkStagedDriftAndChangeOrders(ctx, conn); err != nil {
@@ -1519,7 +1614,7 @@ func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Ti
 		return err
 	}
 
-	if err := checkStagedSelfServiceBlueprints(ctx, conn); err != nil {
+	if err := checkStagedSelfService(ctx, conn); err != nil {
 		return err
 	}
 
@@ -1534,14 +1629,22 @@ func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Ti
 	return checkStagedForgeLinks(ctx, conn)
 }
 
-// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules
-// and of the staged agent records and sponsors.
+// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules,
+// of the agent records and their sponsors, and of the probe ledger.
 func checkStagedTrustAndAgentRecords(ctx context.Context, conn *sql.DB, restoreAt time.Time) error {
 	if err := checkStagedTrustRules(ctx, conn, restoreAt); err != nil {
 		return err
 	}
 
-	return checkStagedAgentRecords(ctx, conn)
+	if err := checkStagedAgentRecords(ctx, conn); err != nil {
+		return err
+	}
+
+	if err := checkStagedProbeUsage(ctx, conn); err != nil {
+		return err
+	}
+
+	return checkStagedAgentKey(ctx, conn)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass

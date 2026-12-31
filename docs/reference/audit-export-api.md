@@ -15,7 +15,12 @@ log does not change the memory that an export uses.
 | `to` | no | Send only entries with a time at or before this value, in Unix milliseconds. |
 
 A value that is not valid answers 400 with the code `request.invalid-query`
-and writes no entry. The server never changes a value to make it valid.
+and writes no entry. The server never changes a value to make it valid. A
+query that the server cannot read, for example with a bad percent escape or a
+semicolon, gets the same answer. So does a query with a name that is not in
+this table, a name with an empty value, and a name that it holds more than once.
+An `organization` that is not a valid namespace name answers 400 with the code
+`namespace.invalid-name`.
 
 The route needs the action `namespace:read-audit` on the namespace, or
 `server:read-audit` on `@server`.
@@ -80,7 +85,9 @@ sign, as the CEF format requires. Every other control character (below
 U+0020, U+007F to U+009F, U+2028 and U+2029) leaves as `\u` and four hex
 digits, so a value never ends a line. The CEF line does not hold every field that
 the hash covers (for example `tokenID`, `version` and `changes`), so the
-offline check needs the `json` format.
+offline check needs the `json` format. For a service principal of a namespace,
+`suser` holds the ID. The CEF line does not hold `subjectName` and
+`subjectNamespace`.
 
 ## The entry of the export
 

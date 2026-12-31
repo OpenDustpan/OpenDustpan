@@ -124,6 +124,40 @@ var operationLabels = map[string]apidesc.Label{
 		On(apidesc.KindNamespace).
 		WithQuery(apidesc.StringParam("reason", "Why the settings change. The audit record holds it.")).
 		WithBodies(apidesc.Typed[settingsPatch]("UpdateProfileSettingsRequest"), apidesc.Typed[settingsBody]("ProfileSettings")),
+	apidesc.Pattern(http.MethodGet, attachmentsPath): apidesc.Name("listProfileAttachments", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithQuery(
+			apidesc.StringParam("profile", "Keeps the attachments of this profile, by name or ID."),
+			apidesc.StringParam("unit", "Keeps the attachments that the unit with this ID holds itself."),
+			apidesc.IntegerParam("pageSize", "The largest number of attachments on the page, from 1 to 100."),
+			apidesc.StringParam("pageToken", "The nextPageToken of the page before, for the same filters."),
+		).
+		WithBodies(apidesc.NoBody, apidesc.Typed[listAttachmentsResponse](
+			"ListProfileAttachmentsResponse", attachmentNames()...,
+		)),
+	apidesc.Pattern(http.MethodPost, attachmentsPath): apidesc.Name("attachProfile", tagProfiles).
+		WithStatus(http.StatusCreated).WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(
+			apidesc.Typed[attachBody](
+				"AttachProfileRequest",
+				apidesc.Named[attachmentObject]("ProfileAttachmentTarget"),
+			),
+			attachmentBodyOut,
+		),
+	apidesc.Pattern(http.MethodGet, attachmentPath): apidesc.Name("getProfileAttachment", tagProfiles).WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, attachmentBodyOut),
+	apidesc.Pattern(http.MethodDelete, attachmentPath): apidesc.Name("detachProfile", tagProfiles).
+		WithIfMatchRequired().
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.StringParam("reason", "Why the profile is detached. The audit record holds it.")).
+		WithBodies(apidesc.NoBody, apidesc.NoBody),
+	apidesc.Pattern(http.MethodPost, reauthorizePath): apidesc.Name("reauthorizeProfileAttachment", tagProfiles).
+		WithIfMatchRequired().WithETag().
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.StringParam("reason", "Why the authority changes. The audit record holds it.")).
+		WithBodies(apidesc.NoBody, attachmentBodyOut),
 	apidesc.Pattern(http.MethodGet, sessionPath): apidesc.Name("readProfileSession", tagProfiles).
 		On(apidesc.KindNamespace).
 		WithQuery(
@@ -156,6 +190,14 @@ func queryOf(r *http.Request) apidesc.Query {
 	return apidesc.QueryOf(r, operationLabels)
 }
 
+// attachmentNames returns the declarations inside the list of attachments.
+func attachmentNames() []apidesc.Declaration {
+	return []apidesc.Declaration{
+		apidesc.Named[attachmentEntry]("ProfileAttachment"),
+		apidesc.Named[attachmentObjectEntry]("ProfileAttachmentObject"),
+	}
+}
+
 // tagNames returns the declaration of the tag inside the list of tags. A
 // function keeps the fixed values out of package state.
 func tagNames() []apidesc.Declaration {
@@ -166,12 +208,26 @@ func tagNames() []apidesc.Declaration {
 //
 //nolint:gochecknoglobals // Fixed values; Go has no constant structs.
 var (
-	profileBody   = apidesc.Typed[profileEntry]("Profile", profileNames...)
-	tagBodyOut    = apidesc.Typed[tagEntry]("ProfileTag")
+	profileBody       = apidesc.Typed[profileEntry]("Profile", profileNames...)
+	tagBodyOut        = apidesc.Typed[tagEntry]("ProfileTag")
+	attachmentBodyOut = apidesc.Typed[attachmentEntry](
+		"ProfileAttachment", apidesc.Named[attachmentObjectEntry]("ProfileAttachmentObject"),
+	)
 	labelsBodyOut = apidesc.Typed[labelsBody]("ProfileLabels")
 	profileNames  = []apidesc.Declaration{
 		apidesc.Named[revisionEntry]("ProfileRevision"),
 		apidesc.Named[entryValue]("ProfileEntry"),
+		apidesc.Named[loginBlock]("ProfileLoginBlock"),
+		apidesc.DescribeField[entryValue]("id", "The stable ID of the entry."),
+		apidesc.DescribeField[entryValue]("access", "Who can get the secret: read, write or read+write (default). "+
+			"An expression can also have none or unknown. "+
+			noJobYet),
+		apidesc.DescribeField[entryValue]("allowUntrustedPreviews", "The plan of an untrusted ref gets the secret. "+
+			noJobYet),
+		apidesc.DescribeField[entryValue]("allowReviewUnitApplies", "The applies of a review unit get the secret. "+
+			noJobYet),
+		apidesc.DescribeField[loginBlock]("allowUntrustedPreviews", "The plan of an untrusted ref uses the login. "+
+			noJobYet),
 		apidesc.Declare[jsonValue](map[string]any{"description": "Any JSON value."}),
 	}
 )
@@ -181,7 +237,9 @@ var (
 func (h *Handler) Operations() []apidesc.Operation {
 	rows := make([]apidesc.Row, 0, len(h.routes))
 
-	for _, rt := range h.routes {
+	for i := range h.routes {
+		rt := &h.routes[i]
+
 		actions := make([]string, 0, len(rt.Actions))
 		for _, action := range rt.Actions {
 			actions = append(actions, string(action))
@@ -195,3 +253,7 @@ func (h *Handler) Operations() []apidesc.Operation {
 
 	return apidesc.Collect(rows, operationLabels)
 }
+
+// noJobYet says that no job opens a profile, so nothing applies the access and the
+// flags of an entry.
+const noJobYet = "No job opens a profile yet, so today this is a record only and protects nothing."

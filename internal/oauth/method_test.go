@@ -52,7 +52,7 @@ func newMethodSetup(t *testing.T, mode oauthtest.Mode) methodSetup {
 			HTTPClient: p.Client(), Now: clk.Now, AuthorizationURL: p.AuthorizationEndpoint(),
 			TokenURL: p.TokenEndpoint(), UserinfoURL: p.UserinfoEndpoint(), ClientID: clientID,
 			ClientSecret: clientSecret, RedirectURL: redirectURI, Scopes: []string{"read:user"},
-			Claims: oauth.Claims{Subject: "", Name: "", Username: "", Email: ""},
+			Claims: oauth.Claims{Name: "", Username: "", Email: ""},
 		})
 	} else {
 		client, err = oauth.NewLazy(oauth.Config{
@@ -470,6 +470,12 @@ func TestNewMethodRefusesConfig(t *testing.T) {
 		{
 			oauth.MethodConfig{Client: c, Enabled: alwaysOn, Now: nil, ProviderID: "Corp:1", Kind: session.MethodOIDC},
 			"provider ID",
+		},
+		{
+			oauth.MethodConfig{
+				Client: c, Enabled: alwaysOn, Now: nil, ProviderID: "housekeeping", Kind: session.MethodOIDC,
+			},
+			"reserved provider ID",
 		},
 		{
 			oauth.MethodConfig{Client: c, Enabled: alwaysOn, Now: nil, ProviderID: "corp", Kind: session.MethodSAML},

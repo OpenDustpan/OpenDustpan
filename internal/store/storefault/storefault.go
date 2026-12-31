@@ -42,6 +42,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -104,6 +105,7 @@ type Inner interface {
 	triggerProvider
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 	namespace.Store
+	audit.NamespaceRecorder
 	stack.Store
 	stack.UpdateStore
 	stack.CheckpointStore
@@ -114,6 +116,7 @@ type Inner interface {
 	workspace.StateAtReader
 	workspace.Store
 	workspace.StateStore
+	workspace.StateOwners
 	inventory.Reader
 	inventory.DeletedReader
 	inventory.ExpiredDeleted
@@ -142,9 +145,6 @@ var (
 	_ inventory.SweepLocker = (*Store)(nil)
 )
 
-// Unwrap implements storetest.Unwrapper: it returns the store that s wraps.
-func (s *Store) Unwrap() any { return s.inner }
-
 // New returns a Store over inner that applies faults in order.
 func New(inner Inner, faults ...Fault) (*Store, error) {
 	if inner == nil {
@@ -159,6 +159,9 @@ func New(inner Inner, faults ...Fault) (*Store, error) {
 		calls:           map[string]int{},
 	}, nil
 }
+
+// Unwrap implements storetest.Unwrapper: it returns the store that s wraps.
+func (s *Store) Unwrap() any { return s.inner }
 
 // Calls returns how many times method ran through the wrapper, whether a
 // fault fired or not. Tests assert it to prove a fault fired.
@@ -202,16 +205,28 @@ func (s *Store) GetNamespace(ctx context.Context, name namespace.Name) (namespac
 	return s.inner.GetNamespace(ctx, name)
 }
 
-// SetOverrides replaces the override switches of a namespace, unless a fault
-// fires first.
-func (s *Store) SetOverrides(
-	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence,
+// CreateNamespaceRecording creates a namespace with its audit entry, unless a
+// fault fires first.
+func (s *Store) CreateNamespaceRecording(
+	ctx context.Context, ns namespace.Namespace, rec audit.Conditional,
 ) error {
-	if err := s.before(ctx, "SetOverrides"); err != nil {
+	if err := s.before(ctx, "CreateNamespaceRecording"); err != nil {
 		return err
 	}
 
-	return s.inner.SetOverrides(ctx, name, ov, fence)
+	return s.inner.CreateNamespaceRecording(ctx, ns, rec)
+}
+
+// SetOverridesRecording replaces the override switches of a namespace with the
+// audit entry of the change, unless a fault fires first.
+func (s *Store) SetOverridesRecording(
+	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence, e audit.Entry,
+) error {
+	if err := s.before(ctx, "SetOverridesRecording"); err != nil {
+		return err
+	}
+
+	return s.inner.SetOverridesRecording(ctx, name, ov, fence, e)
 }
 
 // ListNamespaces returns every namespace, unless a fault fires first.
@@ -324,7 +339,7 @@ func (s *Store) RenameStack(
 
 // CreateUpdate persists a new update, unless a fault fires first.
 func (s *Store) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
+	ctx context.Context, u stack.Update, key secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	if err := s.before(ctx, "CreateUpdate"); err != nil {
 		return err
@@ -358,6 +373,26 @@ func (s *Store) SaveUpdate(ctx context.Context, u stack.Update, fence namespace.
 	}
 
 	return s.inner.SaveUpdate(ctx, u, fence)
+}
+
+// SaveLeasedUpdate persists a transition that the holder of the lease of u asks
+// for, unless a fault fires first. The fault name is the one of SaveUpdate, so
+// a fault of the save reaches a renewal and an end too.
+func (s *Store) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	if err := s.before(ctx, "SaveUpdate"); err != nil {
+		return err
+	}
+
+	return s.inner.SaveLeasedUpdate(ctx, u, fence)
+}
+
+// CheckJobClaim checks the claim of the job of u, unless a fault fires first.
+func (s *Store) CheckJobClaim(ctx context.Context, u stack.Update) error {
+	if err := s.before(ctx, "CheckJobClaim"); err != nil {
+		return err
+	}
+
+	return s.inner.CheckJobClaim(ctx, u)
 }
 
 // SaveUpdateWithEntry persists a transition of u with its audit entry, unless
@@ -657,14 +692,14 @@ func (s *Store) GetWorkspace(ctx context.Context, ref workspace.Ref) (workspace.
 	return s.inner.GetWorkspace(ctx, ref)
 }
 
-// GetWorkspacesByID returns the workspaces with the given IDs, unless a fault
-// fires first.
-func (s *Store) GetWorkspacesByID(ctx context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
-	if err := s.before(ctx, "GetWorkspacesByID"); err != nil {
+// ListStateOwners returns the owners of state versions with the given IDs,
+// unless a fault fires first.
+func (s *Store) ListStateOwners(ctx context.Context, ids []workspace.ID) ([]workspace.StateOwner, error) {
+	if err := s.before(ctx, "ListStateOwners"); err != nil {
 		return nil, err
 	}
 
-	return s.inner.GetWorkspacesByID(ctx, ids)
+	return s.inner.ListStateOwners(ctx, ids)
 }
 
 // GetWorkspaceByID returns the workspace with id, unless a fault fires first.
@@ -715,27 +750,29 @@ func (s *Store) ReleaseUnfenced(
 	return s.inner.ReleaseUnfenced(ctx, w, fence, e)
 }
 
-// SaveReleased saves a released unit with its audit entry, unless a fault fires first.
-func (s *Store) SaveReleased(
+// SaveWorkspaceRecording saves a unit with its audit entry, unless a fault
+// fires first.
+func (s *Store) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
-	if err := s.before(ctx, "SaveReleased"); err != nil {
+	if err := s.before(ctx, "SaveWorkspaceRecording"); err != nil {
 		return err
 	}
 
-	return s.inner.SaveReleased(ctx, w, fence, e)
+	return s.inner.SaveWorkspaceRecording(ctx, w, fence, e)
 }
 
 // DeleteWorkspace soft-deletes the workspace called ref, unless a fault
 // fires first.
 func (s *Store) DeleteWorkspace(
-	ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion,
+	ctx context.Context, ref workspace.Ref, guard workspace.DeleteGuard, fence namespace.Fence,
+	d inventory.Deletion,
 ) error {
 	if err := s.before(ctx, "DeleteWorkspace"); err != nil {
 		return err
 	}
 
-	return s.inner.DeleteWorkspace(ctx, ref, fence, d)
+	return s.inner.DeleteWorkspace(ctx, ref, guard, fence, d)
 }
 
 // RestoreWorkspace brings back a deleted workspace, unless a fault fires
@@ -812,6 +849,18 @@ func (s *Store) GetStateVersion(
 	}
 
 	return s.inner.GetStateVersion(ctx, id)
+}
+
+// LatestStateVersionOfClaim returns the last version of a claim, unless a fault
+// fires first.
+func (s *Store) LatestStateVersionOfClaim(
+	ctx context.Context, ws workspace.ID, claimID string,
+) (workspace.StateVersion, error) {
+	if err := s.before(ctx, "LatestStateVersionOfClaim"); err != nil {
+		return workspace.StateVersion{}, err
+	}
+
+	return s.inner.LatestStateVersionOfClaim(ctx, ws, claimID)
 }
 
 // GetStateVersions returns the state versions with the given IDs, unless a
@@ -1147,9 +1196,9 @@ func (s *Store) CountBlobPurges(ctx context.Context) (inventory.BlobPurgeBacklog
 
 // TryLockSweep takes the sweep lock of the inner store without a wait, unless
 // a fault fires first. A fault answers its error and takes no lock.
-func (s *Store) TryLockSweep(ctx context.Context) (func(), error) {
+func (s *Store) TryLockSweep(ctx context.Context) (func(context.Context) error, func(), error) {
 	if err := s.before(ctx, "TryLockSweep"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	return s.inner.TryLockSweep(ctx)
@@ -1162,6 +1211,15 @@ func (s *Store) GetState(ctx context.Context) (maintenance.State, error) {
 	}
 
 	return s.inner.GetState(ctx)
+}
+
+// LeaveMaintenance leaves maintenance mode, unless a fault fires first.
+func (s *Store) LeaveMaintenance(ctx context.Context) error {
+	if err := s.before(ctx, "LeaveMaintenance"); err != nil {
+		return err
+	}
+
+	return s.inner.LeaveMaintenance(ctx)
 }
 
 // SetState stores the installation state, unless a fault fires first.

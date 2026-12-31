@@ -157,7 +157,9 @@ func newBackupFixtureWithAuthorizer(
 ) backupFixture {
 	t.Helper()
 
-	return newBackupFixtureWorkers(t, stores, exporter, now, backupFixtureOptions{workers: nil, authz: authz})
+	return newBackupFixtureWorkers(t, stores, exporter, now, backupFixtureOptions{
+		workers: nil, authz: authz, noWork: false,
+	})
 }
 
 // backupFixtureOptions holds the optional parts of a backup fixture: the
@@ -165,6 +167,8 @@ func newBackupFixtureWithAuthorizer(
 type backupFixtureOptions struct {
 	workers apiserver.WorkerSource
 	authz   identity.Authorizer
+	// noWork starts no worker, so no backup runs.
+	noWork bool
 }
 
 // newBackupFixtureWorkers is newBackupFixture with the options of the caller:
@@ -207,7 +211,9 @@ func newBackupFixtureWorkers(
 
 	var work sync.WaitGroup
 
-	work.Go(func() { service.Work(workCtx) })
+	if !opts.noWork {
+		work.Go(func() { service.Work(workCtx) })
+	}
 
 	t.Cleanup(func() {
 		stopWork()
@@ -220,6 +226,7 @@ func newBackupFixtureWorkers(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -264,6 +271,7 @@ func newBackupFixtureWorkers(
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -405,6 +413,13 @@ func readBackup(t *testing.T, handler testHandler, id string) getBackupDoc {
 func pollBackupSucceeded(t *testing.T, handler testHandler, id string) getBackupDoc {
 	t.Helper()
 
+	return pollBackupState(t, handler, id, backup.StateSucceeded)
+}
+
+// pollBackupState waits until backup id is in state want and returns it.
+func pollBackupState(t *testing.T, handler testHandler, id string, want backup.State) getBackupDoc {
+	t.Helper()
+
 	ctx, cancel := pollContext(t)
 	defer cancel()
 
@@ -426,13 +441,13 @@ func pollBackupSucceeded(t *testing.T, handler testHandler, id string) getBackup
 			t.Fatalf("decode backup %s %q: %v", id, body, err)
 		}
 
-		if doc.State == string(backup.StateSucceeded) {
+		if doc.State == string(want) {
 			return doc
 		}
 
 		select {
 		case <-ctx.Done():
-			t.Fatalf("backup %s stays %q (status %d), want succeeded", id, doc.State, status)
+			t.Fatalf("backup %s stays %q (status %d), want %q", id, doc.State, status, want)
 		case <-timer.C:
 			timer.Reset(pollInterval)
 		}
@@ -677,6 +692,7 @@ func TestBackupWithoutTarget(t *testing.T) {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -721,6 +737,7 @@ func TestBackupWithoutTarget(t *testing.T) {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,

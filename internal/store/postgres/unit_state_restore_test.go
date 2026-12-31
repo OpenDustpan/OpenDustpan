@@ -19,11 +19,24 @@ import (
 )
 
 // TestPortableRestoreMakesPlanStale proves that a portable restore derives
-// the state version of a unit from the restored rows: an apply job whose plan
-// read the empty state of the unit cannot dispatch after a restore that
-// brings a state version, and refuses with job.ErrPlanStale.
+// the state version of a unit from the restored rows: a new apply job whose
+// plan read the empty state of the unit cannot dispatch after a restore that
+// brings a state version, and refuses with job.ErrPlanStale. The restore ends
+// the apply job of the backup, so its dispatch refuses with job.ErrFinished.
 func TestPortableRestoreMakesPlanStale(t *testing.T) {
 	t.Parallel()
+
+	for _, kind := range storetest.RestoreKinds() {
+		t.Run(kind.Name, func(t *testing.T) {
+			t.Parallel()
+			portableRestoreMakesPlanStale(t, kind)
+		})
+	}
+}
+
+// portableRestoreMakesPlanStale is TestPortableRestoreMakesPlanStale for one kind of restore.
+func portableRestoreMakesPlanStale(t *testing.T, kind storetest.RestoreKind) {
+	t.Helper()
 
 	s := openUnitStateStore(t)
 	ctx := t.Context()
@@ -31,7 +44,7 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 	fence, unit := unitStateTofuUnit(t, s)
 	planned := plannedApplyJob(t, s, fence, unit, "")
 
-	unitStateTofuFinalize(t, s, fence, unit)
+	unitStateTofuRollback(t, s, fence, unit)
 	restoredVersion := unitStateTofuRelease(t, s, fence, unit)
 
 	ps, ok := any(s).(storetest.PortableRestoreStore)
@@ -54,9 +67,9 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 		}
 	})
 
-	if err := ps.ApplyStaging(ctx); err != nil {
-		t.Fatalf("apply staged backup = %v", err)
-	}
+	storetest.ApplyStagedAs(t, ps, kind)
+
+	s.AssertPublicationForTest(t, unit.UnitID(), restoredVersion, 2)
 
 	if got := unitStateVersion(t, s, fence.Namespace, unit.UnitID()); got != restoredVersion {
 		t.Fatalf("state version after the restore = %q, want the restored %q", got, restoredVersion)
@@ -67,22 +80,34 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 		t.Fatalf("GetNamespace = %v", err)
 	}
 
-	stored, err := s.Jobs().Get(ctx, planned.ID)
-	if err != nil {
-		t.Fatalf("Get = %v", err)
+	dispatch := func(id job.ID) error {
+		t.Helper()
+
+		stored, getErr := s.Jobs().Get(ctx, id)
+		if getErr != nil {
+			t.Fatalf("Get = %v", getErr)
+		}
+
+		_, applyErr := s.Jobs().Apply(ctx, job.Change{
+			Job: stored.ID, Version: stored.Version, Event: job.EventDispatch, Wait: job.WaitNone, Reason: "",
+			Dispatch: &durable.StartRequest{
+				Key: job.PhaseKey(stored.ID, stored.Current), Kind: job.RunnerKind(stored.Spec.Pool),
+				Version: 1, Input: nil,
+			},
+			PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{},
+			Approval: nil, End: nil,
+		}, ns.Fence(), []audit.Entry{stateOriginEntry(unit)})
+
+		return applyErr
 	}
 
-	_, err = s.Jobs().Apply(ctx, job.Change{
-		Job: stored.ID, Version: stored.Version, Event: job.EventDispatch, Wait: job.WaitNone, Reason: "",
-		Dispatch: &durable.StartRequest{
-			Key: job.PhaseKey(stored.ID, stored.Current), Kind: job.RunnerKind(stored.Spec.Pool),
-			Version: 1, Input: nil,
-		},
-		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{},
-		Approval: nil, End: nil,
-	}, ns.Fence(), []audit.Entry{stateOriginEntry(unit)})
-	if !errors.Is(err, job.ErrPlanStale) {
-		t.Fatalf("dispatch after the restore = %v, want ErrPlanStale", err)
+	if err = dispatch(planned.ID); !errors.Is(err, job.ErrFinished) {
+		t.Errorf("dispatch of the apply of the backup = %v, want ErrFinished", err)
+	}
+
+	later := plannedApplyJob(t, s, ns.Fence(), unit, "")
+	if err = dispatch(later.ID); !errors.Is(err, job.ErrPlanStale) {
+		t.Fatalf("dispatch of a new apply after the restore = %v, want ErrPlanStale", err)
 	}
 }
 
@@ -92,6 +117,18 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 // so a write-back job that waited before the restore still waits.
 func TestPortableRestoreIsNotAFinalVersion(t *testing.T) {
 	t.Parallel()
+
+	for _, kind := range storetest.RestoreKinds() {
+		t.Run(kind.Name, func(t *testing.T) {
+			t.Parallel()
+			portableRestoreIsNotAFinalVersion(t, kind)
+		})
+	}
+}
+
+// portableRestoreIsNotAFinalVersion is TestPortableRestoreIsNotAFinalVersion for one kind of restore.
+func portableRestoreIsNotAFinalVersion(t *testing.T, kind storetest.RestoreKind) {
+	t.Helper()
 
 	s := openUnitStateStore(t)
 	ctx := t.Context()
@@ -121,9 +158,7 @@ func TestPortableRestoreIsNotAFinalVersion(t *testing.T) {
 		}
 	})
 
-	if err := ps.ApplyStaging(ctx); err != nil {
-		t.Fatalf("apply staged backup = %v", err)
-	}
+	storetest.ApplyStagedAs(t, ps, kind)
 
 	if got := unitStateVersion(t, s, fence.Namespace, unit.UnitID()); got != restoredVersion {
 		t.Fatalf("state version after the restore = %q, want the restored %q", got, restoredVersion)
@@ -149,10 +184,32 @@ func plannedApplyJob(
 	at := time.UnixMilli(unitStateWriteAtMs).UTC()
 
 	j := job.Job{
-		ID: job.ID(ident.NewID(job.IDPrefix)), State: job.StateQueued, Wait: job.WaitNone, Reason: "", Current: 1,
-		StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
-		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
-		Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{}, NamespaceID: "",
+		Intent: nil, Cleanup: nil,
+		ID: job.ID(
+			ident.NewID(job.IDPrefix),
+		),
+		State:            job.StateQueued,
+		Wait:             job.WaitNone,
+		WaitsFor:         "",
+		Reason:           "",
+		Current:          1,
+		StartedBy:        "al",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		NamespaceID:      "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location: job.Location{
@@ -168,7 +225,8 @@ func plannedApplyJob(
 			RefProtected: false,
 		},
 		Phases:      make([]job.Phase, len(phases)),
-		StartedByID: "",
+		StartedByID: "", Restored: nil,
+		StartedWith: "",
 	}
 
 	for i, kind := range phases {

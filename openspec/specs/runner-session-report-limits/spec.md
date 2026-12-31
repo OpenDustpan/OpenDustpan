@@ -84,7 +84,7 @@ When the server refuses a request on the step-end route before it verifies a ses
 
 #### Scenario: other routes are not in this requirement
 - **WHEN** a request to another runner route is refused by `checkRelease` or `readBody`
-- **THEN** this requirement does not apply, and issue #4400 covers those routes.
+- **THEN** this requirement does not apply, and the capability `runner-request-refusal-audit` covers those routes.
 
 ### Requirement: unverified refusal entries hold no subject
 

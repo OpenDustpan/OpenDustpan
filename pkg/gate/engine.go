@@ -102,6 +102,10 @@ type Answer struct {
 	// Diagnostics holds each policy that gave an error. A policy with a
 	// diagnostic is not in Matched.
 	Diagnostics []Diagnostic
+	// Unchecked holds, for each gate that did not match, the groups that it reads and
+	// whose flag available is false in the request, when other values of them could
+	// make it match. It decides nothing. An adapter that cannot tell leaves it empty.
+	Unchecked map[PolicyID][]Group
 }
 
 // Engine is the policy engine port: the linked Cedar adapter and the
@@ -122,8 +126,8 @@ type Engine interface {
 	// error. It refuses an access limit whose effect is permit. It returns
 	// one diagnostic for each refused policy, in the order of policies, and
 	// a nil error. It returns ErrInvalid only for a schema that it cannot
-	// use. An external adapter returns ErrUnavailable when the service does
-	// not answer or its answer does not authenticate.
+	// use. An external adapter returns ErrNoAnswer when the service does
+	// not answer, and ErrUnavailable when its answer does not authenticate.
 	Check(ctx context.Context, schema Schema, policies []Policy) ([]Diagnostic, error)
 	// CheckLimitMembership checks the text of an access limit before Check
 	// does. It returns an error that wraps ErrLimitMembership for a text
@@ -133,12 +137,30 @@ type Engine interface {
 	// guard refuses a change that the text could make it lift. It returns
 	// nil for any other text, which Check then refuses with a diagnostic.
 	CheckLimitMembership(ctx context.Context, text string) error
+	// NeededGroups returns the groups with the flag available without which the gate p
+	// cannot match: no value of the other facts makes p match while the flag is
+	// false. It returns nil when it cannot tell, and ErrInvalid for a policy that
+	// Check refuses. The answer decides nothing: a save warns with it.
+	NeededGroups(ctx context.Context, schema Schema, p Policy) ([]Group, error)
+	// LimitPrincipals returns the stable IDs of the principals that the text of
+	// an access limit names, in its scope and in its clauses. The list is
+	// sorted and holds each ID once. The save uses it to ask whether the limit
+	// leaves a person who can manage the gates. It returns an error for a text
+	// that does not parse.
+	LimitPrincipals(ctx context.Context, text string) ([]string, error)
+	// LimitGroups is LimitPrincipals for the groups that the text names.
+	LimitGroups(ctx context.Context, text string) ([]string, error)
+	// LimitActions is LimitPrincipals for the actions that the text names.
+	LimitActions(ctx context.Context, text string) ([]string, error)
 	// Evaluate evaluates set for each request, and returns one answer for
 	// each request in request order. An error of one policy, also a policy
 	// that does not compile, is a diagnostic of each answer, never an error
-	// of the call. It returns ErrUnavailable when the engine does not
-	// answer, when an answer does not echo each request ID, or when an
-	// answer names a policy ID that is not in set. It returns ErrInvalid
+	// of the call. It returns ErrNoAnswer when the engine does not
+	// answer, and only then: that error passes a gate with OnErrorSkip. An
+	// adapter that asks more than once returns it only when no attempt got an
+	// answer, and never joins it with the error of an answer. Evaluate returns
+	// ErrUnavailable, and not ErrNoAnswer, when an answer does not authenticate,
+	// does not echo each request ID, or names a policy ID that is not in set. It returns ErrInvalid
 	// only for a schema that it cannot use, a request that fails
 	// Request.Validate, or a set that holds two policies with one ID.
 	Evaluate(ctx context.Context, set PolicySet, requests []Request) ([]Answer, error)

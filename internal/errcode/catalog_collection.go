@@ -7,6 +7,8 @@ const (
 	CollectionAlreadyExists = "collection.already-exists"
 	// CollectionChanged means that the collection of the unit changed during the move.
 	CollectionChanged = "collection.changed"
+	// CollectionGateConflict means that the gate configuration of the unit conflicts with the target collection.
+	CollectionGateConflict = "collection.gate-conflict"
 	// CollectionInvalidName means that the name of the collection is not valid.
 	CollectionInvalidName = "collection.invalid-name"
 	// CollectionMoveOutLocked means that a manual lock of the collection refuses a move of a unit out of it.
@@ -28,6 +30,13 @@ func collectionSpecs() []Spec {
 			Args:    nil,
 		},
 		{Code: CollectionChanged, Meaning: "the collection of the unit changed during the move", Args: nil},
+		{
+			Code: CollectionGateConflict,
+			Meaning: "the unit and the target collection both have an approval rule, an ownership rule or a path set " +
+				"with one ID, " +
+				"or the unit has a gate with the ID of a final gate of the collection",
+			Args: nil,
+		},
 		{Code: CollectionInvalidName, Meaning: "the name of the collection is not valid", Args: nil},
 		{
 			Code:    CollectionMoveOutLocked,

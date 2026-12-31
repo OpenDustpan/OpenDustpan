@@ -3,7 +3,6 @@ package dustpan
 import (
 	"fmt"
 	"log/slog"
-	"net/http"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/agentsvc"
@@ -16,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -40,6 +40,9 @@ import (
 type serverHandlerInputs struct {
 	authenticator identity.Authenticator
 	authorizer    identity.Authorizer
+	// addressGate checks the client address against the IP allowlist of the
+	// namespace in the path, with no policy.
+	addressGate adapterAddressGate
 	// store is the namespace store. The schema, journal, temporary
 	// administrator and preferences ports come from it when it keeps them.
 	lockStatic ipAllowlistLockStatic
@@ -84,10 +87,14 @@ type serverHandlerInputs struct {
 	idempotency  *idempotent.Middleware
 	extras       serverExtras
 
+	// proxies are the trusted proxy settings, which the settings API shows.
+	proxies proxySettings
+
 	// shipper ships the audit entries to the audit sinks, or is nil.
 	shipper          *audit.Shipper
 	workers          *workerWatch
 	instances        installation.InstanceStore
+	agreement        *serverapi.Agreement
 	installationKind installation.Kind
 	denialLimiter    *denylimit.Limiter
 	version          string
@@ -102,7 +109,7 @@ type serverHandlerInputs struct {
 // that the metrics route writes, the server version, the schema store that
 // the upgrade check reads, and the principal service when the store keeps
 // principals.
-func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
+func newServerHandler(in *serverHandlerInputs) (*serverapi.Handler, error) {
 	warnNoBreakGlassNotice(in.logger, in.principals)
 	return buildServerHandler(in)
 }
@@ -117,7 +124,7 @@ func warnNoBreakGlassNotice(logger *slog.Logger, principals *principal.Service) 
 	}
 }
 
-func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
+func buildServerHandler(in *serverHandlerInputs) (*serverapi.Handler, error) {
 	firstAdminSvc, firstAdminMounted, err := newFirstAdministrator(in)
 	if err != nil {
 		return nil, err
@@ -131,6 +138,7 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 	}
 
 	handler, err := serverapi.NewHandler(withRecorders(withUnitLocks(&serverapi.Config{
+		AddressGate:        in.addressGate,
 		GitHost:            in.forgeService,
 		Idempotency:        in.idempotency,
 		Authenticator:      in.authenticator,
@@ -172,6 +180,7 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		InstallationKind:   in.installationKind,
 		StateWriteGates:    in.stateWrite,
 		Instances:          in.instances,
+		Agreement:          in.agreement,
 		StoreChecks:        in.checks,
 		Cursors:            in.cursors,
 		ProxyRules:         in.proxyRules,
@@ -183,10 +192,54 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		return nil, fmt.Errorf("server api: %w", err)
 	}
 
+	return completeServerHandler(handler, in)
+}
+
+// completeServerHandler gives handler the parts that it takes after its
+// construction.
+func completeServerHandler(handler *serverapi.Handler, in *serverHandlerInputs) (*serverapi.Handler, error) {
 	// The handler asks the same policy as the services and the store.
 	handler.SetFreshPolicy(in.fresh)
 
+	protection, err := signInProtection(in.proxies, in.extras.passkeys)
+	if err != nil {
+		return nil, err
+	}
+
+	handler.SetSignInProtection(protection)
+
 	return handler, nil
+}
+
+// signInProtection returns what the settings API shows about the limits for
+// callers who have not signed in. passkeys is nil when the server keeps no
+// passkeys.
+func signInProtection(proxies proxySettings, passkeys *mfasvc.Service) (*serverapi.SignInProtection, error) {
+	resolver, err := newClientIPResolver(proxies)
+	if err != nil {
+		return nil, err
+	}
+
+	out := &serverapi.SignInProtection{
+		LastUntrustedForwarder: nil, TrustedProxyHeader: string(resolver.Header()), TrustedProxies: resolver.Trusted(),
+		Passkey: nil,
+	}
+	if proxies.untrusted != nil {
+		out.LastUntrustedForwarder = proxies.untrusted.Last
+	}
+
+	if passkeys != nil {
+		out.Passkey = &serverapi.PasskeyLimits{
+			StartRefill: passkeyBeginRefill, StartDelay: passkeyBeginDelay, FailureWindow: passkeyFailureWindow,
+			CheckWait: mfasvc.LaneWait, Starts: passkeyBeginBurst, Failures: passkeyFailureLimit,
+			CommonPlaces: passkeys.Lanes().CommonPlaces(), BreakGlassPlaces: mfasvc.BreakGlassPlaces,
+			LookupsPerAddress: mfasvc.LookupsPerAddress, Lookups: mfasvc.Lookups,
+			WaitingPerAddress: mfasvc.WaitingPerAddress, Waiting: mfasvc.Waiting, BreakGlassReload: mfasvc.GlassReload,
+			UsedChallenges: signinchallenge.MaxUsed,
+		}
+	}
+
+	return out, nil
 }
 
 // withPasskeys returns a copy of the console sign-in signIn that holds the

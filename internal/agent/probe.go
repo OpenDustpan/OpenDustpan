@@ -125,6 +125,10 @@ func NewProbeResult(id ProbeRef, state CheckState) ProbeResult {
 // ErrProbeNotFound for an unknown ID. Cancel refuses a replacement document
 // with ErrProbeStale. All operations return ErrProbeStore on storage failure.
 type Probes interface {
+	// RecordProbeUsage keeps the first row for a call, even after cancellation.
+	// It returns ErrInvalid for a malformed call, ErrProbeNotFound for an
+	// unknown probe and ErrProbeStore for a storage failure.
+	RecordProbeUsage(ctx context.Context, rec ProbeUsage) error
 	Start(ctx context.Context, in ProbeInput) (ProbeRef, error)
 	Get(ctx context.Context, id ProbeRef) (ProbeResult, error)
 	Cancel(ctx context.Context, id ProbeRef) error

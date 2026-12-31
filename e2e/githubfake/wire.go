@@ -118,8 +118,13 @@ type wireGQLPayload struct {
 	Commit wireGQLCommit `json:"commit"`
 }
 
+// wireGQLRefs is the payload of updateRefs. GitHub gives only the ID that the
+// client sent, and the adapter sends none.
+type wireGQLRefs struct{}
+
 type wireGQLData struct {
-	CreateCommitOnBranch *wireGQLPayload `json:"createCommitOnBranch"`
+	CreateCommitOnBranch *wireGQLPayload `json:"createCommitOnBranch,omitempty"`
+	UpdateRefs           *wireGQLRefs    `json:"updateRefs,omitempty"`
 }
 
 type wireGQLResponse struct {

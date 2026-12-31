@@ -3,130 +3,12 @@ package profile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 )
-
-// newProfileTree returns an empty open tree.
-func newProfileTree() *profileTree { return &profileTree{leaves: nil, byKey: map[string]int{}} }
-
-// set stores leaf, replacing the leaf at its key.
-func (t *profileTree) set(leaf mergeLeaf) {
-	if n, ok := t.byKey[leaf.key]; ok {
-		t.leaves[n] = leaf
-
-		return
-	}
-
-	t.byKey[leaf.key] = len(t.leaves)
-	t.leaves = append(t.leaves, leaf)
-}
-
-// remove deletes the leaf at key, if any.
-func (t *profileTree) remove(key string) {
-	n, ok := t.byKey[key]
-	if !ok {
-		return
-	}
-
-	t.leaves = append(t.leaves[:n], t.leaves[n+1:]...)
-	delete(t.byKey, key)
-
-	for i := n; i < len(t.leaves); i++ {
-		t.byKey[t.leaves[i].key] = i
-	}
-}
-
-// merge merges src into t: a later item wins, a map merges key by key, a
-// list or a scalar replaces, and a null removes. Replacing or removing a
-// final value of another profile fails with ErrFinal, which names the path
-// and both profiles. current names the profile that merges, for the error.
-func (t *profileTree) merge(src *profileTree, current Profile) error {
-	for _, leaf := range src.leaves {
-		if leaf.value == nil {
-			if err := t.removeLeaf(leaf, current); err != nil {
-				return err
-			}
-
-			continue
-		}
-
-		if err := t.replaceLeaf(leaf, current); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// replaceLeaf sets leaf, invalidating the subtree below it and the scalar or
-// list above it. A final value in the way fails.
-func (t *profileTree) replaceLeaf(leaf mergeLeaf, current Profile) error {
-	for _, old := range t.leaves {
-		if !coversLeaf(old.key, leaf.key) && !coversLeaf(leaf.key, old.key) {
-			continue
-		}
-
-		if old.final && old.from != current.ID {
-			return finalError(leaf.key, old, current)
-		}
-	}
-
-	t.invalidateBelow(leaf.key)
-	t.invalidateAbove(leaf.key)
-	t.set(leaf)
-
-	return nil
-}
-
-// removeLeaf removes the subtree at the key of leaf. A final value in the
-// subtree fails.
-func (t *profileTree) removeLeaf(leaf mergeLeaf, current Profile) error {
-	for _, old := range t.leaves {
-		if !coversLeaf(leaf.key, old.key) {
-			continue
-		}
-
-		if old.final && old.from != current.ID {
-			return finalError(leaf.key, old, current)
-		}
-	}
-
-	t.invalidateBelow(leaf.key)
-
-	return nil
-}
-
-// coversLeaf reports whether key names old itself or a leaf under it: equal,
-// below with a dot, or old below key with a dot (an ancestor scalar).
-func coversLeaf(key, old string) bool {
-	return key == old || strings.HasPrefix(old, key+".") || strings.HasPrefix(key, old+".")
-}
-
-// invalidateBelow removes the leaf at key and every leaf under it.
-func (t *profileTree) invalidateBelow(key string) {
-	for _, old := range append([]mergeLeaf(nil), t.leaves...) {
-		if old.key == key || strings.HasPrefix(old.key, key+".") {
-			t.remove(old.key)
-		}
-	}
-}
-
-// invalidateAbove removes every ancestor scalar or list of key: an ancestor
-// leaf is a scalar or a list, never a map, so a map below it replaces it.
-func (t *profileTree) invalidateAbove(key string) {
-	for _, old := range append([]mergeLeaf(nil), t.leaves...) {
-		if old.key != key && strings.HasPrefix(key, old.key+".") {
-			t.remove(old.key)
-		}
-	}
-}
-
-// finalError names the refusal of a final value.
-func finalError(key string, old mergeLeaf, current Profile) error {
-	return fmt.Errorf("%w: path %q is final in profile %q and profile %q replaces it",
-		ErrFinal, key, old.fromName, current.Name)
-}
 
 // computeTemplates computes each template leaf of p against merged, in
 // document order, and merges each result. merged holds the imports of p and
@@ -135,16 +17,21 @@ func (r *openResolver) computeTemplates(
 	ctx context.Context, p Profile, merged *profileTree, templates []templateLeaf,
 ) error {
 	for _, tmpl := range templates {
-		got, err := r.computeTemplate(ctx, p, merged, tmpl.source)
+		got, err := r.computeTemplate(ctx, p, merged, tmpl)
 		if err != nil {
 			return err
 		}
 
+		// Defense in depth: a save refuses $neverStore without $secret, so each
+		// never-store value is a secret already. The never mark still counts as a
+		// secret here, so that a stored document of another source cannot lose the
+		// mark; it does not rely on the check of the save.
 		leaf := tmpl.leaf
-		leaf.value, leaf.secret, leaf.never = got.value, leaf.secret || got.secret, leaf.never || got.never
+		leaf.value, leaf.secret, leaf.never = got.value, leaf.secret || got.secret || got.never,
+			leaf.never || got.never
+		leaf.reach, leaf.computed = leaf.reach.and(got.reach), true
 
-		computed := &profileTree{leaves: []mergeLeaf{leaf}, byKey: map[string]int{leaf.key: 0}}
-		if err := merged.merge(computed, p); err != nil {
+		if err := merged.mergeLeaf(&leaf, p); err != nil {
 			return err
 		}
 	}
@@ -152,140 +39,142 @@ func (r *openResolver) computeTemplates(
 	return nil
 }
 
-// templateResult is the computed value of one template with the secret and
-// never-store marks of the paths that it read.
+// templateResult is the computed value of one template with the marks of the paths
+// that it read.
 type templateResult struct {
-	value  any
-	secret bool
-	never  bool
+	leafMarks
+
+	value any
 }
 
 // computeTemplate computes one template against tree and answers the value
-// with the secret and never-store marks of the paths that it reads.
+// with the marks of the paths that it reads.
 func (r *openResolver) computeTemplate(
-	ctx context.Context, p Profile, tree *profileTree, source string,
+	ctx context.Context, p Profile, tree *profileTree, tmpl templateLeaf,
 ) (templateResult, error) {
-	values := tree.toMap()
-
-	var (
-		secret bool
-		never  bool
-	)
+	marks := noMarks()
 
 	eval := func(inner string) (any, error) {
-		// The checks read the expression with its quoted strings blanked:
-		// text in quotes names no path. refsInText reads template text, so
-		// the inner expression goes back in its delimiters.
-		for _, ref := range refsInText("${" + blankQuoted(inner) + "}") {
-			if !pathExists(values, ref) {
-				return nil, fmt.Errorf(
-					"%w: profile %q reads a path that is not in values: %s",
-					ErrReference, p.Name, joinRef(ref),
-				)
-			}
-
-			marks := tree.marksOf(ref)
-			secret, never = secret || marks.secret, never || marks.never
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("compute the values of profile %q: %w", p.Name, err)
 		}
 
-		out, err := r.svc.evaluator.Eval(ctx, inner, values)
+		reads, err := r.svc.evaluator.Reads(inner)
 		if err != nil {
-			// The error of the engine may quote a value of the environment,
-			// so the open never carries it: it names the profile and the
-			// path only.
+			// The error of the engine may quote the expression, which the
+			// open never carries.
 			return nil, fmt.Errorf("%w: profile %q has an expression that does not compute",
 				ErrReference, p.Name)
 		}
 
-		return out.Value, nil
+		// The expression sees only the paths whose marks count below. So a
+		// read that Reads does not name finds no value, and no value can lose
+		// its mark.
+		got, missing := tree.at(reads)
+		if missing != nil {
+			return nil, fmt.Errorf("%w: profile %q reads a path that is not in values: %s",
+				ErrReference, p.Name, joinRef(missing))
+		}
+
+		marks = marks.and(got.marks)
+
+		return r.evaluate(ctx, p, tmpl.leaf.key, inner, got.values)
 	}
 
-	value, err := renderTemplate(source, eval)
+	value, err := renderTemplate(tmpl.source, eval)
 	if err != nil {
 		return templateResult{}, err
 	}
 
-	return templateResult{value: value, secret: secret, never: never}, nil
+	return templateResult{leafMarks: marks, value: value}, nil
 }
 
-// joinRef joins path segments for an error.
-func joinRef(ref []string) string {
-	if len(ref) == 0 {
-		return "values"
+// evaluate runs one expression of p at the path key over env, and takes the
+// size of its value from the budget of the open.
+func (r *openResolver) evaluate(
+	ctx context.Context, p Profile, key, source string, env map[string]any,
+) (any, error) {
+	out, err := r.svc.evaluator.Eval(ctx, source, env)
+	if ctxErr := ctx.Err(); err != nil && ctxErr != nil {
+		return nil, fmt.Errorf("compute the values of profile %q: %w", p.Name, ctxErr)
 	}
 
-	return "values." + strings.Join(ref, ".")
+	if err != nil {
+		return nil, evalError(err, p, key)
+	}
+
+	if err := r.spend(out.Value); err != nil {
+		return nil, err
+	}
+
+	return out.Value, nil
 }
 
-// pathExists reports whether ref resolves in values.
-func pathExists(values map[string]any, ref []string) bool {
-	var current any = values
+// evalError is the error of the open for the error err of an expression at the
+// path key of p. The error of the engine may quote a value of the environment,
+// so the open never carries it.
+func evalError(err error, p Profile, key string) error {
+	if errors.Is(err, ErrUnfinished) {
+		// The run gives no way to tell a slow server from an expression that
+		// needs too much work, so the text names both.
+		return fmt.Errorf(
+			"%w: the expression at path %q of profile %q reached the time limit, or the server had no free run. "+
+				"The server can be slow, or the expression can need too much work. "+
+				"Open the profile again. If the error stays, make the expression simpler",
+			ErrUnfinished,
+			key,
+			p.Name,
+		)
+	}
 
-	for _, seg := range ref {
-		next, ok := current.(map[string]any)
-		if !ok {
-			return false
+	return fmt.Errorf("%w: profile %q has an expression that does not compute", ErrReference, p.Name)
+}
+
+// spend takes the size of value from the budget of the open for computed
+// values, and returns ErrLimit when the budget ends. An expression can copy a
+// value many times, so a small document could else make a value of any size.
+// The walk stops when the budget ends, so its work has the same limit.
+//
+// Defense in depth: Open checks the size of the whole answer too. This check
+// stays because the memory is in use before that check.
+func (r *openResolver) spend(value any) error {
+	r.budget = spendValue(value, r.budget)
+	if r.budget < 0 {
+		return fmt.Errorf("%w: the computed values of an open have at most %d bytes", ErrLimit, MaxResultBytes)
+	}
+
+	return nil
+}
+
+// valueCost is the budget that each value takes besides its text. A number
+// has at most 24 bytes in JSON, and an interface value takes 16 bytes of memory.
+const valueCost = 24
+
+// spendValue returns budget less the size of value: the bytes of each string
+// and key, and valueCost for each value. It stops below zero.
+func spendValue(value any, budget int) int {
+	budget -= valueCost
+
+	if text, ok := value.(string); ok {
+		return budget - len(text)
+	}
+
+	// A function of the engine can give a typed list, for example a list of
+	// strings, so the kind counts and not the type.
+	v := reflect.ValueOf(value)
+	if kind := v.Kind(); kind == reflect.Slice || kind == reflect.Array {
+		for i := 0; i < v.Len() && budget >= 0; i++ {
+			budget = spendValue(v.Index(i).Interface(), budget)
 		}
+	}
 
-		current, ok = next[seg]
-		if !ok {
-			return false
+	if v.Kind() == reflect.Map {
+		for it := v.MapRange(); budget >= 0 && it.Next(); {
+			budget = spendValue(it.Value().Interface(), budget-len(it.Key().String()))
 		}
 	}
 
-	return true
-}
-
-// leafMarks are the marks of the leaves under a path.
-type leafMarks struct {
-	secret bool
-	never  bool
-}
-
-// marksOf answers the secret and never-store marks of the leaves at or under
-// ref: an expression that reads a secret feeds a secret result.
-func (t *profileTree) marksOf(ref []string) leafMarks {
-	var marks leafMarks
-
-	prefix := strings.Join(ref, "\x00")
-
-	for _, leaf := range t.leaves {
-		joined := strings.Join(leaf.segments, "\x00")
-		if joined == prefix || strings.HasPrefix(joined, prefix+"\x00") {
-			marks.secret, marks.never = marks.secret || leaf.secret, marks.never || leaf.never
-		}
-	}
-
-	return marks
-}
-
-// toMap rebuilds the nested values of the tree.
-func (t *profileTree) toMap() map[string]any {
-	out := map[string]any{}
-
-	for _, leaf := range t.leaves {
-		setNested(out, leaf.segments, leaf.value)
-	}
-
-	return out
-}
-
-// setNested sets segments to value in root, making maps on the way. A
-// conflict keeps the last write: the merge already resolved conflicts.
-func setNested(root map[string]any, segments []string, value any) {
-	current := root
-
-	for _, seg := range segments[:len(segments)-1] {
-		next, ok := current[seg].(map[string]any)
-		if !ok {
-			next = map[string]any{}
-			current[seg] = next
-		}
-
-		current = next
-	}
-
-	current[segments[len(segments)-1]] = value
+	return budget
 }
 
 // renderTemplate computes the template source. A string that is exactly one
@@ -445,125 +334,95 @@ func splitPlaceholder(source string, next int) (string, int, error) {
 	return "", 0, fmt.Errorf("%w: an expression never ends: %q", ErrReference, source)
 }
 
-// blankQuoted blanks the quoted strings of an expression with spaces: text
-// in quotes names no path and no name outside values. A quoted span that is
-// an index key (after "["), such as values["db-host"], stays: it names the
-// key that the expression reads.
-func blankQuoted(source string) string {
-	var sb strings.Builder
+// maxNeverStoreNames is the largest number of paths in the error of an open that
+// asks never-store values.
+const maxNeverStoreNames = 20
 
-	sb.Grow(len(source))
-
-	scan := quoteScan{quote: 0, escaped: false, index: false}
-
-	for i := range len(source) {
-		scan.step(source[i], &sb)
-	}
-
-	return sb.String()
-}
-
-// quoteScan holds the quoted-string state of blankQuoted.
-type quoteScan struct {
-	quote   byte
-	escaped bool
-	// index reports a "[" as the last byte outside a string: the next quoted
-	// span is an index key.
-	index bool
-}
-
-// step writes one byte of source to sb, blanking quoted text that is not an
-// index key.
-func (q *quoteScan) step(c byte, sb *strings.Builder) {
-	if q.quote != 0 {
-		q.stepInside(c, sb)
-
-		return
-	}
-
-	q.stepOutside(c, sb)
-}
-
-// stepInside writes one byte inside a quoted span.
-func (q *quoteScan) stepInside(c byte, sb *strings.Builder) {
-	if q.index {
-		sb.WriteByte(c)
-	} else {
-		sb.WriteByte(' ')
-	}
-
-	q.quote, q.escaped = advanceQuote(q.quote, q.escaped, c)
-}
-
-// stepOutside writes one byte outside a quoted span.
-func (q *quoteScan) stepOutside(c byte, sb *strings.Builder) {
-	switch c {
-	case '"', '\'', '`':
-		q.quote, q.escaped = c, false
-
-		if q.index {
-			sb.WriteByte(c)
-		} else {
-			sb.WriteByte(' ')
-		}
-	default:
-		sb.WriteByte(c)
-
-		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			q.index = c == '['
-		}
-	}
-}
-
-// advanceQuote moves the quoted-string state past c: it answers the quote
-// and escaped values after c.
-func advanceQuote(quote byte, escaped bool, c byte) (byte, bool) {
-	switch {
-	case escaped:
-		return quote, false
-	case c == '\\':
-		return quote, true
-	case c == quote:
-		return 0, false
-	default:
-		return quote, false
-	}
-}
-
-// selectPaths answers the session leaves of tree: the asked paths, or every
-// path but the never-store ones. An asked never-store path refuses the open
-// with ErrNeverStore, which names the path. A never-store value never reaches
-// a session.
+// selectPaths answers the values of the asked paths. An empty asked map means each
+// path. An asked never-store path refuses the open with ErrNeverStore, also when
+// the open asks each path: a value that is missing with no word would look like a
+// value that the profile does not have. A never-store value never reaches a session.
+//
+// A path counts as never-store too when a never-store value decides if it has a value:
+// success would else show something about that value.
+//
+// The error names paths only. The caller has profile:open on each profile that the
+// open read, because the open checks it before it reads each revision.
 func (r *openResolver) selectPaths(tree *profileTree, root Profile) (map[string]sessionLeaf, error) {
+	if r.asked == nil {
+		return everyPath(tree, root)
+	}
+
 	out := map[string]sessionLeaf{}
 
-	if r.asked == nil {
-		for _, leaf := range tree.leaves {
-			if leaf.never {
-				continue
-			}
+	var never []string
 
-			out[leaf.key] = sessionLeaf{Value: leaf.value, Secret: leaf.secret}
+	for path, segments := range r.asked {
+		if tree.neverStoreAt(segments) {
+			never = append(never, path)
+
+			continue
 		}
 
-		return out, nil
-	}
-
-	for path := range r.asked {
-		n, ok := tree.byKey[path]
-		if !ok {
+		leaf := tree.leafAt(segments)
+		if leaf == nil || leaf.value == nil {
 			return nil, fmt.Errorf("%w: open of %s asks a path that is not in values: %q",
 				ErrInvalid, root.Name, path)
-		}
-
-		leaf := tree.leaves[n]
-		if leaf.never {
-			return nil, fmt.Errorf("%w: open of %s asks the never-store path %q",
-				ErrNeverStore, root.Name, path)
 		}
 
 		out[path] = sessionLeaf{Value: leaf.value, Secret: leaf.secret}
 	}
 
+	if len(never) > 0 {
+		return nil, neverStoreError(root.Name, never)
+	}
+
 	return out, nil
+}
+
+// everyPath answers the value of each path of tree, as selectPaths does.
+func everyPath(tree *profileTree, root Profile) (map[string]sessionLeaf, error) {
+	out := map[string]sessionLeaf{}
+
+	var never []string
+
+	for _, n := range tree.root.appendLeaves(nil) {
+		// A computed null of a never-store value counts too: the caller must not learn
+		// from its absence that the result is null.
+		if n.leaf.never {
+			never = append(never, n.leaf.key)
+		}
+
+		if n.leaf.value != nil {
+			out[n.leaf.key] = sessionLeaf{Value: n.leaf.value, Secret: n.leaf.secret}
+		}
+	}
+
+	for _, rec := range tree.root.appendRecords(nil, nil) {
+		if rec.marks.never {
+			never = append(never, joinPaths(rec.segments))
+		}
+	}
+
+	if len(never) > 0 {
+		return nil, neverStoreError(root.Name, never)
+	}
+
+	return out, nil
+}
+
+// neverStoreError names the never-store paths that an open asked, in order, and
+// what the caller can do.
+func neverStoreError(name Name, paths []string) error {
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+
+	more := ""
+	if n := len(paths) - maxNeverStoreNames; n > 0 {
+		paths, more = paths[:maxNeverStoreNames], fmt.Sprintf(" and %d more", n)
+	}
+
+	return fmt.Errorf("%w: open of %s asks the never-store paths %q%s: "+
+		"list the paths that you want in paths, without these",
+		ErrNeverStore, name, paths, more)
 }

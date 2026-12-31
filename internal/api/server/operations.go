@@ -84,7 +84,7 @@ var operationLabels = map[string]apidesc.Label{
 	apidesc.Pattern(http.MethodGet, settingsPath): apidesc.Name("getSettings", tagSettings).
 		WithETag().
 		On(apidesc.KindServer).
-		WithBodies(apidesc.NoBody, settingsSchema),
+		WithBodies(apidesc.NoBody, installationSettingsSchema),
 	apidesc.Pattern(http.MethodPatch, settingsPath): apidesc.Name("updateSettings", tagSettings).
 		WithKey().WithIfMatchRequired().
 		WithETag().
@@ -132,6 +132,12 @@ var (
 	settingsSchema = apidesc.Typed[settingsBody](
 		"Settings", apidesc.Named[settingBody]("Setting"), settingValueSchema,
 	)
+	installationSettingsSchema = apidesc.Typed[installationSettingsBody](
+		"InstallationSettings", apidesc.Named[settingBody]("Setting"), settingValueSchema,
+		apidesc.Named[clientAddressBody]("ClientAddressSettings"),
+		apidesc.Named[untrustedForwarderBody]("UntrustedForwarder"),
+		apidesc.Named[passkeyLimitsBody]("PasskeySignInLimits"),
+	)
 	settingsPatchSchema = apidesc.Typed[settingsPatchRequest]("UpdateSettingsRequest", settingValueSchema)
 )
 
@@ -169,12 +175,13 @@ var allLabels = joinLabels()
 // of the break-glass routes, of the first administrator routes, of the
 // access-review export routes, of the backup
 // and restore routes, of the maintenance routes, of the directory sign-in
-// routes, of the model connection routes and of the session key routes.
+// routes, of the second factor, of the model connection routes and of the session key routes.
 func joinLabels() map[string]apidesc.Label {
 	labels := maps.Clone(operationLabels)
 	maps.Copy(labels, gitHostOperationLabels)
 	maps.Copy(labels, gateObjectLabels())
 	labels[apidesc.Pattern("GET", gatePacksPath)] = gatePackLabel()
+	labels[apidesc.Pattern("POST", gatePackInstallPath)] = gatePackInstallLabel()
 	maps.Copy(labels, storeCheckOperationLabels())
 	maps.Copy(labels, localUserOperationLabels())
 	maps.Copy(labels, passkeyOperationLabels())
@@ -187,9 +194,11 @@ func joinLabels() map[string]apidesc.Label {
 	maps.Copy(labels, auditChainOperationLabels())
 	maps.Copy(labels, maintenanceOperationLabels())
 	maps.Copy(labels, directorySignInOperationLabels())
+	maps.Copy(labels, secondFactorOperationLabels())
 	maps.Copy(labels, proxyRuleOperationLabels())
 	maps.Copy(labels, agentOperationLabels())
 	maps.Copy(labels, sessionKeyOperationLabels())
+	maps.Copy(labels, agreementOperationLabels())
 
 	return labels
 }

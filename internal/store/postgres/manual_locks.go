@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -79,12 +80,14 @@ func (s *Store) inFencedLockTx(
 		return err
 	}
 
-	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		if err := fn(q); err != nil {
 			return err
 		}
 
-		if _, err := appendAuditEntry(ctx, q, *e); err != nil {
+		if _, err := appendAuditEntry(ctx, locked, *e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
@@ -428,27 +431,30 @@ func inventoryManualFlag(row *db.ListInventoryRow) *inventory.ManualLock {
 	switch {
 	case row.UnitManualHolder.Valid:
 		return &inventory.ManualLock{
-			Since:  codec.FromMillis(row.UnitManualSinceMs.Int64),
-			Kind:   string(manuallock.KindUnit),
-			Object: row.Tool + ":" + row.Namespace + "/" + row.Name,
-			Holder: row.UnitManualHolder.String,
-			Reason: row.UnitManualReason.String,
+			Since:    codec.FromMillis(row.UnitManualSinceMs.Int64),
+			Kind:     string(manuallock.KindUnit),
+			Object:   row.Tool + ":" + row.Namespace + "/" + row.Name,
+			ObjectID: row.UnitID,
+			Holder:   row.UnitManualHolder.String,
+			Reason:   row.UnitManualReason.String,
 		}
 	case row.CollectionManualHolder.Valid:
 		return &inventory.ManualLock{
-			Since:  codec.FromMillis(row.CollectionManualSinceMs.Int64),
-			Kind:   string(manuallock.KindCollection),
-			Object: row.Namespace + "/" + row.Collection,
-			Holder: row.CollectionManualHolder.String,
-			Reason: row.CollectionManualReason.String,
+			Since:    codec.FromMillis(row.CollectionManualSinceMs.Int64),
+			Kind:     string(manuallock.KindCollection),
+			Object:   row.Namespace + "/" + row.Collection,
+			ObjectID: row.CollectionID,
+			Holder:   row.CollectionManualHolder.String,
+			Reason:   row.CollectionManualReason.String,
 		}
 	case row.NamespaceManualHolder.Valid:
 		return &inventory.ManualLock{
-			Since:  codec.FromMillis(row.NamespaceManualSinceMs.Int64),
-			Kind:   string(manuallock.KindNamespace),
-			Object: row.Namespace,
-			Holder: row.NamespaceManualHolder.String,
-			Reason: row.NamespaceManualReason.String,
+			Since:    codec.FromMillis(row.NamespaceManualSinceMs.Int64),
+			Kind:     string(manuallock.KindNamespace),
+			Object:   row.Namespace,
+			ObjectID: row.UnitNamespaceID,
+			Holder:   row.NamespaceManualHolder.String,
+			Reason:   row.NamespaceManualReason.String,
 		}
 	default:
 		return nil

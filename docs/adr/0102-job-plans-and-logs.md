@@ -16,6 +16,7 @@ Changed by:
 - ADR 353 extends decision 7: the two plan parts must agree.
 - ADR 378 extends decision 7: the binding of an uploaded plan, with the state
   version that the server records at upload.
+- ADR 452 changes decision 7: a stale plan ends the run of a CLI and does not plan again.
 .
 ## Context
 

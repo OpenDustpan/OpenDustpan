@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +93,7 @@ func auditListDocsScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}
 
 	checkAuditListDocsErrors(ctx, t, env)
+	checkAuditListDocsObject(ctx, t, env)
 	checkAuditListDocsBadToken(ctx, t, env, script)
 }
 
@@ -146,6 +149,75 @@ func auditListDocsLoop(t *testing.T) string {
 	return "token=\"\"\n" + body
 }
 
+// checkAuditListDocsObject proves that objectID limits the list to the entries
+// of one object. It makes and deletes two stacks, takes the object ID of an
+// entry of the whole list, and compares the filtered list with the entries of
+// that object.
+func checkAuditListDocsObject(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	env.CreateNamespace(ctx, t, "objects")
+
+	for _, stack := range []string{"one", "two"} {
+		status, body, err := env.APIStatus(ctx, http.MethodPost, "/api/stacks/objects/web", `{"stackName":"`+stack+`"}`)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("make the stack %s: %d, %v: %s", stack, status, err, body)
+		}
+
+		status, body, err = env.APIStatus(ctx, http.MethodDelete, "/api/stacks/objects/web/"+stack, "")
+		if err != nil || status != http.StatusNoContent {
+			t.Fatalf("delete the stack %s: %d, %v: %s", stack, status, err, body)
+		}
+	}
+
+	all := auditObjectIDs(ctx, t, env, "")
+
+	i := slices.IndexFunc(all, func(id string) bool { return id != "" })
+	if i < 0 {
+		t.Fatalf("no entry of the namespace has an object ID: %q", all)
+	}
+
+	id := all[i]
+
+	want := slices.DeleteFunc(slices.Clone(all), func(got string) bool { return got != id })
+	if len(want) == len(all) {
+		t.Fatalf("each entry of the namespace is of the object %s, want an entry of another object", id)
+	}
+
+	if got := auditObjectIDs(ctx, t, env, "&objectID="+url.QueryEscape(id)); !slices.Equal(got, want) {
+		t.Fatalf("the list with objectID=%s holds the objects %q, want %q", id, got, want)
+	}
+}
+
+// auditObjectIDs returns the object ID of each entry of one page of the
+// namespace objects, newest first. The page holds the whole log.
+func auditObjectIDs(ctx context.Context, t *testing.T, env *e2e.Env, filter string) []string {
+	t.Helper()
+
+	status, body, err := env.APIStatus(
+		ctx, http.MethodGet, "/api/audit/entries?organization=objects&pageSize=200"+filter, "",
+	)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET entries%s answers %d, %v: %s, want 200", filter, status, err, body)
+	}
+
+	var page struct {
+		NextPageToken string          `json:"nextPageToken"`
+		Entries       []auditListItem `json:"entries"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &page); err != nil || page.NextPageToken != "" {
+		t.Fatalf("decode the entries%s: %v, next page %q, want one page", filter, err, page.NextPageToken)
+	}
+
+	ids := make([]string, 0, len(page.Entries))
+	for i := range page.Entries {
+		ids = append(ids, page.Entries[i].ObjectID)
+	}
+
+	return ids
+}
+
 // checkAuditListDocsErrors sends the requests of the error table of the page
 // and checks the code of each answer and that the text names what to send.
 func checkAuditListDocsErrors(ctx context.Context, t *testing.T, env *e2e.Env) {
@@ -158,6 +230,9 @@ func checkAuditListDocsErrors(ctx context.Context, t *testing.T, env *e2e.Env) {
 		{"organization=@server&pageSize=201", "request.page-size-invalid"},
 		{"organization=@server&pageToken=not-a-token", "request.page-token-invalid"},
 		{"organization=@server&page[number]=1", "request.invalid-query"},
+		{"organization=@server&objectID=not%20an%20ID", "request.invalid-query"},
+		{"organization=@server&objectID=a&objectID=b", "request.invalid-query"},
+		{"organization=@server&objectID=a;b", "request.invalid-query"},
 	}
 
 	for _, tc := range cases {

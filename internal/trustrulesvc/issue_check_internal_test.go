@@ -40,6 +40,7 @@ func TestIssueCheckFailsClosed(t *testing.T) {
 			s := &Service{
 				store: nil, bundles: nil, sessions: nil, namespaces: nil, principals: nil, authz: nil, reach: reach,
 				ownIssuer: nil, ownURLs: nil, checkURL: nil, now: nil, freshGuard: freshstep.Guard{},
+				signInCheck: nil,
 			}
 
 			check := s.issueCheck(t.Context(), caller, "prn-worker")

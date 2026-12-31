@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"slices"
 
+	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -23,6 +25,11 @@ const (
 	// ScopeAuthorized needs a signed-in principal and the Authorizer to allow
 	// every declared action on the resolved object before the handler runs.
 	ScopeAuthorized
+	// ScopeSignOut is ScopeAuthorized for the route that ends the session of
+	// the caller. Only that route may use it: a break-glass session passes with
+	// no audit entry of the request, because the end of the session writes its
+	// own entry.
+	ScopeSignOut
 )
 
 // ObjectResolver returns the authorization object for a request: the
@@ -124,10 +131,10 @@ func (h *Handler) buildRoutes() []Route {
 	routes = append(routes, h.passkeySignInRoutes()...)
 	routes = append(routes, h.auditSinkRoutes()...)
 	routes = append(routes, h.checkpointRoutes()...)
-	routes = append(routes, h.instanceRoutes()...)
+	routes = append(routes, slices.Concat(h.instanceRoutes(), h.agreementRoutes())...)
 	routes = append(routes, h.storeCheckRoutes()...)
 	routes = append(routes, h.signInRoutes()...)
-	routes = append(routes, h.directorySignInRoutes()...)
+	routes = append(routes, slices.Concat(h.directorySignInRoutes(), h.secondFactorRoutes())...)
 	routes = append(routes, h.devSignInRoutes()...)
 	routes = append(routes, h.capabilitiesRoutes()...)
 	routes = append(routes, h.openAPIRoutes()...)
@@ -310,7 +317,7 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 	switch route.Scope {
 	case ScopePublic:
 		return h.enforcePublic(route)
-	case ScopeAuthorized:
+	case ScopeAuthorized, ScopeSignOut:
 		return h.enforceAuthorized(route)
 	}
 
@@ -339,6 +346,19 @@ func withPrincipal(ctx context.Context, p identity.Principal) context.Context {
 	return context.WithValue(ctx, principalKey{}, p)
 }
 
+// withCaller returns ctx with the principal p and, for a request that the
+// session cookie signed in, its session caller. The session mark of the shared
+// packages goes in with it: the access limits read the age of the sign-in from
+// it, and a refusal takes the console channel of its audit entry from it.
+func withCaller(ctx context.Context, p identity.Principal, caller *sessionCaller) context.Context {
+	ctx = withPrincipal(ctx, p)
+	if caller == nil {
+		return ctx
+	}
+
+	return sessionauth.WithSession(context.WithValue(ctx, sessionKey{}, *caller), caller.SignIn())
+}
+
 // principalFromRequest returns the principal that enforce stored on r, and
 // false when r went around enforce.
 func principalFromRequest(r *http.Request) (identity.Principal, bool) {
@@ -353,20 +373,29 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
-		p, caller, err := h.authenticate(r)
+		p, caller, err := h.authenticate(r, route.Scope)
 		if err != nil {
 			h.writeError(ctx, w, err)
 
 			return
 		}
 
-		ctx = withPrincipal(ctx, p)
+		ctx = withCaller(ctx, p, caller)
 		if caller != nil {
-			ctx = context.WithValue(ctx, sessionKey{}, *caller)
 			h.reissueAccessCookie(ctx, w, caller)
 		}
 
 		r = r.WithContext(ctx)
+
+		// Defense in depth: the authorizer checks the allowlist again on each
+		// action of the route. This check runs before the resolver and asks no
+		// policy, so the answer to a refused address does not tell whether the
+		// object exists.
+		if err = h.checkAddress(ctx, r, p); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
 
 		obj, err := route.Resolve(w, r)
 		if err != nil {
@@ -393,6 +422,14 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 
 		route.Serve(w, r, p, obj)
 	}
+}
+
+// checkAddress refuses a client address that is outside the IP allowlist of
+// the namespace in the path of r, with the check that the other APIs share.
+func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
+	g := apiroute.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
+
+	return g.CheckAddress(ctx, r, p)
 }
 
 // authorizeRefusal returns the error that answers a refused action, with the

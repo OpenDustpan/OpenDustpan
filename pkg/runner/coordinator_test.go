@@ -54,9 +54,26 @@ func TestLimitsFor(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		if got := runner.LimitsFor(tc.steps); got != tc.want {
+		if got := runner.LimitsFor(tc.steps, 0); got != tc.want {
 			t.Errorf("%s: LimitsFor = %+v, want %+v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestLimitsForAPhaseLimit checks that the time limit of a phase lowers the deadline of
+// the launcher, keeps the grace period of the step, and never raises the deadline.
+func TestLimitsForAPhaseLimit(t *testing.T) {
+	t.Parallel()
+
+	steps := []job.Step{step("init", time.Minute, false), step("apply", 2*time.Hour, true)}
+	fixed := runner.StartAllowance + runner.ReportTime
+
+	if got, want := runner.LimitsFor(steps, time.Hour).Deadline, fixed+time.Hour+runner.GraceChanges; got != want {
+		t.Errorf("deadline = %v, want %v", got, want)
+	}
+
+	if got, want := runner.LimitsFor(steps, 24*time.Hour), runner.LimitsFor(steps, 0); got != want {
+		t.Errorf("limits with a long limit = %+v, want %+v", got, want)
 	}
 }
 
@@ -155,6 +172,7 @@ func TestEveryEventHasAnAuditRule(t *testing.T) {
 		runner.EventRunnerRetired,
 		runner.EventCredentialsIssued,
 		runner.EventHandoffRefused,
+		runner.EventHandoffReplaced,
 		runner.EventClaimRefused,
 		runner.EventClaimReleased,
 		runner.EventPoolProxySettingsChanged,
@@ -309,32 +327,39 @@ func work(sa string) runner.Work {
 //
 // Removal test: remove the allowlist of the isolation, and the rows
 // kubernetes and process pass; remove the maximum, and the rows of 4294967295
-// pass.
+// pass; change a reason in CheckStepUser, and its rows fail.
 func TestCheckStepUserRefuses(t *testing.T) {
 	t.Parallel()
+
+	const (
+		wrongIsolation = "a step user is for the isolation firecracker or gvisor only, not "
+		zeroID         = "the step user must have a user and a group, and neither can be 0"
+		aboveMaximum   = "the step user must have a user and a group of at most 4294967294"
+	)
 
 	tests := []struct {
 		name     string
 		iso      runner.Isolation
 		uid, gid uint32
-		ok       bool
+		// reason is the text after ErrInvalid. It is empty for a valid step user.
+		reason string
 	}{
-		{"kubernetes", runner.IsolationKubernetes, 3000, 3000, false},
-		{"process", runner.IsolationProcess, 3000, 3000, false},
-		{"unknown isolation", runner.Isolation("lxc"), 3000, 3000, false},
-		{"empty isolation", runner.Isolation(""), 3000, 3000, false},
-		{"gvisor user 0", runner.IsolationGVisor, 0, 3000, false},
-		{"gvisor group 0", runner.IsolationGVisor, 3000, 0, false},
-		{"gvisor user above the maximum", runner.IsolationGVisor, 4294967295, 1, false},
-		{"gvisor group above the maximum", runner.IsolationGVisor, 1, 4294967295, false},
-		{"firecracker group above the maximum", runner.IsolationFirecracker, 1, 4294967295, false},
-		{"kubernetes none", runner.IsolationKubernetes, 0, 0, true},
-		{"process none", runner.IsolationProcess, 0, 0, true},
-		{"firecracker none", runner.IsolationFirecracker, 0, 0, true},
-		{"gvisor none", runner.IsolationGVisor, 0, 0, true},
-		{"firecracker", runner.IsolationFirecracker, 3000, 3000, true},
-		{"gvisor", runner.IsolationGVisor, 3000, 3000, true},
-		{"gvisor maximum", runner.IsolationGVisor, 4294967294, 4294967294, true},
+		{"kubernetes", runner.IsolationKubernetes, 3000, 3000, wrongIsolation + "kubernetes"},
+		{"process", runner.IsolationProcess, 3000, 3000, wrongIsolation + "process"},
+		{"unknown isolation", runner.Isolation("lxc"), 3000, 3000, wrongIsolation + "lxc"},
+		{"empty isolation", runner.Isolation(""), 3000, 3000, wrongIsolation},
+		{"gvisor user 0", runner.IsolationGVisor, 0, 3000, zeroID},
+		{"gvisor group 0", runner.IsolationGVisor, 3000, 0, zeroID},
+		{"gvisor user above the maximum", runner.IsolationGVisor, 4294967295, 1, aboveMaximum},
+		{"gvisor group above the maximum", runner.IsolationGVisor, 1, 4294967295, aboveMaximum},
+		{"firecracker group above the maximum", runner.IsolationFirecracker, 1, 4294967295, aboveMaximum},
+		{"kubernetes none", runner.IsolationKubernetes, 0, 0, ""},
+		{"process none", runner.IsolationProcess, 0, 0, ""},
+		{"firecracker none", runner.IsolationFirecracker, 0, 0, ""},
+		{"gvisor none", runner.IsolationGVisor, 0, 0, ""},
+		{"firecracker", runner.IsolationFirecracker, 3000, 3000, ""},
+		{"gvisor", runner.IsolationGVisor, 3000, 3000, ""},
+		{"gvisor maximum", runner.IsolationGVisor, 4294967294, 4294967294, ""},
 	}
 
 	for _, tt := range tests {
@@ -342,12 +367,17 @@ func TestCheckStepUserRefuses(t *testing.T) {
 			t.Parallel()
 
 			err := runner.CheckStepUser(tt.iso, tt.uid, tt.gid)
-			if tt.ok && err != nil {
-				t.Fatalf("CheckStepUser = %v, want nil", err)
+			if tt.reason == "" {
+				if err != nil {
+					t.Fatalf("CheckStepUser = %v, want nil", err)
+				}
+
+				return
 			}
 
-			if !tt.ok && !errors.Is(err, runner.ErrInvalid) {
-				t.Fatalf("CheckStepUser = %v, want ErrInvalid", err)
+			want := runner.ErrInvalid.Error() + ": " + tt.reason
+			if !errors.Is(err, runner.ErrInvalid) || err.Error() != want {
+				t.Fatalf("CheckStepUser = %v, want ErrInvalid with the text %q", err, want)
 			}
 		})
 	}

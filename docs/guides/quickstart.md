@@ -13,7 +13,8 @@ No release exists yet, so you build the server from source. The server is pre-al
 
 You need these tools:
 
-- Go 1.27.4 or later, to build the server.
+- Go 1.21 or later, to build the server. Go reads the version that it needs from `go.mod` and
+  downloads it.
 - OpenSSL, to make secrets and a test certificate.
 - The Pulumi CLI, OpenTofu, or both.
 - Docker with the Compose plugin, for the compose stack only.
@@ -53,7 +54,7 @@ The server keeps its data in `data/dustpan.db` and in `data/blobs`. Without `--p
 ./bin/opendustpan namespace create --server https://localhost:8080 --ca-file data/cert.pem acme
 ```
 
-Use at least 3 characters for a namespace name. The Pulumi CLI refuses a shorter owner name with `error: invalid stack owner`. The server accepts 1 to 100 characters.
+Use at least 3 characters for a namespace name. The Pulumi CLI refuses a shorter owner name with `error: invalid stack owner`. The server accepts 1 to 100 characters. It refuses `ns-` and 20 lowercase letters or digits, because this is the form of a namespace ID.
 
 Make a collection and a placement rule for each tool before you make a stack or workspace:
 

@@ -82,7 +82,8 @@ func (f locationJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 
 // fakeForge is the forge of the git credential tests. It implements the three
 // methods that the path calls, and counts the calls of each. Any other method
-// stops the test with a nil call.
+// stops the test with a nil call, also SharedRepoToken: its token is of the
+// server, and a step must never get it.
 type fakeForge struct {
 	forge.Forge
 
@@ -196,7 +197,13 @@ func (f *fakeForges[F]) opened() []forgeOpen {
 // scopedToken returns the token of a forge that works: it reads one
 // repository and expires in gitTokenFor.
 func scopedToken(now time.Time) forge.Token {
-	return forge.Token{Username: gitUser, Value: []byte(gitSecret), ExpiresAt: now.Add(gitTokenFor), Scoped: true}
+	return forge.Token{
+		Username:  gitUser,
+		Value:     []byte(gitSecret),
+		ExpiresAt: now.Add(gitTokenFor),
+		Scoped:    true,
+		Kept:      false,
+	}
 }
 
 // tokenWith returns a token function that changes the working token.
@@ -260,6 +267,9 @@ type gitWant struct {
 	// host is the host of the git credential of the answer, or empty when
 	// the answer must hold none.
 	host string
+	// repository is the path of the repository on host. Empty means
+	// acme/infra.
+	repository string
 	// reason is the reason code of the one denial entry, or empty when the
 	// row must write none.
 	reason string
@@ -354,10 +364,10 @@ func (s *gitEnv) gitEntries(event string) []audit.Entry {
 // state.
 func gitCases() []gitCase {
 	refused := func(reason string, opens int) gitWant {
-		return gitWant{failed: false, host: "", reason: reason, opens: opens, tokens: 0}
+		return gitWant{failed: false, host: "", repository: "", reason: reason, opens: opens, tokens: 0}
 	}
 	failed := func(tokens int64) gitWant {
-		return gitWant{failed: true, host: "", reason: "", opens: 1, tokens: tokens}
+		return gitWant{failed: true, host: "", repository: "", reason: "", opens: 1, tokens: tokens}
 	}
 
 	var rows []gitCase
@@ -371,13 +381,26 @@ func gitCases() []gitCase {
 	}
 
 	// The working state, and the host of an address with a port.
-	add("a scoped token", gitWant{failed: false, host: gitHost, reason: "", opens: 1, tokens: 1}, func(*gitCase) {})
-	add("an address with a port", gitWant{failed: false, host: gitHost + ":8443", reason: "", opens: 1, tokens: 1},
-		func(c *gitCase) { c.address = "https://" + gitHost + ":8443/acme/infra.git" })
+	add(
+		"a scoped token",
+		gitWant{failed: false, host: gitHost, repository: "", reason: "", opens: 1, tokens: 1},
+		func(*gitCase) {},
+	)
+	add(
+		"an address with a port",
+		gitWant{failed: false, host: gitHost + ":8443", repository: "", reason: "", opens: 1, tokens: 1},
+		func(c *gitCase) { c.address = "https://" + gitHost + ":8443/acme/infra.git" },
+	)
+	add("an address with a path before the repository",
+		gitWant{failed: false, host: gitHost, repository: "git/acme/infra", reason: "", opens: 1, tokens: 1},
+		func(c *gitCase) { c.address = "https://" + gitHost + "/git/acme/infra.git" })
+	add("an address with no suffix",
+		gitWant{failed: false, host: gitHost, repository: "", reason: "", opens: 1, tokens: 1},
+		func(c *gitCase) { c.address = "https://" + gitHost + "/acme/infra" })
 	// The clock of the handler has millisecond precision, so the row stays one
 	// second below the limit of one hour.
 	add("a token that expires in one hour less one second",
-		gitWant{failed: false, host: gitHost, reason: "", opens: 1, tokens: 1},
+		gitWant{failed: false, host: gitHost, repository: "", reason: "", opens: 1, tokens: 1},
 		func(c *gitCase) {
 			c.token = tokenWith(
 				func(tok *forge.Token, now time.Time) { tok.ExpiresAt = now.Add(time.Hour - time.Second) },
@@ -461,6 +484,16 @@ func gitCases() []gitCase {
 		"not an address":               "::not an address::",
 		"a host with a space":          "https://git hub.example.test/acme/infra.git",
 		"a host that is not ASCII":     "https://g\u0456thub.example.test/acme/infra.git",
+		"an address with a query":      gitAddress + "?x=/acme/infra",
+		"an address with a fragment":   gitAddress + "#x",
+		"an address with no path":      "https://" + gitHost,
+		"an address with a slash":      "https://" + gitHost + "/",
+		"another repository":           "https://" + gitHost + "/acme/other.git",
+		"a longer owner":               "https://" + gitHost + "/xacme/infra.git",
+		"an encoded slash":             "https://" + gitHost + "/x%2Facme/infra.git",
+		"an encoded parent part":       "https://" + gitHost + "/%2e%2e/acme/infra.git",
+		"a parent part":                "https://" + gitHost + "/x/../acme/infra.git",
+		"an empty part":                "https://" + gitHost + "//acme/infra.git",
 		"a host longer than the limit": "https://" + strings.Repeat("a", 262) + "/acme/infra.git",
 	} {
 		add("a git address that is "+name, refused("git-address-invalid", 1), func(c *gitCase) { c.address = address })
@@ -564,6 +597,60 @@ func TestGitCredential(t *testing.T) {
 	}
 }
 
+// TestGitCredentialPassesTheWaitOn fails the call of the forge with a time to
+// wait. The launcher gets that time, in seconds and rounded up, and no text of
+// the forge.
+func TestGitCredentialPassesTheWaitOn(t *testing.T) {
+	t.Parallel()
+
+	spent := func(wait time.Duration) error {
+		return fmt.Errorf("%w: %w", forge.ErrAppBudget, forge.Unavailable(wait, "hostile text"))
+	}
+
+	for name, tt := range map[string]struct {
+		fail   func(c *gitCase)
+		status int
+		header string
+	}{
+		"the budget of the app": {
+			func(c *gitCase) { c.tokenErr = spent(42 * time.Second) }, http.StatusServiceUnavailable, "42",
+		},
+		"a part of a second": {
+			func(c *gitCase) { c.tokenErr = spent(41*time.Second + time.Millisecond) }, http.StatusServiceUnavailable, "42",
+		},
+		"a wait of the open": {
+			func(c *gitCase) { c.openErr = spent(time.Minute) }, http.StatusServiceUnavailable, "60",
+		},
+		"a forge that gave no time": {
+			func(c *gitCase) { c.tokenErr = forge.ErrUnavailable }, http.StatusInternalServerError, "",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var tc gitCase
+
+			tt.fail(&tc)
+
+			s := newGitEnv(t, &tc)
+			status, body := s.ask("plan")
+			checkGitFailed(t, s, status, body)
+
+			if got := s.last.Load().Get("Retry-After"); status != tt.status || got != tt.header {
+				t.Errorf("credentials = %d with Retry-After %q, want %d and %q", status, got, tt.status, tt.header)
+			}
+
+			var answer protocol.Error
+
+			decode(t, body, &answer)
+
+			if answer.Code != protocol.ErrorUnavailable || strings.Contains(string(body), "hostile") {
+				t.Errorf("the answer = %s, want the code %s and no text of the forge", body, protocol.ErrorUnavailable)
+			}
+		})
+	}
+}
+
 // checkGitFailed checks the answer of a request that the forge failed: 5xx, no
 // job token issued, and one failure entry.
 func checkGitFailed(t *testing.T, s *gitEnv, status int, body []byte) {
@@ -624,11 +711,27 @@ func checkGitAnswer(t *testing.T, s *gitEnv, tc *gitCase, status int, body []byt
 		t.Fatalf("the answer holds no git credential: %s", body)
 	}
 
+	checkGitCredentialOf(t, s, tc, resp.Git)
+}
+
+// checkGitCredentialOf checks the fields of the git credential of an answer.
+func checkGitCredentialOf(t *testing.T, s *gitEnv, tc *gitCase, git *protocol.GitCredential) {
+	t.Helper()
+
+	repository := tc.want.repository
+	if repository == "" {
+		repository = "acme/infra"
+	}
+
+	if git.Repository != repository {
+		t.Errorf("repository of the git credential = %q, want %q", git.Repository, repository)
+	}
+
 	expires := time.Unix(0, s.forges.forge.expires.Load())
-	if resp.Git.Host != tc.want.host || resp.Git.Username != gitUser || resp.Git.Token != gitSecret ||
-		!resp.Git.ExpiresAt.Equal(expires) {
+	if git.Host != tc.want.host || git.Username != gitUser || git.Token != gitSecret ||
+		!git.ExpiresAt.Equal(expires) {
 		t.Errorf("git credential = host %q, user %q, expiry %s; want %q, %q, %s and the token",
-			resp.Git.Host, resp.Git.Username, resp.Git.ExpiresAt, tc.want.host, gitUser, expires)
+			git.Host, git.Username, git.ExpiresAt, tc.want.host, gitUser, expires)
 	}
 }
 

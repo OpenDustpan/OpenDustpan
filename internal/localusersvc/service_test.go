@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -42,6 +43,8 @@ type fixture struct {
 	settings   *fakeSettings
 	hasher     localuser.PasswordHasher
 	sso        bool
+	mfaErr     error
+	mfaOn      bool
 }
 
 // fakeSettings answers the values that a test sets, and the default of each
@@ -69,9 +72,24 @@ func (f *fakeSettings) Effective(_ context.Context, _ setting.Scope, key string)
 		}
 
 		return setting.Item{
-			Key: key, Level: d.Level, Kind: d.Kind, Value: value, Default: d.Default, Source: setting.SourceDefault,
-			Locked: false, LockedBy: "", DatabaseValue: "", HasDatabaseValue: false, Shadowed: false, Apply: d.Apply,
-			Secret: false, Set: true, Database: true, ReducesSecurity: false, Doc: d.Doc,
+			Key:              key,
+			Level:            d.Level,
+			Kind:             d.Kind,
+			Value:            value,
+			Default:          d.Default,
+			Source:           setting.SourceDefault,
+			Locked:           false,
+			LockedBy:         "",
+			DatabaseValue:    "",
+			HasDatabaseValue: false,
+			Ignored:          "",
+			Shadowed:         false,
+			Apply:            d.Apply,
+			Secret:           false,
+			Set:              true,
+			Database:         true,
+			ReducesSecurity:  false,
+			Doc:              d.Doc,
 		}, nil
 	}
 
@@ -118,6 +136,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{
 		store: st, principals: principals, svc: nil, settings: &fakeSettings{values: map[string]string{}, err: nil},
 		hasher: hasher, sso: false,
+		mfaErr: nil, mfaOn: false,
 	}
 
 	f.svc = f.serviceWith(t, access.ReachConfig{
@@ -146,6 +165,7 @@ func (f *fixture) serviceWith(t *testing.T, reach access.ReachConfig) *localuser
 		Keys:          f.store,
 		Settings:      f.settings,
 		SSO:           func(context.Context) (bool, error) { return f.sso, nil }, Reach: reach,
+		MFA:      fixtureMFA{f: f},
 		Subjects: f.store,
 		Kind:     installation.KindProduction,
 		Now:      nil,
@@ -425,9 +445,23 @@ func checkSwitch(t *testing.T, tc switchCase) {
 	}
 }
 
+// fixtureMFA is the MFA policy of a fixture. It reads the fixture at each call,
+// so that a test can change the policy.
+type fixtureMFA struct{ f *fixture }
+
+func (p fixtureMFA) Policy(context.Context) (mfa.Policy, error) {
+	policy := mfa.DefaultPolicy()
+	policy.Enabled = p.f.mfaOn
+
+	return policy, p.f.mfaErr
+}
+
+var errMFAPolicy = errors.New("the settings are down")
+
 // TestSignInNextToSSONeedsASecondFactor proves that a password sign-in that
-// an operator turned on next to an identity provider fails closed, because
-// the server cannot ask for the second factor yet.
+// an operator turned on next to an identity provider fails closed while
+// built-in MFA is off or its policy cannot be read. While built-in MFA is on,
+// the sign-in goes on, and it says that the password alone gives no session.
 func TestSignInNextToSSONeedsASecondFactor(t *testing.T) {
 	t.Parallel()
 
@@ -436,9 +470,32 @@ func TestSignInNextToSSONeedsASecondFactor(t *testing.T) {
 	f.sso = true
 	f.settings.values[localuser.SettingEnabled] = "true"
 
-	_, err := f.svc.SignIn(t.Context(), base(""), "alice", goodPassword)
-	if !errors.Is(err, localuser.ErrSecondFactorRequired) {
-		t.Fatalf("sign in = %v, want ErrSecondFactorRequired", err)
+	for name, set := range map[string]func(){
+		"MFA off":             func() { f.mfaOn, f.mfaErr = false, nil },
+		"policy not readable": func() { f.mfaOn, f.mfaErr = true, errMFAPolicy },
+	} {
+		set()
+
+		if _, err := f.svc.SignIn(t.Context(), base(""), "alice", goodPassword); !errors.Is(
+			err, localuser.ErrSecondFactorRequired,
+		) {
+			t.Errorf("%s: sign in = %v, want ErrSecondFactorRequired", name, err)
+		}
+	}
+
+	f.mfaOn, f.mfaErr = true, nil
+
+	in, err := f.svc.SignIn(t.Context(), base(""), "alice", goodPassword)
+	if err != nil || !in.SecondFactorRequired || len(in.Counts()) != 1 || in.Counts()[0].Name == "" {
+		t.Fatalf("sign in = second factor %t, %d counts, %v; want a required second factor and the count",
+			in.SecondFactorRequired, len(in.Counts()), err)
+	}
+
+	f.sso = false
+
+	in, err = f.svc.SignIn(t.Context(), base(""), "alice", goodPassword)
+	if err != nil || in.SecondFactorRequired {
+		t.Fatalf("no provider: sign in = second factor %t, %v; want none", in.SecondFactorRequired, err)
 	}
 }
 
@@ -839,6 +896,24 @@ func TestCreateUserRefusesHostileNames(t *testing.T) {
 		}
 	}
 
+	wantPersons(t, f, 0)
+
+	f.mustCreate(t, "alice", "")
+
+	_, err := f.svc.CreateUser(t.Context(), admin(), localusersvc.CreateInput{
+		UserName: "alice", DisplayName: "", Reason: "again",
+	})
+	if !errors.Is(err, localuser.ErrAlreadyExists) {
+		t.Fatalf("second create of alice = %v, want ErrAlreadyExists", err)
+	}
+
+	wantPersons(t, f, 1)
+}
+
+// wantPersons fails the test when the store does not hold n persons.
+func wantPersons(t *testing.T, f *fixture, n int) {
+	t.Helper()
+
 	page, err := f.principals.ListPrincipals(
 		t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 100}, principal.KindPerson, "",
 	)
@@ -846,16 +921,71 @@ func TestCreateUserRefusesHostileNames(t *testing.T) {
 		t.Fatalf("list principals: %v", err)
 	}
 
-	if len(page.Items) != 0 {
-		t.Fatalf("principals after refused creates = %d, want 0", len(page.Items))
+	if len(page.Items) != n {
+		t.Fatalf("persons = %d, want %d: a refused create leaves no person", len(page.Items), n)
+	}
+}
+
+// TestCreateUserAuditEntries checks the entries of a create: one for the person
+// and one for the local user, and one denied entry for each refusal, which does
+// not hold the text that the caller sent.
+func TestCreateUserAuditEntries(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	c := f.mustCreate(t, "alice", "")
+
+	// The list gives the newest entry first.
+	made := f.entriesWith(t, localusersvc.ActionUserCreated)
+	objects := []string{localusersvc.UserObject(c.User.ID), principal.Ref(c.Principal.ID)}
+
+	if len(made) != len(objects) {
+		t.Fatalf("entries of the create = %+v, want %d", made, len(objects))
 	}
 
-	f.mustCreate(t, "alice", "")
+	for i := range made {
+		checkCreateEntry(t, made[i], objects[i])
+	}
 
-	_, err = f.svc.CreateUser(t.Context(), admin(), localusersvc.CreateInput{
-		UserName: "alice", DisplayName: "", Reason: "again",
-	})
-	if !errors.Is(err, localuser.ErrAlreadyExists) {
-		t.Fatalf("second create of alice = %v, want ErrAlreadyExists", err)
+	for _, tc := range []struct {
+		in    localusersvc.CreateInput
+		want  error
+		cause string
+	}{
+		{
+			in:   localusersvc.CreateInput{UserName: "alice", DisplayName: "", Reason: "again"},
+			want: localuser.ErrAlreadyExists, cause: "user name is taken",
+		},
+		{
+			in:   localusersvc.CreateInput{UserName: "bob", DisplayName: "bad\nname", Reason: "new"},
+			want: principal.ErrInvalid, cause: "display name not valid",
+		},
+	} {
+		if _, err := f.svc.CreateUser(t.Context(), admin(), tc.in); !errors.Is(err, tc.want) {
+			t.Fatalf("create %+v = %v, want %v", tc.in, err, tc.want)
+		}
+
+		entries := f.entriesWith(t, localusersvc.ActionUserCreated)
+		if len(entries) == 0 {
+			t.Fatal("the refusal wrote no entry")
+		}
+
+		e := entries[0]
+		if e.Outcome != audit.OutcomeDenied || e.Object != "local-user:unknown" || len(e.Changes) != 1 ||
+			e.Changes[0].New != tc.cause {
+			t.Errorf("entry of the refusal = %+v, want denied with the cause %q", e, tc.cause)
+		}
+	}
+
+	wantPersons(t, f, 1)
+}
+
+// checkCreateEntry checks the entry of a create of object by admin.
+func checkCreateEntry(t *testing.T, e audit.Entry, object string) {
+	t.Helper()
+
+	if e.Object != object || e.Subject != "corp:admin" || e.Reason != "new team member" ||
+		e.Outcome != audit.OutcomeSuccess {
+		t.Errorf("entry = %+v, want a success of corp:admin on %s with the reason", e, object)
 	}
 }

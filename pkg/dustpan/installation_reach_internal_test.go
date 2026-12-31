@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -25,7 +26,7 @@ import (
 func TestNewServerRefusesBuiltinStoreWithoutSettings(t *testing.T) {
 	t.Parallel()
 
-	store, openErr := OpenStore(t.Context(), "sqlite:"+filepath.Join(t.TempDir(), "dustpan.db"))
+	store, openErr := OpenStore(t.Context(), "sqlite:"+sqlitetest.Path(t))
 	if openErr != nil {
 		t.Fatalf("open store: %v", openErr)
 	}
@@ -208,7 +209,7 @@ func storeReachValue(t *testing.T, settings *setting.Service, value string) {
 	}
 
 	patch := setting.Patch{{Key: access.SettingInstallationGrantsReachNamespaces, Value: value, Delete: false}}
-	req := setting.PatchRequest{Entry: entry, IfMatch: current.Revision, Fresh: true}
+	req := setting.PatchRequest{Entry: entry, IfMatch: current.Revision, Fresh: setting.FreshStepPassed}
 
 	if _, err := settings.Patch(t.Context(), setting.InstallationScope(), patch, req); err != nil {
 		t.Fatalf("store the reach setting: %v", err)

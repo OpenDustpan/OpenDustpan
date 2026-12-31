@@ -32,7 +32,8 @@ func TestDocsPageDescribesTheDrain(t *testing.T) {
 	for _, want := range []string{
 		"failed check `draining`",
 		"`Retry-After` header with the drain period in whole seconds, from 1 to 15",
-		"a backup, a restore, a job, a drift check or a trigger answers 503",
+		"a request that starts a durable operation answers 503. These requests start a backup, a restore, " +
+			"a store check, a job or a drift check, fire a trigger or approve an audit chain change",
 		"error code `instance.draining`",
 		"gives back the claim of each durable operation",
 		"another `worker` process then claims the operation at its next poll",

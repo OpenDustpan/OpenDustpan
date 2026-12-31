@@ -1018,7 +1018,7 @@ func seedOpenInstallationList(ctx context.Context, store setting.Store) error {
 				ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "",
 				JobID: "", Origin: nil,
 			},
-			IfMatch: 0, Fresh: true, AtMs: time.Now().UnixMilli(), Guards: nil,
+			IfMatch: 0, Fresh: setting.FreshStepPassed, AtMs: time.Now().UnixMilli(), Guards: nil,
 		})
 	if err != nil {
 		return fmt.Errorf("store the installation list: %w", err)

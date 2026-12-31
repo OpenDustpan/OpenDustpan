@@ -2,6 +2,7 @@ package setting
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -61,9 +62,10 @@ type ChangeInput struct {
 	Entry audit.Entry
 	// IfMatch is the revision that the caller read.
 	IfMatch int64
-	// Fresh says that the caller proved a fresh authentication, or that none
-	// is needed. Without it, a change that reduces security is refused.
-	Fresh bool
+	// Fresh says what the caller knows about its fresh authentication. With
+	// FreshStepMissing, a change that reduces security is refused. A change
+	// that turns freshAuthEnabled off needs FreshStepPassed.
+	Fresh FreshStep
 	// AtMs is the time of the change in Unix milliseconds.
 	AtMs int64
 	// Guards check the rules that tie the settings to other rows of the
@@ -109,16 +111,45 @@ func lookupStatic(scope Scope, static Static, key string) *StaticValue {
 // effectiveOf returns the setting d of scope for the database values in
 // values and the static layer.
 func effectiveOf(d Declaration, scope Scope, static Static, values map[string]string) Item {
-	var stored *string
+	var (
+		stored  *string
+		ignored string
+	)
 
 	// A stored value that the declaration refuses, for example after a
 	// downgrade or a restore from another version, is not read: the setting
 	// has its default, as if no value were stored.
-	if value, ok := values[d.Key]; ok && d.CheckValue(value) == nil {
-		stored = &value
+	if value, ok := values[d.Key]; ok {
+		ignored = ignoredReason(d, value)
+		if ignored == "" {
+			stored = &value
+		}
 	}
 
-	return Effective(d, stored, lookupStatic(scope, static, d.Key))
+	item := Effective(d, stored, lookupStatic(scope, static, d.Key))
+	item.Ignored = ignored
+
+	return item
+}
+
+// ignoredReason returns why the server does not read value, the stored value of
+// d, or an empty text when it reads it. A secret has no
+// database layer, so no reason comes from the check of a secret.
+func ignoredReason(d Declaration, value string) string {
+	if !d.Database {
+		return "only the static layer can set this key"
+	}
+
+	err := d.CheckValue(value)
+	if err == nil {
+		return ""
+	}
+
+	if keyErr, ok := errors.AsType[*KeyError](err); ok && keyErr.Reason != "" {
+		return keyErr.Reason
+	}
+
+	return "the value is not valid"
 }
 
 // Read builds the resource of scope from what a store holds.
@@ -164,8 +195,13 @@ func Change(ctx context.Context, tx Tx, scope Scope, in ChangeInput) (Result, er
 		return Result{Resource: Read(in.Registry, scope, in.Static, stored), Changed: []string{}}, nil
 	}
 
-	entry, reduces := changeEntry(in, scope, entryValues{before: stored.Values, after: next}, changed)
-	if reduces && !in.Fresh {
+	entry, need := changeEntry(in, scope, entryValues{before: stored.Values, after: next}, changed)
+
+	// Defense in depth: the settings handler refuses the change that turns
+	// freshAuthEnabled off on an installation with no console sign-in. This
+	// check does not rely on the handler, so a caller that does not check
+	// cannot skip the rule.
+	if !in.Fresh.meets(need) {
 		return none, ErrFreshStepRequired
 	}
 
@@ -299,13 +335,13 @@ type entryValues struct {
 	before, after map[string]string
 }
 
-// changeEntry returns the audit entry of the change and whether one edit
-// reduces security. For each changed key it records the effective value
+// changeEntry returns the audit entry of the change and the fresh step that
+// its strictest edit needs. For each changed key it records the effective value
 // before and after, and the layer and the time of effect of the new value.
-func changeEntry(in ChangeInput, scope Scope, values entryValues, changed []Edit) (audit.Entry, bool) {
+func changeEntry(in ChangeInput, scope Scope, values entryValues, changed []Edit) (audit.Entry, stepNeed) {
 	entry := in.Entry
 	entry.Changes = slices.Clone(entry.Changes)
-	reduces := false
+	need := needNone
 
 	for _, edit := range changed {
 		decl, _ := in.Registry.Lookup(scope.Level(), edit.Key)
@@ -313,9 +349,7 @@ func changeEntry(in ChangeInput, scope Scope, values entryValues, changed []Edit
 		old := effectiveOf(decl, scope, in.Static, values.before)
 		next := effectiveOf(decl, scope, in.Static, values.after)
 
-		if decl.ReducesSecurity != nil && decl.ReducesSecurity(old.Value, next.Value) {
-			reduces = true
-		}
+		need = max(need, needOf(decl, old, next))
 
 		oldText, newText, layer := old.Value, next.Value, next.Source
 		if decl.Secret {
@@ -338,7 +372,31 @@ func changeEntry(in ChangeInput, scope Scope, values entryValues, changed []Edit
 		})
 	}
 
-	return entry, reduces
+	return entry, need
+}
+
+// needOf returns the fresh step that the change of one setting from old to
+// next needs.
+//
+// A delete of a database value that the static layer hides changes no
+// effective value. For freshAuthEnabled it still needs the step while the
+// static layer locks the setting on and the database value is on: a later
+// start without the lock would otherwise turn the setting off with no step.
+func needOf(decl Declaration, old, next Item) stepNeed {
+	isFreshAuth := decl.Level == LevelInstallation && decl.Key == SettingFreshAuthEnabled
+
+	switch {
+	// The rule of this key compares the values itself: a declaration with
+	// another ReducesSecurity, or with none, cannot turn the rule off.
+	case isFreshAuth && old.Value != valueFalse && next.Value != old.Value:
+		return needAlways
+	case isFreshAuth && old.Shadowed && old.Value != valueFalse && old.DatabaseValue != valueFalse:
+		return needAlways
+	case decl.ReducesSecurity != nil && decl.ReducesSecurity(old.Value, next.Value):
+		return needWhereAsked
+	default:
+		return needNone
+	}
 }
 
 // takesEffect is the text of audit.Change.TakesEffect for apply: empty when
