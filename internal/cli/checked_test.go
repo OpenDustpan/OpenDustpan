@@ -135,7 +135,7 @@ func TestAWorkerMarksNoSettingOfTheAPI(t *testing.T) {
 			continue
 		}
 
-		want := cli.ComponentOnly(r.Setting.Flag) != cli.ComponentAPI
+		want := cli.ComponentOnly(r.Setting.Flag) != cli.ComponentAPI && !r.Setting.FilePath
 		if got := strings.Contains(r.Shown(), canaryValue); got != want {
 			t.Errorf("a worker shows %s: %v, want %v", r.Setting.Name(), got, want)
 		}
@@ -223,25 +223,31 @@ func TestUnknownFormSettings(t *testing.T) {
 }
 
 // TestKeepChecksKeepsOnlyAnEqualValue proves that a reload shows a value that
-// the start checked, and not a new one.
+// the start checked, and not a new one. A path stays set even when the start
+// checked the same path.
 func TestKeepChecksKeepsOnlyAnEqualValue(t *testing.T) {
 	t.Parallel()
 
-	start := resolveServe(t, cli.ConfigFile{"tls-cert": "/a", "tls-key": "/b"})
-	cli.MarkChecked(start, allComponents(), "tls-cert", "tls-key")
+	start := resolveServe(t, cli.ConfigFile{"installation": "acme", "tls-cert": "/a", "tls-key": "/b"})
+	cli.MarkChecked(start, allComponents(), "installation", "tls-cert", "tls-key")
 
-	reload := resolveServe(t, cli.ConfigFile{"tls-cert": "/a", "tls-key": "/" + canaryValue})
+	reload := resolveServe(t, cli.ConfigFile{
+		"installation": "acme", "tls-cert": "/a", "tls-key": "/" + canaryValue,
+	})
 	cli.KeepChecks(start, reload)
 
+	installation := resolvedFor(t, reload, "installation")
 	cert, key := resolvedFor(t, reload, "tls-cert"), resolvedFor(t, reload, "tls-key")
-	if cert.Shown() != "/a" || key.Shown() != "set" {
-		t.Errorf("tls-cert = %q, tls-key = %q, want /a and set", cert.Shown(), key.Shown())
+	if installation.Shown() != "acme" || cert.Shown() != "set" || key.Shown() != "set" {
+		t.Errorf("installation = %q, tls-cert = %q, tls-key = %q, want acme, set and set",
+			installation.Shown(), cert.Shown(), key.Shown())
 	}
 }
 
 // TestALosingValueIsNeverShown proves that the line about two layers shows the
-// value that applies and says whether the values are equal, for a sensitive
-// setting too.
+// value that applies, that a losing value is set, and that it says whether the
+// values are equal only for a setting that may show a value. A sensitive
+// setting shows no comparison.
 func TestALosingValueIsNeverShown(t *testing.T) {
 	t.Parallel()
 
@@ -249,10 +255,11 @@ func TestALosingValueIsNeverShown(t *testing.T) {
 
 	file := cli.ConfigFile{
 		"installation": canaryValue, "s3-region": canaryValue, "database": database, "max-state-bytes": "7",
+		"tls-cert": "/tmp/" + canaryValue,
 	}
 	env := map[string]string{
 		"DUSTPAN_INSTALLATION": "acme", "DUSTPAN_S3_REGION": canaryValue, "DUSTPAN_DATABASE": database,
-		"DUSTPAN_MAX_STATE_BYTES": "7",
+		"DUSTPAN_MAX_STATE_BYTES": "7", "DUSTPAN_TLS_CERT": "/tmp/" + canaryValue,
 	}
 
 	resolved, err := cli.Resolve(serveFlagSet(t), cli.ServeSettings(), mapLookup(env), file)
@@ -273,8 +280,9 @@ func TestALosingValueIsNeverShown(t *testing.T) {
 	want := map[string]logLine{
 		"installation":    {"env": "acme", "file": "set", "values": "different"},
 		"s3-region":       {"env": "set", "file": "set", "values": "equal"},
-		"database":        {"env": "set", "file": "set", "values": "equal"},
+		"database":        {"env": "set", "file": "set"},
 		"max-state-bytes": {"env": "set", "file": "set", "values": "equal"},
+		"tls-cert":        {"env": "set", "file": "set"},
 	}
 
 	got := linesByLevel(t, &logs, "WARN")
@@ -328,5 +336,72 @@ func TestDigestDoesNotDependOnTheChecks(t *testing.T) {
 
 	if digest("b") == none {
 		t.Error("the digest does not see a changed value that has no mark")
+	}
+}
+
+// TestFilePathSettingsShowPresenceOnly proves that a setting that holds a file
+// path shows only set or not set in the log, the audit entry and the settings
+// API, also when the process checked the path.
+func TestFilePathSettingsShowPresenceOnly(t *testing.T) {
+	t.Parallel()
+
+	file := cli.ConfigFile{}
+	env := map[string]string{}
+	for _, s := range cli.ServeSettings() {
+		if !s.FilePath {
+			continue
+		}
+
+		if s.File != "" {
+			file[s.File] = "/tmp/" + canaryValue + "-" + s.File
+		} else if s.Env != "" {
+			env[s.Env] = "/tmp/" + canaryValue + "-" + s.Env
+		}
+	}
+
+	resolved, err := cli.Resolve(serveFlagSet(t), cli.ServeSettings(), mapLookup(env), file)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	markFor(resolved, allComponents()...)
+
+	var logs bytes.Buffer
+
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	cli.LogSettings(t.Context(), logger, resolved)
+	cli.LogOverrides(t.Context(), logger, resolved)
+	cli.LogChanges(t.Context(), logger, cli.Changes(nil, resolved))
+
+	entries, err := json.Marshal(cli.AuditSettings(resolved))
+	if err != nil {
+		t.Fatalf("encode the entry: %v", err)
+	}
+
+	layer := cli.NewStaticLayer(resolved)
+
+	for i := range resolved {
+		r := &resolved[i]
+		if !r.Setting.FilePath {
+			continue
+		}
+
+		if r.Shown() != "set" {
+			t.Errorf("%s shows %q, want set", r.Setting.Name(), r.Shown())
+		}
+
+		if r.Setting.File != "" {
+			if value, ok := layer.Lookup(r.Setting.File); !ok || value.Value != "set" {
+				t.Errorf("the settings API shows %s = %q, %v, want set", r.Setting.File, value.Value, ok)
+			}
+		}
+	}
+
+	for place, text := range map[string]string{
+		"the log": logs.String(), "an audit entry": string(entries),
+	} {
+		if strings.Contains(text, canaryValue) {
+			t.Errorf("%s shows a file path: %s", place, text)
+		}
 	}
 }

@@ -165,27 +165,41 @@ password too: `serve` stops with an error before it opens the database.
 Use `DUSTPAN_DATABASE` instead.
 
 At start, the server writes one INFO line for each setting, with its key,
-its value and its layer: `flag`, `env`, `file` or `default`. When more than
-one of `flag`, `env` and `file` sets a key, the server writes one WARN line
-for that key, also when the values are equal. For a sensitive setting, a
+its value and its layer: `flag`, `env`, `file` or `default`. The startup
+record describes the startup inputs and the layer that won. It does not
+include a value that only the database holds: such a setting has the layer
+`default` as a database default. The [settings API](settings-api.md) shows
+the effective value and its source. The record holds each declared setting,
+including the six direct secret variables and the six variables that name
+their files.
+
+When more than one of `flag`, `env` and `file` sets a key, the server writes
+one WARN line for that key, also when the values are equal. The line names
+the winning layer and each layer that lost. For a sensitive setting, a
 line shows only `set` or `not set`, never the value. The sensitive settings
 are the database URL and the secrets. Each other URL setting refuses a URL
 with a user name, a password, a query or a fragment, so the log can show its
-value. The WARN line shows only the value that applies. Each other one shows
-as `set`, and `values` says whether they are `equal` or `different`.
+value. A setting that holds a file path also shows only `set` or `not set`,
+for example `--key-encryption-key-file` or `--tls-key`. The WARN line shows
+only the value that applies. Each losing value shows as `set`. For a
+setting that may show and compare a value, `values` says whether the values
+are `equal` or `different`. A sensitive setting and a file path show no
+comparison.
 
 A process shows the value only of a setting that it checked. Any other
 setting shows as `set` with its layer, for example `--oidc-provider` in a
 process with only the worker component, or the path of a key file that
-changed at a reload. A setting that accepts every text, for example
-`--console-csp`, shows its value with no check. `--console-hsts`,
-`--console-frame-options`, `--console-content-type-options` and `--s3-region`
-show a value of a known form, and `set` for any other. `--oidc-client-id`
-always shows as `set`, because a client secret in its place looks the same.
+changed at a reload. A setting that accepts every text, other than a file
+path, shows its value with no check, for example `--console-csp`.
+`--console-hsts`, `--console-frame-options`,
+`--console-content-type-options` and `--s3-region` show a value of a known
+form, and `set` for any other. `--oidc-client-id` always shows as `set`,
+because a client secret in its place looks the same.
 
 When a command refuses a setting, the error names the flag, the variable, the
-layer and what to set. It never holds the value, because each setting can
-hold a secret that was put in the wrong place. For example:
+layer and what to set. It never holds the value, a fragment of the value or a
+hash of the value, because each setting can hold a secret that was put in the
+wrong place. For example:
 
 ```text
 invalid --log-level (DUSTPAN_LOG_LEVEL), set by the variable: use debug, info, warn or error
@@ -219,6 +233,11 @@ volume, so the poll sees the change.
 
 At each start, the server also writes one audit entry with the channel
 `startup` and each setting, with the rule for sensitive settings. The
+entry is the startup record: it describes the startup inputs and the layer
+that won, not the effective value of a setting that the database holds.
+For a setting that only the database sets, the layer is `default` as a
+database default. The [settings API](settings-api.md) shows the effective
+value. The
 [audit guide](../guides/audit-log.md) shows these entries.
 
 This example uses the JSON shape with `#` comments. That text is valid

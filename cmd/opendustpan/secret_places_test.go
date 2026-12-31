@@ -225,8 +225,8 @@ func placeContext(t *testing.T, r secretRow) (context.Context, context.CancelFun
 func checkPlace(t *testing.T, place, output string) {
 	t.Helper()
 
-	if strings.Contains(output, usageCanary) {
-		t.Errorf("%s shows the value:\n%s", place, output)
+	if form := leak(output, usageCanary); form != "" {
+		t.Errorf("%s shows %s of the value:\n%s", place, form, output)
 	}
 }
 

@@ -58,7 +58,7 @@ func TestRefusalShowsTheSystemError(t *testing.T) {
 	_, cause := os.ReadFile("/none/" + usageCanary)
 
 	got := cli.ByFlag("config").Refuse(cli.SourceFlag, errRefusal, cause).Error()
-	if !strings.HasSuffix(got, "(no such file or directory)") || strings.Contains(got, usageCanary) {
+	if !strings.HasSuffix(got, "(no such file or directory)") || leak(got, usageCanary) != "" {
 		t.Errorf("text = %q, want the system error and no path", got)
 	}
 }
@@ -136,8 +136,8 @@ func TestParseHidesARefusedValue(t *testing.T) {
 				t.Fatalf("Parse = %v, want %q", err, tc.want)
 			}
 
-			if strings.Contains(err.Error()+out.String(), usageCanary) {
-				t.Errorf("Parse shows the value: %v\n%s", err, out)
+			if form := leak(err.Error()+out.String(), usageCanary); form != "" {
+				t.Errorf("Parse shows %s of the value: %v\n%s", form, err, out)
 			}
 		})
 	}
@@ -186,7 +186,7 @@ func TestListenFault(t *testing.T) {
 		"p@ss:80", "a/b:80", "1:2:3",
 	} {
 		err := cli.CheckListenForm(cli.SourceEnv, listen)
-		if err == nil || strings.Contains(err.Error(), usageCanary) {
+		if err == nil || leak(err.Error(), usageCanary) != "" {
 			t.Errorf("CheckListenForm(%q) = %v, want a refusal with no value", listen, err)
 		}
 	}
@@ -209,7 +209,7 @@ func TestCheckServerHidesTheURL(t *testing.T) {
 		fakecred.URL("https", "app", usageCanary, "host.example", ""),
 	} {
 		err := cli.CheckServer(cli.SourceFlag, server)
-		if err == nil || strings.Contains(err.Error(), usageCanary) {
+		if err == nil || leak(err.Error(), usageCanary) != "" {
 			t.Errorf("CheckServer(%q) = %v, want a refusal with no value", server, err)
 		}
 	}
@@ -244,7 +244,7 @@ func TestDatabaseTransportRefusesAnUnclearURL(t *testing.T) {
 		}
 	}
 
-	if strings.Contains(err.Error(), usageCanary) {
-		t.Errorf("the error shows a part of the URL: %v", err)
+	if form := leak(err.Error(), usageCanary); form != "" {
+		t.Errorf("the error shows %s of the URL: %v", form, err)
 	}
 }

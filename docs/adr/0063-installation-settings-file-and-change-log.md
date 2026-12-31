@@ -1,6 +1,6 @@
 # 63. Installation settings: precedence, a YAML file, and a record of each change
 
-Status: accepted · 2026-10-14
+Status: accepted · 2026-10-14 · decisions 3 and 6 to 8 and 10 amended by the project owner on 2026-12-31
 
 Changed by:
 
@@ -35,7 +35,9 @@ compatible fork under the YAML organization, and Forgejo moved to it in
 August 2025.
 
 Accepted by the project lead under the owner's delegation of 2026-10-13.
-The owner approved the dependency and the logging rules personally.
+The owner approved the dependency and the logging rules personally. The
+project owner approved the amendment of decisions 3, 6, 7, 8 and 10 on
+2026-12-31.
 
 ## Decision
 
@@ -57,36 +59,51 @@ The owner approved the dependency and the logging rules personally.
 
    At start, a refused file stops the start. At a reload, the server keeps
    the old configuration (RFC 68, "Validation"). The error names the key and
-   the rule, never the value.
+   the rule, never the value. For a key that no setting declares, the error
+   names the line and can suggest a declared key. A malformed URL can suggest
+   the escaping that fixes it, without repeating the URL. (owner, 31 December
+   2026)
 4. **Secrets never come from a flag.** A secret comes from an environment
    variable or from a file that a `*_FILE` key names (ADR 23 decision 1).
 5. **Only the file reloads.** SIGHUP reloads it, and a poll of its content
    hash (10 seconds) catches a change that no one signals (RFC 68 option D).
    A flag and an environment variable change only at a restart.
-6. **Each declaration says whether a setting is sensitive.** A secret, a
-   credential and the database URL are sensitive (ADR 32 decision 7, ADR 60
-   decision 16). A log line or an audit entry shows a sensitive setting only
-   as `set` or `not set`, with its source. It never shows the value or a part
-   of it, and never a hash of it. For every other setting, each process shows
-   the value only when it checked the value. A value that fails its check, or
-   that has no check, shows as `set`, with its source. A check of the form
-   cannot see a secret that fits the form. A setting that accepts every text
-   has a declaration that says so, with the reason, and that declaration counts
-   as its check. A setting that accepts a value of a form that it does not know
-   shows such a value as `set`. A setting that no component of the process
-   reads does not count as checked.
-7. **A log of the configuration at start.** After it reads every layer, the
-   server writes one INFO line for each declared setting, with the key, the
-   effective value and the layer it came from (`flag`, `env`, `file`,
-   `database` or `default`). Rule 6 applies.
-8. **A warning for each override.** When a key has a value in more than one
-   layer, the server writes one WARN line. The line names the key, the layer
-   that wins and each layer that lost. It writes the line also when the
-   values are equal, and it says whether the values are equal or different.
-   The value of the layer that wins follows rule 6. A value that lost always
-   shows as `set`, because the start does not check it. The server writes these lines
-   at start and after each reload that it applies. The default is not a
-   layer for this rule.
+6. **Each declaration says how a setting shows.** (owner, 31 December 2026)
+   A secret, a credential and the database URL are sensitive (ADR 32 decision 7,
+   ADR 60 decision 16). A log line, an audit entry and the settings API show a
+   sensitive setting and a setting that holds a file path only as `set` or
+   `not set`, with its source. They never show the value or a part of it, and
+   never a hash of it. Every other setting shows its value only when a check of
+   the process marked the value as explicitly safe. A value that fails its
+   check, a value of a form that the process does not know, and a setting that
+   has no check show as `set`, with their source. A setting that
+   accepts every text has a declaration that says so, with the reason, and that
+   declaration counts as its check, unless the setting holds a file path. A
+   check of the form cannot see a secret that fits the form. A setting that no
+   component of the process reads does not count as checked. A refusal or a
+   log line never holds raw rejected input, a secret fragment or a hash of a
+   secret. A typo can suggest a declared key. A malformed URL can suggest the
+   escaping that fixes it, without repeating the URL.
+7. **A log of the configuration at start.** (owner, 31 December 2026) After it
+   reads every layer, the server writes one INFO line for each declared
+   setting, including all six direct secret variables and all six variables
+   that name their files. The line holds the key, the value and the layer it
+   came from (`flag`, `env`, `file`, `database` or `default`). This startup
+   record describes the startup inputs and the winning sources. It does not
+   show a value that the database holds: label such a setting with the layer
+   `default` as a database default, and point to the settings API for the
+   effective value. Rule 6 applies. A losing override shows as `set`.
+8. **A warning for each override.** (owner, 31 December 2026) When a key has a
+   value in more than one layer, the server writes one WARN line. The line
+   names the key, the layer that wins and each layer that lost. It writes the
+   line also when the values are equal. For a setting whose value may show,
+   the line shows the winning value per rule 6, each losing value as `set`,
+   and it says whether the values are equal or different. Override warnings
+   name the winning and losing layers without exposing sensitive comparisons:
+   for a sensitive setting and a setting that holds a file path, the line
+   shows no comparison of values. The server writes these lines at start and
+   after each reload that it applies. The default is not a layer for this
+   rule.
 9. **A record of each change while the server runs.** A change of an
    effective value through the API (the console uses the same API, ADR 17)
    or through a reload of the file writes:
@@ -99,14 +116,19 @@ The owner approved the dependency and the logging rules personally.
    instance ID as the subject and `config-file` as the channel. The person
    who edited the file is outside the server. The audit log of the platform
    that holds the file (for example Kubernetes) records that person.
-10. **An audit entry at each start.** When an instance starts, it writes one
-    audit entry in `@server` with the channel `startup` and the instance ID
-    as the subject. The entry holds each declared setting with its effective
-    value and its source, as the log of decision 7 does. Rule 6 applies. An
-    edit of the file or of an environment variable while the server is off
-    thus shows as the difference between two start entries. The server
-    stores no other copy of the last configuration. The owner wrote this
-    with "I guess" and "probably".
+10. **An audit entry at each start.** (owner, 31 December 2026) When an
+    instance starts, it writes one audit entry in `@server` with the channel
+    `startup` and the instance ID as the subject. The entry holds each declared
+    setting, including all six direct secret variables and all six variables
+    that name their files, with its startup input and source, as the log of
+    decision 7 does. This startup record describes the startup inputs and the
+    winning sources. It does not show a value that the database holds: label
+    such a setting with the layer `default` as a database default, and point to
+    the settings API for the effective value. Rule 6 applies. An entry never
+    holds raw rejected input, a secret fragment or a hash of a secret. An edit
+    of the file or of an environment variable while the server is off thus
+    shows as the difference between two start entries. The server stores no
+    other copy of the last configuration.
 11. **Fail closed.** A change through the API commits with its audit entry
     in one transaction, as every other audited change does. When the audit
     log is on and the server cannot write the entry for a file reload, the
@@ -129,16 +151,10 @@ behavior across instances, and the settings that a restore keeps.
 - The audit entry gets an optional field for the changed keys and their
   values. It is optional in the hash encoding (ADR 60 decision 5).
 - A canary test sets each sensitive setting to a known value in every layer
-  and checks that no log line and no audit entry holds it.
-
-## Changelog
-
-- 2026-12-23, amendment. The project lead decided it on 2026-12-23. The owner
-  did not approve it yet:
-  - Decision 6 gets the rule for a value that the process did not check.
-    Before, the decision hid only a sensitive setting. Decisions 7, 9 and 10
-    use decision 6, so the rule applies to the start log, to the log and the
-    audit entry of a change, and to the audit entry of a start.
-  - Decision 8 said "The values follow rule 6." It now says that the value of
-    the layer that wins follows rule 6, that a value that lost shows as `set`,
-    and that the line says whether the values are equal or different.
+  and checks that no log line and no audit entry holds it. A sentinel test
+  sends a marker through start, reload, doctor, driver errors and audit sinks
+  and checks that no output, log line or audit entry holds the marker, a
+  fragment of it or its hash.
+- A declaration marks a setting that holds a file path, and a test checks that
+  every such setting shows only `set` or `not set` in the log, the audit entry
+  and the settings API.

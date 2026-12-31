@@ -60,7 +60,8 @@ func TestAnOverriddenValueIsNotShown(t *testing.T) {
 			t.Setenv(s.Env, usageCanary)
 
 			output, err := startWith(t, s, cli.SourceFlag, good)
-			if err != nil && strings.Contains(err.Error(), usageCanary) || strings.Contains(output, usageCanary) {
+			if outputText := output; (err != nil && leak(err.Error(), usageCanary) != "") ||
+				leak(outputText, usageCanary) != "" {
 				t.Errorf("the start shows the value that does not apply: %v\n%s", err, output)
 			}
 

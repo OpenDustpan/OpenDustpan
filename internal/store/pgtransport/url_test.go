@@ -1,6 +1,8 @@
 package pgtransport_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/url"
 	"os"
@@ -20,6 +22,23 @@ func rawURL(password string) string {
 	const placeholder = "placeholder"
 
 	return strings.Replace(fakecred.URL("postgres", "app", placeholder, "db.example", "app"), placeholder, password, 1)
+}
+
+// leakURL answers the form of value that text holds, or "".
+func leakURL(text, value string) string {
+	sum := sha256.Sum256([]byte(value))
+
+	for form, want := range map[string]string{
+		"the value":             value,
+		"its last 8 characters": value[max(0, len(value)-8):],
+		"its SHA-256":           hex.EncodeToString(sum[:]),
+	} {
+		if strings.Contains(text, want) {
+			return form
+		}
+	}
+
+	return ""
 }
 
 // unclearURLs answers hostile URLs. In each, a part of a password can become
@@ -336,8 +355,8 @@ func TestParseConfigHidesTheTextOfTheDriver(t *testing.T) {
 				t.Fatalf("err = %v, want ErrDriver", err)
 			}
 
-			if strings.Contains(err.Error(), urlCanary) {
-				t.Errorf("the error shows a part of the URL: %v", err)
+			if form := leakURL(err.Error(), urlCanary); form != "" {
+				t.Errorf("the error shows %s of the URL: %v", form, err)
 			}
 
 			if errors.Is(err, os.ErrNotExist) && !strings.Contains(err.Error(), "no such file") {

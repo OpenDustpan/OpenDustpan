@@ -1,6 +1,8 @@
 package s3
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -32,7 +34,7 @@ func TestSignerRefusesAnEndpointWithASecret(t *testing.T) {
 		signer.Bucket, signer.Region, signer.Endpoint = "bucket", "us-east-1", endpoint
 
 		_, err := signer.URL("key")
-		if !errors.Is(err, ErrInvalidEndpoint) || strings.Contains(err.Error(), endpointCanary) {
+		if !errors.Is(err, ErrInvalidEndpoint) || leakEndpoint(err.Error(), endpointCanary) != "" {
 			t.Errorf("URL with endpoint %q = %v, want ErrInvalidEndpoint with no value", endpoint, err)
 		}
 	}
@@ -44,7 +46,7 @@ func TestEndpointTextHidesASecret(t *testing.T) {
 	t.Parallel()
 
 	for _, endpoint := range secretEndpoints() {
-		if got := endpointText(endpoint); strings.Contains(got, endpointCanary) {
+		if got := endpointText(endpoint); leakEndpoint(got, endpointCanary) != "" {
 			t.Errorf("endpointText(%q) = %q, want no secret", endpoint, got)
 		}
 	}
@@ -52,4 +54,21 @@ func TestEndpointTextHidesASecret(t *testing.T) {
 	if got := endpointText("https://s3.example:9000/base"); got != "https://s3.example:9000" {
 		t.Errorf("endpointText = %q, want the scheme and the host", got)
 	}
+}
+
+// leakEndpoint answers the form of value that text holds, or "".
+func leakEndpoint(text, value string) string {
+	sum := sha256.Sum256([]byte(value))
+
+	for form, want := range map[string]string{
+		"the value":             value,
+		"its last 8 characters": value[max(0, len(value)-8):],
+		"its SHA-256":           hex.EncodeToString(sum[:]),
+	} {
+		if strings.Contains(text, want) {
+			return form
+		}
+	}
+
+	return ""
 }

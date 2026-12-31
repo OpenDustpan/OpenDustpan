@@ -68,17 +68,20 @@ type Resolved struct {
 }
 
 // Shown answers the value for a log line, an audit entry and the settings API.
-// It is the only way out of Resolved. A sensitive setting is set or not set. Any
-// other value shows only after a check of this process marked it, and is set
-// before that: it can be a secret in the wrong place. A default is a text of
-// the declaration, so it always shows.
+// It is the only way out of Resolved. A sensitive setting and a setting that
+// holds a file path are set or not set. Any other value shows only after a
+// check of this process marked it, and is set before that: it can be a secret
+// in the wrong place. A default is a text of the declaration, so it always
+// shows.
 func (r *Resolved) Shown() string {
+	presence := r.Setting.Sensitive || r.Setting.FilePath
+
 	switch {
-	case r.Setting.Sensitive && r.empty:
+	case presence && r.empty:
 		return valueNotSet
 	case r.empty:
 		return ""
-	case r.Setting.Sensitive, r.value == nil:
+	case presence, r.value == nil:
 		return valueSet
 	case r.checked, r.Source == SourceDefault:
 		return *r.value
@@ -225,10 +228,14 @@ func Resolve(fs *flag.FlagSet, settings []*Setting, lookup LookupFunc, file Conf
 }
 
 // newResolved answers the result for setting. It keeps no text of a sensitive
-// value and of a layer that lost.
+// value and of a layer that lost. A sensitive setting and a setting that holds
+// a file path do not compare their layers: the comparison must not show
+// whether two secret values are equal.
 func newResolved(setting *Setting, winner Layer, layers []Layer) Resolved {
+	compare := !setting.Sensitive && !setting.FilePath
+
 	out := Resolved{
-		Setting: setting, Source: winner.Source, Layers: make([]Source, 0, len(layers)), layersEqual: true,
+		Setting: setting, Source: winner.Source, Layers: make([]Source, 0, len(layers)), layersEqual: compare,
 		value: nil, empty: winner.Value == "", checked: false, fingerprint: fingerprint(winner.Value),
 	}
 
@@ -237,7 +244,7 @@ func newResolved(setting *Setting, winner Layer, layers []Layer) Resolved {
 
 		// The comparison uses the fingerprints: at a reload, a sensitive
 		// variable is a token and not its value.
-		if !sameFingerprint(out.fingerprint, fingerprint(layer.Value)) {
+		if compare && !sameFingerprint(out.fingerprint, fingerprint(layer.Value)) {
 			out.layersEqual = false
 		}
 	}
@@ -498,19 +505,16 @@ func LogSettings(ctx context.Context, logger *slog.Logger, resolved []Resolved) 
 
 // LogOverrides writes one WARN line for each setting that more than one
 // layer sets, also when the values are equal. The default is not a layer for
-// this rule. The line names each layer and says whether the values are equal.
-// The start checks only the value that applies, so a value that loses always
-// shows as set: it can be a secret in the wrong place.
+// this rule. The line names the winning layer and each layer that lost. The
+// start checks only the value that applies, so a value that loses always
+// shows as set: it can be a secret in the wrong place. For a setting whose
+// value may show, the line says whether the values are equal. A sensitive
+// setting and a setting that holds a file path show no comparison.
 func LogOverrides(ctx context.Context, logger *slog.Logger, resolved []Resolved) {
 	for i := range resolved {
 		r := &resolved[i]
 		if len(r.Layers) <= 1 {
 			continue
-		}
-
-		values := "different"
-		if r.layersEqual {
-			values = "equal"
 		}
 
 		overridden := make([]string, 0, len(r.Layers)-1)
@@ -521,12 +525,22 @@ func LogOverrides(ctx context.Context, logger *slog.Logger, resolved []Resolved)
 			shown = append(shown, slog.String(string(layer), valueSet))
 		}
 
-		attrs := append([]slog.Attr{
+		attrs := []slog.Attr{
 			slog.String("key", r.Setting.Name()),
 			slog.String("layer", string(r.Source)),
 			slog.String("overridden", strings.Join(overridden, ",")),
-			slog.String("values", values),
-		}, shown...)
+		}
+
+		if !r.Setting.Sensitive && !r.Setting.FilePath {
+			values := "different"
+			if r.layersEqual {
+				values = "equal"
+			}
+
+			attrs = append(attrs, slog.String("values", values))
+		}
+
+		attrs = append(attrs, shown...)
 
 		logger.LogAttrs(ctx, slog.LevelWarn, "setting has a value in more than one layer", attrs...)
 	}

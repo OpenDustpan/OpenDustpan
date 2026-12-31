@@ -362,8 +362,8 @@ func checkRefused(t *testing.T, s *cli.Setting, source cli.Source, output string
 		t.Fatal("the start accepts the value: refuse it, or write the reason with WithFreeText or WithUnknownForm")
 	}
 
-	if strings.Contains(output+err.Error(), usageCanary) {
-		t.Errorf("the output or the error shows the value: %v\n%s", err, output)
+	if form := leak(output+err.Error(), usageCanary); form != "" {
+		t.Errorf("the output or the error shows %s of the value: %v\n%s", form, err, output)
 	}
 
 	if namedInAnotherWay(s, source, err) {
@@ -397,8 +397,10 @@ func checkAccepted(t *testing.T, s *cli.Setting, output string, err error) {
 		t.Fatalf("the start refuses the value: remove WithFreeText or WithUnknownForm: %v", err)
 	}
 
-	if err != nil && strings.Contains(err.Error(), usageCanary) {
-		t.Errorf("the error shows the value: %v", err)
+	if err != nil {
+		if form := leak(err.Error(), usageCanary); form != "" {
+			t.Errorf("the error shows %s of the value: %v", form, err)
+		}
 	}
 
 	checkShownOnlyInItsLine(t, s, output)
@@ -410,8 +412,8 @@ func checkShownOnlyInItsLine(t *testing.T, s *cli.Setting, output string) {
 	t.Helper()
 
 	for line := range strings.SplitSeq(output, "\n") {
-		if strings.Contains(line, usageCanary) && (s.FreeText == "" || !strings.Contains(line, `"msg":"setting"`)) {
-			t.Errorf("a line that must not show the value of %s shows it: %s", settingID(s), line)
+		if form := leak(line, usageCanary); form != "" && (s.FreeText == "" || !strings.Contains(line, `"msg":"setting"`)) {
+			t.Errorf("a line that must not show %s of the value of %s shows it: %s", form, settingID(s), line)
 		}
 	}
 }
@@ -531,8 +533,8 @@ func checkReload(t *testing.T, s *cli.Setting, value string) {
 	}
 
 	// A reload does not open a file, so it does not show the path either.
-	if strings.Contains(fx.logs.String(), usageCanary) && s.FreeText == "" {
-		t.Errorf("the log shows the value:\n%s", fx.logs.String())
+	if form := leak(fx.logs.String(), usageCanary); form != "" && s.FreeText == "" {
+		t.Errorf("the log shows %s of the value:\n%s", form, fx.logs.String())
 	}
 }
 
@@ -658,8 +660,8 @@ func checkCommand(t *testing.T, command *cli.Command, s *cli.Setting, source cli
 		t.Fatalf("run accepts the value: refuse it, or write the reason in commandAccepts:\n%s", stdout.String())
 	}
 
-	if output := stdout.String() + stderr.String() + err.Error(); strings.Contains(output, usageCanary) {
-		t.Errorf("run shows the value: %v\n%s", err, output)
+	if output := stdout.String() + stderr.String() + err.Error(); leak(output, usageCanary) != "" {
+		t.Errorf("run shows %s of the value: %v\n%s", leak(output, usageCanary), err, output)
 	}
 }
 

@@ -334,7 +334,7 @@ func TestADirectVariableNeedsNoFile(t *testing.T) {
 			}
 
 			output := placeOutput(t.Context(), args)
-			if !strings.Contains(output, "address already in use") || strings.Contains(output, usageCanary) {
+			if !strings.Contains(output, "address already in use") || leak(output, usageCanary) != "" {
 				t.Errorf("the start stops for a file that it does not read, or shows its path:\n%s", output)
 			}
 
@@ -344,7 +344,7 @@ func TestADirectVariableNeedsNoFile(t *testing.T) {
 
 			output = placeOutput(t.Context(), args)
 			if !strings.Contains(output, "invalid ") || !strings.Contains(output, tc.setting) ||
-				strings.Contains(output, usageCanary) {
+				leak(output, usageCanary) != "" {
 				t.Errorf("the start does not refuse the file that it reads:\n%s", output)
 			}
 		})
@@ -511,7 +511,7 @@ func TestAReloadHidesAPathThatItDidNotOpen(t *testing.T) {
 		t.Errorf("the entry shows %v, want set and acme", shown)
 	}
 
-	if strings.Contains(fx.logs.String(), usageCanary) {
-		t.Errorf("the log shows the path: %s", fx.logs.String())
+	if form := leak(fx.logs.String(), usageCanary); form != "" {
+		t.Errorf("the log shows %s of the path: %s", form, fx.logs.String())
 	}
 }

@@ -59,7 +59,7 @@ func TestServeConfigFile(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"msg=setting key=config value=" + config + " layer=flag",
+		"msg=setting key=config value=set layer=flag",
 		"msg=setting key=database value=set layer=file",
 		"msg=setting key=installation value=from-env layer=env",
 		"msg=setting key=listen value=127.0.0.1:0 layer=flag",
@@ -75,7 +75,7 @@ func TestServeConfigFile(t *testing.T) {
 		}
 	}
 
-	for _, secret := range []string{database, adminTestToken, testKeyBase64()} {
+	for _, secret := range []string{database, adminTestToken, testKeyBase64(), config} {
 		if form := leak(logs, secret); form != "" {
 			t.Errorf("logs hold %s of a sensitive value", form)
 		}
@@ -259,8 +259,8 @@ func checkStartSettings(t *testing.T, settings []audit.Change, secrets []string)
 	}
 
 	for key, want := range map[string]string{
-		"database": "set@file", "installation": "from-env@env", "listen": "127.0.0.1:0@flag",
-		"log-level": "info@default", "DUSTPAN_ADMIN_TOKEN": "set@env",
+		"config": "set@flag", "database": "set@file", "installation": "from-env@env",
+		"listen": "127.0.0.1:0@flag", "log-level": "info@default", "DUSTPAN_ADMIN_TOKEN": "set@env",
 	} {
 		if got[key] != want {
 			t.Errorf("start entry setting %s = %q, want %q", key, got[key], want)
@@ -381,8 +381,12 @@ func TestServeAdminTokenFileFromConfig(t *testing.T) {
 		t.Fatalf("serve with the token file from the config file: %v", err)
 	}
 
-	if !strings.Contains(logs, `"key":"admin-token-file","value":"`+tokens+`","layer":"file"`) {
-		t.Errorf("logs do not name the token file from the file:\n%s", logs)
+	if !strings.Contains(logs, `"key":"admin-token-file","value":"set","layer":"file"`) {
+		t.Errorf("logs do not show the token file from the file as set:\n%s", logs)
+	}
+
+	if leak(logs, tokens) != "" {
+		t.Error("logs hold the path of the token file")
 	}
 
 	if leak(logs, adminTestToken) != "" {

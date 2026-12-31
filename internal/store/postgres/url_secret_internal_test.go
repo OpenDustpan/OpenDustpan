@@ -1,6 +1,8 @@
 package postgres
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -37,9 +39,26 @@ func TestPoolConfigHidesTheURL(t *testing.T) {
 			t.Parallel()
 
 			_, _, err := poolConfig(tc.url)
-			if !errors.Is(err, tc.want) || strings.Contains(err.Error(), canary) {
+			if !errors.Is(err, tc.want) || leakSentinel(err.Error(), canary) != "" {
 				t.Fatalf("poolConfig = %v, want %v and no part of the URL", err, tc.want)
 			}
 		})
 	}
+}
+
+// leakSentinel answers the form of value that text holds, or "".
+func leakSentinel(text, value string) string {
+	sum := sha256.Sum256([]byte(value))
+
+	for form, want := range map[string]string{
+		"the value":             value,
+		"its last 8 characters": value[max(0, len(value)-8):],
+		"its SHA-256":           hex.EncodeToString(sum[:]),
+	} {
+		if strings.Contains(text, want) {
+			return form
+		}
+	}
+
+	return ""
 }

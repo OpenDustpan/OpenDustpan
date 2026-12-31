@@ -50,6 +50,7 @@ func stringSetting(flag, env, def, help, reference string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		FilePath:         false,
 	}
 }
 
@@ -75,6 +76,7 @@ func boolSetting(flag, env, help, reference string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		FilePath:         false,
 	}
 }
 
@@ -99,6 +101,7 @@ func intSetting(flag, env, def, help, reference string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		FilePath:         false,
 	}
 }
 
@@ -124,6 +127,7 @@ func envSetting(env, doc string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		FilePath:         false,
 	}
 }
 
@@ -148,7 +152,7 @@ var Settings = []*Setting{
 		"config", "DUSTPAN_CONFIG", "",
 		"YAML configuration file; a flag and a variable win over it (DUSTPAN_CONFIG)",
 		referenceNone,
-	),
+	).WithFilePath(),
 	stringSetting(
 		"database",
 		"DUSTPAN_DATABASE",
@@ -225,7 +229,7 @@ var Settings = []*Setting{
 		"console-dir", "DUSTPAN_CONSOLE_DIR", "",
 		"serve a built web console from this directory (DUSTPAN_CONSOLE_DIR)",
 		referenceNone,
-	).WithFile("console-dir"),
+	).WithFile("console-dir").WithFilePath(),
 	stringSetting(
 		"allowed-origins", "DUSTPAN_ALLOWED_ORIGINS", "",
 		"comma-separated console origins allowed to call the API (DUSTPAN_ALLOWED_ORIGINS)",
@@ -272,12 +276,12 @@ var Settings = []*Setting{
 		"certificate file for HTTPS, with --tls-key; the health probe uses HTTPS when it is set "+
 			"(DUSTPAN_TLS_CERT)",
 		"(none, with `--tls-key`)",
-	).WithFile("tls-cert"),
+	).WithFile("tls-cert").WithFilePath(),
 	stringSetting(
 		"tls-key", "DUSTPAN_TLS_KEY", "",
 		"key file for HTTPS, with --tls-cert (DUSTPAN_TLS_KEY)",
 		"(none, with `--tls-cert`)",
-	).WithFile("tls-key"),
+	).WithFile("tls-key").WithFilePath(),
 	stringSetting(
 		"public-url", "DUSTPAN_PUBLIC_URL", "",
 		"external base URL, for example https://dustpan.example (DUSTPAN_PUBLIC_URL)",
@@ -422,7 +426,7 @@ var Settings = []*Setting{
 		"blob-dir", "DUSTPAN_BLOB_DIR", "",
 		"directory for state content (DUSTPAN_BLOB_DIR, default blobs next to the database)",
 		"`blobs` next to the SQLite file, or `./blobs` for PostgreSQL",
-	).WithFile("blob-dir").
+	).WithFile("blob-dir").WithFilePath().
 		WithFreeText("a path of this host can hold any text, and the server makes the directory when it starts"),
 	stringSetting(
 		"blob-store", "DUSTPAN_BLOB_STORE", "fs",
@@ -458,7 +462,7 @@ var Settings = []*Setting{
 			"An operator who loses the key file "+
 			"loses every secret that the key encrypts, and nobody can recover them",
 		"(none: `serve` stops without a key). Make a file with `opendustpan key generate --out <path>`",
-	).WithFile("key-encryption-key-file").
+	).WithFile("key-encryption-key-file").WithFilePath().
 		WithDoc("A file that holds that value. Only its owner can read it."),
 	intSetting(
 		"password-hash-memory-budget-kib", "DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB", "81920",
@@ -550,7 +554,7 @@ var Settings = []*Setting{
 		"out", "", "",
 		"path of the new key file, required (key generate). The command refuses a file that exists",
 		referenceNone,
-	),
+	).WithFilePath(),
 	stringSetting(
 		"reason", "", "",
 		"reason for the temporary administrator, at most 500 characters, stored in the audit entry of the create",
@@ -574,7 +578,8 @@ var Settings = []*Setting{
 		"file holding the base64 32-byte Ed25519 seed that signs audit checkpoints "+
 			"(DUSTPAN_AUDIT_SIGNING_KEY_FILE)",
 		referenceNone,
-	).WithFile("audit-signing-key-file").WithDoc("A file that holds the base64 32-byte Ed25519 seed. Only its owner can read it."),
+	).WithFile("audit-signing-key-file").WithFilePath().
+		WithDoc("A file that holds the base64 32-byte Ed25519 seed. Only its owner can read it."),
 	stringSetting(
 		"log-sink", "DUSTPAN_LOG_SINK", "",
 		"a target of the application log instead of stderr; repeat the flag for more targets. Each is "+
@@ -605,7 +610,7 @@ var Settings = []*Setting{
 		"file of base64 Ed25519 public keys, one on each line, that may verify audit checkpoints "+
 			"but never sign them, for example the key before a key change (DUSTPAN_AUDIT_VERIFY_KEYS_FILE)",
 		referenceNone,
-	).WithFile("audit-verify-keys-file"),
+	).WithFile("audit-verify-keys-file").WithFilePath(),
 	stringSetting(
 		"destination-ports", "DUSTPAN_DESTINATION_PORTS", "",
 		"comma-separated ports, besides 443, that a notification destination may use; a webhook or chat "+
@@ -697,7 +702,7 @@ var Settings = []*Setting{
 		"ldap-ca-file", "DUSTPAN_LDAP_CA_FILE", "",
 		"PEM bundle of the certificate authorities of the LDAP directory (DUSTPAN_LDAP_CA_FILE)",
 		"(none: the system roots)",
-	).WithFile("ldap.caFile"),
+	).WithFile("ldap.caFile").WithFilePath(),
 	stringSetting(
 		"ldap-allowed-ranges", "DUSTPAN_LDAP_ALLOWED_RANGES", "",
 		"comma-separated CIDRs that a connection to the LDAP directory may reach, in addition to public addresses "+
@@ -832,7 +837,7 @@ var Settings = []*Setting{
 		"ca-file", "", "",
 		"PEM bundle of extra CA certificates to trust with the system store",
 		referenceNone,
-	),
+	).WithFilePath(),
 	stringSetting(
 		"namespace", "", "",
 		"namespace that the command reads on the server",
@@ -887,7 +892,7 @@ var Settings = []*Setting{
 		"DUSTPAN_ADMIN_TOKEN_FILE",
 		"A file that holds the tokens, one per line or comma-separated. Only its owner can read it. "+
 			"When you set both, `DUSTPAN_ADMIN_TOKEN` wins.",
-	).WithFile("admin-token-file"),
+	).WithFile("admin-token-file").WithFilePath(),
 	envSetting(
 		"DUSTPAN_OIDC_CLIENT_SECRET",
 		"The client secret of the server at the OpenID Connect provider. Required when you set "+
@@ -909,14 +914,14 @@ var Settings = []*Setting{
 			"read it. A space at the start or at the end is part of the password. The server ignores one final "+
 			"line ending (LF or CR LF) of the file. It refuses a password with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_LDAP_BIND_PASSWORD` wins.",
-	),
+	).WithFilePath(),
 	envSetting(
 		"DUSTPAN_OIDC_CLIENT_SECRET_FILE",
 		"A file that holds the OpenID Connect client secret. Only its owner can read it. "+
 			"A space at the start or at the end is part of the secret. The server ignores one final line "+
 			"ending (LF or CR LF) of the file. It refuses a secret with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_OIDC_CLIENT_SECRET` wins.",
-	),
+	).WithFilePath(),
 	envSetting(
 		"DUSTPAN_AUDIT_WEBHOOK_SECRET",
 		"The key of the HMAC-SHA256 signature of each request of a `webhook:` audit sink. "+
@@ -930,7 +935,7 @@ var Settings = []*Setting{
 			"A space at the start or at the end is part of the secret. The server ignores one final line "+
 			"ending (LF or CR LF) of the file. It refuses a secret with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_AUDIT_WEBHOOK_SECRET` wins.",
-	),
+	).WithFilePath(),
 	envSetting(
 		"DUSTPAN_LOG_WEBHOOK_SECRET",
 		"The key of the HMAC-SHA256 signature of each request of a `webhook:` log sink. "+
@@ -944,7 +949,7 @@ var Settings = []*Setting{
 			"A space at the start or at the end is part of the secret. The server ignores one final line "+
 			"ending (LF or CR LF) of the file. It refuses a secret with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_LOG_WEBHOOK_SECRET` wins.",
-	),
+	).WithFilePath(),
 	envSetting(
 		"DUSTPAN_AUDIT_OTLP_HEADERS",
 		"Extra headers of each request of an `otlp:` audit sink, as `Name=Value` items separated by "+
@@ -954,7 +959,7 @@ var Settings = []*Setting{
 		"DUSTPAN_AUDIT_OTLP_HEADERS_FILE",
 		"A file that holds those headers. Only its owner can read it. "+
 			"When you set both, `DUSTPAN_AUDIT_OTLP_HEADERS` wins.",
-	),
+	).WithFilePath(),
 	envSetting(
 		"DUSTPAN_LOG_OTLP_HEADERS",
 		"Extra headers of each request of an `otlp:` log sink, in the same form. Optional.",
@@ -963,7 +968,7 @@ var Settings = []*Setting{
 		"DUSTPAN_LOG_OTLP_HEADERS_FILE",
 		"A file that holds those headers. Only its owner can read it. "+
 			"When you set both, `DUSTPAN_LOG_OTLP_HEADERS` wins.",
-	),
+	).WithFilePath(),
 	envSetting(
 		"DUSTPAN_KEY_ENCRYPTION_KEY",
 		"Required when you set no key file. The base64 text of 32 random bytes. `serve` stops before it opens the database when it has no key.",
@@ -972,7 +977,7 @@ var Settings = []*Setting{
 		DevDataDirEnv,
 		"The parent of the data directory of `dev`. The data directory is `dev` in it. `--ephemeral` "+
 			"ignores it, and `--data-dir` wins over it.",
-	),
+	).WithFilePath(),
 	envSetting(
 		DevAdminTokenEnv,
 		"The administrator token of `dev`, in place of a token that `dev` makes. At least 32 bytes. "+

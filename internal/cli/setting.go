@@ -80,6 +80,12 @@ type Setting struct {
 	// ReducesSecurity marks a bool setting whose value true weakens a
 	// default guard. The settings resource shows it with mayReduceSecurity.
 	ReducesSecurity bool
+	// FilePath marks a setting that holds a path of a file or directory. The
+	// start log, the start entry and the settings API show it only as set or
+	// not set: a path can hold a secret in the wrong place, and it names a
+	// location on the host. It is not Sensitive: the server does not clear
+	// it from the environment.
+	FilePath bool
 }
 
 // ByFlag answers the declaration of the flag name. It panics when the flag
@@ -221,6 +227,13 @@ func (s *Setting) WithStepInput() *Setting {
 // WithSensitive marks a setting as sensitive and answers it.
 func (s *Setting) WithSensitive() *Setting {
 	s.Sensitive = true
+
+	return s
+}
+
+// WithFilePath marks a setting as one that holds a file path, and answers it.
+func (s *Setting) WithFilePath() *Setting {
+	s.FilePath = true
 
 	return s
 }

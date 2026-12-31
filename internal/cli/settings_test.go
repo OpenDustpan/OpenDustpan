@@ -150,6 +150,52 @@ func notSecretSettings() map[string]string {
 	}
 }
 
+// TestFilePathSettingsAreMarked proves that each setting that holds a file
+// path, a directory path or the path of a secret file has the FilePath mark,
+// and that no other setting has it. A path shows only set or not set in the
+// log, the audit entry and the settings API.
+func TestFilePathSettingsAreMarked(t *testing.T) {
+	t.Parallel()
+
+	want := map[string]bool{
+		"config":                            true,
+		"console-dir":                       true,
+		"tls-cert":                          true,
+		"tls-key":                           true,
+		"blob-dir":                          true,
+		"key-encryption-key-file":           true,
+		"audit-signing-key-file":            true,
+		"audit-verify-keys-file":            true,
+		"ldap-ca-file":                      true,
+		"admin-token-file":                  true,
+		"out":                               true,
+		"ca-file":                           true,
+		"data-dir":                          true,
+		"DUSTPAN_DATA_DIR":                  true,
+		"DUSTPAN_OIDC_CLIENT_SECRET_FILE":   true,
+		"DUSTPAN_LDAP_BIND_PASSWORD_FILE":   true,
+		"DUSTPAN_AUDIT_WEBHOOK_SECRET_FILE": true,
+		"DUSTPAN_LOG_WEBHOOK_SECRET_FILE":   true,
+		"DUSTPAN_AUDIT_OTLP_HEADERS_FILE":   true,
+		"DUSTPAN_LOG_OTLP_HEADERS_FILE":     true,
+	}
+
+	settings := append(slices.Clone(cli.Settings), cli.DevFlags()...)
+	for _, s := range settings {
+		key := s.Name()
+		if s.Flag != "" {
+			key = s.Flag
+		}
+
+		if s.FilePath != want[key] {
+			t.Errorf("setting %s: FilePath = %v, want %v", key, s.FilePath, want[key])
+		}
+		if s.FilePath && s.Kind != cli.KindString {
+			t.Errorf("setting %s: a path must be a string", key)
+		}
+	}
+}
+
 // TestSensitiveSettingsAreMarked is the guard of ADR 63 decision 6. It
 // checks each string declaration, so it also checks the settings that later
 // changes add:
