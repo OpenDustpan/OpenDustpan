@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -149,8 +150,11 @@ func approvedByService(t *testing.T, result gate.Result, edit ...func(*job.PlanD
 		t.Fatalf("newJobService = %v, %v, want a service", svc, err)
 	}
 
+	createPrincipals(t, env.store, planned, "carol")
 	approver := driftActor()
 	approver.Principal.Subject = "carol"
+	approver.Principal.Kind = identity.KindPerson
+	approver.Principal.Credential = identity.CredentialSession
 
 	_, err = svc.Approve(t.Context(), approver, j.ID, job.VerdictApprove, j.Phases[0].Plan.Binding(), "")
 	if err != nil {

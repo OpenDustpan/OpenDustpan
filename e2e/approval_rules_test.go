@@ -76,6 +76,7 @@ func runApprovalRulesOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	checkApprovalDefaultLifecycle(ctx, t, ae)
 	checkApprovalRuleLifecycle(ctx, t, ae)
 	checkApprovalRefusals(ctx, t, ae)
+	checkApprovalMachines(ctx, t, ae)
 	checkApprovalNeedsSignIn(ctx, t, ae)
 	checkApprovalTokenWrites(ctx, t, ae)
 
@@ -385,6 +386,48 @@ func checkApprovalRefusals(ctx context.Context, t *testing.T, env approvalEnv) {
 		env,
 		approvalStep{step: "rule stays unset", method: http.MethodGet, path: rule, body: "", want: http.StatusNotFound},
 	)
+}
+
+// checkApprovalMachines names a service principal in the default by its stable
+// ID, as the guide shows. A name, an ID of no principal and a window that only a
+// machine could meet store nothing.
+func checkApprovalMachines(ctx context.Context, t *testing.T, env approvalEnv) {
+	t.Helper()
+
+	var bot e2ePrincipal
+
+	made := approvalCall(ctx, t, approvalEnv{env: env.env, person: ""}, approvalStep{
+		step: "make the machine", method: http.MethodPost, path: "/api/server/principals",
+		body: `{"subject":"approval-bot","kind":"service"}`, want: http.StatusCreated,
+	})
+	if err := json.Unmarshal([]byte(made), &bot); err != nil || bot.ID == "" {
+		t.Fatalf("decode the machine: %v: %s", err, made)
+	}
+
+	path := approvalNamespaceBase + "/approval-default"
+	named := `{"count":1,"approvers":{"machineIds":["` + bot.ID + `"]}}`
+
+	for _, s := range []approvalStep{
+		{step: "default with the name of a machine", method: http.MethodPut, path: path, body: `{"count":1,"approvers":{"machineIds":["approval-bot"]}}`, want: http.StatusUnprocessableEntity},
+		{step: "default with only a machine and a window", method: http.MethodPut, path: path, body: `{"count":1,"approvers":{"machineIds":["` + bot.ID + `"]},"freshAuthSeconds":300}`, want: http.StatusUnprocessableEntity},
+		{step: "default stays unset", method: http.MethodGet, path: path, body: "", want: http.StatusNotFound},
+	} {
+		approvalCall(ctx, t, env, s)
+	}
+
+	body := approvalCall(ctx, t, env, approvalStep{
+		step: "name the machine", method: http.MethodPut, path: path, body: named, want: http.StatusOK,
+	})
+	wantBodyHas(t, "name the machine", body, `"machineIds":["`+bot.ID+`"]`)
+
+	body = approvalCall(ctx, t, env, approvalStep{
+		step: "list the machines", method: http.MethodGet, path: path, body: "", want: http.StatusOK,
+	})
+	wantBodyHas(t, "list the machines", body, `"machineIds":["`+bot.ID+`"]`)
+
+	approvalCall(ctx, t, env, approvalStep{
+		step: "delete the default", method: http.MethodDelete, path: path, body: "", want: http.StatusNoContent,
+	})
 }
 
 // checkApprovalNeedsSignIn proves that a request with no credential is refused.

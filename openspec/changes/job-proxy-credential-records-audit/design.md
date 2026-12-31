@@ -111,3 +111,14 @@ buffer policy (#6365).
   fields without logging names. This follows the fail-closed option in
   [Envoy credential injection](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/credential_injector_filter)
   and the [OWASP logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
+
+### Profile reads through a proxy session
+
+ADR 484 changes the source of the job in ADR 451. The authenticated
+proxy session supplies the claim. The checker derives the job and
+namespace from live records and checks each read under ADR 273.
+The launcher and proxy share an atomic record of the first state
+version ID by job attempt and source ID. A concurrent reader must use
+the recorded version or refuse. The record holds no authority or values.
+Keep the route disabled until the real consumer passes the isolation,
+authorization and version checks in section 5 of the tasks.

@@ -39,7 +39,7 @@ access token or a console session.
 | --- | --- | --- |
 | `POST /namespaces/{namespace}/jobs` | `namespace:read` on the namespace, and the action for the operation on the stack or workspace in the body | The new job, with status 201 |
 | `GET /namespaces/{namespace}/jobs/{job_id}/edits` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and one of `job:approve` and `unit:write-back` on it | The old and the new values of the edits |
-| `POST /namespaces/{namespace}/jobs/{job_id}/approvals` | `namespace:read` on the namespace, and `job:read` and `job:approve` on the stack or workspace of the job | The job after the verdict, with status 201 |
+| `POST /namespaces/{namespace}/jobs/{job_id}/approvals` | `namespace:read` on the namespace, and `job:read` and `job:approve` on the stack or workspace of the job. To reject a job that another caller started, the caller also needs `job:cancel` on that unit | The job after the verdict, with status 201 |
 | `POST /namespaces/{namespace}/jobs/{job_id}/apply-starts` | `namespace:read` on the namespace, and `job:read` and the start action of the job on the stack or workspace of the job | The job after the start, with status 201 |
 | `GET /namespaces/{namespace}/jobs` | `namespace:read` on the namespace. The server also checks `job:read` on the stack or workspace of each job | A page of jobs, newest first |
 | `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job. A job token needs only `job:read`, for its own job | One job |
@@ -428,6 +428,8 @@ The body is one JSON object. A field that is not in this table fails the request
 | `verdict` | `approve` or `reject`. Any other value fails with 422 and the code `job.invalid`. |
 | `planBinding` | The plan that the caller saw. Send it with `approve` when a plan phase comes before the current phase. It has the fields `plan`, `displaySha256`, `applySha256` and `stateVersion`. Take them from the plan in the job document: its `id`, the `sha256` of its `plan-display` part, the `sha256` of its `plan-apply` part, and its `stateVersion`. When you read the [plan summary](#read-what-a-job-will-change), copy its `planBinding` and not the values of the job document, which can hold a newer plan. A `reject` needs no binding. |
 | `comment` | Optional text, at most 500 characters, with no control character and no line break. The server keeps it in the approval and in the audit log. |
+| `machine` | Optional boolean. The server ignores the value. The credential of the caller determines whether this is a machine approval. |
+| `for` | Optional list of strings. The server ignores the list. It selects the requirements that the caller can satisfy. |
 
 The server applies these rules in this order. The first rule that fails ends
 the request, and the server writes nothing to the job.
@@ -441,7 +443,11 @@ the request, and the server writes nothing to the job.
    The person who started the job and a person who approved the phase already get the
    answer of rule 5 or 6 instead. A rejection needs no step. These rules apply only
    while `freshAuthEnabled` is on.
-4. An agent cannot approve. An agent can reject.
+4. An agent cannot approve. An agent can reject. An approval with an access token
+   counts only for a gate that names the principal in `machineIds`, has no window
+   and has `humansOnly` absent or false. A machine that started the job cannot
+   approve it, even when the gate has `allowSelf`.
+   Any other token answers 403. A job token and a trust token cannot approve.
 5. The person who started the job cannot approve it, also when an agent started it for that
    person, unless the gate has `allowSelf`. That person can reject.
 6. A person who approved this phase already cannot approve it again. The server answers 409
@@ -459,10 +465,11 @@ the request, and the server writes nothing to the job.
    the dispatch refuses the approvals then.
 
 One approval keeps the job in `awaiting-approval` until the gate has all the approvals
-that it needs from distinct people. The last approval moves the job to `queued`. A
-rejection moves the job to `rejected` at once. Any caller with `job:approve` on the unit
+that it needs from distinct principals. Two tokens of one machine count as one
+approver. The last approval moves the job to `queued`. A rejection moves the job to `rejected` at once. A caller with `job:approve` on the unit
 can reject, including a caller who cannot fill any gate, because a rejection only
-stops the change. Each verdict adds one entry of the kind `change` to the audit log of the namespace. The
+stops the change. A caller who did not start the job also needs `job:cancel` on the unit.
+Without it the answer is 403 with the code `access.denied`, and it names `job:cancel`. Each verdict adds one entry of the kind `change` to the audit log of the namespace. The
 entry has the caller, the verdict, the phase, the comment and the event that followed.
 
 A refusal with the code `access.denied`, `job.no-requirement`, `job.agent-denied`, `job.self-approval`,
@@ -502,11 +509,11 @@ The answer is the job document with status 201 and the header `ETag`.
 | 400 | `request.body-invalid` | The body is not one JSON object, has an unknown field, or has an `Idempotency-Key` header |
 | 401 | `auth.unauthenticated` | The caller did not sign in |
 | 401 | `session.ended-by-time` | The console session of the caller ended by its idle limit or its maximum length |
-| 403 | `access.denied` | The caller lacks `job:approve` on the unit |
-| 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. The message names the requirements |
+| 403 | `access.denied` | The caller lacks `job:approve` on the unit, or lacks `job:cancel` for a rejection of a job that another caller started |
+| 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. For example, each requirement names only machines and the caller is a person. Or no requirement names the machine that calls. The message names the requirements |
 | 403 | `job.agent-denied` | An agent tried to approve |
-| 403 | `job.self-approval` | The person who started the job tried to approve it |
-| 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step, or the step of the caller does not meet the `freshAuthSeconds` of any requirement |
+| 403 | `job.self-approval` | The person or machine that started the job tried to approve it. Only a person can use `allowSelf`. |
+| 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step. Or the step of the caller does not meet the `freshAuthSeconds` of any requirement. Or each requirement that names the machine has a window |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
 | 409 | `job.already-approved` | The caller approved this phase already |
 | 409 | `job.not-awaiting-approval` | The job waits for no approval |
@@ -1014,8 +1021,8 @@ job waits for it. There is nothing to cancel. To check the change yourself, see
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
 | `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. Its `exitCode` is `null`: the step still runs, or its runner stopped before it reported the end. |
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. A later claim of a plan phase drops the plan of the earlier claim from the phase and stores its own plan. The audit entry `runner:claim` names the plan that the claim dropped. |
-| `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `unitOwners`, `allowSelf`, `bindPlan`, `freshAuthSeconds` (`null` for none) and `freshAuthEnforced` |
-| `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |
+| `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `machineIds`, [`machineEligibility`](../guides/approval-rules.md#read-the-eligibility-of-each-machine), `humansOnly` (when true), `unitOwners`, `allowSelf`, `bindPlan`, `freshAuthSeconds` (`null` for none) and `freshAuthEnforced`. A job token gets neither `machineIds` nor `machineEligibility` |
+| `approvals` | The approvals and confirmations that the gates got: `gate`, `for`, `subject`, `machine` (true for an approval with an access token), `agent`, `verdict`, `comment` and `at` |
 | `decision` | For an apply phase after a plan phase: the decision of the gates of `change.planned` for the stored plan. `record` is the ID of the decision record, `result` is `allow`, `warn`, `awaiting-approval`, `deny` or `error`, and `at` is the time. After an `error`, `nextEvaluationAt` is the first time at which the server asks the gates again. While the job waits for a person after a `warn`, `startAction` is the action that this person needs on the stack or workspace. After the start, `start` has the `subject`, the `principalID` and the time `at` of the start. The field is not there before the first decision. The read of one job also gives `gates`, each gate in `enforce` mode that matched or failed, and `cause`, why no gate decided. Each gate has `id`, `policy` (its scope and its ID), `version`, `outcome` and `failed`. Only a gate with a nonempty message has `message`. `unchecked` names each gate in `enforce` mode that did not match and could not check facts, because the server does not know them. Each entry has `id`, `policy`, `version` and `note`. Only callers with `namespace:read-gates` on the namespace get `gates`, `cause` and `unchecked`. The list of jobs never has these fields. An empty `gates` list means that no such gate exists in the record. With no `gates` field, the caller cannot read the gates, or the server cannot read the record. |
 | `startedAt`, `finishedAt` | Times in RFC 3339 format. A field is not there until the event happened. |
 
