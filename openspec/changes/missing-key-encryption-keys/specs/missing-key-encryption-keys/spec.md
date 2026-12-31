@@ -26,22 +26,23 @@ selects an exact lost key ID.
 ### Requirement: Accept an exact lost key at the start
 
 When the startup configuration names exact IDs of missing keys and the
-server proves that every item under each ID is a historical event log, an
+server proves that every item key under each ID is a historical event log, an
 obsolete plan or a job log, the server SHALL store one record and one audit
-entry for each ID, mark each item unreadable, and start. The default remains
-refusal.
+entry for each ID, mark each item key unreadable, and start. Any record of
+another family under the ID blocks the exception and gets no mark. The
+default remains refusal.
 
 #### Scenario: Named key with a proven historical event log
-- **WHEN** `DUSTPAN_ACCEPT_MISSING_KEYS` names the missing key, each item under it is a proven event log of an ended update, and the start runs
-- **THEN** the server starts, the record holds the ID, the source, the time, the counts and the actor, one audit entry of kind change holds the loss, the item has the unreadable mark, and a later start without the exact setting refuses
+- **WHEN** `DUSTPAN_ACCEPT_MISSING_KEYS` names the missing key, each item key under it is a proven event log of an ended update, and the start runs
+- **THEN** the server starts, the record holds the ID, the source, the time, the counts and the actor, one audit entry of kind change holds the loss, the item key has the unreadable mark, and a later start without the exact setting refuses
 
 #### Scenario: Named key with an obsolete plan
 - **WHEN** the named key wraps only a plan that the server proves is obsolete (not current, not awaiting approval, not queued or claimed for apply and not usable for apply or replay)
-- **THEN** the start succeeds, the plan item is unreadable, and the audit entry holds its count
+- **THEN** the start succeeds, the plan item key is unreadable, and the audit entry holds its count
 
 #### Scenario: Named key with a job log
 - **WHEN** the named key wraps only a job log version
-- **THEN** the start succeeds, the job log item is unreadable, and the audit entry holds its count
+- **THEN** the start succeeds, the job log item key is unreadable, and the audit entry holds its count
 
 #### Scenario: Other record families are blockers, not marked
 - **WHEN** a named ID wraps a data key, an installation data key, a session key version or the idempotency server key of another key
