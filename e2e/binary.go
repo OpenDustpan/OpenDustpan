@@ -1323,6 +1323,10 @@ func newBinaryEnv(ctx context.Context, in envInput) *Env {
 
 	createFirstNamespaceViaBinary(ctx, tb, cfg, backendURL)
 
+	if in.passkeys {
+		reserved.server.TLS = testServerTLS(tb, in, tls.NoClientCert)
+	}
+
 	proxy := reserved.start(tb, backendURL)
 
 	client := proxy.Client()
@@ -1420,6 +1424,10 @@ func startHAWithProxies(ctx context.Context, in envInput, n int, dbProxy, first 
 	// behind one load balancer do.
 	if signIn == nil {
 		cfg.publicURL = reserved.publicURL()
+		if in.passkeys {
+			cfg.publicURL = binaryPublicURL(in, reserved)
+			proxy.TLS = testServerTLS(tb, in, tls.NoClientCert)
+		}
 	}
 
 	cluster.cfg = cfg
