@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-10-18 · part of ADR 200 · supersedes a sentence of ADR 12 in part
 
+Changed by:
+
+- ADR 465 changes decision 4: the provider uses the token file of `login/opendustpan` for the objects that it manages.
+
 ## Context
 
 The project owner decided on 18 October 2026 (owner):
