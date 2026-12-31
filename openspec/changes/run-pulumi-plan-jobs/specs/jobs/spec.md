@@ -22,7 +22,7 @@ A plan job of a Pulumi stack SHALL run `pulumi install` and then one `pulumi pre
 
 #### Scenario: An unmarked secret of the profile
 - **WHEN** the program puts a secret of the profile into a property and does not mark it
-- **THEN** the job succeeds, the plan summary shows the property as masked and changed, the job log and the readable plan do not hold the secret, and a reveal by a person with `unit:read-secrets` shows it
+- **THEN** the job succeeds, the job log does not hold the secret, the readable plan holds it only as a marked secret value, an ordinary summary or read masks the property and shows it as changed, and a reveal by a person with `unit:read-secrets` shows it
 
 #### Scenario: The preview has an error diagnostic
 - **WHEN** the preview document has a diagnostic of severity `error`
