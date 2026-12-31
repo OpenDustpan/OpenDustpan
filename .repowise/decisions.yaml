@@ -5196,3 +5196,15 @@ decisions:
   accepted_artifact: "docs/adr/0475-the-digest-of-an-uploaded-file-set.md"
   evidence:
   - "docs/adr/0475-the-digest-of-an-uploaded-file-set.md"
+- id: "adr-0478"
+  title: "ADR 478: The client supplies the serial under a whole-workspace claim"
+  decision: "1. **Exclusive writes (owner, 2026-12-30).** The job that holds the whole workspace can change the entire document. Store its exact bytes and serial, also when the client encrypted the state. The first valid state sets the lineage and the serial. Each later state must keep that lineage and have a higher serial. Gaps are allowed. The job cannot force a write.\n2. **Commit (owner, 2026-12-30).** Both backends check the job attempt, the live claim, the namespace fence and the expected parent. Record the claim and a touch of every address in the same transaction. The parent must be the base or a version from this attempt. A first write needs a claim that recorded no state.\n3. **Merged writes (owner, 2026-12-30).** Keep the rule of ADR 368 for merged writes. The server writes the current serial plus one into the merged document.\n\nLater changes, from the status line of ADR 478: Decided by the project owner."
+  reason: "A job can send serial 43 after serial 40. The server cannot rewrite an encrypted document. RFC 155 compares the two options."
+  scope:
+  - "docs/adr/0478-the-serial-under-a-whole-workspace-claim.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-30"
+  accepted_artifact: "docs/adr/0478-the-serial-under-a-whole-workspace-claim.md"
+  evidence:
+  - "docs/adr/0478-the-serial-under-a-whole-workspace-claim.md"

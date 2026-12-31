@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // WholeUnitHeldError reports a write to a workspace whose whole unit a live
@@ -39,7 +41,7 @@ func (e *WholeUnitHeldError) Unwrap() error { return ErrWholeUnitLocked }
 
 // refuseDuringStrictClaim refuses a write of the workspace that does not commit
 // under its claim, while a strict claim is live. jobID is the job of the write,
-// or empty. The upload of a strict claim commits its whole document, so the write
+// or empty, and attempt is its attempt. The upload of a strict claim commits its whole document, so the write
 // of another caller would be lost or would replace the state under a running
 // apply.
 //
@@ -51,33 +53,77 @@ func (e *WholeUnitHeldError) Unwrap() error { return ErrWholeUnitLocked }
 // Defense in depth: the finalize of the store refuses the write of another job in
 // its transaction. This check does not rely on it; it stays so that a write is
 // refused before its body is read, also with a store that skips the check. The
-// check of the current version has no second layer in the store: the lock, the
-// serial and the lineage of the write still apply.
-func (s *Service) refuseDuringStrictClaim(ctx context.Context, ws ID, jobID string) error {
-	if s.claims == nil {
-		return nil
-	}
+// store checks the expected parent again under an exclusive claim. The
+// lock, serial and lineage checks still apply.
+func (s *Service) refuseDuringStrictClaim(
+	ctx context.Context, ws ID, jobID string, attempt identity.JobAttempt,
+) error {
+	_, err := s.strictWriteClaim(ctx, ws, jobID, attempt)
+	return err
+}
 
+// strictWriteClaim captures the exclusive claim and its expected parent before
+// the request body streams. The transaction must still see both at commit.
+func (s *Service) strictWriteClaim(
+	ctx context.Context,
+	ws ID,
+	jobID string,
+	attempt identity.JobAttempt,
+) (*ClaimFinalize, error) {
+	var none *ClaimFinalize
+	if s.claims == nil {
+		return none, nil
+	}
 	claims, err := s.claims.ListClaims(ctx, ws)
 	if err != nil {
-		return fmt.Errorf("list claims of %s: %w", ws, err)
+		return none, fmt.Errorf("list claims of %s: %w", ws, err)
 	}
-
 	held := liveStrictClaim(claims, ws, s.clock())
 	if held == nil {
-		return nil
+		return none, refuseEndedWhole(claims, ws, jobID, s.clock())
 	}
-
 	if !jobHolds(held, jobID) {
-		return &WholeUnitHeldError{Claim: held.ID, Job: held.JobID, Case: held.StrictCase}
+		return none, &WholeUnitHeldError{Claim: held.ID, Job: held.JobID, Case: held.StrictCase}
 	}
-
-	cur, err := s.states.CurrentStateVersion(ctx, ws)
+	cur, err := s.currentOrNone(ctx, ws)
 	if err != nil {
-		return fmt.Errorf("current state of %s: %w", ws, err)
+		return none, err
 	}
+	if held.StrictCase == StrictWholeWorkspace {
+		if err := checkWholeCurrent(held, cur, attempt); err != nil {
+			return none, err
+		}
+		var expected StateVersionID
+		if cur != nil {
+			expected = cur.ID
+		}
+		return &ClaimFinalize{
+			Expect:       expected,
+			ClaimID:      held.ID,
+			AllAddresses: true,
+			Addresses:    nil,
+			Now:          time.Time{},
+		}, nil
+	}
+	if cur == nil {
+		return none, fmt.Errorf("%w: the workspace has no state", ErrBaseSuperseded)
+	}
+	return none, checkStrictCurrent(held, cur)
+}
 
-	return checkStrictCurrent(held, &cur)
+// refuseEndedWhole keeps a job whose claim ended off the plain HTTP path.
+// Claims are listed in acceptance order. Only the latest one applies.
+func refuseEndedWhole(claims []Claim, ws ID, jobID string, now time.Time) error {
+	for i := len(claims) - 1; i >= 0; i-- {
+		c := &claims[i]
+		if c.WorkspaceID == ws && jobHolds(c, jobID) && c.State != ClaimRefused {
+			if c.StrictCase == StrictWholeWorkspace && claimEnded(c, now) {
+				return fmt.Errorf("%w: claim %s", ErrClaimEnded, c.ID)
+			}
+			break
+		}
+	}
+	return nil
 }
 
 // jobHolds reports whether jobID is the job of the claim.
