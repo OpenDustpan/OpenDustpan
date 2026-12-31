@@ -60,8 +60,12 @@ new action. The answer 403 names the action, the field that triggered it and who
 can grant the action. It does not name a connection that the request names. See
 [Connect GitHub](../guides/connect-github.md#a-person-cannot-change-the-repository-of-a-workspace).
 
-A `DELETE` of settings that have custom steps or select a profile needs
-`unit:define-steps` too, because the unit then runs other commands.
+A `DELETE` of settings that name a connection, a repository or a branch needs
+`namespace:use-git-host-connection` too, because it clears those fields. A
+`DELETE` of a record that names none of them, for example one that sets only the
+runner pool or the directory, needs no such action. A `DELETE` of settings that
+have custom steps or select a profile needs `unit:define-steps` too, because the
+unit then runs other commands.
 
 The built-in role `maintainer` holds `namespace:use-git-host-connection` and
 `collection:set-unit-defaults`. The action `collection:update` does not include

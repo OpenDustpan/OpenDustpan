@@ -825,6 +825,110 @@ func TestDeleteResetsTheRecord(t *testing.T) {
 	}
 }
 
+// TestHandlerRefusesResetOfCustomCodeLocationWithoutTheUseAction proves the
+// route layer of reset: with the service allowed, the route refuses a DELETE of
+// a record that names a connection, a repository or a branch, names the fields
+// and keeps the record. A keyed DELETE takes the same path.
+//
+// Removal test: remove the call of authorizeExtra in resetSettings, and the
+// record is deleted.
+func TestHandlerRefusesResetOfCustomCodeLocationWithoutTheUseAction(t *testing.T) {
+	t.Parallel()
+
+	const (
+		connBody = `{"codeLocation":{"connection":"` + connRW + `"}}`
+		allBody  = `{"codeLocation":{"connection":"` + connRW + `","repository":"acme/infra","ref":"main"}}`
+	)
+
+	cases := []struct {
+		name      string
+		setupBody string
+		fields    string
+		key       string
+	}{
+		{
+			name: "connection", setupBody: connBody,
+			fields: "for the field codeLocation.connection", key: "",
+		},
+		{
+			name: "repository and branch", setupBody: validBody,
+			fields: "for the fields codeLocation.repository, codeLocation.ref", key: "",
+		},
+		{
+			name: "all three", setupBody: allBody,
+			fields: "for the fields codeLocation.connection, codeLocation.repository, codeLocation.ref", key: "",
+		},
+		{
+			name: "with a key", setupBody: validBody,
+			fields: "for the fields codeLocation.repository, codeLocation.ref", key: "reset-custom",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newCodeLocationRig(t, false, allowAll{})
+			wantStatus(t, r.call(t, http.MethodPut, settingsPath, tc.setupBody, ifMatch(`"0"`)), http.StatusOK, "")
+			r.authz.revoke("namespace:use-git-host-connection acme")
+			before := r.store.written()
+
+			header := ifMatch(`"1"`)
+			if tc.key != "" {
+				header = keyedHeader(tc.key, `"1"`)
+			}
+
+			rec := r.call(t, http.MethodDelete, settingsPath, "", header)
+			checkUseRefusal(t, rec, tc.fields, connRW)
+
+			if r.store.written() != before {
+				t.Fatalf("a refused reset changed the store: %d writes, want %d", r.store.written(), before)
+			}
+
+			checkUseDenialEntries(t, r.audit.denied(), connRW)
+		})
+	}
+}
+
+// TestHandlerResetUsesTheServiceGuard proves the service layer through the
+// route: when the route allows the caller, the service refuses the reset of a
+// record with a custom connection, repository or branch and writes nothing.
+func TestHandlerResetUsesTheServiceGuard(t *testing.T) {
+	t.Parallel()
+
+	serviceAuthz := newAuthorizer(fullAccess()...)
+	r := newCodeLocationRig(t, false, serviceAuthz)
+
+	body := `{"codeLocation":{"connection":"` + connRW + `","repository":"acme/infra","ref":"main"}}`
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, body, ifMatch(`"0"`)), http.StatusOK, "")
+	serviceAuthz.revoke("namespace:use-git-host-connection acme")
+	before := r.store.written()
+
+	rec := r.call(t, http.MethodDelete, settingsPath, "", ifMatch(`"1"`))
+	checkUseRefusal(t, rec,
+		"for the fields codeLocation.connection, codeLocation.repository, codeLocation.ref", connRW)
+
+	if r.store.written() != before {
+		t.Fatalf("a refused reset changed the store: %d writes, want %d", r.store.written(), before)
+	}
+
+	checkUseDenialEntries(t, r.audit.denied(), connRW)
+}
+
+// TestHandlerAllowsResetWithoutCustomCodeLocation proves the route layer: with
+// the service allowed and the use action revoked, a DELETE of a record that
+// names no connection, repository or branch succeeds.
+func TestHandlerAllowsResetWithoutCustomCodeLocation(t *testing.T) {
+	t.Parallel()
+
+	r := newCodeLocationRig(t, false, allowAll{})
+	body := `{"pool":"` + poolJobs + `","codeLocation":{"directory":"stacks/net"}}`
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, body, ifMatch(`"0"`)), http.StatusOK, "")
+	r.authz.revoke("namespace:use-git-host-connection acme")
+
+	wantStatus(t, r.call(t, http.MethodDelete, settingsPath, "", ifMatch(`"1"`)), http.StatusNoContent, "")
+}
+
 func TestReadsAnswerNotFoundForWhatTheCallerCannotRead(t *testing.T) {
 	t.Parallel()
 

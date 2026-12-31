@@ -9,6 +9,7 @@ The settings of a unit can name a repository and no connection. The default conn
 3. **The rule does not look at the connections.** The first connection of a namespace becomes the default one. A person could set the repository before it exists. The store also leaves out a connection whose row is damaged, so the view then has no default connection. A rule that asks for the action only when a connection applies would allow both.
 4. **The requirement carries the field names.** `Needs.Requirements` names the code location fields that triggered the action. The refusal names those fields from a fixed list, never a value from the request, so an unavailable connection name stays hidden.
 5. **The branch is in the rule.** The write-back uses the branch of the settings as the place where the server writes. A change of only the branch can select another branch of the same repository, so it needs the same action as a change of the repository.
+6. **A reset uses the same rule.** `NeedsReset` compares the record with an empty record through `NeedsOf`. A removal that clears a connection, a repository or a branch therefore needs the action, and a removal of a record that names none of them does not. The removal does not clear the requirement for the connection as the earlier rule did.
 
 ## Risks
 

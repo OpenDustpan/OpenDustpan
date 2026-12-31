@@ -22,6 +22,7 @@ The owner approved both options A on 31 December 2026.
 
 - A write of the settings that changes `codeLocation.repository`, `codeLocation.connection` or `codeLocation.ref` needs `namespace:use-git-host-connection` on the namespace. A change includes a set, a change and a clear. It does not matter whether the settings name a connection or whether the namespace has a default one.
 - A write that only changes `codeLocation.directory` or the runner pool needs no new action.
+- A `DELETE` of the settings needs the action when the record names a connection, a repository or a branch, because it clears those fields. A record that names none of them needs no such action for the removal.
 - A write with an `Idempotency-Key` needs the action when its body names a connection, a repository or a branch.
 - The 403 answer names the missing action, the field that triggered the refusal and the action that a person needs to grant it. It does not name a connection from the request.
 

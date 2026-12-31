@@ -675,7 +675,7 @@ func TestPutRefusesCodeLocationChangesWithoutTheUseAction(t *testing.T) {
 				s := settingsFor(r.unit)
 				s.CodeLocation.Repository = "acme/infra"
 				s.CodeLocation.Ref = "main"
-				mustPut(t, r, s, 0)
+				mustPut(t, r, s)
 				s.CodeLocation.Ref = "release"
 
 				return s
@@ -689,7 +689,7 @@ func TestPutRefusesCodeLocationChangesWithoutTheUseAction(t *testing.T) {
 				s := settingsFor(r.unit)
 				s.CodeLocation.Connection = connRO
 				s.CodeLocation.Repository = "acme/infra"
-				mustPut(t, r, s, 0)
+				mustPut(t, r, s)
 				s.CodeLocation.Connection = ""
 
 				return s
@@ -703,7 +703,7 @@ func TestPutRefusesCodeLocationChangesWithoutTheUseAction(t *testing.T) {
 				s := settingsFor(r.unit)
 				s.CodeLocation.Repository = "acme/infra"
 				s.CodeLocation.Ref = "main"
-				mustPut(t, r, s, 0)
+				mustPut(t, r, s)
 				s.CodeLocation.Repository = ""
 				s.CodeLocation.Ref = ""
 
@@ -722,10 +722,10 @@ func TestPutRefusesCodeLocationChangesWithoutTheUseAction(t *testing.T) {
 }
 
 // mustPut stores s as the settings of its unit.
-func mustPut(t *testing.T, r *rig, s unitsettings.Settings, expected int64) {
+func mustPut(t *testing.T, r *rig, s unitsettings.Settings) {
 	t.Helper()
 
-	if _, err := r.svc.Put(t.Context(), byAda(), &s, expected); err != nil {
+	if _, err := r.svc.Put(t.Context(), byAda(), &s, 0); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -824,6 +824,118 @@ func TestRequirementsNameTheFields(t *testing.T) {
 			!slices.Equal(reqs[i].Fields, want[i].Fields) {
 			t.Errorf("Requirement %d = %+v, want %+v", i, reqs[i], want[i])
 		}
+	}
+}
+
+// TestResetRefusesCustomCodeLocationWithoutTheUseAction proves the service
+// layer of the reset path: a removal that clears the connection, the repository
+// or the branch needs the use action, names the fields and writes nothing.
+// Removal test: set n.ConnectionFields to nil in NeedsReset, and Reset succeeds.
+func TestResetRefusesCustomCodeLocationWithoutTheUseAction(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		setup  func(s *unitsettings.Settings)
+		fields []string
+	}{
+		{
+			name:   "connection",
+			setup:  func(s *unitsettings.Settings) { s.CodeLocation.Connection = connRW },
+			fields: []string{unitsettingssvc.FieldConnection},
+		},
+		{
+			name:   "repository",
+			setup:  func(s *unitsettings.Settings) { s.CodeLocation.Repository = "acme/infra" },
+			fields: []string{unitsettingssvc.FieldRepository},
+		},
+		{
+			name:   "branch",
+			setup:  func(s *unitsettings.Settings) { s.CodeLocation.Ref = "main" },
+			fields: []string{unitsettingssvc.FieldRef},
+		},
+		{
+			name: "all three",
+			setup: func(s *unitsettings.Settings) {
+				s.CodeLocation.Connection = connRW
+				s.CodeLocation.Repository = "acme/infra"
+				s.CodeLocation.Ref = "main"
+			},
+			fields: []string{
+				unitsettingssvc.FieldConnection, unitsettingssvc.FieldRepository, unitsettingssvc.FieldRef,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkResetRefusal(t, tc.setup, tc.fields)
+		})
+	}
+}
+
+// checkResetRefusal stores the settings of setup, then checks that Reset
+// without the use action is refused with fields and keeps the record.
+func checkResetRefusal(t *testing.T, setup func(s *unitsettings.Settings), fields []string) {
+	t.Helper()
+
+	r := newRig(t, false)
+	s := settingsFor(r.unit)
+	setup(&s)
+	mustPut(t, r, s)
+	r.authz.denied = map[identity.Action]bool{identity.ActionNamespaceUseGitHostConnection: true}
+
+	err := r.svc.Reset(t.Context(), byAda(), r.unit, 1)
+
+	denied, ok := errors.AsType[*unitsettingssvc.DeniedError](err)
+	if !ok || denied.Action != identity.ActionNamespaceUseGitHostConnection {
+		t.Fatalf("Reset = %v, want a denial of the use action", err)
+	}
+
+	if !slices.Equal(denied.Fields, fields) {
+		t.Fatalf("denied fields = %v, want %v", denied.Fields, fields)
+	}
+
+	if strings.Contains(denied.Error(), connRW) {
+		t.Fatalf("denial text %q names the connection", denied.Error())
+	}
+
+	if len(r.store.entries) != 1 {
+		t.Fatalf("a refused reset wrote %d entries, want 1", len(r.store.entries))
+	}
+}
+
+// TestResetWithoutCustomCodeLocationNeedsNoUseAction proves the service layer:
+// a reset of a record that names no connection, repository or branch needs no
+// use action, also when the record sets a directory and a pool.
+func TestResetWithoutCustomCodeLocationNeedsNoUseAction(t *testing.T) {
+	t.Parallel()
+
+	for name, setup := range map[string]func(s *unitsettings.Settings){
+		"no code location": func(s *unitsettings.Settings) { s.Pool = poolJobs },
+		"directory only": func(s *unitsettings.Settings) {
+			s.Pool = poolJobs
+			s.CodeLocation.Directory = "stacks/net"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t, false)
+			s := settingsFor(r.unit)
+			setup(&s)
+			mustPut(t, r, s)
+			r.authz.denied = map[identity.Action]bool{identity.ActionNamespaceUseGitHostConnection: true}
+
+			if err := r.svc.Reset(t.Context(), byAda(), r.unit, 1); err != nil {
+				t.Fatalf("Reset = %v, want nil", err)
+			}
+
+			if len(r.store.entries) != 2 {
+				t.Fatalf("the store has %d entries, want 2", len(r.store.entries))
+			}
+		})
 	}
 }
 

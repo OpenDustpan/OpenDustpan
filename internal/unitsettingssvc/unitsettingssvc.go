@@ -343,17 +343,14 @@ func NeedsOf(cur *View, next *unitsettings.Settings) Needs {
 }
 
 // NeedsReset returns the actions that the removal of the record of cur needs:
-// the steps action when the record has steps or a source of the execution
-// settings.
+// the use action when the record names a connection, a repository or a branch,
+// and the steps action when the record has steps or a source of the execution
+// settings. A record with no connection, repository or branch keeps no use
+// requirement, because the removal clears no such field.
 func NeedsReset(cur *View) Needs {
 	var none unitsettings.Settings
 
-	n := NeedsOf(cur, &none)
-	// The connection of the unit goes back to the default of the namespace, which
-	// the unit had the right to use before.
-	n.ConnectionFields = nil
-
-	return n
+	return NeedsOf(cur, &none)
 }
 
 // CheckExecution returns ErrExecutionMissing when next names no source of the

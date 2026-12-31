@@ -364,9 +364,12 @@ forbidden: you need the action namespace:use-git-host-connection on this namespa
 The connection of the namespace decides which repositories the server can read,
 and the write-back uses the branch. So a change of the repository, the
 connection or only the branch needs the right to use a connection, also when
-the settings name no connection and when the namespace has none yet. A change
-of only the directory or the runner pool needs no such right. The answer names
-the field that needs the action and no connection that the request names.
+the settings name no connection and when the namespace has none yet. A reset of
+the settings that clears a connection, a repository or a branch needs the right
+too. A change of only the directory or the runner pool needs no such right, and
+a reset of settings that name none of the three fields needs no such right. The
+answer names the field that needs the action and no connection that the request
+names.
 
 Do one of these steps:
 
