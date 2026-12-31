@@ -88,13 +88,23 @@ overlaps that claim. The job SHALL keep its recorded result. The server SHALL se
 - **WHEN** the server derived a complete address set for the job, and another job has a claim that does not overlap it
 - **THEN** the other job applies
 
-#### Scenario: Restore
-- **WHEN** a person restores a backup that holds a workspace with this hold
-- **THEN** the hold and the kept file are there after the restore
+#### Scenario: Restore an unresolved hold
+- **WHEN** a backup contains a hold and its kept file and no later release exists for that hold
+- **THEN** the restore preserves the hold and the kept file
 
-#### Scenario: Launcher that dies after the upload
-- **WHEN** the server has the file and no finish arrives before the deadline
-- **THEN** the outcome is unknown, and a person can still store the file
+#### Scenario: Restore after release
+- **WHEN** the installation has a later recorded release for the hold in the backup
+- **THEN** the release prevails and the restore does not reopen the hold
+
+#### Scenario: Launcher dies after a timely upload
+- **WHEN** the server received the file in time and no finish arrives before the deadline
+- **THEN** the outcome is unknown
+- **AND** a person can store the file only after the job ends, while the original whole-workspace hold remains active and all store checks pass
+
+#### Scenario: Launcher dies after a late upload
+- **WHEN** the server received the file in the late window and no finish arrives before the deadline
+- **THEN** the outcome is unknown and the file remains evidence only
+- **AND** the server refuses a store with 409 even if the original whole-workspace hold remains active
 
 #### Scenario: Automatic apply after a lost state
 - **WHEN** a schedule or a merge starts an apply of that workspace
