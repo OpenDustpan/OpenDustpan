@@ -22,8 +22,12 @@ func WithRequestKey(ctx context.Context, id string) context.Context {
 }
 
 // CheckRequestKey runs under the same lock as the restore swap and session
-// insertion. A restore during the provider exchange removes the key. An
-// ordinary rotation leaves it open. Other sign-in methods have no redirect.
+// insertion. Other sign-in methods have no redirect.
+//
+// Defense in depth: OpenBoundRequest checks durable membership before the
+// provider exchange. This transaction cannot rely on that check. A restore
+// can remove the version or an administrator can retire it during exchange.
+// An ordinary rotation leaves it open.
 func CheckRequestKey(ctx context.Context, retiredAt func(context.Context, string) (time.Time, bool, error)) error {
 	id, bound := ctx.Value(requestKey{}).(string)
 	if !bound {

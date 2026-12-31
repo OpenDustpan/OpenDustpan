@@ -26,6 +26,8 @@ import (
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -120,6 +122,7 @@ func (l *fakeLimiter) count() int {
 // signInEnv is a handler with one OpenID Connect provider, the test
 // provider behind it, and the store under both.
 type signInEnv struct {
+	ring    *sessionkeysvc.Ring
 	handler testHandler
 	idp     *oauthtest.Provider
 	store   *sqlite.Store
@@ -405,12 +408,13 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 
 	grants := newSignInAccess(t, st, clock)
 
+	ring := testRingOver(st)
 	signIn := &apiserver.SignIn{
 		CASAllowedRanges: nil, ChallengeSealer: nil, Switch: nil,
 		Service:         newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:    nil,
 		Sealer:          testSealer(),
-		StateSealer:     testRingOver(st).StateSealer(),
+		StateSealer:     ring.StateSealer(),
 		OnExchangeLimit: nil,
 		DevCode:         nil,
 		DevAdmin:        noBootstrapAdmin,
@@ -514,7 +518,14 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 	handler.SetFreshPolicy(freshstep.PolicyFunc(func(context.Context) bool { return freshOn.Load() }))
 
 	return signInEnv{
-		handler: handler, idp: idp, store: st, limiter: limiter, clock: clock, freshOn: freshOn, settings: settings,
+		ring:     ring,
+		handler:  handler,
+		idp:      idp,
+		store:    st,
+		limiter:  limiter,
+		clock:    clock,
+		freshOn:  freshOn,
+		settings: settings,
 	}
 }
 
@@ -1262,6 +1273,44 @@ func TestSignInCallbackRefusals(t *testing.T) {
 				t.Errorf("failures counted by the callback = %d, want 1", got)
 			}
 		})
+	}
+}
+
+// TestCallbackRetirementDuringExchange retires the authenticated version
+// after the provider has answered but before the callback writes the session.
+// Retirement leaves the row present, unlike a restore that removes it.
+func TestCallbackRetirementDuringExchange(t *testing.T) {
+	t.Parallel()
+
+	var e signInEnv
+	retired := false
+	retire := func(_ *session.Assertion) {
+		_, err := e.ring.Rotate(
+			t.Context(),
+			sessionkeysvc.RotateRequest{Reason: "end the earlier requests", RetireAll: true},
+			sessionkeytest.AdminEntry(e.clock.Now()),
+		)
+		if err != nil {
+			t.Fatalf("retire the request key: %v", err)
+		}
+		retired = true
+	}
+
+	e = newSignInEnvWith(t, signInEnvOptions{
+		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
+		hostile: retire, passwords: nil, failPolicyRead: nil, idempotency: false, failTempAdminRead: false,
+		wrapGates: nil, wrapUnitLocks: nil, lockout: nil,
+	})
+	binding, authURL := e.start(t, "")
+	rec := e.callback(t, e.authorize(t, authURL), binding)
+	if !retired || e.idp.TokenRequests() != 1 {
+		t.Fatal("the callback did not retire the key during a successful exchange")
+	}
+	if rec.Code != http.StatusBadRequest || cookieOf(rec, apiserver.SessionCookie) != nil {
+		t.Fatalf("callback = %d, want 400 with no session", rec.Code)
+	}
+	if reason, outcome := e.refusedReason(t); reason != signinsvc.ReasonBinding || outcome != audit.OutcomeFailure {
+		t.Fatalf("audit = %q %s, want a failed request binding", reason, outcome)
 	}
 }
 

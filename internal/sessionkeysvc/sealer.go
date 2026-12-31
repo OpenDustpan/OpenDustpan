@@ -562,6 +562,9 @@ func (s RingStateSealer) OpenBoundRequest(
 		return none, "", session.ErrCookieExpired
 	}
 
+	// Defense in depth: the session write checks this version under lock.
+	// This check refuses an old cookie before contacting the provider, even
+	// when the local ring still opens it.
 	ok, err := s.r.storedVersion(ctx, id)
 	if err != nil {
 		return none, "", err
