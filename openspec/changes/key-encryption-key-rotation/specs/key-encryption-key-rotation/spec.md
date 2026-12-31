@@ -500,7 +500,7 @@ The server SHALL decide at start-up from the latest rotation row, the wrapper of
 
 ### Requirement: Restore across a rotation
 
-A restore SHALL need the key of every wrapper ID of the manifest and of every staged record, marked or not, by default, and SHALL be refused while a rotation is started. Only the narrow startup and restore exception approved by the owner on 31 December 2026 (ADR 486) and held by the change `missing-key-encryption-keys` can accept an exact lost key ID.
+A restore SHALL need the key of every wrapper ID of the manifest and of every staged record, marked or not, by default, and SHALL be refused while a rotation is started. Only the narrow startup and restore exception approved by the owner on 31 December 2026 (ADR 487) and held by the change `missing-key-encryption-keys` can accept an exact lost key ID.
 
 #### Scenario: Manifest with two IDs and a plain wrapper
 - **WHEN** The manifest holds two wrapper IDs and the wrapper holds one of them.
@@ -512,14 +512,14 @@ A restore SHALL need the key of every wrapper ID of the manifest and of every st
 
 #### Scenario: Manifest lists each family of the backup
 - **WHEN** A backup holds an item key under a wrapper ID that no data key holds, on SQLite and on PostgreSQL.
-- **THEN** The manifest lists that ID. The key check opens the item key with its blob in the backup, and refuses the backup when it does not open, except the narrow owner-approved lost-key exception of ADR 486 in the change `missing-key-encryption-keys` with its preview, exact selection and proof.
+- **THEN** The manifest lists that ID. The key check opens the item key with its blob in the backup, and refuses the backup when it does not open, except the narrow owner-approved lost-key exception of ADR 487 in the change `missing-key-encryption-keys` with its preview, exact selection and proof.
 
 #### Scenario: Restore while a rotation is started
 - **WHEN** A rotation is started and a restore starts.
 - **THEN** The restore fails in `admitStart` with the NEW 409 code `restore.key-rotation-active` and changes nothing.
 
 #### Scenario: Lost key exception in a restore
-- **WHEN** The restore meets a lost key and the operator uses the narrow owner-approved exception of 31 December 2026 in ADR 486.
+- **WHEN** The restore meets a lost key and the operator uses the narrow owner-approved exception of 31 December 2026 in ADR 487.
 - **THEN** The exception applies only to a proven historical event log, an obsolete plan or a job log, and only with the exact preview of counts, a separate explicit selection in that restore, an independently readable copy for required retained evidence, an audit of the loss, unreadable marks, no replay and no deletion. It never applies to state, secrets, an active plan, installation or namespace data keys, unknown material or mixed uses, and a key kind or content label alone is insufficient.
 
 ### Requirement: Backup during a rotation

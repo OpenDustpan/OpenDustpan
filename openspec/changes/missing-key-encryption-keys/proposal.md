@@ -7,7 +7,7 @@ Issue: none. The lead directed this change; no issue exists.
 ## Owner decision of 31 December 2026
 
 The owner approved separate exceptions for startup and restore for lost
-encryption keys (`#5548`, 31 December 2026), recorded in ADR 486. The
+encryption keys (`#5548`, 31 December 2026), recorded in ADR 487. The
 default stays refusal. ADR 151 decision 9 and ADR 217 decisions 21 and 23
 are amended narrowly. The exact limits:
 
@@ -206,14 +206,14 @@ key.
 the owner: "The owner approved every decision of this ADR on 2026-10-17,
 after review rounds 1 and 2 of the pull request that adds it.").
 
-- Changed by: ADR 154, 210, 217, 220, 384, 420 and 486. None of them changes
+- Changed by: ADR 154, 210, 217, 220, 384, 420 and 487. None of them changes
   decision 9 before this decision. Current rule: this ADR with these and ADR
-  486.
+  487.
 - Quote 9: "The wrapper IDs of the item key records count in the start-up
   check of ADR 23 decision 3, as the wrapper IDs of data keys do."
 - Effect: this change does what decision 9 says. **Changed by the owner on 31
-  December 2026, recorded in ADR 486:** decision 9 gets a narrow exception for
-  startup and restore, with refusal as the default. ADR 486 records "Changes
+  December 2026, recorded in ADR 487:** decision 9 gets a narrow exception for
+  startup and restore, with refusal as the default. ADR 487 records "Changes
   ADR 151 decision 9 (owner, 2026-12-31)" with every limit of the owner
   decision.
 - Decision 1 says that the item key will also seal the checkpoints of an
@@ -231,16 +231,16 @@ the decision).
   does not match their wrapper ID, the server refuses to start. The error
   names the variable."
 - Effect: refusal stays the default for each ID. Only the narrow exception of
-  the owner decision of 31 December 2026, recorded in ADR 486 as a change to
+  the owner decision of 31 December 2026, recorded in ADR 487 as a change to
   ADR 151 decision 9, can accept an exact lost ID for item keys. It never
   accepts an ID that protects state, secrets, an active plan, data keys,
-  unknown material or a mixed use. ADR 486 does not change ADR 23 decision 3.
+  unknown material or a mixed use. ADR 487 does not change ADR 23 decision 3.
 
 **ADR 217: Customer-managed keys for each namespace: the key hierarchy and
 rotation (owner)** (owner-tagged by its title).
 
-- Changed by: ADR 220 (decision 18), ADR 420 (decision 1) and ADR 486
-  (decisions 21 and 23). Current rule: this ADR with these and ADR 486.
+- Changed by: ADR 220 (decision 18), ADR 420 (decision 1) and ADR 487
+  (decisions 21 and 23). Current rule: this ADR with these and ADR 487.
 - Quote 21: "A restore of a backup made before a rotation of the
   key-encryption key needs the old key-encryption key, because the backup
   holds the wraps under it."
@@ -248,11 +248,11 @@ rotation (owner)** (owner-tagged by its title).
   The check before apply (ADR 38 decision 3) opens each namespace key
   version."
 - Effect: **amended narrowly by the owner on 31 December 2026, recorded in
-  ADR 486.** Refusal stays the default. A restore can go on only after a
+  ADR 487.** Refusal stays the default. A restore can go on only after a
   preview of counts and a separate explicit selection per restore of each
   exact lost key ID, and only for proven historical event logs, obsolete
   plans and job logs. The other limits of the owner decision apply in full.
-  ADR 486 records "Changes ADR 217 decisions 21 and 23 (owner, 2026-12-31)".
+  ADR 487 records "Changes ADR 217 decisions 21 and 23 (owner, 2026-12-31)".
 
 **ADR 30: Backups and restore** (no owner tag).
 
@@ -261,9 +261,9 @@ rotation (owner)** (owner-tagged by its title).
 - Quote 7: "If the manifest lists wrapper IDs, restore stops before it writes
   anything, unless the key gives one of them and opens one data key."
 - Effect: refusal stays the default. The owner-approved narrow exception of
-  31 December 2026, recorded in ADR 486 as a change to ADR 217 decisions 21
+  31 December 2026, recorded in ADR 487 as a change to ADR 217 decisions 21
   and 23, permits a restore only with the preview, the separate explicit
-  per-restore selection and the proof of allowed use. ADR 486 does not change
+  per-restore selection and the proof of allowed use. ADR 487 does not change
   ADR 30 decision 7.
 
 **ADR 38: Restore through the server, in maintenance mode** (decision 3 has
@@ -289,7 +289,7 @@ Open questions: none. The owner answered the two questions on 31 December
 | May the exception go on when required retained evidence has no independently readable copy? | No. The exception stays blocked and names each item. |
 | Does loss authorize deletion or replay? | No. Loss is never authorized deletion, and replay of an unreadable item is prohibited. |
 
-ADR 486 records the accepted decision of 31 December 2026: the narrow
+ADR 487 records the accepted decision of 31 December 2026: the narrow
 changes to ADR 151 decision 9 and ADR 217 decisions 21 and 23, the default
 refusal and each limit of the owner decision. ADR 151 decision 22 and ADR 30
 decision 8 stay unchanged. No part of this change is built until its tasks

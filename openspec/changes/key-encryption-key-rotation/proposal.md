@@ -9,7 +9,7 @@ Issue: none. The PM directed this change; no issue exists.
 The owner approved separate exceptions for startup and restore for lost
 encryption keys (`#5548`, 31 December 2026). The default stays refusal. ADR
 151 decision 9 and ADR 217 decisions 21 and 23 are amended narrowly, recorded
-in ADR 486. The exact limits:
+in ADR 487. The exact limits:
 
 - Startup requires an exact lost key ID in the startup configuration. A
   stored record from an earlier start or a restore does not replace it.
@@ -27,7 +27,7 @@ in ADR 486. The exact limits:
 - The server never treats loss as authorized deletion.
 
 The change `missing-key-encryption-keys` holds the startup setting, the
-restore preview and selection, and the proof. ADR 486 records the owner
+restore preview and selection, and the proof. ADR 487 records the owner
 decision and changes ADR 151 decision 9 and ADR 217 decisions 21 and 23
 narrowly. The question Q-5 about a missing or damaged key blob of a marked
 item key stays open, and this proposal does not claim an answer to it.
@@ -302,8 +302,8 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 **ADR 23: Secrets and the built-in key-encryption key** (not owner-tagged; recorded as the reviewed recommendation of an agent session that the owner allowed to become the decision).
 
 - Decisions that apply: 1 (extended by ADR 41), 3 (extended by ADR 151), 4 (changed by ADR 217).
-- ADR 41 decision 12 also changes decision 3: the server needs a key at its start, also with no wrapped key in the database (now with ADR 238). ADR 151 decision 9 extends decision 3 to the item keys. ADR 486 changes ADR 151 decision 9 narrowly for lost keys; it does not change ADR 23 decision 3.
-- Changed by: ADR 41, 45, 47, 151, 217, 237 (INDEX line for ADR 23). Current rule: this ADR, with ADR 41, 45, 47, 151, 217, 237, 486 through ADR 151 decision 9.
+- ADR 41 decision 12 also changes decision 3: the server needs a key at its start, also with no wrapped key in the database (now with ADR 238). ADR 151 decision 9 extends decision 3 to the item keys. ADR 487 changes ADR 151 decision 9 narrowly for lost keys; it does not change ADR 23 decision 3.
+- Changed by: ADR 41, 45, 47, 151, 217, 237 (INDEX line for ADR 23). Current rule: this ADR, with ADR 41, 45, 47, 151, 217, 237, 487 through ADR 151 decision 9.
 - Quote 1: "The key comes from the environment variable `DUSTPAN_KEY_ENCRYPTION_KEY`, or from the file that `DUSTPAN_KEY_ENCRYPTION_KEY_FILE` names. The file must not be readable by group or others. The server never reads the key from a command-line flag, because flags show in process lists."
 - Quote 3: "If the database holds wrapped keys, and the key is missing or does not match their wrapper ID, the server refuses to start. The error names the variable."
 - Quote 4: "This ADR fixes the form now, so that a later rewrap command can rotate the key-encryption key with no format change. The rotation itself is a follow-up. Data keys never rotate, because their ciphertexts live in the stack config of the users."
@@ -313,20 +313,20 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 **ADR 217: Customer-managed keys for each namespace: the key hierarchy and rotation (owner)** (all decisions owner-tagged).
 
 - Decisions that apply: 19, 21 and 23 (current). Decisions 1 and 18 describe a hierarchy that main does not have.
-- Changed by: ADR 220 changes decision 18; ADR 420 changes decision 1; ADR 486 changes decisions 21 and 23. Current rule: this ADR, with ADR 220, 420, 486.
+- Changed by: ADR 220 changes decision 18; ADR 420 changes decision 1; ADR 487 changes decisions 21 and 23. Current rule: this ADR, with ADR 220, 420, 487.
 - Quote 19: "A rotation above them changes their wrap only."
 - Quote 21: "The rewrap command of ADR 23 decision 4 wraps each namespace key version and each sign-in secret again. It does not touch customer keys. A restore of a backup made before a rotation of the key-encryption key needs the old key-encryption key, because the backup holds the wraps under it."
 - Effect: main has no namespace key version, so the rewrap acts on the records that the key-encryption key wraps directly today. When the namespace key lands, the rewrap changes to its records in that change. Decision 21 is the reason that the rewrap never deletes old item key blobs in a backup target (owner, 2026-11-20, question 4). The restore rule holds as written.
 - Quote 23: "**A restore of the installation** needs the key-encryption key. The check before apply (ADR 38 decision 3) opens each namespace key version."
 - Effect of 21 and 23: a restore keeps its need for the key of each record that a key can open. A backup from before the finish needs the old key, and design decision 10 gives the steps. A backup from after the finish needs the new key. It can hold marked records under the old ID, and then it needs the old key too (design decision 19, rule 8).
-- Conflict: none. This change has no restore that goes on without a key. The change `missing-key-encryption-keys` has the narrow owner-approved exception of 31 December 2026, with refusal as the default and the limits recorded in ADR 486. The wording "namespace key version" in decision 21 is not met on main; this change records the difference and does not edit the ADR beyond the narrow entry in ADR 486.
+- Conflict: none. This change has no restore that goes on without a key. The change `missing-key-encryption-keys` has the narrow owner-approved exception of 31 December 2026, with refusal as the default and the limits recorded in ADR 487. The wording "namespace key version" in decision 21 is not met on main; this change records the difference and does not edit the ADR beyond the narrow entry in ADR 487.
 
 **ADR 151: Redaction, and an item key for each history item** (approved by the owner: "The owner approved every decision of this ADR on 2026-10-17, after review rounds 1 and 2 of the pull request that adds it.").
 
 - Decisions that apply: 2 (changed by ADR 217) and the consequence about rotation. The consequence is in the section "Consequences", not in a numbered decision; it extends decision 3 (extends ADR 23 decision 3).
-- Changed by: ADR 154, 210, 217, 220, 384, 420 and 486. Current rule: this ADR, with ADR 154, 210, 217, 220, 384, 420, 486.
+- Changed by: ADR 154, 210, 217, 220, 384, 420 and 487. Current rule: this ADR, with ADR 154, 210, 217, 220, 384, 420, 487.
 - ADR 220 decision 7 also changes decision 2: the key blob is `namespaces/<namespace ID>/item-keys/<item key ID>/v<version>`, and ADR 281 adds the attempt part. The rewrap writes a new name of this form.
-- Decision 9: "The wrapper IDs of the item key records count in the start-up check of ADR 23 decision 3, as the wrapper IDs of data keys do." Main does not follow it. This change counts an item key under a held ID and leaves the refusal for another ID to the change `missing-key-encryption-keys`. **Narrowly changed by the owner on 31 December 2026, recorded in ADR 486:** decision 9 gets a separate startup and restore exception with refusal as the default, an exact lost key ID in the startup configuration on each start, a preview of counts and a separate explicit selection per restore, and only proven historical event logs, obsolete plans and job logs. It never waives state, secrets, an active plan, installation or namespace data keys, unknown material or mixed uses; a key kind or content label alone is insufficient; required retained evidence needs an independently readable copy; the loss is audited, items are marked unreadable, replay is prohibited and loss is never authorized deletion.
+- Decision 9: "The wrapper IDs of the item key records count in the start-up check of ADR 23 decision 3, as the wrapper IDs of data keys do." Main does not follow it. This change counts an item key under a held ID and leaves the refusal for another ID to the change `missing-key-encryption-keys`. **Narrowly changed by the owner on 31 December 2026, recorded in ADR 487:** decision 9 gets a separate startup and restore exception with refusal as the default, an exact lost key ID in the startup configuration on each start, a preview of counts and a separate explicit selection per restore, and only proven historical event logs, obsolete plans and job logs. It never waives state, secrets, an active plan, installation or namespace data keys, unknown material or mixed uses; a key kind or content label alone is insufficient; required retained evidence needs an independently readable copy; the loss is audited, items are marked unreadable, replay is prohibited and loss is never authorized deletion.
 - Decision 22: "A key blob that is missing with no ledger object and no shredded record stays an error in a restore, as ADR 30 decision 8 says for a missing blob." The missing or damaged key blob of a marked item key would be one more case (design decision 19, rule 10). **Conflict: yes, with a decision that the owner approved.** The owner decides (Q-5), which stays open. With a yes, the ADR of this change gets the item "Changes ADR 151 decision 22 (owner)", and ADR 151 the reverse item. The case is not built before the answer, and the owner decision of 31 December 2026 does not answer it.
 - Quote 1 (consequence): "A rotation of the key-encryption key (the rewrap command of ADR 23) must write a new key blob for each item key and delete the old one, in the live store and in each target. A target that holds a key wrapped by the old key-encryption key stays readable only with that key."
 - Quote 2 (ADR 217 decision 21, owner): "A restore of a backup made before a rotation of the key-encryption key needs the old key-encryption key, because the backup holds the wraps under it."
@@ -439,7 +439,7 @@ One question is open, for the owner:
 - Recommendation: yes, because one lost log must not stop all later backups. A file that is missing or damaged without a mark stays an error.
 
 The owner decision of 31 December 2026 answers startup and restore for a lost
-key-encryption key under ADR 486. It does not answer Q-5, and it does not
+key-encryption key under ADR 487. It does not answer Q-5, and it does not
 change ADR 151 decision 22 or ADR 30 decision 8. The answer here covers item
 keys that open an event log, a plan or a job log. It never covers an item key
 that protects state (design decision 19, rule 10). Only that rule depends on

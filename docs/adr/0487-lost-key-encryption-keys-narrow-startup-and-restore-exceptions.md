@@ -1,4 +1,4 @@
-# 486. Lost key-encryption keys: narrow startup and restore exceptions for historical payloads (owner)
+# 487. Lost key-encryption keys: narrow startup and restore exceptions for historical payloads (owner)
 
 Status: accepted · 2026-12-31. The project owner approved this decision on 31 December 2026
 

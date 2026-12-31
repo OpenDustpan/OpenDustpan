@@ -5,7 +5,7 @@ backup with item keys of another key. This change makes the start check
 complete and gives one narrow way to go on without a lost key.
 
 The owner approved separate exceptions for startup and restore for lost
-encryption keys on 31 December 2026 (`#5548`), recorded in ADR 486. The
+encryption keys on 31 December 2026 (`#5548`), recorded in ADR 487. The
 default stays refusal. ADR 151 decision 9 and ADR 217 decisions 21 and 23
 are amended narrowly. Startup requires an exact lost key ID in the startup
 configuration. Restore requires a separate
