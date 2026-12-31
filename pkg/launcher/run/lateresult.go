@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -88,7 +89,9 @@ func (r *phaseRun) changeBegan() bool {
 // not there to take the log. A success has the count of the resources when the
 // launcher has one. No count starts after the loss.
 func (r *phaseRun) lateFinish() protocol.Finish {
-	f := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: true}
+	f := protocol.Finish{
+		Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: true, UnstoredState: r.storedUnstoredState(),
+	}
 
 	// The phase failed before the loss, and the server can have that report. The
 	// steps of an earlier launcher do not make it a success.
@@ -106,21 +109,19 @@ func (r *phaseRun) lateFinish() protocol.Finish {
 
 	for i := range r.sess.Assignment.Steps {
 		s := &r.sess.Assignment.Steps[i]
-
 		st, err := r.store.Load(s.Name)
-
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			f.Message = fmt.Sprintf("step %s did not run: %s", s.Name, claimLostReason)
-		case err != nil || st.State != stepDone:
-			f.Message = fmt.Sprintf("step %s has no known end: %s", s.Name, claimLostReason)
-		case st.Reason != "" && !logReason(&st):
-			f.Message = fmt.Sprintf("step %s: %s", s.Name, st.Reason)
-		case st.ExitCode != 0 && !s.AllowFailure:
-			f.Message = fmt.Sprintf("step %s ended with the exit code %d", s.Name, st.ExitCode)
-		default:
-			continue
+		if err == nil && st.UnstoredState != nil {
+			f.UnstoredState = st.UnstoredState
 		}
+		if msg, failed := lateStepMessage(s.Name, s.AllowFailure, st, err); failed {
+			f.Message = msg
+
+			return f
+		}
+	}
+
+	if f.UnstoredState != nil {
+		f.Message = fmt.Sprintf("step %s: %s", f.UnstoredState.Step, recoveryFinishReason(f.UnstoredState))
 
 		return f
 	}
@@ -129,6 +130,48 @@ func (r *phaseRun) lateFinish() protocol.Finish {
 	f.ResourcesLeft = r.resourcesLeft
 
 	return f
+}
+
+func lateStepMessage(name string, allowFailure bool, st StepState, err error) (string, bool) {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Sprintf("step %s did not run: %s", name, claimLostReason), true
+	case err != nil || st.State != stepDone:
+		return fmt.Sprintf("step %s has no known end: %s", name, claimLostReason), true
+	case st.Reason != "" && !logReason(&st):
+		return fmt.Sprintf("step %s: %s", name, st.Reason), true
+	case st.ExitCode != 0 && !allowFailure:
+		return fmt.Sprintf("step %s ended with the exit code %d", name, st.ExitCode), true
+	default:
+		return "", false
+	}
+}
+
+// storedUnstoredState returns the recovery file report of the first step of
+// the assignment that has one, or nil when no stored state has one.
+func (r *phaseRun) storedUnstoredState() *protocol.UnstoredState {
+	for i := range r.sess.Assignment.Steps {
+		st, err := r.store.Load(r.sess.Assignment.Steps[i].Name)
+		if err == nil && st.UnstoredState != nil {
+			return st.UnstoredState
+		}
+	}
+
+	return nil
+}
+
+// recoveryFinishReason returns the failure text for a step that left a
+// recovery file. It holds no path and no content.
+func recoveryFinishReason(report *protocol.UnstoredState) string {
+	if report == nil {
+		return ""
+	}
+
+	if report.Result == job.UnstoredKept {
+		return "the step left a recovery file and the server kept it"
+	}
+
+	return "the step left a recovery file that the server did not accept: " + report.Reason
 }
 
 // logReason reports whether the reason of st only says that the log is not

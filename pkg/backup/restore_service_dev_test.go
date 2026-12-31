@@ -59,6 +59,8 @@ func dirtyReport() backup.DevStripReport {
 		NotHeld:        nil,
 		UnprovenKey:    nil,
 		Jobs:           nil,
+		HeldUnits:      nil,
+		MoreHeldUnits:  false,
 		Runners:        nil,
 		ErrorCode:      "",
 	}
@@ -552,6 +554,8 @@ func boundedRemovalReport() backup.DevStripReport {
 		NotHeld:        nil,
 		UnprovenKey:    nil,
 		Jobs:           nil,
+		HeldUnits:      nil,
+		MoreHeldUnits:  false,
 		Runners:        nil,
 		ErrorCode:      "",
 	}
@@ -706,6 +710,64 @@ func TestRestoreAuditsExpiredUpdateLeases(t *testing.T) {
 
 			checkExpiredLeaseEntries(t, appends, tc.want, id)
 		})
+	}
+}
+
+// TestRestoreAuditsHeldUnits checks that each unit with an open change hold gets
+// one audit entry of the restore, and that one entry stands for the units above
+// the limit.
+func TestRestoreAuditsHeldUnits(t *testing.T) {
+	t.Parallel()
+
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keep access %v", keep), func(t *testing.T) {
+			t.Parallel()
+
+			checkHeldUnitAudit(t, keep)
+		})
+	}
+}
+
+// checkHeldUnitAudit checks the report and the audit entries for one swap mode.
+func checkHeldUnitAudit(t *testing.T, keep bool) {
+	t.Helper()
+
+	setup := newRestoreServiceSetupWith(t, func(*backup.RestoreConfig) {})
+	setup.live.dev.heldUnits = slices.Repeat([]string{"ws-1"}, backup.MaxHeldUnits+1)
+
+	id, err := startRestoreOf(t, setup, restoreRequestOf(false, keep))
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	row := waitRestoreEnd(t, setup.regs, id)
+	if row.State != backup.RestoreSucceeded {
+		t.Fatalf("state = %q (%s), want succeeded", row.State, row.Error)
+	}
+
+	if row.DevReport == nil || !row.DevReport.MoreHeldUnits ||
+		!slices.Equal(row.DevReport.HeldUnits, setup.live.dev.heldUnits[:backup.MaxHeldUnits]) {
+		t.Fatalf("report = %+v, want the first %d held units and a notice of more", row.DevReport, backup.MaxHeldUnits)
+	}
+
+	setup.live.mu.Lock()
+	appends := slices.Clone(setup.live.dev.appends)
+	setup.live.mu.Unlock()
+
+	var named, rest int
+
+	for i := range appends {
+		switch object := appends[i].Object; {
+		case strings.Contains(object, id.String()+" keeps a change hold on the unit ws-1:"):
+			named++
+		case strings.Contains(object, id.String()+" keeps a change hold on more than 500 units"):
+			rest++
+		default:
+		}
+	}
+
+	if named != backup.MaxHeldUnits || rest != 1 {
+		t.Fatalf("audit entries = %d units and %d for the rest, want %d and 1", named, rest, backup.MaxHeldUnits)
 	}
 }
 

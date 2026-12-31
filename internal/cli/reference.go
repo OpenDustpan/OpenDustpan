@@ -402,8 +402,8 @@ func writeClients(out *strings.Builder) {
 	out.WriteString("`opendustpan namespace create`, the `opendustpan collection` and\n")
 	out.WriteString("`opendustpan placement` commands, `opendustpan backup`, `opendustpan backup\n")
 	out.WriteString("check`, `opendustpan upgrade check`, `opendustpan restore`, the\n")
-	out.WriteString("`opendustpan audit-chain` commands, `opendustpan runner pools list` and\n" +
-		"`opendustpan job plan` call\n")
+	out.WriteString("`opendustpan audit-chain` commands, `opendustpan runner pools list`,\n" +
+		"`opendustpan job plan` and `opendustpan units release-hold` call\n")
 	out.WriteString("a running server. They read the\n")
 	out.WriteString("server URL from `--server` or\n")
 	out.WriteString("`DUSTPAN_SERVER`, and the token from `DUSTPAN_ADMIN_TOKEN` or\n")
@@ -432,6 +432,15 @@ func writeClients(out *strings.Builder) {
 		"changes that need attention first and with the sensitive values masked. `--output json`\n" +
 		"prints the summary of the jobs API with all of its changes. The\n" +
 		"[jobs guide](../guides/jobs.md#read-what-a-job-will-change) shows the command.\n\n")
+	out.WriteString("`opendustpan units release-hold` needs a personal access token. Check the infrastructure\n" +
+		"before you release the holds. The command shows the jobs and asks you to type `yes`.\n" +
+		"`--yes` skips the question. The server records the reason in the audit log. If the jobs\n" +
+		"change, check them again before you run the command again.\n\n" +
+		"For a deleted unit, copy the exact UTC `deletedAt` value from the deleted units list.\n" +
+		"For example, add `--deleted-at 2026-12-01T10:00:00.123Z`. The command sends the same\n" +
+		"time with the preview and release. The preview must return that exact time.\n" +
+		"Omit this flag for a live unit. If the server cannot\n" +
+		"find that deletion, check the list again before you proceed.\n\n")
 	out.WriteString("`opendustpan key generate` calls no server and opens no database. It writes a\n")
 	out.WriteString("new key-encryption key file to the path in `--out` and refuses a file that\n")
 	out.WriteString("exists.\n")
@@ -486,6 +495,7 @@ func clientRows() []clientRow {
 		{"opendustpan placement delete <namespace> <rule-id>", PlacementDeleteCommand(nil)},
 		{"opendustpan runner pools list --namespace <namespace>", RunnerPoolsListCommand(nil)},
 		{"opendustpan job plan --namespace <namespace> <job-id>", JobPlanCommand(nil)},
+		{"opendustpan units release-hold --namespace <namespace> <unit-id> --reason <text>", ReleaseHoldCommand(nil)},
 		{"opendustpan backup", BackupCommand(nil)},
 		{"opendustpan backup check --backup <id>", BackupCheckCommand(nil)},
 		{"opendustpan restore --backup <id>", RestoreCommand(nil)},

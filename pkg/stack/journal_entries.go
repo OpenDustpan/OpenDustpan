@@ -377,26 +377,7 @@ func (j *JournalEntries) Batches(
 		return nil, fmt.Errorf("read journal batches: %w", err)
 	}
 
-	// Defense in depth: Append refuses a batch that takes the journal past the
-	// total bound. This check stays because two appends can pass that check at
-	// the same time, and because rows can come from a restored backup, so the
-	// build never reads more than the bound into memory.
-	if err := j.checkJournalTotal(refs, 0); err != nil {
-		return nil, fmt.Errorf("read journal batches of update %s: %w", update, err)
-	}
-
-	out := make([][]byte, 0, len(refs))
-
-	for i := range refs {
-		body, err := batchBody(ctx, bl, refs[i])
-		if err != nil {
-			return nil, err
-		}
-
-		out = append(out, body)
-	}
-
-	return out, nil
+	return j.readJournalRefs(ctx, bl, update, refs)
 }
 
 // Incomplete reports whether the update holds a recorded refusal for a batch
@@ -637,6 +618,34 @@ func newBatchBytes(stored []JournalBatchRef, sum [sha256.Size]byte, size int) in
 // maxJournalTotal returns the total bound of the stored journal of one update.
 func (j *JournalEntries) maxJournalTotal() int64 {
 	return int64(JournalTotalFactor) * int64(j.maxCheckpointBytes)
+}
+
+func (j *JournalEntries) readJournalRefs(
+	ctx context.Context,
+	bl *scopedBlobs,
+	update UpdateID,
+	refs []JournalBatchRef,
+) ([][]byte, error) {
+	// Defense in depth: Append refuses a batch that takes the journal past the
+	// total bound. This check stays because two appends can pass that check at
+	// the same time, and because rows can come from a restored backup, so the
+	// build never reads more than the bound into memory.
+	if err := j.checkJournalTotal(refs, 0); err != nil {
+		return nil, fmt.Errorf("read journal batches of update %s: %w", update, err)
+	}
+
+	out := make([][]byte, 0, len(refs))
+
+	for i := range refs {
+		body, err := batchBody(ctx, bl, refs[i])
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, body)
+	}
+
+	return out, nil
 }
 
 // checkJournalTotal refuses a journal whose refs, with extra more bytes, hold

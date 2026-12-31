@@ -116,6 +116,7 @@ func walkSweeper(n int, c *cursorBox) *ArtifactSweeper {
 		guard: nil, onDeleteWait: nil, clock: nil, operations: nil, audit: nil,
 		principal: nobody, authorizer: nil,
 		logger: slog.New(slog.DiscardHandler), now: walkNow,
+		unstored: nil,
 	}
 }
 

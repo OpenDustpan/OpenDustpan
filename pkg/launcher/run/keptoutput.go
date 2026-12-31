@@ -238,7 +238,9 @@ func (r *phaseRun) runOutput(
 		return res
 	}
 
-	return r.execStarted(ctx, program, cmd, log, k)
+	res, _ := r.execStarted(ctx, program, cmd, log, k)
+
+	return res
 }
 
 // check refuses an output that is not complete, too large or empty.

@@ -132,6 +132,9 @@ type Assignment struct {
 type Outcome struct {
 	// Succeeded is true when every step that cannot fail succeeded.
 	Succeeded bool
+	// LeaseLost is true when the launcher lost its lease before the result.
+	// The server cannot assume that the final state reached the store.
+	LeaseLost bool
 	// Message tells why a phase failed, in the words of the executor.
 	Message string
 	// ResourcesLeft is the count of the managed resources that the executor made in the
@@ -139,6 +142,9 @@ type Outcome struct {
 	// executor and no proof: the server uses it only for a state that the client
 	// encrypted.
 	ResourcesLeft *ResourceCount
+	// UnstoredState is what the launcher reports about a recovery file of a
+	// changing step: kept, lost or nil when it found no new file.
+	UnstoredState *UnstoredState
 }
 
 // Claimer is the port through which an executor takes, keeps and ends a

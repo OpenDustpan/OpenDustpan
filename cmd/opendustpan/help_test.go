@@ -46,6 +46,10 @@ func TestUsageGroupsByIntent(t *testing.T) {
 				"placement delete",
 				"runner pools list",
 				"job plan",
+				"job unstored-state show",
+				"job unstored-state read",
+				"job unstored-state store",
+				"units release-hold",
 				"registry release list",
 				"registry release show",
 				"registry keys list",
@@ -158,6 +162,7 @@ func TestHelpExitsZero(t *testing.T) {
 		{"placement", "delete", "--help"},
 		{"host", "create-temp-admin", "-h"},
 		{"backup", "check", "--help"},
+		{"units", "release-hold", "--help"},
 	} {
 		var stdout, stderr bytes.Buffer
 

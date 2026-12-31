@@ -44,17 +44,21 @@ const (
 	// StateFailed means that the latest change to end failed: an apply or destroy
 	// job, or a Pulumi CLI update.
 	StateFailed State = "failed"
+	// StateNotStored means that the last apply of the unit did not store its
+	// final state. A change hold with the reason final-state-missing or
+	// final-state-refused records this state, separately from the tool lock.
+	StateNotStored State = "state-not-stored"
 	// StateUnknown means that the drift state of the unit is not known.
 	StateUnknown State = "unknown"
 )
 
 // States returns the unit states in the order of the badges: failed,
-// awaiting-approval, apply-needed, drifted, running, queued, locked, unknown,
-// in-sync. The order picks no winner. This function is the one place that
+// state-not-stored, awaiting-approval, apply-needed, drifted, running, queued,
+// locked, unknown, in-sync. The order picks no winner. This function is the one place that
 // holds the order. It returns a new slice on each call.
 func States() []State {
 	return []State{
-		StateFailed, StateAwaitingApproval, StateApplyNeeded, StateDrifted,
+		StateFailed, StateNotStored, StateAwaitingApproval, StateApplyNeeded, StateDrifted,
 		StateRunning, StateQueued, StateLocked, StateUnknown, StateInSync,
 	}
 }
@@ -125,7 +129,7 @@ func (e Entry) since(s State) (time.Time, bool) {
 		return e.approvalSince, !e.approvalSince.IsZero()
 	case StateLocked:
 		return e.lockSince()
-	case StateInSync, StateApplyNeeded, StateDrifted, StateFailed, StateUnknown:
+	case StateInSync, StateApplyNeeded, StateDrifted, StateFailed, StateNotStored, StateUnknown:
 		return time.Time{}, false
 	}
 

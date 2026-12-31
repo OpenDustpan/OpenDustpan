@@ -699,7 +699,13 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 
 		return r.finish(
 			ctx,
-			protocol.Finish{Succeeded: false, Message: reason, ResourcesLeft: nil, LeaseLost: false},
+			protocol.Finish{
+				Succeeded:     false,
+				Message:       reason,
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+				UnstoredState: nil,
+			},
 			code,
 		)
 	}
@@ -1096,6 +1102,8 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 		r.phaseEnd = time.Now().Add(limit)
 	}
 
+	var unstored *protocol.UnstoredState
+
 	for i := range r.sess.Assignment.Steps {
 		step := &r.sess.Assignment.Steps[i]
 
@@ -1108,7 +1116,7 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 
 			return protocol.Finish{
 				Succeeded: false, Message: fmt.Sprintf("step %s: %s", step.Name, phaseLimitReason(limit)),
-				ResourcesLeft: nil, LeaseLost: false,
+				ResourcesLeft: nil, LeaseLost: false, UnstoredState: unstored,
 			}
 		}
 
@@ -1117,6 +1125,9 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 		}
 
 		res := r.runStep(ctx, step)
+		if res.unstored != nil {
+			unstored = res.unstored
+		}
 
 		// A failed removal counts also after a failed step: the directory can
 		// still hold the files of the step.
@@ -1124,29 +1135,45 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 			return r.removeFailed(ctx, i, err)
 		}
 
-		switch {
-		case r.isLost():
-			return protocol.Finish{Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil, LeaseLost: false}
-		case res.reason != "":
-			return protocol.Finish{
-				Succeeded:     false,
-				Message:       fmt.Sprintf("step %s: %s", step.Name, res.reason),
-				ResourcesLeft: nil,
-				LeaseLost:     false,
-			}
-		case res.exitCode != 0 && !step.AllowFailure:
-			return protocol.Finish{
-				Succeeded:     false,
-				Message:       fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
-				ResourcesLeft: nil,
-				LeaseLost:     false,
-			}
-		default:
-			// The step succeeded, or its failure is allowed: the next step runs.
+		if finish, done := r.stepFinish(step.Name, step.AllowFailure, res, unstored); done {
+			return finish
 		}
 	}
 
-	return protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft, LeaseLost: false}
+	return protocol.Finish{
+		Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft, LeaseLost: false, UnstoredState: nil,
+	}
+}
+
+func (r *phaseRun) stepFinish(
+	stepName string, allowFailure bool, res stepResult, unstored *protocol.UnstoredState,
+) (protocol.Finish, bool) {
+	switch {
+	case r.isLost():
+		return protocol.Finish{
+			Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil, LeaseLost: false,
+			UnstoredState: unstored,
+		}, true
+	case res.reason != "":
+		return protocol.Finish{
+			Succeeded: false, Message: fmt.Sprintf("step %s: %s", stepName, res.reason),
+			ResourcesLeft: nil, LeaseLost: false, UnstoredState: unstored,
+		}, true
+	case res.exitCode != 0 && !allowFailure:
+		return protocol.Finish{
+			Succeeded: false, Message: fmt.Sprintf("step %s ended with the exit code %d", stepName, res.exitCode),
+			ResourcesLeft: nil, LeaseLost: false, UnstoredState: unstored,
+		}, true
+	case res.unstored != nil:
+		return protocol.Finish{
+			Succeeded: false, Message: fmt.Sprintf("step %s: %s", stepName, recoveryFinishReason(res.unstored)),
+			ResourcesLeft: nil, LeaseLost: false, UnstoredState: unstored,
+		}, true
+	default:
+		var none protocol.Finish
+
+		return none, false
+	}
 }
 
 // phaseEnded reports whether the time limit of the phase ended. A phase with no limit has no
@@ -1173,6 +1200,7 @@ func (r *phaseRun) sandboxFinish(ctx context.Context, step string, err error) pr
 		Message:       fmt.Sprintf("step %s: %s", step, sandboxReason(err)),
 		ResourcesLeft: nil,
 		LeaseLost:     false,
+		UnstoredState: nil,
 	}
 }
 
@@ -1198,6 +1226,7 @@ func (r *phaseRun) removeFailed(ctx context.Context, i int, err error) protocol.
 		Message:       fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err)),
 		ResourcesLeft: nil,
 		LeaseLost:     false,
+		UnstoredState: nil,
 	}
 }
 

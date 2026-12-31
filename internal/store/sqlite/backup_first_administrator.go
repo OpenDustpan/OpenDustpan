@@ -9,7 +9,7 @@ func sqliteFirstAdministratorBackupTables() []sqliteBackupTable {
 		{
 			table: backup.TableFirstAdministrator,
 			columns: []string{
-				"id", backupColPrincipalID, "grant_id", "session_id", backupColCreatedBy, "made_at_ms",
+				"id", backupColPrincipalID, "grant_id", backupColSessionID, backupColCreatedBy, "made_at_ms",
 			},
 		},
 	}

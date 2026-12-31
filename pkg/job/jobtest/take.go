@@ -416,7 +416,7 @@ func testTakeDeleted(t *testing.T, h Harness) {
 		end  func(a *job.Assignment)
 	}{
 		{"the runner ends the phase", func(a *job.Assignment) {
-			if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "no", ResourcesLeft: nil}); err != nil {
+			if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{LeaseLost: false, Succeeded: false, Message: "no", ResourcesLeft: nil, UnstoredState: nil}); err != nil {
 				t.Fatalf("Finish = %v", err)
 			}
 		}},

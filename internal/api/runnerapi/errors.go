@@ -440,6 +440,22 @@ func classifyProtocolOther(
 		return mk(http.StatusNotFound, protocol.ErrorNotFound, errSweepStoreOff)
 	}
 
+	if errors.Is(err, job.ErrUnstoredTooLarge) {
+		return mk(http.StatusRequestEntityTooLarge, protocol.ErrorTooLarge, job.ErrUnstoredTooLarge)
+	}
+
+	if errors.Is(err, job.ErrUnstoredConflict) {
+		return mk(http.StatusConflict, protocol.ErrorConflict, job.ErrUnstoredConflict)
+	}
+
+	if errors.Is(err, job.ErrUnstoredClosed) {
+		return mk(http.StatusConflict, protocol.ErrorClaimLost, job.ErrUnstoredClosed)
+	}
+
+	if errors.Is(err, job.ErrUnstoredNone) {
+		return mk(http.StatusBadRequest, protocol.ErrorInvalid, job.ErrUnstoredNone)
+	}
+
 	if refusal, ok := sweepFinishRefused(err, mk); ok {
 		return refusal.status, refusal.body
 	}
@@ -543,3 +559,7 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 		h.logger.WarnContext(ctx, "write response failed", slog.String("error", err.Error()))
 	}
 }
+
+// errWrongRecoverySessionKind reports an ended session that is not a launcher
+// session for a recovery file.
+var errWrongRecoverySessionKind = errors.New("the session of a recovery file has the wrong kind")

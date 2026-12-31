@@ -462,3 +462,12 @@ func TraceStatements(t *testing.T, s *Store, statements *[]string) {
 		t.Fatal(err)
 	}
 }
+
+// SetHoldSwapFailure injects a failure after the opening writes and before commit.
+func SetHoldSwapFailure(s *Store, err error) {
+	if err == nil {
+		s.swapBeforeCommitHook = nil
+		return
+	}
+	s.swapBeforeCommitHook = func(context.Context) error { return err }
+}

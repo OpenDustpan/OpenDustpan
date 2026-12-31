@@ -24,7 +24,7 @@ func portableBreakGlassReviewTables() []PortableTable {
 				{Name: "calendar", Kind: KindText},
 				{Name: "calendar_from_namespace", Kind: KindText},
 				{Name: "calendar_from_group", Kind: KindText},
-				{Name: "step", Kind: KindInteger},
+				{Name: portColStep, Kind: KindInteger},
 				{Name: "next_notice_at_ms", Kind: KindTime},
 				{Name: "verdict_reviewer", Kind: KindText},
 				{Name: "verdict_note", Kind: KindText},

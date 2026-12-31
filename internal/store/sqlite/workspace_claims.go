@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -62,6 +63,33 @@ type workspaceClaimTx struct {
 	q       *db.Queries
 	ws      workspace.ID
 	fence   namespace.Fence
+}
+
+// CheckHoldReleaseClaims refuses a new lineage while another holder can
+// still upload state. The workspace lock orders this read with new claims
+// and renewals. The caller must also check the exact open holds, running
+// jobs and state lock, and publish in this same transaction.
+func (t *workspaceClaimTx) CheckHoldReleaseClaims(ctx context.Context) error {
+	return checkHoldReleaseClaims(ctx, t.q, t.ws)
+}
+
+func checkHoldReleaseClaims(ctx context.Context, q *db.Queries, ws workspace.ID) error {
+	now, err := storeNow(ctx, q)
+	if err != nil {
+		return fmt.Errorf("read the time for a change hold: %w", err)
+	}
+
+	c, err := q.GetCompetingChangeHoldClaim(ctx, db.GetCompetingChangeHoldClaimParams{
+		WorkspaceID: ws.String(), NowMs: now,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read a competing apply claim: %w", err)
+	}
+
+	return &changehold.ClaimInUseError{Claim: c.ID, Job: c.JobID, Principal: c.Principal}
 }
 
 // Workspace implements workspace.ClaimTx. It reads the row in the
@@ -163,6 +191,10 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 	}
 
 	if err := workspace.CheckClaimEntry(t.fence, entry); err != nil {
+		return err
+	}
+
+	if err := t.refuseUnderHold(ctx, c.JobID); err != nil {
 		return err
 	}
 
@@ -321,6 +353,18 @@ func (t *workspaceClaimTx) endAccepted(ctx context.Context, c *workspace.Claim, 
 	}
 
 	return nil
+}
+
+// refuseUnderHold refuses a new claim of the job on a held workspace. It sits at
+// the write of the claim, so no caller of the store registers one without it.
+func (t *workspaceClaimTx) refuseUnderHold(ctx context.Context, jobID string) error {
+	w, err := t.Workspace(ctx)
+	if err != nil {
+		return err
+	}
+
+	return refuseUnderHold(ctx, t.q, changehold.Write{Job: jobID, NewClaim: true},
+		holdUnitOfWorkspace(w.Ref, t.ws.String()), workspace.ErrLocked)
 }
 
 // readWorkspaceClaims reads the claims of a workspace in accept order.

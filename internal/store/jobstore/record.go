@@ -145,6 +145,10 @@ func (s *Store) BeginStep(ctx context.Context, pc job.PhaseClaim, name string) e
 			return err
 		}
 
+		if err := beginHold(ctx, tx, begunStep{job: &j, pc: &pc, name: name, at: now}); err != nil {
+			return err
+		}
+
 		return save(ctx, tx, &j)
 	})
 }
@@ -729,11 +733,12 @@ func failPhase(ctx context.Context, tx Tx, j *job.Job, pc *job.PhaseClaim, why e
 		Job: j.ID, Version: j.Version, Event: job.EventPhaseFailed, Wait: job.WaitNone, Reason: msg, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: &job.OperationEnd{
-			Delay:   0,
-			Claim:   pc.Claim,
-			Kind:    job.EndFail,
-			Refusal: "", Avoid: nil,
-			Failure: durable.Failure{Message: msg, Final: true, RetryAfter: 0},
+			Delay:    0,
+			Claim:    pc.Claim,
+			Kind:     job.EndFail,
+			Reported: false, LeaseLost: false, Refusal: "", Avoid: nil,
+			Failure:       durable.Failure{Message: msg, Final: true, RetryAfter: 0},
+			UnstoredState: nil,
 		},
 	}
 

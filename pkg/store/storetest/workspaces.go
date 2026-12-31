@@ -4830,6 +4830,23 @@ func serviceOver(t *testing.T, s WorkspaceStore) *workspace.Service {
 func servicesOver(t *testing.T, s WorkspaceStore, n int) []*workspace.Service {
 	t.Helper()
 
+	cfg := workspaceConfigOver(t, s)
+	services := make([]*workspace.Service, n)
+	for i := range services {
+		svc, err := workspace.NewService(cfg)
+		if err != nil {
+			t.Fatalf("workspace service: %v", err)
+		}
+
+		services[i] = svc
+	}
+
+	return services
+}
+
+func workspaceConfigOver(t *testing.T, s WorkspaceStore) workspace.Config {
+	t.Helper()
+
 	nsSvc, err := namespace.NewService(namespace.Config{Store: s, Now: nil, Installation: "eu-west"})
 	if err != nil {
 		t.Fatalf("namespace service: %v", err)
@@ -4846,7 +4863,6 @@ func servicesOver(t *testing.T, s WorkspaceStore, n int) []*workspace.Service {
 		}
 	})
 
-	services := make([]*workspace.Service, n)
 	sealer := testSealer(t, nsSvc)
 
 	// The cases build every blob key inside the scope of its namespace, so
@@ -4859,33 +4875,24 @@ func servicesOver(t *testing.T, s WorkspaceStore, n int) []*workspace.Service {
 		}
 	})
 
-	for i := range services {
-		svc, err := workspace.NewService(workspace.Config{
-			BlobSweep:          workspacetest.BlobSweep(t),
-			ManualLocks:        nil,
-			JobWrites:          nil,
-			BlobGuard:          blobguardtest.None{},
-			Workspaces:         s,
-			States:             s,
-			Blobs:              blobs,
-			Namespaces:         nsSvc,
-			OutOfScope:         refusals,
-			Sealer:             sealer,
-			Logger:             nil,
-			Now:                now,
-			MaxStateBytes:      0,
-			MaxPendingVersions: 0,
-			Retention:          0,
-			OnDeleteWait:       nil,
-		})
-		if err != nil {
-			t.Fatalf("workspace service: %v", err)
-		}
-
-		services[i] = svc
+	return workspace.Config{
+		BlobSweep:          workspacetest.BlobSweep(t),
+		ManualLocks:        nil,
+		JobWrites:          nil,
+		BlobGuard:          blobguardtest.None{},
+		Workspaces:         s,
+		States:             s,
+		Blobs:              blobs,
+		Namespaces:         nsSvc,
+		OutOfScope:         refusals,
+		Sealer:             sealer,
+		Logger:             nil,
+		Now:                now,
+		MaxStateBytes:      0,
+		MaxPendingVersions: 0,
+		Retention:          0,
+		OnDeleteWait:       nil,
 	}
-
-	return services
 }
 
 // testSealer returns a sealer with a fixed key-encryption key, so the

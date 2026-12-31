@@ -151,6 +151,7 @@ func finishJobTokenPhase(ctx context.Context, t *testing.T, run *launched) {
 				Message:       "the claim step ends the job",
 				ResourcesLeft: nil,
 				LeaseLost:     false,
+				UnstoredState: nil,
 			},
 		)
 	})

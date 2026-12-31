@@ -192,23 +192,24 @@ func TestValidateRefusesASessionThatIsNotThePid(t *testing.T) {
 			t.Parallel()
 
 			st := StepState{
-				Name:         "step",
-				State:        stepRunning,
-				ExitCode:     -1,
-				Reason:       "",
-				StartedAt:    "",
-				FinishedAt:   "",
-				NextLogSeq:   0,
-				LogChunks:    0,
-				LogSHA256:    "",
-				LogNotStore:  false,
-				Pid:          12345,
-				PidStart:     "0123abcd-0000:42",
-				BootID:       "0123abcd-0000",
-				Sid:          12345,
-				Reported:     false,
-				CleanupMode:  "",
-				SweepFailure: "",
+				Name:          "step",
+				State:         stepRunning,
+				ExitCode:      -1,
+				Reason:        "",
+				StartedAt:     "",
+				FinishedAt:    "",
+				NextLogSeq:    0,
+				LogChunks:     0,
+				LogSHA256:     "",
+				LogNotStore:   false,
+				Pid:           12345,
+				PidStart:      "0123abcd-0000:42",
+				BootID:        "0123abcd-0000",
+				Sid:           12345,
+				Reported:      false,
+				CleanupMode:   "",
+				SweepFailure:  "",
+				UnstoredState: nil,
 			}
 			change(&st)
 
@@ -251,6 +252,7 @@ func startingState() StepState {
 		Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
 		PidStart: "", BootID: "", Sid: 0, Reported: false, CleanupMode: "", SweepFailure: "",
+		UnstoredState: nil,
 	}
 }
 

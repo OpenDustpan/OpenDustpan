@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 )
 
 // echoRequestID is the request ID that each error text of the echo server
@@ -58,10 +59,28 @@ func echoCommands(server string) map[string][]string {
 			"prod",
 			"acme",
 		},
-		"placement list":     {"--server", server, "acme"},
-		"placement delete":   {"--server", server, "acme", "plr-aaaa"},
-		"runner pools list":  {"--server", server, "--namespace", "acme"},
-		"job plan":           {"--server", server, "--namespace", "acme", "job-aaaa"},
+		"placement list":    {"--server", server, "acme"},
+		"placement delete":  {"--server", server, "acme", "plr-aaaa"},
+		"runner pools list": {"--server", server, "--namespace", "acme"},
+		"job plan":          {"--server", server, "--namespace", "acme", "job-aaaa"},
+		"job unstored-state show": {
+			"--server", server, "--namespace", "acme",
+			"--attempt", "att-0123456789abcdef0123456789abcdef",
+			"--invocation", "inv-0123456789abcdef0123456789abcdef", "job-aaaa",
+		},
+		"job unstored-state read": {
+			"--server", server, "--namespace", "acme",
+			"--attempt", "att-0123456789abcdef0123456789abcdef",
+			"--invocation", "inv-0123456789abcdef0123456789abcdef",
+			"--out", os.TempDir() + "/opendustpan-echo-" + rand.Text() + ".tfstate", "job-aaaa",
+		},
+		"job unstored-state store": {
+			"--server", server, "--namespace", "acme",
+			"--attempt", "att-0123456789abcdef0123456789abcdef",
+			"--invocation", "inv-0123456789abcdef0123456789abcdef",
+			"--sha256", strings.Repeat("ab", 32), "--version", "sv-1", "job-aaaa",
+		},
+		"units release-hold": {"--server", server, "--namespace", "acme", "ws-1", "--reason", "checked", "--yes"},
 		"upgrade check":      {"--server", server},
 		"backup check":       {"--server", server, "--backup", "bkp-aaaa"},
 		"store check":        {"--server", server, "--target", "blobs"},
@@ -153,7 +172,8 @@ func echoAnswers(t *testing.T, token string) map[string]http.HandlerFunc {
 // new command fails the test until a person adds its arguments, or the reason
 // why it sends no token.
 func TestNoCommandPrintsATokenFromAnAnswer(t *testing.T) {
-	sent, other := "fake-"+rand.Text(), "fake-"+rand.Text()
+	// Hold release accepts only access-token-shaped credentials.
+	sent, other := accesstoken.SecretPrefix+(rand.Text() + rand.Text())[:43], "fake-"+rand.Text()
 
 	for _, layer := range []struct {
 		name string
@@ -191,7 +211,13 @@ func TestNoCommandPrintsATokenFromAnAnswer(t *testing.T) {
 
 					layer.run(ctx, command, args, &out)
 
-					checkEcho(t, strings.Join(command.Path, " "), out.String(), layer.echo, wantedText(name))
+					path := strings.Join(command.Path, " ")
+					wanted := wantedText(name)
+					if path == "units release-hold" && wanted != "" {
+						// Hold errors omit the entire response because it may repeat the private reason.
+						wanted = "cannot read holds, check the server and token"
+					}
+					checkEcho(t, path, out.String(), layer.echo, wanted)
 				})
 			})
 		}

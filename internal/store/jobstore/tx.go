@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/jobexpiry"
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -287,6 +288,7 @@ type Tx interface {
 	FinishCompletion(ctx context.Context, result any) error
 
 	ArtifactTx
+	HoldTx
 	RedactionTx
 
 	// ItemKeys returns the item key part of this transaction, under fence, so
@@ -388,6 +390,39 @@ type LogRow struct {
 	// ExpiresMs is the end of the retention period, or 0 for a version that is
 	// reserved or redacted.
 	ExpiresMs int64
+}
+
+// HoldTx writes the change holds of one transaction. The Tx of every adapter
+// implements it.
+type HoldTx interface {
+	// HoldForOpening returns the unopened hold of the authorized live unit,
+	// or false after a conflicting change.
+	HoldForOpening(ctx context.Context, in changehold.Opening) (*changehold.Hold, bool, error)
+	// ExpiredHolds finds unopened holds whose claim is no longer live at now.
+	ExpiredHolds(ctx context.Context, after changehold.Key, limit int32, now time.Time) ([]changehold.Candidate, error)
+	// InsertHold stores the hold h in the namespace ns. The parameter tool names the
+	// tool of the unit. It changes nothing when a hold with the key of h exists.
+	InsertHold(ctx context.Context, ns namespace.Name, tool string, h *changehold.Hold) error
+	// StandingHolds returns the holds of the unit unitID that did not end, as
+	// they are at now.
+	StandingHolds(ctx context.Context, unitID string, now time.Time) ([]changehold.Row, error)
+	// ConfirmHold ends the unopened hold of key that claim began, at the
+	// time at, only when the attempt stored a durable final state version and
+	// the server recorded no refused state write after that. It reports the
+	// reason when the hold stays unopened for a person.
+	ConfirmHold(
+		ctx context.Context,
+		key changehold.Key,
+		claim durable.Claim,
+		at time.Time,
+	) (changehold.ConfirmResult, error)
+	// RecordHoldResult keeps the first accepted result for an open hold of
+	// this phase and claim. It never opens, confirms or releases a hold.
+	RecordHoldResult(ctx context.Context, key changehold.Key, claim durable.Claim, state job.State) error
+	// OpenHold opens the hold of key with code at the time at. It reports
+	// false, and changes nothing, for a hold that opened, that ended or that
+	// does not exist.
+	OpenHold(ctx context.Context, key changehold.Key, code changehold.OpenCode, at time.Time) (bool, error)
 }
 
 // ArtifactTx reads and writes the rows of plans, log versions and log chunks

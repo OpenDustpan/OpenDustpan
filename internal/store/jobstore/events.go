@@ -70,6 +70,8 @@ func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now t
 		return err
 	}
 
+	markReported(next, c.End, now)
+
 	//nolint:exhaustive // Every event that is not listed changes the state only.
 	switch c.Event {
 	case job.EventDispatch:
@@ -87,6 +89,13 @@ func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now t
 	default:
 		// Every other event changes the state only.
 		return nil
+	}
+}
+
+func markReported(next *job.Job, end *job.OperationEnd, now time.Time) {
+	if end != nil && end.Reported && next.Current < len(next.Phases) &&
+		next.Phases[next.Current].ReportedAt.IsZero() {
+		next.Phases[next.Current].ReportedAt = now
 	}
 }
 

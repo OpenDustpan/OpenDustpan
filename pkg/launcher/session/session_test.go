@@ -267,7 +267,10 @@ func TestOpenAndCalls(t *testing.T) {
 			return err
 		},
 		func() error {
-			return sess.Finish(ctx, protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false})
+			return sess.Finish(
+				ctx,
+				protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil},
+			)
 		},
 	}
 
@@ -414,7 +417,13 @@ func TestErrorsMapToSentinels(t *testing.T) {
 
 			sess := open(t, newFake(t, opened(t, answer)))
 
-			failed := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false}
+			failed := protocol.Finish{
+				Succeeded:     false,
+				Message:       "",
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+				UnstoredState: nil,
+			}
 			if err := sess.Finish(t.Context(), failed); !errors.Is(err, tc.want) {
 				t.Fatalf("Finish = %v, want %v", err, tc.want)
 			}

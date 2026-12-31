@@ -170,6 +170,7 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 				Message:       "the merge of job A committed",
 				ResourcesLeft: nil,
 				LeaseLost:     false,
+				UnstoredState: nil,
 			},
 		)
 	})

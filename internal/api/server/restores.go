@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/admit"
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -184,6 +185,10 @@ type getRestoreResponse struct {
 	// LeftOutJobs is set when the restored backup left out the body of ended
 	// jobs, because the server of the backup could not read it.
 	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs,omitempty"`
+	// HeldUnits lists the first 500 unit IDs with an open change hold at the swap.
+	HeldUnits []string `json:"heldUnits,omitempty"`
+	// MoreHeldUnits is true when the swap found more held units.
+	MoreHeldUnits bool `json:"moreHeldUnits,omitempty"`
 	// Runners is set when the restore changed a runner or a join token of the
 	// backup, or brought back active ones into an empty installation.
 	Runners *restoredRunnersJSON `json:"runners,omitempty"`
@@ -522,6 +527,16 @@ func restoreAnswerOf(record backup.RestoreRecord) (getRestoreResponse, error) {
 		return getRestoreResponse{}, err
 	}
 
+	var held []string
+	var more bool
+
+	if r := record.DevReport; r != nil {
+		held, more = r.HeldUnits, r.MoreHeldUnits
+		if !changehold.KnownUnitIDs(held, backup.MaxHeldUnits) || (more && len(held) != backup.MaxHeldUnits) {
+			return getRestoreResponse{}, fmt.Errorf("stored held units of restore %s: %w", record.ID, backup.ErrCorrupt)
+		}
+	}
+
 	doc := getRestoreResponse{
 		ID:          record.ID.String(),
 		State:       string(record.State),
@@ -541,6 +556,8 @@ func restoreAnswerOf(record backup.RestoreRecord) (getRestoreResponse, error) {
 		Jobs:             restoredJobsOf(record),
 		LeftOutJobs:      leftOutJobsOf(record),
 		UnprovenKey:      unprovenKeyOf(record),
+		HeldUnits:        held,
+		MoreHeldUnits:    more,
 		Runners:          restoredRunnersOf(record),
 		MissingBlobLimit: missingBlobLimit(),
 		Cleanup:          cleanup,

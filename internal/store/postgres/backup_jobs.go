@@ -50,7 +50,7 @@ func pgCopyJobTables() []pgCopyTable {
 		{
 			table: jobLogsTable,
 			columns: []string{
-				"id", pgColNamespaceID, pgColJobID, "phase", "step", "token", pgColCreatedAtMs, pgColExpiresAtMs,
+				"id", pgColNamespaceID, pgColJobID, pgColPhase, pgColStep, "token", pgColCreatedAtMs, pgColExpiresAtMs,
 			},
 			orderBy: []string{"id"},
 		},
@@ -63,12 +63,50 @@ func pgCopyJobTables() []pgCopyTable {
 				pgColSHA256,
 				"size",
 				"confirmed",
-				"stored_size",
-				"stored_md5",
+				pgColStoredSize,
+				pgColStoredMD5,
 				pgColBlobKey,
 			},
 			orderBy: []string{"log_id", pgColSeq},
 		},
+		pgCopyJobUnstoredTable(),
+		{
+			table:   changeHoldTable,
+			columns: changeHoldColumns(),
+			orderBy: []string{pgColUnitID, pgColCause, pgColJobID, pgColPhase},
+		},
+	}
+}
+
+func pgCopyJobUnstoredTable() pgCopyTable {
+	return pgCopyTable{
+		table: "job_unstored_states",
+		columns: []string{
+			pgColNamespaceID,
+			pgColJobID,
+			pgColAttemptID,
+			"invocation_id",
+			"workspace_id",
+			pgColSessionID,
+			pgColStep,
+			"claim_id",
+			"timing",
+			"result",
+			pgColReason,
+			"item_key",
+			pgColBlobKey,
+			pgColStoredMD5,
+			pgColStoredSize,
+			pgColSHA256,
+			"size",
+			"received_at_ms",
+			"stored_at_ms",
+			pgColExpiresAtMs,
+			"reconciled_at_ms",
+			"stored_version_id",
+			"stored_by",
+		},
+		orderBy: []string{pgColNamespaceID, pgColJobID, pgColAttemptID, "invocation_id"},
 	}
 }
 

@@ -269,6 +269,28 @@ type BreakGlassReview struct {
 	Version               int64
 }
 
+type ChangeHold struct {
+	UnitID             string
+	Cause              string
+	JobID              string
+	Phase              int64
+	NamespaceID        string
+	Tool               string
+	OperationID        string
+	ClaimToken         int64
+	StartedAtMs        int64
+	OpenedAtMs         sql.NullInt64
+	OpenCode           string
+	EndedAtMs          sql.NullInt64
+	EndKind            string
+	EndedBy            string
+	EndReason          string
+	StateStored        int64
+	StateRefused       int64
+	BaseStateVersionID string
+	AcceptedOutcome    string
+}
+
 type ChangeOrder struct {
 	ID              string
 	NamespaceID     string
@@ -939,6 +961,32 @@ type JobToken struct {
 	ClaimToken     int64
 	ExpiresAtMs    int64
 	CreatedAtMs    int64
+}
+
+type JobUnstoredState struct {
+	NamespaceID     string
+	JobID           string
+	AttemptID       string
+	InvocationID    string
+	WorkspaceID     string
+	SessionID       string
+	Step            string
+	ClaimID         string
+	Timing          string
+	Result          string
+	Reason          string
+	ItemKey         string
+	BlobKey         string
+	StoredMd5       string
+	StoredSize      sql.NullInt64
+	Sha256          string
+	Size            sql.NullInt64
+	ReceivedAtMs    int64
+	StoredAtMs      sql.NullInt64
+	ExpiresAtMs     sql.NullInt64
+	ReconciledAtMs  sql.NullInt64
+	StoredVersionID string
+	StoredBy        string
 }
 
 type LocalUser struct {

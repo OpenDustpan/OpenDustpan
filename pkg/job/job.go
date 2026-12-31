@@ -102,6 +102,11 @@ var (
 	// the lock (manuallock.LockedError), which names the holder and the
 	// reason. A phase that runs already is not affected.
 	ErrLocked = errors.New("a manual lock covers the unit")
+	// ErrChangeHold reports a dispatch or a claim of a phase that changes
+	// resources while a change hold stops the changes of the unit. The store
+	// wraps the error of the hold, which names the job and the command that
+	// releases it. Break-glass does not pass it.
+	ErrChangeHold = errors.New("a change hold stops the changes of the unit")
 	// ErrUnprovenSuccess reports a success of a phase that the step records or the
 	// stored plan of the phase do not support. An error that wraps it wraps ErrInvalid too.
 	ErrUnprovenSuccess = errors.New("the records of the phase do not support its success")
@@ -685,6 +690,10 @@ type Phase struct {
 	Decision   *PlanDecision
 	StartedAt  time.Time
 	FinishedAt time.Time
+	// ReportedAt is the time the phase ended with a signed result of its
+	// holder, or zero. A finish closes the recovery window of the phase at
+	// this time, even when a hold stays open for a missing final state.
+	ReportedAt time.Time
 	// Earlier are the attempts of a plan phase that a replan ended, the oldest
 	// first. The other fields describe the attempt that goes on, except Claims,
 	// Steps and ProxyLogs, which count and hold all attempts, and Executor, which

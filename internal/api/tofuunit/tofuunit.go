@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -295,4 +296,19 @@ func (u Rules) permits(
 	}
 
 	return false, nil
+}
+
+// ForceUnlockRefusal returns the command for the authorized workspace.
+// Never send a wrapped storage error or a job identifier to the client.
+func ForceUnlockRefusal(err error) (string, bool) {
+	held, ok := errors.AsType[*changehold.HeldError](err)
+	if !ok || held == nil || held.Running {
+		return "", false
+	}
+
+	if _, parseErr := namespace.ParseName(held.Namespace); parseErr != nil || !changehold.KnownUnitID(held.UnitID) {
+		return "This workspace has an open change hold.", true
+	}
+
+	return "This workspace has an open change hold. Examine the infrastructure. Then run " + held.ReleaseCommand(), true
 }

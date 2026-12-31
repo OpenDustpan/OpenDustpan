@@ -21,6 +21,13 @@ func tripTotal(terms []tripTerm) int {
 	return total
 }
 
+// The dev strip saves two reads of change_holds. One check of the
+// staged rows and four statements to merge the holds add five trips.
+// To audit holds owned by the restored namespace, openOwnedHolds
+// reads the search path, selects the live schema and restores the
+// path afterwards. The scan reads one empty page at both sizes.
+const changeHoldRestoreTrips = -2 + 1 + 4 + 3 + 1
+
 // restoreTerms returns the parts of the fixed part of restoreModel, sorted by
 // name. The comment of a term gives the reason for it. A term that another
 // count uses too takes its value from a constant, and the constant has the
@@ -90,6 +97,7 @@ func restoreTerms1() []tripTerm {
 		// than perTable gives. The measured run makes 6 round trips for that table, not 7, at 3
 		// and at 30 units, so the difference does not grow with the units.
 		{"breakGlassReview", -1},
+		{"changeHoldTable", changeHoldRestoreTrips},
 		// The change in the fixed part for the tables change_orders and change_order_units, which
 		// are in Tables. The dev strip counts no rows in them, so each costs 2 round trips fewer
 		// than a table in the model, 4 fewer in all. The check of the staged change orders reads

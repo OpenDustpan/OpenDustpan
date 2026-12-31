@@ -76,6 +76,9 @@ type StepState struct {
 	// SweepFailure the reason of a failed sweep. A restart reports them.
 	CleanupMode  protocol.CleanupMode  `json:"cleanupMode,omitempty"`
 	SweepFailure protocol.SweepFailure `json:"sweepFailure,omitempty"`
+	// UnstoredState is the recovery file fact of a changing step. A restart
+	// reports it with the finish of the phase.
+	UnstoredState *protocol.UnstoredState `json:"unstoredState,omitempty"`
 }
 
 // The operations of the store that a test can fail.
@@ -397,7 +400,33 @@ func (s StepState) validate() error {
 		return err
 	}
 
+	if err := s.validateUnstoredState(); err != nil {
+		return err
+	}
+
 	return s.validateProcess()
+}
+
+// validateUnstoredState checks the stored recovery file report. The step name,
+// result, reason, size and SHA-256 must be values that the launcher reports.
+func (s StepState) validateUnstoredState() error {
+	if s.UnstoredState == nil {
+		return nil
+	}
+
+	if s.UnstoredState.Step != s.Name {
+		return fmt.Errorf("%w: recovery file report names step %q", ErrStepState, s.UnstoredState.Step)
+	}
+
+	report := job.UnstoredState{
+		Step: s.UnstoredState.Step, Result: s.UnstoredState.Result, Reason: s.UnstoredState.Reason,
+		Size: s.UnstoredState.Size, SHA256: s.UnstoredState.SHA256,
+	}
+	if err := report.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrStepState, err)
+	}
+
+	return nil
 }
 
 // validateSweep checks the stored cleanup mode and sweep failure. Each is on

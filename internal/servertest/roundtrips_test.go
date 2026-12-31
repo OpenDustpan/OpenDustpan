@@ -1459,7 +1459,7 @@ func requestFlows() []requestFlow {
 		// the unit settings and writes the job, operation and audit entries.
 		{"trigger fire", 146, (*rtHarness).measureTriggerFire},
 		{"trigger fire replay", 100, (*rtHarness).measureTriggerReplay},
-		{"lock", 31 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"lock", 31 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
 		}},
@@ -1503,7 +1503,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			139 + strictClaimReadTrips + 4*authorizedRequestTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			139 + strictClaimReadTrips + 4*authorizedRequestTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips + changeHoldReadTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {
@@ -1543,7 +1543,7 @@ func requestFlows() []requestFlow {
 		// after the check.
 		{
 			"pulumi update cycle",
-			105 + 5*authorizedRequestTrips + 3*allowlistSwitchReadTrips,
+			105 + 5*authorizedRequestTrips + 3*allowlistSwitchReadTrips + changeHoldReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1587,21 +1587,29 @@ func requestFlows() []requestFlow {
 			h.newStack()
 			h.measureStackCall(http.MethodDelete, "", "", http.StatusNoContent)
 		}},
-		{"pulumi stack import", 72 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.newStack()
-			body := `{"version":3,"deployment":` + deployment(3) + `}`
-			h.measureStackCall(http.MethodPost, "/import", body, http.StatusOK)
-		}},
+		{
+			"pulumi stack import",
+			72 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
+			func(h *rtHarness) {
+				h.newStack()
+				body := `{"version":3,"deployment":` + deployment(3) + `}`
+				h.measureStackCall(http.MethodPost, "/import", body, http.StatusOK)
+			},
+		},
 		// The restore appends its audit entry in the transaction that ends the
 		// restore update: one read of the namespace, one read of the last entry
 		// of the chain and one insert.
-		{"pulumi stack restore", 77 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.newStack()
-			run := h.startUpdate()
-			h.save(run, 1)
-			h.complete(run)
-			h.measureStackCall(http.MethodPost, "/restore/1", "", http.StatusOK)
-		}},
+		{
+			"pulumi stack restore",
+			77 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
+			func(h *rtHarness) {
+				h.newStack()
+				run := h.startUpdate()
+				h.save(run, 1)
+				h.complete(run)
+				h.measureStackCall(http.MethodPost, "/restore/1", "", http.StatusOK)
+			},
+		},
 		// The rename appends its audit entry in the transaction of the rename:
 		// one read of the namespace, one read of the last entry of the chain and
 		// one insert.
@@ -2193,7 +2201,7 @@ func (m costModel) withoutClaimReads() costModel {
 // directory exists.
 func backupModel() costModel {
 	return costModel{
-		fixed:        47 + attemptClaimTrips + stateBatchReadTrips + fileSetBlobRefTrips,
+		fixed:        47 + attemptClaimTrips + stateBatchReadTrips + fileSetBlobRefTrips + unstoredStateBlobRefTrips,
 		perTable:     3 + claimReadTrips,
 		perOther:     1,
 		perMigration: 0,
@@ -2204,6 +2212,11 @@ func backupModel() costModel {
 // fileSetBlobRefTrips is the read of the file sets for the blob references of a
 // backup, one statement. The count does not grow with the file sets.
 const fileSetBlobRefTrips = 1
+
+// unstoredStateBlobRefTrips is the read of the kept recovery files for the blob
+// references of a backup, one statement. The count does not grow with the
+// recovery files.
+const unstoredStateBlobRefTrips = 1
 
 // stateBatchReadTrips is the number of round trips of the check of the sealed
 // state blobs of one page of a backup: the read of the state versions, of
@@ -2264,6 +2277,11 @@ const registryPublishTrips = 11 + publishHoldTrips + 2*authorizedRequestTrips + 
 // of the request uses that value and does not read the switch again. The
 // numbers of the request flows are measured with PostgreSQL.
 const allowlistSwitchReadTrips = 1
+
+// changeHoldReadTrips is the number of round trips of the check for a change
+// hold in a write that takes the state lock or starts an update: one query. A
+// unit with no hold needs no more reads.
+const changeHoldReadTrips = 1
 
 // settingReadTrips is the number of round trips of one read of a setting
 // through pkg/setting/service.go: ListSettingsWithState, one statement for the

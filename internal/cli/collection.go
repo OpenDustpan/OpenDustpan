@@ -439,6 +439,12 @@ func readInventory(resp *http.Response, call inventoryCall) error {
 // the body into call.out.
 func checkInventoryAnswer(resp *http.Response, call inventoryCall) error {
 	if resp.StatusCode != call.want {
+		// Neither the status nor the server text may distinguish a hidden
+		// hold from a missing target. The text may also quote private input.
+		if call.command == holdCommand &&
+			(resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) {
+			return errHoldUnavailable
+		}
 		refused := decodeInventoryError(resp)
 
 		// The names in the command are right for this answer, and the message of

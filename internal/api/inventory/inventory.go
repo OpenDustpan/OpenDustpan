@@ -76,8 +76,8 @@ type Config struct {
 	Locks *manuallock.Service
 	// Records keeps the replay records of the bulk lock routes: one for each
 	// call and one for each unit of a call. It also keeps the answers of the
-	// changes of a sharing rule. It is optional: nil makes such a request with
-	// the Idempotency-Key header answer 400.
+	// changes of a sharing rule and releases of change holds. With nil, a request with
+	// the Idempotency-Key header gets a 400 response.
 	Records idempotency.Store
 	// OutputSharing serves the routes of the output sharing setting of a
 	// namespace. It is optional: nil serves no such route.
@@ -117,7 +117,7 @@ type Config struct {
 	PublicURL string
 	Logger    *slog.Logger
 	Now       func() time.Time
-	// StateGuard checks the restore and the final delete of a unit against
+	// StateGuard checks restore, final delete and hold release against
 	// the access limits and the gates of state.write. It is required. A
 	// server whose store keeps no gates gives the guard of stategate.Off
 	// with its reason.
@@ -138,7 +138,7 @@ type Handler struct {
 	placements  *collection.PlacementService
 	locks       *manuallock.Service
 	records     idempotency.Store
-	// keys serves the Idempotency-Key header of the changes of a sharing rule. It
+	// keys serves sharing rule changes and change hold releases. It
 	// is nil when the server keeps no replay records.
 	keys          *idempotent.Middleware
 	outputSharing *outputsharesvc.Service
@@ -358,14 +358,15 @@ type stateEntry struct {
 // API, and it ships on its own schedule, so a released console keeps working
 // only while every field stays.
 type unitEntry struct {
-	Versions   []coreinventory.VersionRecord `json:"versions,omitempty"`
-	Tool       string                        `json:"tool"`
-	Reference  string                        `json:"reference"`
-	UnitID     string                        `json:"unitID"`
-	Namespace  string                        `json:"namespace"`
-	Name       string                        `json:"name"`
-	LastChange string                        `json:"lastChange"`
-	Status     string                        `json:"status,omitempty"`
+	ChangeHolds []unitOpening                 `json:"changeHolds,omitempty"`
+	Versions    []coreinventory.VersionRecord `json:"versions,omitempty"`
+	Tool        string                        `json:"tool"`
+	Reference   string                        `json:"reference"`
+	UnitID      string                        `json:"unitID"`
+	Namespace   string                        `json:"namespace"`
+	Name        string                        `json:"name"`
+	LastChange  string                        `json:"lastChange"`
+	Status      string                        `json:"status,omitempty"`
 	// States are the states of the unit in the order of the badges. The array
 	// is empty when nothing needs attention.
 	States        []stateEntry `json:"states"`
@@ -414,6 +415,7 @@ func toolLabel(code string) string {
 // toUnitEntry maps one projection entry to its wire shape.
 func (h *Handler) toUnitEntry(e coreinventory.Entry) unitEntry {
 	return unitEntry{
+		ChangeHolds:   nil,
 		Versions:      nil,
 		Tool:          toolLabel(e.Tool),
 		Reference:     e.Reference(),
@@ -558,6 +560,12 @@ func (h *Handler) serveUnitList(
 		return
 	}
 
+	if err := h.addOpenHolds(ctx, ns.String(), units); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	resp := listUnitsResponse{Units: units, NextPageToken: ""}
 	if next != "" {
 		resp.NextPageToken = encodePageToken(next, queryFingerprint(ns, filter))
@@ -628,6 +636,15 @@ type unitFill struct {
 func (h *Handler) addReadable(
 	ctx context.Context, p identity.Principal, filter unitFilter, fill *unitFill, batch []coreinventory.Entry,
 ) (bool, error) {
+	notStored := map[string]bool(nil)
+	if filter.wantsNotStored() {
+		var err error
+		notStored, err = h.notStoredUnits(ctx, batch)
+		if err != nil {
+			return false, err
+		}
+	}
+
 	for i := range batch {
 		e := &batch[i]
 
@@ -640,7 +657,7 @@ func (h *Handler) addReadable(
 
 		fill.after = e.UnitID
 
-		keep, err := h.readableUnit(ctx, p, *e, filter)
+		keep, err := h.readableUnit(ctx, p, *e, filter, notStored)
 		if err != nil {
 			return false, err
 		}
@@ -662,7 +679,7 @@ func (h *Handler) addReadable(
 // readableUnit reports whether the unit e passes the filter and the caller
 // may read it (unit:read on the reference). A denial is not an error.
 func (h *Handler) readableUnit(
-	ctx context.Context, p identity.Principal, e coreinventory.Entry, filter unitFilter,
+	ctx context.Context, p identity.Principal, e coreinventory.Entry, filter unitFilter, holds map[string]bool,
 ) (bool, error) {
 	uobj, err := unitObject(e)
 	if err != nil {
@@ -672,7 +689,7 @@ func (h *Handler) readableUnit(
 	// Defense in depth: the store applies the filter in its query. This
 	// check stays so that a store that answers more units cannot add a unit
 	// that the filter does not select.
-	if !filter.matches(e, uobj) {
+	if !filter.matches(e, uobj, holds) {
 		return false, nil
 	}
 

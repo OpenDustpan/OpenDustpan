@@ -138,6 +138,11 @@ func restoreStackRow(ctx context.Context, q *db.Queries, ref stack.Ref, deleted 
 		return pubErr
 	}
 
+	holdErr := refuseAnyUnderHold(ctx, q, holdUnitOfStack(ref, id.String()), stack.ErrUpdateConflict)
+	if holdErr != nil {
+		return holdErr
+	}
+
 	return refuseRestoreUnderLock(ctx, q, collection.UnitRef{
 		Namespace: ref.Namespace, Tool: inventoryTool, Name: stackUnitName(ref),
 	}, "stack", ref.Project.String()+"/"+ref.Stack.String())
@@ -220,7 +225,7 @@ func purgeStackRows(ctx context.Context, q *db.Queries, ns namespace.Name, id st
 		return fmt.Errorf("delete deleted inventory entry: %w", err)
 	}
 
-	return purgeUnitContext(ctx, q, ns, id.String())
+	return purgeUnitRecords(ctx, q, ns, id.String())
 }
 
 // RestoreWorkspace implements workspace.Store. In one fenced transaction
@@ -318,6 +323,11 @@ func restoreWorkspaceRow(
 		return pubErr
 	}
 
+	holdErr := refuseAnyUnderHold(ctx, q, holdUnitOfWorkspace(ref, id.String()), workspace.ErrLocked)
+	if holdErr != nil {
+		return holdErr
+	}
+
 	return refuseRestoreUnderLock(ctx, q, collection.UnitRef{
 		Namespace: ref.Namespace, Tool: workspaceInventoryTool, Name: ref.Name.String(),
 	}, "workspace", ref.Name.String())
@@ -400,7 +410,7 @@ func purgeWorkspaceRows(
 		return fmt.Errorf("delete deleted inventory entry: %w", err)
 	}
 
-	return purgeUnitContext(ctx, q, ns, id.String())
+	return purgeUnitRecords(ctx, q, ns, id.String())
 }
 
 // deleteWorkspaceBlame deletes the resource change rows, the blame items, the
@@ -741,9 +751,9 @@ func restoredReference(tool string, ns namespace.Name, name, fallback string) st
 	return obj.String()
 }
 
-// purgeUnitContext deletes the context entries of the unit and of its
+// purgeUnitRecords deletes the change holds and the context entries of the unit and of its
 // resources. The owner rows go with them by cascade.
-func purgeUnitContext(ctx context.Context, q *db.Queries, ns namespace.Name, unitID string) error {
+func purgeUnitRecords(ctx context.Context, q *db.Queries, ns namespace.Name, unitID string) error {
 	nsID, err := q.GetNamespaceID(ctx, ns.String())
 	if err != nil {
 		return fmt.Errorf("select namespace ID: %w", err)
@@ -751,6 +761,10 @@ func purgeUnitContext(ctx context.Context, q *db.Queries, ns namespace.Name, uni
 
 	if err = q.DeleteUnitContext(ctx, db.DeleteUnitContextParams{NamespaceID: nsID, ObjectID: unitID}); err != nil {
 		return fmt.Errorf("delete unit context: %w", err)
+	}
+
+	if err = q.DeleteChangeHoldsOfUnit(ctx, unitID); err != nil {
+		return fmt.Errorf("delete change holds: %w", err)
 	}
 
 	return nil

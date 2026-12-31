@@ -386,3 +386,12 @@ SELECT
 
 	return n, nil
 }
+
+// SetHoldSwapFailure injects a failure after the opening writes and before commit.
+func SetHoldSwapFailure(s *Store, err error) {
+	if err == nil {
+		s.swapBeforeCommitHook = nil
+		return
+	}
+	s.swapBeforeCommitHook = func(context.Context) error { return err }
+}

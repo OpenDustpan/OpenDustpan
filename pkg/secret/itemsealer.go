@@ -200,6 +200,28 @@ func (s *ItemKeySealer) SealContent(
 	return sealStreamWith(key, itemContent{ref: ref, id: id}, binding, r)
 }
 
+// SealPreparedContent seals content with the item key of a prepared key before
+// a store commits the record of that key. The caller prepares the key with
+// PrepareItemKey, seals the content, writes its blob, and gives the key to the
+// store that writes the record in the transaction of the item. It returns the
+// errors of PrepareItemKey and of the wrapper.
+func (s *ItemKeySealer) SealPreparedContent(
+	ctx context.Context, p PreparedItemKey, binding []byte, r io.Reader,
+) (io.Reader, error) {
+	if err := checkBinding(binding); err != nil {
+		return nil, err
+	}
+
+	key, id, err := s.openPreparedItemKey(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+
+	defer clear(key)
+
+	return sealStreamWith(key, itemContent{ref: p.key.Ref, id: id}, binding, r)
+}
+
 // OpenContent implements ItemSealer. It reads the record before any blob, so
 // a shredded key answers ErrShredded at once. The reader holds the item key
 // until it reads the stream header or until Close, so the caller closes it.
@@ -284,6 +306,66 @@ func (s *ItemKeySealer) OpenContents(ctx context.Context, ref ItemRef, parts []C
 	}
 
 	return out, nil
+}
+
+// openPreparedItemKey returns the raw item key of a prepared key that no
+// transaction committed yet. When the store had the record already, it reads
+// the record as openItemKey does.
+func (s *ItemKeySealer) openPreparedItemKey(
+	ctx context.Context, p PreparedItemKey,
+) ([]byte, ItemKeyID, error) {
+	if p.stored {
+		return s.openItemKey(ctx, p.key.Ref)
+	}
+
+	if err := checkRef(p.key.Ref); err != nil {
+		return nil, "", err
+	}
+
+	if p.key.Shredded() {
+		return nil, "", fmt.Errorf("item key of %s: %w", p.key.Ref, ErrShredded)
+	}
+
+	if _, idErr := ParseItemKeyID(string(p.key.ID)); idErr != nil {
+		return nil, "", fmt.Errorf("%w: the prepared key of %s has an ID that is not valid", ErrDecrypt, p.key.Ref)
+	}
+
+	if s.wrapper == nil {
+		return nil, "", fmt.Errorf("item key of %s: %w", p.key.Ref, ErrKeyNotConfigured)
+	}
+
+	if p.key.WrapperID != s.wrapper.ID() {
+		return nil, "", fmt.Errorf("%w: key of %s is wrapped by %q, server holds %q",
+			ErrDecrypt, p.key.Ref, p.key.WrapperID, s.wrapper.ID())
+	}
+
+	ns, err := s.namespaces.GetNamespace(ctx, p.key.Ref.Scope.Namespace)
+	if err != nil {
+		return nil, "", fmt.Errorf("item key of %s: %w", p.key.Ref, err)
+	}
+
+	blobKey, err := s.blobs.KeyOfRecord(ctx, ns.ID, p.key.ID, p.key.Blob)
+	if err != nil {
+		return nil, "", fmt.Errorf("item key blob of %s: %w", p.key.Ref, err)
+	}
+
+	wrapped, err := s.blobs.Get(ctx, ns.ID, blobKey, p.key.Blob)
+	if err != nil {
+		return nil, "", fmt.Errorf("item key blob of %s: %w", p.key.Ref, err)
+	}
+
+	key, err := unwrapKey(
+		ctx,
+		s.wrapper,
+		sealedKey{wrapperID: p.key.WrapperID, ciphertext: wrapped},
+		itemKeyAAD(p.key.Ref, p.key.ID),
+		"item key of "+p.key.Ref.String(),
+	)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return key, p.key.ID, nil
 }
 
 // openPart opens one part of a batch and reads it to the end. The reader

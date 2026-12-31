@@ -248,10 +248,10 @@ func (h *Handler) createStateVersion(
 	// lock again.
 	pending, err := h.workspaces.BeginStateInCollection(lockCallerContext(ctx, p), id, p.Subject, in, auth)
 	if err != nil {
-		if h.recordCreateRefusal(r, p, obj, heldLockID, err) {
-			h.writeError(ctx, w, h.lineageLockedDetail(ctx, id, p.Subject, err))
-		} else {
+		if !h.recordCreateRefusal(r, p, obj, heldLockID, err) {
 			h.writeInternal(ctx, w)
+		} else if !h.writeChangeHold(ctx, w, p, obj.WithUnitID(id.String()), err) {
+			h.writeError(ctx, w, h.lineageLockedDetail(ctx, id, p.Subject, err))
 		}
 
 		return

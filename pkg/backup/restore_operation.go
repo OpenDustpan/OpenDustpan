@@ -241,6 +241,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -1026,6 +1027,7 @@ func swapDecisionConsistent(d SwapDecision) bool {
 // swap step.
 type restoreSwapResult struct {
 	ExpiredUpdateLeases int64         `json:"expiredUpdateLeases"`
+	HeldUnits           []string      `json:"heldUnits"`
 	Jobs                JobChanges    `json:"jobs"`
 	Runners             RunnerChanges `json:"runners"`
 	KeepAccessTables    bool          `json:"keepAccessTables"`
@@ -1045,7 +1047,8 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 	}
 
 	out, err := json.Marshal(restoreSwapResult{
-		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, Jobs: kept.Jobs, Runners: kept.Runners,
+		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, HeldUnits: kept.HeldUnits,
+		Jobs: kept.Jobs, Runners: kept.Runners,
 		KeepAccessTables: d.KeepAccessTables, Widened: d.Widened,
 		KeepSettingKeys: keys, SettingBefore: d.SettingBefore, SettingAfter: d.SettingAfter,
 		SettingStatic: d.SettingStatic,
@@ -1053,7 +1056,7 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 	if err != nil {
 		// A struct of integers, booleans and strings always encodes.
 		return []byte(
-			`{"expiredUpdateLeases":0,"jobs":{"canceled":0,"failed":0,"lockedWorkspaces":0},"runners":{},` +
+			`{"expiredUpdateLeases":0,"heldUnits":[],"jobs":{"canceled":0,"failed":0,"lockedWorkspaces":0},"runners":{},` +
 				`"keepAccessTables":true,"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"",` +
 				`"settingStatic":false}`,
 		)
@@ -1071,7 +1074,10 @@ func DecodeRestoreSwap(result []byte) (KeepAccessResult, error) {
 	}
 
 	return KeepAccessResult{
-		ExpiredUpdateLeases: out.ExpiredUpdateLeases, Jobs: out.Jobs, Runners: out.Runners,
+		ExpiredUpdateLeases: out.ExpiredUpdateLeases,
+		HeldUnits:           out.HeldUnits,
+		Jobs:                out.Jobs,
+		Runners:             out.Runners,
 	}, nil
 }
 
@@ -1110,7 +1116,7 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	// line of the restore use these texts. The check does not rely on the store
 	// that wrote the record, or on the checks of the service that reads it.
 	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 ||
-		!out.Jobs.valid() || !out.Runners.valid() ||
+		!changehold.KnownUnitIDs(out.HeldUnits, MaxHeldUnits+1) || !out.Jobs.valid() || !out.Runners.valid() ||
 		!KnownSettingText(out.SettingBefore) || !KnownSettingText(out.SettingAfter) ||
 		!swapDecisionConsistent(SwapDecision{
 			KeepAccessTables: out.KeepAccessTables, Widened: out.Widened, KeepSettingKeys: out.KeepSettingKeys,

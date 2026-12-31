@@ -412,7 +412,7 @@ func knownCode(code string) string {
 		protocol.ErrorInvalid, protocol.ErrorBadProof, protocol.ErrorKeyExpired, protocol.ErrorRetired,
 		protocol.ErrorGrantLost, protocol.ErrorTokenUsed, protocol.ErrorTokenExpired, protocol.ErrorNotFound,
 		protocol.ErrorClaimLost, protocol.ErrorCanceled, protocol.ErrorConflict, protocol.ErrorSourceNotReady,
-		protocol.ErrorPlanStale, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
+		protocol.ErrorPlanStale, protocol.ErrorTooLarge, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
 		protocol.ErrorRateLimited, protocol.ErrorUnavailable, protocol.ErrorWrongSessionKind,
 		protocol.ErrorUnprocessable, protocol.ErrorForbidden, protocol.ErrorGone, protocol.ErrorIsolationRefused,
 		protocol.ErrorRulesNotRenderable, protocol.ErrorNoUpstream, protocol.ErrorClaimBadBase,

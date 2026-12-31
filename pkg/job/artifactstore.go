@@ -195,7 +195,7 @@ func (a *ArtifactStores) Redact(
 		err = a.checkLogItem(ctx, &r)
 	case secret.ItemKindPlan:
 		err = a.checkPlanItem(ctx, &r)
-	case secret.ItemKindState, secret.ItemKindFileSet:
+	case secret.ItemKindState, secret.ItemKindFileSet, secret.ItemKindUnstoredState:
 		err = errRedactKind()
 	default:
 		err = fmt.Errorf("%w: unknown item kind %q", history.ErrInvalidRedaction, r.Item.Kind)

@@ -240,6 +240,7 @@ func artifactWiring(t *testing.T) artifactEnv {
 	return artifactEnv{
 		cfg: cfg,
 		svc: services{
+			holdRelease:   nil,
 			forgeSvc:      nil,
 			jobReads:      nil,
 			namespaces:    namespaces,
@@ -461,10 +462,11 @@ func artifactRouteJobValue(t *testing.T, ns namespace.Name, log job.LogRef) job.
 		StateVersion: "", Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{},
 		FinishedAt: time.Time{},
 		ProxyLogs:  nil, Refusals: nil,
-		Waits:     0,
-		HeldToken: 0,
-		Decision:  nil,
-		Earlier:   nil,
+		Waits:      0,
+		HeldToken:  0,
+		Decision:   nil,
+		Earlier:    nil,
+		ReportedAt: time.Time{},
 	}
 
 	var spec job.Spec

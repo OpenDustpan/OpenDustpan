@@ -213,12 +213,14 @@ func TestDocumentForTheOwnJobKeepsTheseFields(t *testing.T) {
 // field of this list holds a login, a group or the comment of a person.
 func ownJobFields() []string {
 	return []string{
-		".breakGlass.freeze", ".closed.commit", ".closed.versionID", ".defaulted[]", ".delivery.branch",
+		".breakGlass.freeze", ".changeHold.reason",
+		".closed.commit", ".closed.versionID", ".defaulted[]", ".delivery.branch",
 		".delivery.commit", ".delivery.delivery", ".delivery.reviewRequest", ".executor", ".id",
 		".labelWait.reason", ".labelWait.state", ".location.connection", ".location.directory", ".location.ref",
 		".location.repository", ".location.revision", ".location.revisionSource", ".location.source",
 		".missingLabels.key", ".namespace",
-		".operation", ".phases[].approvals[].for[]", ".phases[].approvals[].gate", ".phases[].approvals[].verdict",
+		".operation", ".outcome", ".outcomeCode",
+		".phases[].approvals[].for[]", ".phases[].approvals[].gate", ".phases[].approvals[].verdict",
 		".phases[].executor", ".phases[].gates[].name", ".phases[].gates[].type", ".phases[].kind",
 		".phases[].plan.id", ".phases[].plan.parts[].kind", ".phases[].plan.parts[].sha256",
 		".phases[].plan.stateVersion", ".phases[].stateVersion", ".phases[].steps[].cleanupMode",

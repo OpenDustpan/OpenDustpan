@@ -112,7 +112,17 @@ func endCalls() []endCall {
 		},
 		{
 			"finish with a failure", func(ctx context.Context, c job.Claimer, pc job.PhaseClaim) error {
-				return c.Finish(ctx, pc, job.Outcome{Succeeded: false, Message: "exit code 1", ResourcesLeft: nil})
+				return c.Finish(
+					ctx,
+					pc,
+					job.Outcome{
+						LeaseLost:     false,
+						Succeeded:     false,
+						Message:       "exit code 1",
+						ResourcesLeft: nil,
+						UnstoredState: nil,
+					},
+				)
 			},
 			job.StateFailed, durable.StateFailed,
 		},
@@ -317,12 +327,13 @@ type takeover struct {
 // endOf returns the end of the claim c by kind.
 func endOf(c job.PhaseClaim, kind job.EndKind) *job.OperationEnd {
 	return &job.OperationEnd{
-		Claim:   c.Claim,
-		Kind:    kind,
-		Refusal: "",
-		Delay:   0,
-		Avoid:   nil,
-		Failure: durable.Failure{Message: "late", Final: true, RetryAfter: 0},
+		Claim:    c.Claim,
+		Kind:     kind,
+		Reported: false, LeaseLost: false, Refusal: "",
+		Delay:         0,
+		Avoid:         nil,
+		Failure:       durable.Failure{Message: "late", Final: true, RetryAfter: 0},
+		UnstoredState: nil,
 	}
 }
 
@@ -564,7 +575,10 @@ func testClaimAudit(t *testing.T, h Harness) {
 	// ends its claim on the workspace, which has an entry of its own.
 	jobEntries := func() int {
 		return len(slices.DeleteFunc(allEntries(t, h, f), func(e audit.Entry) bool {
-			return e.Action == string(identity.ActionUnitClaimRegister)
+			// The claim register of the unit and the server hold opening are not
+			// entries of the claim audit of the job.
+			return e.Action == string(identity.ActionUnitClaimRegister) ||
+				e.Action == string(identity.ActionJobReconcile)
 		}))
 	}
 	before := jobEntries()

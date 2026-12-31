@@ -74,6 +74,7 @@ type workspaceStorePorts interface {
 	workspace.Store
 	workspace.StateStore
 	workspace.ClaimStore
+	workspace.UnstoredStateStore
 }
 
 // AccessStorePorts holds the ports of the inventory and of the principals.

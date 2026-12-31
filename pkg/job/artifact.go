@@ -255,6 +255,17 @@ func PlanPartKey(id ID, plan string, k OutputKind) (blob.Key, error) {
 	return blob.ParseKey("job/" + string(id) + "/plan/" + plan + "/" + string(k))
 }
 
+// UnstoredStateBlobKey returns the blob key of one write attempt of a kept
+// recovery file: job/<job ID>/unstored-state/<attempt ID>/<invocation ID>/<write ID>.
+func UnstoredStateBlobKey(id ID, attempt, invocation, write string) (blob.Key, error) {
+	if !validIDSegment(string(id), IDPrefix) || !validIDSegment(attempt, "att-") ||
+		!validIDSegment(invocation, "inv-") || !validIDSegment(write, "ustw-") {
+		return "", fmt.Errorf("%w: recovery file blob key", ErrInvalid)
+	}
+
+	return blob.ParseKey("job/" + string(id) + "/unstored-state/" + attempt + "/" + invocation + "/" + write)
+}
+
 // logChunkPrefix returns the part of the blob key of the chunk seq of the log
 // version with the ID version of the job id that every attempt shares:
 // job/<job ID>/log/<version ID>/<seq in 8 digits>.

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -56,11 +57,12 @@ func testPhase(kind job.PhaseKind, op string) job.Phase {
 	return job.Phase{
 		Kind: kind, Operation: op, Claims: 0, Executor: "", Steps: nil, ProxyLogs: nil, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals:  nil,
-		Waits:     0,
-		HeldToken: 0,
-		Decision:  nil,
-		Earlier:   nil,
+		Refusals:   nil,
+		Waits:      0,
+		HeldToken:  0,
+		Decision:   nil,
+		Earlier:    nil,
+		ReportedAt: time.Time{},
 	}
 }
 
@@ -527,6 +529,40 @@ func (f *fakeTx) RestartOperation(_ context.Context, id durable.ID, last int64) 
 
 // CheckClaim implements jobstore.Tx.
 func (f *fakeTx) CheckClaim(context.Context, durable.Claim) error { return nil }
+
+func (f *fakeTx) InsertHold(context.Context, namespace.Name, string, *changehold.Hold) error {
+	return nil
+}
+
+func (f *fakeTx) HoldForOpening(context.Context, changehold.Opening) (*changehold.Hold, bool, error) {
+	return nil, false, nil
+}
+
+func (f *fakeTx) ExpiredHolds(context.Context, changehold.Key, int32, time.Time) ([]changehold.Candidate, error) {
+	return nil, nil
+}
+
+func (f *fakeTx) StandingHolds(context.Context, string, time.Time) ([]changehold.Row, error) {
+	return nil, nil
+}
+
+func (f *fakeTx) ConfirmHold(
+	context.Context, changehold.Key, durable.Claim, time.Time,
+) (changehold.ConfirmResult, error) {
+	return changehold.ConfirmConfirmed, nil
+}
+
+func (f *fakeTx) StateVersion(context.Context, namespace.Name, string) (string, error) {
+	return "", nil
+}
+
+func (f *fakeTx) RecordHoldResult(context.Context, changehold.Key, durable.Claim, job.State) error {
+	return nil
+}
+
+func (f *fakeTx) OpenHold(context.Context, changehold.Key, changehold.OpenCode, time.Time) (bool, error) {
+	return true, nil
+}
 
 // AppendAudit implements jobstore.Tx.
 func (f *fakeTx) AppendAudit(_ context.Context, e []audit.Entry) error {

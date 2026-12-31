@@ -1714,6 +1714,43 @@ func (q *Queries) CompleteIdempotencyRecord(ctx context.Context, arg CompleteIde
 	return result.RowsAffected(), nil
 }
 
+const confirmChangeHold = `-- name: ConfirmChangeHold :execrows
+UPDATE change_holds SET ended_at_ms = $1, end_kind = 'confirmed'
+WHERE unit_id = $2 AND cause = $3 AND job_id = $4 AND phase = $5
+  AND operation_id = $6 AND claim_token = $7
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+  AND state_stored AND NOT state_refused
+`
+
+type ConfirmChangeHoldParams struct {
+	EndedAtMs   pgtype.Int8
+	UnitID      string
+	Cause       string
+	JobID       string
+	Phase       int64
+	OperationID string
+	ClaimToken  int64
+}
+
+// Ends the hold of one phase with the signed result of the claim that began
+// it, only when the attempt stored a durable final state and no later state
+// write of the attempt was refused. A hold that opened or ended stays as it is.
+func (q *Queries) ConfirmChangeHold(ctx context.Context, arg ConfirmChangeHoldParams) (int64, error) {
+	result, err := q.db.Exec(ctx, confirmChangeHold,
+		arg.EndedAtMs,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+		arg.OperationID,
+		arg.ClaimToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const confirmGitHostRotation = `-- name: ConfirmGitHostRotation :execrows
 UPDATE git_host_app_registrations
 SET old_event_secret_ends_at_ms = NULL, old_event_secret_set_id = NULL, old_sealed_event_secret = NULL,
@@ -5150,6 +5187,16 @@ func (q *Queries) DeleteBootstrapToken(ctx context.Context, id string) (int64, e
 	return result.RowsAffected(), nil
 }
 
+const deleteChangeHoldsOfUnit = `-- name: DeleteChangeHoldsOfUnit :exec
+DELETE FROM change_holds WHERE unit_id = $1
+`
+
+// Deletes the change holds of a unit that is purged, with the ended ones.
+func (q *Queries) DeleteChangeHoldsOfUnit(ctx context.Context, unitID string) error {
+	_, err := q.db.Exec(ctx, deleteChangeHoldsOfUnit, unitID)
+	return err
+}
+
 const deleteCheckpointsOfStack = `-- name: DeleteCheckpointsOfStack :exec
 DELETE FROM checkpoints
 WHERE stack_id = $1
@@ -5429,6 +5476,47 @@ func (q *Queries) DeleteExpiredIdempotencyRecord(ctx context.Context, arg Delete
 		arg.PendingTtlMs,
 	)
 	return err
+}
+
+const deleteExpiredJobUnstoredState = `-- name: DeleteExpiredJobUnstoredState :execrows
+DELETE FROM job_unstored_states
+WHERE job_unstored_states.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+  AND job_unstored_states.job_id = $2
+  AND job_unstored_states.attempt_id = $3
+  AND job_unstored_states.invocation_id = $4
+  AND job_unstored_states.result = $5
+  AND job_unstored_states.expires_at_ms IS NOT NULL AND job_unstored_states.expires_at_ms > 0
+  AND job_unstored_states.expires_at_ms <= $6
+  AND job_unstored_states.reconciled_at_ms IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = job_unstored_states.workspace_id AND h.job_id = job_unstored_states.job_id
+        AND h.ended_at_ms IS NULL
+  )
+`
+
+type DeleteExpiredJobUnstoredStateParams struct {
+	Namespace    string
+	JobID        string
+	AttemptID    string
+	InvocationID string
+	Result       string
+	NowMs        pgtype.Int8
+}
+
+func (q *Queries) DeleteExpiredJobUnstoredState(ctx context.Context, arg DeleteExpiredJobUnstoredStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredJobUnstoredState,
+		arg.Namespace,
+		arg.JobID,
+		arg.AttemptID,
+		arg.InvocationID,
+		arg.Result,
+		arg.NowMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteExpiredLocalUserReset = `-- name: DeleteExpiredLocalUserReset :execrows
@@ -7273,6 +7361,119 @@ func (q *Queries) DeleteWorkspaceResourceChanges(ctx context.Context, workspaceI
 	return err
 }
 
+const deletedFenceHasConsumers = `-- name: DeletedFenceHasConsumers :one
+SELECT EXISTS (
+    SELECT 1 FROM jobs AS j WHERE j.unit_id = $1 AND j.state = 'awaiting-state'
+    UNION ALL
+    SELECT 1 FROM triggers AS t WHERE t.source_unit_id = $1 AND t.kind = 'follows'
+    UNION ALL
+    SELECT 1 FROM follows_deliveries AS d WHERE d.source_unit_id = $1 AND d.outcome = 'pending'
+)
+`
+
+// Publishing a final version closes write-back jobs and can feed a follower.
+// Never treat a fence on a tombstone as a delivery to an existing consumer.
+func (q *Queries) DeletedFenceHasConsumers(ctx context.Context, unitID string) (bool, error) {
+	row := q.db.QueryRow(ctx, deletedFenceHasConsumers, unitID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const deletedHoldUpdates = `-- name: DeletedHoldUpdates :many
+SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
+       u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
+       COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
+FROM updates AS u
+LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE u.stack_id = $1 AND u.id > $2
+ORDER BY u.id LIMIT 128
+`
+
+type DeletedHoldUpdatesParams struct {
+	StackID string
+	AfterID string
+}
+
+type DeletedHoldUpdatesRow struct {
+	StackID              string
+	ID                   string
+	Kind                 string
+	DryRun               bool
+	Status               string
+	Version              int64
+	Revision             int64
+	LeaseDigest          []byte
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	CreatedBy            string
+	CreatedByPrincipalID string
+	RestoredFrom         int64
+	JournalVersion       int64
+	TokenID              string
+	JobID                string
+	JobOperation         string
+	JobClaim             int64
+	JobFence             int64
+	GitHead              string
+	CliVersion           string
+	GateBasis            string
+	EndReason            string
+	CheckpointBytes      int64
+}
+
+// Include every update, including previews and unstarted or unknown writers.
+func (q *Queries) DeletedHoldUpdates(ctx context.Context, arg DeletedHoldUpdatesParams) ([]DeletedHoldUpdatesRow, error) {
+	rows, err := q.db.Query(ctx, deletedHoldUpdates, arg.StackID, arg.AfterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeletedHoldUpdatesRow
+	for rows.Next() {
+		var i DeletedHoldUpdatesRow
+		if err := rows.Scan(
+			&i.StackID,
+			&i.ID,
+			&i.Kind,
+			&i.DryRun,
+			&i.Status,
+			&i.Version,
+			&i.Revision,
+			&i.LeaseDigest,
+			&i.LeaseExpiresAtMs,
+			&i.CreatedAtMs,
+			&i.StartedAtMs,
+			&i.EndedAtMs,
+			&i.CreatedBy,
+			&i.CreatedByPrincipalID,
+			&i.RestoredFrom,
+			&i.JournalVersion,
+			&i.TokenID,
+			&i.JobID,
+			&i.JobOperation,
+			&i.JobClaim,
+			&i.JobFence,
+			&i.GitHead,
+			&i.CliVersion,
+			&i.GateBasis,
+			&i.EndReason,
+			&i.CheckpointBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const disableInactiveAccessTokens = `-- name: DisableInactiveAccessTokens :many
 UPDATE access_tokens SET disabled_at_ms = $1::bigint
 WHERE revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND expires_at_ms > $1::bigint
@@ -8346,11 +8547,12 @@ func (q *Queries) FinalizeReleasedUnitState(ctx context.Context, arg FinalizeRel
 	return i, err
 }
 
-const finalizeStateVersion = `-- name: FinalizeStateVersion :execrows
+const finalizeStateVersion = `-- name: FinalizeStateVersion :one
 UPDATE state_versions
 SET serial = $1, lineage = $2, md5 = $3, outputs = $4, status = 'finalized', finalized_at_ms = $5, size = $6, client_encrypted = $7, received_md5 = $8, received_size = $9,
     parent_version_id = $10
 WHERE id = $11 AND workspace_id = $12 AND status = 'pending' AND content_key = $13
+RETURNING origin_job
 `
 
 type FinalizeStateVersionParams struct {
@@ -8376,8 +8578,8 @@ type FinalizeStateVersionParams struct {
 // serial, lineage, MD5 and outputs, and the client-encryption bit of the
 // document: a streamed write declares them only after its content is read
 // and its row holds placeholders until then.
-func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVersionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, finalizeStateVersion,
+func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVersionParams) (string, error) {
+	row := q.db.QueryRow(ctx, finalizeStateVersion,
 		arg.Serial,
 		arg.Lineage,
 		arg.Md5,
@@ -8392,10 +8594,9 @@ func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVer
 		arg.WorkspaceID,
 		arg.ContentKey,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var origin_job string
+	err := row.Scan(&origin_job)
+	return origin_job, err
 }
 
 const finalizeUnitState = `-- name: FinalizeUnitState :one
@@ -9341,6 +9542,104 @@ func (q *Queries) GetBreakGlassReviewByUse(ctx context.Context, arg GetBreakGlas
 	return i, err
 }
 
+const getChangeHoldForConfirm = `-- name: GetChangeHoldForConfirm :one
+SELECT state_stored, state_refused FROM change_holds
+WHERE unit_id = $1 AND cause = $2 AND job_id = $3 AND phase = $4
+  AND operation_id = $5 AND claim_token = $6
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+`
+
+type GetChangeHoldForConfirmParams struct {
+	UnitID      string
+	Cause       string
+	JobID       string
+	Phase       int64
+	OperationID string
+	ClaimToken  int64
+}
+
+type GetChangeHoldForConfirmRow struct {
+	StateStored  bool
+	StateRefused bool
+}
+
+// Reads the state of one unopened hold and identifies the attempt of the
+// claim that asks to confirm it. A different claim is not that attempt.
+func (q *Queries) GetChangeHoldForConfirm(ctx context.Context, arg GetChangeHoldForConfirmParams) (GetChangeHoldForConfirmRow, error) {
+	row := q.db.QueryRow(ctx, getChangeHoldForConfirm,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+		arg.OperationID,
+		arg.ClaimToken,
+	)
+	var i GetChangeHoldForConfirmRow
+	err := row.Scan(&i.StateStored, &i.StateRefused)
+	return i, err
+}
+
+const getChangeHoldForOpening = `-- name: GetChangeHoldForOpening :one
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.namespace_id, h.tool, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code, h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason, h.state_stored, h.state_refused, h.base_state_version_id, h.accepted_outcome FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE h.unit_id = $1 AND h.cause = $2
+  AND h.job_id = $3 AND h.phase = $4
+  AND h.namespace_id = $5 AND h.tool = $6
+  AND i.namespace = $7 AND i.name = $8
+  AND h.opened_at_ms IS NULL AND h.ended_at_ms IS NULL
+`
+
+type GetChangeHoldForOpeningParams struct {
+	UnitID      string
+	Cause       string
+	JobID       string
+	Phase       int64
+	NamespaceID string
+	Tool        string
+	Namespace   string
+	UnitName    string
+}
+
+// Recheck the authorized live unit and its namespace by name and stable ID.
+// The write transaction already holds the namespace fence. The operation
+// must still be locked and checked before the conditional opening.
+func (q *Queries) GetChangeHoldForOpening(ctx context.Context, arg GetChangeHoldForOpeningParams) (ChangeHold, error) {
+	row := q.db.QueryRow(ctx, getChangeHoldForOpening,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+		arg.NamespaceID,
+		arg.Tool,
+		arg.Namespace,
+		arg.UnitName,
+	)
+	var i ChangeHold
+	err := row.Scan(
+		&i.UnitID,
+		&i.Cause,
+		&i.JobID,
+		&i.Phase,
+		&i.NamespaceID,
+		&i.Tool,
+		&i.OperationID,
+		&i.ClaimToken,
+		&i.StartedAtMs,
+		&i.OpenedAtMs,
+		&i.OpenCode,
+		&i.EndedAtMs,
+		&i.EndKind,
+		&i.EndedBy,
+		&i.EndReason,
+		&i.StateStored,
+		&i.StateRefused,
+		&i.BaseStateVersionID,
+		&i.AcceptedOutcome,
+	)
+	return i, err
+}
+
 const getChangeOrder = `-- name: GetChangeOrder :one
 SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
        o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
@@ -9721,6 +10020,43 @@ func (q *Queries) GetCollectionOfUnit(ctx context.Context, arg GetCollectionOfUn
 	row := q.db.QueryRow(ctx, getCollectionOfUnit, arg.UnitID, arg.Namespace)
 	var i GetCollectionOfUnitRow
 	err := row.Scan(&i.ID, &i.Name)
+	return i, err
+}
+
+const getCompetingChangeHoldClaim = `-- name: GetCompetingChangeHoldClaim :one
+SELECT c.id, c.job_id, c.principal FROM workspace_claims AS c
+WHERE c.workspace_id = $1 AND c.state = 'accepted'
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > $2)
+  AND (c.job_id = '' OR NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = c.workspace_id AND h.job_id = c.job_id AND h.ended_at_ms IS NULL
+        AND (h.opened_at_ms IS NOT NULL OR NOT EXISTS (
+            SELECT 1 FROM durable_operations AS o
+            WHERE o.id = h.operation_id AND o.state = 'running' AND o.claim_token = h.claim_token
+              AND o.claim_expires_at_ms > $2
+        ))
+  ))
+ORDER BY c.seq LIMIT 1
+`
+
+type GetCompetingChangeHoldClaimParams struct {
+	WorkspaceID string
+	NowMs       int64
+}
+
+type GetCompetingChangeHoldClaimRow struct {
+	ID        string
+	JobID     string
+	Principal string
+}
+
+// A new lineage affects every claim, even one on disjoint addresses. Only
+// the jobs of open holds of this workspace are not other holders. A wrapper
+// has no job. A lost operation opens its hold even before the sweep.
+func (q *Queries) GetCompetingChangeHoldClaim(ctx context.Context, arg GetCompetingChangeHoldClaimParams) (GetCompetingChangeHoldClaimRow, error) {
+	row := q.db.QueryRow(ctx, getCompetingChangeHoldClaim, arg.WorkspaceID, arg.NowMs)
+	var i GetCompetingChangeHoldClaimRow
+	err := row.Scan(&i.ID, &i.JobID, &i.Principal)
 	return i, err
 }
 
@@ -10154,6 +10490,23 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.AvoidOwners,
 		&i.AvoidUntilMs,
 	)
+	return i, err
+}
+
+const getDurableOperationClaim = `-- name: GetDurableOperationClaim :one
+SELECT claim_token, claim_expires_at_ms, state FROM durable_operations WHERE id = $1
+`
+
+type GetDurableOperationClaimRow struct {
+	ClaimToken       int64
+	ClaimExpiresAtMs pgtype.Int8
+	State            string
+}
+
+func (q *Queries) GetDurableOperationClaim(ctx context.Context, id string) (GetDurableOperationClaimRow, error) {
+	row := q.db.QueryRow(ctx, getDurableOperationClaim, id)
+	var i GetDurableOperationClaimRow
+	err := row.Scan(&i.ClaimToken, &i.ClaimExpiresAtMs, &i.State)
 	return i, err
 }
 
@@ -11927,6 +12280,59 @@ func (q *Queries) GetJobTokenUnitNamespace(ctx context.Context, arg GetJobTokenU
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getJobUnstoredState = `-- name: GetJobUnstoredState :one
+SELECT u.namespace_id, u.job_id, u.attempt_id, u.invocation_id, u.workspace_id, u.session_id, u.step, u.claim_id,
+       u.timing, u.result, u.reason, u.item_key, u.blob_key, u.stored_md5, u.stored_size, u.sha256, u.size,
+       u.received_at_ms, u.stored_at_ms, u.expires_at_ms, u.reconciled_at_ms, u.stored_version_id, u.stored_by
+FROM job_unstored_states AS u
+JOIN namespaces AS n ON n.id = u.namespace_id
+WHERE n.name = $1 AND u.job_id = $2
+  AND u.attempt_id = $3 AND u.invocation_id = $4
+`
+
+type GetJobUnstoredStateParams struct {
+	Namespace    string
+	JobID        string
+	AttemptID    string
+	InvocationID string
+}
+
+func (q *Queries) GetJobUnstoredState(ctx context.Context, arg GetJobUnstoredStateParams) (JobUnstoredState, error) {
+	row := q.db.QueryRow(ctx, getJobUnstoredState,
+		arg.Namespace,
+		arg.JobID,
+		arg.AttemptID,
+		arg.InvocationID,
+	)
+	var i JobUnstoredState
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.JobID,
+		&i.AttemptID,
+		&i.InvocationID,
+		&i.WorkspaceID,
+		&i.SessionID,
+		&i.Step,
+		&i.ClaimID,
+		&i.Timing,
+		&i.Result,
+		&i.Reason,
+		&i.ItemKey,
+		&i.BlobKey,
+		&i.StoredMd5,
+		&i.StoredSize,
+		&i.Sha256,
+		&i.Size,
+		&i.ReceivedAtMs,
+		&i.StoredAtMs,
+		&i.ExpiresAtMs,
+		&i.ReconciledAtMs,
+		&i.StoredVersionID,
+		&i.StoredBy,
+	)
+	return i, err
 }
 
 const getLatestCheckpoint = `-- name: GetLatestCheckpoint :one
@@ -16515,6 +16921,31 @@ func (q *Queries) GetUnmanagedTarget(ctx context.Context, arg GetUnmanagedTarget
 	return i, err
 }
 
+const getUnstoredStoreHold = `-- name: GetUnstoredStoreHold :one
+SELECT phase, operation_id, claim_token FROM change_holds
+WHERE unit_id = $1 AND job_id = $2 AND cause = 'end-not-confirmed'
+  AND phase = $3 AND opened_at_ms IS NOT NULL AND ended_at_ms IS NULL
+`
+
+type GetUnstoredStoreHoldParams struct {
+	UnitID string
+	JobID  string
+	Phase  int64
+}
+
+type GetUnstoredStoreHoldRow struct {
+	Phase       int64
+	OperationID string
+	ClaimToken  int64
+}
+
+func (q *Queries) GetUnstoredStoreHold(ctx context.Context, arg GetUnstoredStoreHoldParams) (GetUnstoredStoreHoldRow, error) {
+	row := q.db.QueryRow(ctx, getUnstoredStoreHold, arg.UnitID, arg.JobID, arg.Phase)
+	var i GetUnstoredStoreHoldRow
+	err := row.Scan(&i.Phase, &i.OperationID, &i.ClaimToken)
+	return i, err
+}
+
 const getUpdate = `-- name: GetUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
@@ -17314,6 +17745,25 @@ func (q *Queries) HasGateObjectOfKind(ctx context.Context, kind string) (bool, e
 	return found, err
 }
 
+const hasJournalBatches = `-- name: HasJournalBatches :one
+SELECT EXISTS (
+    SELECT 1 FROM update_journal WHERE stack_id = $1 AND update_id = $2
+)
+`
+
+type HasJournalBatchesParams struct {
+	StackID  string
+	UpdateID string
+}
+
+// Release must preserve every stored batch, even a restored arrival of zero.
+func (q *Queries) HasJournalBatches(ctx context.Context, arg HasJournalBatchesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasJournalBatches, arg.StackID, arg.UpdateID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const hasSourceSnapshot = `-- name: HasSourceSnapshot :one
 SELECT EXISTS (SELECT 1 FROM source_snapshots WHERE id = $1)
 `
@@ -17321,6 +17771,19 @@ SELECT EXISTS (SELECT 1 FROM source_snapshots WHERE id = $1)
 // Also reports a snapshot in the state deleting.
 func (q *Queries) HasSourceSnapshot(ctx context.Context, id string) (bool, error) {
 	row := q.db.QueryRow(ctx, hasSourceSnapshot, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const hasStandingChangeHold = `-- name: HasStandingChangeHold :one
+SELECT EXISTS (SELECT 1 FROM change_holds WHERE unit_id = $1 AND ended_at_ms IS NULL)
+`
+
+// Reports whether a unit has a hold that did not end. Almost no unit has one, so
+// the write paths ask this first and read the clock and the rows only for a hold.
+func (q *Queries) HasStandingChangeHold(ctx context.Context, unitID string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasStandingChangeHold, unitID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -17338,6 +17801,34 @@ func (q *Queries) HighestUpdateVersion(ctx context.Context, stackID string) (int
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const holdRefusesStateOfJob = `-- name: HoldRefusesStateOfJob :one
+SELECT EXISTS (
+    SELECT 1 FROM change_holds AS h
+    WHERE h.unit_id = $1 AND h.ended_at_ms IS NULL AND h.job_id <> $2
+      AND NOT EXISTS (
+          SELECT 1 FROM jobs AS j
+          WHERE j.id = $2 AND j.unit_id = h.unit_id AND j.current_changes
+            AND j.state IN ('running', 'canceling')
+      )
+)
+`
+
+type HoldRefusesStateOfJobParams struct {
+	UnitID string
+	JobID  string
+}
+
+// Reports whether a hold of another job stands on a unit while the job of the
+// state lock does not run a phase that changes resources. Such a job can have the
+// lock for its plan, and it writes no state under that lock. A job with no row
+// counts as one that does not run.
+func (q *Queries) HoldRefusesStateOfJob(ctx context.Context, arg HoldRefusesStateOfJobParams) (bool, error) {
+	row := q.db.QueryRow(ctx, holdRefusesStateOfJob, arg.UnitID, arg.JobID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const insertAgentEgressAllowlistHost = `-- name: InsertAgentEgressAllowlistHost :exec
@@ -17713,6 +18204,56 @@ func (q *Queries) InsertBreakGlassReview(ctx context.Context, arg InsertBreakGla
 		arg.VerdictReviewedAtMs,
 		arg.VerdictActAs,
 		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertChangeHold = `-- name: InsertChangeHold :execrows
+INSERT INTO change_holds (
+    unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, started_at_ms, base_state_version_id
+)
+VALUES (
+    $1, $2, $3, $4,
+    (SELECT n.id FROM namespaces AS n WHERE n.name = $5),
+    $6, $7, $8, $9,
+    $10
+)
+ON CONFLICT (unit_id, cause, job_id, phase) DO UPDATE SET claim_token = excluded.claim_token
+WHERE change_holds.claim_token = excluded.claim_token AND change_holds.operation_id = excluded.operation_id
+  AND change_holds.opened_at_ms IS NULL AND change_holds.ended_at_ms IS NULL
+`
+
+type InsertChangeHoldParams struct {
+	UnitID             string
+	Cause              string
+	JobID              string
+	Phase              int64
+	Namespace          string
+	Tool               string
+	OperationID        string
+	ClaimToken         int64
+	StartedAtMs        int64
+	BaseStateVersionID string
+}
+
+// Stores the hold of one phase. The first row stays: a second step of the phase
+// under the same claim keeps it. A row that ended, that opened or that is of
+// another claim gives no row, so the step cannot begin without a hold.
+func (q *Queries) InsertChangeHold(ctx context.Context, arg InsertChangeHoldParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertChangeHold,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+		arg.Namespace,
+		arg.Tool,
+		arg.OperationID,
+		arg.ClaimToken,
+		arg.StartedAtMs,
+		arg.BaseStateVersionID,
 	)
 	if err != nil {
 		return 0, err
@@ -19057,6 +19598,76 @@ func (q *Queries) InsertJobToken(ctx context.Context, arg InsertJobTokenParams) 
 		arg.CreatedAtMs,
 	)
 	return err
+}
+
+const insertJobUnstoredState = `-- name: InsertJobUnstoredState :execrows
+INSERT INTO job_unstored_states (
+    namespace_id, job_id, attempt_id, invocation_id, workspace_id, session_id, step, claim_id, timing, result, reason,
+    item_key, blob_key, stored_md5, stored_size, sha256, size, received_at_ms, stored_at_ms, expires_at_ms,
+    stored_version_id, stored_by
+) VALUES (
+    $1, $2, $3, $4, $5,
+    $6, $7, $8, $9, $10, $11,
+    $12, $13, $14, $15, $16, $17,
+    $18, $19, $20, $21,
+    $22
+) ON CONFLICT (namespace_id, job_id, attempt_id, invocation_id) DO NOTHING
+`
+
+type InsertJobUnstoredStateParams struct {
+	NamespaceID     string
+	JobID           string
+	AttemptID       string
+	InvocationID    string
+	WorkspaceID     string
+	SessionID       string
+	Step            string
+	ClaimID         string
+	Timing          string
+	Result          string
+	Reason          string
+	ItemKey         string
+	BlobKey         string
+	StoredMd5       string
+	StoredSize      pgtype.Int8
+	Sha256          string
+	Size            pgtype.Int8
+	ReceivedAtMs    int64
+	StoredAtMs      pgtype.Int8
+	ExpiresAtMs     pgtype.Int8
+	StoredVersionID string
+	StoredBy        string
+}
+
+func (q *Queries) InsertJobUnstoredState(ctx context.Context, arg InsertJobUnstoredStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertJobUnstoredState,
+		arg.NamespaceID,
+		arg.JobID,
+		arg.AttemptID,
+		arg.InvocationID,
+		arg.WorkspaceID,
+		arg.SessionID,
+		arg.Step,
+		arg.ClaimID,
+		arg.Timing,
+		arg.Result,
+		arg.Reason,
+		arg.ItemKey,
+		arg.BlobKey,
+		arg.StoredMd5,
+		arg.StoredSize,
+		arg.Sha256,
+		arg.Size,
+		arg.ReceivedAtMs,
+		arg.StoredAtMs,
+		arg.ExpiresAtMs,
+		arg.StoredVersionID,
+		arg.StoredBy,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertJournal = `-- name: InsertJournal :exec
@@ -21311,6 +21922,66 @@ func (q *Queries) IsSourceSnapshotInUse(ctx context.Context, arg IsSourceSnapsho
 	return exists, err
 }
 
+const jobPartClaimExists = `-- name: JobPartClaimExists :one
+SELECT EXISTS (
+    SELECT 1 FROM workspace_claims
+    WHERE workspace_id = $1 AND job_id = $2 AND job_id <> ''
+      AND (strict_case <> 'whole-workspace' OR addresses <> '[]')
+)
+`
+
+type JobPartClaimExistsParams struct {
+	WorkspaceID string
+	JobID       string
+}
+
+func (q *Queries) JobPartClaimExists(ctx context.Context, arg JobPartClaimExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, jobPartClaimExists, arg.WorkspaceID, arg.JobID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const jobPlansUnit = `-- name: JobPlansUnit :one
+SELECT EXISTS (
+    SELECT 1 FROM jobs
+    WHERE id = $1 AND unit_id = $2 AND NOT current_changes AND state = 'running'
+)
+`
+
+type JobPlansUnitParams struct {
+	JobID  string
+	UnitID string
+}
+
+// Reports whether a job of a unit runs a phase that changes nothing.
+func (q *Queries) JobPlansUnit(ctx context.Context, arg JobPlansUnitParams) (bool, error) {
+	row := q.db.QueryRow(ctx, jobPlansUnit, arg.JobID, arg.UnitID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const jobTerminalInUnit = `-- name: JobTerminalInUnit :one
+SELECT EXISTS (
+    SELECT 1 FROM jobs
+    WHERE id = $1 AND unit_id = $2
+      AND state IN ('succeeded', 'failed', 'canceled')
+)
+`
+
+type JobTerminalInUnitParams struct {
+	JobID  string
+	UnitID string
+}
+
+func (q *Queries) JobTerminalInUnit(ctx context.Context, arg JobTerminalInUnitParams) (bool, error) {
+	row := q.db.QueryRow(ctx, jobTerminalInUnit, arg.JobID, arg.UnitID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const journalBatchRefs = `-- name: JournalBatchRefs :many
 SELECT blob_key, sha256, size FROM update_journal
 WHERE stack_id = $1 AND update_id = $2
@@ -21648,6 +22319,27 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 	var finalized_at_ms int64
 	err := row.Scan(&finalized_at_ms)
 	return finalized_at_ms, err
+}
+
+const launcherSessionForClaim = `-- name: LauncherSessionForClaim :one
+SELECT EXISTS (
+    SELECT 1 FROM runner_sessions AS s
+    WHERE s.id = $1 AND s.operation_id = $2
+      AND s.token = $3 AND s.kind = 'launcher'
+)
+`
+
+type LauncherSessionForClaimParams struct {
+	SessionID   string
+	OperationID string
+	Token       int64
+}
+
+func (q *Queries) LauncherSessionForClaim(ctx context.Context, arg LauncherSessionForClaimParams) (bool, error) {
+	row := q.db.QueryRow(ctx, launcherSessionForClaim, arg.SessionID, arg.OperationID, arg.Token)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const linkSourceSnapshotJob = `-- name: LinkSourceSnapshotJob :exec
@@ -23232,6 +23924,82 @@ func (q *Queries) ListDeletedProfiles(ctx context.Context, arg ListDeletedProfil
 	return items, nil
 }
 
+const listDeletedReleaseOpenings = `-- name: ListDeletedReleaseOpenings :many
+SELECT COALESCE(h.job_id, '') AS job_id, h.opened_at_ms, COALESCE(h.open_code, '') AS open_code
+FROM inventory_deleted AS d
+JOIN namespaces AS n ON n.name = d.namespace
+LEFT JOIN change_holds AS h
+  ON h.unit_id = d.unit_id AND h.tool = d.tool AND h.namespace_id = n.id
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+WHERE d.unit_id = $1 AND d.tool = $2 AND d.name = $3
+  AND d.deleted_at_ms = $4
+  AND n.id = $5 AND n.name = $6
+  AND n.failover_version = $7
+  AND NOT EXISTS (SELECT 1 FROM inventory AS i WHERE i.unit_id = d.unit_id
+                  OR (i.namespace = d.namespace AND i.tool = d.tool AND i.name = d.name))
+  AND NOT EXISTS (SELECT 1 FROM inventory_deleted AS other WHERE other.unit_id <> d.unit_id
+                  AND other.namespace = d.namespace AND other.tool = d.tool AND other.name = d.name)
+  AND ((d.tool = 'opentofu' AND EXISTS (
+        SELECT 1 FROM workspaces AS w WHERE w.id = d.unit_id AND w.namespace = d.namespace
+          AND w.deleted_at_ms = d.deleted_at_ms AND w.deleted_name = d.name AND w.name = 'deleted:' || w.id
+          AND NOT EXISTS (SELECT 1 FROM workspaces AS x WHERE x.namespace = w.namespace AND x.id <> w.id
+                          AND (x.name = w.deleted_name OR x.deleted_name = w.deleted_name))))
+    OR (d.tool = 'pulumi' AND EXISTS (
+        SELECT 1 FROM stacks AS s WHERE s.id = d.unit_id AND s.namespace = d.namespace
+          AND s.deleted_at_ms = d.deleted_at_ms AND s.project || '/' || s.deleted_name = d.name
+          AND s.name = 'deleted:' || s.id
+          AND NOT EXISTS (SELECT 1 FROM stacks AS x WHERE x.namespace = s.namespace AND x.project = s.project
+                          AND x.id <> s.id AND (x.name = s.deleted_name OR x.deleted_name = s.deleted_name)))))
+ORDER BY h.opened_at_ms, h.job_id, h.phase
+`
+
+type ListDeletedReleaseOpeningsParams struct {
+	UnitID          string
+	Tool            string
+	UnitName        string
+	DeletedAtMs     int64
+	OwnerID         string
+	Namespace       string
+	FailoverVersion int64
+}
+
+type ListDeletedReleaseOpeningsRow struct {
+	JobID      string
+	OpenedAtMs pgtype.Int8
+	OpenCode   string
+}
+
+// An authorized tombstone without holds yields one row with no opening.
+// An absent, replaced or ambiguous target yields none. Check the physical
+// deletion and the inventory entry together, never a live lookup by name.
+func (q *Queries) ListDeletedReleaseOpenings(ctx context.Context, arg ListDeletedReleaseOpeningsParams) ([]ListDeletedReleaseOpeningsRow, error) {
+	rows, err := q.db.Query(ctx, listDeletedReleaseOpenings,
+		arg.UnitID,
+		arg.Tool,
+		arg.UnitName,
+		arg.DeletedAtMs,
+		arg.OwnerID,
+		arg.Namespace,
+		arg.FailoverVersion,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDeletedReleaseOpeningsRow
+	for rows.Next() {
+		var i ListDeletedReleaseOpeningsRow
+		if err := rows.Scan(&i.JobID, &i.OpenedAtMs, &i.OpenCode); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueFollowsNamespaces = `-- name: ListDueFollowsNamespaces :many
 WITH cursor_id AS (SELECT CAST($4 AS TEXT) AS after_id)
 SELECT n.id, n.name
@@ -23595,6 +24363,76 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]ListE
 	return items, nil
 }
 
+const listExpiredChangeHolds = `-- name: ListExpiredChangeHolds :many
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.namespace_id, h.tool
+FROM change_holds AS h
+WHERE h.ended_at_ms IS NULL AND h.opened_at_ms IS NULL
+  AND (h.unit_id, h.cause, h.job_id, h.phase) >
+      (CAST($1 AS TEXT), CAST($2 AS TEXT),
+       CAST($3 AS TEXT), CAST($4 AS BIGINT))
+  AND NOT EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.id = h.operation_id AND o.state = 'running' AND o.claim_token = h.claim_token
+        AND o.claim_expires_at_ms > CAST($5 AS BIGINT)
+  )
+ORDER BY h.unit_id, h.cause, h.job_id, h.phase
+LIMIT $6
+`
+
+type ListExpiredChangeHoldsParams struct {
+	AfterUnit  string
+	AfterCause string
+	AfterJob   string
+	AfterPhase int64
+	NowMs      int64
+	PageSize   int32
+}
+
+type ListExpiredChangeHoldsRow struct {
+	UnitID      string
+	Cause       string
+	JobID       string
+	Phase       int64
+	NamespaceID string
+	Tool        string
+}
+
+// Only unopened holds whose original claim is no longer live. The hold
+// survives a damaged or missing job, so this scan never reads that job.
+func (q *Queries) ListExpiredChangeHolds(ctx context.Context, arg ListExpiredChangeHoldsParams) ([]ListExpiredChangeHoldsRow, error) {
+	rows, err := q.db.Query(ctx, listExpiredChangeHolds,
+		arg.AfterUnit,
+		arg.AfterCause,
+		arg.AfterJob,
+		arg.AfterPhase,
+		arg.NowMs,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredChangeHoldsRow
+	for rows.Next() {
+		var i ListExpiredChangeHoldsRow
+		if err := rows.Scan(
+			&i.UnitID,
+			&i.Cause,
+			&i.JobID,
+			&i.Phase,
+			&i.NamespaceID,
+			&i.Tool,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExpiredInventory = `-- name: ListExpiredInventory :many
 SELECT namespace, tool, unit_id, name, deleted_at_ms, purge_after_ms
 FROM inventory_deleted
@@ -23792,6 +24630,102 @@ func (q *Queries) ListExpiredJobPlans(ctx context.Context, arg ListExpiredJobPla
 	for rows.Next() {
 		var i ListExpiredJobPlansRow
 		if err := rows.Scan(&i.ID, &i.ExpiresAtMs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredJobUnstoredStates = `-- name: ListExpiredJobUnstoredStates :many
+SELECT u.namespace_id, u.job_id, u.attempt_id, u.invocation_id, u.workspace_id, u.session_id, u.step, u.claim_id,
+       u.timing, u.result, u.reason, u.item_key, u.blob_key, u.stored_md5, u.stored_size, u.sha256, u.size,
+       u.received_at_ms, u.stored_at_ms, u.expires_at_ms, u.reconciled_at_ms, u.stored_version_id, u.stored_by,
+       n.name AS namespace, n.failover_version AS failover_version
+FROM job_unstored_states AS u
+JOIN namespaces AS n ON n.id = u.namespace_id
+WHERE u.expires_at_ms IS NOT NULL AND u.expires_at_ms > 0 AND u.expires_at_ms <= $1
+  AND u.reconciled_at_ms IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = u.workspace_id AND h.job_id = u.job_id AND h.ended_at_ms IS NULL
+  )
+ORDER BY u.expires_at_ms, u.namespace_id, u.job_id, u.attempt_id, u.invocation_id
+LIMIT $2
+`
+
+type ListExpiredJobUnstoredStatesParams struct {
+	NowMs    pgtype.Int8
+	RowLimit int32
+}
+
+type ListExpiredJobUnstoredStatesRow struct {
+	NamespaceID     string
+	JobID           string
+	AttemptID       string
+	InvocationID    string
+	WorkspaceID     string
+	SessionID       string
+	Step            string
+	ClaimID         string
+	Timing          string
+	Result          string
+	Reason          string
+	ItemKey         string
+	BlobKey         string
+	StoredMd5       string
+	StoredSize      pgtype.Int8
+	Sha256          string
+	Size            pgtype.Int8
+	ReceivedAtMs    int64
+	StoredAtMs      pgtype.Int8
+	ExpiresAtMs     pgtype.Int8
+	ReconciledAtMs  pgtype.Int8
+	StoredVersionID string
+	StoredBy        string
+	Namespace       string
+	FailoverVersion int64
+}
+
+func (q *Queries) ListExpiredJobUnstoredStates(ctx context.Context, arg ListExpiredJobUnstoredStatesParams) ([]ListExpiredJobUnstoredStatesRow, error) {
+	rows, err := q.db.Query(ctx, listExpiredJobUnstoredStates, arg.NowMs, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredJobUnstoredStatesRow
+	for rows.Next() {
+		var i ListExpiredJobUnstoredStatesRow
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.JobID,
+			&i.AttemptID,
+			&i.InvocationID,
+			&i.WorkspaceID,
+			&i.SessionID,
+			&i.Step,
+			&i.ClaimID,
+			&i.Timing,
+			&i.Result,
+			&i.Reason,
+			&i.ItemKey,
+			&i.BlobKey,
+			&i.StoredMd5,
+			&i.StoredSize,
+			&i.Sha256,
+			&i.Size,
+			&i.ReceivedAtMs,
+			&i.StoredAtMs,
+			&i.ExpiresAtMs,
+			&i.ReconciledAtMs,
+			&i.StoredVersionID,
+			&i.StoredBy,
+			&i.Namespace,
+			&i.FailoverVersion,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -25946,6 +26880,97 @@ func (q *Queries) ListJobPlanIDs(ctx context.Context, arg ListJobPlanIDsParams) 
 	return items, nil
 }
 
+const listJobUnstoredBlobKeys = `-- name: ListJobUnstoredBlobKeys :many
+SELECT blob_key FROM job_unstored_states
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+  AND job_id = $2 AND result = 'kept' AND blob_key <> ''
+ORDER BY blob_key
+`
+
+type ListJobUnstoredBlobKeysParams struct {
+	Namespace string
+	JobID     string
+}
+
+func (q *Queries) ListJobUnstoredBlobKeys(ctx context.Context, arg ListJobUnstoredBlobKeysParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listJobUnstoredBlobKeys, arg.Namespace, arg.JobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var blob_key string
+		if err := rows.Scan(&blob_key); err != nil {
+			return nil, err
+		}
+		items = append(items, blob_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listJobUnstoredStates = `-- name: ListJobUnstoredStates :many
+SELECT u.namespace_id, u.job_id, u.attempt_id, u.invocation_id, u.workspace_id, u.session_id, u.step, u.claim_id,
+       u.timing, u.result, u.reason, u.item_key, u.blob_key, u.stored_md5, u.stored_size, u.sha256, u.size,
+       u.received_at_ms, u.stored_at_ms, u.expires_at_ms, u.reconciled_at_ms, u.stored_version_id, u.stored_by
+FROM job_unstored_states AS u
+JOIN namespaces AS n ON n.id = u.namespace_id
+WHERE n.name = $1 AND u.job_id = $2
+ORDER BY u.received_at_ms DESC, u.invocation_id ASC
+`
+
+type ListJobUnstoredStatesParams struct {
+	Namespace string
+	JobID     string
+}
+
+func (q *Queries) ListJobUnstoredStates(ctx context.Context, arg ListJobUnstoredStatesParams) ([]JobUnstoredState, error) {
+	rows, err := q.db.Query(ctx, listJobUnstoredStates, arg.Namespace, arg.JobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []JobUnstoredState
+	for rows.Next() {
+		var i JobUnstoredState
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.JobID,
+			&i.AttemptID,
+			&i.InvocationID,
+			&i.WorkspaceID,
+			&i.SessionID,
+			&i.Step,
+			&i.ClaimID,
+			&i.Timing,
+			&i.Result,
+			&i.Reason,
+			&i.ItemKey,
+			&i.BlobKey,
+			&i.StoredMd5,
+			&i.StoredSize,
+			&i.Sha256,
+			&i.Size,
+			&i.ReceivedAtMs,
+			&i.StoredAtMs,
+			&i.ExpiresAtMs,
+			&i.ReconciledAtMs,
+			&i.StoredVersionID,
+			&i.StoredBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listJobWorkspaceClaims = `-- name: ListJobWorkspaceClaims :many
 SELECT c.id, c.workspace_id, c.job_id,
        CAST(CASE WHEN w.deleted_at_ms IS NULL THEN w.name ELSE w.deleted_name END AS TEXT) AS name
@@ -27242,6 +28267,60 @@ func (q *Queries) ListOpenJobs(ctx context.Context, arg ListOpenJobsParams) ([]L
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 			&i.StateChangedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenUnitHolds = `-- name: ListOpenUnitHolds :many
+SELECT i.unit_id, i.namespace, i.tool, i.name, h.opened_at_ms, h.open_code
+FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE i.namespace = $1 AND i.unit_id = ANY($2::text[])
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+ORDER BY i.unit_id, h.opened_at_ms, h.job_id, h.phase
+`
+
+type ListOpenUnitHoldsParams struct {
+	Namespace string
+	UnitIds   []string
+}
+
+type ListOpenUnitHoldsRow struct {
+	UnitID     string
+	Namespace  string
+	Tool       string
+	Name       string
+	OpenedAtMs pgtype.Int8
+	OpenCode   string
+}
+
+// The recorded openings for one authorized page of live units. A hold can
+// survive a restore without its unit. Check the owner and tool as well as the
+// unit ID. No job identity or release text leaves the query.
+func (q *Queries) ListOpenUnitHolds(ctx context.Context, arg ListOpenUnitHoldsParams) ([]ListOpenUnitHoldsRow, error) {
+	rows, err := q.db.Query(ctx, listOpenUnitHolds, arg.Namespace, arg.UnitIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenUnitHoldsRow
+	for rows.Next() {
+		var i ListOpenUnitHoldsRow
+		if err := rows.Scan(
+			&i.UnitID,
+			&i.Namespace,
+			&i.Tool,
+			&i.Name,
+			&i.OpenedAtMs,
+			&i.OpenCode,
 		); err != nil {
 			return nil, err
 		}
@@ -28974,6 +30053,62 @@ func (q *Queries) ListRegistryReleases(ctx context.Context, arg ListRegistryRele
 	return items, nil
 }
 
+const listReleaseOpenings = `-- name: ListReleaseOpenings :many
+SELECT h.job_id, h.opened_at_ms, h.open_code
+FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE i.unit_id = $1 AND i.tool = $2 AND i.name = $3
+  AND n.id = $4 AND n.name = $5
+  AND n.failover_version = $6
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+ORDER BY h.opened_at_ms, h.job_id, h.phase
+`
+
+type ListReleaseOpeningsParams struct {
+	UnitID          string
+	Tool            string
+	UnitName        string
+	OwnerID         string
+	Namespace       string
+	FailoverVersion int64
+}
+
+type ListReleaseOpeningsRow struct {
+	JobID      string
+	OpenedAtMs pgtype.Int8
+	OpenCode   string
+}
+
+// Only the separately authorized release preview may read the held job IDs.
+// Bind the live inventory row and namespace incarnation to the lookup.
+func (q *Queries) ListReleaseOpenings(ctx context.Context, arg ListReleaseOpeningsParams) ([]ListReleaseOpeningsRow, error) {
+	rows, err := q.db.Query(ctx, listReleaseOpenings,
+		arg.UnitID,
+		arg.Tool,
+		arg.UnitName,
+		arg.OwnerID,
+		arg.Namespace,
+		arg.FailoverVersion,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReleaseOpeningsRow
+	for rows.Next() {
+		var i ListReleaseOpeningsRow
+		if err := rows.Scan(&i.JobID, &i.OpenedAtMs, &i.OpenCode); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRemoteRuns = `-- name: ListRemoteRuns :many
 SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
 FROM remote_runs WHERE workspace_id = $1
@@ -30188,6 +31323,96 @@ func (q *Queries) ListStacksInProject(ctx context.Context, arg ListStacksInProje
 			&i.Version,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStandingChangeHolds = `-- name: ListStandingChangeHolds :many
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code, h.accepted_outcome,
+       h.state_stored, h.state_refused, h.base_state_version_id,
+       h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason,
+       CAST(COALESCE(o.claim_token, 0) AS BIGINT) AS lease_token,
+       CAST(COALESCE(o.claim_expires_at_ms, 0) AS BIGINT) AS lease_until_ms,
+       EXISTS (
+           SELECT 1 FROM workspace_claims AS c
+           WHERE c.workspace_id = h.unit_id AND c.job_id = h.job_id AND c.state = 'accepted'
+             AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > $1)
+       ) AS has_claim
+FROM change_holds AS h
+LEFT JOIN durable_operations AS o ON o.id = h.operation_id AND o.state = 'running'
+WHERE h.unit_id = $2 AND h.ended_at_ms IS NULL
+ORDER BY h.started_at_ms, h.job_id, h.phase
+`
+
+type ListStandingChangeHoldsParams struct {
+	NowMs  int64
+	UnitID string
+}
+
+type ListStandingChangeHoldsRow struct {
+	UnitID             string
+	Cause              string
+	JobID              string
+	Phase              int64
+	OperationID        string
+	ClaimToken         int64
+	StartedAtMs        int64
+	OpenedAtMs         pgtype.Int8
+	OpenCode           string
+	AcceptedOutcome    string
+	StateStored        bool
+	StateRefused       bool
+	BaseStateVersionID string
+	EndedAtMs          pgtype.Int8
+	EndKind            string
+	EndedBy            string
+	EndReason          string
+	LeaseToken         int64
+	LeaseUntilMs       int64
+	HasClaim           bool
+}
+
+// The holds of one unit that did not end, with the live claim that the
+// operation of each hold has now, and whether the job of the hold has a live
+// apply claim of the unit. An operation that does not exist or does not run
+// gives the token 0.
+func (q *Queries) ListStandingChangeHolds(ctx context.Context, arg ListStandingChangeHoldsParams) ([]ListStandingChangeHoldsRow, error) {
+	rows, err := q.db.Query(ctx, listStandingChangeHolds, arg.NowMs, arg.UnitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStandingChangeHoldsRow
+	for rows.Next() {
+		var i ListStandingChangeHoldsRow
+		if err := rows.Scan(
+			&i.UnitID,
+			&i.Cause,
+			&i.JobID,
+			&i.Phase,
+			&i.OperationID,
+			&i.ClaimToken,
+			&i.StartedAtMs,
+			&i.OpenedAtMs,
+			&i.OpenCode,
+			&i.AcceptedOutcome,
+			&i.StateStored,
+			&i.StateRefused,
+			&i.BaseStateVersionID,
+			&i.EndedAtMs,
+			&i.EndKind,
+			&i.EndedBy,
+			&i.EndReason,
+			&i.LeaseToken,
+			&i.LeaseUntilMs,
+			&i.HasClaim,
 		); err != nil {
 			return nil, err
 		}
@@ -31816,6 +33041,163 @@ func (q *Queries) LockChangeOrderCreates(ctx context.Context, namespace string) 
 	return err
 }
 
+const lockDeletedStackForHoldRelease = `-- name: LockDeletedStackForHoldRelease :one
+SELECT s.id,
+       (SELECT COUNT(*) FROM change_holds AS h
+        WHERE h.unit_id = s.id AND h.ended_at_ms IS NULL AND h.opened_at_ms IS NOT NULL
+          AND h.namespace_id = n.id AND h.tool = d.tool) AS visible_holds
+FROM stacks AS s
+JOIN namespaces AS n ON n.name = s.namespace
+JOIN inventory_deleted AS d ON d.unit_id = s.id AND d.namespace = s.namespace
+    AND d.tool = 'pulumi' AND d.name = s.project || '/' || s.deleted_name AND d.deleted_at_ms = s.deleted_at_ms
+WHERE s.id = $1 AND s.namespace = $2
+  AND n.id = $3 AND d.name = $4
+  AND d.deleted_at_ms = $5 AND s.deleted_at_ms IS NOT NULL
+  AND s.name = 'deleted:' || s.id
+  AND NOT EXISTS (SELECT 1 FROM stacks AS other
+                  WHERE other.namespace = s.namespace AND other.project = s.project AND other.id <> s.id
+                    AND (other.name = s.deleted_name OR other.deleted_name = s.deleted_name))
+  AND NOT EXISTS (SELECT 1 FROM inventory AS i
+                  WHERE i.unit_id = s.id OR (i.namespace = s.namespace AND i.tool = d.tool AND i.name = d.name))
+  AND NOT EXISTS (SELECT 1 FROM updates AS u WHERE u.stack_id = s.id
+                  AND (u.id = '' OR u.lease_expires_at_ms <> 0 OR u.ended_at_ms <= 0
+                       OR u.ended_at_ms > s.deleted_at_ms
+                       OR NOT ((u.journal_version = 0 AND NOT u.journal_closed AND NOT u.journal_records_changed)
+                               OR (u.journal_version IN (1, 2)
+                                   AND (u.journal_closed = FALSE AND u.journal_records_changed = FALSE
+                                        OR u.journal_closed = TRUE AND u.journal_records_changed IN (TRUE, FALSE))
+                                   AND u.journal_closed = EXISTS (
+                                       SELECT 1 FROM checkpoints AS built
+                                       WHERE built.stack_id = u.stack_id AND built.update_id = u.id)))))
+  AND NOT EXISTS (SELECT 1 FROM updates AS u JOIN durable_operations AS o ON o.id = u.job_operation
+                  WHERE u.stack_id = s.id AND o.state = 'running')
+  AND NOT EXISTS (SELECT 1 FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+                  WHERE j.unit_id = s.id AND o.state = 'running')
+  AND NOT EXISTS (SELECT 1 FROM update_journal AS j WHERE j.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM update_journal_sequences AS seq WHERE seq.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM update_journal_refusals AS r WHERE r.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM checkpoints AS c WHERE c.stack_id = s.id
+                  AND NOT EXISTS (SELECT 1 FROM updates AS u WHERE u.stack_id = c.stack_id AND u.id = c.update_id
+                                  AND NOT u.dry_run AND u.kind <> 'preview' AND u.version > 0))
+FOR UPDATE OF s
+`
+
+type LockDeletedStackForHoldReleaseParams struct {
+	StackID      string
+	Namespace    string
+	NamespaceID  string
+	OriginalName string
+	DeletedAtMs  int64
+}
+
+type LockDeletedStackForHoldReleaseRow struct {
+	ID           string
+	VisibleHolds int64
+}
+
+// Verify the deletion and exclude journal debris and orphan checkpoints.
+// A built journal closes with its checkpoint. buildBeforeEnd
+// skips an empty journal. It has neither a close marker nor a checkpoint.
+// Both cases must also pass the terminal update and no-debris checks.
+// The caller decodes every writer under this lock before releasing any hold.
+func (q *Queries) LockDeletedStackForHoldRelease(ctx context.Context, arg LockDeletedStackForHoldReleaseParams) (LockDeletedStackForHoldReleaseRow, error) {
+	row := q.db.QueryRow(ctx, lockDeletedStackForHoldRelease,
+		arg.StackID,
+		arg.Namespace,
+		arg.NamespaceID,
+		arg.OriginalName,
+		arg.DeletedAtMs,
+	)
+	var i LockDeletedStackForHoldReleaseRow
+	err := row.Scan(&i.ID, &i.VisibleHolds)
+	return i, err
+}
+
+const lockDeletedWorkspaceForHoldRelease = `-- name: LockDeletedWorkspaceForHoldRelease :one
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.state_generation, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms,
+       (SELECT COUNT(*) FROM change_holds AS h
+        WHERE h.unit_id = w.id AND h.ended_at_ms IS NULL AND h.opened_at_ms IS NOT NULL
+          AND h.namespace_id = n.id AND h.tool = d.tool) AS visible_holds
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+JOIN inventory_deleted AS d ON d.unit_id = w.id AND d.namespace = w.namespace
+    AND d.tool = 'opentofu' AND d.name = w.deleted_name AND d.deleted_at_ms = w.deleted_at_ms
+WHERE w.id = $1 AND w.namespace = $2
+  AND n.id = $3 AND d.name = $4
+  AND d.deleted_at_ms = $5 AND w.deleted_at_ms IS NOT NULL
+  AND w.name = 'deleted:' || w.id
+  AND ((w.current_state_version_id = '' AND w.state_generation = 0
+        AND NOT EXISTS (SELECT 1 FROM state_versions AS sv WHERE sv.workspace_id = w.id))
+       OR (w.current_state_version_id <> '' AND w.state_generation > 0
+           AND EXISTS (SELECT 1 FROM state_versions AS v WHERE v.workspace_id = w.id
+                       AND v.id = w.current_state_version_id AND v.status = 'finalized')
+           AND NOT EXISTS (SELECT 1 FROM state_versions AS p WHERE p.workspace_id = w.id
+                           AND p.status <> 'finalized' AND NOT (p.status = 'pending'
+                                AND p.id <> '' AND p.id = $6))))
+  AND NOT EXISTS (SELECT 1 FROM workspaces AS other
+                  WHERE other.namespace = w.namespace AND other.id <> w.id
+                    AND (other.name = d.name OR other.deleted_name = d.name))
+  AND NOT EXISTS (SELECT 1 FROM inventory AS i
+                  WHERE i.unit_id = w.id OR (i.namespace = w.namespace AND i.tool = d.tool AND i.name = d.name))
+FOR UPDATE OF w
+`
+
+type LockDeletedWorkspaceForHoldReleaseParams struct {
+	WorkspaceID  string
+	Namespace    string
+	NamespaceID  string
+	OriginalName string
+	DeletedAtMs  int64
+	StageID      string
+}
+
+type LockDeletedWorkspaceForHoldReleaseRow struct {
+	Workspace    Workspace
+	VisibleHolds int64
+}
+
+// Bind the authorized deleted entry to the original owner and deletion.
+// Require an empty history or a valid current parent and no pending write
+// other than the exact fence candidate at finalization.
+func (q *Queries) LockDeletedWorkspaceForHoldRelease(ctx context.Context, arg LockDeletedWorkspaceForHoldReleaseParams) (LockDeletedWorkspaceForHoldReleaseRow, error) {
+	row := q.db.QueryRow(ctx, lockDeletedWorkspaceForHoldRelease,
+		arg.WorkspaceID,
+		arg.Namespace,
+		arg.NamespaceID,
+		arg.OriginalName,
+		arg.DeletedAtMs,
+		arg.StageID,
+	)
+	var i LockDeletedWorkspaceForHoldReleaseRow
+	err := row.Scan(
+		&i.Workspace.ID,
+		&i.Workspace.Namespace,
+		&i.Workspace.Name,
+		&i.Workspace.Revision,
+		&i.Workspace.LockID,
+		&i.Workspace.LockHolder,
+		&i.Workspace.LockReason,
+		&i.Workspace.LockTokenID,
+		&i.Workspace.LockJobID,
+		&i.Workspace.LockedAtMs,
+		&i.Workspace.CurrentStateVersionID,
+		&i.Workspace.StateGeneration,
+		&i.Workspace.CreatedAtMs,
+		&i.Workspace.UpdatedAtMs,
+		&i.Workspace.AllowForcedWrites,
+		&i.Workspace.AllowUnlockedWrites,
+		&i.Workspace.DeletedAtMs,
+		&i.Workspace.DeletedName,
+		&i.Workspace.LastReleaseLockID,
+		&i.Workspace.LastReleaseHolder,
+		&i.Workspace.LastReleaseBy,
+		&i.Workspace.LastReleaseKind,
+		&i.Workspace.LastReleaseAtMs,
+		&i.VisibleHolds,
+	)
+	return i, err
+}
+
 const lockDueFollowsDelivery = `-- name: LockDueFollowsDelivery :one
 SELECT namespace_id, trigger_id, source_unit_id, version_id, target_unit_id, run_as_id, outcome, reason, limit_name, limit_value, job_id, started_by, newer_version_id, published_at_ms, ended_at_ms, attempt_count, next_attempt_ms, claim_id, outage_since_ms, notified_at_ms FROM follows_deliveries
 WHERE namespace_id = $1 AND outcome = 'pending'
@@ -32485,6 +33867,38 @@ func (q *Queries) MakePrincipalService(ctx context.Context, arg MakePrincipalSer
 	return result.RowsAffected(), nil
 }
 
+const markChangeHoldRefused = `-- name: MarkChangeHoldRefused :execrows
+UPDATE change_holds SET state_refused = TRUE
+WHERE unit_id = $1 AND job_id = $2
+  AND operation_id = $3 AND claim_token = $4
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $5)
+`
+
+type MarkChangeHoldRefusedParams struct {
+	UnitID      string
+	JobID       string
+	OperationID string
+	ClaimToken  int64
+	Namespace   string
+}
+
+// The server refused a state write of the attempt after the changing step
+// began. A later stored final state clears this mark.
+func (q *Queries) MarkChangeHoldRefused(ctx context.Context, arg MarkChangeHoldRefusedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markChangeHoldRefused,
+		arg.UnitID,
+		arg.JobID,
+		arg.OperationID,
+		arg.ClaimToken,
+		arg.Namespace,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markFileSetRedacted = `-- name: MarkFileSetRedacted :execrows
 UPDATE file_sets
 SET redacted_at_ms = $1
@@ -32524,6 +33938,57 @@ WHERE id = 1 AND housekeeping_installed_at_ms IS NULL
 // Records the install time of the housekeeping grants, once.
 func (q *Queries) MarkHousekeepingInstalled(ctx context.Context, housekeepingInstalledAtMs pgtype.Int8) (int64, error) {
 	result, err := q.db.Exec(ctx, markHousekeepingInstalled, housekeepingInstalledAtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markJobUnstoredStateReconciled = `-- name: MarkJobUnstoredStateReconciled :execrows
+UPDATE job_unstored_states SET reconciled_at_ms = $1
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $2)
+  AND job_id = $3 AND reconciled_at_ms IS NULL
+`
+
+type MarkJobUnstoredStateReconciledParams struct {
+	ReconciledAtMs pgtype.Int8
+	Namespace      string
+	JobID          string
+}
+
+func (q *Queries) MarkJobUnstoredStateReconciled(ctx context.Context, arg MarkJobUnstoredStateReconciledParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markJobUnstoredStateReconciled, arg.ReconciledAtMs, arg.Namespace, arg.JobID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markJobUnstoredStateStored = `-- name: MarkJobUnstoredStateStored :execrows
+UPDATE job_unstored_states SET stored_version_id = $1, stored_by = $2
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $3)
+  AND job_id = $4 AND attempt_id = $5 AND invocation_id = $6
+  AND result = 'kept' AND timing = 'timely' AND stored_version_id = ''
+`
+
+type MarkJobUnstoredStateStoredParams struct {
+	StoredVersionID string
+	StoredBy        string
+	Namespace       string
+	JobID           string
+	AttemptID       string
+	InvocationID    string
+}
+
+func (q *Queries) MarkJobUnstoredStateStored(ctx context.Context, arg MarkJobUnstoredStateStoredParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markJobUnstoredStateStored,
+		arg.StoredVersionID,
+		arg.StoredBy,
+		arg.Namespace,
+		arg.JobID,
+		arg.AttemptID,
+		arg.InvocationID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -32617,6 +34082,31 @@ func (q *Queries) MarkRestoreUnchecked(ctx context.Context, id string) (int64, e
 	return result.RowsAffected(), nil
 }
 
+const markStackHoldStored = `-- name: MarkStackHoldStored :exec
+UPDATE change_holds SET state_stored = TRUE, state_refused = FALSE
+WHERE unit_id = $1 AND job_id = $2
+  AND operation_id = $3 AND claim_token = $4
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+`
+
+type MarkStackHoldStoredParams struct {
+	UnitID      string
+	JobID       string
+	OperationID string
+	ClaimToken  int64
+}
+
+// A checkpoint of the update bound to this claim reached storage.
+func (q *Queries) MarkStackHoldStored(ctx context.Context, arg MarkStackHoldStoredParams) error {
+	_, err := q.db.Exec(ctx, markStackHoldStored,
+		arg.UnitID,
+		arg.JobID,
+		arg.OperationID,
+		arg.ClaimToken,
+	)
+	return err
+}
+
 const markSupersededCheckpoint = `-- name: MarkSupersededCheckpoint :exec
 INSERT INTO checkpoint_supersedes (blob_key, stack_id, update_id, size, superseded_at_ms)
 SELECT c.blob_key, c.stack_id, c.update_id, COALESCE(c.blob_size, 0),
@@ -32668,6 +34158,29 @@ func (q *Queries) MarkTempAdminReviewOpened(ctx context.Context, arg MarkTempAdm
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const markWorkspaceHoldStored = `-- name: MarkWorkspaceHoldStored :exec
+UPDATE change_holds SET state_stored = TRUE, state_refused = FALSE,
+  base_state_version_id = $1
+WHERE unit_id = $2 AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+  AND EXISTS (
+      SELECT 1 FROM state_versions AS v
+      WHERE v.workspace_id = change_holds.unit_id AND v.id = $1 AND v.status = 'finalized'
+        AND v.origin_job = change_holds.job_id
+        AND v.origin_attempt = change_holds.operation_id || '/' || CAST(change_holds.claim_token AS TEXT)
+  )
+`
+
+type MarkWorkspaceHoldStoredParams struct {
+	VersionID string
+	UnitID    string
+}
+
+// Read the attempt recorded at declaration, never an origin supplied at finalization.
+func (q *Queries) MarkWorkspaceHoldStored(ctx context.Context, arg MarkWorkspaceHoldStoredParams) error {
+	_, err := q.db.Exec(ctx, markWorkspaceHoldStored, arg.VersionID, arg.UnitID)
+	return err
 }
 
 const memberRemovalAlertedAt = `-- name: MemberRemovalAlertedAt :one
@@ -33065,6 +34578,37 @@ func (q *Queries) NextUnmanagedScanSeq(ctx context.Context, namespaceID string) 
 	var seq int64
 	err := row.Scan(&seq)
 	return seq, err
+}
+
+const openChangeHold = `-- name: OpenChangeHold :execrows
+UPDATE change_holds SET opened_at_ms = $1, open_code = $2
+WHERE unit_id = $3 AND cause = $4 AND job_id = $5 AND phase = $6
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+`
+
+type OpenChangeHoldParams struct {
+	OpenedAtMs pgtype.Int8
+	OpenCode   string
+	UnitID     string
+	Cause      string
+	JobID      string
+	Phase      int64
+}
+
+// Opens the hold of one phase. A hold that opened or ended stays as it is.
+func (q *Queries) OpenChangeHold(ctx context.Context, arg OpenChangeHoldParams) (int64, error) {
+	result, err := q.db.Exec(ctx, openChangeHold,
+		arg.OpenedAtMs,
+		arg.OpenCode,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const pageNamespaces = `-- name: PageNamespaces :many
@@ -34272,6 +35816,38 @@ func (q *Queries) ReadWorkspaces(ctx context.Context, namespace string) ([]ReadW
 	return items, nil
 }
 
+const recordAcceptedChangeResult = `-- name: RecordAcceptedChangeResult :exec
+UPDATE change_holds SET accepted_outcome = $1
+WHERE unit_id = $2 AND cause = $3 AND job_id = $4 AND phase = $5
+  AND operation_id = $6 AND claim_token = $7
+  AND opened_at_ms IS NOT NULL AND ended_at_ms IS NULL AND accepted_outcome = ''
+`
+
+type RecordAcceptedChangeResultParams struct {
+	AcceptedOutcome string
+	UnitID          string
+	Cause           string
+	JobID           string
+	Phase           int64
+	OperationID     string
+	ClaimToken      int64
+}
+
+// A signed finish can follow a restore. Keep the result with the exact
+// opening, without confirming or releasing it, even on a later restore.
+func (q *Queries) RecordAcceptedChangeResult(ctx context.Context, arg RecordAcceptedChangeResultParams) error {
+	_, err := q.db.Exec(ctx, recordAcceptedChangeResult,
+		arg.AcceptedOutcome,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+		arg.OperationID,
+		arg.ClaimToken,
+	)
+	return err
+}
+
 const recordBackupAttempt = `-- name: RecordBackupAttempt :execrows
 UPDATE backups
 SET attempt = $1
@@ -34597,6 +36173,55 @@ WHERE holder = $1
 func (q *Queries) ReleaseBlobDeleteLease(ctx context.Context, holder string) error {
 	_, err := q.db.Exec(ctx, releaseBlobDeleteLease, holder)
 	return err
+}
+
+const releaseChangeHold = `-- name: ReleaseChangeHold :execrows
+UPDATE change_holds
+SET ended_at_ms = $1, end_kind = 'released',
+    ended_by = $2, end_reason = $3
+WHERE unit_id = $4 AND cause = $5 AND job_id = $6 AND phase = $7
+  AND operation_id = $8 AND claim_token = $9
+  AND started_at_ms = $10 AND opened_at_ms = $11
+  AND open_code = $12
+  AND ended_at_ms IS NULL AND end_kind = '' AND ended_by = '' AND end_reason = ''
+`
+
+type ReleaseChangeHoldParams struct {
+	EndedAtMs   pgtype.Int8
+	EndedBy     string
+	EndReason   string
+	UnitID      string
+	Cause       string
+	JobID       string
+	Phase       int64
+	OperationID string
+	ClaimToken  int64
+	StartedAtMs int64
+	OpenedAtMs  pgtype.Int8
+	OpenCode    string
+}
+
+// End only the exact opening checked by the release transaction. A different
+// attempt, an unrecorded opening and a prior end all require a fresh read.
+func (q *Queries) ReleaseChangeHold(ctx context.Context, arg ReleaseChangeHoldParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseChangeHold,
+		arg.EndedAtMs,
+		arg.EndedBy,
+		arg.EndReason,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+		arg.OperationID,
+		arg.ClaimToken,
+		arg.StartedAtMs,
+		arg.OpenedAtMs,
+		arg.OpenCode,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const removeGroupMember = `-- name: RemoveGroupMember :execrows
@@ -37297,6 +38922,33 @@ func (q *Queries) ShredItemKey(ctx context.Context, arg ShredItemKeyParams) (int
 		arg.Kind,
 		arg.Item,
 		arg.Namespace,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const shredUnstoredStateItemKey = `-- name: ShredUnstoredStateItemKey :execrows
+UPDATE item_keys SET shredded_at_ms = $1
+WHERE item_keys.id = $2 AND item_keys.shredded_at_ms = 0
+  AND item_keys.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $3)
+  AND item_keys.scope_id = $4 AND item_keys.kind = 'unstored-state'
+`
+
+type ShredUnstoredStateItemKeyParams struct {
+	ShreddedAtMs int64
+	ID           string
+	Namespace    string
+	ScopeID      string
+}
+
+func (q *Queries) ShredUnstoredStateItemKey(ctx context.Context, arg ShredUnstoredStateItemKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, shredUnstoredStateItemKey,
+		arg.ShreddedAtMs,
+		arg.ID,
+		arg.Namespace,
+		arg.ScopeID,
 	)
 	if err != nil {
 		return 0, err

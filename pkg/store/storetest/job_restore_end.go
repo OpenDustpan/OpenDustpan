@@ -428,7 +428,8 @@ func checkBothCounts(t *testing.T, s RestoreStore, kind RestoreKind) {
 	want := noChanges()
 	want.Jobs.Canceled, want.Runners.RetiredRunners = 1, 1
 
-	if kept != want {
+	if kept.Jobs != want.Jobs || kept.Runners != want.Runners || kept.ExpiredUpdateLeases != 0 ||
+		len(kept.HeldUnits) != 0 {
 		t.Errorf("counts = %+v, want %+v", kept, want)
 	}
 }

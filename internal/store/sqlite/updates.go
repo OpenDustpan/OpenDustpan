@@ -13,6 +13,7 @@ import (
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -231,6 +232,10 @@ func startVersion(ctx context.Context, q *db.Queries, u stack.Update, stackID st
 			return 0, err
 		}
 
+		by := changehold.Write{Job: u.JobID, NewClaim: false}
+		if err := refuseUnderHold(ctx, q, by, holdUnitOfStack(u.Ref, stackID), stack.ErrUpdateConflict); err != nil {
+			return 0, err
+		}
 		if err := refuseStartAfterGateChange(ctx, q, u.Ref); err != nil {
 			return 0, err
 		}
@@ -360,7 +365,7 @@ type updateSave struct {
 // whose audit entry does not fit the update and the stack of the transaction, and a leased
 // save of an update whose job lost its claim.
 func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, save updateSave) error {
-	u, restore := save.u, save.restore
+	u := save.u
 
 	stackID, err := stackIDFor(ctx, q, u.Ref)
 	if errors.Is(err, stack.ErrNotFound) {
@@ -371,16 +376,8 @@ func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, save updateSave
 		return err
 	}
 
-	if restore != nil {
-		if entryErr := stack.CheckEndEntry(u, stack.ID(stackID), *restore); entryErr != nil {
-			return entryErr
-		}
-	}
-
-	if save.leased {
-		if jobErr := checkSaveOwner(ctx, q, stackID, save); jobErr != nil {
-			return jobErr
-		}
+	if err := save.check(ctx, q, stackID); err != nil {
+		return err
 	}
 
 	if saveErr := saveUpdate(ctx, q, u, stackID); saveErr != nil {
@@ -396,6 +393,32 @@ func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, save updateSave
 	}
 
 	return endMutatingUpdate(ctx, q, s.logger, u, stackID)
+}
+
+func (save updateSave) check(ctx context.Context, q *db.Queries, stackID string) error {
+	u, restore := save.u, save.restore
+
+	if restore != nil {
+		if entryErr := stack.CheckEndEntry(u, stack.ID(stackID), *restore); entryErr != nil {
+			return entryErr
+		}
+	}
+
+	if save.leased {
+		if jobErr := checkSaveOwner(ctx, q, stackID, save); jobErr != nil {
+			return jobErr
+		}
+	}
+
+	// Defense in depth: a hold can open after the checkpoint build.
+	// A cancel without a journal never runs that build.
+	if u.Status == stack.StatusCanceled {
+		if holdErr := refusePulumiCancel(ctx, q, u.Ref, stackID); holdErr != nil {
+			return holdErr
+		}
+	}
+
+	return nil
 }
 
 // endMutatingUpdate moves the stack version and the inventory entry of the
@@ -600,6 +623,8 @@ func (s *Store) PutCheckpoint(ctx context.Context, cp stack.Checkpoint, fence na
 		return writeErr
 	})
 	if err != nil {
+		s.recordCheckpointRefusal(ctx, fence, cp.Ref, cp.Update)
+
 		return false, err
 	}
 
@@ -660,7 +685,7 @@ func writeCheckpoint(
 		}
 	}
 
-	return upsertCheckpoint(ctx, tx, cp, stackID, row)
+	return by.upsertCheckpoint(ctx, tx, cp, stackID, row)
 }
 
 // writeBuiltCheckpoint writes the checkpoint row of the built checkpoint of a
@@ -672,10 +697,17 @@ func writeCheckpoint(
 func writeBuiltCheckpoint(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, stackID string, row codec.CheckpointRow,
 ) (bool, error) {
+	// Defense in depth: the later check at the end of the update
+	// cannot undo this transaction, which removes the journal.
+	if err := refusePulumiCancel(ctx, tx.q, cp.Ref, stackID); err != nil {
+		return false, err
+	}
+
 	// This write does not check the job that started the update: the built
 	// checkpoint holds only batches that the store accepted while the claim of
 	// the job lived, and a cancel by a person builds it after the job ended.
-	if _, err := checkCheckpointWrite(ctx, tx, cp, stackID, row); err != nil {
+	by, err := checkCheckpointWrite(ctx, tx, cp, stackID, row)
+	if err != nil {
 		return false, err
 	}
 
@@ -688,7 +720,7 @@ func writeBuiltCheckpoint(
 		return finishCheckpointWrite(ctx, tx, cp, true)
 	}
 
-	return upsertCheckpoint(ctx, tx, cp, stackID, row)
+	return by.upsertCheckpoint(ctx, tx, cp, stackID, row)
 }
 
 // checkCheckpointWrite checks the key, the lease and the kind of the update of
@@ -737,7 +769,7 @@ func sequenceWrite(
 // upsertCheckpoint upserts the row of the write and checks the attempt window
 // of cp against the clock of the database. A write that lost the race reads
 // the row of the update for its answer.
-func upsertCheckpoint(
+func (by updateJob) upsertCheckpoint(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, stackID string, row codec.CheckpointRow,
 ) (bool, error) {
 	write, err := putCheckpointRow(ctx, tx, cp, stackID, row)
@@ -746,7 +778,18 @@ func upsertCheckpoint(
 	}
 
 	if write.checked {
-		return write.known, nil
+		if by.id == "" {
+			return write.known, nil
+		}
+
+		markErr := tx.q.MarkStackHoldStored(ctx, db.MarkStackHoldStoredParams{
+			UnitID: stackID, JobID: by.id, OperationID: by.claim.Operation, ClaimToken: by.claim.Token,
+		})
+		if markErr != nil {
+			return false, fmt.Errorf("record stack state for change hold: %w", markErr)
+		}
+
+		// The hold write can wait for a lock. Check the attempt again below.
 	}
 
 	return finishCheckpointWrite(ctx, tx, cp, write.known)

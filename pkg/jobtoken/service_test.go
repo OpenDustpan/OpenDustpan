@@ -847,9 +847,10 @@ func issueRequest(t *testing.T, expiry time.Time) *jobtoken.IssueRequest {
 		Kind: job.PhaseKind(""), Operation: "op-1", Claims: 0, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 		ProxyLogs: nil, Refusals: nil, Waits: 0,
-		HeldToken: 0,
-		Decision:  nil,
-		Earlier:   nil,
+		HeldToken:  0,
+		Decision:   nil,
+		Earlier:    nil,
+		ReportedAt: time.Time{},
 	}}
 	j.Current = 0
 

@@ -785,6 +785,17 @@ The backup that you restore holds a copy of a file only when the file is not new
 
 You can also move a file with the value `held` away. The restore then writes it back. But the restore stops when more files are missing than the bound allows. In a small installation, 2 files can be more than the bound. Keep each moved file until you see that its data is back.
 
+### Check for units with a change hold
+
+After the server swaps in the restored data, `opendustpan restore` lists the IDs
+of units with an open change hold. Check this list even if a later cleanup step
+failed. The swap has already taken effect.
+
+`GET /api/dustpan/v1/restores/{id}` returns the first 500 IDs in `heldUnits`,
+in ID order. If there are more, the answer includes `moreHeldUnits` set to
+`true` and the command says it omitted some units. An unlisted unit can still
+have a hold. The answer omits both fields when there are no holds.
+
 ### Check the runners after a restore
 
 A restore takes the runners and the join tokens from the backup. This is true for both kinds of restore. The server compares them with the data before the restore, by ID, and gives no access back:

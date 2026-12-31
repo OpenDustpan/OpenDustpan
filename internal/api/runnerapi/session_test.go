@@ -76,7 +76,13 @@ func sessionRoutes() []sessionRoute {
 
 				return l.post(
 					protocol.PathSessionFinish,
-					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+					protocol.Finish{
+						Succeeded:     true,
+						Message:       "",
+						ResourcesLeft: nil,
+						LeaseLost:     false,
+						UnstoredState: nil,
+					},
 				)
 			},
 		},
@@ -612,6 +618,7 @@ func TestFinishTwice(t *testing.T) {
 				Message:       "the plan failed",
 				ResourcesLeft: nil,
 				LeaseLost:     false,
+				UnstoredState: nil,
 			}
 
 			l.expect(t, "finish", l.post(protocol.PathSessionFinish, finish), http.StatusNoContent, "")
@@ -670,7 +677,13 @@ func TestStepWriteWithALostClaim(t *testing.T) {
 				l.upload(logPath(0), []byte("late output")),
 				l.post(
 					protocol.PathSessionFinish,
-					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+					protocol.Finish{
+						Succeeded:     true,
+						Message:       "",
+						ResourcesLeft: nil,
+						LeaseLost:     false,
+						UnstoredState: nil,
+					},
 				),
 			}
 
@@ -1550,16 +1563,40 @@ func requestChecks() []requestCheck {
 		}, protocol.ErrorInvalid},
 		{"chunk above one MiB", func(l *launcher) lcall { return l.upload(logPath(0), big) }, protocol.ErrorInvalid},
 		{"finish reason with a control character", func(l *launcher) lcall {
-			return l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: "line\x1b[31m", ResourcesLeft: nil, LeaseLost: false})
+			return l.post(
+				protocol.PathSessionFinish,
+				protocol.Finish{
+					Succeeded:     false,
+					Message:       "line\x1b[31m",
+					ResourcesLeft: nil,
+					LeaseLost:     false,
+					UnstoredState: nil,
+				},
+			)
 		}, protocol.ErrorInvalid},
 		{"finish reason with a format character", func(l *launcher) lcall {
-			return l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: "line\u202e", ResourcesLeft: nil, LeaseLost: false})
+			return l.post(
+				protocol.PathSessionFinish,
+				protocol.Finish{
+					Succeeded:     false,
+					Message:       "line\u202e",
+					ResourcesLeft: nil,
+					LeaseLost:     false,
+					UnstoredState: nil,
+				},
+			)
 		}, protocol.ErrorInvalid},
 		{"finish reason with a line separator", func(l *launcher) lcall {
-			return l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: "line\u2028", ResourcesLeft: nil, LeaseLost: false})
+			return l.post(
+				protocol.PathSessionFinish,
+				protocol.Finish{
+					Succeeded:     false,
+					Message:       "line\u2028",
+					ResourcesLeft: nil,
+					LeaseLost:     false,
+					UnstoredState: nil,
+				},
+			)
 		}, protocol.ErrorInvalid},
 		{"finish reason that is too long", func(l *launcher) lcall {
 			return l.post(
@@ -1569,6 +1606,7 @@ func requestChecks() []requestCheck {
 					Message:       strings.Repeat("a", 2049),
 					ResourcesLeft: nil,
 					LeaseLost:     false,
+					UnstoredState: nil,
 				},
 			)
 		}, protocol.ErrorInvalid},
@@ -1579,7 +1617,13 @@ func requestChecks() []requestCheck {
 			return overBodyCap(
 				l.post(
 					protocol.PathSessionFinish,
-					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+					protocol.Finish{
+						Succeeded:     true,
+						Message:       "",
+						ResourcesLeft: nil,
+						LeaseLost:     false,
+						UnstoredState: nil,
+					},
 				),
 			)
 		}, protocol.ErrorInvalid},
@@ -1737,8 +1781,16 @@ func writeSecrets(t *testing.T, l *launcher, chunk, reason string) []string {
 	}
 
 	for _, f := range finishes {
-		proof, status = sendProved(t, l, l.post(protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: false, Message: f.message, ResourcesLeft: nil, LeaseLost: false}))
+		proof, status = sendProved(t, l, l.post(
+			protocol.PathSessionFinish,
+			protocol.Finish{
+				Succeeded:     false,
+				Message:       f.message,
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+				UnstoredState: nil,
+			},
+		))
 		if status != f.status {
 			t.Fatalf("finish %q = %d, want %d", f.message, status, f.status)
 		}

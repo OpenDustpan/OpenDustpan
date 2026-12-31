@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -2160,6 +2161,8 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		return err
 	}
 
+	noteMissingState(cur, next, c.End)
+
 	if next.Current == cur.Current && !next.State.Terminal() {
 		return nil
 	}
@@ -2169,6 +2172,45 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 	}
 
 	return nil
+}
+
+// noteMissingState mirrors the SQL hold confirmation after endOperation has
+// checked the phase and its live claim. The memory adapter has no state writer,
+// so a confirmed change always lacks a state write.
+func noteMissingState(cur, next *job.Job, end *job.OperationEnd) {
+	if end == nil || !end.Reported || end.LeaseLost || !confirmedChange(cur, end.Claim.Token) {
+		return
+	}
+
+	if next.Reason != "" {
+		next.Reason += ": "
+	}
+
+	next.Reason += "no state was stored after the apply"
+}
+
+// confirmedChange requires at least one changing step and a natural end
+// for every such step under the claim that began it.
+func confirmedChange(cur *job.Job, token int64) bool {
+	began := false
+	records := cur.Phases[cur.Current].Steps
+
+	for i := range records {
+		record := &records[i]
+		if !slices.ContainsFunc(cur.Spec.Steps, func(step job.Step) bool {
+			return step.Name == record.Name && step.ChangesResources
+		}) {
+			continue
+		}
+
+		if record.Token != token || record.FinishedAt.IsZero() || !changehold.EndedByItself(record.ExitCode) {
+			return false
+		}
+
+		began = true
+	}
+
+	return began
 }
 
 // checkEntries refuses entries of another namespace. It also gives the forced

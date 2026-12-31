@@ -61,8 +61,14 @@ func TestPhaseKindChanges(t *testing.T) {
 func TestFinishEvent(t *testing.T) {
 	t.Parallel()
 
-	ok := job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil}
-	failed := job.Outcome{Succeeded: false, Message: "exit code 1", ResourcesLeft: nil}
+	ok := job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil}
+	failed := job.Outcome{
+		LeaseLost:     false,
+		Succeeded:     false,
+		Message:       "exit code 1",
+		ResourcesLeft: nil,
+		UnstoredState: nil,
+	}
 
 	tests := []struct {
 		name string
@@ -392,6 +398,7 @@ func phaseOf(k job.PhaseKind, claims int, steps []job.StepRecord) job.Phase {
 		HeldToken:    0,
 		Decision:     nil,
 		Earlier:      nil,
+		ReportedAt:   time.Time{},
 	}
 }
 

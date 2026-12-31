@@ -551,8 +551,10 @@ var Settings = []*Setting{
 			"restores from a backup, and the host command refuses to run",
 	),
 	stringSetting(
-		"out", "", "",
-		"path of the new key file, required (key generate). The command refuses a file that exists",
+		"out",
+		"",
+		"",
+		"path of a new file that the command creates: the key file of key generate, or the recovery file of job unstored-state read",
 		referenceNone,
 	).WithFilePath(),
 	stringSetting(
@@ -855,8 +857,36 @@ var Settings = []*Setting{
 		referenceNone,
 	),
 	stringSetting(
+		"deleted-at",
+		"",
+		"",
+		"exact UTC deletedAt value from deleted inventory, only for a deleted unit",
+		referenceNone,
+	),
+	boolSetting("yes", "", "show the holds and release them without prompting", referenceNone),
+	stringSetting(
 		"output", "", "",
 		"the value json prints the result as json",
+		referenceNone,
+	),
+	stringSetting(
+		"attempt", "", "",
+		"server-derived attempt ID of a recovery file",
+		referenceNone,
+	),
+	stringSetting(
+		"invocation", "", "",
+		"server-derived invocation ID of a recovery file",
+		referenceNone,
+	),
+	stringSetting(
+		"sha256", "", "",
+		"reviewed lower-case SHA-256 of the recovery file to store",
+		referenceNone,
+	),
+	stringSetting(
+		"version", "", "",
+		"expected current state version for the recovery file store, or empty for no state",
 		referenceNone,
 	),
 	stringSetting(

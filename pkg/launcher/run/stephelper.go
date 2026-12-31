@@ -36,7 +36,7 @@ func (r *phaseRun) startToolHelper(
 	// server stores the role of each step; this check stays so that a role of
 	// another release never gets a socket, and a hook step never does.
 	if step.Role != string(job.RoleTool) {
-		return nil, stepResult{exitCode: 0, reason: ""}, false
+		return nil, stepResult{exitCode: 0, reason: "", unstored: nil}, false
 	}
 
 	var tool *toolHelper
@@ -52,10 +52,10 @@ func (r *phaseRun) startToolHelper(
 			slog.Any("error", err))
 		r.note(log, reason)
 
-		return nil, stepResult{exitCode: -1, reason: reason}, true
+		return nil, stepResult{exitCode: -1, reason: reason, unstored: nil}, true
 	}
 
-	return tool, stepResult{exitCode: 0, reason: ""}, false
+	return tool, stepResult{exitCode: 0, reason: "", unstored: nil}, false
 }
 
 // openToolHelper does the work of startToolHelper. It closes the helper when a
@@ -188,7 +188,7 @@ func (r *phaseRun) closeToolHelper(
 		return res
 	}
 
-	return stepResult{exitCode: -1, reason: "the launcher could not close the helper socket of the step"}
+	return stepResult{exitCode: -1, reason: "the launcher could not close the helper socket of the step", unstored: nil}
 }
 
 // takeHelperDenials returns the denials of the helper socket of the step that

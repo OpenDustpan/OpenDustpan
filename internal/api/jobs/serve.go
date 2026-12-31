@@ -25,14 +25,22 @@ import (
 // request takes. PoolID is the ID of the pool. A pool that no longer exists, or
 // that belongs to another namespace, has no name in the answer.
 type jobResponse struct {
-	ID        string       `json:"id"`
-	Namespace string       `json:"namespace"`
-	Unit      unitResponse `json:"unit"`
-	Operation string       `json:"operation"`
-	Purpose   string       `json:"purpose,omitempty"`
-	Executor  string       `json:"executor"`
-	State     string       `json:"state"`
-	Wait      string       `json:"wait,omitempty"`
+	ID          string       `json:"id"`
+	Namespace   string       `json:"namespace"`
+	Unit        unitResponse `json:"unit"`
+	Operation   string       `json:"operation"`
+	Purpose     string       `json:"purpose,omitempty"`
+	Executor    string       `json:"executor"`
+	State       string       `json:"state"`
+	Outcome     string       `json:"outcome,omitempty"`
+	OutcomeCode string       `json:"outcomeCode,omitempty"`
+	// ChangeHold is absent on lists and mutations, null on a read with no
+	// open hold, and an object on a read with a recorded opening.
+	ChangeHold **changeHoldResponse `json:"changeHold,omitempty"`
+	// UnstoredState lists the recovery files of the changing steps of the
+	// job, newest first. It is absent on lists and mutations.
+	UnstoredState []unstoredStateResponse `json:"unstoredState,omitempty"`
+	Wait          string                  `json:"wait,omitempty"`
 	// WaitsFor is the ID of the job or of the change freeze that holds a queued
 	// job, or the kind of the object with the manual lock that holds it.
 	WaitsFor     string           `json:"waitsFor,omitempty"`
@@ -451,6 +459,13 @@ func (h *Handler) document(ctx context.Context, j *job.Job) (jobResponse, error)
 
 	out.Pool = name
 
+	if err := h.fillChangeHold(ctx, j, &out); err != nil {
+		return jobResponse{}, err
+	}
+	if err := h.fillUnstoredState(ctx, j, &out); err != nil {
+		return jobResponse{}, err
+	}
+
 	// A failed list of the runners answers 500, and never a document that
 	// says that no label is missing.
 	if err := h.fillMissingLabels(ctx, j, &out); err != nil {
@@ -671,6 +686,10 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Purpose:            string(j.Spec.Purpose),
 		Executor:           string(j.Spec.Executor),
 		State:              string(j.State),
+		Outcome:            "",
+		OutcomeCode:        "",
+		ChangeHold:         nil,
+		UnstoredState:      nil,
 		Wait:               string(j.Wait),
 		WaitsFor:           j.WaitsFor,
 		Reason:             j.Reason,
@@ -714,6 +733,12 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 
 	fillStartAction(j, &out)
 
+	fillJobDetails(j, &out)
+
+	return out
+}
+
+func fillJobDetails(j *job.Job, out *jobResponse) {
 	if m := j.Restored; m != nil {
 		out.Restored = &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State)}
 	}
@@ -730,8 +755,6 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	if c := j.Closed; c != nil {
 		out.Closed = &closedResponse{VersionID: c.VersionID, Commit: c.Commit, At: c.At}
 	}
-
-	return out
 }
 
 // toRefusals returns the refusals of a phase, and an empty list for none.

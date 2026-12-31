@@ -215,6 +215,10 @@ type fakeServer struct {
 	finishes        int
 	// planParts holds the uploaded parts, and the parts that a launcher reads.
 	planParts map[string]string
+	// unstored holds the uploaded recovery file of each step, and unstoredAtEnd
+	// records the steps whose file was already uploaded when their end came.
+	unstored      map[string]string
+	unstoredAtEnd map[string]bool
 	// code is the pack that the launcher downloads.
 	code []byte
 	// commits holds each commit of a plan.
@@ -250,7 +254,8 @@ func newFake(steps ...protocol.Step) *fakeServer {
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
 		begun: nil, credentials: nil, variables: nil, credentialCalls: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
-		planParts: map[string]string{}, code: nil, commits: nil, commitAnswer: nil, streamAnswer: nil, streams: 0,
+		planParts: map[string]string{}, unstored: map[string]string{}, unstoredAtEnd: map[string]bool{},
+		code: nil, commits: nil, commitAnswer: nil, streamAnswer: nil, streams: 0,
 	}
 }
 
@@ -419,32 +424,43 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 	case action == "begin":
 		f.begun = append(f.begun, name)
 	case action == "end":
-		if f.endAnswer != nil {
-			return f.endAnswer, nil
-		}
-
-		var end protocol.StepEnd
-		if !decode(req.Body, &end) {
-			return refusal(400, protocol.ErrorInvalid), nil
-		}
-
-		f.ends[name] = end
+		return f.endStep(name, req), nil
 	case strings.HasPrefix(action, "logs/"):
-		seq, ok := chunkNumber(action)
-		if !ok || seq != len(f.logs[name]) {
-			return refusal(400, protocol.ErrorInvalid), nil
-		}
-
-		if f.logAnswer != nil {
-			if answer := f.logAnswer(name, seq); answer != nil {
-				return answer, nil
-			}
-		}
-
-		f.logs[name] = append(f.logs[name], bytes.Clone(req.Body))
+		return f.logStep(name, action, req)
 	default:
 		return refusal(404, protocol.ErrorNotFound), nil
 	}
+
+	return noBody(), nil
+}
+
+func (f *fakeServer) endStep(name string, req *session.Request) *session.Response {
+	if f.endAnswer != nil {
+		return f.endAnswer
+	}
+	if _, ok := f.unstored[name]; ok {
+		f.unstoredAtEnd[name] = true
+	}
+	var end protocol.StepEnd
+	if !decode(req.Body, &end) {
+		return refusal(400, protocol.ErrorInvalid)
+	}
+	f.ends[name] = end
+
+	return noBody()
+}
+
+func (f *fakeServer) logStep(name, action string, req *session.Request) (*session.Response, error) {
+	seq, ok := chunkNumber(action)
+	if !ok || seq != len(f.logs[name]) {
+		return refusal(400, protocol.ErrorInvalid), nil
+	}
+	if f.logAnswer != nil {
+		if answer := f.logAnswer(name, seq); answer != nil {
+			return answer, nil
+		}
+	}
+	f.logs[name] = append(f.logs[name], bytes.Clone(req.Body))
 
 	return noBody(), nil
 }

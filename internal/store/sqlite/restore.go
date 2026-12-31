@@ -590,7 +590,7 @@ func attachLiveDatabase(ctx context.Context, conn *sql.DB, live string) error {
 
 // applyStagedFence fences the staged namespaces, writes the bookkeeping row,
 // resets the runtime rows, copies the control tables, takes away the access that
-// ended before the swap and ends the open jobs of the backup, in one
+// ended before the swap, merges the change holds and ends the open jobs of the backup, in one
 // transaction. It returns what it changed.
 func applyStagedFence(
 	ctx context.Context, conn *sql.DB, logger *slog.Logger, keep bookkeeping,
@@ -606,12 +606,7 @@ func applyStagedFence(
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	expired, err := releaseStagedLeases(ctx, tx)
-	if err != nil {
-		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
-	}
-
-	changes, err := settleStagedRows(ctx, tx, logger, keep)
+	kept, err := settleStagedRows(ctx, tx, logger, keep)
 	if err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
@@ -624,11 +619,12 @@ func applyStagedFence(
 	if err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
+	kept.Jobs = ended
 
-	kept := backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: ended, Runners: changes}
-
-	if err := after(ctx, tx, kept); err != nil {
-		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
+	if after != nil {
+		if afterErr := after(ctx, tx, kept); afterErr != nil {
+			return backup.KeepAccessResult{}, errors.Join(afterErr, tx.Rollback())
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -699,31 +695,48 @@ func storeStagedVersionFloor(ctx context.Context, tx *sql.Tx, version int64) err
 // errNoInstallationRow reports a staged file without its installation row.
 var errNoInstallationRow = errors.New("the installation row is missing")
 
-// settleStagedRows writes the bookkeeping row, resets the runtime rows, copies
-// the control tables, settles the access and derives the rows that a backup
-// leaves out, in tx and in this order. It returns what it did with the runners
-// and the join tokens.
+// settleStagedRows releases the leases, writes the bookkeeping row, resets the
+// runtime rows, copies the control tables, settles the access, derives the rows
+// that a backup leaves out and merges the change holds, in tx and in this order.
+// It returns what it did with the leases, the holds and the runners.
 func settleStagedRows(
 	ctx context.Context, tx *sql.Tx, logger *slog.Logger, keep bookkeeping,
-) (backup.RunnerChanges, error) {
-	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
-		return backup.RunnerChanges{}, err
+) (backup.KeepAccessResult, error) {
+	expired, err := releaseStagedLeases(ctx, tx)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
 	}
 
-	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
-		return backup.RunnerChanges{}, err
+	if stepErr := writeStagedBookkeeping(ctx, tx, keep); stepErr != nil {
+		return backup.KeepAccessResult{}, stepErr
 	}
 
-	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
-		return backup.RunnerChanges{}, err
+	if stepErr := resetStagedRuntimeRows(ctx, tx); stepErr != nil {
+		return backup.KeepAccessResult{}, stepErr
+	}
+
+	if stepErr := copyControlTablesWithFactors(ctx, tx, keep); stepErr != nil {
+		return backup.KeepAccessResult{}, stepErr
 	}
 
 	changes, err := settleStagedAccess(ctx, tx, keep.restore)
 	if err != nil {
-		return backup.RunnerChanges{}, err
+		return backup.KeepAccessResult{}, err
 	}
 
-	return changes, deriveRestoredRows(ctx, tx, logger, keep.restore)
+	if stepErr := deriveRestoredRows(ctx, tx, logger, keep.restore); stepErr != nil {
+		return backup.KeepAccessResult{}, stepErr
+	}
+
+	held, err := mergeChangeHolds(ctx, tx)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
+	}
+
+	return backup.KeepAccessResult{
+		ExpiredUpdateLeases: expired, HeldUnits: held, Runners: changes,
+		Jobs: backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
+	}, nil
 }
 
 // settleStagedAccess takes away the access that the staged access tables must

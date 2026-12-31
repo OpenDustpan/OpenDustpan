@@ -76,7 +76,7 @@ func pgCopyOutboxTables() []pgCopyTable {
 				"tools",
 				"min_severity",
 				pgColState,
-				"reason",
+				pgColReason,
 				pgColCreatedBy,
 				pgColVersion,
 			},

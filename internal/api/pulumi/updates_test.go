@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/pulumi"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -96,7 +97,9 @@ type memUpdateStore struct {
 	// failNextEntry refuses the next atomic save with its audit entry.
 	failNextEntry atomic.Bool
 	// jobEnded ends the job of every update.
-	jobEnded atomic.Bool
+	jobEnded     atomic.Bool
+	startFailure error
+	cancelHold   *changehold.HeldError
 }
 
 // placementSwitch is the collection membership of a test: every stack is in a
@@ -132,6 +135,8 @@ func newMemUpdateStore() *memUpdateStore {
 		failNextGet:   atomic.Bool{},
 		failNextEntry: atomic.Bool{},
 		jobEnded:      atomic.Bool{},
+		startFailure:  nil,
+		cancelHold:    nil,
 	}
 }
 
@@ -188,6 +193,10 @@ var errUpdateRead = errors.New("read of the update failed")
 func (m *memUpdateStore) StartUpdate(ctx context.Context, u stack.Update, _ namespace.Fence) (stack.Update, error) {
 	if err := m.refusePlacement(u.Ref); err != nil {
 		return stack.Update{}, err
+	}
+
+	if m.startFailure != nil {
+		return stack.Update{}, m.startFailure
 	}
 
 	if m.jobEnded.Load() {
@@ -272,9 +281,13 @@ func (m *memUpdateStore) CheckJobClaim(_ context.Context, u stack.Update) error 
 	return nil
 }
 
-func (m *memUpdateStore) SaveUpdate(_ context.Context, u stack.Update, _ namespace.Fence) error {
+func (m *memUpdateStore) SaveUpdate(ctx context.Context, u stack.Update, _ namespace.Fence) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.cancelHold != nil && changehold.IsPulumiCancel(ctx) {
+		return m.cancelHold
+	}
 
 	if m.updates[u.ID].Revision != u.Revision-1 {
 		return stack.ErrConcurrentModification
@@ -2232,6 +2245,31 @@ func finishMutatingUpdate(t *testing.T, f updateFixture, deployment string, stat
 	_, completeErr := f.updates.Complete(t.Context(), f.ref, u.ID, started.Token, status)
 	if completeErr != nil {
 		t.Fatalf("complete: %v", completeErr)
+	}
+}
+
+// TestCancelUpdateUnderHold checks the command shown to the caller. The
+// update service wraps the store error, but the job ID must stay private.
+func TestCancelUpdateUnderHold(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdateFixture(t, allowAll())
+	id, _ := f.mintStartedMutating(t)
+	f.mem.cancelHold = &changehold.HeldError{
+		Noun: "Stack", Namespace: "acme", Name: "web/prod", UnitID: "stk-1", Job: "job-private", Running: false,
+		OpenCode: "",
+	}
+
+	status, body := f.doUpdate(t, accessRequest(http.MethodPost, mintedPaths(id).Cancel, ""))
+	const command = "opendustpan units release-hold --namespace acme stk-1 --reason TEXT"
+	if status != http.StatusConflict || !strings.Contains(body, command) ||
+		strings.Contains(body, f.mem.cancelHold.Job) || strings.Contains(body, "pulumi cancel") {
+		t.Fatalf("cancel answers %d %q, want 409 with the release command and no job ID", status, body)
+	}
+
+	after, err := f.updates.Get(t.Context(), f.ref, id)
+	if err != nil || after.Status != stack.StatusRunning {
+		t.Fatalf("update after refusal = %s, %v, want running", after.Status, err)
 	}
 }
 

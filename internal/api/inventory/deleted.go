@@ -15,6 +15,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/api/problem"
+	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/pagetoken"
 	"opendustpan.org/opendustpan/internal/requestfacts"
@@ -432,6 +435,10 @@ func (h *Handler) restoreUnit(
 
 	name, err := life.Restore(ctx, obj.Namespace(), unitID, req.Name, entry)
 	if err != nil {
+		if held, ok := errors.AsType[*changehold.HeldError](err); ok && held != nil {
+			h.writeFailure(ctx, w, heldRestore(obj, held))
+			return
+		}
 		h.writeError(ctx, w, err)
 
 		return
@@ -444,6 +451,25 @@ func (h *Handler) restoreUnit(
 		Name:      name,
 		UnitID:    unitID,
 	})
+}
+
+// A restore grant does not grant access to job IDs or deleted inventory.
+// Show only the authorized target, never the requested new name or the
+// storage error. The operator must select the deletion they inspected.
+func heldRestore(obj identity.Object, held *changehold.HeldError) problem.Problem {
+	ns, id := obj.Namespace().String(), obj.UnitID()
+	if held.UnitID != id || held.Namespace != ns || !changehold.KnownUnitID(id) || deletedUnitTool(id) != obj.Tool() {
+		return problem.New(http.StatusNotFound, errcode.UnitNotFound, "unit not found")
+	}
+	message := fmt.Sprintf("A change hold prevents the restore of unit %s in namespace %s. ", id, ns)
+	if held.Running {
+		message += "Wait for the job to end, then try again."
+	} else {
+		message += "Check the infrastructure and the deletion time in deleted inventory. Then run " +
+			held.ReleaseCommand() + " --deleted-at TIME"
+	}
+	return problem.New(http.StatusConflict, errcode.ChangeHoldHeld, message,
+		errcode.Identifier("namespace", ns), errcode.Identifier("unit", id))
 }
 
 // deletedUnitExists answers 404 and returns false for a unit that is not a

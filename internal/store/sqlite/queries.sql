@@ -586,6 +586,372 @@ SELECT kind, dry_run
 FROM updates
 WHERE stack_id = ? AND id = ?;
 
+-- name: GetUpdateJob :one
+-- The job of an update and the claim that it had at the start. Only the start
+-- of the update writes these columns.
+SELECT job_id, job_operation, job_claim, job_fence
+FROM updates
+WHERE stack_id = ? AND id = ?;
+
+-- name: ConfirmChangeHold :execrows
+-- Ends the hold of one phase with the signed result of the claim that began
+-- it, only when the attempt stored a durable final state and no later state
+-- write of the attempt was refused. A hold that opened or ended stays as it is.
+UPDATE change_holds SET ended_at_ms = sqlc.arg(ended_at_ms), end_kind = 'confirmed'
+WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+  AND state_stored AND NOT state_refused;
+
+-- name: GetChangeHoldForConfirm :one
+-- Reads the state of one unopened hold and identifies the attempt of the
+-- claim that asks to confirm it. A different claim is not that attempt.
+SELECT state_stored, state_refused FROM change_holds
+WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL;
+
+-- name: DeleteChangeHoldsOfUnit :exec
+-- Deletes the change holds of a unit that is purged, with the ended ones.
+DELETE FROM change_holds WHERE unit_id = ?;
+
+-- name: GetChangeHoldForOpening :one
+-- Recheck the authorized live unit and its namespace by name and stable ID.
+-- The write transaction already holds the namespace fence. The operation
+-- must still be locked and checked before the conditional opening.
+SELECT h.* FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE h.unit_id = sqlc.arg(unit_id) AND h.cause = sqlc.arg(cause)
+  AND h.job_id = sqlc.arg(job_id) AND h.phase = sqlc.arg(phase)
+  AND h.namespace_id = sqlc.arg(namespace_id) AND h.tool = sqlc.arg(tool)
+  AND i.namespace = sqlc.arg(namespace) AND i.name = sqlc.arg(unit_name)
+  AND h.opened_at_ms IS NULL AND h.ended_at_ms IS NULL;
+
+-- name: GetCompetingChangeHoldClaim :one
+-- A new lineage affects every claim, even one on disjoint addresses. Only
+-- the jobs of open holds of this workspace are not other holders. A wrapper
+-- has no job. A lost operation opens its hold even before the sweep.
+SELECT c.id, c.job_id, c.principal FROM workspace_claims AS c
+WHERE c.workspace_id = sqlc.arg(workspace_id) AND c.state = 'accepted'
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms))
+  AND (c.job_id = '' OR NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = c.workspace_id AND h.job_id = c.job_id AND h.ended_at_ms IS NULL
+        AND (h.opened_at_ms IS NOT NULL OR NOT EXISTS (
+            SELECT 1 FROM durable_operations AS o
+            WHERE o.id = h.operation_id AND o.state = 'running' AND o.claim_token = h.claim_token
+              AND o.claim_expires_at_ms > sqlc.arg(now_ms)
+        ))
+  ))
+ORDER BY c.seq LIMIT 1;
+
+-- name: HasStandingChangeHold :one
+-- Reports whether a unit has a hold that did not end. Almost no unit has one, so
+-- the write paths ask this first and read the clock and the rows only for a hold.
+SELECT EXISTS (SELECT 1 FROM change_holds WHERE unit_id = ? AND ended_at_ms IS NULL);
+
+-- name: HoldRefusesStateOfJob :one
+-- Reports whether a hold of another job stands on a unit while the job of the
+-- state lock does not run a phase that changes resources. Such a job can have the
+-- lock for its plan, and it writes no state under that lock. A job with no row
+-- counts as one that does not run.
+SELECT EXISTS (
+    SELECT 1 FROM change_holds AS h
+    WHERE h.unit_id = sqlc.arg(unit_id) AND h.ended_at_ms IS NULL AND h.job_id <> sqlc.arg(job_id)
+      AND NOT EXISTS (
+          SELECT 1 FROM jobs AS j
+          WHERE j.id = sqlc.arg(job_id) AND j.unit_id = h.unit_id AND j.current_changes = 1
+            AND j.state IN ('running', 'canceling')
+      )
+);
+
+-- name: InsertChangeHold :execrows
+-- Stores the hold of one phase. The first row stays: a second step of the phase
+-- under the same claim keeps it. A row that ended, that opened or that is of
+-- another claim gives no row, so the step cannot begin without a hold.
+INSERT INTO change_holds (
+    unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, started_at_ms, base_state_version_id
+)
+VALUES (
+    sqlc.arg(unit_id), sqlc.arg(cause), sqlc.arg(job_id), sqlc.arg(phase),
+    (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)),
+    sqlc.arg(tool), sqlc.arg(operation_id), sqlc.arg(claim_token), sqlc.arg(started_at_ms),
+    sqlc.arg(base_state_version_id)
+)
+ON CONFLICT (unit_id, cause, job_id, phase) DO UPDATE SET claim_token = excluded.claim_token
+WHERE change_holds.claim_token = excluded.claim_token AND change_holds.operation_id = excluded.operation_id
+  AND change_holds.opened_at_ms IS NULL AND change_holds.ended_at_ms IS NULL;
+
+-- name: JobPlansUnit :one
+-- Reports whether a job of a unit runs a phase that changes nothing.
+SELECT EXISTS (
+    SELECT 1 FROM jobs
+    WHERE id = sqlc.arg(job_id) AND unit_id = sqlc.arg(unit_id) AND current_changes = 0 AND state = 'running'
+);
+
+-- name: ListExpiredChangeHolds :many
+-- Only unopened holds whose original claim is no longer live. The hold
+-- survives a damaged or missing job, so this scan never reads that job.
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.namespace_id, h.tool
+FROM change_holds AS h
+WHERE h.ended_at_ms IS NULL AND h.opened_at_ms IS NULL
+  AND (h.unit_id, h.cause, h.job_id, h.phase) >
+      (CAST(sqlc.arg(after_unit) AS TEXT), CAST(sqlc.arg(after_cause) AS TEXT),
+       CAST(sqlc.arg(after_job) AS TEXT), CAST(sqlc.arg(after_phase) AS INTEGER))
+  AND NOT EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.id = h.operation_id AND o.state = 'running' AND o.claim_token = h.claim_token
+        AND o.claim_expires_at_ms > CAST(sqlc.arg(now_ms) AS INTEGER)
+  )
+ORDER BY h.unit_id, h.cause, h.job_id, h.phase
+LIMIT sqlc.arg(page_size);
+
+-- name: ListOpenUnitHolds :many
+-- The recorded openings for one authorized page of live units. A hold can
+-- survive a restore without its unit. Check the owner and tool as well as the
+-- unit ID. No job identity or release text leaves the query.
+SELECT i.unit_id, i.namespace, i.tool, i.name, h.opened_at_ms, h.open_code
+FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE i.namespace = sqlc.arg(namespace) AND i.unit_id IN (sqlc.slice(unit_ids))
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+ORDER BY i.unit_id, h.opened_at_ms, h.job_id, h.phase;
+
+-- name: ListReleaseOpenings :many
+-- Only the separately authorized release preview may read the held job IDs.
+-- Bind the live inventory row and namespace incarnation to the lookup.
+SELECT h.job_id, h.opened_at_ms, h.open_code
+FROM change_holds AS h
+JOIN inventory AS i ON i.unit_id = h.unit_id AND i.tool = h.tool
+JOIN namespaces AS n ON n.name = i.namespace AND n.id = h.namespace_id
+WHERE i.unit_id = sqlc.arg(unit_id) AND i.tool = sqlc.arg(tool) AND i.name = sqlc.arg(unit_name)
+  AND n.id = sqlc.arg(owner_id) AND n.name = sqlc.arg(namespace)
+  AND n.failover_version = sqlc.arg(failover_version)
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+ORDER BY h.opened_at_ms, h.job_id, h.phase;
+
+-- name: ListDeletedReleaseOpenings :many
+-- An authorized tombstone without holds yields one row with no opening.
+-- An absent, replaced or ambiguous target yields none. Check the physical
+-- deletion and the inventory entry together, never a live lookup by name.
+SELECT COALESCE(h.job_id, '') AS job_id, h.opened_at_ms, COALESCE(h.open_code, '') AS open_code
+FROM inventory_deleted AS d
+JOIN namespaces AS n ON n.name = d.namespace
+LEFT JOIN change_holds AS h
+  ON h.unit_id = d.unit_id AND h.tool = d.tool AND h.namespace_id = n.id
+  AND h.opened_at_ms IS NOT NULL AND h.ended_at_ms IS NULL
+WHERE d.unit_id = sqlc.arg(unit_id) AND d.tool = sqlc.arg(tool) AND d.name = sqlc.arg(unit_name)
+  AND d.deleted_at_ms = sqlc.arg(deleted_at_ms)
+  AND n.id = sqlc.arg(owner_id) AND n.name = sqlc.arg(namespace)
+  AND n.failover_version = sqlc.arg(failover_version)
+  AND NOT EXISTS (SELECT 1 FROM inventory AS i WHERE i.unit_id = d.unit_id
+                  OR (i.namespace = d.namespace AND i.tool = d.tool AND i.name = d.name))
+  AND NOT EXISTS (SELECT 1 FROM inventory_deleted AS other WHERE other.unit_id <> d.unit_id
+                  AND other.namespace = d.namespace AND other.tool = d.tool AND other.name = d.name)
+  AND ((d.tool = 'opentofu' AND EXISTS (
+        SELECT 1 FROM workspaces AS w WHERE w.id = d.unit_id AND w.namespace = d.namespace
+          AND w.deleted_at_ms = d.deleted_at_ms AND w.deleted_name = d.name AND w.name = 'deleted:' || w.id
+          AND NOT EXISTS (SELECT 1 FROM workspaces AS x WHERE x.namespace = w.namespace AND x.id <> w.id
+                          AND (x.name = w.deleted_name OR x.deleted_name = w.deleted_name))))
+    OR (d.tool = 'pulumi' AND EXISTS (
+        SELECT 1 FROM stacks AS s WHERE s.id = d.unit_id AND s.namespace = d.namespace
+          AND s.deleted_at_ms = d.deleted_at_ms AND s.project || '/' || s.deleted_name = d.name
+          AND s.name = 'deleted:' || s.id
+          AND NOT EXISTS (SELECT 1 FROM stacks AS x WHERE x.namespace = s.namespace AND x.project = s.project
+                          AND x.id <> s.id AND (x.name = s.deleted_name OR x.deleted_name = s.deleted_name)))))
+ORDER BY h.opened_at_ms, h.job_id, h.phase;
+
+-- name: ListStandingChangeHolds :many
+-- The holds of one unit that did not end, with the live claim that the
+-- operation of each hold has now, and whether the job of the hold has a live
+-- apply claim of the unit. An operation that does not exist or does not run
+-- gives the token 0.
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code, h.accepted_outcome,
+       h.state_stored, h.state_refused, h.base_state_version_id,
+       h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason,
+       CAST(COALESCE(o.claim_token, 0) AS INTEGER) AS lease_token,
+       CAST(COALESCE(o.claim_expires_at_ms, 0) AS INTEGER) AS lease_until_ms,
+       EXISTS (
+           SELECT 1 FROM workspace_claims AS c
+           WHERE c.workspace_id = h.unit_id AND c.job_id = h.job_id AND c.state = 'accepted'
+             AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms))
+       ) AS has_claim
+FROM change_holds AS h
+LEFT JOIN durable_operations AS o ON o.id = h.operation_id AND o.state = 'running'
+WHERE h.unit_id = sqlc.arg(unit_id) AND h.ended_at_ms IS NULL
+ORDER BY h.started_at_ms, h.job_id, h.phase;
+
+-- name: MarkStackHoldStored :exec
+-- A checkpoint of the update bound to this claim reached storage.
+UPDATE change_holds SET state_stored = TRUE, state_refused = FALSE
+WHERE unit_id = sqlc.arg(unit_id) AND job_id = sqlc.arg(job_id)
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL;
+
+-- name: MarkWorkspaceHoldStored :exec
+-- Read the attempt recorded at declaration, never an origin supplied at finalization.
+UPDATE change_holds SET state_stored = TRUE, state_refused = FALSE,
+  base_state_version_id = sqlc.arg(version_id)
+WHERE unit_id = sqlc.arg(unit_id) AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+  AND EXISTS (
+      SELECT 1 FROM state_versions AS v
+      WHERE v.workspace_id = change_holds.unit_id AND v.id = sqlc.arg(version_id) AND v.status = 'finalized'
+        AND v.origin_job = change_holds.job_id
+        AND v.origin_attempt = change_holds.operation_id || '/' || CAST(change_holds.claim_token AS TEXT)
+  );
+
+-- name: MarkChangeHoldRefused :execrows
+-- The server refused a state write of the attempt after the changing step
+-- began. A later stored final state clears this mark.
+UPDATE change_holds SET state_refused = TRUE
+WHERE unit_id = sqlc.arg(unit_id) AND job_id = sqlc.arg(job_id)
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
+-- name: GetDurableOperationClaim :one
+SELECT claim_token, claim_expires_at_ms, state FROM durable_operations WHERE id = sqlc.arg(id);
+
+-- name: LauncherSessionForClaim :one
+SELECT EXISTS (
+    SELECT 1 FROM runner_sessions AS s
+    WHERE s.id = sqlc.arg(session_id) AND s.operation_id = sqlc.arg(operation_id)
+      AND s.token = sqlc.arg(token) AND s.kind = 'launcher'
+);
+
+-- name: GetJobUnstoredState :one
+SELECT u.namespace_id, u.job_id, u.attempt_id, u.invocation_id, u.workspace_id, u.session_id, u.step, u.claim_id,
+       u.timing, u.result, u.reason, u.item_key, u.blob_key, u.stored_md5, u.stored_size, u.sha256, u.size,
+       u.received_at_ms, u.stored_at_ms, u.expires_at_ms, u.reconciled_at_ms, u.stored_version_id, u.stored_by
+FROM job_unstored_states AS u
+JOIN namespaces AS n ON n.id = u.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND u.job_id = sqlc.arg(job_id)
+  AND u.attempt_id = sqlc.arg(attempt_id) AND u.invocation_id = sqlc.arg(invocation_id);
+
+-- name: ListJobUnstoredStates :many
+SELECT u.namespace_id, u.job_id, u.attempt_id, u.invocation_id, u.workspace_id, u.session_id, u.step, u.claim_id,
+       u.timing, u.result, u.reason, u.item_key, u.blob_key, u.stored_md5, u.stored_size, u.sha256, u.size,
+       u.received_at_ms, u.stored_at_ms, u.expires_at_ms, u.reconciled_at_ms, u.stored_version_id, u.stored_by
+FROM job_unstored_states AS u
+JOIN namespaces AS n ON n.id = u.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND u.job_id = sqlc.arg(job_id)
+ORDER BY u.received_at_ms DESC, u.invocation_id ASC;
+
+-- name: InsertJobUnstoredState :execrows
+INSERT INTO job_unstored_states (
+    namespace_id, job_id, attempt_id, invocation_id, workspace_id, session_id, step, claim_id, timing, result, reason,
+    item_key, blob_key, stored_md5, stored_size, sha256, size, received_at_ms, stored_at_ms, expires_at_ms,
+    stored_version_id, stored_by
+) VALUES (
+    sqlc.arg(namespace_id), sqlc.arg(job_id), sqlc.arg(attempt_id), sqlc.arg(invocation_id), sqlc.arg(workspace_id),
+    sqlc.arg(session_id), sqlc.arg(step), sqlc.arg(claim_id), sqlc.arg(timing), sqlc.arg(result), sqlc.arg(reason),
+    sqlc.arg(item_key), sqlc.arg(blob_key), sqlc.arg(stored_md5), sqlc.arg(stored_size), sqlc.arg(sha256), sqlc.arg(size),
+    sqlc.arg(received_at_ms), sqlc.arg(stored_at_ms), sqlc.arg(expires_at_ms), sqlc.arg(stored_version_id),
+    sqlc.arg(stored_by)
+) ON CONFLICT (namespace_id, job_id, attempt_id, invocation_id) DO NOTHING;
+
+-- name: MarkJobUnstoredStateStored :execrows
+UPDATE job_unstored_states SET stored_version_id = sqlc.arg(stored_version_id), stored_by = sqlc.arg(stored_by)
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND job_id = sqlc.arg(job_id) AND attempt_id = sqlc.arg(attempt_id) AND invocation_id = sqlc.arg(invocation_id)
+  AND result = 'kept' AND timing = 'timely' AND stored_version_id = '';
+
+-- name: MarkJobUnstoredStateReconciled :execrows
+UPDATE job_unstored_states SET reconciled_at_ms = sqlc.arg(reconciled_at_ms)
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND job_id = sqlc.arg(job_id) AND reconciled_at_ms IS NULL;
+
+-- name: ListJobUnstoredBlobKeys :many
+SELECT blob_key FROM job_unstored_states
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND job_id = sqlc.arg(job_id) AND result = 'kept' AND blob_key <> ''
+ORDER BY blob_key;
+
+-- name: ListExpiredJobUnstoredStates :many
+SELECT u.namespace_id, u.job_id, u.attempt_id, u.invocation_id, u.workspace_id, u.session_id, u.step, u.claim_id,
+       u.timing, u.result, u.reason, u.item_key, u.blob_key, u.stored_md5, u.stored_size, u.sha256, u.size,
+       u.received_at_ms, u.stored_at_ms, u.expires_at_ms, u.reconciled_at_ms, u.stored_version_id, u.stored_by,
+       n.name AS namespace, n.failover_version AS failover_version
+FROM job_unstored_states AS u
+JOIN namespaces AS n ON n.id = u.namespace_id
+WHERE u.expires_at_ms IS NOT NULL AND u.expires_at_ms > 0 AND u.expires_at_ms <= sqlc.arg(now_ms)
+  AND u.reconciled_at_ms IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = u.workspace_id AND h.job_id = u.job_id AND h.ended_at_ms IS NULL
+  )
+ORDER BY u.expires_at_ms, u.namespace_id, u.job_id, u.attempt_id, u.invocation_id
+LIMIT sqlc.arg(row_limit);
+
+-- name: DeleteExpiredJobUnstoredState :execrows
+DELETE FROM job_unstored_states
+WHERE job_unstored_states.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND job_unstored_states.job_id = sqlc.arg(job_id)
+  AND job_unstored_states.attempt_id = sqlc.arg(attempt_id)
+  AND job_unstored_states.invocation_id = sqlc.arg(invocation_id)
+  AND job_unstored_states.result = sqlc.arg(result)
+  AND job_unstored_states.expires_at_ms IS NOT NULL AND job_unstored_states.expires_at_ms > 0
+  AND job_unstored_states.expires_at_ms <= sqlc.arg(now_ms)
+  AND job_unstored_states.reconciled_at_ms IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = job_unstored_states.workspace_id AND h.job_id = job_unstored_states.job_id
+        AND h.ended_at_ms IS NULL
+  );
+
+-- name: ShredUnstoredStateItemKey :execrows
+UPDATE item_keys SET shredded_at_ms = sqlc.arg(shredded_at_ms)
+WHERE item_keys.id = sqlc.arg(id) AND item_keys.shredded_at_ms = 0
+  AND item_keys.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND item_keys.scope_id = sqlc.arg(scope_id) AND item_keys.kind = 'unstored-state';
+
+-- name: GetUnstoredStoreHold :one
+SELECT phase, operation_id, claim_token FROM change_holds
+WHERE unit_id = sqlc.arg(unit_id) AND job_id = sqlc.arg(job_id) AND cause = 'end-not-confirmed'
+  AND phase = sqlc.arg(phase) AND opened_at_ms IS NOT NULL AND ended_at_ms IS NULL;
+
+-- name: JobPartClaimExists :one
+SELECT EXISTS (
+    SELECT 1 FROM workspace_claims
+    WHERE workspace_id = sqlc.arg(workspace_id) AND job_id = sqlc.arg(job_id) AND job_id <> ''
+      AND (strict_case <> 'whole-workspace' OR addresses <> '[]')
+);
+
+-- name: JobTerminalInUnit :one
+SELECT EXISTS (
+    SELECT 1 FROM jobs
+    WHERE id = sqlc.arg(job_id) AND unit_id = sqlc.arg(unit_id)
+      AND state IN ('succeeded', 'failed', 'canceled')
+);
+
+-- name: OpenChangeHold :execrows
+-- Opens the hold of one phase. A hold that opened or ended stays as it is.
+UPDATE change_holds SET opened_at_ms = sqlc.arg(opened_at_ms), open_code = sqlc.arg(open_code)
+WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL;
+
+-- name: RecordAcceptedChangeResult :exec
+-- A signed finish can follow a restore. Keep the result with the exact
+-- opening, without confirming or releasing it, even on a later restore.
+UPDATE change_holds SET accepted_outcome = sqlc.arg(accepted_outcome)
+WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND opened_at_ms IS NOT NULL AND ended_at_ms IS NULL AND accepted_outcome = '';
+
+-- name: ReleaseChangeHold :execrows
+-- End only the exact opening checked by the release transaction. A different
+-- attempt, an unrecorded opening and a prior end all require a fresh read.
+UPDATE change_holds
+SET ended_at_ms = sqlc.arg(ended_at_ms), end_kind = 'released',
+    ended_by = sqlc.arg(ended_by), end_reason = sqlc.arg(end_reason)
+WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND started_at_ms = sqlc.arg(started_at_ms) AND opened_at_ms = sqlc.arg(opened_at_ms)
+  AND open_code = sqlc.arg(open_code)
+  AND ended_at_ms IS NULL AND end_kind = '' AND ended_by = '' AND end_reason = '';
+
 -- name: GetLatestCheckpoint :one
 -- The namespace ID comes from the join, so a caller reads the scope of the
 -- blob of the row in the same call.
@@ -1552,7 +1918,7 @@ UPDATE state_versions
 SET sensitive_marks = ?
 WHERE id = ?;
 
--- name: FinalizeStateVersion :execrows
+-- name: FinalizeStateVersion :one
 -- Marks one pending version finalized with its recorded attempt. The write
 -- matches only the recorded content key, so a superseded attempt reports no
 -- change instead of finalizing over a newer one; a finalized version also
@@ -1563,7 +1929,8 @@ WHERE id = ?;
 UPDATE state_versions
 SET serial = @serial, lineage = @lineage, md5 = @md5, outputs = @outputs, status = @status, finalized_at_ms = @finalized_at_ms, size = @size, client_encrypted = @client_encrypted, received_md5 = @received_md5, received_size = @received_size,
     parent_version_id = @parent_version_id
-WHERE id = @id AND workspace_id = @workspace_id AND status = 'pending' AND content_key = @content_key;
+WHERE id = @id AND workspace_id = @workspace_id AND status = 'pending' AND content_key = @content_key
+RETURNING origin_job;
 
 -- name: SetVersionClaim :execrows
 UPDATE state_versions SET base_version_id = @base_version_id, claim_id = @claim_id
@@ -2131,6 +2498,12 @@ FROM audit_entries
 WHERE namespace = ? AND sequence > ?
 ORDER BY sequence ASC
 LIMIT ?;
+
+-- name: HasJournalBatches :one
+-- Release must preserve every stored batch, even a restored arrival of zero.
+SELECT EXISTS (
+    SELECT 1 FROM update_journal WHERE stack_id = ? AND update_id = ?
+);
 
 -- name: JournalSequenceSHA :one
 SELECT sha256 FROM update_journal_sequences
@@ -3452,6 +3825,62 @@ WHERE namespace = ? AND action = 'server:start-audit-chain' AND sequence >= 1;
 -- check fails a namespace with a row below 1, because the walk starts at 1.
 SELECT CAST(COALESCE(MIN(sequence), 1) AS INTEGER) FROM audit_entries WHERE namespace = ?;
 
+-- name: LockDeletedStackForHoldRelease :one
+-- Verify the deletion and exclude journal debris and orphan checkpoints.
+-- A built journal closes with its checkpoint. buildBeforeEnd
+-- skips an empty journal. It has neither a close marker nor a checkpoint.
+-- Both cases must also pass the terminal update and no-debris checks.
+-- The caller decodes every writer under this lock before releasing any hold.
+SELECT s.id,
+       (SELECT COUNT(*) FROM change_holds AS h
+        WHERE h.unit_id = s.id AND h.ended_at_ms IS NULL AND h.opened_at_ms IS NOT NULL
+          AND h.namespace_id = n.id AND h.tool = d.tool) AS visible_holds
+FROM stacks AS s
+JOIN namespaces AS n ON n.name = s.namespace
+JOIN inventory_deleted AS d ON d.unit_id = s.id AND d.namespace = s.namespace
+    AND d.tool = 'pulumi' AND d.name = s.project || '/' || s.deleted_name AND d.deleted_at_ms = s.deleted_at_ms
+WHERE s.id = sqlc.arg(stack_id) AND s.namespace = sqlc.arg(namespace)
+  AND n.id = sqlc.arg(namespace_id) AND d.name = sqlc.arg(original_name)
+  AND d.deleted_at_ms = sqlc.arg(deleted_at_ms) AND s.deleted_at_ms IS NOT NULL
+  AND s.name = 'deleted:' || s.id
+  AND NOT EXISTS (SELECT 1 FROM stacks AS other
+                  WHERE other.namespace = s.namespace AND other.project = s.project AND other.id <> s.id
+                    AND (other.name = s.deleted_name OR other.deleted_name = s.deleted_name))
+  AND NOT EXISTS (SELECT 1 FROM inventory AS i
+                  WHERE i.unit_id = s.id OR (i.namespace = s.namespace AND i.tool = d.tool AND i.name = d.name))
+  AND NOT EXISTS (SELECT 1 FROM updates AS u WHERE u.stack_id = s.id
+                  AND (u.id = '' OR u.lease_expires_at_ms <> 0 OR u.ended_at_ms <= 0
+                       OR u.ended_at_ms > s.deleted_at_ms
+                       OR NOT ((u.journal_version = 0 AND NOT u.journal_closed AND NOT u.journal_records_changed)
+                               OR (u.journal_version IN (1, 2)
+                                   AND (u.journal_closed = FALSE AND u.journal_records_changed = FALSE
+                                        OR u.journal_closed = TRUE AND u.journal_records_changed IN (TRUE, FALSE))
+                                   AND u.journal_closed = EXISTS (
+                                       SELECT 1 FROM checkpoints AS built
+                                       WHERE built.stack_id = u.stack_id AND built.update_id = u.id)))))
+  AND NOT EXISTS (SELECT 1 FROM updates AS u JOIN durable_operations AS o ON o.id = u.job_operation
+                  WHERE u.stack_id = s.id AND o.state = 'running')
+  AND NOT EXISTS (SELECT 1 FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+                  WHERE j.unit_id = s.id AND o.state = 'running')
+  AND NOT EXISTS (SELECT 1 FROM update_journal AS j WHERE j.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM update_journal_sequences AS seq WHERE seq.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM update_journal_refusals AS r WHERE r.stack_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM checkpoints AS c WHERE c.stack_id = s.id
+                  AND NOT EXISTS (SELECT 1 FROM updates AS u WHERE u.stack_id = c.stack_id AND u.id = c.update_id
+                                  AND NOT u.dry_run AND u.kind <> 'preview' AND u.version > 0));
+
+-- name: DeletedHoldUpdates :many
+-- Include every update, including previews and unstarted or unknown writers.
+SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
+       u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
+       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
+FROM updates AS u
+LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE u.stack_id = sqlc.arg(stack_id) AND u.id > sqlc.arg(after_id)
+ORDER BY u.id LIMIT 128;
+
 -- name: GetDeletedStack :one
 -- A deleted stack of one namespace by its stable ID (ADR 47), for a restore
 -- or a purge. A live stack matches no row.
@@ -3491,6 +3920,47 @@ WHERE stack_id = ?;
 -- name: DeleteUpdatesOfStack :exec
 DELETE FROM updates
 WHERE stack_id = ?;
+
+-- name: LockDeletedWorkspaceForHoldRelease :one
+-- Bind the authorized deleted entry to the original owner and deletion.
+-- Require an empty history or a valid current parent and no pending write
+-- other than the exact fence candidate at finalization.
+SELECT sqlc.embed(w),
+       (SELECT COUNT(*) FROM change_holds AS h
+        WHERE h.unit_id = w.id AND h.ended_at_ms IS NULL AND h.opened_at_ms IS NOT NULL
+          AND h.namespace_id = n.id AND h.tool = d.tool) AS visible_holds
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+JOIN inventory_deleted AS d ON d.unit_id = w.id AND d.namespace = w.namespace
+    AND d.tool = 'opentofu' AND d.name = w.deleted_name AND d.deleted_at_ms = w.deleted_at_ms
+WHERE w.id = sqlc.arg(workspace_id) AND w.namespace = sqlc.arg(namespace)
+  AND n.id = sqlc.arg(namespace_id) AND d.name = sqlc.arg(original_name)
+  AND d.deleted_at_ms = sqlc.arg(deleted_at_ms) AND w.deleted_at_ms IS NOT NULL
+  AND w.name = 'deleted:' || w.id
+  AND ((w.current_state_version_id = '' AND w.state_generation = 0
+        AND NOT EXISTS (SELECT 1 FROM state_versions AS sv WHERE sv.workspace_id = w.id))
+       OR (w.current_state_version_id <> '' AND w.state_generation > 0
+           AND EXISTS (SELECT 1 FROM state_versions AS v WHERE v.workspace_id = w.id
+                       AND v.id = w.current_state_version_id AND v.status = 'finalized')
+           AND NOT EXISTS (SELECT 1 FROM state_versions AS p WHERE p.workspace_id = w.id
+                           AND p.status <> 'finalized' AND NOT (p.status = 'pending'
+                                AND p.id <> '' AND p.id = sqlc.arg(stage_id)))))
+  AND NOT EXISTS (SELECT 1 FROM workspaces AS other
+                  WHERE other.namespace = w.namespace AND other.id <> w.id
+                    AND (other.name = d.name OR other.deleted_name = d.name))
+  AND NOT EXISTS (SELECT 1 FROM inventory AS i
+                  WHERE i.unit_id = w.id OR (i.namespace = w.namespace AND i.tool = d.tool AND i.name = d.name));
+
+-- name: DeletedFenceHasConsumers :one
+-- Publishing a final version closes write-back jobs and can feed a follower.
+-- Never treat a fence on a tombstone as a delivery to an existing consumer.
+SELECT EXISTS (
+    SELECT 1 FROM jobs AS j WHERE j.unit_id = sqlc.arg(unit_id) AND j.state = 'awaiting-state'
+    UNION ALL
+    SELECT 1 FROM triggers AS t WHERE t.source_unit_id = sqlc.arg(unit_id) AND t.kind = 'follows'
+    UNION ALL
+    SELECT 1 FROM follows_deliveries AS d WHERE d.source_unit_id = sqlc.arg(unit_id) AND d.outcome = 'pending'
+);
 
 -- name: GetDeletedWorkspace :one
 -- A deleted workspace of one namespace by its ID (ADR 47), for a restore or

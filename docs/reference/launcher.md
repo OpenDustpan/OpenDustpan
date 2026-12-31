@@ -156,6 +156,39 @@ that reads the state in another place, for example with `tofu -chdir`, or with a
 that changes the directory or sets `TF_WORKSPACE`. Such a destroy of an encrypted state
 ends `failed`. Set `dir` and `env` of the step in place of it.
 
+### The recovery file of a changing step
+
+Before and after each step that can change resources, the launcher looks for
+a new file `errored.tfstate` in the directory of the step. It opens the file
+as the user of the step through the step child, and refuses a link, a pipe, a
+directory and a file of another user. The limit is 32 MiB. A file with the
+same size and SHA-256 as before the step is not new.
+
+After all processes of the step end, the launcher uploads a new file to
+`PUT /runner/v1/session/unstored-state/{step}`. The request proof signs the
+SHA-256 of the file. The upload runs also when the step ended with an exit code,
+at its timeout, after a cancel or after the claim is lost. The signed finish
+reports one of these facts:
+
+| Result | Meaning |
+| --- | --- |
+| absent | The step left no new file. |
+| `kept` | The server has the file, with its size and SHA-256. |
+| `lost` | The server does not have the file. `reason` is `too-large`, `not-readable` or `not-accepted`. The size and SHA-256 are present when the launcher read them. |
+
+A missing answer to the upload counts as `lost` with `not-accepted`. After a
+step leaves a file, no later step that changes resources starts, also when the
+first step has `allowFailure`. The phase finish says failed and carries the
+recovery file fact. The launcher never stores the file as a state version and
+never logs its content or the path that the step chose.
+
+OpenTofu can also print a state to its error output when it cannot write
+`errored.tfstate` (`EmergencyDumpState`). That output can reach the job log.
+The launcher masks only the secret values that it has, and it cannot tell such
+a state from other output in a safe way. See
+[A change with no proof of completion](../guides/runners.md#a-change-with-no-proof-of-completion)
+for the operator path.
+
 ### The code of a job
 
 When the assignment names a commit, the launcher gets the code before the first

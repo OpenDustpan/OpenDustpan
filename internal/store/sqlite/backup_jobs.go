@@ -56,7 +56,13 @@ func sqliteJobBackupTables() []sqliteBackupTable {
 		{
 			table: jobLogsTable,
 			columns: []string{
-				"id", backupColNamespaceID, backupColJobID, "phase", "step", "token", backupColCreatedAtMs,
+				"id",
+				backupColNamespaceID,
+				backupColJobID,
+				backupColPhase,
+				backupColStep,
+				"token",
+				backupColCreatedAtMs,
 				backupColExpiresAtMs,
 			},
 		},
@@ -64,6 +70,43 @@ func sqliteJobBackupTables() []sqliteBackupTable {
 			table:   "job_log_chunks",
 			columns: sqliteJobChunkColumns(),
 		},
+		{
+			table:   "job_unstored_states",
+			columns: unstoredStateColumns(),
+		},
+		{
+			table:   changeHoldTable,
+			columns: changeHoldColumns(),
+		},
+	}
+}
+
+// unstoredStateColumns returns the backup columns of the recovery files.
+func unstoredStateColumns() []string {
+	return []string{
+		backupColNamespaceID,
+		backupColJobID,
+		"attempt_id",
+		"invocation_id",
+		"workspace_id",
+		backupColSessionID,
+		backupColStep,
+		"claim_id",
+		"timing",
+		"result",
+		"reason",
+		"item_key",
+		backupColBlobKey,
+		backupColStoredMD5,
+		backupColStoredSize,
+		backupColSHA256,
+		"size",
+		"received_at_ms",
+		"stored_at_ms",
+		backupColExpiresAtMs,
+		"reconciled_at_ms",
+		"stored_version_id",
+		"stored_by",
 	}
 }
 
@@ -72,7 +115,14 @@ func sqliteJobBackupTables() []sqliteBackupTable {
 // and the key of that blob.
 func sqliteJobChunkColumns() []string {
 	return []string{
-		"log_id", "seq", backupColNamespaceID, "sha256", "size", "confirmed", "stored_size", "stored_md5",
+		"log_id",
+		"seq",
+		backupColNamespaceID,
+		backupColSHA256,
+		"size",
+		"confirmed",
+		backupColStoredSize,
+		backupColStoredMD5,
 		backupColBlobKey,
 	}
 }

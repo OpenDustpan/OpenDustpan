@@ -333,6 +333,7 @@ linters:
             - "**/pkg/installation/**"
             - "**/internal/cron/**"
             - "**/pkg/idempotency/**"
+            - "**/internal/changehold/**"
             - "**/pkg/manuallock/**"
             - "**/pkg/changeorder/**"
             - "**/pkg/profile/**"
