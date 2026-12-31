@@ -32,9 +32,9 @@ func (s stubStateSealer) SealRequest(context.Context, session.RequestClaims) (st
 	return "sealed", s.err
 }
 
-// OpenRequest returns the claims and the error of the stub.
-func (s stubStateSealer) OpenRequest(context.Context, string, time.Time) (session.RequestClaims, error) {
-	return s.claims, s.err
+// OpenBoundRequest returns the claims and the error of the stub.
+func (s stubStateSealer) OpenBoundRequest(context.Context, string, time.Time) (session.RequestClaims, string, error) {
+	return s.claims, "test", s.err
 }
 
 // requestCookieFixture returns a handler whose sessions run at

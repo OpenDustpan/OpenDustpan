@@ -410,7 +410,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Service:         newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:    nil,
 		Sealer:          testSealer(),
-		StateSealer:     testStateSealer(),
+		StateSealer:     testRingOver(st).StateSealer(),
 		OnExchangeLimit: nil,
 		DevCode:         nil,
 		DevAdmin:        noBootstrapAdmin,
