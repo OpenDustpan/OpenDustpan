@@ -96,7 +96,7 @@ func ownershipRuleOf(r gate.OwnershipRule, enforced bool) ownershipRuleBody {
 
 	return ownershipRuleBody{
 		ID: string(r.ID), Mode: string(r.Mode), Paths: nonNil(r.Paths), When: when,
-		Approvers: approversOf(r.Approvers), Count: r.Count, FreshAuthSeconds: window,
+		Approvers: approversOf(r.Approvers, r.Count, window != nil), Count: r.Count, FreshAuthSeconds: window,
 		FreshAuthEnforced: enforced && window != nil, Version: r.Version,
 	}
 }

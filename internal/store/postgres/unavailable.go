@@ -7,11 +7,13 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 )
@@ -46,7 +48,7 @@ func classify(err error) (storeerr.Class, bool) {
 	}
 
 	if connectErr, ok := errors.AsType[*pgconn.ConnectError](err); ok && connectErr != nil {
-		return storeerr.ConnectionFailed, true
+		return classifyConnect(connectErr), true
 	}
 
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr != nil {
@@ -63,6 +65,19 @@ func classify(err error) (storeerr.Class, bool) {
 	}
 
 	return "", false
+}
+
+// classifyConnect returns the class of a failed connect. A server that refuses
+// the session answers with a code, for example 53300 when it is full, and that
+// code gives the class. Any other connect error is a failed connection.
+func classifyConnect(err *pgconn.ConnectError) storeerr.Class {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr != nil {
+		if class, known := classifyCode(pgErr.Code); known {
+			return class
+		}
+	}
+
+	return storeerr.ConnectionFailed
 }
 
 // connectionLost reports whether err is a failure of the network connection
@@ -126,6 +141,10 @@ const statementDeadline = 30 * time.Second
 // It tells the statement deadline apart from a deadline of the caller.
 var errStatementDeadline = errors.New("database statement deadline")
 
+// errSlotDeadline is the cause of a round trip that reached the statement
+// deadline while it waited for a connection of a full pool.
+var errSlotDeadline = errors.New("database statement deadline in the wait for a pool connection")
+
 // roundTrip is what each guarded wrapper applies to a round trip: the
 // statement deadline, and the watch of read-only errors.
 type roundTrip struct {
@@ -139,6 +158,9 @@ type roundTrip struct {
 	// the idle connections. In any other round trip, a read-only error shows
 	// a session that refuses writes, so the watch resets the pool at once.
 	readOnlyTx bool
+	// full reports that the pool gave out all its connections. It is nil for
+	// a round trip on a connection that the caller already holds.
+	full func() bool
 }
 
 // bound returns ctx bounded by the statement deadline. When ctx has an
@@ -149,7 +171,56 @@ func (rt roundTrip) bound(ctx context.Context) (context.Context, context.CancelF
 		deadline = statementDeadline
 	}
 
+	if rt.full != nil {
+		ctx = context.WithValue(ctx, slotWaitKey{}, &slotWait{full: rt.full, over: atomic.Bool{}})
+	}
+
 	return context.WithTimeoutCause(ctx, deadline, errStatementDeadline)
+}
+
+// slotWaitKey is the context key of the slotWait of a round trip.
+type slotWaitKey struct{}
+
+// slotWait is the wait of one round trip for a connection of the pool.
+type slotWait struct {
+	full func() bool
+	// over is true when the pool gave a connection to the round trip.
+	over atomic.Bool
+}
+
+// slotWaitOf returns the wait of the round trip of ctx, or nil.
+func slotWaitOf(ctx context.Context) *slotWait {
+	wait, ok := ctx.Value(slotWaitKey{}).(*slotWait)
+	if !ok {
+		return nil
+	}
+
+	return wait
+}
+
+// poolFull returns the function full of a round trip that takes its connection
+// from pool.
+func poolFull(pool *pgxpool.Pool) func() bool {
+	return func() bool {
+		stat := pool.Stat()
+
+		return stat.AcquiredConns() >= stat.MaxConns()
+	}
+}
+
+// idleBeforePing is the idle time after which the pool pings a connection
+// before it gives it out. It is the default of the pool.
+const idleBeforePing = time.Second
+
+// shouldPing is the ShouldPing function of the pool. The pool calls it when it
+// has a connection for the caller, before the ping, so the wait for a
+// connection is over here also when the ping gets no answer.
+func shouldPing(ctx context.Context, params pgxpool.ShouldPingParams) bool {
+	if wait := slotWaitOf(ctx); wait != nil {
+		wait.over.Store(true)
+	}
+
+	return params.IdleDuration > idleBeforePing
 }
 
 // report translates err of a round trip whose bounded context cause reads,
@@ -175,7 +246,9 @@ func (rt roundTrip) report(cause callEnd, err error) error {
 // without the contexts themselves.
 type callEnd struct {
 	// bounded reads the cause of the context with the statement deadline. A
-	// wrapper cancels that context itself when the round trip is over.
+	// wrapper cancels that context itself when the round trip is over. The
+	// statement deadline is errSlotDeadline when the pool never gave a connection
+	// to the round trip and all connections of the pool are in use.
 	bounded func() error
 	// caller reads the error of the context of the caller.
 	caller func() error
@@ -184,20 +257,35 @@ type callEnd struct {
 // causeOf returns the callEnd of a round trip that runs under bounded, which
 // roundTrip.bound made from ctx.
 func causeOf(ctx, bounded context.Context) callEnd {
-	return callEnd{bounded: func() error { return context.Cause(bounded) }, caller: ctx.Err}
+	read := func() error {
+		wait := slotWaitOf(bounded)
+		if errors.Is(context.Cause(bounded), errStatementDeadline) && wait != nil && !wait.over.Load() && wait.full() {
+			return errSlotDeadline
+		}
+
+		return context.Cause(bounded)
+	}
+
+	return callEnd{bounded: read, caller: ctx.Err}
 }
 
 // translateIn is translate for an error of a round trip that ran under a
 // bounded context. The end of the statement deadline is a lost connection: pgx
-// closed the connection at the deadline. A deadline of the caller stays the
-// error of the caller.
+// closed the connection at the deadline. In the wait for a connection of a full
+// pool, it is a full pool. A deadline of the caller stays the error of the
+// caller.
 func translateIn(end callEnd, err error) error {
 	if err == nil || storeerr.Is(err) {
 		return err
 	}
 
-	if errors.Is(err, context.DeadlineExceeded) && errors.Is(end.bounded(), errStatementDeadline) {
-		return storeerr.New(storeerr.ConnectionFailed, err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		switch ended := end.bounded(); {
+		case errors.Is(ended, errStatementDeadline):
+			return storeerr.New(storeerr.ConnectionFailed, err)
+		case errors.Is(ended, errSlotDeadline):
+			return storeerr.New(storeerr.Capacity, err)
+		}
 	}
 
 	return translateFor(end.caller(), err)
@@ -348,7 +436,10 @@ func (g guardedPool) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, g.rt.report(causeOf(ctx, bounded), err)
 	}
 
-	return guardedTx{Tx: tx, rt: g.rt}, nil
+	rt := g.rt
+	rt.full = nil
+
+	return guardedTx{Tx: tx, rt: rt}, nil
 }
 
 func (g guardedPool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
@@ -361,7 +452,7 @@ func (g guardedPool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, e
 	}
 
 	rt := g.rt
-	rt.readOnlyTx = readOnlyAccess(opts)
+	rt.readOnlyTx, rt.full = readOnlyAccess(opts), nil
 
 	return guardedTx{Tx: tx, rt: rt}, nil
 }

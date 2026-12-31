@@ -156,7 +156,7 @@ func TestClosedConnectionInARowReadIsAnOutage(t *testing.T) {
 	t.Parallel()
 
 	g := guardedDB{
-		inner: closedRunner{dbRunner: nil}, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false},
+		inner: closedRunner{dbRunner: nil}, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false, full: nil},
 	}
 
 	rows, err := statementOf("SELECT 1").query(t.Context(), g)
@@ -205,7 +205,8 @@ func TestDeadlineOfTheCallerIsNoOutage(t *testing.T) {
 		t.Parallel()
 
 		g := guardedPool{
-			pool: longTestStore(t, testURL(t), nil).pool, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false},
+			pool: longTestStore(t, testURL(t), nil).pool,
+			rt:   roundTrip{deadline: 0, watch: nil, readOnlyTx: false, full: nil},
 		}
 
 		ctx, cancel := context.WithTimeout(t.Context(), wait)

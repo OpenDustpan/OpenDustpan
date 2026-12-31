@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinchallenge"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -199,7 +200,7 @@ type SignIn struct {
 	Sealer session.Sealer
 	// StateSealer seals the request of each sign-in into the sign-in cookie at
 	// the start and opens it at the callback. Required.
-	StateSealer session.StateSealer
+	StateSealer signinpath.RequestSealer
 	// OnExchangeLimit is called for each callback that waits for a place at the
 	// identity provider, and for each one that gets none. Nil means no call.
 	OnExchangeLimit func(ExchangeLimit)
@@ -276,7 +277,7 @@ type signInState struct {
 	// sealer seals the access cookie of each sign-in.
 	sealer session.Sealer
 	// stateSealer seals the sign-in request cookie.
-	stateSealer session.StateSealer
+	stateSealer signinpath.RequestSealer
 	// exchanges limits the token requests of the callbacks.
 	exchanges *exchanges
 	// challengeSealer seals the challenge cookie of a passkey sign-in.
@@ -733,6 +734,8 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 
 	methodErr := cb.err
 	if methodErr == nil {
+		ctx = signinpath.WithRequestKey(ctx, cb.keyID)
+		r = r.WithContext(ctx)
 		assertion, methodErr = h.exchange(ctx, provider, cb.callback)
 	}
 
@@ -846,6 +849,7 @@ func (h *Handler) answerSignInError(ctx context.Context, w http.ResponseWriter, 
 // parsedCallback is what the parse of a callback gives: the input of the
 // method, the return path of the sign-in request, and the error of the parse.
 type parsedCallback struct {
+	keyID      string
 	err        error
 	callback   session.Callback
 	returnPath string
@@ -878,7 +882,7 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 
 	binding := func(why string) parsedCallback {
 		return parsedCallback{
-			err: fmt.Errorf("%w: %s", session.ErrRequestBinding, why),
+			keyID: "", err: fmt.Errorf("%w: %s", session.ErrRequestBinding, why),
 			callback: session.Callback{
 				Pending: nil, State: "", Code: "", Ticket: "", ProviderError: "", SAMLResponse: nil,
 			},
@@ -892,7 +896,7 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 		return binding("the browser holds no sign-in request")
 	}
 
-	claims, err := h.signIn.stateSealer.OpenRequest(ctx, cookie.Value, h.signIn.sessions.Now())
+	claims, keyID, err := h.signIn.stateSealer.OpenBoundRequest(ctx, cookie.Value, h.signIn.sessions.Now())
 	if err != nil {
 		h.warnUnopened(ctx, provider.ID, err)
 
@@ -917,7 +921,7 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 	}
 
 	return parsedCallback{
-		err: nil, returnPath: req.ReturnPath,
+		keyID: keyID, err: nil, returnPath: req.ReturnPath,
 		callback: session.Callback{
 			Pending: &session.PendingRedirect{
 				StartedAt:   req.CreatedAt,

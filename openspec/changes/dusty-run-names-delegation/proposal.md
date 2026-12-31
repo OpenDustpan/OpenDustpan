@@ -26,7 +26,7 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Start with no session ID | 422 with the NEW proposed error code `agent.session-required`. No run is written. | `GET` the list of own Dusty sessions (route of the re-written `person-delegates-dusty`) |
+| Start with no session ID | 422 with the NEW proposed error code `agent.session-required`. No run is written. | `GET` the list of own Dusty sessions (future `dusty-approval` route) |
 | Start with a session that is unknown, ended or of another person | 422 with the NEW proposed error code `agent.session-invalid`. The text names the cause. No run is written. | The same list route |
 | Start with a delegated token or a break-glass session | 403 with the existing error code `access.denied`. No run is written, and one denial entry is written. | Start the run from the console, or with a personal access token |
 | A tool call that nobody can approve (no live session) | The call is denied with the reason `approval-unavailable` (RFC 139 item 9). No tool runs. | `GET /api/audit/entries` |
@@ -65,7 +65,7 @@ This change lands the production agent.Toolset.
 
 Out of scope:
 
-- The Dusty session, the approval request, the approvals, the rules, the autonomy level and the ceiling as stored objects with their routes. They belong to the re-written `person-delegates-dusty`.
+- The Dusty session, the approval request, the approvals, the rules, the autonomy level and the ceiling as stored objects with their routes. They belong to the implementation of `dusty-approval`.
 - Creating Dusty as an agent principal on model connect. It is on main (`dusty-agent-principal-on-model-connect`, archived 2026-12-05).
 - The agent class of each catalog action and the `never` class (RFC 121 decision 20).
 - The check of `change.planned`, `change.apply`, `state.write` and the job token for jobs, and the work that carries a session or a standing approval.
@@ -75,7 +75,7 @@ Out of scope:
 
 Depends on:
 
-- `person-delegates-dusty`, re-written after ADR 402. The re-written change does not exist yet.
+- `dusty-approval`. Its implementation stays parked.
 - `every-step-audited` (the field `ApprovalID`, the fields `ApprovalID`, `Reason` and `Cause` of `ToolCallRecord`, the `ToolAuditor` adapter, the `StepID` that `RecordToolCall` returns, the method `RecordToolOutcome`, the port `audit.MultiAppender` and the code `audit.entry-write-unavailable`, which `every-step-audited` owns and adds). Task 2.8 fills those fields at each tool call. Tasks 1.7 to 1.11 hold the `Toolset` assertions that moved from `every-step-audited` (its old tasks 1.1 to 1.2c), because main has no production `Toolset` and this change edits it. Task 3.5 holds the e2e step of an agent step that moved from `every-step-audited`. `every-step-audited` does not depend on this change.
 - `dusty-agent-principal-on-model-connect` (archived 2026-12-05, on main).
 
@@ -123,7 +123,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote, decision 5: "The seventh field is `approvalID`. It holds the stable ID of the object that allowed the step (ADR 362)."
 - Quote, decision 7: "Items 1 to 24 of the "Proposal" of RFC 139 apply."
 - Quote, Consequences: "The changes cannot be spec-ready until the PM records these two points."
-- Effect: RFC 139 items 3, 5, 8, 9, 10, 14, 17 and 18 are the rules of this change. The open point of the hours scope (the open question, RFC 142) blocks the check of a step under an hours approval.
+- Effect: RFC 139 items 3, 5, 8, 9, 10, 14, 17 and 18 are the rules of this change. ADR 442 governs the hours check.
 - Conflict: none.
 
 **ADR 120: Dusty, the built-in agent, runs on durable operations** (owner decisions inside, not tagged as a whole).
@@ -171,9 +171,13 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-Open questions: 1, parked
+Open questions: none. Implementation stays parked.
 
-1. **What does an "allow for N hours" approval match, and how does the server keep it?** ADR 402 "Consequences" keeps this open for the PM. The check of a tool call under an hours approval needs the match (the action, the object or the namespace) and the stored shape (an approval rule of RFC 139 item 7 or an approval object of its own). Decides: the PM, in RFC 142, then a repository record.
+[ADR 442](../../../docs/adr/0442-an-hours-approval-is-an-object-of-its-own.md)
+extends ADR 402 decision 3 (owner). “An hours approval is not an approval
+rule with an expiry.” Match holder, agent principal, namespace, action,
+object kind and stable object ID exactly. Unknown state denies the step
+with `approval-unavailable`. See the [approval scenarios](../dusty-approval/specs/dusty-approval/spec.md).
 
 Questions considered and answered:
 

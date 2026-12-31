@@ -42,3 +42,9 @@ func (b Backoff) Delay(attempt int, rnd func() float64) time.Duration {
 
 	return half + time.Duration(rnd()*float64(d-half))
 }
+
+// RandomDelay returns Delay(attempt) with a jitter from crypto/rand, for a loop
+// outside the runner that waits after a failed store call.
+func (b Backoff) RandomDelay(attempt int) time.Duration {
+	return b.Delay(attempt, cryptoFloat64)
+}
