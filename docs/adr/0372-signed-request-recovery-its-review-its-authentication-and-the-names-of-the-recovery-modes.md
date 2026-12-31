@@ -14,6 +14,12 @@ Changes:
 - Changes ADR 301 decision 14: a temporary administrator of a recovery issues an enrollment code with no fresh authentication.
 - Changes ADR 320: a wording refinement, the name of signed-request recovery in "Not decided here".
 
+Changed by:
+
+- ADR 461 changes decision 6: the enable of a disabled person needs a fresh
+  authentication for everyone, including a temporary administrator, and the two
+  recovery actions stay.
+
 ## Context
 
 ADR 57 gives three break-glass recovery modes. ADR 245 decision 6 gives the
