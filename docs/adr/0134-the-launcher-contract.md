@@ -92,6 +92,19 @@ The rules are in `pkg/launcher`.
    error go to one pipe, which the launcher masks and sends as the log of
    the step. Each step runs in its own process group, with
    `PR_SET_NO_NEW_PRIVS`.
+
+   **One exception, for the server-declared Pulumi display step only
+   (owner, 2026-12-31).** In a plan job of a Pulumi stack, the
+   server-declared step `preview` with the part `plan-display` keeps its
+   structured standard output as the access-controlled readable plan, and
+   not in the log. The launcher masks the messages of the program and of
+   the providers in that output and sends them to the log as text lines, on
+   success and on failure. When the output is not a readable plan, the log
+   gets a diagnostic without raw bytes of the output. The standard error
+   still goes to the log. No other step, tool or part has this form. This
+   plan-only path supplies no saved apply plan. The readable plan
+   (`plan-display`) and the saved apply plan (`plan-apply`) stay distinct
+   (ADR 101 decision 11 and ADR 102 decision 2).
 6. **The environment of a step.** The launcher never passes its own
    environment to a step. A step gets exactly (`launcher.BuildEnv`):
    - `PATH` of the image, `HOME` and `TMPDIR` in the work directory, and
@@ -246,3 +259,10 @@ The rules are in `pkg/launcher`.
 - 2026-12-05, update (ADR 414): the "Changed by" item for decision 5 now names the session of each step.
   Before: "the launcher also sweeps the processes that leave the process group."
   Decision 5 does not change. A new session also makes a new process group.
+- 2026-12-31, amendment (owner, 2026-12-31): decision 5 now has one
+  exception, for the server-declared Pulumi display step of a plan job. Its
+  structured standard output goes to the readable plan `plan-display`, and
+  its masked program and provider messages go to the job log on success and
+  failure. On unparseable output the job log gets a diagnostic without raw
+  bytes. No other step, tool or part has this form. The readable plan
+  stays distinct from the saved apply plan `plan-apply`.

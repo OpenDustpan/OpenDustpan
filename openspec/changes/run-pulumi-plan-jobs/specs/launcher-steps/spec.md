@@ -2,15 +2,27 @@
 
 ### Requirement: The standard output of a step can be the readable plan
 
-A step of the plan phase with the role `tool` SHALL be able to declare its standard output as the part `plan-display`. The launcher SHALL keep the text in a file with no name and with mode 0600, SHALL accept at most 256 MiB, and SHALL send the standard error to the job log. The launcher SHALL refuse this form for another part, another phase and another role, and for an output that also names a path or a program.
+Only the server-declared Pulumi `preview` step of a plan job with the role `tool` SHALL be able to declare its standard output as the part `plan-display`. The launcher SHALL keep the text in a file with no name and with mode 0600, SHALL accept at most 256 MiB, and SHALL send the standard error to the job log. The launcher SHALL refuse this form for another tool, another part, another phase and another role, for a custom step, and for an output that also names a path or a program. The form SHALL produce only the part `plan-display`. It SHALL NOT produce or supply the part `plan-apply`. The two parts SHALL stay distinct.
 
 #### Scenario: The step succeeds
-- **WHEN** the step ends with the exit code 0
-- **THEN** the launcher stores the text as `plan-display`, and the job log has the messages of the preview with the masks of the job, one line with the size, and not the document
+- **WHEN** the step ends with the exit code 0 and its standard output is a complete readable Pulumi preview
+- **THEN** the launcher stores the text as `plan-display`, a caller with `job:read-plans` can read it, the job log has the masked messages of the program and of the providers as text lines and one line with the size, and the job log does not hold the document
 
 #### Scenario: The step fails
 - **WHEN** the step ends with another exit code
-- **THEN** the job log has the messages of the preview with the masks of the job and not the document, and the launcher stores no plan
+- **THEN** the job log has the masked messages of the program and of the providers and not the document, and the launcher stores no plan
+
+#### Scenario: The output is not a readable plan
+- **WHEN** the standard output is not a complete readable Pulumi preview document, for example not JSON, a truncated document or another JSON document
+- **THEN** the job log has a diagnostic that says the output is not a readable plan and holds no raw bytes of the output, the step fails, and the launcher stores no plan
+
+#### Scenario: The standard-output form is refused
+- **WHEN** a step of another tool, another part, another phase, another role or a custom step declares the standard-output form, or an output names the standard output and a path or a program
+- **THEN** the server refuses the start, and the launcher refuses the assignment before the step starts
+
+#### Scenario: The plan is not a saved apply plan
+- **WHEN** a Pulumi plan job succeeds
+- **THEN** the plan has only the part `plan-display`, has no part `plan-apply`, and an apply cannot use the readable plan as a saved apply plan
 
 #### Scenario: The step does not end by itself
 - **WHEN** a timeout, a cancel or a stop signal ends the step
@@ -26,7 +38,11 @@ A step of the plan phase with the role `tool` SHALL be able to declare its stand
 
 ### Requirement: The launcher marks the secrets of a profile in a Pulumi preview
 
-For a job that got secrets from a profile, the launcher SHALL mark each value of the preview that contains one of these secrets as a secret value of Pulumi, before it stores the preview as `plan-display`. It SHALL use the same rules as the job log for the texts that count. It SHALL replace the secret in a name, for example a URN or an ID, with `[masked]`. It SHALL NOT change another value. When it cannot read or mark the whole document, it SHALL store no plan and SHALL end the phase as failed, with a reason that does not hold the secret.
+For a job that got secrets from a profile, the launcher SHALL mark each value of the preview that contains an unmarked secret of the profile as a secret value of Pulumi, before it stores the preview as `plan-display`. It SHALL leave each native Pulumi secret field that the CLI marks as secret unchanged. It SHALL use the same rules as the job log for the texts that count. It SHALL replace the secret in a name, for example a URN or an ID, with `[masked]`. It SHALL NOT change another value. When it cannot read or mark the whole document, it SHALL store no plan and SHALL end the phase as failed, with a reason that does not hold the secret.
+
+#### Scenario: A native Pulumi secret field
+- **WHEN** the program sets a property to a value that it marks as secret
+- **THEN** the readable plan keeps the CLI mark, the job log and the readable plan do not hold the value, and the server masks the value
 
 #### Scenario: The program does not mark the secret
 - **WHEN** a program puts a secret of the profile into a property as plain text, and the property changes
@@ -41,5 +57,5 @@ For a job that got secrets from a profile, the launcher SHALL mark each value of
 - **THEN** the plan summary shows `[masked]` in place of the secret in each name, and lists each step on its own row
 
 #### Scenario: The document cannot be marked
-- **WHEN** the document is not a complete preview, or has more than 64 MiB
+- **WHEN** the document is not a complete preview, is unparseable, or has more than 64 MiB
 - **THEN** the launcher stores no plan, and the phase ends as failed with a reason that holds no text of the document

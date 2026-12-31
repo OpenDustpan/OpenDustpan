@@ -12,7 +12,7 @@ After this change the user path is:
 | --- | --- | --- | --- |
 | Start a plan of the stack | `POST /api/dustpan/v1/namespaces/{namespace}/jobs` | 422 `runner.pool-required` | Make a pool with `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 | The runner installs the packages of the program | job log | The step `install` fails, for example because the runner has no `pulumi` or no package manager on its `PATH` | The runner guide names the programs that the image needs |
-| The runner runs the preview | job log | The step `preview` fails, and the log has the messages of the program | Correct the program and start the plan again |
+| The runner runs the preview | job log | The step `preview` fails, and the log has the masked messages of the program and of the providers, or a diagnostic when the output is not a readable plan | Correct the program and start the plan again |
 | Read the plan | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{id}/plan` | - | - |
 
 ## Evidence
@@ -48,13 +48,17 @@ We ran `pulumi install --non-interactive` with 3.200.0, 3.262.0 and 3.282.0 on a
 ## What changes
 
 - The server starts a plan job of a live Pulumi stack. The job has two steps: `install` (`pulumi install`) and `preview`.
-- An output of a step can be the standard output of the step. The step `preview` declares the part `plan-display` in this form.
-- The log says at the start of the step that the launcher keeps its standard output. At the end of the step, the launcher writes the messages of the program and of the providers to the log as text lines, also when the preview succeeds. The document never goes to the log. When the step succeeds, one more line has the size of the plan. When it fails, the launcher stores no plan.
+- One preview, two destinations (owner decision of 31 December 2026). The step `preview` is declared by the server and declares the part `plan-display` from its standard output. Only this server-declared Pulumi display step can use the standard-output form.
+  - The structured standard output becomes the access-controlled readable plan (`plan-display`), which needs `job:read-plans` and, for the value, `unit:read-secrets` for the reveal (ADR 102 decision 8). The document never goes to the job log.
+  - The launcher sends the masked messages of the program and of the providers from the preview document to the job log as text lines, on success and on failure. The messages come through the masker of the step.
+  - On unparseable output the launcher writes a diagnostic to the job log without raw bytes of the output, fails the step, and stores no plan. It never falls back to the job log for the document.
+- The launcher protects unmarked secrets of a profile as well as native Pulumi secret fields. The CLI marks native Pulumi secret fields with `[secret]` in the document and in the messages, and the server masks them. The launcher marks each value of the preview that contains an unmarked secret of the profile before the upload (design decision 12, issue #6306). The tests cover unmarked profile secrets as well as native Pulumi secret fields.
+- The plan-only path produces only `plan-display` and cannot supply a saved apply plan. The preview step does not pass `--save-plan`, and the job has no `plan-apply` part. The readable plan and the saved apply plan stay distinct (ADR 101 decision 11 and ADR 102 decision 2).
 - `docs/reference/jobs-api.md`, `docs/guides/run-triggers.md`, `docs/guides/jobs.md` and `docs/reference/launcher.md` say what a Pulumi plan job does.
 
 Not in this change:
 
-- An apply or a destroy of a Pulumi stack. ADR 437 has the decision, and it gets a change of its own. So the preview of a plan job does not save an update plan.
+- An apply or a destroy of a Pulumi stack. ADR 437 has the decision, and it gets a change of its own. So the preview of a plan job does not save an update plan, and this plan-only path cannot supply a saved apply plan.
 - A drift check of a Pulumi stack (#1181, #1187).
 - A cache of the packages between jobs.
 
@@ -66,23 +70,23 @@ It depends on work that is not on main at 9aa98e2aa:
 
 ## ADR check
 
-- **ADR 134 decision 5 (owner).** "**A step is an argument list (owner).** […] The standard output and the standard error go to one pipe, which the launcher masks and sends as the log of the step." Current rule: this ADR, with ADR 199, 330, 414, 416, 439. ADR 414 extends decision 5. **Conflict:** the standard output of the step `preview` does not go to the log when the step succeeds. This stops the change until the owner decides. See "Open questions".
-- **ADR 134 decision 7 (owner).** "**Credentials go to the tool step only (owner).**" No conflict. Both steps have the role `tool`, because the server knows no other role for a step of the tool. The step `install` also gets the job token, which it does not need. `tofu init` has the same property.
-- **ADR 102 decision 2.** "`plan-display` is the readable JSON plan: `tofu show -json` or `pulumi preview --json`." Not tagged as an owner decision. Current rule: this ADR, with ADR 190, 194, 210, 220, 299, 307, 353, 378. No conflict: this change makes that part.
-- **ADR 101 decision 11.** "A step can name output files: `plan-display` (the readable JSON plan) and `plan-apply`". Not tagged as an owner decision. Changed by ADR 110, 130, 131, 133, 134, 164, 300, 438, 439, and none of them changes decision 11. This change adds a form of an output. The answer of the owner to the open question covers it.
-- **ADR 101 decision 8.** "The server decides the steps and what they change." ADR 438 changes it. No conflict: the server gives both steps, and no caller can replace them.
+- **ADR 134 decision 5 (owner).** "**A step is an argument list (owner).** […] The standard output and the standard error go to one pipe, which the launcher masks and sends as the log of the step." The owner decision of 31 December 2026 amended decision 5 for the server-declared Pulumi display step only: its structured standard output becomes the access-controlled readable plan, its masked program and provider messages go to the job log on success and on failure, and unparseable output gives a diagnostic without raw bytes. No other step, tool or part has this exception. Current rule: this ADR, with ADR 199, 330, 414, 416, 439, 443, 462. ADR 414 extends decision 5. No conflict after the amendment.
+- **ADR 134 decision 7 (owner).** "**Credentials go to the tool step only (owner).**" No conflict. Both steps have the role `tool`, because the server knows no other role for a step of the tool. The step `install` also gets the job token, which it does not need. `tofu init` has the same property. Current rule: this ADR, with ADR 199, 330, 414, 416, 439, 443, 462.
+- **ADR 102 decision 2.** "`plan-display` is the readable JSON plan: `tofu show -json` or `pulumi preview --json`." Not tagged as an owner decision. Current rule: this ADR, with ADR 190, 194, 210, 220, 299, 307, 353, 378, 452. No conflict: this change makes the part `plan-display` only, and keeps `plan-apply` distinct and absent.
+- **ADR 101 decision 11.** "A step can name output files: `plan-display` (the readable JSON plan) and `plan-apply`". Not tagged as an owner decision. Changed by ADR 110, 130, 131, 133, 134, 164, 300, 438, 439, 464, and none of them changes decision 11. Current rule: this ADR, with ADR 110, 130, 131, 133, 134, 164, 300, 438, 439, 464. This change adds the standard-output form for `plan-display` only and does not use it for `plan-apply`. The owner decision covers it.
+- **ADR 101 decision 8.** "The server decides the steps and what they change." ADR 438 changes it. Current rule: this ADR, with ADR 110, 130, 131, 133, 134, 164, 300, 438, 439, 464. No conflict: the server gives both steps, and only its Pulumi `preview` step of a plan job can name the standard-output form. No caller or custom step can replace them.
 - **ADR 353 decision 2 (owner, 2026-11-07).** "The default keeps today's behavior". Current rule: this ADR, with ADR 418. No conflict: today a Pulumi job does not start, so no unit has another behavior.
 - **ADR 437 (owner).** It is about an apply. No conflict: a plan job makes no apply.
 
 ## Open questions
 
-1. **May the standard output of a step go to the readable plan and not to the job log? The project owner decides, because ADR 134 decision 5 is an owner decision.**
-   - **a (recommended).** Yes, for the output `plan-display` of a plan step that the server gives. The log gets the messages of the program and of the providers as text lines, for a success and for a failure. It never gets the document. The messages come at the end of the preview, not while it runs. The program of the team runs one time.
-   - **b.** The text goes to the plan and to the log. Decision 5 stays as it is for the log. The log of each preview is a JSON document, which a person cannot read well, and it has the same data as the plan. A person with `job:read-logs` and without `job:read-plans` can then read the plan.
-   - **c.** Two previews: one for the log and one for the plan. The program of the team runs two times with credentials, the job takes about two times as long, and the two results can differ.
+Open questions: none
 
-Considered and answered:
+Questions considered and answered:
 
+- **May the standard output of a step go to the readable plan and not to the job log?** The project owner decided on 31 December 2026, in approval of this change: yes, for the server-declared Pulumi display step only. One preview sends structured standard output to the access-controlled readable plan and masked program and provider messages to the job log on success and on failure. On unparseable output the job log gets a diagnostic without raw bytes. ADR 134 decision 5 is amended for this step only.
 - Does the job need a step before the preview? Yes. A new checkout has no packages, and `pulumi install` needs no server.
-- Must the plan job save the update plan? No. Only the apply phase reads it (ADR 102 decision 2), and a plan job has none. The saved plan can hold a secret value in plain text (ADR 437), so a plan job does not store it.
-- Can the document hold a secret value? A value that the program marks as secret, and that the preview knows, is not in it. A secret value that is unknown during the preview shows as unknown (ADR 437). A value that no program marks as secret is in it, as it is in the text of a normal preview. The launcher masks the messages before they go to the log, as for each other line. When such a value is a secret of a profile, the launcher marks it before the upload, so that the plan summary masks it (design decision 12, issue #6306). A secret from another place that no program marks stays in the document.
+- Must the plan job save the update plan? No. Only the apply phase reads it (ADR 102 decision 2), and a plan job has none. The plan-only path cannot supply `plan-apply`, and the readable plan stays distinct from a saved apply plan (ADR 101 decision 11 and ADR 102 decision 2). The saved plan can hold a secret value in plain text (ADR 437), so a plan job does not store it.
+- Can the document hold a secret value? A value that the program marks as secret, and that the preview knows, is not in it. A secret value that is unknown during the preview shows as unknown (ADR 437). A value that no program marks as secret is in it, as it is in the text of a normal preview. The launcher masks the messages before they go to the log, as for each other line. When such a value is a secret of a profile, the launcher marks it before the upload, so that the plan summary masks it (design decision 12, issue #6306). The tests cover unmarked profile secrets as well as native Pulumi secret fields. A secret from another place that no program marks stays in the document.
+- Can the standard-output form be used for another tool, step or part? No. The owner decision limits the ADR 134 decision 5 exception to the server-declared Pulumi display step with `plan-display`. The server and the launcher refuse the form for OpenTofu, custom steps, other roles and phases, and `plan-apply`.
+- What does the job log show when the standard output is not a readable plan? A diagnostic without raw bytes of the output. The step fails and the launcher stores no plan. The launcher never falls back to the job log for the document.
