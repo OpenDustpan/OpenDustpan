@@ -18,7 +18,7 @@ Dusty acts for one person. A run records the person and the credential that star
 
 ## Structure
 
-`Sessions` and `Approvals` are ports in `internal/agent`, small, and implemented by the service of the re-written `person-delegates-dusty`. `Run.SessionID` is set only by `RunStore.Create`. A run read has no setter. The loop gets the resolved session and the check result as values in `TurnContext`, so a handler cannot keep them between steps.
+`Sessions` and `Approvals` are ports in `internal/agent`, small, and implemented by the approval service for `dusty-approval`. `Run.SessionID` is set only by `RunStore.Create`. A run read has no setter. The loop gets the resolved session and the check result as values in `TurnContext`, so a handler cannot keep them between steps.
 
 ## Contract
 
