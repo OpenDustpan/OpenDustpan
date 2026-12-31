@@ -101,7 +101,9 @@ func startInstanceSignIn(
 	}
 
 	if authResp.Body != nil {
-		_ = authResp.Body.Close() //nolint:errcheck // The answer holds only the redirect.
+		if err := authResp.Body.Close(); err != nil {
+			t.Fatalf("close the authorization answer: %v", err)
+		}
 	}
 
 	if authResp.StatusCode != http.StatusFound {
