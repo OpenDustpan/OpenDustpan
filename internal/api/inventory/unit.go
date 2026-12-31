@@ -157,6 +157,65 @@ func (h *Handler) addOpenHolds(ctx context.Context, ns string, units []unitEntry
 	return nil
 }
 
+// notStoredUnits reads the open holds of the units in batch and reports the
+// units with a final-state-missing or final-state-refused hold. It repeats the
+// check that the store query uses so that the HTTP filter stays a defense in
+// depth against a store that returns unselected units.
+func (h *Handler) notStoredUnits(
+	ctx context.Context, batch []coreinventory.Entry,
+) (map[string]bool, error) {
+	out := make(map[string]bool, len(batch))
+	reader, ok := h.units.(changehold.UnitReader)
+	if !ok || len(batch) == 0 {
+		return out, nil
+	}
+	ids, units, err := batchHoldTargets(batch)
+	if err != nil {
+		return nil, err
+	}
+	holds, err := reader.OpenUnitHolds(ctx, batch[0].Namespace.String(), ids)
+	if err != nil {
+		return nil, fmt.Errorf("read open holds: %w", err)
+	}
+	for i := range holds {
+		hold := &holds[i]
+		unit := units[hold.UnitID]
+		// Defense in depth: the store keeps holds of the units of this page
+		// only; a wrong unit or row must not select a unit.
+		if unit == nil || hold.Reference != unit.Reference() || !hold.Reason.Valid() || hold.OpenedAt.IsZero() {
+			return nil, changehold.ErrInvalid
+		}
+		if opensNotStoredState(hold.Reason) {
+			out[hold.UnitID] = true
+		}
+	}
+
+	return out, nil
+}
+
+// batchHoldTargets checks that the store page names one namespace and has
+// unique IDs, and returns the IDs and units of the page.
+func batchHoldTargets(
+	batch []coreinventory.Entry,
+) ([]string, map[string]*coreinventory.Entry, error) {
+	ns := batch[0].Namespace
+	ids := make([]string, 0, len(batch))
+	units := make(map[string]*coreinventory.Entry, len(batch))
+	for i := range batch {
+		unit := &batch[i]
+		if unit.Namespace != ns {
+			return nil, nil, fmt.Errorf("%w: a store page mixes namespaces", errUnitOrder)
+		}
+		if _, dup := units[unit.UnitID]; dup {
+			return nil, nil, fmt.Errorf("%w: duplicate unit %q in a store page", errUnitOrder, unit.UnitID)
+		}
+		units[unit.UnitID] = unit
+		ids = append(ids, unit.UnitID)
+	}
+
+	return ids, units, nil
+}
+
 // opensNotStoredState reports whether the hold reason records a final state
 // that is missing or refused.
 func opensNotStoredState(reason changehold.OpenCode) bool {

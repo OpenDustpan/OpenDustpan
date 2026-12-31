@@ -1011,8 +1011,8 @@ func (r *phaseRun) isStopped() bool {
 // step starts and the upload runs after all of them ended.
 func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
 	watch := r.beginRecovery(step)
-	res := r.execStepProcess(ctx, step, log)
-	if watch != nil {
+	res, ran := r.execStepProcess(ctx, step, log)
+	if watch != nil && ran {
 		res.unstored = r.finishRecovery(ctx, step, log, watch)
 	}
 
@@ -1020,12 +1020,13 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 }
 
 // execStepProcess starts the process of the step and waits for its end, its
-// timeout, a cancel, a lost claim or a stop. The output goes to log.
-func (r *phaseRun) execStepProcess(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
+// timeout, a cancel, a lost claim or a stop. The output goes to log. It reports
+// whether it started a process of the step.
+func (r *phaseRun) execStepProcess(ctx context.Context, step *protocol.Step, log launcher.Masker) (stepResult, bool) {
 	// On Linux, a failed subreaper call refuses the step: there is no
 	// fallback mode.
 	if r.sweepInitErr != nil {
-		return r.refuseSweepStart(ctx, step, log)
+		return r.refuseSweepStart(ctx, step, log), false
 	}
 
 	r.note(log, cleanupLine(r.sweep.mode))
@@ -1037,11 +1038,11 @@ func (r *phaseRun) execStepProcess(ctx context.Context, step *protocol.Step, log
 	r.codeNotes = nil
 
 	if res, refused := r.refuseStep(step, log); refused {
-		return res
+		return res, false
 	}
 
 	if res, refused := r.refusePlan(ctx, step, log); refused {
-		return res
+		return res, false
 	}
 
 	cmd, err := r.command(step)
@@ -1049,22 +1050,22 @@ func (r *phaseRun) execStepProcess(ctx context.Context, step *protocol.Step, log
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, err.Error()))
 		r.note(log, err.Error())
 
-		return stepResult{exitCode: -1, reason: err.Error(), unstored: nil}
+		return stepResult{exitCode: -1, reason: err.Error(), unstored: nil}, false
 	}
 
 	if res, refused := r.refuseCredential(ctx, step.Name, cmd, log); refused {
-		return res
+		return res, false
 	}
 
 	// A tool step gets its credentials through the helper socket and its
 	// credential files. Any other step gets none: no socket is made for it.
 	tool, res, failed := r.startToolHelper(ctx, step, cmd, log)
 	if failed {
-		return res
+		return res, false
 	}
 
 	started := time.Now()
-	res = r.execStarted(ctx, step, cmd, log, nil)
+	res, ran := r.execStarted(ctx, step, cmd, log, nil)
 
 	// A program that lists the resources or writes an output is a part of this step, so
 	// it gets only the time that the step has left. The list needs the credentials of
@@ -1074,7 +1075,7 @@ func (r *phaseRun) execStepProcess(ctx context.Context, step *protocol.Step, log
 	res = r.closeToolHelper(ctx, step, tool, r.countAfter(ctx, &ended, cmd, log, res))
 	ended.Timeout = protocol.FromStd(stepTimeout(step) - time.Since(started))
 
-	return r.storePlan(ctx, &ended, log, res)
+	return r.storePlan(ctx, &ended, log, res), ran
 }
 
 // execStarted starts the process of the step with its command and waits for
@@ -1083,13 +1084,13 @@ func (r *phaseRun) execStepProcess(ctx context.Context, step *protocol.Step, log
 // the log.
 func (r *phaseRun) execStarted(
 	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker, keep *keptOutput,
-) stepResult {
+) (stepResult, bool) {
 	// Defense in depth: refuseStep and refusePlan check the claim too, and the
 	// wait loop ends a step that runs; this check stays because the launcher
 	// gets the credentials of the step after them, and the claim can end there.
 	// It comes before the limit: with both, the cancel is the reason.
 	if reason := r.endReason(); reason != "" {
-		return stepResult{exitCode: -1, reason: reason, unstored: nil}
+		return stepResult{exitCode: -1, reason: reason, unstored: nil}, false
 	}
 
 	// Defense in depth: runSteps checks the limit before it begins the step. This check
@@ -1100,12 +1101,14 @@ func (r *phaseRun) execStarted(
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 		r.note(log, reason)
 
-		return stepResult{exitCode: -1, reason: reason, unstored: nil}
+		return stepResult{exitCode: -1, reason: reason, unstored: nil}, false
 	}
 
 	pr, pw, err := os.Pipe()
 	if err != nil {
-		return stepResult{exitCode: -1, reason: "the launcher could not make the pipe of the output", unstored: nil}
+		return stepResult{
+			exitCode: -1, reason: "the launcher could not make the pipe of the output", unstored: nil,
+		}, false
 	}
 
 	cmd.Stdout, cmd.Stderr = pw, pw
@@ -1118,6 +1121,7 @@ func (r *phaseRun) execStarted(
 	}
 
 	if res, failed := r.startProcess(step.Name, cmd, log, pr, pw); failed {
+		ran := cmd.Process != nil
 		// Pid 0 sends no signal: the call only reads the failed signals of
 		// the refused start, if any.
 		res = r.endGroup(ctx, step.Name, 0, res)
@@ -1129,20 +1133,20 @@ func (r *phaseRun) execStarted(
 			res = r.sweepStep(ctx, step, log, res)
 		}
 
-		return res
+		return res, ran
 	}
 
 	// A process that started as another user than the step identity ends with
 	// its group.
 	if err := r.identity.checkStarted(cmd.Process.Pid, r.procFS); err != nil {
-		return r.failStarted(ctx, &startedStep{step: step, cmd: cmd, log: log, pr: pr, pw: pw}, err)
+		return r.failStarted(ctx, &startedStep{step: step, cmd: cmd, log: log, pr: pr, pw: pw}, err), true
 	}
 
 	// The launcher keeps only the read end: the output ends when every
 	// process of the step closed the write end.
 	r.closeFile(pw)
 
-	return r.endStep(ctx, &startedStep{step: step, cmd: cmd, log: log, pr: pr, pw: pw}, read)
+	return r.endStep(ctx, &startedStep{step: step, cmd: cmd, log: log, pr: pr, pw: pw}, read), true
 }
 
 // refuseCredential refuses a step whose command does not run as the step

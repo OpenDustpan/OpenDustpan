@@ -390,12 +390,18 @@ func runUnstoredRead(ctx context.Context, target unstoredTarget, basePath, comma
 	if err != nil {
 		return fmt.Errorf("%s: create %s: %w", command, target.out, err)
 	}
-	_, copyErr := io.Copy(file, io.LimitReader(resp.Body, jobUnstoredMax+1))
+	n, copyErr := io.Copy(file, io.LimitReader(resp.Body, jobUnstoredMax+1))
 	closeErr := file.Close()
 	if copyErr != nil || closeErr != nil {
 		ignoreUnstoredCleanupError(os.Remove(target.out))
 
 		return fmt.Errorf("%s: write %s: %w", command, target.out, errors.Join(copyErr, closeErr))
+	}
+	if n > int64(jobUnstoredMax) {
+		ignoreUnstoredCleanupError(os.Remove(target.out))
+
+		return fmt.Errorf("%w: %s: the recovery file is larger than %d bytes",
+			ErrInventoryRequest, command, jobUnstoredMax)
 	}
 	return writeLine(stdout, command, "%s", target.out)
 }

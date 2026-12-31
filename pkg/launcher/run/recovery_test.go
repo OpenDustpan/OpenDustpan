@@ -82,6 +82,32 @@ func TestRecoveryFileUploadsAfterChangingStep(t *testing.T) {
 	}
 }
 
+// TestARefusedStepReportsNoRecoveryFile checks that a changing step whose
+// process never starts does not report a file that was already in the checkout.
+func TestARefusedStepReportsNoRecoveryFile(t *testing.T) {
+	t.Parallel()
+
+	step := changing(step("apply", "/nonexistent/odp-recovery-step"))
+	f := newFake(step)
+	cfg := config(t, f)
+
+	if err := os.MkdirAll(filepath.Join(cfg.workDir, "checkout", "errored.tfstate"), 0o700); err != nil {
+		t.Fatalf("make the recovery path: %v", err)
+	}
+
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if f.finish == nil {
+		t.Fatal("the launcher sent no finish")
+	}
+	if f.finish.UnstoredState != nil {
+		t.Fatalf("finish = %+v, want no recovery report for a refused step", f.finish.UnstoredState)
+	}
+	if len(f.unstored) != 0 {
+		t.Fatalf("uploaded files = %v, want none", f.unstored)
+	}
+}
+
 // TestRecoveryFileAbsent checks that a missing file and a file with the same
 // size and hash as before the step leave no report and do not fail the phase.
 type recoveryAbsentCase struct {

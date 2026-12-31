@@ -25683,6 +25683,10 @@
             "object": "unit"
           },
           {
+            "action": "unit:read-secrets",
+            "object": "unit"
+          },
+          {
             "action": "unit:write",
             "object": "unit"
           },

@@ -130,8 +130,12 @@ func (u *unstoredStore) PutKept(ctx context.Context, in runnerapi.UnstoredKept) 
 		StoredSize: k.storedSize, StoredMD5: k.storedMD5, Reason: "",
 	})
 	if err != nil {
-		u.sealer.DiscardItemKey(ctx, key)
-		u.discardUnstoredBlob(ctx, k.ns.ID, k.in.Claim.Job, k.blobKey)
+		if keptStoreRefused(err) {
+			u.sealer.DiscardItemKey(ctx, key)
+			u.discardUnstoredBlob(ctx, k.ns.ID, k.in.Claim.Job, k.blobKey)
+		}
+		// Preserve the sealed file and key on an unknown outcome: the receipt
+		// may have committed and these are the only copy of the final state.
 
 		return job.UnstoredReceipt{}, err
 	}
@@ -141,6 +145,18 @@ func (u *unstoredStore) PutKept(ctx context.Context, in runnerapi.UnstoredKept) 
 	}
 
 	return rec, nil
+}
+
+// keptStoreRefused reports whether PutUnstoredState definitely rolled back
+// its transaction. Any other error can follow an attempted commit, so the
+// caller must keep the recovery file and its item key for the receipt that
+// may name them.
+func keptStoreRefused(err error) bool {
+	return errors.Is(err, job.ErrInvalid) || errors.Is(err, job.ErrNotFound) ||
+		errors.Is(err, job.ErrClaimLost) || errors.Is(err, job.ErrUnstoredClosed) ||
+		errors.Is(err, job.ErrUnstoredConflict) || errors.Is(err, job.ErrUnstoredTooLarge) ||
+		errors.Is(err, job.ErrUnstoredNone) || errors.Is(err, namespace.ErrFenced) ||
+		errors.Is(err, namespace.ErrNotFound)
 }
 
 // PutLost records that the launcher found a recovery file and could not keep

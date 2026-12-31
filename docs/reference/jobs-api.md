@@ -48,7 +48,7 @@ access token or a console session.
 | `GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` | The same actions as for the log | A page of the requests that the steps of a phase sent through the job proxy |
 | `POST /namespaces/{namespace}/jobs/{job_id}/plan/reveal` | The same as for the summary, and `unit:read-secrets` on the stack or workspace of the job | The same summary with the plain values |
 | `GET /namespaces/{namespace}/jobs/{job_id}/attempts/{attempt}/invocations/{invocation}/unstored-state` | `namespace:read`, `job:read`, `unit:read` and `unit:read-secrets` on the stack or workspace of the job. A person only | The kept recovery file bytes, as `application/octet-stream`. Every answer writes a `reveal` audit entry |
-| `POST /namespaces/{namespace}/jobs/{job_id}/attempts/{attempt}/invocations/{invocation}/unstored-state/store` | `namespace:read`, `job:read`, `unit:write` and `unit:write-forced` on the stack or workspace of the job. A person only, and the `state.write` gate and manual lock checks apply | The job document after the recovery file becomes the next state version |
+| `POST /namespaces/{namespace}/jobs/{job_id}/attempts/{attempt}/invocations/{invocation}/unstored-state/store` | `namespace:read`, `job:read`, `unit:read-secrets`, `unit:write` and `unit:write-forced` on the stack or workspace of the job. A person only, and the `state.write` gate and manual lock checks apply | The job document after the recovery file becomes the next state version |
 
 The recovery file routes exist only when the server keeps recovery files. The
 get route answers 404 `job.not-found` for a missing job or an attempt and

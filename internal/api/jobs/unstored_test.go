@@ -323,6 +323,7 @@ func unstoredStoreSuccess(t *testing.T) {
 
 func unstoredFullWriteAuthorizer() *recordingAuthorizer {
 	return newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitReadSecrets)+" opentofu:acme/net",
 		string(identity.ActionUnitWrite)+" opentofu:acme/net",
 		string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
 	)...)
@@ -347,6 +348,18 @@ func unstoredStorePermissionAndDigest(t *testing.T) {
 	rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), payload)
 	if rec.Code != http.StatusForbidden || inst2.called {
 		t.Fatalf("POST without write-forced = %d called=%t", rec.Code, inst2.called)
+	}
+	noSecretsAuthz := newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitWrite)+" opentofu:acme/net",
+		string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
+	)...)
+	instSecrets := newFakeInstaller()
+	h = unstoredHandler(unstoredHandlerArgs{
+		t: t, authz: noSecretsAuthz, store: store, svc: svc, inst: instSecrets, audit: newTestAudit(),
+	})
+	rec = serveWith(t, h, http.MethodPost, unstoredPath("/store"), payload)
+	if rec.Code != http.StatusForbidden || instSecrets.called {
+		t.Fatalf("POST without read-secrets = %d called=%t", rec.Code, instSecrets.called)
 	}
 	inst3 := newFakeInstaller()
 	h = unstoredHandler(unstoredHandlerArgs{
@@ -452,6 +465,7 @@ func TestUnstoredStateStoreRefusals(t *testing.T) {
 
 	body := []byte("hello")
 	authz := newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitReadSecrets)+" opentofu:acme/net",
 		string(identity.ActionUnitWrite)+" opentofu:acme/net",
 		string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
 	)...)

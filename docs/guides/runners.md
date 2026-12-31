@@ -344,8 +344,8 @@ existing file. Compare the file with the stored state and the real resources
 before you store it. A kept file is untrusted: a step of the job can write the
 file.
 
-A person with `unit:write` and `unit:write-forced` can store a timely kept
-file once, after the job ends. The store requires the original whole-workspace
+A person with `unit:read-secrets`, `unit:write` and `unit:write-forced` can
+store a timely kept file once, after the job ends. The store requires the original whole-workspace
 hold, the expected current state version, the reviewed SHA-256, the
 `state.write` gate, no manual lock, no live competing writer and no apply claim
 for part of the state. It keeps the exact bytes, lineage and a higher serial,

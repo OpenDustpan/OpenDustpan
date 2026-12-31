@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/identity"
+	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 )
 
 // holdReader records which IDs reached the second read.
@@ -122,6 +123,54 @@ func TestUnitHoldHostileRows(t *testing.T) {
 				t.Fatalf("GET = %d %q, want a generic server error", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+// unfilteredStateReader ignores the state filter of the store query, like a
+// broken adapter that over-returns units. The HTTP filter must still check the
+// open hold rows of a unit selected by state-not-stored.
+type unfilteredStateReader struct {
+	*holdReader
+}
+
+func (r *unfilteredStateReader) QueryUnits(
+	_ context.Context, q coreinventory.UnitQuery,
+) ([]coreinventory.Entry, error) {
+	return r.entries[q.Namespace], nil
+}
+
+func TestUnitListStateNotStoredRechecksOpenHolds(t *testing.T) {
+	t.Parallel()
+
+	allow := grantAuthorizer{allow: map[string]bool{
+		grant(identity.ActionNamespaceRead, "acme"):            true,
+		grant(identity.ActionUnitRead, "pulumi:acme/web/prod"): true,
+	}}
+	base := newHoldReader()
+	base.entries["acme"] = base.entries["acme"][:1]
+	base.rows = nil
+	reader := &unfilteredStateReader{holdReader: base}
+	h := newUnitHandlerLogged(t, allow, reader, slog.New(slog.DiscardHandler))
+
+	rec := authorizedGet(t, h, "/api/dustpan/v1/namespaces/acme/units?state=state-not-stored", "test-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET without holds = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := decodeUnits(t, rec); len(got.Units) != 0 {
+		t.Fatalf("GET without holds = %+v, want no unit", got.Units)
+	}
+
+	base.rows = []changehold.UnitOpening{{
+		UnitID: acmeUnitID, Reference: "pulumi:acme/web/prod", OpenedAt: time.UnixMilli(1),
+		Reason: changehold.OpenFinalStateMissing,
+	}}
+	rec = authorizedGet(t, h, "/api/dustpan/v1/namespaces/acme/units?state=state-not-stored", "test-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET with hold = %d %s", rec.Code, rec.Body.String())
+	}
+	got := decodeUnits(t, rec)
+	if len(got.Units) != 1 || got.Units[0].UnitID != acmeUnitID {
+		t.Fatalf("GET with hold = %+v, want the held unit", got.Units)
 	}
 }
 

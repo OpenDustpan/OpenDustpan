@@ -101,7 +101,9 @@ func (h *Handler) unstoredRoutes() []Route {
 		routes = append(routes, Route{
 			Method: http.MethodPost, Path: unstoredStateStorePath,
 			Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
-			Actions: []identity.Action{identity.ActionUnitWrite, identity.ActionUnitWriteForced},
+			Actions: []identity.Action{
+				identity.ActionUnitReadSecrets, identity.ActionUnitWrite, identity.ActionUnitWriteForced,
+			},
 			Filters: nil, Writes: nil,
 			IdempotencyKey: true, ETag: false, ServesDamaged: false,
 			Resolve: h.resolveJob, Serve: h.storeUnstoredState,

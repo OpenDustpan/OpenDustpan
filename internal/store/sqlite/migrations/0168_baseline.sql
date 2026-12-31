@@ -1744,7 +1744,7 @@ CREATE TABLE job_unstored_states (
         OR (result = 'lost' AND reason <> '' AND item_key = '' AND blob_key = ''
             AND stored_md5 = '' AND stored_size IS NULL AND stored_at_ms IS NULL)),
     CHECK ((stored_version_id = '') = (stored_by = '')),
-    CHECK ((size IS NULL) = (size IS NULL) AND (size IS NULL OR size >= 0)),
+    CHECK (size IS NULL OR size >= 0),
     CHECK ((stored_size IS NULL) = (stored_at_ms IS NULL)),
     CHECK (timing IN ('timely', 'late')),
     CHECK (reason IN ('', 'too-large', 'not-readable', 'not-accepted')),

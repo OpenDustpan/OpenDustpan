@@ -235,6 +235,30 @@ func unstoredReadRefusalCreatesNoFile(t *testing.T, serverURL, dir string, answe
 	}
 }
 
+func TestJobUnstoredReadRefusesOversizedAnswer(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+	chunk := bytes.Repeat([]byte("x"), 1<<20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		for range 32 {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+		if _, err := w.Write([]byte("x")); err != nil {
+			return
+		}
+	}))
+	t.Cleanup(srv.Close)
+	out := filepath.Join(t.TempDir(), "errored.tfstate")
+	got := runUnstoredCommand(t, "read", unstoredArgs(srv.URL, "--out", out, unstoredJobID)...)
+	if got.Error == "" {
+		t.Fatal("read accepted an oversized recovery file")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("file exists after oversized refusal: %v", err)
+	}
+}
+
 func TestJobUnstoredUsageErrors(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

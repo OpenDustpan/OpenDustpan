@@ -259,12 +259,34 @@ func (s *Service) installUnstoredNext(
 		Invocation: in.Invocation, Actor: in.Actor, Audit: auditEntry,
 	})
 	if err != nil {
-		s.cleanupUnstoredVersion(ctx, st.w, key)
+		if unstoredInstallRefused(err) {
+			s.cleanupUnstoredVersion(ctx, st.w, key)
+		}
+		// Preserve the staged blob on an unknown outcome: the committed row
+		// may already name it as the current state version.
 
 		return StateVersion{}, err
 	}
 
 	return sv, nil
+}
+
+// unstoredInstallRefused reports whether StoreUnstoredState definitely
+// refused and rolled back its transaction. Any other error may follow an
+// attempted commit, so the staged blob stays for the version that may name it.
+func unstoredInstallRefused(err error) bool {
+	for _, target := range [...]error{
+		ErrInvalidState, ErrTooLarge, ErrNotFound, ErrUnstoredLate, ErrUnstoredStored,
+		ErrUnstoredNotHeld, ErrUnstoredClaimed, ErrUnstoredNotNext, ErrConcurrentModification,
+		ErrLocked, ErrLockedByOther, ErrClaimLocked, ErrUploadDenied, audit.ErrInvalidEntry,
+		namespace.ErrFenced, namespace.ErrNotFound,
+	} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (s *Service) fillUnstoredVersion(

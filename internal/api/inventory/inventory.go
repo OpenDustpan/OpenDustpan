@@ -636,6 +636,15 @@ type unitFill struct {
 func (h *Handler) addReadable(
 	ctx context.Context, p identity.Principal, filter unitFilter, fill *unitFill, batch []coreinventory.Entry,
 ) (bool, error) {
+	notStored := map[string]bool(nil)
+	if filter.wantsNotStored() {
+		var err error
+		notStored, err = h.notStoredUnits(ctx, batch)
+		if err != nil {
+			return false, err
+		}
+	}
+
 	for i := range batch {
 		e := &batch[i]
 
@@ -648,7 +657,7 @@ func (h *Handler) addReadable(
 
 		fill.after = e.UnitID
 
-		keep, err := h.readableUnit(ctx, p, *e, filter)
+		keep, err := h.readableUnit(ctx, p, *e, filter, notStored)
 		if err != nil {
 			return false, err
 		}
@@ -670,7 +679,7 @@ func (h *Handler) addReadable(
 // readableUnit reports whether the unit e passes the filter and the caller
 // may read it (unit:read on the reference). A denial is not an error.
 func (h *Handler) readableUnit(
-	ctx context.Context, p identity.Principal, e coreinventory.Entry, filter unitFilter,
+	ctx context.Context, p identity.Principal, e coreinventory.Entry, filter unitFilter, holds map[string]bool,
 ) (bool, error) {
 	uobj, err := unitObject(e)
 	if err != nil {
@@ -680,7 +689,7 @@ func (h *Handler) readableUnit(
 	// Defense in depth: the store applies the filter in its query. This
 	// check stays so that a store that answers more units cannot add a unit
 	// that the filter does not select.
-	if !filter.matches(e, uobj) {
+	if !filter.matches(e, uobj, holds) {
 		return false, nil
 	}
 

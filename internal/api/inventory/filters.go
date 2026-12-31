@@ -46,16 +46,23 @@ func (f unitFilter) active() bool {
 	return len(f.labels) > 0 || f.references != nil || f.states != nil
 }
 
-// matches reports whether the unit e, with the authorization object uobj,
-// passes the filter.
-func (f unitFilter) matches(e coreinventory.Entry, uobj identity.Object) bool {
+// wantsNotStored reports whether the filter asks for state-not-stored.
+func (f unitFilter) wantsNotStored() bool {
+	_, ok := f.states[coreinventory.StateNotStored]
+
+	return ok
+}
+
+// matches reports whether the unit e, with the authorization object uobj and
+// the checked open hold answers holds, passes the filter.
+func (f unitFilter) matches(e coreinventory.Entry, uobj identity.Object, holds map[string]bool) bool {
 	if f.references != nil {
 		if _, ok := f.references[uobj.String()]; !ok {
 			return false
 		}
 	}
 
-	if f.states != nil && !hasAnyState(e, f.states) {
+	if f.states != nil && !hasAnyState(e, f.states, holds) {
 		return false
 	}
 
@@ -105,16 +112,17 @@ func unitNameOf(obj identity.Object) coreinventory.UnitName {
 }
 
 // hasAnyState reports whether the unit e has one of the states in want. It
-// uses the derivation of the entry, the one that the response uses.
-func hasAnyState(e coreinventory.Entry, want map[coreinventory.State]struct{}) bool {
-	if _, ok := want[coreinventory.StateNotStored]; ok {
-		// The store query selects the units of this state from the open
-		// change holds. The entry has no hold rows, so this check relies on
-		// the store query for state-not-stored alone.
-		return true
-	}
-
+// uses the derivation of the entry, the one that the response uses, and the
+// checked open hold answer for state-not-stored.
+func hasAnyState(e coreinventory.Entry, want map[coreinventory.State]struct{}, holds map[string]bool) bool {
 	for s := range want {
+		if s == coreinventory.StateNotStored {
+			if holds[e.UnitID] {
+				return true
+			}
+
+			continue
+		}
 		if e.HasState(s) {
 			return true
 		}
