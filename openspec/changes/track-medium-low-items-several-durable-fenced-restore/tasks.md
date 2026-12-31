@@ -20,7 +20,7 @@
 ## 3. Side effects
 
 - [x] 3.1 Set the round-trip count of a restore. Each of the 2 new checks makes 7 round trips, so a restore makes 14 more, with any count of units. No request of a client changes. Check: `TestRoundTripsOfBackup` and `TestRoundTripsOfRestoreWithSwapConflict` with the terms `stageClaimCheckTrips` and `cleanupClaimCheckTrips`.
-- [x] 3.2 Not applicable: this change adds no ADR, no schema change and no error code.
+- [x] 3.2 The swap adds the `data_unchecked` column to the `restores` baseline of each dialect, the restore error code `restore.data-unchecked` and the maintenance codes `maintenance.restore-unchecked` and `maintenance.no-unchecked-restore` to the catalog, and ADR 471. Check: `make generate`, `sqlc diff`, `TestRestoreErrorCodesAreInTheCatalog`, `TestUncheckedRestoreIsInsideTheLimits` and `docs/adr/0471-a-restore-that-failed-after-its-swap-keeps-maintenance-mode.md`.
 
 ## 4. Definition of done
 
@@ -44,3 +44,5 @@
 - [x] 6.6 Keep the mode when a change of the audit chain ends. Check: `TestAuditChainKeepsTheModeOfAnUncheckedRestore` in `pkg/dustpan`.
 - [x] 6.7 SECURITY. Mark the data as not checked in the swap transaction, and clear the mark with the record of the checks that passed. Refuse each leave between them. Check: `pkg/store/storetest/restore_window_cases.go` in `TestRestoreConformance`, on SQLite and PostgreSQL.
 - [x] 6.8 SECURITY. End only the rows of the operations that the server read as ended. Check: the case `an operation that ends after the read of the operations keeps maintenance mode`, on SQLite and PostgreSQL.
+- [x] 6.9 Keep the failed status and visible warning after the controlled override, and record the acknowledged risk in the audit entry. Check: the case `an operator leaves the maintenance mode of an unchecked restore with an audit entry` in `pkg/store/storetest/restore_unchecked_cases.go` on SQLite and PostgreSQL, and `TestLeaveMaintenanceNeedsTheUncheckedRestore` in `internal/api/server`.
+- [x] 6.10 SECURITY. Health probes disclose no restore details. Check: `checkBareAnswersHide` in `e2e/maintenance_unchecked_test.go` for `/health/live` and `/health/ready`.

@@ -365,7 +365,8 @@ no session key until the mode ends: see
 After the swap, the restored data is live. The server then checks it. When a
 check fails, the restore ends `failed` with the code `restore.data-unchecked`,
 also when another server took the restore over. The installation stays in
-maintenance mode, because nobody checked the live data.
+maintenance mode, because the live data did not pass its checks. The restore
+keeps the state `failed` and its warning.
 `GET /api/dustpan/v1/maintenance` names the restore while the mode is on:
 
 ```json
@@ -374,7 +375,7 @@ maintenance mode, because nobody checked the live data.
   "uncheckedRestore": {
     "id": "rst-kxhi2mzykvpfartzahi4",
     "failureCode": "restore.data-unchecked",
-    "message": "the restored data is live and did not pass its checks, so the installation stays in maintenance mode: restore another backup, or check the data and leave maintenance mode"
+    "message": "the restored data is live and did not pass its checks, so the installation stays in maintenance mode: restore another backup whose data passes its checks, or explicitly leave maintenance mode with the restore ID and acknowledge the risk"
   }
 }
 ```
@@ -382,25 +383,30 @@ maintenance mode, because nobody checked the live data.
 Read `uncheckedRestore.id` for the restore ID and `uncheckedRestore.failureCode`
 for the reason the installation stays in maintenance mode. Read
 `GET /api/dustpan/v1/restores/{id}` for the error text of the failed check.
-There are 2 ways out:
+Use one of these ways out, in this order:
 
-- Restore another backup, for example the backup that the server took before
-  the restore. When the data of that restore passes its checks, the server
-  leaves maintenance mode. If an operator entered the mode before the failed
-  restore, the mode stays: end it with a leave that names no restore.
-- Check the data, then leave maintenance mode. Set `uncheckedRestore` in the
-  request to the ID of the restore whose data you checked.
+1. **Prefer another verified restore.** Restore another backup, for example the
+   backup that the server took before the restore. When the data of that
+   restore passes its checks, the server leaves maintenance mode and clears
+   the mark of the unchecked data. If an operator entered the mode before the
+   failed restore, the mode stays: end it with a leave that names no restore.
+2. **Override the hold only when you accept its risk.** The explicit leave with
+   the restore ID is an override. Send `uncheckedRestore` with the exact ID of
+   the failed restore. This acknowledges the risk. It does not check the data,
+   and it does not change the failed state or its warning. Only a caller with
+   the action `server:maintenance` can do it.
 
-  ```sh
-  curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
-    -H "Content-Type: application/json" \
-    -d '{"uncheckedRestore":"rst-kxhi2mzykvpfartzahi4"}' \
-    https://dustpan.example/api/dustpan/v1/maintenance/leave
-  ```
+   ```sh
+   curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"uncheckedRestore":"rst-kxhi2mzykvpfartzahi4"}' \
+     https://dustpan.example/api/dustpan/v1/maintenance/leave
+   ```
 
-  The server writes an audit entry that names the person who left the mode, the
-  restore and its code.
+   The server writes an audit entry in the same transaction. It names the
+   person who left the mode, the restore, the code and the acknowledged risk.
 
+The server checks the exact restore ID in the transaction that leaves the mode.
 An empty body or `{}` names no restore. To name one, copy the ID from
 `uncheckedRestore.id`. A server that receives a restore ID needs a backup
 target, even in normal operation.
@@ -412,11 +418,13 @@ target, even in normal operation.
 | The installation is already in normal operation and the request is valid. | 200. Nothing changes. |
 | The server still checks the live data, even if the request names the running restore. | 409 `maintenance.restore-unchecked`. Wait for the restore to end. |
 | A failed restore keeps the mode and the request omits its ID or names another restore. | 409 `maintenance.restore-unchecked`. The answer gives the ID of the restore that keeps the mode. |
+| A failed restore keeps the mode and the request names its exact ID. | 200. The override acknowledges the risk, writes its audit entry, and leaves the mode. |
 | The installation is in maintenance mode but no unchecked restore keeps it, and the request names a restore. | 409 `maintenance.no-unchecked-restore`. Read the maintenance state again. |
 
 Each of these 409 answers leaves the mode unchanged and writes a denied audit
 entry. While the checks run, `GET /api/dustpan/v1/maintenance` names no restore.
-A server with no backup target also names no restore.
+A server with no backup target also names no restore. The health probes answer
+only their status and disclose no restore details.
 
 A change of the audit chain does not end this maintenance mode either.
 

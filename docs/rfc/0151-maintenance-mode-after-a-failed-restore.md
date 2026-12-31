@@ -1,13 +1,14 @@
 ---
 rfc: 151
 title: Maintenance mode after a restore that failed after its swap
-status: discussing
+status: accepted
+adr: 471
 created: 2026-12-23
 ---
 
 # RFC 151. Maintenance mode after a restore that failed after its swap
 
-Status: discussing. It waits for the answer of the project owner. A yes changes ADR 38 decision 9.
+Status: accepted. On 31 December 2026 the project owner accepted option B with a controlled override. [ADR 471](../adr/0471-a-restore-that-failed-after-its-swap-keeps-maintenance-mode.md) changes ADR 38 decision 9 and records the rules.
 
 ## Problem
 
@@ -48,14 +49,16 @@ The costs for the owner:
 - In a rolling upgrade, a server of the older version does not know the record of the failure. If it takes the restore over after that record, it ends the operation with `ErrUnknownStep`. The mark that the swap set stays. What happens then depends on the server that ends the row of the restore first. A server of the new version reads the mark and keeps the mode. A server of the older version does not know the mark: it leaves the mode that the restore entered, and the installation opens with data that nobody checked. The installation is then in the state `normal`, where a leave answers 200 and changes nothing. The mark stays in the row. It has an effect only after a person enters maintenance mode again: a leave with no ID then answers 409. If the older server runs the swap itself, it sets no mark and leaves the mode as today. The operator must start no restore during a rolling upgrade, and must start no upgrade while a restore runs. The guides say so.
 - The stored ID of the restore that keeps the mode can be damaged. Then the read of the mode, the leave and the enter of the next restore fail. The API has no way out. The server never writes such an ID, so only a write to the database from outside can cause it. An operator must fix the ID in the `restores` table.
 
-## Open questions
-
-- Does the project owner accept option B and the new text of ADR 38 decision 9?
-
 ## Checklist
 
 - [x] Tolerates asynchronous replication between installations: each namespace writes only its own half, under its own fence, and no write waits for another installation (ADR 248 decisions 3, 6 and 9). The mode and its reason belong to one installation.
 
 ## Outcome
 
-Empty until the project owner answers.
+On 31 December 2026 the project owner accepted option B with a controlled override. [ADR 471](../adr/0471-a-restore-that-failed-after-its-swap-keeps-maintenance-mode.md) changes ADR 38 decision 9 and records these rules:
+
+- The restore persists its failure under the claim before the cleanup. The swap marks the restored data unchecked in its transaction. Only validation that passes clears the mark. A replacement worker cannot convert the failure to success.
+- A failure before the swap or after the checks pass can leave the maintenance mode that the restore entered. The mode that an operator entered stays. A failure between the swap and the end of the checks keeps maintenance mode.
+- While the checks run, no leave succeeds. After failed validation, the preferred way out is another restore whose data passes its checks. The explicit leave is a controlled override.
+- Only a principal with the action `server:maintenance` can make the explicit leave. It names the exact failed restore ID. The store checks the ID in the transaction that ends the mode. The audit entry names the person, the restore, the failure code and the acknowledged risk.
+- The override does not validate the data. The restore stays `failed` and keeps its visible warning. The server never describes the override as validation. The health probes disclose no details of the restore.

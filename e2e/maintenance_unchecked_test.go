@@ -49,9 +49,10 @@ func checkUncheckedRestore(ctx context.Context, t *testing.T, env *e2e.Env) {
 	want := "restore " + uncheckedRestoreID + ": " + uncheckedRestoreCode
 
 	status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/audit/entries?organization=@server", "")
-	if err != nil || status != http.StatusOK || !strings.Contains(body, want) {
+	if err != nil || status != http.StatusOK || !strings.Contains(body, want) ||
+		!strings.Contains(body, "acknowledged the risk") {
 		t.Fatalf(
-			"GET audit answers %d, error %v, want the leave entry of %s: %s",
+			"GET audit answers %d, error %v, want the leave entry of %s with the acknowledged risk: %s",
 			status,
 			err,
 			uncheckedRestoreID,

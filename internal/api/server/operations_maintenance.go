@@ -18,6 +18,7 @@ const (
 	uncheckedMessageDescription = "A fixed text of the server for a person. It has 1 to 1000 characters. " +
 		"It holds no part of the stored error."
 	leaveRestoreDescription = "If restore checks failed, supply the unchecked restore ID from the maintenance status. " +
+		"This explicit leave is an override that acknowledges the risk and does not validate the data. " +
 		"While checks run, no one can leave maintenance mode. Omit the ID for manual maintenance. " +
 		"With a backup target configured, repeating a successful leave with the same ID has no effect " +
 		"while the server remains in normal operation."

@@ -147,7 +147,8 @@ func TestRestoreStoppedAtLiveBlobsNamesTheRepair(t *testing.T) {
 			name: "live data that did not pass its checks", code: "restore.data-unchecked",
 			help: "restore.data-unchecked: run opendustpan restore --server %s with --backup and the ID of another backup",
 			errText: "backup data is corrupt; the restored data is live and did not pass its checks, so the " +
-				"installation stays in maintenance mode: restore another backup, or check the data and leave maintenance mode",
+				"installation stays in maintenance mode: restore another backup whose data passes its checks, " +
+				"or explicitly leave maintenance mode with the restore ID and acknowledge the risk",
 		},
 		{
 			name: "live data that is checked", code: "restore.data-live",

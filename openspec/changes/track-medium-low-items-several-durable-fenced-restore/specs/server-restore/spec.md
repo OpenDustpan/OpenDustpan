@@ -66,7 +66,7 @@ The swap SHALL mark the restored data as not checked, in its own transaction. Th
 
 While the mode is on, `GET /api/dustpan/v1/maintenance` SHALL name the restore with its ID, the code `restore.data-unchecked` and a fixed text. The answer SHALL hold no part of the stored error. The server SHALL give this part only to a principal with `server:maintenance`.
 
-While an unchecked restore keeps the mode, a leave SHALL name this restore. A leave that names no restore or another one SHALL be refused with the code `maintenance.restore-unchecked` and the ID of the restore. A leave that names a restore while none keeps the mode SHALL be refused with the code `maintenance.no-unchecked-restore`. The server SHALL refuse an ID that has not the format of a restore ID before it uses the ID. It SHALL compare the ID in the transaction that ends the mode. A refused leave SHALL change nothing and SHALL write a denied audit entry. An accepted leave SHALL write an audit entry that names the restore and its code, in the same transaction. In normal operation a leave SHALL answer 200 and change nothing. An automatic leave of the server SHALL NOT end the mode that an unchecked restore keeps.
+While an unchecked restore keeps the mode, a leave SHALL name this restore. A leave that names no restore or another one SHALL be refused with the code `maintenance.restore-unchecked` and the ID of the restore. A leave that names a restore while none keeps the mode SHALL be refused with the code `maintenance.no-unchecked-restore`. The server SHALL refuse an ID that has not the format of a restore ID before it uses the ID. It SHALL compare the ID in the transaction that ends the mode. A refused leave SHALL change nothing and SHALL write a denied audit entry. An accepted leave SHALL need the action `server:maintenance`, SHALL write an audit entry in the same transaction that names the person, the restore, its code and the acknowledged risk, and SHALL be an override and not validation. The restore SHALL keep the state `failed` and its visible warning. Messages, answers and documentation SHALL NOT describe the override as validation. In normal operation a leave SHALL answer 200 and change nothing. An automatic leave of the server SHALL NOT end the mode that an unchecked restore keeps. Health probes SHALL disclose no restore details.
 
 #### Scenario: Check of the restored data fails
 - **WHEN** a check of the restored data fails after the swap
@@ -84,9 +84,13 @@ While an unchecked restore keeps the mode, a leave SHALL name this restore. A le
 - **WHEN** the restored data passed its checks and a later step fails
 - **THEN** the restore ends failed and the server leaves the maintenance mode that the restore entered
 
-#### Scenario: Operator leaves
-- **WHEN** an operator leaves the mode and names the unchecked restore that keeps it
-- **THEN** the installation is open and one audit entry names the restore and its code
+#### Scenario: Operator leaves with the controlled override
+- **WHEN** an authorized operator leaves the mode and names the exact unchecked restore that keeps it
+- **THEN** the installation is open, one audit entry names the person, the restore, its code and the acknowledged risk, and the restore stays `failed` with its warning
+
+#### Scenario: Operator without the right tries the override
+- **WHEN** a caller without `server:maintenance` sends the explicit leave
+- **THEN** the answer is 403, the installation stays in maintenance mode and no leave audit entry is written
 
 #### Scenario: Operator names no restore or another one
 - **WHEN** an operator leaves the mode and does not name the unchecked restore that keeps it

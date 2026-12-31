@@ -466,12 +466,19 @@ func (s *RestoreService) Unchecked(ctx context.Context) (RestoreID, bool, error)
 	return id, found, nil
 }
 
+// uncheckedRiskAcknowledgedReason is the reason in the audit entry of an
+// explicit leave of maintenance mode after failed checks. The leave is an
+// override: it acknowledges the risk and does not validate the data.
+const uncheckedRiskAcknowledgedReason = "the operator acknowledged the risk of live data that did not pass its checks"
+
 // LeaveUnchecked leaves the maintenance mode that the restore id keeps, for an
-// operator who checked the data. The entry in the audit log names the restore
-// and its code. In normal operation it changes nothing, as another leave does.
-// The hold of the server refuses it with maintenance.ErrHeld. It returns
-// maintenance.ErrNoUncheckedRestore and maintenance.ErrRestoreUnchecked when id
-// is not the restore that keeps the mode.
+// operator who explicitly acknowledges the risk of the unchecked data. This is
+// an override: it does not validate the data. The entry in the audit log names
+// the restore, its code and the acknowledged risk. In normal operation it
+// changes nothing, as another leave does. The hold of the server refuses it
+// with maintenance.ErrHeld. It returns maintenance.ErrNoUncheckedRestore and
+// maintenance.ErrRestoreUnchecked when id is not the restore that keeps the
+// mode.
 func (s *RestoreService) LeaveUnchecked(ctx context.Context, id RestoreID, entry audit.Entry) error {
 	held, err := s.maintenance.Held(ctx)
 	if err != nil {
@@ -487,6 +494,7 @@ func (s *RestoreService) LeaveUnchecked(ctx context.Context, id RestoreID, entry
 	entry.Kind = audit.KindChange
 	entry.Outcome = audit.OutcomeSuccess
 	entry.Object = "leave maintenance mode; restore " + id.String() + ": " + string(CodeDataUnchecked)
+	entry.Reason = uncheckedRiskAcknowledgedReason
 
 	err = s.live.LeaveUncheckedRestore(ctx, id, entry)
 	if err != nil && !errors.Is(err, maintenance.ErrStateChanged) {

@@ -430,9 +430,11 @@ func (e RestoreEnd) Unchecked() (RestoreEnd, error) {
 
 // UncheckedRestoreMessage says what an operator can do about a restore with
 // the code CodeDataUnchecked. It is a fixed text: it holds no part of the error
-// of the restore.
+// of the restore. Another restore is the preferred way out. The explicit leave
+// is an override that acknowledges the risk; it does not validate the data.
 const UncheckedRestoreMessage = "the restored data is live and did not pass its checks, so the installation stays " +
-	"in maintenance mode: restore another backup, or check the data and leave maintenance mode"
+	"in maintenance mode: restore another backup whose data passes its checks, or explicitly leave maintenance " +
+	"mode with the restore ID and acknowledge the risk"
 
 // RestoreOperations is the registry of the restores table for restores that
 // run as durable operations. Each SQL store adapter implements it on the

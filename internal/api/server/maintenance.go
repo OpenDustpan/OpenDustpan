@@ -313,7 +313,9 @@ func parseEnterRequest(w http.ResponseWriter, r *http.Request) (enterMaintenance
 }
 
 // leaveMaintenanceRequest asks to leave maintenance mode. UncheckedRestore is
-// the restore whose data the caller checked, or nil when the caller names none.
+// the restore whose live data did not pass its checks, or nil when the caller
+// names none. Naming it is an explicit override that acknowledges the risk; it
+// does not validate the data.
 type leaveMaintenanceRequest struct {
 	UncheckedRestore *string `json:"uncheckedRestore,omitempty"`
 }
@@ -369,9 +371,10 @@ func (h *Handler) leaveMaintenance(
 	})
 }
 
-// leaveOf leaves maintenance mode for the caller of entry, who checked the data
-// of restore, or who names no restore. The store compares the restore in the
-// transaction that ends the mode.
+// leaveOf leaves maintenance mode for the caller of entry, who explicitly
+// acknowledges the risk of the unchecked data of restore, or who names no
+// restore. The leave with a restore is an override, not validation. The store
+// compares the restore in the transaction that ends the mode.
 func (h *Handler) leaveOf(ctx context.Context, restore backup.RestoreID, entry audit.Entry) error {
 	if restore == "" {
 		if err := h.maintenance.Leave(ctx); err != nil {

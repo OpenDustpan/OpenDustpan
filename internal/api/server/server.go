@@ -1023,7 +1023,8 @@ func classifyUncheckedRestore(err error) (failure, bool) {
 			uncheckedArgs(err)...), true
 	case errors.Is(err, maintenance.ErrRestoreUnchecked):
 		return failCoded(http.StatusConflict, maintenance.ErrRestoreUnchecked.Error()+
-			": check the data, then name the restore to leave maintenance mode",
+			": restore another backup whose data passes its checks, or name the restore with an "+
+			"acknowledged risk to leave maintenance mode",
 			errcode.MaintenanceRestoreUnchecked, uncheckedArgs(err)...), true
 	case errors.Is(err, maintenance.ErrNoUncheckedRestore):
 		return failCoded(http.StatusConflict, maintenance.ErrNoUncheckedRestore.Error()+

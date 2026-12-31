@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -186,6 +187,18 @@ func testLeaveUnchecked(t *testing.T, newStore RestoreFactory) {
 	want := "leave maintenance mode; restore " + id.String() + ": " + string(backup.CodeDataUnchecked)
 	if n := r.restoreEntries(t, want); n != 1 {
 		t.Fatalf("audit entries that start with %q = %d, want 1", want, n)
+	}
+
+	// The override acknowledges the risk and keeps the failed status and its
+	// warning.
+	if entry := lastServerEntry(t, r.st); !strings.Contains(entry.Reason, "acknowledged the risk") {
+		t.Fatalf("leave audit reason = %q, want the acknowledged risk", entry.Reason)
+	}
+
+	row, err := r.st.GetRestore(t.Context(), id)
+
+	if err != nil || row.State != backup.RestoreFailed || !strings.Contains(row.Error, backup.UncheckedRestoreMessage) {
+		t.Fatalf("restore after the override = %+v, %v, want failed with its warning", row, err)
 	}
 }
 

@@ -1,6 +1,6 @@
 # 38. Restore through the server, in maintenance mode
 
-Status: accepted · 2026-10-11. Superseded in part by ADR 151 (expected gaps). The `server:` action names superseded in part by ADR 210. The restore audit entries decided by ADR 212 decision 5. The home regions of the manifest amended by ADR 248 (primary installations)
+Status: accepted · 2026-10-11. Superseded in part by ADR 151 (expected gaps). The `server:` action names superseded in part by ADR 210. The restore audit entries decided by ADR 212 decision 5. The home regions of the manifest amended by ADR 248 (primary installations). Decision 9 amended by ADR 471
 
 Changed by:
 
@@ -16,6 +16,9 @@ Changed by:
 - ADR 212 extends decision 9: the three audit entries of a restore.
 - ADR 248 changes decision 3: the home regions of the manifest read primary
   installations.
+- ADR 471 changes decision 9: maintenance mode stays after a restore that
+  failed after the swap until another restore passes its checks or an
+  authorized explicit leave ends it.
 
 ## Context
 

@@ -9,8 +9,11 @@
 - What to do: change a script that leaves maintenance mode after a restore. The
   script first waits until the restore has ended. While the checks run,
   `GET /api/dustpan/v1/maintenance` names no restore and each leave answers 409.
-  Then read `GET /api/dustpan/v1/maintenance`, check the data, and send the ID.
-  The page `docs/guides/backup-restore-upgrade.md` has the steps.
+  Then read `GET /api/dustpan/v1/maintenance` and prefer a restore of another
+  backup whose data passes its checks. An explicit leave with the exact ID of
+  the failed restore is an override that acknowledges the risk. It does not
+  check the data, and the failed state and its warning stay. The page
+  `docs/guides/backup-restore-upgrade.md` has the steps.
 - Do not start an upgrade while a restore runs. Do not start a restore while
   nodes of two versions run. An older node can finish a restore that a newer
   node started and leave maintenance mode before anyone checks the data.
