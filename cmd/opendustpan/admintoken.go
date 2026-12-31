@@ -18,6 +18,15 @@ func adminAuthenticator(ctx context.Context, lookup cli.LookupFunc) (*identity.S
 	return adminAuthenticatorSource(ctx, lookup, cli.SourceEnv)
 }
 
+// adminAuthenticator answers the bootstrap authenticator of serve from the
+// resolved token settings.
+func (f *serveFlags) adminAuthenticator(ctx context.Context) (*identity.StaticTokens, error) {
+	return adminAuthenticatorSource(
+		ctx, cli.LayeredLookup(os.LookupEnv, f.file),
+		cli.ResolvedSource(f.resolved, adminTokenFileEnvVar),
+	)
+}
+
 // adminAuthenticatorSource builds the bootstrap authenticator of serve from
 // the admin tokens that loadAdminTokensSource reads. source names the layer
 // that supplies DUSTPAN_ADMIN_TOKEN_FILE, for its refusal.
