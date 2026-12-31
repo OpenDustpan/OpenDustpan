@@ -142,6 +142,13 @@ func writeConfigFile(out *strings.Builder) {
 	out.WriteString("\n")
 	writeConfigValues(out)
 
+	writeConfigLog(out)
+	writeConfigReload(out)
+	writeConfigExample(out)
+}
+
+// writeConfigLog writes the rules of the start log.
+func writeConfigLog(out *strings.Builder) {
 	out.WriteString("At start, the server writes one INFO line for each setting, with its key,\n")
 	out.WriteString("its value and its layer: `flag`, `env`, `file` or `default`. The startup\n")
 	out.WriteString("record describes the startup inputs and the layer that won. It does not\n")
@@ -164,8 +171,6 @@ func writeConfigFile(out *strings.Builder) {
 	out.WriteString("lines: the level that the operator sets wins. The start audit entry (see\n")
 	out.WriteString("\"Reload\") records the whole configuration at each level.\n")
 	out.WriteString("\n")
-	writeConfigReload(out)
-	writeConfigExample(out)
 }
 
 // writeConfigReload writes the reload part of the configuration file
