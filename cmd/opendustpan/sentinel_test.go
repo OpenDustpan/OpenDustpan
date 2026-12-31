@@ -1,72 +1,120 @@
 package main
 
 import (
-	"context"
+	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/logsink/file"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// TestAuditSinkNeverShowsASentinel starts a server with a sentinel in each
-// secret variable of the environment and a file audit sink. It proves that the
-// start entry that the sink receives holds no sentinel, no last eight
-// characters of one and no hash of one.
+// startEntryWithEnv answers the start entry that serve writes for env with
+// the start checks of serve.
+func startEntryWithEnv(t *testing.T, env map[string]string) audit.Entry {
+	t.Helper()
+
+	var (
+		f     serveFlags
+		store recordingServerStore
+	)
+
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	if err := f.register(fs); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	lookup := func(name string) (string, bool) {
+		value, ok := env[name]
+
+		return value, ok
+	}
+
+	if err := f.resolveLayers(fs, lookup); err != nil {
+		t.Fatalf("resolveLayers: %v", err)
+	}
+
+	f.instanceID = "ins-aaaaaaaaaaaaaaaaaaaa"
+
+	if err := f.writeStartEntry(t.Context(), &store); err != nil {
+		t.Fatalf("writeStartEntry: %v", err)
+	}
+
+	return store.entry
+}
+
+// TestAuditSinkNeverShowsASentinel writes the start entry with a sentinel in
+// each secret variable of the environment to a file audit sink through the
+// audit shipper. It proves that the sink receives no sentinel, no last eight
+// characters of one and no hash of one. The shipper uses a fixed clock, so the
+// test waits for no wall-clock time.
 func TestAuditSinkNeverShowsASentinel(t *testing.T) {
-	setServeEnv(t, testKeyBase64())
-	t.Setenv("DUSTPAN_LOG_LEVEL", "info")
-
+	env := map[string]string{}
 	for _, name := range environmentSecrets(t) {
-		t.Setenv(name, marker(name))
+		env[name] = marker(name)
 	}
 
-	dir := t.TempDir()
-	sinkPath := filepath.Join(dir, "audit.jsonl")
+	entry := startEntryWithEnv(t, env)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	var logs lockedBuffer
-
-	done := make(chan error, 1)
-
-	go func() {
-		done <- serve(ctx, []string{
-			"--database", "sqlite:" + filepath.Join(dir, "dustpan.db"),
-			"--listen", "127.0.0.1:0",
-			"--audit-sink", "file:" + sinkPath,
-		}, &logs)
-	}()
-
-	waitListening(t, &logs, done)
-
-	deadline := time.NewTimer(15 * time.Second)
-	defer deadline.Stop()
-
-	var shipped string
-
-	for {
-		raw, err := os.ReadFile(sinkPath)
-		if err == nil && strings.Contains(string(raw), `"key":"DUSTPAN_ADMIN_TOKEN"`) {
-			shipped = string(raw)
-
-			break
-		}
-
-		select {
-		case <-time.After(100 * time.Millisecond):
-		case err := <-done:
-			t.Fatalf("serve stopped before it shipped the start entry: %v\n%s", err, logs.String())
-		case <-deadline.C:
-			t.Fatal("the audit sink did not receive the start entry in time")
-		}
+	ns := namespace.Namespace{
+		CreatedAt:           time.Unix(0, 0),
+		ID:                  namespace.NewID(),
+		Name:                "acme",
+		PrimaryInstallation: "eu-west",
+		FailoverVersion:     1,
 	}
 
-	cancel()
+	entry.Namespace = ns.Name
+	entry.Sequence = 1
+	entry.FenceVersion = 1
 
-	if err := <-done; err != nil {
-		t.Fatalf("serve: %v", err)
+	feed := &oneEntryFeed{ns: ns, entry: entry}
+
+	sinkPath := filepath.Join(t.TempDir(), "audit.jsonl")
+
+	sink, err := file.Open(sinkPath)
+	if err != nil {
+		t.Fatalf("open the file audit sink: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := sink.Close(); closeErr != nil {
+			t.Errorf("close the file audit sink: %v", closeErr)
+		}
+	})
+
+	shipper, err := audit.NewShipper(audit.ShipperConfig{
+		Feed:       feed,
+		Namespaces: feed,
+		Now:        func() time.Time { return time.Unix(0, 0) },
+		Sinks: []audit.ShipSink{{
+			Sink: sink, Name: sinkKindFile, Kind: sinkKindFile, Interval: time.Hour,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("new audit shipper: %v", err)
+	}
+
+	if err := shipper.ShipOnce(t.Context()); err != nil {
+		t.Fatalf("ship the start entry: %v", err)
+	}
+
+	raw, err := os.ReadFile(sinkPath)
+	if err != nil {
+		t.Fatalf("read the file audit sink: %v", err)
+	}
+
+	shipped := string(raw)
+
+	if !strings.Contains(shipped, `"key":"DUSTPAN_ADMIN_TOKEN"`) {
+		t.Fatalf("the audit sink did not receive the start entry: %s", shipped)
 	}
 
 	for _, name := range environmentSecrets(t) {
