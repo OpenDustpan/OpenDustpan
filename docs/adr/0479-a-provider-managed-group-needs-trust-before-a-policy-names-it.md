@@ -39,4 +39,4 @@ The store refuses a trust change for a group that a directory keeps. The answer 
 - The read of a group shows its synchronized member count and the policies that name it. It marks a review for a provider-managed group without trust.
 - No schema column holds the rule. The check reads the trust of the group, its mapping, its memberships and the policies. The read derives the review flag from the state of the group.
 - The save of a policy, a trust change and a mapping write each lock the group row. A membership synchronization also locks it. These run one after the other. The tests cover each order on SQLite and PostgreSQL.
-- The guides for group trust, approval rules and LDAP sign-in state the rule. The terms provider-managed group and directory-managed group go into `GLOSSARY.md`.
+- The implementation must update the guides for group trust, approval rules and LDAP sign-in to state the rule. It must add the terms provider-managed group and directory-managed group to `GLOSSARY.md`.

@@ -2,7 +2,7 @@
 
 ### Requirement: A policy save refuses an untrusted provider-managed group
 
-When a person saves an approval rule, an approval default, a gate or an access limit that names a group, the server SHALL check the group before the object is stored or active. A provider-managed group has the source `local`, and a group mapping names it or a current membership has the source `claim`, `ldap` or `scim`. A group with a source other than `local` is directory-managed; this requirement does not apply to it. When a named group is provider-managed, is not trusted from the identity provider and full sync is off, the server SHALL refuse the save with status 409 and the code `gate.group-untrusted`. The refusal SHALL name the group and the action `server:manage-sign-in` with the route `PUT /api/server/groups/{id}/trust`. The server SHALL show the count of active members with a provider source to a caller that holds `server:read-principals` on the installation and SHALL hide it from another caller. The server SHALL store nothing, keep the stored object unchanged and write one denied audit entry. The server SHALL refuse the save when it cannot read the trust, the membership or the policy state.
+When a person saves an approval rule, an approval default, a gate or an access limit that names a group, the server SHALL check the group before the object is stored or active. For an access limit, the check SHALL include each group in the policy clauses and in the principal scope. A provider-managed group has the source `local`, and a group mapping names it or a current membership has the source `claim`, `ldap` or `scim`. A group with a source other than `local` is directory-managed; this requirement does not apply to it. When a named group is provider-managed, is not trusted from the identity provider and full sync is off, the server SHALL refuse the save with status 409 and the code `gate.group-untrusted`. The refusal SHALL name the group and the action `server:manage-sign-in` with the route `PUT /api/server/groups/{id}/trust`. The server SHALL show the count of active members with a provider source to a caller that holds `server:read-principals` on the installation and SHALL hide it from another caller. The server SHALL store nothing, keep the stored object unchanged and write one denied audit entry. The server SHALL refuse the save when it cannot read the trust, the membership or the policy state.
 
 #### Scenario: Approval rule names an untrusted provider-managed group
 - **WHEN** a namespace administrator saves an approval rule that names a local group with a mapping and no trust
@@ -18,6 +18,10 @@ When a person saves an approval rule, an approval default, a gate or an access l
 
 #### Scenario: Access limit names an untrusted provider-managed group
 - **WHEN** a person saves an access limit whose policy names a local provider-managed group ID and no trust
+- **THEN** the server answers 409 with the code `gate.group-untrusted` and stores no access limit
+
+#### Scenario: Access limit principal scope names an untrusted provider-managed group
+- **WHEN** a person saves an access limit whose principal scope names a local provider-managed group ID and no trust
 - **THEN** the server answers 409 with the code `gate.group-untrusted` and stores no access limit
 
 #### Scenario: Trusted group

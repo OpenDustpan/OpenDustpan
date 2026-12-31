@@ -59,7 +59,8 @@ This design applies the decision of ADR 479.
    activation.** The four save paths collect the group IDs that the new object
    names. An approval rule or default names the groups in its approver list. A
    gate names the groups in its condition and its unless. An access limit names
-   the groups in its policy and its principal scope. The save runs the check in
+   the groups in its policy clauses and its principal scope. The save passes
+   all these IDs to CheckPolicyGroupSave and runs the check in
    its write transaction. When a named group is provider-managed, is not
    trusted and full sync is off, the save returns `policytrust.ErrGroupUntrusted`
    and stores nothing. An update that removes such a group from an object is
@@ -143,7 +144,9 @@ This design applies the decision of ADR 479.
    adds `providerManaged`, `providerMembers`, `reviewRequired`, `namedBy` and
    `namedByCount`. The member list adds `source` and `reviewRequired`. `PUT
    /api/server/groups/{id}/trust` changes from `204` with no body to `200` with
-   `namedBy` and `namedByCount`. `DELETE` stays `204`. `namedBy` has at most
+   `setBy`, `setAt`, `namedBy` and `namedByCount`. `DELETE` stays `204`.
+   `setBy` and `setAt` are the existing `groupTrustResponse` fields for the
+   stored trust. `namedBy` has at most
    100 entries and hides the ID and the scope of a policy that the caller
    cannot read, with `readable: false`. The list of groups gets none of these
    fields. A trust change keeps its action, fresh step and reach check, and the
@@ -286,9 +289,13 @@ type PolicyGroupTx interface {
 // ErrUnavailable.
 type PolicyGroupCheck func(ctx context.Context, tx PolicyGroupTx) error
 
-// CheckPolicyGroupSave builds the check from ids. Each state goes through
+// CheckPolicyGroupSave builds the check from ids. An access limit contributes
+// every group from LimitGroupDirections(l.Policy): the policy clauses and the
+// principal scope. A gate contributes its condition and unless groups, and an
+// approval rule or default its approver groups. Each state goes through
 // policytrust.New and AllowPolicySave. A read error wraps gate.ErrUnavailable
-// (pkg/gate/gate.go:88). An untrusted group returns policytrust.ErrGroupUntrusted.
+// (pkg/gate/gate.go:88). An untrusted group returns
+// policytrust.ErrGroupUntrusted.
 func CheckPolicyGroupSave(ids []string) PolicyGroupCheck
 ```
 
@@ -334,6 +341,8 @@ authentication as today: the answer changes from `204` with no body to `200`:
 
 ```json
 {
+  "setBy": "ann",
+  "setAt": "2026-12-31T10:00:00Z",
   "namedBy": [
     {"kind": "approval rule", "readable": true, "id": "ops", "scope": "namespace:payments"},
     {"kind": "gate", "readable": false, "id": null, "scope": null}
