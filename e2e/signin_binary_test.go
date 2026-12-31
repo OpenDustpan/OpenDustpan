@@ -509,9 +509,9 @@ func runProvidersUnavailableOnStore(t *testing.T, store e2e.Store) {
 
 	checkProbesWithoutProviders(t, env)
 	checkOrdinaryRequestRefused(t, env)
-	checkUnavailableRefusalAudit(t, env)
 	restoreProviderTable(t, env)
 	waitForProvidersBack(t, env)
+	checkUnavailableRefusalAudit(t, env)
 }
 
 // damageProviderTable renames the table of the stored providers and makes an
@@ -524,13 +524,14 @@ func damageProviderTable(t *testing.T, env *e2e.Env) {
 }
 
 // checkProbesWithoutProviders proves that the anonymous probes answer while
-// the providers cannot be read.
+// the providers cannot be read, with no Authorization header and no extra
+// body fields.
 func checkProbesWithoutProviders(t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	if status, body, err := env.APIStatus(t.Context(), http.MethodGet, "/health/live", ""); err != nil ||
-		status != http.StatusNoContent {
-		t.Fatalf("GET /health/live = %d %q, %v; want 204", status, body, err)
+	if status, body, err := env.ServerAPIStatusBare(t.Context(), http.MethodGet, "/health/live"); err != nil ||
+		status != http.StatusNoContent || body != "" {
+		t.Fatalf("GET /health/live = %d %q, %v; want 204 with an empty body", status, body, err)
 	}
 
 	checkReady(t.Context(), t, env)
