@@ -622,9 +622,9 @@ The action is `server:manage-settings`, and the kind is `change`.
   describes the startup inputs and the layer that won for each setting. A
   change of the file or of a variable while the server is off shows as the
   difference between two start entries. The entry does not show a value that
-  the database holds: such a setting has the layer `default` in the entry.
-  The [settings API](../reference/settings-api.md) shows the effective value
-  and its source.
+  the database holds: such a setting has the layer `default` as a database
+  default in the entry. The [settings API](../reference/settings-api.md) shows
+  the effective value and its source.
 - When a reload of the configuration file changes a value, the server
   writes one entry with the channel `config-file`. Its `changes` hold each
   changed setting with its `old` and its `new` value, and `takesEffect`.
