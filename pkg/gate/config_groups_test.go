@@ -94,6 +94,7 @@ func newGroupService(t *testing.T, dir gate.ApproverDirectory) (*gate.ConfigServ
 		Users:       fakeUsers{},
 		Engine:      nil,
 		LimitGroups: allowReach,
+		Managers:    callerManages{},
 		Fresh:       nil,
 		Now:         configNow,
 	})
@@ -106,7 +107,9 @@ func newGroupService(t *testing.T, dir gate.ApproverDirectory) (*gate.ConfigServ
 
 // approversOf returns approvers that name groups and hold ids.
 func approversOf(groups, ids []string) gate.Approvers {
-	return gate.Approvers{Groups: groups, GroupIDs: ids, Users: nil, UnitOwners: false, UserIDs: nil}
+	return gate.Approvers{
+		Groups: groups, GroupIDs: ids, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil, HumansOnly: false,
+	}
 }
 
 // ruleOf returns a rule that names groups.
@@ -142,7 +145,14 @@ func TestConfigServiceStoresGroupIDs(t *testing.T) {
 		},
 		{
 			"no group",
-			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"alice"}, UnitOwners: false, UserIDs: nil},
+			gate.Approvers{
+				Groups:     nil,
+				GroupIDs:   nil,
+				Users:      []string{"alice"},
+				UnitOwners: false,
+				UserIDs:    nil,
+				MachineIDs: nil, HumansOnly: false,
+			},
 			[]string{},
 			[]string{},
 		},

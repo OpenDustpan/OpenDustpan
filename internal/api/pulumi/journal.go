@@ -22,11 +22,10 @@ func oldestVerifiedJournalCLI() cliVersion {
 }
 
 // newestVerifiedJournalCLI is the newest Pulumi CLI release that the gate lets
-// through (ADR 43, decision 5.2). The value comes from the research note of RFC
-// 64. The replay corpus of work item 7 must check each release before this
-// value moves.
+// through. Record the release in the journal corpus (make journal-corpus) and
+// add it to the journal list of e2e/tool.go before this value moves.
 func newestVerifiedJournalCLI() cliVersion {
-	return cliVersion{3, 268, 0}
+	return cliVersion{3, 283, 0}
 }
 
 // cliVersionParts is the number of parts in a release version: major, minor

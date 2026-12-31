@@ -129,6 +129,22 @@ output "greeting" {
   value = "hello"
 }
 `
+	// tofuRemoteNameConfig uses the remote backend with the name of one workspace, as
+	// the configuration of a unit that a job runs.
+	tofuRemoteNameConfig = `terraform {
+  backend "remote" {
+    hostname     = %q
+    organization = %q
+    workspaces {
+      name = %q
+    }
+  }
+}
+
+output "greeting" {
+  value = "hello"
+}
+`
 	tofuCLIConfig = "credentials %q {\n  token = %q\n}\n"
 )
 
@@ -609,15 +625,40 @@ func startInprocessServer(
 	handler = cappedHandler(faultedHandler(build.handler, in.journalRefuser), in.journalCap)
 
 	if in.servesTLS() {
-		if clientAuth != tls.NoClientCert {
-			ts.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: clientAuth}
-		}
+		ts.TLS = testServerTLS(tb, in, clientAuth)
 		ts.StartTLS()
 	} else {
 		ts.Start()
 	}
 
 	return &inprocessServer{URL: ts.URL, Client: ts.Client(), ts: ts, close: ts.Close}, build, signIn
+}
+
+// testServerTLS configures the in-process server or the recording proxy. The
+// public URL of an env with passkeys has the host name localhost, and the
+// server puts it in the links of the state, so the certificate of that env
+// names localhost and the loopback address. The default certificate of httptest
+// does not name localhost.
+func testServerTLS(tb testing.TB, in envInput, clientAuth tls.ClientAuthType) *tls.Config {
+	tb.Helper()
+
+	config := &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: clientAuth}
+	if clientAuth != tls.NoClientCert {
+		config.MinVersion = tls.VersionTLS13
+	}
+
+	if in.passkeys {
+		files := writeBackendCert(tb, tb.TempDir())
+
+		pair, err := tls.LoadX509KeyPair(files.cert, files.key)
+		if err != nil {
+			tb.Fatalf("load the certificate of the server: %v", err)
+		}
+
+		config.Certificates = []tls.Certificate{pair}
+	}
+
+	return config
 }
 
 // runPublicURL returns the public URL of the server that runs its own
@@ -915,10 +956,16 @@ func storeOptions(builtin *dustpan.BuiltinStore, args serverArgs) []dustpan.Opti
 
 // featureStoreOptions returns the options that give the in-process server the
 // stores of the features that the store of the test keeps.
-func featureStoreOptions(tb testing.TB, builtin *dustpan.BuiltinStore, args serverArgs) []dustpan.Option {
+func featureStoreOptions(
+	ctx context.Context, tb testing.TB, builtin *dustpan.BuiltinStore, args serverArgs,
+) []dustpan.Option {
 	tb.Helper()
 
 	opts := append(storeOptions(builtin, args), gitHostOptions(tb)...)
+
+	if loops := loopsListener(ctx, tb); loops != nil {
+		return append(opts, dustpan.WithListener(loops), dustpan.WithComponents(dustpan.AllComponents()))
+	}
 
 	return append(opts, dustpan.WithComponents(apiOnly(tb)))
 }
@@ -989,7 +1036,7 @@ func newServer(ctx context.Context, tb testing.TB, args serverArgs) serverBuild 
 		st,
 		args,
 		append(
-			featureStoreOptions(tb, builtin, args),
+			featureStoreOptions(ctx, tb, builtin, args),
 			[]dustpan.Option{
 				dustpan.WithInstallation(installationName),
 				dustpan.WithNamespaceStore(st),
@@ -1021,6 +1068,7 @@ func newServer(ctx context.Context, tb testing.TB, args serverArgs) serverBuild 
 
 	if args.listener == nil {
 		startServing(ctx, tb, srv)
+		startGitHostWorker(ctx, tb, opts)
 	}
 
 	return serverBuild{
@@ -1040,6 +1088,12 @@ func startServing(ctx context.Context, tb testing.TB, srv *dustpan.Server) {
 
 	if err := srv.Start(ctx); err != nil {
 		tb.Fatalf("start the server: %v", err)
+	}
+
+	if runsLoops(tb) {
+		runServer(ctx, tb, srv)
+
+		return
 	}
 
 	startBackupWorker(ctx, tb, srv)
@@ -1241,12 +1295,12 @@ const (
 )
 
 // seedStateDocument returns a minimal tfstate document with lineage, serial
-// and the outputs of the seed. The outputs come from this body, not from the
+// and outputs. The outputs come from this body, not from the
 // declared rendering (ADR 49, decision 8), so the body carries both outputs.
-func seedStateDocument(lineage string, serial int64) []byte {
+func seedStateDocument(lineage string, serial int64, outputs string) []byte {
 	doc := `{"version":4,"terraform_version":"1.11.0","serial":` + strconv.FormatInt(serial, 10) +
 		`,"lineage":` + strconv.Quote(lineage) +
-		`,"outputs":` + seedStateOutputs + `,"resources":[]}`
+		`,"outputs":` + outputs + `,"resources":[]}`
 
 	return []byte(doc)
 }
@@ -1278,6 +1332,13 @@ type seedStateDoc struct {
 // unlocked workspace with state.
 func (e *Env) SeedTofuState(ctx context.Context, tb testing.TB) {
 	tb.Helper()
+	e.SeedTofuOutputs(ctx, tb, seedStateOutputs)
+}
+
+// SeedTofuOutputs is SeedTofuState with outputs, the JSON object of the outputs
+// of a state document.
+func (e *Env) SeedTofuOutputs(ctx context.Context, tb testing.TB, outputs string) {
+	tb.Helper()
 
 	byID := "/api/v2/workspaces/" + e.WorkspaceID(ctx, tb)
 
@@ -1306,7 +1367,7 @@ func (e *Env) SeedTofuState(ctx context.Context, tb testing.TB) {
 		tb.Fatalf("read current state version answers %d: %s", current.Status, current.Body)
 	}
 
-	content := seedStateDocument(lineage, serial)
+	content := seedStateDocument(lineage, serial, outputs)
 	sum := md5.Sum(content) //nolint:gosec // The TFE protocol names state by MD5 for integrity.
 
 	var created seedStateDoc
@@ -2725,7 +2786,7 @@ func (e *Env) runCLI(ctx context.Context, call cliCall) (Result, error) {
 	// The CLI configuration of OpenTofu takes its providers from the mirror
 	// only, so the mirror must hold them before init.
 	if call.cli.Tool == ToolTofu && len(call.args) > 0 && call.args[0] == "init" {
-		if err := fillProviderMirror(ctx); err != nil {
+		if err := fillProviderMirror(ctx, call.cli.fetcher); err != nil {
 			return Result{}, err
 		}
 	}

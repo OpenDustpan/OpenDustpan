@@ -30,7 +30,8 @@ var ErrCoverage = errors.New("backup column list and schema differ")
 // them too. A blob delete lease names a deleter that runs now, so the swap
 // keeps the live rows and the restore waits for them. The used CAS ticket
 // records stay too: a restore must not let a
-// ticket that a server used after the backup work again. The reservations
+// ticket that a server used after the backup work again. The records of used
+// SAML assertions stay for the same reason. The reservations
 // of TOTP attempts stay too. A restore that replaces access deletes only
 // the reservations of a person who has no factor in the restored data.
 // The schema holds every table of Tables, ControlTables, EmptiedTables and
@@ -46,6 +47,7 @@ var ControlTables = []string{
 	TableTOTPAttempts,
 	TableNameLocks,
 	TableNameLockKey,
+	TableUsedAssertions,
 	TableUsedTickets,
 	TableAuditChainCheck,
 	TableAuditChainMark,
@@ -54,6 +56,9 @@ var ControlTables = []string{
 	TableInstallation,
 	TableMaintenanceRevocations,
 	TableInstanceVersions,
+	TableAuditSigningKeys,
+	TableBootstrapTokens,
+	TableBootstrapTokenHashing,
 	TableStoreChecks,
 	TableBlobDeleteLeases,
 	"runner_claims",
@@ -65,6 +70,7 @@ var ControlTables = []string{
 // EmptiedTables lists the tables of the schema that a backup leaves out and
 // a restore leaves empty: the replay records of the Idempotency-Key header and
 // the server key of their fingerprints, the heartbeats of the workers, the
+// expired claims that the store can check again against those heartbeats, the
 // reset codes and set-up codes of local users, the open passkey ceremonies,
 // the pending sign-ins and the recovery codes of a second factor,
 // the job tokens, the place of the walk of the job artifact sweep, the holds
@@ -75,7 +81,8 @@ var ControlTables = []string{
 // the time of the restore. A ceremony lives 300 seconds, and a restore that
 // brought one back would let an old challenge work again. A
 // heartbeat describes the workers that run now, and the next beat of a worker
-// makes its row again. A replay record answers for the state
+// makes its row again. The count of the expiries of an operation stays in its
+// row, so an expired claim that a restore drops still counts. A replay record answers for the state
 // at the time of the first request, so a replay after a restore of older state
 // would answer for state that the restore removed. A restored job token would
 // let a runner of an old job authenticate again. The place of the walk of the
@@ -104,6 +111,7 @@ var ControlTables = []string{
 var EmptiedTables = []string{
 	"agent_connection_pending",
 	"agent_probes",
+	TableDurableExpiries,
 	TableDurableHeartbeats,
 	TableFirstAdministratorCodes,
 	TableFollowsDeliveries,
@@ -118,11 +126,14 @@ var EmptiedTables = []string{
 	TableMFAPendingSignIns,
 	TableMFARecoveryCodes,
 	TablePasskeyChallenges,
+	"plan_upload_attempts", // A restore must not revive in-flight reservations.
 	TableProfileOpenSessions,
 	TableRegistryBlobHolds,
 	TableSessionKeys,
 	TableSourceSnapshotJobs,
 	TableSourceSnapshots,
+	// A wait refers to a refused claim and its holder. Neither survives a restore.
+	TableWorkspaceClaimWaits,
 	TableWorkspaceClaims,
 }
 

@@ -31,6 +31,9 @@ sets.
 A token of one kind cannot be used on a route for the other kind. The answer is
 `400` with the code `token.wrong-kind`.
 
+For [job approvals](approval-rules.md#let-a-machine-approve), the server treats both kinds of token as a machine.
+A requirement must name the principal by its ID in `machineIds`.
+
 ## Make a personal token
 
 A person makes a personal token for itself. With the installation setting
@@ -38,8 +41,11 @@ A person makes a personal token for itself. With the installation setting
 cannot make another token. The answer is `403` with the code
 `mfa.fresh-step-required`. The setting is off by default. With it off, the
 server asks for no fresh sign-in, and an access token that holds the grant may
-approve a `destroy` and make a setting weaker (see "The setting freshAuthEnabled"
-in [approval rules](approval-rules.md)).
+make a setting weaker.
+
+A break-glass account cannot make a token. The answer is `403` with the code
+`break-glass.no-access-token`: see
+[No access token](break-glass-accounts.md#no-access-token).
 
 Make the token in the console. A stored access token gets `403` with `mfa.fresh-step-required`. The body of the create is:
 
@@ -78,7 +84,7 @@ that appears more than once, gets `400` with the code `request.invalid-query`.
 To find your own ended tokens, list them with `status=ended`:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/me/tokens?status=ended"
 ```
 
@@ -350,7 +356,7 @@ cannot load the warning banner, use the same request to check your tokens.
 An administrator can list expiring tokens across the server:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/server/tokens?status=expiring"
 ```
 
@@ -393,7 +399,7 @@ The server runs the inactivity rule once an hour. To run it now, post to the
 sweep route:
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   https://dustpan.example.com/api/server/token-policy/sweep
 ```
 

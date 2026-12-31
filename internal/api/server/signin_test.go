@@ -18,12 +18,16 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -53,9 +57,13 @@ const (
 // fakeLimiter records the failures of the sign-in routes, and refuses
 // each request when refuse is set.
 type fakeLimiter struct {
+	// gate, when it is not nil, answers Take in place of the fake.
+	gate     *authgate.Gate
 	mu       sync.Mutex
 	failures int
 	refuse   bool
+	// slow makes Spend answer that the request was slowed.
+	slow bool
 }
 
 func (l *fakeLimiter) Admit(context.Context) error {
@@ -69,11 +77,39 @@ func (l *fakeLimiter) Admit(context.Context) error {
 	return nil
 }
 
+func (l *fakeLimiter) Take(ctx context.Context) (*authgate.Unit, error) {
+	if l.gate != nil {
+		return l.gate.Take(ctx)
+	}
+
+	if err := l.Admit(ctx); err != nil {
+		return nil, err
+	}
+
+	return authgate.NewUnit(func() { l.Fail(ctx) }, func() {}), nil
+}
+
 func (l *fakeLimiter) Fail(context.Context) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	l.failures++
+}
+
+// Spend is Admit and Fail in one step, as the budgets of the passkey sign-in
+// use it.
+func (l *fakeLimiter) Spend(ctx context.Context) (bool, error) {
+	if err := l.Admit(ctx); err != nil {
+		return false, err
+	}
+
+	if l.slow {
+		return true, nil
+	}
+
+	l.Fail(ctx)
+
+	return false, nil
 }
 
 func (l *fakeLimiter) count() int {
@@ -86,6 +122,7 @@ func (l *fakeLimiter) count() int {
 // signInEnv is a handler with one OpenID Connect provider, the test
 // provider behind it, and the store under both.
 type signInEnv struct {
+	ring    *sessionkeysvc.Ring
 	handler testHandler
 	idp     *oauthtest.Provider
 	store   *sqlite.Store
@@ -330,7 +367,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		t.Fatalf("sessions: %v", err)
 	}
 
-	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	limiter := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 	principals := principalsOf(t, st, opts)
 
 	policyRoutes := policies
@@ -359,6 +396,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Users:       testApprovers{},
 		Engine:      engine,
 		LimitGroups: limitgroups.NewReach(authz).CheckLimitGroupReach,
+		Managers:    testManagers{},
 		Fresh:       signInStep(clock.Now),
 		Now:         clock.Now,
 	})
@@ -370,26 +408,43 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 
 	grants := newSignInAccess(t, st, clock)
 
+	ring := testRingOver(st)
 	signIn := &apiserver.SignIn{
+		CASAllowedRanges: nil, ChallengeSealer: nil, Switch: nil,
 		Service:         newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:    nil,
 		Sealer:          testSealer(),
+		StateSealer:     ring.StateSealer(),
+		OnExchangeLimit: nil,
 		DevCode:         nil,
 		DevAdmin:        noBootstrapAdmin,
 		Sessions:        sessions,
 		Limiter:         limiter,
 		PasswordLimiter: nil,
 		Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
-		Stored:            stored,
-		Admin:             admin,
-		PasswordProviders: nil, Origins: []string{signInBase, consoleOrigin},
+		SecondFactorBeginLimiter: nil,
+		Stored:                   stored,
+		Admin:                    admin,
+		Rebind:                   newRebindService(t, st, clock),
+		PasswordProviders:        nil, Origins: []string{signInBase, consoleOrigin},
 		Providers: []apiserver.SignInProvider{
 			{
-				Method: hostileMethod(redirectMethod(t, client, "corp", clock.Now), opts.hostile), ID: "corp",
-				DisplayName: "Corp", Issuer: "https://idp.example", ClientID: "dustpan", Scopes: []string{"profile"},
-				AutoCreate: opts.autoCreate, Stored: false,
+				Method: hostileMethod(
+					redirectMethod(t, client, "corp", clock.Now),
+					opts.hostile,
+				),
+				Header:      nil,
+				ID:          "corp",
+				DisplayName: "Corp",
+				Issuer:      "https://idp.example",
+				ClientID:    "dustpan",
+				Scopes:      []string{"profile"},
+				AutoCreate:  opts.autoCreate,
+				Stored:      false,
 			},
 		},
+		SecondFactor: nil,
+		MFA:          nil,
 	}
 
 	settings := lockoutSettings(t, st, signIn, opts.lockout)
@@ -451,6 +506,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          &apiserver.Agreement{Store: st, SigningKeyID: ""},
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  st,
@@ -462,7 +518,14 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 	handler.SetFreshPolicy(freshstep.PolicyFunc(func(context.Context) bool { return freshOn.Load() }))
 
 	return signInEnv{
-		handler: handler, idp: idp, store: st, limiter: limiter, clock: clock, freshOn: freshOn, settings: settings,
+		ring:     ring,
+		handler:  handler,
+		idp:      idp,
+		store:    st,
+		limiter:  limiter,
+		clock:    clock,
+		freshOn:  freshOn,
+		settings: settings,
 	}
 }
 
@@ -690,8 +753,8 @@ func TestSignInFlow(t *testing.T) {
 
 	q := e.authorize(t, authURL)
 
-	// The callback ignores a return path in its own query: the request
-	// stored the return path.
+	// The callback ignores a return path in its own query: the sealed request
+	// holds the return path.
 	q.Set("return", "https://evil.example/")
 
 	rec := e.callback(t, q, binding)
@@ -1143,6 +1206,36 @@ func TestSignInCallbackRefusals(t *testing.T) {
 			},
 		},
 		{
+			name: "no state", reason: "callback does not match the sign-in request",
+			mutate: func(_ *testing.T, _ signInEnv, b *http.Cookie, q url.Values) (url.Values, []*http.Cookie) {
+				q.Del("state")
+
+				return q, []*http.Cookie{b}
+			},
+		},
+		{
+			name: "changed cookie", reason: "callback does not match the sign-in request",
+			mutate: func(_ *testing.T, _ signInEnv, b *http.Cookie, q url.Values) (url.Values, []*http.Cookie) {
+				i := len(b.Value) / 2
+
+				return q, []*http.Cookie{requestCookie(b.Value[:i] + flipped(b.Value[i]) + b.Value[i+1:])}
+			},
+		},
+		{
+			name: "cookie that holds the plain state", reason: "callback does not match the sign-in request",
+			mutate: func(_ *testing.T, _ signInEnv, _ *http.Cookie, q url.Values) (url.Values, []*http.Cookie) {
+				return q, []*http.Cookie{requestCookie(q.Get("state"))}
+			},
+		},
+		{
+			name: "expired request", reason: "callback does not match the sign-in request",
+			mutate: func(_ *testing.T, e signInEnv, b *http.Cookie, q url.Values) (url.Values, []*http.Cookie) {
+				e.clock.Add(session.RequestLifetime)
+
+				return q, []*http.Cookie{b}
+			},
+		},
+		{
 			name: "error of the provider", reason: "identity provider answered an error",
 			mutate: func(_ *testing.T, _ signInEnv, b *http.Cookie, q url.Values) (url.Values, []*http.Cookie) {
 				q.Set("error", "access_denied")
@@ -1183,6 +1276,64 @@ func TestSignInCallbackRefusals(t *testing.T) {
 	}
 }
 
+// TestCallbackRetirementDuringExchange retires the authenticated version
+// after the provider has answered but before the callback writes the session.
+// Retirement leaves the row present, unlike a restore that removes it.
+func TestCallbackRetirementDuringExchange(t *testing.T) {
+	t.Parallel()
+
+	var e signInEnv
+	retired := false
+	retire := func(_ *session.Assertion) {
+		_, err := e.ring.Rotate(
+			t.Context(),
+			sessionkeysvc.RotateRequest{Reason: "end the earlier requests", RetireAll: true},
+			sessionkeytest.AdminEntry(e.clock.Now()),
+		)
+		if err != nil {
+			t.Fatalf("retire the request key: %v", err)
+		}
+		retired = true
+	}
+
+	e = newSignInEnvWith(t, signInEnvOptions{
+		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
+		hostile: retire, passwords: nil, failPolicyRead: nil, idempotency: false, failTempAdminRead: false,
+		wrapGates: nil, wrapUnitLocks: nil, lockout: nil,
+	})
+	binding, authURL := e.start(t, "")
+	rec := e.callback(t, e.authorize(t, authURL), binding)
+	if !retired || e.idp.TokenRequests() != 1 {
+		t.Fatal("the callback did not retire the key during a successful exchange")
+	}
+	if rec.Code != http.StatusBadRequest || cookieOf(rec, apiserver.SessionCookie) != nil {
+		t.Fatalf("callback = %d, want 400 with no session", rec.Code)
+	}
+	if reason, outcome := e.refusedReason(t); reason != signinsvc.ReasonBinding || outcome != audit.OutcomeFailure {
+		t.Fatalf("audit = %q %s, want a failed request binding", reason, outcome)
+	}
+}
+
+// requestCookie returns a sign-in request cookie with value.
+func requestCookie(value string) *http.Cookie {
+	return &http.Cookie{
+		Name: apiserver.SignInCookie, Value: value, Path: "/", Secure: true, HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	}
+}
+
+// flipped returns a base64url character other than c.
+func flipped(c byte) string {
+	if c == 'A' {
+		return "B"
+	}
+
+	return "A"
+}
+
+// TestSignInCallbackWorksOnce proves that a copy of the callback URL and of the
+// sign-in cookie signs nobody in a second time. The server sends one token request
+// for each state.
 func TestSignInCallbackWorksOnce(t *testing.T) {
 	t.Parallel()
 
@@ -1195,12 +1346,189 @@ func TestSignInCallbackWorksOnce(t *testing.T) {
 	}
 
 	rec := e.callback(t, q, binding)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("second callback = %d, want 400", rec.Code)
+	if rec.Code != http.StatusBadRequest || cookieOf(rec, apiserver.SessionCookie) != nil {
+		t.Fatalf("second callback = %d, want 400 with no session", rec.Code)
 	}
 
-	if reason, _ := e.refusedReason(t); reason != "callback does not match the sign-in request" {
+	if reason, _ := e.refusedReason(t); reason != "sign-in value was used before" {
 		t.Errorf("audit reason = %q", reason)
+	}
+}
+
+// TestCallbacksAtOnceStayInTheBudget proves that an address cannot drive many
+// token requests with many starts. Of the callbacks that come at once, those in
+// the budget reach the identity provider, a few more reach it after the penalty,
+// and the server refuses each other one.
+func TestCallbacksAtOnceStayInTheBudget(t *testing.T) {
+	t.Parallel()
+
+	const burst, callbacks = 3, 40
+
+	e := newSignInEnv(t, true)
+
+	e.limiter.gate = callbackGate(t, e, burst)
+
+	codes := make(chan int, callbacks)
+
+	var wg sync.WaitGroup
+
+	// Each callback has a start of its own, because a state works once. All starts
+	// come first, so that the callbacks come at once.
+	sends := make([]func(), 0, callbacks)
+
+	for range callbacks {
+		binding, authURL := e.start(t, "")
+		q := e.authorize(t, authURL)
+		q.Set("code", "not-a-code")
+
+		sends = append(sends, func() { codes <- e.callbackFrom(t, "192.0.2.1", q, binding).Code })
+	}
+
+	for _, send := range sends {
+		wg.Go(send)
+	}
+
+	wg.Wait()
+	close(codes)
+
+	got := map[int]int{}
+	for code := range codes {
+		got[code]++
+	}
+
+	// The few that waited can free their places for others on a slow machine, so
+	// the bound has room for that.
+	reached, refused := got[http.StatusBadRequest], got[http.StatusTooManyRequests]
+	if reached < burst || reached > callbacks/2 || reached+refused != callbacks {
+		t.Fatalf("answers = %v, want %d to %d of 400 and 429 for the others", got, burst, callbacks/2)
+	}
+}
+
+// TestOneStartGivesOneTokenRequest proves that callbacks that come at once with one
+// state and one cookie cause one sign-in, and that each other one is a replay.
+func TestOneStartGivesOneTokenRequest(t *testing.T) {
+	t.Parallel()
+
+	const callbacks = 20
+
+	e := newSignInEnv(t, true)
+	binding, authURL := e.start(t, "")
+	q := e.authorize(t, authURL)
+	codes := make(chan int, callbacks)
+
+	var wg sync.WaitGroup
+
+	for range callbacks {
+		wg.Go(func() { codes <- e.callbackFrom(t, "192.0.2.1", q, binding).Code })
+	}
+
+	wg.Wait()
+	close(codes)
+
+	got := map[int]int{}
+	for code := range codes {
+		got[code]++
+	}
+
+	if got[http.StatusSeeOther] != 1 || got[http.StatusBadRequest] != callbacks-1 {
+		t.Fatalf("answers = %v, want one 303 and %d of 400", got, callbacks-1)
+	}
+
+	if reason, _ := e.refusedReason(t); reason != "sign-in value was used before" {
+		t.Errorf("audit reason = %q, want the one of a used value", reason)
+	}
+}
+
+// TestCallbackReleasesItsUnit proves that a sign-in that works gives its unit of
+// the budget back.
+func TestCallbackReleasesItsUnit(t *testing.T) {
+	t.Parallel()
+
+	const burst, signIns = 2, 4
+
+	e := newSignInEnv(t, true)
+	e.limiter.gate = callbackGate(t, e, burst)
+
+	for i := range signIns {
+		binding, authURL := e.start(t, "")
+
+		if rec := e.callbackFrom(t, "192.0.2.1", e.authorize(t, authURL), binding); rec.Code != http.StatusSeeOther {
+			t.Fatalf("callback %d = %d, want 303: %s", i, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// callbackGate returns the gate that the server uses for the callbacks, with
+// room for burst failures.
+func callbackGate(t *testing.T, e signInEnv, burst int) *authgate.Gate {
+	t.Helper()
+
+	g, err := authgate.New(authgate.Config{
+		Next: unusedAuthenticator{}, Charge: nil, Logger: nil, Now: e.clock.Now, Failures: nil, Window: 0,
+		CounterErrors: nil, Scope: "", Burst: burst, Refill: time.Hour, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
+	})
+	if err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+
+	return g
+}
+
+// callbackFrom sends a callback from the client address source. Its context
+// ends after 10 seconds, so a request that waits for a unit does not hang.
+func (e signInEnv) callbackFrom(
+	t *testing.T, source string, q url.Values, binding *http.Cookie,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(authgate.WithRequest(t.Context(), source), 10*time.Second)
+	defer cancel()
+
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/server/sign-in/corp/callback?"+q.Encode(),
+		http.NoBody)
+	req.AddCookie(binding)
+
+	rec := httptest.NewRecorder()
+	e.handler.ServeHTTP(rec, req)
+
+	return rec
+}
+
+// unusedAuthenticator is the authenticator of a gate that checks no token.
+type unusedAuthenticator struct{}
+
+func (unusedAuthenticator) AuthenticateToken(context.Context, string) (identity.Principal, error) {
+	var none identity.Principal
+
+	return none, identity.ErrUnauthenticated
+}
+
+// TestSignInCookieIsSealed proves that the sign-in cookie shows neither the
+// state nor the return path, and that its value fits in a cookie.
+func TestSignInCookieIsSealed(t *testing.T) {
+	t.Parallel()
+
+	e := newSignInEnv(t, true)
+	path := "/" + strings.Repeat("p", session.MaxReturnPathLength-1)
+	binding, authURL := e.start(t, path)
+
+	u, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatalf("authorization URL: %v", err)
+	}
+
+	if state := u.Query().Get("state"); state == "" || strings.Contains(binding.Value, state) {
+		t.Error("the sign-in cookie holds the plain state")
+	}
+
+	if strings.Contains(binding.Value, "pppp") || len(binding.Value) > session.MaxCookieValue {
+		t.Errorf("the sign-in cookie has %d bytes, want a sealed value of at most %d", len(binding.Value),
+			session.MaxCookieValue)
+	}
+
+	rec := e.callback(t, e.authorize(t, authURL), binding)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path {
+		t.Fatalf("callback = %d, want 303 to the longest return path", rec.Code)
 	}
 }
 
@@ -1243,10 +1571,23 @@ func TestSignInStartRefusals(t *testing.T) {
 		{target: "/api/server/sign-in/other", want: http.StatusNotFound},
 		{target: "/api/server/sign-in/corp?return=" + url.QueryEscape("https://evil.example/"), want: http.StatusBadRequest},
 		{target: "/api/server/sign-in/corp?return=" + url.QueryEscape("//evil.example/"), want: http.StatusBadRequest},
+		{
+			target: "/api/server/sign-in/corp?return=" + strings.Repeat("/a", session.MaxReturnPathLength/2) + "b",
+			want:   http.StatusBadRequest,
+		},
+		// Each quote takes two bytes in the sealed value, so this path does not go
+		// into a cookie.
+		{
+			target: "/api/server/sign-in/corp?return=/" + strings.Repeat("%22", session.MaxReturnPathLength-1),
+			want:   http.StatusBadRequest,
+		},
+		{target: "/api/server/sign-in/corp?return=/%ff", want: http.StatusBadRequest},
 		{target: "/api/server/sign-in/other/callback?state=x&code=y", want: http.StatusNotFound},
 	} {
 		if rec := e.get(t, tc.target); rec.Code != tc.want {
 			t.Errorf("GET %s = %d, want %d", tc.target, rec.Code, tc.want)
+		} else if tc.want == http.StatusBadRequest && !strings.Contains(rec.Body.String(), "return path is not a path") {
+			t.Errorf("GET %s = %s, want the error of the return path", tc.target, rec.Body.String())
 		}
 	}
 }
@@ -1280,6 +1621,12 @@ func TestSignInStartSpendsBudget(t *testing.T) {
 
 	if rec := e.get(t, "/api/server/sign-in/unknown"); rec.Code != http.StatusNotFound || e.limiter.count() != 2 {
 		t.Fatalf("start of an unknown provider = %d with %d failures counted, want 404 with 2", rec.Code,
+			e.limiter.count())
+	}
+
+	if rec := e.get(t, "/api/server/sign-in/unknown/callback"); rec.Code != http.StatusNotFound ||
+		e.limiter.count() != 3 {
+		t.Fatalf("callback of an unknown provider = %d with %d failures counted, want 404 with 3", rec.Code,
 			e.limiter.count())
 	}
 }
@@ -1358,7 +1705,7 @@ func TestSignInProviderDown(t *testing.T) {
 		t.Fatalf("sessions: %v", err)
 	}
 
-	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	limiter := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
 	principals, err := principal.NewService(principal.Config{
 		TempAdmins: nil,
@@ -1411,26 +1758,46 @@ func TestSignInProviderDown(t *testing.T) {
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		SignIn: &apiserver.SignIn{
-			Service:      newTestSignInService(t, st, sessions, principals),
-			OnDevRefused: nil,
-			Sealer:       testSealer(),
-			DevCode:      nil,
-			DevAdmin:     noBootstrapAdmin,
-			Sessions:     sessions, Stored: nil, Admin: nil,
+			Rebind:           nil,
+			CASAllowedRanges: nil, ChallengeSealer: nil, Switch: nil,
+			Service:         newTestSignInService(t, st, sessions, principals),
+			OnDevRefused:    nil,
+			Sealer:          testSealer(),
+			StateSealer:     testStateSealer(),
+			OnExchangeLimit: nil,
+			DevCode:         nil,
+			DevAdmin:        noBootstrapAdmin,
+			Sessions:        sessions, Stored: nil, Admin: nil,
 			Limiter:           limiter,
 			PasswordProviders: nil, Origins: nil,
 			PasswordLimiter: nil,
 			Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
+			SecondFactorBeginLimiter: nil,
 			Providers: []apiserver.SignInProvider{
 				{
-					Method: redirectMethod(t, downOIDC{}, "corp", time.Now), ID: "corp", DisplayName: "Corp",
-					Issuer: "", ClientID: "", Scopes: nil, AutoCreate: true, Stored: false,
+					Method: redirectMethod(
+						t,
+						downOIDC{},
+						"corp",
+						time.Now,
+					),
+					Header:      nil,
+					ID:          "corp",
+					DisplayName: "Corp",
+					Issuer:      "",
+					ClientID:    "",
+					Scopes:      nil,
+					AutoCreate:  true,
+					Stored:      false,
 				},
 			},
+			SecondFactor: nil,
+			MFA:          nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,
 		Instances:         nil,
+		Agreement:         nil,
 		StoreChecks:       nil,
 		LockRecorder:      nil,
 		NamespaceRecorder: nil,
@@ -1810,6 +2177,18 @@ func TestSignInSubjectAtLimitPassesTheLengthCheck(t *testing.T) {
 	e.checkOIDCPrincipal(t, subject, "Capped Sub")
 }
 
+// newRebindService returns the rebind service of a sign-in env, over st.
+func newRebindService(t *testing.T, st *sqlite.Store, clock *envClock) *dirrebind.Service {
+	t.Helper()
+
+	svc, err := dirrebind.NewService(st, clock.Now)
+	if err != nil {
+		t.Fatalf("rebind service: %v", err)
+	}
+
+	return svc
+}
+
 // makeSiteAdministrator signs the test person in once, so that the person
 // exists, and gives it the site administrator role on the installation. A
 // grant or a role change by a console session then passes the check that the
@@ -1824,17 +2203,24 @@ func (e signInEnv) makeSiteAdministrator(t *testing.T) {
 		t.Fatalf("read the signed-in person: %v", err)
 	}
 
+	e.grantOnServer(t, person.ID, access.RoleSiteAdministrator)
+}
+
+// grantOnServer gives the principal the role on the installation.
+func (e signInEnv) grantOnServer(t *testing.T, principalID, role string) {
+	t.Helper()
+
 	at := e.clock.Now()
 	obj := identity.ServerObject()
 	grt := access.Grant{
 		ExpiresAt: nil,
-		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-site-" + person.ID, Role: access.RoleSiteAdministrator,
-		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: person.ID},
+		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-site-" + principalID, Role: role,
+		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: principalID},
 	}
 
 	fence, entry := storetest.GrantWrite(t, e.store, obj, at, "grant:"+grt.ID)
 	if err := e.store.CreateGrant(t.Context(), grt, fence, entry, nil); err != nil {
-		t.Fatalf("make the person a site administrator: %v", err)
+		t.Fatalf("grant %s on the installation: %v", role, err)
 	}
 }
 

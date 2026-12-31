@@ -4,15 +4,15 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
-	"slices"
+	"net/url"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // TestJobTokenRunsOpenTofu proves, for each version of the matrix and on each
@@ -69,6 +69,8 @@ func jobTokenRunsOpenTofu(t *testing.T, env *e2e.Env, tofu e2e.Install) {
 		}
 	}
 
+	jobTokenPlansUnderALock(t, env, tofu, dir)
+
 	result, err := env.RunTofuIn(ctx, tofu, dir, "apply", "-auto-approve", "-input=false")
 	if err != nil || result.ExitCode == 0 {
 		t.Fatalf(
@@ -80,6 +82,45 @@ func jobTokenRunsOpenTofu(t *testing.T, env *e2e.Env, tofu e2e.Install) {
 	}
 
 	jobTokenReadsNoOtherOrganization(t, env, issued.Token)
+	jobTokenCallsNoOtherRoute(t, env, issued.Token)
+}
+
+// jobTokenPlansUnderALock locks the workspace as a person and runs a plan with the
+// job token of dir. OpenTofu still shows that the workspace is locked, and its text
+// does not name the person.
+func jobTokenPlansUnderALock(t *testing.T, env *e2e.Env, tofu e2e.Install, dir string) {
+	t.Helper()
+
+	ctx := t.Context()
+	path := "/api/v2/workspaces/" + env.WorkspaceIDByName(ctx, t, jobsUnit)
+
+	status, body, err := env.TFEStatusA(ctx, http.MethodPost, path+"/actions/lock", `{"reason":"maintenance"}`)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("lock as the person = %d, %v: %s", status, err, body)
+	}
+
+	lock, err := decodeWorkspaceLock(body)
+	if err != nil || lock.LockHolder == "" {
+		t.Fatalf("the answer to the person names no holder: %s, %v", body, err)
+	}
+
+	login := lock.LockHolder
+
+	result, err := env.RunTofuIn(ctx, tofu, dir, "plan", "-input=false")
+
+	text := result.Stdout + result.Stderr
+	if err != nil || result.ExitCode == 0 || !strings.Contains(text, "locked") {
+		t.Errorf("tofu plan under the lock = %d, %v, want the lock error:\n%s", result.ExitCode, err, text)
+	}
+
+	if strings.Contains(text, login) {
+		t.Errorf("tofu plan with the job token names the person %q:\n%s", login, text)
+	}
+
+	status, body, err = env.TFEStatusA(ctx, http.MethodPost, path+"/actions/unlock", `{}`)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("unlock as the person = %d, %v: %s", status, err, body)
+	}
 }
 
 // jobTokenReadsNoOtherOrganization makes a second namespace as the person who started
@@ -111,18 +152,51 @@ func jobTokenReadsNoOtherOrganization(t *testing.T, env *e2e.Env, jobToken strin
 		t.Errorf("the refusals differ: %s for a known organization, %s for an unknown one", got, want)
 	}
 
-	refused("/api/v2/organizations/" + e2e.Namespace + "/workspaces")
+	jobTokenDenialAudited(t, env, known, identity.ActionNamespaceRead)
+}
 
-	for _, ns := range []string{known, e2e.Namespace} {
-		entries, err := env.AuditEntries(ctx, namespace.Name(ns))
-		if err != nil {
-			t.Fatalf("audit entries of %s: %v", ns, err)
-		}
+// jobTokenCallsNoOtherRoute calls a route that no run needs, in the organization of
+// the job. The answer is 403, it names the guide with the routes of a job token, and
+// the audit log has a denied entry.
+func jobTokenCallsNoOtherRoute(t *testing.T, env *e2e.Env, jobToken string) {
+	t.Helper()
 
-		if !slices.ContainsFunc(entries, func(e audit.Entry) bool {
-			return e.Outcome == audit.OutcomeDenied && e.Action == string(identity.ActionNamespaceRead)
-		}) {
-			t.Errorf("the audit log of %s has no denied entry of the job token", ns)
+	path := "/api/v2/organizations/" + e2e.Namespace + "/workspaces"
+
+	status, body, err := env.TFEStatus(t.Context(), jobToken, http.MethodGet, path, "")
+	if err != nil || status != http.StatusForbidden || !strings.Contains(body, "docs/guides/job-token-routes.md") {
+		t.Errorf("GET %s with the job token = %d, %v, want 403 that names the guide: %s", path, status, err, body)
+	}
+
+	jobTokenDenialAudited(t, env, e2e.Namespace, "caller:use-route")
+}
+
+// jobTokenDenialAudited fails if the audit log of ns has no denied entry of action. It
+// reads the log through the API, so it runs on each kind of server.
+func jobTokenDenialAudited(t *testing.T, env *e2e.Env, ns string, action identity.Action) {
+	t.Helper()
+
+	path := "/api/audit/entries?organization=" + url.QueryEscape(ns) + "&pageSize=200"
+
+	status, body, err := env.APIStatus(t.Context(), http.MethodGet, path, "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET %s = %d, %v: %s", path, status, err, body)
+	}
+
+	var listing struct {
+		Entries []auditListItem `json:"entries"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &listing); err != nil {
+		t.Fatalf("decode the audit entries of %s: %v", ns, err)
+	}
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Outcome == string(audit.OutcomeDenied) && e.Action == string(action) {
+			return
 		}
 	}
+
+	t.Errorf("the audit log of %s has no denied entry %s of the job token", ns, action)
 }

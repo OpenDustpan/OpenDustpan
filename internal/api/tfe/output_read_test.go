@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -352,6 +353,7 @@ func (jobTokenAuthenticator) AuthenticateToken(ctx context.Context, raw string) 
 	p.Credential = identity.CredentialJobToken
 	p.JobID = "job-1"
 	p.TokenExpiresAt = time.UnixMilli(1_790_000_000_000).Add(time.Hour)
+	jobattempt.Bind(ctx, p.JobID, identity.NewJobAttempt("op-1", 1))
 
 	return p, nil
 }
@@ -560,12 +562,18 @@ func (outputUnits) GetUnit(_ context.Context, id string) (inventory.Entry, error
 type outputRules struct {
 	outputshare.Store
 
+	// shares is the selection of the rule, and nil shares each plain output.
+	shares  *outputshare.Selection
 	missing bool
 }
 
 func (s outputRules) Find(_ context.Context, p, c outputshare.Placement) ([]outputshare.Rule, error) {
 	if s.missing || p.Unit.UnitID() != "ws-test123" || c.Unit.UnitID() != "stk-1" {
 		return nil, outputshare.ErrNoRule
+	}
+	shares := outputshare.AllPlain()
+	if s.shares != nil {
+		shares = *s.shares
 	}
 	return []outputshare.Rule{{
 		CreatedAt: time.Time{},
@@ -577,7 +585,7 @@ func (s outputRules) Find(_ context.Context, p, c outputshare.Placement) ([]outp
 			Namespace: c.Unit.Namespace(),
 			ID:        c.Unit.UnitID(),
 		},
-		Shares:  outputshare.AllPlain(),
+		Shares:  shares,
 		Version: 1,
 	}}, nil
 }
@@ -604,6 +612,7 @@ func sharedJobCheckerWithAudit(
 	t.Helper()
 	rules := outputRules{
 		Store:   nil,
+		shares:  nil,
 		missing: errors.Is(failure, identity.ErrDenied) || errors.Is(failure, outputsharesvc.ErrJobReadLimited),
 	}
 	checker, entries := sharedJobCheckerOver(t, auth, ns, rules, nil)
@@ -663,7 +672,7 @@ func TestSharedJobOutputRoutes(t *testing.T) {
 	}{
 		{"current list", outputsList, nil, http.StatusOK},
 		{"current plain", outputsCurrent + "greeting", nil, http.StatusOK},
-		{"current sensitive", outputsCurrent + "secret", nil, http.StatusForbidden},
+		{"current sensitive that no rule names", outputsCurrent + "secret", nil, http.StatusNotFound},
 		{"missing rule", outputsCurrent + "greeting", identity.ErrDenied, http.StatusForbidden},
 		{"hidden name", outputsCurrent + "missing", identity.ErrDenied, http.StatusForbidden},
 		{"older version", outputsOlder + "greeting", nil, http.StatusForbidden},
@@ -772,7 +781,7 @@ func TestSharedJobReadChecksTheRuleAfterTheLoad(t *testing.T) {
 		for _, remove := range []bool{false, true} {
 			auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitRead: true}}
 			removed := new(atomic.Bool)
-			rules := removableRules{Store: nil, missing: false, removed: removed}
+			rules := removableRules{Store: nil, shares: nil, missing: false, removed: removed}
 			checker, _ := sharedJobCheckerOver(t, auth, "acme", rules, nil)
 			ws := olderStateWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}}
 			var port tfe.WorkspaceService = ws
@@ -929,8 +938,13 @@ func TestSharedJobHidesUnavailableSaver(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
 			auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitRead: true}}
-			checker, entries := sharedJobCheckerOver(t, auth, "acme", outputRules{Store: nil, missing: false},
-				&job.TriggerRef{ID: "trg-1", Saver: "old-saver"})
+			checker, entries := sharedJobCheckerOver(
+				t,
+				auth,
+				"acme",
+				outputRules{Store: nil, shares: nil, missing: false},
+				&job.TriggerRef{ID: "trg-1", Saver: "old-saver"},
+			)
 			handler := outputHandlerWithAuth(t, auth, checker, jobTokenAuthenticator{})
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, stateRequest(t, target))

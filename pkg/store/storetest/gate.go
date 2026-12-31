@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // GateStore is every port that RunGate needs: the gate store, and the ports
@@ -33,7 +34,7 @@ type GateStore interface {
 	collection.Store
 	stack.Store
 	workspace.Store
-	workspace.DeletedStore
+	workspace.StateStore
 	audit.Store
 	// BumpFailoverVersions adds 1 to the failover version of every namespace.
 	BumpFailoverVersions(ctx context.Context) (int64, error)
@@ -265,7 +266,7 @@ func testGatePurgeUnit(t *testing.T, s GateStore) {
 	}
 
 	del := inventory.Deletion{Entry: gateEntry("acme", "workspace:delete"), PurgeAfter: gateTime()}
-	if err = s.DeleteWorkspace(t.Context(), ref, fence, del); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), s, ref, fence, del); err != nil {
 		t.Fatalf("DeleteWorkspace() = %v", err)
 	}
 
@@ -550,7 +551,7 @@ func (d gateDomain) DeleteUnit(ctx context.Context, ns namespace.Name, tool, nam
 		return "", fmt.Errorf("get workspace %s: %w", name, err)
 	}
 
-	if err = d.s.DeleteWorkspace(ctx, ref, n.Fence(), del); err != nil {
+	if err = workspacetest.ForceDelete(ctx, d.s, ref, n.Fence(), del); err != nil {
 		return "", fmt.Errorf("delete workspace %s: %w", name, err)
 	}
 
@@ -672,7 +673,7 @@ func testGateFields(t *testing.T, s GateStore) {
 		GroupIDs:   []string{"id-sre", "id-dba"},
 		Users:      []string{"alice"},
 		UnitOwners: true,
-		UserIDs:    nil,
+		UserIDs:    []string{"prn-alice"}, MachineIDs: nil, HumansOnly: true,
 	}
 	fresh := gate.FreshAuth{Set: true, Seconds: 300}
 
@@ -699,7 +700,7 @@ func testGateFields(t *testing.T, s GateStore) {
 			GroupIDs:   []string{"id-net"},
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: []string{"prn-bot"}, HumansOnly: false,
 		},
 		Count:     1,
 		FreshAuth: gate.NoFreshAuth(),
@@ -979,7 +980,7 @@ func softDeleteUnitID(t *testing.T, s GateStore, tc gateUnitCase, fence namespac
 		t.Fatalf("GetWorkspace() = %v", err)
 	}
 
-	if err = s.DeleteWorkspace(t.Context(), ref, fence, del); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), s, ref, fence, del); err != nil {
 		t.Fatalf("DeleteWorkspace() = %v", err)
 	}
 
@@ -1577,8 +1578,11 @@ func putJoinRule(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence 
 
 	rule := gate.ApprovalRule{
 		Scope: scope, ID: id, Version: 0,
-		Approvers: gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil},
-		Count:     1, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
+		Approvers: gate.Approvers{
+			Groups: nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil,
+			MachineIDs: nil, HumansOnly: false,
+		},
+		Count: 1, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
 	}
 	_, err := s.ApprovalRules().Put(t.Context(), rule, 0, fence, gateEntry("acme", "namespace:manage-gates"))
 	mustJoin(t, "Put(approval rule)", err)
@@ -1591,6 +1595,7 @@ func putJoinOwners(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fenc
 	rule := gate.OwnershipRule{
 		Scope: scope, ID: id, Version: 0, Mode: gate.ModeEvaluate, Paths: nil, When: nil,
 		Approvers: gate.Approvers{
+			MachineIDs: nil, HumansOnly: false,
 			Groups: []string{"net"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil,
 		},
 		Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,

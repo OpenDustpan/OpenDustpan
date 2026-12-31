@@ -31,7 +31,7 @@ func TestGateConfigServiceRunsTheStepCheck(t *testing.T) {
 		t.Fatalf("namespace.NewService() = %v", err)
 	}
 
-	svc, err := newGateConfigService(cfg, namespaces, nil)
+	svc, err := newGateConfigService(cfg, namespaces, nil, nil)
 	if err != nil {
 		t.Fatalf("newGateConfigService() = %v", err)
 	}
@@ -70,8 +70,11 @@ func TestGateConfigServiceRunsTheStepCheck(t *testing.T) {
 	}
 	rule := gate.OwnershipRule{
 		Scope: gate.InstallationScope(), ID: "owners", Version: 0, Mode: gate.ModeEvaluate, Paths: nil, When: nil,
-		Approvers: gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil},
-		Count:     1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
+		Approvers: gate.Approvers{
+			MachineIDs: nil, HumansOnly: false,
+			Groups: nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil,
+		},
+		Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
 	}
 
 	version, err := st.OwnershipRules().
@@ -81,7 +84,10 @@ func TestGateConfigServiceRunsTheStepCheck(t *testing.T) {
 	}
 
 	ref := gate.ObjectRef{Scope: rule.Scope, ID: rule.ID, Version: version}
-	recent := sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: cfg.now(), Provider: "test"})
+	var in sessionauth.SignIn
+	in.At, in.Provider = cfg.now(), "test"
+
+	recent := sessionauth.WithSession(t.Context(), in)
 
 	if err := svc.DeleteOwnershipRule(recent, ref, entry); !errors.Is(err, gate.ErrFreshRequired) {
 		t.Errorf("DeleteOwnershipRule(recent sign-in only) = %v, want ErrFreshRequired", err)

@@ -10,12 +10,21 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // ifMatch returns the header map of a write over version v.
 func ifMatch(v string) map[string]string { return map[string]string{"If-Match": v} }
+
+// withoutUse returns the checks of fullAccess without the use action on the
+// Git host connections of acme.
+func withoutUse() []string {
+	return slices.DeleteFunc(slices.Clone(fullAccess()), func(h string) bool {
+		return h == "namespace:use-git-host-connection acme"
+	})
+}
 
 // errorCodeOf returns the errorCode of an error answer.
 func errorCodeOf(t *testing.T, rec *httptest.ResponseRecorder) string {
@@ -179,7 +188,7 @@ func TestWriteNeedsTheVersionThatTheCallerRead(t *testing.T) {
 func TestIfMatchMustBeOneStoredVersion(t *testing.T) {
 	t.Parallel()
 
-	const defaultsBody = `{"pool":"` + poolJobs + `"}`
+	defaultsBody := poolDefaults(poolJobs)
 
 	for _, tc := range []struct {
 		name, method, path, body string
@@ -243,7 +252,8 @@ func TestPutNamingAConnectionNeedsTheUseAction(t *testing.T) {
 		t.Fatalf("audit entries = %+v, want the denial of the use action", got)
 	}
 
-	// A write that names no connection and no repository needs no such action.
+	// A write that names no connection, repository or branch needs no such
+	// action.
 	pool := `{"pool":"` + poolJobs + `"}`
 	wantStatus(t, r.call(t, http.MethodPut, settingsPath, pool, ifMatch(`"0"`)), http.StatusOK, "")
 }
@@ -297,33 +307,55 @@ func TestPutOfARepositoryNeedsTheUseAction(t *testing.T) {
 	}
 }
 
-// TestRefusedRepositoryNamesWhoCanGrant proves that the refusal names the
-// missing action and the action of a person who can grant it, for one unit and
-// for an item of a bulk call. It names no namespace. The refusal of another
+// TestRefusedCodeLocationNamesWhoCanGrant proves that the refusal names the
+// missing action, the field that triggered it and the action of a person who
+// can grant it, for one unit and for an item of a bulk call, for each of the
+// three code location fields. It names no namespace. The refusal of another
 // action keeps the shared text.
-func TestRefusedRepositoryNamesWhoCanGrant(t *testing.T) {
+func TestRefusedCodeLocationNamesWhoCanGrant(t *testing.T) {
 	t.Parallel()
 
 	const (
 		repository = `{"codeLocation":{"repository":"acme/secrets"}}`
-		missing    = "you need the action namespace:use-git-host-connection on this namespace"
-		help       = "ask a person with the action namespace:manage-access on the namespace"
+		connection = `{"codeLocation":{"connection":"` + connRW + `"}}`
+		branch     = `{"codeLocation":{"ref":"release"}}`
+		repoField  = "for the field codeLocation.repository"
+		connField  = "for the field codeLocation.connection"
+		refField   = "for the field codeLocation.ref"
 	)
 
 	for name, tc := range map[string]struct {
 		method, path, body, held string
 		header                   map[string]string
-		help                     bool
+		field                    string
 	}{
-		"one unit": {
-			http.MethodPut, settingsPath, repository, "namespace:use-git-host-connection acme", ifMatch(`"0"`), true,
+		"a repository": {
+			http.MethodPut, settingsPath, repository, "namespace:use-git-host-connection acme",
+			ifMatch(`"0"`), repoField,
 		},
-		"a bulk call": {
-			http.MethodPost, bulkPath, bulkBody(repository), "namespace:use-git-host-connection acme", nil, true,
+		"a connection": {
+			http.MethodPut, settingsPath, connection, "namespace:use-git-host-connection acme",
+			ifMatch(`"0"`), connField,
+		},
+		"a branch-only change": {
+			http.MethodPut, settingsPath, branch, "namespace:use-git-host-connection acme",
+			ifMatch(`"0"`), refField,
+		},
+		"a bulk call of a repository": {
+			http.MethodPost, bulkPath, bulkBody(repository), "namespace:use-git-host-connection acme",
+			nil, repoField,
+		},
+		"a bulk call of a connection": {
+			http.MethodPost, bulkPath, bulkBody(connection), "namespace:use-git-host-connection acme",
+			nil, connField,
+		},
+		"a bulk call of a branch": {
+			http.MethodPost, bulkPath, bulkBody(branch), "namespace:use-git-host-connection acme",
+			nil, refField,
 		},
 		"another action": {
 			http.MethodPut, settingsPath, stepsBody, "unit:define-steps " + netObject,
-			ifMatch(`"0"`), false,
+			ifMatch(`"0"`), "",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -331,38 +363,332 @@ func TestRefusedRepositoryNamesWhoCanGrant(t *testing.T) {
 
 			r := newRig(t, slices.DeleteFunc(fullAccess(), func(h string) bool { return h == tc.held })...)
 			got := r.call(t, tc.method, tc.path, tc.body, tc.header).Body.String()
-
-			if !strings.Contains(got, "access.denied") {
-				t.Fatalf("answer = %s, want a denial", got)
-			}
-
-			if strings.Contains(got, missing) != tc.help || strings.Contains(got, help) != tc.help {
-				t.Errorf("answer = %s, want the help: %t", got, tc.help)
-			}
-
-			if strings.Contains(got, `namespace:acme`) {
-				t.Errorf("answer = %s, want no name of the object", got)
-			}
+			checkRefusalAnswer(t, got, tc.field)
 		})
 	}
 }
 
-// TestPutThatKeepsTheRepositoryNeedsNoUseAction proves that a caller without
-// the use action can change other settings of a unit that has a repository.
-func TestPutThatKeepsTheRepositoryNeedsNoUseAction(t *testing.T) {
+// checkRefusalAnswer checks the text of a refusal of the use action or of
+// another action. field is empty for another action.
+func checkRefusalAnswer(t *testing.T, got, field string) {
+	t.Helper()
+
+	const (
+		missing = "you need the action namespace:use-git-host-connection on this namespace"
+		grant   = "ask a person with the action namespace:manage-access on the namespace"
+	)
+
+	help := field != ""
+
+	if !strings.Contains(got, "access.denied") {
+		t.Fatalf("answer = %s, want a denial", got)
+	}
+
+	if strings.Contains(got, missing) != help || strings.Contains(got, grant) != help {
+		t.Errorf("answer = %s, want the help: %t", got, help)
+	}
+
+	if field != "" && !strings.Contains(got, field) {
+		t.Errorf("answer = %s, want the field %q", got, field)
+	}
+
+	if !help && strings.Contains(got, "for the field ") {
+		t.Errorf("answer = %s, want no field of the connection", got)
+	}
+
+	if strings.Contains(got, `namespace:acme`) {
+		t.Errorf("answer = %s, want no name of the object", got)
+	}
+}
+
+// codeLocationRefusal is one refusal of a code location change at the route.
+type codeLocationRefusal struct {
+	name               string
+	withoutConnections bool
+	setupBody          string
+	body               string
+	key                string
+	fields             string
+}
+
+// codeLocationRefusalCases holds every mutation of the code location that needs
+// the use action: each of the three fields, set, change and clear, a namespace
+// with no default connection, and a body with a key.
+func codeLocationRefusalCases() []codeLocationRefusal {
+	const (
+		unavailable = "gitconn-0000000000000000000000000000ffff"
+		connBody    = `{"codeLocation":{"connection":"` + connRW + `"}}`
+		repoBody    = `{"codeLocation":{"repository":"acme/secrets"}}`
+		refBody     = `{"codeLocation":{"ref":"release"}}`
+		full        = `{"codeLocation":{"connection":"` + connRW + `","repository":"acme/infra","ref":"main"}}`
+		branch      = `{"codeLocation":{"repository":"acme/infra","ref":"main"}}`
+	)
+
+	return []codeLocationRefusal{
+		{
+			name: "repository with no default connection", withoutConnections: true, setupBody: "",
+			body: repoBody, key: "", fields: "for the field codeLocation.repository",
+		},
+		{
+			name: "sets a repository", withoutConnections: false, setupBody: "", body: repoBody,
+			key: "", fields: "for the field codeLocation.repository",
+		},
+		{
+			name: "changes the repository", withoutConnections: false,
+			setupBody: `{"codeLocation":{"repository":"acme/infra"}}`, body: repoBody,
+			key: "", fields: "for the field codeLocation.repository",
+		},
+		{
+			name: "clears the repository", withoutConnections: false,
+			setupBody: `{"codeLocation":{"repository":"acme/infra"}}`, body: `{}`,
+			key: "", fields: "for the field codeLocation.repository",
+		},
+		{
+			name: "sets a connection", withoutConnections: false, setupBody: "", body: connBody,
+			key: "", fields: "for the field codeLocation.connection",
+		},
+		{
+			name: "changes to an unavailable connection", withoutConnections: false, setupBody: full,
+			body: `{"codeLocation":{"connection":"` + unavailable + `","repository":"acme/infra","ref":"main"}}`,
+			key:  "", fields: "for the field codeLocation.connection",
+		},
+		{
+			name: "clears the connection", withoutConnections: false, setupBody: full,
+			body: `{"codeLocation":{"repository":"acme/infra","ref":"main"}}`,
+			key:  "", fields: "for the field codeLocation.connection",
+		},
+		{
+			name: "changes only the branch", withoutConnections: false, setupBody: branch,
+			body: `{"codeLocation":{"repository":"acme/infra","ref":"release"}}`,
+			key:  "", fields: "for the field codeLocation.ref",
+		},
+		{
+			name: "clears the branch", withoutConnections: false, setupBody: branch,
+			body: `{"codeLocation":{"repository":"acme/infra"}}`,
+			key:  "", fields: "for the field codeLocation.ref",
+		},
+		{
+			name: "changes the repository and the branch", withoutConnections: false, setupBody: branch,
+			body: `{"codeLocation":{"repository":"acme/secrets","ref":"release"}}`,
+			key:  "", fields: "for the fields codeLocation.repository, codeLocation.ref",
+		},
+		{
+			name: "with a key names a repository", withoutConnections: false, setupBody: "", body: repoBody,
+			key: "handler-repo", fields: "for the field codeLocation.repository",
+		},
+		{
+			name: "with a key names a connection", withoutConnections: false, setupBody: "", body: connBody,
+			key: "handler-conn", fields: "for the field codeLocation.connection",
+		},
+		{
+			name: "with a key names a branch", withoutConnections: false, setupBody: "", body: refBody,
+			key: "handler-ref", fields: "for the field codeLocation.ref",
+		},
+	}
+}
+
+// newCodeLocationRig returns the rig of the route tests with the authorizer of
+// the service controlled by serviceAuthorizer.
+func newCodeLocationRig(
+	t *testing.T, withoutConnections bool, serviceAuthorizer identity.Authorizer,
+) *rig {
+	t.Helper()
+
+	return newRigFull(t, suggester{err: nil}, rigOptions{
+		withoutReplayRecords: false, serviceAuthorizer: serviceAuthorizer, preMergeApply: false,
+		collection: nil, withoutCollections: false, withoutConnections: withoutConnections,
+	}, fullAccess()...)
+}
+
+// checkUseRefusal checks the answer of a refusal of the use action.
+func checkUseRefusal(t *testing.T, rec *httptest.ResponseRecorder, fields, unavailable string) {
+	t.Helper()
+
+	wantStatus(t, rec, http.StatusForbidden, "")
+
+	got := rec.Body.String()
+	for _, want := range []string{
+		"access.denied", "you need the action namespace:use-git-host-connection on this namespace",
+		fields, "ask a person with the action namespace:manage-access on the namespace",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("answer = %s, want %q", got, want)
+		}
+	}
+
+	if unavailable != "" && strings.Contains(got, unavailable) {
+		t.Errorf("answer = %s, want no connection name", got)
+	}
+
+	if strings.Contains(got, `namespace:acme`) {
+		t.Errorf("answer = %s, want no name of the object", got)
+	}
+}
+
+// checkUseDenialEntries checks the audit entries of a refusal of the use action
+// and that none names the unavailable connection.
+func checkUseDenialEntries(t *testing.T, entries []audit.Entry, unavailable string) {
+	t.Helper()
+
+	if len(entries) == 0 {
+		t.Fatal("no denial entry")
+	}
+
+	for i := range entries {
+		if entries[i].Action != string(identity.ActionNamespaceUseGitHostConnection) {
+			t.Errorf("entry %d = %+v, want the denial of the use action", i, entries[i])
+		}
+
+		if unavailable != "" && strings.Contains(fmt.Sprintf("%+v", entries[i]), unavailable) {
+			t.Errorf("entry %d names the connection: %+v", i, entries[i])
+		}
+	}
+}
+
+// TestHandlerRefusesCodeLocationChangesWithoutTheUseAction proves the layer of
+// the route: with the service allowed, the route refuses each change of the
+// repository, the connection or the branch and writes nothing. It names the
+// field that triggered the refusal and the action that helps, and never names
+// the unavailable connection of the body.
+//
+// Removal test: remove the call of authorizeExtra in replace, and the write
+// reaches the store and answers 200.
+func TestHandlerRefusesCodeLocationChangesWithoutTheUseAction(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t, fullAccess()...)
-	first := `{"codeLocation":{"repository":"acme/infra"}}`
-	wantStatus(t, r.call(t, http.MethodPut, settingsPath, first, ifMatch(`"0"`)), http.StatusOK, "")
+	const unavailable = "gitconn-0000000000000000000000000000ffff"
 
+	for _, tc := range codeLocationRefusalCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newCodeLocationRig(t, tc.withoutConnections, allowAll{})
+
+			version := `"0"`
+			if tc.setupBody != "" {
+				wantStatus(t, r.call(t, http.MethodPut, settingsPath, tc.setupBody, ifMatch(version)),
+					http.StatusOK, "")
+				version = `"1"`
+			}
+
+			r.authz.revoke("namespace:use-git-host-connection acme")
+			before := r.store.written()
+
+			header := ifMatch(version)
+			if tc.key != "" {
+				header = keyedHeader(tc.key, version)
+			}
+
+			rec := r.call(t, http.MethodPut, settingsPath, tc.body, header)
+			checkUseRefusal(t, rec, tc.fields, unavailable)
+
+			if r.store.written() != before {
+				t.Fatalf("a refused write changed the store: %d writes, want %d", r.store.written(), before)
+			}
+
+			checkUseDenialEntries(t, r.audit.denied(), unavailable)
+		})
+	}
+}
+
+// TestHandlerKeepsCodeLocationNeedsNoUseAction proves the layer of the route:
+// with the service allowed and the use action revoked, a write that keeps the
+// connection, repository and branch succeeds.
+func TestHandlerKeepsCodeLocationNeedsNoUseAction(t *testing.T) {
+	t.Parallel()
+
+	const first = `{"codeLocation":{"connection":"` + connRW + `","repository":"acme/infra","ref":"main"}}`
+
+	r := newCodeLocationRig(t, false, allowAll{})
+
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, first, ifMatch(`"0"`)), http.StatusOK, "")
 	r.authz.revoke("namespace:use-git-host-connection acme")
 
-	kept := `{"pool":"` + poolJobs + `","codeLocation":{"repository":"acme/infra"}}`
+	kept := `{"pool":"` + poolJobs + `","codeLocation":{"connection":"` + connRW +
+		`","repository":"acme/infra","ref":"main","directory":"stacks/net"}}`
 	wantStatus(t, r.call(t, http.MethodPut, settingsPath, kept, ifMatch(`"1"`)), http.StatusOK, "")
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, kept, ifMatch(`"2"`)), http.StatusOK, "")
 
-	moved := `{"codeLocation":{"repository":"acme/secrets"}}`
-	wantStatus(t, r.call(t, http.MethodPut, settingsPath, moved, ifMatch(`"2"`)), http.StatusForbidden, "")
+	// With a key, a body that names none of the three fields needs no action.
+	fresh := newRig(t, withoutUse()...)
+	wantStatus(t, fresh.call(t, http.MethodPut, settingsPath, `{"pool":"`+poolJobs+`"}`,
+		keyedHeader("pool-only", `"0"`)), http.StatusOK, "")
+}
+
+// TestUnavailableConnectionNameIsNotDisclosed proves that a refusal of the use
+// action and the refusal of a connection that does not exist never name the
+// connection ID of the body. The first runs the guard of the route, the second
+// runs the guard of the service; the last holds the action and reaches the
+// check of the reference.
+func TestUnavailableConnectionNameIsNotDisclosed(t *testing.T) {
+	t.Parallel()
+
+	const unavailable = "gitconn-0000000000000000000000000000ffff"
+	body := `{"codeLocation":{"connection":"` + unavailable + `"}}`
+
+	t.Run("route guard", func(t *testing.T) {
+		t.Parallel()
+		testUnavailableRouteGuard(t, body, unavailable)
+	})
+
+	t.Run("service guard", func(t *testing.T) {
+		t.Parallel()
+		testUnavailableServiceGuard(t, body, unavailable)
+	})
+
+	t.Run("with the action", func(t *testing.T) {
+		t.Parallel()
+		testUnavailableWithTheAction(t, body, unavailable)
+	})
+}
+
+// testUnavailableRouteGuard sends the unavailable connection without the use
+// action, so the guard of the route refuses it.
+func testUnavailableRouteGuard(t *testing.T, body, unavailable string) {
+	t.Helper()
+
+	r := newCodeLocationRig(t, false, allowAll{})
+	r.authz.revoke("namespace:use-git-host-connection acme")
+
+	rec := r.call(t, http.MethodPut, settingsPath, body, ifMatch(`"0"`))
+	checkUseRefusal(t, rec, "for the field codeLocation.connection", unavailable)
+
+	if r.store.written() != 0 {
+		t.Fatal("a refused write changed the store")
+	}
+}
+
+// testUnavailableServiceGuard lets the route pass and makes the guard of the
+// service refuse the unavailable connection.
+func testUnavailableServiceGuard(t *testing.T, body, unavailable string) {
+	t.Helper()
+
+	r := newCodeLocationRig(t, false, newAuthorizer(withoutUse()...))
+
+	rec := r.call(t, http.MethodPut, settingsPath, body, ifMatch(`"0"`))
+	checkUseRefusal(t, rec, "for the field codeLocation.connection", unavailable)
+
+	if len(r.audit.denied()) == 0 {
+		t.Fatal("no denial entry for the refusal of the service")
+	}
+
+	if r.store.written() != 0 {
+		t.Fatal("a refused write changed the store")
+	}
+}
+
+// testUnavailableWithTheAction holds the use action, so the check of the
+// reference refuses the unavailable connection and names no connection.
+func testUnavailableWithTheAction(t *testing.T, body, unavailable string) {
+	t.Helper()
+
+	r := newRig(t, fullAccess()...)
+	rec := r.call(t, http.MethodPut, settingsPath, body, ifMatch(`"0"`))
+	wantStatus(t, rec, http.StatusUnprocessableEntity, errcode.UnitSettingsConnectionUnknown)
+
+	if strings.Contains(rec.Body.String(), unavailable) {
+		t.Fatalf("answer = %s, want no connection name", rec.Body)
+	}
 }
 
 func TestPutChangingTheStepsNeedsDefineSteps(t *testing.T) {
@@ -569,6 +895,51 @@ func TestSuggestionsNeverSetAField(t *testing.T) {
 	wantStatus(t, failing.call(t, http.MethodGet, suggestionsPath, "", nil), http.StatusInternalServerError, "")
 }
 
+// poolDefaults is a body of the unit defaults with a pool and no apply timing.
+func poolDefaults(pool string) string {
+	return `{"pool":"` + pool + `","applyTiming":{"value":"","allowOverride":true}}`
+}
+
+// TestUnitDefaultsNeedEachDefault sends bodies that would clear a default without notice.
+func TestUnitDefaultsNeedEachDefault(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, fullAccess()...)
+
+	set := `{"pool":"` + poolJobs + `","applyTiming":{"value":"post-merge","allowOverride":false}}`
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, set, ifMatch(`"0"`)), http.StatusOK, "")
+
+	for _, body := range []string{
+		`{}`,
+		`{"pool":""}`,
+		`{"applyTiming":{"value":"","allowOverride":true}}`,
+		`{"pool":"","applyTiming":{}}`,
+		`{"pool":"","applyTiming":null}`,
+		`{"pool":"","applyTiming":{"value":null,"allowOverride":true}}`,
+		`{"pool":"","applyTiming":{"value":""}}`,
+		`{"pool":"","applyTiming":{"value":"","allowOverride":null}}`,
+		`{"pool":"","applyTiming":{"allowOverride":true}}`,
+		`{"pool":null,"applyTiming":{"value":"","allowOverride":true}}`,
+	} {
+		rec := r.call(t, http.MethodPut, defaultsPath, body, ifMatch(`"1"`))
+		wantStatus(t, rec, http.StatusBadRequest, errcode.UnitSettingsInvalid)
+
+		if !strings.Contains(rec.Body.String(), "send pool, applyTiming.value and applyTiming.allowOverride") {
+			t.Fatalf("refusal of %s = %s, want the names of the fields", body, rec.Body.String())
+		}
+	}
+
+	wrongType := `{"pool":"","applyTiming":{"value":"","allowOverride":"no"}}`
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, wrongType, ifMatch(`"1"`)), http.StatusBadRequest,
+		errcode.RequestBodyInvalid)
+
+	kept := r.call(t, http.MethodGet, defaultsPath, "", nil).Body.String()
+	if !strings.Contains(kept, `"applyTiming":{"value":"post-merge","allowOverride":false}`) ||
+		!strings.Contains(kept, poolJobs) {
+		t.Fatalf("defaults after the refusals = %s, want no change", kept)
+	}
+}
+
 func TestUnitDefaults(t *testing.T) {
 	t.Parallel()
 
@@ -583,16 +954,16 @@ func TestUnitDefaults(t *testing.T) {
 
 	wantStatus(
 		t,
-		r.call(t, http.MethodPut, defaultsPath, `{"pool":"`+poolJobs+`"}`, nil),
+		r.call(t, http.MethodPut, defaultsPath, poolDefaults(poolJobs), nil),
 		http.StatusPreconditionRequired,
 		"",
 	)
-	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, `{"pool":"rp-nope"}`, ifMatch(`"0"`)),
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, poolDefaults("rp-nope"), ifMatch(`"0"`)),
 		http.StatusUnprocessableEntity, errcode.UnitSettingsPoolUnknown)
-	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, `{"pool":"`+poolJobs+`"}`, ifMatch(`"0"`)), http.StatusOK, "")
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, poolDefaults(poolJobs), ifMatch(`"0"`)), http.StatusOK, "")
 	wantStatus(
 		t,
-		r.call(t, http.MethodPut, defaultsPath, `{"pool":""}`, ifMatch(`"0"`)),
+		r.call(t, http.MethodPut, defaultsPath, poolDefaults(""), ifMatch(`"0"`)),
 		http.StatusPreconditionFailed,
 		"",
 	)
@@ -602,6 +973,122 @@ func TestUnitDefaults(t *testing.T) {
 	if a.Effective["pool"].Origin != "namespace-default" {
 		t.Fatalf("origin of the pool = %q, want namespace-default", a.Effective["pool"].Origin)
 	}
+}
+
+// TestApplyTiming sets the timing of the namespace, overrides it in a unit, and then
+// forbids overrides. The server of this test can apply before the merge.
+func TestApplyTiming(t *testing.T) {
+	t.Parallel()
+
+	const (
+		open      = `{"pool":"","applyTiming":{"value":"post-merge","allowOverride":true}}`
+		forbidden = `{"pool":"","applyTiming":{"value":"post-merge","allowOverride":false}}`
+		early     = `{"applyTiming":"pre-merge"}`
+	)
+
+	r := newRigFull(
+		t,
+		suggester{err: nil},
+		rigOptions{
+			withoutReplayRecords: false,
+			serviceAuthorizer:    nil,
+			preMergeApply:        true,
+			collection:           nil,
+			withoutCollections:   false,
+			withoutConnections:   false,
+		},
+		fullAccess()...,
+	)
+
+	timing := func(want, origin string) {
+		t.Helper()
+
+		got := decode(t, r.call(t, http.MethodGet, settingsPath, "", nil)).Effective["applyTiming"]
+		if got.Value != want || got.Origin != origin {
+			t.Fatalf("effective apply timing = %+v, want %s from %s", got, want, origin)
+		}
+	}
+
+	timing("post-merge", "built-in-default")
+
+	for _, bad := range []string{
+		`{"pool":"","applyTiming":{"value":"later","allowOverride":true}}`,
+		`{"pool":"","applyTiming":{"value":"","allowOverride":false}}`,
+	} {
+		wantStatus(t, r.call(t, http.MethodPut, defaultsPath, bad, ifMatch(`"0"`)), http.StatusBadRequest,
+			errcode.UnitSettingsInvalid)
+	}
+
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{"applyTiming":"later"}`, ifMatch(`"0"`)),
+		http.StatusBadRequest, errcode.UnitSettingsInvalid)
+
+	rec := r.call(t, http.MethodPut, defaultsPath, open, ifMatch(`"0"`))
+	wantStatus(t, rec, http.StatusOK, "")
+
+	if body := rec.Body.String(); !strings.Contains(body, `"applyTiming":{"value":"post-merge","allowOverride":true}`) {
+		t.Fatalf("answer = %s, want the effective flag", body)
+	}
+
+	timing("post-merge", "namespace-default")
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, early, ifMatch(`"0"`)), http.StatusOK, "")
+	timing("pre-merge", "unit")
+
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, forbidden, ifMatch(`"1"`)), http.StatusOK, "")
+	timing("post-merge", "namespace-default")
+
+	// The record keeps its value, the answer shows it, and a write of another field can
+	// keep it. After the record has no value, a new value that differs is refused.
+	stored := func() {
+		t.Helper()
+
+		body := r.call(t, http.MethodGet, settingsPath, "", nil).Body.String()
+		if !strings.Contains(body, `"applyTiming":"pre-merge"`) {
+			t.Fatalf("settings = %s, want the stored apply timing of the unit", body)
+		}
+	}
+
+	stored()
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath,
+		`{"applyTiming":"pre-merge","reviewRequests":{"enabled":true}}`, ifMatch(`"1"`)), http.StatusOK, "")
+	stored()
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{}`, ifMatch(`"2"`)), http.StatusOK, "")
+
+	refused := r.call(t, http.MethodPut, settingsPath, early, ifMatch(`"3"`))
+	wantStatus(t, refused, http.StatusConflict, errcode.UnitSettingsApplyTimingForbidden)
+
+	if !strings.Contains(refused.Body.String(), "namespace-default") {
+		t.Fatalf("refusal = %s, want the level that forbids", refused.Body.String())
+	}
+}
+
+// TestApplyTimingThatHasNoEffectIsRefused checks each write on a server that cannot
+// apply before the merge. A refused write changes nothing.
+func TestApplyTimingThatHasNoEffectIsRefused(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, fullAccess()...)
+
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{"applyTiming":"pre-merge"}`, ifMatch(`"0"`)),
+		http.StatusUnprocessableEntity, errcode.UnitSettingsApplyTimingUnavailable)
+	wantStatus(t, r.call(
+		t,
+		http.MethodPut,
+		defaultsPath,
+		`{"pool":"","applyTiming":{"value":"pre-merge","allowOverride":true}}`,
+		ifMatch(`"0"`),
+	), http.StatusUnprocessableEntity,
+		errcode.UnitSettingsApplyTimingUnavailable)
+
+	read := decode(t, r.call(t, http.MethodGet, settingsPath, "", nil))
+	if got := read.Effective["applyTiming"]; got.Value != "post-merge" || got.Origin != "built-in-default" {
+		t.Fatalf("effective apply timing after the refusals = %+v, want the built-in post-merge", got)
+	}
+
+	// The write of the default value passes at version 0, so no refused write was stored.
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath,
+		`{"pool":"","applyTiming":{"value":"post-merge","allowOverride":true}}`, ifMatch(`"0"`)), http.StatusOK, "")
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{"applyTiming":"post-merge"}`, ifMatch(`"0"`)),
+		http.StatusOK, "")
 }
 
 func TestDefaultsWritesNeedNamespaceAdmin(t *testing.T) {

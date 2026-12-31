@@ -165,7 +165,7 @@ func (o *Objects[T]) ListEveryScope(ctx context.Context) ([]T, error) {
 func (o *Objects[T]) Put(
 	ctx context.Context, obj T, prev int64, fence namespace.Fence, e audit.Entry,
 ) (int64, error) {
-	return o.store(ctx, putOf[T]{obj: obj, prev: prev, read: nil}, fence, e)
+	return o.store(ctx, putOf[T]{obj: obj, prev: prev, read: nil, before: nil}, fence, e)
 }
 
 // replaceObjects implements gate.ReplaceObjects.
@@ -182,7 +182,7 @@ func (o replaceObjects[T]) Replace(
 		return 0, fmt.Errorf("%w: the stored object is not the object to replace", gate.ErrInvalid)
 	}
 
-	return o.store(ctx, putOf[T]{obj: next, prev: old.Version, read: &stored}, fence, e)
+	return o.store(ctx, putOf[T]{obj: next, prev: old.Version, read: &stored, before: nil}, fence, e)
 }
 
 // putOf is one put of an object.
@@ -193,6 +193,9 @@ type putOf[T gate.Object] struct {
 	// read is the object that the caller read at the version prev, or nil when
 	// only the version counts.
 	read *T
+	// before, when it is not nil, runs first in the transaction of the write,
+	// and its error stops the write.
+	before func(tx Tx) error
 }
 
 // store stores p with the rules of gate.Objects.Put.
@@ -215,6 +218,12 @@ func (o *Objects[T]) store(ctx context.Context, p putOf[T], fence namespace.Fenc
 	var version int64
 
 	err := o.run.Write(ctx, scope, fence, e, func(tx Tx) (any, error) {
+		if p.before != nil {
+			if err := p.before(tx); err != nil {
+				return nil, err
+			}
+		}
+
 		v, err := o.write(ctx, tx, p, gate.Reason(e))
 		version = v
 

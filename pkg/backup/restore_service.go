@@ -50,9 +50,10 @@ type RestoreMaintenance interface {
 	// Get returns the installation state.
 	Get(ctx context.Context) (maintenance.State, error)
 	// EnterWith moves the installation to maintenance mode through the
-	// writer of opts. While an update or a run is active it reports
-	// maintenance.ErrActiveWork naming each one, unless opts.Force cancels
-	// them first.
+	// writer of opts. While an update, a run or a job that changes resources
+	// is active it reports maintenance.ErrActiveWork naming each one.
+	// opts.Force cancels the updates and the runs first, and leaves the jobs,
+	// which the result names.
 	EnterWith(ctx context.Context, opts maintenance.EnterOptions) (maintenance.EnterResult, error)
 	// RecheckWith lists the active work again for a restore that entered
 	// maintenance mode and lost its claim before its confirm.
@@ -131,8 +132,10 @@ type RestoreConfig struct {
 	// allow a dev backup, for example the flag in code quotes. Empty leaves
 	// the sentence out.
 	AllowDevHint string
-	// Owner names this instance in the claims on restore operations, for
-	// status only. An empty Owner means "restore".
+	// Owner names this instance in the claims on restore operations. It is
+	// the owner of the heartbeats of this instance, so that a database gap
+	// counts no expiry. An empty Owner means "restore", a name with no heartbeat:
+	// each expiry then counts.
 	Owner string
 	// Lease is the time from a claim or a renewal to its expiry. Zero means
 	// the default of the durable runner.
@@ -464,6 +467,7 @@ func (s *RestoreService) newRunner(cfg RestoreConfig) (*durable.Runner, error) {
 			Version:    RestoreOperationVersion,
 			MinVersion: RestoreOperationVersion,
 			Steps:      s.steps(),
+			EndStuck:   s.endStuck,
 		}},
 		Lease:                cfg.Lease,
 		RenewEvery:           0,
@@ -807,13 +811,14 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 	_, swapped := op.Step(RestoreStepSwap)
 	_, applied := op.Step(RestoreStepAfterApply)
 
-	if !swapped {
+	// A check changes no data, but it records each step too.
+	if !swapped || in.CheckOnly {
 		end := restoreEndStopped
 		if op.State == durable.StateCanceled {
 			end = restoreEndCanceled
 		}
 
-		s.appendEvents(ctx, in, end, "")
+		s.appendEvents(ctx, in, end)
 
 		return
 	}
@@ -846,14 +851,17 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 }
 
 // storedRestoreSentinels lists the sentinels whose own text a restore row
-// stores, in the order that sanitizeRestoreError tests them.
+// stores, in the order that stableRestoreText tests them.
 //
 //nolint:gochecknoglobals // A frozen list of sentinels, like the table lists of this package.
 var storedRestoreSentinels = []error{
 	ErrCleanupDeferralLimit,
 	ErrSwapRollbackLimit,
 	ErrPreBackupForeign,
+	errNoRecordIDs,
 	ErrPreBackupNotRun,
+	ErrLiveDatabaseWide,
+	ErrLiveDatabaseLinked,
 	ErrManifestKindInvalid,
 	ErrDevStripIncomplete,
 	ErrRestoreRunning,
@@ -902,12 +910,11 @@ type logFrame struct {
 // pinnedManifest pins the manifest fields the second stage must still match,
 // so a target mutated after the check cannot be applied.
 type pinnedManifest struct {
-	sqlSize  int64
-	sqlSHA   string
-	schema   int
-	dialect  Dialect
-	kind     installation.Kind
-	wrappers []string
+	sqlSize int64
+	sqlSHA  string
+	schema  int
+	dialect Dialect
+	kind    installation.Kind
 	// digest is the SHA-256 of the whole manifest, in hex: the blob list, the
 	// row counts and every other field. A manifest that a person swapped in
 	// the target after the stage has another digest.
@@ -927,17 +934,27 @@ func typedRestoreText(err error) (string, bool) {
 		return mismatch.Error(), true
 	}
 
+	if live, ok := errors.AsType[*liveRegistryFileError](err); ok && live != nil {
+		return live.Error(), true
+	}
+
 	return "", false
 }
 
-// sanitizeRestoreError maps a restore failure to the stable text stored in
+// stableRestoreText maps a restore failure to the stable text stored in
 // the row and returned by GET and List. Stored text never holds driver detail,
-// a capability path, a token, a scope string, or a key fingerprint: only the
-// sentinel decides the message. A backup object that is missing adds its key
+// a capability path, a token, a scope string, or the ID of the key of the
+// server: only the sentinel decides the message. A backup that needs a key that
+// the server does not hold adds the wrapper IDs of the backup, so that the
+// operator knows which key to configure. A backup object that is missing adds its key
 // in the backup, as the backup check shows it, so that the operator knows
-// which object to look for. The server log keeps the full error.
-func sanitizeRestoreError(err error) string {
+// which object to look for. A blob whose bytes differ adds its key too. The server log keeps the full error.
+func stableRestoreText(err error) string {
 	if text, ok := secretRestoreMessage(err); ok {
+		return text
+	}
+
+	if text, ok := stuckRestoreText(err); ok {
 		return text
 	}
 
@@ -975,9 +992,13 @@ func sanitizeRestoreError(err error) string {
 }
 
 // backupObjectText answers the stored text of a refusal at an object of the
-// backup: a missing object names its key, and a damaged job row names the job,
+// backup: a missing or changed object names its key, and a damaged job row names the job,
 // the unit and the reason. It reports whether err is one of them.
 func backupObjectText(err error) (string, bool) {
+	if text, ok := changedObjectText(err); ok {
+		return text, true
+	}
+
 	if text, ok := missingObjectText(err); ok {
 		return text, true
 	}
@@ -1031,11 +1052,17 @@ func secretRestoreMessage(err error) (string, bool) {
 	const start = "start the server with the key that made the backup " +
 		"(DUSTPAN_KEY_ENCRYPTION_KEY or DUSTPAN_KEY_ENCRYPTION_KEY_FILE)"
 
+	var notHeld string
+
+	if missing, ok := errors.AsType[*MissingKeysError](err); ok && missing != nil {
+		notHeld = " (keys not held: " + missing.names() + ")"
+	}
+
 	switch {
 	case errors.Is(err, secret.ErrKeyNotConfigured):
-		return "the server has no key-encryption key to open the backup: " + start, true
+		return "the server has no key-encryption key to open the backup" + notHeld + ": " + start, true
 	case errors.Is(err, secret.ErrWrapperMismatch), errors.Is(err, secret.ErrDecrypt):
-		return "the key of this server does not open the backup: " + start, true
+		return "the key of this server does not open the backup" + notHeld + ": " + start, true
 	default:
 		return "", false
 	}
@@ -1089,7 +1116,7 @@ func (s *RestoreService) logRestore(ctx context.Context, out restoreOutcome) {
 // with object paths and tokens redacted, down to the first foreign leaf,
 // which never reaches the log. Known sentinels stay: they name the cause
 // without driver detail. The row keeps the shorter stable text from
-// sanitizeRestoreError; the log detail names which table, blob or check
+// stableRestoreText; the log detail names which table, blob or check
 // failed, so the operator can tell from the log alone.
 func sanitizeLogError(err error) string {
 	if err == nil {
@@ -1276,35 +1303,57 @@ func (s *RestoreService) pinManifest(ctx context.Context, id ID) (pinnedManifest
 	}
 
 	return pinnedManifest{
-		sqlSize:  manifest.SQLSize,
-		sqlSHA:   string(sha),
-		schema:   manifest.SchemaVersion,
-		dialect:  manifest.Dialect,
-		kind:     manifest.InstallationKind,
-		wrappers: append([]string{}, manifest.WrapperIDs...),
-		digest:   digest,
+		sqlSize: manifest.SQLSize,
+		sqlSHA:  string(sha),
+		schema:  manifest.SchemaVersion,
+		dialect: manifest.Dialect,
+		kind:    manifest.InstallationKind,
+		digest:  digest,
 	}, nil
+}
+
+// checkedManifest is a manifest that readPinnedManifest compared with the
+// pinned one. The functions that write all blobs or all registry files of a
+// backup into the live store take this type, so a call with the result of
+// readManifest does not compile. The type is a help and not a guard: a literal
+// of it is possible in this package, and copyBlob takes one entry of the list.
+type checkedManifest struct {
+	Manifest
 }
 
 // readPinnedManifest reads the manifest of id once and refuses it when it is
 // not the manifest that the stage pinned: fail closed on a change of the
 // target. A step uses the manifest that this call returns and reads no
-// second copy, so no swap can fall between the check and the use.
-func (s *RestoreService) readPinnedManifest(ctx context.Context, id ID, pinned pinnedManifest) (Manifest, error) {
+// second copy, so no swap can fall between the check and the use. It stores
+// the audit event of the refusal under the fence.
+//
+// The stage read the manifest without an error, so each error that a retry
+// cannot fix means here that the manifest changed. A target that does not
+// answer returns as it is, so that the step tries again.
+func (s *RestoreService) readPinnedManifest(
+	ctx context.Context, fence durable.StepFence, in restoreInput, pinned pinnedManifest,
+) (checkedManifest, error) {
+	id := in.BackupID
+
 	manifest, err := readManifest(ctx, s.target, id)
-	if err != nil {
-		return Manifest{}, err
+	if err == nil {
+		err = checkPinnedManifest(manifest, id, pinned)
 	}
 
-	if err := checkPinnedManifest(manifest, id, pinned); err != nil {
-		return Manifest{}, err
+	if err != nil {
+		if !permanentRestoreError(err) {
+			return checkedManifest{}, err
+		}
+
+		return checkedManifest{}, s.failWithEvent(ctx, in, fence, changedManifestAuditObject(in),
+			&manifestChangedError{cause: err, backup: id})
 	}
 
 	if err := checkDamagedOrigin(ctx, s.backups, manifest); err != nil {
-		return Manifest{}, err
+		return checkedManifest{}, err
 	}
 
-	return manifest, nil
+	return checkedManifest{Manifest: manifest}, nil
 }
 
 // checkPinnedManifest refuses a manifest that differs from the pinned one in

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
@@ -47,6 +49,10 @@ type approveBody struct {
 	Verdict     string       `json:"verdict"`
 	PlanBinding *bindingBody `json:"planBinding"`
 	Comment     string       `json:"comment"`
+	// The server derives these fields from the caller and the waiting job.
+	// Accept the fields on input, but never pass them to the approval service.
+	Machine bool     `json:"machine,omitempty"`
+	For     []string `json:"for,omitempty"`
 }
 
 // bindingBody is the wire form of job.PlanBinding.
@@ -61,8 +67,12 @@ type bindingBody struct {
 // holds the text of the error.
 const (
 	reasonNoRequirement   = "no requirement of the phase holds the approver"
-	reasonSelfApproval    = "the person who started the job cannot approve it"
+	reasonSelfApproval    = "the principal that started the job cannot approve it"
 	reasonAuthStale       = "the approval of a destroy needs a fresh MFA step"
+	reasonStepWindow      = "the fresh step of the approver does not meet the window of a requirement"
+	reasonMachineNotNamed = "no requirement of the phase names the machine by its stable ID"
+	reasonMachineWindow   = "a requirement with a fresh window accepts no machine"
+	reasonNoApprover      = "this credential cannot approve a job"
 	reasonAlreadyApproved = "the approver approved this phase already"
 	reasonPlanChanged     = "the plan of the approval is not the stored plan"
 	reasonPlanStale       = "the stored plan is too old or was redacted"
@@ -157,10 +167,18 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 
 	step := stepRequirement(freshRequired)
 	actor := h.verdictActor(ctx, p, t, verdict, step)
-	err = h.checkDestroyFresh(actor, t, verdict, step)
+	err = h.checkMachine(ctx, actor, t, verdict)
+	if err == nil {
+		err = h.checkDestroyFresh(actor, t, verdict, step)
+	}
+
+	if err == nil {
+		err = checkWindowFresh(actor, t, verdict, step, h.clock())
+	}
+
 	if err != nil {
 		h.recordApprovalRefusal(r, p, t, err)
-		h.writeError(ctx, w, approvalStepError(err, t))
+		h.writeError(ctx, w, approvalStepError(ctx, err, t))
 
 		return
 	}
@@ -172,7 +190,7 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 	j, err := h.starter.Approve(ctx, actor, t.job.ID, verdict, bound, body.Comment)
 	if err != nil {
 		h.recordApprovalRefusal(r, p, t, err)
-		h.writeError(ctx, w, approvalStepError(err, t))
+		h.writeError(ctx, w, approvalStepError(ctx, err, t))
 
 		return
 	}
@@ -209,11 +227,10 @@ func (h *Handler) checkDestroyFresh(a job.Actor, t *target, v job.Verdict, step 
 	}
 
 	if !step {
-		// Defense in depth: the service and the job store also allow only a
-		// person here. This check stays so that a service, a workload or an agent
-		// never gets the approval of a destroy without a step, whatever the
-		// credential.
-		if a.Principal.Kind != identity.KindPerson {
+		// Defense in depth: checkMachine, the service and the job store refuse
+		// such a caller too. This check stays so that a workload, a job token or
+		// an agent never gets the approval of a destroy without a step.
+		if !job.ApprovesAsPerson(a.Principal) && !job.ApprovesAsMachine(a.Principal) {
 			return job.ErrAuthStale
 		}
 
@@ -230,6 +247,128 @@ func (h *Handler) checkDestroyFresh(a job.Actor, t *target, v job.Verdict, step 
 	default:
 		return nil
 	}
+}
+
+// checkMachine refuses an approval by a caller that never approves, and by a
+// machine that no waiting approval gate accepts by its stable ID. It never
+// refuses a person in a session, another verdict, or a job that does not wait
+// for approval: the service answers those.
+//
+// Defense in depth: the service, the job store and the count of the gates check
+// the machine too. This check stays so that a machine that no requirement names
+// never reaches a service that skips it. It relies on none of them.
+func (h *Handler) checkMachine(ctx context.Context, a job.Actor, t *target, v job.Verdict) error {
+	j := &t.job
+
+	if job.ApprovesAsPerson(a.Principal) || !waitsForApproval(j, v) {
+		return nil
+	}
+
+	denied := func(err error) error {
+		return &job.DeniedError{
+			Action: identity.ActionJobApprove, Object: t.obj, Err: fmt.Errorf("%w: %w", identity.ErrDenied, err),
+		}
+	}
+
+	if !job.ApprovesAsMachine(a.Principal) {
+		return denied(job.ErrApproverCredential)
+	}
+
+	if a.Principal.Subject == j.StartedBy {
+		return job.ErrSelfApproval
+	}
+
+	// A phase with no approval gate waits for no approval: the service answers.
+	gates := approvalGates(&j.Phases[j.Current])
+	if len(gates) == 0 {
+		return nil
+	}
+
+	if h.principals == nil {
+		return denied(job.ErrMachineNotNamed)
+	}
+
+	id, err := h.principals.IDOf(ctx, a.Principal.Subject)
+	if err != nil {
+		return denied(fmt.Errorf("%w: %w", job.ErrAuthorizerFailed, err))
+	}
+
+	for i := range gates {
+		if gates[i].AcceptsMachine(id) {
+			return nil
+		}
+	}
+
+	return job.MachineRefusal(id, gates, t.obj)
+}
+
+// approvalGates returns the gates of p that approvals fill.
+func approvalGates(p *job.Phase) []job.Gate {
+	return slices.DeleteFunc(slices.Clone(p.Gates), func(g job.Gate) bool { return g.Type == job.GateConfirmation })
+}
+
+// waitsForApproval reports whether v approves the job j, and j waits for it.
+func waitsForApproval(j *job.Job, v job.Verdict) bool {
+	return v == job.VerdictApprove && j.State == job.StateAwaitingApproval && j.Current >= 0 &&
+		j.Current < len(j.Phases)
+}
+
+// checkWindowFresh refuses an approval whose step meets the window of no
+// approval gate that waits. It never refuses another verdict, or a job that
+// does not wait for approval: the service answers those. A gate with no window
+// accepts each step, so the check then passes. With the setting freshAuthEnabled
+// off, no window applies.
+//
+// Defense in depth: the service and the job store check the step against the
+// window of each gate that the approval fills. This check stays so that a
+// request with no step never reaches a service that skips it.
+func checkWindowFresh(a job.Actor, t *target, v job.Verdict, step stepRequirement, now time.Time) error {
+	j := &t.job
+	if !bool(step) || !waitsForApproval(j, v) {
+		return nil
+	}
+
+	// The service answers a self-approval and a repeat. A new step does not help
+	// the caller there, so the refusal must not ask for one.
+	if refusedAnyway(a.Principal.Subject, j) {
+		return nil
+	}
+
+	windows := 0
+
+	for i := range j.Phases[j.Current].Gates {
+		g := &j.Phases[j.Current].Gates[i]
+		if g.Type == job.GateConfirmation {
+			continue
+		}
+
+		if g.AcceptsStep(a.ConfirmAuth, a.AuthAt, now) {
+			return nil
+		}
+
+		windows++
+	}
+
+	if windows == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+}
+
+// refusedAnyway reports whether the service refuses the approval of subject for
+// j whatever its step is: subject started j and no gate allows that, or subject
+// approved the phase already. The caller checked the phase of j.
+func refusedAnyway(subject string, j *job.Job) bool {
+	p := &j.Phases[j.Current]
+
+	if subject == j.StartedBy && !slices.ContainsFunc(p.Gates, func(g job.Gate) bool { return g.AllowSelf }) {
+		return true
+	}
+
+	return slices.ContainsFunc(p.Approvals, func(ap job.Approval) bool {
+		return ap.Subject == subject && ap.Verdict == job.VerdictApprove && ap.Gate != job.GateConfirmation
+	})
 }
 
 // newDestroyFreshGuard returns the guard of the approval of a destroy. It
@@ -347,32 +486,50 @@ func (h *Handler) recordApprovalRefusal(r *http.Request, p identity.Principal, t
 	})
 }
 
+// approvalRefusals returns the reason of the audit entry for each refusal of an
+// approval. The first error that matches decides: an error that wraps another
+// error of the list stands before it.
+func approvalRefusals() []approvalRefusal {
+	return []approvalRefusal{
+		{job.ErrMachineNotNamed, reasonMachineNotNamed},
+		{job.ErrApproverCredential, reasonNoApprover},
+		{job.ErrHumansOnly, job.ErrHumansOnly.Error()},
+		{job.ErrMachineWindow, reasonMachineWindow},
+		{job.ErrNoRequirement, reasonNoRequirement},
+		// A failed authorizer is not a refusal of policy.
+		{job.ErrAuthorizerFailed, refusal.ReasonFailed},
+		{identity.ErrDenied, refusal.ReasonPolicy},
+		{job.ErrAgentDenied, reasonAgentDenied},
+		{job.ErrSelfApproval, reasonSelfApproval},
+		{job.ErrStepWindow, reasonStepWindow},
+		{job.ErrAuthStale, reasonAuthStale},
+		{job.ErrAlreadyApproved, reasonAlreadyApproved},
+		{job.ErrPlanChanged, reasonPlanChanged},
+		{job.ErrPlanStale, reasonPlanStale},
+	}
+}
+
+// approvalRefusal is the reason of the audit entry for an error.
+type approvalRefusal struct {
+	err    error
+	reason string
+}
+
 // approvalRefusalReason returns the reason for the audit entry of err, and
 // false for an error that is not a refusal of security.
 func approvalRefusalReason(err error) (string, bool) {
-	switch {
-	case errors.Is(err, job.ErrNoRequirement):
-		// Before identity.ErrDenied: the error wraps both.
-		return reasonNoRequirement, true
-	case errors.Is(err, job.ErrAuthorizerFailed):
-		// Before identity.ErrDenied: the error wraps both. A failed authorizer
-		// is not a refusal of policy.
-		return refusal.FailureReason(err), true
-	case errors.Is(err, identity.ErrDenied):
-		return refusal.ReasonPolicy, true
-	case errors.Is(err, job.ErrAgentDenied):
-		return reasonAgentDenied, true
-	case errors.Is(err, job.ErrSelfApproval):
-		return reasonSelfApproval, true
-	case errors.Is(err, job.ErrAuthStale):
-		return reasonAuthStale, true
-	case errors.Is(err, job.ErrAlreadyApproved):
-		return reasonAlreadyApproved, true
-	case errors.Is(err, job.ErrPlanChanged):
-		return reasonPlanChanged, true
-	case errors.Is(err, job.ErrPlanStale):
-		return reasonPlanStale, true
-	default:
-		return "", false
+	for _, r := range approvalRefusals() {
+		if errors.Is(err, r.err) {
+			switch {
+			case errors.Is(r.err, job.ErrAuthorizerFailed):
+				return refusal.FailureReason(err), true
+			case errors.Is(r.err, identity.ErrDenied):
+				return refusal.ReasonFor(err), true
+			default:
+				return r.reason, true
+			}
+		}
 	}
+
+	return "", false
 }

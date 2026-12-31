@@ -10,7 +10,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -29,8 +31,7 @@ func claimed(ctx context.Context, tx Tx, pc job.PhaseClaim) (job.Job, error) {
 	}
 
 	if !runsPhase(&j, pc) {
-		return job.Job{}, fmt.Errorf("%w: %w: job %s is %s at phase %d", job.ErrClaimLost, durable.ErrClaimLost, j.ID,
-			j.State, j.Current)
+		return job.Job{}, job.LostClaim(&j)
 	}
 
 	if claimErr := tx.CheckClaim(ctx, pc.Claim); claimErr != nil {
@@ -59,7 +60,71 @@ func save(ctx context.Context, tx Tx, j *job.Job) error {
 // stepKey returns the key of the record of the step called name under the claim
 // pc.
 func stepKey(pc *job.PhaseClaim, name string) job.StepKey {
-	return job.StepKey{Phase: pc.Phase, Token: pc.Claim.Token, Name: name}
+	return job.StepKey{Phase: pc.Phase, Token: pc.Claim.Token, Name: name, LateAt: time.Time{}}
+}
+
+// claimedLog is claimed for a write to the log of step, with the key of the write. For
+// the proxy log it also takes the claim that ended the phase, for a short time on the
+// clock of the database. Each other step needs the live claim.
+func claimedLog(ctx context.Context, tx Tx, pc *job.PhaseClaim, step string) (job.Job, job.StepKey, error) {
+	j, err := claimed(ctx, tx, *pc)
+	if err == nil {
+		return j, stepKey(pc, step), nil
+	}
+
+	if step != job.ProxyLogStep || !errors.Is(err, job.ErrClaimLost) {
+		return job.Job{}, job.StepKey{}, err
+	}
+
+	// The load checks the namespace of the job against the fence.
+	j, err = loadJob(ctx, tx, pc.Job, pc.Fence.Namespace)
+	if err != nil {
+		return job.Job{}, job.StepKey{}, err
+	}
+
+	now, err := tx.Now(ctx)
+	if err != nil {
+		return job.Job{}, job.StepKey{}, err
+	}
+
+	key, err := job.LateProxyKey(&j, pc, now)
+	if err != nil {
+		return job.Job{}, job.StepKey{}, err
+	}
+
+	return j, key, nil
+}
+
+// appendLate appends entry, the audit entry of a late write to a proxy log. It appends
+// nothing for a write under the live claim, which has no entry.
+func appendLate(ctx context.Context, tx Tx, entry *audit.Entry) error {
+	if entry == nil {
+		return nil
+	}
+
+	return tx.AppendAudit(ctx, []audit.Entry{*entry})
+}
+
+// MarkProxyLog implements job.RecordStore.
+func (s *Store) MarkProxyLog(ctx context.Context, pc job.PhaseClaim, session string, m job.ProxyLogMark) error {
+	return s.run.Write(ctx, pc.Fence, func(tx Tx) error {
+		j, key, err := claimedLog(ctx, tx, &pc, job.ProxyLogStep)
+		if err != nil {
+			return err
+		}
+
+		changed, err := job.MarkProxyLogRecord(&j, key, session, m)
+		if err != nil || !changed {
+			return err
+		}
+
+		none := proxyrecord.RecordCounts{Allowed: 0, Refused: 0}
+		if auditErr := appendLate(ctx, tx, job.LateProxyEntry(&j, key, none, &m)); auditErr != nil {
+			return auditErr
+		}
+
+		return save(ctx, tx, &j)
+	})
 }
 
 // BeginStep implements job.RecordStore.
@@ -152,6 +217,15 @@ func (s *Store) OpenProxyLog(ctx context.Context, pc job.PhaseClaim, o job.Proxy
 	})
 }
 
+// logTemplate returns the log version of l, or nil for a write that brings no new log.
+func logTemplate(l *job.NewLog) *job.LogRef {
+	if l == nil {
+		return nil
+	}
+
+	return &l.Log
+}
+
 // ReserveLogChunk implements job.RecordStore.
 func (s *Store) ReserveLogChunk(
 	ctx context.Context, pc job.PhaseClaim, step string, c job.ChunkReserve, newLog *job.NewLog,
@@ -159,9 +233,13 @@ func (s *Store) ReserveLogChunk(
 	var plan job.ChunkPlan
 
 	err := s.run.Write(ctx, pc.Fence, func(tx Tx) error {
-		j, err := claimed(ctx, tx, pc)
+		j, key, err := claimedLog(ctx, tx, &pc, step)
 		if err != nil {
 			return err
+		}
+
+		if lateErr := job.CheckLateRecords(&j, key, c.Newest); lateErr != nil {
+			return lateErr
 		}
 
 		ns := pc.Fence.Namespace
@@ -170,23 +248,18 @@ func (s *Store) ReserveLogChunk(
 			return tx.Chunk(ctx, ns, version, seq)
 		}
 
-		var template *job.LogRef
-		if newLog != nil {
-			template = &newLog.Log
-		}
-
 		// The caps of the log are checked here, against the job row of this
 		// transaction, so a refused chunk keeps no row and no counter.
 		// Defense in depth: the session handler refuses a chunk number at the
 		// step chunk cap too; this check stays so that it does not rely on the
 		// handler, and it is the only check of the byte and phase caps.
-		plan, err = c.Caps.PlanChunk(&j, stepKey(&pc, step), c, template, lookup)
+		plan, err = c.Caps.PlanChunk(&j, key, c, logTemplate(newLog), lookup)
 		if err != nil {
 			return err
 		}
 
 		if plan.CreateLog {
-			if createErr := createLog(ctx, tx, &j, &logCreate{pc: &pc, step: step, log: newLog}); createErr != nil {
+			if createErr := createLog(ctx, tx, &j, &logCreate{pc: &pc, key: key, log: newLog}); createErr != nil {
 				return createErr
 			}
 		}
@@ -210,43 +283,39 @@ func (s *Store) ReserveLogChunk(
 	return plan, nil
 }
 
-// newItem names a new plan or log version and the function that makes its item
-// key.
-type newItem struct {
-	ref  secret.ItemRef
-	mk   job.NewItemKeyFunc
-	kind secret.ItemKind
-	id   string
-}
-
-// newItemKey creates the item key of the new item of kind and ID item, in the
-// transaction tx, and returns the ID of its record.
+// newItemKey stores the record of the prepared item key of the new item
+// of the job j, in the transaction tx, and returns the ID of the stored record.
 //
-// Defense in depth: the recorder builds the reference from the same item, and
-// the sealer checks the namespace against the fence. This check stays so that
-// a record never lands for another item than the row that commits with it.
-func newItemKey(ctx context.Context, tx Tx, fence namespace.Fence, n *newItem) (secret.ItemKeyID, error) {
-	switch {
-	case n.mk == nil:
-		return "", fmt.Errorf("%w: no item key function", job.ErrInvalid)
-	case n.ref.Kind != n.kind || n.ref.Item != n.id || n.ref.Scope.Namespace != fence.Namespace:
-		return "", fmt.Errorf("%w: the item key reference does not name the new %s %s", job.ErrInvalid, n.kind, n.id)
-	}
-
-	key, err := n.mk(ctx, tx.ItemKeys(fence), n.ref, fence)
+// Defense in depth: the service prepares the key for the same item, and the
+// item key part of the transaction checks the namespace against the fence. This
+// check stays so that a record never lands for another item, or for an item of
+// another unit, than the row that commits with it.
+func newItemKey(
+	ctx context.Context, tx Tx, fence namespace.Fence, item history.ItemRef, key secret.PreparedItemKey,
+) (secret.ItemKeyID, error) {
+	want, err := item.KeyRef()
 	if err != nil {
-		return "", fmt.Errorf("create item key of %s %s: %w", n.kind, n.id, err)
+		return "", fmt.Errorf("%w: item key of %s %s: %w", job.ErrInvalid, item.Kind, item.Item, err)
 	}
 
-	return key.ID, nil
+	if err = key.CheckItem(want); err != nil {
+		return "", fmt.Errorf("%w: item key of %s %s: %w", job.ErrInvalid, item.Kind, item.Item, err)
+	}
+
+	stored, err := tx.ItemKeys(fence).CreateItemKey(ctx, key)
+	if err != nil {
+		return "", fmt.Errorf("create item key of %s %s: %w", item.Kind, item.Item, err)
+	}
+
+	return stored.ID, nil
 }
 
 // logCreate is the creation of a log version: the claim that runs the step,
 // the step, and the new version.
 type logCreate struct {
-	pc   *job.PhaseClaim
-	step string
-	log  *job.NewLog
+	pc  *job.PhaseClaim
+	key job.StepKey
+	log *job.NewLog
 }
 
 // createLog sets the new log version on the step record of j, stores its
@@ -254,16 +323,14 @@ type logCreate struct {
 func createLog(ctx context.Context, tx Tx, j *job.Job, lc *logCreate) error {
 	log := lc.log.Log
 
-	key, err := newItemKey(ctx, tx, lc.pc.Fence, &newItem{
-		ref: lc.log.Ref, mk: lc.log.NewKey, kind: secret.ItemKindJobLog, id: log.ID,
-	})
+	key, err := newItemKey(ctx, tx, lc.pc.Fence, job.LogItem(jobHistoryUnit(j), log.ID), lc.log.Key)
 	if err != nil {
 		return err
 	}
 
 	log.ItemKey = key
 
-	if createErr := job.CreateLogRecord(j, stepKey(lc.pc, lc.step), &log); createErr != nil {
+	if createErr := job.CreateLogRecord(j, lc.key, &log); createErr != nil {
 		return createErr
 	}
 
@@ -276,9 +343,10 @@ func createLog(ctx context.Context, tx Tx, j *job.Job, lc *logCreate) error {
 		ID:        log.ID,
 		Job:       j.ID,
 		Phase:     lc.pc.Phase,
-		Step:      lc.step,
+		Step:      lc.key.Name,
 		Token:     lc.pc.Claim.Token,
 		CreatedMs: now.UnixMilli(),
+		ExpiresMs: log.ExpiresAt.UnixMilli(),
 	}
 	if insertErr := tx.InsertLog(ctx, lc.pc.Fence.Namespace, row); insertErr != nil {
 		return insertErr
@@ -335,9 +403,15 @@ func (s *Store) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 // the same attempt confirmed twice. The outcome marks that repeat, which
 // writes nothing.
 func confirmChunk(ctx context.Context, tx Tx, pc *job.PhaseClaim, c *job.ChunkConfirm) (chunkOutcome, error) {
-	j, err := claimed(ctx, tx, *pc)
+	j, key, err := claimedLog(ctx, tx, pc, c.Step)
 	if err != nil {
 		return chunkOutcome{won: false, repeat: false}, err
+	}
+
+	// Defense in depth: the reserve checks the times too. This check stays because the
+	// phase can end between the two transactions.
+	if lateErr := job.CheckLateRecords(&j, key, c.Newest); lateErr != nil {
+		return chunkOutcome{won: false, repeat: false}, lateErr
 	}
 
 	row, ok, err := tx.Chunk(ctx, pc.Fence.Namespace, c.Version, c.Seq)
@@ -357,7 +431,7 @@ func confirmChunk(ctx context.Context, tx Tx, pc *job.PhaseClaim, c *job.ChunkCo
 		)
 	}
 
-	changed, err := job.ConfirmChunkRecord(&j, stepKey(pc, c.Step), c.Version, c.Seq, row)
+	changed, err := job.ConfirmChunkRecord(&j, key, c.Version, c.Seq, row)
 	if err != nil {
 		return chunkOutcome{won: false, repeat: false}, err
 	}
@@ -376,8 +450,12 @@ func confirmChunk(ctx context.Context, tx Tx, pc *job.PhaseClaim, c *job.ChunkCo
 	}
 
 	if changed {
-		if countErr := job.CountProxyRecords(&j, stepKey(pc, c.Step), c.Counts); countErr != nil {
+		if countErr := job.CountProxyRecords(&j, key, c.Counts); countErr != nil {
 			return chunkOutcome{won: false, repeat: false}, countErr
+		}
+
+		if auditErr := appendLate(ctx, tx, job.LateProxyEntry(&j, key, c.Counts, nil)); auditErr != nil {
+			return chunkOutcome{won: false, repeat: false}, auditErr
 		}
 
 		if saveErr := save(ctx, tx, &j); saveErr != nil {
@@ -467,9 +545,7 @@ func (s *Store) ReservePlan(ctx context.Context, pc job.PhaseClaim, np *job.NewP
 
 		p := np.Plan
 
-		key, err := newItemKey(ctx, tx, pc.Fence, &newItem{
-			ref: np.Ref, mk: np.NewKey, kind: secret.ItemKindPlan, id: p.ID,
-		})
+		key, err := newItemKey(ctx, tx, pc.Fence, job.PlanItem(jobHistoryUnit(&j), p.ID), np.Key)
 		if err != nil {
 			return err
 		}
@@ -485,6 +561,8 @@ func (s *Store) ReservePlan(ctx context.Context, pc job.PhaseClaim, np *job.NewP
 
 		return tx.InsertPlan(ctx, pc.Fence.Namespace, PlanRow{
 			ID: p.ID, Job: j.ID, Body: string(body), CreatedMs: p.CreatedAt.UnixMilli(),
+			// A reserve has no content. PutPlan sets the end of the period.
+			ExpiresMs: 0,
 		})
 	})
 	if err != nil {
@@ -541,7 +619,10 @@ func (s *Store) PutPlan(ctx context.Context, pc job.PhaseClaim, p job.PlanRef) (
 			return fmt.Errorf("encode plan %s: %w", plan.ID, err)
 		}
 
-		row := PlanRow{ID: plan.ID, Job: j.ID, Body: string(body), CreatedMs: plan.CreatedAt.UnixMilli()}
+		row := PlanRow{
+			ID: plan.ID, Job: j.ID, Body: string(body), CreatedMs: plan.CreatedAt.UnixMilli(),
+			ExpiresMs: plan.ExpiresAt.UnixMilli(),
+		}
 		if updateErr := tx.UpdatePlan(ctx, pc.Fence.Namespace, row); updateErr != nil {
 			return updateErr
 		}
@@ -648,16 +729,17 @@ func failPhase(ctx context.Context, tx Tx, j *job.Job, pc *job.PhaseClaim, why e
 		Job: j.ID, Version: j.Version, Event: job.EventPhaseFailed, Wait: job.WaitNone, Reason: msg, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: &job.OperationEnd{
+			Delay:   0,
 			Claim:   pc.Claim,
 			Kind:    job.EndFail,
-			Refusal: false,
+			Refusal: "", Avoid: nil,
 			Failure: durable.Failure{Message: msg, Final: true, RetryAfter: 0},
 		},
 	}
 
 	// The change holds no approval, so it needs no fresh step. alwaysFresh
 	// fails closed all the same.
-	req := applyRequest{change: &c, ns: pc.Fence.Namespace, by: "", readFresh: alwaysFresh}
+	req := applyRequest{change: &c, fence: pc.Fence, by: "", readFresh: alwaysFresh}
 	if _, err := applyIn(ctx, tx, req); err != nil {
 		return fmt.Errorf("fail the phase of a stale plan: %w", err)
 	}
@@ -903,11 +985,13 @@ func ParsePlan(id, body string) (*job.PlanRef, error) {
 	return p, nil
 }
 
-// CheckPlanBody returns an error that wraps ErrDamaged unless body is the JSON
-// of a plan with the ID id and valid parts. A restore uses it on the rows of
+// CheckPlanRow returns an error that wraps ErrDamaged unless body is the JSON
+// of a plan with the ID id and valid parts, and expiresMs is the end of its
+// retention period. With another value, the server would keep the plan after the
+// end of the period, and nobody would see why. A restore uses it on the rows of
 // a staged backup, so that a row that the server would not have written never
 // goes live.
-func CheckPlanBody(id, body string) error {
+func CheckPlanRow(id, body string, expiresMs int64) error {
 	p, err := ParsePlan(id, body)
 	if err != nil {
 		return err
@@ -917,14 +1001,83 @@ func CheckPlanBody(id, body string) error {
 	// accepts, with the same rules: no kind twice and no part above the size
 	// limit.
 	if len(p.Parts) == 0 {
-		return nil
+		return checkExpiryColumn("plan", id, expiresMs, 0)
 	}
 
 	if err := job.CheckPlanParts(p.Parts); err != nil {
 		return fmt.Errorf("%w: plan %s has parts that are not valid: %w", ErrDamaged, id, err)
 	}
 
+	return checkExpiryColumn("plan", id, expiresMs, expiryColumn(p.ExpiresAt, p.RedactedAt))
+}
+
+// expiryColumn returns the end of the retention period that the lookup row of an
+// item with content holds: 0 after the redaction.
+func expiryColumn(expiresAt, redactedAt time.Time) int64 {
+	if !redactedAt.IsZero() {
+		return 0
+	}
+
+	return expiresAt.UnixMilli()
+}
+
+// checkExpiryColumn returns an error that wraps ErrDamaged when the lookup row of the
+// item id does not hold the end that its record gives.
+func checkExpiryColumn(what, id string, got, want int64) error {
+	if got != want {
+		return fmt.Errorf("%w: %s %s has the end of its retention period at %d and its row has %d",
+			ErrDamaged, what, id, want, got)
+	}
+
 	return nil
+}
+
+// LogExpiries holds the end of the retention period of each log version that a job
+// records, by the ID of the version. The value is the one that the lookup row holds.
+type LogExpiries map[string]int64
+
+// ParseLogExpiries reads the log versions of the job body body. It returns an error
+// that wraps ErrDamaged for a body that does not decode.
+func ParseLogExpiries(body string) (LogExpiries, error) {
+	var b jobBody
+	if err := json.Unmarshal([]byte(body), &b); err != nil {
+		return nil, fmt.Errorf("%w: job body: %w", ErrDamaged, err)
+	}
+
+	out := LogExpiries{}
+
+	for i := range b.Phases {
+		for k := range b.Phases[i].ProxyLogs {
+			if l := b.Phases[i].ProxyLogs[k].Log; l != nil {
+				out[l.ID] = expiryColumn(l.ExpiresAt, l.RedactedAt)
+			}
+		}
+
+		for k := range b.Phases[i].Steps {
+			step := &b.Phases[i].Steps[k]
+			if step.Log != nil {
+				out[step.Log.ID] = expiryColumn(step.Log.ExpiresAt, step.Log.RedactedAt)
+			}
+
+			for e := range step.Earlier {
+				out[step.Earlier[e].ID] = expiryColumn(step.Earlier[e].ExpiresAt, step.Earlier[e].RedactedAt)
+			}
+		}
+	}
+
+	return out, nil
+}
+
+// CheckRow returns an error that wraps ErrDamaged when the lookup row of the log version
+// id holds another end than the job records. A version that the job does not record is a
+// reserve that no redaction committed. The sweep cannot redact it, so any value passes.
+func (l LogExpiries) CheckRow(id string, expiresMs int64) error {
+	want, ok := l[id]
+	if !ok {
+		return nil
+	}
+
+	return checkExpiryColumn("log version", id, expiresMs, want)
 }
 
 // chunkOutcome is the answer of confirmChunk: won is the answer of the

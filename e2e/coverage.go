@@ -257,6 +257,7 @@ func CoverageAllowlist() []AllowEntry {
 		manualLockAllowEntries(),
 		manualLockBulkAllowEntries(),
 		jobAllowEntries(),
+		jobActionAllowEntries(),
 		runnerAllowEntries(),
 		driftAllowEntries(),
 		changeOrderAllowEntries(),

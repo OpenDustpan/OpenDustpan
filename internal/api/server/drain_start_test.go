@@ -32,7 +32,7 @@ func TestDurableStartsRefusedWhileDraining(t *testing.T) {
 
 		stores := openBackupDeps(t)
 		fix := newBackupFixtureWorkers(
-			t, stores, stores.registry, nil, backupFixtureOptions{workers: workers(), authz: nil},
+			t, stores, stores.registry, nil, backupFixtureOptions{workers: workers(), authz: nil, noWork: false},
 		)
 
 		rec := serveRecorded(t, fix.handler, http.MethodPost, "/api/dustpan/v1/backups", "")

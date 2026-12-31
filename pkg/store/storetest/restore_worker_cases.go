@@ -3,7 +3,6 @@ package storetest
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +27,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // workerLease is the lease of a claim that a case takes by hand.
@@ -38,11 +38,6 @@ const workerLease = 10 * time.Second
 // renewals get on a loaded machine. A case that stops a holder ends its claim
 // with the gate: another instance then takes the operation over at once.
 const heldLease = 10 * time.Minute
-
-// laterNamespace is the namespace that a worker rig creates after its backup:
-// a restored store does not hold it, and a store that the restore did not
-// change still holds it.
-const laterNamespace = "later"
 
 // restoreWorkerCases are the cases of a whole restore that the workers of
 // two instances run on one database. For each step: a takeover after a holder
@@ -81,9 +76,14 @@ func restoreWorkerCases() []restoreCase {
 	}
 
 	cases = append(cases, restoreCrashCases()...)
+	cases = append(cases, restoreGapCases()...)
+	cases = append(cases, restoreStuckCases()...)
 	cases = append(cases, restoreEndAuditCases()...)
 	cases = append(cases, restoreDamagedCases()...)
 	cases = append(cases, restoreMFARefusalCases()...)
+	cases = append(cases, restoreItemKeyCases()...)
+	cases = append(cases, restorePinCases()...)
+	cases = append(cases, restoreLostEndCases()...)
 
 	return append(cases, []restoreCase{
 		{name: "a holder stopped in the swap transaction cannot swap after a takeover", test: testWorkerSwapKill},
@@ -128,7 +128,7 @@ type restoreWorkerStore interface {
 	blobguard.Leases
 	maintenance.Store
 	secret.KeyStore
-	secret.ItemKeyStore
+	secrettest.ItemKeyStore
 	installation.KindStore
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 }
@@ -144,6 +144,9 @@ type workerRig struct {
 	backups  *backup.Service
 	backupID backup.ID
 	seed     itemKeyBackupSeed
+	// later is the name of the namespace that takeBackup makes after the
+	// backup: the restored data does not hold it.
+	later string
 	// failover is the failover version of the namespace acme before a
 	// restore that a case cancels.
 	failover int64
@@ -157,8 +160,15 @@ type workerRig struct {
 
 // newWorkerRig opens a store, seeds a namespace with a data key and an item
 // key whose blob the data names, takes a backup, and then creates the
-// namespace laterNamespace, which the backup does not hold.
+// namespace later, which the backup does not hold.
 func newWorkerRig(t *testing.T, newStore RestoreFactory) *workerRig {
+	t.Helper()
+
+	return newWorkerRigOf(t, newStore, seedDataAndItemKeys)
+}
+
+// newWorkerRigOf is newWorkerRig with the kinds of keys of the seeded data.
+func newWorkerRigOf(t *testing.T, newStore RestoreFactory, keys seedKeys) *workerRig {
 	t.Helper()
 
 	store := newStore(t)
@@ -176,15 +186,7 @@ func newWorkerRig(t *testing.T, newStore RestoreFactory) *workerRig {
 		t.Fatalf("claim the installation kind: %v", err)
 	}
 
-	kek := make([]byte, 32)
-	if _, err := rand.Read(kek); err != nil {
-		t.Fatalf("key-encryption key: %v", err)
-	}
-
-	wrapper, err := secret.NewBuiltinWrapper(kek)
-	if err != nil {
-		t.Fatalf("wrapper: %v", err)
-	}
+	wrapper := randomWrapper(t)
 
 	r := &workerRig{
 		st:       st,
@@ -195,6 +197,7 @@ func newWorkerRig(t *testing.T, newStore RestoreFactory) *workerRig {
 		backups:  nil,
 		backupID: "",
 		seed:     noSeed(),
+		later:    "",
 		failover: 0,
 		lease:    heldLease,
 		deadline: stucktest.Start(t),
@@ -204,7 +207,10 @@ func newWorkerRig(t *testing.T, newStore RestoreFactory) *workerRig {
 		t,
 		&ItemKeyBackupRig{Store: st, Backups: nil, Restores: nil, Live: r.live.Store},
 		wrapper,
+		keys,
 	)
+
+	var err error
 
 	r.backups, err = backup.NewService(backup.Config{
 		Jobs:     jobcheck.Checker{},
@@ -216,15 +222,24 @@ func newWorkerRig(t *testing.T, newStore RestoreFactory) *workerRig {
 		t.Fatalf("backup service: %v", err)
 	}
 
+	r.takeBackup(t)
+
+	return r
+}
+
+// takeBackup backs up the store of the rig, and then makes the namespace later.
+// The restores of the rig use this backup.
+func (r *workerRig) takeBackup(t *testing.T) {
+	t.Helper()
+
 	r.backupID = backup.ID(ident.NewID("bkp-"))
 
 	if _, err := r.backups.Run(t.Context(), r.backupID); err != nil {
 		t.Fatalf("run backup %s: %v", r.backupID, err)
 	}
 
-	newNamespace(t, st, laterNamespace)
-
-	return r
+	r.later = ident.NewID("later-")
+	newNamespace(t, r.st, r.later)
 }
 
 // noSeed returns an empty seed, for a rig before its seed.
@@ -437,14 +452,14 @@ func (r *workerRig) restoreEntries(t *testing.T, prefix string) int {
 	return n
 }
 
-// hasLater reports whether the store holds laterNamespace: true while the
+// hasLater reports whether the store holds the namespace later: true while the
 // restore did not change the live data.
 func (r *workerRig) hasLater(t *testing.T) bool {
 	t.Helper()
 
-	_, err := r.st.GetNamespace(t.Context(), laterNamespace)
+	_, err := r.st.GetNamespace(t.Context(), namespace.Name(r.later))
 	if err != nil && !errors.Is(err, namespace.ErrNotFound) {
-		t.Fatalf("get namespace %s: %v", laterNamespace, err)
+		t.Fatalf("get namespace %s: %v", r.later, err)
 	}
 
 	return err == nil
@@ -524,7 +539,7 @@ func (r *workerRig) mustRestoredOnce(t *testing.T, id backup.RestoreID) backup.R
 	}
 
 	if r.hasLater(t) {
-		t.Fatalf("namespace %s survived restore %s", laterNamespace, id)
+		t.Fatalf("namespace %s survived restore %s", r.later, id)
 	}
 
 	if _, err := r.st.GetNamespace(t.Context(), "acme"); err != nil {
@@ -563,7 +578,7 @@ func (r *workerRig) mustUnchanged(t *testing.T) {
 	t.Helper()
 
 	if !r.hasLater(t) {
-		t.Fatalf("namespace %s is gone, want the live data unchanged", laterNamespace)
+		t.Fatalf("namespace %s is gone, want the live data unchanged", r.later)
 	}
 
 	r.live.mustNoLiveDelete(t)
@@ -1262,8 +1277,9 @@ func testWorkerOverwritingBlobs(t *testing.T, newStore RestoreFactory) {
 	<-aDone
 
 	row := r.driveToEnd(t, a, id)
-	if row.State != backup.RestoreFailed || !strings.Contains(row.Error, "corrupt") {
-		t.Fatalf("restore over a live key that differs = %q %q, want failed as corrupt", row.State, row.Error)
+	if row.State != backup.RestoreFailed || !strings.Contains(row.Error, strconv.Quote(r.seed.liveBlob.String())) ||
+		strings.Contains(row.Error, "corrupt") {
+		t.Fatalf("restore over a live key that differs = %q %q, want failed with the live key", row.State, row.Error)
 	}
 
 	if got := r.liveBlobBytes(t); !bytes.Equal(got, differing) {
@@ -1429,7 +1445,7 @@ func testWorkerOperatorMaintenance(t *testing.T, newStore RestoreFactory) {
 	mustState(t, r.st, maintenance.StateMaintenance)
 
 	if r.hasLater(t) {
-		t.Fatalf("namespace %s survived the restore", laterNamespace)
+		t.Fatalf("namespace %s survived the restore", r.later)
 	}
 }
 
@@ -1517,13 +1533,16 @@ func testWorkerHeld(t *testing.T, newStore RestoreFactory) {
 }
 
 // forcedMaintenance enters maintenance mode as StateMaintenance does, and,
-// with force, answers that it canceled one unit.
+// with force, answers that it canceled one unit and left one job.
 type forcedMaintenance struct {
 	inner StateMaintenance
 }
 
 // canceledUnit is the unit that forcedMaintenance cancels.
 const canceledUnit = "stack acme/web update upd-1"
+
+// leftJob is the job that forcedMaintenance reports as still running.
+const leftJob = "job job-1 of opentofu:acme/network (phase apply)"
 
 // Get implements backup.RestoreMaintenance.
 func (f forcedMaintenance) Get(ctx context.Context) (maintenance.State, error) {
@@ -1542,10 +1561,17 @@ func (f forcedMaintenance) EnterWith(
 	// The domain service checks the claim of the writer just before each
 	// cancel, and the writer of the restore stores the cancel then.
 	if err := opts.Writer.Check(ctx, canceledUnit); err != nil {
-		return maintenance.EnterResult{Canceled: nil}, fmt.Errorf("check before the cancel: %w", err)
+		return maintenance.EnterResult{
+			Entered:  false,
+			Canceled: nil,
+			Left:     nil,
+		}, fmt.Errorf(
+			"check before the cancel: %w",
+			err,
+		)
 	}
 
-	return maintenance.EnterResult{Canceled: []string{canceledUnit}}, nil
+	return maintenance.EnterResult{Entered: false, Canceled: []string{canceledUnit}, Left: []string{leftJob}}, nil
 }
 
 // RecheckWith implements backup.RestoreMaintenance.
@@ -1593,5 +1619,11 @@ func testWorkerForceAudit(t *testing.T, newStore RestoreFactory) {
 		" attempted to cancel the active work: " + canceledUnit
 	if n := r.restoreEntries(t, want); n != 1 {
 		t.Fatalf("audit entries of the canceled work = %d, want 1 that names %q", n, want)
+	}
+
+	// The entry is in the log after the restore replaced the data.
+	left := "restore " + id.String() + " went on; the result and the state can be lost of: " + leftJob
+	if n := r.restoreEntries(t, left); n != 1 {
+		t.Fatalf("audit entries of the job that still ran = %d, want 1 that names %q", n, left)
 	}
 }

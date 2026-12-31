@@ -204,9 +204,16 @@ package backup
 //	cleanup            drops again; a drop of an area that does not exist does nothing
 //	finish             finishes the row, which is still applying
 //
-// A restore that fails records the cleanup step, and after the swap the
-// after-apply step, before the finish step, out of the order of the steps.
-// The runner skips a recorded step, so the order does not matter.
+// A restore that fails ends its row and appends its audit entries in one
+// transaction, which records durable.StepFailed and no step of the restore.
+// The staging areas go after that end. A gap before the end changes nothing:
+// the next claim runs the failed step again. When only the answer of the end is
+// lost, the runner of the next claim finds the record and ends the operation
+// failed. The staging areas then stay until the next restore.
+//
+// The swap counts its try before it swaps, in a transaction of its own. So a
+// swap that a database gap stops uses one of the MaxSwapRollbacks tries, as a
+// swap that rolled back for another reason does.
 //
 // A holder that lost its claim and continues its work changes nothing that
 // the fence protects: each of its fenced writes fails. Outside the fence it
@@ -246,6 +253,9 @@ var (
 	// ErrRestoreSwapped reports a cancel of a restore that already swapped
 	// the staged data into the live data. Such a restore runs to its end.
 	ErrRestoreSwapped = errors.New("restore already swapped the data and cannot be canceled")
+	// ErrRestoreLiveChanged reports an end of a restore that says that the
+	// live data did not change, while the store has a record of its swap.
+	ErrRestoreLiveChanged = errors.New("the restore changed the live data")
 	// ErrRestoreEventInvalid reports an audit event of a restore that is
 	// empty, too long, holds a line break, or does not fit the row.
 	ErrRestoreEventInvalid = errors.New("invalid restore audit event")
@@ -382,6 +392,14 @@ type RestoreEnd struct {
 	// says that this restore entered maintenance mode and the state is still
 	// maintenance. A failed restore whose maintenance hold is false sets it.
 	LeaveMaintenance bool
+	// Audit holds the entries that the end appends, in order, to the audit
+	// log of the installation, in the transaction of the end: the end and its
+	// entries commit together or not at all.
+	Audit []audit.Entry
+	// LiveUnchanged says that Error tells an operator that the live data did
+	// not change. FinishRestore then refuses the end when the operation has a
+	// record of the swap, so the text and the record cannot disagree.
+	LiveUnchanged bool
 }
 
 // RestoreOperations is the registry of the restores table for restores that
@@ -437,6 +455,13 @@ type RestoreOperations interface {
 		ctx context.Context, f durable.StepFence, id RestoreID, expected, next maintenance.State,
 	) error
 
+	// LeaveRestoreMaintenance leaves maintenance mode with the rules of
+	// maintenance.Store.LeaveMaintenance, and clears the maintenance flag of
+	// the checking or applying restore id, in one transaction. It checks f
+	// and records no step. It returns the errors of LeaveMaintenance after the
+	// errors of the fence and the row.
+	LeaveRestoreMaintenance(ctx context.Context, f durable.StepFence, id RestoreID) error
+
 	// ConfirmRestoreMaintenance checks that the installation state is want,
 	// and records the step of f in one transaction. The result is
 	// EncodeRestoreMaintenance of the maintenance flag of the checking or
@@ -453,8 +478,8 @@ type RestoreOperations interface {
 	MarkRestoreApplying(ctx context.Context, f durable.StepFence, id RestoreID, preBackupID ID, result []byte) error
 
 	// AppendRestoreAudit appends entries, in order, to the audit log of the
-	// installation and records the step of f, in one transaction, so the
-	// entries commit once. It returns the stored entries. The restore id must
+	// installation and records the step of f with RestoreAuditResult(entries)
+	// in one transaction, so the entries commit once. It returns the stored entries. The restore id must
 	// be applying. It returns the error of an entry that is not valid, with
 	// no change.
 	AppendRestoreAudit(
@@ -526,16 +551,22 @@ type RestoreOperations interface {
 	RestoreMaintenanceEntered(ctx context.Context, id RestoreID) (bool, error)
 
 	// FinishRestore moves the checking or applying restore end.ID to
-	// end.State, with the error text, the end time and end.DevReport, and
-	// records the step of f, in one transaction. With end.LeaveMaintenance
-	// it leaves maintenance mode as RestoreEnd says, and clears the flag. It
-	// returns the finished row. It returns ErrRestoreNotRunning for a state
-	// other than RestoreSucceeded and RestoreFailed.
+	// end.State, with the error text, the end time and end.DevReport,
+	// appends end.Audit, and records the step of f, in one transaction. With
+	// end.LeaveMaintenance it leaves maintenance mode as RestoreEnd says, and
+	// clears the flag. It returns the finished row. It returns
+	// ErrRestoreNotRunning for a state other than RestoreSucceeded and
+	// RestoreFailed, and the error of an audit entry that is not valid, with
+	// no change. A failed end records durable.StepFailed, so no later claim
+	// runs a step of the restore. With end.LiveUnchanged it returns
+	// ErrRestoreLiveChanged, and changes nothing, when the operation of f
+	// has a record of the swap. It reads the record under the lock that the
+	// fence takes, so it waits for a swap whose commit still runs.
 	FinishRestore(ctx context.Context, f durable.StepFence, end RestoreEnd) (RestoreRecord, error)
 
 	// FailEndedRestores marks failed each checking or applying row whose
-	// operation ended canceled or failed, with the error text
-	// RestoreCanceledText or RestoreStoppedText and the end time endedAt.
+	// operation ended canceled or failed, with the error text and the report
+	// of StoppedRestoreEnd and the end time endedAt.
 	// When leave is true and the maintenance flag of the row is set, it moves
 	// the installation to normal operation, if the state is maintenance, and
 	// clears the flag, in the transaction of that row. It keeps a row whose
@@ -545,7 +576,8 @@ type RestoreOperations interface {
 	FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]RestoreRecord, error)
 }
 
-// The error texts that FailEndedRestores stores.
+// The error texts that FailEndedRestores stores for a restore that stopped
+// before its swap.
 const (
 	// RestoreCanceledText is the error text of a restore whose operation a
 	// cancel stopped.
@@ -696,6 +728,21 @@ const MaxSwapRollbacks = durable.DefaultExpiryLimit
 // it was before the restore.
 var ErrSwapRollbackLimit = errors.New("restore swap rolled back " + strconv.Itoa(MaxSwapRollbacks) +
 	" times; the live data did not change; see the restore guide")
+
+// ErrLiveDatabaseWide reports a restore into a live SQLite database with a file
+// that group or other users can access. Only a person can repair the file, so
+// the restore ends failed with this text at the first refusal. A new try could
+// end with the limit of the swap rollbacks, whose text does not name the repair.
+var ErrLiveDatabaseWide = errors.New("group or other users can access the live SQLite database file, or its -wal or " +
+	"-shm file; the live data did not change; run chmod 600 on the file that the server log names, " +
+	"then start the restore again")
+
+// ErrLiveDatabaseLinked reports a restore into a live SQLite database with a
+// file that has more than one hard link, for example because a backup tool made
+// one. The restore ends failed at the first refusal, as for ErrLiveDatabaseWide.
+var ErrLiveDatabaseLinked = errors.New("the live SQLite database file, or its -wal or -shm file, has more than one " +
+	"hard link; the live data did not change; run find / -samefile with the file that the server log names, " +
+	"remove the other links, then start the restore again")
 
 // ErrRestoreSwapTryInvalid reports a swap try that ValidateSwapTry refuses.
 var ErrRestoreSwapTryInvalid = errors.New("restore swap try is not valid")
@@ -907,6 +954,7 @@ func swapDecisionConsistent(d SwapDecision) bool {
 // swap step.
 type restoreSwapResult struct {
 	ExpiredUpdateLeases int64         `json:"expiredUpdateLeases"`
+	Jobs                JobChanges    `json:"jobs"`
 	Runners             RunnerChanges `json:"runners"`
 	KeepAccessTables    bool          `json:"keepAccessTables"`
 	Widened             bool          `json:"widened"`
@@ -925,15 +973,18 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 	}
 
 	out, err := json.Marshal(restoreSwapResult{
-		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, Runners: kept.Runners,
+		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, Jobs: kept.Jobs, Runners: kept.Runners,
 		KeepAccessTables: d.KeepAccessTables, Widened: d.Widened,
 		KeepSettingKeys: keys, SettingBefore: d.SettingBefore, SettingAfter: d.SettingAfter,
 		SettingStatic: d.SettingStatic,
 	})
 	if err != nil {
 		// A struct of integers, booleans and strings always encodes.
-		return []byte(`{"expiredUpdateLeases":0,"runners":{},"keepAccessTables":true,` +
-			`"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"","settingStatic":false}`)
+		return []byte(
+			`{"expiredUpdateLeases":0,"jobs":{"canceled":0,"failed":0,"lockedWorkspaces":0},"runners":{},` +
+				`"keepAccessTables":true,"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"",` +
+				`"settingStatic":false}`,
+		)
 	}
 
 	return out
@@ -947,7 +998,9 @@ func DecodeRestoreSwap(result []byte) (KeepAccessResult, error) {
 		return KeepAccessResult{}, err
 	}
 
-	return KeepAccessResult{ExpiredUpdateLeases: out.ExpiredUpdateLeases, Runners: out.Runners}, nil
+	return KeepAccessResult{
+		ExpiredUpdateLeases: out.ExpiredUpdateLeases, Jobs: out.Jobs, Runners: out.Runners,
+	}, nil
 }
 
 // DecodeRestoreSwapDecision returns the decision that EncodeRestoreSwap
@@ -984,7 +1037,8 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	// a line break, one of 1 MiB, or "unknown". The audit entries and the log
 	// line of the restore use these texts. The check does not rely on the store
 	// that wrote the record, or on the checks of the service that reads it.
-	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 || !out.Runners.valid() ||
+	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 ||
+		!out.Jobs.valid() || !out.Runners.valid() ||
 		!KnownSettingText(out.SettingBefore) || !KnownSettingText(out.SettingAfter) ||
 		!swapDecisionConsistent(SwapDecision{
 			KeepAccessTables: out.KeepAccessTables, Widened: out.Widened, KeepSettingKeys: out.KeepSettingKeys,

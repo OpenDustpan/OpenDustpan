@@ -269,11 +269,11 @@ func withNewSession(t *testing.T, st session.Store, person restoredDev) restored
 	row := session.Session{
 		CreatedAt: now, LastSeenAt: now, AuthTime: now, EndedAt: time.Time{}, ID: person.sessionID + "-new",
 		PrincipalID: person.principalID, Provider: "dev", EndReason: "", SourceIP: "192.0.2.1", UserAgent: "test",
-		Generation: 1,
+		Generation: 1, SignInReason: "",
 	}
 
 	entry := storetest.ServerChange(now, session.FullRef(row.PrincipalID, row.ID))
-	if err := st.CreateSession(t.Context(), row, session.DigestOf(secret), entry); err != nil {
+	if _, err := st.CreateSession(t.Context(), row, session.DigestOf(secret), entry); err != nil {
 		t.Fatalf("write a session of %s: %v", person.subject, err)
 	}
 

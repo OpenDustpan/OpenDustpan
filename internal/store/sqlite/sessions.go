@@ -8,6 +8,7 @@ import (
 	"math"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/generationstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -25,15 +26,17 @@ var (
 )
 
 // CreateSession implements session.Store.
-func (s *Store) CreateSession(ctx context.Context, ss session.Session, d session.Digest, e audit.Entry) error {
+func (s *Store) CreateSession(
+	ctx context.Context, ss session.Session, d session.Digest, e audit.Entry,
+) (session.Session, error) {
 	if err := ss.Validate(); err != nil {
-		return err
+		return session.Session{}, err
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	return s.storeSession(ctx, e, func(q *db.Queries) (session.Session, error) {
 		return insertSession(ctx, q, ss, d)
 	})
 }
@@ -42,45 +45,74 @@ func (s *Store) CreateSession(ctx context.Context, ss session.Session, d session
 // entry and the notification commit together, or none does.
 func (s *Store) CreateSessionWithAlert(
 	ctx context.Context, ss session.Session, d session.Digest, e audit.Entry, n notify.Notification,
-) error {
+) (session.Session, error) {
 	if err := ss.Validate(); err != nil {
-		return err
+		return session.Session{}, err
 	}
 
 	if err := n.Validate(); err != nil {
-		return fmt.Errorf("alert of a session: %w", err)
+		return session.Session{}, fmt.Errorf("alert of a session: %w", err)
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
-		if err := insertSession(ctx, q, ss, d); err != nil {
-			return err
+	return s.storeSession(ctx, e, func(q *db.Queries) (session.Session, error) {
+		stored, err := insertSession(ctx, q, ss, d)
+		if err != nil {
+			return session.Session{}, err
 		}
 
-		return appendNotifications(ctx, q, notify.ServerScope(), []notify.Notification{n})
+		return stored, appendNotifications(ctx, q, notify.ServerScope(), []notify.Notification{n})
 	})
 }
 
 // CreateProviderSession implements session.ProviderSessionStore.
 func (s *Store) CreateProviderSession(
 	ctx context.Context, ss session.Session, d session.Digest, e audit.Entry,
-) error {
+) (session.Session, error) {
 	if err := ss.Validate(); err != nil {
-		return err
+		return session.Session{}, err
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	return s.storeSession(ctx, e, func(q *db.Queries) (session.Session, error) {
 		if err := checkProviderEnabled(ctx, q, ss.Provider); err != nil {
-			return err
+			return session.Session{}, err
 		}
 
 		return insertSession(ctx, q, ss, d)
 	})
+}
+
+// storeSession runs create and the append of the entry e in one transaction, and
+// returns the session that create stored.
+func (s *Store) storeSession(
+	ctx context.Context, e audit.Entry, create func(q *db.Queries) (session.Session, error),
+) (session.Session, error) {
+	var stored session.Session
+
+	err := s.inAuditedTxThen(ctx, &e, func(q *db.Queries) error {
+		if err := signinpath.CheckRequestKey(ctx, sessionKeyTx{q: q}.RetiredAt); err != nil {
+			return err
+		}
+		var err error
+
+		stored, err = create(q)
+
+		return err
+	}, func(q *db.Queries) error {
+		// A keyed sign-in keeps only the session ID. Losing the reservation
+		// rolls back the session, its audit entry and the last sign-in time.
+		return finishCompletion(ctx, q, stored.ID)
+	})
+	if err != nil {
+		return session.Session{}, err
+	}
+
+	return stored, nil
 }
 
 // checkProviderEnabled returns ErrProviderNotFound when the stored provider
@@ -103,38 +135,45 @@ func checkProviderEnabled(ctx context.Context, q *db.Queries, id string) error {
 }
 
 // insertSession inserts ss with the digest d and sets the last sign-in of
-// its principal, in the transaction of q.
-func insertSession(ctx context.Context, q *db.Queries, ss session.Session, d session.Digest) error {
+// its principal, in the transaction of q. It returns the session that it stored: ss
+// with the session generation of its principal.
+func insertSession(ctx context.Context, q *db.Queries, ss session.Session, d session.Digest) (session.Session, error) {
 	gen, err := generationstore.ToRow(ss.Generation)
 	if err != nil {
-		return err
+		return session.Session{}, err
 	}
 
-	n, err := q.CreateSession(ctx, db.CreateSessionParams{
-		ID:          ss.ID,
-		Digest:      d.String(),
-		Provider:    ss.Provider,
-		CreatedAtMs: codec.Millis(ss.CreatedAt),
-		AuthTimeMs:  codec.Millis(ss.AuthTime),
-		SourceIp:    ss.SourceIP,
-		UserAgent:   ss.UserAgent,
-		PrincipalID: ss.PrincipalID,
-		Generation:  gen,
+	stored, err := q.CreateSession(ctx, db.CreateSessionParams{
+		ID:           ss.ID,
+		Digest:       d.String(),
+		Provider:     ss.Provider,
+		CreatedAtMs:  codec.Millis(ss.CreatedAt),
+		AuthTimeMs:   codec.Millis(ss.AuthTime),
+		SignInReason: ss.SignInReason,
+		SourceIp:     ss.SourceIP,
+		UserAgent:    ss.UserAgent,
+		PrincipalID:  ss.PrincipalID,
+		Generation:   gen,
 	})
-	if err != nil {
-		return fmt.Errorf("insert session: %w", err)
+	if errors.Is(err, sql.ErrNoRows) {
+		return session.Session{}, refusedSession(ctx, q, ss.PrincipalID, gen)
 	}
 
-	if n != 1 {
-		return refusedSession(ctx, q, ss.PrincipalID, gen)
+	if err != nil {
+		return session.Session{}, fmt.Errorf("insert session: %w", err)
+	}
+
+	ss.Generation, err = generationstore.FromRow(stored)
+	if err != nil {
+		return session.Session{}, err
 	}
 
 	last := db.SetLastSignInParams{AtMs: codec.Millis(ss.CreatedAt), ID: ss.PrincipalID}
 	if err := q.SetLastSignIn(ctx, last); err != nil {
-		return fmt.Errorf("set last sign-in: %w", err)
+		return session.Session{}, fmt.Errorf("set last sign-in: %w", err)
 	}
 
-	return nil
+	return ss, nil
 }
 
 // refusedSession names why the insert of a session of the principal id, with
@@ -183,17 +222,18 @@ func (s *Store) GetSession(ctx context.Context, id string) (session.Session, err
 // sessionOfRow maps the generated session row to the session.
 func sessionOfRow(row db.GetSessionRow) session.Session {
 	return session.Session{
-		CreatedAt:   codec.FromMillis(row.CreatedAtMs),
-		LastSeenAt:  codec.FromMillis(row.LastSeenAtMs),
-		AuthTime:    codec.FromMillis(row.AuthTimeMs),
-		EndedAt:     codec.FromOptionalMillis(row.EndedAtMs.Int64),
-		ID:          row.ID,
-		PrincipalID: row.PrincipalID,
-		Provider:    row.Provider,
-		EndReason:   session.EndReason(row.EndReason),
-		SourceIP:    row.SourceIp,
-		UserAgent:   row.UserAgent,
-		Generation:  generationstore.OfSession(row.Generation),
+		CreatedAt:    codec.FromMillis(row.CreatedAtMs),
+		LastSeenAt:   codec.FromMillis(row.LastSeenAtMs),
+		AuthTime:     codec.FromMillis(row.AuthTimeMs),
+		EndedAt:      codec.FromOptionalMillis(row.EndedAtMs.Int64),
+		ID:           row.ID,
+		PrincipalID:  row.PrincipalID,
+		Provider:     row.Provider,
+		EndReason:    session.EndReason(row.EndReason),
+		SignInReason: row.SignInReason,
+		SourceIP:     row.SourceIp,
+		UserAgent:    row.UserAgent,
+		Generation:   generationstore.OfSession(row.Generation),
 	}
 }
 
@@ -223,17 +263,18 @@ func (s *Store) GetSessionByDigest(ctx context.Context, d session.Digest) (sessi
 
 	return session.Match{
 		Session: session.Session{
-			CreatedAt:   codec.FromMillis(row.CreatedAtMs),
-			LastSeenAt:  codec.FromMillis(row.LastSeenAtMs),
-			AuthTime:    codec.FromMillis(row.AuthTimeMs),
-			EndedAt:     codec.FromOptionalMillis(row.EndedAtMs.Int64),
-			ID:          row.ID,
-			PrincipalID: row.PrincipalID,
-			Provider:    row.Provider,
-			EndReason:   session.EndReason(row.EndReason),
-			SourceIP:    row.SourceIp,
-			UserAgent:   row.UserAgent,
-			Generation:  generationstore.OfSession(row.Generation),
+			CreatedAt:    codec.FromMillis(row.CreatedAtMs),
+			LastSeenAt:   codec.FromMillis(row.LastSeenAtMs),
+			AuthTime:     codec.FromMillis(row.AuthTimeMs),
+			EndedAt:      codec.FromOptionalMillis(row.EndedAtMs.Int64),
+			ID:           row.ID,
+			PrincipalID:  row.PrincipalID,
+			Provider:     row.Provider,
+			EndReason:    session.EndReason(row.EndReason),
+			SignInReason: row.SignInReason,
+			SourceIP:     row.SourceIp,
+			UserAgent:    row.UserAgent,
+			Generation:   generationstore.OfSession(row.Generation),
 		},
 		Owner: session.Owner{
 			ActiveAt:    codec.FromMillis(row.PrincipalActiveAtMs),
@@ -251,6 +292,8 @@ func (s *Store) GetSessionByDigest(ctx context.Context, d session.Digest) (sessi
 		}),
 		Accounts:   codec.FromSessionAccountsRow(row.AccountsInactivityMs, row.AccountsDisable),
 		Generation: ownerGeneration,
+		// The session service sets it after it wrote the entry of the request.
+		RequestRecorded: false,
 	}, nil
 }
 
@@ -309,103 +352,6 @@ func (s *Store) EndSession(ctx context.Context, id string, reason session.EndRea
 
 		return session.ErrEnded
 	})
-}
-
-// CreateRequest implements session.Store.
-func (s *Store) CreateRequest(ctx context.Context, r session.Request, d session.Digest) error {
-	if err := r.Validate(); err != nil {
-		return err
-	}
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var n int64
-
-	err := s.inTx(ctx, func(q *db.Queries) error {
-		var err error
-
-		n, err = q.CreateSignInRequest(ctx, db.CreateSignInRequestParams{
-			Digest:      d.String(),
-			Provider:    r.Provider,
-			Nonce:       r.Nonce,
-			Verifier:    r.Verifier,
-			ReturnPath:  r.ReturnPath,
-			CreatedAtMs: codec.Millis(r.CreatedAt),
-			ExpiresAtMs: codec.Millis(r.ExpiresAt),
-			MaxAgeMs:    sql.NullInt64{Int64: r.MaxAge.Milliseconds(), Valid: r.HasMaxAge},
-		})
-
-		return err
-	})
-	if err != nil {
-		return fmt.Errorf("insert sign-in request: %w", err)
-	}
-
-	if n != 1 {
-		return session.ErrAlreadyExists
-	}
-
-	return nil
-}
-
-// TakeRequest implements session.Store.
-func (s *Store) TakeRequest(ctx context.Context, d session.Digest, at time.Time) (session.Request, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var row db.TakeSignInRequestRow
-
-	err := s.inTx(ctx, func(q *db.Queries) error {
-		var err error
-
-		row, err = q.TakeSignInRequest(ctx, d.String())
-
-		return err
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return session.Request{}, session.ErrNotFound
-	}
-
-	if err != nil {
-		return session.Request{}, fmt.Errorf("take sign-in request: %w", err)
-	}
-
-	if row.ExpiresAtMs <= codec.Millis(at) {
-		return session.Request{}, session.ErrNotFound
-	}
-
-	return session.Request{
-		CreatedAt:  codec.FromMillis(row.CreatedAtMs),
-		ExpiresAt:  codec.FromMillis(row.ExpiresAtMs),
-		Provider:   row.Provider,
-		Nonce:      row.Nonce,
-		Verifier:   row.Verifier,
-		ReturnPath: row.ReturnPath,
-		MaxAge:     time.Duration(row.MaxAgeMs.Int64) * time.Millisecond,
-		HasMaxAge:  row.MaxAgeMs.Valid,
-	}, nil
-}
-
-// PruneRequests implements session.Store.
-func (s *Store) PruneRequests(ctx context.Context, at time.Time) (int64, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var n int64
-
-	err := s.inTx(ctx, func(q *db.Queries) error {
-		var err error
-
-		n, err = q.PruneSignInRequests(ctx, codec.Millis(at))
-
-		return err
-	})
-	if err != nil {
-		return 0, fmt.Errorf("prune sign-in requests: %w", err)
-	}
-
-	return n, nil
 }
 
 // GetSessionPolicy implements session.PolicyStore.
@@ -481,7 +427,8 @@ func boundMillis(t time.Time) int64 {
 }
 
 // BindProvider implements session.ProviderStore. The insert keeps an
-// earlier record, so the read answers the issuer of the first start.
+// earlier record, so the read answers the issuer of the first start. The
+// check of a lost record runs in the transaction of the insert.
 func (s *Store) BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -500,12 +447,10 @@ func (s *Store) BindProvider(ctx context.Context, id, issuer string, at time.Tim
 	}
 
 	err = s.inTx(ctx, func(q *db.Queries) error {
-		return q.InsertOIDCProvider(ctx, db.InsertOIDCProviderParams{
-			ProviderID: id, Issuer: issuer, CreatedAtMs: codec.Millis(at),
-		})
+		return insertBinding(ctx, q, id, issuer, at)
 	})
 	if err != nil {
-		return "", fmt.Errorf("insert sign-in provider: %w", err)
+		return "", err
 	}
 
 	recorded, err = s.queries.GetOIDCProviderIssuer(ctx, id)

@@ -269,7 +269,7 @@ func (s *jobTokenServer) join(t *testing.T, pool string) jobTokenRunner {
 	}
 
 	resp, err := s.client.Send(t.Context(), &session.Request{
-		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil, NewConn: false,
 	})
 	if err != nil || resp.Status != http.StatusOK {
 		t.Fatalf("join = %+v, %v; want 200", resp, err)
@@ -298,7 +298,7 @@ func (s *jobTokenServer) call(t *testing.T, r jobTokenRunner, path string, body 
 	}
 
 	resp, err := s.client.Signed(t.Context(), r.priv, r.id, &session.Request{
-		Method: http.MethodPost, Path: path, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: path, Body: raw, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
@@ -360,7 +360,10 @@ func (s *jobTokenServer) dispatchJob(t *testing.T, pool string, unit identity.Ob
 	j.Phases = []job.Phase{{
 		Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		ProxyLogs: nil, Refusals: 0,
+		ProxyLogs: nil, Refusals: nil,
+		Waits:     0,
+		HeldToken: 0,
+		Decision:  nil,
 	}}
 	j.StartedBy, j.StartedByID = "ada", "prn-ada"
 	j.Source = job.SourceAPI
@@ -544,7 +547,11 @@ func TestJobTokenRefusedOnRESTRoute(t *testing.T) {
 		name: "state read with an unknown token", status: http.StatusUnauthorized, text: tokenEndText,
 	}, status, body, token)
 
-	resp, err := sess.Post(t.Context(), protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""})
+	resp, err := sess.Post(
+		t.Context(),
+		protocol.PathSessionFinish,
+		protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
+	)
 	if err != nil || resp.Status != http.StatusNoContent {
 		t.Fatalf("finish = %+v, %v; want 204", resp, err)
 	}

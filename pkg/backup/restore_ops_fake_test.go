@@ -106,6 +106,13 @@ func (l *restoreServiceLive) RecordRestoreReport(
 	return l.registry.setDevReport(ctx, id, report)
 }
 
+// LeaveRestoreMaintenance implements backup.RestoreOperations.
+func (l *restoreServiceLive) LeaveRestoreMaintenance(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID,
+) error {
+	return l.SetRestoreMaintenance(ctx, f, id, maintenance.StateMaintenance, maintenance.StateNormal)
+}
+
 // SetRestoreMaintenance implements backup.RestoreOperations.
 func (l *restoreServiceLive) SetRestoreMaintenance(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, expected, next maintenance.State,
@@ -326,7 +333,7 @@ func (l *restoreServiceLive) AppendRestoreAudit(
 		return nil, appendErr
 	}
 
-	if err := l.recordFence(ctx, f, id, nil); err != nil {
+	if err := l.recordFence(ctx, f, id, backup.RestoreAuditResult(entries)); err != nil {
 		return nil, err
 	}
 
@@ -342,11 +349,41 @@ func (l *restoreServiceLive) AppendRestoreAudit(
 func (l *restoreServiceLive) FinishRestore(
 	ctx context.Context, f durable.StepFence, end backup.RestoreEnd,
 ) (backup.RestoreRecord, error) {
-	if err := l.recordFence(ctx, f, end.ID, nil); err != nil {
+	op, err := l.ops.Get(ctx, f.Operation)
+	if err != nil {
+		return backup.RestoreRecord{}, fmt.Errorf("get: %w", err)
+	}
+
+	if _, swapped := op.Step(backup.RestoreStepSwap); swapped && end.LiveUnchanged {
+		return backup.RestoreRecord{}, backup.ErrRestoreLiveChanged
+	}
+
+	l.mu.Lock()
+	finishErr, loseErr := l.dev.finishErr, l.dev.loseErr
+
+	if finishErr == nil && len(end.Audit) > 0 {
+		finishErr = l.dev.appendErr
+	}
+	l.mu.Unlock()
+
+	if finishErr != nil {
+		return backup.RestoreRecord{}, finishErr
+	}
+
+	if fenceErr := l.recordFence(ctx, f, end.ID, nil); fenceErr != nil {
+		return backup.RestoreRecord{}, fenceErr
+	}
+
+	l.mu.Lock()
+	l.dev.appends = append(l.dev.appends, end.Audit...)
+	l.mu.Unlock()
+
+	row, err := l.end(ctx, end)
+	if err != nil {
 		return backup.RestoreRecord{}, err
 	}
 
-	return l.end(ctx, end)
+	return row, loseErr
 }
 
 // end ends the row of end.ID, and leaves the maintenance mode that the
@@ -384,25 +421,28 @@ func (l *restoreServiceLive) FailEndedRestores(
 		return nil, fmt.Errorf("list operations: %w", err)
 	}
 
-	texts := make(map[string]string, len(ops))
+	stopped := make(map[string]durable.Operation, len(ops))
 
 	for i := range ops {
-		if text, ended := endedText(ops[i].State); ended {
-			texts[ops[i].Key] = text
+		if ops[i].State == durable.StateCanceled || ops[i].State == durable.StateFailed {
+			stopped[ops[i].Key] = ops[i]
 		}
 	}
 
 	var failed []backup.RestoreRecord
 
 	for i := range rows {
-		text, ended := texts[backup.RestoreOperationKey(rows[i].ID)]
+		op, ended := stopped[backup.RestoreOperationKey(rows[i].ID)]
 		if !ended || (rows[i].State != backup.RestoreChecking && rows[i].State != backup.RestoreApplying) {
 			continue
 		}
 
+		text, report := backup.StoppedRestoreEnd(op)
+
 		row, err := l.end(ctx, backup.RestoreEnd{
-			ID: rows[i].ID, State: backup.RestoreFailed, Error: text, EndedAt: endedAt, DevReport: nil,
-			LeaveMaintenance: leave,
+			ID: rows[i].ID, State: backup.RestoreFailed, Error: text, EndedAt: endedAt, DevReport: report,
+			LeaveMaintenance: leave, Audit: nil,
+			LiveUnchanged: false,
 		})
 		if err != nil {
 			return failed, err
@@ -412,17 +452,6 @@ func (l *restoreServiceLive) FailEndedRestores(
 	}
 
 	return failed, nil
-}
-
-// endedText returns the error text of a restore whose operation is in
-// state, and whether the operation ended with no finish write.
-func endedText(state durable.State) (string, bool) {
-	text, ended := map[durable.State]string{
-		durable.StateCanceled: backup.RestoreCanceledText,
-		durable.StateFailed:   backup.RestoreStoppedText,
-	}[state]
-
-	return text, ended
 }
 
 // StageRestore implements backup.RestoreStaging over the check store of the
@@ -519,10 +548,10 @@ func (m applyMode) apply(ctx context.Context, l *restoreServiceLive) (backup.Kee
 	}
 
 	l.mu.Lock()
-	expired, runners := l.dev.expiredLeases, l.dev.runners
+	expired, jobs, runners := l.dev.expiredLeases, l.dev.jobs, l.dev.runners
 	l.mu.Unlock()
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Runners: runners}, l.ApplyStaging(ctx)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: jobs, Runners: runners}, l.ApplyStaging(ctx)
 }
 
 // ApplyRestoreArea implements backup.RestoreStaging over the applies of the
@@ -661,11 +690,11 @@ func (m *restoreServiceMaintenance) EnterWith(
 	m.mu.Unlock()
 
 	if enterErr != nil {
-		return maintenance.EnterResult{Canceled: nil}, enterErr
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, enterErr
 	}
 
 	if state == maintenance.StateMaintenance {
-		return maintenance.EnterResult{Canceled: nil}, nil
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: m.left}, nil
 	}
 
 	var canceled []string
@@ -675,15 +704,15 @@ func (m *restoreServiceMaintenance) EnterWith(
 
 		canceled, err = script.run(ctx, opts.Writer)
 		if err != nil {
-			return maintenance.EnterResult{Canceled: nil}, err
+			return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 		}
 	}
 
 	if err := opts.Writer.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance); err != nil {
-		return maintenance.EnterResult{Canceled: nil}, fmt.Errorf("enter: %w", err)
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("enter: %w", err)
 	}
 
-	return maintenance.EnterResult{Canceled: canceled}, nil
+	return maintenance.EnterResult{Entered: true, Canceled: canceled, Left: m.left}, nil
 }
 
 // RecheckWith implements backup.RestoreMaintenance: no work is active.
@@ -693,7 +722,7 @@ func (m *restoreServiceMaintenance) RecheckWith(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return maintenance.EnterResult{Canceled: nil}, m.enterErr
+	return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, m.enterErr
 }
 
 // LeaveWith implements backup.RestoreMaintenance.
@@ -711,7 +740,7 @@ func (m *restoreServiceMaintenance) LeaveWith(ctx context.Context, w maintenance
 		return nil
 	}
 
-	if err := w.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal); err != nil {
+	if err := w.LeaveMaintenance(ctx); err != nil {
 		return fmt.Errorf("leave: %w", err)
 	}
 

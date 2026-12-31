@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -29,16 +30,27 @@ func memoryRef(t *testing.T, item string) secret.ItemRef {
 	return ref
 }
 
+// memoryNamespace returns the namespace called name.
+func memoryNamespace(name namespace.Name) namespace.Namespace {
+	return namespace.Namespace{
+		ID:                  namespace.NewID(),
+		CreatedAt:           time.UnixMilli(1_700_000_000_000).UTC(),
+		Name:                name,
+		PrimaryInstallation: "local",
+		FailoverVersion:     1,
+		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
+	}
+}
+
 // memorySealed returns a MemorySealer with keys for u1 and u2, and the
 // content "plain text" sealed for u1 with the binding b1.
 func memorySealed(t *testing.T) (*secrettest.MemorySealer, []byte) {
 	t.Helper()
 
 	m := secrettest.NewMemorySealer()
-	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
 
 	for _, item := range []string{"u1", "u2"} {
-		if _, err := m.NewItemKey(t.Context(), nil, memoryRef(t, item), fence); err != nil {
+		if _, err := m.PrepareItemKey(t.Context(), memoryRef(t, item), memoryNamespace("acme")); err != nil {
 			t.Fatalf("new item key: %v", err)
 		}
 	}
@@ -102,8 +114,8 @@ func TestMemorySealerRefusesOtherContent(t *testing.T) {
 	}
 }
 
-// TestMemorySealerKeyErrors checks the errors of a missing key, of the fence
-// of another namespace and of a shredded key.
+// TestMemorySealerKeyErrors checks the errors of a missing key, of another
+// namespace and of a shredded key.
 func TestMemorySealerKeyErrors(t *testing.T) {
 	t.Parallel()
 
@@ -116,9 +128,9 @@ func TestMemorySealerKeyErrors(t *testing.T) {
 		t.Fatalf("seal with no key: err = %v, want ErrKeyNotFound", err)
 	}
 
-	other := namespace.Fence{Namespace: "other", FailoverVersion: 1}
-	if _, err := fresh.NewItemKey(ctx, nil, memoryRef(t, "u1"), other); !errors.Is(err, namespace.ErrFenced) {
-		t.Fatalf("key under the fence of another namespace: err = %v, want ErrFenced", err)
+	other := memoryNamespace("other")
+	if _, err := fresh.PrepareItemKey(ctx, memoryRef(t, "u1"), other); !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("key in another namespace: err = %v, want ErrFenced", err)
 	}
 
 	m, sealed := memorySealed(t)

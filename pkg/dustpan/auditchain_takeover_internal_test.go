@@ -208,7 +208,7 @@ func TestMigrationEndKeepsMaintenanceOfAnotherWait(t *testing.T) {
 
 	maint, err := maintenance.NewService(maintenance.Config{
 		Store: states, Namespaces: new(namespace.Service), Stacks: new(stack.Service),
-		Updates: new(stack.Updates), Workspaces: new(workspace.Service), Hold: nil,
+		Updates: new(stack.Updates), Workspaces: new(workspace.Service), Jobs: nil, Hold: nil,
 	})
 	if err != nil {
 		t.Fatalf("new maintenance service: %v", err)
@@ -387,6 +387,7 @@ func runTakeoverChainRunner(t *testing.T, chain *auditChain) *atomic.Int32 {
 					return chain.runMigrationStep(ctx, sc)
 				},
 			}},
+			EndStuck: nil,
 		}},
 		Lease:                takeoverHeldLease,
 		RenewEvery:           0,

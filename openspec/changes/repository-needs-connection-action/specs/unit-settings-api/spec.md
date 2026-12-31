@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
-### Requirement: A change of the repository needs the permission on the connection
+### Requirement: A change of the repository, the connection or the branch needs the permission on the connection
 
-The server SHALL ask for `namespace:use-git-host-connection` on the namespace when a write of the settings of a unit sets another repository, or when it changes or clears the connection. The rule SHALL apply also when the settings name no connection and when the namespace has no default connection. A refusal SHALL change nothing and SHALL write a denied audit entry. The limit for repeated refusals of one caller applies to the entries. The answer SHALL name the missing action and the action that a person needs to grant it. A write that keeps the repository and the connection SHALL NOT need the action, except with an `Idempotency-Key`.
+The server SHALL ask for `namespace:use-git-host-connection` on the namespace when a write of the settings of a unit changes `codeLocation.connection`, `codeLocation.repository` or `codeLocation.ref`: it sets, changes or clears one of them. The rule SHALL apply also when the settings name no connection and when the namespace has no default connection. A refusal SHALL change nothing and SHALL write a denied audit entry. The limit for repeated refusals of one caller applies to the entries. The answer SHALL name the missing action, the field that triggered the refusal and the action that a person needs to grant it. The answer SHALL NOT name a connection from the request. A write that keeps these three fields SHALL NOT need the action, except with an `Idempotency-Key` when its body names one of them.
 
 #### Scenario: Another repository of the default connection
 - **WHEN** a person with only `unit:manage` sets another repository and names no connection
@@ -13,17 +13,25 @@ The server SHALL ask for `namespace:use-git-host-connection` on the namespace wh
 - **THEN** the write needs the action
 
 #### Scenario: A namespace with no connection
-- **WHEN** the namespace has no Git host connection, and the same person sets a repository
+- **WHEN** the namespace has no Git host connection, and the same person sets a repository, a connection or a branch
 - **THEN** the server answers 403
 
 #### Scenario: A cleared connection
 - **WHEN** the settings name a connection, and the same person clears it and keeps the repository
 - **THEN** the server answers 403, also when the default connection cannot be read
 
+#### Scenario: A change of only the branch
+- **WHEN** the settings name a repository and a branch, and the same person changes or clears only the branch
+- **THEN** the server answers 403
+
 #### Scenario: Other settings
-- **WHEN** the same person changes the runner pool and keeps the repository
+- **WHEN** the same person changes the runner pool or the directory and keeps the connection, the repository and the branch
 - **THEN** the server stores the change
 
+#### Scenario: The refusal names the field and no connection value
+- **WHEN** a write without the action names an unavailable connection
+- **THEN** the answer 403 names the action, the field `codeLocation.connection` and the action that grants it, and holds no connection ID
+
 #### Scenario: A write with a key
-- **WHEN** the same person sends the repository with an `Idempotency-Key`, alone or in a bulk call
+- **WHEN** the same person sends a connection, a repository or a branch with an `Idempotency-Key`, alone or in a bulk call
 - **THEN** the server refuses the write of that unit

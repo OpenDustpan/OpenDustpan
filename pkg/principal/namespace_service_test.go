@@ -97,10 +97,10 @@ func TestCreateNamespacePrincipalRefusesNamespaceServicePrefix(t *testing.T) {
 
 	for _, subject := range serviceSubjects() {
 		_, err := svc.CreateNamespacePrincipal(t.Context(), testEntry(), "acme", principal.NamespaceInput{
-			Subject: subject, DisplayName: "",
+			Name: subject, DisplayName: "",
 		})
-		if !errors.Is(err, principal.ErrReservedSubject) {
-			t.Errorf("CreateNamespacePrincipal(%q) = %v, want ErrReservedSubject", subject, err)
+		if !errors.Is(err, principal.ErrInvalid) {
+			t.Errorf("CreateNamespacePrincipal(%q) = %v, want ErrInvalid", subject, err)
 		}
 	}
 }

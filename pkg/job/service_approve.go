@@ -25,8 +25,11 @@ import (
 //     and a phase with no approval gate that waits.
 //  5. The fresh MFA step of the approval of a destroy.
 //  6. An approval by an agent, by a subject that may not fill a slot, and by
-//     the starter when no approval gate allows it.
-//  7. The binding to the plan of the phase before, when there is one.
+//     the starter when no approval gate allows it. A machine can never
+//     approve its own job. Its principal ID must appear on a gate that
+//     allows machines and has no fresh authentication window.
+//  7. The fresh step against the window of each requirement of the approver.
+//  8. The binding to the plan of the phase before, when there is one.
 //
 // A rejection by the starter needs checks 1, 2 and 4 only. A rejection by an
 // agent is allowed, and a rejection never needs the plan or a fresh
@@ -74,7 +77,8 @@ func (s *service) Approve(
 	now := s.now().UTC()
 	ap := Approval{
 		Gate: GateApproval, For: nil, Subject: a.Principal.Subject, Agent: string(a.Agent), Verdict: v,
-		Comment: comment, Plan: nil, At: now, Auth: "", AuthAt: time.Time{},
+		Comment: comment, Plan: nil, At: now, Auth: "", AuthAt: time.Time{}, Credential: credentialOf(a.Principal),
+		MachineID: "",
 	}
 
 	if v == VerdictApprove {
@@ -114,6 +118,11 @@ func (s *service) checkApproval(ctx context.Context, j *Job, a Actor, w waiting,
 		return err
 	}
 
+	err = checkWindows(a, ap, w)
+	if err != nil {
+		return err
+	}
+
 	err = s.checkPlan(j, ap)
 	if err != nil {
 		return err
@@ -134,11 +143,13 @@ func (s *service) checkApproval(ctx context.Context, j *Job, a Actor, w waiting,
 // service without a guard fails closed.
 func checkDestroyAuth(a Actor, ap *Approval, w waiting) error {
 	if !w.freshRequired {
-		// Defense in depth: the HTTP handler and the job store also allow only a
-		// person here. This check stays so that a service, a workload or an agent
-		// never gets the authentication none, whatever credential it holds.
-		if a.Agent != "" || a.Principal.Kind != identity.KindPerson {
-			return fmt.Errorf("%w: only a person can approve a destroy when the setting is off", ErrAuthStale)
+		// Defense in depth: the HTTP handler and the job store also refuse a
+		// caller that cannot approve. This check stays so that a workload, a job
+		// token or an agent never gets the authentication none. checkMachine
+		// refuses a machine that no requirement names.
+		if a.Agent != "" || (!ApprovesAsPerson(a.Principal) && !ApprovesAsMachine(a.Principal)) {
+			return fmt.Errorf("%w: only a person or a named machine can approve a destroy when the setting is off",
+				ErrAuthStale)
 		}
 
 		ap.Auth, ap.AuthAt = ConfirmAuthNone, time.Time{}
@@ -154,6 +165,59 @@ func checkDestroyAuth(a Actor, ap *Approval, w waiting) error {
 	ap.Auth, ap.AuthAt = fresh.auth, fresh.at
 
 	return nil
+}
+
+// checkWindows keeps in ap.For only the gates whose window the fresh step of
+// the approver meets, and refuses the approval when none is left. A gate with
+// no window needs no step. The approval records the step only when it fills a
+// gate that has a window, or when it approves a destroy. While the setting
+// freshAuthEnabled is off, no window applies.
+//
+// Defense in depth: the HTTP handler, the job store and Gate.AcceptsStep in the
+// count of the gates check the step too. This check stays so that another
+// caller cannot skip it. It does not rely on them.
+func checkWindows(a Actor, ap *Approval, w waiting) error {
+	if !w.freshRequired {
+		return nil
+	}
+
+	auth, authAt := sessionStep(a, ap.At)
+	windowed := false
+
+	ap.For = slices.DeleteFunc(ap.For, func(name string) bool {
+		i := slices.IndexFunc(w.gates, func(g Gate) bool { return g.Name == name })
+		if i < 0 || !w.gates[i].AcceptsStep(auth, authAt, ap.At) {
+			return true
+		}
+
+		windowed = windowed || w.gates[i].FreshAuth.Set
+
+		return false
+	})
+
+	if len(ap.For) == 0 {
+		return fmt.Errorf("%w: %w: authenticate again and approve again", ErrAuthStale, ErrStepWindow)
+	}
+
+	if windowed {
+		ap.Auth, ap.AuthAt = auth, authAt
+	}
+
+	return nil
+}
+
+// sessionStep returns the fresh step of a, or none. Only the console session
+// of a person gives a step. A token or an agent never gives one, even when its
+// caller supplies a step.
+func sessionStep(a Actor, now time.Time) (ConfirmAuth, time.Time) {
+	if a.Agent != "" || a.Principal.Kind != identity.KindPerson ||
+		a.Principal.Credential != identity.CredentialSession || a.Principal.TokenID != "" ||
+		!a.ConfirmAuth.Valid() || a.AuthAt.IsZero() || a.AuthAt.After(now) ||
+		now.Sub(a.AuthAt) > ConfirmFreshness {
+		return "", time.Time{}
+	}
+
+	return a.ConfirmAuth, a.AuthAt
 }
 
 // checkVerdict is the boundary check: an allowlist of the two verdicts and
@@ -251,7 +315,11 @@ func waitingGates(j *Job, policy gate.ApproverPolicy, freshRequired bool) ([]Gat
 // fill.
 func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Gate, ap *Approval) error {
 	if a.Agent != "" {
-		return fmt.Errorf("%w: agent %q cannot approve; only a person can", ErrAgentDenied, clip(string(a.Agent)))
+		return fmt.Errorf(
+			"%w: agent %q cannot approve; only a person or a named machine can",
+			ErrAgentDenied,
+			clip(string(a.Agent)),
+		)
 	}
 
 	// Defense in depth: the matching does not count such a subject either, and
@@ -264,6 +332,22 @@ func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Ga
 		}
 	}
 
+	if ApprovesAsPerson(a.Principal) {
+		return s.checkPerson(ctx, j, a, gates, ap)
+	}
+
+	if ApprovesAsMachine(a.Principal) {
+		return s.checkMachine(ctx, j, a, gates, ap)
+	}
+
+	return refusedCredential(j, a)
+}
+
+// checkPerson refuses the approval of a person in a session for a job that the
+// person started when no gate allows it, for a phase that the person approved
+// already, and for a phase with no gate that holds the person. It sets ap.For
+// to the gates that the approval can fill.
+func (s *service) checkPerson(ctx context.Context, j *Job, a Actor, gates []Gate, ap *Approval) error {
 	// The subject is the one test for the starter: a user who started the job
 	// through an agent is the starter by subject. Without a gate that allows
 	// it, the starter cannot approve.
@@ -298,6 +382,25 @@ func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Ga
 	ap.For = holding
 
 	return nil
+}
+
+// storeRefusal returns err, and a denial of action on unit when the store
+// refuses the approver. The principal can be disabled or made again after the
+// service read it.
+func storeRefusal(err error, action identity.Action, unit identity.Object) error {
+	if !errors.Is(err, ErrApproverCredential) {
+		return err
+	}
+
+	return &DeniedError{Action: action, Object: unit, Err: fmt.Errorf("%w: %w", identity.ErrDenied, err)}
+}
+
+// refusedCredential returns the denial of a caller that never approves.
+func refusedCredential(j *Job, a Actor) error {
+	return &DeniedError{
+		Action: ActionJobApprove, Object: j.Spec.Unit,
+		Err: fmt.Errorf("%w: %w: %s", identity.ErrDenied, ErrApproverCredential, credentialName(a.Principal)),
+	}
 }
 
 // approvedAlready reports whether subject has an approval on the phase.
@@ -393,7 +496,7 @@ func (s *service) holdsApprover(ctx context.Context, g *Gate, subject, id string
 		return false, err
 	}
 
-	if len(g.Users) == 0 && len(g.Groups) == 0 && !g.UnitOwners {
+	if len(g.Users) == 0 && len(g.Groups) == 0 && len(g.MachineIDs) == 0 && !g.UnitOwners {
 		return true, nil
 	}
 
@@ -530,7 +633,7 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 		c.Event = EventApprovalRecorded
 	}
 
-	e, err := s.approvalEntry(j, a, ap, as, c.Event)
+	e, err := s.approvalEntry(ctx, j, a, &c, as)
 	if err != nil {
 		return Job{}, fmt.Errorf("record approval: %w", err)
 	}
@@ -552,7 +655,7 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 
 	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{e})
 	if err != nil {
-		return Job{}, fmt.Errorf("record approval: %w", err)
+		return Job{}, fmt.Errorf("record approval: %w", storeRefusal(err, as.action, j.Spec.Unit))
 	}
 
 	s.dispatchNow(ctx, c.Event, stored.ID)
@@ -565,14 +668,15 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 // and the authentication when there are any. The comment is the reason. An
 // agent reference that the block cannot hold fails here, before any write.
 func (s *service) approvalEntry(
-	j *Job, a Actor, ap *Approval, as recordAs, ev Event,
+	ctx context.Context, j *Job, a Actor, c *Change, as recordAs,
 ) (audit.Entry, error) {
+	ap := c.Approval
 	changes := []audit.Change{
 		{Key: "job", Old: nil, New: string(j.ID), Layer: "", TakesEffect: ""},
 		{Key: "verdict", Old: nil, New: string(ap.Verdict), Layer: "", TakesEffect: ""},
 		{Key: "phase", Old: nil, New: string(j.Phases[j.Current].Kind), Layer: "", TakesEffect: ""},
 		{Key: "operation", Old: nil, New: string(j.Spec.Operation), Layer: "", TakesEffect: ""},
-		{Key: "event", Old: nil, New: string(ev), Layer: "", TakesEffect: ""},
+		{Key: "event", Old: nil, New: string(c.Event), Layer: "", TakesEffect: ""},
 	}
 
 	// Defense in depth: the Validate check of the audit store refuses the
@@ -591,6 +695,10 @@ func (s *service) approvalEntry(
 		changes = append(changes, audit.Change{
 			Key: "requirements", Old: nil, New: strings.Join(ap.For, ","), Layer: "", TakesEffect: "",
 		})
+	}
+
+	if ap.Machine() {
+		changes = append(changes, s.machineChanges(ctx, j, a.Principal.TokenID, ap)...)
 	}
 
 	if ap.Plan != nil {

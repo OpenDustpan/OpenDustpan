@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"testing"
 	"time"
@@ -29,6 +30,9 @@ import (
 const (
 	signInCoveringTest     = "TestPasskeySignIn"
 	breakGlassCoveringTest = "TestBreakGlassPasskey"
+
+	// secondFactorCoveringTest gives a passkey after a password.
+	secondFactorCoveringTest = "TestSecondFactorSignIn"
 )
 
 // passkeySignInAllowEntries returns the routes of the passkey sign-in. No CLI
@@ -41,12 +45,22 @@ func passkeySignInAllowEntries() []AllowEntry {
 
 	return []AllowEntry{
 		{
-			Method: "POST", Path: "/api/dustpan/v1/sign-in/passkey/begin", CoveringTest: signInCoveringTest,
+			Method: http.MethodPost, Path: "/api/dustpan/v1/sign-in/passkey/begin", CoveringTest: signInCoveringTest,
 			Reason: reason,
 		},
 		{
-			Method: "POST", Path: "/api/dustpan/v1/sign-in/passkey/finish", CoveringTest: signInCoveringTest,
+			Method: http.MethodPost, Path: "/api/dustpan/v1/sign-in/passkey/finish", CoveringTest: signInCoveringTest,
 			Reason: reason,
+		},
+		{
+			Method:       http.MethodPost,
+			Path:         "/api/dustpan/v1/sign-in/second-factor",
+			CoveringTest: secondFactorCoveringTest,
+			Reason:       reason,
+		},
+		{
+			Method: http.MethodPost, Path: "/api/dustpan/v1/sign-in/second-factor/passkey-options",
+			CoveringTest: secondFactorCoveringTest, Reason: reason,
 		},
 	}
 }
@@ -135,6 +149,8 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 
 	rows, ok := st.(interface {
 		mfa.PasskeyStore
+		mfasvc.UsedResponses
+		mfasvc.PrincipalRecords
 		mfasvc.Auditor
 		access.Store
 	})
@@ -148,7 +164,16 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: rows, RP: rp, Audit: rows, Now: nil, Log: slog.Default(), Authorizer: nil, Reach: nil,
+		Store:       rows,
+		Used:        rows,
+		Principals:  rows,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       rows,
+		Now:         nil,
+		Log:         slog.Default(),
+		Authorizer:  nil,
+		Reach:       nil,
 		FreshWindow: nil,
 	})
 	if err != nil {

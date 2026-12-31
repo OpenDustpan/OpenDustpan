@@ -115,13 +115,10 @@ func TestMemBeatPrunesStaleOwners(t *testing.T) {
 	}
 }
 
-// TestHeartbeatSuiteSensitivity runs the heartbeat case that must catch a
-// store that takes the time from the clock of the instance, and checks that
-// this case fails.
+// TestHeartbeatSuiteSensitivity runs, for each broken store, the heartbeat
+// case that must catch it, and checks that this case fails.
 func TestHeartbeatSuiteSensitivity(t *testing.T) {
 	t.Parallel()
-
-	const catcher = "an_instance_clock_ahead_or_behind_cannot_move_a_beat"
 
 	if rule := os.Getenv(durabletestFake); rule != "" {
 		durabletest.RunHeartbeats(t, func(t *testing.T) durabletest.HeartbeatHarness {
@@ -133,10 +130,19 @@ func TestHeartbeatSuiteSensitivity(t *testing.T) {
 		return
 	}
 
-	out := runSuiteCaseAgainstFake(t, "TestHeartbeatSuiteSensitivity", durabletest.BreakClock, catcher)
+	for rule, catcher := range map[string]string{
+		durabletest.BreakClock:     "an_instance_clock_ahead_or_behind_cannot_move_a_beat",
+		durabletest.BreakBeatEqual: "a_beat_at_the_time_of_an_expiry_does_not_take_the_expiry_back",
+	} {
+		t.Run(rule, func(t *testing.T) {
+			t.Parallel()
 
-	if !strings.Contains(out, "--- FAIL: TestHeartbeatSuiteSensitivity/"+catcher+" ") {
-		t.Fatalf("the case %s did not fail against the store that breaks %q:\n%s", catcher, durabletest.BreakClock, out)
+			out := runSuiteCaseAgainstFake(t, "TestHeartbeatSuiteSensitivity", rule, catcher)
+
+			if !strings.Contains(out, "--- FAIL: TestHeartbeatSuiteSensitivity/"+catcher+" ") {
+				t.Fatalf("the case %s did not fail against the store that breaks %q:\n%s", catcher, rule, out)
+			}
+		})
 	}
 }
 
@@ -205,7 +211,18 @@ func TestSuiteSensitivity(t *testing.T) {
 		{durabletest.BreakLive, "a_live_claim_blocks_another_claim"},
 		{durabletest.BreakTxStart, "a_claim_that_expires_inside_a_step_transaction_cannot_write"},
 		{durabletest.BreakExpiryCount, "only_a_takeover_of_an_expired_claim_counts_an_expiry"},
+		{durabletest.BreakGapCount, "an_expiry_does_not_count_when_its_holder_beat_after_it"},
+		{durabletest.BreakBeatBefore, "an_expiry_counts_when_its_holder_beat_only_before_it"},
+		{durabletest.BreakBeatOwner, "an_expiry_counts_when_only_another_owner_beat_after_it"},
+		{durabletest.BreakRecheck, "a_second_check_takes_back_an_expiry_whose_holder_beat_after_the_takeover"},
+		{durabletest.BreakRecheckBefore, "a_second_check_keeps_the_expiry_of_a_holder_that_beat_only_before_it"},
+		{durabletest.BreakLivingCount, "a_runner_ends_an_operation_at_20_living_expiries"},
+		{durabletest.BreakLivingEnd, "the_record_of_a_failure_keeps_the_living_expiries"},
+		{durabletest.BreakLivingReset, "a_recorded_step_sets_the_living_expiries_to_0"},
+		{durabletest.BreakLivingDead, "a_stopped_holder_does_not_change_the_living_expiries"},
+		{durabletest.BreakRecheckLiving, "a_second_check_adds_a_living_expiry_of_the_open_step_only"},
 		{durabletest.BreakMaxVersions, "a_claim_skips_a_version_above_its_limit"},
+		{durabletest.BreakAvoid, "an_avoided_owner_does_not_get_the_operation,_and_another_owner_does"},
 	}
 
 	for _, tc := range cases {

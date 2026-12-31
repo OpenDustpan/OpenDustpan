@@ -75,8 +75,8 @@ func (s plainSetup) signIn(t *testing.T, opts oauth.Options) plainResult {
 
 	back := authorize(t, s.provider, authURL)
 
-	if stateErr := oauth.CheckState(back.state, pending); stateErr != nil {
-		t.Fatalf("state of the callback: %v", stateErr)
+	if back.state == "" || back.state != pending.State {
+		t.Fatal("the callback has another state than the request")
 	}
 
 	id, err := s.client.Finish(t.Context(), back.code, pending)
@@ -411,6 +411,21 @@ func TestPlainSubjectIsSubOnly(t *testing.T) {
 			t.Fatalf("finish = %+v, %v; want the subject of sub and the mapped display name", got.id, got.err)
 		}
 	})
+}
+
+// TestPlainFinishRefusesNoVerifier proves that a callback whose sign-in request
+// has no PKCE verifier exchanges no code.
+func TestPlainFinishRefusesNoVerifier(t *testing.T) {
+	t.Parallel()
+
+	s := newPlainSetup(t, fault(func(*oauthtest.Faults) {}), oauth.Claims{Name: "", Username: "", Email: ""})
+
+	_, err := s.client.Finish(t.Context(), "code", oauth.Pending{
+		State: "state", Nonce: "", Verifier: "", MaxAge: 0, HasMaxAge: false,
+	})
+	if !errors.Is(err, oauth.ErrState) {
+		t.Fatalf("finish with no verifier = %v, want ErrState", err)
+	}
 }
 
 // checkSubjectMissing fails unless a sign-in with the user-info answer body

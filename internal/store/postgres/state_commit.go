@@ -8,8 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -54,8 +56,10 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 		return err
 	}
 
-	return c.store.inFencedUpdateTx(ctx, c.fence, func(q *db.Queries) error {
-		tx := c.store.publication(q, c.fence)
+	return c.store.inFencedUpdateTx(ctx, c.fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
+		tx := c.store.publication(locked, c.fence)
 
 		wrow, guardErr := checkFinalizeGuards(ctx, tx, sv, row, &claim.Expect)
 		if guardErr != nil {
@@ -66,13 +70,18 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 		if liveErr != nil {
 			return liveErr
 		}
-
+		if serialErr := recordFinalizeSerial(ctx, q, &live, &sv); serialErr != nil {
+			return serialErr
+		}
 		if writeErr := writeFinalize(ctx, tx.unitStateTx, wrow, row); writeErr != nil {
 			return writeErr
 		}
+		if touchErr := touchOfFinalize(ctx, q, wrow.ID, row.ID, claim); touchErr != nil {
+			return touchErr
+		}
 		return recordMerge(
 			ctx,
-			q,
+			locked,
 			codec.MergeRecord{
 				Namespace:   c.fence.Namespace,
 				WorkspaceID: wrow.ID,
@@ -80,6 +89,7 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 				Version:     row.ID,
 				Parent:      wrow.CurrentStateVersionID,
 				Base:        live.Base,
+				NoState:     live.NoState,
 				Claim:       live.ID,
 				Job:         live.JobID,
 				Holder:      live.Holder,
@@ -89,7 +99,9 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 	})
 }
 
-func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error {
+func recordMerge(ctx context.Context, locked auditlock.Tx, m codec.MergeRecord) error {
+	q := locked.Queries()
+
 	entry, err := m.Entry()
 	if err != nil {
 		return err
@@ -104,8 +116,65 @@ func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error 
 	if n != 1 {
 		return workspace.ErrConcurrentModification
 	}
-	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
+	if _, err = appendAuditEntry(ctx, locked, entry); err != nil {
 		return fmt.Errorf("record merge: %w", err)
+	}
+	return nil
+}
+
+// recordFinalizeSerial checks the durable attempt for an exclusive write.
+// A stream declared a placeholder. Its final serial comes from the document.
+func recordFinalizeSerial(
+	ctx context.Context,
+	q *db.Queries,
+	live *db.GetLiveClaimOfStateVersionRow,
+	sv *workspace.StateVersion,
+) error {
+	if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace {
+		// Defense in depth: the service rejects force before it reads
+		// the body. Do not rely on it for either the pending or final flag.
+		if sv.Force || live.Force {
+			return workspace.ErrJobWrite
+		}
+		if err := checkWholeAttempt(ctx, q, sv.Workspace.String(), live); err != nil {
+			return err
+		}
+		live.ClientSerial = sv.Serial
+	}
+	return recordClientSerial(ctx, q, live)
+}
+
+// recordClientSerial checks the client serial of the pending version against
+// the claim live, and records it as the last one of the claim. The workspace
+// row is locked, so two commits of one claim run one after the other.
+func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClaimOfStateVersionRow) error {
+	serials := codec.ClaimSerialRow{
+		ClaimID: live.ID, Client: live.ClientSerial, Last: live.LastClientSerial, Base: live.BaseSerial,
+		Force: live.Force,
+	}
+	if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace && live.NoState && live.Base == "" &&
+		live.LastClientSerial == -1 {
+		return setClientSerial(ctx, q, live.ID, live.ClientSerial)
+	}
+	if err := serials.Check(); err != nil {
+		return err
+	}
+	return setClientSerial(ctx, q, live.ID, live.ClientSerial)
+}
+
+// setClientSerial records serial as the last client serial of the live claim
+// claimID.
+func setClientSerial(ctx context.Context, q *db.Queries, claimID string, serial int64) error {
+	n, err := q.RecordWorkspaceClaimSerial(ctx, db.RecordWorkspaceClaimSerialParams{ClientSerial: serial, ID: claimID})
+	if err != nil {
+		return fmt.Errorf("record client serial of claim: %w", err)
+	}
+	// Defense in depth: the read of the live claim runs in this transaction and
+	// gives no row for a claim that ended. This check does not rely on that read
+	// or on the lock. It stays so that a commit never goes on with a client
+	// serial that no claim recorded.
+	if n != 1 {
+		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, claimID)
 	}
 	return nil
 }
@@ -132,7 +201,11 @@ func checkClaimLive(
 }
 
 // commitFinalize finalizes sv in one fenced transaction, with the expected
-// current version when expect is set.
+// current version when expect is set. A version that was written without the
+// workspace lock is final at once. It closes the jobs that wait for it and ends
+// their claims, so its transaction holds the audit lock. Any other version gets
+// final when the workspace lock ends. Its transaction keeps the shared lock and
+// does not hold up the other writes of the namespace.
 func (c stateCommit) commitFinalize(
 	ctx context.Context, sv workspace.StateVersion, expect *workspace.StateVersionID,
 ) error {
@@ -141,8 +214,16 @@ func (c stateCommit) commitFinalize(
 		return err
 	}
 
-	return c.store.inFencedTx(ctx, c.fence, func(q *db.Queries) error {
-		return finalizeInTx(ctx, c.store.publication(q, c.fence), sv, row, expect)
+	if !row.UnlockedWrite {
+		return c.store.inFencedTx(ctx, c.fence, func(q *db.Queries) error {
+			tx := unitStateTx{q: q, locked: auditlock.Tx{}, logger: c.store.logger}
+
+			return finalizeInTx(ctx, publicationTx{unitStateTx: tx, namespace: c.fence.Namespace}, sv, row, expect)
+		})
+	}
+
+	return c.store.inSharedAppendTx(ctx, c.fence, func(locked auditlock.Tx) error {
+		return finalizeInTx(ctx, c.store.publication(locked, c.fence), sv, row, expect)
 	})
 }
 
@@ -160,7 +241,34 @@ func (c stateCommit) finalizeRestore(
 		return err
 	}
 
-	return c.store.inFencedAuditedTx(ctx, c.fence, &e, func(q *db.Queries) error {
-		return finalizeInTx(ctx, c.store.publication(q, c.fence), sv, row, expect)
+	return c.store.inFencedAuditedTxWith(ctx, c.fence, &e, func(locked auditlock.Tx) error {
+		return finalizeInTx(ctx, c.store.publication(locked, c.fence), sv, row, expect)
 	})
+}
+
+// checkWholeAttempt holds the operation through commit and checks its lease
+// against the database clock. Defense in depth: the parent check cannot
+// detect takeover before the first snapshot. Check the live attempt here.
+func checkWholeAttempt(
+	ctx context.Context,
+	q *db.Queries,
+	workspaceID string,
+	live *db.GetLiveClaimOfStateVersionRow,
+) error {
+	row, err := q.GetJobClaimForShare(ctx, db.GetJobClaimForShareParams{ID: live.JobID, UnitID: workspaceID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return workspace.ErrClaimEnded
+	}
+	if err != nil {
+		return fmt.Errorf("read the job of the workspace claim: %w", err)
+	}
+	nowMs, err := q.DatabaseNowMs(ctx)
+	if err != nil {
+		return fmt.Errorf("read database clock: %w", err)
+	}
+	held, ok := jobClaimRow(db.GetJobClaimRow(row)).Live(nowMs)
+	if !ok || identity.NewJobAttempt(held.Operation, held.Token) != identity.StoredJobAttempt(live.OriginAttempt) {
+		return workspace.ErrClaimEnded
+	}
+	return nil
 }

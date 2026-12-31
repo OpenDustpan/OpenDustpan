@@ -180,36 +180,6 @@ func (s *Store) GetWorkspaceByID(ctx context.Context, id workspace.ID) (workspac
 	return w, nil
 }
 
-// GetWorkspacesByID implements workspace.Store.
-func (s *Store) GetWorkspacesByID(ctx context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
-	if len(ids) == 0 {
-		return []workspace.Workspace{}, nil
-	}
-
-	encoded, err := idsJSON(ids)
-	if err != nil {
-		return nil, err
-	}
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	rows, err := s.queries.ReadWorkspacesByID(ctx, encoded)
-	if err != nil {
-		return nil, fmt.Errorf("select workspaces: %w", err)
-	}
-
-	out := make([]workspace.Workspace, 0, len(rows))
-
-	for i := range rows {
-		w := workspaceFromRow(rows[i].Workspace, rows[i].NamespaceID)
-		w.InCollection = rows[i].InCollection
-		out = append(out, w)
-	}
-
-	return out, nil
-}
-
 // ListWorkspaces implements workspace.Store.
 func (s *Store) ListWorkspaces(ctx context.Context, ns namespace.Name) ([]workspace.Workspace, error) {
 	s.mu.RLock()
@@ -294,7 +264,8 @@ func (s *Store) SaveWorkspace(ctx context.Context, w workspace.Workspace, fence 
 // concurrent lock of the workspace either runs before the check or waits
 // until the delete commits.
 func (s *Store) DeleteWorkspace(
-	ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion,
+	ctx context.Context, ref workspace.Ref, guard workspace.DeleteGuard, fence namespace.Fence,
+	d inventory.Deletion,
 ) error {
 	// Defense in depth: the transaction checks the audit scope against the
 	// fence. A direct caller can still supply a reference in another namespace.
@@ -328,10 +299,8 @@ func (s *Store) DeleteWorkspace(
 			return busyErr
 		}
 
-		// The workspace DELETE operation is forced. Record the count for the audit entry.
-		source := graph.Unit{Namespace: ref.Namespace, Tool: workspace.InventoryTool, ID: row.ID}
-		if err := checkFollowers(ctx, q, &e, source, triggerstore.ForcedDelete); err != nil {
-			return err
+		if guardErr := checkDeleteGuard(ctx, q, guard, row, &e); guardErr != nil {
+			return guardErr
 		}
 
 		n, deleteErr := q.SoftDeleteWorkspace(ctx, db.SoftDeleteWorkspaceParams{
@@ -350,6 +319,27 @@ func (s *Store) DeleteWorkspace(
 
 		return moveWorkspaceInventoryToDeleted(ctx, q, ref, row.ID, d)
 	})
+}
+
+// checkDeleteGuard checks the guard against the row that the transaction holds:
+// the state that the caller counted must still be the current one. Then it checks
+// the followers. A forced delete records their number on e.
+func checkDeleteGuard(
+	ctx context.Context, q *db.Queries, guard workspace.DeleteGuard, row db.Workspace, e *audit.Entry,
+) error {
+	err := guard.Allow(e.Action, workspace.ID(row.ID), workspace.StateVersionID(row.CurrentStateVersionID))
+	if err != nil {
+		return fmt.Errorf("check the counted state: %w", err)
+	}
+
+	followers := triggerstore.NormalDelete
+	if guard.Mode == workspace.DeleteForced {
+		followers = triggerstore.ForcedDelete
+	}
+
+	source := graph.Unit{Namespace: namespace.Name(row.Namespace), Tool: workspace.InventoryTool, ID: row.ID}
+
+	return checkFollowers(ctx, q, e, source, followers)
 }
 
 // refuseBusyWorkspace returns ErrLocked while the workspace holds a lock, and
@@ -481,6 +471,27 @@ func (s *Store) GetStateVersion(
 
 	if err != nil {
 		return workspace.StateVersion{}, fmt.Errorf("select state version: %w", err)
+	}
+
+	return stateFromRow(row)
+}
+
+// LatestStateVersionOfClaim implements workspace.StateStore.
+func (s *Store) LatestStateVersionOfClaim(
+	ctx context.Context, ws workspace.ID, claimID string,
+) (workspace.StateVersion, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	row, err := s.queries.GetLatestStateVersionOfClaim(
+		ctx, db.GetLatestStateVersionOfClaimParams{WorkspaceID: ws.String(), ClaimID: claimID},
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
+	}
+
+	if err != nil {
+		return workspace.StateVersion{}, fmt.Errorf("select the last state version of a claim: %w", err)
 	}
 
 	return stateFromRow(row)
@@ -945,9 +956,14 @@ func (s *Store) FinalizeStateVersionForClaim(
 		if liveErr != nil {
 			return liveErr
 		}
-
+		if serialErr := recordFinalizeSerial(ctx, q, &live, &sv); serialErr != nil {
+			return serialErr
+		}
 		if writeErr := writeFinalize(ctx, tx.unitStateTx, wrow, row); writeErr != nil {
 			return writeErr
+		}
+		if touchErr := touchOfFinalize(ctx, q, wrow.ID, row.ID, c); touchErr != nil {
+			return touchErr
 		}
 		return recordMerge(
 			ctx,
@@ -959,6 +975,7 @@ func (s *Store) FinalizeStateVersionForClaim(
 				Version:     row.ID,
 				Parent:      wrow.CurrentStateVersionID,
 				Base:        live.Base,
+				NoState:     live.NoState != 0,
 				Claim:       live.ID,
 				Job:         live.JobID,
 				Holder:      live.Holder,
@@ -985,6 +1002,65 @@ func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error 
 	}
 	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
 		return fmt.Errorf("record merge: %w", err)
+	}
+	return nil
+}
+
+// recordFinalizeSerial checks the durable attempt for an exclusive write.
+// A stream declared a placeholder. Its final serial comes from the document.
+func recordFinalizeSerial(
+	ctx context.Context,
+	q *db.Queries,
+	live *db.GetLiveClaimOfStateVersionRow,
+	sv *workspace.StateVersion,
+) error {
+	if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace {
+		// Defense in depth: the service rejects force before it reads
+		// the body. Do not rely on it for either the pending or final flag.
+		if sv.Force || live.Force {
+			return workspace.ErrJobWrite
+		}
+		if err := checkWholeAttempt(ctx, q, sv.Workspace.String(), live); err != nil {
+			return err
+		}
+		live.ClientSerial = sv.Serial
+	}
+	return recordClientSerial(ctx, q, live)
+}
+
+// recordClientSerial checks the client serial of the pending version against
+// the claim live, and records it as the last one of the claim. SQLite
+// runs one write transaction at a time, so two commits of one claim run one
+// after the other.
+func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClaimOfStateVersionRow) error {
+	serials := codec.ClaimSerialRow{
+		ClaimID: live.ID, Client: live.ClientSerial, Last: live.LastClientSerial, Base: live.BaseSerial,
+		Force: live.Force,
+	}
+	if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace && live.NoState != 0 &&
+		live.Base == "" &&
+		live.LastClientSerial == -1 {
+		return setClientSerial(ctx, q, live.ID, live.ClientSerial)
+	}
+	if err := serials.Check(); err != nil {
+		return err
+	}
+	return setClientSerial(ctx, q, live.ID, live.ClientSerial)
+}
+
+// setClientSerial records serial as the last client serial of the live claim
+// claimID.
+func setClientSerial(ctx context.Context, q *db.Queries, claimID string, serial int64) error {
+	n, err := q.RecordWorkspaceClaimSerial(ctx, db.RecordWorkspaceClaimSerialParams{ClientSerial: serial, ID: claimID})
+	if err != nil {
+		return fmt.Errorf("record client serial of claim: %w", err)
+	}
+	// Defense in depth: the read of the live claim runs in this transaction and
+	// gives no row for a claim that ended. This check does not rely on that read
+	// or on the lock. It stays so that a commit never goes on with a client
+	// serial that no claim recorded.
+	if n != 1 {
+		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, claimID)
 	}
 	return nil
 }
@@ -1277,7 +1353,50 @@ func finalizeInTx(
 		return err
 	}
 
+	if heldErr := passStrictClaim(ctx, tx.q, row, sv.Force); heldErr != nil {
+		return heldErr
+	}
+
 	return writeFinalize(ctx, tx.unitStateTx, wrow, row)
+}
+
+// passStrictClaim refuses a finalize with no claim while a strict claim is
+// live on the workspace, except of the job of that claim. A strict claim
+// registers under the same row lock, so either the claim sees this version as
+// current, or this check sees the claim. A write of the job of the claim
+// records its serial on the claim, so that a later upload under the claim
+// cannot replace it with an older document.
+//
+// Defense in depth: the service refuses the write before it reads the body.
+// This check does not rely on the service; it stays so that a claim that
+// registers after that read still stops the commit.
+func passStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionRow, force bool) error {
+	held, err := q.GetLiveStrictClaimOfWorkspace(ctx, db.GetLiveStrictClaimOfWorkspaceParams{
+		WorkspaceID: row.WorkspaceID, NowMs: row.FinalizedAtMs,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read the strict claim of the workspace: %w", err)
+	}
+
+	// Defense in depth: the service selects the claim path before reading
+	// the body. An exclusive claim that arrived later must also require
+	// the parent check and the touch of all addresses.
+	if workspace.StrictCase(held.StrictCase) != workspace.StrictWholeWorkspace &&
+		codec.SameJob(held.JobID, row.OriginJob) {
+		serials := codec.ClaimSerialRow{
+			ClaimID: held.ID, Client: row.Serial, Last: held.LastClientSerial, Base: -1, Force: force,
+		}
+
+		return setClientSerial(ctx, q, held.ID, serials.AfterDirectWrite())
+	}
+
+	return &workspace.WholeUnitHeldError{
+		Claim: held.ID, Job: held.JobID, Case: workspace.StrictCase(held.StrictCase),
+	}
 }
 
 // checkFinalizeGuards runs the port checks of a finalize and returns the
@@ -1757,6 +1876,7 @@ func stateFromRow(row db.StateVersion) (workspace.StateVersion, error) {
 		FinalizedAtMs:     row.FinalizedAtMs,
 		UploadExpiresAtMs: row.UploadExpiresAtMs,
 		OriginJob:         row.OriginJob,
+		OriginAttempt:     row.OriginAttempt,
 		ReceivedMD5:       row.ReceivedMd5,
 		ReceivedSize:      row.ReceivedSize,
 	})
@@ -1867,6 +1987,7 @@ func insertStateVersion(ctx context.Context, q *db.Queries, row codec.StateVersi
 		FencedBy:          row.FencedBy,
 		UnlockedWrite:     row.UnlockedWrite,
 		OriginJob:         originJob,
+		OriginAttempt:     row.OriginAttempt,
 	})
 	if err != nil {
 		return fmt.Errorf("insert state version: %w", err)
@@ -2088,6 +2209,9 @@ func lostWorkspaceSave(ctx context.Context, q *db.Queries, id string) error {
 func (s *Store) DiscardStateVersion(
 	ctx context.Context, id workspace.StateVersionID, fence namespace.Fence,
 ) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
 		if _, err := q.DeleteStateVersion(ctx, id.String()); err != nil {
 			return fmt.Errorf("discard pending state: %w", err)
@@ -2120,5 +2244,32 @@ func writeWorkspaceLastRelease(ctx context.Context, q *db.Queries, w workspace.W
 		return fmt.Errorf("update inventory last release: %w", err)
 	}
 
+	return nil
+}
+
+// checkWholeAttempt holds the operation through commit and checks its lease
+// against the database clock. Defense in depth: the parent check cannot
+// detect takeover before the first snapshot. Check the live attempt here.
+func checkWholeAttempt(
+	ctx context.Context,
+	q *db.Queries,
+	workspaceID string,
+	live *db.GetLiveClaimOfStateVersionRow,
+) error {
+	row, err := q.GetJobClaim(ctx, db.GetJobClaimParams{ID: live.JobID, UnitID: workspaceID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return workspace.ErrClaimEnded
+	}
+	if err != nil {
+		return fmt.Errorf("read the job of the workspace claim: %w", err)
+	}
+	nowMs, err := q.DatabaseNowMs(ctx)
+	if err != nil {
+		return fmt.Errorf("read database clock: %w", err)
+	}
+	held, ok := jobClaimRow(row).Live(nowMs)
+	if !ok || identity.NewJobAttempt(held.Operation, held.Token) != identity.StoredJobAttempt(live.OriginAttempt) {
+		return workspace.ErrClaimEnded
+	}
 	return nil
 }

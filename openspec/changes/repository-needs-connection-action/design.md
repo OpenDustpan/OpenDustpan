@@ -1,13 +1,14 @@
 ## Context
 
-The settings of a unit can name a repository and no connection. The default connection of the namespace then applies.
+The settings of a unit can name a repository and no connection. The default connection of the namespace then applies. The settings can also name a branch, which the write-back uses.
 
 ## Decisions
 
-1. **One function decides.** `NeedsOf` compares the repository with the stored one, and `NeedsKeyed` asks for the action for each repository in the body. The routes do not change: a single write, a write with a key and each item of a bulk call use these functions.
+1. **One function decides.** `NeedsOf` compares the connection, the repository and the branch with the stored ones, and `NeedsKeyed` asks for the action for each of the three fields that the body names. The routes do not change: a single write, a write with a key and each item of a bulk call use these functions.
 2. **Check the save, not the start.** A check at the start would ask each person who starts a plan for the action, and the principal of each automatic start.
-
 3. **The rule does not look at the connections.** The first connection of a namespace becomes the default one. A person could set the repository before it exists. The store also leaves out a connection whose row is damaged, so the view then has no default connection. A rule that asks for the action only when a connection applies would allow both.
+4. **The requirement carries the field names.** `Needs.Requirements` names the code location fields that triggered the action. The refusal names those fields from a fixed list, never a value from the request, so an unavailable connection name stays hidden.
+5. **The branch is in the rule.** The write-back uses the branch of the settings as the place where the server writes. A change of only the branch can select another branch of the same repository, so it needs the same action as a change of the repository.
 
 ## Risks
 

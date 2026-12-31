@@ -84,7 +84,10 @@ func approvePhase(kind job.PhaseKind, plan *job.PlanRef, gates []job.Gate) job.P
 		Approvals:    nil,
 		StartedAt:    time.Time{},
 		FinishedAt:   time.Time{},
-		Refusals:     0,
+		Refusals:     nil,
+		Waits:        0,
+		HeldToken:    0,
+		Decision:     nil,
 	}
 }
 
@@ -97,11 +100,12 @@ func partOf(kind job.OutputKind, hash string) job.PlanPart {
 func twoApprovals() job.Gate {
 	return job.Gate{
 		Type: job.GateApproval, Name: "", Approvals: 2, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   true,
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan: true,
+		Users:    nil,
+		UserIDs:  nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 }
 
@@ -127,25 +131,28 @@ func (r *rig) seed(mod func(*job.Job)) job.Job {
 			approvePhase(job.PhasePlan, &plan, nil),
 			approvePhase(job.PhaseApply, nil, []job.Gate{twoApprovals()}),
 		},
-		Current:        1,
-		StartedBy:      "alice",
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        5,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		Current:          1,
+		StartedBy:        "alice",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          5,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
+		StartedWith:      "",
+		Restored:         nil,
 	}
 
 	if mod != nil {
@@ -187,13 +194,14 @@ func approvedBy(subject string) job.Approval {
 		Plan:    nil,
 		At:      time.Time{},
 		Auth:    "",
-		AuthAt:  time.Time{},
+		AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}
 }
 
 // actorWithToken is actorOf with the ID of the access token of the request.
 func actorWithToken(subject, tokenID string) job.Actor {
 	a := actorOf(subject)
+	a.Principal.Credential = identity.CredentialAccessToken
 	a.Principal.TokenID = tokenID
 
 	return a

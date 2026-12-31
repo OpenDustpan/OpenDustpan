@@ -28,6 +28,8 @@ const knownDir = "testdata/uncoded"
 // catalog.
 func gated() []errcodetest.Adapter {
 	return []errcodetest.Adapter{
+		// Approval eligibility writes no error answer. Gate any future writer.
+		api("approvalinfo", nil, nil),
 		api("audit", nil, nil),
 		api("changeorders", nil, nil),
 		api("decisionrecord", nil, nil),
@@ -56,7 +58,8 @@ func gated() []errcodetest.Adapter {
 		// The runner protocol has its own codes and its own versions.
 		// claimRefused and classifyProtocolRest answer that protocol too:
 		// the apply claim routes report overlap, stale base and closure
-		// with runner codes, not catalog codes.
+		// with runner codes, not catalog codes. recordsRefusalOf and lateRefusalOf
+		// answer the proxy record route of that protocol.
 		api(
 			"runnerapi",
 			nil,
@@ -67,6 +70,8 @@ func gated() []errcodetest.Adapter {
 				"classifySource",
 				"claimRefused",
 				"classifyProtocolRest",
+				"recordsRefusalOf",
+				"lateRefusalOf",
 			},
 		),
 		api("runnerpools", nil, nil),
@@ -107,7 +112,9 @@ func notBodies() map[string]map[string]string {
 			"devCodeRequest":                  "the request body of the dev sign-in; code is the sign-in code",
 			"offerFirstAdministratorResponse": "the 201 answer of the offer; code is the one-time code, not an error code",
 			"redeemFirstAdministratorRequest": "the request body of the redeem; code is the one-time code, not an error code",
-			"restoreWarningJSON":              "a warning in the report of a restore that succeeded; it is no error answer",
+			"secondFactorRequest": "the request body of the second factor; code is the TOTP code or the " +
+				"recovery code, not an error code",
+			"restoreWarningJSON": "a warning in the report of a restore that succeeded; it is no error answer",
 			"getRestoreResponse": "the 200 row of a restore; errorCode repeats the catalog code that the restore " +
 				"stored when it ended, and a test checks that each such code is in the catalog",
 			"restoreSummaryJSON": "a 200 row of the list of restores; errorCode repeats the stored catalog code " +
@@ -168,6 +175,7 @@ func ungated() map[string]string {
 		"auditrequired": "a helper of the adapters; it writes no error answer",
 		"faultlog":      "a helper of the adapters; it writes the log line of a failure and no error answer",
 		"githubwebhook": "the intake of the Git host events; it answers 204 with no body for every request, so it has no error answer",
+		"holdername":    "a helper of the adapters; it writes no error answer",
 		"idempotent":    "a helper of the adapters; its errors reach the error writer of each adapter",
 		"refusal":       "a helper of the adapters; its errors reach the classify functions of each adapter",
 		"tofuhttp":      "the OpenTofu HTTP backend; OpenTofu fixes its error shapes, which have no code field",

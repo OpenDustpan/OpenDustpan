@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -27,8 +28,30 @@ type verdictSession struct {
 }
 
 func (v verdictSession) Now() time.Time { return v.now }
-func (v verdictSession) Authenticate(context.Context, session.Secret) (session.Match, error) {
+func (v verdictSession) Authenticate(context.Context, session.Secret, audit.Entry) (session.Match, error) {
 	return v.match, nil
+}
+
+// noGeneration opens each access cookie as one with no session generation, as a
+// server that sealed such a cookie before could have made it. The sealer of the
+// ring refuses to seal one.
+type noGeneration struct {
+	session.Sealer
+}
+
+func (s noGeneration) OpenAccess(ctx context.Context, raw string, now time.Time) (session.AccessClaims, error) {
+	c, err := s.Sealer.OpenAccess(ctx, raw, now)
+	c.Generation = 0
+
+	return c, err
+}
+
+func (v verdictSession) AuthenticateSignOut(
+	ctx context.Context,
+	k session.Secret,
+	e audit.Entry,
+) (session.Match, error) {
+	return v.Authenticate(ctx, k, e)
 }
 
 type proofCase struct {
@@ -78,7 +101,11 @@ func signedVerdictOf(
 		t.Fatal("seal access")
 	}
 	v := verdictSession{match: m, now: now}
-	checker, err := sessionauth.New(v, nil, sessionauth.WithSealer(ring.Ring.Sealer()),
+	sealer := session.Sealer(ring.Ring.Sealer())
+	if tc.name == "no generation" {
+		sealer = noGeneration{Sealer: sealer}
+	}
+	checker, err := sessionauth.New(v, nil, sessionauth.WithSealer(sealer),
 		sessionauth.WithStepMethods(stepMethodOfTest))
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +157,6 @@ func TestApproveFreshProof(t *testing.T) {
 		{"password", sessionauth.SignInPassword, time.Minute, ""},
 		{"missing", mfa, time.Minute, ""},
 		{"forged", mfa, time.Minute, ""},
-		{"token", mfa, time.Minute, ""},
 		{"stale", mfa, job.ConfirmFreshness + time.Millisecond, ""},
 		{"future", mfa, -time.Minute, ""},
 		{"expired", mfa, session.AccessLifetime, ""},
@@ -207,8 +233,6 @@ func editProof(name string, claims *session.Claims, m *session.Match) {
 	switch name {
 	case "old generation":
 		claims.Generation--
-	case "no generation":
-		claims.Generation = 0
 	case "other owner":
 		m.Owner.ID = "prn-2"
 	case "other session":

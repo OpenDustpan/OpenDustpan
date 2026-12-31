@@ -20,8 +20,9 @@ type toolHelper struct {
 	server *helperServer
 }
 
-// startToolHelper gives a step of the role tool its credentials. In this
-// order: it asks the server for the credentials of the step, adds each secret
+// startToolHelper gives a step of the role tool its run variables and its
+// credentials. In this order: it writes the file of the variables, asks the server for the credentials of the step,
+// adds each secret
 // to the masks, writes the credential files and binds the socket (each in a
 // child with the step credential), starts the helper server and sets the
 // variables of the command. It returns nil for a step of any other role: such
@@ -38,7 +39,13 @@ func (r *phaseRun) startToolHelper(
 		return nil, stepResult{exitCode: 0, reason: ""}, false
 	}
 
-	tool, err := r.openToolHelper(ctx, step, cmd, log)
+	var tool *toolHelper
+
+	err := r.addVariables(step, cmd)
+	if err == nil {
+		tool, err = r.openToolHelper(ctx, step, cmd, log)
+	}
+
 	if err != nil {
 		reason := "the launcher could not give the credentials to the tool step: " + oneLine(err.Error())
 		r.log.WarnContext(ctx, "give the credentials to a tool step", slog.String("step", step.Name),
@@ -77,6 +84,8 @@ func (r *phaseRun) openToolHelper(
 	if err != nil {
 		return nil, err
 	}
+
+	git.hidden = r.variables
 
 	lines, err := prepareToolFiles(&creds, r.identity, sDir, log)
 	if err != nil {
@@ -144,7 +153,8 @@ func closeHelperAfter(h *helperServer, cause error) error {
 }
 
 // closeToolHelper closes the helper of a step that ended: no new connection,
-// no open connection. It keeps the denials for the step end. A failed close
+// no open connection. It keeps the denials and the refused git requests for the
+// step end, and logs each refused git request. A failed close
 // fails the step that has no other failure. The removal of the directory of
 // the step runs after this, so no connection can open the socket again.
 func (r *phaseRun) closeToolHelper(
@@ -158,7 +168,15 @@ func (r *phaseRun) closeToolHelper(
 
 	r.mu.Lock()
 	r.helperDenials = denials
+	r.gitRefusals = tool.server.gitRefusals()
+	refusals := r.gitRefusals
 	r.mu.Unlock()
+
+	for _, g := range refusals {
+		r.log.WarnContext(ctx, "refused a git request of a step", slog.String("step", step.Name),
+			slog.String("reason", string(g.Reason)), slog.String("repository", g.Repository),
+			slog.Int64("count", g.Count))
+	}
 
 	if err == nil {
 		return res
@@ -183,4 +201,16 @@ func (r *phaseRun) takeHelperDenials() []protocol.HelperDenial {
 	r.helperDenials = nil
 
 	return d
+}
+
+// takeGitRefusals returns the refused git requests of the step that just
+// ended, and clears them.
+func (r *phaseRun) takeGitRefusals() []protocol.GitRefusal {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	g := r.gitRefusals
+	r.gitRefusals = nil
+
+	return g
 }

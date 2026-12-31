@@ -48,11 +48,8 @@ func mergeDefaults(j *Job, p *Phase, defaults []Gate) ([]Gate, bool, error) {
 			changed = true
 		case !compatible(&out[idx], d):
 			return nil, false, ErrInvalid
-		case out[idx].Approvals < d.Approvals:
-			out[idx].Approvals = d.Approvals
-			changed = true
 		default:
-			continue
+			changed = raiseGate(&out[idx], d) || changed
 		}
 	}
 
@@ -63,6 +60,41 @@ func mergeDefaults(j *Job, p *Phase, defaults []Gate) ([]Gate, bool, error) {
 	return out, changed, nil
 }
 
+// raiseGate raises g to the count and the window of the default d, and reports
+// a change. It never lowers a count, and never removes or widens a window. A
+// signature whose step does not meet the shorter window then fills no slot.
+func raiseGate(g, d *Gate) bool {
+	changed := false
+
+	if g.Approvals < d.Approvals {
+		g.Approvals, changed = d.Approvals, true
+	}
+
+	if d.FreshAuth.Set && (!g.FreshAuth.Set || d.FreshAuth.Seconds < g.FreshAuth.Seconds) {
+		g.FreshAuth, changed = d.FreshAuth, true
+	}
+
+	return changed
+}
+
+// validTimes reports whether the timeout and the window of the default d are in
+// their bounds.
+func validTimes(d *Gate) bool {
+	return d.Timeout >= 0 && d.Timeout <= gate.MaxApprovalTimeout && validWindow(d.FreshAuth)
+}
+
+// validWindow reports whether a gate can enforce the window f. A window of 0
+// asks for a step that is used once, and an approval cannot prove that.
+func validWindow(f gate.FreshAuth) bool {
+	if !f.Set {
+		return true
+	}
+
+	_, err := gate.ParseFreshAuth(f.Seconds)
+
+	return err == nil && f.Seconds > 0
+}
+
 func validQueuedPhase(j *Job) bool {
 	if j == nil || j.State != StateQueued || j.Current < 0 || j.Current >= len(j.Phases) || !j.Spec.Unit.IsUnit() ||
 		j.StartedBy == "" {
@@ -71,7 +103,10 @@ func validQueuedPhase(j *Job) bool {
 
 	p := &j.Phases[j.Current]
 
-	return p.Kind.Changes() && p.Operation == "" && p.Claims == 0 && p.Executor == "" && matchesPhases(j)
+	// A phase that a freeze or a manual lock stopped at its claim waits here
+	// with that claim in its count.
+	return p.Kind.Changes() && p.Operation == "" && (p.Claims == 0 || j.CanRunHeldAgain()) &&
+		p.Executor == "" && matchesPhases(j)
 }
 
 func matchesPhases(j *Job) bool {
@@ -118,7 +153,8 @@ func signedFor(approvals []Approval, name string) bool {
 func compatible(old, d *Gate) bool {
 	return typeOf(old.Type) == GateApproval && old.BindPlan == d.BindPlan && old.AllowSelf == d.AllowSelf &&
 		old.UnitOwners == d.UnitOwners && old.Scope == d.Scope && slices.Equal(old.UserIDs, d.UserIDs) &&
-		slices.Equal(old.GroupIDs, d.GroupIDs)
+		slices.Equal(old.GroupIDs, d.GroupIDs) && slices.Equal(old.MachineIDs, d.MachineIDs) &&
+		old.HumansOnly == d.HumansOnly
 }
 
 func validStoredGates(j *Job, out []Gate) bool {
@@ -129,7 +165,7 @@ func validStoredGates(j *Job, out []Gate) bool {
 			continue
 		}
 		if typeOf(g.Type) != GateApproval || checkApproverIDs(g) != nil || g.Approvals < 1 ||
-			g.Approvals > gate.MaxApprovalCount ||
+			g.Approvals > gate.MaxApprovalCount || !validWindow(g.FreshAuth) ||
 			g.UnitOwners && !validScope(j, g) {
 			return false
 		}
@@ -146,13 +182,12 @@ func validDefault(j *Job, d *Gate) bool {
 	bind := bindsPreviousPlan(j)
 	if d.Type != GateApproval || d.Approvals < 1 || d.Approvals > gate.MaxApprovalCount || d.BindPlan != bind ||
 		d.AllowSelf ||
-		d.Timeout < 0 ||
-		d.Timeout > gate.MaxApprovalTimeout ||
+		!validTimes(d) ||
 		checkApproverIDs(d) != nil ||
 		d.UnitOwners == d.Scope.IsZero() {
 		return false
 	}
-	if !d.UnitOwners && len(d.Groups)+len(d.Users) == 0 {
+	if !d.UnitOwners && len(d.Groups)+len(d.Users)+len(d.MachineIDs) == 0 {
 		return d.Name == string(gate.DefaultRequirement())
 	}
 

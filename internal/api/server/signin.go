@@ -1,25 +1,29 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sync/atomic"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/devcode"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/errcode"
-	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/signinchallenge"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -29,9 +33,9 @@ import (
 const (
 	// SessionCookie carries the secret of a console session.
 	SessionCookie = sessionauth.Cookie
-	// SignInCookie binds the browser to the state of one sign-in, from its
-	// start to its callback.
-	SignInCookie = "__Host-dustpan_signin"
+	// SignInCookie holds the sealed request of one sign-in, from its start to
+	// its callback.
+	SignInCookie = session.SignInRequestCookie
 	// CSRFHeader carries the CSRF value of the session on each request with
 	// the session cookie whose method is not GET, HEAD or OPTIONS. Header
 	// names ignore case: the docs write it X-Dustpan-CSRF.
@@ -55,9 +59,11 @@ const defaultReturnPath = "/"
 
 // Errors of the sign-in routes.
 var (
-	errUnknownProvider        = errors.New("unknown sign-in provider")
-	errProviderDown           = errors.New("identity provider is not available: try again later")
-	errReturnPath             = errors.New("return path is not a path of this server")
+	errUnknownProvider = errors.New("unknown sign-in provider")
+	errProviderDown    = errors.New("identity provider is not available: try again later")
+	errReturnPath      = fmt.Errorf(
+		"return path is not a path of this server of at most %d bytes", session.MaxReturnPathLength,
+	)
 	errSignInFailed           = errors.New("sign-in failed: start the sign-in again")
 	errRemovalAlertUnrecorded = errors.New("the removal alert and its audit entry could not be written")
 	errSignInRefused          = errcode.Refusal(errcode.SignInRefused, "sign-in refused")
@@ -65,6 +71,14 @@ var (
 	errCSRF                   = sessionauth.ErrCSRF
 	errOtherSite              = sessionauth.ErrOtherSite
 	errFreshParam             = errors.New(`the query parameter fresh must be "1" or absent`)
+	// errProviderOff is the answer of a sign-in through a provider of the
+	// configuration that the server keeps off. The list of the sign-in
+	// providers shows the reason in offReason.
+	errProviderOff = &codedError{
+		status: http.StatusServiceUnavailable, code: errcode.SignInUnavailable, args: nil,
+		message: "the sign-in provider is off: try again later, or ask an administrator to read the reason in the " +
+			"list of the sign-in providers",
+	}
 )
 
 // SignInLimiter is the per-address limit of the sign-in routes. It has its
@@ -77,14 +91,25 @@ type SignInLimiter interface {
 	Fail(ctx context.Context)
 }
 
-// SignInProvider is one redirect provider of the console sign-in: OpenID
-// Connect or plain OAuth 2.0. Method is its sign-in method, for example an
-// *oauth.Method. ID is part of the subject of each principal that signs in
+// CallbackLimiter is the limit of the starts and the callbacks of the sign-in.
+type CallbackLimiter interface {
+	SignInLimiter
+	// Take admits the request as Admit does, and takes one unit of the budget
+	// before the callback calls the identity provider.
+	Take(ctx context.Context) (*authgate.Unit, error)
+}
+
+// SignInProvider is one provider of the console sign-in. Method is the sign-in
+// method of a redirect provider: OpenID Connect, plain OAuth 2.0 or CAS, for
+// example an *oauth.Method. Header is the sign-in method of a provider that
+// reads the signed header of a proxy. A provider has exactly one of them. ID is part of the subject of each principal
+// that signs in
 // through it, so it must never change after the first sign-in. AutoCreate
 // makes a principal at the first sign-in of a person; with false, an
 // administrator makes each principal first.
 type SignInProvider struct {
 	Method      session.RedirectMethod
+	Header      session.RequestMethod
 	ID          string
 	DisplayName string
 	// Issuer, ClientID and Scopes are the effective settings of a provider
@@ -113,11 +138,17 @@ type SignIn struct {
 	Sessions *session.Sessions
 	// Service is the sign-in service. It is required: the callback and the
 	// password sign-in start a session only through it.
-	Service   *signinsvc.Service
-	Limiter   SignInLimiter
-	Stored    StoredProviders
-	Admin     *session.ProviderAdmin
+	Service *signinsvc.Service
+	Limiter CallbackLimiter
+	Stored  StoredProviders
+	Admin   *session.ProviderAdmin
+	// Rebind binds an LDAP provider to another directory. It is required with
+	// Admin.
+	Rebind    *dirrebind.Service
 	Providers []SignInProvider
+	// CASAllowedRanges are the private-network ranges that a CAS server can be
+	// in. The answer of a CAS provider shows them.
+	CASAllowedRanges []string
 	// PasswordProviders are the providers of the configuration that check a
 	// user name and a password at a directory. Their route needs
 	// PasswordLimiter too.
@@ -138,12 +169,21 @@ type SignIn struct {
 	// passkey sign-in uses. Nil mounts no passkey sign-in route.
 	PasskeySignIn PasskeySignInService
 	// PasskeyBeginLimiter is the per-address budget of the begins of a passkey
-	// sign-in. Each begin writes a challenge row. Nil mounts no passkey
-	// sign-in route.
-	PasskeyBeginLimiter SignInLimiter
+	// sign-in. It slows a begin over the budget and never refuses it. Nil mounts
+	// no passkey sign-in route.
+	PasskeyBeginLimiter PasskeyBudget
 	// PasskeyLimiter is the per-address budget of the failed responses of a
 	// passkey sign-in. Nil mounts no passkey sign-in route.
-	PasskeyLimiter SignInLimiter
+	PasskeyLimiter PasskeyBudget
+	// SecondFactorBeginLimiter is the per-address budget of the starts of a
+	// passkey as a second factor. Nil mounts no second factor route.
+	SecondFactorBeginLimiter PasskeyBudget
+	// SecondFactor turns a pending sign-in into a session. Nil mounts no
+	// second-factor route: the server has no built-in MFA.
+	SecondFactor SecondFactorService
+	// MFA reads the policy of built-in MFA for the fresh step. Nil means the
+	// default policy.
+	MFA mfa.PolicySource
 	// DevCode is the one-time code of opendustpan dev. With it, the handler
 	// mounts the route that signs a browser in as the dev administrator.
 	// Nil mounts no such route.
@@ -158,13 +198,47 @@ type SignIn struct {
 	// Sealer seals the access cookie of each sign-in and opens it on each
 	// request that the session cookie authenticated. Required.
 	Sealer session.Sealer
+	// StateSealer seals the request of each sign-in into the sign-in cookie at
+	// the start and opens it at the callback. Required.
+	StateSealer signinpath.RequestSealer
+	// OnExchangeLimit is called for each callback that waits for a place at the
+	// identity provider, and for each one that gets none. Nil means no call.
+	OnExchangeLimit func(ExchangeLimit)
+	// ChallengeSealer seals the challenge cookie of a passkey sign-in and opens it
+	// at the end. Nil mounts no passkey sign-in route.
+	ChallengeSealer signinchallenge.Sealer
+	// Switch tells why a provider of the configuration is off. The list of the
+	// sign-in providers shows it. Nil means that each one is on.
+	Switch ProviderSwitch
+}
+
+// ProviderOffReason names why a provider of the configuration of the server
+// signs no person in.
+type ProviderOffReason string
+
+// Values of ProviderOffReason.
+const (
+	// ProviderOn is the reason of a provider that is not off.
+	ProviderOn ProviderOffReason = ""
+	// ProviderOffNotRecorded is a provider whose issuer the server did not
+	// record yet, because maintenance mode refuses the write.
+	ProviderOffNotRecorded ProviderOffReason = "issuer-not-recorded"
+	// ProviderOffChanged is a provider with another issuer in the store.
+	ProviderOffChanged ProviderOffReason = "issuer-changed"
+)
+
+// ProviderSwitch tells whether a provider of the configuration is off.
+type ProviderSwitch interface {
+	// OffReason returns why the provider id is off, or ProviderOn.
+	OffReason(id string) ProviderOffReason
 }
 
 // StoredProviders finds the sign-in providers that the API keeps.
 type StoredProviders interface {
 	// Provider returns the enabled stored provider id. It returns false
 	// for an ID with no enabled stored provider, and an error when the
-	// store or the client secret fails.
+	// store fails. A provider that is stored and enabled, but whose method the
+	// server cannot make, is session.ErrMethodUnavailable.
 	Provider(ctx context.Context, id string) (SignInProvider, bool, error)
 }
 
@@ -172,17 +246,28 @@ type StoredProviders interface {
 type signInState struct {
 	service   *signinsvc.Service
 	sessions  *session.Sessions
-	limiter   SignInLimiter
+	limiter   CallbackLimiter
 	passwords SignInLimiter
 	passkeys  PasskeyService
 	// passkeySignIn, passkeyBegins and passkeyFailures are the passkey
 	// sign-in and its two budgets.
 	passkeySignIn   PasskeySignInService
-	passkeyBegins   SignInLimiter
-	passkeyFailures SignInLimiter
-	stored          StoredProviders
-	admin           *session.ProviderAdmin
-	providers       map[string]SignInProvider
+	passkeyBegins   PasskeyBudget
+	passkeyFailures PasskeyBudget
+	// secondFactorBegins is the budget of the starts of a passkey as a second
+	// factor.
+	secondFactorBegins PasskeyBudget
+	// usedChallenges holds the challenges that an end of a passkey sign-in
+	// named.
+	usedChallenges *signinchallenge.Used
+	secondFactor   SecondFactorService
+	mfa            mfa.PolicySource
+	stored         StoredProviders
+	admin          *session.ProviderAdmin
+	rebind         *dirrebind.Service
+	// casAllowedRanges are the ranges that the answer of a CAS provider shows.
+	casAllowedRanges []string
+	providers        map[string]SignInProvider
 	// passwordProviders are the password providers of the configuration,
 	// by ID.
 	passwordProviders map[string]PasswordProvider
@@ -191,6 +276,12 @@ type signInState struct {
 	devAdmin          identity.Principal
 	// sealer seals the access cookie of each sign-in.
 	sealer session.Sealer
+	// stateSealer seals the sign-in request cookie.
+	stateSealer signinpath.RequestSealer
+	// exchanges limits the token requests of the callbacks.
+	exchanges *exchanges
+	// challengeSealer seals the challenge cookie of a passkey sign-in.
+	challengeSealer signinchallenge.Sealer
 	// origins are the allowed origins of the console, and the first one is the
 	// origin of the public URL. The records of a refused origin name it.
 	origins []string
@@ -198,6 +289,17 @@ type signInState struct {
 	otherSite *otherSiteLog
 	// methods finds the sign-in method of a session.
 	methods sessionauth.StepMethods
+	// configured is the switch of the providers of the configuration, or nil.
+	configured ProviderSwitch
+}
+
+// offReason returns why the provider id of the configuration is off.
+func (s *signInState) offReason(id string) ProviderOffReason {
+	if s.configured == nil {
+		return ProviderOn
+	}
+
+	return s.configured.OffReason(id)
 }
 
 // provider returns the sign-in provider id: a provider of the
@@ -211,6 +313,7 @@ func (s *signInState) provider(ctx context.Context, id string) (SignInProvider, 
 	if s.stored == nil {
 		return SignInProvider{
 			Method:      nil,
+			Header:      nil,
 			ID:          "",
 			DisplayName: "",
 			Issuer:      "",
@@ -235,28 +338,18 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		return nil, nil //nolint:nilnil // No sign-in is a valid configuration.
 	}
 
-	if cfg.Sessions == nil {
-		return nil, fmt.Errorf("%w: sign-in sessions", ErrMissingDependency)
-	}
-
-	if cfg.Service == nil {
-		return nil, fmt.Errorf("%w: sign-in service", ErrMissingDependency)
-	}
-
-	// Defense in depth: NewHandler refuses a sign-in with no sealer first.
-	// This check stays, so that a new caller of newSignInState cannot build a
-	// sign-in that sets no access cookie, and it does not rely on NewHandler.
-	if cfg.Sealer == nil {
-		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
+	if err := checkSignInDependencies(cfg); err != nil {
+		return nil, err
 	}
 
 	providers := make(map[string]SignInProvider, len(cfg.Providers))
-	for _, p := range cfg.Providers {
-		if p.Method == nil {
+	for i := range cfg.Providers {
+		p := &cfg.Providers[i]
+		if (p.Method == nil) == (p.Header == nil) {
 			return nil, fmt.Errorf("%w: method of sign-in provider %q", ErrMissingDependency, p.ID)
 		}
 
-		providers[p.ID] = p
+		providers[p.ID] = *p
 	}
 
 	passwordProviders, err := passwordProvidersOf(cfg)
@@ -275,25 +368,65 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 	}
 
 	return &signInState{
-		service:       cfg.Service,
-		sessions:      cfg.Sessions,
-		limiter:       cfg.Limiter,
-		passwords:     cfg.PasswordLimiter,
-		passkeys:      cfg.Passkeys,
-		passkeySignIn: cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
-		passkeyFailures:   cfg.PasskeyLimiter,
-		stored:            cfg.Stored,
-		admin:             cfg.Admin,
-		providers:         providers,
-		passwordProviders: passwordProviders,
-		checker:           checker,
-		origins:           slices.Clone(cfg.Origins),
-		otherSite:         &otherSiteLog{next: atomic.Int64{}},
-		sealer:            cfg.Sealer,
-		methods:           cfg.StepMethod,
-		devCode:           cfg.DevCode,
-		devAdmin:          cfg.DevAdmin,
+		exchanges:        newExchanges(cfg.OnExchangeLimit),
+		service:          cfg.Service,
+		sessions:         cfg.Sessions,
+		casAllowedRanges: cfg.CASAllowedRanges,
+		limiter:          cfg.Limiter,
+		passwords:        cfg.PasswordLimiter,
+		passkeys:         cfg.Passkeys,
+		passkeySignIn:    cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
+		passkeyFailures:    cfg.PasskeyLimiter,
+		secondFactor:       cfg.SecondFactor,
+		usedChallenges:     signinchallenge.NewUsed(),
+		secondFactorBegins: cfg.SecondFactorBeginLimiter,
+		mfa:                cfg.MFA,
+		stored:             cfg.Stored,
+		admin:              cfg.Admin,
+		rebind:             cfg.Rebind,
+		providers:          providers,
+		passwordProviders:  passwordProviders,
+		checker:            checker,
+		origins:            slices.Clone(cfg.Origins),
+		otherSite:          &otherSiteLog{next: atomic.Int64{}},
+		sealer:             cfg.Sealer,
+		stateSealer:        cfg.StateSealer,
+		challengeSealer:    cfg.ChallengeSealer,
+		configured:         cfg.Switch,
+		methods:            cfg.StepMethod,
+		devCode:            cfg.DevCode,
+		devAdmin:           cfg.DevAdmin,
 	}, nil
+}
+
+// checkSignInDependencies checks the services a configured sign-in needs.
+func checkSignInDependencies(cfg *SignIn) error {
+	if cfg.Sessions == nil {
+		return fmt.Errorf("%w: sign-in sessions", ErrMissingDependency)
+	}
+
+	if cfg.Service == nil {
+		return fmt.Errorf("%w: sign-in service", ErrMissingDependency)
+	}
+
+	// Defense in depth: NewHandler refuses a sign-in with no sealer first.
+	// This check stays, so that a new caller of newSignInState cannot build a
+	// sign-in that sets no access cookie, and it does not rely on NewHandler.
+	if cfg.Sealer == nil {
+		return fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
+	}
+
+	// Defense in depth: NewHandler refuses a sign-in with no state sealer first,
+	// and this check does not rely on it.
+	if cfg.StateSealer == nil {
+		return fmt.Errorf("%w: sign-in sealer of the request cookie", ErrMissingDependency)
+	}
+
+	if cfg.Admin != nil && cfg.Rebind == nil {
+		return fmt.Errorf("%w: rebind of the sign-in providers", ErrMissingDependency)
+	}
+
+	return nil
 }
 
 // signInRoutes returns the sign-in rows of the route table. No sign-in
@@ -319,7 +452,7 @@ func (h *Handler) signInRoutes() []Route {
 			ActionsFor: nil, OpaqueDenial: false, Serve: h.readSession,
 		},
 		{
-			Method: http.MethodPost, Path: signOutPath, Scope: ScopeAuthorized, Actions: self, Resolve: resolveCaller,
+			Method: http.MethodPost, Path: signOutPath, Scope: ScopeSignOut, Actions: self, Resolve: resolveCaller,
 			ActionsFor: nil, OpaqueDenial: false, Serve: h.signOut,
 		},
 	}
@@ -335,16 +468,79 @@ func (h *Handler) admitSignIn(ctx context.Context) error {
 }
 
 // failSignIn spends one unit of the sign-in budget of the address of the
-// request. Each start of a sign-in and each failed callback spends one, so
-// the address of a request bounds the sign-in requests that it can store.
+// request. Each start of a sign-in spends one. A callback uses takeSignIn.
 func (h *Handler) failSignIn(ctx context.Context) {
 	if h.signIn.limiter != nil {
 		h.signIn.limiter.Fail(ctx)
 	}
 }
 
-// startSignIn stores a new sign-in request, binds the browser to it with
-// the sign-in cookie, and sends the browser to the identity provider. The
+// routeProvider returns the sign-in provider that the route of r names. It
+// returns errUnknownProvider for an ID with no enabled provider. For a stored
+// provider whose method the server cannot make, it writes a log line and an
+// audit entry of the refused sign-in, and returns errProviderDown.
+func (h *Handler) routeProvider(r *http.Request) (SignInProvider, error) {
+	ctx, id := r.Context(), r.PathValue("provider")
+
+	provider, ok, err := h.signIn.provider(ctx, id)
+
+	switch {
+	case errors.Is(err, session.ErrMethodUnavailable):
+		h.logger.WarnContext(ctx, "sign-in provider cannot start", slog.String("provider", id),
+			slog.String("error", err.Error()))
+		h.recordSignInDenial(ctx, r, providerSignInRoute(id), causeProviderBuild, reasonProviderBuild)
+
+		return provider, errProviderDown
+	case err != nil:
+		return provider, err
+	case !ok:
+		return provider, errUnknownProvider
+	default:
+		return provider, nil
+	}
+}
+
+// startableProvider also checks the configured provider switch at sign-in start.
+func (h *Handler) startableProvider(r *http.Request) (SignInProvider, error) {
+	provider, err := h.routeProvider(r)
+	if err != nil {
+		return provider, err
+	}
+
+	// Defense in depth: the method reads the same switch at the start and at
+	// the callback, and refuses too. This check stays so that the answer tells
+	// that this server keeps the provider off, and it does not rely on the
+	// method.
+	if !provider.Stored && h.signIn.offReason(provider.ID) != ProviderOn {
+		return provider, errProviderOff
+	}
+
+	return provider, nil
+}
+
+// startParams returns the query parameters of the start of a sign-in: whether it
+// needs a new authentication, and the path of this server where the browser goes
+// after it.
+func startParams(r *http.Request) (bool, string, error) {
+	fresh, err := freshParam(r)
+	if err != nil {
+		return false, "", err
+	}
+
+	returnPath := queryOf(r).Get("return")
+	if returnPath == "" {
+		returnPath = defaultReturnPath
+	}
+
+	if !session.ValidReturnPath(returnPath) {
+		return false, "", errReturnPath
+	}
+
+	return fresh, returnPath, nil
+}
+
+// startSignIn seals a new sign-in request into the sign-in cookie, and sends
+// the browser to the identity provider. The server stores nothing. The
 // query parameter return names where the browser goes after the sign-in:
 // a path of this server. Each start spends one unit of the sign-in budget
 // of its address, whatever its result. The budget is not the one of the
@@ -360,30 +556,42 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 
 	h.failSignIn(ctx)
 
-	provider, ok, err := h.signIn.provider(ctx, r.PathValue("provider"))
-	if err != nil || !ok {
-		h.writeError(ctx, w, cmp.Or(err, errUnknownProvider))
-
-		return
-	}
-
-	fresh, err := freshParam(r)
+	provider, err := h.startableProvider(r)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	returnPath := queryOf(r).Get("return")
-	if returnPath == "" {
-		returnPath = defaultReturnPath
-	}
-
-	if !session.ValidReturnPath(returnPath) {
-		h.writeError(ctx, w, errReturnPath)
+	fresh, returnPath, err := startParams(r)
+	if err != nil {
+		h.writeError(ctx, w, err)
 
 		return
 	}
+
+	if provider.Header != nil {
+		if fresh {
+			// The proxy sends no proof of a new authentication. The server says so
+			// and does not sign the person in without it.
+			h.writeError(ctx, w, errHeaderFresh)
+
+			return
+		}
+
+		h.headerSignIn(w, r, &provider, returnPath)
+
+		return
+	}
+
+	h.redirectSignIn(w, r, &provider, fresh, returnPath)
+}
+
+// redirectSignIn seals the pending request before sending the browser to the provider.
+func (h *Handler) redirectSignIn(
+	w http.ResponseWriter, r *http.Request, provider *SignInProvider, fresh bool, returnPath string,
+) {
+	ctx := r.Context()
 
 	state, err := session.NewSecret()
 	if err != nil {
@@ -404,14 +612,21 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
-	// The stored request has a max_age only when the start sent one: a
+	// The request has a max_age only when the start sent one: a
 	// fresh start of an OIDC provider sends max_age=0. A plain OAuth 2.0
 	// provider has no such parameter.
 	pending := redirect.Pending
 
-	err = h.signIn.sessions.BeginRequest(ctx, session.Begin{
-		State: state, Provider: provider.ID, Nonce: pending.Nonce, Verifier: pending.Verifier, ReturnPath: returnPath,
-		MaxAge: 0, HasMaxAge: pending.Fresh && provider.Method.Kind() == session.MethodOIDC,
+	sealed, err := h.sealSignInRequest(ctx, session.Begin{
+		State:      state,
+		Method:     provider.Method.Kind(),
+		Provider:   provider.ID,
+		Nonce:      pending.Nonce,
+		Verifier:   pending.Verifier,
+		ReturnPath: returnPath,
+		MaxAge:     0,
+		HasMaxAge: pending.Fresh &&
+			(provider.Method.Kind() == session.MethodOIDC || provider.Method.Kind() == session.MethodCAS),
 	})
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -420,8 +635,64 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 	}
 
 	noStore(w)
-	http.SetCookie(w, browserCookie(SignInCookie, state.Reveal(), session.RequestLifetime, http.SameSiteLaxMode))
+	http.SetCookie(w, browserCookie(SignInCookie, sealed, session.RequestLifetime, http.SameSiteLaxMode))
 	http.Redirect(w, r, redirect.URL, http.StatusFound)
+}
+
+// sealSignInRequest returns the value of the sign-in cookie of the request in.
+func (h *Handler) sealSignInRequest(ctx context.Context, in session.Begin) (string, error) {
+	claims, err := h.signIn.sessions.NewRequest(in)
+	if err != nil {
+		return "", fmt.Errorf("make the sign-in request: %w", err)
+	}
+
+	sealed, err := h.signIn.stateSealer.SealRequest(ctx, claims)
+	if errors.Is(err, session.ErrInvalid) {
+		// The request is valid, so only a return path whose bytes the encoding
+		// makes longer, or that is not UTF-8, does not go into a cookie.
+		return "", errReturnPath
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("seal the sign-in request: %w", err)
+	}
+
+	return sealed, nil
+}
+
+// exchange asks the method of provider for the person of the callback cb. The
+// method sends the code to the identity provider, so a state gets one call only.
+func (h *Handler) exchange(
+	ctx context.Context, provider SignInProvider, cb session.Callback,
+) (session.Assertion, error) {
+	end, err := h.signIn.exchanges.begin(ctx, cb.Pending, h.signIn.sessions.Now())
+	if err != nil {
+		var none session.Assertion
+
+		return none, err
+	}
+
+	defer end()
+
+	// A refusal can name the person, so the assertion goes back with the error.
+	a, err := provider.Method.Finish(ctx, cb)
+	if err != nil {
+		return a, fmt.Errorf("finish the sign-in: %w", err)
+	}
+
+	return a, nil
+}
+
+// takeSignIn admits a callback and takes one unit of the sign-in budget of its
+// address. One start gives a cookie that works for 10 minutes, so without the
+// unit an address could send many callbacks at once, and the server would call
+// the identity provider for each of them.
+func (h *Handler) takeSignIn(ctx context.Context) (*authgate.Unit, error) {
+	if h.signIn.limiter == nil {
+		return authgate.NewUnit(func() {}, func() {}), nil
+	}
+
+	return h.signIn.limiter.Take(ctx)
 }
 
 // finishSignIn is the callback of a sign-in: it parses the callback, calls
@@ -434,16 +705,25 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 	noStore(w)
 	http.SetCookie(w, browserCookie(SignInCookie, "", -1, http.SameSiteLaxMode))
 
-	if err := h.admitSignIn(ctx); err != nil {
+	unit, err := h.takeSignIn(ctx)
+	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	provider, ok, err := h.signIn.provider(ctx, r.PathValue("provider"))
-	if err != nil || !ok {
-		h.failSignIn(ctx)
-		h.writeError(ctx, w, cmp.Or(err, errUnknownProvider))
+	defer unit.Release()
+	provider, err := h.routeProvider(r)
+	if err == nil && provider.Method == nil {
+		// A provider of a trusted header sends nobody to this route.
+		err = errUnknownProvider
+	}
+
+	if err != nil {
+		if unit != nil {
+			unit.Fail()
+		}
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -454,18 +734,59 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 
 	methodErr := cb.err
 	if methodErr == nil {
-		assertion, methodErr = provider.Method.Finish(ctx, cb.callback)
+		ctx = signinpath.WithRequestKey(ctx, cb.keyID)
+		r = r.WithContext(ctx)
+		assertion, methodErr = h.exchange(ctx, provider, cb.callback)
+	}
+
+	h.completeSignIn(w, r, &provider, &signInOutcome{
+		unit: unit, err: methodErr, assertion: assertion, peer: netip.Addr{}, returnPath: cb.returnPath,
+	})
+}
+
+// signInOutcome is what a sign-in method gave for a request: the Assertion or
+// the error, the address of the connection for a trusted header, and the path
+// where the browser goes next.
+type signInOutcome struct {
+	unit       *authgate.Unit
+	err        error
+	returnPath string
+	peer       netip.Addr
+	assertion  session.Assertion
+}
+
+// completeSignIn gives the outcome out of the method of provider to the sign-in
+// service, and answers: the session cookie and the return path, or the error. A
+// return path that is not a path of this server is a fault of the server: the
+// answer is an internal error, and the audit log gets the refusal.
+func (h *Handler) completeSignIn(
+	w http.ResponseWriter, r *http.Request, provider *SignInProvider, out *signInOutcome,
+) {
+	ctx := r.Context()
+
+	// Defense in depth: startParams checks the path at the start of a sign-in,
+	// and the session service checks it again before it seals the request. This
+	// check stays so that no caller and no damaged row can send the browser to
+	// another host. It does not rely on the other two, and it runs before the
+	// sign-in, so a refused path starts no session. It comes first on purpose,
+	// also when the method gave an error: only a damaged row can bring such a
+	// path here, and then the entry names the path and not the error of the method.
+	if !session.ValidReturnPath(out.returnPath) {
+		h.recordSignInDenial(ctx, r, providerSignInRoute(provider.ID), causeReturnPath, reasonReturnPath)
+		h.writeError(ctx, w, errUnsafeReturnPath)
+
+		return
 	}
 
 	res, err := h.signIn.service.Complete(ctx, &signinsvc.Request{
-		MethodErr: methodErr, Entry: signInEntry(r, "", session.ActionSignIn),
+		MethodErr: out.err, Entry: signInEntry(r, "", session.ActionSignIn), Peer: out.peer,
 		Provider: signinsvc.Provider{
-			ID: provider.ID, Kind: provider.Method.Kind(), AutoCreate: provider.AutoCreate, Stored: provider.Stored,
+			ID: provider.ID, Kind: provider.Kind(), AutoCreate: provider.AutoCreate, Stored: provider.Stored,
 		},
-		Assertion: assertion,
+		Assertion: out.assertion,
 	})
 	if err != nil {
-		h.answerSignInError(ctx, w, err)
+		h.answerSignInError(ctx, w, out.unit, err)
 
 		return
 	}
@@ -479,19 +800,27 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 	}
 
 	h.setAccessCookie(ctx, w, &res.Session, how)
-	// The return path passed session.ValidReturnPath when the request was
-	// stored: it is a path of this server.
-	http.Redirect(w, r, cb.returnPath, http.StatusSeeOther)
+	http.Redirect(w, r, out.returnPath, http.StatusSeeOther)
 }
 
-// answerSignInError counts the failure of the address and answers the error
-// of the sign-in service. A refusal has its audit entry already.
-func (h *Handler) answerSignInError(ctx context.Context, w http.ResponseWriter, err error) {
+// answerSignInError counts the failure of the callback on unit and answers the
+// error of the sign-in service. A refusal has its audit entry already.
+func (h *Handler) answerSignInError(ctx context.Context, w http.ResponseWriter, unit *authgate.Unit, err error) {
 	if errors.Is(err, session.ErrProviderDisabled) || errors.Is(err, session.ErrProviderNotFound) {
 		// The provider was disabled or deleted after the lookup of this
 		// callback: answer as for a start of a disabled provider.
-		h.failSignIn(ctx)
+		if unit != nil {
+			unit.Fail()
+		}
 		h.writeError(ctx, w, errUnknownProvider)
+
+		return
+	}
+
+	if errors.Is(err, errProviderBusy) {
+		// The callback sent no token request and the person caused nothing, so the
+		// budget of the address does not change.
+		h.writeError(ctx, w, errSignInBusy)
 
 		return
 	}
@@ -503,7 +832,9 @@ func (h *Handler) answerSignInError(ctx context.Context, w http.ResponseWriter, 
 		return
 	}
 
-	h.failSignIn(ctx)
+	if unit != nil {
+		unit.Fail()
+	}
 
 	if refusal.Answer == signinsvc.AnswerRefused {
 		// The reason is safe to show: it names no code, token or state.
@@ -512,33 +843,50 @@ func (h *Handler) answerSignInError(ctx context.Context, w http.ResponseWriter, 
 		return
 	}
 
-	h.writeError(ctx, w, errSignInFailed)
+	h.writeError(ctx, w, signInError(refusal.Reason))
 }
 
 // parsedCallback is what the parse of a callback gives: the input of the
 // method, the return path of the sign-in request, and the error of the parse.
 type parsedCallback struct {
+	keyID      string
 	err        error
 	callback   session.Callback
 	returnPath string
 }
 
+// warnUnopened logs why the sign-in cookie of a callback of the provider id did
+// not open, when the cause can be the key ring. The answer and the audit entry
+// are the ones of a hostile cookie, so only the log shows a key ring that fails.
+// A forged cookie that names an unknown key gives the line too.
+// The error holds no part of the cookie.
+func (h *Handler) warnUnopened(ctx context.Context, id string, err error) {
+	if errors.Is(err, session.ErrCookieMalformed) || errors.Is(err, session.ErrCookieOpen) ||
+		errors.Is(err, session.ErrCookieExpired) {
+		return
+	}
+
+	h.logger.WarnContext(ctx, "the sign-in request cookie does not open", slog.String("provider", id),
+		slog.String("error", err.Error()))
+}
+
 // parseCallback copies the fields of the callback r of provider into a
-// session.Callback. It checks the state against the sign-in cookie and takes
-// the sign-in request once. A callback that does not belong to a request
-// gives an error of the class session.ErrRequestBinding, which the sign-in
-// service records. The method is not called for it.
+// session.Callback. It opens the sign-in cookie, and checks the state of the
+// query, the provider and the expiry against the request in it. A callback
+// that does not belong to a request gives an error of the class
+// session.ErrRequestBinding, which the sign-in service records. The method is
+// not called for it.
 func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsedCallback {
 	ctx := r.Context()
 	q := queryOf(r)
 
 	binding := func(why string) parsedCallback {
 		return parsedCallback{
-			err: fmt.Errorf("%w: %s", session.ErrRequestBinding, why),
+			keyID: "", err: fmt.Errorf("%w: %s", session.ErrRequestBinding, why),
 			callback: session.Callback{
 				Pending: nil, State: "", Code: "", Ticket: "", ProviderError: "", SAMLResponse: nil,
 			},
-			returnPath: "",
+			returnPath: defaultReturnPath,
 		}
 	}
 
@@ -548,31 +896,47 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 		return binding("the browser holds no sign-in request")
 	}
 
-	if oauth.CheckState(q.Get("state"), oauth.Pending{
-		State: cookie.Value, Nonce: "", Verifier: "", MaxAge: 0, HasMaxAge: false,
-	}) != nil {
+	claims, keyID, err := h.signIn.stateSealer.OpenBoundRequest(ctx, cookie.Value, h.signIn.sessions.Now())
+	if err != nil {
+		h.warnUnopened(ctx, provider.ID, err)
+
+		return binding("the sign-in request does not open or expired")
+	}
+
+	state, err := session.ParseSecret(q.Get("state"))
+	if err != nil {
 		return binding("the state does not match")
 	}
 
-	state, err := session.ParseSecret(cookie.Value)
+	req, err := h.signIn.sessions.MatchRequest(claims, state, provider.ID)
 	if err != nil {
-		return binding("the sign-in cookie is not a state")
+		return binding("the sign-in request is not the one of the callback")
 	}
 
-	// The request works once: TakeRequest deletes it before the exchange.
-	req, err := h.signIn.sessions.TakeRequest(ctx, state)
-	if err != nil || req.Provider != provider.ID {
-		return binding("the sign-in request is unknown or expired")
+	// Only a CAS server sends a ticket. A callback of another method keeps no
+	// trace of the parameter.
+	ticket := ""
+	if provider.Kind() == session.MethodCAS {
+		ticket = q.Get("ticket")
 	}
 
 	return parsedCallback{
-		err: nil, returnPath: req.ReturnPath,
+		keyID: keyID, err: nil, returnPath: req.ReturnPath,
 		callback: session.Callback{
 			Pending: &session.PendingRedirect{
-				StartedAt: req.CreatedAt, ProviderID: req.Provider, State: cookie.Value, Nonce: req.Nonce,
-				Verifier: req.Verifier, RequestID: "", PrincipalID: "", SignInID: "", Fresh: req.HasMaxAge,
+				StartedAt:   req.CreatedAt,
+				ProviderID:  req.Provider,
+				State:       state.Reveal(),
+				StateDigest: claims.StateDigest,
+				Nonce:       req.Nonce,
+				Verifier:    req.Verifier,
+				RequestID:   "",
+				PrincipalID: "",
+				SignInID:    "",
+				Fresh:       req.HasMaxAge,
 			},
-			State: q.Get("state"), Code: q.Get("code"), Ticket: "", ProviderError: q.Get("error"), SAMLResponse: nil,
+			State: q.Get("state"), Code: q.Get("code"), Ticket: ticket, ProviderError: q.Get("error"),
+			SAMLResponse: nil,
 		},
 	}
 }
@@ -691,6 +1055,14 @@ func (h *Handler) signOut(w http.ResponseWriter, r *http.Request, p identity.Pri
 	}
 
 	e := signInEntry(r, p.Subject, session.ActionSignOut)
+
+	// The sign-out of a break-glass session is a request of the session too, and
+	// its entry holds the reason as the others do. A stored reason that is not
+	// valid stays out, so that it never keeps the session open.
+	if caller.Match.Owner.BreakGlass {
+		e.Reason, _ = caller.Match.Session.BreakGlassReason()
+	}
+
 	if err := h.signIn.sessions.SignOut(ctx, e, caller.Match.Owner.ID, caller.Match.Session.ID); err != nil {
 		h.writeError(ctx, w, err)
 
@@ -717,12 +1089,18 @@ func sessionFromRequest(r *http.Request) (sessionCaller, bool) {
 
 // authenticateSession resolves the session cookie of r with the cookie
 // check that every API of the console shares.
-func (h *Handler) authenticateSession(r *http.Request) (identity.Principal, *sessionCaller, error) {
+// scope is the scope of the route.
+func (h *Handler) authenticateSession(r *http.Request, scope Scope) (identity.Principal, *sessionCaller, error) {
 	if h.signIn == nil {
 		return identity.Principal{}, nil, identity.ErrUnauthenticated
 	}
 
-	p, caller, err := h.signIn.checker.Authenticate(r)
+	check := h.signIn.checker.Authenticate
+	if scope == ScopeSignOut {
+		check = h.signIn.checker.AuthenticateSignOut
+	}
+
+	p, caller, err := check(r)
 	if err != nil {
 		return identity.Principal{}, nil, err
 	}
@@ -784,15 +1162,88 @@ func classifySignIn(err error) (failure, bool) {
 		), true
 	case errors.Is(err, errNoSession), errors.Is(err, session.ErrEnded):
 		return fail(http.StatusNotFound, errNoSession.Error()), true
-	case errors.Is(err, errDevCode), errors.Is(err, errDevKind):
-		return fail(http.StatusForbidden, err.Error()), true
-	case errors.Is(err, errSignInRefused), errors.Is(err, errCSRF), errors.Is(err, errOtherSite):
+	case errors.Is(err, errDevCode), errors.Is(err, errDevKind), errors.Is(err, errReauthenticate),
+		errors.Is(err, errSignInRefused), errors.Is(err, errCSRF), errors.Is(err, errOtherSite):
 		return fail(http.StatusForbidden, err.Error()), true
 	case errors.Is(err, errFreshParam):
 		return fail(http.StatusBadRequest, err.Error()), true
-	case errors.Is(err, errReauthenticate):
-		return fail(http.StatusForbidden, err.Error()), true
+	case errors.Is(err, errUntrustedProxy):
+		return failCoded(http.StatusUnauthorized, errUntrustedProxy.Error(), errcode.SignInUntrustedProxy), true
+	case errors.Is(err, errHeaderFresh):
+		return failCoded(http.StatusBadRequest, errHeaderFresh.Error(), errcode.SignInFreshUnsupported), true
 	default:
 		return fail(0, ""), false
 	}
 }
+
+// reasonProviderBuild is the audit reason of a sign-in through a stored
+// provider whose method the server cannot make.
+const reasonProviderBuild = "sign-in provider cannot start: the server log holds the cause"
+
+// signInKind is the kind of a sign-in route.
+type signInKind string
+
+// The kinds of the sign-in routes that refuse a request of another site.
+const (
+	signInKindPasskey      signInKind = "passkey"
+	signInKindPassword     signInKind = "password"
+	signInKindDevCode      signInKind = "dev-code"
+	signInKindProvider     signInKind = "provider"
+	signInKindOther        signInKind = "other"
+	signInKindSecondFactor signInKind = "second-factor"
+)
+
+// signInRoute names a sign-in route in the audit log and in the limiter of the
+// refusals. The kind is a part of the limiter key, so a configured provider with
+// the ID "passkey" never shares a key with the passkey sign-in. provider is the
+// ID of a provider of the configuration, and empty for every other kind.
+type signInRoute struct {
+	kind     signInKind
+	actor    string
+	provider string
+}
+
+// limiterCode returns the code of the route in the key of the limiter. The kind
+// comes first, so that a cut of a long code cannot remove it.
+func (s signInRoute) limiterCode() string {
+	return "route:" + string(s.kind) + ":" + s.provider
+}
+
+// passkeySignInRoute returns the route of the sign-in with a passkey.
+func passkeySignInRoute() signInRoute {
+	return signInRoute{kind: signInKindPasskey, actor: signInWebauthnAuditActor, provider: ""}
+}
+
+// passwordSignInRoute returns the route of the sign-in with a password.
+func passwordSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindPassword, actor: passwordSignInAuditActor, provider: ""}
+}
+
+// secondFactorSignInRoute returns the route of the second factor of a sign-in.
+func secondFactorSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindSecondFactor, actor: secondFactorActor, provider: ""}
+}
+
+// devCodeSignInRoute returns the route of the sign-in with the code of the dev mode.
+func devCodeSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindDevCode, actor: devCodeAuditActor, provider: ""}
+}
+
+// otherSignInRoute returns the route that stands for each provider that the server does
+// not have, so that a caller opens no new key with the path.
+func otherSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindOther, actor: otherProviderActor, provider: ""}
+}
+
+// providerSignInRoute returns the route of the configured provider id.
+func providerSignInRoute(id string) signInRoute {
+	return signInRoute{kind: signInKindProvider, actor: "sign-in:" + id, provider: id}
+}
+
+// reasonReturnPath is the audit reason of a sign-in whose return path is not a
+// path of this server at the end of the sign-in.
+const reasonReturnPath = "the return path of the sign-in is not a path of this server"
+
+// errUnsafeReturnPath is the fault of a sign-in with such a path. It does not
+// hold the path.
+var errUnsafeReturnPath = errors.New("complete a sign-in: " + reasonReturnPath)

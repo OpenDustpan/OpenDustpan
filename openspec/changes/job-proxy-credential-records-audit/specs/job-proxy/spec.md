@@ -14,11 +14,11 @@ Before the job proxy connects to the host of an allowed request, the job proxy S
 
 ### Requirement: A connection to the server starts a send
 
-A CONNECT to the host of the OpenDustpan server SHALL start a send of the waiting records at once, and SHALL NOT wait for the answer of that send. The launcher SHALL open a new connection to end a phase.
+A CONNECT to the host of the OpenDustpan server SHALL start a send of the waiting records, and SHALL NOT wait for that send. The send SHALL start at once, or at most 250 ms after the last batch when such a CONNECT started that batch too. After an error of the server, the send SHALL wait for the next try. The launcher SHALL open a new connection to end a phase.
 
 #### Scenario: Waiting records at the end of the phase
 - **WHEN** records wait and the launcher opens the connection that ends the phase
-- **THEN** the job proxy sends the records at once and does not wait for the next interval
+- **THEN** the job proxy starts the send at once, or at most 250 ms after the last batch when a CONNECT to the server started that batch too
 
 #### Scenario: Server is slow to take records
 - **WHEN** the server does not answer a batch and the buffer has room
@@ -27,6 +27,10 @@ A CONNECT to the host of the OpenDustpan server SHALL start a send of the waitin
 #### Scenario: Records are lost at the end
 - **WHEN** the claim ends before the server took the last records
 - **THEN** the log of the coordinator names the number of lost records
+
+#### Scenario: Server refuses the records for good
+- **WHEN** the server gives a final refusal to a batch, for example because the log of the phase is full
+- **THEN** each next request gets 503, also a CONNECT to the server, and the job log has one line with the code of the refusal
 
 ### Requirement: Only the proxy session of the claim sends records
 
@@ -46,15 +50,23 @@ The server SHALL accept a batch of records only from a live proxy session, and S
 
 ### Requirement: Content of a record
 
-A stored record SHALL hold only the time, the operation, the mode, the method, the host, the canonical path, the proxy rule, the decision, a fixed reason, the status and the bytes. The server SHALL refuse a batch with any other field or with a value that is not in the allowlist of its field.
+A stored record SHALL hold only the time, the operation, the mode, the method, the host, the canonical path, the proxy rule, the decision, a fixed reason, the status and the bytes. The server SHALL refuse a batch with a value that is not in the allowlist of its field, or with a record that does not have each of these fields. As for each request of the runner protocol, the server SHALL ignore a field that it does not know: it SHALL NOT store the field, and it SHALL NOT write its name or its value to a log or to the audit log.
 
 #### Scenario: Query in the path
 - **WHEN** a request carries a query
 - **THEN** its record holds the path with no query
 
 #### Scenario: Hostile field
-- **WHEN** a batch holds a record with an unknown reason, a control character or an unknown field
+- **WHEN** a batch holds a record with an unknown reason or a control character
 - **THEN** the server refuses the whole batch with 400, and the answer names the field and not the value
+
+#### Scenario: Missing field
+- **WHEN** a record has no reason, or has it under a name that the server does not know
+- **THEN** the server refuses the whole batch with 400 and stores no record with an empty reason
+
+#### Scenario: Field of a later release
+- **WHEN** a batch holds a field that the server does not know
+- **THEN** the server stores the batch without this field, and no log line and no audit entry holds its value
 
 ### Requirement: The records are a kind of job log
 
@@ -103,3 +115,32 @@ When a phase with a job proxy ends, the server SHALL write one audit entry in th
 #### Scenario: Takeover
 - **WHEN** a second claim takes the phase over and ends it
 - **THEN** the audit log holds one entry with the counts of both claims
+
+### Requirement: Credentials stay with the job proxy
+
+The server SHALL refuse an unbound credential, client certificate or CA
+before proxy handoff, assignment and pool credential release. Only the job
+proxy SHALL receive resolved proxy credentials. Assignments SHALL carry
+references only.
+
+#### Scenario: An export cannot be bound
+- **WHEN** a rule names a missing, ambiguous or wrong-kind export
+- **THEN** the service fails with `jobproxy.ErrCredential`, the runner gets 422 rules-not-renderable and one denied event, and no request reaches the target
+
+#### Scenario: An attached profile supplies the credential
+- **WHEN** a live proxy session of the authorized job requests an allowed service
+- **THEN** the proxy injects the credential, the tool gets a placeholder and no value reaches the launcher, logs, records or audit
+
+### Requirement: Both consumers use the same state version
+
+For profile output reads inside one namespace the server SHALL derive the
+job and namespace from the live session claim and authorize each open.
+It SHALL pin the first state version per job attempt and source.
+
+#### Scenario: Both sessions read one source
+- **WHEN** the launcher and proxy open profiles for the same attempt and source, even concurrently
+- **THEN** each gets only its own exports from the same state version and each read has a separate audit entry with consumer and version
+
+#### Scenario: The pinned version becomes inaccessible
+- **WHEN** the second open cannot read that version under current rules
+- **THEN** the server refuses the open, releases no value and requests a new attempt

@@ -4,6 +4,8 @@ Each part is one pull request with its own security review. They land in this or
 
 Another pull request builds the first refusals of a configuration version (`speculative` `false` and the like). Read it before part 5, and do not build them again.
 
+Part 5 must keep the upload route disabled until the security guards and tests of `upload-digest-confirms-no-guess` pass. Task 2.6a compares the tar hashes inside the sealed manifests. The storage and orphan sweep tasks of #6298 supply the records and the cleanup contract.
+
 ## 0. Confirm against the code first
 
 - [x] 0.1 Read each fact of "What main already does" on main. The section "What main does not have" of the proposal lists what the first version of this change missed.
@@ -21,21 +23,25 @@ Another pull request builds the first refusals of a configuration version (`spec
 
 Two pull requests: 2.1 to 2.3, and then 2.4 to 2.8.
 
-- [ ] 2.1 Conformance first: the suite of the two ports in `pkg/workspace`, one case for each method and error.
-- [ ] 2.2 The two tables, the queries and the adapters. Check: the suite passes on SQLite and PostgreSQL, and the backup covers both tables. A run and a configuration version of two workspaces is refused in the insert.
-- [ ] 2.3 SECURITY. The upload token takes one content and ends. Test: `TestUploadTokenOnce` (the same bytes again change nothing, other bytes are refused, and two uploads at the same time store one) and `TestUploadTokenExpired`, sent to the store. Removal test: remove each compare, and its test fails. Denial entry test: part 5 reads the entry of a refused upload.
+- [x] 2.1 Conformance first: the suite of the port in `internal/remoterun`, one case for each method and error.
+- [x] 2.2 The two tables, the queries and the adapters. Check: the suite passes on SQLite and PostgreSQL, and the backup covers both tables. A run and a configuration version of two workspaces is refused in the insert.
+- [x] 2.3 SECURITY. The upload token takes one content and ends. Test: `TestUploadTokenOnce` (the same bytes again change nothing, other bytes are refused, and two uploads at the same time store one) and `TestUploadTokenExpired`, sent to the store. Removal test: remove each compare, and its test fails. A restore ends each capability, because a version that waits in the backup can have taken a content after it: `RunBackup`. Denial entry test: part 5 reads the entry of a refused upload.
 - [ ] 2.4 SECURITY. The tar file is sealed and bound to its file set and its unit. Test: `TestTarSwap`. Removal test: remove the binding, and it fails. Denial entry: none, the reader fails with an error of the server.
 
 - [ ] 2.5 The table `file_sets` with its port in `pkg/source` and its conformance suite. Check: two units with one digest have two records, and two writes of one key give one record.
 - [ ] 2.6 The history item `file-set`: the expiry, the redaction and the purge of RFC 74 section 8. Check: `historytest.RunRedactor` passes, an upload with no run expires after 24 hours, and a redacted tar file is not readable after a restore.
-- [ ] 2.6a SECURITY. The copies of a redacted upload. Test: `TestRedactListsCopies`: three uploads of one content and one of another, a redaction of one lists the other two, and `sameContent` redacts all three. A copy in another unit is never in the answer. Removal test: remove the compare of the unit, and it fails. Denial entry: covered by the redaction routes.
+- [ ] 2.6b The rows have a bound. A sweep removes a configuration version that no run uses, when its upload never came or was refused, with a record. A workspace has a limit of its runs and versions, with the effective value in the API. Check: a loop of creates and refused uploads reaches the limit and gets a 4xx, and the sweep reads an index and not the whole table. It merges before, or with, the route that creates versions (5.2).
+- [ ] 2.6a SECURITY. Compare copies of an upload by opening only the sealed manifests of the authorized unit. The record has no separate tar hash. Test: `TestRedactListsCopies`: three uploads of one content and one of another, a redaction of one lists the other two, and `sameContent` redacts all three. A copy in another unit is never in the answer. The answer names each file set whose manifest does not open, because it can be a copy. Removal test: remove the compare of the unit, and it fails. Denial entry: covered by the redaction routes.
 - [ ] 2.7 The five limits of a pool, with the effective values in the API. Check: a pool with a lower limit refuses an upload that the defaults accept, and the error names the limit and the setting.
 
 - [ ] 2.8 SECURITY. The limit of the stored bytes of a workspace. Test: `TestStorageLimit`, at the limit and one byte above it, and with two uploads at the same time, on SQLite and PostgreSQL. `TestStorageLimitMakesRoom`: the oldest ended plan goes first, only as many go as needed, and each has one audit entry with the cause `storage-limit`. An upload stays when its run is open, waits or applied, and when no run used it yet. With too little room in total, nothing is redacted and the answer is 422. A failed insert redacts nothing. Removal tests: remove the count, and then the check of the runs, and each time a test fails. Denial entry: none, the limit is a 422.
 
 ## 3. The inputs of a job
 
+- [x] 3.0 The wire types of the inputs: `fileSet` and `variables` in the `Assignment`, the three paths of the session and `FileSetAssignmentVersion`. A launcher without part 4 refuses both fields, a source together with a file set, and variables outside a plan phase. Check: `TestUnsupportedAssignments`, `TestAssignmentInputs` and `TestAssignmentVersionFields`.
+- [ ] 3.0a The server gives `FileSetAssignmentVersion` to an operation with a file set or with variables only, in the durable operation and in the answer of the session. Every other job and each sweep keeps its lower version in both places. Today the answer of the session and the operation of a sweep use `runner.AssignmentVersion`, and the operation of a job phase uses `job.PhaseVersion`. So this task lands before, or with, the change that raises it (part 4). The change `open-profiles-in-runner-jobs` also plans the version 2: the second of the two to land takes the next number. `runner.AssignmentVersion` rises to a number only when the launcher honors the fields of every version up to it. The server refuses to make an assignment that 3.0 refuses for its shape. Check: a runner and a launcher that read version 1 claim every other job and run it to its end, claim a sweep, and never claim a job with a file set.
 - [ ] 3.1 The source kind `cli`, `Spec.FileSet`, `Spec.Variables` and `StartRequest.ID`. Check: a start with a location and a file set answers `ErrInvalid`.
+- [ ] 3.1a The insert of a job refuses the job of a remote run that ended, in the transaction of the insert and under the lock that `EndRemoteRun` holds. `EndRemoteRun` already refuses a run whose job exists. Check: a start and an end at the same time give one of the two, on SQLite and PostgreSQL, and never both. It merges before, or with, the first code that starts the job of a remote run.
 - [ ] 3.2 SECURITY. The values of the variables are in the sealed blob only. Test: `TestVariablesNowhereElse` starts a job with a marker value and searches the job document, the stored plan display, the audit entries, the decision record, the server log and the plain bytes of the database and the blob store. Removal test: write the values to the spec, and it fails. Denial entry: none.
 - [ ] 3.3 SECURITY. The three session routes read the job from the claim. Test: `TestInputsOfAnotherJob`, with a lost claim and with the session of another job. Removal test: remove the check of the claim, and it fails. Denial entry test: the lost claim writes the entry that the other session routes write.
 
@@ -45,9 +51,9 @@ Two pull requests: 2.1 to 2.3, and then 2.4 to 2.8.
 
 - [ ] 4.0 The port of the unpack in `pkg/launcher/run`, with its implementation over `internal/source/fileset` in `cmd/dustpan-launcher`. Check: a launcher with no implementation refuses an assignment with a file set, and `make lint` and `make sdk-surface` give no new finding.
 - [ ] 4.1 The download, the check and the unpack as the step user, with exit code 68 and its reason. The SHA-256 of the tar file comes before the first write, and the tree moves from a staging directory in one step. Check: `TestFileSetPhase`, with and without a step user, and with a tar file whose last byte differs.
-- [ ] 4.1a `TF_FORCE_LOCAL_BACKEND` for each step of an OpenTofu job. Check: `TestStepForcesLocalBackend`, and the e2e step counts one run for one `tofu plan`.
-- [ ] 4.2 SECURITY. The file of the variables: mode 0600, on the memory volume, removed after the step, for tool steps of the plan phase only. Test: `TestVariableFile`. Removal test: skip the remove, and it fails. Denial entry: none.
-- [ ] 4.3 SECURITY. The masking. Test: `TestVariablesMasked` with a value split across two chunks, a string in a list, and an escaped string. Removal test: add the expression only, and a row fails. Denial entry: none.
+- [x] 4.1a `TF_FORCE_LOCAL_BACKEND` for each step of an OpenTofu job. Check: `TestStepForcesLocalBackend`. The e2e step of task 6.1 counts one run for one `tofu plan`.
+- [x] 4.2 SECURITY. The file of the variables: mode 0600, on the memory volume, removed after the step, for tool steps of the plan phase only. Test: `TestVariableFile`. Removal test: skip the remove, and it fails. Denial entry: none.
+- [x] 4.3 SECURITY. The masking. Test: `TestVariablesMasked` with a value split across two chunks, a string in a list, and an escaped string. Removal test: add the expression only, and a row fails. Denial entry: none.
 
 ## 5. The TFE routes
 
@@ -65,10 +71,11 @@ Two pull requests: 2.1 to 2.3, and then 2.4 to 2.8.
 - [ ] 5.4a SECURITY. The token of a log URL and the token of an upload URL are not in a log of the server or in an audit entry. Test: `TestLogTokenNowhere` reads with a good token, a bad one and an expired one, and searches the server log at the debug level, the audit entries, the metrics and the error answers. Removal test: log the path in place of the route pattern, and it fails. Denial entry: covered by 5.4.
 - [ ] 5.5 SECURITY. A job token writes nothing on these routes. Test: `TestJobTokenRefused`, one row for each route that writes. Removal test: remove the check of the adapter, and then the one of the service, and a row fails each time. Denial entry test: the same test reads the entry.
 - [ ] 5.6 The gates of `change.propose`: a refusal ends the run `errored` with no job, and the log that the server makes names the gate or the decision record. Check: `TestServerMadeLog`, with a principal that has no `job:read-logs`, and an e2e step that finds the text on the terminal.
+- [ ] 5.7 SECURITY. The upload route gives one answer for an unknown version and for a wrong capability, and the read routes refuse a run and a version of a deleted workspace. Test: `TestUploadAnswersAlike` compares the status, the body and the headers, and `TestReadsOfDeletedWorkspace` reads by ID after the delete. Removal test: map the two errors to two answers, or remove the check of the workspace, and a test fails. Denial entry test: both refused uploads write the same entry. It is in the same pull request as these routes.
 
 ## 6. The end-to-end step and the docs
 
-- [ ] 6.1 The e2e step with the real OpenTofu CLI in NEW file `e2e/remote_plan_test.go`, for each version of the matrix, on SQLite and PostgreSQL: `tofu plan` shows the log of the runner with a secret `-var` masked, `tofu apply` shows the refusal of ADR 254 decision 7, a cancel ends the job, and a `local` workspace starts no job.
+- [ ] 6.1 The e2e step with the real OpenTofu CLI in NEW file `e2e/remote_plan_test.go`, for each version of the matrix, on SQLite and PostgreSQL: `tofu plan` shows the log of the runner with a secret `-var` masked, the server has one run for one `tofu plan`, `tofu apply` shows the refusal of ADR 254 decision 7, a cancel ends the job, and a `local` workspace starts no job.
 - [ ] 6.2 The docs page `docs/guides/remote-execution.md`. It says that a proxy in front of the server can log the path of a log URL. Check: an e2e test runs each command of the page as written.
 - [ ] 6.2a The new terms are in `GLOSSARY.md`: configuration version, remote run, file set, log URL.
 - [ ] 6.3 `make check` and `make e2e` pass. The API description and the clients come from their generators.

@@ -73,6 +73,11 @@ type UserResolver interface {
 	// ResolveUser returns the principal with this exact subject, or ErrNotFound
 	// for an absent, disabled or ineligible principal. A read failure is an error.
 	ResolveUser(ctx context.Context, name string) (UserRef, error)
+	// ResolveMachine returns the principal with this exact stable ID that can
+	// approve with an access token: an enabled person or service principal.
+	// It returns ErrNotFound for an absent, disabled or ineligible principal.
+	// A name never matches. A read failure is an error.
+	ResolveMachine(ctx context.Context, id string) (UserRef, error)
 }
 
 // ConfigService reads and writes the gates, the access limits, the approval
@@ -91,8 +96,10 @@ type ConfigService struct {
 	users  UserResolver
 	engine Engine
 	reach  func(ctx context.Context, caller identity.Principal, text string) error
-	fresh  func(ctx context.Context) error
-	now    func() time.Time
+	// managers gives the persons who can remove an access limit.
+	managers managerSource
+	fresh    func(ctx context.Context) error
+	now      func() time.Time
 }
 
 // ConfigServiceConfig holds the ports of a ConfigService.
@@ -118,6 +125,11 @@ type ConfigServiceConfig struct {
 	// LimitGroups, a save of an access limit fails with ErrUnavailable: the
 	// service never stores a limit whose groups it did not check.
 	LimitGroups func(ctx context.Context, caller identity.Principal, text string) error
+	// Managers gives the persons who can manage the gates, so that a save of
+	// an access limit leaves one of them. With a nil Managers, a save of an
+	// access limit of the installation or of a namespace fails with
+	// ErrUnavailable.
+	Managers managerSource
 	// Fresh returns nil when the installation asks for no fresh authentication,
 	// and when the session in ctx has one. The service asks it for each write of
 	// an ownership rule that needs the step. With a nil Fresh, such a write fails
@@ -143,7 +155,7 @@ func NewConfigService(cfg ConfigServiceConfig) (*ConfigService, error) {
 
 	return &ConfigService{
 		store: cfg.Store, ns: cfg.Namespaces, groups: cfg.Approvers, users: cfg.Users, engine: cfg.Engine,
-		reach: cfg.LimitGroups, fresh: cfg.Fresh, now: now,
+		reach: cfg.LimitGroups, managers: cfg.Managers, fresh: cfg.Fresh, now: now,
 	}, nil
 }
 
@@ -262,7 +274,7 @@ func (s *ConfigService) PutApprovalDefault(
 		return ApprovalDefault{}, err
 	}
 
-	approvers, err := s.checkApprovers(ctx, d.Approvers, d.Count, d.FreshAuth)
+	approvers, err := s.checkApprovers(ctx, ScopedDefaultRequirement(d.Scope), d.Approvers, d.Count, d.FreshAuth)
 	if err != nil {
 		return ApprovalDefault{}, err
 	}
@@ -374,7 +386,7 @@ func (s *ConfigService) PutApprovalRule(
 		return ApprovalRule{}, err
 	}
 
-	approvers, err := s.checkApprovers(ctx, r.Approvers, r.Count, r.FreshAuth)
+	approvers, err := s.checkApprovers(ctx, RuleRequirement(r.ID), r.Approvers, r.Count, r.FreshAuth)
 	if err != nil {
 		return ApprovalRule{}, err
 	}

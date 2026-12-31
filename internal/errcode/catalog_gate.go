@@ -3,12 +3,14 @@ package errcode
 // The codes of the area. A code is never removed and never changes its
 // meaning.
 const (
-	// GateApproversCountAbove means that the approval count is above the number of people who can approve.
+	// GateApproversCountAbove means that the approval count is above the number of eligible approvers.
 	GateApproversCountAbove = "gate.approvers-count-above"
 	// GateApproversGroupInvalid means that an approver group name is not a valid group name.
 	GateApproversGroupInvalid = "gate.approvers-group-invalid"
 	// GateApproversGroupMissing means that an approver group does not exist.
 	GateApproversGroupMissing = "gate.approvers-group-missing"
+	// GateApproversMachineMissing means that a machine ID names no enabled service principal or person.
+	GateApproversMachineMissing = "gate.approvers-machine-missing"
 	// GateApproversUnmet means that no one can meet the approver list, and the caller may not read the principals.
 	GateApproversUnmet = "gate.approvers-unmet"
 	// GateApproversUserInvalid means that an approver user name is not a valid name.
@@ -33,6 +35,9 @@ const (
 	GateLimitMembership = "gate.limit-membership"
 	// GateNotFound means that the gate configuration has no such object at the scope.
 	GateNotFound = "gate.not-found"
+	// GateNotInError means that no break-glass can pass the write of a decision record: no gate in error alone
+	// refused the write.
+	GateNotInError = "gate.not-in-error"
 	// GateUnavailable means that the gates could not decide the request, so the server refuses it.
 	GateUnavailable = "gate.unavailable"
 	// GateObjectExists means that a request to only make a gate configuration object found one.
@@ -45,25 +50,7 @@ const (
 // gateSpecs are the codes of a request that a gate or an access limit
 // refuses.
 func gateSpecs() []Spec {
-	return []Spec{
-		{
-			Code:    GateApproversCountAbove,
-			Meaning: "the approval count is above the number of people who can approve",
-			Args:    []Arg{{Name: "people", Kind: KindQuantity}},
-		},
-		{Code: GateApproversGroupInvalid, Meaning: "an approver group name is not a valid group name", Args: nil},
-		{Code: GateApproversGroupMissing, Meaning: "an approver group does not exist", Args: nil},
-		{
-			Code:    GateApproversUnmet,
-			Meaning: "no one can meet the approver list, and the caller may not read the principals",
-			Args:    nil,
-		},
-		{Code: GateApproversUserInvalid, Meaning: "an approver user name is not a valid name", Args: nil},
-		{
-			Code:    GateApproversUserMissing,
-			Meaning: "the named user does not exist, is disabled or cannot approve",
-			Args:    nil,
-		},
+	return append(append(accessLimitSpecs(), gateApproverSpecs()...), []Spec{
 		{Code: GateDenied, Meaning: "a gate refused the request", Args: nil},
 		{
 			Code:    GateFinal,
@@ -92,13 +79,13 @@ func gateSpecs() []Spec {
 				"named group or a set of named groups",
 			Args: nil,
 		},
-		{Code: GateNotFound, Meaning: "the gate configuration has no such object at the scope", Args: nil},
-		{Code: GateLimited, Meaning: "an access limit forbids the request", Args: nil},
 		{
-			Code:    GateRuleFailed,
-			Meaning: "a gate or an access limit refused the request because it failed to evaluate",
-			Args:    nil,
+			Code: GateNotInError,
+			Meaning: "no break-glass can pass the write of a decision record, because no gate in error alone " +
+				"refused it",
+			Args: nil,
 		},
+		{Code: GateNotFound, Meaning: "the gate configuration has no such object at the scope", Args: nil},
 		{Code: GateUnavailable, Meaning: "the gates could not decide the request, so the server refuses it", Args: nil},
 		{
 			Code:    GateObjectExists,
@@ -108,6 +95,53 @@ func gateSpecs() []Spec {
 		{
 			Code:    GateVersionConflict,
 			Meaning: "the stored version of a gate configuration object is not the version of the request",
+			Args:    nil,
+		},
+	}...)
+}
+
+// gateApproverSpecs are the codes of a gate whose approver list is not usable.
+func gateApproverSpecs() []Spec {
+	return []Spec{
+		{
+			Code:    GateApproversCountAbove,
+			Meaning: "the approval count is above the number of eligible approvers",
+			Args:    []Arg{{Name: "people", Kind: KindQuantity}},
+		},
+		{Code: GateApproversGroupInvalid, Meaning: "an approver group name is not a valid group name", Args: nil},
+		{Code: GateApproversGroupMissing, Meaning: "an approver group does not exist", Args: nil},
+		{
+			Code:    GateApproversMachineMissing,
+			Meaning: "a machine ID names no enabled service principal or person",
+			Args:    nil,
+		},
+		{
+			Code:    GateApproversUnmet,
+			Meaning: "no one can meet the approver list, and the caller may not read the principals",
+			Args:    nil,
+		},
+		{Code: GateApproversUserInvalid, Meaning: "an approver user name is not a valid name", Args: nil},
+		{
+			Code:    GateApproversUserMissing,
+			Meaning: "the named user does not exist, is disabled or cannot approve",
+			Args:    nil,
+		},
+	}
+}
+
+// accessLimitSpecs are the codes of a request that an access limit refuses.
+func accessLimitSpecs() []Spec {
+	return []Spec{
+		{Code: GateLimited, Meaning: "an access limit forbids the request", Args: nil},
+		{
+			Code: GateLimitPrincipal,
+			Meaning: "an access limit covers the object, and the server cannot evaluate a limit for the kind of the " +
+				"principal",
+			Args: nil,
+		},
+		{
+			Code:    GateRuleFailed,
+			Meaning: "a gate or an access limit refused the request because it failed to evaluate",
 			Args:    nil,
 		},
 	}

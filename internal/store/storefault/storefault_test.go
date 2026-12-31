@@ -155,7 +155,7 @@ func TestFailTryLockSweep(t *testing.T) {
 		Delay:  0,
 	})
 
-	unlock, err := wrapped.TryLockSweep(t.Context())
+	_, unlock, err := wrapped.TryLockSweep(t.Context())
 	if err == nil {
 		t.Fatal("faulted try lock sweep: err = nil, want ErrUnavailable")
 	}
@@ -168,7 +168,7 @@ func TestFailTryLockSweep(t *testing.T) {
 		t.Fatal("faulted try lock sweep returned an unlock function, want nil")
 	}
 
-	unlock, err = wrapped.TryLockSweep(t.Context())
+	_, unlock, err = wrapped.TryLockSweep(t.Context())
 	if err != nil {
 		t.Fatalf("second try lock sweep: err = %v, want nil", err)
 	}

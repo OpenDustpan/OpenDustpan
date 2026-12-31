@@ -3,7 +3,6 @@ package dustpan
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
@@ -11,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // errReaderDown is the error of an inventory reader that does not answer.
@@ -355,9 +356,10 @@ func TestSubjectRefusesAgentKind(t *testing.T) {
 				t.Context(), gatePrincipal("alice", kind, identity.CredentialAccessToken),
 			)
 
-			if !errors.Is(err, identity.ErrDenied) || reads.calls != 0 {
-				t.Fatalf("Subject() = %+v, %v, after %d group reads, want %v and no read",
-					s, err, reads.calls, identity.ErrDenied)
+			if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, gate.ErrPrincipalUnsupported) ||
+				reads.calls != 0 {
+				t.Fatalf("Subject() = %+v, %v, after %d group reads, want %v, %v and no read",
+					s, err, reads.calls, identity.ErrDenied, gate.ErrPrincipalUnsupported)
 			}
 		})
 	}
@@ -383,6 +385,29 @@ func TestSubjectRefusesARecordlessSubjectWithAPrincipalID(t *testing.T) {
 	)
 	if !errors.Is(err, identity.ErrDenied) {
 		t.Fatalf("Subject() = %+v, %v, want %v", s, err, identity.ErrDenied)
+	}
+}
+
+// TestSubjectRefusesARecordWithNoID proves that a damaged record is refused, and that it
+// never counts as a principal with no record.
+func TestSubjectRefusesARecordWithNoID(t *testing.T) {
+	t.Parallel()
+
+	reads := &fakePrincipalReads{
+		record: principal.Principal{
+			CreatedAt: time.Time{}, UpdatedAt: time.Time{}, DisabledAt: time.Time{}, ID: "",
+			Subject: "alice", DisplayName: "Alice", Kind: principal.KindPerson, Source: principal.SourceLocal,
+			Namespace: "", GroupCount: 0, BreakGlass: false,
+		},
+		recordErr: nil, groups: nil, groupsErr: nil, calls: 0,
+	}
+
+	s, err := principalSubjects{principals: reads}.Subject(
+		t.Context(), gatePrincipal("alice", identity.KindPerson, identity.CredentialSession),
+	)
+	if !errors.Is(err, identity.ErrDenied) || reads.calls != 0 {
+		t.Fatalf("Subject() = %+v, %v, after %d group reads, want %v and no read",
+			s, err, reads.calls, identity.ErrDenied)
 	}
 }
 
@@ -500,7 +525,14 @@ func TestPrincipalSubjectsResolveTheRecordGroupsAndAuthentication(t *testing.T) 
 
 			ctx := t.Context()
 			if tc.signedIn {
-				ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: at, Provider: "corp"})
+				ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+					At: at, Provider: "corp",
+					Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+					Owner: session.Owner{
+						ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+						Kind: "", BreakGlass: false,
+					},
+				})
 			}
 
 			s, err := principalSubjects{principals: reads}.Subject(ctx, tc.principal)
@@ -590,7 +622,7 @@ func TestPrincipalSubjectsRefuseAnUnknownCredential(t *testing.T) {
 func TestStateWriteGatesOffWithAStoreThatKeepsNoGates(t *testing.T) {
 	t.Parallel()
 
-	gates, err := newStateWriteGates(new(settings), nil)
+	gates, err := newStateWriteGates(new(settings), nil, nil)
 	if err != nil {
 		t.Fatalf("newStateWriteGates(no gate store) = %v, want nil", err)
 	}
@@ -610,7 +642,7 @@ func TestStateWriteGatesOffWithAStoreThatKeepsNoGates(t *testing.T) {
 func openGateStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -654,7 +686,7 @@ func TestStateWriteGatesRefuseAGateStoreWithAMissingPart(t *testing.T) {
 			cfg := new(settings)
 			cfg.namespaceStore, cfg.inventoryReader, cfg.now = st, tc.inventory, time.Now
 
-			gates, err := newStateWriteGates(cfg, tc.namespaces)
+			gates, err := newStateWriteGates(cfg, tc.namespaces, cfg.authorizer)
 			if !errors.Is(err, ErrMissingOption) || !errors.Is(err, errGateParts) {
 				t.Fatalf("newStateWriteGates() error = %v, want ErrMissingOption and errGateParts", err)
 			}
@@ -698,7 +730,7 @@ func TestStateWriteGatesRefuseAGateStoreWithNoPrincipalReads(t *testing.T) {
 	cfg.namespaceStore = gateStoreWithoutPrincipals{Store: st}
 	cfg.inventoryReader, cfg.now = st, time.Now
 
-	gates, err := newStateWriteGates(cfg, nss)
+	gates, err := newStateWriteGates(cfg, nss, cfg.authorizer)
 	if !errors.Is(err, ErrMissingOption) || !errors.Is(err, errGateParts) {
 		t.Fatalf("newStateWriteGates() error = %v, want ErrMissingOption and errGateParts", err)
 	}
@@ -714,7 +746,7 @@ func TestStateWriteGatesRefuseAGateStoreWithNoPrincipalReads(t *testing.T) {
 func TestClaimGuardOffFindsNoGate(t *testing.T) {
 	t.Parallel()
 
-	gates, err := newStateWriteGates(new(settings), nil)
+	gates, err := newStateWriteGates(new(settings), nil, nil)
 	if err != nil {
 		t.Fatalf("newStateWriteGates: %v", err)
 	}

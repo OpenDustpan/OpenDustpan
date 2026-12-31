@@ -25,6 +25,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
+// seededItemKeys is an item key index with the seed of secrettest.ItemKeyStore, for
+// the cases that need a record before its item.
+type seededItemKeys interface {
+	secret.ItemKeyIndex
+	SeedItemKey(ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence) (secret.ItemKey, error)
+}
+
 // RecorderHarness is one fresh database, blob store and set of item keys for
 // one case of RunRecorder. The recorder and the reader share them with the
 // job store of the embedded harness, as the adapters of one installation do.
@@ -38,20 +45,24 @@ type RecorderHarness struct {
 	// Reader is the job.ArtifactReader under test.
 	Reader job.ArtifactReader
 	// Records is the job.RecordStore under the recorder. The cases call its
-	// reserve methods with their own item key function.
+	// reserve methods with their own prepared item keys.
 	Records job.RecordStore
 	// Blobs is the blob store that the recorder writes to. The cases read it
 	// and damage it.
 	Blobs blob.Store
 	// ItemKeys is the index of the item keys that the recorder made. The cases
 	// shred a key through it, as a redaction does.
-	ItemKeys secret.ItemKeyIndex
+	ItemKeys seededItemKeys
 	// Retention is the retention that the recorder applies to new plans and
 	// log versions.
 	Retention history.RetentionSettings
 	// Sealer is the item sealer under the recorder. The cases of the chunk keys
-	// use its item key function to reserve a log version.
+	// prepare the key of a log version with it.
 	Sealer secret.ItemSealer
+	// OnStored checks what the adapter keeps about a stored plan or log version beside
+	// its record: the end of its retention period. The suite calls it after the real
+	// write. A nil OnStored checks nothing.
+	OnStored func(t *testing.T, item history.ItemRef, expiresAt time.Time)
 }
 
 // RecorderParts are the stores of one database that NewRecorderHarness builds
@@ -63,7 +74,7 @@ type RecorderParts struct {
 	// Records is the job.RecordStore of the database.
 	Records job.RecordStore
 	// ItemKeys is the index of the item keys of the database.
-	ItemKeys secret.ItemKeyIndex
+	ItemKeys seededItemKeys
 	// Blobs is an empty blob store.
 	Blobs blob.Store
 	// Wrapper is the key-encryption key of the item keys. A nil Wrapper makes
@@ -200,7 +211,16 @@ func NewRecorderHarnessWithRetention(
 	return RecorderHarness{
 		Harness: parts.Harness, Recorder: rec, Proxy: rec, Reader: reader, Records: parts.Records, Blobs: parts.Blobs,
 		ItemKeys:  parts.ItemKeys,
-		Retention: retention, Sealer: sealer,
+		Retention: retention, Sealer: sealer, OnStored: nil,
+	}
+}
+
+// stored gives a stored item to h.OnStored.
+func (h *RecorderHarness) stored(t *testing.T, item history.ItemRef, expiresAt time.Time) {
+	t.Helper()
+
+	if h.OnStored != nil {
+		h.OnStored(t, item, expiresAt)
 	}
 }
 
@@ -238,9 +258,11 @@ func RunRecorder(t *testing.T, newHarness RecorderFactory) {
 		reserveBindingCases(),
 		deliveryCases(),
 		keyTxCases(),
+		keyDiscardCases(),
 		chunkKeyCases(),
 		logCapCases(),
 		proxyLogCases(),
+		lateCases(),
 	)
 
 	runRecorderCases(t, newHarness, cases)
@@ -866,7 +888,11 @@ func testWritesAfterEnd(t *testing.T, h RecorderHarness) {
 		a := openPlan(t, h, f, unitName(i))
 		mustBegin(t, h, a, stepPlan)
 
-		err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "stopped"})
+		err := h.Claimer.Finish(
+			t.Context(),
+			a.Claim,
+			job.Outcome{Succeeded: false, Message: "stopped", ResourcesLeft: nil},
+		)
 		if err != nil {
 			t.Fatalf("%s: Finish = %v", w.name, err)
 		}
