@@ -299,10 +299,10 @@ func LogChanges(ctx context.Context, logger *slog.Logger, changes []audit.Change
 }
 
 // redact answers r with the values of a sensitive setting, or of a setting
-// that names the file of a secret, replaced: the effective value by set or
-// not set, the value of each layer by set.
+// that holds a file path, replaced: the effective value by set or not set,
+// the value of each layer by set.
 func redact(r Resolved) Resolved {
-	if !r.Setting.Sensitive && !r.Setting.NamesSecretFile {
+	if !r.Setting.Sensitive && !r.Setting.FilePath {
 		return r
 	}
 

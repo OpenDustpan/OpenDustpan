@@ -165,15 +165,19 @@ password too: `serve` stops with an error before it opens the database.
 Use `DUSTPAN_DATABASE` instead.
 
 At start, the server writes one INFO line for each setting, with its key,
-its value and its layer: `flag`, `env`, `file` or `default`. When more than
-one of `flag`, `env` and `file` sets a key, the server writes one WARN line
-for that key, also when the values are equal. For a sensitive setting, a
-line shows only `set` or `not set`, never the value. The sensitive settings
-are the database URL and the secrets. Each other URL setting refuses a URL
-with a user name or a password, so the log can show its value.
-A setting that names the file of a token, a password, a key or another
-secret also shows only `set` or `not set`, for example
-`--key-encryption-key-file`.
+its value and its layer: `flag`, `env`, `file` or `default`. The startup
+record describes the startup inputs and the layer that won. It does not
+include a value that only the database holds: such a setting has the layer
+`default` there. The [settings API](settings-api.md) shows the effective
+value and its source.
+
+When more than one of `flag`, `env` and `file` sets a key, the server writes
+one WARN line for that key, also when the values are equal. For a sensitive
+setting, a line shows only `set` or `not set`, never the value. The
+sensitive settings are the database URL and the secrets. Each other URL
+setting refuses a URL with a user name or a password, so the log can show
+its value. A setting that holds a file path also shows only `set` or
+`not set`, for example `--key-encryption-key-file` or `--tls-key`.
 
 At the log level `warn` or `error`, the server does not write these INFO
 lines: the level that the operator sets wins. The start audit entry (see
@@ -198,6 +202,10 @@ volume, so the poll sees the change.
 
 At each start, the server also writes one audit entry with the channel
 `startup` and each setting, with the rule for sensitive settings. The
+entry is the startup record: it describes the startup inputs and the layer
+that won, not the effective value of a setting that the database holds.
+For a setting that only the database sets, the layer is `default`. The
+[settings API](settings-api.md) shows the effective value. The
 [audit guide](../guides/audit-log.md) shows these entries.
 
 This example uses the JSON shape with `#` comments. That text is valid
