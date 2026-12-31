@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package sqlite
 
 import (
@@ -35,7 +36,11 @@ func (t *jobTx) DurableClaimWindow(
 		expires = time.UnixMilli(row.ClaimExpiresAtMs.Int64).UTC()
 	}
 
-	return jobstore.DurableClaimWindow{Token: row.ClaimToken, ExpiresAt: expires, Running: row.State == "running"}, true, nil
+	return jobstore.DurableClaimWindow{
+		Token:     row.ClaimToken,
+		ExpiresAt: expires,
+		Running:   row.State == "running",
+	}, true, nil
 }
 
 // LauncherSessionForClaim implements jobstore.UnstoredTx.
@@ -84,7 +89,7 @@ func (t *jobTx) ListJobUnstoredStates(
 
 	out := make([]job.UnstoredReceipt, 0, len(rows))
 	for i := range rows {
-		rec, convErr := unstoredReceiptOf(db.JobUnstoredState(rows[i]))
+		rec, convErr := unstoredReceiptOf(rows[i])
 		if convErr != nil {
 			return nil, convErr
 		}
@@ -124,6 +129,8 @@ func (t *jobTx) InsertJobUnstoredState(ctx context.Context, r job.UnstoredReceip
 }
 
 // unstoredReceiptOf converts the stored row of a recovery file.
+//
+//nolint:cyclop,gocognit // The conversion validates every stored field of a receipt.
 func unstoredReceiptOf(row db.JobUnstoredState) (job.UnstoredReceipt, error) {
 	nsID, err := namespace.ParseID(row.NamespaceID)
 	if err != nil {
@@ -162,7 +169,8 @@ func unstoredReceiptOf(row db.JobUnstoredState) (job.UnstoredReceipt, error) {
 	}
 	switch out.Result {
 	case job.UnstoredKept:
-		if out.ItemKey == "" || out.BlobKey == "" || out.StoredSize <= 0 || !job.ValidMD5(out.StoredMD5) || out.StoredAt.IsZero() {
+		if out.ItemKey == "" || out.BlobKey == "" || out.StoredSize <= 0 || !job.ValidMD5(out.StoredMD5) ||
+			out.StoredAt.IsZero() {
 			return job.UnstoredReceipt{}, fmt.Errorf("%w: incomplete kept recovery file", job.ErrInvalid)
 		}
 	case job.UnstoredLost:

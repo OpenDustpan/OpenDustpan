@@ -121,6 +121,8 @@ type OperationEnd struct {
 // no token, or a kind that is unknown, for a delay that its kind cannot have, for a
 // Refusal that does not count as a refusal, and for an Avoid on another end than a
 // refused release.
+//
+//nolint:cyclop // The validation lists each invalid end combination.
 func (e *OperationEnd) Validate() error {
 	if err := e.UnstoredState.Validate(); err != nil {
 		return err

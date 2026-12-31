@@ -303,8 +303,9 @@ func (c *Collector) Unstored(row UnstoredRow) error {
 	if !ok {
 		return fmt.Errorf("%w: recovery file key of another job", ErrRow)
 	}
+	const unstoredBlobParts = 3
 	parts := strings.Split(rel, "/")
-	if len(parts) != 3 {
+	if len(parts) != unstoredBlobParts {
 		return fmt.Errorf("%w: recovery file key", ErrRow)
 	}
 	built, err := job.UnstoredStateBlobKey(job.ID(row.JobID), parts[0], parts[1], parts[2])

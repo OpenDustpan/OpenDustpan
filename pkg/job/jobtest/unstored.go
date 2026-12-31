@@ -1,7 +1,9 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"testing"
@@ -13,6 +15,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/secret/secrettest"
+)
+
+const (
+	fixtureSizeFive  int64 = 5
+	fixtureSizeNine  int64 = 9
+	fixtureStoredSz  int64 = 10
+	fixtureStoredMD5       = "5d41402abc4b2a76b9719d911017c592"
 )
 
 // RunUnstoredFinishHold tests that a signed finish that reports a kept or lost
@@ -30,11 +39,11 @@ func RunUnstoredFinishHold(
 		report job.UnstoredState
 	}{
 		{"kept file", job.UnstoredState{
-			Step: "apply", Result: job.UnstoredKept, Size: func() *int64 { v := int64(5); return &v }(),
+			Step: stepApply, Result: job.UnstoredKept, Size: func() *int64 { v := fixtureSizeFive; return &v }(),
 			SHA256: hashHex([]byte("hello")),
 		}},
 		{"lost file", job.UnstoredState{
-			Step: "apply", Result: job.UnstoredLost, Reason: job.UnstoredTooLarge,
+			Step: stepApply, Result: job.UnstoredLost, Reason: job.UnstoredTooLarge,
 		}},
 	} {
 		t.Run("finish reports "+tc.name, func(t *testing.T) {
@@ -45,7 +54,13 @@ func RunUnstoredFinishHold(
 			a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 			runSteps(t, h, a, 0)
 			write(t, h, a.Claim, a.Job.Spec.Unit, "during")
-			result := job.Outcome{Succeeded: true, LeaseLost: false, Message: "", ResourcesLeft: nil, UnstoredState: &tc.report}
+			result := job.Outcome{
+				Succeeded:     true,
+				LeaseLost:     false,
+				Message:       "",
+				ResourcesLeft: nil,
+				UnstoredState: &tc.report,
+			}
 			if err := h.Claimer.Finish(t.Context(), a.Claim, result); err != nil {
 				t.Fatal(err)
 			}
@@ -64,6 +79,7 @@ func RunUnstoredFinishHold(
 // the fixture rows that no port writes.
 type UnstoredWorld struct {
 	RecorderHarness
+
 	Exec          func(t *testing.T, statement string)
 	InsertSession func(t *testing.T, session, operation string, token int64, runner string)
 }
@@ -71,6 +87,9 @@ type UnstoredWorld struct {
 // RunUnstoredStates tests the recovery file records of a job store: timely
 // and late receipt, retry identity, conflict, closed window, takeover,
 // restore fence, loss and the unfinished step checks.
+//
+//nolint:cyclop,funlen,gocognit,govet,maintidx // The suite keeps all timing and receipt cases in one table.
+//nolint:cyclop,funlen,gocognit,govet // The suite keeps all timing and receipt cases in one table.
 func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) {
 	t.Helper()
 
@@ -78,35 +97,33 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 		t.Parallel()
 		w := newWorld(t)
 		h := w.RecorderHarness
-		records, ok := h.Jobs.(job.UnstoredStates)
-		if !ok {
-			t.Fatal("the job store keeps no recovery file records")
-		}
+		records := unstoredRecords(t, h)
 		f := setUp(t, h.Harness)
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
 		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
-		mustBegin(t, h, a, "apply")
+		mustBegin(t, h, a, stepApply)
 		session := "ses-" + string(a.Claim.Job)
 		insertLauncherSession(t, w, session, a)
-		key := unstoredKey(t, h, a, "ust-1", "l1", "v1", 1)
-		size := int64(5)
+		key := unstoredKey(t, h, a, "ust-1")
+		size := fixtureSizeFive
 		sha := "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
 		_ = sha
 		body := []byte("hello")
 		sha = hashHex(body)
 		in := job.UnstoredStateInput{
-			PC: a.Claim, SessionID: session, Step: "apply", Result: job.UnstoredKept,
-			Size: &size, SHA256: sha, ItemKey: key, BlobKey: blobKeyOf(t, a, "apply"),
-			StoredSize: 10, StoredMD5: "5d41402abc4b2a76b9719d911017c592",
+			PC: a.Claim, SessionID: session, Step: stepApply, Result: job.UnstoredKept,
+			Size: &size, SHA256: sha, ItemKey: key, BlobKey: blobKeyOf(t, a, stepApply),
+			StoredSize: fixtureStoredSz, StoredMD5: fixtureStoredMD5,
 		}
 		rec, created, err := records.PutUnstoredState(t.Context(), in)
-		if err != nil || !created || rec.Timing != job.UnstoredTimely || rec.SHA256 != sha || rec.Size == nil || *rec.Size != size {
+		if err != nil || !created || rec.Timing != job.UnstoredTimely || rec.SHA256 != sha || rec.Size == nil ||
+			*rec.Size != size {
 			t.Fatalf("PutUnstoredState = %+v, %v, %v; want a timely kept receipt", rec, created, err)
 		}
 		if rec.Attempt != job.UnstoredAttemptID(j.ID, 0, string(a.Claim.Claim.Operation), a.Claim.Claim.Token) {
 			t.Fatalf("attempt = %q, want the server-derived ID", rec.Attempt)
 		}
-		if rec.Invocation != job.UnstoredInvocationID(rec.Attempt, "apply") {
+		if rec.Invocation != job.UnstoredInvocationID(rec.Attempt, stepApply) {
 			t.Fatalf("invocation = %q, want the server-derived ID", rec.Invocation)
 		}
 		again, created, err := records.PutUnstoredState(t.Context(), in)
@@ -119,7 +136,13 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 		if _, _, err := records.PutUnstoredState(t.Context(), other); !errors.Is(err, job.ErrUnstoredConflict) {
 			t.Fatalf("other bytes = %v, want ErrUnstoredConflict", err)
 		}
-		got, err := records.UnstoredState(t.Context(), a.Claim.Fence.Namespace, a.Claim.Job, rec.Attempt, rec.Invocation)
+		got, err := records.UnstoredState(
+			t.Context(),
+			a.Claim.Fence.Namespace,
+			a.Claim.Job,
+			rec.Attempt,
+			rec.Invocation,
+		)
 		if err != nil || got.SHA256 != sha || got.BlobKey != in.BlobKey {
 			t.Fatalf("UnstoredState = %+v, %v", got, err)
 		}
@@ -133,20 +156,20 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 		t.Parallel()
 		w := newWorld(t)
 		h := w.RecorderHarness
-		records := h.Jobs.(job.UnstoredStates)
+		records := unstoredRecords(t, h)
 		f := setUp(t, h.Harness)
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
 		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 		runSteps(t, h, a, 0)
 		session := "ses-" + string(a.Claim.Job)
 		insertLauncherSession(t, w, session, a)
-		key := unstoredKey(t, h, a, "ust-2", "l1", "v1", 1)
+		key := unstoredKey(t, h, a, "ust-2")
 		body := []byte("hello")
 		size := int64(len(body))
 		in := job.UnstoredStateInput{
-			PC: a.Claim, SessionID: session, Step: "apply", Result: job.UnstoredKept,
-			Size: &size, SHA256: hashHex(body), ItemKey: key, BlobKey: blobKeyOf(t, a, "apply"),
-			StoredSize: 10, StoredMD5: "5d41402abc4b2a76b9719d911017c592",
+			PC: a.Claim, SessionID: session, Step: stepApply, Result: job.UnstoredKept,
+			Size: &size, SHA256: hashHex(body), ItemKey: key, BlobKey: blobKeyOf(t, a, stepApply),
+			StoredSize: fixtureStoredSz, StoredMD5: fixtureStoredMD5,
 		}
 		if _, _, err := records.PutUnstoredState(t.Context(), in); err != nil {
 			t.Fatal(err)
@@ -161,22 +184,22 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 		t.Parallel()
 		w := newWorld(t)
 		h := w.RecorderHarness
-		records := h.Jobs.(job.UnstoredStates)
+		records := unstoredRecords(t, h)
 		f := setUp(t, h.Harness)
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
 		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
-		mustBegin(t, h, a, "apply")
+		mustBegin(t, h, a, stepApply)
 		session := "ses-" + string(a.Claim.Job)
 		insertLauncherSession(t, w, session, a)
-		expire := time.Now().Add(-10 * time.Minute).UnixMilli()
+		expireMs := time.Now().Add(-10 * time.Minute).UnixMilli()
 		w.Exec(t, fmt.Sprintf("UPDATE durable_operations SET claim_expires_at_ms = %d WHERE id = '%s'",
-			expire, a.Claim.Claim.Operation))
-		key := unstoredKey(t, h, a, "ust-3", "l1", "v1", 1)
-		size := int64(5)
+			expireMs, a.Claim.Claim.Operation))
+		key := unstoredKey(t, h, a, "ust-3")
+		size := fixtureSizeFive
 		in := job.UnstoredStateInput{
-			PC: a.Claim, SessionID: session, Step: "apply", Result: job.UnstoredKept,
+			PC: a.Claim, SessionID: session, Step: stepApply, Result: job.UnstoredKept,
 			Size: &size, SHA256: hashHex([]byte("hello")), ItemKey: key,
-			BlobKey: blobKeyOf(t, a, "apply"), StoredSize: 10, StoredMD5: "5d41402abc4b2a76b9719d911017c592",
+			BlobKey: blobKeyOf(t, a, stepApply), StoredSize: fixtureStoredSz, StoredMD5: fixtureStoredMD5,
 		}
 		rec, _, err := records.PutUnstoredState(t.Context(), in)
 		if err != nil || rec.Timing != job.UnstoredLate {
@@ -184,17 +207,22 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 		}
 
 		// A second attempt after the stored deadline is closed.
-		j2 := dispatched(t, h.Harness, f, plannedJob{unit: "unit-late2", op: job.OperationRefresh, steps: stepsThatMayFail()})
+		j2 := dispatched(
+			t,
+			h.Harness,
+			f,
+			plannedJob{unit: "unit-late2", op: job.OperationRefresh, steps: stepsThatMayFail()},
+		)
 		a2 := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j2))
-		mustBegin(t, h, a2, "apply")
+		mustBegin(t, h, a2, stepApply)
 		session2 := "ses-" + string(a2.Claim.Job)
 		insertLauncherSession(t, w, session2, a2)
-		old := time.Now().Add(-30 * time.Minute).UnixMilli()
+		oldMs := time.Now().Add(-30 * time.Minute).UnixMilli()
 		w.Exec(t, fmt.Sprintf("UPDATE durable_operations SET claim_expires_at_ms = %d WHERE id = '%s'",
-			old, a2.Claim.Claim.Operation))
-		key2 := unstoredKey(t, h, a2, "ust-4", "l1", "v1", 1)
+			oldMs, a2.Claim.Claim.Operation))
+		key2 := unstoredKey(t, h, a2, "ust-4")
 		in2 := in
-		in2.PC, in2.SessionID, in2.ItemKey, in2.BlobKey = a2.Claim, session2, key2, blobKeyOf(t, a2, "apply")
+		in2.PC, in2.SessionID, in2.ItemKey, in2.BlobKey = a2.Claim, session2, key2, blobKeyOf(t, a2, stepApply)
 		if _, _, err := records.PutUnstoredState(t.Context(), in2); !errors.Is(err, job.ErrUnstoredClosed) {
 			t.Fatalf("upload past deadline = %v, want ErrUnstoredClosed", err)
 		}
@@ -204,19 +232,19 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 		t.Parallel()
 		w := newWorld(t)
 		h := w.RecorderHarness
-		records := h.Jobs.(job.UnstoredStates)
+		records := unstoredRecords(t, h)
 		f := setUp(t, h.Harness)
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
 		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
-		mustBegin(t, h, a, "apply")
+		mustBegin(t, h, a, stepApply)
 		session := "ses-" + string(a.Claim.Job)
 		insertLauncherSession(t, w, session, a)
-		key := unstoredKey(t, h, a, "ust-5", "l1", "v1", 1)
-		size := int64(5)
+		key := unstoredKey(t, h, a, "ust-5")
+		size := fixtureSizeFive
 		in := job.UnstoredStateInput{
-			PC: a.Claim, SessionID: session, Step: "apply", Result: job.UnstoredKept,
+			PC: a.Claim, SessionID: session, Step: stepApply, Result: job.UnstoredKept,
 			Size: &size, SHA256: hashHex([]byte("hello")), ItemKey: key,
-			BlobKey: blobKeyOf(t, a, "apply"), StoredSize: 10, StoredMD5: "5d41402abc4b2a76b9719d911017c592",
+			BlobKey: blobKeyOf(t, a, stepApply), StoredSize: fixtureStoredSz, StoredMD5: fixtureStoredMD5,
 		}
 		wrong := in
 		wrong.SessionID = "ses-other"
@@ -246,28 +274,28 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 		t.Parallel()
 		w := newWorld(t)
 		h := w.RecorderHarness
-		records := h.Jobs.(job.UnstoredStates)
+		records := unstoredRecords(t, h)
 		f := setUp(t, h.Harness)
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
 		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
-		mustBegin(t, h, a, "apply")
+		mustBegin(t, h, a, stepApply)
 		session := "ses-" + string(a.Claim.Job)
 		insertLauncherSession(t, w, session, a)
-		size := int64(9)
+		size := fixtureSizeNine
 		sha := hashHex([]byte("too-large"))
 		lost := job.UnstoredStateInput{
-			PC: a.Claim, SessionID: session, Step: "apply", Result: job.UnstoredLost, Reason: job.UnstoredTooLarge,
+			PC: a.Claim, SessionID: session, Step: stepApply, Result: job.UnstoredLost, Reason: job.UnstoredTooLarge,
 			Size: &size, SHA256: sha,
 		}
 		rec, created, err := records.PutUnstoredState(t.Context(), lost)
 		if err != nil || !created || rec.Result != job.UnstoredLost || rec.Reason != job.UnstoredTooLarge {
 			t.Fatalf("lost receipt = %+v, %v, %v", rec, created, err)
 		}
-		key := unstoredKey(t, h, a, "ust-6", "l1", "v1", 1)
+		key := unstoredKey(t, h, a, "ust-6")
 		kept := job.UnstoredStateInput{
-			PC: a.Claim, SessionID: session, Step: "apply", Result: job.UnstoredKept,
-			Size: &size, SHA256: sha, ItemKey: key, BlobKey: blobKeyOf(t, a, "apply"),
-			StoredSize: 10, StoredMD5: "5d41402abc4b2a76b9719d911017c592",
+			PC: a.Claim, SessionID: session, Step: stepApply, Result: job.UnstoredKept,
+			Size: &size, SHA256: sha, ItemKey: key, BlobKey: blobKeyOf(t, a, stepApply),
+			StoredSize: fixtureStoredSz, StoredMD5: fixtureStoredMD5,
 		}
 		if _, _, err := records.PutUnstoredState(t.Context(), kept); !errors.Is(err, job.ErrUnstoredConflict) {
 			t.Fatalf("kept after loss = %v, want ErrUnstoredConflict", err)
@@ -275,14 +303,23 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 	})
 }
 
+//nolint:ireturn // The bench port is the interface that the suite exercises.
+func unstoredRecords(t *testing.T, h RecorderHarness) job.UnstoredStates {
+	t.Helper()
+	records, ok := h.Jobs.(job.UnstoredStates)
+	if !ok {
+		t.Fatal("the job store keeps no recovery file records")
+	}
+
+	return records
+}
+
 func insertLauncherSession(t *testing.T, w UnstoredWorld, session string, a *job.Assignment) {
 	t.Helper()
 	w.InsertSession(t, session, string(a.Claim.Claim.Operation), a.Claim.Claim.Token, a.Claim.Claim.Owner)
 }
 
-func unstoredKey(
-	t *testing.T, h RecorderHarness, a *job.Assignment, itemID, lineage, content string, serial int64,
-) secret.PreparedItemKey {
+func unstoredKey(t *testing.T, h RecorderHarness, a *job.Assignment, itemID string) secret.PreparedItemKey {
 	t.Helper()
 	ns, err := h.Namespaces.GetNamespace(t.Context(), a.Claim.Fence.Namespace)
 	if err != nil {
@@ -293,18 +330,13 @@ func unstoredKey(
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared := secrettest.PreparedKey(t, ref)
-	_ = lineage
-	_ = content
-	_ = serial
-
-	return prepared
+	return secrettest.PreparedKey(t, ref)
 }
 
 func blobKeyOf(t *testing.T, a *job.Assignment, write string) string {
 	t.Helper()
 	attempt := job.UnstoredAttemptID(a.Claim.Job, a.Claim.Phase, string(a.Claim.Claim.Operation), a.Claim.Claim.Token)
-	invocation := job.UnstoredInvocationID(attempt, "apply")
+	invocation := job.UnstoredInvocationID(attempt, stepApply)
 	key, err := job.UnstoredStateBlobKey(a.Claim.Job, attempt, invocation, "ustw-"+write)
 	if err != nil {
 		t.Fatal(err)
@@ -316,5 +348,5 @@ func blobKeyOf(t *testing.T, a *job.Assignment, write string) string {
 func hashHex(b []byte) string {
 	sum := sha256.Sum256(b)
 
-	return fmt.Sprintf("%x", sum)
+	return hex.EncodeToString(sum[:])
 }

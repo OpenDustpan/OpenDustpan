@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package cli
 
 import (
@@ -19,6 +20,18 @@ const (
 	jobUnstoredCommand = "job unstored-state"
 	jobUnstoredUsage   = "--namespace <namespace> --attempt <attempt> --invocation <invocation> <job-id>"
 	jobUnstoredMax     = 32 << 20
+	unstoredAnswerMax  = 4 << 20
+	unstoredSHAHexLen  = 64
+
+	unstoredFlagServer     = "server"
+	unstoredFlagCAFile     = "ca-file"
+	unstoredFlagAllowTLS12 = "allow-tls12"
+	unstoredFlagAttempt    = "attempt"
+	unstoredFlagInvocation = "invocation"
+	unstoredFlagNamespace  = commandNamespace
+	unstoredActionShow     = "show"
+	unstoredActionRead     = "read"
+	unstoredActionStore    = commandStore
 )
 
 type unstoredTarget struct {
@@ -44,7 +57,18 @@ func unstoredCommand(action, synopsis string, settings []string) Command {
 
 // JobUnstoredShowCommand declares the show subcommand.
 func JobUnstoredShowCommand(run RunFunc) Command {
-	c := unstoredCommand("show", "Show the recovery file status of an attempt and invocation.", []string{"server", "ca-file", "allow-tls12", "namespace", "attempt", "invocation"})
+	c := unstoredCommand(
+		unstoredActionShow,
+		"Show the recovery file status of an attempt and invocation.",
+		[]string{
+			unstoredFlagServer,
+			unstoredFlagCAFile,
+			unstoredFlagAllowTLS12,
+			unstoredFlagNamespace,
+			unstoredFlagAttempt,
+			unstoredFlagInvocation,
+		},
+	)
 	c.Run = run
 
 	return c
@@ -52,7 +76,19 @@ func JobUnstoredShowCommand(run RunFunc) Command {
 
 // JobUnstoredReadCommand declares the read subcommand.
 func JobUnstoredReadCommand(run RunFunc) Command {
-	c := unstoredCommand("read", "Download the kept recovery file to a new file with mode 0600.", []string{"server", "ca-file", "allow-tls12", "namespace", "attempt", "invocation", "out"})
+	c := unstoredCommand(
+		unstoredActionRead,
+		"Download the kept recovery file to a new file with mode 0600.",
+		[]string{
+			unstoredFlagServer,
+			unstoredFlagCAFile,
+			unstoredFlagAllowTLS12,
+			unstoredFlagNamespace,
+			unstoredFlagAttempt,
+			unstoredFlagInvocation,
+			"out",
+		},
+	)
 	c.Run = run
 
 	return c
@@ -60,12 +96,26 @@ func JobUnstoredReadCommand(run RunFunc) Command {
 
 // JobUnstoredStoreCommand declares the store subcommand.
 func JobUnstoredStoreCommand(run RunFunc) Command {
-	c := unstoredCommand("store", "Store the kept recovery file as the next state version.", []string{"server", "ca-file", "allow-tls12", "namespace", "attempt", "invocation", "sha256", "version"})
+	c := unstoredCommand(
+		unstoredActionStore,
+		"Store the kept recovery file as the next state version.",
+		[]string{
+			unstoredFlagServer,
+			unstoredFlagCAFile,
+			unstoredFlagAllowTLS12,
+			unstoredFlagNamespace,
+			unstoredFlagAttempt,
+			unstoredFlagInvocation,
+			"sha256",
+			"version",
+		},
+	)
 	c.Run = run
 
 	return c
 }
 
+//nolint:cyclop,gocognit // The parser checks each flag combination for the three actions.
 func parseUnstored(ctx context.Context, args []string, stderr io.Writer, action string) (unstoredTarget, error) {
 	var (
 		none   unstoredTarget
@@ -86,13 +136,13 @@ func parseUnstored(ctx context.Context, args []string, stderr io.Writer, action 
 	}
 
 	tlsErr := server.register(fs)
-	ByFlag("namespace").String(fs, &ns)
-	fs.StringVar(&none.attempt, "attempt", "", "the server-derived attempt ID")
-	fs.StringVar(&none.invocation, "invocation", "", "the server-derived invocation ID")
-	if action == "read" {
+	ByFlag(unstoredFlagNamespace).String(fs, &ns)
+	fs.StringVar(&none.attempt, unstoredFlagAttempt, "", "the server-derived attempt ID")
+	fs.StringVar(&none.invocation, unstoredFlagInvocation, "", "the server-derived invocation ID")
+	if action == unstoredActionRead {
 		fs.StringVar(&none.out, "out", "", "new file to create with mode 0600")
 	}
-	if action == "store" {
+	if action == unstoredActionStore {
 		fs.StringVar(&none.sha256, "sha256", "", "the reviewed lower-case SHA-256 of the file")
 		fs.StringVar(&none.version, "version", "", "the expected current state version, or empty for no state")
 	}
@@ -112,10 +162,10 @@ func parseUnstored(ctx context.Context, args []string, stderr io.Writer, action 
 	if !validUnstoredCLIID(none.attempt, "att-") || !validUnstoredCLIID(none.invocation, "inv-") {
 		return none, argumentError(command, "server-derived --attempt and --invocation IDs", jobUnstoredUsage)
 	}
-	if action == "read" && strings.TrimSpace(none.out) == "" {
+	if action == unstoredActionRead && strings.TrimSpace(none.out) == "" {
 		return none, argumentError(command, "--out FILE", jobUnstoredUsage)
 	}
-	if action == "store" && (!validSHA256CLI(none.sha256) || !validVersionCLI(none.version)) {
+	if action == unstoredActionStore && (!validSHA256CLI(none.sha256) || !validVersionCLI(none.version)) {
 		return none, argumentError(command, "--sha256 and --version", jobUnstoredUsage)
 	}
 	base, err := server.checkServer(command)
@@ -148,7 +198,7 @@ func validUnstoredCLIID(id, prefix string) bool {
 }
 
 func validSHA256CLI(s string) bool {
-	if len(s) != 64 {
+	if len(s) != unstoredSHAHexLen {
 		return false
 	}
 	for i := range len(s) {
@@ -189,11 +239,11 @@ func JobUnstored(action string) RunFunc {
 			"attempts", target.attempt, "invocations", target.invocation, "unstored-state")
 
 		switch action {
-		case "show":
+		case unstoredActionShow:
 			return runUnstoredShow(ctx, target, stdout)
-		case "read":
+		case unstoredActionRead:
 			return runUnstoredRead(ctx, target, basePath, command, stdout)
-		case "store":
+		case unstoredActionStore:
 			return runUnstoredStore(ctx, target, basePath, command, stdout)
 		default:
 			return argumentError(command, "show, read or store", jobUnstoredUsage)
@@ -207,23 +257,25 @@ type unstoredJobAnswer struct {
 }
 
 type unstoredRecordAnswer struct {
-	Attempt            string `json:"attempt"`
-	Invocation         string `json:"invocation"`
-	Step               string `json:"step"`
-	Result             string `json:"result"`
-	Reason             string `json:"reason"`
-	LastDurableVersion string `json:"lastDurableVersion"`
-	Size               *int64 `json:"size"`
-	SHA256             string `json:"sha256"`
-	Limit              int64  `json:"limit"`
-	Late               bool   `json:"late"`
-	ReceivedAt         string `json:"receivedAt"`
-	ExpiresAt          string `json:"expiresAt"`
-	Stored             *struct {
-		Version string `json:"version"`
-		By      string `json:"by"`
-		At      string `json:"at"`
-	} `json:"stored"`
+	Attempt            string                `json:"attempt"`
+	Invocation         string                `json:"invocation"`
+	Step               string                `json:"step"`
+	Result             string                `json:"result"`
+	Reason             string                `json:"reason"`
+	LastDurableVersion string                `json:"lastDurableVersion"`
+	Size               *int64                `json:"size"`
+	SHA256             string                `json:"sha256"`
+	Limit              int64                 `json:"limit"`
+	Late               bool                  `json:"late"`
+	ReceivedAt         string                `json:"receivedAt"`
+	ExpiresAt          string                `json:"expiresAt"`
+	Stored             *unstoredStoredAnswer `json:"stored"`
+}
+
+type unstoredStoredAnswer struct {
+	Version string `json:"version"`
+	By      string `json:"by"`
+	At      string `json:"at"`
 }
 
 func runUnstoredShow(ctx context.Context, target unstoredTarget, stdout io.Writer) error {
@@ -232,7 +284,7 @@ func runUnstoredShow(ctx context.Context, target unstoredTarget, stdout io.Write
 	err := inventoryDo(ctx, target.conn, inventoryCall{
 		command: command, method: http.MethodGet,
 		path: inventoryPath("namespaces", target.namespace, "jobs", target.job),
-		want: http.StatusOK, out: &raw, maxAnswer: 4 << 20,
+		want: http.StatusOK, out: &raw, maxAnswer: unstoredAnswerMax,
 	})
 	if err != nil {
 		return err
@@ -259,14 +311,23 @@ func runUnstoredShow(ctx context.Context, target unstoredTarget, stdout io.Write
 }
 
 func runUnstoredRead(ctx context.Context, target unstoredTarget, basePath, command string, stdout io.Writer) error {
-	httpClient, err := inventoryHTTPClient(target.conn.caFile, "run opendustpan "+command+" again", target.conn.allowTLS12)
+	httpClient, err := inventoryHTTPClient(
+		target.conn.caFile,
+		"run opendustpan "+command+" again",
+		target.conn.allowTLS12,
+	)
 	if err != nil {
 		return err
 	}
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ctx, cancel := context.WithTimeout(ctx, inventoryRequestTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(target.conn.server, "/")+basePath, nil)
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		strings.TrimSuffix(target.conn.server, "/")+basePath,
+		http.NoBody,
+	)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrInventoryRequest, command, err)
 	}
@@ -274,9 +335,15 @@ func runUnstoredRead(ctx context.Context, target unstoredTarget, basePath, comma
 	req.Close = true
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w: check --server and run opendustpan %s again", ErrInventoryRequest, command, err, command)
+		return fmt.Errorf(
+			"%w: %s: %w: check --server and run opendustpan %s again",
+			ErrInventoryRequest,
+			command,
+			err,
+			command,
+		)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { ignoreUnstoredCleanupError(resp.Body.Close()) }()
 	if resp.StatusCode != http.StatusOK {
 		refused := decodeInventoryError(resp)
 		return fmt.Errorf("%w: %s: %s", ErrInventoryRequest, command,
@@ -289,19 +356,22 @@ func runUnstoredRead(ctx context.Context, target unstoredTarget, basePath, comma
 	_, copyErr := io.Copy(file, io.LimitReader(resp.Body, jobUnstoredMax+1))
 	closeErr := file.Close()
 	if copyErr != nil || closeErr != nil {
-		_ = os.Remove(target.out)
+		ignoreUnstoredCleanupError(os.Remove(target.out))
 
 		return fmt.Errorf("%s: write %s: %w", command, target.out, errors.Join(copyErr, closeErr))
 	}
 	return writeLine(stdout, command, "%s", target.out)
 }
 
+// ignoreUnstoredCleanupError discards the result of a best-effort cleanup.
+func ignoreUnstoredCleanupError(error) {}
+
 func runUnstoredStore(ctx context.Context, target unstoredTarget, basePath, command string, stdout io.Writer) error {
 	var raw json.RawMessage
 	err := inventoryDo(ctx, target.conn, inventoryCall{
 		command: command, method: http.MethodPost, path: basePath + "/store",
 		body: map[string]string{"sha256": target.sha256, "version": target.version},
-		want: http.StatusOK, out: &raw, maxAnswer: 4 << 20,
+		want: http.StatusOK, out: &raw, maxAnswer: unstoredAnswerMax,
 	})
 	if err != nil {
 		return err

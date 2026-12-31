@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi
 
 import (
@@ -77,6 +78,9 @@ func (h *Handler) putUnstoredState(w http.ResponseWriter, r *http.Request, c *ca
 // live session gives its running claim. An ended launcher session gives the
 // job and phase of its claim when no other runner took the phase and no
 // restore ended the job; the store checks the window under its transaction.
+//
+//nolint:cyclop,funlen,gocognit // The phase lookup handles the live and ended launcher sessions.
+//nolint:cyclop,gocognit // The phase lookup handles the live and ended launcher sessions.
 func (h *Handler) unstoredPhase(r *http.Request, c *call) (sessionPhase, job.Job, error) {
 	var none sessionPhase
 
@@ -144,7 +148,12 @@ func (h *Handler) unstoredPhase(r *http.Request, c *call) (sessionPhase, job.Job
 				ExpiresAt: time.Time{},
 			},
 		},
-		op: durable.Operation{ID: durable.ID(c.session.Operation), State: durable.StateRunning}, pool: pool, sweep: false,
+		op: durable.Operation{
+			ID:    durable.ID(c.session.Operation),
+			State: durable.StateRunning,
+		},
+		pool:  pool,
+		sweep: false,
 	}, j, nil
 }
 

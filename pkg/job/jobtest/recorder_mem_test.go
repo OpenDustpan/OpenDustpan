@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest_test
 
 import (

@@ -202,6 +202,8 @@ type Handler struct {
 
 // NewHandler returns a Handler. Every Config field except Sessions is
 // required.
+//
+//nolint:cyclop,funlen // The handler validates each optional dependency and wires its routes.
 func NewHandler(cfg Config) (*Handler, error) {
 	switch {
 	case cfg.Audit == nil:
@@ -384,6 +386,8 @@ func keepDenied(err error) (problem.Problem, bool) {
 // error that it does not know. Package problem answers a denial before this
 // classifier runs, and the other shared refusals in the same words for every
 // API.
+//
+//nolint:cyclop // The classifier maps each refusal sentinel of the jobs API.
 func classify(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, errNotFound), errors.Is(err, namespace.ErrNotFound), errors.Is(err, job.ErrNotFound):
@@ -413,11 +417,23 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, workspace.ErrUnstoredStored):
 		return problem.New(http.StatusConflict, errcode.UnstoredStateStored, workspace.ErrUnstoredStored.Error()), true
 	case errors.Is(err, workspace.ErrUnstoredNotHeld):
-		return problem.New(http.StatusConflict, errcode.UnstoredStateNotHeld, workspace.ErrUnstoredNotHeld.Error()), true
+		return problem.New(
+			http.StatusConflict,
+			errcode.UnstoredStateNotHeld,
+			workspace.ErrUnstoredNotHeld.Error(),
+		), true
 	case errors.Is(err, workspace.ErrUnstoredClaimed):
-		return problem.New(http.StatusConflict, errcode.UnstoredStateClaimed, workspace.ErrUnstoredClaimed.Error()), true
+		return problem.New(
+			http.StatusConflict,
+			errcode.UnstoredStateClaimed,
+			workspace.ErrUnstoredClaimed.Error(),
+		), true
 	case errors.Is(err, workspace.ErrUnstoredNotNext):
-		return problem.New(http.StatusConflict, errcode.UnstoredStateNotNext, workspace.ErrUnstoredNotNext.Error()), true
+		return problem.New(
+			http.StatusConflict,
+			errcode.UnstoredStateNotNext,
+			workspace.ErrUnstoredNotNext.Error(),
+		), true
 	case errors.Is(err, job.ErrUnstoredConflict):
 		return problem.New(http.StatusConflict, errcode.UnstoredStateNotNext, job.ErrUnstoredConflict.Error()), true
 	case errors.Is(err, job.ErrUnstoredTooLarge), errors.Is(err, workspace.ErrTooLarge):

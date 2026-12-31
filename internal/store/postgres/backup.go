@@ -789,17 +789,25 @@ func pgUploadAttemptTables() []pgCopyTable {
 		{
 			table: "plan_upload_attempts",
 			columns: []string{
-				"attempt_id",
+				pgColAttemptID,
 				pgColNamespaceID,
 				pgColWorkspaceID,
 				"display_key",
 				"apply_key",
 				pgColCreatedAtMs,
 			},
-			orderBy: []string{"attempt_id"},
+			orderBy: []string{pgColAttemptID},
 		},
 	}
 }
+
+const (
+	pgColAttemptID  = "attempt_id"
+	pgColSessionID  = "session_id"
+	pgColStoredSize = "stored_size"
+	pgColStoredMD5  = "stored_md5"
+	pgColStep       = "step"
+)
 
 // pgColClaimToken is the column that holds the token of a claim.
 const pgColClaimToken = "claim_token"
@@ -2879,7 +2887,7 @@ func pgCopyRemoteRunTables() []pgCopyTable {
 			table: "file_sets",
 			columns: []string{
 				pgColNamespaceID, pgColTool, pgColUnitID, pgColItem, "manifest", "tar_size",
-				"item_key_id", pgColCreatedBy, pgColCreatedAtMs, "tar_blob", "stored_size", "stored_md5",
+				"item_key_id", pgColCreatedBy, pgColCreatedAtMs, "tar_blob", pgColStoredSize, pgColStoredMD5,
 				"redacted_at_ms",
 			},
 			orderBy: []string{pgColNamespaceID, pgColTool, pgColUnitID, pgColItem},

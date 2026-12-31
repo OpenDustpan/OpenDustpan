@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -47,13 +48,19 @@ type fakeUnstoredRecorder struct {
 	checkErr error
 }
 
+//nolint:revive // The port names each part of the recovery upload.
 func (f *fakeUnstoredRecorder) PutKept(
 	_ context.Context, pc job.PhaseClaim, unit identity.Object, sessionID, step string, body, signedSHA []byte,
 ) (job.UnstoredReceipt, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.kept = append(f.kept, keptCall{
-		claim: pc, unit: unit, session: sessionID, step: step, body: string(body), sha: append([]byte(nil), signedSHA...),
+		claim:   pc,
+		unit:    unit,
+		session: sessionID,
+		step:    step,
+		body:    string(body),
+		sha:     append([]byte(nil), signedSHA...),
 	})
 	if f.putErr != nil {
 		return job.UnstoredReceipt{}, f.putErr
@@ -102,6 +109,7 @@ func errorCodeOf(t *testing.T, body []byte) string {
 	return e.Code
 }
 
+//nolint:cyclop,gocognit // The test covers each refused and accepted upload case.
 func TestUnstoredStateUpload(t *testing.T) {
 	t.Parallel()
 
@@ -215,6 +223,7 @@ func TestUnstoredStateUpload(t *testing.T) {
 	}
 }
 
+//nolint:cyclop,gocognit // The test covers each refused and accepted upload case.
 func TestUnstoredStateFinish(t *testing.T) {
 	t.Parallel()
 
@@ -252,7 +261,8 @@ func TestUnstoredStateFinish(t *testing.T) {
 		l := s.launch()
 		s.jobs.endPlan()
 		status, out := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{
-			Succeeded: true, UnstoredState: &protocol.UnstoredState{Step: "apply", Result: "kept", Size: &size, SHA256: sha},
+			Succeeded:     true,
+			UnstoredState: &protocol.UnstoredState{Step: "apply", Result: "kept", Size: &size, SHA256: sha},
 		}))
 		if status != http.StatusBadRequest || errorCodeOf(t, out) != protocol.ErrorInvalid {
 			t.Fatalf("finish = %d %s, want 400 invalid", status, out)
@@ -288,7 +298,8 @@ func TestUnstoredStateFinish(t *testing.T) {
 		l := s.launch()
 		s.jobs.endPlan()
 		status, out := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{
-			Succeeded: true, UnstoredState: &protocol.UnstoredState{Step: "apply", Result: "lost", Reason: "not-accepted"},
+			Succeeded:     true,
+			UnstoredState: &protocol.UnstoredState{Step: "apply", Result: "lost", Reason: "not-accepted"},
 		}))
 		if status != http.StatusBadRequest || errorCodeOf(t, out) != protocol.ErrorInvalid {
 			t.Fatalf("finish = %d %s, want 400 invalid", status, out)
@@ -345,6 +356,7 @@ func (j lateJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	return got, nil
 }
 
+//nolint:cyclop // The test covers the late upload window.
 func TestUnstoredStateLateUpload(t *testing.T) {
 	t.Parallel()
 

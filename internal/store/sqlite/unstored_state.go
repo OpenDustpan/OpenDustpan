@@ -18,6 +18,8 @@ import (
 var _ workspace.UnstoredStateStore = (*Store)(nil)
 
 // StoreUnstoredState implements workspace.UnstoredStateStore.
+//
+//nolint:cyclop,funlen,gocognit,gocritic,maintidx,revive,govet // The recovery write checks every condition in one fenced transaction.
 func (s *Store) StoreUnstoredState(
 	ctx context.Context, f namespace.Fence, in workspace.StoreUnstored,
 ) (workspace.Workspace, error) {

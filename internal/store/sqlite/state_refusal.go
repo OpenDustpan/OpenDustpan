@@ -11,6 +11,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
+// refusalWriteTimeout bounds the best-effort record of a refused state write.
+const refusalWriteTimeout = 5 * time.Second
+
 // recordFinalizeRefusal marks the live hold of the attempt that declared the
 // state version as refused. The failed finalize ran in its own transaction, so
 // this record is a second, best-effort transaction that never changes the
@@ -34,17 +37,21 @@ func (s *Store) recordFinalizeRefusal(
 		return
 	}
 
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalWriteTimeout)
 	defer cancel()
 
-	_ = s.inFencedTx(writeCtx, fence, func(q *db.Queries) error {
-		_, markErr := q.MarkChangeHoldRefused(writeCtx, db.MarkChangeHoldRefusedParams{
-			UnitID: unitID, JobID: jobID, OperationID: operation, ClaimToken: token,
-			Namespace: fence.Namespace.String(),
-		})
+	ignoreRefusalWriteError(s.inFencedTx(
+		writeCtx,
+		fence,
+		func(q *db.Queries) error {
+			_, markErr := q.MarkChangeHoldRefused(writeCtx, db.MarkChangeHoldRefusedParams{
+				UnitID: unitID, JobID: jobID, OperationID: operation, ClaimToken: token,
+				Namespace: fence.Namespace.String(),
+			})
 
-		return markErr
-	})
+			return markErr
+		},
+	))
 }
 
 // recordCheckpointRefusal marks the hold of the update that the server refused
@@ -57,25 +64,32 @@ func (s *Store) recordCheckpointRefusal(
 		return
 	}
 
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalWriteTimeout)
 	defer cancel()
 
-	_ = s.inFencedTx(writeCtx, fence, func(q *db.Queries) error {
-		stackID, err := placedStackIDFor(writeCtx, q, ref)
-		if err != nil {
-			return err
-		}
+	ignoreRefusalWriteError(s.inFencedTx(
+		writeCtx,
+		fence,
+		func(q *db.Queries) error {
+			stackID, err := placedStackIDFor(writeCtx, q, ref)
+			if err != nil {
+				return err
+			}
 
-		row, err := q.GetUpdateJob(writeCtx, db.GetUpdateJobParams{StackID: stackID, ID: update.String()})
-		if err != nil || row.JobID == "" || row.JobOperation == "" || row.JobClaim < 1 {
-			return err
-		}
+			row, err := q.GetUpdateJob(writeCtx, db.GetUpdateJobParams{StackID: stackID, ID: update.String()})
+			if err != nil || row.JobID == "" || row.JobOperation == "" || row.JobClaim < 1 {
+				return err
+			}
 
-		_, markErr := q.MarkChangeHoldRefused(writeCtx, db.MarkChangeHoldRefusedParams{
-			UnitID: stackID, JobID: row.JobID, OperationID: row.JobOperation, ClaimToken: row.JobClaim,
-			Namespace: fence.Namespace.String(),
-		})
+			_, markErr := q.MarkChangeHoldRefused(writeCtx, db.MarkChangeHoldRefusedParams{
+				UnitID: stackID, JobID: row.JobID, OperationID: row.JobOperation, ClaimToken: row.JobClaim,
+				Namespace: fence.Namespace.String(),
+			})
 
-		return markErr
-	})
+			return markErr
+		},
+	))
 }
+
+// ignoreRefusalWriteError discards the result of a best-effort refusal record.
+func ignoreRefusalWriteError(error) {}

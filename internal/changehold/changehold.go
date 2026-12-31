@@ -247,7 +247,7 @@ func (h *Hold) validateRecord() error {
 		return fmt.Errorf("%w: the phase, the claim or the start is missing", ErrInvalid)
 	case h.OpenedAt.IsZero() != (h.OpenCode == ""):
 		return fmt.Errorf("%w: the opening has no time or no known code", ErrInvalid)
-	case len(h.BaseStateVersionID) > 128:
+	case len(h.BaseStateVersionID) > maxUnitIDBytes:
 		return fmt.Errorf("%w: the base state version ID is too long", ErrInvalid)
 	default:
 		return h.validateEnd()

@@ -1,5 +1,6 @@
 //go:build e2e
 
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package e2e_test
 
 import (

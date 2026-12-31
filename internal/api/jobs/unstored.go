@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobs
 
 import (
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -121,6 +123,7 @@ func validUnstoredID(id, prefix string) bool {
 	return true
 }
 
+//nolint:cyclop // The route checks the guard, the receipt and the file before the bytes leave.
 func (h *Handler) getUnstoredState(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", noStore)
@@ -187,6 +190,7 @@ func (h *Handler) getUnstoredState(w http.ResponseWriter, r *http.Request, p ide
 	}
 }
 
+//nolint:cyclop,funlen,gocognit // The route checks person, body, gate and receipt before one install.
 func (h *Handler) storeUnstoredState(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", noStore)
@@ -239,7 +243,7 @@ func (h *Handler) storeUnstoredState(w http.ResponseWriter, r *http.Request, p i
 	out := h.stateAdmit.Admit(ctx, stategate.Write{
 		Principal: p, Unit: t.obj, Operation: gate.OperationUnlockedWrite, Action: identity.ActionUnitWrite,
 		Source: gate.SourceAPI, State: nil, StateErr: nil,
-		BreakGlass: stategate.PassOf(r.Header.Values(stategate.BreakGlassHeader)),
+		BreakGlass: stategate.PassOf(apidesc.HeaderValues(r, stategate.BreakGlassHeader)),
 	}, func(ctx context.Context, reason, cause string) {
 		h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 			Action: identity.ActionUnitWrite, Object: t.obj, Reason: reason, ReasonWithin: nil, Window: 0,
@@ -276,7 +280,7 @@ func (h *Handler) storeUnstoredState(w http.ResponseWriter, r *http.Request, p i
 
 		return
 	}
-	phase, ok := unstoredPhase(t.job, rec)
+	phase, ok := unstoredPhase(&t.job, rec)
 	if !ok {
 		h.writeError(ctx, w, workspace.ErrUnstoredNotHeld)
 
@@ -334,7 +338,7 @@ func (h *Handler) storeUnstoredState(w http.ResponseWriter, r *http.Request, p i
 }
 
 // unstoredPhase returns the phase of j that recorded the step of rec.
-func unstoredPhase(j job.Job, rec job.UnstoredReceipt) (int, bool) {
+func unstoredPhase(j *job.Job, rec job.UnstoredReceipt) (int, bool) {
 	for i := range j.Phases {
 		p := &j.Phases[i]
 		for k := range p.Steps {
@@ -365,6 +369,7 @@ func validStateVersionID(id string) bool {
 	return true
 }
 
+//nolint:cyclop,gocognit // The document maps every stored receipt field.
 func (h *Handler) fillUnstoredState(ctx context.Context, j *job.Job, out *jobResponse) error {
 	if h.unstored == nil {
 		return nil
@@ -412,7 +417,12 @@ func (h *Handler) fillUnstoredState(ctx context.Context, j *job.Job, out *jobRes
 }
 
 // recordUnstoredReveal writes the reveal entry before the bytes leave.
-func (h *Handler) recordUnstoredReveal(r *http.Request, p identity.Principal, t *target, rec job.UnstoredReceipt) error {
+func (h *Handler) recordUnstoredReveal(
+	r *http.Request,
+	p identity.Principal,
+	t *target,
+	rec job.UnstoredReceipt,
+) error {
 	ctx := r.Context()
 	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
 	size := "unknown"
@@ -431,7 +441,13 @@ func (h *Handler) recordUnstoredReveal(r *http.Request, p identity.Principal, t 
 		PrincipalKind: string(p.Kind), JobID: p.JobID, Origin: nil,
 	})
 	if err != nil {
-		faultlog.LogFault(ctx, h.logger, "recovery file reveal audit append failed", faultlog.Cause(err), "reveal.audit")
+		faultlog.LogFault(
+			ctx,
+			h.logger,
+			"recovery file reveal audit append failed",
+			faultlog.Cause(err),
+			"reveal.audit",
+		)
 
 		if h.onAuditFailure != nil {
 			h.onAuditFailure()

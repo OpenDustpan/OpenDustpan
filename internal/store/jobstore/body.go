@@ -305,7 +305,7 @@ type phaseBody struct {
 	Decision     *decisionBody  `json:"decision,omitempty"`
 	StartedAt    time.Time      `json:"startedAt"`
 	FinishedAt   time.Time      `json:"finishedAt"`
-	ReportedAt   time.Time      `json:"reportedAt,omitempty"`
+	ReportedAt   time.Time      `json:"reportedAt,omitzero"`
 	// EarlierAttempts is absent from a phase that no replan ran again.
 	EarlierAttempts []phaseAttemptBody `json:"earlierAttempts,omitempty"`
 }

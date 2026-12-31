@@ -185,32 +185,6 @@ func (b *ArtifactBlobs) DeleteUnstoredState(ctx context.Context, ns namespace.ID
 	return b.refuse(ctx, ns, opDelete, at.view.Delete(ctx, at.key), at)
 }
 
-// unstoredKey checks that key is exactly the key of a recovery file of job id
-// in namespace ns.
-func (b *ArtifactBlobs) unstoredKey(ns namespace.ID, id ID, key blob.Key) (keyAt, error) {
-	if !validIDSegment(string(id), IDPrefix) {
-		return keyAt{}, fmt.Errorf("%w: recovery file job %q", ErrInvalid, id)
-	}
-
-	prefix := "job/" + string(id) + "/unstored-state/"
-	rel, ok := strings.CutPrefix(key.String(), prefix)
-	if !ok {
-		return keyAt{}, fmt.Errorf("%w: recovery file blob key of another job", ErrInvalid)
-	}
-
-	parts := strings.Split(rel, "/")
-	if len(parts) != 3 {
-		return keyAt{}, fmt.Errorf("%w: recovery file blob key", ErrInvalid)
-	}
-
-	built, err := UnstoredStateBlobKey(id, parts[0], parts[1], parts[2])
-	if err != nil || built.String() != key.String() {
-		return keyAt{}, fmt.Errorf("%w: recovery file blob key", ErrInvalid)
-	}
-
-	return b.scoped(ns, key)
-}
-
 // ArtifactBlob is one stored blob in the directory of a job: its key relative to
 // the namespace, as ParseArtifactKey reads it, and when the store last
 // modified it.
@@ -300,6 +274,33 @@ type keyAt struct {
 // maxIDSegment is the longest part of an ID after its prefix that checkParts
 // accepts. The IDs of the server have 20 characters there.
 const maxIDSegment = 64
+
+// unstoredKey checks that key is exactly the key of a recovery file of job id
+// in namespace ns.
+func (b *ArtifactBlobs) unstoredKey(ns namespace.ID, id ID, key blob.Key) (keyAt, error) {
+	if !validIDSegment(string(id), IDPrefix) {
+		return keyAt{}, fmt.Errorf("%w: recovery file job %q", ErrInvalid, id)
+	}
+
+	prefix := "job/" + string(id) + "/unstored-state/"
+	rel, ok := strings.CutPrefix(key.String(), prefix)
+	if !ok {
+		return keyAt{}, fmt.Errorf("%w: recovery file blob key of another job", ErrInvalid)
+	}
+
+	const unstoredKeyParts = 3
+	parts := strings.Split(rel, "/")
+	if len(parts) != unstoredKeyParts {
+		return keyAt{}, fmt.Errorf("%w: recovery file blob key", ErrInvalid)
+	}
+
+	built, err := UnstoredStateBlobKey(id, parts[0], parts[1], parts[2])
+	if err != nil || built.String() != key.String() {
+		return keyAt{}, fmt.Errorf("%w: recovery file blob key", ErrInvalid)
+	}
+
+	return b.scoped(ns, key)
+}
 
 // checkParts returns ErrInvalid unless the job ID and the artifact ID are one
 // key segment each, with the prefixes of this package. After its prefix, an ID

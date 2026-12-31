@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -581,12 +582,16 @@ func confirmedHolds(
 			runSteps(t, h, a, 1)
 			finishPhase(t, h, a, false, false)
 		}, opened("final-state-missing")},
-		{"success with only an intermediate state", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
-			t.Helper()
-			runSteps(t, h, a, 0)
-			write(t, h, a.Claim, a.Job.Spec.Unit, "partial")
-			finishPhase(t, h, a, true, false)
-		}, opened("final-state-missing")},
+		{
+			"success with only an intermediate state",
+			func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
+				t.Helper()
+				runSteps(t, h, a, 0)
+				write(t, h, a.Claim, a.Job.Spec.Unit, "partial")
+				finishPhase(t, h, a, true, false)
+			},
+			opened("final-state-missing"),
+		},
 		{"success after a refused final state", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 			t.Helper()
 			runSteps(t, h, a, 0)
@@ -801,6 +806,8 @@ type holdWrite struct {
 }
 
 // testHoldReason runs one changing phase and checks the stored result.
+//
+//nolint:cyclop // The table covers each opening code.
 func testHoldReason(t *testing.T, h RecorderHarness, f fixture, holds func(*testing.T, string) []string, w holdWrite) {
 	t.Helper()
 

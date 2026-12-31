@@ -20,12 +20,12 @@ const (
 // NeedsOpening reports whether a result leaves the hold for a person, and the
 // reason code of the opening it needs.
 func (r ConfirmResult) NeedsOpening() (OpenCode, bool) {
-	switch r {
-	case ConfirmMissing:
+	if r == ConfirmMissing {
 		return OpenFinalStateMissing, true
-	case ConfirmRefused:
-		return OpenFinalStateRefused, true
-	default:
-		return "", false
 	}
+	if r == ConfirmRefused {
+		return OpenFinalStateRefused, true
+	}
+
+	return "", false
 }

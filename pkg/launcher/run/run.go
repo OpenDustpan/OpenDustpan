@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 // Package run is the mode run of the launcher: it opens the job session of
 // a claim, runs each step of the assignment as an argument list in its own
 // process group, sends the masked log of each step, renews the claim, and

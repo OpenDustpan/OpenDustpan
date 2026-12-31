@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -57,7 +57,9 @@ type UnstoredState struct {
 }
 
 // Validate returns an error that wraps ErrInvalid for a report that no
-// launcher makes. It checks the shape only, not the bytes behind a kept file.
+// launcher makes.
+//
+//nolint:cyclop // The report has one validation branch for each result and reason. It checks the shape only, not the bytes behind a kept file.
 func (u *UnstoredState) Validate() error {
 	if u == nil {
 		return nil
@@ -95,7 +97,7 @@ func (u *UnstoredState) Validate() error {
 
 // isSHA256 reports whether s is a lowercase hexadecimal SHA-256.
 func isSHA256(s string) bool {
-	if len(s) != 64 {
+	if len(s) != sha256.Size*2 {
 		return false
 	}
 
@@ -143,17 +145,7 @@ func (j *Job) UnstoredStateSteps(token int64) []string {
 // HasUnstoredStep reports whether step is a changing step of the current phase
 // of j that began under token.
 func (j *Job) HasUnstoredStep(token int64, step string) bool {
-	if !strings.HasPrefix(step, "") {
-		return false
-	}
-
-	for _, name := range j.UnstoredStateSteps(token) {
-		if name == step {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(j.UnstoredStateSteps(token), step)
 }
 
 // UnstoredStateRetention is how long the server keeps the encrypted recovery

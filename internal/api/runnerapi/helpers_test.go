@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -594,7 +595,7 @@ func (e *env) admin(path string, body any) (int, []byte) {
 func (e *env) send(req *http.Request) (int, []byte) {
 	e.t.Helper()
 
-	resp, err := e.server.Client().Do(req)
+	resp, err := e.server.Client().Do(req) //nolint:gosec // The test server receives the request.
 	if err != nil {
 		e.t.Fatalf("send %s %s: %v", req.Method, req.URL.Path, err)
 	}

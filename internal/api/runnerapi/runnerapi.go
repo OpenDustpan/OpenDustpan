@@ -152,7 +152,7 @@ type Config struct {
 type UnstoredRecorder interface {
 	PutKept(
 		ctx context.Context, pc job.PhaseClaim, unit identity.Object, sessionID, step string,
-		body []byte, signedSHA []byte,
+		body, signedSHA []byte,
 	) (job.UnstoredReceipt, error)
 	PutLost(
 		ctx context.Context, pc job.PhaseClaim, sessionID, step string, report job.UnstoredState,

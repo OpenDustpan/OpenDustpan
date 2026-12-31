@@ -37,7 +37,9 @@ func addStoredBlobRefs(ctx context.Context, q pgQuerier, table func(string) stri
 // addUnstoredBlobRefs adds the kept recovery files of changing steps.
 func addUnstoredBlobRefs(ctx context.Context, q pgQuerier, table func(string) string, c *blobrefs.Collector) error {
 	rows, err := statementOf("SELECT namespace_id, job_id, blob_key, stored_size, stored_md5 FROM "+
-		table("job_unstored_states")+" WHERE result = 'kept' ORDER BY namespace_id, job_id, attempt_id, invocation_id").query(ctx, q)
+		table(
+			"job_unstored_states",
+		)+" WHERE result = 'kept' ORDER BY namespace_id, job_id, attempt_id, invocation_id").query(ctx, q)
 	if err != nil {
 		return fmt.Errorf("read backup recovery file blob references: %w", err)
 	}

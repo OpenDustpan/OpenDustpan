@@ -2123,7 +2123,7 @@ func appliedQuery(ctx context.Context, tx pgx.Tx) (string, error) {
 		return "", err
 	}
 
-	hasSum, err := hasVersionColumn(ctx, tx, "sha256")
+	hasSum, err := hasVersionColumn(ctx, tx, pgColSHA256)
 	if err != nil {
 		return "", err
 	}
@@ -2134,7 +2134,7 @@ func appliedQuery(ctx context.Context, tx pgx.Tx) (string, error) {
 	}
 
 	if hasSum {
-		digest = "sha256"
+		digest = pgColSHA256
 	}
 
 	return "SELECT version, name, " + minimum + ", " + digest + " FROM schema_migrations ORDER BY version", nil
@@ -2149,7 +2149,7 @@ func appliedQuery(ctx context.Context, tx pgx.Tx) (string, error) {
 // check refuses a database from before the baseline; this check stays so
 // that a new caller of Check, or a change to it, cannot skip the comparison.
 func verifyRecorded(ctx context.Context, tx pgx.Tx, embedded []migrate.Migration) error {
-	hasSum, err := hasVersionColumn(ctx, tx, "sha256")
+	hasSum, err := hasVersionColumn(ctx, tx, pgColSHA256)
 	if err != nil {
 		return err
 	}
@@ -2208,7 +2208,7 @@ func verifyRecorded(ctx context.Context, tx pgx.Tx, embedded []migrate.Migration
 // version table without them is one from before the baseline. The checks
 // refuse such a database before any migration runs, and the record fails too.
 func recordMigration(ctx context.Context, tx pgx.Tx, m migrate.Migration) error {
-	for _, column := range []string{"min_binary_version", "sha256"} {
+	for _, column := range []string{"min_binary_version", pgColSHA256} {
 		exists, err := hasVersionColumn(ctx, tx, column)
 		if err != nil {
 			return err

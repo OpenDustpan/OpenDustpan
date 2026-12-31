@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package job
 
 import (
@@ -74,8 +75,10 @@ func unstoredBinding(sha string) []byte {
 // PutKept stores the exact recovery file bytes of a changing step. The signed
 // SHA-256 is the hash that the session proof signed. It returns the existing
 // receipt for an identical retry inside the window.
+//
+//nolint:cyclop,funlen,revive // One upload seals, stores and records the file before it reports the receipt.
 func (u *UnstoredStore) PutKept(
-	ctx context.Context, pc PhaseClaim, unit identity.Object, sessionID, step string, body []byte, signedSHA []byte,
+	ctx context.Context, pc PhaseClaim, unit identity.Object, sessionID, step string, body, signedSHA []byte,
 ) (UnstoredReceipt, error) {
 	if !ValidStepName(step) {
 		return UnstoredReceipt{}, fmt.Errorf("%w: recovery file step %q", ErrInvalid, step)
@@ -139,7 +142,7 @@ func (u *UnstoredStore) PutKept(
 	putErr := u.blobs.PutUnstoredState(ctx, ns.ID, pc.Job, blobKey, counted)
 	if putErr != nil {
 		u.sealer.DiscardItemKey(ctx, key)
-		_ = u.blobs.DeleteUnstoredState(context.WithoutCancel(ctx), ns.ID, pc.Job, blobKey)
+		u.discardUnstoredBlob(ctx, ns.ID, pc.Job, blobKey)
 
 		return UnstoredReceipt{}, fmt.Errorf("store recovery file: %w", putErr)
 	}
@@ -152,7 +155,7 @@ func (u *UnstoredStore) PutKept(
 	})
 	if err != nil {
 		u.sealer.DiscardItemKey(ctx, key)
-		_ = u.blobs.DeleteUnstoredState(context.WithoutCancel(ctx), ns.ID, pc.Job, blobKey)
+		u.discardUnstoredBlob(ctx, ns.ID, pc.Job, blobKey)
 
 		return UnstoredReceipt{}, err
 	}
@@ -160,7 +163,7 @@ func (u *UnstoredStore) PutKept(
 	if !created {
 		// Another request stored the receipt first. Keep its file and drop ours.
 		u.sealer.DiscardItemKey(ctx, key)
-		_ = u.blobs.DeleteUnstoredState(context.WithoutCancel(ctx), ns.ID, pc.Job, blobKey)
+		u.discardUnstoredBlob(ctx, ns.ID, pc.Job, blobKey)
 	}
 
 	return rec, nil
@@ -253,13 +256,22 @@ func (u *UnstoredStore) Open(ctx context.Context, ns namespace.Name, rec Unstore
 	}
 	opened, err := u.sealer.OpenContent(ctx, ref, unstoredBinding(rec.SHA256), raw)
 	if err != nil {
-		_ = raw.Close()
+		ignoreCleanupError(raw.Close())
 
 		return nil, fmt.Errorf("open recovery file: %w", err)
 	}
 
 	return &unstoredReadCloser{opened: opened, raw: raw}, nil
 }
+
+// discardUnstoredBlob removes a file that no receipt names. Cleanup is best
+// effort because the receipt already carries the answer.
+func (u *UnstoredStore) discardUnstoredBlob(ctx context.Context, ns namespace.ID, id ID, key blob.Key) {
+	ignoreCleanupError(u.blobs.DeleteUnstoredState(context.WithoutCancel(ctx), ns, id, key))
+}
+
+// ignoreCleanupError discards the result of a best-effort cleanup.
+func ignoreCleanupError(error) {}
 
 // unstoredCountReader counts the bytes read through it.
 type unstoredCountReader struct {

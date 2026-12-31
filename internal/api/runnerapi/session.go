@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi
 
 import (
@@ -292,7 +293,7 @@ func (h *Handler) lookupSession(
 			return runner.Session{}, nil, fmt.Errorf("look up the session of an ended claim: %w", endedErr)
 		}
 		if ended.Kind != runner.SessionKindLauncher {
-			return runner.Session{}, nil, fmt.Errorf("look up the session of a recovery file: wrong session kind")
+			return runner.Session{}, nil, errWrongRecoverySessionKind
 		}
 
 		sess := runner.Session{
@@ -1998,6 +1999,8 @@ func (h *Handler) recordLogRefusal(r *http.Request, c *call, sp *sessionPhase, s
 
 // finish ends the phase with the outcome of the launcher. A second finish
 // finds the claim ended and answers claim-lost.
+//
+//nolint:funlen // The finish checks the body, claim, apply gate, recovery file and phase in order.
 func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 

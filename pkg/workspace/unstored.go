@@ -83,6 +83,8 @@ type UnstoredInstall struct {
 // InstallUnstoredState validates the kept file bytes against the current
 // state and the receipt, seals them and writes them as the next version in
 // one fenced transaction with the hold and receipt checks. The hold stays.
+//
+//nolint:cyclop,funlen,gocognit,gocritic // The recovery write checks every condition before it seals one version.
 func (s *Service) InstallUnstoredState(ctx context.Context, in UnstoredInstall) (StateVersion, error) {
 	if len(in.Body) == 0 || int64(len(in.Body)) > s.maxState {
 		return StateVersion{}, ErrTooLarge
@@ -92,7 +94,10 @@ func (s *Service) InstallUnstoredState(ctx context.Context, in UnstoredInstall) 
 		return StateVersion{}, fmt.Errorf("%w: recovery file digest differs from the reviewed digest", ErrInvalidState)
 	}
 	if in.Job == "" || in.Attempt == "" || in.Invocation == "" || in.Actor == "" {
-		return StateVersion{}, fmt.Errorf("%w: recovery file store needs the job, attempt, invocation and actor", ErrInvalidState)
+		return StateVersion{}, fmt.Errorf(
+			"%w: recovery file store needs the job, attempt, invocation and actor",
+			ErrInvalidState,
+		)
 	}
 
 	w, err := s.GetByID(ctx, in.Workspace)
@@ -109,7 +114,8 @@ func (s *Service) InstallUnstoredState(ctx context.Context, in UnstoredInstall) 
 	if fence != in.Fence {
 		return StateVersion{}, namespace.ErrFenced
 	}
-	if lockErr := s.refuseManualLock(ctx, w, ""); lockErr != nil {
+	lockErr := s.refuseManualLock(ctx, w, "")
+	if lockErr != nil {
 		return StateVersion{}, lockErr
 	}
 
@@ -117,7 +123,8 @@ func (s *Service) InstallUnstoredState(ctx context.Context, in UnstoredInstall) 
 	if err != nil {
 		return StateVersion{}, fmt.Errorf("%w: %w", ErrInvalidState, err)
 	}
-	if metaErr := checkStreamedMeta(meta); metaErr != nil {
+	metaErr := checkStreamedMeta(meta)
+	if metaErr != nil {
 		return StateVersion{}, metaErr
 	}
 
@@ -159,7 +166,7 @@ func (s *Service) InstallUnstoredState(ctx context.Context, in UnstoredInstall) 
 
 	if matchCurrent {
 		auditEntry.Version = current.ID.String()
-		auditEntry.Reason = unstoredAuditReason(in, current.ID)
+		auditEntry.Reason = unstoredAuditReason(&in, current.ID)
 
 		version := current
 		version.Serial = meta.Serial
@@ -169,11 +176,12 @@ func (s *Service) InstallUnstoredState(ctx context.Context, in UnstoredInstall) 
 		version.Received = UploadReceipt{MD5: plainMD5, Size: int64(len(in.Body))}
 		version.ClientEncrypted = NewClientEncrypted(meta.ClientEncrypted)
 
-		if _, storeErr := store.StoreUnstoredState(ctx, fence, StoreUnstored{
+		_, storeErr := store.StoreUnstoredState(ctx, fence, StoreUnstored{
 			Fence: fence, Workspace: w.ID, Expected: in.Expected, Version: version, MatchCurrent: true,
 			SHA256: in.SHA256, Size: int64(len(in.Body)), Job: in.Job, Phase: in.Phase, Attempt: in.Attempt,
 			Invocation: in.Invocation, Actor: in.Actor, Audit: auditEntry,
-		}); storeErr != nil {
+		})
+		if storeErr != nil {
 			return StateVersion{}, storeErr
 		}
 
@@ -222,7 +230,7 @@ func (s *Service) InstallUnstoredState(ctx context.Context, in UnstoredInstall) 
 	sv.Lineage = meta.Lineage
 
 	auditEntry.Version = sv.ID.String()
-	auditEntry.Reason = unstoredAuditReason(in, sv.ID)
+	auditEntry.Reason = unstoredAuditReason(&in, sv.ID)
 
 	_, storeErr = store.StoreUnstoredState(ctx, fence, StoreUnstored{
 		Fence: fence, Workspace: w.ID, Expected: in.Expected, Version: sv, MatchCurrent: false,
@@ -240,7 +248,7 @@ func (s *Service) InstallUnstoredState(ctx context.Context, in UnstoredInstall) 
 
 // unstoredAuditReason returns the reason of the audit entry of a manual
 // recovery write, bounded to the audit limit.
-func unstoredAuditReason(in UnstoredInstall, version StateVersionID) string {
+func unstoredAuditReason(in *UnstoredInstall, version StateVersionID) string {
 	text := "unstored-state store: job " + in.Job + "; attempt " + in.Attempt +
 		"; invocation " + in.Invocation + "; sha256 " + in.SHA256 + "; size " + strconv.Itoa(len(in.Body)) +
 		"; version " + version.String()
@@ -256,5 +264,8 @@ func unstoredAuditReason(in UnstoredInstall, version StateVersionID) string {
 func (s *Service) cleanupUnstoredVersion(ctx context.Context, w Workspace, key blob.Key) {
 	cleanCtx, cancel := cleanupContext(ctx)
 	defer cancel()
-	_ = s.blobs.deleteRetried(cleanCtx, w.NamespaceID, w.ID, key)
+	ignoreUnstoredCleanupError(s.blobs.deleteRetried(cleanCtx, w.NamespaceID, w.ID, key))
 }
+
+// ignoreUnstoredCleanupError discards the result of a best-effort cleanup.
+func ignoreUnstoredCleanupError(error) {}

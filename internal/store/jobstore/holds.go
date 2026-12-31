@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobstore
 
 import (
@@ -97,6 +98,8 @@ func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 // openFinalStateHold keeps the hold of a timely signed result that has no
 // durable final save, and records the reason in the job text without changing
 // its recorded result.
+//
+//nolint:revive // The helper names each part of the hold opening.
 func openFinalStateHold(
 	ctx context.Context, tx Tx, cur, next *job.Job, key changehold.Key, code changehold.OpenCode, now time.Time,
 ) error {

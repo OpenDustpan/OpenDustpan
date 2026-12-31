@@ -17,6 +17,8 @@ import (
 // RunUnstoredInstall tests the manual recovery write into a held workspace:
 // a new version with the exact bytes and serial, the current-version fast
 // path, and each refusal.
+//
+//nolint:cyclop,gocognit,maintidx // The suite covers the store and every refusal in one table.
 func RunUnstoredInstall(t *testing.T, newWorld ChangeHoldFactory) {
 	t.Helper()
 
@@ -103,21 +105,26 @@ func RunUnstoredInstall(t *testing.T, newWorld ChangeHoldFactory) {
 			want error
 		}{
 			{"late receipt", func(t *testing.T, w ChangeHoldWorld, wsID, _, body string) {
+				t.Helper()
 				seedUnstoredReceipt(t, w, wsID, body, "late", "kept", "")
 			}, workspace.ErrUnstoredLate},
 			{"already stored", func(t *testing.T, w ChangeHoldWorld, wsID, _, body string) {
+				t.Helper()
 				seedUnstoredReceipt(t, w, wsID, body, "timely", "kept", "sv-old")
 			}, workspace.ErrUnstoredStored},
 			{"no open hold", func(t *testing.T, w ChangeHoldWorld, wsID, _, body string) {
+				t.Helper()
 				seedUnstoredReceipt(t, w, wsID, body, "timely", "kept", "")
 				w.Exec(t, "UPDATE change_holds SET ended_at_ms = 1, end_kind = 'released', "+
 					"ended_by = 'alice', end_reason = 'checked' WHERE unit_id = '"+wsID+"'")
 			}, workspace.ErrUnstoredNotHeld},
 			{"job still runs", func(t *testing.T, w ChangeHoldWorld, wsID, _, body string) {
+				t.Helper()
 				seedUnstoredReceipt(t, w, wsID, body, "timely", "kept", "")
 				w.Exec(t, "UPDATE jobs SET state = 'running' WHERE id = '"+lostJob+"'")
 			}, workspace.ErrUnstoredNotHeld},
 			{"part claim", func(t *testing.T, w ChangeHoldWorld, wsID, curID, body string) {
+				t.Helper()
 				seedUnstoredReceipt(t, w, wsID, body, "timely", "kept", "")
 				w.Exec(t, "INSERT INTO workspace_claims (id, workspace_id, seq, base, addresses, principal, job_id, "+
 					"trigger_name, state, started_at_ms, ended_at_ms, lease_ends_at_ms, renewed_at_ms, blocker_id, "+
@@ -126,6 +133,7 @@ func RunUnstoredInstall(t *testing.T, newWorld ChangeHoldFactory) {
 					"'[\"null_resource.a\"]', 'alice', '"+lostJob+"', '', 'accepted', 1, 0, 0, 0, '', '', -1, '', '', 'pln-part', false)")
 			}, workspace.ErrUnstoredClaimed},
 			{"competing writer", func(t *testing.T, w ChangeHoldWorld, wsID, _, body string) {
+				t.Helper()
 				seedUnstoredReceipt(t, w, wsID, body, "timely", "kept", "")
 				w.Exec(t, "INSERT INTO workspace_claims (id, workspace_id, seq, base, addresses, principal, job_id, "+
 					"trigger_name, state, started_at_ms, ended_at_ms, lease_ends_at_ms, renewed_at_ms, blocker_id, "+
@@ -242,6 +250,7 @@ type seededReceipt struct {
 	attempt, invocation, sha string
 }
 
+//nolint:revive // The fixture returns the service and its namespace, workspace and current state.
 func heldWorkspaceWithState(
 	t *testing.T, w ChangeHoldWorld,
 ) (*workspace.Service, namespace.Namespace, workspace.Workspace, workspace.StateVersion) {
@@ -275,6 +284,7 @@ func heldWorkspaceWithState(
 	return svc, ns, ws, cur
 }
 
+//nolint:unparam,revive // The fixture names the timing and stored version; result stays explicit for the refused cases.
 func seedUnstoredReceipt(
 	t *testing.T, w ChangeHoldWorld, wsID, body, timing, result, stored string,
 ) seededReceipt {
@@ -295,6 +305,7 @@ func receiptForJob(t *testing.T, w ChangeHoldWorld, body string) seededReceipt {
 	}
 }
 
+//nolint:revive // The fixture names every column that a receipt case sets.
 func insertUnstoredRow(
 	t *testing.T, w ChangeHoldWorld, wsID, body, timing, result, stored string,
 ) seededReceipt {
@@ -312,7 +323,7 @@ func insertUnstoredRow(
 	if storedVersion != "" {
 		storedBy = "alice"
 	}
-	now := time.Now().UnixMilli()
+	nowMs := time.Now().UnixMilli()
 	blobKey := "job/" + lostJob + "/unstored-state/" + attempt + "/" + invocation + "/ustw-x"
 	w.Exec(t, fmt.Sprintf(
 		"INSERT INTO job_unstored_states (namespace_id, job_id, attempt_id, invocation_id, workspace_id, session_id, "+
@@ -320,11 +331,13 @@ func insertUnstoredRow(
 			"received_at_ms, stored_at_ms, expires_at_ms, stored_version_id, stored_by) VALUES ("+
 			"(SELECT id FROM namespaces WHERE name = 'acme'), '%s', '%s', '%s', '%s', 'ses-x', 'apply', "+
 			"'op-lost/1', '%s', '%s', '', 'ik-test', '%s', '%s', 10, '%s', %d, %d, %d, %d, '%s', '%s')",
-		lostJob, attempt, invocation, wsID, timing, result, blobKey, md5, sha, len(body), now, now,
-		now+int64(24*time.Hour/time.Millisecond), storedVersion, storedBy))
+		lostJob, attempt, invocation, wsID, timing, result, blobKey, md5, sha, len(body), nowMs, nowMs,
+		nowMs+int64(24*time.Hour/time.Millisecond), storedVersion, storedBy,
+	))
 	return seededReceipt{attempt: attempt, invocation: invocation, sha: sha}
 }
 
+//nolint:unparam // The audit actor is the person who stores the file.
 func unstoredAudit(t *testing.T, ns namespace.Name, ws workspace.Workspace, actor string) audit.Entry {
 	t.Helper()
 	u, err := identity.UnitObject(workspace.InventoryTool, ws.Ref.Namespace, ws.Ref.Name.String())

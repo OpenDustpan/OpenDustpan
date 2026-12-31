@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Test fixtures set only the fields that the case needs.
 package jobs_test
 
 import (
@@ -62,6 +63,7 @@ type fakeInstaller struct {
 	err    error
 }
 
+//nolint:gocritic // The port takes a value snapshot of the request.
 func (f *fakeInstaller) InstallUnstoredState(
 	_ context.Context, in workspace.UnstoredInstall,
 ) (workspace.StateVersion, error) {
@@ -70,18 +72,27 @@ func (f *fakeInstaller) InstallUnstoredState(
 	return workspace.StateVersion{}, f.err
 }
 
-const unstoredAttempt = "att-0123456789abcdef0123456789abcdef"
-const unstoredInvocation = "inv-0123456789abcdef0123456789abcdef"
-const unstoredSHA = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+const (
+	unstoredAttempt    = "att-0123456789abcdef0123456789abcdef"
+	unstoredInvocation = "inv-0123456789abcdef0123456789abcdef"
+	unstoredSHA        = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+)
 
 func unstoredJob(t *testing.T) job.Job {
 	t.Helper()
 	j := runningJob(t, testJob)
 	j.Current = 0
-	j.Phases = []job.Phase{{
-		Kind: job.PhaseApply, Operation: "op-lost", Claims: 1, Executor: "runner-1",
-		Steps: []job.StepRecord{{Name: "apply", Token: 1, ExitCode: 0, StartedAt: time.Unix(1, 0), FinishedAt: time.Unix(2, 0)}},
-	}}
+	j.Phases = []job.Phase{
+		{
+			Kind:      job.PhaseApply,
+			Operation: "op-lost",
+			Claims:    1,
+			Executor:  "runner-1",
+			Steps: []job.StepRecord{
+				{Name: "apply", Token: 1, ExitCode: 0, StartedAt: time.Unix(1, 0), FinishedAt: time.Unix(2, 0)},
+			},
+		},
+	}
 	j.Spec.Steps = []job.Step{{
 		Name: "apply", Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{"tofu", "apply"},
 		ChangesResources: true,
@@ -107,14 +118,22 @@ func unstoredPath(suffix string) string {
 		"/unstored-state" + suffix
 }
 
+func mustUnstoredJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("encode request: %v", err)
+	}
+
+	return raw
+}
+
 func serveWith(
-	t *testing.T, h http.Handler, method, path, token string, body []byte,
+	t *testing.T, h http.Handler, method, path string, body []byte,
 ) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(body))
-	if token != "" {
-		req.Header.Set("Authorization", "token "+token)
-	}
+	req.Header.Set("Authorization", "token "+testToken)
 	if len(body) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -124,7 +143,15 @@ func serveWith(
 	return rec
 }
 
-func unstoredHandler(t *testing.T, authz identity.Authorizer, jobsStore job.Store, svc *fakeUnstored, inst *fakeInstaller, auditStore *testAudit) http.Handler {
+//nolint:revive // The helper names each dependency of the handler.
+func unstoredHandler(
+	t *testing.T,
+	authz identity.Authorizer,
+	jobsStore job.Store,
+	svc *fakeUnstored,
+	inst *fakeInstaller,
+	auditStore *testAudit,
+) http.Handler {
 	t.Helper()
 	cfg := handlerConfig(t, authz, handlerDeps{jobs: jobsStore, entries: auditStore})
 	cfg.Unstored = svc
@@ -147,7 +174,7 @@ func TestUnstoredStateDownload(t *testing.T) {
 	)...)
 	h := unstoredHandler(t, authz, store, svc, &fakeInstaller{}, auditStore)
 
-	rec := serveWith(t, h, http.MethodGet, unstoredPath(""), testToken, nil)
+	rec := serveWith(t, h, http.MethodGet, unstoredPath(""), nil)
 	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), body) {
 		t.Fatalf("GET = %d %q, want 200 with the file", rec.Code, rec.Body.String())
 	}
@@ -161,7 +188,7 @@ func TestUnstoredStateDownload(t *testing.T) {
 		string(identity.ActionUnitRead)+" opentofu:acme/net",
 	)...)
 	h = unstoredHandler(t, noSecrets, store, svc, &fakeInstaller{}, auditStore)
-	rec = serveWith(t, h, http.MethodGet, unstoredPath(""), testToken, nil)
+	rec = serveWith(t, h, http.MethodGet, unstoredPath(""), nil)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("GET without read-secrets = %d, want 403", rec.Code)
 	}
@@ -173,12 +200,13 @@ func TestUnstoredStateDownload(t *testing.T) {
 	// A missing receipt is 404 unstored-state.none.
 	svc.err = job.ErrUnstoredNone
 	h = unstoredHandler(t, authz, store, svc, &fakeInstaller{}, newTestAudit())
-	rec = serveWith(t, h, http.MethodGet, unstoredPath(""), testToken, nil)
+	rec = serveWith(t, h, http.MethodGet, unstoredPath(""), nil)
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "unstored-state.none") {
 		t.Fatalf("GET without receipt = %d %s", rec.Code, rec.Body.String())
 	}
 }
 
+//nolint:cyclop // The case checks each refusal.
 func TestUnstoredStateStore(t *testing.T) {
 	t.Parallel()
 
@@ -192,13 +220,13 @@ func TestUnstoredStateStore(t *testing.T) {
 	)...)
 	h := unstoredHandler(t, authz, store, svc, inst, newTestAudit())
 
-	payload, _ := json.Marshal(map[string]string{"sha256": unstoredSHA, "version": ""})
-	rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), testToken, payload)
+	payload := mustUnstoredJSON(t, map[string]string{"sha256": unstoredSHA, "version": ""})
+	rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), payload)
 	if rec.Code != http.StatusOK || !inst.called {
 		t.Fatalf("POST = %d %s, called = %t", rec.Code, rec.Body.String(), inst.called)
 	}
 	if inst.in.Workspace != workspace.ID(testUnit) || inst.in.SHA256 != unstoredSHA ||
-		string(inst.in.Body) != string(body) || inst.in.Job != testJob || inst.in.Phase != 0 ||
+		!bytes.Equal(inst.in.Body, body) || inst.in.Job != testJob || inst.in.Phase != 0 ||
 		inst.in.Attempt != unstoredAttempt || inst.in.Invocation != unstoredInvocation || inst.in.Actor != "ada" {
 		t.Fatalf("install input = %+v", inst.in)
 	}
@@ -209,7 +237,7 @@ func TestUnstoredStateStore(t *testing.T) {
 		string(identity.ActionUnitWrite)+" opentofu:acme/net",
 	)...)
 	h = unstoredHandler(t, onlyWrite, store, svc, inst2, newTestAudit())
-	rec = serveWith(t, h, http.MethodPost, unstoredPath("/store"), testToken, payload)
+	rec = serveWith(t, h, http.MethodPost, unstoredPath("/store"), payload)
 	if rec.Code != http.StatusForbidden || inst2.called {
 		t.Fatalf("POST without write-forced = %d called=%t", rec.Code, inst2.called)
 	}
@@ -217,14 +245,17 @@ func TestUnstoredStateStore(t *testing.T) {
 	// Wrong reviewed digest changes nothing.
 	inst3 := &fakeInstaller{}
 	h = unstoredHandler(t, authz, store, svc, inst3, newTestAudit())
-	bad, _ := json.Marshal(map[string]string{"sha256": "00", "version": ""})
-	rec = serveWith(t, h, http.MethodPost, unstoredPath("/store"), testToken, bad)
+	bad := mustUnstoredJSON(t, map[string]string{"sha256": "00", "version": ""})
+	rec = serveWith(t, h, http.MethodPost, unstoredPath("/store"), bad)
 	if rec.Code != http.StatusBadRequest || inst3.called {
 		t.Fatalf("POST with bad digest = %d called=%t", rec.Code, inst3.called)
 	}
 }
 
-var _ jobs.UnstoredService = (*fakeUnstored)(nil)
+var (
+	_                    jobs.UnstoredService = (*fakeUnstored)(nil)
+	errUnstoredStoreDown                      = errors.New("store down")
+)
 
 // jobTokenAuthenticator signs in a job token of testJob for testToken.
 type jobTokenAuthenticator struct{}
@@ -291,7 +322,7 @@ func TestUnstoredStateJobTokenRefused(t *testing.T) {
 			cfg.StateGuard = stategate.Off("test")
 			h := serveConfig(t, cfg)
 
-			rec := serveWith(t, h, tc.method, tc.path, testToken, tc.body)
+			rec := serveWith(t, h, tc.method, tc.path, tc.body)
 			if rec.Code != http.StatusNotFound {
 				t.Fatalf("%s = %d %s, want 404 for a job token", tc.name, rec.Code, rec.Body.String())
 			}
@@ -310,7 +341,7 @@ func TestUnstoredStateStoreRefusals(t *testing.T) {
 		string(identity.ActionUnitWrite)+" opentofu:acme/net",
 		string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
 	)...)
-	payload, _ := json.Marshal(map[string]string{"sha256": unstoredSHA, "version": ""})
+	payload := mustUnstoredJSON(t, map[string]string{"sha256": unstoredSHA, "version": ""})
 
 	for _, tc := range []struct {
 		name     string
@@ -337,7 +368,7 @@ func TestUnstoredStateStoreRefusals(t *testing.T) {
 			cfg.StateGuard = tc.guard
 			h := serveConfig(t, cfg)
 
-			rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), testToken, payload)
+			rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), payload)
 			if rec.Code != tc.want {
 				t.Fatalf("%s = %d %s, want %d", tc.name, rec.Code, rec.Body.String(), tc.want)
 			}
@@ -355,12 +386,38 @@ func TestUnstoredStateStoreRefusals(t *testing.T) {
 	cfg.Unstored = &fakeUnstored{rec: unstoredReceipt(t), body: body}
 	cfg.UnstoredInstaller = &fakeInstaller{}
 	h := serveConfig(t, cfg)
-	rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), testToken, payload)
+	rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), payload)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "gate.unavailable") {
 		t.Fatalf("POST without guard = %d %s, want 503 gate.unavailable", rec.Code, rec.Body.String())
 	}
 }
 
+type unstoredDocumentResponse struct {
+	UnstoredState []unstoredDocumentItem `json:"unstoredState"`
+}
+
+type unstoredDocumentItem struct {
+	Attempt            string               `json:"attempt"`
+	Invocation         string               `json:"invocation"`
+	Step               string               `json:"step"`
+	Result             string               `json:"result"`
+	LastDurableVersion string               `json:"lastDurableVersion"`
+	Size               *int64               `json:"size"`
+	SHA256             string               `json:"sha256"`
+	Limit              int64                `json:"limit"`
+	Late               bool                 `json:"late"`
+	ReceivedAt         string               `json:"receivedAt"`
+	ExpiresAt          string               `json:"expiresAt"`
+	Stored             *unstoredStoredInDoc `json:"stored"`
+}
+
+type unstoredStoredInDoc struct {
+	Version string `json:"version"`
+	By      string `json:"by"`
+	At      string `json:"at"`
+}
+
+//nolint:cyclop // The test checks each field of the recovery record.
 func TestUnstoredStateJobDocument(t *testing.T) {
 	t.Parallel()
 
@@ -381,30 +438,11 @@ func TestUnstoredStateJobDocument(t *testing.T) {
 	cfg.LastDurable = fakeLastDurable{version: workspace.StateVersion{ID: "sv-current"}}
 	h := serveConfig(t, cfg)
 
-	resp := serveWith(t, h, http.MethodGet, jobPath("acme", testJob), testToken, nil)
+	resp := serveWith(t, h, http.MethodGet, jobPath("acme", testJob), nil)
 	if resp.Code != http.StatusOK {
 		t.Fatalf("GET job = %d %s", resp.Code, resp.Body.String())
 	}
-	var doc struct {
-		UnstoredState []struct {
-			Attempt            string `json:"attempt"`
-			Invocation         string `json:"invocation"`
-			Step               string `json:"step"`
-			Result             string `json:"result"`
-			LastDurableVersion string `json:"lastDurableVersion"`
-			Size               *int64 `json:"size"`
-			SHA256             string `json:"sha256"`
-			Limit              int64  `json:"limit"`
-			Late               bool   `json:"late"`
-			ReceivedAt         string `json:"receivedAt"`
-			ExpiresAt          string `json:"expiresAt"`
-			Stored             *struct {
-				Version string `json:"version"`
-				By      string `json:"by"`
-				At      string `json:"at"`
-			} `json:"stored"`
-		} `json:"unstoredState"`
-	}
+	var doc unstoredDocumentResponse
 	if err := json.Unmarshal(resp.Body.Bytes(), &doc); err != nil {
 		t.Fatalf("decode job: %v", err)
 	}
@@ -445,7 +483,7 @@ func TestUnstoredStateDownloadRefusesBadShapes(t *testing.T) {
 			r.Result = job.UnstoredLost
 			return r
 		}(), nil},
-		{"store failure", unstoredPath(""), unstoredReceipt(t), errors.New("store down")},
+		{"store failure", unstoredPath(""), unstoredReceipt(t), errUnstoredStoreDown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -459,7 +497,7 @@ func TestUnstoredStateDownloadRefusesBadShapes(t *testing.T) {
 			if !strings.HasPrefix(path, "/") {
 				path = "/api/dustpan/v1/namespaces/acme/jobs/" + testJob + path
 			}
-			rec := serveWith(t, h, http.MethodGet, path, testToken, nil)
+			rec := serveWith(t, h, http.MethodGet, path, nil)
 			if rec.Code == http.StatusOK {
 				t.Fatalf("%s GET succeeded with %q", tc.name, rec.Body.String())
 			}

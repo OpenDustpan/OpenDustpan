@@ -559,3 +559,7 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 		h.logger.WarnContext(ctx, "write response failed", slog.String("error", err.Error()))
 	}
 }
+
+// errWrongRecoverySessionKind reports an ended session that is not a launcher
+// session for a recovery file.
+var errWrongRecoverySessionKind = errors.New("the session of a recovery file has the wrong kind")

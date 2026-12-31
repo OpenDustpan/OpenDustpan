@@ -60,6 +60,8 @@ type freezeGate struct {
 
 // NewFreezeGate loads the active freeze of ns through freezes at the time at.
 // It returns ErrNoFreezeStore for a nil freezes.
+//
+//nolint:revive // The unexported concrete freeze gate is returned for its methods.
 func NewFreezeGate(ctx context.Context, freezes FreezeStore, ns namespace.Name, at time.Time) (*freezeGate, error) {
 	if freezes == nil {
 		return nil, ErrNoFreezeStore

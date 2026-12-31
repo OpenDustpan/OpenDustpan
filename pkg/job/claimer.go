@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package job
 
 import (
@@ -504,6 +505,8 @@ func (j *Job) succeededPhase(ev Event) Event {
 // Defense in depth: the session layer in internal/api/runnerapi denies the
 // apply start without an accepted claim too. This guard does not rely on it:
 // it denies the end of the apply even when the session layer is removed.
+//
+//nolint:funlen // The finish records the recovery report and keeps the hold evidence.
 func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) error {
 	ctx, cancel := endContext(ctx)
 	defer cancel()

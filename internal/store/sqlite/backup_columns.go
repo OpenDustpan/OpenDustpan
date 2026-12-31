@@ -834,8 +834,14 @@ func sqliteSweepTables() []sqliteBackupTable {
 			columns: []string{"id", "after_job_id", backupColUpdatedAtMs},
 		},
 		{
-			table:   backup.TableRegistryBlobHolds,
-			columns: []string{backupColNamespaceID, "sha256", backupColHolder, backupColPurpose, backupColExpiresAtMs},
+			table: backup.TableRegistryBlobHolds,
+			columns: []string{
+				backupColNamespaceID,
+				backupColSHA256,
+				backupColHolder,
+				backupColPurpose,
+				backupColExpiresAtMs,
+			},
 		},
 	}
 }
@@ -937,6 +943,14 @@ func sqliteUploadAttemptTables() []sqliteBackupTable {
 }
 
 // backupColClaimToken is the column that holds the token of a claim.
+const (
+	backupColAttemptID  = "attempt_id"
+	backupColSessionID  = "session_id"
+	backupColStoredSize = "stored_size"
+	backupColStoredMD5  = "stored_md5"
+	backupColStep       = "step"
+)
+
 const backupColClaimToken = "claim_token"
 
 // sqliteDurableExpiries is the emptied table of the counted expiries.
@@ -1418,8 +1432,18 @@ func sqliteRemoteRunBackupTables() []sqliteBackupTable {
 		{
 			table: "file_sets",
 			columns: []string{
-				backupColNamespaceID, backupColTool, backupColUnitID, "item", "manifest", "tar_size",
-				"item_key_id", backupColCreatedBy, backupColCreatedAtMs, "tar_blob", "stored_size", "stored_md5",
+				backupColNamespaceID,
+				backupColTool,
+				backupColUnitID,
+				"item",
+				"manifest",
+				"tar_size",
+				"item_key_id",
+				backupColCreatedBy,
+				backupColCreatedAtMs,
+				"tar_blob",
+				backupColStoredSize,
+				backupColStoredMD5,
 				"redacted_at_ms",
 			},
 		},

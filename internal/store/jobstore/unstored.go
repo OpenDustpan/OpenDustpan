@@ -1,9 +1,10 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobstore
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/history"
@@ -48,6 +49,8 @@ type UnstoredTx interface {
 const lateResultWindow = 15 * time.Minute
 
 // PutUnstoredState implements job.UnstoredStates.
+//
+//nolint:cyclop,funlen,gocognit // The upload checks the claim, window, receipt and key in one transaction.
 func (s *Store) PutUnstoredState(
 	ctx context.Context, in job.UnstoredStateInput,
 ) (job.UnstoredReceipt, bool, error) {
@@ -134,7 +137,7 @@ func (s *Store) PutUnstoredState(
 		rec := job.UnstoredReceipt{
 			NamespaceID: row.NamespaceID, Job: j.ID, Attempt: attempt, Invocation: invocation,
 			WorkspaceID: j.Spec.Unit.UnitID(), SessionID: in.SessionID, Step: in.Step,
-			ClaimID: string(pc.Claim.Operation) + "/" + fmt.Sprint(pc.Claim.Token),
+			ClaimID: string(pc.Claim.Operation) + "/" + strconv.FormatInt(pc.Claim.Token, 10),
 			Timing:  timing, Result: in.Result, Reason: in.Reason, SHA256: in.SHA256, Size: cloneSize(in.Size),
 			ReceivedAt: now, ExpiresAt: now.Add(job.UnstoredStateRetention),
 		}
@@ -166,7 +169,11 @@ func (s *Store) PutUnstoredState(
 		}
 
 		if in.Result == job.UnstoredKept {
-			item := history.ItemRef{Unit: jobHistoryUnit(&j), Kind: secret.ItemKindUnstoredState, Item: in.ItemKey.Ref().Item}
+			item := history.ItemRef{
+				Unit: jobHistoryUnit(&j),
+				Kind: secret.ItemKindUnstoredState,
+				Item: in.ItemKey.Ref().Item,
+			}
 			key, keyErr := newItemKey(ctx, raw, pc.Fence, item, in.ItemKey)
 			if keyErr != nil {
 				return keyErr
@@ -292,7 +299,3 @@ func (s *Store) JobUnstoredStates(
 
 	return out, err
 }
-
-// errUnstoredItemKey is returned when the store cannot write the item key of
-// a kept recovery file.
-var errUnstoredItemKey = errors.New("recovery file item key")

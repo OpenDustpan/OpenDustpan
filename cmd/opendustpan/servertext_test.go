@@ -59,8 +59,8 @@ func echoCommands(server string) map[string][]string {
 			"prod",
 			"acme",
 		},
-		"placement list":     {"--server", server, "acme"},
-		"placement delete":   {"--server", server, "acme", "plr-aaaa"},
+		"placement list":    {"--server", server, "acme"},
+		"placement delete":  {"--server", server, "acme", "plr-aaaa"},
 		"runner pools list": {"--server", server, "--namespace", "acme"},
 		"job plan":          {"--server", server, "--namespace", "acme", "job-aaaa"},
 		"job unstored-state show": {

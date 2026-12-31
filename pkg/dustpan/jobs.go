@@ -81,6 +81,8 @@ func addOptionalPorts(config *jobsapi.Config, svc services, cfg *settings) error
 
 // newJobsHandler builds the jobs API, or returns nil when no job store is
 // set. starter is the job service, or nil when the server lacks a port that it needs.
+//
+//nolint:funlen // The wiring names each optional jobs dependency.
 func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.Starter) (http.Handler, error) {
 	if cfg.jobStore == nil {
 		return nil, nil //nolint:nilnil // No jobs API: no job store is set.
@@ -112,8 +114,8 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 	var installer jobsapi.UnstoredInstaller
 	var lastDurable jobsapi.LastDurableReader
 	var stateGuard stategate.Guard
-	if store, ok, err := newUnstoredStore(svc, cfg); err != nil {
-		return nil, err
+	if store, ok, storeErr := newUnstoredStore(svc, cfg); storeErr != nil {
+		return nil, storeErr
 	} else if ok {
 		unstored = store
 		if svc.workspaces != nil {

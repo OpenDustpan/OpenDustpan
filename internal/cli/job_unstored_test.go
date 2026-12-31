@@ -15,6 +15,13 @@ import (
 	"opendustpan.org/opendustpan/internal/cli"
 )
 
+func writeTestAnswer(t *testing.T, w io.Writer, text string) {
+	t.Helper()
+	if _, err := io.WriteString(w, text); err != nil {
+		t.Errorf("write answer: %v", err)
+	}
+}
+
 const (
 	unstoredJobID      = "job-0123456789abcdefghij"
 	unstoredAttempt    = "att-0123456789abcdef0123456789abcdef"
@@ -23,16 +30,15 @@ const (
 )
 
 func unstoredArgs(server string, more ...string) []string {
-	args := []string{
+	args := make([]string, 0, 8+len(more))
+	args = append(args,
 		"--server", server, "--namespace", "acme", "--attempt", unstoredAttempt,
 		"--invocation", unstoredInvocation,
-	}
+	)
 	return append(args, more...)
 }
 
-func runUnstoredCommand(
-	t *testing.T, action string, args ...string,
-) (commandResult, *bytes.Buffer) {
+func runUnstoredCommand(t *testing.T, action string, args ...string) commandResult {
 	t.Helper()
 	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
 	var stdout, stderr bytes.Buffer
@@ -51,9 +57,10 @@ func runUnstoredCommand(
 	if err != nil {
 		result.Error = err.Error()
 	}
-	return result, &stdout
+	return result
 }
 
+//nolint:cyclop,gocognit // The test covers the show, store and argument checks.
 func TestJobUnstoredShowAndStore(t *testing.T) {
 	t.Setenv("DUSTPAN_ADMIN_TOKEN", "")
 
@@ -76,12 +83,12 @@ func TestJobUnstoredShowAndStore(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs/"+unstoredJobID):
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, jobDoc)
+			writeTestAnswer(t, w, jobDoc)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/unstored-state/store"):
 			if derr := json.NewDecoder(r.Body).Decode(&storeReq); derr != nil {
 				t.Errorf("decode store body: %v", derr)
 			}
-			_, _ = io.WriteString(w, `{"id":"`+unstoredJobID+`"}`)
+			writeTestAnswer(t, w, `{"id":"`+unstoredJobID+`"}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -89,7 +96,7 @@ func TestJobUnstoredShowAndStore(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	got, _ := runUnstoredCommand(t, "show", unstoredArgs(srv.URL, unstoredJobID)...)
+	got := runUnstoredCommand(t, "show", unstoredArgs(srv.URL, unstoredJobID)...)
 	if got.Error != "" {
 		t.Fatalf("show error = %q", got.Error)
 	}
@@ -99,7 +106,7 @@ func TestJobUnstoredShowAndStore(t *testing.T) {
 	}
 
 	sha := strings.Repeat("ab", 32)
-	got, _ = runUnstoredCommand(t, "store", unstoredArgs(srv.URL,
+	got = runUnstoredCommand(t, "store", unstoredArgs(srv.URL,
 		"--sha256", sha, "--version", "sv-old", unstoredJobID)...)
 	if got.Error != "" {
 		t.Fatalf("store error = %q", got.Error)
@@ -113,7 +120,7 @@ func TestJobUnstoredShowAndStore(t *testing.T) {
 
 	// Flags after the job operand are refused as a usage error, as for the
 	// other commands.
-	got, _ = runUnstoredCommand(t, "show", "--server", srv.URL, "--namespace", "acme",
+	got = runUnstoredCommand(t, "show", "--server", srv.URL, "--namespace", "acme",
 		unstoredJobID, "--attempt", unstoredAttempt, "--invocation", unstoredInvocation)
 	if got.Error == "" {
 		t.Fatal("flags after the job operand were accepted")
@@ -127,20 +134,23 @@ func TestJobUnstoredReadCreatesFile(t *testing.T) {
 	var body string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet ||
-			!strings.HasSuffix(r.URL.Path, "/attempts/"+unstoredAttempt+"/invocations/"+unstoredInvocation+"/unstored-state") {
+			!strings.HasSuffix(
+				r.URL.Path,
+				"/attempts/"+unstoredAttempt+"/invocations/"+unstoredInvocation+"/unstored-state",
+			) {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, body)
+		writeTestAnswer(t, w, body)
 	}))
 	t.Cleanup(srv.Close)
 
 	dir := t.TempDir()
 	out := filepath.Join(dir, "errored.tfstate")
 	status, body = http.StatusOK, unstoredFileBody
-	got, _ := runUnstoredCommand(t, "read", unstoredArgs(srv.URL, "--out", out, unstoredJobID)...)
+	got := runUnstoredCommand(t, "read", unstoredArgs(srv.URL, "--out", out, unstoredJobID)...)
 	if got.Error != "" {
 		t.Fatalf("read error = %q", got.Error)
 	}
@@ -151,13 +161,13 @@ func TestJobUnstoredReadCreatesFile(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %o, want 600", info.Mode().Perm())
 	}
-	raw, err := os.ReadFile(out)
+	raw, err := os.ReadFile(out) //nolint:gosec // Test temp file.
 	if err != nil || string(raw) != unstoredFileBody {
 		t.Fatalf("output = %q, %v", raw, err)
 	}
 
 	// The command refuses to overwrite an existing file.
-	got, _ = runUnstoredCommand(t, "read", unstoredArgs(srv.URL, "--out", out, unstoredJobID)...)
+	got = runUnstoredCommand(t, "read", unstoredArgs(srv.URL, "--out", out, unstoredJobID)...)
 	if got.Error == "" {
 		t.Fatal("read overwrote an existing file")
 	}
@@ -165,7 +175,7 @@ func TestJobUnstoredReadCreatesFile(t *testing.T) {
 	// A server refusal creates no file.
 	second := filepath.Join(dir, "second.tfstate")
 	status, body = http.StatusNotFound, `{"code":"unstored-state.none"}`
-	got, _ = runUnstoredCommand(t, "read", unstoredArgs(srv.URL, "--out", second, unstoredJobID)...)
+	got = runUnstoredCommand(t, "read", unstoredArgs(srv.URL, "--out", second, unstoredJobID)...)
 	if got.Error == "" {
 		t.Fatal("read succeeded on 404")
 	}
@@ -174,6 +184,7 @@ func TestJobUnstoredReadCreatesFile(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // The test sets the process token environment for each case.
 func TestJobUnstoredUsageErrors(t *testing.T) {
 	t.Setenv("DUSTPAN_ADMIN_TOKEN", "")
 
@@ -189,7 +200,7 @@ func TestJobUnstoredUsageErrors(t *testing.T) {
 		{"store bad digest", "store", unstoredArgs("http://127.0.0.1:1", "--sha256", "00", "--version", "", unstoredJobID)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _ := runUnstoredCommand(t, tc.action, tc.args...)
+			got := runUnstoredCommand(t, tc.action, tc.args...)
 			if got.Error == "" {
 				t.Fatal("command accepted invalid arguments")
 			}

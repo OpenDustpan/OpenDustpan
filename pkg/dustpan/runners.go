@@ -430,6 +430,8 @@ type jobClaiming struct {
 // or returns nil when the server has no runner stores or no public URL. The
 // join challenge names the public URL without a trailing slash, so a runner
 // cannot join without it.
+//
+//nolint:cyclop,funlen // The wiring names each optional runner dependency.
 func newRunnerHandler(
 	cfg *settings, svc services, onFailure func(), proxies *proxysessionsvc.Service,
 ) (http.Handler, error) {

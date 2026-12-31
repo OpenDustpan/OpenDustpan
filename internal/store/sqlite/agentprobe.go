@@ -29,12 +29,12 @@ func (p AgentProbes) Start(ctx context.Context, in agent.ProbeInput) (agent.Prob
 		return "", err
 	}
 	err = p.write(ctx, func(q *db.Queries) error {
-		now := p.now().UnixMilli()
-		starts, readErr := q.ListAgentProbeStarts(ctx, now-time.Minute.Milliseconds())
+		nowMs := p.now().UnixMilli()
+		starts, readErr := q.ListAgentProbeStarts(ctx, nowMs-time.Minute.Milliseconds())
 		if readErr != nil {
 			return agent.ErrProbeStore
 		}
-		if limit := agent.CheckProbeStarts(now, starts); limit != nil {
+		if limit := agent.CheckProbeStarts(nowMs, starts); limit != nil {
 			return limit
 		}
 		if startErr := checkProbeStart(ctx, q, id, in.IfMatch, hash); startErr != nil {
@@ -42,7 +42,7 @@ func (p AgentProbes) Start(ctx context.Context, in agent.ProbeInput) (agent.Prob
 		}
 		n, insertErr := q.InsertAgentProbe(
 			ctx,
-			db.InsertAgentProbeParams{ProbeID: string(id), DocumentHash: hash, StartedAtMs: now},
+			db.InsertAgentProbeParams{ProbeID: string(id), DocumentHash: hash, StartedAtMs: nowMs},
 		)
 		if insertErr != nil {
 			return agent.ErrProbeStore
