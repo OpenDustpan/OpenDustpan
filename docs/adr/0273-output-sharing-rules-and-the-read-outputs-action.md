@@ -11,6 +11,7 @@ Changed by:
 - ADR 393 supersedes decision 3: a sharing rule names a reader by issuer and stable IDs. A linked unit carries a read across a boundary.
 - ADR 393 changes decision 5: check 2 applies to reads inside one namespace only.
 - ADR 451 changes decision 5: for an open through a job session, the job comes from the live claim of that session.
+- ADR 484 changes decision 5: a proxy session can identify the job for an output read inside one namespace.
 
 ## Context
 
