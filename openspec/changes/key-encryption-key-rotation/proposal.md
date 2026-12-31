@@ -1,8 +1,34 @@
 ---
-version: 20
+version: 21
 ---
 
 Issue: none. The PM directed this change; no issue exists.
+
+## Owner decision of 31 December 2026
+
+The owner approved separate exceptions for startup and restore for lost
+encryption keys (`#5548`, 31 December 2026). The default stays refusal. ADR
+151 decision 9 and ADR 217 are amended narrowly. The exact limits:
+
+- Startup requires an exact lost key ID in the startup configuration. A
+  stored record from an earlier start or a restore does not replace it.
+- Restore requires a separate explicit selection for each restore, after a
+  preview of the counts. A selection from startup or from an earlier restore
+  does not count.
+- The server audits the loss, marks unreadable items and prohibits replay.
+- Only proven historical event logs, obsolete plans and job logs qualify. A
+  key kind or a content label alone is insufficient.
+- The server never waives a missing key that protects state, secrets, an
+  active plan, installation or namespace data keys, unknown material, or
+  mixed uses.
+- Required retained evidence needs an independently readable copy, or the
+  exception remains blocked.
+- The server never treats loss as authorized deletion.
+
+The change `missing-key-encryption-keys` holds the startup setting, the
+restore preview and selection, and the proof. This change holds the
+amendment for a missing or damaged key blob of a marked item key (Q-5),
+under the same limits.
 
 ## Why
 
@@ -55,7 +81,7 @@ Specified now (every part is decided; owner decisions are marked "(owner, 2026-1
 - NEW singleton row `key_rotation_state` (always present, with a generation) and NEW write fence: each write of a wrapped record reads that row in its own transaction (`FOR SHARE` on PostgreSQL, the write lock on SQLite) and fails when its generation is stale, or when its wrapper ID is not the new ID while a rotation is started; start and finish take the row `FOR UPDATE` (reviewer-prescribed; round 3).
 - NEW page cursors that carry the wrapper ID, so the list routes keep working while both keys are staged (round 3), behind the NEW narrow port `secret.CursorSealer` (seal and open only), so the list handlers never hold a `secret.Wrapper` (round 4).
 - NEW rewrap of the five families that the key-encryption key wraps directly: the data keys (`secret_keys`), the installation data keys (`installation_secret_keys`, which seal the sign-in secrets and the other values of `@server`), the item keys (`item_keys` and their blobs), the session key versions (`session_keys`, also the retired ones) and the idempotency server key. Run as a durable operation. The old item key blob is deleted from a stored list of pending deletes, so a crash leaves no blob behind (reviewer-prescribed).
-- NEW start-up check with a table of cases (design decision 10): both keys while a rotation is active, the new key alone after finish, a refusal when the old key is still staged after finish, and a count of the wrapper IDs of all five families. Main counts two of them. An item key under a key that the process does not hold does not refuse the start yet: the change `missing-key-encryption-keys` adds this (design decision 10).
+- NEW start-up check with a table of cases (design decision 10): both keys while a rotation is active, the new key alone after finish, a refusal when the old key is still staged after finish, and a count of the wrapper IDs of all five families. Main counts two of them. A missing item key ID refuses the start under the owner-approved narrow exception of 31 December 2026: only with the exact ID in the startup configuration and only when the proof shows proven historical event logs, obsolete plans and job logs; never state, secrets, active plans, installation or namespace data keys, unknown material or mixed uses; required retained evidence needs an independently readable copy; the loss is audited, the items are marked unreadable, replay is prohibited and loss is never deletion (design decision 10, change `missing-key-encryption-keys`).
 - NEW audit entries of kind `change` in the scope `@server` for start, resume, finish and for each record that the rewrap cannot open, with the actor and the wrapper IDs.
 - A backup is refused while a rotation is active, and a restore is refused while a rotation is active (reviewer-prescribed). A restore needs a key for every wrapper ID of the manifest. A rotation start is refused while a restore runs.
 - NEW installation action `installation:rotate-key-encryption-key` (constant `ActionInstallationRotateKeyEncryptionKey`), held by the site administrator only, and a fresh authentication step on start and finish (owner, 2026-11-20, question 1). The name follows `installation:store-check` and `installation:read-gates` at `pkg/identity/identity.go:271` and `pkg/identity/identity.go:275`. The service checks the action itself, with the principal and the authorizer (reviewer-prescribed). A row for it in the table of ADR 216 decision 3 is a task.
@@ -76,7 +102,7 @@ Out of scope:
 - An abort of a rotation (owner, 2026-11-20, round 2).
 - A KMS source for the old key. ADR 238 decision 1 says "or a KMS key-encryption key when that setting exists", and no such setting exists on main.
 
-- An item key under a key that nobody holds: the refusal at start, the setting that accepts it and the restore that accepts it. They are in the change `missing-key-encryption-keys`, which waits for the owner. This change is safe without it: the start of a rotation refuses such a record as a third ID. The other side of this: before that change lands, an installation with one item key under a lost key cannot rotate its key at all. When the owner says no to the question about the start, it never can.
+- An item key under a key that nobody holds: the refusal at start, the setting that accepts an exact lost key ID and the restore preview and selection that accepts it are in the change `missing-key-encryption-keys`, under the owner-approved limits of 31 December 2026. This change is safe without it: the start of a rotation refuses such a record as a third ID. Before that change lands, an installation with one item key under a lost key cannot rotate its key at all. After it lands, only a lost key that passes the owner-approved proof can be accepted; anything else still blocks the rotation.
 
 Depends on:
 
@@ -238,7 +264,7 @@ An Opus review (rev2) of version 8 found the gaps below. Each rule follows from 
 - **A mark never relaxes the key check.** The earlier text let a restore go on without the old key when only marked records named it. A backup is not authenticated (issue #5708), so a forged mark could hide a readable record. Now a restore needs the key of each record, marked or not. Only a key that the operator names, for item keys only, can be missing (the change `missing-key-encryption-keys`). A restore clears each mark, except the mark of an item key whose key blob is missing in the backup (design decision 19, rules 8 and 9).
 - **A lost old key.** When each unmarked record has moved, a server with the new key alone starts and finishes the rotation (design decision 10, row 5a).
 - **A backup with two old IDs.** The start warns about it, and the docs page gives the path through an empty installation (design decision 10).
-- **ADR 151 is approved by the owner.** So the missing key file of a marked item key is a question for the owner (Q-5).
+- **ADR 151 is approved by the owner.** The missing key file of a marked item key was Q-5. The owner answered it narrowly on 31 December 2026, with the limits at the top of this proposal.
 - **Text.** The answer for a marked record of each family, a damaged session key in use, the warning not to discard the old key after a restore, and the installation that cannot rotate are written down.
 
 ## Decisions of the lead (2026-12-21)
@@ -247,7 +273,7 @@ These are decisions of the lead and not of the owner.
 
 - **The fresh step is always needed for start and finish.** The owner decision of 2026-11-20 is later than ADR 385 and names this case, and round 2 built the API path on it. Resume and show need the action only. The ADR of this change adds the case to the list in ADR 385 decision 5.
 - **The exclude action.** Accepted with these conditions: it tells an unreadable record from a storage error, which is retried and never excluded; it works before the start and during a rotation; it names exact record IDs, never "all"; it needs a reason, the same action and the fresh step, and writes one audit entry for each record; it deletes nothing; the answer and the docs name the old key that must stay while older backups exist; finish shows the count; there is still no abort.
-- **A restore with an excluded item key.** A restore may accept a missing blob of an item key that the manifest names one by one and whose record has the mark. This waits for the owner (Q-5), because it changes a decision that the owner approved. This is for item keys only, never for a state, a checkpoint or another blob. The mark stays, and the answer and one audit entry name the item keys.
+- **A restore with an excluded item key (owner, 2026-12-31; narrow).** A restore may go on with a missing or damaged blob of a marked item key only when the key blob is the lost key, after a preview of counts and a separate explicit selection of the exact item key ID in that restore, and only when the proof shows a proven historical event log, an obsolete plan or a job log. It never covers state, secrets, an active plan, installation or namespace data keys, unknown material or mixed uses; a key kind or content label alone is insufficient. Required retained evidence needs an independently readable copy or the exception stays blocked. The server audits the loss, marks unreadable items and prohibits replay. Loss is never authorized deletion. The mark stays, and the answer and one audit entry name the items.
 - **A mark never relaxes the key check of a restore (lead, 2026-12-22).** There is no proof on a mark. The answer of the finish tells the operator that a backup with a damaged data key still needs the old key (design decision 19, rules 7 and 8).
 - **The stricter restore check.** A restore needs the key of each record, and the refusal names each missing wrapper ID.
 
@@ -291,15 +317,15 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 - Effect: main has no namespace key version, so the rewrap acts on the records that the key-encryption key wraps directly today. When the namespace key lands, the rewrap changes to its records in that change. Decision 21 is the reason that the rewrap never deletes old item key blobs in a backup target (owner, 2026-11-20, question 4). The restore rule holds as written.
 - Quote 23: "**A restore of the installation** needs the key-encryption key. The check before apply (ADR 38 decision 3) opens each namespace key version."
 - Effect of 21 and 23: a restore keeps its need for the key of each record that a key can open. A backup from before the finish needs the old key, and design decision 10 gives the steps. A backup from after the finish needs the new key. It can hold marked records under the old ID, and then it needs the old key too (design decision 19, rule 8).
-- Conflict: none. This change has no restore that goes on without a key. The change `missing-key-encryption-keys` has one, and asks the owner. The wording "namespace key version" in decision 21 is not met on main; this change records the difference and does not edit the ADR.
+- Conflict: none after the owner decision of 31 December 2026. This change has no restore that goes on without a key. The change `missing-key-encryption-keys` has the narrow owner-approved exception, with refusal as the default and the limits at the top of this proposal. ADR 453 records "Changes ADR 217 decisions 21 and 23 narrowly (owner, 2026-12-31)". The wording "namespace key version" in decision 21 is not met on main; this change records the difference and does not edit the ADR beyond the narrow entry.
 
 **ADR 151: Redaction, and an item key for each history item** (approved by the owner: "The owner approved every decision of this ADR on 2026-10-17, after review rounds 1 and 2 of the pull request that adds it.").
 
 - Decisions that apply: 2 (changed by ADR 217) and the consequence about rotation. The consequence is in the section "Consequences", not in a numbered decision; it extends decision 3 (extends ADR 23 decision 3).
 - Changed by: ADR 154, 210, 217, 220, 384, 420. Current rule: this ADR, with ADR 154, 210, 217, 220, 384, 420.
 - ADR 220 decision 7 also changes decision 2: the key blob is `namespaces/<namespace ID>/item-keys/<item key ID>/v<version>`, and ADR 281 adds the attempt part. The rewrap writes a new name of this form.
-- Decision 9: "The wrapper IDs of the item key records count in the start-up check of ADR 23 decision 3, as the wrapper IDs of data keys do." Main does not follow it. This change counts an item key under a held ID and leaves the refusal for another ID to the change `missing-key-encryption-keys`, because the refusal could stop an installation that runs today. So this change does not meet decision 9 in full, and it makes the gap of main no larger.
-- Decision 22: "A key blob that is missing with no ledger object and no shredded record stays an error in a restore, as ADR 30 decision 8 says for a missing blob." The missing blob of a marked item key would be one more case (design decision 19, rule 10). **Conflict: yes, with a decision that the owner approved.** The owner decides (Q-5). With a yes, the ADR of this change gets the item "Changes ADR 151 decision 22 (owner)", and ADR 151 the reverse item. The case is not built before the answer.
+- Decision 9: "The wrapper IDs of the item key records count in the start-up check of ADR 23 decision 3, as the wrapper IDs of data keys do." Main does not follow it. This change counts an item key under a held ID and leaves the refusal for another ID to the change `missing-key-encryption-keys`. **Narrowly changed by the owner on 31 December 2026:** decision 9 gets a separate startup and restore exception with refusal as the default, an exact lost key ID in the startup configuration on each start, a preview of counts and a separate explicit selection per restore, and only proven historical event logs, obsolete plans and job logs. It never waives state, secrets, an active plan, installation or namespace data keys, unknown material or mixed uses; a key kind or content label alone is insufficient; required retained evidence needs an independently readable copy; the loss is audited, items are marked unreadable, replay is prohibited and loss is never authorized deletion. ADR 453 records "Changes ADR 151 decision 9 (owner, 2026-12-31)".
+- Decision 22: "A key blob that is missing with no ledger object and no shredded record stays an error in a restore, as ADR 30 decision 8 says for a missing blob." The missing or damaged key blob of a marked item key is the narrow case of Q-5. **Changed by the owner on 31 December 2026, narrowly:** the error stays the default. A backup and its restore may go on only for a proven historical event log, an obsolete plan or a job log, after the preview of counts and the separate explicit selection of the exact item key ID in that restore, with the unreadable mark, audit, replay prohibition, retained-evidence copy rule and no authorized deletion. It never passes for state, secrets, an active plan, installation or namespace data keys, unknown material or mixed uses. ADR 453 records "Changes ADR 151 decision 22 (owner, 2026-12-31)" and ADR 151 the reverse item and its Changelog entry.
 - Quote 1 (consequence): "A rotation of the key-encryption key (the rewrap command of ADR 23) must write a new key blob for each item key and delete the old one, in the live store and in each target. A target that holds a key wrapped by the old key-encryption key stays readable only with that key."
 - Quote 2 (ADR 217 decision 21, owner): "A restore of a backup made before a rotation of the key-encryption key needs the old key-encryption key, because the backup holds the wraps under it."
 - How the change obeys both: the rewrap writes a new blob for each item key and deletes the old blob in the live store, as the consequence says. It does not delete the old blob in a target, because a target belongs to backups, and a restore of an older backup needs the old blob with the old key (decision 21, owner). The second sentence of the consequence ("stays readable only with that key") already describes this state. Retention removes the old backups and so the old blobs (owner, 2026-11-20, question 4).
@@ -384,7 +410,7 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 - Quote 7: "If the manifest lists wrapper IDs, restore stops before it writes anything, unless the key gives one of them and opens one data key."
 - Effect: this change needs the key of each ID of the manifest. With one key of two, the restore on main ends with records that no key of the server opens. The new rule is stricter: it refuses a restore that main allows, and it allows none that main refuses.
 - Conflict: yes, with a decision that is not owner-tagged. The ADR of this change says "Changes ADR 30 decision 7", in the pull request of task 0.4.
-- Decision 8 lists the steps of a restore, with the check of the blobs. ADR 151 decision 22 changed it for shredded and purged blobs. The marked item key of design decision 19, rule 10, would be one more case. The ADR says "Changes ADR 30 decision 8" only after a yes to Q-5.
+- Decision 8 lists the steps of a restore, with the check of the blobs. ADR 151 decision 22 changed it for shredded and purged blobs. The narrow owner-approved case of 31 December 2026 adds the missing or damaged key blob of a marked item key, with all limits of that decision. ADR 453 records "Changes ADR 30 decision 8 (owner, 2026-12-31)".
 
 **ADR 38: Restore through the server, in maintenance mode** (not owner-tagged; its context says that the owner decided that the server does the restore).
 
@@ -402,19 +428,40 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 
 ## Open questions
 
-One question is open, for the owner:
+Open questions: none. The owner answered the last question (Q-5) on 31
+December 2026 with the decision at the top of this proposal. The earlier
+question Q-4 is gone: a mark never relaxes the key check (lead, 2026-12-22).
 
-**Q-5 (owner). May a backup and its restore go on when the small key file of an old event log, plan or job log is missing or damaged, if an administrator marked that item as unreadable before?** ADR 151 (decision 22), which the owner approved, makes such a file an error in a restore. The server allows the mark only after it checked that the file is missing or does not open.
+### Answered questions
 
-- Yes: backups and restores work again after the mark, and the restore lists each marked item. The item shows as unreadable, never as empty.
-- No: one missing or damaged small file stops each new normal backup until someone finds a good copy of the file.
-- Recommendation: yes, because one lost log must not stop all later backups. A file that is missing or damaged without a mark stays an error.
+**Q-5 (answered by the owner, narrow yes, 2026-12-31).** Question: may a
+backup and its restore go on when the small key file of an old event log,
+plan or job log is missing or damaged, if an administrator marked that item
+as unreadable before? Answer: yes, narrowly, under every limit of the owner
+decision of 31 December 2026:
 
-The answer covers item keys that open an event log, a plan or a job log. It never covers an item key that protects state (design decision 19, rule 10). Only that rule depends on the answer. The lead takes the question to the owner together with the two questions of the change `missing-key-encryption-keys`. The earlier question Q-4 asked if a restore may go on without the old key when only marked records name it. It is gone: a mark never relaxes the key check (lead, 2026-12-22).
+- Only proven historical event logs, obsolete plans and job logs qualify. A
+  key kind or content label alone is insufficient.
+- The server never waives a key that protects state, secrets, an active
+  plan, installation or namespace data keys, unknown material or mixed
+  uses.
+- Required retained evidence needs an independently readable copy, or the
+  exception remains blocked.
+- The loss is audited, the items are marked unreadable and replay is
+  prohibited. Loss is never authorized deletion.
+- A restore needs a preview of the counts and a separate explicit selection
+  of the exact item key ID in that restore. The manifest naming the item key
+  alone is not a selection.
 
-Until this section says "none", no part of this change is ready to build.
+The backup rule is design decision 19, rule 10 of `design.md`; the missing
+key startup and restore rules and the proof are in the proposal and design of
+`missing-key-encryption-keys`.
 
-**Q-3 (answered by the owner, option (a)).** Question: what is the API path for a site administrator when the MFA policy asks for a second factor? Answer: under a second-factor rule, start and finish of a rotation need a console session from a passkey sign-in in a browser. The page documents no `curl` path for that case.
+**Q-3 (answered by the owner, option (a)).** Question: what is the API path
+for a site administrator when the MFA policy asks for a second factor?
+Answer: under a second-factor rule, start and finish of a rotation need a
+console session from a passkey sign-in in a browser. The page documents no
+`curl` path for that case.
 
 Facts on main (re-read at `74db479f9`):
 - "A password sign-in next to an identity provider needs a second factor. The server cannot ask for a second factor yet. So when you set the switch to `"true"` on an installation with an identity provider, each password sign-in answers `403` with the error code `local-user.second-factor-required`." (`docs/guides/local-users.md:51-54`).
@@ -424,9 +471,14 @@ Facts on main (re-read at `74db479f9`):
 - The owner-tagged freshness decision is ADR 227 (decision 2 "One window everywhere (owner)"); ADR 56 is not owner-tagged, and ADR 227 supersedes its decisions 2 and 3.
 - Decision 12 of round 4 said a TOTP second step works from `curl`. That fact was wrong. Decision 12 is withdrawn in the record as "wrong fact, returned to the owner" and is not deleted from the history of this change. The owner answer to Q-3 replaces its text.
 
-Effect: the docs page says that under a second-factor rule the site administrator signs in with a passkey in a browser console session, and gives no `curl` path. The tasks that Q-3 blocked are open again (task 4.4). The first documented path (password sign-in, for an installation with no second-factor rule) stays as written.
+Effect: the docs page says that under a second-factor rule the site
+administrator signs in with a passkey in a browser console session, and
+gives no `curl` path. The tasks that Q-3 blocked are open again (task 4.4).
+The first documented path (password sign-in, for an installation with no
+second-factor rule) stays as written.
 
-All other questions are answered by the owner on 2026-11-20 (section "Owner decisions"):
+All other questions are answered by the owner on 2026-11-20 (section "Owner
+decisions"):
 
 | Question | Answer (owner, 2026-11-20) | Where it lands |
 | --- | --- | --- |
@@ -439,6 +491,10 @@ All other questions are answered by the owner on 2026-11-20 (section "Owner deci
 | R2-3. A process that holds the old key after finish | The server refuses to start and names the variable | Spec requirement "Start-up with a rotation"; design decision 10 |
 | 12 (was Q-1). The API path under an MFA policy | Withdrawn: wrong fact, returned to the owner. Main has no second sign-in step (`docs/guides/local-users.md:51-54`) | Replaced by Q-3 |
 | Q-3. The API path under a second-factor rule | Option (a): start and finish need a console session from a passkey sign-in in a browser; the page documents no `curl` path for that case | Spec scenario "Second-factor rule"; design decision 14; task 4.4 |
+| Q-5. A missing or damaged key blob of a marked item key | Narrow yes (owner, 2026-12-31) under all limits of the owner decision at the top of this proposal | Spec requirement "Exclude an unreadable record" and "Restore across a rotation"; design decision 19, rule 10; tasks 6.6a and 6.10 |
 | 13 (was B-c). A restore of a backup from before the rotation | Row 11 refuses only when the stored data holds no old ID; the restored backup runs on a `Rotating` (B, A) server through `POST /api/dustpan/v1/restores`, then a `Rotating` (A, B) server starts (row 12) and runs a new rotation; this keeps ADR 217 decision 21 | Spec requirement "Start-up with a rotation" (rows 11 and 12, scenario "Restore of a backup from before the rotation"); design decision 10; task 1.9 |
 
-Design choices that follow from the answers and that the PM can check (they need no new owner decision): the fresh step applies to start and finish only, and the commands `start` and `finish` send no request, as the audit chain approval does, because an access token never gives a fresh step.
+Design choices that follow from the answers and that the PM can check (they
+need no new owner decision): the fresh step applies to start and finish
+only, and the commands `start` and `finish` send no request, as the audit
+chain approval does, because an access token never gives a fresh step.
