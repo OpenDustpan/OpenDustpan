@@ -54,11 +54,11 @@ VALUES (?1, ?2, ?3, ?3, ?3, 0) ON CONFLICT DO NOTHING`,
 	for _, tr := range []*trigger.Trigger{
 		{
 			ID: "f1", Unit: b, Kind: trigger.KindFollows, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-			Source: a, Enabled: true, LastSaver: "user:ada", RunAsID: "", LastSaverID: "prn-user:ada",
+			Source: a, Enabled: true, LastSaver: "user:ada", RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-user:ada",
 		},
 		{
 			ID: "s1", Unit: b, Kind: trigger.KindSchedule, Frequency: trigger.Frequency{Preset: cron.PresetDaily, Cron: ""},
-			Source: none, Enabled: true, LastSaver: "user:ada", RunAsID: "", LastSaverID: "prn-user:ada",
+			Source: none, Enabled: true, LastSaver: "user:ada", RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-user:ada",
 		},
 	} {
 		if err := s.Triggers().Put(t.Context(), *tr, ns.Fence(), triggerAuditEntry()); err != nil {
@@ -82,6 +82,23 @@ func TestCheckStagedTriggers(t *testing.T) {
 			t.Fatalf("check = %v, want nil", err)
 		}
 	})
+	t.Run("bound schedule passes", func(t *testing.T) {
+		t.Parallel()
+
+		s := openInternalTemplated(t)
+		seedTriggers(t, s)
+		_, err := s.conn.ExecContext(
+			t.Context(),
+			`UPDATE triggers SET run_as_id = 'prn-ci' WHERE id = 's1'`,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := checkStagedTriggers(t.Context(), s.conn); err != nil {
+			t.Fatalf("check = %v, want nil", err)
+		}
+	})
 
 	for _, tc := range []struct{ name, update string }{
 		{"unknown preset", `UPDATE triggers SET preset = 'yearly' WHERE id = 's1'`},
@@ -92,9 +109,15 @@ func TestCheckStagedTriggers(t *testing.T) {
 			"source on a schedule trigger",
 			`UPDATE triggers SET source_namespace = 'acme', source_tool = 'opentofu', source_unit_id = 'a' WHERE id = 's1'`,
 		},
+		{"paths on a schedule", `UPDATE triggers SET paths = 'net' WHERE id = 's1'`},
+		{"paths that escape the repository", `UPDATE triggers SET kind = 'review-request-push', preset = '', paths = '../x' WHERE id = 's1'`},
 		{"empty saver", `UPDATE triggers SET last_saver_subject = '' WHERE id = 's1'`},
 		{"malformed service ID", `UPDATE triggers SET run_as_id = 'bad/id' WHERE id = 'f1'`},
-		{"service ID on a schedule", `UPDATE triggers SET run_as_id = 'prn-ci' WHERE id = 's1'`},
+		{"malformed schedule service ID", `UPDATE triggers SET run_as_id = 'bad/id' WHERE id = 's1'`},
+		{
+			"service ID on a review-request-push trigger",
+			`UPDATE triggers SET kind = 'review-request-push', preset = '', run_as_id = 'prn-ci' WHERE id = 's1'`,
+		},
 		{"empty saver ID", `UPDATE triggers SET last_saver_id = '' WHERE id = 's1'`},
 		{"saver is a service principal", `UPDATE triggers SET last_saver_subject = 'system:namespace-service:acme'`},
 		{"source in another namespace", `UPDATE triggers SET source_namespace = 'other' WHERE id = 'f1'`},
@@ -225,7 +248,7 @@ func TestScanStagedTriggerReturnsTheZeroRowOnError(t *testing.T) {
 		want  error
 	}{
 		"no namespace": {
-			query: `SELECT NULL, 'f1', 'opentofu', 'b', 'follows', '', '', 'acme', 'opentofu', 'a', 1,
+			query: `SELECT NULL, 'f1', 'opentofu', 'b', 'follows', '', '', 'acme', 'opentofu', 'a', '', 1,
 'user:ada', 'prn-user:ada', 'prn-ci', 1, 2, 0`,
 			want: backup.ErrCorrupt,
 		},

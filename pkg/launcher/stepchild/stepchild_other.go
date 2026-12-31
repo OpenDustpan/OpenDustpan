@@ -4,6 +4,7 @@ package stepchild
 
 import (
 	"errors"
+	"os"
 	"syscall"
 )
 
@@ -17,6 +18,7 @@ func Real() System {
 		Umask:  func(int) int { return 0 },
 		Kill:   func(int, syscall.Signal) error { return errUnsupported },
 		Euid:   func() int { return -1 },
+		File:   func(uintptr, string) *os.File { return nil },
 	}
 }
 

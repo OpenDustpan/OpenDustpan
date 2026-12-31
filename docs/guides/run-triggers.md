@@ -17,12 +17,13 @@ A trigger starts a plan and nothing else. It cannot start an apply, a refresh or
 a destroy. The plan is a job like any other job, so the gates, the approval
 rules, the change freezes and the manual locks of the namespace apply to it.
 
-To save or fire a trigger, the namespace needs a runner pool with the purpose
-`jobs`. Without one, the server refuses the save or the fire with 409
-`runner.pool-required` and writes a denied audit entry with that code. Use the
-[command to make a pool](runner-pools.md#make-a-pool), then save or fire the
-trigger again. The fire checks the pool again, because a person can delete the
-last pool after the save.
+To save a trigger that is on, or to fire a trigger, the namespace needs a
+runner pool with the purpose `jobs`. Without one, the server refuses the save or
+the fire with 409 `runner.pool-required` and writes a denied audit entry with
+that code. Use the [command to make a pool](runner-pools.md#make-a-pool), then
+save or fire the trigger again. The fire checks the pool again, because a person
+can delete the last pool after the save. A save with `"enabled": false` needs no
+pool.
 
 ## What this version does
 
@@ -104,7 +105,8 @@ curl -q -fsS -H @access.header -d '{"kind":"schedule","frequency":{"preset":"dai
 | `kind` | `follows`, `schedule` or `review-request-push` |
 | `frequency` | For `schedule` only. Either `preset` (`hourly`, `every-6-hours`, `daily` or `weekly`) or `cron`, a custom expression of 5 fields in UTC. A custom expression cannot start a plan more than once an hour. |
 | `source` | For `follows` only. `id`: the stable ID of the source, which must be in the same namespace. |
-| `runAsPrincipal` | Optional for `follows` only. The stable ID of an enabled service principal in the same namespace. You must have permission to issue a token for it. |
+| `paths` | Optional, for `review-request-push` only. The paths in the repository that the trigger watches, 1 to 64 patterns (see "The paths of a push trigger"). |
+| `runAsPrincipal` | Optional for `follows` and `schedule`. The stable ID of an enabled service principal in the same namespace. You must have permission to issue a token for it. |
 | `enabled` | Optional. The default is `true`. A trigger that is off keeps its rule and starts nothing. |
 
 A field that is not in the table fails the request with 400. A trigger belongs
@@ -121,6 +123,55 @@ cron expression, in UTC, that the schedule runs at. Read it to see the minute
 and the hour of a preset.
 
 See [Trigger limits](trigger-limits.md) for the number of triggers and followers you can save.
+
+### The paths of a push trigger
+
+A `review-request-push` trigger watches a set of paths in the repository. Set
+them with `paths`:
+
+```json
+{"kind": "review-request-push", "paths": ["stacks/net", "modules/**/*.tf"]}
+```
+
+Each pattern is a path from the root of the repository. It matches the file with
+that name, and each file below the directory with that name.
+
+| Pattern | Matches |
+| --- | --- |
+| `stacks/net` | The file `stacks/net`, and each file below the directory `stacks/net` |
+| `stacks/*/main.tf` | `stacks/net/main.tf`, not `stacks/net/a/main.tf`. `*` matches any characters in one part of the path. |
+| `stacks/net?` | `stacks/net1` and each file below it. `?` matches one character. |
+| `modules/**/*.tf` | `modules/a.tf` and `modules/net/a.tf`. `**` matches zero or more parts of the path. |
+| `.` | Each file of the repository |
+
+Upper case and lower case are different. The server refuses a pattern that is
+absolute, empty, longer than 255 bytes or outside the repository, for example
+`../other`. It also refuses a pattern that is not in its shortest form, for
+example `a//b` or `a/`, a pattern that is in the list twice, a pattern with one
+of the characters `[]{}!`, and a `**` that is not a whole part of the path. The
+refusal is 400 with the code `trigger.invalid`, and the message names the
+pattern.
+
+Git lists a submodule or a symbolic link as one name. A change of that name
+matters when it is a directory above a path, for example `modules` for the path
+`modules/net`. The names after the first `*` or `?` of a pattern do not count.
+
+If you send no `paths`, or an empty list, the trigger watches the working
+directory of the code location of the stack or workspace. It follows a later
+change of that directory. The answer always shows the paths that the trigger
+watches, and `pathsOrigin` says where they come from:
+
+| `pathsOrigin` | Source of `paths` |
+| --- | --- |
+| `trigger` | The trigger sets them. |
+| `unit` | The directory in the settings of the stack or workspace. |
+| `built-in-default` | No directory is set. The path is `.`, the root of the repository. |
+
+The directory of a stack or workspace is a name and not a pattern. A `*` in it
+matches only the character `*`. To keep the default on a replace, do not send
+`paths`. If you send the directory back as `paths`, the server reads it as a
+pattern of the trigger, and refuses it if it has a character that a pattern
+cannot have.
 
 ## List the triggers
 
@@ -148,7 +199,12 @@ or change its source.
 
 If a stack has no managed resources but has followers, a normal stack delete
 returns 409 with `trigger.dependents`. The message gives the count of distinct
-follower stacks and workspaces without their names. Use `pulumi stack rm --force`
+follower stacks and workspaces. If you can read the source, the message can
+include up to three follower names. You must have read access to each named
+follower. The count includes a follower that is deleted but not yet purged. The
+message does not name it. If the server cannot check the names or your access,
+or if more than 5,000 stacks and workspaces follow the source, it gives only the
+count and the command. Use `pulumi stack rm --force`
 only if you intend to delete the stack despite its followers. The TFE-compatible
 API treats a workspace DELETE request as a forced delete.
 
@@ -159,7 +215,7 @@ fail the checks of the server, for example after a restore of a backup that
 another version made. The server does not serve such a trigger, and a read, a
 replace or a fire of it fails. It starts no plan, and it takes no part in the
 check for a loop of units. A delete deletes a trigger whose kind, frequency,
-source, enabled flag, last saver or last saver ID is not valid. The trigger must
+source, paths, enabled flag, last saver or last saver ID is not valid. The trigger must
 still name the live unit of the path: a trigger whose unit ID or namespace does
 not match the unit of the path, or whose ID is not valid, is not reachable
 through this route. A delete needs `unit:manage` on the unit of the trigger.
@@ -234,8 +290,8 @@ In this version, a start that no person makes does not reach the job service:
 
 - A `follows` trigger can name its run-as principal, but the job service cannot
   check it yet, so an apply of the source starts no plan.
-- A `schedule` trigger has no run-as principal, so a time of its frequency
-  starts no plan.
+- A `schedule` trigger can name its run-as principal. The server still refuses
+  each scheduled start, even with that selection.
 
 Each such refusal writes a denied audit entry with the reason
 `trigger.run-as-denied`. A fire by hand acts as the caller.

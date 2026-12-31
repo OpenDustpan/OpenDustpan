@@ -12,7 +12,10 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/writebacksvc"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -54,10 +57,17 @@ type editDelivery struct {
 
 // newEditWorld returns a server that runs write-backs, with the settings of the
 // unit and one runner pool for jobs.
-func newEditWorld(t *testing.T, d job.Delivery) *abandonWorld {
+func newEditWorld(t *testing.T, d job.Delivery, opts ...Option) *abandonWorld {
 	t.Helper()
 
-	w := newWriteBackWorld(t, func(*Server) {})
+	return newEditWorldOf(t, d, func(*Server) {}, opts...)
+}
+
+// newEditWorldOf is newEditWorld after the changes of set.
+func newEditWorldOf(t *testing.T, d job.Delivery, set func(srv *Server), opts ...Option) *abandonWorld {
+	t.Helper()
+
+	w := newWriteBackWorld(t, set, opts...)
 	w.addPool(t)
 
 	var s unitsettings.Settings
@@ -191,9 +201,171 @@ func TestEditThroughTheServer(t *testing.T) {
 		t.Fatalf("main = %+v, %v; want no commit of the job", head, err)
 	}
 
+	edits := string(w.request(t, http.MethodGet, jobsPath+"/"+started.ID+"/edits", "", http.StatusOK))
+	if !strings.Contains(edits, `"before":1,"after":"`+editCanary+`"`) || !strings.Contains(edits, head.ID) {
+		t.Fatalf("edits = %s", edits)
+	}
+
 	log := string(w.request(t, http.MethodGet, "/api/audit/entries?organization=acme", "", http.StatusOK))
-	if strings.Contains(log, editCanary) || !strings.Contains(log, abandonFile) {
+	if strings.Contains(log, editCanary) || !strings.Contains(log, abandonFile) ||
+		!strings.Contains(log, "job:view-edits") {
 		t.Fatal("the audit log has the value of the edit, or does not name its file")
+	}
+}
+
+// TestEditValuesKeepTheAccessLimits sets an access limit after the start of an
+// edit. The grants of the caller still allow a view, and the limit refuses it.
+func TestEditValuesKeepTheAccessLimits(t *testing.T) {
+	t.Parallel()
+
+	w := newEditWorld(t, "")
+	started := w.start(t, editBody(editCanary, ""))
+	path := jobsPath + "/" + started.ID + "/edits"
+
+	w.request(t, http.MethodGet, path, "", http.StatusOK)
+
+	limits, ok := w.cfg.namespaceStore.(gate.Store)
+	if !ok {
+		t.Fatal("the store keeps no access limits")
+	}
+
+	_, err := limits.AccessLimits().Put(t.Context(), gate.AccessLimit{
+		Scope: gate.NamespaceScope("acme"), ID: "no-values", Version: 0,
+		Policy: `forbid (principal, action in [` +
+			`OpenDustpan::Action::"unit:write-back", OpenDustpan::Action::"job:approve"], resource);`,
+	}, 0, w.fence, abandonEntry("acme", "namespace:manage-gates", "acme"))
+	if err != nil {
+		t.Fatalf("store the access limit: %v", err)
+	}
+
+	if got := string(w.request(t, http.MethodGet, path, "", http.StatusForbidden)); strings.Contains(got, editCanary) {
+		t.Errorf("a refused view = %s", got)
+	}
+
+	log := string(w.request(t, http.MethodGet, "/api/audit/entries?organization=acme", "", http.StatusOK))
+	if !strings.Contains(log, `"denied"`) {
+		t.Errorf("the audit log has no denial of the view: %s", log)
+	}
+}
+
+// TestEditCostsOfTheApp counts the signed calls of the starts and the views of one
+// connection, with no delivery. They fit in 20 calls, and no answer is 503.
+func TestEditCostsOfTheApp(t *testing.T) {
+	t.Parallel()
+
+	const starts, views = 5, 5
+
+	limits := forge.DefaultCheckLimits()
+	limits.PerApp = 2*starts + 2*views
+
+	w := newEditWorldOf(t, "", func(srv *Server) { srv.writeBackExecutor = nil }, WithGitHostCheckLimits(limits))
+
+	for i := range starts {
+		started := w.start(t, editBody(fmt.Sprintf("size-%d", i), ""))
+
+		// Many reads of one job cost one read of the Git host.
+		for range 10 {
+			w.request(t, http.MethodGet, jobsPath+"/"+started.ID+"/edits", "", http.StatusOK)
+		}
+	}
+
+	w.request(t, http.MethodPost, jobsPath, editBody("more", ""), http.StatusTooManyRequests)
+}
+
+// TestDeliveryCostsOfTheApp counts the signed calls of one delivery. With one call
+// less, the job waits in the queue and tells why. A delivery signs fewer calls when the
+// connection still has the tokens of the start.
+func TestDeliveryCostsOfTheApp(t *testing.T) {
+	t.Parallel()
+
+	const start = 2
+
+	done := waitAnswer{State: string(job.StateAwaitingState), Wait: ""}
+	waits := waitAnswer{State: string(job.StateDispatched), Wait: string(job.WaitGitHostBudget)}
+
+	for _, tt := range []struct {
+		name     string
+		delivery job.Delivery
+		before   func(t *testing.T, w *abandonWorld)
+		cost     int
+	}{
+		{"a direct push at the first use", job.DeliveryDirectPush, changeAssignments, 3},
+		{"a direct push with the tokens of the start", job.DeliveryDirectPush, keepTokens, 1},
+		{"a review request at the first use", job.DeliveryReviewRequest, changeAssignments, 4},
+		{"a review request with the tokens of the start", job.DeliveryReviewRequest, keepTokens, 2},
+	} {
+		if got := deliverWith(t, tt.delivery, start+tt.cost, tt.before); got != done {
+			t.Errorf("%s: job = %+v, want %+v", tt.name, got, done)
+		}
+
+		if got := deliverWith(t, tt.delivery, start+tt.cost-1, tt.before); got != waits {
+			t.Errorf("%s with one call less: job = %+v, want %+v", tt.name, got, waits)
+		}
+	}
+}
+
+// waitAnswer is the part of a job that tells whether it waits.
+type waitAnswer struct {
+	State string `json:"state"`
+	Wait  string `json:"wait"`
+}
+
+// deliverWith starts one edit with the delivery d, runs its deliver phase one
+// time and returns the job. The app has calls signed calls for both. The
+// function before runs between the start and the delivery.
+func deliverWith(
+	t *testing.T, d job.Delivery, calls int, before func(t *testing.T, w *abandonWorld),
+) waitAnswer {
+	t.Helper()
+
+	var executor *writebacksvc.Service
+
+	limits := forge.DefaultCheckLimits()
+	limits.PerApp = calls
+
+	w := newEditWorldOf(t, d, func(srv *Server) {
+		executor, srv.writeBackExecutor = srv.writeBackExecutor, nil
+	}, WithGitHostCheckLimits(limits))
+	id := w.start(t, editBody("large", "")).ID
+
+	if executor == nil {
+		t.Fatal("the server has no executor")
+	}
+
+	before(t, w)
+
+	if err := executor.RunOnce(t.Context()); err != nil {
+		t.Fatalf("%s: RunOnce = %v", d, err)
+	}
+
+	var got waitAnswer
+
+	raw := w.request(t, http.MethodGet, jobsPath+"/"+id, "", http.StatusOK)
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("decode the job: %v", err)
+	}
+
+	return got
+}
+
+// keepTokens changes nothing, so the delivery uses the tokens of the start.
+func keepTokens(*testing.T, *abandonWorld) {}
+
+// changeAssignments stores each assignment again with a new version. The server then
+// uses no token that it got before.
+func changeAssignments(t *testing.T, w *abandonWorld) {
+	t.Helper()
+
+	all, err := w.cfg.gitHost.store.ListAssignments(t.Context())
+	if err != nil || len(all) == 0 {
+		t.Fatalf("list the assignments = %d, %v; want at least one", len(all), err)
+	}
+
+	for i := range all {
+		entry := abandonEntry(audit.ServerScope, "test", all[i].InstallationID)
+		if _, err := w.cfg.gitHost.store.PutAssignment(t.Context(), all[i], all[i].Version, entry); err != nil {
+			t.Fatalf("store the assignment: %v", err)
+		}
 	}
 }
 
@@ -324,6 +496,22 @@ func TestEditWhileTheGitHostIsDown(t *testing.T) {
 
 	restore()
 	w.delivered(t, w.start(t, editBody("a", "")).ID)
+}
+
+// TestEditOverTheLimitOfTheApp checks that the answer names the limit of the app
+// when a start needs more signed calls than the app may make in one minute.
+func TestEditOverTheLimitOfTheApp(t *testing.T) {
+	t.Parallel()
+
+	limits := forge.DefaultCheckLimits()
+	limits.PerApp = 1
+
+	w := newEditWorld(t, "", WithGitHostCheckLimits(limits))
+
+	got := string(w.request(t, http.MethodPost, jobsPath, editBody("a", ""), http.StatusServiceUnavailable))
+	if !strings.Contains(got, "git-host.app-budget-spent") || !strings.Contains(got, "Retry the request in ") {
+		t.Fatalf("a start over the limit of the app = %s", got)
+	}
 }
 
 // TestWriteBackWaitsInMaintenance checks that the executor asks for the state of

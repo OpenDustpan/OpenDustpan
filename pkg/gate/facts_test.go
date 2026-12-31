@@ -146,7 +146,8 @@ func TestParseFreshAuth(t *testing.T) {
 		}
 	}
 
-	for _, s := range []int{-1, 1, 59, 901, 86400} {
+	// The last count is 60 seconds after an overflow of the duration.
+	for _, s := range []int{-1, 1, 59, 901, 86400, 60 + 1<<55} {
 		if _, err := gate.ParseFreshAuth(s); !errors.Is(err, gate.ErrInvalid) {
 			t.Fatalf("ParseFreshAuth(%d): err = %v, want ErrInvalid", s, err)
 		}
@@ -193,11 +194,15 @@ func TestParseCarryOver(t *testing.T) {
 func TestApproversEmpty(t *testing.T) {
 	t.Parallel()
 
-	if !(gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil}).Empty() {
+	if !(gate.Approvers{
+		Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil, HumansOnly: false,
+	}).Empty() {
 		t.Fatal("no entry is empty")
 	}
 
-	if (gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: true, UserIDs: nil}).Empty() {
+	if (gate.Approvers{
+		Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: true, UserIDs: nil, MachineIDs: nil, HumansOnly: false,
+	}).Empty() {
 		t.Fatal("unitOwners is an entry")
 	}
 }

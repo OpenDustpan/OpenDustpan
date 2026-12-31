@@ -47,10 +47,18 @@ type UnitStorePorts interface {
 	changeorder.Store
 	namespace.Store
 	stackStorePorts
-	secret.KeyStore
+	secretStorePorts
 	workspaceStorePorts
 	collection.Store
 	collection.PlacementStore
+}
+
+// secretStorePorts holds the ports of the secrets. The records of the item keys
+// are in the set so that a server over a built-in store always has the orphan
+// cleanup of item keys.
+type secretStorePorts interface {
+	secret.KeyStore
+	secret.ItemKeyBlobRecords
 }
 
 // stackStorePorts holds the ports of the stacks.
@@ -76,7 +84,14 @@ type AccessStorePorts interface {
 	principalStorePorts
 	accesstoken.Store
 	hostRecoveryStorePorts
+	tempAdminStorePorts
+}
+
+// tempAdminStorePorts holds the records of the temporary administrators and
+// the read of those that end as the last site administrator.
+type tempAdminStorePorts interface {
 	tempadmin.Store
+	tempadmin.LastAdministratorReader
 }
 
 // auditStorePorts holds the ports of the audit log.
@@ -114,6 +129,7 @@ type LocalUserStorePorts interface {
 type InstallationStorePorts interface {
 	installation.KindStore
 	installation.InstanceStore
+	installation.AgreementStore
 	// gate.Store is in the set so that a server that uses a built-in store
 	// always runs with the state.write gates on: a store wrapper that does
 	// not keep gates does not compile.

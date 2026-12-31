@@ -38,6 +38,12 @@ var (
 	// failover version: a promotion or a restore changed the namespace after the
 	// write began.
 	ErrFenced = errors.New(fencedCopy) //nolint:staticcheck // Copy that clients show as sent.
+	// ErrInMaintenance reports a write that the store refused because the
+	// installation is in maintenance mode. The store returns it before the write
+	// begins, so it proves that the write changed nothing. The package maintenance
+	// has the same value under its own name. It is here because the package stack
+	// cannot import that package.
+	ErrInMaintenance = errors.New("the installation is in maintenance mode")
 	// ErrMissingDependency reports a Config without a required port.
 	ErrMissingDependency = errors.New("missing dependency")
 	// ErrUnavailable reports that the database does not answer. Adapters
@@ -225,10 +231,6 @@ type Store interface {
 	CreateNamespace(ctx context.Context, ns Namespace) error
 	// GetNamespace returns the namespace called name, or ErrNotFound.
 	GetNamespace(ctx context.Context, name Name) (Namespace, error)
-	// SetOverrides replaces the override switches of the namespace called
-	// name. It checks fence in the same transaction, and returns ErrFenced when
-	// the fence is stale, and ErrNotFound when the namespace does not exist.
-	SetOverrides(ctx context.Context, name Name, ov Overrides, fence Fence) error
 	// ListNamespaces returns every namespace, ordered by name.
 	ListNamespaces(ctx context.Context) ([]Namespace, error)
 	// Ping returns nil when the database answers within ctx. It returns
@@ -417,21 +419,6 @@ func (s *Service) Get(ctx context.Context, name Name) (Namespace, error) {
 	}
 
 	return ns, nil
-}
-
-// SetOverrides replaces the override switches of the namespace called name
-// and returns the namespace as stored.
-func (s *Service) SetOverrides(ctx context.Context, name Name, ov Overrides) (Namespace, error) {
-	current, err := s.store.GetNamespace(ctx, name)
-	if err != nil {
-		return Namespace{}, fmt.Errorf("set overrides of namespace %q: %w", name, err)
-	}
-
-	if err := s.store.SetOverrides(ctx, name, ov, current.Fence()); err != nil {
-		return Namespace{}, fmt.Errorf("set overrides of namespace %q: %w", name, err)
-	}
-
-	return s.Get(ctx, name)
 }
 
 // List returns every namespace, ordered by name.

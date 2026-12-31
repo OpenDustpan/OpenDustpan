@@ -27,7 +27,7 @@ func TestEveryClassHasACode(t *testing.T) {
 		collection.ErrNoCollection, collection.ErrMoveOutOfLockedCollection, errMissingUnit, errCollectionBody,
 		errMoveBody, errInvalidQuery, errInvalidBody, errNoHistory, coreinventory.ErrInvalidName,
 		coreinventory.ErrNotFound, coreinventory.ErrNameTaken, savedview.ErrNotPerson, savedview.ErrNotFound,
-		savedview.ErrInvalid, errViewBody, errViewIdempotencyKey, savedview.ErrExists, savedview.ErrLimit,
+		savedview.ErrInvalid, errViewBody, errIdempotencyKeyOff, savedview.ErrExists, savedview.ErrLimit,
 		manuallock.ErrTargetNotFound, manuallock.ErrNotLocked, manuallock.ErrAlreadyLocked,
 		manuallock.ErrNotHolder, manuallock.ErrLockChanged, manuallock.ErrLocked, manuallock.ErrReasonRequired,
 		manuallock.ErrInvalidTarget, audit.ErrInvalidReason, errLockBody,

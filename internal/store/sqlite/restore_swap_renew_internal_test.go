@@ -145,6 +145,7 @@ func slowSwapKeepsItsClaim(t *testing.T, set func(s *Store, hold func(ctx contex
 				Version:    backup.RestoreOperationVersion,
 				MinVersion: backup.RestoreOperationVersion,
 				Steps:      []durable.Step{{Name: backup.RestoreStepSwap, Run: swap}},
+				EndStuck:   nil,
 			},
 		},
 		Lease:                slowSwapLease,
@@ -409,7 +410,7 @@ func TestOpenFencedStagedMakesNoFile(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "dustpan.db.stage-gone")
 
-	conn, err := openFencedStaged(path)
+	conn, err := openFencedStaged(path, refuseWide)
 	if err != nil {
 		t.Fatalf("open the staged file: %v", err)
 	}

@@ -571,18 +571,31 @@ func (b *blockingTool) PurgeExpired(
 // store.
 type memLock struct {
 	held atomic.Bool
+	// checks counts the checks. From check number failFrom on, a check answers
+	// lost. Zero never fails.
+	checks   atomic.Int64
+	failFrom int64
+	lost     error
 }
 
 func newMemLock() *memLock {
-	return &memLock{held: atomic.Bool{}}
+	return &memLock{held: atomic.Bool{}, checks: atomic.Int64{}, failFrom: 0, lost: nil}
 }
 
-func (m *memLock) TryLockSweep(_ context.Context) (func(), error) {
+func (m *memLock) TryLockSweep(_ context.Context) (func(context.Context) error, func(), error) {
 	if !m.held.CompareAndSwap(false, true) {
-		return nil, inventory.ErrSweepRunning
+		return nil, nil, inventory.ErrSweepRunning
 	}
 
-	return func() { m.held.Store(false) }, nil
+	check := func(context.Context) error {
+		if n := m.checks.Add(1); m.failFrom != 0 && n >= m.failFrom {
+			return m.lost
+		}
+
+		return nil
+	}
+
+	return check, func() { m.held.Store(false) }, nil
 }
 
 // TestSweepRefusesASecondSweep proves that a sweep of a second server
@@ -757,5 +770,75 @@ func TestSweepCountDue(t *testing.T) {
 
 	if len(f.tool.entries) != 0 {
 		t.Fatal("CountDue purged a unit")
+	}
+}
+
+// errLockLost is the error of a lock connection that died.
+var errLockLost = errors.New("sweep lock connection closed")
+
+// TestSweepChecksItsLockBeforeEachBatch proves that a sweep whose lock check
+// fails stops before the next batch: it reads and purges nothing more, and it
+// answers an error with what it did before.
+func TestSweepChecksItsLockBeforeEachBatch(t *testing.T) {
+	t.Parallel()
+
+	old := sweepNow().Add(-inventory.BlobPurgeGrace - time.Hour)
+
+	records := make([]inventory.BlobPurge, 0, 2*inventory.SweepPageSize)
+	for i := range 2 * inventory.SweepPageSize {
+		records = append(records, inventory.BlobPurge{
+			PurgedAt: old.Add(time.Duration(i) * time.Second), NamespaceID: "ns-acme", Tool: "pulumi",
+			UnitID: fmt.Sprintf("stk-%03d", i),
+		})
+	}
+
+	// The units fill one page and a part of a second one.
+	const units = inventory.SweepPageSize + 5
+
+	cases := []struct {
+		name         string
+		failFrom     int64
+		wantPurged   int
+		wantFinished int
+	}{
+		{"before the first batch of units", 1, 0, 0},
+		{"before the second batch of units", 2, inventory.SweepPageSize, 0},
+		{"before the first batch of records", 3, units, 0},
+		{"before the second batch of records", 4, units, inventory.SweepPageSize},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			lock := newMemLock()
+			lock.failFrom, lock.lost = tc.failFrom, errLockLost
+
+			sweeper, err := inventory.NewSweeper(inventory.SweeperConfig{
+				Expired:    &memExpired{entries: expiredUnits(units), calls: 0},
+				BlobPurges: &memRecords{records: records, finished: nil, finishErr: nil, calls: 0},
+				Lock:       lock,
+				Tools:      map[string]inventory.SweepTool{"pulumi": newSweepTool()},
+				Logger:     slog.New(slog.DiscardHandler),
+				Now:        sweepNow,
+			})
+			if err != nil {
+				t.Fatalf("new sweeper: %v", err)
+			}
+
+			res, err := sweeper.Sweep(t.Context(), sweepEntry())
+			if !errors.Is(err, errLockLost) {
+				t.Fatalf("sweep = %v, want the error of the lock check", err)
+			}
+
+			if len(res.Purged) != tc.wantPurged || res.FinishedBlobPurges != tc.wantFinished {
+				t.Fatalf("sweep purged %d units and finished %d records, want %d and %d",
+					len(res.Purged), res.FinishedBlobPurges, tc.wantPurged, tc.wantFinished)
+			}
+
+			if lock.held.Load() {
+				t.Fatal("the sweep kept its lock")
+			}
+		})
 	}
 }

@@ -26,6 +26,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"opendustpan.org/opendustpan/internal/listentest"
 )
 
 const (
@@ -115,6 +117,8 @@ var instanceIDPattern = regexp.MustCompile(`instance_id"?[=:]\s*"?([A-Za-z0-9_-]
 // haInstance is one server binary of an HA cluster. The port stays the same
 // over restarts, so the proxy target and the saved CLI logins stay valid.
 type haInstance struct {
+	// dbURL overrides the common proxy for a test of a stale database route.
+	dbURL   string
 	port    string
 	url     string
 	healthy atomic.Bool
@@ -193,6 +197,7 @@ func newHACluster(cfg backendConfig, n int) (*HACluster, error) {
 
 	for range n {
 		inst := &haInstance{
+			dbURL:     "",
 			port:      "0",
 			url:       "",
 			healthy:   atomic.Bool{},
@@ -477,7 +482,29 @@ func (c *HACluster) Start(ctx context.Context, i int) error {
 		return fmt.Errorf("%w: instance %d", errInstanceUp, i)
 	}
 
-	return c.boot(ctx, inst, inst.port)
+	// While the instance is down, another process can take its port.
+	err := listentest.Retry(ctx, binaryStartTimeout, func() (string, error) {
+		bootErr := c.boot(ctx, inst, inst.port)
+
+		return inst.lastLog(), bootErr
+	})
+	if err != nil {
+		return fmt.Errorf("start instance %d again: %w", i, err)
+	}
+
+	return nil
+}
+
+// lastLog returns the output of the last process that ran as this instance.
+func (inst *haInstance) lastLog() string {
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+
+	if len(inst.logs) == 0 {
+		return ""
+	}
+
+	return inst.logs[len(inst.logs)-1].String()
 }
 
 // WaitHealthy waits until the proxy sends requests to every instance that
@@ -610,7 +637,12 @@ func (c *HACluster) bootAll(ctx context.Context) error {
 // of "0" lets the server pick one, and the instance keeps it for restarts.
 // The process ends with the cluster, not with ctx.
 func (c *HACluster) boot(ctx context.Context, inst *haInstance, port string) error {
-	cmd, logs, err := spawnBinaryBackend(context.WithoutCancel(ctx), c.cfg, port)
+	cfg := c.cfg
+	if inst.dbURL != "" {
+		cfg.dbURL = inst.dbURL
+	}
+
+	cmd, logs, err := spawnBinaryBackend(context.WithoutCancel(ctx), cfg, port)
 	if err != nil {
 		return err
 	}
@@ -638,7 +670,7 @@ func (c *HACluster) boot(ctx context.Context, inst *haInstance, port string) err
 
 	if port == "0" {
 		portErr := waitFor(ctx, deadline, done, func() bool {
-			p, ok := listeningPortFromLogs(logs.String())
+			p, ok := listentest.PortFromLogs(logs.String())
 			if ok {
 				port = p
 			}
@@ -793,6 +825,7 @@ func (c *HACluster) handler() http.Handler {
 		// client, so absolute URLs that the instance reports point back
 		// through the proxy.
 		r.SetURL(&url.URL{Scheme: "https", Host: instanceHost})
+		keepQuery(r)
 		r.Out.Host = r.In.Host
 		r.SetXForwarded()
 	}

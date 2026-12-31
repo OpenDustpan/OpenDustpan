@@ -207,13 +207,14 @@ func seedFixtureJob(ctx context.Context, p ports, unit identity.Object, fence na
 			Defaulted:    nil,
 			RefProtected: false,
 		},
-		State: job.StateQueued, Wait: job.WaitNone, Reason: "", Phases: phases, Current: 0,
+		State: job.StateQueued, Wait: job.WaitNone, WaitsFor: "", Reason: "", Phases: phases, Current: 0,
 		StartedBy: loadProject, Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
-		Intent: nil, Cleanup: nil,
+		Intent: nil, Cleanup: nil, VerificationNote: nil,
 		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
 		Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
 		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		StartedByID:    "", Restored: nil,
+		StartedWith: "",
 	}
 
 	stored, _, err := p.jobs.Create(ctx, queued, nil, fence, nil)

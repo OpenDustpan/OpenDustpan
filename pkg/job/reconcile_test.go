@@ -41,12 +41,14 @@ func (stubNamespaces) GetNamespace(context.Context, namespace.Name) (namespace.N
 // reconcilerConfig returns a valid config that change then edits.
 func reconcilerConfig(change func(*job.ReconcilerConfig)) job.ReconcilerConfig {
 	cfg := job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: nil,
 		Store:   stubStore{Store: nil}, Principal: principal.Housekeeping(reconcilePurpose()), Authorizer: allowAll{},
 		Namespaces: stubNamespaces{}, QueueTimeout: 0, DispatchTimeout: 0,
 		StateTimeout: 0, MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: true, IsDev: nil},
 		FreshGuard: freshstep.Guard{}, Batch: 0,
 		Now: nil, Log: nil,
+		DecidePlan: nil,
 	}
 
 	change(&cfg)
@@ -221,10 +223,19 @@ func (s *queuedStore) RequireDefaults(context.Context, *job.Job, []job.Gate, nam
 	return s.denyErr
 }
 
-// HoldDefaults records the entry of the approval default wait.
-func (s *queuedStore) HoldDefaults(_ context.Context, _ *job.Job, _ namespace.Fence, e audit.Entry) error {
+// Hold records the entry of a wait. The entry of a freeze is a denial of the
+// dispatch too, so it goes to the denials.
+func (s *queuedStore) Hold(
+	ctx context.Context, _ *job.Job, h job.WaitHold, f namespace.Fence, e audit.Entry,
+) error {
 	if s.holdErr != nil {
 		return s.holdErr
+	}
+
+	s.holds = append(s.holds, h)
+
+	if h.Reason == job.WaitFrozen {
+		return s.DenyStart(ctx, f, e)
 	}
 
 	s.held = append(s.held, e)
@@ -303,6 +314,37 @@ func TestQueuedDefaultsKeepRestrictions(t *testing.T) {
 	checkIncompatibleDefaults(t, j, &g)
 }
 
+// TestQueuedDefaultsAddAMachineRequirement proves that a new default that names
+// a machine only reaches a queued job, and that a copy of the gates of a job
+// shares no list with it.
+func TestQueuedDefaultsAddAMachineRequirement(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var d job.Gate
+	d.Name, d.Type, d.Approvals = "default/namespace/acme", job.GateApproval, 1
+	d.MachineIDs = []string{"prn-machine"}
+
+	j := newFreezeJob(unit)
+	j.Phases[0].Gates = nil
+
+	got, changed, err := job.QueuedDefaults(j, []job.Gate{d})
+	if err != nil || !changed || len(got) != 1 || !got[0].NamesMachine("prn-machine") {
+		t.Fatalf("QueuedDefaults = %+v, %v, %v; want the gate of the machine", got, changed, err)
+	}
+
+	clone := job.CloneGates(got)
+	clone[0].MachineIDs[0] = "prn-other"
+
+	if !got[0].NamesMachine("prn-machine") {
+		t.Fatal("a change of the copy changed the gate")
+	}
+}
+
 func checkIncompatibleDefaults(t *testing.T, j *job.Job, g *job.Gate) {
 	t.Helper()
 	for _, tc := range []struct {
@@ -312,6 +354,8 @@ func checkIncompatibleDefaults(t *testing.T, j *job.Job, g *job.Gate) {
 		{"replaced group", func(d *job.Gate) { d.GroupIDs = []string{"grp-other"} }},
 		{"plan", func(d *job.Gate) { d.BindPlan = true }},
 		{"self", func(d *job.Gate) { d.AllowSelf = true }},
+		{"humans only", func(d *job.Gate) { d.HumansOnly = true }},
+		{"another machine", func(d *job.Gate) { d.MachineIDs = []string{"prn-machine"} }},
 		{"no group ID", func(d *job.Gate) { d.GroupIDs = nil }},
 	} {
 		d := *g

@@ -254,10 +254,11 @@ func platformGate() job.Gate {
 	return job.Gate{
 		Type: job.GateApproval, Name: "platform", Approvals: 1, Groups: []string{"platform"},
 		GroupIDs: []string{"grp-a"}, AllowSelf: false, Timeout: 0, BindPlan: true,
-		Users:      nil,
-		UserIDs:    nil,
+		Users:   nil,
+		UserIDs: nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 }
 
@@ -265,10 +266,11 @@ func dbaGate() job.Gate {
 	return job.Gate{
 		Type: job.GateApproval, Name: "dba", Approvals: 1, Groups: []string{"dba"},
 		GroupIDs: []string{"grp-b"}, AllowSelf: false, Timeout: 0, BindPlan: true,
-		Users:      nil,
-		UserIDs:    nil,
+		Users:   nil,
+		UserIDs: nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 }
 
@@ -284,10 +286,11 @@ func groupAndOpenGates(j *job.Job) {
 	open := job.Gate{
 		Type: job.GateApproval, Name: "open", Approvals: 1, Groups: nil, GroupIDs: nil,
 		AllowSelf: false, Timeout: 0, BindPlan: true,
-		Users:      nil,
-		UserIDs:    nil,
+		Users:   nil,
+		UserIDs: nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 
 	j.Phases[1].Gates = []job.Gate{platformGate(), open}

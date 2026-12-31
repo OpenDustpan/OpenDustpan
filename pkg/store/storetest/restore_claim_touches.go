@@ -1,10 +1,12 @@
 package storetest
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
@@ -29,6 +31,17 @@ type ClaimTouchStore interface {
 func testRestoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
+	forEachRestoreKind(t, func(t *testing.T, kind RestoreKind) {
+		t.Helper()
+		restoreKeepsTheTouchedBaseCheck(t, newStore, kind)
+	})
+}
+
+// restoreKeepsTheTouchedBaseCheck is testRestoreKeepsTheTouchedBaseCheck for
+// one kind of restore.
+func restoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory, kind RestoreKind) {
+	t.Helper()
+
 	src := newStore(t)
 	dst := newStore(t)
 
@@ -46,9 +59,7 @@ func testRestoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory) 
 		t.Fatalf("stage portable backup: %v", err)
 	}
 
-	if err := ps.dst.ApplyStaging(t.Context()); err != nil {
-		t.Fatalf("apply staged backup: %v", err)
-	}
+	ApplyStagedAs(t, ps.dst, kind)
 
 	claims, ok := ps.dst.(ClaimTouchStore)
 	if !ok {
@@ -56,7 +67,15 @@ func testRestoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory) 
 	}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: claims, Versions: claims, Deleted: nil, Manual: nil, Store: claims, Now: nil, Lease: 0,
+		Workspaces:    claims,
+		Versions:      claims,
+		Deleted:       nil,
+		Manual:        nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         claims,
+		Now:           nil,
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

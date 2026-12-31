@@ -69,6 +69,10 @@ type StreamAuthority struct {
 // blob. The returned version carries the plain outputs of the body, and none for
 // a state the client encrypted.
 //
+// A client sends a write again when it lost the answer of the first one. When
+// the current version is the one that the same write made, WriteState returns
+// that version and changes nothing.
+//
 // An error from the body or from the blob store leaves the attempt for the
 // sweep. The outcome is unknown when a finalize fails for another reason than
 // a refusal, so its blob stays.
@@ -101,6 +105,7 @@ func (s *Service) WriteState(
 // key of its attempt, the fence it runs under, and the MD5 the body must match
 // when the client declared one.
 type streamWrite struct {
+	claim     *ClaimFinalize
 	workspace Workspace
 	version   StateVersion
 	key       blob.Key
@@ -118,6 +123,7 @@ type streamWrite struct {
 // streamAdmission is what the checks before a streamed write find: whether the
 // write passes the lock as an override, the overrides it uses, and its fence.
 type streamAdmission struct {
+	claim    *ClaimFinalize
 	unlocked bool
 	used     []Override
 	fence    namespace.Fence
@@ -125,7 +131,12 @@ type streamAdmission struct {
 
 // noAdmission is the streamAdmission that comes with a refusal.
 func noAdmission() streamAdmission {
-	return streamAdmission{unlocked: false, used: nil, fence: namespace.Fence{Namespace: "", FailoverVersion: 0}}
+	return streamAdmission{
+		claim:    nil,
+		unlocked: false,
+		used:     nil,
+		fence:    namespace.Fence{Namespace: "", FailoverVersion: 0},
+	}
 }
 
 // checkStreamAdmission runs the checks that come before a streamed write
@@ -152,6 +163,11 @@ func (s *Service) checkStreamAdmission(
 
 	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
 		return noAdmission(), fmt.Errorf("write state of %s: %w", w.Ref, jobErr)
+	}
+
+	claim, heldErr := s.strictWriteClaim(ctx, w.ID, JobFrom(ctx), attemptFrom(ctx))
+	if heldErr != nil {
+		return noAdmission(), fmt.Errorf("write state of %s: %w", w.Ref, heldErr)
 	}
 
 	unlocked, used, err := declareOverrides(
@@ -185,7 +201,7 @@ func (s *Service) checkStreamAdmission(
 		return noAdmission(), err
 	}
 
-	return streamAdmission{unlocked: unlocked, used: used, fence: fence}, nil
+	return streamAdmission{claim: claim, unlocked: unlocked, used: used, fence: fence}, nil
 }
 
 // AdmitFirstWrite reports whether a streamed write to the workspace called
@@ -236,6 +252,7 @@ func (s *Service) admitStream(
 	}
 
 	return &streamWrite{
+		claim:     adm.claim,
 		workspace: w,
 		version:   sv,
 		key:       key,
@@ -295,7 +312,8 @@ func (s *Service) streamVersion(ctx context.Context, sw *streamWrite, body io.Re
 	sv.Content = sw.key
 	sv.Size = stored.size
 	sv.MD5 = stored.sum
-	// A streamed write has no capability, so no retry reads this receipt.
+	// A repeat of this write has no capability. It finds the first one through
+	// this receipt (see repeats).
 	sv.Received = UploadReceipt{MD5: stored.sum, Size: stored.size}
 	sv.Serial = meta.Serial
 	sv.Lineage = meta.Lineage
@@ -305,7 +323,12 @@ func (s *Service) streamVersion(ctx context.Context, sw *streamWrite, body io.Re
 	sv.ClientEncrypted = NewClientEncrypted(meta.ClientEncrypted)
 
 	if finErr := s.finalizeStream(ctx, sw, sv); finErr != nil {
-		return StateVersion{}, finErr
+		current, repErr := s.repeatedWrite(ctx, sv, sw, finErr)
+		if repErr != nil {
+			return StateVersion{}, repErr
+		}
+
+		sv = current
 	}
 
 	sv.Outputs = outputs.plain
@@ -313,15 +336,36 @@ func (s *Service) streamVersion(ctx context.Context, sw *streamWrite, body io.Re
 	return sv, nil
 }
 
+func (sw *streamWrite) claimID() string {
+	if sw.claim == nil {
+		return ""
+	}
+	return sw.claim.ClaimID
+}
+
 // finalizeStream finalizes sv in one store transaction. The transaction runs
 // the namespace fence, the lock checks and the serial and lineage checks of ADR
 // 25. A rejected finalize wrote nothing, so the write is refused. An unknown
 // outcome keeps the placeholder, because the version may point at its blob.
 func (s *Service) finalizeStream(ctx context.Context, sw *streamWrite, sv StateVersion) error {
+	// Defense in depth: a slow body can outlast the job's permission.
+	// Do not rely on admission or the store's durable lease check.
+	if jobErr := s.checkJobWrite(ctx, sw.workspace); jobErr != nil {
+		jobErr = s.wholeWriteDenial(ctx, &sv, sw.claimID(), jobErr)
+		return s.refuseStream(ctx, sw, fmt.Errorf("finalize state %s: %w", sv.ID, jobErr))
+	}
+
 	var finErr error
-	if sw.expect != nil {
+	switch {
+	case sw.claim != nil:
+		if sw.expect != nil && *sw.expect != sw.claim.Expect {
+			return s.refuseStream(ctx, sw, ErrConcurrentModification)
+		}
+		sw.claim.Now = s.clock()
+		finErr = s.states.FinalizeStateVersionForClaim(ctx, sv, sw.fence, *sw.claim)
+	case sw.expect != nil:
 		finErr = s.states.FinalizeStateVersionExpecting(ctx, sv, sw.fence, *sw.expect)
-	} else {
+	default:
 		finErr = s.states.FinalizeStateVersion(ctx, sv, sw.fence)
 	}
 
@@ -332,12 +376,72 @@ func (s *Service) finalizeStream(ctx context.Context, sw *streamWrite, sv StateV
 	wrapped := fmt.Errorf("finalize state %s: %w", sv.ID, finErr)
 	// A write whose current version changed after the gates read it wrote
 	// nothing, so its blob and its placeholder row go, as for a rejection.
-	if rejected(wrapped) || errors.Is(wrapped, ErrConcurrentModification) {
+	if rejected(wrapped) || errors.Is(wrapped, ErrConcurrentModification) || errors.Is(wrapped, ErrClaimEnded) ||
+		errors.Is(wrapped, ErrBaseSuperseded) {
 		return s.refuseStream(ctx, sw, wrapped)
 	}
 
 	return wrapped
 }
+
+// repeatedWrite answers a write that the client sends again after it lost the
+// answer of the first one. The store refused a serial or changed parent and wrote
+// nothing. When the current version is the one that the same write made, the
+// client has what it asked for, so repeatedWrite returns that version. Any
+// other refusal stays: it returns refused.
+//
+// A failed read of the current version gives the error of the read, not
+// refused: the server does not know then whether the write is a repeat, and a
+// refusal would tell the client that its state is not stored.
+func (s *Service) repeatedWrite(
+	ctx context.Context,
+	sv StateVersion,
+	sw *streamWrite,
+	refused error,
+) (StateVersion, error) {
+	// Overlapping copies can observe the same parent. A competing commit
+	// then fails the parent check before the store compares serials.
+	overlap := sw.claim != nil && (sw.expect == nil || *sw.expect == sw.claim.Expect) &&
+		errors.Is(refused, ErrConcurrentModification)
+	if !overlap && !errors.Is(refused, ErrStaleSerial) {
+		return StateVersion{}, refused
+	}
+
+	current, err := s.states.CurrentStateVersion(ctx, sv.Workspace)
+	if err != nil {
+		s.logger.WarnContext(ctx, "state write not compared with the current state",
+			slog.String("workspace", sv.Workspace.String()), slog.Any("refused", refused), slog.Any("error", err))
+
+		return StateVersion{}, fmt.Errorf("read the current state to compare the write %s: %w", sv.ID, err)
+	}
+
+	// Defense in depth: the parent and job checks precede this read.
+	// Another attempt of the same job can win with identical bytes.
+	// Its receipt cannot acknowledge the earlier attempt's write.
+	if !sv.repeats(current) || (sw.claim != nil && !madeByAttempt(&current, &sv)) {
+		return StateVersion{}, refused
+	}
+
+	// The client gets success, so this line is the only trace of a cleanup of
+	// the second copy that failed.
+	if failed, ok := errors.AsType[*cleanupError](refused); ok {
+		s.logger.WarnContext(ctx, "cleanup of a repeated state write failed",
+			slog.String("workspace", sv.Workspace.String()), slog.Any("error", failed.err))
+	}
+
+	return current, nil
+}
+
+// cleanupError is a failed cleanup of a refused write. Its cause is why the
+// store refused the write, and errors.Is finds both.
+type cleanupError struct {
+	cause error
+	err   error
+}
+
+func (e *cleanupError) Error() string { return errors.Join(e.cause, e.err).Error() }
+
+func (e *cleanupError) Unwrap() []error { return []error{e.cause, e.err} }
 
 // refuseStream ends a streamed write whose outcome is known to be a refusal: no
 // version became current. It deletes the blob first. It discards the placeholder
@@ -349,11 +453,13 @@ func (s *Service) refuseStream(ctx context.Context, sw *streamWrite, cause error
 	defer cancel()
 
 	if delErr := s.blobs.deleteRetried(cleanCtx, sw.workspace.NamespaceID, sw.workspace.ID, sw.key); delErr != nil {
-		return errors.Join(cause, fmt.Errorf("delete refused blob of %s: %w", sw.version.ID, delErr))
+		return &cleanupError{cause: cause, err: fmt.Errorf("delete refused blob of %s: %w", sw.version.ID, delErr)}
 	}
 
 	if discardErr := s.states.DiscardStateVersion(cleanCtx, sw.version.ID, sw.fence); discardErr != nil {
-		return errors.Join(cause, fmt.Errorf("discard refused state version %s: %w", sw.version.ID, discardErr))
+		return &cleanupError{
+			cause: cause, err: fmt.Errorf("discard refused state version %s: %w", sw.version.ID, discardErr),
+		}
 	}
 
 	return cause
@@ -361,9 +467,12 @@ func (s *Service) refuseStream(ctx context.Context, sw *streamWrite, cause error
 
 // checkStreamLock refuses a streamed write whose lock ID does not name the
 // current lock. A write without a lock ID needs an unlocked unit, so a locked
-// unit refuses it with ErrLocked (ADR 49, decision 6).
+// unit refuses it with ErrLocked. No write passes under a lock that a restore
+// set, also not one that names its ID.
 func checkStreamLock(w Workspace, lockID string) error {
 	switch {
+	case w.Lock.SetByRestore():
+		return lockRefused(w.Lock, fmt.Errorf("%w: a restore set the lock, unit %s", ErrLocked, w.Ref))
 	case lockID != "" && lockID != w.Lock.ID:
 		return lockRefused(w.Lock, fmt.Errorf("%w: write names lock %q, unit %s", ErrLockMismatch, lockID, w.Ref))
 	case lockID == "" && w.Lock.Locked():
@@ -412,6 +521,7 @@ func (s *Service) declarePlaceholder(
 		SensitiveMarks:  nil,
 		FenceBy:         "",
 		Origin:          originFrom(ctx),
+		attempt:         attemptFrom(ctx),
 		// The placeholder holds no bit yet: the finalize writes it.
 		ClientEncrypted: ClientEncryptedUnknown,
 		Received:        UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},

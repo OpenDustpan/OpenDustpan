@@ -85,7 +85,7 @@ func newWriteBackExecutor(svc services, cfg *settings) (*writebacksvc.Service, b
 		Ready:  func(ctx context.Context) error { return readyForWork(ctx, state) },
 		Pools:  writeBackPools{pools: cfg.runners},
 		People: writeBackPeople{people: people, links: links, hosts: cfg.gitHost.store},
-		Audit:  log, Owner: durableOwner(cfg), PollEvery: 0, Wait: nil, Now: cfg.now, Logger: logger,
+		Audit:  log, Owner: cfg.instanceID, PollEvery: 0, Wait: nil, Now: cfg.now, Logger: logger,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("write-back executor: %w", err)
@@ -369,3 +369,30 @@ func checkEditRequest(req *job.StartRequest) error {
 
 var errWriteBackPorts = errors.New("write-back: the namespace store has no audit log, no principals or no state " +
 	"of the installation")
+
+// newEditViewer returns the viewer of the edits of a job. The access limits of the
+// unit hold for a view as for an approval. It returns false on a server with no
+// Git host service or no gate service, which starts no write-back.
+func newEditViewer(svc services, cfg *settings) (*writebacksvc.Viewer, bool, error) {
+	if svc.forgeSvc == nil || svc.gates == nil || cfg.authorizer == nil {
+		return nil, false, nil
+	}
+
+	log, ok := cfg.namespaceStore.(job.DenialAuditor)
+	if !ok {
+		return nil, false, errWriteBackPorts
+	}
+
+	viewer, err := writebacksvc.NewViewer(writebacksvc.ViewerConfig{
+		Authorizer: newUnitLimits(cfg, svc.gates),
+		Audit:      log, Now: cfg.now,
+		OpenHost: func(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (writebacksvc.Reader, error) {
+			return svc.forgeSvc.Open(ctx, e, ns, id)
+		},
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("edit viewer: %w", err)
+	}
+
+	return viewer, true, nil
+}

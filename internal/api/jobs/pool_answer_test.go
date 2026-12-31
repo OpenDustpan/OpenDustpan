@@ -51,6 +51,9 @@ func newPoolHandler(
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		Idempotency: nil,
+		Edits:       nil,
+		Decisions:   nil,
 		AddressGate: nil,
 		Principals:  nil,
 		Namespaces:  namespaces,

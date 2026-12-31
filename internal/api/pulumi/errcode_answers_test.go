@@ -61,6 +61,13 @@ func TestLayerErrorsCarryACode(t *testing.T) {
 	checkErrorAnswers(t, []errorAnswer{
 		{"rate limited", identity.ErrRateLimited, http.StatusTooManyRequests, errcode.AuthRateLimited, nil},
 		{"unauthenticated", identity.ErrUnauthenticated, http.StatusUnauthorized, errcode.AuthUnauthenticated, nil},
+		{
+			"session ended by time",
+			sessionauth.ErrEndedByTime,
+			http.StatusUnauthorized,
+			errcode.SessionEndedByTime,
+			nil,
+		},
 		{"invalid token", token.ErrInvalid, http.StatusUnauthorized, errcode.AuthUnauthenticated, nil},
 		{
 			"unchecked token", stack.ErrAccessTokenUnchecked, http.StatusUnauthorized,

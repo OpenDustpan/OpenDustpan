@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"io"
+	"slices"
 	"strconv"
 	"time"
 
@@ -25,7 +26,7 @@ const (
 	// AbandonKey in the transaction of the end.
 	KindAbandon durable.Kind = "job.abandon"
 	// KindVerify asks the forge whether the commit of the closing state
-	// version contains the delivered commit, and records the
+	// version holds the change of the job, and records the
 	// Verification. The store starts it in the transaction of the close.
 	KindVerify durable.Kind = "job.verify"
 	// KindReviewWatch is the polling fallback of the review watcher: it
@@ -54,7 +55,8 @@ func PhaseKey(id ID, phase int) string {
 }
 
 // FollowUpKey returns the durable start key of the follow-up operation of
-// kind k of the job id: one for each job and kind. KindAbandon has AbandonKey.
+// kind k of the job id: one for each job and kind. KindAbandon has
+// AbandonKey, and KindVerify has VerifyKey.
 func FollowUpKey(id ID, k durable.Kind) string {
 	return string(id) + "/" + string(k)
 }
@@ -132,6 +134,11 @@ type Outcome struct {
 	Succeeded bool
 	// Message tells why a phase failed, in the words of the executor.
 	Message string
+	// ResourcesLeft is the count of the managed resources that the executor made in the
+	// state after a destroy, or nil when it did not count. It is a statement of the
+	// executor and no proof: the server uses it only for a state that the client
+	// encrypted.
+	ResourcesLeft *ResourceCount
 }
 
 // Claimer is the port through which an executor takes, keeps and ends a
@@ -170,14 +177,27 @@ type Claimer interface {
 	// a cancel, the job ends canceled when no change began, and failed when
 	// one began: a release after a change never ends canceled.
 	//
-	// The reason tells why the runner gives the phase back. The reasons
-	// ReleaseStepUserRefused, ReleaseLauncherExit and ReleaseOperationPodRefused add 1 to Phase.Refusals
-	// in the same transaction, and the third one fails the phase. An unknown
-	// reason returns ErrInvalid and releases nothing.
+	// The reason tells why the runner gives the phase back. A reason that
+	// counts (ReleaseReason.Counts) adds a Refusal to Phase.Refusals in the same
+	// transaction, and the third one fails the phase with RefusedReason. An
+	// unknown reason returns ErrInvalid and releases nothing.
 	Release(ctx context.Context, c PhaseClaim, reason ReleaseReason) error
+	// Postpone gives a deliver phase back as Release does with
+	// ReleaseGiveBack, and no claim takes it before d passed on the clock of
+	// the store. The job stays dispatched with the wait reason why, and
+	// Phase.Waits grows by 1. The next event of the job clears the reason.
+	// During a cancel, the phase ends as with Release: the job is then canceled, failed
+	// or awaiting-state, and nothing waits. It returns
+	// ErrInvalid, and releases nothing, for a phase that is not a deliver
+	// phase, for a d that is not positive or is above MaxPostpone, and for a
+	// reason other than WaitGitHostBudget.
+	Postpone(ctx context.Context, c PhaseClaim, d time.Duration, why WaitReason) error
 	// Finish ends the phase with o, and moves the job by the state machine:
 	// to the next phase, to succeeded or to failed. A phase that fails
-	// during a cancel ends the job failed, never canceled. The end of the
+	// during a cancel ends the job canceled when no change began
+	// (Job.ChangeBegan), and failed when one began. A last phase that
+	// succeeds during a cancel ends it canceled or succeeded by the same
+	// rule. The end of the
 	// operation and the event of the job commit in one transaction
 	// (Change.End), bound to the claim c, and the call does not stop when the
 	// context of the request ends. A successful Finish of a deliver phase
@@ -205,22 +225,66 @@ const (
 	// ReleaseOperationPodRefused is a release because the coordinator refused
 	// the pod of an operation of the claim.
 	ReleaseOperationPodRefused ReleaseReason = "operation-pod-refused"
+	// ReleaseImagePullFailed is a release because the coordinator could not get
+	// the image of the claim.
+	ReleaseImagePullFailed ReleaseReason = "image-pull-failed"
+	// ReleaseSandboxStartFailed is a release because the sandbox of the claim did
+	// not start.
+	ReleaseSandboxStartFailed ReleaseReason = "sandbox-start-failed"
+	// ReleaseWorkRefused is a release because the coordinator does not accept the
+	// work of the claim.
+	ReleaseWorkRefused ReleaseReason = "work-refused"
 )
+
+// MaxPostpone is the longest wait of Claimer.Postpone.
+const MaxPostpone = time.Hour
 
 // MaxRefusals is the count of refusals of one phase that fails the phase.
 const MaxRefusals = 3
 
-// ReasonRefused is the reason of a phase that the runner refused MaxRefusals
-// times.
-const ReasonRefused = "the runner refused this phase 3 times."
+// OthersFirst is the time that a refused phase waits for a runner that did not
+// refuse it, when one can take it. An idle runner asks for work more often, so
+// it gets the phase first. When every other runner stays busy, each runner can
+// take the phase after this time.
+const OthersFirst = 2 * time.Minute
 
-// Counts reports whether the reason adds 1 to Phase.Refusals. It is false for
-// ReleaseGiveBack and for an unknown reason.
-func (r ReleaseReason) Counts() bool {
-	return r == ReleaseStepUserRefused || r == ReleaseLauncherExit || r == ReleaseOperationPodRefused
+// otherRunners tells whether a phase that a runner refused can go to another
+// runner.
+type otherRunners interface {
+	// OtherRunner reports whether a runner of the pool of the runner id, other
+	// than each one of refused, can take a phase of spec at this time: it is
+	// online, and it holds each required label of spec. It reports false for
+	// an id that names no runner.
+	OtherRunner(ctx context.Context, id string, refused []string, spec *Spec) (bool, error)
 }
 
-// Valid reports whether r is one of the three reasons.
+// ReasonRefused is the start of the reason of a phase that the runner refused
+// MaxRefusals times. RefusedReason gives the whole reason.
+const ReasonRefused = "the runner refused this phase 3 times."
+
+// RefusedReason returns the reason of a phase that the runner refused MaxRefusals
+// times, the last time with the reason last. A reason that does not count is not in
+// the text.
+func RefusedReason(last ReleaseReason) string {
+	// Defense in depth: Release checks the reason too. This check stays so that no
+	// text of a runner reaches the reason of a job.
+	if !last.Counts() {
+		return ReasonRefused
+	}
+
+	return ReasonRefused + " The last reason is " + string(last) + "."
+}
+
+// Counts reports whether the reason adds a Refusal to Phase.Refusals. It is false for
+// ReleaseGiveBack and for an unknown reason.
+func (r ReleaseReason) Counts() bool {
+	return slices.Contains([]ReleaseReason{
+		ReleaseStepUserRefused, ReleaseLauncherExit, ReleaseOperationPodRefused, ReleaseImagePullFailed,
+		ReleaseSandboxStartFailed, ReleaseWorkRefused,
+	}, r)
+}
+
+// Valid reports whether r is one of the reasons of Claimer.Release.
 func (r ReleaseReason) Valid() bool {
 	return r == ReleaseGiveBack || r.Counts()
 }
@@ -310,12 +374,13 @@ const (
 
 // NeedsCommitLookup reports whether the write-back executor must look for
 // the commit of the job before it commits in the deliver phase p: on every
-// claim after the first (p.Claims above 1), and whenever a claim recorded
-// the begin of WriteBackStepCommit. Each takeover runs the lookup, whatever
+// claim after the first, and whenever a claim recorded the begin of
+// WriteBackStepCommit. A claim that waited (p.Waits) does not count: its
+// executor gave the phase back, and a commit has a begin record. Each takeover runs the lookup, whatever
 // the earlier claim recorded, because the forge can have made the commit
 // before or after the begin record.
 func NeedsCommitLookup(p *Phase) bool {
-	if p.Claims > 1 {
+	if p.Claims-p.Waits > 1 {
 		return true
 	}
 

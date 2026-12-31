@@ -5,6 +5,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/admit"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
@@ -69,6 +71,17 @@ type Config struct {
 	// Starter starts jobs. Nil serves the read route only: a server that lacks
 	// a port of the job service starts no job.
 	Starter job.Starter
+	// Edits shows the values of the edits of a write-back job. Nil serves no
+	// route for them: the server then starts no write-back job.
+	Edits EditViewer
+	// Decisions reads the decision records of the plans of jobs, for the names of
+	// the gates in the read of one job. Nil names none: a server that keeps no
+	// gates has no record.
+	Decisions DecisionRecords
+	// Idempotency keeps the answers of the routes that take the Idempotency-Key
+	// header, except the start of a job, whose store keeps the key. Nil refuses a
+	// key on such a route.
+	Idempotency *idempotent.Middleware
 	// Principals checks the stable ID of the requester on each confirmation verdict.
 	Principals job.PrincipalIDs
 	// Freezes creates, ends and lists the change freezes of a namespace. Nil
@@ -148,6 +161,9 @@ type Handler struct {
 	cursors     secret.Wrapper
 	approvers   gate.ApproverPolicy
 	starter     job.Starter
+	edits       EditViewer
+	decisions   DecisionRecords
+	idem        *idempotent.Middleware
 	principals  job.PrincipalIDs
 	freezes     job.FreezeStore
 	workers     admit.Source
@@ -203,8 +219,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		logs:        logLimits(cfg.Logs),
 		streams:     nil, cursors: cfg.Cursors,
 		approvers: cfg.Approvers,
-		starter:   cfg.Starter, principals: cfg.Principals,
-		freezes:    cfg.Freezes,
+		edits:     cfg.Edits, starter: cfg.Starter, principals: cfg.Principals, decisions: cfg.Decisions,
+		idem: cfg.Idempotency, freezes: cfg.Freezes,
 		workers:    cfg.Workers,
 		pools:      cfg.Pools,
 		runners:    cfg.Runners,
@@ -321,6 +337,11 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 // to ask for. The names are in the job that the person may read. Every other
 // denial is the standard answer of package problem.
 func keepDenied(err error) (problem.Problem, bool) {
+	if errors.Is(err, job.ErrMachineNotNamed) {
+		return problem.RefusedText(problem.Detail(err, job.ErrMachineNotNamed),
+			http.StatusForbidden, errcode.JobNoRequirement), true
+	}
+
 	if errors.Is(err, job.ErrNoRequirement) {
 		return problem.RefusedText(problem.Detail(err, job.ErrNoRequirement),
 			http.StatusForbidden, errcode.JobNoRequirement), true
@@ -338,11 +359,17 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errNotFound), errors.Is(err, namespace.ErrNotFound), errors.Is(err, job.ErrNotFound):
 		return problem.New(http.StatusNotFound, errcode.JobNotFound, errNotFound.Error()), true
 	case errors.Is(err, errDamaged):
-		return problem.New(http.StatusConflict, errcode.JobDamaged, damagedText), true
+		return withDamagedUnit(problem.New(http.StatusConflict, errcode.JobDamaged, damagedText), err), true
 	case errors.Is(err, errTooManyStreams):
 		return problem.New(http.StatusTooManyRequests, errcode.JobLimit, errTooManyStreams.Error()), true
 	case errors.Is(err, errLogNotAvailable):
 		return problem.New(http.StatusNotFound, errcode.JobLogNotAvailable, errLogNotAvailable.Error()), true
+	case errors.Is(err, errRecordsStopped):
+		// The text is fixed: the wrapped error can hold driver text.
+		return problem.RefusedText(errRecordsStopped.Error(),
+			http.StatusServiceUnavailable, errcode.JobRecordsReadStopped), true
+	case errors.Is(err, errRecordsGone):
+		return problem.New(http.StatusGone, errcode.JobLogGone, errRecordsGone.Error()), true
 	case errors.Is(err, job.ErrNoActiveFreeze):
 		return problem.New(http.StatusNotFound, errcode.JobNotFound, job.ErrNoActiveFreeze.Error()), true
 	case errors.Is(err, errPageToken):
@@ -371,22 +398,41 @@ func classifyStart(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.RequestIdempotencyKeyReused), true
 	case errors.Is(err, namespace.ErrFenced):
 		return problem.Refused(err, http.StatusConflict, errcode.NamespaceFenced), true
+	// Both are an ErrUnsupported, so they come before classifyJobRefusal. The
+	// text names each missing part. The code names the first one.
+	case errors.Is(err, job.ErrNoSource):
+		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobNoSource), true
+	case errors.Is(err, job.ErrNoResourceClaim):
+		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobNoResourceClaim), true
 	default:
-		return classifyJobRefusal(err)
+		// Before classifyJobRefusal: an UnmatchedError is a job.ErrInvalid too.
+		if p, ok := classifyRedaction(err); ok {
+			return p, true
+		}
+
+		return classifyExecution(err)
 	}
+}
+
+// classifyExecution maps a refusal of the execution settings of the unit. Any other error
+// goes on to classifyJobRefusal.
+func classifyExecution(err error) (problem.Problem, bool) {
+	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
+		return problem.RefusedText(refused.Detail, http.StatusConflict,
+			cmp.Or(errcode.ExecutionCode(refused.Reason), errcode.ExecutionInvalid)), true
+	}
+
+	return classifyJobRefusal(err)
 }
 
 // classifyJobRefusal maps the refusals that the rules of a job give. An error
 // that no case knows is answered by package problem.
 func classifyJobRefusal(err error) (problem.Problem, bool) {
+	if p, ok := problem.UnitRefusal(err); ok {
+		return p, true
+	}
+
 	switch {
-	case errors.Is(err, job.ErrUnitOutsideFence):
-		// The text of this refusal can hold the text of a driver error. Send a
-		// fixed text. Defense in depth: this case is a layer of its own and does
-		// not rely on the store to keep driver text, a namespace name or a unit
-		// ID out of its error. It stays so that no such text can reach a caller.
-		return problem.RefusedText("the unit is not a live unit of this namespace",
-			http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, runner.ErrPoolRequired):
@@ -400,10 +446,6 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		// start fails closed, and the text names the requirement to change.
 		return problem.RefusedText(problem.Detail(err, gate.ErrUnavailable),
 			http.StatusServiceUnavailable, errcode.GateUnavailable), true
-	case errors.Is(err, job.ErrSourceFilterUnavailable):
-		// The text is fixed: the port error can hold driver text.
-		return problem.RefusedText(sourceFilterText(err),
-			http.StatusServiceUnavailable, errcode.JobSourceFilterUnavailable), true
 	case errors.Is(err, job.ErrPolicyDenied):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobPolicyDenied), true
 	case errors.Is(err, job.ErrGateEnforced):
@@ -420,12 +462,18 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 	return classifyJobHold(err)
 }
 
-// classifyJobHold maps a freeze, a limit and a Git host that hold a job back. An error
-// that no case knows goes on to classifyApproval.
+// classifyJobHold maps a freeze, a limit, a Git host and a start that needs
+// code or a person. An error that no case knows goes on to classifyApproval.
 func classifyJobHold(err error) (problem.Problem, bool) {
+	if p, ok := problem.JobCode(err); ok {
+		return p, true
+	}
+
 	switch {
 	case errors.Is(err, job.ErrFrozen), errors.Is(err, job.ErrFreezeActive):
 		return problem.Refused(err, http.StatusConflict, errcode.JobFrozen), true
+	case errors.Is(err, job.ErrPersonNeeded):
+		return problem.Refused(err, http.StatusForbidden, errcode.JobPersonNeeded), true
 	case errors.Is(err, job.ErrLimit):
 		return problem.Refused(err, http.StatusTooManyRequests, errcode.JobLimit), true
 	}
@@ -435,16 +483,6 @@ func classifyJobHold(err error) (problem.Problem, bool) {
 	}
 
 	return classifyApproval(err)
-}
-
-// sourceFilterText returns the text of a start whose source filter the
-// service could not read. It names the namespace and never the port error.
-func sourceFilterText(err error) string {
-	if e, ok := errors.AsType[*job.SourceFilterError](err); ok {
-		return e.Text()
-	}
-
-	return "Source filter is not available. Retry the start."
 }
 
 func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, body any) {

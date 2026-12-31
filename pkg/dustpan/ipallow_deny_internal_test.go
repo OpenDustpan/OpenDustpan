@@ -148,14 +148,14 @@ func newTestGate(t *testing.T, store setting.Store) allowlistRequestGate {
 
 	return allowlistRequestGate{
 		settings: setting.NewService(store, registry, nil, nil, nil),
+		shared:   newSharedAllowRead(),
 		audit:    nil, limiter: nil, now: nil, logger: slog.New(slog.DiscardHandler),
 	}
 }
 
 // TestAllowlistGateFailsClosed is the hostile test of each fail-closed branch
-// of the gate: a failed read of the enabled setting, a failed read of the
-// list and a stored list that does not decode each deny an address that the
-// stored list would admit. It fails when any one branch answers allow.
+// of the gate: a failed read of the settings and a stored list that does not
+// decode each deny an address that the stored list would admit. It fails when any one branch answers allow.
 func TestAllowlistGateFailsClosed(t *testing.T) {
 	t.Parallel()
 
@@ -166,12 +166,9 @@ func TestAllowlistGateFailsClosed(t *testing.T) {
 		values   map[string]string
 		failFrom int32
 	}{
-		{"enabled read fails", map[string]string{
+		{"read fails", map[string]string{
 			ipallow.SettingEnabled: "true", ipallow.SettingInstallation: "198.51.100.0/24",
 		}, 1},
-		{"list read fails", map[string]string{
-			ipallow.SettingEnabled: "true", ipallow.SettingInstallation: "198.51.100.0/24",
-		}, 2},
 	}
 
 	for _, tc := range tests {
@@ -256,7 +253,12 @@ func TestAdmitProbeUsesNoToken(t *testing.T) {
 			t.Parallel()
 
 			authn := &countingAuthn{calls: atomic.Int32{}}
-			caller := requestCaller{acceptsBasic: nil, authn: authn, allow: newTestGate(t, store)}
+			caller := requestCaller{
+				acceptsBasic: nil,
+				jobRoutes:    noJobRoutes(),
+				authn:        authn,
+				allow:        newTestGate(t, store),
+			}
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
 			r.Header.Set("Authorization", "Bearer token")
 
@@ -272,7 +274,7 @@ func TestAdmitProbeUsesNoToken(t *testing.T) {
 		t.Parallel()
 
 		authn := &countingAuthn{calls: atomic.Int32{}}
-		caller := requestCaller{acceptsBasic: nil, authn: authn, allow: newTestGate(t, store)}
+		caller := requestCaller{acceptsBasic: nil, jobRoutes: noJobRoutes(), authn: authn, allow: newTestGate(t, store)}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
 
@@ -289,7 +291,7 @@ func TestAdmitProbeUsesNoToken(t *testing.T) {
 		t.Parallel()
 
 		authn := &countingAuthn{calls: atomic.Int32{}}
-		caller := requestCaller{acceptsBasic: nil, authn: authn, allow: newTestGate(t, store)}
+		caller := requestCaller{acceptsBasic: nil, jobRoutes: noJobRoutes(), authn: authn, allow: newTestGate(t, store)}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
 
@@ -318,7 +320,7 @@ func TestAdmitAnswersUnavailableForAStoppedDatabase(t *testing.T) {
 	gate.audit = server
 
 	authn := &countingAuthn{calls: atomic.Int32{}}
-	caller := requestCaller{acceptsBasic: nil, authn: authn, allow: gate}
+	caller := requestCaller{acceptsBasic: nil, jobRoutes: noJobRoutes(), authn: authn, allow: gate}
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 	r.Header.Set("Authorization", "Bearer token")
 
@@ -809,21 +811,17 @@ func TestAllowlistGateAnswersUnavailableForAStoppedDatabase(t *testing.T) {
 		wantStatus int
 		wantEntry  bool
 	}{
-		{"enabled read: database down", namespace.ErrUnavailable, 1, http.StatusServiceUnavailable, false},
-		{"list read: database down", namespace.ErrUnavailable, 2, http.StatusServiceUnavailable, false},
+		{"database down", namespace.ErrUnavailable, 1, http.StatusServiceUnavailable, false},
 		// The production chain: the settings service wraps the error of the
 		// store adapter, and the adapter error holds the sentinel in its
 		// Unwrap() []error list. A match of one level only fails these rows.
-		{"enabled read: wrapped chain", wrappedOutage(), 1, http.StatusServiceUnavailable, false},
-		{"list read: wrapped chain", wrappedOutage(), 2, http.StatusServiceUnavailable, false},
+		{"wrapped chain", wrappedOutage(), 1, http.StatusServiceUnavailable, false},
 		// These rows show that no string match is used: errStoreDown has the
 		// same text as the sentinel, and it still gets the 403.
-		{"enabled read: other failure", errStoreDown, 1, http.StatusForbidden, true},
-		{"list read: other failure", errStoreDown, 2, http.StatusForbidden, true},
+		{"other failure", errStoreDown, 1, http.StatusForbidden, true},
 		// Hostile row: it looks like an outage, but it does not wrap the
 		// sentinel, so it is a refusal.
-		{"enabled read: outage text without the sentinel", lookalikeOutage(), 1, http.StatusForbidden, true},
-		{"list read: outage text without the sentinel", lookalikeOutage(), 2, http.StatusForbidden, true},
+		{"outage text without the sentinel", lookalikeOutage(), 1, http.StatusForbidden, true},
 	}
 
 	for _, tc := range tests {
@@ -929,7 +927,12 @@ func TestAdmitCarriesOnlyASuccessfulSwitchRead(t *testing.T) {
 		gate := newTestGate(t, &failingSettingsStore{
 			Store: nil, values: nil, err: wrappedOutage(), failFrom: 1, calls: atomic.Int32{},
 		})
-		caller := requestCaller{acceptsBasic: nil, authn: &countingAuthn{calls: atomic.Int32{}}, allow: gate}
+		caller := requestCaller{
+			acceptsBasic: nil,
+			jobRoutes:    noJobRoutes(),
+			authn:        &countingAuthn{calls: atomic.Int32{}},
+			allow:        gate,
+		}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
 
@@ -952,7 +955,12 @@ func TestAdmitCarriesOnlyASuccessfulSwitchRead(t *testing.T) {
 			Store: nil, err: nil, calls: atomic.Int32{}, failFrom: 1 << 20,
 			values: map[string]string{ipallow.SettingEnabled: "false"},
 		})
-		caller := requestCaller{acceptsBasic: nil, authn: &countingAuthn{calls: atomic.Int32{}}, allow: gate}
+		caller := requestCaller{
+			acceptsBasic: nil,
+			jobRoutes:    noJobRoutes(),
+			authn:        &countingAuthn{calls: atomic.Int32{}},
+			allow:        gate,
+		}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
 

@@ -280,3 +280,32 @@ func TestReplayRefusesMalformedProvider(t *testing.T) {
 		t.Fatalf("error is %v, want ErrInvalidReference", err)
 	}
 }
+
+// TestReplayChecksMigrationWithAliases checks that the check of a migrated state
+// reads the links as the written state holds them. A link to an alias is valid,
+// and two resources with one alias are refused at the migration.
+func TestReplayChecksMigrationWithAliases(t *testing.T) {
+	t.Parallel()
+	const inserted = `{"urn":"urn:pulumi:dev::corpus::test:resource::b","custom":true,"type":"test:resource","id":"b"}`
+	dependent := `{"urn":"urn:b","custom":true,"type":"t:mod:T","id":"x","dependencies":["` + urnOldA + `"]}`
+	entries := batch(migrationEntry(1, `[{"baseIndex":0},{"baseIndex":1},{"stateIndex":0}]`, `[`+inserted+`]`))
+
+	t.Run("a link to an alias", func(t *testing.T) {
+		t.Parallel()
+		got, err := replay(baseJSON(aliased(urnNewA, urnOldA), dependent), entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `"dependencies":["` + urnNewA + `"]`; !strings.Contains(got, want) {
+			t.Fatalf("output does not hold %s:\n%s", want, got)
+		}
+	})
+
+	t.Run("two resources with one alias", func(t *testing.T) {
+		t.Parallel()
+		_, err := replay(baseJSON(aliased(urnNewA, urnOldA), aliased("urn:b", urnOldA)), entries)
+		if !errors.Is(err, pulumijournal.ErrAliasConflict) || !strings.Contains(err.Error(), "migrated snapshot") {
+			t.Fatalf("error is %v, want ErrAliasConflict from the check of the migrated snapshot", err)
+		}
+	})
+}

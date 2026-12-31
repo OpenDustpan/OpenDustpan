@@ -151,7 +151,7 @@ func mustSignIn(t *testing.T, s breakGlassSignInStore, id, principalID string, c
 
 	ss := session.Session{
 		CreatedAt: created, LastSeenAt: created, AuthTime: created.Add(-time.Minute), EndedAt: time.Time{},
-		ID: id, PrincipalID: principalID, Provider: session.LocalProviderID, EndReason: "",
+		ID: id, PrincipalID: principalID, Provider: session.LocalProviderID, EndReason: "", SignInReason: "",
 		SourceIP: "192.0.2.10", UserAgent: "principaltest", Generation: 0,
 	}
 
@@ -161,7 +161,7 @@ func mustSignIn(t *testing.T, s breakGlassSignInStore, id, principalID string, c
 	e.Object = session.FullRef(principalID, id)
 
 	digest := session.Digest(sha256.Sum256([]byte(id)))
-	if err := s.CreateSession(t.Context(), ss, digest, e); err != nil {
+	if _, err := s.CreateSession(t.Context(), ss, digest, e); err != nil {
 		t.Fatalf("create session %q: %v", id, err)
 	}
 }

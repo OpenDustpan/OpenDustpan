@@ -27,7 +27,7 @@ func wrongState(err error) error {
 	switch {
 	case errors.Is(err, job.ErrFinished), errors.Is(err, job.ErrDelivered), errors.Is(err, job.ErrTransition),
 		errors.Is(err, history.ErrInProgress), errors.Is(err, history.ErrRedacted), errors.Is(err, history.ErrLatest),
-		errors.Is(err, secret.ErrShredded):
+		errors.Is(err, secret.ErrShredded), errors.Is(err, job.ErrUnitGone):
 		return fmt.Errorf("%w: %w", errWrongState, err)
 	default:
 		return err
@@ -103,6 +103,23 @@ func (h *Handler) cancelJob(w http.ResponseWriter, r *http.Request, p identity.P
 	}
 
 	setETag(w, &j)
+
+	// The service names the namespace in place of a deleted unit. Its answer
+	// decides and not the lookup of the route: the unit can be deleted or
+	// restored between the two. The ID is the one of the row in both cases.
+	if !j.Spec.Unit.IsUnit() {
+		unitID := t.deletedUnit
+		if unitID == "" {
+			unitID = t.obj.UnitID()
+		}
+
+		out := toJobResponse(&j, h.approvers, h.freshGuard.Required(ctx))
+		out.Unit = toUnitResponse(j.Spec.Unit, unitID)
+		h.writeJSON(ctx, w, http.StatusOK, out)
+
+		return
+	}
+
 	h.answerStartedJob(ctx, w, http.StatusOK, &j)
 }
 
@@ -111,7 +128,7 @@ func (h *Handler) cancelJob(w http.ResponseWriter, r *http.Request, p identity.P
 // whatever the error names. A refusal of another kind writes none: the state of
 // the job and a version conflict are no decision of security.
 func (h *Handler) recordCancelRefusal(r *http.Request, p identity.Principal, t *target, err error) {
-	if !errors.Is(err, identity.ErrDenied) {
+	if !errors.Is(err, identity.ErrDenied) && !errors.Is(err, job.ErrPolicyDenied) {
 		return
 	}
 

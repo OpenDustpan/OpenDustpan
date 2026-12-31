@@ -57,7 +57,7 @@ func TestNoneAuthIsRefusedOutsideADestroy(t *testing.T) {
 			c := changeOf(j.ID, j.Version, job.EventApproved)
 			c.Approval = &job.Approval{
 				Gate: "", For: nil, Subject: subject, Agent: "", Verdict: job.VerdictApprove, Comment: "", Plan: nil,
-				At: now, Auth: tc.auth, AuthAt: time.Time{},
+				At: now, Auth: tc.auth, AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 			}
 			if tc.auth == job.ConfirmAuthMFA {
 				c.Approval.AuthAt = now

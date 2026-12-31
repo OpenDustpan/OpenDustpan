@@ -3,12 +3,12 @@ package dustpan
 import (
 	"context"
 	"log/slog"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -19,7 +19,7 @@ import (
 func openTestStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -40,23 +40,24 @@ func workerOnly() Components { return Components{api: false, worker: true} }
 // newTestWatch returns a watch over store with the given clock.
 func newTestWatch(store DurableStore, set Components, lease time.Duration, now func() time.Time) *workerWatch {
 	return &workerWatch{
-		store:       store,
-		specs:       func() []durable.ScheduleSpec { return nil },
-		lease:       lease,
-		pollEvery:   time.Second,
-		components:  set,
-		owner:       "test-" + time.Now().Format("150405.000000"),
-		logger:      slog.New(slog.DiscardHandler),
-		now:         now,
-		draining:    nil,
-		drainPeriod: 0,
-		lastActive:  atomic.Int64{},
-		lastBeat:    atomic.Int64{},
-		mu:          sync.Mutex{},
-		cached:      emptyReport(),
-		cachedAt:    time.Time{},
-		cachedOK:    false,
-		watchedFrom: time.Time{},
+		store:        store,
+		specs:        func() []durable.ScheduleSpec { return nil },
+		lease:        lease,
+		pollEvery:    time.Second,
+		components:   set,
+		owner:        "test-" + time.Now().Format("150405.000000"),
+		logger:       slog.New(slog.DiscardHandler),
+		now:          now,
+		draining:     nil,
+		drainPeriod:  0,
+		lastActive:   atomic.Int64{},
+		nextBeat:     atomic.Int64{},
+		beatFailures: atomic.Int64{},
+		mu:           sync.Mutex{},
+		cached:       emptyReport(),
+		cachedAt:     time.Time{},
+		cachedOK:     false,
+		watchedFrom:  time.Time{},
 	}
 }
 
@@ -159,10 +160,24 @@ func operationAt(
 	state durable.State, created, notBefore, expires time.Time,
 ) durable.Operation {
 	return durable.Operation{
-		ID: "", Key: "", Kind: "", Version: 0, Input: nil, State: state, Steps: nil, Attempt: 0,
-		Failures: 0, Expiries: 0, DeadlineReleases: 0, LastError: "", CancelRequested: false, UpdatedAt: time.Time{},
-		Claim:     durable.Claim{Operation: "", Owner: "", Token: 0, ExpiresAt: expires},
-		NotBefore: notBefore, CreatedAt: created,
+		ID:               "",
+		Key:              "",
+		Kind:             "",
+		Version:          0,
+		Input:            nil,
+		State:            state,
+		Steps:            nil,
+		Attempt:          0,
+		Failures:         0,
+		Expiries:         0,
+		LivingExpiries:   0,
+		DeadlineReleases: 0,
+		LastError:        "",
+		CancelRequested:  false,
+		UpdatedAt:        time.Time{},
+		Claim:            durable.Claim{Operation: "", Owner: "", Token: 0, ExpiresAt: expires},
+		NotBefore:        notBefore,
+		CreatedAt:        created,
 	}
 }
 
