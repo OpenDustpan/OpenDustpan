@@ -40,7 +40,7 @@ It SHALL record provenance and SHALL NOT renew the lease.
 
 #### Scenario: Retry
 - **WHEN** the same invocation and attempt repeat an upload within the window
-- **THEN** identical bytes produce one encrypted file and different bytes give 409
+- **THEN** identical bytes produce one encrypted file and the original 204 receipt, and different bytes give 409 `conflict`
 
 #### Scenario: Wrong attempt or invocation
 - **WHEN** the proof belongs to another attempt or invocation of the same job
@@ -48,7 +48,7 @@ It SHALL record provenance and SHALL NOT renew the lease.
 
 #### Scenario: Closed window
 - **WHEN** a finish, takeover, restore fence or the stored deadline precedes the upload
-- **THEN** the server refuses the upload even if it is an identical retry
+- **THEN** the server refuses the upload with 409 `window-closed` even if it is an identical retry
 
 #### Scenario: Late file before release
 - **WHEN** the server receives the file after lease loss but before the finish and deadline

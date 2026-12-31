@@ -1,6 +1,6 @@
 # 481. A missing final state keeps the hold
 
-Status: accepted · 2026-12-31. The project owner decided the three questions of [RFC 161](../rfc/0161-missing-final-state.md).
+Status: accepted · 2026-12-31. The project owner decided the three options of [RFC 161](../rfc/0161-missing-final-state.md). Decision 5 is a rule of the project lead.
 
 Changes:
 

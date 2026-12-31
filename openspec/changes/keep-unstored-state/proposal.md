@@ -45,8 +45,9 @@ The recovery guide takes the developer through these steps.
 - A missing or refused final state keeps the hold, even without a file.
   A manual recovery write and the release are separate audited actions.
 - State retention protects the evidence independently of job logs.
-  The job, alert and workspace show the recovery steps. Logs never
-  contain the file.
+  The job, alert and workspace show the recovery steps. No log holds the
+  file that the launcher uploads; OpenTofu's own emergency dump to its
+  output is a separate risk (ADR 481, issue #6105).
 
 Out of scope:
 
@@ -79,6 +80,13 @@ on main.
     It changes ADR 133 decision 11 (owner), and it opens the finish only. ADR 481 decision 2 also permits the signed recovery file.
   - Decision 16.3 (owner) and 17 (lead): the release needs `unit:write-forced`, and
     the job gets the alert and the banners. It agrees.
+- ADR 459 changes ADR 439 decisions 6, 15 and 16: a restore refuses pre-swap
+  signed writes after the swap, records verified late outcome metadata without
+  changing restored history, and keeps an accepted recovery artifact under its
+  original authorization boundary. It agrees: a restore fence precedes the
+  late window, the recovery file is accepted only before that fence and the
+  finish, and a preserve never reopens a recorded release or mutates restored
+  history.
 - ADR 44 (accepted; current rule: this ADR, with ADR 239 and 335). Decision 1: "Its
   content is the current state with a new lineage and serial 1 more than the
   current serial." It agrees: the person stores the file first, so the fence of the release

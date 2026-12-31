@@ -145,8 +145,11 @@ Each layer refuses alone.
 
 ### Runner routes
 
-`PUT /runner/v1/session/unstored-state/{step}`. Body: the bytes of the file. The session proof signs the identity above and the SHA-256. Answers: 204; 400 `invalid` for a step that did not start
-or does not change resources; 409 `claim-lost`; 409 `conflict` for other bytes; 413
+`PUT /runner/v1/session/unstored-state/{step}`. Body: the bytes of the file. The session proof signs the identity above and the SHA-256. Answers: 204 for a timely or late file, and for an identical retry (with the
+original receipt); 400 `invalid` for a step that did not start or does not
+change resources; 409 `claim-lost` for another session, attempt, invocation,
+claim or step; 409 `window-closed` when a finish, takeover, restore fence or
+the stored deadline precedes the upload; 409 `conflict` for other bytes; 413
 `too-large`, a new code. The limit is the effective limit of a state upload.
 
 `POST /runner/v1/session/finish` gets one optional field:
