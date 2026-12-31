@@ -530,7 +530,8 @@ func (r *artRig) redaction(item history.ItemRef, cause history.Cause) history.Re
 	return history.Redaction{
 		At: time.Date(2026, time.October, 21, 9, 0, 0, 0, time.UTC), Item: item, ID: history.NewRedactionID(),
 		By:     history.Actor{Subject: "carol", TokenID: "", JobID: ""},
-		Reason: "a token in the log", Cause: cause, ItemKey: "itk-x", AuditHash: "", Blobs: nil, Targets: nil,
+		Reason: "a token in the log", Cause: cause, ItemKey: "itk-x", AuditHash: "", Blobs: nil,
+		KeyBlobs: nil, Targets: nil,
 	}
 }
 

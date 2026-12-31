@@ -228,12 +228,20 @@ func DefaultFiles(unit identity.Object) []string {
 	}
 }
 
+// The fields of the code location that can require the use action on a Git
+// host connection.
+const (
+	FieldConnection = "codeLocation.connection"
+	FieldRepository = "codeLocation.repository"
+	FieldRef        = "codeLocation.ref"
+)
+
 // Needs are the actions that a write needs beyond the action on the unit.
 type Needs struct {
-	// Connection is the effective Git host connection that the write newly
-	// names, or empty when the write names none. The action
-	// identity.ActionNamespaceUseGitHostConnection applies.
-	Connection string
+	// ConnectionFields names the fields of the code location that need the
+	// action identity.ActionNamespaceUseGitHostConnection, in the order of the
+	// fields. It is empty when the write needs no such action.
+	ConnectionFields []string
 	// Steps is true when the write changes the custom steps. The action
 	// identity.ActionUnitDefineSteps applies.
 	Steps bool
@@ -250,6 +258,8 @@ type Needs struct {
 type Requirement struct {
 	Action identity.Action
 	Object identity.Object
+	// Fields names the request fields that require the action, or nil.
+	Fields []string
 }
 
 // Requirements returns the actions of n on unit and on the objects of its
@@ -258,14 +268,16 @@ type Requirement struct {
 func (n Needs) Requirements(unit identity.Object) ([]Requirement, error) {
 	var out []Requirement
 
-	if n.Connection != "" {
+	if len(n.ConnectionFields) > 0 {
 		out = append(out, Requirement{
-			Action: identity.ActionNamespaceUseGitHostConnection, Object: identity.NamespaceObject(unit.Namespace()),
+			Action: identity.ActionNamespaceUseGitHostConnection,
+			Object: identity.NamespaceObject(unit.Namespace()),
+			Fields: append([]string(nil), n.ConnectionFields...),
 		})
 	}
 
 	if n.Steps || n.Execution {
-		out = append(out, Requirement{Action: identity.ActionUnitDefineSteps, Object: unit})
+		out = append(out, Requirement{Action: identity.ActionUnitDefineSteps, Object: unit, Fields: nil})
 	}
 
 	if n.Profile != "" {
@@ -274,7 +286,7 @@ func (n Needs) Requirements(unit identity.Object) ([]Requirement, error) {
 			return nil, fmt.Errorf("%w: execution.profile must be the ID of a profile", unitsettings.ErrInvalid)
 		}
 
-		out = append(out, Requirement{Action: identity.ActionProfileRead, Object: obj})
+		out = append(out, Requirement{Action: identity.ActionProfileRead, Object: obj, Fields: nil})
 	}
 
 	return out, nil
@@ -297,22 +309,25 @@ func (e *DeniedError) Error() string {
 func (e *DeniedError) Unwrap() error { return e.Err }
 
 // NeedsOf returns the actions that a write of next over the view cur needs.
-// A write needs the use action for a connection when it names a connection
-// that the record did not name, or when the effective connection after the
-// write is not the one before it. It needs the steps action when the steps
-// differ.
+// A write needs the use action when it changes the connection, the repository
+// or the branch of the code location, also when it clears one of them. The rule
+// does not look at the default connection: a namespace can get one later, and
+// the store leaves out a connection that it cannot read. A write needs the
+// steps action when the steps differ, and the read action for a profile that it
+// newly names.
 func NeedsOf(cur *View, next *unitsettings.Settings) Needs {
 	var n Needs
 
-	after := next.CodeLocation.Connection
-	named := after != "" && after != cur.Settings.CodeLocation.Connection
-
-	if after == "" {
-		after = cur.DefaultConnection
+	if next.CodeLocation.Connection != cur.Settings.CodeLocation.Connection {
+		n.ConnectionFields = append(n.ConnectionFields, FieldConnection)
 	}
 
-	if named || (after != "" && after != cur.Effective.Connection.Value) {
-		n.Connection = after
+	if next.CodeLocation.Repository != cur.Settings.CodeLocation.Repository {
+		n.ConnectionFields = append(n.ConnectionFields, FieldRepository)
+	}
+
+	if next.CodeLocation.Ref != cur.Settings.CodeLocation.Ref {
+		n.ConnectionFields = append(n.ConnectionFields, FieldRef)
 	}
 
 	n.Steps = !sameSteps(cur.Settings.Steps, next.Steps)
@@ -328,17 +343,14 @@ func NeedsOf(cur *View, next *unitsettings.Settings) Needs {
 }
 
 // NeedsReset returns the actions that the removal of the record of cur needs:
-// the steps action when the record has steps or a source of the execution
-// settings.
+// the use action when the record names a connection, a repository or a branch,
+// and the steps action when the record has steps or a source of the execution
+// settings. A record with no connection, repository or branch keeps no use
+// requirement, because the removal clears no such field.
 func NeedsReset(cur *View) Needs {
 	var none unitsettings.Settings
 
-	n := NeedsOf(cur, &none)
-	// The connection of the unit goes back to the default of the namespace, which
-	// the unit had the right to use before.
-	n.Connection = ""
-
-	return n
+	return NeedsOf(cur, &none)
 }
 
 // CheckExecution returns ErrExecutionMissing when next names no source of the
@@ -356,14 +368,30 @@ func CheckExecution(cur *View, next *unitsettings.Settings) error {
 // NeedsKeyed returns the actions that a write with an Idempotency-Key needs.
 // A replay answers from the stored answer and does not run the write, so the
 // server cannot compare the body with the record that the first request
-// changed. A keyed write therefore needs the use action for each connection
-// that the body names, the steps action when the body sets steps or a source of
-// the execution settings, and the read action for the profile of that source.
+// changed. A keyed write therefore needs the use action for each connection,
+// repository or branch that the body names, the steps action when the body sets
+// steps or a source of the execution settings, and the read action for the
+// profile of that source.
 func NeedsKeyed(next *unitsettings.Settings) Needs {
-	return Needs{
-		Connection: next.CodeLocation.Connection, Steps: len(next.Steps) > 0,
-		Execution: next.Execution.Source != "", Profile: next.Execution.Profile,
+	var n Needs
+
+	if next.CodeLocation.Connection != "" {
+		n.ConnectionFields = append(n.ConnectionFields, FieldConnection)
 	}
+
+	if next.CodeLocation.Repository != "" {
+		n.ConnectionFields = append(n.ConnectionFields, FieldRepository)
+	}
+
+	if next.CodeLocation.Ref != "" {
+		n.ConnectionFields = append(n.ConnectionFields, FieldRef)
+	}
+
+	n.Steps = len(next.Steps) > 0
+	n.Execution = next.Execution.Source != ""
+	n.Profile = next.Execution.Profile
+
+	return n
 }
 
 func sameSteps(a, b []job.Step) bool {
@@ -640,7 +668,7 @@ func (s *Service) authorize(ctx context.Context, a *Actor, unit identity.Object,
 		return err
 	}
 
-	all := append([]Requirement{{Action: identity.ActionUnitManage, Object: unit}}, extra...)
+	all := append([]Requirement{{Action: identity.ActionUnitManage, Object: unit, Fields: nil}}, extra...)
 
 	for i := range all {
 		r := &all[i]

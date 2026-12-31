@@ -66,7 +66,7 @@ func TestRedactedKeyRefRefusesAKeyOfAnotherNamespace(t *testing.T) {
 			},
 			ID: "rdx-scope", By: history.Actor{Subject: "ana", TokenID: "tok-1", JobID: ""},
 			Reason: "a token in the log", Cause: history.CauseRequest, ItemKey: "itk-scope",
-			AuditHash: "", Blobs: nil, Targets: nil,
+			AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 		},
 		Entry: audit.Entry{
 			At: time.Unix(0, 0).UTC(), Namespace: "acme", Subject: "ana", IDPSubject: "", TokenID: "tok-1",

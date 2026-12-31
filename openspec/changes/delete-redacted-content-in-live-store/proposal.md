@@ -29,7 +29,7 @@ The guide gives the other reasons too: `invalid-record`, `no-keys`, `no-erase`, 
 
 Evidence for the claims above:
 
-- No code deletes the content. `rg -l 'ListPendingShreds|FinishShred|RequeueShreds' --glob '*.go' pkg internal cmd | rg -v '_test.go|internal/db/'` lists only `pkg/history/redaction.go`, the two store adapters and the test suites `internal/history/historytest`. No service and no schedule calls them.
+- No code deletes the content. `rg -l 'ListPendingShreds|FinishShred|RequeueShreds' --glob '*.go' pkg internal cmd | rg -v '_test.go|internal/db/'` lists only the port, the store adapters and their test suites. No service and no schedule calls them.
 - A log redaction stores no blob key. `pkg/job/service_redact.go:238` has `Blobs: nil`.
 - An uploaded file set has the same gap: `openspec/changes/cli-driven-remote-execution/tasks.md`, task 2.6c.
 

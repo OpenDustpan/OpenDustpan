@@ -95,7 +95,7 @@ func runRetentionIn(t *testing.T, w *housekeepingWorld) {
 			Kind: secret.ItemKind("plan"), Item: "plan-1",
 		},
 		ID: history.NewRedactionID(), By: history.Actor{Subject: "", TokenID: "", JobID: ""},
-		Reason: "", Cause: history.CauseRetention, ItemKey: "", AuditHash: "", Blobs: nil, Targets: nil,
+		Reason: "", Cause: history.CauseRetention, ItemKey: "", AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 	}
 
 	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}

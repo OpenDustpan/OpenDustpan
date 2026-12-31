@@ -131,7 +131,7 @@ func runRetention(t *testing.T, store *memAuditStore, authz identity.Authorizer)
 			Kind: secret.ItemKind("plan"), Item: "plan-1",
 		},
 		ID: history.NewRedactionID(), By: history.Actor{Subject: "", TokenID: "", JobID: ""},
-		Reason: "", Cause: history.CauseRetention, ItemKey: "", AuditHash: "", Blobs: nil, Targets: nil,
+		Reason: "", Cause: history.CauseRetention, ItemKey: "", AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 	}
 
 	_, err = x.Expire(t.Context(), unit, r, nil, namespace.Fence{Namespace: "acme", FailoverVersion: 1})

@@ -125,7 +125,8 @@ func testTombstoneTargets(t *testing.T, s TombstoneStore) {
 
 	names := make([]string, 0, len(got.Targets))
 
-	for _, target := range got.Targets {
+	for i := range got.Targets {
+		target := &got.Targets[i]
 		names = append(names, target.Target)
 
 		if target.State != history.ShredPending || target.Attempts != 0 {
@@ -304,7 +305,10 @@ func testTombstoneRequeue(t *testing.T, s TombstoneStore) {
 		other:              history.ShredDone,
 	}
 
-	for _, target := range tombstoneOf(t, s).Targets {
+	got := tombstoneOf(t, s)
+
+	for i := range got.Targets {
+		target := &got.Targets[i]
 		if target.State != want[target.Target] {
 			t.Errorf("target %s after a requeue = %s, want %s", target.Target, target.State, want[target.Target])
 		}

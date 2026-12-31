@@ -124,7 +124,8 @@ func expiry(ns namespace.Name) history.Redaction {
 			Kind: secret.ItemKind("plan"), Item: "plan-1",
 		},
 		ID: history.NewRedactionID(), By: history.Actor{Subject: "@server", TokenID: "", JobID: ""},
-		Reason: "another reason", Cause: history.CauseRequest, ItemKey: "", AuditHash: "", Blobs: nil, Targets: nil,
+		Reason: "another reason", Cause: history.CauseRequest, ItemKey: "", AuditHash: "", Blobs: nil,
+		KeyBlobs: nil, Targets: nil,
 	}
 }
 
