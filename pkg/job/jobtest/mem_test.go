@@ -89,7 +89,7 @@ func allowApplyClaimer(
 
 // errAuditAppend is the error of an audit append that the fault of the memory
 // database makes fail.
-var errAuditAppend = errors.New("forced audit append failure")
+var errAuditAppend = errors.New("forced audit failure")
 
 // errPrincipalExists is the error of a principal with a subject that is taken.
 var errPrincipalExists = errors.New("the principal exists")
