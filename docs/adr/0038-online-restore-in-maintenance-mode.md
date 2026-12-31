@@ -17,6 +17,7 @@ Changed by:
 - ADR 248 changes decision 3: the home regions of the manifest read primary
   installations.
 - ADR 454 changes decision 7: the failover version after a restore.
+- ADR 459 extends decision 5: the jobs, the durable wait, the hold of new changes and the skip. It also extends the maintenance route and stale-write fencing before forced continuation.
 
 ## Context
 
