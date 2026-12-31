@@ -114,6 +114,7 @@ func runGateRoutesOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 		gateRoutesCreateOnly(ctx, t, env, c)
 	}
 
+	gateRoutesWarnings(ctx, t, env, base)
 	gateRoutesRefusals(ctx, t, env, base)
 	gateRoutesFinal(ctx, t, env, base)
 	gateRoutesTokenWrites(ctx, t, env, base)
@@ -201,6 +202,34 @@ func gateRoutesInstallationTokenWrites(ctx context.Context, t *testing.T, env *e
 
 	gateRoutesCall(ctx, t, env, principalStep{http.MethodGet, list + "/new", "", http.StatusNotFound})
 	gateRoutesCall(ctx, t, env, principalStep{http.MethodDelete, seed, "", http.StatusNoContent})
+}
+
+// gateRoutesWarnings saves a gate that cannot match while the plan is unknown, and then
+// its safe form. Only the first answer warns.
+func gateRoutesWarnings(ctx context.Context, t *testing.T, env *e2e.Env, base string) {
+	t.Helper()
+
+	const warning = `"warnings":["This gate cannot match while the server does not know the plan.`
+
+	path := base + "/gates/no-destroy"
+
+	for _, tc := range []struct {
+		condition string
+		warns     bool
+	}{
+		{"context.plan.available && context.plan.destroy > 0", true},
+		{"!context.plan.available || context.plan.destroy > 0", false},
+	} {
+		doc := `{"decisionPoint":"change.planned","condition":"` + tc.condition +
+			`","outcome":"deny","message":"No destroy","mode":"evaluate"}`
+
+		body := gateRoutesCall(ctx, t, env, principalStep{http.MethodPut, path, doc, http.StatusOK})
+		if strings.Contains(body, warning) != tc.warns {
+			t.Fatalf("save of %s answers %s, want a warning: %t", tc.condition, body, tc.warns)
+		}
+
+		gateRoutesCall(ctx, t, env, principalStep{http.MethodDelete, path, "", http.StatusNoContent})
+	}
 }
 
 // gateRoutesCall sends s and fails unless it answers s.want. It answers the

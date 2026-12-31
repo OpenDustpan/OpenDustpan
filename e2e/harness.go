@@ -129,6 +129,22 @@ output "greeting" {
   value = "hello"
 }
 `
+	// tofuRemoteNameConfig uses the remote backend with the name of one workspace, as
+	// the configuration of a unit that a job runs.
+	tofuRemoteNameConfig = `terraform {
+  backend "remote" {
+    hostname     = %q
+    organization = %q
+    workspaces {
+      name = %q
+    }
+  }
+}
+
+output "greeting" {
+  value = "hello"
+}
+`
 	tofuCLIConfig = "credentials %q {\n  token = %q\n}\n"
 )
 
@@ -940,10 +956,16 @@ func storeOptions(builtin *dustpan.BuiltinStore, args serverArgs) []dustpan.Opti
 
 // featureStoreOptions returns the options that give the in-process server the
 // stores of the features that the store of the test keeps.
-func featureStoreOptions(tb testing.TB, builtin *dustpan.BuiltinStore, args serverArgs) []dustpan.Option {
+func featureStoreOptions(
+	ctx context.Context, tb testing.TB, builtin *dustpan.BuiltinStore, args serverArgs,
+) []dustpan.Option {
 	tb.Helper()
 
 	opts := append(storeOptions(builtin, args), gitHostOptions(tb)...)
+
+	if loops := loopsListener(ctx, tb); loops != nil {
+		return append(opts, dustpan.WithListener(loops), dustpan.WithComponents(dustpan.AllComponents()))
+	}
 
 	return append(opts, dustpan.WithComponents(apiOnly(tb)))
 }
@@ -1014,7 +1036,7 @@ func newServer(ctx context.Context, tb testing.TB, args serverArgs) serverBuild 
 		st,
 		args,
 		append(
-			featureStoreOptions(tb, builtin, args),
+			featureStoreOptions(ctx, tb, builtin, args),
 			[]dustpan.Option{
 				dustpan.WithInstallation(installationName),
 				dustpan.WithNamespaceStore(st),
@@ -1046,6 +1068,7 @@ func newServer(ctx context.Context, tb testing.TB, args serverArgs) serverBuild 
 
 	if args.listener == nil {
 		startServing(ctx, tb, srv)
+		startGitHostWorker(ctx, tb, opts)
 	}
 
 	return serverBuild{
@@ -1065,6 +1088,12 @@ func startServing(ctx context.Context, tb testing.TB, srv *dustpan.Server) {
 
 	if err := srv.Start(ctx); err != nil {
 		tb.Fatalf("start the server: %v", err)
+	}
+
+	if runsLoops(tb) {
+		runServer(ctx, tb, srv)
+
+		return
 	}
 
 	startBackupWorker(ctx, tb, srv)
@@ -2757,7 +2786,7 @@ func (e *Env) runCLI(ctx context.Context, call cliCall) (Result, error) {
 	// The CLI configuration of OpenTofu takes its providers from the mirror
 	// only, so the mirror must hold them before init.
 	if call.cli.Tool == ToolTofu && len(call.args) > 0 && call.args[0] == "init" {
-		if err := fillProviderMirror(ctx); err != nil {
+		if err := fillProviderMirror(ctx, call.cli.fetcher); err != nil {
 			return Result{}, err
 		}
 	}

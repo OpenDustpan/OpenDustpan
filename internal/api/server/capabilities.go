@@ -122,7 +122,7 @@ func (h *Handler) mayReadCaller(r *http.Request) (bool, error) {
 
 	ctx := withCaller(r.Context(), p, caller)
 
-	return h.authz.Authorize(ctx, p, identity.ActionCallerRead, identity.CallerObject()) == nil, nil
+	return identity.Probe(ctx, h.authz, p, identity.ActionCallerRead, identity.CallerObject()) == nil, nil
 }
 
 // unrecorded returns err when it wraps session.ErrRequestUnrecorded, and nil for

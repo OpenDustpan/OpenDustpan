@@ -435,21 +435,30 @@ func TestItemKeyBlobsMismatchAuditEndToEnd(t *testing.T) {
 	}
 }
 
-// namerOf returns an ItemKeyBlobNamer that names the keys in named.
-func namerOf(named ...blob.Key) secret.ItemKeyBlobNamer {
-	return func(_ context.Context, part secret.ItemKeyBlob) (bool, error) {
-		for _, key := range named {
-			parsed, err := secret.ParseItemKeyBlobKey(key)
-			if err == nil && parsed == part {
-				return true, nil
-			}
-		}
+// recordsFunc is an ItemKeyBlobRecords that is one function.
+type recordsFunc func(blobs []secret.ItemKeyBlob) ([]secret.ItemKeyBlob, error)
 
-		return false, nil
-	}
+// UnnamedItemKeyBlobs implements secret.ItemKeyBlobRecords.
+func (f recordsFunc) UnnamedItemKeyBlobs(
+	_ context.Context, _ namespace.ID, blobs []secret.ItemKeyBlob,
+) ([]secret.ItemKeyBlob, error) {
+	return f(blobs)
 }
 
-// TestItemKeyBlobsGarbageWaitsForTheCommit is the test of the reaper rule: a
+// recordsOf returns records that name the keys in named.
+func recordsOf(named ...blob.Key) recordsFunc {
+	return recordsFunc(func(blobs []secret.ItemKeyBlob) ([]secret.ItemKeyBlob, error) {
+		return slices.DeleteFunc(slices.Clone(blobs), func(part secret.ItemKeyBlob) bool {
+			return slices.ContainsFunc(named, func(key blob.Key) bool {
+				parsed, err := secret.ParseItemKeyBlobKey(key)
+
+				return err == nil && parsed == part
+			})
+		}), nil
+	})
+}
+
+// TestItemKeyBlobsGarbageWaitsForTheCommit is the test of the cleanup rule: a
 // blob that no committed record names is garbage only after the grace period,
 // because the writer puts the blob before the record commits.
 func TestItemKeyBlobsGarbageWaitsForTheCommit(t *testing.T) {
@@ -471,6 +480,8 @@ func TestItemKeyBlobsGarbageWaitsForTheCommit(t *testing.T) {
 			named:    false,
 			garbage:  false,
 		},
+		{name: "a blob of 23 hours", modified: now.Add(-23 * time.Hour), named: false, garbage: false},
+		{name: "a blob of 24 hours", modified: now.Add(-24 * time.Hour), named: false, garbage: true},
 		{name: "an old blob that no record names", modified: old, named: false, garbage: true},
 		{name: "an old blob that a record names", modified: old, named: true, garbage: false},
 		{name: "a blob with no time", modified: time.Time{}, named: false, garbage: false},
@@ -493,12 +504,12 @@ func TestItemKeyBlobsGarbageWaitsForTheCommit(t *testing.T) {
 
 			store.setModified(key, tc.modified)
 
-			namer := namerOf()
+			records := recordsOf()
 			if tc.named {
-				namer = namerOf(key)
+				records = recordsOf(key)
 			}
 
-			got, err := b.Garbage(t.Context(), nsA, namer, now)
+			got, err := b.Garbage(t.Context(), nsA, records, now)
 			if err != nil {
 				t.Fatalf("garbage: %v", err)
 			}
@@ -510,12 +521,12 @@ func TestItemKeyBlobsGarbageWaitsForTheCommit(t *testing.T) {
 	}
 }
 
-// garbageNow is the time of the reaper in the tests.
+// garbageNow is the time of the cleanup in the tests.
 func garbageNow() time.Time {
 	return time.Date(2026, time.October, 29, 12, 0, 0, 0, time.UTC)
 }
 
-// TestItemKeyBlobsGarbageFailsOnARecordError shows that the reaper rule returns
+// TestItemKeyBlobsGarbageFailsOnARecordError shows that the cleanup rule returns
 // no key when it cannot read the records.
 func TestItemKeyBlobsGarbageFailsOnARecordError(t *testing.T) {
 	t.Parallel()
@@ -529,7 +540,7 @@ func TestItemKeyBlobsGarbageFailsOnARecordError(t *testing.T) {
 
 	store.setModified(key, garbageNow().Add(-2*secret.ItemKeyBlobGracePeriod))
 
-	failing := func(context.Context, secret.ItemKeyBlob) (bool, error) { return false, errNamerDown }
+	failing := recordsFunc(func([]secret.ItemKeyBlob) ([]secret.ItemKeyBlob, error) { return nil, errNamerDown })
 
 	got, err := b.Garbage(t.Context(), nsA, failing, garbageNow())
 	if !errors.Is(err, errNamerDown) || got != nil {
@@ -537,33 +548,74 @@ func TestItemKeyBlobsGarbageFailsOnARecordError(t *testing.T) {
 	}
 }
 
-// TestItemKeyBlobsGarbageRefusesBadArguments shows that the reaper rule
-// refuses a call with no namer, no time or a bad namespace ID, before the
+// TestItemKeyBlobsGarbageHostileRecords sends the rule an answer that names a
+// blob that it did not ask about: a young blob of the same namespace, and a
+// blob of another namespace. The run fails and returns no key.
+func TestItemKeyBlobsGarbageHostileRecords(t *testing.T) {
+	t.Parallel()
+
+	for name, ns := range map[string]namespace.ID{"a young blob": nsA, "a blob of another namespace": nsB} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			b, store, _ := newItemKeyBlobs(t)
+			orphan := mustKey(t, b, nsA, secret.NewItemKeyID(), 1)
+			other := mustKey(t, b, ns, secret.NewItemKeyID(), 1)
+
+			for key, at := range map[blob.Key]time.Time{
+				orphan: garbageNow().Add(-2 * secret.ItemKeyBlobGracePeriod), other: garbageNow(),
+			} {
+				if err := store.Put(t.Context(), key, strings.NewReader("wrapped")); err != nil {
+					t.Fatalf("put: %v", err)
+				}
+
+				store.setModified(key, at)
+			}
+
+			part, err := secret.ParseItemKeyBlobKey(other)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+
+			hostile := recordsFunc(func(blobs []secret.ItemKeyBlob) ([]secret.ItemKeyBlob, error) {
+				return append(slices.Clone(blobs), part), nil
+			})
+
+			got, err := b.Garbage(t.Context(), nsA, hostile, garbageNow())
+			if !errors.Is(err, secret.ErrInvalidItemRef) || got != nil {
+				t.Errorf("garbage = %v, %v, want no key and ErrInvalidItemRef", got, err)
+			}
+		})
+	}
+}
+
+// TestItemKeyBlobsGarbageRefusesBadArguments shows that the cleanup rule
+// refuses a call with no records, no time or a bad namespace ID, before the
 // store.
 func TestItemKeyBlobsGarbageRefusesBadArguments(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
 		wantErr error
-		namer   secret.ItemKeyBlobNamer
+		records secret.ItemKeyBlobRecords
 		now     time.Time
 		name    string
 		ns      namespace.ID
 	}{
-		{name: "no namer", ns: nsA, namer: nil, now: garbageNow(), wantErr: secret.ErrMissingDependency},
-		{name: "no time", ns: nsA, namer: namerOf(), now: time.Time{}, wantErr: secret.ErrInvalidItemRef},
-		{name: "an empty namespace ID", ns: "", namer: namerOf(), now: garbageNow(), wantErr: blob.ErrInvalidKey},
+		{name: "no records", ns: nsA, records: nil, now: garbageNow(), wantErr: secret.ErrMissingDependency},
+		{name: "no time", ns: nsA, records: recordsOf(), now: time.Time{}, wantErr: secret.ErrInvalidItemRef},
+		{name: "an empty namespace ID", ns: "", records: recordsOf(), now: garbageNow(), wantErr: blob.ErrInvalidKey},
 		{
 			name:    "a namespace ID in upper case",
 			ns:      "ns-A",
-			namer:   namerOf(),
+			records: recordsOf(),
 			now:     garbageNow(),
 			wantErr: blob.ErrInvalidKey,
 		},
 		{
 			name:    "a namespace ID with a slash",
 			ns:      "ns-a/b",
-			namer:   namerOf(),
+			records: recordsOf(),
 			now:     garbageNow(),
 			wantErr: blob.ErrInvalidKey,
 		},
@@ -575,7 +627,8 @@ func TestItemKeyBlobsGarbageRefusesBadArguments(t *testing.T) {
 
 			b, store, _ := newItemKeyBlobs(t)
 
-			if got, err := b.Garbage(t.Context(), tc.ns, tc.namer, tc.now); !errors.Is(err, tc.wantErr) || got != nil {
+			got, err := b.Garbage(t.Context(), tc.ns, tc.records, tc.now)
+			if !errors.Is(err, tc.wantErr) || got != nil {
 				t.Errorf("garbage = %v, %v, want %v", got, err, tc.wantErr)
 			}
 
@@ -586,7 +639,7 @@ func TestItemKeyBlobsGarbageRefusesBadArguments(t *testing.T) {
 	}
 }
 
-// TestItemKeyBlobsGarbageSkipsForeignKeys shows that the reaper rule never
+// TestItemKeyBlobsGarbageSkipsForeignKeys shows that the cleanup rule never
 // returns a key that is not an item key blob key of the namespace. The listing
 // of the view holds such keys only after an adapter fault.
 func TestItemKeyBlobsGarbageSkipsForeignKeys(t *testing.T) {
@@ -608,7 +661,7 @@ func TestItemKeyBlobsGarbageSkipsForeignKeys(t *testing.T) {
 		store.setModified(blob.Key(bad), garbageNow().Add(-2*secret.ItemKeyBlobGracePeriod))
 	}
 
-	got, err := b.Garbage(t.Context(), nsA, namerOf(), garbageNow())
+	got, err := b.Garbage(t.Context(), nsA, recordsOf(), garbageNow())
 	if err != nil || len(got) != 0 {
 		t.Errorf("garbage = %v, %v, want none", got, err)
 	}
@@ -751,14 +804,14 @@ func TestItemKeyBlobsGarbageFailsOnAStoreClockAhead(t *testing.T) {
 		store.setModified(key, at)
 	}
 
-	got, err := b.Garbage(t.Context(), nsA, namerOf(), garbageNow())
+	got, err := b.Garbage(t.Context(), nsA, recordsOf(), garbageNow())
 	if !errors.Is(err, secret.ErrItemKeyBlobClockSkew) || got != nil {
 		t.Errorf("garbage with a store clock ahead = %v, %v, want no key and ErrItemKeyBlobClockSkew", got, err)
 	}
 }
 
 // TestItemKeyBlobPeriodsLeaveRoomForTheSkew shows the order of the periods of
-// the reaper rule: the attempt deadline, plus the lease of an instance, plus the
+// the cleanup rule: the attempt deadline, plus the lease of an instance, plus the
 // allowed clock skew, is shorter than the grace period.
 func TestItemKeyBlobPeriodsLeaveRoomForTheSkew(t *testing.T) {
 	t.Parallel()
@@ -775,7 +828,7 @@ func TestItemKeyBlobPeriodsLeaveRoomForTheSkew(t *testing.T) {
 // store behind the server makes every blob look older, so without the probe a
 // blob of a write that can still commit would look like garbage. The case
 // from the review: the blob is put at server time T and stamped T - 40 min,
-// the reaper runs at T + 21 min, and no record exists yet.
+// the cleanup runs at T + 21 min, and no record exists yet.
 func TestItemKeyBlobsGarbageMeasuresTheStoreClock(t *testing.T) {
 	t.Parallel()
 
@@ -813,7 +866,7 @@ func TestItemKeyBlobsGarbageMeasuresTheStoreClock(t *testing.T) {
 
 			store.setClock(reap.Add(tc.offset))
 
-			got, err := b.Garbage(t.Context(), nsA, namerOf(), reap)
+			got, err := b.Garbage(t.Context(), nsA, recordsOf(), reap)
 
 			switch {
 			case tc.wantErr && (!errors.Is(err, secret.ErrItemKeyBlobClockSkew) || got != nil):
@@ -865,8 +918,8 @@ func TestItemKeyBlobsGarbageCleansAStaleProbe(t *testing.T) {
 		store.setModified(key, at)
 	}
 
-	got, err := b.Garbage(t.Context(), nsA, namerOf(), garbageNow())
-	if err != nil || !slices.Equal(got, []blob.Key{old}) {
+	got, err := b.Garbage(t.Context(), nsA, recordsOf(), garbageNow())
+	if err != nil || len(got) != 1 || got[0] != old {
 		t.Errorf("garbage = %v, %v, want only the old probe %s", got, err, old)
 	}
 }
@@ -899,14 +952,14 @@ func TestItemKeyBlobsGarbageFailsWithoutAProbe(t *testing.T) {
 
 	mem.setModified(orphan, garbageNow().Add(-2*secret.ItemKeyBlobGracePeriod))
 
-	got, err := b.Garbage(t.Context(), nsA, namerOf(), garbageNow())
+	got, err := b.Garbage(t.Context(), nsA, recordsOf(), garbageNow())
 	if !errors.Is(err, errAuditDown) || got != nil {
 		t.Errorf("garbage with no probe = %v, %v, want no key and the error of the put", got, err)
 	}
 }
 
 // probeHidingBlobs accepts every write, and lists without the probe of a
-// reaper run, as a listing that lags a write does.
+// cleanup run, as a listing that lags a write does.
 type probeHidingBlobs struct {
 	*memBlobs
 }
@@ -976,7 +1029,7 @@ func TestItemKeyBlobsGarbageNeedsItsProbe(t *testing.T) {
 
 			mem.setModified(key, garbageNow().Add(-2*secret.ItemKeyBlobGracePeriod))
 
-			got, err := b.Garbage(t.Context(), nsA, namerOf(), garbageNow())
+			got, err := b.Garbage(t.Context(), nsA, recordsOf(), garbageNow())
 			if !errors.Is(err, tc.wantErr) || got != nil {
 				t.Errorf("garbage = %v, %v, want no key and %v", got, err, tc.wantErr)
 			}

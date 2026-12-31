@@ -1,6 +1,8 @@
 package run_test
 
 import (
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -488,8 +490,14 @@ func TestUnsupportedAssignments(t *testing.T) {
 			}, launcher.ExitSource, "a source snapshot and a file set",
 		},
 		{
-			"variables", func(f *fakeServer) { f.assignment.Variables = true }, launcher.ExitOK,
-			"cannot use run variables",
+			"variables with no plan step", func(f *fakeServer) { f.assignment.Variables = true }, launcher.ExitOK,
+			"no step that runs tofu plan",
+		},
+		{
+			"variables of a Pulumi job", func(f *fakeServer) {
+				f.assignment.Tool, f.assignment.Variables = "pulumi", true
+				f.assignment.Steps = []protocol.Step{tofuPlanStep()}
+			}, launcher.ExitOK, "no step that runs tofu plan",
 		},
 		{
 			"variables in an apply phase", func(f *fakeServer) {
@@ -500,9 +508,25 @@ func TestUnsupportedAssignments(t *testing.T) {
 			"newer assignment",
 			func(f *fakeServer) { f.version = runner.AssignmentVersion + 1 },
 			launcher.ExitOK,
-			"the version ",
+			fmt.Sprintf("the version %d", runner.AssignmentVersion+1),
 		},
 		{"no step", func(f *fakeServer) { f.assignment.Steps = nil }, launcher.ExitOK, "no step"},
+		{
+			"time limit below zero", func(f *fakeServer) { f.assignment.TimeLimit = -1 }, launcher.ExitOK,
+			"the time limit of the phase is not valid",
+		},
+		{
+			"time limit above the largest one",
+			func(f *fakeServer) { f.assignment.TimeLimit = protocol.FromStd(job.MaxPhaseTimeout) + 1 },
+			launcher.ExitOK,
+			"the time limit of the phase is not valid",
+		},
+		{
+			"time limit that overflows",
+			func(f *fakeServer) { f.assignment.TimeLimit = math.MaxInt64 },
+			launcher.ExitOK,
+			"the time limit of the phase is not valid",
+		},
 	}
 
 	for _, tc := range cases {

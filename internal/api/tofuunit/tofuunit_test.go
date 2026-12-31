@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -596,7 +597,14 @@ func TestEntryOfASessionNamesTheConsole(t *testing.T) {
 	_, obj, p := fixture(t)
 
 	r := httptest.NewRequestWithContext(
-		sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: time.Unix(1, 0), Provider: "corp"}),
+		sessionauth.WithSession(t.Context(), sessionauth.SignIn{
+			At: time.Unix(1, 0), Provider: "corp",
+			Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+			Owner: session.Owner{
+				ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+				Kind: "", BreakGlass: false,
+			},
+		}),
 		http.MethodPost, "/", http.NoBody,
 	)
 	r.Header.Set(tofuunit.ChannelHeader, "mcp")

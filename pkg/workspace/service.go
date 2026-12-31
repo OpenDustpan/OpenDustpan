@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -191,7 +192,16 @@ type StateStore interface {
 	//   - when sv.RestoredFrom is set, the current state (if any) does not
 	//     restore sv.RestoredFrom for sv.Holder, else ErrAlreadyRestored: two
 	//     concurrent restores of one version write one version, also across
-	//     services.
+	//     services;
+	//   - no strict claim of another job than the origin job of sv is live on
+	//     the workspace at sv.FinalizedAt, else a *WholeUnitHeldError that names
+	//     the claim, which matches ErrWholeUnitLocked.
+	// When the origin job of sv holds the live strict claim, the commit also
+	// raises the LastClientSerial of the claim to sv.Serial, or sets it when
+	// sv.Force. An exclusive claim always needs FinalizeStateVersionForClaim,
+	// also for its own job. The plain finalize returns ErrWholeUnitLocked.
+	// It does not compare sv.Serial with the LastClientSerial: the job
+	// can read the current state again and write the serial after it.
 	// Those errors, ErrNotFound, ErrStateVersionNotFound,
 	// namespace.ErrNotFound and namespace.ErrFenced mean nothing was
 	// written. Any other error leaves the outcome unknown: the version may
@@ -224,8 +234,19 @@ type StateStore interface {
 	// workspace of sv, its job is the origin job of the stored version and is
 	// not empty, it is accepted, and it has no lease or a lease that ends
 	// after c.Now. Else it returns ErrClaimEnded. A claim that ends before
-	// this transaction thus stops the commit of a merge. ErrClaimEnded means
-	// nothing was written.
+	// this transaction thus stops the commit. Under StrictWholeWorkspace
+	// the final serial comes from the document, also for a streamed write.
+	// A claim with NoState accepts its first valid serial. A forced write
+	// under this claim returns ErrJobWrite. For merged writes, unless the stored
+	// version is forced, the serial that it was declared with must pass
+	// CheckClientSerial for the claim as the transaction reads it: it returns
+	// a *StaleClientSerialError for a serial that is not higher, and
+	// ErrBaseSuperseded for a first upload whose base is not a finalized
+	// version of the workspace. The commit records that serial as the
+	// LastClientSerial of the claim, also for a forced version. Each of these
+	// errors means that nothing was written.
+	// The touch from c.Touch commits with the version at the stored finalize
+	// time. A failed touch leaves the version pending.
 	FinalizeStateVersionForClaim(
 		ctx context.Context, sv StateVersion, fence namespace.Fence, c ClaimFinalize,
 	) error
@@ -250,6 +271,10 @@ type StateStore interface {
 		ctx context.Context, w Workspace, sv StateVersion, expect StateVersionID, fence namespace.Fence,
 		e audit.Entry,
 	) error
+	// LatestStateVersionOfClaim returns the version that
+	// FinalizeStateVersionForClaim committed last under the claim claimID on the
+	// workspace, or ErrStateVersionNotFound. An empty claimID matches no version.
+	LatestStateVersionOfClaim(ctx context.Context, workspace ID, claimID string) (StateVersion, error)
 	// CurrentStateVersion returns the workspace's current state, or ErrNoState.
 	CurrentStateVersion(ctx context.Context, workspace ID) (StateVersion, error)
 	// ListStateVersions returns the finalized versions of workspace, newest
@@ -556,6 +581,7 @@ func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
 		Versions:      cfg.States,
 		Deleted:       nil,
 		Manual:        nil,
+		Plans:         nil,
 		CheckApplyJob: nil,
 		Store:         claims,
 		Now:           s.now,
@@ -822,8 +848,8 @@ func (s *Service) Lock(ctx context.Context, id ID, holder, reason string) (Works
 }
 
 // LockForJob is Lock for a request that carries the job token of the job
-// jobID, or no job token when jobID is empty. A job whose phase started before
-// a manual lock passes that lock.
+// jobID, or no job token when jobID is empty. The lock stores the job.
+// A job whose phase started before a manual lock passes that lock.
 func (s *Service) LockForJob(ctx context.Context, id ID, holder, reason, jobID string) (Workspace, error) {
 	if holder == "" {
 		return Workspace{}, fmt.Errorf("%w: lock without a holder", ErrNotLocked)
@@ -842,7 +868,7 @@ func (s *Service) LockForJob(ctx context.Context, id ID, holder, reason, jobID s
 	}
 
 	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
-		return w.lock(now, holder, reason)
+		return w.lockBound(now, holder, reason, "", jobID)
 	})
 }
 
@@ -1062,6 +1088,13 @@ func (s *Service) UnlockLock(ctx context.Context, id ID, lockID, holder string) 
 			return w, errRepeated
 		}
 
+		// Defense in depth: the adapters compare the job too. Compare it
+		// again on the revision to release, before the lock ID and holder.
+		// A matching access token cannot speak for a different job.
+		if jobID := JobFrom(ctx); w.Lock.Locked() && jobID != "" && !w.Lock.TakenBy("", jobID) {
+			return Workspace{}, lockRefused(w.Lock, ErrLockTokenMismatch)
+		}
+
 		given := Lock{LockedAt: time.Time{}, ID: lockID, Holder: "", Reason: "", TokenID: "", JobID: ""}
 
 		if lockErr := checkLockID(w, given); lockErr != nil {
@@ -1103,6 +1136,7 @@ func checkLockID(w Workspace, expect Lock) error {
 }
 
 // ForceUnlock releases the lock whoever holds it, as `tofu force-unlock` does.
+// A job cannot force a release, even of its own lock.
 // A workspace with a state gets a fence version with it: a new lineage, the
 // next serial and by as the principal that forced the unlock (ADR 44, decision
 // 1). A workspace without a state only releases its lock. by is the subject of
@@ -1162,6 +1196,17 @@ func (s *Service) ForceUnlockLock(
 		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", id, err)
 	}
 
+	// Defense in depth: the rule of job tokens gives no job the forced action. This
+	// check does not rely on that rule, on the state guard or on the phase of the
+	// job. It comes first, so a repeat on a free workspace is refused too.
+	if JobFrom(ctx) != "" {
+		return Workspace{}, false, fmt.Errorf(
+			"force-unlock %s: %w: no job forces the release of a lock",
+			id,
+			ErrJobWrite,
+		)
+	}
+
 	w, err := s.GetByID(ctx, id)
 	if err != nil {
 		return Workspace{}, false, err
@@ -1173,11 +1218,6 @@ func (s *Service) ForceUnlockLock(
 
 	if lockErr := checkLockID(w, expect); lockErr != nil {
 		return Workspace{}, false, lockErr
-	}
-
-	// A force-unlock can write a state version, so a job meets the job model.
-	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
-		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", w.Ref, jobErr)
 	}
 
 	cur, err := s.states.CurrentStateVersion(ctx, id)
@@ -1469,6 +1509,8 @@ type pendingDeclare struct {
 	// empty: the version holds the content of an earlier one, and no write of
 	// this request made it.
 	origin identity.StateOrigin
+	// attempt is the attempt of the job of origin.
+	attempt identity.JobAttempt
 	// heldLockID is the lock at which the adapter skipped the gates, or empty.
 	// The declared version names this lock and its holder, so the store
 	// refuses the version when the workspace has another lock or none.
@@ -1613,6 +1655,9 @@ type uploadedBody struct {
 	size      int64
 	outputs   streamedOutputs
 	encrypted bool
+	// lineage and serial are the ones of the document.
+	lineage string
+	serial  int64
 }
 
 // DiscardJSONRendering accepts the JSON rendering the CLI uploads alongside
@@ -2063,8 +2108,8 @@ func (s *Service) answerDuplicateRestore(
 }
 
 // followedState returns the current state version of the unit, and whether the
-// unit has one. A new state must follow the current one.
-func (s *Service) followedState(ctx context.Context, w Workspace, in NewState) (StateVersion, bool, error) {
+// unit has one. The new state of req must follow it, as checkFollows tells.
+func (s *Service) followedState(ctx context.Context, w Workspace, req declareRequest) (StateVersion, bool, error) {
 	current, err := s.states.CurrentStateVersion(ctx, w.ID)
 	if errors.Is(err, ErrNoState) {
 		var none StateVersion
@@ -2078,7 +2123,7 @@ func (s *Service) followedState(ctx context.Context, w Workspace, in NewState) (
 		return none, false, fmt.Errorf("current state of %s: %w", w.Ref, err)
 	}
 
-	if followErr := in.follows(current); followErr != nil {
+	if followErr := s.checkFollows(ctx, w, req, current); followErr != nil {
 		var none StateVersion
 
 		return none, false, fmt.Errorf("new state for %s: %w", w.Ref, followErr)
@@ -2244,10 +2289,14 @@ func (s *Service) predecessorIn(
 
 // takeRestoreLock holds w for holder, after the check of the job of ctx. It
 // takes the lock when w is free and reports whether the caller must release it
-// afterwards.
+// afterwards. It takes no lock while a strict claim is live.
 func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder string) (Workspace, bool, error) {
 	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
 		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, jobErr)
+	}
+
+	if heldErr := s.refuseDuringStrictClaim(ctx, w.ID, "", identity.StoredJobAttempt("")); heldErr != nil {
+		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, heldErr)
 	}
 
 	switch {
@@ -2258,7 +2307,7 @@ func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder strin
 		}
 
 		return locked, true, nil
-	case w.Lock.Holder != holder:
+	case w.Lock.Holder != holder, w.Lock.SetByRestore():
 		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, w.heldBy(holder))
 	default:
 		// A restore under a lock that another token or job of the same
@@ -2369,7 +2418,7 @@ func (s *Service) copyState(
 		Outputs: outputs,
 		Serial:  src.Serial,
 		Force:   true,
-	}, src.MD5, pendingDeclare{restoredFrom: src.ID, unlocked: false, origin: identity.StateOrigin{Job: "", Commit: ""}, heldLockID: ""})
+	}, src.MD5, pendingDeclare{restoredFrom: src.ID, unlocked: false, origin: identity.StateOrigin{Job: "", Commit: ""}, attempt: identity.StoredJobAttempt(""), heldLockID: ""})
 	if err != nil {
 		return StateVersion{}, err
 	}
@@ -2845,6 +2894,7 @@ func (s *Service) lockKey(key string) func() {
 func rejected(err error) bool {
 	for _, sentinel := range []error{
 		ErrUploadDenied,
+		ErrJobWrite,
 		ErrAlreadyRestored,
 		ErrNotLocked,
 		ErrLocked,
@@ -2853,6 +2903,7 @@ func rejected(err error) bool {
 		ErrStaleSerial,
 		ErrNotFound,
 		ErrStateVersionNotFound,
+		ErrWholeUnitLocked,
 		namespace.ErrNotFound,
 		namespace.ErrFenced,
 	} {
@@ -2922,6 +2973,7 @@ func (s *Service) createPending(
 		SensitiveMarks:  nil,
 		FenceBy:         "",
 		Origin:          decl.origin,
+		attempt:         decl.attempt,
 		// A pending version holds no bit yet: the finalize writes it.
 		ClientEncrypted: ClientEncryptedUnknown,
 		Received:        UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
@@ -3238,7 +3290,9 @@ func (s *Service) storeUploadBody(
 		return uploadedBody{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
 	}
 
-	return uploadedBody{size: size, outputs: outputs, encrypted: meta.ClientEncrypted}, nil
+	return uploadedBody{
+		size: size, outputs: outputs, encrypted: meta.ClientEncrypted, lineage: meta.Lineage, serial: meta.Serial,
+	}, nil
 }
 
 // abandonStream ends a meta stream whose store failed. The stream's own result
@@ -3484,11 +3538,13 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 		return PendingState{}, scopeErr
 	}
 
+	// A declare changes no current state, so it does not look for a strict claim.
+	// The upload and the finalize of the version do.
 	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
 		return PendingState{}, fmt.Errorf("new state for %s: %w", w.Ref, jobErr)
 	}
 
-	current, hasState, err := s.followedState(ctx, w, in)
+	current, hasState, err := s.followedState(ctx, w, req)
 	if err != nil {
 		return PendingState{}, err
 	}
@@ -3530,7 +3586,8 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 	defer unlock()
 
 	return s.createPending(ctx, w, in, sum, pendingDeclare{
-		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx), heldLockID: auth.HeldLockID,
+		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx), attempt: attemptFrom(ctx),
+		heldLockID: auth.HeldLockID,
 	})
 }
 
@@ -3547,6 +3604,36 @@ func (s *Service) checkJobWrite(ctx context.Context, w Workspace) error {
 		return nil
 	}
 
+	// The authenticator of the job tokens binds the attempt to the request. A job
+	// with no attempt did not authenticate this request with its token, so the
+	// write is refused and never treated as the write of a person.
+	//
+	// Defense in depth: the authentication refuses a token with no live claim. This
+	// check does not rely on it, and the merge takes a version with no attempt as
+	// the version of another writer.
+	if _, err := jobattempt.Of(ctx, jobID); err != nil {
+		return fmt.Errorf("%w: %w", ErrJobWrite, err)
+	}
+
+	return s.checkWritingJob(ctx, w, jobID)
+}
+
+// checkUploadJob checks the job of a pending version. The PUT uses an upload
+// capability, so the authenticated attempt comes from the declaration. The
+// service still reads the live job before accepting the write.
+func (s *Service) checkUploadJob(ctx context.Context, w Workspace, sv *StateVersion) error {
+	if sv.Origin.Job == "" {
+		return nil
+	}
+	if !sv.Attempt().Known() {
+		return fmt.Errorf("%w: %w", ErrJobWrite, jobattempt.ErrNotBound)
+	}
+
+	return s.checkWritingJob(ctx, w, sv.Origin.Job)
+}
+
+// checkWritingJob checks the current phase and workspace of the job.
+func (s *Service) checkWritingJob(ctx context.Context, w Workspace, jobID string) error {
 	if s.jobWrites == nil {
 		return fmt.Errorf("%w: the service cannot read the job", ErrJobWrite)
 	}
@@ -3664,7 +3751,6 @@ func (s *Service) uploadHeld(
 	tok token.Token,
 	content io.Reader,
 ) (StateVersion, error) {
-	id := sv.ID
 	if checkErr := sv.checkUploadCapability(tok, s.clock()); checkErr != nil {
 		return StateVersion{}, checkErr
 	}
@@ -3673,36 +3759,75 @@ func (s *Service) uploadHeld(
 		return s.confirmRetry(sv, content)
 	}
 
-	w, err := s.GetByID(ctx, sv.Workspace)
+	held, err := s.storeHeld(ctx, sv, content, "")
 	if err != nil {
 		return StateVersion{}, err
+	}
+
+	sv = held.version
+
+	if err := s.states.FinalizeStateVersion(ctx, sv, held.fence); err != nil {
+		err = fmt.Errorf("finalize state %s: %w", sv.ID, err)
+		if rejected(err) {
+			// Nothing was written, so this attempt's blob is an orphan.
+			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, held.workspace, sv.Content))
+		}
+
+		// The outcome is unknown; the version may point at this blob. Keep it.
+		return StateVersion{}, err
+	}
+
+	return sv, nil
+}
+
+// heldUpload is an upload whose content is stored and whose version is ready for
+// its finalize.
+type heldUpload struct {
+	workspace Workspace
+	fence     namespace.Fence
+	version   StateVersion
+	body      uploadedBody
+}
+
+// storeHeld stores the request bytes of the upload of sv under a new attempt key and
+// returns the version with what the finalize stamps. The caller checked the
+// capability.
+func (s *Service) storeHeld(
+	ctx context.Context,
+	sv StateVersion,
+	content io.Reader,
+	claimID string,
+) (heldUpload, error) {
+	w, err := s.GetByID(ctx, sv.Workspace)
+	if err != nil {
+		return heldUpload{}, err
 	}
 
 	// The upload URL names no job token. The version names the job that declared it.
 	ctx = WithJob(ctx, sv.Origin.Job)
-	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
-		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, jobErr)
+	if jobErr := s.checkUploadJob(ctx, w, &sv); jobErr != nil {
+		return heldUpload{}, fmt.Errorf("upload state %s: %w", sv.ID, jobErr)
 	}
 
 	fence, err := s.fence(ctx, w.Ref.Namespace)
 	if err != nil {
-		return StateVersion{}, err
+		return heldUpload{}, err
 	}
 
 	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
 	if err != nil {
-		return StateVersion{}, err
+		return heldUpload{}, err
 	}
 
 	// Note the attempt before writing: when the finalize outcome stays
 	// unknown, the row still names the content, so a later sweep deletes it.
-	if noteErr := s.noteAttempt(ctx, w, id, key, fence); noteErr != nil {
-		return StateVersion{}, noteErr
+	if noteErr := s.noteAttempt(ctx, w, sv.ID, key, fence); noteErr != nil {
+		return heldUpload{}, noteErr
 	}
 
 	body, err := s.storeUploadBody(ctx, w, sv, key, content)
 	if err != nil {
-		return StateVersion{}, err
+		return heldUpload{}, err
 	}
 
 	sv.Status = StatusFinalized
@@ -3717,25 +3842,16 @@ func (s *Service) uploadHeld(
 	// row and never streams the blob again.
 	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
 
-	// The body can take longer than the job may write, as in finalizeStream.
-	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
-		return StateVersion{}, errors.Join(
-			fmt.Errorf("finalize state %s: %w", id, jobErr), s.deleteOnCleanup(ctx, w, key),
+	// Defense in depth: the body can outlast the job's permission. This
+	// recheck relies on neither the initial check nor the commit transaction.
+	if jobErr := s.checkUploadJob(ctx, w, &sv); jobErr != nil {
+		jobErr = s.wholeWriteDenial(ctx, &sv, claimID, jobErr)
+		return heldUpload{}, errors.Join(
+			fmt.Errorf("finalize state %s: %w", sv.ID, jobErr),
+			s.deleteOnCleanup(ctx, w, key),
 		)
 	}
-
-	if err := s.states.FinalizeStateVersion(ctx, sv, fence); err != nil {
-		err = fmt.Errorf("finalize state %s: %w", id, err)
-		if rejected(err) {
-			// Nothing was written, so this attempt's blob is an orphan.
-			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
-		}
-
-		// The outcome is unknown; the version may point at this blob. Keep it.
-		return StateVersion{}, err
-	}
-
-	return sv, nil
+	return heldUpload{workspace: w, fence: fence, version: sv, body: body}, nil
 }
 
 // stateOpenFunc opens the sealed stream r of one state version, as

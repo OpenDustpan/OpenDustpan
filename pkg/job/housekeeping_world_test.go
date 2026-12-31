@@ -219,11 +219,13 @@ func newReconcileRigOver(
 	store := &entryStore{freezingStore: inner, mu: sync.Mutex{}, entries: nil}
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: noDefaults,
 		Store:   store, Principal: p, Authorizer: authz, Namespaces: in.namespaces,
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, FreshGuard: freshstep.Guard{},
 		Batch: 0, Now: nil, Log: nil,
+		DecidePlan: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewReconciler = %v", err)

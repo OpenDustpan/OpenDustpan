@@ -18,7 +18,10 @@ current just before the commit. The first version has no parent.
 
 For a merge, `base` is the version the plan used. The `claim` and `job`
 fields identify the apply claim and the runner job. For an ordinary write,
-`claim` is empty.
+`claim` is empty. The `strictCase` field is `data-source`,
+`data-source-unproven` or `whole-workspace` when the apply took turns with the other applies. For
+every other version it is empty. See
+[Strict claims take turns](strict-case-takes-turns.md).
 
 For example, two jobs plan from version A. The first commits B and the
 second commits C. Both have base A. The parent of B is A and the parent
@@ -49,6 +52,8 @@ claim ID from history.
 Each merge has one entry for `unit:write` with reason `merged`. Compare
 the version and job with history. The `changes` list names `claimID`,
 `baseVersionID` and `parentVersionID`. Use the base to find related commits.
+The first state of a workspace under the claim of an apply job has no base: its
+entry has `noState` with the value `true` in place of `baseVersionID`.
 The filter applies to each page of the audit log. A page can have no entry
 and a `nextPageToken`: this is normal when the entries of that page are for
 other claims. If the response includes `nextPageToken`, send it as

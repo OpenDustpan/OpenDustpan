@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -170,7 +171,7 @@ func (h *Handler) refuseWrite(
 	r, obj := c.request, target.obj
 
 	h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
-	h.recordLockBindingRefusal(r, c, obj, err)
+	h.recordWriteRefusal(r, c, obj, err)
 	h.writeStateRefusal(ctx, w, c, err)
 }
 
@@ -191,7 +192,7 @@ func (h *Handler) writeBody(
 
 	// The binding of the lock runs first: a write under a lock that another
 	// token of the subject took meets no other check.
-	if h.refuseLockOfOtherToken(w, r, c, obj, ws) {
+	if h.refuseUnboundJob(w, r, c, obj) || h.refuseLockOfOtherToken(w, r, c, obj, ws) {
 		return nil, nil, false
 	}
 
@@ -327,7 +328,8 @@ func readInTime(r *http.Request, b stateRead) ([]byte, error) {
 // lock ID that is empty, that names no lock, or that names the lock of
 // another holder meets the gates here all the same.
 func holdsNamedLock(ws workspace.Workspace, lockID, holder string) bool {
-	return lockID != "" && ws.Lock.Locked() && ws.Lock.ID == lockID && ws.Lock.Holder == holder
+	return lockID != "" && ws.Lock.Locked() && !ws.Lock.SetByRestore() && ws.Lock.ID == lockID &&
+		ws.Lock.Holder == holder
 }
 
 // lockTakenByOtherToken reports whether the subject of p holds the lock of
@@ -341,6 +343,12 @@ func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
 	if !l.Locked() || l.Holder != p.Subject {
 		return false
+	}
+
+	// Defense in depth: no credential has the subject of this lock, and the
+	// workspace service refuses it too. This check does not rely on them.
+	if l.SetByRestore() {
+		return true
 	}
 
 	// A lock that is not bound is the lock of a person. A job writes only under the
@@ -381,6 +389,38 @@ func (h *Handler) refuseLockOfOtherToken(
 	return true
 }
 
+// refuseUnboundJob answers 403 and writes the denied unit:write entry when a job
+// token authenticated the caller and the request has no attempt of that job. It
+// reports whether it answered. Such a write is never the write of a person.
+//
+// Defense in depth: the authentication binds the attempt, and the workspace service
+// refuses a job with no attempt too. This check does not rely on either of them.
+func (h *Handler) refuseUnboundJob(
+	w http.ResponseWriter, r *http.Request, c call, obj identity.Object,
+) bool {
+	if c.principal.JobTokenID() == "" {
+		return false
+	}
+
+	_, err := jobattempt.Of(r.Context(), c.principal.JobTokenID())
+	if err == nil {
+		return false
+	}
+
+	err = fmt.Errorf("%w: %w", workspace.ErrJobWrite, err)
+	h.recordLockBindingRefusal(r, c, obj, err)
+	h.writeError(r.Context(), w, err)
+
+	return true
+}
+
+// recordWriteRefusal writes the denied unit:write entry of a write that the
+// workspace service refused because of the binding of the lock or a live claim.
+func (h *Handler) recordWriteRefusal(r *http.Request, c call, obj identity.Object, err error) {
+	h.recordLockBindingRefusal(r, c, obj, err)
+	h.recordClaimRefusal(r, c, obj, err)
+}
+
 // recordLockBindingRefusal writes the denied unit:write entry of a write that
 // the workspace service refused because another token or job took the lock, or
 // because the job of the write may not write state. Each other error writes
@@ -396,6 +436,29 @@ func (h *Handler) recordLockBindingRefusal(r *http.Request, c call, obj identity
 			ReasonWithin: nil, Window: 0,
 		})
 	}
+}
+
+// recordClaimRefusal writes the denied unit:write entry of a write that a live
+// claim of a runner job refuses, or whose base is superseded. Each other error
+// writes nothing here. The entry names no claim: the answer does.
+func (h *Handler) recordClaimRefusal(r *http.Request, c call, obj identity.Object, err error) {
+	var reason string
+
+	switch {
+	case errors.Is(err, workspace.ErrClaimEnded):
+		reason = "the apply claim ended"
+	case errors.Is(err, workspace.ErrWholeUnitLocked):
+		reason = "an apply holds the workspace"
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		reason = "another version became current after the base of the claim"
+	default:
+		return
+	}
+
+	h.guard.Record(r.Context(), r, c.principal, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: reason,
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // recordLockBindingDenied writes the denied unit:write entry of a state write

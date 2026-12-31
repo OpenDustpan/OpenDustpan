@@ -5,6 +5,8 @@ package e2e
 import (
 	"context"
 	"crypto/x509"
+	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -30,13 +32,43 @@ const e2eCheckBudget = 1000
 // with it, and knows one installation. It makes no call to the real GitHub.
 type GitHostFake struct {
 	fake *githubfake.Fake
+	// worker makes the environment of the fake run a worker too.
+	worker bool
+	// loops makes the server run its background work, for example the delivery of an
+	// edit.
+	loops bool
+}
+
+// NewGitHostFakeWithWorker starts a fake whose environment also runs a worker. The
+// fake keeps the real time, as the worker does: the worker refuses a token that is
+// about to expire.
+func NewGitHostFakeWithWorker(tb testing.TB) *GitHostFake {
+	tb.Helper()
+
+	fake := NewGitHostFakeInRealTime(tb)
+	fake.worker = true
+	return fake
 }
 
 // NewGitHostFake starts the fake. It stops when the test ends.
 func NewGitHostFake(tb testing.TB) *GitHostFake {
 	tb.Helper()
 
-	return startGitHostFake(tb, nil)
+	return startGitHostFake(tb, nil, nil)
+}
+
+// NewWritableGitHostFake is NewGitHostFake with an app that can write commits and
+// pull requests. It has the real time, because the server compares the time of a
+// commit and of a merge with its clock. The server of its env also runs the background
+// work.
+func NewWritableGitHostFake(tb testing.TB) *GitHostFake {
+	tb.Helper()
+
+	fake := startGitHostFake(tb, map[string]string{"contents": "write", "metadata": "read", "pull_requests": "write"},
+		time.Now)
+	fake.loops = true
+
+	return fake
 }
 
 // NewGitHostFakeInRealTime is NewGitHostFake with the real time, so that the
@@ -44,15 +76,15 @@ func NewGitHostFake(tb testing.TB) *GitHostFake {
 func NewGitHostFakeInRealTime(tb testing.TB) *GitHostFake {
 	tb.Helper()
 
-	return startGitHostFake(tb, time.Now)
+	return startGitHostFake(tb, nil, time.Now)
 }
 
-// startGitHostFake starts the fake with the clock now. Nil means the clock of the
-// fake.
-func startGitHostFake(tb testing.TB, now func() time.Time) *GitHostFake {
+// startGitHostFake starts the fake with the permissions and the clock now. Nil
+// permissions are the ones of a read-only app. Nil means the clock of the fake.
+func startGitHostFake(tb testing.TB, permissions map[string]string, now func() time.Time) *GitHostFake {
 	tb.Helper()
 
-	return &GitHostFake{fake: githubfake.New(tb, githubfake.Config{
+	return &GitHostFake{worker: false, loops: false, fake: githubfake.New(tb, githubfake.Config{
 		AppID:          "",
 		AppSlug:        "",
 		InstallationID: "",
@@ -63,7 +95,7 @@ func startGitHostFake(tb testing.TB, now func() time.Time) *GitHostFake {
 		},
 		UserToken:     "",
 		ClassicToken:  false,
-		Permissions:   nil,
+		Permissions:   permissions,
 		ContentsLimit: 0,
 		Key:           nil,
 		Now:           now,
@@ -123,12 +155,56 @@ func fakeOf(v any) *GitHostFake {
 func NewEnvWithGitHost(ctx context.Context, tb testing.TB, store Store, fake *GitHostFake) *Env {
 	tb.Helper()
 
+	return NewEnvWithGitHostAndCLI(ctx, tb, NoCLI(), store, fake)
+}
+
+// NewEnvWithGitHostAndCLI starts a server as NewEnvWithGitHost does, for the tool
+// cli. With a fake of NewGitHostFakeWithWorker, a second server with the worker
+// component runs on the same stores, as in an installation with split components.
+// So the operations of the server run: the worker gets the code of a job.
+func NewEnvWithGitHostAndCLI(ctx context.Context, tb testing.TB, cli Install, store Store, fake *GitHostFake) *Env {
+	tb.Helper()
+
 	gitHostFakes.Store(tb, fake)
 	tb.Cleanup(func() { gitHostFakes.Delete(tb) })
 
-	// The writes of the registration and of an installation need a console
-	// session with a recent sign-in.
-	return NewEnvWithRealTimeSignIn(ctx, tb, NoCLI(), store)
+	return NewEnvWithRealTimeSignIn(ctx, tb, cli, store)
+}
+
+// startGitHostWorker runs a server with the options opts and the worker component
+// alone until the test ends, when the fake of tb asks for one.
+func startGitHostWorker(ctx context.Context, tb testing.TB, opts []dustpan.Option) {
+	tb.Helper()
+
+	v, found := gitHostFakes.Load(tb)
+	if fake := fakeOf(v); !found || fake == nil || !fake.worker {
+		return
+	}
+
+	parts, err := dustpan.ParseComponents(string(dustpan.ComponentWorker))
+	if err != nil {
+		tb.Fatalf("parse components: %v", err)
+	}
+
+	srv, err := dustpan.NewServer(slices.Concat(opts, []dustpan.Option{
+		dustpan.WithComponents(parts), dustpan.WithListenAddr("127.0.0.1:0"),
+	})...)
+	if err != nil {
+		tb.Fatalf("new worker: %v", err)
+	}
+
+	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan error, 1)
+
+	go func() { done <- srv.Run(runCtx) }()
+
+	tb.Cleanup(func() {
+		stop()
+
+		if runErr := <-done; runErr != nil {
+			tb.Errorf("run the worker: %v", runErr)
+		}
+	})
 }
 
 // gitHostOptions returns the options that make the Git host store of the
@@ -156,4 +232,55 @@ func gitHostOptions(tb testing.TB) []dustpan.Option {
 	}
 
 	return opts
+}
+
+// runsLoops reports whether the server of tb runs its background work.
+func runsLoops(tb testing.TB) bool {
+	tb.Helper()
+
+	v, found := gitHostFakes.Load(tb)
+	if !found {
+		return false
+	}
+
+	fake, ok := v.(*GitHostFake)
+
+	return ok && fake.loops
+}
+
+// loopsListener returns a listener for Server.Run when the server of tb runs its
+// background work, or nil. The CLI and the steps use the test server, not this address.
+func loopsListener(ctx context.Context, tb testing.TB) net.Listener {
+	tb.Helper()
+
+	if !runsLoops(tb) {
+		return nil
+	}
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		tb.Fatalf("listen for the background work: %v", err)
+	}
+
+	return ln
+}
+
+// runServer runs srv until the test ends. Server.Run starts the background work.
+func runServer(ctx context.Context, tb testing.TB, srv *dustpan.Server) {
+	tb.Helper()
+
+	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan error, 1)
+
+	go func() { done <- srv.Run(runCtx) }()
+
+	tb.Cleanup(func() {
+		stop()
+
+		if err := <-done; err != nil {
+			tb.Errorf("run the server: %v", err)
+		}
+	})
 }

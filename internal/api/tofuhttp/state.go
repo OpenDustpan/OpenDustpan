@@ -42,7 +42,7 @@ func (h *Handler) getState(w http.ResponseWriter, r *http.Request, c call) {
 		return
 	}
 
-	sv, err := h.ws.Current(ctx, ws.ID)
+	sv, err := h.ws.ReadStateForClaim(ctx, ws.ID, c.principal.JobTokenID())
 	if err != nil {
 		h.writeError(ctx, w, err)
 

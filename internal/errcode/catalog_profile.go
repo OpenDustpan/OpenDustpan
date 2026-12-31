@@ -37,14 +37,17 @@ const (
 	// ProfileDeletionProtected means that the deletion protection of the
 	// profile is on.
 	ProfileDeletionProtected = "profile.deletion-protected"
-	// ProfileObjectNotFound means that a stack or a workspace that the profile
-	// names does not exist, or that the caller cannot see it.
+	// ProfileObjectNotFound means that a profile source or attachment target
+	// does not exist, or the caller cannot see it.
 	ProfileObjectNotFound = "profile.object-not-found"
+	// ProfileAttachmentAuthority means that the authority of a profile
+	// attachment may not open the profile.
+	ProfileAttachmentAuthority = "profile.attachment-authority"
 )
 
 // profileSpecs are the codes of the profiles.
 func profileSpecs() []Spec {
-	return []Spec{
+	return append(profileObjectSpecs(), []Spec{
 		{Code: ProfileConflict, Meaning: "the profile changed since the caller read it", Args: nil},
 		{Code: ProfileInvalid, Meaning: "the profile is not valid", Args: nil},
 		{Code: ProfileLimit, Meaning: "the profile is over a limit", Args: nil},
@@ -72,9 +75,19 @@ func profileSpecs() []Spec {
 		{Code: ProfileImportCycle, Meaning: "the imports of the profile make a cycle", Args: nil},
 		{Code: ProfileInUse, Meaning: "a live profile imports or reads the profile", Args: nil},
 		{Code: ProfileDeletionProtected, Meaning: "the deletion protection of the profile is on", Args: nil},
+	}...)
+}
+
+func profileObjectSpecs() []Spec {
+	return []Spec{
+		{
+			Code:    ProfileAttachmentAuthority,
+			Meaning: "the authority of the profile attachment may not open the profile",
+			Args:    nil,
+		},
 		{
 			Code:    ProfileObjectNotFound,
-			Meaning: "a stack or a workspace that the profile names does not exist, or the caller cannot see it",
+			Meaning: "a profile source or attachment target does not exist, or the caller cannot see it",
 			Args:    nil,
 		},
 	}

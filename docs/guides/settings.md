@@ -23,7 +23,7 @@ The examples use a token in `$TOKEN` and the host `dustpan.example.com`.
 ## Read the settings
 
 ```sh
-curl -si -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -H @- \
   https://dustpan.example.com/api/dustpan/v1/settings
 ```
 
@@ -40,6 +40,7 @@ revision of the resource. Each item has these fields:
 | `source` | The layer that gives the value: `default`, `database`, `file`, `env` or `flag`. |
 | `locked` | `true` when the static layer sets the key. A locked key shows `lockedBy`. |
 | `shadowed` | `true` when a database value exists, but a static value hides it. |
+| `ignoredReason` | Why the server does not read a stored value, or an empty string. The key then has its static value or its default. |
 | `databaseValue` | The database value, or `null`. |
 | `apply` | When a change takes effect: `live` at once, or `restart` after the server starts again. |
 | `secret` | `true` when the value is a secret. The API never shows it. |
@@ -57,7 +58,7 @@ Send a merge patch with the revision that you read in `If-Match`. A key with a
 value sets the database value. A key with `null` deletes it.
 
 ```sh
-curl -si -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -si -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H 'If-Match: "3"' \
   -H "Idempotency-Key: change-$(date +%s)" \

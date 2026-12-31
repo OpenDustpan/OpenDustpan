@@ -29,7 +29,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/stack/stacktest"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -240,6 +239,13 @@ func (r *blobDeleteRig) buildServices(t *testing.T, nsSvc *namespace.Service) {
 
 	refusals := stacktest.NewRefusals()
 
+	// A backup copies the wrapped key of each update, so the sealer writes it to the
+	// live blob store, as the sealer of the server does.
+	keys, ok := r.store.(itemKeySource)
+	if !ok {
+		t.Fatalf("store %T keeps no item keys", r.store)
+	}
+
 	journal, err := stack.NewJournalEntries(r.live, r.store, pulumijournal.Verifier{}, 1<<20, refusals)
 	if err != nil {
 		t.Fatalf("journal writer: %v", err)
@@ -248,7 +254,7 @@ func (r *blobDeleteRig) buildServices(t *testing.T, nsSvc *namespace.Service) {
 	r.updates, err = stack.NewUpdates(stack.UpdatesConfig{
 		SupersededGrace:    nil,
 		Membership:         stacktest.PlacedAll(),
-		Sealer:             secrettest.NewMemorySealer(),
+		Sealer:             realItemSealer(t, keys, r.live),
 		BlobGuard:          r.store,
 		ManualLocks:        nil,
 		JobWrites:          nil,
@@ -375,7 +381,7 @@ func (r *blobDeleteRig) finish(t *testing.T, b *runningBackup, want []blob.Key) 
 		t.Fatalf("backup %s did not end", b.id)
 	}
 
-	if err := r.backups.Check(t.Context(), b.id); err != nil {
+	if _, err := r.backups.Check(t.Context(), b.id); err != nil {
 		t.Fatalf("check backup %s: %v", b.id, err)
 	}
 
@@ -455,11 +461,18 @@ type stackCase struct {
 	started stack.Started
 }
 
-// newStackCase creates a stack and starts an update on it.
+// newStackCase creates the stack dev and starts an update on it.
 func (r *blobDeleteRig) newStackCase(t *testing.T) *stackCase {
 	t.Helper()
 
-	st := mustCreateStack(t, r.store, r.ns, "dev")
+	return r.newNamedStackCase(t, "dev")
+}
+
+// newNamedStackCase creates the stack name and starts an update on it.
+func (r *blobDeleteRig) newNamedStackCase(t *testing.T, name string) *stackCase {
+	t.Helper()
+
+	st := mustCreateStack(t, r.store, r.ns, name)
 	u, err := r.updates.Create(t.Context(), st.Ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
 	})
@@ -675,7 +688,14 @@ type purgedStack struct {
 func (r *blobDeleteRig) seedPurgeable(t *testing.T) (*stackCase, []blob.Key) {
 	t.Helper()
 
-	c := r.newStackCase(t)
+	return r.seedNamedPurgeable(t, "dev")
+}
+
+// seedNamedPurgeable is seedPurgeable for the stack name.
+func (r *blobDeleteRig) seedNamedPurgeable(t *testing.T, name string) (*stackCase, []blob.Key) {
+	t.Helper()
+
+	c := r.newNamedStackCase(t, name)
 	r.save(t, c, 1)
 
 	r.complete(t, c)

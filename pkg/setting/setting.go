@@ -375,9 +375,13 @@ type Item struct {
 	// when the static layer wins over it.
 	DatabaseValue    string
 	HasDatabaseValue bool
-	Shadowed         bool
-	Apply            Apply
-	Secret           bool
+	// Ignored is the reason why the server does not read the value that the
+	// store holds, for example after a downgrade. It is empty when the server
+	// reads the value, or when the store holds none.
+	Ignored  string
+	Shadowed bool
+	Apply    Apply
+	Secret   bool
 	// Set says whether a secret has a value. For another setting it is true.
 	Set bool
 	// Database says whether the database layer can hold a value.

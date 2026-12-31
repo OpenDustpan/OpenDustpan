@@ -26,7 +26,9 @@ const ControlMinimum = "v0.5.0"
 // records the attempt of the write step and finishes the row.
 type ControlBackups interface {
 	StartBackup(ctx context.Context, r backup.Record, start durable.StartRequest) error
-	RecordBackupAttempt(ctx context.Context, f durable.StepFence, id backup.ID, attempt string) error
+	RecordBackupAttempt(
+		ctx context.Context, f durable.StepFence, id backup.ID, attempt string, entries []audit.Entry,
+	) error
 	FinishBackup(
 		ctx context.Context,
 		f durable.StepFence,
@@ -347,7 +349,7 @@ func backupPaths() []controlPath {
 				claim := claimControl(t, s, backup.OperationKind)
 				attempt := backup.AttemptOf(claim.Token)
 				recordErr := s.Backups.RecordBackupAttempt(
-					t.Context(), claim.Step(backup.StepWrite), rec.ID, attempt,
+					t.Context(), claim.Step(backup.StepWrite), rec.ID, attempt, nil,
 				)
 				if recordErr != nil {
 					t.Fatalf("record the attempt before the minimum goes up: %v", recordErr)
@@ -515,6 +517,14 @@ func durablePaths() []controlPath {
 			}),
 		},
 		{
+			name: "check durable expiries again", openReason: "",
+			prepare: claimedControl(func(ctx context.Context, s ControlStore, c durable.Claim) error {
+				_, err := s.Durable.RecheckExpiries(ctx, c)
+
+				return err
+			}),
+		},
+		{
 			name: "record durable step", openReason: "",
 			prepare: claimedControl(func(ctx context.Context, s ControlStore, c durable.Claim) error {
 				return s.Durable.RecordStep(ctx, c.Step("first"), nil)
@@ -530,6 +540,16 @@ func durablePaths() []controlPath {
 			name: "fail durable operation", openReason: "",
 			prepare: claimedControl(func(ctx context.Context, s ControlStore, c durable.Claim) error {
 				return s.Durable.Fail(ctx, c, durable.Failure{Message: "control", Final: true, RetryAfter: 0})
+			}),
+		},
+		{
+			name: "fail a stuck durable operation", openReason: "",
+			prepare: claimedControl(func(ctx context.Context, s ControlStore, c durable.Claim) error {
+				return s.Durable.FailStuck(
+					ctx,
+					c,
+					durable.StuckStepError{Step: "first", Expiries: durable.StuckStepLimit},
+				)
 			}),
 		},
 		{
@@ -691,6 +711,7 @@ func RunControlMinimumRunner(t *testing.T, h ControlMinimumHarness) {
 
 			return nil, nil
 		}}},
+		EndStuck: nil,
 	}
 
 	runnerOf := func(t *testing.T, s ControlStore, owner string) *durable.Runner {

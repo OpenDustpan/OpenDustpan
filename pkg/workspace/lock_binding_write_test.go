@@ -99,7 +99,7 @@ func lockFor(t *testing.T, f fixture, tc bindingCase) string {
 func callerContext(t *testing.T, tc bindingCase) context.Context {
 	t.Helper()
 
-	ctx := workspace.WithJob(t.Context(), tc.job)
+	ctx := asJob(t.Context(), tc.job)
 	if tc.named {
 		ctx = workspace.WithLockToken(ctx, tc.token)
 	}
@@ -250,5 +250,120 @@ func TestRestoreOfAFreeWorkspaceReleasesItsOwnLock(t *testing.T) {
 
 	if got.Lock.Locked() {
 		t.Fatalf("the workspace is locked by %+v after the restore, want free", got.Lock)
+	}
+}
+
+// TestLockWithIDForJobBindsTheJob proves that a lock with a lock ID of the
+// client, as the OpenTofu HTTP backend takes it, stores the job that took it. A
+// write of state under it needs the same job, through the declare of the
+// TFE-compatible API and through the streamed write of the HTTP backend. The
+// person who started the job still releases the lock by its ID. It fails when the
+// lock does not store the job.
+func TestLockWithIDForJobBindsTheJob(t *testing.T) {
+	t.Parallel()
+
+	jobA := [2]string{"", "job-a"}
+	mismatch := workspace.ErrLockTokenMismatch
+
+	for _, tc := range []bindingCase{
+		bindRow("the job that took the lock", jobA, jobA, "alice", nil),
+		bindRow("another job of the same subject", jobA, [2]string{"", "job-b"}, "alice", mismatch),
+		bindRow("an access token of the same subject", jobA, [2]string{"tok-a", ""}, "alice", mismatch),
+		bindRow("a job under the lock of its person", [2]string{"", ""}, jobA, "alice", mismatch),
+		bindRow("a person under a lock that stores no job", [2]string{"", ""}, [2]string{"tok-a", ""}, "alice", nil),
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			allow := namespace.Overrides{Forced: true, Unlocked: true}
+
+			f := lockWithIDFor(t, tc)
+			_, err := f.svc.BeginStateInCollection(
+				callerContext(t, tc), f.ws.ID, "alice", newState("lin-bind", 1, "{}"),
+				authority(allow, func(workspace.Override) error { return nil }),
+			)
+			checkBindingErr(t, tc, err)
+
+			f = lockWithIDFor(t, tc)
+			_, err = f.svc.WriteState(
+				callerContext(t, tc), f.ws.ID,
+				workspace.StreamInput{Holder: "alice", LockID: clientLockID, MD5: "", ExpectCurrent: nil},
+				streamAuthority(allow, func(workspace.Override, int64) error { return nil }),
+				strings.NewReader(`{"serial":1,"lineage":"lin-bind"}`),
+			)
+			checkBindingErr(t, tc, err)
+
+			f = lockWithIDFor(t, tc)
+			if _, err = f.svc.UnlockLock(t.Context(), f.ws.ID, clientLockID, "alice"); err != nil {
+				t.Fatalf("unlock by the lock ID: %v", err)
+			}
+		})
+	}
+}
+
+// clientLockID is a lock ID that the client of the HTTP backend chose.
+const clientLockID = "lock-of-the-client"
+
+// lockWithIDFor returns a fixture whose workspace has the lock of tc, taken as
+// the HTTP backend takes it.
+func lockWithIDFor(t *testing.T, tc bindingCase) fixture {
+	t.Helper()
+
+	f := newFixture(t)
+	putInCollection(f)
+
+	locked, err := f.svc.LockWithIDForJob(t.Context(), f.ws.ID, workspace.LockRequest{
+		Holder: tc.lockHolder, Reason: "apply", LockID: clientLockID, JobID: tc.lockJob,
+	})
+	if err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	if locked.Lock.JobID != tc.lockJob || locked.Lock.ID != clientLockID || locked.Lock.TokenID != "" {
+		t.Errorf("lock = %+v, want the ID %q, the job %q and no token", locked.Lock, clientLockID, tc.lockJob)
+	}
+
+	return f
+}
+
+// TestLockWithIDForJobRepeatsOnlyForItsJob sends a lock request again with the
+// lock ID of job-a. Only job-a gets the lock. It fails when the repeat does
+// not compare the job.
+func TestLockWithIDForJobRepeatsOnlyForItsJob(t *testing.T) {
+	t.Parallel()
+
+	f := lockWithIDFor(t, bindRow("job-a", [2]string{"", "job-a"}, [2]string{"", "job-a"}, "alice", nil))
+
+	for _, tc := range []struct {
+		job  string
+		want error
+	}{
+		{job: "job-a", want: nil},
+		{job: "job-b", want: workspace.ErrLocked},
+		{job: "", want: workspace.ErrLocked},
+	} {
+		_, err := f.svc.LockWithIDForJob(t.Context(), f.ws.ID, workspace.LockRequest{
+			Holder: "alice", Reason: "apply", LockID: clientLockID, JobID: tc.job,
+		})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("repeat by job %q = %v, want %v", tc.job, err, tc.want)
+		}
+	}
+}
+
+// TestLockForJobStoresTheJob proves that a lock with a lock ID of the server
+// stores the job that took it.
+func TestLockForJobStoresTheJob(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	locked, err := f.svc.LockForJob(t.Context(), f.ws.ID, "alice", "apply", "job-a")
+	if err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	if locked.Lock.JobID != "job-a" || locked.Lock.TokenID != "" {
+		t.Fatalf("lock = %+v, want the job job-a and no token", locked.Lock)
 	}
 }

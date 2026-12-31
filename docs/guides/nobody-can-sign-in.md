@@ -185,7 +185,99 @@ its ID, and write the ID down, because step 8 enables the provider again:
 temp_api "$SERVER/api/server/sign-in-providers/<provider>" |
   jq '{version, enabled: false}' |
   temp_api -X PATCH -d @- "$SERVER/api/server/sign-in-providers/<provider>" |
-  jq '{id, enabled}'
+  jq '{id, enabled, warnings}'
+```
+
+The warning `no site administrator whose role has no end can sign in now` is
+expected: no administrator is left until you finish step 4. Do step 4 before the
+temporary administrator ends.
+
+Only the temporary administrator can disable the provider of the last
+administrator. Each other caller, also the bootstrap admin token, gets the error
+`access.last-site-administrator`. The server can still refuse the temporary
+administrator with one of these errors:
+
+- `mfa.fresh-step-required`: the fresh step is on. Turn it off first, as this
+  step says.
+- `local-user.no-sign-in-path`: the setting `signIn.localPassword.enabled` is
+  `"false"`, and this is the last provider. Step 4 needs the password sign-in.
+  Turn it on with the command below, then disable the provider.
+
+```sh
+REVISION=$(temp_api "$SERVER/api/dustpan/v1/settings" | jq -r .revision)
+request -X PATCH -H @temp-admin.header -H "If-Match: \"$REVISION\"" \
+  -H "Content-Type: application/merge-patch+json" \
+  -H "Idempotency-Key: password-sign-in-$(date +%s)" \
+  -d '{"signIn.localPassword.enabled":"true"}' \
+  "$SERVER/api/dustpan/v1/settings" |
+  jq '.settings[] | select(.key == "signIn.localPassword.enabled") | {value, source}'
+```
+
+The error `settings.locked` says that the configuration of the server sets the
+value. Delete that option, and restart the server.
+
+When the provider is on again at the end, set the value back to `"false"`.
+
+In maintenance mode, the host command and the disable of a provider work. The
+change of the setting does not: it gets the error `maintenance.in-maintenance`.
+
+### A provider in wrong hands
+
+Use this order when an attacker controls the provider of your administrators. The
+attacker can hold sessions and access tokens of these people.
+
+1. Let only your own address reach the server, for example with a rule in the
+   firewall or in the proxy. This stops the attacker at once, and it protects the
+   time while the fresh step is off.
+2. If the server is in maintenance mode, stay in it. The mode refuses each new
+   sign-in and each new token.
+3. Do steps 1 and 2 of this page. If the fresh step is on, turn it off as above.
+4. List the providers. Disable the provider of the attacker with the command
+   above, and each other provider that nobody can explain. The server ends each
+   session of their people in the same step. It does not end their access tokens.
+   A provider with another source than `api` is in the configuration: restart the
+   server without its options, as this step says. This restart ends no session, so
+   go on with item 5 at once.
+   The error `local-user.no-sign-in-path` in maintenance mode needs one more
+   step. Check that the rule of item 1 works, and leave the mode with the last
+   command after this list. Then turn the password sign-in on, and disable the
+   provider at once.
+5. At once, disable each person of the provider that you do not trust, with the
+   first two commands after this list. The disable stops the access tokens and
+   the grants of the person. After an error 403, send the same request with the
+   bootstrap admin token: your temporary administrator does not hold each right
+   of the person.
+6. If the server is in maintenance mode, leave it now, with the last command
+   after this list.
+7. Do step 4 of this page. Then add a passkey to the new administrator, or
+   [make a break-glass account](break-glass-accounts.md).
+8. The disable of a person does not end what the person made for others. Read
+   the lists of the local users, the tokens, the grants, the trust rules, the
+   group claims, the providers and the settings. Delete or change each entry that
+   nobody can explain. Then read the audit log as in step 8, also the pages with
+   older entries, because an attacker can fill the first page. The
+   [audit log guide](audit-log.md) shows how to read the next page.
+9. Do step 8. Do not enable the provider again until its owner has it back.
+   Delete the rule of item 1 last.
+
+List the people of the provider:
+
+```sh
+temp_api "$SERVER/api/server/principals?prefix=<provider>:&limit=1000" |
+  jq '.principals[] | {id, subject, displayName, disabledAt}'
+```
+
+Disable one person. Replace `<principal ID>`:
+
+```sh
+temp_api -X POST "$SERVER/api/server/principals/<principal ID>/disable" |
+  jq '{id, subject, disabledAt}'
+```
+
+Leave maintenance mode:
+
+```sh
+temp_api -X POST "$SERVER/api/dustpan/v1/maintenance/leave" | jq '{state}'
 ```
 
 ## 4. Make a new administrator with a password
@@ -323,6 +415,18 @@ temp_api "$SERVER/api/server/sign-in-providers/<provider>" |
   jq '{id, enabled}'
 ```
 
+The answer can be 403 because the people of the provider hold actions that you
+do not hold. This occurs when `access.installationGrantsReachNamespaces` is
+`false` and a person of the provider has a role in a namespace. Use the
+bootstrap administrator token for this command, or set the value to `true`
+until the provider is enabled. See
+[Grants on the installation and namespaces](roles-and-grants.md#grants-on-the-installation-and-namespaces).
+
+The error `access.last-site-administrator` says that no person of the provider
+is a site administrator. The provider would then lock out the new administrator.
+[Create a person of the provider and give it the role](console-sign-in.md#set-providers-through-the-api)
+first.
+
 When you restarted the server in step 3, start it again with its usual options:
 without `--fresh-auth-enabled=false`, and with each option of the repaired
 provider. Then compare the fresh step with the answer of step 2:
@@ -422,6 +526,7 @@ user of step 4, the field `subject` in `new-admin.json` holds this value:
 | `recovery-temp` | `server:manage-temporary-administrators` | Each request with the token of the temporary administrator |
 | `ins-` and an ID | `server:manage-settings` | Each start of the server |
 | `recovery-temp` | `server:manage-sign-in` | 3 and 8: a provider of the API goes off and on |
+| `recovery-temp` | `server:manage-settings` | 3: the password sign-in goes on |
 | `recovery-temp` | `local-user.created` (two entries), `password.reset-created` | 4: the new user and its set-up code |
 | `recovery-temp` | `server:manage-access` | 4 and 7: the grant of `site-administrator`. The outcome `failure` is a grant that the fresh step refused |
 | `local:lus-` and an ID | `password.reset-used`, `session:generation-bumped`, `session:sign-in` | 4, 5 and 8: a new password and a sign-in |
@@ -430,7 +535,7 @@ user of step 4, the field `subject` in `new-admin.json` holds this value:
 | `sign-in:local` | `sign-in.password-failed` | A sign-in with a wrong password, also before this guide |
 | `sign-in:local` | `password.reset-refused` | 4 and 5: a second use of a code. The object is `local-user:unknown` |
 | `local:lus-` and an ID | `password.reset-created` | 5: the reset code |
-| `local:lus-` and an ID, or `recovery-temp` | `server:manage-principals` | 6 and 8: the deletion of an account |
+| `local:lus-` and an ID, or `recovery-temp` | `server:manage-principals` | 3: the disable of a person of the provider. 6 and 8: the deletion of an account |
 
 A subject that starts with `housekeeping:` is a sweep of the server, not a person.
 

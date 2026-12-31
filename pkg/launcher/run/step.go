@@ -156,12 +156,12 @@ func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResul
 // refuseUnstarted records the begin and the end of a step that must not start,
 // with exit code -1 and reason in its log and in its refusal record. A step
 // with a stored state was already reported, so it gets no second end.
-func (r *phaseRun) refuseUnstarted(ctx context.Context, step *protocol.Step, reason string) stepResult {
+func (r *phaseRun) refuseUnstarted(ctx context.Context, step *protocol.Step, reason string) {
 	if _, err := r.store.Load(step.Name); err == nil {
-		return stepResult{exitCode: -1, reason: reason}
+		return
 	}
 
-	return r.freshStepWith(ctx, step, func(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
+	r.freshStepWith(ctx, step, func(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 		r.note(log, reason)
 
@@ -189,6 +189,10 @@ func (r *phaseRun) freshStepWith(
 	// secrets the masker cannot hold never starts.
 	if err := masker.Add([]byte(r.cfg.Handoff)); err != nil {
 		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
+	}
+
+	if err := r.maskVariables(masker); err != nil {
+		return stepResult{exitCode: -1, reason: "the launcher cannot mask the run variables"}
 	}
 
 	// The mark comes before the call: the server can record the begin, and its
@@ -1065,7 +1069,19 @@ func (r *phaseRun) execStarted(
 	// Defense in depth: refuseStep and refusePlan check the claim too, and the
 	// wait loop ends a step that runs; this check stays because the launcher
 	// gets the credentials of the step after them, and the claim can end there.
+	// It comes before the limit: with both, the cancel is the reason.
 	if reason := r.endReason(); reason != "" {
+		return stepResult{exitCode: -1, reason: reason}
+	}
+
+	// Defense in depth: runSteps checks the limit before it begins the step. This check
+	// stays because the calls after that one can take time: the begin of the step with its
+	// retries, the local state and the credentials. It does not rely on the first check.
+	if r.phaseEnded() {
+		reason := phaseLimitReason(r.sess.Assignment.TimeLimit.Std())
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
+		r.note(log, reason)
+
 		return stepResult{exitCode: -1, reason: reason}
 	}
 
@@ -1481,6 +1497,8 @@ type stopKind int
 const (
 	stopNone stopKind = iota
 	stopTimeout
+	// stopPhaseLimit is the stop of a step at the time limit of its phase.
+	stopPhaseLimit
 	stopCanceled
 	stopSignal
 	// stopLogState is the stop of a step whose next log sequence the launcher
@@ -1566,7 +1584,8 @@ func stepTimeout(step *protocol.Step) time.Duration {
 // unreaped: the caller kills the group first, then reaps. At the timeout, a
 // cancel or a stop, it sends SIGINT to the process group, and SIGKILL after
 // the grace period. On a lost claim it sends SIGKILL at once. It returns the
-// reason of the stop and the timeout of the step.
+// reason of the stop and the time limit that the reason names: the timeout of
+// the step, or the limit of the phase when that limit ends first.
 func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step) (stopKind, time.Duration) {
 	ended := make(chan error, 1)
 
@@ -1574,7 +1593,15 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 
 	timeout := stepTimeout(step)
 
-	deadline := time.NewTimer(timeout)
+	wait, onTimeout := timeout, stopTimeout
+
+	if !r.phaseEnd.IsZero() {
+		if rest := time.Until(r.phaseEnd); rest < timeout {
+			wait, onTimeout, timeout = rest, stopPhaseLimit, r.sess.Assignment.TimeLimit.Std()
+		}
+	}
+
+	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
 
 	w := &waiter{r: r, cmd: cmd, step: step, why: stopNone, kill: nil, killing: false}
@@ -1594,7 +1621,7 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 
 			return w.why, timeout
 		case <-deadline.C:
-			w.interrupt(stopTimeout)
+			w.interrupt(onTimeout)
 		case <-w.kill:
 			w.killNow()
 		case <-stop:
@@ -1614,25 +1641,37 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 // timeoutReason starts the reason of a step that did not end in its time.
 const timeoutReason = "the step did not end in"
 
+// exitCodeOf returns the exit code of a step from the error of its wait. It returns false
+// when the error does not tell how the process ended.
+func exitCodeOf(err error) (int, bool) {
+	if err == nil {
+		return 0, true
+	}
+
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		return 0, false
+	}
+
+	if status, isStatus := exit.Sys().(syscall.WaitStatus); isStatus && status.Signaled() {
+		return signalExitBase + int(status.Signal()), true
+	}
+
+	return exit.ExitCode(), true
+}
+
 // result returns the end of a step from the error of its wait.
 func result(err error, why stopKind, timeout time.Duration) stepResult {
-	code := 0
-
-	if err != nil {
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) {
-			return stepResult{exitCode: -1, reason: "the launcher lost the process of the step"}
-		}
-
-		code = exit.ExitCode()
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			code = signalExitBase + int(status.Signal())
-		}
+	code, known := exitCodeOf(err)
+	if !known {
+		return stepResult{exitCode: -1, reason: "the launcher lost the process of the step"}
 	}
 
 	switch why {
 	case stopTimeout:
 		return stepResult{exitCode: code, reason: fmt.Sprintf("%s %v", timeoutReason, timeout)}
+	case stopPhaseLimit:
+		return stepResult{exitCode: code, reason: phaseLimitReason(timeout)}
 	case stopCanceled:
 		return stepResult{exitCode: code, reason: canceledReason}
 	case stopSignal:

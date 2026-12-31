@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -591,17 +592,17 @@ func issueExpiryCases() []issueExpiryCase {
 			mutate: func(req *jobtoken.IssueRequest) {
 				req.Job.Spec.Steps = maxResourceSteps()
 				req.ExpiresAt = testNow().Add(
-					runner.LimitsFor(req.Job.Spec.Steps).Deadline + time.Millisecond,
+					runner.LimitsFor(req.Job.Spec.Steps, 0).Deadline + time.Millisecond,
 				)
 			},
-			wantText:   "the expiry is above the deadline of the phase",
+			wantText:   "the expiry is after the longest time that the steps can take",
 			wantIssues: 0,
 		},
 		{
 			name: "at the deadline of the phase",
 			mutate: func(req *jobtoken.IssueRequest) {
 				req.Job.Spec.Steps = maxResourceSteps()
-				req.ExpiresAt = testNow().Add(runner.LimitsFor(req.Job.Spec.Steps).Deadline)
+				req.ExpiresAt = testNow().Add(runner.LimitsFor(req.Job.Spec.Steps, 0).Deadline)
 			},
 			wantText:   "",
 			wantIssues: 1,
@@ -845,7 +846,9 @@ func issueRequest(t *testing.T, expiry time.Time) *jobtoken.IssueRequest {
 	j.Phases = []job.Phase{{
 		Kind: job.PhaseKind(""), Operation: "op-1", Claims: 0, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		ProxyLogs: nil, Refusals: nil,
+		ProxyLogs: nil, Refusals: nil, Waits: 0,
+		HeldToken: 0,
+		Decision:  nil,
 	}}
 	j.Current = 0
 
@@ -907,5 +910,34 @@ func TestAuthenticateTakeoverBeforeStepDeadline(t *testing.T) {
 
 	if p != zeroPrincipal || obj != zeroObject {
 		t.Fatalf("Authenticate after a takeover returned principal %+v and object %+v, want zero", p, obj)
+	}
+}
+
+// TestAuthenticateBindsTheAttempt proves that the authentication binds the operation
+// and the claim token of the attempt to the request, so that two attempts of one job differ.
+func TestAuthenticateBindsTheAttempt(t *testing.T) {
+	t.Parallel()
+
+	for token, want := range map[int64]string{1: "op-1/1", 2: "op-1/2"} {
+		secret, err := jobtoken.NewSecret()
+		if err != nil {
+			t.Fatalf("new secret: %v", err)
+		}
+
+		var store fakeStore
+
+		store.match = liveMatch(t, jobtoken.DigestOf(secret), testNow())
+		store.match.Token.ClaimToken, store.match.Claim.OperationClaimToken = token, token
+
+		ctx := jobattempt.WithRequest(t.Context())
+
+		p, err := jobtoken.NewService(&store, testNow).AuthenticateToken(ctx, secret.Reveal())
+		if err != nil {
+			t.Fatalf("authenticate: %v", err)
+		}
+
+		if got, err := jobattempt.Of(ctx, p.JobTokenID()); err != nil || got.Reveal() != want {
+			t.Fatalf("attempt of claim token %d = %q, %v, want %q", token, got.Reveal(), err, want)
+		}
 	}
 }

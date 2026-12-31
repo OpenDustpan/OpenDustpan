@@ -42,6 +42,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -144,9 +145,6 @@ var (
 	_ inventory.SweepLocker = (*Store)(nil)
 )
 
-// Unwrap implements storetest.Unwrapper: it returns the store that s wraps.
-func (s *Store) Unwrap() any { return s.inner }
-
 // New returns a Store over inner that applies faults in order.
 func New(inner Inner, faults ...Fault) (*Store, error) {
 	if inner == nil {
@@ -161,6 +159,9 @@ func New(inner Inner, faults ...Fault) (*Store, error) {
 		calls:           map[string]int{},
 	}, nil
 }
+
+// Unwrap implements storetest.Unwrapper: it returns the store that s wraps.
+func (s *Store) Unwrap() any { return s.inner }
 
 // Calls returns how many times method ran through the wrapper, whether a
 // fault fired or not. Tests assert it to prove a fault fired.
@@ -338,7 +339,7 @@ func (s *Store) RenameStack(
 
 // CreateUpdate persists a new update, unless a fault fires first.
 func (s *Store) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
+	ctx context.Context, u stack.Update, key secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	if err := s.before(ctx, "CreateUpdate"); err != nil {
 		return err
@@ -850,6 +851,18 @@ func (s *Store) GetStateVersion(
 	return s.inner.GetStateVersion(ctx, id)
 }
 
+// LatestStateVersionOfClaim returns the last version of a claim, unless a fault
+// fires first.
+func (s *Store) LatestStateVersionOfClaim(
+	ctx context.Context, ws workspace.ID, claimID string,
+) (workspace.StateVersion, error) {
+	if err := s.before(ctx, "LatestStateVersionOfClaim"); err != nil {
+		return workspace.StateVersion{}, err
+	}
+
+	return s.inner.LatestStateVersionOfClaim(ctx, ws, claimID)
+}
+
 // GetStateVersions returns the state versions with the given IDs, unless a
 // fault fires first.
 func (s *Store) GetStateVersions(
@@ -1183,9 +1196,9 @@ func (s *Store) CountBlobPurges(ctx context.Context) (inventory.BlobPurgeBacklog
 
 // TryLockSweep takes the sweep lock of the inner store without a wait, unless
 // a fault fires first. A fault answers its error and takes no lock.
-func (s *Store) TryLockSweep(ctx context.Context) (func(), error) {
+func (s *Store) TryLockSweep(ctx context.Context) (func(context.Context) error, func(), error) {
 	if err := s.before(ctx, "TryLockSweep"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	return s.inner.TryLockSweep(ctx)

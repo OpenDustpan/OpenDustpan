@@ -473,6 +473,24 @@ func (s *Store) GetStateVersion(
 	return stateFromRow(row)
 }
 
+// LatestStateVersionOfClaim implements workspace.StateStore.
+func (s *Store) LatestStateVersionOfClaim(
+	ctx context.Context, ws workspace.ID, claimID string,
+) (workspace.StateVersion, error) {
+	row, err := s.queries.GetLatestStateVersionOfClaim(
+		ctx, db.GetLatestStateVersionOfClaimParams{WorkspaceID: ws.String(), ClaimID: claimID},
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
+	}
+
+	if err != nil {
+		return workspace.StateVersion{}, fmt.Errorf("select the last state version of a claim: %w", err)
+	}
+
+	return stateFromRow(row)
+}
+
 // GetStateVersions implements workspace.StateStore.
 func (s *Store) GetStateVersions(
 	ctx context.Context, ids []workspace.StateVersionID,
@@ -1095,7 +1113,50 @@ func finalizeInTx(
 		return err
 	}
 
+	if heldErr := passStrictClaim(ctx, tx.q, row, sv.Force); heldErr != nil {
+		return heldErr
+	}
+
 	return writeFinalize(ctx, tx.unitStateTx, wrow, row)
+}
+
+// passStrictClaim refuses a finalize with no claim while a strict claim is
+// live on the workspace, except of the job of that claim. A strict claim
+// registers under the same row lock, so either the claim sees this version as
+// current, or this check sees the claim. A write of the job of the claim
+// records its serial on the claim, so that a later upload under the claim
+// cannot replace it with an older document.
+//
+// Defense in depth: the service refuses the write before it reads the body.
+// This check does not rely on the service; it stays so that a claim that
+// registers after that read still stops the commit.
+func passStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionRow, force bool) error {
+	held, err := q.GetLiveStrictClaimOfWorkspace(ctx, db.GetLiveStrictClaimOfWorkspaceParams{
+		WorkspaceID: row.WorkspaceID, NowMs: row.FinalizedAtMs,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read the strict claim of the workspace: %w", err)
+	}
+
+	// Defense in depth: the service selects the claim path before reading
+	// the body. An exclusive claim that arrived later must also require
+	// the parent check and the touch of all addresses.
+	if workspace.StrictCase(held.StrictCase) != workspace.StrictWholeWorkspace &&
+		codec.SameJob(held.JobID, row.OriginJob) {
+		serials := codec.ClaimSerialRow{
+			ClaimID: held.ID, Client: row.Serial, Last: held.LastClientSerial, Base: -1, Force: force,
+		}
+
+		return setClientSerial(ctx, q, held.ID, serials.AfterDirectWrite())
+	}
+
+	return &workspace.WholeUnitHeldError{
+		Claim: held.ID, Job: held.JobID, Case: workspace.StrictCase(held.StrictCase),
+	}
 }
 
 // checkFinalizeGuards locks the workspace row and runs the port checks of a
@@ -1621,6 +1682,7 @@ func stateFromRow(row db.StateVersion) (workspace.StateVersion, error) {
 		FinalizedAtMs:     row.FinalizedAtMs,
 		UploadExpiresAtMs: row.UploadExpiresAtMs,
 		OriginJob:         row.OriginJob,
+		OriginAttempt:     row.OriginAttempt,
 		ReceivedMD5:       row.ReceivedMd5,
 		ReceivedSize:      row.ReceivedSize,
 	})
@@ -1686,6 +1748,7 @@ func insertStateVersion(ctx context.Context, q *db.Queries, row codec.StateVersi
 		FencedBy:          row.FencedBy,
 		UnlockedWrite:     row.UnlockedWrite,
 		OriginJob:         originJob,
+		OriginAttempt:     row.OriginAttempt,
 	})
 	if err != nil {
 		return fmt.Errorf("insert state version: %w", err)

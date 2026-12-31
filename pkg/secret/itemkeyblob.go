@@ -29,14 +29,19 @@ const MaxItemKeyVersion = 1 << 20
 
 // ItemKeyBlobGracePeriod is how long after its write a wrapped item key blob
 // that no committed record names stays before it is garbage. A writer puts the
-// blob before it commits the record, so a blob without a record can belong to
-// a write that still commits. The store ends each item key transaction at
-// ItemKeyAttemptDeadline (30 minutes), so no write commits later than that
-// after its put. The period of 1 hour is longer than the deadline, plus the
-// lease of an instance (30 seconds), plus ItemKeyBlobClockSkew (15 minutes),
-// the largest clock difference between the server and the blob store that the
-// rule allows.
-const ItemKeyBlobGracePeriod = time.Hour
+// blob before it starts the transaction that commits the record, so a blob
+// without a record can belong to a write that still commits. The attempt starts
+// before the put, and the store commits no record later than
+// ItemKeyAttemptDeadline (30 minutes) after that start. The clock of the
+// database gives the start and decides. The period of 24 hours is longer than the
+// deadline, plus the lease of an instance (30 seconds), plus
+// ItemKeyBlobClockSkew (15 minutes), the largest clock difference between the
+// server and the blob store that the rule allows.
+const ItemKeyBlobGracePeriod = 24 * time.Hour
+
+// MaxItemKeyBlobPage is the largest number of blobs of one call of
+// ItemKeyBlobRecords. It is the largest page of a listing of the blob store.
+const MaxItemKeyBlobPage = blob.MaxPageLimit
 
 // attemptLen is the length of the attempt part of a blob key: the length of
 // an ID of ident.NewID with no prefix.
@@ -435,22 +440,32 @@ func (b *ItemKeyBlobs) Versions(ctx context.Context, ns namespace.ID, id ItemKey
 	return keys, nil
 }
 
-// ItemKeyBlobNamer reports whether a committed record names the item key blob
-// b. A reaper gives it, from the item key records of its store. It returns an
-// error when it cannot read the records.
-type ItemKeyBlobNamer func(ctx context.Context, b ItemKeyBlob) (bool, error)
+// ItemKeyBlobRecords reads which item key blobs have a committed record. Each
+// SQL store adapter implements it and runs secrettest.RunItemKeyBlobRecords.
+//
+// The answer names the blobs that have no record, and not the blobs that have
+// one. So a blob that an answer leaves out by mistake stays.
+type ItemKeyBlobRecords interface {
+	// UnnamedItemKeyBlobs returns the blobs of blobs that no committed record
+	// of the namespace ns names, in the order of blobs. A record names one
+	// blob: its item key ID with its version and its attempt part. A shredded
+	// record still names its blob. It returns ErrInvalidItemRef for more than
+	// MaxItemKeyBlobPage blobs and for a blob of another namespace, and
+	// namespace.ErrNotFound for a namespace that the store does not hold.
+	UnnamedItemKeyBlobs(ctx context.Context, ns namespace.ID, blobs []ItemKeyBlob) ([]ItemKeyBlob, error)
+}
 
-// clockProbePrefix starts the name of the probe blob of a reaper run, in the
+// clockProbePrefix starts the name of the probe blob of a cleanup run, in the
 // item-keys directory of a namespace. No item key ID has this form.
 const clockProbePrefix = "clock-probe-"
 
-// Garbage returns the item key blobs of the namespace ns that a reaper can
+// Garbage returns the item key blobs of the namespace ns that a cleanup can
 // delete at the time now, the time of the server: the blobs that no committed
 // record names, and that are older than ItemKeyBlobGracePeriod. A writer puts
 // a blob before it commits the record that names it, so a younger blob can
 // belong to a write that still commits, and Garbage never returns it. Garbage
-// deletes no item key blob. The caller deletes the keys after it checks that
-// no backup runs.
+// deletes no item key blob. The caller passes the result to DeleteGarbage under
+// the lease of the blob deletes, so that no backup and no restore runs.
 //
 // The age of a blob comes from the clock of the blob store. So each run first
 // puts a probe blob with a new name, reads its time from the listing, and
@@ -461,18 +476,18 @@ const clockProbePrefix = "clock-probe-"
 //
 // Garbage fails closed: a blob with a time of zero or a time after now, and a
 // key that is not an item key blob key of ns, are never garbage, and an error
-// of named, of the probe or of the listing returns the error and no key. A
+// of records, of the probe or of the listing returns the error and no key. A
 // blob with a time more than ItemKeyBlobClockSkew after now returns
 // ErrItemKeyBlobClockSkew and no key.
 func (b *ItemKeyBlobs) Garbage(
-	ctx context.Context, ns namespace.ID, named ItemKeyBlobNamer, now time.Time,
+	ctx context.Context, ns namespace.ID, records ItemKeyBlobRecords, now time.Time,
 ) ([]blob.Key, error) {
-	if named == nil {
-		return nil, fmt.Errorf("%w: item key blob namer", ErrMissingDependency)
+	if records == nil {
+		return nil, fmt.Errorf("%w: item key blob records", ErrMissingDependency)
 	}
 
 	if now.IsZero() {
-		return nil, fmt.Errorf("%w: a reaper needs the time", ErrInvalidItemRef)
+		return nil, fmt.Errorf("%w: a cleanup needs the time", ErrInvalidItemRef)
 	}
 
 	v, err := b.view(ns)
@@ -489,12 +504,26 @@ func (b *ItemKeyBlobs) Garbage(
 		return nil, b.refuse(ctx, ns, "put", fmt.Errorf("put the clock probe: %w", err), scopeaudit.OutsideNamespace)
 	}
 
-	var objects []blob.Object
+	run := garbageRun{ns: ns, records: records, now: now, probe: probe}
 
-	listErr := blob.Walk(ctx, v, v.Prefix()+itemKeyDir, func(o blob.Object) error {
-		objects = append(objects, o)
+	var (
+		garbage []blob.Key
+		probes  []blob.Object
+	)
 
-		return nil
+	// The records of a page are read after its listing. The run returns no key
+	// before the whole listing passed the clock checks.
+	listErr := blob.WalkPages(ctx, v, v.Prefix()+itemKeyDir, func(page []blob.Object) error {
+		for i := range page {
+			if page[i].Key == probe {
+				probes = append(probes, page[i])
+			}
+		}
+
+		found, pageErr := run.filter(ctx, page)
+		garbage = append(garbage, found...)
+
+		return pageErr
 	})
 
 	// The probe goes in every case. A failed delete fails the run, and a later
@@ -513,13 +542,11 @@ func (b *ItemKeyBlobs) Garbage(
 		)
 	}
 
-	if clockErr := checkProbeClock(objects, probe, now); clockErr != nil {
+	if clockErr := checkProbeClock(probes, probe, now); clockErr != nil {
 		return nil, clockErr
 	}
 
-	run := garbageRun{ns: ns, named: named, now: now, probe: probe}
-
-	return run.filter(ctx, objects)
+	return garbage, nil
 }
 
 // checkProbeClock finds the probe in objects and returns
@@ -544,22 +571,22 @@ func checkProbeClock(objects []blob.Object, probe blob.Key, now time.Time) error
 	return fmt.Errorf("%w: the listing does not hold the clock probe", ErrItemKeyBlobClockSkew)
 }
 
-// garbageRun is one run of the reaper rule in the namespace ns at the time
+// garbageRun is one run of the cleanup rule in the namespace ns at the time
 // now. probe is the probe blob of the run, which is never garbage.
 type garbageRun struct {
-	named ItemKeyBlobNamer
-	now   time.Time
-	ns    namespace.ID
-	probe blob.Key
+	records ItemKeyBlobRecords
+	now     time.Time
+	ns      namespace.ID
+	probe   blob.Key
 }
 
-// filter returns the keys of objects that are garbage, with the rule of
-// Garbage. It is the one place of that rule, and it does not rely on the view
-// that listed objects.
+// filter returns the keys of the page objects that are garbage, with the rule
+// of Garbage. It is the one place of that rule, and it does not rely on the
+// view that listed objects.
 func (g garbageRun) filter(ctx context.Context, objects []blob.Object) ([]blob.Key, error) {
-	// The clock check comes first, for the whole listing: a store time far
-	// ahead of the server shows that the two clocks are not in step, so no
-	// age in the listing is certain, and no key of this run is garbage.
+	// The clock check comes first: a store time far ahead of the server shows
+	// that the two clocks are not in step, so no age in the listing is
+	// certain, and the run fails.
 	for i := range objects {
 		if objects[i].ModifiedAt.After(g.now.Add(ItemKeyBlobClockSkew)) {
 			return nil, fmt.Errorf("%w: a blob is %s ahead, the limit is %s", ErrItemKeyBlobClockSkew,
@@ -569,48 +596,181 @@ func (g garbageRun) filter(ctx context.Context, objects []blob.Object) ([]blob.K
 
 	var garbage []blob.Key
 
-	for i := range objects {
-		isGarbage, err := g.isGarbage(ctx, objects[i])
-		if err != nil {
-			return nil, err
-		}
+	asked := make([]ItemKeyBlob, 0, len(objects))
+	keys := make(map[ItemKeyBlob]blob.Key, len(objects))
 
-		if isGarbage {
+	for i := range objects {
+		part, kind := g.candidate(&objects[i])
+
+		if kind == objectOldProbe {
 			garbage = append(garbage, objects[i].Key)
 		}
+
+		if kind == objectItemKey {
+			asked = append(asked, part)
+			keys[part] = objects[i].Key
+		}
+	}
+
+	if len(asked) == 0 {
+		return garbage, nil
+	}
+
+	unnamed, err := g.records.UnnamedItemKeyBlobs(ctx, g.ns, asked)
+	if err != nil {
+		return nil, fmt.Errorf("read the records of item key blobs: %w", err)
+	}
+
+	for _, part := range unnamed {
+		// Defense in depth: the store answers with the blobs of the question.
+		// This check stays so that a wrong answer fails the run and never
+		// makes a blob garbage that the rule did not select. It does not rely
+		// on the store.
+		key, ok := keys[part]
+		if !ok {
+			return nil, fmt.Errorf("%w: the records name a blob that the cleanup did not ask about", ErrInvalidItemRef)
+		}
+
+		garbage = append(garbage, key)
 	}
 
 	return garbage, nil
 }
 
-// isGarbage reports whether obj is garbage in this run.
-func (g garbageRun) isGarbage(ctx context.Context, obj blob.Object) (bool, error) {
+// objectKind says what an object of the listing is in a cleanup run.
+type objectKind int
+
+const (
+	// objectKept is an object that the run keeps, whatever the records say.
+	objectKept objectKind = iota
+	// objectOldProbe is a probe of an earlier run that a failed delete left.
+	objectOldProbe
+	// objectItemKey is an item key blob after its grace period. It is garbage
+	// when no record names it.
+	objectItemKey
+)
+
+// candidate returns what obj is in this run. The blob is the zero value for any
+// kind but objectItemKey.
+func (g garbageRun) candidate(obj *blob.Object) (ItemKeyBlob, objectKind) {
+	var none ItemKeyBlob
+
 	// The grace period comes first: a blob of a write that still commits is
 	// never a candidate, whatever the records say now.
 	if obj.ModifiedAt.IsZero() || g.now.Sub(obj.ModifiedAt) < ItemKeyBlobGracePeriod || obj.Key == g.probe {
-		return false, nil
+		return none, objectKept
 	}
 
-	// A probe of an earlier run that a failed delete left. Only a probe of
-	// this namespace counts.
+	// Only a probe of this namespace counts.
 	if isClockProbe(g.ns, obj.Key) {
-		return true, nil
+		return none, objectOldProbe
 	}
 
 	// Defense in depth: the view lists only under the item-keys directory of
 	// ns. Each key is checked again, so a listing fault of an adapter never
-	// gives the reaper a key of another namespace or another family.
+	// gives the cleanup a key of another namespace or another family.
 	part, ok := itemKeyBlobOf(g.ns, obj.Key)
 	if !ok {
-		return false, nil
+		return none, objectKept
 	}
 
-	isNamed, err := g.named(ctx, part)
+	return part, objectItemKey
+}
+
+// DeleteGarbage deletes the blobs of keys, a result of Garbage, that still have
+// no record, and returns the number of deleted blobs. The caller holds the lease
+// of the blob deletes (blobguard.HoldLease) and passes its context.
+//
+// It reads the records again first, so no caller deletes a blob from an old
+// answer. Between Garbage and the lease, a restore can run and store a record
+// that names one of the blobs. Under the lease no restore changes a record, and
+// no new write can name an old blob. It does not read the age of a blob again.
+//
+// It returns ErrMissingDependency for nil records, and ErrInvalidItemRef for more
+// than MaxItemKeyBlobPage keys and for a key that is not an item key blob or a
+// probe of the namespace ns, before any delete. It stops at the first error of
+// the records or of a delete. The count is then the number of blobs that it
+// deleted before the error.
+func (b *ItemKeyBlobs) DeleteGarbage(
+	ctx context.Context, ns namespace.ID, records ItemKeyBlobRecords, keys []blob.Key,
+) (int, error) {
+	if records == nil {
+		return 0, fmt.Errorf("%w: item key blob records", ErrMissingDependency)
+	}
+
+	v, err := b.view(ns)
 	if err != nil {
-		return false, fmt.Errorf("read the records of item key blobs: %w", err)
+		return 0, err
 	}
 
-	return !isNamed, nil
+	free, err := stillGarbage(ctx, ns, records, keys)
+	if err != nil {
+		return 0, err
+	}
+
+	for i, key := range free {
+		// A store can ignore an ended context. The lease holds only until then.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return i, fmt.Errorf("delete item key blobs: %w", ctxErr)
+		}
+
+		if delErr := v.Delete(ctx, key); delErr != nil {
+			return i, b.refuse(
+				ctx, ns, "delete", fmt.Errorf("delete item key blob: %w", delErr), scopeaudit.OutsideNamespace,
+			)
+		}
+	}
+
+	return len(free), nil
+}
+
+// stillGarbage returns the keys that no record names now: the probes, and the
+// item key blobs that records answers.
+func stillGarbage(
+	ctx context.Context, ns namespace.ID, records ItemKeyBlobRecords, keys []blob.Key,
+) ([]blob.Key, error) {
+	if len(keys) > MaxItemKeyBlobPage {
+		return nil, fmt.Errorf("%w: %d blobs, the limit is %d", ErrInvalidItemRef, len(keys), MaxItemKeyBlobPage)
+	}
+
+	parts := make(map[blob.Key]ItemKeyBlob, len(keys))
+	asked := make([]ItemKeyBlob, 0, len(keys))
+
+	for _, key := range keys {
+		if isClockProbe(ns, key) {
+			continue
+		}
+
+		// Defense in depth: Garbage selects only blobs of its namespace, and the
+		// view refuses a key of another one. This check stays so that a mixed
+		// list deletes nothing. It does not rely on them.
+		part, ok := itemKeyBlobOf(ns, key)
+		if !ok {
+			return nil, fmt.Errorf("%w: a key that is no item key blob of the namespace", ErrInvalidItemRef)
+		}
+
+		parts[key] = part
+		asked = append(asked, part)
+	}
+
+	if len(asked) == 0 {
+		return keys, nil
+	}
+
+	unnamed, err := records.UnnamedItemKeyBlobs(ctx, ns, asked)
+	if err != nil {
+		return nil, fmt.Errorf("read the records of item key blobs again: %w", err)
+	}
+
+	free := make([]blob.Key, 0, len(keys))
+
+	for _, key := range keys {
+		if part, isItemKey := parts[key]; !isItemKey || slices.Contains(unnamed, part) {
+			free = append(free, key)
+		}
+	}
+
+	return free, nil
 }
 
 // checkDigest compares the size and the MD5 of wrapped with want. On a
@@ -645,7 +805,7 @@ func itemKeyBlobOf(ns namespace.ID, key blob.Key) (ItemKeyBlob, bool) {
 	return part, err == nil && part.Namespace == ns
 }
 
-// isClockProbe reports whether key is a probe blob of a reaper run in the
+// isClockProbe reports whether key is a probe blob of a cleanup run in the
 // namespace ns: namespaces/<ns>/item-keys/clock-probe-<20 letters and digits>.
 func isClockProbe(ns namespace.ID, key blob.Key) bool {
 	rest, ok := strings.CutPrefix(key.String(), "namespaces/"+ns.String()+"/"+itemKeyDir+clockProbePrefix)

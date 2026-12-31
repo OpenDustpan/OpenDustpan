@@ -147,38 +147,40 @@ type AuditChainState struct {
 }
 
 type AuditEntry struct {
-	Namespace     string
-	Sequence      int64
-	Subject       string
-	IdpSubject    string
-	TokenID       string
-	Action        string
-	Object        string
-	Version       string
-	ValuePath     string
-	AtMs          int64
-	SourceIp      string
-	UserAgent     string
-	Channel       string
-	AgentRun      string
-	AgentSession  string
-	ArgsDigest    string
-	BreakGlass    int64
-	DelegationID  string
-	SecretStage   string
-	Tool          string
-	Kind          string
-	Outcome       string
-	RequestID     string
-	PrevHash      string
-	Hash          string
-	ValueCount    sql.NullInt64
-	Changes       sql.NullString
-	ObjectID      string
-	FenceVersion  int64
-	Reason        string
-	PrincipalKind string
-	JobID         string
+	Namespace        string
+	Sequence         int64
+	Subject          string
+	IdpSubject       string
+	TokenID          string
+	Action           string
+	Object           string
+	Version          string
+	ValuePath        string
+	AtMs             int64
+	SourceIp         string
+	UserAgent        string
+	Channel          string
+	AgentRun         string
+	AgentSession     string
+	ArgsDigest       string
+	BreakGlass       int64
+	DelegationID     string
+	SecretStage      string
+	Tool             string
+	Kind             string
+	Outcome          string
+	RequestID        string
+	PrevHash         string
+	Hash             string
+	ValueCount       sql.NullInt64
+	Changes          sql.NullString
+	ObjectID         string
+	FenceVersion     int64
+	Reason           string
+	PrincipalKind    string
+	JobID            string
+	SubjectName      string
+	SubjectNamespace string
 }
 
 type AuditSigningKey struct {
@@ -328,11 +330,34 @@ type Collection struct {
 	CreatedAtMs int64
 }
 
+type CollectionDefault struct {
+	CollectionID         string
+	ApplyTiming          string
+	ForbidTimingOverride int64
+	Version              int64
+	UpdatedAtMs          int64
+}
+
 type CollectionMember struct {
 	UnitID        string
 	Namespace     string
 	CollectionKey string
 	AssignedAtMs  int64
+}
+
+type ConfigurationVersion struct {
+	ID                string
+	WorkspaceID       string
+	CreatedBy         string
+	CreatedAtMs       int64
+	Speculative       bool
+	State             string
+	UploadDigest      []byte
+	UploadExpiresAtMs int64
+	UploadedAtMs      int64
+	BodyMac           []byte
+	FileSet           string
+	Reason            string
 }
 
 type DriftResult struct {
@@ -344,6 +369,13 @@ type DriftResult struct {
 	CheckedAtMs   int64
 	Truncated     int64
 	ResourcesJson string
+}
+
+type DurableExpiry struct {
+	OperationID string
+	ClaimToken  int64
+	Owner       string
+	ExpiredAtMs int64
 }
 
 type DurableHeartbeat struct {
@@ -361,6 +393,7 @@ type DurableOperation struct {
 	State               string
 	Attempt             int64
 	Expiries            int64
+	LivingExpiries      int64
 	DeadlineReleases    int64
 	Failures            int64
 	LastError           string
@@ -390,6 +423,15 @@ type DurableStep struct {
 	Seq         int64
 	Result      []byte
 	DoneAtMs    int64
+}
+
+type ExternalPrincipal struct {
+	PrincipalID          string
+	Username             string
+	ClassificationRuleID string
+	ClassifiedAtMs       int64
+	ClassifiedBy         string
+	OwnerID              string
 }
 
 type FirstAdministrator struct {
@@ -845,6 +887,7 @@ type JobLog struct {
 	Step        string
 	Token       int64
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 type JobLogChunk struct {
@@ -865,6 +908,7 @@ type JobPlan struct {
 	JobID       string
 	Body        string
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 type JobToken struct {
@@ -1173,8 +1217,6 @@ type PasskeyChallenge struct {
 	PrincipalID string
 	PendingID   string
 	SessionID   string
-	Source      string
-	SourceGroup string
 	CreatedAtMs int64
 	ExpiresAtMs int64
 }
@@ -1206,6 +1248,22 @@ type PlanUploadAttempt struct {
 	CreatedAtMs int64
 }
 
+type PreviewExemption struct {
+	ID          string
+	NamespaceID string
+	UnitID      string
+	RuleID      string
+	Revision    string
+	ClassID     string
+	PrincipalID string
+	CreatorID   string
+	Reason      string
+	CreatedAtMs int64
+	Expiry      string
+	EndMs       int64
+	RevokedAtMs int64
+}
+
 type Principal struct {
 	ID             string
 	Subject        string
@@ -1220,6 +1278,7 @@ type Principal struct {
 	LastSignInAtMs sql.NullInt64
 	NamespaceID    sql.NullString
 	BreakGlass     bool
+	Name           sql.NullString
 }
 
 type PrincipalGroup struct {
@@ -1252,6 +1311,20 @@ type Profile struct {
 	DeletedAtMs        int64
 	PurgeAfterMs       int64
 	DeletionProtection int64
+}
+
+type ProfileAttachment struct {
+	NamespaceID string
+	ID          string
+	ProfileID   string
+	ObjectKind  string
+	ObjectID    string
+	Tag         string
+	Position    int64
+	AuthorityID string
+	CreatedBy   string
+	CreatedAtMs int64
+	Version     int64
 }
 
 type ProfileLabel struct {
@@ -1429,6 +1502,18 @@ type RegistryRelease struct {
 	StoredFilesJson string
 	CorruptFiles    string
 	ReleaseState    string
+}
+
+type RemoteRun struct {
+	ID                     string
+	WorkspaceID            string
+	ConfigurationVersionID string
+	CreatedBy              string
+	CreatedAtMs            int64
+	Message                string
+	EndState               string
+	Reason                 string
+	EndedAtMs              int64
 }
 
 type Restore struct {
@@ -1610,6 +1695,7 @@ type SelfServiceRequest struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -1638,6 +1724,17 @@ type SelfServiceRevision struct {
 	RecordJson       string
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
+}
+
+type ServiceClassificationRule struct {
+	ID                 string
+	Glob               string
+	ExistingPrincipals string
+	OwnerID            string
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	Revision           int64
 }
 
 type Session struct {
@@ -1694,35 +1791,34 @@ type SignInFailure struct {
 }
 
 type SignInProvider struct {
-	ProviderID       string
-	Issuer           string
-	DisplayName      string
-	ClientID         string
-	ClientSecret     []byte
-	Scopes           string
-	AutoCreate       int64
-	Enabled          int64
-	CreatedAtMs      int64
-	UpdatedAtMs      int64
-	Version          int64
-	Mode             string
-	AuthorizationUrl string
-	TokenUrl         string
-	UserinfoUrl      string
-	NameClaim        string
-	UsernameClaim    string
-	EmailClaim       string
-}
-
-type SignInRequest struct {
-	Digest      string
-	Provider    string
-	Nonce       string
-	Verifier    string
-	ReturnPath  string
-	CreatedAtMs int64
-	ExpiresAtMs int64
-	MaxAgeMs    sql.NullInt64
+	ProviderID           string
+	Issuer               string
+	DisplayName          string
+	ClientID             string
+	ClientSecret         []byte
+	Scopes               string
+	AutoCreate           int64
+	Enabled              int64
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	Version              int64
+	Mode                 string
+	AuthorizationUrl     string
+	TokenUrl             string
+	UserinfoUrl          string
+	NameClaim            string
+	UsernameClaim        string
+	EmailClaim           string
+	CasServerUrl         string
+	CasSubjectAttribute  string
+	HeaderPreset         string
+	HeaderName           string
+	HeaderIssuer         string
+	HeaderAudience       string
+	HeaderKeyUrl         string
+	HeaderSignerArn      string
+	HeaderClientID       string
+	HeaderTrustedProxies string
 }
 
 type SourceSnapshot struct {
@@ -1792,6 +1888,7 @@ type StateVersion struct {
 	ParentVersionID   string
 	BaseVersionID     string
 	ClaimID           string
+	OriginAttempt     string
 }
 
 type StoreCheck struct {
@@ -1992,6 +2089,12 @@ type UpdateJournalSequence struct {
 	Sha256   []byte
 }
 
+type UsedAssertion struct {
+	ProviderID      string
+	AssertionDigest string
+	UntilMs         int64
+}
+
 type UsedTicket struct {
 	ProviderID   string
 	TicketDigest string
@@ -2039,21 +2142,26 @@ type WorkspaceBlameItem struct {
 }
 
 type WorkspaceClaim struct {
-	ID             string
-	WorkspaceID    string
-	Seq            int64
-	Base           string
-	Addresses      string
-	Principal      string
-	JobID          string
-	TriggerName    string
-	State          string
-	StartedAtMs    int64
-	EndedAtMs      int64
-	LeaseEndsAtMs  int64
-	RenewedAtMs    int64
-	BlockerID      string
-	OverlapAddress string
+	ID               string
+	WorkspaceID      string
+	Seq              int64
+	Base             string
+	Addresses        string
+	Principal        string
+	JobID            string
+	TriggerName      string
+	State            string
+	StartedAtMs      int64
+	EndedAtMs        int64
+	LeaseEndsAtMs    int64
+	RenewedAtMs      int64
+	BlockerID        string
+	OverlapAddress   string
+	LastClientSerial int64
+	StrictCase       string
+	RefusalCase      string
+	PlanID           string
+	NoState          int64
 }
 
 type WorkspaceClaimTouch struct {
@@ -2063,6 +2171,21 @@ type WorkspaceClaimTouch struct {
 	Addresses     string
 	FinalizedAtMs int64
 	AllAddresses  int64
+}
+
+type WorkspaceClaimWait struct {
+	WorkspaceID string
+	Seq         int64
+	NamespaceID string
+	JobID       string
+	ClaimID     string
+	PlanID      string
+	HolderID    string
+	Principal   string
+	TriggerName string
+	StrictCase  string
+	HolderCase  string
+	SuccessorID string
 }
 
 type WorkspaceResourceChange struct {

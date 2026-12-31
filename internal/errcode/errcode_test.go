@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -69,6 +70,14 @@ func TestForbiddenOrder(t *testing.T) {
 		{"access limit that wraps a permission", limitedRefusal(gate.ErrLimited), errcode.GateLimited},
 		{"limit that failed to evaluate", limitedRefusal(gate.ErrRuleFailed), errcode.GateRuleFailed},
 		{
+			"limit that cannot name the principal", limitedRefusal(gate.ErrLimitPrincipal), errcode.GateLimitPrincipal,
+		},
+		{
+			"allowlist before limit that cannot name the principal",
+			errors.Join(ipallow.ErrAddressNotAllowed, gate.ErrLimitPrincipal),
+			errcode.AccessIPNotAllowed,
+		},
+		{
 			"allowlist before access limit",
 			errors.Join(ipallow.ErrAddressNotAllowed, gate.ErrLimited),
 			errcode.AccessIPNotAllowed,
@@ -102,6 +111,37 @@ func TestForbiddenOrder(t *testing.T) {
 				t.Fatalf("Forbidden(%v) = %q, want %q", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestForbiddenTextNamesTheLimit proves that the text of a 403 names the limit
+// and the decision record on one line, and that each other cause keeps the text
+// of the caller.
+func TestForbiddenTextNamesTheLimit(t *testing.T) {
+	t.Parallel()
+
+	var noRefusal *gate.RefusalError
+
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"limit that cannot name the principal": {
+			errcodetest.LimitPrincipalError(), "forbidden: the access limit namespace:acme/no-agents covers this object (error gate.limit-principal)",
+		},
+		"access limit": {
+			fmt.Errorf("%w: %w", identity.ErrDenied, &gate.RefusalError{
+				Err: gate.ErrLimited, Record: "gdr-1", Messages: []string{"limit x\r\nforbids it"}, Job: nil,
+			}),
+			"forbidden: limit x  forbids it (error gate.limited, decision record gdr-1)",
+		},
+		"no refusal in the pointer":    {fmt.Errorf("%w: %w", identity.ErrDenied, noRefusal), "no"},
+		"missing permission":           {identity.ErrDenied, "no"},
+		"the sentinel with no refusal": {gate.ErrLimitPrincipal, "no"},
+	} {
+		if got := errcode.ForbiddenText(tc.err, "no"); got != tc.want {
+			t.Errorf("%s: ForbiddenText() = %q, want %q", name, got, tc.want)
+		}
 	}
 }
 

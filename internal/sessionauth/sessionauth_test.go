@@ -294,7 +294,10 @@ func TestWithSessionMarksTheContext(t *testing.T) {
 		t.Fatal("FromSession of a plain context = true, want false")
 	}
 
-	ctx := sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""})
+	var in sessionauth.SignIn
+
+	ctx := sessionauth.WithSession(t.Context(), in)
+
 	if !sessionauth.FromSession(ctx) {
 		t.Fatal("FromSession of a marked context = false, want true")
 	}
@@ -320,7 +323,9 @@ func TestAuditChannel(t *testing.T) {
 		t.Fatalf("channel of a token request that declares api = %q, want api", got)
 	}
 
-	marked := req.WithContext(sessionauth.WithSession(req.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""}))
+	var in sessionauth.SignIn
+
+	marked := req.WithContext(sessionauth.WithSession(req.Context(), in))
 
 	if got := sessionauth.AuditChannel(marked, "Dustpan-Channel"); got != audit.ChannelConsole {
 		t.Fatalf("channel of a session request that declares api = %q, want console", got)

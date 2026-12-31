@@ -115,6 +115,7 @@ func DevPrincipalRow(id, subject string) map[string]any {
 		"id": id, "subject": subject, "display_name": "", "kind": "person", "source": "local",
 		"created_at_ms": 1, "updated_at_ms": 1, "deleted_at_ms": nil, "disabled_at_ms": nil,
 		"last_active_at_ms": 0, "last_sign_in_at_ms": nil, "namespace_id": nil, "break_glass": false,
+		"name": nil,
 	}
 }
 
@@ -182,6 +183,15 @@ func DevLocalUserRow(id, principalID string) map[string]any {
 	}
 }
 
+// DevExternalPrincipalRow returns an external_principals row with no
+// classification.
+func DevExternalPrincipalRow(principalID string) map[string]any {
+	return map[string]any{
+		"principal_id": principalID, "username": "demo", "classification_rule_id": "", "classified_at_ms": 0,
+		"classified_by": "", "owner_id": "",
+	}
+}
+
 // DevSessionGenerationRow returns a principal_session_generations row.
 func DevSessionGenerationRow(principalID string) map[string]any {
 	return map[string]any{"principal_id": principalID, "generation": 3}
@@ -223,14 +233,6 @@ func DevMemberRow(groupID, principalID string) map[string]any {
 	}
 }
 
-// DevSignInRequestRow returns a sign_in_requests row.
-func DevSignInRequestRow(digest, provider string) map[string]any {
-	return map[string]any{
-		"digest": digest, "provider": provider, "nonce": "n", "verifier": "v", "return_path": "/",
-		"created_at_ms": 1, "expires_at_ms": 4_000_000_000_000, "max_age_ms": nil,
-	}
-}
-
 // DevTempAdminRow returns a temp_admins row.
 func DevTempAdminRow(principalID, subject string) map[string]any {
 	return map[string]any{
@@ -248,6 +250,9 @@ func DevProviderRow(id string) map[string]any {
 		"enabled": false, "created_at_ms": 1, "updated_at_ms": 1, "version": 1, "mode": "oidc",
 		"authorization_url": "", "token_url": "", "userinfo_url": "",
 		"name_claim": "", "username_claim": "", "email_claim": "",
+		"cas_server_url": "", "cas_subject_attribute": "",
+		"header_preset": "", "header_name": "", "header_issuer": "", "header_audience": "",
+		"header_key_url": "", "header_signer_arn": "", "header_client_id": "", "header_trusted_proxies": "[]",
 	}
 }
 

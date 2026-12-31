@@ -62,7 +62,9 @@ grant in two requests. Each needs a recent sign-in.
    `/api/dustpan/v1/me/passkeys/register/begin` and `register/finish`
    enroll a passkey for the person who is signed in, not for a break-glass
    account. Send `POST /api/dustpan/v1/break-glass/accounts` with the person
-   and the passkey:
+   and the passkey. Do not start the subject with the ID of a sign-in
+   provider, for example `corp:`. After the account signs in, the server
+   refuses a new provider with that ID:
 
     ```json
     {
@@ -237,7 +239,7 @@ To read the entries of a session, read the installation log and look for the
 ID of the session. The notification `break-glass.used` gives this ID:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/audit/entries?organization=@server"
 ```
 

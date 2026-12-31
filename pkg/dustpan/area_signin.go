@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
@@ -46,12 +47,18 @@ type signInGates struct {
 	// gate; nil mounts no passkey sign-in route.
 	passkeyGate      *authgate.Gate
 	passkeyBeginGate *authgate.Gate
+	// secondFactorBeginGate is the per-address limit of the starts of a passkey as
+	// a second factor. nil mounts no second factor route.
+	secondFactorBeginGate *authgate.Gate
 }
 
 // noSignInGates returns the gates of a store that keeps no access tokens:
 // no gate.
 func noSignInGates() signInGates {
-	return signInGates{gate: nil, signInGate: nil, passwordGate: nil, passkeyGate: nil, passkeyBeginGate: nil}
+	return signInGates{
+		gate: nil, signInGate: nil, passwordGate: nil, passkeyGate: nil, passkeyBeginGate: nil,
+		secondFactorBeginGate: nil,
+	}
 }
 
 // gateEnv holds what every failure gate of the token lookups shares: the count
@@ -182,18 +189,19 @@ func newAccessTokenGates(tokens *accesstoken.Service, env gateEnv) (*authgate.Ga
 		return nil, noSignInGates(), fmt.Errorf("passkey gate: %w", err)
 	}
 
-	passkeyBeginGate, err := authgate.NewRefusing(authgate.Config{
-		Next: refuseAll{}, Charge: nil, Logger: env.logger, Now: env.now,
-		Failures: env.failures, Window: 0, CounterErrors: nil, Scope: passkeyBeginGateScope,
-		Burst: 0, Refill: 0, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
-	})
+	passkeyBeginGate, err := newPasskeyBeginGate(env.logger, env.now)
 	if err != nil {
-		return nil, noSignInGates(), fmt.Errorf("passkey begin gate: %w", err)
+		return nil, noSignInGates(), err
+	}
+
+	secondFactorBeginGate, err := newSecondFactorBeginGate(env.logger, env.now)
+	if err != nil {
+		return nil, noSignInGates(), err
 	}
 
 	gates := signInGates{
 		gate: gate, signInGate: signInGate, passwordGate: passwordGate, passkeyGate: passkeyGate,
-		passkeyBeginGate: passkeyBeginGate,
+		passkeyBeginGate: passkeyBeginGate, secondFactorBeginGate: secondFactorBeginGate,
 	}
 
 	return gate, gates, nil
@@ -292,9 +300,12 @@ const passwordGateScope = "password"
 const passkeyGateScope = "passkey"
 
 // The failure budget of a passkey sign-in: 20 failed responses of one source
-// address refuse that address for 15 minutes. The window of the shared count
-// is the same 15 minutes. A passkey cannot be guessed, so this limit bounds
-// the load of the route and not the guesses of a secret.
+// address in 15 minutes. The window of the shared count is the same 15 minutes.
+// Over it, the server refuses only an end with no valid, unused challenge, and
+// the refusals share audit entries. An end with a valid challenge still gets its
+// check, so that a caller with no account cannot stop the sign-in of another
+// person of the address. A passkey cannot be guessed, so this limit bounds the
+// load of the route and not the guesses of a secret.
 const (
 	passkeyFailureLimit  = 20
 	passkeyFailureWindow = 15 * time.Minute
@@ -302,8 +313,8 @@ const (
 
 // newPasskeyFailureGate returns the gate of the failed responses of a passkey
 // sign-in. It refuses a source over the budget at once, with no wait. The
-// budget refills one unit in the window, so a source that spent it stays
-// refused for the window.
+// budget refills one unit in the window, so a source that spent it stays over it
+// for the window.
 func newPasskeyFailureGate(
 	failures authgate.FailureCounter, logger *slog.Logger, now func() time.Time,
 ) (*authgate.Gate, error) {
@@ -322,6 +333,58 @@ func newPasskeyFailureGate(
 // passkeyBeginGateScope names the budget of the begins of a passkey sign-in in
 // the shared count.
 const passkeyBeginGateScope = "passkeybegin"
+
+// The budget of the begins of a passkey sign-in: 30 begins of one source
+// address, with one more each 2 seconds. Over it, each begin of the address
+// waits 1 second.
+const (
+	passkeyBeginBurst  = 30
+	passkeyBeginRefill = 2 * time.Second
+	passkeyBeginDelay  = time.Second
+)
+
+// newPasskeyBeginGate returns the gate of the begins of a passkey sign-in. It
+// slows a source over the budget and never refuses it: a person can share the
+// address with a caller who floods the route. For that reason no count of the
+// waiting begins ends a wait. It counts no begins of all sources together: over
+// the count of sources that it tracks, it forgets the source that it saw least
+// recently, and a new source always gets a full budget. It keeps the count in
+// this process only, because a begin writes no database row.
+func newPasskeyBeginGate(logger *slog.Logger, now func() time.Time) (*authgate.Gate, error) {
+	gate, err := authgate.New(authgate.Config{
+		Next: refuseAll{}, Charge: nil, Logger: logger, Now: now,
+		Failures: nil, Window: 0, CounterErrors: nil, Scope: passkeyBeginGateScope,
+		Burst: passkeyBeginBurst, Refill: passkeyBeginRefill, Penalty: passkeyBeginDelay, MaxWaiting: math.MaxInt,
+		MaxSources: 0,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("passkey begin gate: %w", err)
+	}
+
+	return gate, nil
+}
+
+// secondFactorBeginGateScope names the budget of the starts of a passkey as a
+// second factor.
+const secondFactorBeginGateScope = "secondfactorbegin"
+
+// newSecondFactorBeginGate returns the gate of the starts of a passkey as a second
+// factor. It has the numbers of the begins of a passkey sign-in, but it refuses a
+// source over the budget: such a start writes a database row, and only a person
+// with a correct password gets to this budget. It keeps the count in this process
+// only.
+func newSecondFactorBeginGate(logger *slog.Logger, now func() time.Time) (*authgate.Gate, error) {
+	gate, err := authgate.NewRefusing(authgate.Config{
+		Next: refuseAll{}, Charge: nil, Logger: logger, Now: now,
+		Failures: nil, Window: 0, CounterErrors: nil, Scope: secondFactorBeginGateScope,
+		Burst: passkeyBeginBurst, Refill: passkeyBeginRefill, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("second factor begin gate: %w", err)
+	}
+
+	return gate, nil
+}
 
 // refuseAll is the Next of the sign-in gate. The sign-in routes never look
 // up a token through that gate; if one does, it gets no principal.
@@ -350,13 +413,6 @@ func redirectMethod(
 	return m, nil
 }
 
-// configuredProviderOn is the switch of a provider of the configuration of
-// the server. No API turns such a provider off: a change of the
-// configuration and a restart remove it.
-func configuredProviderOn(context.Context) (bool, error) {
-	return true, nil
-}
-
 // signInServiceInputs holds the values that newSignInService reads.
 type signInServiceInputs struct {
 	principals *principal.Service
@@ -367,15 +423,22 @@ type signInServiceInputs struct {
 	sessions *session.Sessions
 	audit    audit.ServerStore
 	logger   *slog.Logger
+	// secondFactor stands between a correct password and a session. nil means
+	// that the server has no built-in MFA.
+	secondFactor signinsvc.SecondFactor
+	// nextToSSO reports the password sign-in next to an SSO provider.
+	nextToSSO func(ctx context.Context) (bool, error)
 	// onAuditFailure is called when the audit entry of a refused sign-in is
 	// not written. nil means no call.
 	onAuditFailure func()
 	// removals records the removals of a group claim sync for the removal
 	// alert. nil records nothing.
 	removals *removalalertsvc.Service
-	// reach is the reach config that the protected-group check reads. A reach
-	// config with a missing port makes every group protected.
-	reach access.ReachConfig
+	// protected gives the protected-group check of a group claim sync. nil
+	// makes every group protected.
+	protected groupclaims.ProtectedGroups
+	// bindings keeps the records of the providers of the configuration.
+	bindings signinsvc.Bindings
 	// cover gives the cover check of each add of a group claim sync. nil
 	// refuses each add.
 	cover groupclaims.CoverCheck
@@ -391,10 +454,13 @@ type groupClaimStore interface {
 // protectedGroupsOf returns the protected-group check of a group claim sync.
 // A check that fails returns its error unchanged. The applier then refuses
 // each add with the reason that the check failed, and the sync fails closed.
-func protectedGroupsOf(reach access.ReachConfig) groupclaims.ProtectedGroups {
-	return func(ctx context.Context, ids []string) (map[string]bool, error) {
-		return access.ProtectedGroups(ctx, reach, ids)
+// With no access service it returns nil, and every group is protected.
+func protectedGroupsOf(grants *access.Service) groupclaims.ProtectedGroups {
+	if grants == nil {
+		return nil
 	}
+
+	return grants.ProtectedGroupsIn
 }
 
 // errSignInStore reports a store that cannot serve the sign-in service.
@@ -420,7 +486,7 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 		return nil, fmt.Errorf("%w: it gives no group claim applier", errSignInStore)
 	}
 
-	applier := applierStore.GroupClaimApplier(nil, protectedGroupsOf(in.reach), in.cover)
+	applier := applierStore.GroupClaimApplier(nil, in.protected, in.cover)
 	if applier == nil {
 		return nil, fmt.Errorf("%w: its group claim applier is nil", errSignInStore)
 	}
@@ -451,6 +517,9 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 	}
 
 	svc, err := signinsvc.New(signinsvc.Config{
+		SecondFactor:   in.secondFactor,
+		NextToSSO:      in.nextToSSO,
+		Bindings:       in.bindings,
 		Principals:     in.principals,
 		Disabler:       records,
 		Generations:    generations,

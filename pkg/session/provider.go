@@ -23,7 +23,10 @@ type ProviderStore interface {
 	// BindProvider records issuer for the provider ID id at the time at,
 	// when id has no record, and returns the issuer of the record: issuer
 	// itself after the first call, or the issuer of an earlier call. It
-	// writes no audit entry.
+	// writes no audit entry. In the transaction of the first record, it
+	// counts the principals of id. When CheckFirstBinding refuses the
+	// binding, it writes no record and returns ErrBindingLost for a
+	// directory or ErrProviderHasPeople for another kind of provider.
 	BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error)
 }
 
@@ -56,12 +59,20 @@ func (issuerChangedError) Unwrap() error { return ErrIssuerChanged }
 // identifies its people. For an OpenID provider that is its Issuer. For a
 // plain OAuth 2.0 provider, Issuer is empty, and its UserinfoURL identifies
 // its people instead. For an LDAP provider, Issuer is empty and DirectoryURL,
-// the URL of its directory, identifies its people.
+// the URL of its directory, identifies its people. For a CAS provider, only
+// CASServerURL and CASSubjectAttribute are set, and both identify its people.
+// For a header provider, only HeaderIssuer and HeaderKeySource are set: the
+// issuer of the signed token, and the key URL. The ARN of the load balancer and
+// a "#" come before the key URL of an AWS load balancer.
 type Provider struct {
-	ID           string
-	Issuer       string
-	UserinfoURL  string
-	DirectoryURL string
+	ID                  string
+	Issuer              string
+	UserinfoURL         string
+	DirectoryURL        string
+	CASServerURL        string
+	CASSubjectAttribute string
+	HeaderIssuer        string
+	HeaderKeySource     string
 }
 
 // directoryBindingPrefix starts the binding of an LDAP provider, so that the
@@ -77,8 +88,18 @@ const subjectBindingSuffix = "#sub"
 // URL in the form of NormalizeEndpoint, then "#sub", or for an LDAP provider
 // "ldap:" and the directory URL in the form of NormalizeDirectoryURL.
 // BindProviders checks the directory URL before it calls binding, so the
-// fallback to the raw text is not reachable there.
+// fallback to the raw text is not reachable there. For a CAS provider it is
+// "cas:", the server URL, "#" and the subject attribute. For a header provider
+// it is "header:", the issuer, "#" and the source of the keys.
 func (p Provider) binding() string {
+	if p.hasHeader() {
+		return headerBinding(p.HeaderIssuer, p.HeaderKeySource)
+	}
+
+	if p.hasCAS() {
+		return casBinding(p.CASServerURL, p.CASSubjectAttribute)
+	}
+
 	if p.DirectoryURL != "" {
 		n, err := NormalizeDirectoryURL(p.DirectoryURL)
 		if err != nil {
@@ -117,12 +138,17 @@ func (p Provider) matches(recorded string) bool {
 // change of the case of the scheme or the host, or a trailing slash, is
 // the same issuer.
 func BindProviders(ctx context.Context, store ProviderStore, providers []Provider, at time.Time) error {
-	for _, p := range providers {
+	for i := range providers {
+		p := providers[i]
 		if err := checkProviderText(p); err != nil {
 			return err
 		}
 
 		recorded, err := store.BindProvider(ctx, p.ID, p.binding(), at)
+		if errors.Is(err, ErrBindingLost) {
+			return bindingLostError{id: p.ID, unproved: errors.Is(err, errBindingUnproved)}
+		}
+
 		if err != nil {
 			return fmt.Errorf("record the issuer of sign-in provider %q: %w", p.ID, err)
 		}
@@ -131,23 +157,54 @@ func BindProviders(ctx context.Context, store ProviderStore, providers []Provide
 			continue
 		}
 
-		if p.DirectoryURL != "" {
-			return directoryChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
-		}
-
-		if p.Issuer == "" {
-			return identityChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
-		}
-
-		return issuerChangedError{id: p.ID, recorded: recorded, configured: p.Issuer}
+		return p.bindingChanged(recorded)
 	}
 
 	return nil
 }
 
-// checkProviderText refuses a provider whose directory URL or issuer has a
-// form that the server never records.
+// bindingChanged describes what changed for this kind of provider.
+func (p Provider) bindingChanged(recorded string) error {
+	if p.hasHeader() {
+		return headerChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
+	}
+
+	if p.hasCAS() {
+		return casChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
+	}
+
+	if p.DirectoryURL != "" {
+		return directoryChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
+	}
+
+	if p.Issuer == "" {
+		return identityChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
+	}
+
+	return issuerChangedError{id: p.ID, recorded: recorded, configured: p.Issuer}
+}
+
+// checkProviderText refuses a provider whose directory URL, issuer, CAS
+// settings or header settings have a form that the server never records.
 func checkProviderText(p Provider) error {
+	// Defense in depth: ProviderConfig.Validate checks the CAS settings of a
+	// stored provider. This check stays so that a caller of the session layer
+	// cannot bind a provider to a CAS server URL with user information or to
+	// no subject attribute. It does not rely on that check.
+	// The same is true for the issuer and the source of the keys of a header
+	// provider.
+	if p.hasHeader() {
+		if err := checkHeaderBinding(p); err != nil {
+			return fmt.Errorf("sign-in provider %q: %w", p.ID, err)
+		}
+	}
+
+	if p.hasCAS() {
+		if err := validateCAS(p.CASServerURL, p.CASSubjectAttribute); err != nil {
+			return fmt.Errorf("sign-in provider %q: %w", p.ID, err)
+		}
+	}
+
 	// Defense in depth: ldapauth.parseURL checks the directory URL when
 	// the server starts. This check stays so that a caller of the session
 	// layer cannot bind a provider to a URL with user information, a
@@ -200,9 +257,9 @@ func (e directoryChangedError) Error() string {
 	recorded := displayRecordedDirectory(e.recorded)
 
 	return fmt.Sprintf("sign-in provider %q has the directory URL %q in the database and the directory URL %q in "+
-		"the configuration, so set the URL (--ldap-url) back to %q, or set a new provider ID (--ldap-provider) "+
-		"only if the directory changed", e.id, recorded, displayRecordedDirectory(e.configured),
-		recorded)
+		"the configuration, so set the URL (--ldap-url) back to %q, or set a new provider ID (--ldap-provider) for "+
+		"other people, or, if the new URL serves the same people, start without the LDAP flags or "+
+		"with the old URL, call "+rebindProcedure, e.id, recorded, displayRecordedDirectory(e.configured), recorded, e.id)
 }
 
 // notValidDirectoryURL is the text that the refusal shows in place of a

@@ -186,8 +186,21 @@ func (s readsStore) GrantsOf(ctx context.Context, subject Subject) ([]Grant, err
 	return grants, nil
 }
 
-func (readsStore) GrantsOfSubjects(_ context.Context, _ []Subject) ([]Grant, error) {
-	return nil, fmt.Errorf("%w: grants of subjects", errNoReachReadInWrite)
+// GrantsOfSubjects reads the grants of each subject on its own: a write reads
+// the few groups of one sync, and GrantReads has no batch read.
+func (s readsStore) GrantsOfSubjects(ctx context.Context, subjects []Subject) ([]Grant, error) {
+	var out []Grant
+
+	for _, subject := range subjects {
+		grants, err := s.GrantsOf(ctx, subject)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, grants...)
+	}
+
+	return out, nil
 }
 
 func (s readsStore) GetRoles(ctx context.Context, ids []string) ([]Role, error) {

@@ -33,6 +33,7 @@ func restoreStagingCases() []restoreCase {
 			name: "a restore that keeps access compares each namespace by its ID",
 			test: testRestoreKeepAccessComparesIDs,
 		},
+		{name: "a restore keeps the name of a service in the audit log", test: testRestoreKeepsAuditName},
 	}
 }
 
@@ -383,7 +384,8 @@ func (r *stagedRestore) finishAndCleanNext(t *testing.T, foreign backup.StagingA
 
 	end := backup.RestoreEnd{
 		ID: r.id, State: backup.RestoreFailed, Error: "stopped", EndedAt: now(), DevReport: nil,
-		LeaveMaintenance: false,
+		LeaveMaintenance: false, Audit: nil,
+		LiveUnchanged: false,
 	}
 
 	if _, err := r.ops.FinishRestore(ctx, r.held.Claim.Step(backup.RestoreStepFinish), end); err != nil {

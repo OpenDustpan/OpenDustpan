@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"maps"
@@ -81,8 +82,8 @@ type SessionsConfig struct {
 	Now        func() time.Time
 }
 
-// Sessions starts, checks and ends console sessions, and keeps the sign-in
-// requests between the start and the callback of a sign-in.
+// Sessions starts, checks and ends console sessions. It also makes and checks
+// the sign-in request, which the browser keeps sealed.
 type Sessions struct {
 	store      Store
 	providers  ProviderSessionStore
@@ -166,10 +167,13 @@ type AlertStore interface {
 	// notify.ErrInvalid and changes nothing, no session included. A
 	// notification with the dedupe key of a stored one is skipped, as
 	// everywhere else in the outbox.
-	CreateSessionWithAlert(ctx context.Context, s Session, d Digest, e audit.Entry, n notify.Notification) error
+	CreateSessionWithAlert(
+		ctx context.Context, s Session, d Digest, e audit.Entry, n notify.Notification,
+	) (Session, error)
 }
 
-// Start begins a session for in and returns it with its secret. e is the
+// Start begins a session for in and returns it, as the store holds it, with its
+// secret. The generation is the stored one, also when in names none. e is the
 // entry of the caller; Start sets its time, scope, kind, outcome and
 // object. It returns the errors of Store.CreateSession, or of
 // ProviderSessionStore.CreateProviderSession when in.Stored.
@@ -201,16 +205,26 @@ func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session,
 		Generation:   in.Generation,
 	}
 
-	if err := sess.Validate(); err != nil {
-		return Session{}, Secret{}, err
+	if invalidErr := sess.Validate(); invalidErr != nil {
+		return Session{}, Secret{}, invalidErr
 	}
 
 	change := entry(e, at, FullRef(in.PrincipalID, sess.ID))
-	if err := s.create(ctx, in, sess, DigestOf(secret), change); err != nil {
+
+	stored, err := s.create(ctx, in, sess, DigestOf(secret), change)
+	if err != nil {
 		return Session{}, Secret{}, fmt.Errorf("start session: %w", err)
 	}
 
-	return sess, secret, nil
+	// Defense in depth: a store never answers a session with no generation, and
+	// the sealer refuses to make an access cookie for one. This check stays so
+	// that a store that forgets the generation stops the sign-in here. It does
+	// not rely on them. The stored session stays, but nobody gets its secret.
+	if stored.Generation == 0 {
+		return Session{}, Secret{}, fmt.Errorf("start session: %w", errNoGeneration)
+	}
+
+	return stored, secret, nil
 }
 
 // Authenticate returns the session with the secret and its owner when the
@@ -258,9 +272,12 @@ func (s *Sessions) SignOut(ctx context.Context, e audit.Entry, principalID, id s
 // authorization request and the binding cookie carry (NewSecret makes
 // one), the provider, the nonce and the PKCE verifier of the authorization
 // request, the return path, and the max_age of the authorization request
-// when HasMaxAge is true.
+// when HasMaxAge is true. Method is the kind of the sign-in method: a request of
+// MethodOIDC and of MethodOAuth has a nonce and a verifier, and one of MethodCAS
+// has neither. No other method starts a request.
 type Begin struct {
 	State      Secret
+	Method     MethodKind
 	Provider   string
 	Nonce      string
 	Verifier   string
@@ -269,10 +286,30 @@ type Begin struct {
 	HasMaxAge  bool
 }
 
-// BeginRequest stores a new sign-in request, keyed by the digest of its
-// state. The request expires after RequestLifetime. It returns ErrInvalid
-// when in fails validation, and ErrAlreadyExists when the state is taken.
-func (s *Sessions) BeginRequest(ctx context.Context, in Begin) error {
+// proofFits reports whether in has exactly the nonce and the PKCE verifier that
+// its method needs. A plain OAuth 2.0 request sends no nonce, but it keeps a
+// random one, because the store refuses a verifier with no nonce.
+func (in Begin) proofFits() bool {
+	if in.Method == MethodCAS {
+		return in.Nonce == "" && in.Verifier == ""
+	}
+
+	hasClient := in.Method == MethodOIDC || in.Method == MethodOAuth
+
+	return hasClient && in.Nonce != "" && in.Verifier != ""
+}
+
+// NewRequest returns the claims of the sign-in request cookie of in: the
+// request, which expires after RequestLifetime, and the digest of its state.
+// It returns ErrInvalid when in fails validation.
+func (s *Sessions) NewRequest(in Begin) (RequestClaims, error) {
+	if !in.proofFits() {
+		return RequestClaims{}, fmt.Errorf(
+			"begin sign-in: %w: the nonce and the verifier do not fit the method %q",
+			ErrInvalid,
+			in.Method,
+		)
+	}
 	at := s.Now()
 	r := Request{
 		CreatedAt:  at,
@@ -285,34 +322,34 @@ func (s *Sessions) BeginRequest(ctx context.Context, in Begin) error {
 		HasMaxAge:  in.HasMaxAge,
 	}
 
-	if err := s.store.CreateRequest(ctx, r, DigestOf(in.State)); err != nil {
-		return fmt.Errorf("begin sign-in: %w", err)
+	if err := r.Validate(); err != nil {
+		return RequestClaims{}, fmt.Errorf("begin sign-in: %w", err)
 	}
 
-	return nil
+	return RequestClaims{Request: r, StateDigest: DigestOf(in.State), RefreshKey: Thumbprint{}}, nil
 }
 
-// TakeRequest returns the sign-in request with the state and deletes it, so
-// that it works once. It returns ErrNotFound when no request has the
-// state, or when it expired.
-func (s *Sessions) TakeRequest(ctx context.Context, state Secret) (Request, error) {
-	r, err := s.store.TakeRequest(ctx, DigestOf(state), s.Now())
-	if err != nil {
-		return Request{}, fmt.Errorf("take sign-in request: %w", err)
+// MatchRequest returns the request of the opened cookie c for a callback of
+// the provider with the state of its query. It returns ErrNotFound when the
+// digest of state is not the one of c, when c is of another provider, when
+// it expired, or when its request is not one that NewRequest makes.
+func (s *Sessions) MatchRequest(c RequestClaims, state Secret, provider string) (Request, error) {
+	digest, now, r := DigestOf(state), s.Now(), c.Request
+
+	if subtle.ConstantTimeCompare(digest[:], c.StateDigest[:]) != 1 || r.Provider != provider {
+		return Request{}, fmt.Errorf("%w: the sign-in request is not the one of the callback", ErrNotFound)
+	}
+
+	// Defense in depth: the open of the cookie refuses an expired one too, and
+	// the start validates each request before the seal. These checks stay so
+	// that a sealer that omits them, or a cookie that other code sealed, gives
+	// no long life and no return path to another host.
+	if now.Before(r.CreatedAt) || !now.Before(r.ExpiresAt) ||
+		r.ExpiresAt.Sub(r.CreatedAt) > RequestLifetime || r.Validate() != nil {
+		return Request{}, fmt.Errorf("%w: the sign-in request expired or is not valid", ErrNotFound)
 	}
 
 	return r, nil
-}
-
-// PruneRequests deletes the sign-in requests that expired at or before
-// now, and returns how many it deleted.
-func (s *Sessions) PruneRequests(ctx context.Context) (int64, error) {
-	n, err := s.store.PruneRequests(ctx, s.Now())
-	if err != nil {
-		return 0, fmt.Errorf("prune sign-in requests: %w", err)
-	}
-
-	return n, nil
 }
 
 // entry completes the entry of the caller for one change of the record
@@ -328,7 +365,7 @@ func entry(e audit.Entry, at time.Time, object string) audit.Entry {
 }
 
 // create stores sess, through the provider session store when in.Stored.
-func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest, e audit.Entry) error {
+func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest, e audit.Entry) (Session, error) {
 	if in.Alert != nil {
 		return s.createWithAlert(ctx, in, sess, d, e)
 	}
@@ -338,7 +375,7 @@ func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest,
 	}
 
 	if s.providers == nil {
-		return fmt.Errorf("%w: provider session store", ErrMissingDependency)
+		return Session{}, fmt.Errorf("%w: provider session store", ErrMissingDependency)
 	}
 
 	return s.providers.CreateProviderSession(ctx, sess, d, e)
@@ -347,10 +384,14 @@ func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest,
 // createWithAlert stores sess and the alert of the Start together. It
 // fails closed: a store that cannot write an alert, or a Start with a stored
 // provider, stores no session.
-func (s *Sessions) createWithAlert(ctx context.Context, in Start, sess Session, d Digest, e audit.Entry) error {
+func (s *Sessions) createWithAlert(
+	ctx context.Context, in Start, sess Session, d Digest, e audit.Entry,
+) (Session, error) {
 	alerts, ok := s.store.(AlertStore)
 	if !ok || in.Stored {
-		return fmt.Errorf("%w: a store that writes a session and an alert in one transaction", ErrMissingDependency)
+		return Session{}, fmt.Errorf(
+			"%w: a store that writes a session and an alert in one transaction", ErrMissingDependency,
+		)
 	}
 
 	n := *in.Alert

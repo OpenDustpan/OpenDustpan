@@ -476,6 +476,27 @@ func (s *Store) GetStateVersion(
 	return stateFromRow(row)
 }
 
+// LatestStateVersionOfClaim implements workspace.StateStore.
+func (s *Store) LatestStateVersionOfClaim(
+	ctx context.Context, ws workspace.ID, claimID string,
+) (workspace.StateVersion, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	row, err := s.queries.GetLatestStateVersionOfClaim(
+		ctx, db.GetLatestStateVersionOfClaimParams{WorkspaceID: ws.String(), ClaimID: claimID},
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
+	}
+
+	if err != nil {
+		return workspace.StateVersion{}, fmt.Errorf("select the last state version of a claim: %w", err)
+	}
+
+	return stateFromRow(row)
+}
+
 // GetStateVersions implements workspace.StateStore.
 func (s *Store) GetStateVersions(
 	ctx context.Context, ids []workspace.StateVersionID,
@@ -935,9 +956,14 @@ func (s *Store) FinalizeStateVersionForClaim(
 		if liveErr != nil {
 			return liveErr
 		}
-
+		if serialErr := recordFinalizeSerial(ctx, q, &live, &sv); serialErr != nil {
+			return serialErr
+		}
 		if writeErr := writeFinalize(ctx, tx.unitStateTx, wrow, row); writeErr != nil {
 			return writeErr
+		}
+		if touchErr := touchOfFinalize(ctx, q, wrow.ID, row.ID, c); touchErr != nil {
+			return touchErr
 		}
 		return recordMerge(
 			ctx,
@@ -949,6 +975,7 @@ func (s *Store) FinalizeStateVersionForClaim(
 				Version:     row.ID,
 				Parent:      wrow.CurrentStateVersionID,
 				Base:        live.Base,
+				NoState:     live.NoState != 0,
 				Claim:       live.ID,
 				Job:         live.JobID,
 				Holder:      live.Holder,
@@ -975,6 +1002,65 @@ func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error 
 	}
 	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
 		return fmt.Errorf("record merge: %w", err)
+	}
+	return nil
+}
+
+// recordFinalizeSerial checks the durable attempt for an exclusive write.
+// A stream declared a placeholder. Its final serial comes from the document.
+func recordFinalizeSerial(
+	ctx context.Context,
+	q *db.Queries,
+	live *db.GetLiveClaimOfStateVersionRow,
+	sv *workspace.StateVersion,
+) error {
+	if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace {
+		// Defense in depth: the service rejects force before it reads
+		// the body. Do not rely on it for either the pending or final flag.
+		if sv.Force || live.Force {
+			return workspace.ErrJobWrite
+		}
+		if err := checkWholeAttempt(ctx, q, sv.Workspace.String(), live); err != nil {
+			return err
+		}
+		live.ClientSerial = sv.Serial
+	}
+	return recordClientSerial(ctx, q, live)
+}
+
+// recordClientSerial checks the client serial of the pending version against
+// the claim live, and records it as the last one of the claim. SQLite
+// runs one write transaction at a time, so two commits of one claim run one
+// after the other.
+func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClaimOfStateVersionRow) error {
+	serials := codec.ClaimSerialRow{
+		ClaimID: live.ID, Client: live.ClientSerial, Last: live.LastClientSerial, Base: live.BaseSerial,
+		Force: live.Force,
+	}
+	if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace && live.NoState != 0 &&
+		live.Base == "" &&
+		live.LastClientSerial == -1 {
+		return setClientSerial(ctx, q, live.ID, live.ClientSerial)
+	}
+	if err := serials.Check(); err != nil {
+		return err
+	}
+	return setClientSerial(ctx, q, live.ID, live.ClientSerial)
+}
+
+// setClientSerial records serial as the last client serial of the live claim
+// claimID.
+func setClientSerial(ctx context.Context, q *db.Queries, claimID string, serial int64) error {
+	n, err := q.RecordWorkspaceClaimSerial(ctx, db.RecordWorkspaceClaimSerialParams{ClientSerial: serial, ID: claimID})
+	if err != nil {
+		return fmt.Errorf("record client serial of claim: %w", err)
+	}
+	// Defense in depth: the read of the live claim runs in this transaction and
+	// gives no row for a claim that ended. This check does not rely on that read
+	// or on the lock. It stays so that a commit never goes on with a client
+	// serial that no claim recorded.
+	if n != 1 {
+		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, claimID)
 	}
 	return nil
 }
@@ -1267,7 +1353,50 @@ func finalizeInTx(
 		return err
 	}
 
+	if heldErr := passStrictClaim(ctx, tx.q, row, sv.Force); heldErr != nil {
+		return heldErr
+	}
+
 	return writeFinalize(ctx, tx.unitStateTx, wrow, row)
+}
+
+// passStrictClaim refuses a finalize with no claim while a strict claim is
+// live on the workspace, except of the job of that claim. A strict claim
+// registers under the same row lock, so either the claim sees this version as
+// current, or this check sees the claim. A write of the job of the claim
+// records its serial on the claim, so that a later upload under the claim
+// cannot replace it with an older document.
+//
+// Defense in depth: the service refuses the write before it reads the body.
+// This check does not rely on the service; it stays so that a claim that
+// registers after that read still stops the commit.
+func passStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionRow, force bool) error {
+	held, err := q.GetLiveStrictClaimOfWorkspace(ctx, db.GetLiveStrictClaimOfWorkspaceParams{
+		WorkspaceID: row.WorkspaceID, NowMs: row.FinalizedAtMs,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read the strict claim of the workspace: %w", err)
+	}
+
+	// Defense in depth: the service selects the claim path before reading
+	// the body. An exclusive claim that arrived later must also require
+	// the parent check and the touch of all addresses.
+	if workspace.StrictCase(held.StrictCase) != workspace.StrictWholeWorkspace &&
+		codec.SameJob(held.JobID, row.OriginJob) {
+		serials := codec.ClaimSerialRow{
+			ClaimID: held.ID, Client: row.Serial, Last: held.LastClientSerial, Base: -1, Force: force,
+		}
+
+		return setClientSerial(ctx, q, held.ID, serials.AfterDirectWrite())
+	}
+
+	return &workspace.WholeUnitHeldError{
+		Claim: held.ID, Job: held.JobID, Case: workspace.StrictCase(held.StrictCase),
+	}
 }
 
 // checkFinalizeGuards runs the port checks of a finalize and returns the
@@ -1747,6 +1876,7 @@ func stateFromRow(row db.StateVersion) (workspace.StateVersion, error) {
 		FinalizedAtMs:     row.FinalizedAtMs,
 		UploadExpiresAtMs: row.UploadExpiresAtMs,
 		OriginJob:         row.OriginJob,
+		OriginAttempt:     row.OriginAttempt,
 		ReceivedMD5:       row.ReceivedMd5,
 		ReceivedSize:      row.ReceivedSize,
 	})
@@ -1857,6 +1987,7 @@ func insertStateVersion(ctx context.Context, q *db.Queries, row codec.StateVersi
 		FencedBy:          row.FencedBy,
 		UnlockedWrite:     row.UnlockedWrite,
 		OriginJob:         originJob,
+		OriginAttempt:     row.OriginAttempt,
 	})
 	if err != nil {
 		return fmt.Errorf("insert state version: %w", err)
@@ -2078,6 +2209,9 @@ func lostWorkspaceSave(ctx context.Context, q *db.Queries, id string) error {
 func (s *Store) DiscardStateVersion(
 	ctx context.Context, id workspace.StateVersionID, fence namespace.Fence,
 ) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
 		if _, err := q.DeleteStateVersion(ctx, id.String()); err != nil {
 			return fmt.Errorf("discard pending state: %w", err)
@@ -2110,5 +2244,32 @@ func writeWorkspaceLastRelease(ctx context.Context, q *db.Queries, w workspace.W
 		return fmt.Errorf("update inventory last release: %w", err)
 	}
 
+	return nil
+}
+
+// checkWholeAttempt holds the operation through commit and checks its lease
+// against the database clock. Defense in depth: the parent check cannot
+// detect takeover before the first snapshot. Check the live attempt here.
+func checkWholeAttempt(
+	ctx context.Context,
+	q *db.Queries,
+	workspaceID string,
+	live *db.GetLiveClaimOfStateVersionRow,
+) error {
+	row, err := q.GetJobClaim(ctx, db.GetJobClaimParams{ID: live.JobID, UnitID: workspaceID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return workspace.ErrClaimEnded
+	}
+	if err != nil {
+		return fmt.Errorf("read the job of the workspace claim: %w", err)
+	}
+	nowMs, err := q.DatabaseNowMs(ctx)
+	if err != nil {
+		return fmt.Errorf("read database clock: %w", err)
+	}
+	held, ok := jobClaimRow(row).Live(nowMs)
+	if !ok || identity.NewJobAttempt(held.Operation, held.Token) != identity.StoredJobAttempt(live.OriginAttempt) {
+		return workspace.ErrClaimEnded
+	}
 	return nil
 }

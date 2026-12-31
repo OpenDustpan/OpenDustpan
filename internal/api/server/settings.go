@@ -61,6 +61,7 @@ type settingBody struct {
 	LockedBy        string       `json:"lockedBy"`
 	Shadowed        bool         `json:"shadowed"`
 	DatabaseValue   settingValue `json:"databaseValue"`
+	Ignored         string       `json:"ignoredReason"`
 	Apply           string       `json:"apply"`
 	Secret          bool         `json:"secret"`
 	Set             bool         `json:"set"`
@@ -215,7 +216,7 @@ func settingOf(item *setting.Item) settingBody {
 	body := settingBody{
 		Key: item.Key, Scope: string(item.Level), Kind: string(item.Kind), Value: nil, Default: nil,
 		Source: string(item.Source), Locked: item.Locked, LockedBy: item.LockedBy, Shadowed: item.Shadowed,
-		DatabaseValue: nil, Apply: string(item.Apply), Secret: item.Secret, Set: item.Set,
+		DatabaseValue: nil, Ignored: item.Ignored, Apply: string(item.Apply), Secret: item.Secret, Set: item.Set,
 		DatabaseLayer: item.Database, ReducesSecurity: item.ReducesSecurity, Description: item.Doc,
 	}
 
@@ -360,7 +361,9 @@ func manageAction(obj identity.Object) identity.Action {
 
 // getSettings serves GET /api/dustpan/v1/settings and the namespace form. It
 // answers 200 with each declared setting of the scope and the revision, which
-// is also the ETag.
+// is also the ETag. The answer of the installation also holds the limits for
+// callers who have not signed in. They are not settings, so the revision does
+// not count them.
 func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	h.getSettingsOf(w, r, p, obj, wholeResource)
 }
@@ -387,7 +390,17 @@ func (h *Handler) getSettingsOf(
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", settingsETag(res.Revision))
-	h.writeJSON(ctx, w, http.StatusOK, group.of(h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res))))
+
+	readable := readableSettings(h.hiddenSettings(ctx, p, obj), res)
+	body := group.of(h.scopeSettings(obj, readable))
+
+	if obj.Namespace() == "" && group == wholeResource {
+		h.writeJSON(ctx, w, http.StatusOK, h.installationSettings(body))
+
+		return
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, body)
 }
 
 // patchSettings serves PATCH /api/dustpan/v1/settings and the namespace form.
@@ -422,12 +435,17 @@ func (h *Handler) patchSettingsOf(
 		return
 	}
 
+	// The store calls build in the transaction of the change. The check of the
+	// permissions reads the store and can write an audit entry, so it runs
+	// before: inside, it would wait for the lock that the change holds.
+	target := h.settingsTargetFor(ctx, p, obj, group)
+
 	h.keyed(w, r, p, keyedCall{
 		build: func(result any) (idempotency.Answer, error) {
-			return h.settingsAnswer(ctx, p, settingsTarget{obj: obj, group: group}, result)
+			return h.settingsAnswer(target, result)
 		},
 		serve: func(w http.ResponseWriter, r *http.Request) {
-			h.writeSettingsPatch(w, r, p, settingsTarget{obj: obj, group: group})
+			h.writeSettingsPatch(w, r, p, target)
 		},
 		required: true,
 	})
@@ -438,18 +456,17 @@ func (h *Handler) patchSettingsOf(
 var errSettingsResult = errors.New("the settings change passed a result of another type")
 
 // settingsAnswer makes the stored answer of a change from its result. The
-// stored answer and the sent answer are one. It leaves out each setting that
-// p may not read.
-func (h *Handler) settingsAnswer(
-	ctx context.Context, p identity.Principal, target settingsTarget, result any,
-) (idempotency.Answer, error) {
+// stored answer and the sent answer are one. It leaves out each hidden setting
+// of target. The store calls it in the transaction of the change, so it must
+// not use the store.
+func (h *Handler) settingsAnswer(target settingsTarget, result any) (idempotency.Answer, error) {
 	res, ok := result.(setting.Result)
 	if !ok {
 		return idempotency.Answer{}, errSettingsResult
 	}
 
 	obj := target.obj
-	body := target.group.of(h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res.Resource)))
+	body := target.group.of(h.scopeSettings(obj, readableSettings(target.hidden, res.Resource)))
 
 	answer, err := jsonAnswer(http.StatusOK, 0, body, "")
 	if err != nil {
@@ -508,7 +525,7 @@ func (h *Handler) writeSettingsPatch(
 		return
 	}
 
-	answer, err := h.settingsAnswer(ctx, p, target, res)
+	answer, err := h.settingsAnswer(target, res)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -563,30 +580,46 @@ func (h *Handler) checkFullSyncCaller(ctx context.Context, p identity.Principal)
 	return nil
 }
 
-// readableSettings returns res without each setting whose extra action
+// settingsTargetFor returns the target of a call of p on the settings of obj.
+// It is the only constructor of a settingsTarget: a target with no hidden
+// settings shows each setting.
+func (h *Handler) settingsTargetFor(
+	ctx context.Context, p identity.Principal, obj identity.Object, group settingsGroup,
+) settingsTarget {
+	return settingsTarget{obj: obj, group: group, hidden: h.hiddenSettings(ctx, p, obj)}
+}
+
+// hiddenSettings returns the keys of the settings of obj whose extra action
 // (settingExtraActions) p does not hold on the object of the scope. The list
 // of a namespace shows the network layout of the operator, so only a holder of
 // namespace:manage-ip-allowlist reads it. Fail closed: with no authorizer, or
-// on any error of the check, the setting is left out.
-func (h *Handler) readableSettings(
-	ctx context.Context, p identity.Principal, obj identity.Object, res setting.Resource,
-) setting.Resource {
+// on any error of the check, the setting is hidden.
+func (h *Handler) hiddenSettings(ctx context.Context, p identity.Principal, obj identity.Object) map[string]bool {
 	scope := settingScope(obj)
 	if scope.IsInstallation() {
-		return res
+		return nil
 	}
 
-	extra := settingExtraActions(scope.Level())
 	target := identity.NamespaceObject(scope.Namespace)
+	hidden := make(map[string]bool)
+
+	for key, action := range settingExtraActions(scope.Level()) {
+		if h.authz == nil || identity.Probe(ctx, h.authz, p, action, target) != nil {
+			hidden[key] = true
+		}
+	}
+
+	return hidden
+}
+
+// readableSettings returns res without the settings of hidden.
+func readableSettings(hidden map[string]bool, res setting.Resource) setting.Resource {
 	items := make([]setting.Item, 0, len(res.Items))
 
 	for i := range res.Items {
-		action, ok := extra[res.Items[i].Key]
-		if ok && (h.authz == nil || h.authz.Authorize(ctx, p, action, target) != nil) {
-			continue
+		if !hidden[res.Items[i].Key] {
+			items = append(items, res.Items[i])
 		}
-
-		items = append(items, res.Items[i])
 	}
 
 	return setting.Resource{Items: items, Revision: res.Revision}
@@ -796,6 +829,8 @@ func settingsChangeError(err error) error {
 	switch {
 	case errors.Is(err, localuser.ErrNoSignInPath):
 		return errNoSignInPath
+	case errors.Is(err, access.ErrLastSiteAdministrator):
+		return errLastAdministratorSignIn
 	case errors.Is(err, localuser.ErrSignInPathUnavailable):
 		return errSignInPathUnknown
 	case errors.Is(err, setting.ErrFreshStepRequired):

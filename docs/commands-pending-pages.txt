@@ -7,6 +7,7 @@ docs/guides/architecture-and-sizing.md
 docs/guides/audit-log.md
 docs/guides/backup-restore-upgrade.md
 docs/guides/break-glass-accounts.md
+docs/guides/cas-sign-in.md
 docs/guides/chat-notifications.md
 docs/guides/claims.md
 docs/guides/collections-and-placement.md
@@ -30,6 +31,7 @@ docs/guides/import.md
 docs/guides/install.md
 docs/guides/ip-allowlists.md
 docs/guides/job-cancel.md
+docs/guides/job-token-routes.md
 docs/guides/jobs.md
 docs/guides/kubernetes.md
 docs/guides/launcher-credentials.md
@@ -40,6 +42,7 @@ docs/guides/local-server.md
 docs/guides/local-users.md
 docs/guides/long-held-locks.md
 docs/guides/manual-locks.md
+docs/guides/mfa.md
 docs/guides/migrate-out.md
 docs/guides/moving-units.md
 docs/guides/nobody-can-sign-in.md
@@ -73,8 +76,11 @@ docs/guides/soak.md
 docs/guides/state-versions.md
 docs/guides/state-write-gates.md
 docs/guides/step-process-cleanup.md
+docs/guides/strict-case-takes-turns.md
 docs/guides/superseded-checkpoint-grace.md
 docs/guides/terragrunt.md
+docs/guides/trusted-header-sign-in.md
+docs/guides/unit-config-edits.md
 docs/guides/unit-settings-pool.md
 docs/guides/unit-states.md
 docs/guides/unmanaged-sweep-store.md
@@ -83,6 +89,7 @@ docs/reference/blob-write-benchmark-record.md
 docs/reference/configuration.md
 docs/reference/gate-config-api.md
 docs/reference/inventory-api.md
+docs/reference/jobs-api.md
 docs/reference/preferences-api.md
 docs/reference/profiles-api.md
 docs/reference/runner-api.md

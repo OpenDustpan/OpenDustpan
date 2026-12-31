@@ -44,7 +44,7 @@ func deliveryRows() [][]any {
 		},
 		{
 			"a", "other", source, "v", "target-c", "",
-			"refused", "job.limit", "unit", 3, "", "", "", 101, 105, 3, 0, "", 0, 0,
+			"refused", jobLimit, "unit", 3, "", "", "", 101, 105, 3, 0, "", 0, 0,
 		},
 		{
 			"a", triggerID, source, "v2", target, actor,

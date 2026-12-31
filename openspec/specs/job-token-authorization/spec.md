@@ -92,3 +92,23 @@ While a step of its apply phase runs and the grace did not pass, the job token o
 #### Scenario: Encryption after the end
 - **WHEN** a job that ended, or whose grace passed, asks to encrypt a value
 - **THEN** the server refuses the request
+
+### Requirement: A job cancels only its own update
+
+The server SHALL refuse the cancel of a Pulumi update with a job token, in each phase, unless the job of that token started the update. The refusal SHALL answer 403 and write a denied audit entry with the job ID. The stack service SHALL make this check without help from the adapter. A job that is itself being canceled SHALL NOT cancel an update.
+
+#### Scenario: The update of the job
+- **WHEN** a running job in its apply phase with permission to write cancels its own update
+- **THEN** the server ends the update
+
+#### Scenario: The update of a person
+- **WHEN** a job in its apply phase cancels an update that a person or another job started
+- **THEN** the server answers 403, the update stays running, and one denied audit entry names the job
+
+### Requirement: No job forces the release of a lock
+
+The workspace service SHALL refuse a force-unlock that names a job, in each phase, without help from the rule of job tokens.
+
+#### Scenario: Apply phase
+- **WHEN** a request that names a job in its apply phase reaches the workspace service with a force-unlock
+- **THEN** the service refuses it and the lock stays

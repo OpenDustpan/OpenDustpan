@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/cli/client"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
 // serveFailedRestore answers a restore start with the ID rst-test and every
@@ -142,6 +143,12 @@ func TestRestoreStoppedAtLiveBlobsNamesTheRepair(t *testing.T) {
 			errText: `restore holds 1 break-glass accounts with a local password: break-glass account must have ` +
 				`no local password: remove the password first`,
 		},
+		{
+			name: "live data that is checked", code: "restore.data-live",
+			help: "do not run the restore again; the next restore of another backup drops the staging data that stays",
+			errText: `the restored data is live and checked, but the last steps of the restore did not end: ` +
+				`a step did not end`,
+		},
 	} {
 		srv := serveCodedRestore(t, tc.errText, tc.code)
 
@@ -200,5 +207,50 @@ func TestRestoreReadFailureSaysTheServerResumes(t *testing.T) {
 		srv.URL + "/api/dustpan/v1/restores/rst-test"
 	if got := err.Error(); !strings.Contains(got, want) || strings.Contains(got, " again") {
 		t.Fatalf("restore = %q, want %q and no hint to run it again", got, want)
+	}
+}
+
+// TestRestoreRefusedForAJobDoesNotOfferForceFirst proves that the help for a
+// restore that a job stopped says to wait or to cancel the job, and what force
+// can cost, and that the help for an update alone still offers --force. The
+// test sets the admin token, so it cannot run in parallel.
+func TestRestoreRefusedForAJobDoesNotOfferForceFirst(t *testing.T) {
+	t.Setenv(client.AdminTokenEnvVar, "test-token")
+
+	refusal := func(work string, hasJobs bool) string {
+		return (&maintenance.ActiveWorkError{Work: []string{work}, HasJobs: hasJobs, Canceled: nil}).Error()
+	}
+
+	for _, tc := range []struct {
+		name    string
+		errText string
+		want    string
+		deny    string
+	}{
+		{
+			name: "job", errText: refusal("job job-1 of opentofu:acme/network (phase apply)", true),
+			want: "wait until each job ends, or cancel it, then run opendustpan restore --server %s --backup bkp-aaa " +
+				"again. Use --force only when you accept that a job can lose its result and its state",
+			deny: "--backup bkp-aaa --force",
+		},
+		{
+			name: "update", errText: refusal("pulumi:acme/web/prod", false),
+			want: "--backup bkp-aaa --force", deny: "wait until each job ends",
+		},
+	} {
+		srv := serveCodedRestore(t, tc.errText, "maintenance.active-work")
+
+		var stdout, stderr bytes.Buffer
+
+		err := client.RestoreCommand(t.Context(),
+			[]string{"--server", srv.URL, "--backup", "bkp-aaa"}, &stdout, &stderr)
+		if err == nil || !errors.Is(err, client.ErrRestoreFailed) {
+			t.Fatalf("%s: restore = %v, want ErrRestoreFailed", tc.name, err)
+		}
+
+		if got := err.Error(); !strings.Contains(got, strings.ReplaceAll(tc.want, "%s", srv.URL)) ||
+			strings.Contains(got, tc.deny) {
+			t.Fatalf("%s: restore = %q, want %q and not %q", tc.name, got, tc.want, tc.deny)
+		}
 	}
 }

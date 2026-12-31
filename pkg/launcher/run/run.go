@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -158,11 +159,11 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	}
 
 	r := &phaseRun{
-		cfg:             cfg,
-		log:             slog.New(&maskHandler{next: logger(cfg).Handler(), mask: mask}),
-		mask:            mask,
-		sess:            nil,
-		profile:         "",
+		cfg:     cfg,
+		log:     slog.New(&maskHandler{next: logger(cfg).Handler(), mask: mask}),
+		mask:    mask,
+		sess:    nil,
+		profile: "", variables: nil,
 		claim:           "",
 		store:           cfg.StepState,
 		audit:           &maskAudit{next: cfg.Audit, mask: mask},
@@ -176,12 +177,13 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		signalErr:       nil, resourcesLeft: nil,
 		renewSent: time.Time{}, beganChange: false, taken: false, endWork: nil, events: make(chan struct{}, 1),
 		changed:         nil,
+		phaseEnd:        time.Time{},
 		checkout:        "",
 		home:            "",
 		tmp:             "",
 		codeDir:         "",
 		codeNotes:       nil,
-		sourceFailure:   "",
+		inputFailure:    "",
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
@@ -371,6 +373,8 @@ type phaseRun struct {
 	// profile is the profile of the assignment: the credentials that the
 	// tool steps need, or empty when they need none.
 	profile string
+	// variables are the run variables of the job, or nil when it has none.
+	variables *launcher.RunVariables
 	// claim is the key of the claim that the session runs.
 	claim string
 	// store keeps the durable local state of the steps.
@@ -425,6 +429,9 @@ type phaseRun struct {
 	// signalErr is the first signal of the running step that failed for a
 	// reason other than an empty group.
 	signalErr error
+	// phaseEnd is the time at which the time limit of the phase ends, or the
+	// zero time for no limit. runSteps sets it before the first step.
+	phaseEnd time.Time
 	// renewSent is the time of the last renewal. mu guards it too.
 	renewSent time.Time
 	// beganChange is true after the launcher asked the server to record the
@@ -449,9 +456,9 @@ type phaseRun struct {
 	// codeNotes are lines about missing code of the job. The log of the first step that
 	// starts gets them.
 	codeNotes []string
-	// sourceFailure is the message of a phase whose source failed while the claim was
-	// live, or empty. Only the goroutine of the phase uses it.
-	sourceFailure string
+	// inputFailure is the message of a phase whose source or run variables failed while
+	// the claim was live, or empty. Only the goroutine of the phase uses it.
+	inputFailure string
 	// identity is the checked user of the steps. It is the one field of the
 	// run that holds a user of a step.
 	identity stepIdentity
@@ -762,6 +769,11 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 		return "this launcher release does not know the kind of the phase", launcher.ExitOK
 	case len(a.Steps) == 0:
 		return "the assignment has no step", launcher.ExitOK
+	case a.TimeLimit < 0 || a.TimeLimit > protocol.FromStd(job.MaxPhaseTimeout):
+		// Defense in depth: the server bounds the limit when it stores the job. This check
+		// stays so that a value that this release cannot count never reads as no limit. It
+		// compares the wire value, because the conversion of a large one can overflow.
+		return "the time limit of the phase is not valid", launcher.ExitOK
 	default:
 		return unsupportedInput(a)
 	}
@@ -769,19 +781,19 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 
 // unsupportedInput is unsupported for the code, the files and the variables of a.
 func unsupportedInput(a *protocol.Assignment) (string, launcher.ExitCode) {
+	variables := unsupportedVariables(a)
+
 	switch {
 	case a.Source != nil && a.FileSet != nil:
 		return "the assignment has a source snapshot and a file set", launcher.ExitSource
-	case a.Variables && a.Phase != string(job.PhasePlan):
-		return "the assignment has run variables outside a plan phase", launcher.ExitOK
+	case variables != "":
+		return variables, launcher.ExitOK
 	// Defense in depth: the claim does not give this release an assignment of
-	// the version that has these fields, and unsupported refuses that
-	// version. These checks stay so that no step runs without its files or its
-	// variables when the server sends the wrong version.
+	// the version that has this field, and unsupported refuses that version.
+	// This check stays so that no step runs without its files when the server
+	// sends the wrong version.
 	case a.FileSet != nil:
 		return "this launcher release cannot download a file set", launcher.ExitSource
-	case a.Variables:
-		return "this launcher release cannot use run variables", launcher.ExitOK
 	case a.Source == nil && job.PhaseKind(a.Phase).Changes():
 		// Defense in depth: the server refuses such a job before a runner claims it; this
 		// check stays so that a server with a fault cannot start a change with no code.
@@ -790,6 +802,21 @@ func unsupportedInput(a *protocol.Assignment) (string, launcher.ExitCode) {
 		return "this launcher release cannot download a submodule or a large file", launcher.ExitSource
 	default:
 		return "", launcher.ExitOK
+	}
+}
+
+// unsupportedVariables is unsupported for the run variables of a.
+func unsupportedVariables(a *protocol.Assignment) string {
+	switch {
+	case !a.Variables:
+		return ""
+	case a.Phase != string(job.PhasePlan):
+		return "the assignment has run variables outside a plan phase"
+	case !slices.ContainsFunc(a.Steps, func(s protocol.Step) bool { return takesVariables(a, &s) }):
+		// The values would have no effect, and nothing would say so.
+		return "the assignment has run variables and no step that runs tofu plan"
+	default:
+		return ""
 	}
 }
 
@@ -1060,8 +1087,30 @@ func (r *phaseRun) isLogStateStopped() bool {
 
 // runSteps runs each step in order and returns the outcome of the phase.
 func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
+	// The limit counts from here, for this claim of the phase. A launcher that starts again
+	// cannot give the claim a new limit: the server takes the handoff token one time, so it
+	// opens no second session. A later claim after a lost one runs each step again, and it
+	// has a limit of its own.
+	limit := r.sess.Assignment.TimeLimit.Std()
+	if limit > 0 {
+		r.phaseEnd = time.Now().Add(limit)
+	}
+
 	for i := range r.sess.Assignment.Steps {
 		step := &r.sess.Assignment.Steps[i]
+
+		// A step that starts after the limit would get SIGINT at once, and a
+		// tool that changes resources must not start only to be stopped. A lost
+		// claim, a cancel or a stop signal goes before the limit as the reason:
+		// runStep refuses the step for it.
+		if r.phaseEnded() && r.endReason() == "" {
+			r.refuseUnstarted(ctx, step, phaseLimitReason(limit))
+
+			return protocol.Finish{
+				Succeeded: false, Message: fmt.Sprintf("step %s: %s", step.Name, phaseLimitReason(limit)),
+				ResourcesLeft: nil, LeaseLost: false,
+			}
+		}
 
 		if err := r.beginStepDir(i); err != nil {
 			return r.sandboxFinish(ctx, step.Name, err)
@@ -1098,6 +1147,18 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 	}
 
 	return protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft, LeaseLost: false}
+}
+
+// phaseEnded reports whether the time limit of the phase ended. A phase with no limit has no
+// end.
+func (r *phaseRun) phaseEnded() bool {
+	return !r.phaseEnd.IsZero() && !time.Now().Before(r.phaseEnd)
+}
+
+// phaseLimitReason is the reason of a step that the time limit of its phase stopped, or
+// that did not start because of it.
+func phaseLimitReason(limit time.Duration) string {
+	return fmt.Sprintf("the phase did not end in its time limit of %v", limit)
 }
 
 // sandboxFinish fails the phase for a failure of the sandbox of a step: the

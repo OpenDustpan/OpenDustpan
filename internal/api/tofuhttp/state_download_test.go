@@ -25,12 +25,17 @@ const downloadState = `{"version":4,"serial":1}`
 // stateUnits is a fakeUnits that holds one state version.
 type stateUnits struct {
 	*fakeUnits
+
+	wantJob string
 }
 
-// Current answers the state version.
-func (stateUnits) Current(context.Context, workspace.ID) (workspace.StateVersion, error) {
+// ReadStateForClaim answers the state version.
+func (u stateUnits) ReadStateForClaim(_ context.Context, _ workspace.ID, job string) (workspace.StateVersion, error) {
 	var sv workspace.StateVersion
 
+	if job != u.wantJob {
+		return sv, workspace.ErrBaseSuperseded
+	}
 	sv.ID = "sv-1"
 
 	return sv, nil
@@ -100,7 +105,7 @@ func newDownloadHandler(t *testing.T, p identity.Principal, store audit.Store) h
 		Authenticator:  kindAuth{p: p},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
-		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true)},
+		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true), wantJob: p.JobTokenID()},
 		Namespaces:     fakeNamespaces{},
 		Audit:          store,
 		Gate:           nil,
@@ -275,7 +280,7 @@ func readWithLostEntry(t *testing.T, err error) (*httptest.ResponseRecorder, int
 		Authenticator:  kindAuth{p: downloadPrincipal(identity.KindPerson, identity.CredentialAccessToken, "")},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
-		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true)},
+		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true), wantJob: ""},
 		Namespaces:     fakeNamespaces{},
 		Audit:          store,
 		Gate:           nil,
@@ -313,7 +318,7 @@ func TestStateReadNeedsTheSecretAction(t *testing.T) {
 		Authenticator:  kindAuth{p: viewer},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
-		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true)},
+		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true), wantJob: ""},
 		Namespaces:     fakeNamespaces{},
 		Audit:          store,
 		Gate:           nil,

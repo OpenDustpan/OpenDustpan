@@ -91,6 +91,10 @@ type Store struct {
 	// transaction rolls back. Tests set it to prove that a retry of a swap
 	// starts again from the staged schema. Nil in production.
 	swapAfterKeepHook func(ctx context.Context) error
+	// swapBeforeCommitHook, when set, runs in the swap transaction after its
+	// last statement and before its commit. A non-nil error fails the swap.
+	// Nil in production.
+	swapBeforeCommitHook func(ctx context.Context) error
 	// swapBeforeLockHook, when set, runs in the swap transaction after
 	// the first pass of the copy of the durable operations and steps and
 	// before the lock of the control tables. Tests set it to hold a swap open
@@ -147,6 +151,9 @@ type Store struct {
 	// reads runs the short catalog reads of the backup and restore code with
 	// the bounds of the API paths.
 	reads guardedDB
+	// exportBound is the bound of the export of a backup. It is backupBound.
+	// An internal test sets a shorter one.
+	exportBound longBound
 	// attemptDeadline gives the attempt deadline of a transaction that can
 	// write an item key record. It is secret.AttemptDeadline. An internal test
 	// sets a shorter one.
@@ -286,8 +293,15 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 	ctl := live + "_control"
 	cfg.ConnConfig.RuntimeParams["search_path"] = pgIdent(live) + ", " + pgIdent(ctl)
 	maps.Copy(cfg.ConnConfig.RuntimeParams, serverTimeoutParams())
+	cfg.ShouldPing = shouldPing
+	recordSessionEnd(&cfg.ConnConfig.Config)
 
 	return cfg, plan.report, nil
+}
+
+// closedPool returns the pool of a store that is not open yet.
+func closedPool() guardedPool {
+	return guardedPool{pool: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false, full: nil}}
 }
 
 // Open connects to the database at url and migrates it.
@@ -298,36 +312,38 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 	}
 
 	s := &Store{
-		tlsPolicy:           tlspolicy.Policy{},
-		starts:              startsignal.Hub{},
-		pool:                nil,
-		txs:                 guardedPool{pool: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false}},
-		queries:             nil,
-		stagingMu:           sync.Mutex{},
-		stagingSchema:       "",
-		keepAccessHook:      nil,
-		swapHook:            nil,
-		swapAfterKeepHook:   nil,
-		swapBeforeLockHook:  nil,
-		betweenProfileReads: atomic.Pointer[func()]{},
-		snapshotBegin:       snapshotBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
-		swapSharedBegin:     swapSharedBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
-		beforeLockDelete:    nil,
-		afterSequenceCheck:  nil,
-		stateLockWait:       0,
-		binaryVersion:       "",
-		gate:                nil,
-		signInFacts:         atomic.Pointer[signinpath.Facts]{},
-		kind:                "",
-		noMigrate:           false,
-		logger:              slog.New(slog.DiscardHandler),
-		tracer:              nil,
-		failover:            failover,
-		guard:               nil,
-		marks:               newLongMarks(),
-		reads:               guardedDB{inner: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false}},
-		attemptDeadline:     secret.AttemptDeadline,
-		now:                 time.Now,
+		tlsPolicy:            tlspolicy.Policy{},
+		starts:               startsignal.Hub{},
+		pool:                 nil,
+		txs:                  closedPool(),
+		queries:              nil,
+		stagingMu:            sync.Mutex{},
+		stagingSchema:        "",
+		keepAccessHook:       nil,
+		swapHook:             nil,
+		swapAfterKeepHook:    nil,
+		swapBeforeCommitHook: nil,
+		swapBeforeLockHook:   nil,
+		betweenProfileReads:  atomic.Pointer[func()]{},
+		snapshotBegin:        snapshotBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
+		swapSharedBegin:      swapSharedBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
+		beforeLockDelete:     nil,
+		afterSequenceCheck:   nil,
+		stateLockWait:        0,
+		exportBound:          backupBound(),
+		binaryVersion:        "",
+		gate:                 nil,
+		signInFacts:          atomic.Pointer[signinpath.Facts]{},
+		kind:                 "",
+		noMigrate:            false,
+		logger:               slog.New(slog.DiscardHandler),
+		tracer:               nil,
+		failover:             failover,
+		guard:                nil,
+		marks:                newLongMarks(),
+		reads:                guardedDB{inner: nil, rt: closedPool().rt},
+		attemptDeadline:      secret.AttemptDeadline,
+		now:                  time.Now,
 	}
 
 	pool, err := s.openPool(ctx, cfg, opts)
@@ -337,8 +353,10 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 
 	s.pool = pool
 	s.guard = newPoolGuard(pool, s.logger)
-	s.txs = guardedPool{pool: pool, rt: roundTrip{deadline: statementDeadline, watch: s.guard, readOnlyTx: false}}
-	s.reads = guardedDB{inner: pool, rt: roundTrip{deadline: statementDeadline, watch: s.guard, readOnlyTx: false}}
+
+	rt := roundTrip{deadline: statementDeadline, watch: s.guard, readOnlyTx: false, full: poolFull(pool)}
+	s.txs = guardedPool{pool: pool, rt: rt}
+	s.reads = guardedDB{inner: pool, rt: rt}
 	s.queries = db.New(s.reads)
 	s.gate = gatestore.New(gateRunner{s: s}, gatestore.WithKindReader(s))
 
@@ -1843,7 +1861,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 
-	starter := guardedPool{pool: s.pool, rt: roundTrip{deadline: migrationDeadline, watch: s.guard, readOnlyTx: false}}
+	starter := guardedPool{pool: s.pool, rt: roundTrip{
+		deadline: migrationDeadline, watch: s.guard, readOnlyTx: false, full: poolFull(s.pool),
+	}}
 
 	// The migration lock comes before the rows that migrateTx reads. Under READ
 	// COMMITTED an instance that waited for the lock sees the migrations of the

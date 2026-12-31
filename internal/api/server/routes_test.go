@@ -45,6 +45,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/preferences"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/setting/settingtest"
@@ -405,15 +406,21 @@ func newServiceBackedHandlerAt(
 		SessionPolicy:    sessionPolicies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
-			Service:      newTestSignInService(t, st, sessions, routePrincipals),
-			OnDevRefused: nil,
-			Sealer:       testSealer(),
-			Sessions:     sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
-			PasswordLimiter: &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false},
+			Rebind:           nil,
+			CASAllowedRanges: nil, ChallengeSealer: nil, Switch: nil,
+			Service:         newTestSignInService(t, st, sessions, routePrincipals),
+			OnDevRefused:    nil,
+			Sealer:          testSealer(),
+			StateSealer:     testStateSealer(),
+			OnExchangeLimit: nil,
+			Sessions:        sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
+			PasswordLimiter: &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false},
 			Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
+			SecondFactorBeginLimiter: nil,
 			Providers: []apiserver.SignInProvider{
 				{
 					Method:      redirectMethod(t, stubOIDC{}, testProvider, time.Now),
+					Header:      nil,
 					ID:          testProvider,
 					DisplayName: "Corp",
 					Issuer:      "",
@@ -423,8 +430,10 @@ func newServiceBackedHandlerAt(
 					Stored:      false,
 				},
 			},
-			DevCode:  devCode,
-			DevAdmin: bootstrapAdmin,
+			DevCode:      devCode,
+			DevAdmin:     bootstrapAdmin,
+			SecondFactor: nil,
+			MFA:          nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   fakeEpochs{},
 		DenialLimiter:      nil,
@@ -768,11 +777,11 @@ func seedRouteAccess(t *testing.T, st *sqlite.Store) *access.Service {
 func seedNamespacePrincipal(t *testing.T, st *sqlite.Store, at time.Time) {
 	t.Helper()
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: testNamespacePrincipalID, Subject: "ci-routes",
 		DisplayName: "CI routes", Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: testNamespace, GroupCount: 0, BreakGlass: false,
-	}
+	})
 
 	fence, e := storetest.GrantWrite(t, st, identity.NamespaceObject(testNamespace), at, principal.Ref(p.ID))
 	if err := st.CreateNamespacePrincipal(t.Context(), p, fence, e); err != nil {
@@ -1949,7 +1958,7 @@ func (stubBackupRegistry) FinishBackup(
 }
 
 func (stubBackupRegistry) RecordBackupAttempt(
-	_ context.Context, _ durable.StepFence, _ backup.ID, _ string,
+	_ context.Context, _ durable.StepFence, _ backup.ID, _ string, _ []audit.Entry,
 ) error {
 	return nil
 }
@@ -1958,8 +1967,8 @@ func (stubBackupRegistry) GetBackup(_ context.Context, _ backup.ID) (backup.Reco
 	return backup.Record{}, backup.ErrNotFound
 }
 
-func (stubBackupRegistry) GetBackupStatus(_ context.Context, _ backup.ID) (backup.Record, int64, error) {
-	return backup.Record{}, 0, backup.ErrNotFound
+func (stubBackupRegistry) GetBackupStatus(_ context.Context, _ backup.ID) (backup.Record, durable.ExpiryCounts, error) {
+	return backup.Record{}, durable.ExpiryCounts{}, backup.ErrNotFound
 }
 
 func (stubBackupRegistry) ListBackups(_ context.Context) ([]backup.Record, error) { return nil, nil }
@@ -2273,6 +2282,7 @@ func newRouteLocalUsers(t *testing.T, st *sqlite.Store) *localusersvc.Service {
 		Subjects: st,
 		Kind:     installation.KindProduction,
 		Now:      nil,
+		MFA:      nil,
 	})
 	if err != nil {
 		t.Fatalf("local user service: %v", err)

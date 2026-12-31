@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/consolesignin"
@@ -15,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -283,7 +285,7 @@ func MarkAllTempAdminForTest(bodies ...any) []any {
 // PrincipalBodiesForTest returns one body of each type that holds a person.
 func PrincipalBodiesForTest() []any {
 	p := principalResponse{
-		ID: "p1", Subject: "", DisplayName: "", Kind: "person", Source: "", CreatedAt: "", UpdatedAt: "",
+		ID: "p1", Subject: "", Name: "", DisplayName: "", Kind: "person", Source: "", CreatedAt: "", UpdatedAt: "",
 		DisabledAt: nil, Namespace: "", GroupCount: 0, TemporaryAdministrator: false, TemporaryExpiresAt: nil,
 	}
 	m := memberResponse{AddedAt: "", Principal: p}
@@ -346,8 +348,8 @@ func BreakGlassDisplayNameRuneForTest(r rune) bool {
 // BreakGlassActorForTest returns the actor that the break-glass routes build
 // for r, so a test can reach the branch of a request with no console session
 // without the fresh check in front of it.
-func BreakGlassActorForTest(r *http.Request, e audit.Entry, p identity.Principal) *mfasvc.Actor {
-	return breakGlassActor(r, e, p)
+func BreakGlassActorForTest(h *Handler, r *http.Request, e audit.Entry, p identity.Principal) *mfasvc.Actor {
+	return h.breakGlassActor(r, e, p)
 }
 
 // RefineBackupStartErrorForTest runs the refinement of a refused backup start
@@ -404,6 +406,11 @@ func CheckSignInFreshnessForTest(h *Handler, r *http.Request, caller *sessionaut
 	return h.checkSignInFreshness(r.WithContext(context.WithValue(r.Context(), sessionKey{}, *caller)))
 }
 
+// WithSessionForTest returns r as a request of the console session caller.
+func WithSessionForTest(r *http.Request, caller *sessionauth.Caller) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), sessionKey{}, *caller))
+}
+
 // LimitStepForTest returns the verdict v of a step under the window d, as the
 // fresh step check of the handler limits it.
 func LimitStepForTest(d time.Duration, v sessionauth.StepVerdict) sessionauth.StepVerdict {
@@ -432,3 +439,34 @@ func OwnershipEntriesForTest(raw json.RawMessage) ([]gate.OwnershipEntry, error)
 // RefusalReasonForTest calls refusalReason, the reason of the failure entry
 // of a refused change.
 func RefusalReasonForTest(err error) string { return refusalReason(err) }
+
+// SetMFAForTest replaces the MFA policy of h. Call it before h serves a
+// request.
+func SetMFAForTest(h *Handler, policy mfa.PolicySource) { h.signIn.mfa = policy }
+
+// SetSecondFactorForTest sets the gate of the second factor of h. Call it before
+// h serves a request.
+func SetSecondFactorForTest(h *Handler, svc SecondFactorService) { h.signIn.secondFactor = svc }
+
+// RemoveSecondFactorForTest removes the gate of the second factor of h. Call
+// it before h serves a request.
+func RemoveSecondFactorForTest(h *Handler) { h.signIn.secondFactor = nil }
+
+// CompleteSignInForTest gives the Assertion a and the return path returnPath
+// directly to the end of a sign-in through the provider that a names. The start
+// and the callback of a sign-in, which check the path too, do not run.
+func CompleteSignInForTest(
+	h *Handler, w http.ResponseWriter, r *http.Request, a session.Assertion, returnPath string,
+) error {
+	provider, _, err := h.signIn.provider(r.Context(), a.ProviderID)
+	if err != nil {
+		return err
+	}
+
+	h.completeSignIn(w, r, &provider, &signInOutcome{
+		unit: nil,
+		err:  nil, returnPath: returnPath, peer: netip.Addr{}, assertion: a,
+	})
+
+	return nil
+}
