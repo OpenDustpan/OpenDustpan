@@ -25,6 +25,8 @@ func TestServeRefusesHostileRanges(t *testing.T) {
 		func(list string) string { return "git-host-allowed-ranges: \"" + list + "\"\n" })
 	refuseHostileRanges(t, "cas-allowed-ranges", "DUSTPAN_CAS_ALLOWED_RANGES",
 		func(list string) string { return "cas.allowedRanges: \"" + list + "\"\n" })
+	refuseHostileRanges(t, "header-allowed-ranges", "DUSTPAN_HEADER_ALLOWED_RANGES",
+		func(list string) string { return "header.allowedRanges: \"" + list + "\"\n" })
 }
 
 // refuseHostileRanges sends each hostile range as the flag name, as the variable

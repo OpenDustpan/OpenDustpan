@@ -615,6 +615,7 @@ func TestStackSweepStopsWhenTheLeaseEnded(t *testing.T) {
 	// The start of the preview runs the sweep of the stack.
 	next, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
 		Kind: stack.KindPreview, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create preview: %v", err)
@@ -712,6 +713,7 @@ func (f *buildFixture) startPreview(t *testing.T) {
 
 	next, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
 		Kind: stack.KindPreview, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create preview: %v", err)

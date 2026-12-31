@@ -37,7 +37,8 @@ type matrixMethod struct {
 // TestSignInMatrix signs a person in with each sign-in method, with no second
 // factor, over TLS, on each store. Each session makes a personal access token,
 // and both CLIs write state with it. The audit log holds one entry for each
-// sign-in. The binary skips methods whose fixtures need unsupported addresses.
+// sign-in. A binary run skips a method by name only when this host has no
+// private address for its fixture server.
 func TestSignInMatrix(t *testing.T) {
 	t.Parallel()
 
@@ -84,17 +85,27 @@ func runProviderMatrix(t *testing.T, clis matrixCLIs, store e2e.Store) {
 	server := newMatrixServer(t, clis, store)
 	env := server.env
 	checkReady(t.Context(), t, env)
-	createMatrixProviders(t, env)
+	createMatrixProviders(t, env, server)
 
 	for _, m := range matrixMethods(env) {
 		t.Run(m.name, func(t *testing.T) {
 			if m.provider == e2e.LDAPTLSProvider && !server.hasLDAP {
-				t.Skip("the binary needs a private address for the LDAP directory")
+				t.Skip(
+					"this host has no private address for the LDAP directory: the server binary refuses loopback addresses",
+				)
 			}
 
-			if e2e.UseBinaryServer() &&
-				(m.provider == e2e.CASSignInProvider || m.provider == e2e.HeaderSignInProvider) {
-				t.Skip("the binary refuses the test CAS server and the key URL on the loopback")
+			if m.provider == e2e.CASSignInProvider && !server.hasCAS {
+				t.Skip(
+					"this host has no private address for the CAS server: the server binary refuses loopback addresses",
+				)
+			}
+
+			if m.provider == e2e.HeaderSignInProvider && !server.hasHeader {
+				t.Skip(
+					"this host has no private address for the trusted-header key URL: the server binary refuses " +
+						"loopback addresses",
+				)
 			}
 
 			checkMatrixMethod(t, clis, env, m)
@@ -103,10 +114,12 @@ func runProviderMatrix(t *testing.T, clis matrixCLIs, store e2e.Store) {
 }
 
 // matrixServer has a working server even when this host has no private address
-// for the LDAP directory.
+// for the fixtures that the server binary refuses on the loopback.
 type matrixServer struct {
-	env     *e2e.Env
-	hasLDAP bool
+	env       *e2e.Env
+	hasLDAP   bool
+	hasCAS    bool
+	hasHeader bool
 }
 
 // newMatrixServer starts the server with an LDAP directory where possible.
@@ -118,7 +131,10 @@ func newMatrixServer(t *testing.T, clis matrixCLIs, store e2e.Store) matrixServe
 	if e2e.UseBinaryServer() {
 		ip, ok := e2e.PrivateAddress()
 		if !ok {
-			return matrixServer{env: e2e.NewEnvWithRealTimeSignIn(t.Context(), t, clis.tofu, store), hasLDAP: false}
+			return matrixServer{
+				env:     e2e.NewEnvWithRealTimeSignIn(t.Context(), t, clis.tofu, store),
+				hasLDAP: false, hasCAS: false, hasHeader: false,
+			}
 		}
 
 		dir = ldaptest.StartOn(t, ip)
@@ -131,10 +147,16 @@ func newMatrixServer(t *testing.T, clis matrixCLIs, store e2e.Store) matrixServe
 	})
 
 	if e2e.UseBinaryServer() {
-		return matrixServer{env: e2e.NewEnvWithLDAPBinary(t.Context(), t, clis.tofu, store, dir), hasLDAP: true}
+		return matrixServer{
+			env:     e2e.NewEnvWithLDAPBinary(t.Context(), t, clis.tofu, store, dir),
+			hasLDAP: true, hasCAS: true, hasHeader: true,
+		}
 	}
 
-	return matrixServer{env: e2e.NewEnvWithLDAP(t.Context(), t, clis.tofu, store, dir), hasLDAP: true}
+	return matrixServer{
+		env:     e2e.NewEnvWithLDAP(t.Context(), t, clis.tofu, store, dir),
+		hasLDAP: true, hasCAS: true, hasHeader: true,
+	}
 }
 
 // checkMatrixMethod checks one sign-in, its token and its audit entry.
@@ -165,8 +187,10 @@ func checkMatrixMethod(t *testing.T, clis matrixCLIs, env *e2e.Env, m matrixMeth
 }
 
 // createMatrixProviders creates the plain OAuth 2.0, the CAS and the trusted
-// header provider of the matrix through the API.
-func createMatrixProviders(t *testing.T, env *e2e.Env) {
+// header provider of the matrix through the API. The CAS and trusted-header
+// providers need the fixtures that the server binary can reach on a private
+// address of this host.
+func createMatrixProviders(t *testing.T, env *e2e.Env, server matrixServer) {
 	t.Helper()
 
 	hub := env.PlainIdentityProvider(t)
@@ -177,10 +201,13 @@ func createMatrixProviders(t *testing.T, env *e2e.Env) {
 			hub.TokenEndpoint() + `","userinfoURL":"` + hub.UserinfoEndpoint() + `"`,
 	}
 
-	if !e2e.UseBinaryServer() {
-		proxy := env.HeaderIdentityProvider(t)
+	if server.hasCAS {
 		providers[e2e.CASSignInProvider] = `"mode":"cas","cas":{"serverURL":"` + env.CASIdentityProvider(t).URL() +
 			`","subjectAttribute":"employeeNumber"}`
+	}
+
+	if server.hasHeader {
+		proxy := env.HeaderIdentityProvider(t)
 		providers[e2e.HeaderSignInProvider] = `"mode":"header","header":{"name":"` + proxytest.Header + `","issuer":"` +
 			proxytest.Issuer + `","audience":"` + proxytest.Audience + `","keyURL":"` + proxy.KeyURL() +
 			`","trustedProxies":["127.0.0.1"]}`

@@ -64,6 +64,7 @@ func (f startFixture) create(t *testing.T, kind stack.UpdateKind, dryRun bool) s
 		CLIVersion:      "",
 		RestoredFrom:    0,
 		CheckpointBytes: 0,
+		GateBasis:       "", EndReason: "",
 	}
 
 	st, err := f.s.GetStack(t.Context(), f.ref)

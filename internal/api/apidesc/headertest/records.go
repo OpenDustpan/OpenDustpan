@@ -163,6 +163,7 @@ func fullAnswers() []string {
 		"setUnitPathSet",
 		"startJob",
 		"startJobApply",
+		"storeJobUnstoredState",
 		"testNotificationSink",
 		"updateNamespaceIPAllowlist",
 		"updateNamespaceSettings",

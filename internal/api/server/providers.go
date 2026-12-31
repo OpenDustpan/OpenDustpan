@@ -618,7 +618,7 @@ func (h *Handler) storedProviderOf(p *session.ProviderConfig) providerResponse {
 		UserinfoURL:      "",
 		Claims:           nil,
 		CAS:              nil,
-		Header:           headerOf(p),
+		Header:           headerOf(p, h.signIn.headerAllowedRanges),
 		LDAP:             nil,
 		Warnings:         nil,
 	}

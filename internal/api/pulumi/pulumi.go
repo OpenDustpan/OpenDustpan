@@ -1714,6 +1714,15 @@ func holdConflictText(held *changehold.HeldError) string {
 	return message + " Examine the infrastructure. Then run " + held.ReleaseCommand()
 }
 
+// updateExpiredText returns the expiry detail of the update that expired.
+func updateExpiredText(err error) string {
+	if expired, ok := errors.AsType[*stack.ExpiredError](err); ok && expired != nil {
+		return expired.Error()
+	}
+
+	return stack.ErrUpdateExpired.Error()
+}
+
 // classifyUpdate maps the errors of the update cycle to an HTTP status, a
 // message safe to show callers and a code. A manual lock comes first: the
 // refusal of a manual lock also wraps stack.ErrUpdateConflict.
@@ -1787,6 +1796,8 @@ func classifyUpdateState(err error) (failure, bool) {
 	switch {
 	case errors.Is(err, stack.ErrUpdateConflict):
 		return coded(http.StatusConflict, updateConflictText(err), errcode.UpdateConflict), true
+	case errors.Is(err, stack.ErrUpdateExpired):
+		return coded(http.StatusConflict, updateExpiredText(err), errcode.UpdateExpired), true
 	case errors.Is(err, stack.ErrWrongUpdateState):
 		return coded(http.StatusConflict, err.Error(), errcode.UpdateWrongState), true
 	case errors.Is(err, stack.ErrConcurrentModification):

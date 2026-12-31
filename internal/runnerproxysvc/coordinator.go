@@ -136,6 +136,9 @@ type Coordinator struct {
 	// loopbackForTests lets the loopback addresses pass the outbound guard.
 	// Only the tests set it.
 	loopbackForTests bool
+	// recordBufferForTests is the size of the record buffer of the job proxy.
+	// Zero keeps the default. Only the tests set it.
+	recordBufferForTests int
 }
 
 // NewCoordinator returns a Coordinator for the sandbox. socketDir is the
@@ -147,6 +150,7 @@ type Coordinator struct {
 func NewCoordinator(sb runner.Sandbox, op Opener, socketDir string, res proxy.Resolver) *Coordinator {
 	return &Coordinator{
 		sandbox: sb, opener: op, socketDir: socketDir, resolver: res, log: slog.Default(), loopbackForTests: false,
+		recordBufferForTests: 0,
 	}
 }
 
@@ -354,6 +358,7 @@ func (c *Coordinator) startProxy(
 		Log:              log,
 		Resolver:         c.resolver,
 		loopbackForTests: c.loopbackForTests,
+		recordBuffer:     c.recordBufferForTests,
 	}
 
 	srv, err := New(cfg)

@@ -59,6 +59,28 @@ func TestRestoreAnswerCarriesTheErrorCode(t *testing.T) {
 	}
 }
 
+// TestUncheckedRestoreAnswer shows the recovery code to an operator even
+// when the stored report has the specific cause of the failure.
+func TestUncheckedRestoreAnswer(t *testing.T) {
+	t.Parallel()
+
+	var record backup.RestoreRecord
+	var report backup.DevStripReport
+
+	record.State, record.DataUnchecked = backup.RestoreFailed, true
+	report.ErrorCode = backup.CodeNoWorkingBreakGlass
+	record.DevReport = &report
+
+	if got := summarizeRestore(record).ErrorCode; got != errcode.RestoreDataUnchecked {
+		t.Fatalf("summary errorCode = %q, want %q", got, errcode.RestoreDataUnchecked)
+	}
+
+	report.ErrorCode = backup.CodeDataNotChecked
+	if got := summarizeRestore(record).ErrorCode; got != errcode.RestoreDataNotChecked {
+		t.Fatalf("stopped restore errorCode = %q, want %q", got, errcode.RestoreDataNotChecked)
+	}
+}
+
 // TestRestoreAnswerRefusesAHostileStoredCode sends stored codes that a
 // restore never writes to the answer directly, as if the row came from
 // another version or a changed report. Each answers the generic catalog

@@ -70,9 +70,10 @@ See [Which sign-in gives a fresh step](console-sign-in.md#which-sign-in-gives-a-
   It is off by default for a plain OAuth 2.0 provider.
 - Choose the provider ID with care. It is part of the subject of each person. A
   new ID makes each person a new principal with no grant.
-- By default, the server connects to an LDAP directory or a CAS server on a
-  public address only. For a private network, set `--ldap-allowed-ranges` or
-  `--cas-allowed-ranges`.
+- By default, the server connects to an LDAP directory, a CAS server or a
+  trusted-header key URL on a public address only. For a private network, set
+  `--ldap-allowed-ranges`, `--cas-allowed-ranges` or
+  `--header-allowed-ranges`.
 
 ## More than one method
 

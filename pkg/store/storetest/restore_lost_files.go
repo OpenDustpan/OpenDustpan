@@ -701,7 +701,9 @@ func (r *blobDeleteRig) seedJournaled(t *testing.T) {
 	r.complete(t, base)
 
 	u, err := r.updates.Create(
-		ctx, base.ref, stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+		ctx,
+		base.ref,
+		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""},
 	)
 	if err != nil {
 		t.Fatalf("create journaled update: %v", err)

@@ -488,7 +488,7 @@ func (r *retryRig) redact(t *testing.T) error {
 		At: time.Date(2026, time.October, 21, 9, 0, 0, 0, time.UTC), Item: r.item, ID: history.NewRedactionID(),
 		By:     history.Actor{Subject: "carol", TokenID: "", JobID: ""},
 		Reason: "a token in the log", Cause: history.CauseRequest, ItemKey: r.key.ID,
-		AuditHash: "", Blobs: nil, Targets: nil,
+		AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 	}
 
 	entry := audit.Entry{

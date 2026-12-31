@@ -7,7 +7,7 @@ const ServeSynopsis = "Run the server with the built-in adapters."
 // the configuration file, then the database, installation, network, storage, key
 // and limit settings.
 func ServeFlags() []*Setting {
-	return SettingsFor(append([]string{
+	return SettingsFor(append(append([]string{
 		"config",
 		"database",
 		"database-allow-wide-file-mode",
@@ -69,14 +69,22 @@ func ServeFlags() []*Setting {
 		"audit-sink",
 		"audit-sink-allowed-ranges",
 		"destination-ports",
+	}, signInServeFlags()...), ldapServeFlags()...)...)
+}
+
+// signInServeFlags returns the flags of the sign-in providers other than LDAP,
+// in reference order.
+func signInServeFlags() []string {
+	return []string{
 		"cas-allowed-ranges",
+		"header-allowed-ranges",
 		"oidc-issuer",
 		"oidc-provider",
 		"oidc-display-name",
 		"oidc-client-id",
 		"oidc-scopes",
 		"oidc-no-auto-create",
-	}, ldapServeFlags()...)...)
+	}
 }
 
 // ldapServeFlags answers the flags of the static LDAP sign-in provider, in
@@ -123,12 +131,24 @@ func ServeCommand(run RunFunc) Command {
 
 // ServeSettings answers every setting that serve reads, in log order: the
 // serve flags, then the settings that only an environment variable or the
-// configuration file sets. Serve logs each of them at start (ADR 63
-// decision 7).
+// configuration file sets. Serve logs each of them at start and writes each of
+// them to the start entry of the audit log.
 func ServeSettings() []*Setting {
 	return append(ServeFlags(),
 		mustEnv("DUSTPAN_ADMIN_TOKEN"),
 		mustEnv("DUSTPAN_ADMIN_TOKEN_FILE"),
 		mustEnv("DUSTPAN_KEY_ENCRYPTION_KEY"),
+		mustEnv("DUSTPAN_OIDC_CLIENT_SECRET"),
+		mustEnv("DUSTPAN_OIDC_CLIENT_SECRET_FILE"),
+		mustEnv("DUSTPAN_LDAP_BIND_PASSWORD"),
+		mustEnv("DUSTPAN_LDAP_BIND_PASSWORD_FILE"),
+		mustEnv("DUSTPAN_AUDIT_WEBHOOK_SECRET"),
+		mustEnv("DUSTPAN_AUDIT_WEBHOOK_SECRET_FILE"),
+		mustEnv("DUSTPAN_LOG_WEBHOOK_SECRET"),
+		mustEnv("DUSTPAN_LOG_WEBHOOK_SECRET_FILE"),
+		mustEnv("DUSTPAN_AUDIT_OTLP_HEADERS"),
+		mustEnv("DUSTPAN_AUDIT_OTLP_HEADERS_FILE"),
+		mustEnv("DUSTPAN_LOG_OTLP_HEADERS"),
+		mustEnv("DUSTPAN_LOG_OTLP_HEADERS_FILE"),
 	)
 }

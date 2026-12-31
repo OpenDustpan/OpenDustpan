@@ -65,6 +65,10 @@ type RestoreRecord struct {
 	CleanupWait string
 	// CleanupDeferrals is the number of cleanup tries that waited.
 	CleanupDeferrals int
+	// DataUnchecked reports that the data of this restore is live, and that
+	// it did not pass its checks. A later restore whose data passes them, and
+	// an operator who leaves maintenance mode, clear it.
+	DataUnchecked bool
 }
 
 // Sentinel errors returned by the restore registry.
@@ -82,13 +86,13 @@ var (
 	ErrRestoreRunning = errors.New("restore already running")
 )
 
-// Applier swaps the staged restore data into the live data in one step and
-// fences it (ADR 38 decisions 6 and 7): a file rename plus a fence for
-// SQLite, a schema swap plus a fence in one transaction for PostgreSQL. The
-// staging area holds checked data from the stage step; the apply step moves it
-// live and increments the failover version of every namespace, so leases,
-// locks and update tokens from before the restore stop working even when the
-// server crashes right after the swap.
+// Applier swaps the checked staging area into the live store and fences it
+// in the same step. SQLite renames a file. PostgreSQL swaps schemas in a
+// transaction. The new failover version is one more than the highest of
+// the live installation floor and all namespace versions in the live store
+// and the backup. The swap gives every restored namespace that version and
+// saves it as the new floor even when the backup has no namespaces. Writes
+// with an old fence fail even if the server crashes just after the swap.
 type Applier interface {
 	// ApplyStaging swaps the staged restore data into the live data, fences
 	// every namespace, and removes the staging area. It reports ErrCorrupt

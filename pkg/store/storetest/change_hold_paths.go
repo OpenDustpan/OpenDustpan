@@ -324,10 +324,10 @@ func stackHoldPaths() []holdPath {
 	return []holdPath{
 		stackHoldPath("stack update", false, start(mutating())),
 		stackHoldPath("stack import", false, start(stack.Plan{
-			Kind: stack.KindImport, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+			Kind: stack.KindImport, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
 		})),
 		stackHoldPath("stack restore", false, start(stack.Plan{
-			Kind: stack.KindRestore, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+			Kind: stack.KindRestore, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
 		})),
 		stackHoldPath("stack purge", true, func(t *testing.T, f fixture) func() error {
 			t.Helper()

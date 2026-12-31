@@ -42,7 +42,7 @@ func (s *Store) StoreUnstoredState(
 	var out workspace.Workspace
 	entry := in.Audit
 
-	err = s.inFencedAuditedTx(ctx, f, &entry, func(q *db.Queries) error {
+	err = s.inFencedAuditedTxThen(ctx, f, &entry, func(q *db.Queries) error {
 		tx := s.publication(q, f)
 		wrow, err := tx.workspace(ctx, in.Workspace.String())
 		if err != nil {
@@ -204,6 +204,8 @@ func (s *Store) StoreUnstoredState(
 		out = workspaceFromRow(wrow, nsID)
 
 		return nil
+	}, func(q *db.Queries) error {
+		return finishCompletion(ctx, q, in.Version)
 	})
 	if err != nil {
 		return workspace.Workspace{}, err

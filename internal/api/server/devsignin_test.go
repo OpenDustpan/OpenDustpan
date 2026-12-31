@@ -205,6 +205,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		SignIn: &apiserver.SignIn{
 			Rebind:              nil,
 			CASAllowedRanges:    nil,
+			HeaderAllowedRanges: nil,
 			Service:             newTestSignInService(t, d.st, d.sessions, d.principals),
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),

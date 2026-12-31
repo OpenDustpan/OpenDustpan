@@ -599,7 +599,7 @@ func startInprocessServer(
 			shared = newTestClock()
 		}
 
-		signIn = newSignInSetup(tb, "https://"+ts.Listener.Addr().String(), shared)
+		signIn = newSignInSetup(ctx, tb, "https://"+ts.Listener.Addr().String(), shared, nil)
 		signIn.ldap = in.ldap
 		signIn.ldapGroups = in.ldapGroups
 	}

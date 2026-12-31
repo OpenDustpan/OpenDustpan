@@ -407,9 +407,9 @@ func checkRenewedExpiry(h *rtHarness, clockBefore, clockAfter, stored time.Time)
 	lowest := clockBefore.UnixMilli() + runner.DefaultLease.Milliseconds()
 	highest := clockAfter.UnixMilli() + runner.DefaultLease.Milliseconds()
 
-	if got := stored.UnixMilli(); got < lowest || got > highest {
+	if gotMs := stored.UnixMilli(); gotMs < lowest || gotMs > highest {
 		h.t.Fatalf("the renewal set the claim expiry to %d ms, want from %d to %d ms: "+
-			"the clock of the database plus the pool lease", got, lowest, highest)
+			"the clock of the database plus the pool lease", gotMs, lowest, highest)
 	}
 }
 

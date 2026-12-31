@@ -495,7 +495,7 @@ The changes that a former primary installation wrote to a namespace after its la
 _Avoid_: Conflict, lost writes, split brain (as a name of the data)
 
 **Failover version**:
-A number that increases by one at each failover of a namespace, and at each restore.
+A number that increases by one at each failover of a namespace. A restore sets it above each version in the backup and above each version that the installation used. A new namespace starts at 1, or at the version that the last restore gave.
 _Avoid_: Epoch, generation
 _Copy says_: no name. Say the effect and the one next step: "The namespace changed while this write ran. Run the command again." Where a name is needed, write "the number of changes of the namespace by a failover or a restore".
 
@@ -1790,8 +1790,12 @@ The act that destroys the content of one old history item and keeps its metadata
 _Avoid_: Masking, purge (that ends a whole unit), wipe, permanent delete
 
 **Shred**:
-To make an item key unusable, so that nobody can open the content that it sealed (ADR 151). In one fenced transaction, the server marks the key record shredded. From then on, each open of the content fails with `secret.ErrShredded`, on every instance. After the commit, the shred operation deletes the key blob and the content blobs from the live blob store and from each backup target. A redaction shreds the item key of one item. A purge shreds every item key of the unit.
+To make an item key unusable, so that nobody can open the content that it sealed (ADR 151). In one fenced transaction, the server marks the key record shredded. From then on, each open of the content fails with `secret.ErrShredded`, on every instance. After the commit, the shred operation deletes the key blob and the content blobs from the live blob store and from each backup target. A redaction shreds the item key of one item. A purge shreds every item key of the unit. One run of the shred operation on one shred target is a try.
 _Avoid_: Wipe, delete (alone)
+
+**Shred target**:
+One place where the shred operation deletes the blobs of a redaction or a purge (`history.ShredTarget`). It is the live blob store, with the name `@live`, or one backup target. A target is `pending` until a try finds no blob in it, and then `done`. For a redaction, it also holds the reason of the last try that did not end it, and the time of the next try (`historyshredsvc.Log`). A restore can bring blobs back, so it sets the target to `pending` again (a requeue).
+_Avoid_: Deletion job, shred queue
 
 **Redaction ledger**:
 The ledger objects that a backup target holds for each redaction and each purge (ADR 151). Before it deletes blobs in a target, the shred operation writes `redactions/<redaction ID>.json` or `tombstones/<tombstone ID>.json` there. A backup also writes each ledger object that its target does not hold yet. A redaction ledger object names the redaction, the cause, the unit, the item, the item key ID and the blob keys. It also holds the time and the hash of the audit entry, and no reason and no name. `backup check` and a restore treat each blob that the ledger names as an expected gap. A restore applies every redaction and every purge of the ledger.

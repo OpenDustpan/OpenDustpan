@@ -587,9 +587,18 @@ func testRestoreOpFinishLeaves(t *testing.T, newStore RestoreFactory) {
 		leave    bool
 		want     maintenance.State
 	}{
-		{name: "entered by the restore, leave", operator: false, leave: true, want: maintenance.StateNormal},
-		{name: "entered by the restore, stay", operator: false, leave: false, want: maintenance.StateMaintenance},
-		{name: "entered by an operator, leave", operator: true, leave: true, want: maintenance.StateMaintenance},
+		{
+			name: "entered by the restore, leave", operator: false, leave: true,
+			want: maintenance.StateNormal,
+		},
+		{
+			name: "entered by the restore, stay", operator: false, leave: false,
+			want: maintenance.StateMaintenance,
+		},
+		{
+			name: "entered by an operator, leave", operator: true, leave: true,
+			want: maintenance.StateMaintenance,
+		},
 	}
 
 	for _, tc := range cases {
@@ -722,7 +731,9 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 
 	ended := now()
 
-	failed, err := ops.FailEndedRestores(t.Context(), ended, tc.leave)
+	ids := []backup.RestoreID{id}
+
+	failed, err := ops.FailEndedRestores(t.Context(), ended, tc.leave, ids)
 	if err != nil || len(failed) != 1 || failed[0].ID != id {
 		t.Fatalf("fail ended restores = %+v, %v, want the row of %s", failed, err, id)
 	}
@@ -740,7 +751,7 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 		t.Fatalf("installation state after the fail = %s, %v, want %s", got, stateErr, tc.state)
 	}
 
-	again, err := ops.FailEndedRestores(t.Context(), ended, tc.leave)
+	again, err := ops.FailEndedRestores(t.Context(), ended, tc.leave, ids)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second fail of ended restores = %+v, %v, want none", again, err)
 	}
@@ -874,7 +885,7 @@ func testRestoreOpFailEndedLive(t *testing.T, newStore RestoreFactory) {
 			}
 		}
 
-		failed, err := ops.FailEndedRestores(t.Context(), now(), true)
+		failed, err := ops.FailEndedRestores(t.Context(), now(), true, []backup.RestoreID{id})
 		if err != nil || len(failed) != 0 {
 			t.Fatalf("fail ended restores with a %s operation = %+v, %v, want none", phase.name, failed, err)
 		}

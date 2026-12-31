@@ -320,8 +320,9 @@ func newFAFixture(t *testing.T) faFixture {
 		SessionPolicy:    policies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
-			Rebind:           nil,
-			CASAllowedRanges: nil,
+			Rebind:              nil,
+			CASAllowedRanges:    nil,
+			HeaderAllowedRanges: nil,
 			Service: newTestSignInService(
 				t,
 				st,

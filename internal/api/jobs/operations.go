@@ -63,7 +63,7 @@ var operationLabels = map[string]apidesc.Label{
 	apidesc.Pattern(http.MethodPost, unstoredStateStorePath): apidesc.Name(
 		"storeJobUnstoredState",
 		"jobs",
-	).WithETag().On(apidesc.KindUnit).WithBodies(
+	).On(apidesc.KindUnit).WithBodies(
 		apidesc.Typed[unstoredStoreBody]("StoreJobUnstoredStateRequest"), jobSchema,
 	),
 	apidesc.Pattern(http.MethodPost, "/api/dustpan/v1/namespaces/{namespace}/jobs"): apidesc.Name(

@@ -72,6 +72,7 @@ the same list.
 | `--audit-sink-allowed-ranges` | `DUSTPAN_AUDIT_SINK_ALLOWED_RANGES` | `audit-sink-allowed-ranges` | (none: a sink reaches public addresses only). Set the range of a receiver on a private network, for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, also inside a range. It checks this at the start and at each connection. The setting applies to `--audit-sink` and `--log-sink`. |
 | `--destination-ports` | `DUSTPAN_DESTINATION_PORTS` | `destination-ports` | (none: port 443 only). For example `8443,9443` |
 | `--cas-allowed-ranges` | `DUSTPAN_CAS_ALLOWED_RANGES` | `cas.allowedRanges` | (none: a connection reaches public addresses only). Set the range of a CAS server on a private network, for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, also inside a range. It checks this when a person sets the server address and at each connection. |
+| `--header-allowed-ranges` | `DUSTPAN_HEADER_ALLOWED_RANGES` | `header.allowedRanges` | (none: a connection reaches public addresses only). Set the range of the trusted-header sign-in provider on a private network, for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, also inside a range. It checks this when a person sets the provider and at each connection. |
 | `--oidc-issuer` | `DUSTPAN_OIDC_ISSUER` | `oidc-issuer` | (none: no console sign-in). The identity of a person does not hold the issuer. To use another issuer, also set a new `--oidc-provider`. Else a person of the new issuer gets the principal of a person of the old issuer with the same `sub`. The issuer has no user name or password, no query and no fragment. |
 | `--oidc-provider` | `DUSTPAN_OIDC_PROVIDER` | `oidc-provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<sub>`. A principal with that subject, a local one too, is the principal of that person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `namespace-principal`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start. |
 | `--oidc-display-name` | `DUSTPAN_OIDC_DISPLAY_NAME` | `oidc-display-name` | (the provider ID) |
@@ -165,12 +166,22 @@ password too: `serve` stops with an error before it opens the database.
 Use `DUSTPAN_DATABASE` instead.
 
 At start, the server writes one INFO line for each setting, with its key,
-its value and its layer: `flag`, `env`, `file` or `default`. When more than
-one of `flag`, `env` and `file` sets a key, the server writes one WARN line
-for that key, also when the values are equal. For a sensitive setting, a
-line shows only `set` or `not set`, never the value. The sensitive settings
-are the database URL and the secrets. Each other URL setting refuses a URL
-with a user name or a password, so the log can show its value.
+its value and its layer: `flag`, `env`, `file` or `default`. The startup
+record describes the startup inputs and the layer that won. It does not
+include a value that only the database holds: such a setting has the layer
+`default` as a database default. The [settings API](settings-api.md) shows
+the effective value and its source. The record holds each declared setting,
+including the six direct secret variables and the six variables that name
+their files.
+
+When more than one of `flag`, `env` and `file` sets a key, the server writes
+one WARN line for that key, also when the values are equal. For a sensitive
+setting, a line shows only `set` or `not set`, never the value. The
+sensitive settings are the database URL and the secrets. Each other URL
+setting refuses a URL with a user name or a password, so the log can show
+its value. A setting that names the file of a token, a password, a key or
+another secret also shows only `set` or `not set`, for example
+`--key-encryption-key-file`.
 
 At the log level `warn` or `error`, the server does not write these INFO
 lines: the level that the operator sets wins. The start audit entry (see
@@ -195,6 +206,11 @@ volume, so the poll sees the change.
 
 At each start, the server also writes one audit entry with the channel
 `startup` and each setting, with the rule for sensitive settings. The
+entry is the startup record: it describes the startup inputs and the layer
+that won, not the effective value of a setting that the database holds.
+For a setting that only the database sets, the layer is `default` as a
+database default. The [settings API](settings-api.md) shows the effective
+value. The
 [audit guide](../guides/audit-log.md) shows these entries.
 
 This example uses the JSON shape with `#` comments. That text is valid

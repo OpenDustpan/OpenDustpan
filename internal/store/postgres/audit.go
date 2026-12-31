@@ -329,6 +329,16 @@ func (s *Store) inFencedAuditedTx(
 func (s *Store) inFencedAuditedTxWith(
 	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(locked auditlock.Tx) error,
 ) error {
+	return s.inFencedAuditedTxWithThen(ctx, fence, e, fn, noLastStep)
+}
+
+// inFencedAuditedTxWithThen is inFencedAuditedTxWith with a last step. last runs
+// after the append, as the last step of the transaction, for example to store
+// the answer of a keyed request.
+func (s *Store) inFencedAuditedTxWithThen(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry,
+	fn func(locked auditlock.Tx) error, last func(q *db.Queries) error,
+) error {
 	if err := checkFencedEntry(fence, *e); err != nil {
 		return err
 	}
@@ -342,7 +352,7 @@ func (s *Store) inFencedAuditedTxWith(
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
-		return nil
+		return last(locked.Queries())
 	})
 }
 

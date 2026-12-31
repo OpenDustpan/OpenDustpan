@@ -1,0 +1,8 @@
+{
+  "state": "maintenance",
+  "uncheckedRestore": {
+    "id": "rst-kxhi2mzykvpfartzahi4",
+    "failureCode": "restore.data-unchecked",
+    "message": "the restored data is live and did not pass its checks, so the installation stays in maintenance mode: restore another backup whose data passes its checks, or explicitly leave maintenance mode with the restore ID and acknowledge the risk"
+  }
+}

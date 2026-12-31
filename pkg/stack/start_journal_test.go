@@ -35,6 +35,7 @@ func TestStartByPreviewStoresJournalVersionZero(t *testing.T) {
 				CreatedBy:    "",
 				RestoredFrom: 0,
 				GitHead:      "",
+				GateBasis:    "",
 			},
 			offeredVersion: 2,
 			wantVersion:    0,
@@ -47,6 +48,7 @@ func TestStartByPreviewStoresJournalVersionZero(t *testing.T) {
 				CreatedBy:    "",
 				RestoredFrom: 0,
 				GitHead:      "",
+				GateBasis:    "",
 			},
 			offeredVersion: 2,
 			wantVersion:    0,
@@ -59,6 +61,7 @@ func TestStartByPreviewStoresJournalVersionZero(t *testing.T) {
 				CreatedBy:    "",
 				RestoredFrom: 0,
 				GitHead:      "",
+				GateBasis:    "",
 			},
 			offeredVersion: 2,
 			wantVersion:    2,
@@ -129,7 +132,14 @@ func checkStartRefusesCLIVersion(t *testing.T, cliVersion string) {
 
 	ctx := t.Context()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 	u, err := svc.Create(ctx, ref, plan)
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -137,7 +147,7 @@ func checkStartRefusesCLIVersion(t *testing.T, cliVersion string) {
 
 	_, err = svc.StartBy(
 		ctx, ref, u.ID,
-		stack.StartedBy{TokenID: "", JobID: "", CLIVersion: cliVersion}, 0,
+		stack.StartedBy{TokenID: "", JobID: "", CLIVersion: cliVersion, GateRevision: ""}, 0,
 	)
 	if !errors.Is(err, stack.ErrInvalidCLIVersion) {
 		t.Fatalf("start with CLI version %q = %v, want ErrInvalidCLIVersion", cliVersion, err)
@@ -162,7 +172,14 @@ func checkStartStoresCLIVersion(t *testing.T, cliVersion, wantStored string) {
 
 	ctx := t.Context()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 	u, err := svc.Create(ctx, ref, plan)
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -170,7 +187,7 @@ func checkStartStoresCLIVersion(t *testing.T, cliVersion, wantStored string) {
 
 	started, err := svc.StartBy(
 		ctx, ref, u.ID,
-		stack.StartedBy{TokenID: "", JobID: "", CLIVersion: cliVersion}, 0,
+		stack.StartedBy{TokenID: "", JobID: "", CLIVersion: cliVersion, GateRevision: ""}, 0,
 	)
 	if err != nil {
 		t.Fatalf("start with CLI version %q: %v", cliVersion, err)
@@ -206,7 +223,7 @@ func checkStartJournalVersion(t *testing.T, plan stack.Plan, offered, want int64
 	}
 
 	started, err := svc.StartBy(
-		ctx, ref, u.ID, stack.StartedBy{TokenID: "", JobID: "", CLIVersion: ""}, offered,
+		ctx, ref, u.ID, stack.StartedBy{TokenID: "", JobID: "", CLIVersion: "", GateRevision: ""}, offered,
 	)
 	if err != nil {
 		t.Fatalf("start: %v", err)

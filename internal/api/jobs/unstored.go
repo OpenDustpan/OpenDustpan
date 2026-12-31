@@ -2,7 +2,9 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +16,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/requestfacts"
@@ -21,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -100,7 +104,7 @@ func (h *Handler) unstoredRoutes() []Route {
 			Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
 			Actions: []identity.Action{identity.ActionUnitWrite, identity.ActionUnitWriteForced},
 			Filters: nil, Writes: nil,
-			IdempotencyKey: false, ETag: false, ServesDamaged: false,
+			IdempotencyKey: true, ETag: false, ServesDamaged: false,
 			Resolve: h.resolveJob, Serve: h.storeUnstoredState,
 		})
 	}
@@ -193,7 +197,58 @@ func (h *Handler) getUnstoredState(w http.ResponseWriter, r *http.Request, p ide
 	}
 }
 
-//nolint:cyclop,funlen,gocognit // The route checks person, body, gate and receipt before one install.
+// unstoredAnswerState holds the response data of a recovery store and makes
+// the answer after the store returns the version that it wrote or matched.
+type unstoredAnswerState struct {
+	out         jobResponse
+	rec         job.UnstoredReceipt
+	actor       string
+	lastDurable bool
+}
+
+// build makes the answer to a recovery store from the state version that the
+// installer wrote or matched.
+func (a *unstoredAnswerState) build(result any) (idempotency.Answer, error) {
+	version, ok := result.(workspace.StateVersion)
+	if !ok {
+		return idempotency.Answer{}, errUnstoredResult
+	}
+
+	if id := version.ID.String(); id != "" {
+		a.markStored(id)
+	}
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(a.out); err != nil {
+		return idempotency.Answer{}, fmt.Errorf("encode recovery store answer: %w", err)
+	}
+
+	return idempotency.Answer{
+		Status: http.StatusOK,
+		Headers: map[string]string{
+			"Content-Type": "application/json", "Cache-Control": noStore,
+		},
+		Body: buf.Bytes(),
+	}, nil
+}
+
+// markStored records that the store wrote or matched version id.
+func (a *unstoredAnswerState) markStored(id string) {
+	for i := range a.out.UnstoredState {
+		item := &a.out.UnstoredState[i]
+		if a.lastDurable {
+			item.LastDurableVersion = id
+		}
+		if item.Attempt != a.rec.Attempt || item.Invocation != a.rec.Invocation {
+			continue
+		}
+		item.Stored = &unstoredStoredResponse{Version: id, By: a.actor, At: a.rec.StoredAt}
+		if item.LastDurableVersion == "" {
+			item.LastDurableVersion = id
+		}
+	}
+}
+
 func (h *Handler) storeUnstoredState(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", noStore)
@@ -212,6 +267,37 @@ func (h *Handler) storeUnstoredState(w http.ResponseWriter, r *http.Request, p i
 
 		return
 	}
+
+	state := &unstoredAnswerState{
+		out: jobResponse{}, rec: job.UnstoredReceipt{}, actor: p.Subject, lastDurable: h.lastDurable != nil,
+	}
+	call := idempotent.Call{
+		Principal: p.Subject, Build: state.build, SecretAnswer: nil, Required: false,
+		Serve: func(w http.ResponseWriter, r *http.Request) {
+			h.serveStoreUnstoredState(w, r, p, t, state)
+		},
+	}
+
+	if !idempotent.Present(r) {
+		call.Serve(w, r)
+
+		return
+	}
+	if h.idem == nil {
+		h.writeError(ctx, w, errNoKeyRecords)
+
+		return
+	}
+	if err := h.idem.Handle(w, r, call); err != nil {
+		h.writeError(ctx, w, err)
+	}
+}
+
+//nolint:cyclop,funlen,gocognit // The route checks body, gate, receipt and file before one install.
+func (h *Handler) serveStoreUnstoredState(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, t *target, state *unstoredAnswerState,
+) {
+	ctx := r.Context()
 
 	attempt, invocation := r.PathValue("attempt"), r.PathValue("invocation")
 	if !validUnstoredID(attempt, "att-") || !validUnstoredID(invocation, "inv-") {
@@ -319,7 +405,16 @@ func (h *Handler) storeUnstoredState(w http.ResponseWriter, r *http.Request, p i
 		Reason: "unstored-state store", PrincipalKind: string(p.Kind), JobID: string(t.job.ID), Origin: nil,
 	}
 
-	_, err = h.installer.InstallUnstoredState(ctx, workspace.UnstoredInstall{
+	answerOut, err := h.document(ctx, &t.job)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+	h.fillDecisions(ctx, p, &t.job, &answerOut)
+	state.out, state.rec = answerOut, rec
+
+	version, err := h.installer.InstallUnstoredState(ctx, workspace.UnstoredInstall{
 		Fence: t.ns.Fence(), Workspace: workspace.ID(t.obj.UnitID()),
 		Expected: workspace.StateVersionID(body.Version), SHA256: body.SHA256, Body: data,
 		Job: string(t.job.ID), Phase: phase, Attempt: attempt, Invocation: invocation, Actor: p.Subject,
@@ -331,13 +426,13 @@ func (h *Handler) storeUnstoredState(w http.ResponseWriter, r *http.Request, p i
 		return
 	}
 
-	fresh, err := h.jobs.Get(ctx, t.job.ID)
+	answer, err := state.build(version)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
-	h.answerJob(ctx, w, p, &fresh)
+	idempotent.Write(w, answer)
 }
 
 // unstoredPhase returns the phase of j that recorded the step of rec.
@@ -488,6 +583,7 @@ func (h *Handler) recordUnstoredDenial(
 }
 
 var (
-	errUnstoredBody  = errors.New("recovery file store request is not valid")
-	errUnstoredGuard = errors.New("recovery file store is unavailable")
+	errUnstoredBody   = errors.New("recovery file store request is not valid")
+	errUnstoredGuard  = errors.New("recovery file store is unavailable")
+	errUnstoredResult = errors.New("the recovery installer returned no state version")
 )

@@ -406,16 +406,33 @@ func newServiceBackedHandlerAt(
 		SessionPolicy:    sessionPolicies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
-			Rebind:           nil,
-			CASAllowedRanges: nil, ChallengeSealer: nil, Switch: nil,
-			Service:         newTestSignInService(t, st, sessions, routePrincipals),
-			OnDevRefused:    nil,
-			Sealer:          testSealer(),
-			StateSealer:     testStateSealer(),
-			OnExchangeLimit: nil,
-			Sessions:        sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
-			PasswordLimiter: &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false},
-			Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
+			Rebind:              nil,
+			CASAllowedRanges:    nil,
+			ChallengeSealer:     nil,
+			Switch:              nil,
+			HeaderAllowedRanges: nil,
+			Service:             newTestSignInService(t, st, sessions, routePrincipals),
+			OnDevRefused:        nil,
+			Sealer:              testSealer(),
+			StateSealer:         testStateSealer(),
+			OnExchangeLimit:     nil,
+			Sessions:            sessions,
+			Limiter:             nil,
+			Stored:              nil,
+			Admin:               nil,
+			PasswordProviders:   nil,
+			Origins:             nil,
+			PasswordLimiter: &fakeLimiter{
+				gate:     nil,
+				mu:       sync.Mutex{},
+				failures: 0,
+				refuse:   false,
+				slow:     false,
+			},
+			Passkeys:                 nil,
+			PasskeySignIn:            nil,
+			PasskeyBeginLimiter:      nil,
+			PasskeyLimiter:           nil,
 			SecondFactorBeginLimiter: nil,
 			Providers: []apiserver.SignInProvider{
 				{
@@ -1084,6 +1101,7 @@ func seedRouteTestRows(t *testing.T, st *sqlite.Store, seeds []backup.Record) {
 
 		CleanupWait:      "",
 		CleanupDeferrals: 0,
+		DataUnchecked:    false,
 	}
 
 	start := durable.StartRequest{
@@ -1108,7 +1126,7 @@ func seedRouteTestRows(t *testing.T, st *sqlite.Store, seeds []backup.Record) {
 	}
 
 	ended := time.Date(2026, time.October, 11, 13, 0, 0, 0, time.UTC)
-	if _, err := st.FailEndedRestores(t.Context(), ended, false); err != nil {
+	if _, err := st.FailEndedRestores(t.Context(), ended, false, []backup.RestoreID{testRestoreID}); err != nil {
 		t.Fatalf("fail seed restore %s: %v", testRestoreID, err)
 	}
 

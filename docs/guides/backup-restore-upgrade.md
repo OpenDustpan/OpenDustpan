@@ -254,7 +254,12 @@ A step of a restore can fail to end while the process that runs it lives. After 
 | `restore.data-not-checked` | The restored data, and nothing checked it | Run `opendustpan backup` and `opendustpan backup check`, or restore the backup before restore |
 | `restore.data-live` | The restored data, and the restore checked it | Do not run the restore again |
 
-A restore that the server ends after the swap leaves the maintenance mode that it entered. With the code `restore.data-not-checked`, the installation then accepts writes on data that nothing checked. Check the data at once, or restore again. While a change of the audit chain waits, the mode stays. When that change ends, an administrator must leave the mode.
+With `restore.data-not-checked`, the installation stays in maintenance mode.
+The maintenance answer names the same restore with `restore.data-unchecked`.
+See [A restore that failed after the swap](#a-restore-that-failed-after-the-swap).
+With `restore.data-live`, the server leaves the mode that the restore entered,
+unless a change of the audit chain waits. When that change ends, an
+administrator must leave the mode.
 
 The audit log holds an entry for the end of each failed restore. Before the swap and at `after-apply`, the server writes the end and its entries in one transaction. When the database is too slow or full for that write, the server tries again as a counted failure. At the last of 5 attempts it writes the end without the entries. The log then has the line `audit append failed`. After the swap, the report of the restore also has the warning `audit-append-failed`.
 
@@ -317,8 +322,14 @@ answer 503. A write to the installation API also answers 503 with
 grants, groups, roles, namespaces and policies, and a write in this time
 would be lost. Reads of the installation API, the maintenance routes and the
 backup and restore routes stay available. The server leaves maintenance mode
-when the restore ends, also after a failure or a cancel. A maintenance mode
-that an operator entered before the restore stays. The server does not enter
+after the checks of the restored data passed, and after a failure or a cancel
+before the swap. If an earlier restore left the live data unchecked, a failure
+or a cancel before the next swap keeps the installation in maintenance mode.
+Maintenance mode also stays on if an operator entered it before the restore.
+If the restore fails after the swap and the restored data did not pass
+its checks, the installation stays in maintenance mode: see
+[A restore that failed after the swap](#a-restore-that-failed-after-the-swap).
+The server does not enter
 maintenance mode while an update, a run or a job that changes resources is
 active, unless the request sets `--force`. With `--force`, the server cancels
 the updates and the runs first and names them. It does not stop the jobs. See
@@ -349,8 +360,100 @@ maintenance mode. A server that starts in maintenance mode after a restore has
 no session key until the mode ends: see
 [Session keys](session-keys.md#after-a-restore).
 
-The restore increments the failover version of every namespace. Leases,
-update tokens, locks and upload capabilities from before the restore stop
+### A restore that failed after the swap
+
+After the swap, the restored data is live. The server then checks it. When a
+check fails, the restore ends `failed` with the code `restore.data-unchecked`,
+also when another server took the restore over. The installation stays in
+maintenance mode, because the live data did not pass its checks. The restore
+keeps the state `failed` and its warning.
+`GET /api/dustpan/v1/maintenance` names the restore while the mode is on:
+
+```json
+{
+  "state": "maintenance",
+  "uncheckedRestore": {
+    "id": "rst-kxhi2mzykvpfartzahi4",
+    "failureCode": "restore.data-unchecked",
+    "message": "the restored data is live and did not pass its checks, so the installation stays in maintenance mode: restore another backup whose data passes its checks, or explicitly leave maintenance mode with the restore ID and acknowledge the risk"
+  }
+}
+```
+
+Read `uncheckedRestore.id` for the restore ID and `uncheckedRestore.failureCode`
+for the reason the installation stays in maintenance mode. Read
+`GET /api/dustpan/v1/restores/{id}` for the error text of the failed check.
+Use one of these ways out, in this order:
+
+1. **Prefer another verified restore.** Restore another backup, for example the
+   backup that the server took before the restore. When the data of that
+   restore passes its checks, the server leaves maintenance mode and clears
+   the mark of the unchecked data. If an operator entered the mode before the
+   failed restore, the mode stays: end it with a leave that names no restore.
+2. **Override the hold only when you accept its risk.** The explicit leave with
+   the restore ID is an override. Send `uncheckedRestore` with the exact ID of
+   the failed restore. This acknowledges the risk. It does not check the data,
+   and it does not change the failed state or its warning. Only a caller with
+   the action `server:maintenance` can do it.
+
+   ```sh
+   curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"uncheckedRestore":"rst-kxhi2mzykvpfartzahi4"}' \
+     https://dustpan.example/api/dustpan/v1/maintenance/leave
+   ```
+
+   The server writes an audit entry in the same transaction. It names the
+   person who left the mode, the restore, the code and the acknowledged risk.
+
+The server checks the exact restore ID in the transaction that leaves the mode.
+An empty body or `{}` names no restore. To name one, copy the ID from
+`uncheckedRestore.id`. A server that receives a restore ID needs a backup
+target, even in normal operation.
+
+| Request and installation state | Answer from the server |
+| --- | --- |
+| The body has an invalid restore ID, for example an empty string. | 400 `request.body-invalid`. Check the ID and the JSON. |
+| The request names a restore but the server has no backup target. | 503. Restart the server with `--backup-target`, then send the request again. |
+| The installation is already in normal operation and the request is valid. | 200. Nothing changes. |
+| The server still checks the live data, even if the request names the running restore. | 409 `maintenance.restore-unchecked`. Wait for the restore to end. |
+| A failed restore keeps the mode and the request omits its ID or names another restore. | 409 `maintenance.restore-unchecked`. The answer gives the ID of the restore that keeps the mode. |
+| A failed restore keeps the mode and the request names its exact ID. | 200. The override acknowledges the risk, writes its audit entry, and leaves the mode. |
+| The installation is in maintenance mode but no unchecked restore keeps it, and the request names a restore. | 409 `maintenance.no-unchecked-restore`. Read the maintenance state again. |
+
+Each of these 409 answers leaves the mode unchanged and writes a denied audit
+entry. While the checks run, `GET /api/dustpan/v1/maintenance` names no restore.
+A server with no backup target also names no restore. The health probes answer
+only their status and disclose no restore details.
+
+A change of the audit chain does not end this maintenance mode either.
+
+If the ID of the restore in the `restores` table is damaged, the server cannot
+read the maintenance state, leave the mode or start the swap of another restore.
+Only a write to the database from outside the server can cause this. No API call
+helps: fix the ID in the table.
+
+The restore can replace the access tables, so your own access token can stop
+working. The bootstrap administrator token is a setting of the server and still
+works. If the restored access tables hold no administrator that you can use, make
+a temporary administrator on the host with `opendustpan host create-temp-admin`.
+See [Host recovery](host-recovery.md). The command works in maintenance mode.
+With SQLite, stop the server first and start it again after the command. Then
+use the token of that person for one of the 2 ways out. The audit entry of the
+leave names that person.
+
+The restore gives every namespace the same new failover version. It adds
+one to the highest of the live versions, the versions in the backup and
+the number that the last restore stored. A new namespace starts at this
+number. For example, if the first restore has no namespace in the live
+database or the backup, the next namespace starts at version 1. If you
+restore that empty backup again, the server deletes the namespace and
+stores version 2. A new namespace with the same name starts at version 2,
+so the server refuses a write that still holds version 1.
+
+The restore refuses a backup with a version above both 2^40 and the highest
+version of the installation. The error names the version. Leases, update
+tokens, locks and upload capabilities from before the restore stop
 working, so no client can write data from before the restore into the
 restored data. The restore also releases every OpenTofu workspace lock that
 the backup holds, except a lock that an earlier restore set. A client that holds
@@ -417,7 +520,8 @@ The restore also expires the lease of every Pulumi update that was running when
 the backup was made. The update stays `running` and its stack stays locked. The
 client that holds the old lease token cannot renew the lease, save a
 checkpoint or complete the update: each call answers 401 with the error code
-`update.lease-expired`. To unlock the stack, run `pulumi cancel` on it. The
+`update.lease-expired`. The next update of the stack answers a conflict until
+the old update ends. To unlock the stack, run `pulumi cancel` on it. The
 cancel ends the update as canceled and builds its checkpoint from the journal,
 as for any update whose lease ran out. When the restore expired at least one
 lease, the audit log holds one entry of the restore that gives the count of the
@@ -539,6 +643,12 @@ database may be the other kind. The new installation has no record of the
 backup, so check it with `opendustpan restore --backup <id> --check-only`, not
 with `backup check`.
 
+Stop every old server and every old runner before you restore into an empty
+database. The new database does not know the failover versions that the old
+installation used after the backup, so it can accept a write of an old server.
+When you cannot stop an old server, give the new database another address or
+other credentials, so that the old server cannot connect to it.
+
 A restore replaces the access tables only when the caller holds server:restore-access, which only the site administrator holds. Any other restore keeps the current principals, temporary administrators, roles, grants, tokens, preferences of people and sign-in providers. It also keeps the [agent HMAC key](agent-connection.md#the-agent-hmac-key), the registration of the GitHub App and the map of GitHub installations to namespaces. A revoked token stays revoked, and a disabled sign-in provider stays disabled. The sign-in providers include their client secrets and the issuer of each provider ID. The keys of the model connection and the notification sinks come from the backup, and so do the installation keys that seal their values.
 
 A restore that keeps the current access tables compares each namespace that they name with the backup. It checks current grants, principals (also deleted ones), trust rules, trust bundles and GitHub installations. If the backup does not hold the namespace, or holds it with another ID, the restore stops before it changes anything. The check-only run gives the same refusal. It names each namespace with its live ID and its ID in the backup, also a namespace on which the reader has no grant. So server:restore can show the names of all namespaces.
@@ -646,7 +756,9 @@ After the restore, each person signs in again. That is possible when the
 server leaves maintenance mode:
 
 - When the restore entered maintenance mode, the server leaves the mode when
-  the restore ends.
+  the restore ends. There is one exception: after a failure between the swap and
+  the end of the checks, the mode stays until a person acts. See
+  [A restore that failed after the swap](#a-restore-that-failed-after-the-swap).
 - When an operator entered the mode before the restore, the mode stays, and no
   person can sign in to leave it. Leave the mode with an access token that has
   the action `server:maintenance`, for example a bootstrap admin token:
@@ -787,8 +899,10 @@ printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- 
 
 Each cancel of a known restore writes an audit entry. A canceled restore
 leaves the live data unchanged. The server leaves the maintenance mode that
-it entered, so the state of the installation is `normal` when the restore
-is `failed`. The audit log of a restore that stopped before the swap holds an
+it entered, unless an earlier restore left live data that did not pass its
+checks, or a change of the audit chain waits. A maintenance mode that an operator
+entered before the restore stays too. In all other cases the state of the
+installation is `normal` when the restore is `failed`. The audit log of a restore that stopped before the swap holds an
 entry with the outcome `failure` and the text `canceled before the swap` (or
 `failed before the swap`, or `stopped before the swap` for a restore that
 ended with no end write). The text says that the live state, history and
@@ -796,8 +910,10 @@ access tables did not change. The entry that the
 server writes when it accepts the start says `requested`, with the outcome
 `success`, because it records the accepted request only. A restore that fails
 after the swap writes an entry with the outcome `failure` and the text
-`failed after the swap`. The server increments the failover version of every namespace after
-a restore that stopped with no end, also after a cancel.
+`failed after the swap`. When the server recovers a restore that stopped
+without a final record, it adds one to each live failover version if the
+restore could have changed the installation. This check also applies to a
+cancel. A check of a backup alone does not change the versions.
 
 ### A backup that changes during a restore
 
@@ -810,17 +926,19 @@ When the manifest or a blob changes before the swap, the restore ends `failed`
 and the live data stays as it was. After the swap, the server copies each blob
 that the restored data names and that is missing in its blob store. When the
 manifest or such a blob changed, the server writes no changed bytes, and the
-restore ends `failed` with a text like this one:
+restore ends `failed`. For example, the error text can start with this message.
 
 ```text
 object "blobs/<key>" of the backup has other bytes than the manifest names: backup data is corrupt: the database is restored, and blobs that it names can be missing: make sure that nobody else can write to the backup target, then run opendustpan restore --backup bkp-<id> to restore the data from before this restore
 ```
 
-The restored database is then live, and the server leaves the maintenance mode
-that it entered. Keep users out of the installation, because a stack or a
-workspace whose blob is missing cannot be read. Never copy an object that a text
-or a check names as changed into the blob store of the server. Then do these
-steps in this order:
+The restored database is live. The installation stays in maintenance mode
+because the restored data did not pass its checks. A stack or workspace with
+a missing blob cannot be read. Keep maintenance mode on while you check the
+backups. See [A restore that failed after the swap](#a-restore-that-failed-after-the-swap).
+
+Never copy an object that a text or a check names as changed into the blob store
+of the server. Do these steps in this order:
 
 1. Find out who can write to the backup target, and take the write access away
    from everybody but the server. A backup has no signature. So a backup in a
@@ -1193,6 +1311,8 @@ A binary version is `MAJOR.MINOR.PATCH`, with or without a `v`. A version that `
 A recorded minimum is always `vMAJOR.MINOR.PATCH`. Older binaries refuse a minimum in any other form, so this form does not change. When such a build starts on a schema with a minimum, it logs the warning `dev build ignores the minimum binary version of the database schema`. The upgrade check prints a warning when the command or the server is such a build.
 
 For several nodes, start one new node first. The first new node migrates the database. An older node that still runs does not stop. Its next start fails only when the new schema raised the minimum above its version. Then start the other new nodes.
+
+Do not start an upgrade while a restore runs. Do not start a restore while nodes of two versions run. Wait until each node runs the new version. A node of an older version can end the restore of a newer node. It can then leave maintenance mode, also when nobody checked the restored data.
 
 The project supports no downgrade. There are no down migrations. To go back, restore the backup made before the upgrade through the API. Then start the older binary. When the older binary is below the minimum binary version of the schema, it refuses to start. The error names the binary version and the minimum.
 

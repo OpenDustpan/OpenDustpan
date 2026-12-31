@@ -358,6 +358,9 @@ type settings struct {
 	// casAllowed are the private-network ranges that a CAS server can be in. See
 	// WithCASAllowedRanges.
 	casAllowed []netip.Prefix
+	// headerAllowed are the private-network ranges that a trusted-header key
+	// URL can be in. See WithHeaderAllowedRanges.
+	headerAllowed []netip.Prefix
 	// signInLoopback and signInRoots let the requests of a stored provider
 	// that the egress rules guard reach a test server. See
 	// WithSignInLoopbackForTests.
@@ -1040,6 +1043,7 @@ func defaultSettings() *settings {
 		ldapLoopback:                false,
 		claimTiming:                 claimTiming{lease: 0, every: 0},
 		casAllowed:                  nil,
+		headerAllowed:               nil,
 		signInLoopback:              false,
 		signInRoots:                 nil,
 		signInHTTPClient:            nil,

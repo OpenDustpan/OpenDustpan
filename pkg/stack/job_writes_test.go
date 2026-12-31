@@ -77,7 +77,13 @@ func startUpdate(ctx context.Context, svc *stack.Updates, f updatesFixture, plan
 		return err
 	}
 
-	_, err = svc.StartBy(ctx, f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: jobID, CLIVersion: ""}, 0)
+	_, err = svc.StartBy(
+		ctx,
+		f.ref,
+		u.ID,
+		stack.StartedBy{TokenID: "", JobID: jobID, CLIVersion: "", GateRevision: ""},
+		0,
+	)
 
 	return err
 }
@@ -360,7 +366,7 @@ func startedUpdate(t *testing.T, f updatesFixture, svc *stack.Updates, job strin
 		t.Fatalf("create: %v", err)
 	}
 
-	by := stack.StartedBy{TokenID: "", JobID: job, CLIVersion: ""}
+	by := stack.StartedBy{TokenID: "", JobID: job, CLIVersion: "", GateRevision: ""}
 	if _, err = svc.StartBy(ctx, f.ref, u.ID, by, 0); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -413,11 +419,11 @@ func TestJobStartsOnlyItsOwnUpdate(t *testing.T) {
 type startCaller func(ctx context.Context, job string) (context.Context, stack.StartedBy)
 
 func inContext(ctx context.Context, job string) (context.Context, stack.StartedBy) {
-	return stack.WithJob(ctx, job), stack.StartedBy{TokenID: "", JobID: "", CLIVersion: ""}
+	return stack.WithJob(ctx, job), stack.StartedBy{TokenID: "", JobID: "", CLIVersion: "", GateRevision: ""}
 }
 
 func inStart(ctx context.Context, job string) (context.Context, stack.StartedBy) {
-	return ctx, stack.StartedBy{TokenID: "", JobID: job, CLIVersion: ""}
+	return ctx, stack.StartedBy{TokenID: "", JobID: job, CLIVersion: "", GateRevision: ""}
 }
 
 func checkOwnStart(t *testing.T, kind stack.UpdateKind, tc ownUpdateCase, caller startCaller) {

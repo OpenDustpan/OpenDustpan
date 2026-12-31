@@ -32,14 +32,37 @@ type stateGuard struct {
 	decision gate.Decision
 	err      error
 	seen     []gate.StateWrite
+	// bases holds the stored basis of each start check.
+	bases []string
+	// stableID gives the stable ID of a subject. Nil answers "prn-<subject>"
+	// for a subject that is not empty.
+	stableID func(subject string) string
 }
 
 func newStateGuard(result gate.Result, err error) *stateGuard {
+	revision, revErr := gate.RevisionOf("default", gate.Config{
+		Gates: nil, AccessLimits: nil, ApprovalRules: nil, OwnershipRules: nil, PathSets: nil,
+		ApprovalDefaults: nil, CarryOver: nil,
+	})
+	if revErr != nil {
+		panic(revErr)
+	}
+
 	return &stateGuard{
-		mu:       sync.Mutex{},
-		decision: gate.Decision{Record: "", Result: result, Requirements: nil, Warnings: nil, AutoApply: false},
+		mu: sync.Mutex{},
+		decision: gate.Decision{
+			Record:       "",
+			Result:       result,
+			Requirements: nil,
+			Warnings:     nil,
+			AutoApply:    false,
+			Basis:        "",
+			Revision:     revision,
+		},
 		err:      err,
 		seen:     nil,
+		bases:    nil,
+		stableID: nil,
 	}
 }
 
@@ -49,7 +72,25 @@ func (g *stateGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate
 
 	g.seen = append(g.seen, w)
 
-	return g.decision, g.err
+	id := g.subjectID(w.Principal.Subject)
+	d := g.decision.WithSubjectID(id)
+	err := g.err
+	if err != nil {
+		err = gate.WithSubjectID(err, id)
+	}
+
+	return d, err
+}
+
+// GuardStateStart answers as GuardStateWrite does.
+func (g *stateGuard) GuardStateStart(
+	ctx context.Context, w gate.StateWrite, basis string,
+) (gate.Decision, error) {
+	g.mu.Lock()
+	g.bases = append(g.bases, basis)
+	g.mu.Unlock()
+
+	return g.GuardStateWrite(ctx, w)
 }
 
 // GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
@@ -57,6 +98,19 @@ func (g *stateGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error
 	_, err := g.GuardStateWrite(ctx, w)
 
 	return err
+}
+
+// subjectID returns the stable ID that the guard gives the subject.
+func (g *stateGuard) subjectID(subject string) string {
+	if g.stableID != nil {
+		return g.stableID(subject)
+	}
+
+	if subject == "" {
+		return ""
+	}
+
+	return "prn-" + subject
 }
 
 func (g *stateGuard) checks() []gate.StateWrite {
@@ -202,7 +256,7 @@ func runCancel(t *testing.T, guard stategate.Guard) routeRun {
 	f := guardedFixture(t, guard)
 
 	u, err := f.updates.Create(t.Context(), f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""})
+		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -661,6 +715,7 @@ func TestJobTokenStartFailsClosedOnAFailedRead(t *testing.T) {
 
 	u, err := f.updates.Create(stack.WithJob(t.Context(), "job-1"), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)

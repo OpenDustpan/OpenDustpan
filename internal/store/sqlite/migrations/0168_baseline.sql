@@ -46,7 +46,7 @@ CREATE TABLE "updates" (
     lease_expires_at_ms INTEGER NOT NULL,
     created_at_ms       INTEGER NOT NULL,
     started_at_ms       INTEGER NOT NULL,
-    ended_at_ms         INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '', restored_from INTEGER NOT NULL DEFAULT 0, journal_version INTEGER NOT NULL DEFAULT 0, journal_closed INTEGER NOT NULL DEFAULT 0, token_id TEXT NOT NULL DEFAULT '', journal_records_changed INTEGER NOT NULL DEFAULT 0, job_id TEXT NOT NULL DEFAULT '', job_operation TEXT NOT NULL DEFAULT '', job_claim INTEGER NOT NULL DEFAULT 0, job_fence INTEGER NOT NULL DEFAULT 0, git_head TEXT NOT NULL DEFAULT '', cli_version TEXT NOT NULL DEFAULT '',
+    ended_at_ms         INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '', created_by_principal_id TEXT NOT NULL DEFAULT '', restored_from INTEGER NOT NULL DEFAULT 0, journal_version INTEGER NOT NULL DEFAULT 0, journal_closed INTEGER NOT NULL DEFAULT 0, token_id TEXT NOT NULL DEFAULT '', journal_records_changed INTEGER NOT NULL DEFAULT 0, job_id TEXT NOT NULL DEFAULT '', job_operation TEXT NOT NULL DEFAULT '', job_claim INTEGER NOT NULL DEFAULT 0, job_fence INTEGER NOT NULL DEFAULT 0, git_head TEXT NOT NULL DEFAULT '', cli_version TEXT NOT NULL DEFAULT '', gate_basis TEXT NOT NULL DEFAULT '', end_reason TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (stack_id, id),
     FOREIGN KEY (stack_id) REFERENCES stacks (id) ON DELETE CASCADE
 ) STRICT;
@@ -151,7 +151,8 @@ CREATE TABLE installation (
     id    INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
     state TEXT    NOT NULL DEFAULT 'normal' CHECK (state IN ('normal', 'maintenance')),
     kind TEXT CHECK (kind IS NULL OR kind IN ('dev', 'production')),
-    housekeeping_installed_at_ms INTEGER
+    housekeeping_installed_at_ms INTEGER,
+    failover_version_floor INTEGER NOT NULL DEFAULT 0 CHECK (failover_version_floor >= 0)
 ) STRICT;
 
 CREATE TABLE restores (
@@ -167,7 +168,8 @@ CREATE TABLE restores (
     CHECK (maintenance_entered IN (0, 1)), audit_events TEXT NOT NULL DEFAULT '[]',
     cleanup_deferrals INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_deferrals >= 0),
     cleanup_wait TEXT NOT NULL DEFAULT '',
-    swap_tries INTEGER NOT NULL DEFAULT 0 CHECK (swap_tries >= 0)) STRICT;
+    swap_tries INTEGER NOT NULL DEFAULT 0 CHECK (swap_tries >= 0),
+    data_unchecked INTEGER NOT NULL DEFAULT 0 CHECK (data_unchecked IN (0, 1))) STRICT;
 
 CREATE TABLE update_journal_sequences (
     stack_id  TEXT    NOT NULL,
@@ -2064,6 +2066,8 @@ CREATE TABLE redactions (
     audit_hash     TEXT    NOT NULL,
     -- The blob keys that the redaction deletes, as a JSON array of strings.
     blob_keys      TEXT    NOT NULL DEFAULT '[]',
+    -- The known blobs of the wrapped item key, as a JSON array of strings.
+    key_blobs      TEXT    NOT NULL DEFAULT '[]',
     redacted_at_ms INTEGER NOT NULL,
     UNIQUE (namespace_id, tool, unit_id, kind, item_id)
 ) STRICT;
@@ -2079,11 +2083,24 @@ CREATE TABLE redaction_targets (
     done_at_ms     INTEGER NOT NULL DEFAULT 0 CHECK (done_at_ms >= 0),
     attempts       INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     last_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (last_try_at_ms >= 0),
-    last_error     TEXT    NOT NULL DEFAULT '',
+    -- The earliest time of the next try, 0 for a target that is done or requeued.
+    next_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (next_try_at_ms >= 0),
+    -- Why the last try did not end the target.
+    reason         TEXT    NOT NULL DEFAULT '' CHECK (reason IN (
+        '', 'invalid-record', 'no-keys', 'no-erase', 'delete-refused', 'old-versions-remain', 'still-used',
+        'not-allowed', 'unreachable', 'backup-running', 'restore-running', 'time-limit', 'upload-window'
+    )),
+    failures       INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    -- The content keys that are gone, counted from the first one with no gap.
+    erased_count   INTEGER NOT NULL DEFAULT 0 CHECK (erased_count >= 0),
+    -- The try that can end the target. A later try and a requeue replace it.
+    try_id         TEXT    NOT NULL DEFAULT '',
     PRIMARY KEY (redaction_id, ordinal),
     UNIQUE (redaction_id, ref),
     CHECK ((kind = 'live') = (ref = '@live'))
 ) STRICT;
+
+CREATE INDEX redaction_targets_due ON redaction_targets (ref, state, next_try_at_ms, redaction_id);
 
 CREATE TABLE store_checks (
     id            TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 5 AND 40),

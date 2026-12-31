@@ -100,6 +100,7 @@ func restoreFromRow(row db.GetRestoreRow) (backup.RestoreRecord, error) {
 		DevReport:        row.DevReport,
 		CleanupWait:      row.CleanupWait,
 		CleanupDeferrals: row.CleanupDeferrals,
+		DataUnchecked:    row.DataUnchecked != 0,
 	})
 }
 
@@ -600,10 +601,25 @@ func applyStagedFence(
 		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
+	version, err := fenceStagedNamespaces(ctx, tx)
+	if err != nil {
+		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
+	}
+
 	kept, err := settleStagedRows(ctx, tx, logger, keep)
 	if err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
+
+	if err = storeStagedVersionFloor(ctx, tx, version); err != nil {
+		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
+	}
+
+	ended, err := endRestoredJobs(ctx, tx, keep.restore)
+	if err != nil {
+		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
+	}
+	kept.Jobs = ended
 
 	if after != nil {
 		if afterErr := after(ctx, tx, kept); afterErr != nil {
@@ -611,23 +627,81 @@ func applyStagedFence(
 		}
 	}
 
-	if commitErr := tx.Commit(); commitErr != nil {
-		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", commitErr)
+	if err := tx.Commit(); err != nil {
+		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
 	return kept, nil
 }
 
-// settleStagedRows does the writes of applyStagedFence in tx.
+// fenceStagedNamespaces gives every staged namespace one new failover version,
+// in tx, and returns it. The version is above each version that this
+// installation used and above each version in the backup, so a write that read
+// a version before the restore stays fenced. The highest version that is used
+// is in two places: the live namespaces, and the installation row, which also
+// covers the namespaces that an earlier restore removed. The installation row
+// of the staged file does not count: it is not a row of this installation.
+//
+// No live version changes between the read and the swap: the transaction holds
+// the write lock of the live database, and the swap holds the store lock.
+func fenceStagedNamespaces(ctx context.Context, tx *sql.Tx) (int64, error) {
+	const highest = `SELECT MAX(
+		(SELECT COALESCE(MAX(s.failover_version), 0) FROM main.namespaces AS s),
+		(SELECT COALESCE(MAX(l.failover_version), 0) FROM live.namespaces AS l),
+		(SELECT i.failover_version_floor FROM live.installation AS i WHERE i.id = 1))`
+
+	var used int64
+
+	if err := statementOf(highest).queryRow(ctx, tx).Scan(&used); err != nil {
+		return 0, fmt.Errorf("read the highest failover version: %w", err)
+	}
+
+	version, err := codec.NextFailoverVersion(used)
+	if err != nil {
+		return 0, fmt.Errorf("fence staged namespaces: %w", err)
+	}
+
+	_, err = statementOf(`UPDATE main.namespaces SET failover_version = ?`).exec(ctx, tx, version)
+	if err != nil {
+		return 0, fmt.Errorf("fence staged namespaces: %w", err)
+	}
+
+	return version, nil
+}
+
+// storeStagedVersionFloor stores version as the highest failover version that
+// the installation used, in tx. A later restore gives a version above it, and
+// a later namespace does not start below it.
+func storeStagedVersionFloor(ctx context.Context, tx *sql.Tx, version int64) error {
+	const raise = `UPDATE main.installation SET failover_version_floor = ? WHERE id = 1`
+
+	res, err := statementOf(raise).exec(ctx, tx, version)
+	if err != nil {
+		return fmt.Errorf("store the highest failover version: %w", err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store the highest failover version: %w", err)
+	}
+
+	if n != 1 {
+		return fmt.Errorf("store the highest failover version: %w", errNoInstallationRow)
+	}
+
+	return nil
+}
+
+// errNoInstallationRow reports a staged file without its installation row.
+var errNoInstallationRow = errors.New("the installation row is missing")
+
+// settleStagedRows releases the leases, writes the bookkeeping row, resets the
+// runtime rows, copies the control tables, settles the access, derives the rows
+// that a backup leaves out and merges the change holds, in tx and in this order.
+// It returns what it did with the leases, the holds and the runners.
 func settleStagedRows(
 	ctx context.Context, tx *sql.Tx, logger *slog.Logger, keep bookkeeping,
 ) (backup.KeepAccessResult, error) {
-	const fence = `UPDATE main.namespaces SET failover_version = failover_version + 1`
-
-	if _, err := statementOf(fence).exec(ctx, tx); err != nil {
-		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
-	}
-
 	expired, err := releaseStagedLeases(ctx, tx)
 	if err != nil {
 		return backup.KeepAccessResult{}, err
@@ -659,13 +733,9 @@ func settleStagedRows(
 		return backup.KeepAccessResult{}, err
 	}
 
-	ended, err := endRestoredJobs(ctx, tx, keep.restore)
-	if err != nil {
-		return backup.KeepAccessResult{}, err
-	}
-
 	return backup.KeepAccessResult{
-		ExpiredUpdateLeases: expired, HeldUnits: held, Runners: changes, Jobs: ended,
+		ExpiredUpdateLeases: expired, HeldUnits: held, Runners: changes,
+		Jobs: backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
 	}, nil
 }
 
@@ -1027,7 +1097,7 @@ const backupColumns = `id, state, started_at_ms, ended_at_ms, target, error, att
 // restoreColumns lists the columns of restores, for the copy of the control
 // tables.
 const restoreColumns = `id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report, ` +
-	`maintenance_entered, audit_events, cleanup_deferrals, cleanup_wait, swap_tries`
+	`maintenance_entered, audit_events, cleanup_deferrals, cleanup_wait, swap_tries, data_unchecked`
 
 // keepControlStatements replace the rows of each table of
 // backup.ControlTables in the staged file (main) with the rows of the live
@@ -1104,7 +1174,8 @@ var keepControlStatements = []string{
 		`SELECT ` + backupColumns + ` FROM live.backups`,
 	`INSERT INTO main.restores (` + restoreColumns + `) ` +
 		`SELECT ` + restoreColumns + ` FROM live.restores`,
-	`INSERT INTO main.installation (id, state, kind, housekeeping_installed_at_ms) SELECT id, state, kind, housekeeping_installed_at_ms FROM live.installation`,
+	`INSERT INTO main.installation (id, state, kind, housekeeping_installed_at_ms, failover_version_floor) ` +
+		`SELECT id, state, kind, housekeeping_installed_at_ms, failover_version_floor FROM live.installation`,
 	`INSERT INTO main.runner_claims (` + runnerClaimColumns + `) ` +
 		`SELECT ` + runnerClaimColumns + ` FROM live.runner_claims`,
 	// A handoff token and a job session name the runner of the claim of a

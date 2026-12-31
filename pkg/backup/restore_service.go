@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -305,7 +306,7 @@ func (s *RestoreService) Start(ctx context.Context, id RestoreID, req RestoreReq
 	record := RestoreRecord{
 		StartedAt: s.now().UTC(), EndedAt: time.Time{}, ID: id, BackupID: req.BackupID, PreBackupID: "",
 		RequestedBy: req.RequestedBy, Error: "", State: RestoreChecking, DevReport: nil,
-		CleanupWait: "", CleanupDeferrals: 0,
+		CleanupWait: "", CleanupDeferrals: 0, DataUnchecked: false,
 	}
 
 	if len(warnings) > 0 {
@@ -449,6 +450,55 @@ func (s *RestoreService) RunOnce(ctx context.Context) error {
 
 	if err != nil {
 		return fmt.Errorf("run a restore operation: %w", err)
+	}
+
+	return nil
+}
+
+// Unchecked returns the newest restore whose live data did not pass its
+// checks, and false when there is none.
+func (s *RestoreService) Unchecked(ctx context.Context) (RestoreID, bool, error) {
+	id, found, err := s.live.UncheckedRestore(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("read the restore with unchecked data: %w", err)
+	}
+
+	return id, found, nil
+}
+
+// uncheckedRiskAcknowledgedReason is the reason in the audit entry of an
+// explicit leave of maintenance mode after failed checks. The leave is an
+// override: it acknowledges the risk and does not validate the data.
+const uncheckedRiskAcknowledgedReason = "the operator acknowledged the risk of live data that did not pass its checks"
+
+// LeaveUnchecked leaves the maintenance mode that the restore id keeps, for an
+// operator who explicitly acknowledges the risk of the unchecked data. This is
+// an override: it does not validate the data. The entry in the audit log names
+// the restore, its code and the acknowledged risk. In normal operation it
+// changes nothing, as another leave does. The hold of the server refuses it
+// with maintenance.ErrHeld. It returns maintenance.ErrNoUncheckedRestore and
+// maintenance.ErrRestoreUnchecked when id is not the restore that keeps the
+// mode.
+func (s *RestoreService) LeaveUnchecked(ctx context.Context, id RestoreID, entry audit.Entry) error {
+	held, err := s.maintenance.Held(ctx)
+	if err != nil {
+		return fmt.Errorf("read the maintenance hold: %w", err)
+	}
+
+	if held {
+		return maintenance.ErrHeld
+	}
+
+	entry.At = s.now().UTC()
+	entry.Namespace = audit.ServerScope
+	entry.Kind = audit.KindChange
+	entry.Outcome = audit.OutcomeSuccess
+	entry.Object = "leave maintenance mode; restore " + id.String() + ": " + string(CodeDataUnchecked)
+	entry.Reason = uncheckedRiskAcknowledgedReason
+
+	err = s.live.LeaveUncheckedRestore(ctx, id, entry)
+	if err != nil && !errors.Is(err, maintenance.ErrStateChanged) {
+		return fmt.Errorf("leave the maintenance mode of restore %s: %w", id, err)
 	}
 
 	return nil
@@ -667,7 +717,12 @@ func (s *RestoreService) failEndedOnce(ctx context.Context) {
 		return
 	}
 
-	rows, err := s.live.FailEndedRestores(ctx, s.now().UTC(), !held)
+	ids := make([]RestoreID, 0, len(ops))
+	for key := range ops {
+		ids = append(ids, RestoreID(strings.TrimPrefix(key, RestoreOperationKeyPrefix)))
+	}
+
+	rows, err := s.live.FailEndedRestores(ctx, s.now().UTC(), !held, ids)
 	if err != nil && ctx.Err() == nil {
 		s.logger.WarnContext(ctx, "restore rows of ended operations were not marked failed",
 			slog.String("error", durable.ErrorClass(err)))
@@ -950,6 +1005,10 @@ func typedRestoreText(err error) (string, bool) {
 // in the backup, as the backup check shows it, so that the operator knows
 // which object to look for. A blob whose bytes differ adds its key too. The server log keeps the full error.
 func stableRestoreText(err error) string {
+	if failure, ok := errors.AsType[*restoreFailureError](err); ok && failure != nil {
+		return failure.Text
+	}
+
 	if text, ok := secretRestoreMessage(err); ok {
 		return text
 	}
@@ -982,6 +1041,11 @@ func stableRestoreText(err error) string {
 		return text
 	}
 
+	return sentinelRestoreText(err)
+}
+
+// sentinelRestoreText returns the first matching message or a safe fallback.
+func sentinelRestoreText(err error) string {
 	for _, sentinel := range storedRestoreSentinels {
 		if errors.Is(err, sentinel) {
 			return sentinel.Error()

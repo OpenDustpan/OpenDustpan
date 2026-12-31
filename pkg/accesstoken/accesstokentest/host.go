@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
@@ -107,6 +108,32 @@ func testHostRecovery(t *testing.T, s Store) {
 	again := recovery("prn-other", "alice", at(11))
 	again.Digest = digest(2)
 	wantErr(t, "recovery of a taken subject", s.CreateHostRecovery(ctx, &again), principal.ErrAlreadyExists)
+}
+
+// testHostRecoveryInMaintenance makes a temporary administrator in maintenance
+// mode. A restore that failed after its swap keeps the mode, and the restored
+// grants can hold no usable administrator. Then the recovery is the way to the
+// person who ends the mode.
+func testHostRecoveryInMaintenance(t *testing.T, s Store) {
+	t.Helper()
+
+	states, ok := s.(maintenance.Store)
+	if !ok {
+		t.Skip("the store holds no installation state")
+	}
+
+	if err := states.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter maintenance mode: %v", err)
+	}
+
+	r := recovery("prn-maint", "frank", at(10))
+	if err := s.CreateHostRecovery(t.Context(), &r); err != nil {
+		t.Fatalf("host recovery in maintenance mode: %v", err)
+	}
+
+	if _, err := s.GetTempAdmin(t.Context(), "prn-maint"); err != nil {
+		t.Fatalf("temporary administrator after the recovery: %v", err)
+	}
 }
 
 // testHostRecoveryDuringRestore covers the refusal of a host recovery while a

@@ -129,6 +129,28 @@ type Plan struct {
 	CreatedBy    string
 	GitHead      string
 	RestoredFrom int64
+	// GateBasis is the digest of what the gates read when they allowed the
+	// create, or empty when no gate decided.
+	GateBasis string
+	// createdByPrincipalID is the stable ID of the principal record of the
+	// creator, or empty when the caller has no record. Set it with
+	// WithCreatedByPrincipalID.
+	createdByPrincipalID string
+}
+
+// WithCreatedByPrincipalID returns p with the stable ID of the principal
+// record of the creator. A subject alone is not enough to end an update, because
+// a deleted principal can be made again with the same subject.
+func (p Plan) WithCreatedByPrincipalID(id string) Plan {
+	p.createdByPrincipalID = id
+
+	return p
+}
+
+// CreatedByPrincipalID returns the stable ID of the principal record of the
+// creator of the plan, or empty when the caller has no record.
+func (p Plan) CreatedByPrincipalID() string {
+	return p.createdByPrincipalID
 }
 
 // UpdateStatus is where an update is in its lifecycle.
@@ -285,6 +307,10 @@ type Update struct {
 	// CreatedBy is the subject of the principal that created the update. It
 	// is empty when the caller gave none.
 	CreatedBy string
+	// createdByPrincipalID is the stable ID of the principal record of the
+	// creator, or empty when the caller has no record. Read it with
+	// CreatedByPrincipalID.
+	createdByPrincipalID string
 	// TokenID is the ID of the access token that started the update. It is
 	// empty when no access token started it, as with a bootstrap administrator
 	// token. A lease request checks this token.
@@ -315,11 +341,43 @@ type Update struct {
 	// journaled update gives it to the replayer, so the manifest of the built
 	// checkpoint names the CLI that ran the update.
 	CLIVersion string
+	// GateBasis is the digest of everything that the gates read for the
+	// decision at the create, or empty when no gate decided. The start gives it
+	// to the gates again, which compare it with the values of that moment. The
+	// create sets it, and no later write changes it.
+	GateBasis string
+	// EndReason says why the server ended an update that did not start. It is
+	// empty for each other update.
+	EndReason string
 	// CheckpointBytes is the size in bytes of the checkpoint the update
 	// saved. It is 0 when the update saved no checkpoint. ListUpdates and
 	// GetUpdate fill it from the update's checkpoint row; it is not stored
 	// on the update itself.
 	CheckpointBytes int64
+}
+
+// CreatedByPrincipalID returns the stable ID of the principal record of the
+// creator of the update, or empty when the caller had no record or the update
+// was made by a path that sets no creator. A stable ID is required before a
+// refusal can end a pending update: a subject can be used again by a new
+// principal record.
+func (u Update) CreatedByPrincipalID() string {
+	return u.createdByPrincipalID
+}
+
+// WithCreatedByPrincipalID returns u with the stable ID of the principal
+// record of its creator. Stores use it when they decode a row; a create sets it
+// from its plan.
+func (u Update) WithCreatedByPrincipalID(id string) Update {
+	u.createdByPrincipalID = id
+
+	return u
+}
+
+// ExpiredAt returns the time at which an unstarted update reaches the end of
+// its start lifetime.
+func (u Update) ExpiredAt() time.Time {
+	return u.CreatedAt.Add(StartLifetime)
 }
 
 // JobClaim names one claim of a job on the durable operation of one of its
@@ -367,6 +425,11 @@ func (u Update) Origin() identity.StateOrigin {
 // start moves a not-started update to running under a lease of DefaultLease
 // from the time of its read.
 func (u Update) start(digest token.Digest) (Update, error) {
+	if u.Status != StatusNotStarted && u.EndReason != "" {
+		return Update{}, fmt.Errorf("%w: start %s update: %s; run the command again to create a new update",
+			ErrWrongUpdateState, u.Status, u.EndReason)
+	}
+
 	if u.Status != StatusNotStarted {
 		return Update{}, fmt.Errorf("%w: start %s update", ErrWrongUpdateState, u.Status)
 	}
@@ -445,6 +508,24 @@ func (u Update) cancel() (Update, error) {
 	}
 
 	return u.end(StatusCanceled), nil
+}
+
+// endUnstarted ends an update that did not start as canceled, with the reason.
+func (u Update) endUnstarted(reason string) (Update, error) {
+	if u.Status != StatusNotStarted {
+		return Update{}, fmt.Errorf("%w: end %s update that must not have started", ErrWrongUpdateState, u.Status)
+	}
+
+	u = u.end(StatusCanceled)
+	u.EndReason = reason
+
+	return u, nil
+}
+
+// waitedTooLong reports whether nobody started the update within StartLifetime
+// of its create.
+func (u Update) waitedTooLong(now time.Time) bool {
+	return u.Status == StatusNotStarted && !now.Before(u.CreatedAt.Add(StartLifetime))
 }
 
 func (u Update) end(status UpdateStatus) Update {

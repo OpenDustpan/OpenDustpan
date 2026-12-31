@@ -5,12 +5,17 @@
 package proxytest
 
 import (
+	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -41,15 +46,88 @@ type Proxy struct {
 	reads atomic.Int64
 }
 
-// New starts a Proxy with the clock now. The test cleanup closes it.
+// New starts a Proxy with the clock now on the loopback address. The test
+// cleanup closes it.
 func New(tb testing.TB, now func() time.Time) *Proxy {
 	tb.Helper()
 
+	return NewOn(tb.Context(), tb, now, net.ParseIP("127.0.0.1"))
+}
+
+// NewOn starts a Proxy with the clock now on the address ip. Its certificate
+// names ip and the loopback addresses. The test cleanup closes it.
+func NewOn(ctx context.Context, tb testing.TB, now func() time.Time, ip net.IP) *Proxy {
+	tb.Helper()
+
+	if ip == nil || ip.IsUnspecified() {
+		tb.Fatalf("proxytest: NewOn needs one address, got %v", ip)
+	}
+
 	p := &Proxy{srv: nil, now: now, key: newKey(tb), other: newKey(tb), reads: atomic.Int64{}}
-	p.srv = httptest.NewTLSServer(http.HandlerFunc(p.serveKeys))
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort(ip.String(), "0"))
+	if err != nil {
+		tb.Fatalf("proxytest: listen on %s: %v", ip, err)
+	}
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(p.serveKeys))
+	if cerr := srv.Listener.Close(); cerr != nil {
+		tb.Fatalf("proxytest: close the loopback listener: %v", cerr)
+	}
+
+	srv.Listener = ln
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{newCertificate(tb, ip)}}
+	srv.StartTLS()
+	p.srv = srv
 	tb.Cleanup(p.srv.Close)
 
 	return p
+}
+
+// newCertificate returns a self-signed certificate for ip, the loopback
+// addresses and the example.com names.
+func newCertificate(tb testing.TB, ip net.IP) tls.Certificate {
+	tb.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		tb.Fatalf("generate key: %v", err)
+	}
+
+	now := time.Now()
+
+	var tmpl x509.Certificate
+
+	tmpl.SerialNumber = big.NewInt(1)
+	tmpl.Subject.CommonName = "proxytest"
+	tmpl.NotBefore, tmpl.NotAfter = now.Add(-time.Hour), now.Add(time.Hour)
+	tmpl.IsCA, tmpl.BasicConstraintsValid = true, true
+	tmpl.KeyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign
+	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	tmpl.DNSNames = []string{"localhost", "example.com", "*.example.com"}
+	tmpl.IPAddresses = []net.IP{net.ParseIP("127.0.0.1"), net.IPv6loopback}
+
+	if !ip.IsLoopback() && !ip.Equal(net.ParseIP("127.0.0.1")) && !ip.Equal(net.IPv6loopback) {
+		tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
+	if err != nil {
+		tb.Fatalf("create certificate: %v", err)
+	}
+
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		tb.Fatalf("parse certificate: %v", err)
+	}
+
+	var cert tls.Certificate
+
+	cert.Certificate, cert.PrivateKey, cert.Leaf = [][]byte{der}, key, leaf
+
+	return cert
 }
 
 // newKey returns a new signing key.

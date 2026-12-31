@@ -25,7 +25,14 @@ func TestAppendJournalRefusesOversizedBatch(t *testing.T) {
 
 	ctx := t.Context()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 
 	u, err := f.svc.Create(ctx, f.ref, plan)
 	if err != nil {
@@ -67,7 +74,14 @@ func TestAppendJournalAcceptsBatchAtLimit(t *testing.T) {
 
 	ctx := t.Context()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 
 	u, err := f.svc.Create(ctx, f.ref, plan)
 	if err != nil {
@@ -254,7 +268,14 @@ func TestBuildJournalCheckpointMapsReplayBounds(t *testing.T) {
 
 	ctx := t.Context()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 
 	u, err := f.svc.Create(ctx, f.ref, plan)
 	if err != nil {
@@ -442,7 +463,14 @@ func TestAppendJournalAcceptsSingleEntryOverBatchBound(t *testing.T) {
 
 	ctx := t.Context()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 
 	u, err := f.svc.Create(ctx, f.ref, plan)
 	if err != nil {
@@ -483,7 +511,14 @@ func TestAppendJournalRefusesMultiEntryOverBatchBound(t *testing.T) {
 
 	ctx := t.Context()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 
 	u, err := f.svc.Create(ctx, f.ref, plan)
 	if err != nil {

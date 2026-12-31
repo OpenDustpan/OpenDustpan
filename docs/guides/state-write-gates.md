@@ -274,10 +274,54 @@ The Pulumi CLI marks such a preview with the option `dryRun`. The server keeps
 the option with the update and refuses each save of state of that update with
 `409`, so the option does not go around a gate.
 
-A new gate does not stop a Pulumi update that a client created before you saved
-the gate. An update that no client started has no time limit, and each person
-who can write the stack and knows the ID of the update can start it. A start with
-the token of a job meets the gates again.
+The Pulumi CLI creates an update first and starts it with a second request. The
+start gives the lease that saves state. The server checks the gates again at the
+start when any input that the gate decision read changed: the actor and its
+groups, the labels or the collection of the stack, the gates and policy
+configuration, the target, the break-glass pass or the fact document. The start
+uses the stored decision of the create only when every input matches. The server
+always checks the current access limits of the start. When nothing changed, the
+start writes no second decision record. A start with the token of a job always
+meets the gates again.
+
+The store compares the evaluated gate configuration in the transaction of the
+start. When a gate edit commits between the check and the start, the start
+stores nothing and the server checks the current inputs again. After three
+changes of the configuration during one start, the server answers `503` with the
+code `gate.unavailable`, and the update stays not started. Run the command
+again.
+
+A gate that refuses the start of an update by its creator ends the update as
+canceled only when the stable ID of the creator's principal record matches the
+caller. A subject alone is not enough, and an update that stores no stable
+creator ID stays not started. The Pulumi CLI shows the message of the gate, the
+code, the ID of the decision record and the path to read the record. The stack
+is free for the next command. The server writes an audit entry with the ID of
+the update and the reason of the end. A later start of that update answers `409`
+with the same reason and the command that creates a new update. The server
+saves the cancellation and the audit entry together. If either write fails, the
+server logs the error and saves neither. The CLI still gets the refusal. The
+server checks the gates again on the next start.
+
+These refusals leave the update as it is:
+
+- A gate refuses the start of an update that another person created, because the
+  gate can let the creator pass.
+- An access limit or the job model refuses the start. These checks apply to
+  the caller at each start.
+- A gate refuses a start with the token of a job, because a job must not end the
+  update of a person.
+- An evaluation fails, because the server cannot decide the gates.
+
+An update waits at most 24 hours for its start. At 24 hours after its create, a
+later start is refused with `409` and the code `update.expired`. The answer
+shows the expiry time, the reason and the command that runs again to create a
+new update. An authorized human attempt lazily finalizes the expiry: the server
+ends the update as canceled and writes an audit entry with the expiry time and
+the reason. A start with a job token or another machine credential leaves the
+update not started. A later start of the ended update answers `409` and shows
+the expiry, the reason and how to recreate the update. The rule holds for a
+preview too. No background job ends an update.
 
 A job token can use only a fixed list of actions on the unit of its job. The
 list is shorter before the phase passed the apply decision (see

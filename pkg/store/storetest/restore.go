@@ -195,6 +195,13 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			tc.test(t, newStore)
 		})
 	}
+
+	for _, tc := range restoreFenceCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.test(t, newStore)
+		})
+	}
 }
 
 // newRestoreRecord returns a running restore record with the given start time.
@@ -212,6 +219,7 @@ func newRestoreRecord(id backup.RestoreID, backupID backup.ID, startedAt time.Ti
 
 		CleanupWait:      "",
 		CleanupDeferrals: 0,
+		DataUnchecked:    false,
 	}
 }
 

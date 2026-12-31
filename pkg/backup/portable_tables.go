@@ -76,6 +76,10 @@ const (
 	portColTarget        = "target"
 	portColEnabled       = "enabled"
 	portColItemID        = "item_id"
+	portColStep          = "step"
+	portColStoredSize    = "stored_size"
+	portColStoredMD5     = "stored_md5"
+	portColEndReason     = "end_reason"
 )
 
 // portableSpec is the portable column list of each table of Tables (ADR 42,
@@ -144,9 +148,12 @@ func portableSpec() []PortableTable {
 				{Name: portColStartedAtMs, Kind: KindTime},
 				{Name: portColEndedAtMs, Kind: KindTime},
 				{Name: portColCreatedBy, Kind: KindText},
+				{Name: "created_by_principal_id", Kind: KindText},
 				{Name: "restored_from", Kind: KindInteger},
 				{Name: "journal_version", Kind: KindInteger},
 				{Name: "cli_version", Kind: KindText},
+				{Name: "gate_basis", Kind: KindText},
+				{Name: portColEndReason, Kind: KindText},
 				{Name: "journal_closed", Kind: KindBool},
 				{Name: "token_id", Kind: KindText},
 				{Name: "journal_records_changed", Kind: KindBool},
@@ -589,8 +596,8 @@ func portableSpec() []PortableTable {
 				{Name: portColCreatedBy, Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: "tar_blob", Kind: KindText},
-				{Name: "stored_size", Kind: KindInteger},
-				{Name: "stored_md5", Kind: KindBytes},
+				{Name: portColStoredSize, Kind: KindInteger},
+				{Name: portColStoredMD5, Kind: KindBytes},
 				{Name: "redacted_at_ms", Kind: KindTime},
 			},
 		},
@@ -766,7 +773,7 @@ func portableSpec() []PortableTable {
 				{Name: "last_seen_at_ms", Kind: KindTime},
 				{Name: "auth_time_ms", Kind: KindTime},
 				{Name: portColEndedAtMs, Kind: KindTime},
-				{Name: "end_reason", Kind: KindText},
+				{Name: portColEndReason, Kind: KindText},
 				{Name: "sign_in_reason", Kind: KindText},
 				{Name: "source_ip", Kind: KindText},
 				{Name: "user_agent", Kind: KindText},
@@ -923,7 +930,7 @@ func portableSpec() []PortableTable {
 		portableFirstAdministratorTables(),
 		[]PortableTable{{Table: TablePreviewExemptions, OrderBy: []string{"id"}, Columns: []Column{
 			{Name: "id", Kind: KindText},
-			{Name: "namespace_id", Kind: KindText},
+			{Name: portColNamespaceID, Kind: KindText},
 			{Name: portColUnitID, Kind: KindText},
 			{Name: portColRuleID, Kind: KindText},
 			{Name: portColRevision, Kind: KindText},
@@ -1007,6 +1014,7 @@ func portableRedactionTables() []PortableTable {
 				{Name: "item_key_id", Kind: KindText},
 				{Name: "audit_hash", Kind: KindText},
 				{Name: "blob_keys", Kind: KindText},
+				{Name: "key_blobs", Kind: KindText},
 				{Name: "redacted_at_ms", Kind: KindTime},
 			},
 		},
@@ -1022,7 +1030,11 @@ func portableRedactionTables() []PortableTable {
 				{Name: "done_at_ms", Kind: KindTime},
 				{Name: "attempts", Kind: KindInteger},
 				{Name: "last_try_at_ms", Kind: KindTime},
-				{Name: "last_error", Kind: KindText},
+				{Name: "next_try_at_ms", Kind: KindTime},
+				{Name: portColReason, Kind: KindText},
+				{Name: "failures", Kind: KindInteger},
+				{Name: "erased_count", Kind: KindInteger},
+				{Name: "try_id", Kind: KindText},
 			},
 		},
 	}

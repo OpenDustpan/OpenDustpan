@@ -7,15 +7,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -58,18 +62,42 @@ func (f *fakeUnstored) Open(context.Context, namespace.Name, job.UnstoredReceipt
 }
 
 type fakeInstaller struct {
-	called bool
-	in     workspace.UnstoredInstall
-	err    error
+	called  bool
+	in      workspace.UnstoredInstall
+	err     error
+	records *idempotencytest.Memory
+	version workspace.StateVersion
 }
 
 //nolint:gocritic // The port takes a value snapshot of the request.
 func (f *fakeInstaller) InstallUnstoredState(
-	_ context.Context, in workspace.UnstoredInstall,
+	ctx context.Context, in workspace.UnstoredInstall,
 ) (workspace.StateVersion, error) {
 	f.called, f.in = true, in
+	if f.err != nil {
+		return workspace.StateVersion{}, f.err
+	}
 
-	return workspace.StateVersion{}, f.err
+	version := f.version
+	if version.ID == "" {
+		version.ID = workspace.StateVersionID("sv-recovered")
+		version.Workspace = in.Workspace
+	}
+
+	if c, ok := idempotency.CompletionFrom(ctx); ok {
+		if f.records == nil {
+			return workspace.StateVersion{}, errFakeInstallerRecords
+		}
+
+		err := c.Finish(version, func(token string, a idempotency.Answer) error {
+			return f.records.Complete(ctx, c.Ref, token, a)
+		})
+		if err != nil {
+			return workspace.StateVersion{}, err
+		}
+	}
+
+	return version, nil
 }
 
 const (
@@ -253,8 +281,9 @@ func TestUnstoredStateStore(t *testing.T) {
 }
 
 var (
-	_                    jobs.UnstoredService = (*fakeUnstored)(nil)
-	errUnstoredStoreDown                      = errors.New("store down")
+	_                       jobs.UnstoredService = (*fakeUnstored)(nil)
+	errUnstoredStoreDown                         = errors.New("store down")
+	errFakeInstallerRecords                      = errors.New("fake installer has no idempotency records")
 )
 
 // jobTokenAuthenticator signs in a job token of testJob for testToken.
@@ -281,6 +310,10 @@ func (denyGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Decisio
 	}, &gate.RefusalError{
 		Err: gate.ErrDenied, Record: "gdr-test", Messages: []string{"the gate refuses state writes"}, Job: nil,
 	}
+}
+
+func (denyGuard) GuardStateStart(ctx context.Context, w gate.StateWrite, _ string) (gate.Decision, error) {
+	return denyGuard{}.GuardStateWrite(ctx, w)
 }
 
 func (denyGuard) GuardJobWrite(context.Context, gate.StateWrite) error { return nil }
@@ -389,6 +422,86 @@ func TestUnstoredStateStoreRefusals(t *testing.T) {
 	rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), payload)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "gate.unavailable") {
 		t.Fatalf("POST without guard = %d %s, want 503 gate.unavailable", rec.Code, rec.Body.String())
+	}
+}
+
+//nolint:cyclop // The test covers the replay, key reuse and absent records in one flow.
+func TestUnstoredStateStoreReplaysAKey(t *testing.T) {
+	t.Parallel()
+
+	body := []byte("hello")
+	svc := &fakeUnstored{rec: unstoredReceipt(t), body: body}
+	records := idempotencytest.NewMemory()
+	inst := &fakeInstaller{records: records, version: workspace.StateVersion{ID: "sv-replayed"}}
+	store := newFakeJobs(unstoredJob(t))
+	authz := newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitWrite)+" opentofu:acme/net",
+		string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
+	)...)
+	idem, err := idempotent.New(idempotent.Config{
+		Store: records, Logger: slog.New(slog.DiscardHandler), Now: nil, MaxBodyBytes: 1 << 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := handlerConfig(t, authz, handlerDeps{jobs: store, entries: newTestAudit()})
+	cfg.Unstored = svc
+	cfg.UnstoredInstaller = inst
+	cfg.StateGuard = stategate.Off("test")
+	cfg.Idempotency = idem
+	h := serveConfig(t, cfg)
+
+	send := func(payload string, headers ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, unstoredPath("/store"),
+			strings.NewReader(payload))
+		req.Header.Set("Authorization", "token "+testToken)
+		req.Header.Set("Content-Type", "application/json")
+		for i := 0; i+1 < len(headers); i += 2 {
+			req.Header.Add(headers[i], headers[i+1])
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		return rec
+	}
+
+	payload := `{"sha256":"` + unstoredSHA + `","version":""}`
+	first := send(payload, "Idempotency-Key", "one")
+	if first.Code != http.StatusOK {
+		t.Fatalf("first = %d %s, want 200", first.Code, first.Body.String())
+	}
+	if !strings.Contains(first.Body.String(), `"stored":{"version":"sv-replayed"`) {
+		t.Fatalf("first body = %s, want the stored version", first.Body.String())
+	}
+	if first.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", first.Header().Get("Cache-Control"))
+	}
+
+	again := send(payload, "Idempotency-Key", "one")
+	if again.Code != http.StatusOK || again.Body.String() != first.Body.String() ||
+		again.Header().Get("Idempotent-Replayed") != "true" ||
+		again.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("repeat = %d %s, want the stored answer", again.Code, again.Body.String())
+	}
+	if !inst.called {
+		t.Fatal("the installer ran no request")
+	}
+
+	other := send(`{"sha256":"`+unstoredSHA+`","version":"sv-other"}`, "Idempotency-Key", "one")
+	if other.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("same key with another body = %d %s, want 422", other.Code, other.Body.String())
+	}
+
+	noID := handlerConfig(t, authz, handlerDeps{jobs: store, entries: newTestAudit()})
+	noID.Unstored = svc
+	noID.UnstoredInstaller = &fakeInstaller{}
+	noID.StateGuard = stategate.Off("test")
+	h = serveConfig(t, noID)
+	rec := send(payload, "Idempotency-Key", "one")
+	if rec.Code != http.StatusBadRequest ||
+		!strings.Contains(rec.Body.String(), "request.idempotency-key-unavailable") {
+		t.Fatalf("key without records = %d %s, want 400", rec.Code, rec.Body.String())
 	}
 }
 

@@ -61,6 +61,14 @@ state. The store answers 409 with `unstored-state.late`, `unstored-state.stored`
 and 409 with the state lock code under a manual lock. A gate refusal answers
 403 `access.denied`. The store never clears the change hold.
 
+The store route takes the `Idempotency-Key` header. A repeat with the same key
+and the same body gets the answer that the server stored with the store, with
+the header `Idempotent-Replayed: true`, and writes no second version. The same
+key with another request fails with 422 and the code
+`request.idempotency-key-reused`. The server keeps the answer for 24 hours. A
+server that keeps no records answers 400 with the code
+`request.idempotency-key-unavailable`.
+
 The server serves the `POST` route only when it has the stores of runners, the
 inventory and the gates. Without them, the server serves the `GET` routes only. The
 server serves the log route only when it has the stores that a log read needs: the

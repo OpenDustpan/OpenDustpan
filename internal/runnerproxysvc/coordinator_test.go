@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -1183,5 +1184,112 @@ func TestLostRecordsAreLogged(t *testing.T) {
 		if got := logs.text(); !strings.Contains(got, want) {
 			t.Errorf("log = %q, want %q", got, want)
 		}
+	}
+}
+
+// holdSender fails each batch until release, then takes each batch. It keeps the end
+// marks and their missing counts.
+type holdSender struct {
+	mu   sync.Mutex
+	down bool
+	ends []sentEnd
+}
+
+func (s *holdSender) SendRecords(context.Context, int, []proxyrecord.Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.down {
+		return net.ErrClosed
+	}
+
+	return nil
+}
+
+func (s *holdSender) EndRecords(_ context.Context, batches int, missing int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.ends = append(s.ends, sentEnd{batches: batches, missing: missing})
+
+	return nil
+}
+
+func (s *holdSender) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.down = false
+}
+
+func (s *holdSender) endMarks() []sentEnd {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.ends)
+}
+
+// TestMissedServerTunnelIsLogged checks that a tunnel to the server that the job proxy
+// let through with no record is marked missing, alerts the runner operator, and fails
+// the close with ErrRecordsLost, also when every record in the buffer reaches the sink.
+//
+// Guards under test: the missing count in close, and the alert in stopProxy.
+func TestMissedServerTunnelIsLogged(t *testing.T) {
+	t.Parallel()
+
+	sb := newFakeSandbox(runner.IsolationGVisor)
+	sender := &holdSender{mu: sync.Mutex{}, down: true, ends: nil}
+
+	sb.launcher = func(ctx context.Context, spec runner.SandboxSpec) int {
+		p := proxyOf(t, spec)
+
+		status, err := connectVia(ctx, p, "blocked.example:443")
+		if err != nil || status != http.StatusForbidden {
+			t.Errorf("CONNECT to a blocked host = %d, %v, want 403", status, err)
+		}
+
+		// The record of the blocked request fills the buffer of 2 slots. The server
+		// tunnel passes with no record, and the guard refuses its dial address.
+		status, err = connectVia(ctx, p, serverName+":9443")
+		if err != nil || status != http.StatusForbidden {
+			t.Errorf("CONNECT to the server with a full buffer = %d, %v, want 403 guard-refused", status, err)
+		}
+
+		sender.release()
+
+		return 0
+	}
+
+	op := openerFor(inspectRule(testHost, 443))
+	op.opened.Records = sender
+
+	claim := claimWith(newLogBuf())
+	claim.Spec.Args, claim.Spec.StepUID, claim.Spec.StepGID = launcherArgs(
+		"--step-uid 3000 --step-gid 3000",
+	), 3000, 3000
+
+	logs := newLogBuf()
+
+	coord := runnerproxysvc.WithRecordBufferForTests(
+		coordinatorWithLog(t, sb, op, slog.New(slog.NewTextHandler(logs, nil))), 2,
+	)
+
+	ph, err := coord.Start(t.Context(), claim)
+	if err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+
+	if _, err = ph.Wait(t.Context()); !errors.Is(err, proxy.ErrRecordsLost) {
+		t.Errorf("Wait = %v, want %v", err, proxy.ErrRecordsLost)
+	}
+
+	for _, want := range []string{"records of the job proxy are not complete", "operation=plan", "confirm: 1"} {
+		if got := logs.text(); !strings.Contains(got, want) {
+			t.Errorf("log = %q, want %q", got, want)
+		}
+	}
+
+	if ends := sender.endMarks(); len(ends) != 1 || ends[0].missing != 1 {
+		t.Errorf("end marks = %+v, want one mark with 1 missing", ends)
 	}
 }

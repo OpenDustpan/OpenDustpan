@@ -1340,7 +1340,9 @@ type requestFlow struct {
 // gates together. Both key on the stable ID of the unit and not on its name:
 // the read of the facts first reads that ID from the inventory, and the read
 // of the gate rows finds it in its transaction. So "lock" and "lock, upload
-// and unlock" each hold 2 round trips for those reads.
+// and unlock" each hold 2 round trips for those reads. One statement reads the
+// gate rows of all scopes of the unit: the installation, the namespace, the
+// collection and the unit.
 //
 // The warm-up leaves a current state version. Each upload spends 1 round
 // trip on ValidPublication to check that the version belongs to the locked
@@ -1455,9 +1457,9 @@ func requestFlows() []requestFlow {
 		// A keyed start looks up the job before reading the execution source.
 		// Both paths check current access again. Only a new job reads the workspace ID and
 		// the unit settings and writes the job, operation and audit entries.
-		{"trigger fire", 150, (*rtHarness).measureTriggerFire},
+		{"trigger fire", 146, (*rtHarness).measureTriggerFire},
 		{"trigger fire replay", 100, (*rtHarness).measureTriggerReplay},
-		{"lock", 34 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips, func(h *rtHarness) {
+		{"lock", 31 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
 		}},
@@ -1501,7 +1503,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			142 + strictClaimReadTrips + 4*authorizedRequestTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips + changeHoldReadTrips,
+			139 + strictClaimReadTrips + 4*authorizedRequestTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips + changeHoldReadTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {
@@ -1521,8 +1523,8 @@ func requestFlows() []requestFlow {
 				h.complete(run)
 			},
 		},
-		// The base of the budget is 90. The create meets the gates of
-		// state.write, which holds 20 round trips: the principal record, the
+		// The base of the budget is 87. The create meets the gates of
+		// state.write, which holds 17 round trips: the principal record, the
 		// unit facts, the gate configuration, the installation kind and the
 		// decision record. The second save replaces the previous checkpoint
 		// blob without a delete: the save holds no delete lease, which held 9
@@ -1534,9 +1536,14 @@ func requestFlows() []requestFlow {
 		// attempt deadline with one set_config: one more round trip. The start
 		// reads the stack one time, so that the manual lock check matches the
 		// lock by the stable ID of the stack, not by its name.
+		// The start checks the gates again, which holds 16 round trips. The
+		// handler reads the update, the principal, the unit facts and the gate
+		// configuration (12). The transaction of the start reads the collection
+		// and the gate configuration again (4), to refuse a gate that changed
+		// after the check.
 		{
 			"pulumi update cycle",
-			92 + 5*authorizedRequestTrips + 3*allowlistSwitchReadTrips + changeHoldReadTrips,
+			105 + 5*authorizedRequestTrips + 3*allowlistSwitchReadTrips + changeHoldReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1576,13 +1583,13 @@ func requestFlows() []requestFlow {
 		// deadline with one set_config: one more round trip in each of their
 		// budgets.
 		// A stack delete counts declared followers inside the delete transaction.
-		{"pulumi stack rm", 42 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack rm", 39 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			h.measureStackCall(http.MethodDelete, "", "", http.StatusNoContent)
 		}},
 		{
 			"pulumi stack import",
-			75 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
+			72 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				body := `{"version":3,"deployment":` + deployment(3) + `}`
@@ -1594,7 +1601,7 @@ func requestFlows() []requestFlow {
 		// of the chain and one insert.
 		{
 			"pulumi stack restore",
-			80 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
+			77 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				run := h.startUpdate()
@@ -1606,7 +1613,7 @@ func requestFlows() []requestFlow {
 		// The rename appends its audit entry in the transaction of the rename:
 		// one read of the namespace, one read of the last entry of the chain and
 		// one insert.
-		{"pulumi stack rename", 42 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack rename", 39 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			body := `{"newName":"` + h.stack + `-renamed"}`
 			h.measureStackCall(http.MethodPost, "/rename", body, http.StatusOK)
@@ -1626,7 +1633,7 @@ func requestFlows() []requestFlow {
 				})
 			},
 		},
-		{"pulumi cancel", 36 + authorizedRequestTrips + 1, func(h *rtHarness) {
+		{"pulumi cancel", 33 + authorizedRequestTrips + 1, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })

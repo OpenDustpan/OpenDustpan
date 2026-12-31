@@ -65,13 +65,14 @@ type LeaseStore interface {
 	// clock of the database. Else it returns ErrJobClaimEnded, also for a job
 	// that the store does not know. It returns nil for a u with no JobID.
 	CheckJobClaim(ctx context.Context, u Update) error
-	// SaveUpdateWithEntry works as SaveLeasedUpdate for the succeeded restore u, and
-	// appends the audit entry e of the restore in the same transaction. It
+	// SaveUpdateWithEntry works as SaveLeasedUpdate for a succeeded restore.
+	// For cancellation before start it checks that the stored update has
+	// not started, since no job claim is bound until the start.
+	// It appends the audit entry e of that end in the same transaction. It
 	// returns audit.ErrInvalidEntry, and writes nothing, if e fails
 	// validation, names another namespace than fence, or is not the entry of
-	// the restore u (CheckRestoreEntry) of the stack that the transaction
-	// resolves. Every error of SaveLeasedUpdate keeps its
-	// meaning.
+	// the end of u (CheckEndEntry) of the stack that the transaction
+	// resolves. Every error of SaveUpdate keeps its meaning.
 	SaveUpdateWithEntry(ctx context.Context, u Update, fence namespace.Fence, e audit.Entry) error
 }
 
@@ -104,6 +105,9 @@ type UpdateStore interface {
 	// ErrUpdateConflict and manuallock.ErrLocked, and stores nothing. The store
 	// reads the lock in the transaction of the start. A job phase that started
 	// before the lock passes it: LockPassFrom gives the start of the phase.
+	// A mutating u fails with ErrGatesChanged, and stores nothing, when
+	// GateRevisionFrom gives a revision and the gate configuration of the stack
+	// has another one in the transaction of the start.
 	// Any u fails with ErrConcurrentModification unless the store holds
 	// u.Revision-1. It keeps the CreatedBy and RestoredFrom of u.
 	//
@@ -552,7 +556,8 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		Version:        0,
 		Revision:       1,
 		// Sizes come from the checkpoint rows on read.
-		CreatedBy: plan.CreatedBy,
+		CreatedBy:            plan.CreatedBy,
+		createdByPrincipalID: plan.createdByPrincipalID,
 		// The job that makes the update is the only job that may start or cancel
 		// it. The start replaces the value with the job that starts it, and sets
 		// the claim of that job.
@@ -560,7 +565,9 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		JobClaim: JobClaim{Operation: "", Token: 0, Fence: 0},
 		// GitHead comes from the body of the create: no later request of the
 		// update carries it.
-		GitHead: plan.GitHead,
+		GitHead:   plan.GitHead,
+		GateBasis: plan.GateBasis,
+		EndReason: "",
 		// The CLI version comes with the start, not with the create.
 		CLIVersion:      "",
 		RestoredFrom:    plan.RestoredFrom,
@@ -626,16 +633,52 @@ func (s *Updates) Start(ctx context.Context, ref Ref, id UpdateID) (Started, err
 
 // StartWithJournalVersion starts the update like Start, and keeps the journal
 // version that the server negotiated for it (ADR 43, decision 1.3). The store
-// writes the version in the same fenced transaction as the start.
+// writes the version in the same fenced transaction as the start. To check
+// a gate revision in that transaction, use StartBy.
 func (s *Updates) StartWithJournalVersion(
 	ctx context.Context, ref Ref, id UpdateID, journalVersion int64,
 ) (Started, error) {
-	return s.StartBy(ctx, ref, id, StartedBy{TokenID: "", JobID: "", CLIVersion: ""}, journalVersion)
+	return s.StartBy(ctx, ref, id, StartedBy{TokenID: "", JobID: "", CLIVersion: "", GateRevision: ""}, journalVersion)
 }
 
 // ErrInvalidCLIVersion reports a StartedBy.CLIVersion that is neither a CLI
 // release version nor empty.
 var ErrInvalidCLIVersion = errors.New("invalid CLI version")
+
+// ErrGatesChanged reports a start whose gate configuration is not the one that
+// the check before the start read. The caller checks the gates again.
+var ErrGatesChanged = errors.New("the gates changed before the start")
+
+// StartLifetime is how long an update can wait for its start. A client starts
+// its update directly after the create, so an older one belongs to a command
+// that ended.
+const StartLifetime = 24 * time.Hour
+
+// ErrUpdateExpired reports the start of an update that waited StartLifetime or
+// longer. No later start works, so the client creates a new update.
+var ErrUpdateExpired = errors.New("the update was not started within 24 hours of its create: run the command again")
+
+// ExpiredError reports the update that expired, when it expired and how to
+// make a new one. It matches ErrUpdateExpired.
+type ExpiredError struct {
+	ID        UpdateID
+	ExpiredAt time.Time
+}
+
+// Error returns the reason, the expiry time and the command that makes a new
+// update.
+func (e *ExpiredError) Error() string {
+	return fmt.Sprintf(
+		"update %s was not started within 24 hours of its create and expired at %s: "+
+			"run the command again to create a new update",
+		e.ID, e.ExpiredAt.UTC().Format(time.RFC3339),
+	)
+}
+
+// Unwrap returns ErrUpdateExpired.
+func (e *ExpiredError) Unwrap() error {
+	return ErrUpdateExpired
+}
 
 // maxCLIVersionBytes bounds the CLI version that a start stores.
 const maxCLIVersionBytes = 32
@@ -688,9 +731,15 @@ type StartedBy struct {
 	// StartBy stores it on the update and refuses a value that ValidCLIVersion
 	// refuses.
 	CLIVersion string
+	// GateRevision is the revision of the gate configuration that the check of
+	// the gates before this start read. StartBy fails with ErrGatesChanged when
+	// the store holds another one. It is empty for a start with no such check.
+	GateRevision string
 }
 
 // StartBy starts the update like StartWithJournalVersion, for the caller by.
+// For a mutating update, if by.GateRevision is set and differs from the
+// stored revision, it returns ErrGatesChanged and stores nothing.
 func (s *Updates) StartBy(
 	ctx context.Context, ref Ref, id UpdateID, by StartedBy, journalVersion int64,
 ) (Started, error) {
@@ -705,7 +754,7 @@ func (s *Updates) StartBy(
 
 	fence := ns.Fence()
 
-	u, err := s.Get(ctx, ref, id)
+	u, err := s.getForStart(ctx, ref, id)
 	if err != nil {
 		return Started{}, err
 	}
@@ -752,9 +801,9 @@ func (s *Updates) StartBy(
 	u.JobID = cmp.Or(by.JobID, JobFrom(ctx))
 	u.CLIVersion = by.CLIVersion
 
-	// The pass always comes from this service: it replaces a pass that the
-	// caller put in the context.
-	u, err = s.updates.StartUpdate(WithLockPass(ctx, pass), u, fence)
+	// The pass and the gate revision always come from this service: they
+	// replace the values that the caller put in the context.
+	u, err = s.updates.StartUpdate(WithGateRevision(WithLockPass(ctx, pass), by.GateRevision), u, fence)
 	if err != nil {
 		return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, err)
 	}
@@ -762,6 +811,60 @@ func (s *Updates) StartBy(
 	s.sweepStackOnStart(ctx, ns.ID, ref)
 
 	return Started{Token: tok, Update: u}, nil
+}
+
+// RefuseExpired returns ErrUpdateExpired when nobody started u within
+// StartLifetime of its create, and nil for each other update. It changes
+// nothing: the caller can end the update with EndUnstarted.
+func (s *Updates) RefuseExpired(u Update) error {
+	if u.waitedTooLong(s.clock()) {
+		return fmt.Errorf("start update %s of %s: %w", u.ID, u.Ref, &ExpiredError{
+			ID: u.ID, ExpiredAt: u.ExpiredAt(),
+		})
+	}
+
+	return nil
+}
+
+// EndUnstarted ends an update that did not start as canceled and stores the
+// reason. The end and its audit entry commit in one transaction, also when the
+// caller gives up. e is the template of the entry: an entry of the kind change
+// with the outcome success, which the caller fills with the facts of the
+// request. The service adds the time, the stack ID and the change update. It
+// holds no lock, so nothing is freed. It returns ErrUpdateNotFound,
+// ErrWrongUpdateState for an update that started or ended,
+// ErrConcurrentModification when another request changed the update, and
+// audit.ErrInvalidEntry for a template that does not fit.
+func (s *Updates) EndUnstarted(
+	ctx context.Context, ref Ref, id UpdateID, reason string, e audit.Entry,
+) (Update, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	defer cancel()
+
+	fence, err := s.fence(ctx, ref)
+	if err != nil {
+		return Update{}, err
+	}
+
+	u, err := s.Get(ctx, ref, id)
+	if err != nil {
+		return Update{}, err
+	}
+
+	st, err := s.stacks.GetStack(ctx, ref)
+	if err != nil {
+		return Update{}, fmt.Errorf("end update %s of %s before its start: %w", id, ref, err)
+	}
+
+	if u, err = u.endUnstarted(reason); err != nil {
+		return Update{}, err
+	}
+
+	if err = s.updates.SaveUpdateWithEntry(ctx, u, fence, unstartedEntry(e, st.ID, u)); err != nil {
+		return Update{}, fmt.Errorf("end update %s of %s before its start: %w", id, ref, err)
+	}
+
+	return u, nil
 }
 
 // Renew extends the update's lease to d from now, on the clock of the database.
@@ -1079,7 +1182,10 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 	u, err := s.Create(
 		ctx,
 		ref,
-		Plan{Kind: KindImport, DryRun: false, CreatedBy: subject, RestoredFrom: 0, GitHead: ""},
+		Plan{
+			Kind: KindImport, DryRun: false, CreatedBy: subject, RestoredFrom: 0, GitHead: "", GateBasis: "",
+			createdByPrincipalID: "",
+		},
 	)
 	if err != nil {
 		return Update{}, err
@@ -1143,7 +1249,10 @@ func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject s
 	u, err := s.Create(
 		ctx,
 		ref,
-		Plan{Kind: KindRestore, DryRun: false, CreatedBy: subject, RestoredFrom: version, GitHead: ""},
+		Plan{
+			Kind: KindRestore, DryRun: false, CreatedBy: subject, RestoredFrom: version, GitHead: "", GateBasis: "",
+			createdByPrincipalID: "",
+		},
 	)
 	if err != nil {
 		return Update{}, err
@@ -2374,6 +2483,23 @@ func (s *Updates) completeAudited(
 			return s.updates.SaveUpdateWithEntry(ctx, u, fence, entry(u))
 		},
 	})
+}
+
+// getForStart reads the update and checks its lifetime for every caller.
+func (s *Updates) getForStart(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
+	u, err := s.Get(ctx, ref, id)
+	if err != nil {
+		return Update{}, err
+	}
+
+	// Defense in depth: the HTTP adapter calls RefuseExpired before it asks the
+	// gates. This check does not rely on that. It stays so that no caller
+	// starts an update that waited too long.
+	if ageErr := s.RefuseExpired(u); ageErr != nil {
+		return Update{}, ageErr
+	}
+
+	return u, nil
 }
 
 // refuseJobStart returns an error that matches ErrJobWrite when the job jobID may

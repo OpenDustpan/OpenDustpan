@@ -38,6 +38,7 @@ const pgMD5Len = 16
 
 // COPY column names shared by several backup tables.
 const (
+	pgColEndReason    = "end_reason"
 	pgColArrival      = "arrival"
 	pgColUnitID       = "unit_id"
 	pgColItem         = "item"
@@ -242,6 +243,7 @@ func pgCopyStackTables() []pgCopyTable {
 				pgColStartedAtMs,
 				pgColEndedAtMs,
 				pgColCreatedBy,
+				"created_by_principal_id",
 				"restored_from",
 				"journal_version",
 				"journal_closed",
@@ -253,6 +255,8 @@ func pgCopyStackTables() []pgCopyTable {
 				"job_fence",
 				"git_head",
 				"cli_version",
+				"gate_basis",
+				pgColEndReason,
 			},
 			orderBy: []string{pgColStackID, "id"},
 		},
@@ -541,7 +545,7 @@ func pgRestoreColumns() []string {
 	return []string{
 		"id", pgColState, "backup_id", "pre_backup_id", "requested_by",
 		pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
-		"cleanup_deferrals", "cleanup_wait", "swap_tries",
+		"cleanup_deferrals", "cleanup_wait", "swap_tries", "data_unchecked",
 	}
 }
 
@@ -600,7 +604,7 @@ func pgControlTables() []pgCopyTable {
 		},
 		{
 			table:   backup.TableInstallation,
-			columns: []string{"id", pgColState, "kind", "housekeeping_installed_at_ms"},
+			columns: []string{"id", pgColState, "kind", "housekeeping_installed_at_ms", "failover_version_floor"},
 			orderBy: []string{"id"},
 		},
 		{
@@ -1866,9 +1870,16 @@ func checkStagedSealedState(ctx context.Context, pool pgQuerier, staging string)
 }
 
 // checkStagedNamespaceIDs refuses a staged backup with a namespace whose ID is
-// not a valid namespace ID. It returns ErrCorrupt.
+// not a valid namespace ID, or whose failover version no installation can
+// reach. A backup is not authenticated, and one such version would leave no
+// number for a later restore. It returns ErrCorrupt.
 func checkStagedNamespaceIDs(ctx context.Context, pool pgQuerier, staging string) error {
-	rows, err := statementOf("SELECT name, id FROM "+stagingTable(staging, "namespaces")).query(ctx, pool)
+	query := "SELECT s.name, s.id, s.failover_version, " +
+		"GREATEST((SELECT COALESCE(MAX(n.failover_version), 0) FROM namespaces AS n), " +
+		"(SELECT i.failover_version_floor FROM installation AS i WHERE i.id = 1)) FROM " +
+		stagingTable(staging, "namespaces") + " AS s"
+
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged namespaces: %w", backup.ErrExportRead)
 	}
@@ -1876,14 +1887,21 @@ func checkStagedNamespaceIDs(ctx context.Context, pool pgQuerier, staging string
 	defer rows.Close()
 
 	for rows.Next() {
-		var name, id string
+		var (
+			name, id      string
+			version, used int64
+		)
 
-		if scanErr := rows.Scan(&name, &id); scanErr != nil {
+		if scanErr := rows.Scan(&name, &id, &version, &used); scanErr != nil {
 			return fmt.Errorf("read staged namespaces: %w", backup.ErrExportRead)
 		}
 
 		if _, parseErr := namespace.ParseID(id); parseErr != nil {
 			return fmt.Errorf("staged namespace %q has an invalid ID: %w: %w", name, parseErr, backup.ErrCorrupt)
+		}
+
+		if versionErr := codec.CheckBackupFailoverVersion(name, version, used); versionErr != nil {
+			return versionErr
 		}
 	}
 

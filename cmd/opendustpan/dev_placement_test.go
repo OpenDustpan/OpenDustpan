@@ -42,12 +42,12 @@ func devRules(t *testing.T, url, token string) devRuleList {
 	return list
 }
 
-// TestDevFirstStartMakesThePlacementRule proves that the first start of dev
+// testDevFirstStartMakesThePlacementRule proves that the first start of dev
 // makes the collection everything and one catch-all rule for Pulumi stacks and
 // one for OpenTofu workspaces in the namespace dev, and that the banner names the rule and the command that
 // removes it.
-func TestDevFirstStartMakesThePlacementRule(t *testing.T) {
-	t.Parallel()
+func testDevFirstStartMakesThePlacementRule(t *testing.T) {
+	t.Helper()
 
 	dir := filepath.Join(t.TempDir(), "trial")
 	r := mustStartDev(t, newDevTestProcess(false), t.TempDir(), trialArgs(t, dir)...)
