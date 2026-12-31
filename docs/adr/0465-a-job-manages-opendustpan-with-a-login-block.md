@@ -1,6 +1,6 @@
 # 465. A job manages OpenDustpan with the login block `login/opendustpan`
 
-Status: proposed · 2026-12-22. The project owner did not decide yet
+Status: accepted · 2026-12-31. Decided by the project owner
 
 Changes:
 
@@ -36,29 +36,48 @@ What is missing:
 - The OpenDustpan provider (ADR 209 and ADR 270), and the open of a profile by a job.
 - A credential for one job that comes from a stored grant.
 
+## Owner decision of 31 December 2026
+
+The project owner answered the three questions of the proposal:
+
+1. May a job manage OpenDustpan through this block? **Yes.** Permit
+   `login/opendustpan` with two distinct installation service principals by stable
+   ID, for `read` and `write`.
+2. May a job write grants? **No, not in the first release.**
+3. May a job change approval rules and ownership rules? **No, not in the first
+   release.**
+
+The decision also sets the requirements in the Decision section below.
+
 ## Decision
 
-This is the proposed text. Nothing is built from it before the project owner decides.
-
 1. **The block.** `login/opendustpan` is a login block of a profile. It names two
-   service principals by their stable IDs: `read` and `write`. Each one is optional. The
-   IDs are literals, not expressions. The server refuses the same principal in both
-   fields. It also refuses a service principal of a namespace and each principal that
-   the server makes for itself.
+   distinct service principals of the installation by their stable IDs: `read` and
+   `write`. Each field is optional. A missing principal for a phase is a refusal, as
+   decision 2 says. The IDs are literals, not expressions. The server refuses the
+   same principal in both fields. It refuses an unknown ID, a principal that is not
+   a service principal of the installation, a service principal of a namespace and
+   each principal that the server makes for itself.
    The unit attaches the profile (ADR 203 decision 5).
 2. **The phase selects the principal.** The plan opens with the access `read` and gets
    a token of the `read` principal only. A phase that passed the apply decision opens
-   with `write` and gets a token of the `write` principal only. When the principal of
-   the phase is missing in the block, the open fails and names it. The server never
-   uses the other one.
+   with `write` and gets a token of the `write` principal only. A missing principal
+   for the phase is a refusal. The open fails and names the phase and the missing
+   field. The server never uses the other principal. It does not fall back to the
+   rights of the starter or to the job token of ADR 462.
 3. **The rights are stored grants.** The token can do what the grants of its principal
    allow, and nothing else. The starter of the job adds no right, also when the starter
-   is an administrator. A person can list, audit and revoke these grants. Two fixed
-   lists in the server are an upper limit, whatever the grants are:
+   is an administrator. There is no fallback to the rights of the starter or to the
+   ADR 462 job token. On each request, the server intersects the live grants of the
+   principal with the fixed list of its phase. A grant that a person revokes or
+   changes takes effect on the next request. A person can list, audit and revoke
+   these grants. Two fixed lists in the server are the ceiling, whatever the grants
+   are:
    - **The `read` token** gets read actions only. A read of a secret value is not on
      the list. So the code of a plan changes nothing.
    - **The `write` token** gets the read actions and the writes of the table below.
-     Open questions 2 and 3 can add to it.
+     In the first release, no grant write, no approval rule edit and no ownership
+     rule edit is on the list.
 
    | Object | On the list of `write` | Not on the list |
    | --- | --- | --- |
@@ -67,8 +86,8 @@ This is the proposed text. Nothing is built from it before the project owner dec
    | Unit | the unit setting `reviewRequests` | executor, pool, code location, steps, write-back, collection, access, sharing, transfer, delete, attachments |
    | Runner pool | create, update of the name and the size | join tokens, source filter, protected branches |
    | Notification destination | create, update, delete | the value of its secret |
-   | Role, grant, group, principal | none | all writes. Open question 2 has the grants |
-   | Gate, approval rule, ownership rule | none | all writes. Open question 3 |
+   | Role, grant, group, principal | none | all writes. No grant write in the first release |
+   | Gate, approval rule, ownership rule | none | all writes. No approval rule edit and no ownership rule edit in the first release |
 
    The pool, the code location and the steps of a unit decide which code runs with the
    credentials of this unit. The collection decides its access and its profiles. So a job
@@ -86,12 +105,13 @@ This is the proposed text. Nothing is built from it before the project owner dec
    A create with this token makes no such grant, also not for the `write` principal. At
    first only the people with a grant on the installation can administer the new
    namespace. One of them gives the first grant on it. The answer of the create says so.
-4. **The token.** The server issues a stored access token of the principal, of a kind of
-   its own. Its credential value is `job-login-token` (ADR 240), so a gate and an approval
-   rule can tell it from a person. It is not a JWT of the issuer of a namespace, so ADR
-   204 decision 7 and ADR 284 decision 3 do not change. It lives for 15 minutes, and the
-   launcher renews it as ADR 203 decision 7 says. The server refuses it when the phase
-   ends, when the job is canceled, when the launcher loses its claim, when the principal
+4. **The token.** The server issues a separate stored access token of the principal, of
+   a kind of its own. It is not the job token. Its credential value is
+   `job-login-token` (ADR 240), so a gate and an approval rule can tell it from a
+   person. It is not a JWT of the issuer of a namespace, so ADR 204 decision 7 and ADR
+   284 decision 3 do not change. It lives for 15 minutes, and the launcher renews it
+   as ADR 203 decision 7 says. The server refuses it immediately when the launcher
+   loses its claim, when the job is canceled, when the phase ends, when the principal
    is disabled, and when the attachment authority loses the act-as right. Each request
    checks all of this, so no cleanup job is a condition for it.
 5. **Only the launcher gets it.** Only the launcher opens the block, through its job
@@ -99,21 +119,25 @@ This is the proposed text. Nothing is built from it before the project owner dec
    other block and no importing profile can read it, so a profile cannot send it to
    another place. A direct open and an open with a job token leave the block out, and
    the answer names it. The other values of the profile open as usual.
-6. **The right to use the block.** A person needs `principal:manage-tokens` on both
-   principals to bring the block into a revision or to a unit: a save, a rollback, a tag
-   move, a draft, an import and an attachment. Both principals must also fit inside the
-   reach of this person (ADR 70 decision 2). The server checks both rules again for the
-   attachment authority at each open and at each renewal. The access review and the
-   reach count this person as a principal that can act as both.
+6. **The right to use the block.** A person needs `principal:manage-tokens` on each
+   configured principal, both when the block names both, to bring the block into a
+   revision or to a unit: a save, a rollback, a tag move, a draft, an import and an
+   attachment. Each configured principal must also fit inside the reach of this
+   person (ADR 70 decision 2). The server checks these rules again for the attachment
+   authority at each open and at each renewal. The access review and the reach count
+   this person as a principal that can act as each configured principal. A person who
+   attaches the block to a unit also holds `profile:attach` and `profile:open` on the
+   profile and `unit:manage` on the unit.
 7. **Code that is not trusted gets no token.** A plan of a branch that is not protected
    does not open the block, as in ADR 409. This also holds when the namespace sets the
    value `read` of ADR 405. The block cannot have the two flags of ADR 413, so no review
    unit gets a token. The server issues the `write` token only when a person approved
    the plan of this job. A job that needs no approval, for example a `refresh`, gets no
-   `write` token, and the open names the missing approval. A unit with no approval rule
-   has no approval, so it gets no `write` token too. With `authorMayApprove` (ADR 225)
-   the approver can be the author of the change. A change that needs a fresh authentication fails with
-   `mfa.fresh-step-required`, as ADR 270 decision 7 says.
+   `write` token, and the open names the apply phase and the missing approval. A unit
+   with no approval rule has no approval, so it gets no `write` token too, and the open
+   names the apply phase and the missing approval rule. With `authorMayApprove` (ADR
+   225) the approver can be the author of the change. A change that needs a fresh
+   authentication fails with `mfa.fresh-step-required`, as ADR 270 decision 7 says.
 8. **The records.** The issue of the token writes an audit entry with the job, the
    phase, the profile, its revision, the attachment authority and the principal. Each
    later entry names the principal as the subject, and the job in a field of its own.
@@ -122,19 +146,29 @@ This is the proposed text. Nothing is built from it before the project owner dec
    lists of decision 3 refuse also write an entry.
 9. **The provider block is empty.** The person writes `provider "opendustpan" {}`. The
    launcher writes the token to a file on its memory-backed volume. It gives the path in
-   the variable `DUSTPAN_MANAGEMENT_TOKEN_FILE`, not the token. The same file holds the origin of the installation: scheme,
-   host and port. The provider sends the token only to this origin, compares it exactly,
-   and follows no redirect to another one. This check protects against a wrong module and
-   not against hostile code, which can read the file. The provider uses the job token to
-   read profiles. The Pulumi build of the provider does the same. The attributes `token` and `token_file` of the block come
-   first, as in ADR 209 decision 4.
-10. **The error with no block.** When a resource needs a management credential and the
-    job has none, the provider sends no request with the job token. It says:
+   the variable `DUSTPAN_MANAGEMENT_TOKEN_FILE`, not the token. The same file holds the
+   origin of the installation: scheme, host and port. The provider sends the token
+   only to this origin, compares it exactly, and follows no redirect to another one.
+   This check protects against a wrong module and not against hostile code, which can
+   read the file. The provider uses the job token to read profiles. The Pulumi build
+   of the provider does the same. The attributes `token` and `token_file` of the block
+   come first, as in ADR 209 decision 4.
+10. **The error with no credential.** When the plan phase lacks its `read` credential
+    or the apply phase lacks its `write` credential, the provider sends no request with
+    the job token. It also sends no request with the other principal. The error names
+    the phase that lacks the credential and the reason: no block, a missing principal
+    of that phase, code that is not trusted, or a missing approval. Then it names who
+    can attach or change the block. With no block, it says:
 
     ```text
-    This job has no credential to manage OpenDustpan. The job token cannot do this.
-    Attach a profile with the block login/opendustpan to this unit.
+    This job has no credential to manage OpenDustpan in the plan phase. The job token
+    cannot do this. A person with profile:attach and profile:open on the profile,
+    unit:manage on the unit, and principal:manage-tokens and reach on each configured
+    principal can attach a profile with the block login/opendustpan to this unit.
     ```
+
+    For the apply phase, the text names the apply phase. For a missing principal of a
+    phase, the text names the phase and the field to add to the block.
 
 ## Example: manage OpenDustpan from a job
 
@@ -191,60 +225,8 @@ The plan reads with `iac-plan`. After the approval, the apply writes with `iac-a
 - A person who can push code to the unit can use both principals within these limits.
   When the profile is attached to a namespace or a collection, this is each person who
   can push code to a unit in it, or make one.
-- A resource that makes access tokens or trust rules does not work in a job.
+- A resource that makes access tokens, grants, approval rules or ownership rules does
+  not work in a job in the first release.
 - The change that builds this adds the guide page with the example above.
-
 - Only service principals of the installation fit. So a namespace administrator cannot
   set this up alone: an administrator of the installation makes the two principals.
-
-## Open questions for the project owner
-
-1. May a job manage OpenDustpan through this block?
-   - **Yes (recommended).** The team uses the provider in a job and copies no token. The
-     risk: hostile code in an approved apply can change each object on the list of `write`
-     within the grants of its principal. It can also send notifications to another
-     destination, or stop them, so an alert about its own change may not arrive. The
-     team needs an approval rule on the unit, because without one there is no `write` token.
-     With `authorMayApprove`, the author of the change can be the one who approves it.
-   - **No.** A person runs the provider outside a job with their own access token, or a
-     pipeline outside OpenDustpan runs it with a trust rule. There is no new risk in a job.
-     The team loses the runs, the approvals and the history of OpenDustpan for this code.
-     The likely result is a long-lived token that somebody copies into a job.
-2. May a job write grants? A grant that an apply makes stays after the job. So hostile
-   code in an approved apply can give a lasting right to another person.
-   One rule of today applies to each option. A grant on the installation, a namespace, a
-   collection or a principal needs a fresh authentication, when `freshAuthEnabled` is
-   on. An access token never gives one (ADR 270 decision 7). With that setting on, the
-   provider cannot make these grants at all, in a job or outside a job. A person makes them
-   in the console. The provider can make only grants on a unit or a profile.
-   - **A. No grants in a job (recommended for the first release).** A user of the provider
-     can manage namespaces, collections, pools and destinations in a job. They lose teams
-     and access as code in a job, which is a main use of such a provider. Outside a
-     job, the rule above decides which grants the provider can make.
-   - **B. Grants with five limits.** The person who attached the block must hold each
-     right that the grant gives. The grant never goes to one of the two principals of the
-     block, or to a group that holds one. It never gives a right that makes credentials
-     or grants. It never gives a right to approve or to change an approval rule. The
-     plan and the approval show each grant, and the server refuses a grant that the
-     approved plan does not show. A user can manage most access as code. They lose
-     grants of administrators and approvers, and grants that are wider than the rights of
-     the person who attached the block. They also lose a grant on an object that the same
-     apply makes, because the plan does not know its ID. The last limit needs a new part
-     that reads the grants from the plan.
-   - **C. All grants inside the reach of the `write` principal.** A user loses nothing.
-     Hostile code can give each right of this principal to anybody, for good.
-
-   B and C also need a change of ADR 270 decision 7 and ADR 227 decision 6 for the grants that need a fresh
-   authentication. The approval of the plan would then stand for it.
-   The recommendation is A now, and B as its own decision when the provider manages grants.
-3. May a job change approval rules and ownership rules? They are the first objects of the
-   provider, together with the collection (ADR 270 decision 5). They also decide who
-   approves the next apply, also the apply of this unit.
-   - **No (recommended for the first release).** The provider manages these rules only
-     outside a job. A user loses a part of the first objects in a job.
-   - **Yes, but not for a unit that has this block.** The server refuses a change of a rule
-     that covers a unit with this block, also through its collection or namespace. The
-     attachment of the block to a unit under a changed rule needs a person. Hostile
-     code can still weaken the approvals of all other units.
-   - **Yes, all.** Hostile code in one approved apply can turn off the approval of each
-     later apply.
