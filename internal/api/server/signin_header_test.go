@@ -114,6 +114,12 @@ func (e headerEnv) checkUntrusted(t *testing.T, rec *httptest.ResponseRecorder) 
 
 	e.checkOneRefusal(t, "iap", "sign-in.untrusted-proxy")
 
+	// The refusal names the provider. A second entry for the removal
+	// would name the server, so the provider count cannot catch it.
+	if n := len(e.removals(t)); n != 0 {
+		t.Fatalf("separate header removals for the refused sign-in = %d, want 0", n)
+	}
+
 	if got := e.refusedPeer(t); got != strangerIP {
 		t.Fatalf("audit peer = %q, want %q", got, strangerIP)
 	}
@@ -164,6 +170,16 @@ func TestHeaderSignInRefusals(t *testing.T) {
 		}
 
 		e.checkSource(t, "iap:0001", principal.SourceHeader)
+	})
+
+	t.Run("a stored provider with an empty proxy list", func(t *testing.T) {
+		t.Parallel()
+
+		e := newDamagedEnv(t, func(p *session.ProviderConfig) { p.HeaderTrustedProxies = nil })
+		rec := e.open(t, proxyConn, "", token(e.proxy.Token(t, "0001")))
+		if rec.Code < http.StatusBadRequest || cookieOf(rec, apiserver.SessionCookie) != nil {
+			t.Fatalf("sign-in with an empty proxy list = %d, want a refusal with no session", rec.Code)
+		}
 	})
 
 	t.Run("a valid token from another address", func(t *testing.T) {
