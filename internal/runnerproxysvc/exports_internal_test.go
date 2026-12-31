@@ -15,6 +15,14 @@ import (
 // the local host. No other code can set it.
 func WithLoopbackForTests(cfg *Config) { cfg.loopbackForTests = true }
 
+// WithRecordBufferForTests sets the record buffer of the job proxies that c
+// starts, so that a test fills it with few requests.
+func WithRecordBufferForTests(c *Coordinator, n int) *Coordinator {
+	c.recordBufferForTests = n
+
+	return c
+}
+
 // ProxyForTest returns the job proxy of the phase, so that a test can stop it
 // as a crash does.
 func (p *Phase) ProxyForTest() *Server { return p.proxy }
