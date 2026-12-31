@@ -27,6 +27,10 @@ func tripTotal(terms []tripTerm) int {
 // reason. Each term stands alone, so that two changes that each add a term
 // conflict only when the terms are neighbors.
 func restoreTerms() []tripTerm {
+	return append(append(restoreTerms1(), restoreTerms2()...), restoreTerms3()...)
+}
+
+func restoreTerms1() []tripTerm {
 	return []tripTerm{
 		// Each of the two scans for active jobs reads one page in a read
 		// transaction. This fixture has no jobs, so no extra page is needed.
@@ -176,6 +180,11 @@ func restoreTerms() []tripTerm {
 		// does not grow with the units. TestHousekeepingSeedFitsOneBatch fails when the seeded
 		// rows need more than one batch.
 		{"housekeepingSeed", seedTables + seedTables*batchTransactionTrips},
+	}
+}
+
+func restoreTerms2() []tripTerm {
+	return []tripTerm{
 		// The first start records the inherited IP allowlist lock, even when the switch is
 		// unlocked. This gives settings_state its only row in this test. The restore loads that
 		// row in one batch before the swap. A swap retry repeats no part of the load.
@@ -195,6 +204,8 @@ func restoreTerms() []tripTerm {
 		// of a restore: the enter and the leave each clear its note, and the leave first locks
 		// the installation state and the record. The count does not grow with the units.
 		{"leaveChain", 4},
+		// Lock the live namespaces and read the highest failover version before the swap drops them.
+		{"liveFailoverVersion", 2},
 		// The change in the fixed part for the scan of the active work: each of the 2 scans of a
 		// restore read the stacks of the installation with 3 statements before, and now reads the
 		// running updates of the namespace with one statement. The count does not grow with the
@@ -301,6 +312,11 @@ func restoreTerms() []tripTerm {
 		// which it did not write before. It was measured at 3 and at 30 units: the count does not
 		// grow with the units or the tables.
 		{"settingChangeEntry", 2},
+	}
+}
+
+func restoreTerms3() []tripTerm {
+	return []tripTerm{
 		// The change in the fixed part for the tables output_sharing_rules and
 		// output_sharing_rule_outputs, which are in Tables and which the dev strip never counts.
 		// The run makes 5 round trips for each, 2 fewer than perTable gives, as for

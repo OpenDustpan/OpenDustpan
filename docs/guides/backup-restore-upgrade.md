@@ -442,8 +442,18 @@ With SQLite, stop the server first and start it again after the command. Then
 use the token of that person for one of the 2 ways out. The audit entry of the
 leave names that person.
 
-The restore increments the failover version of every namespace. Leases,
-update tokens, locks and upload capabilities from before the restore stop
+The restore gives every namespace the same new failover version. It adds
+one to the highest of the live versions, the versions in the backup and
+the number that the last restore stored. A new namespace starts at this
+number. For example, if the first restore has no namespace in the live
+database or the backup, the next namespace starts at version 1. If you
+restore that empty backup again, the server deletes the namespace and
+stores version 2. A new namespace with the same name starts at version 2,
+so the server refuses a write that still holds version 1.
+
+The restore refuses a backup with a version above both 2^40 and the highest
+version of the installation. The error names the version. Leases, update
+tokens, locks and upload capabilities from before the restore stop
 working, so no client can write data from before the restore into the
 restored data. The restore also releases every OpenTofu workspace lock that
 the backup holds, except a lock that an earlier restore set. A client that holds
@@ -510,7 +520,8 @@ The restore also expires the lease of every Pulumi update that was running when
 the backup was made. The update stays `running` and its stack stays locked. The
 client that holds the old lease token cannot renew the lease, save a
 checkpoint or complete the update: each call answers 401 with the error code
-`update.lease-expired`. To unlock the stack, run `pulumi cancel` on it. The
+`update.lease-expired`. The next update of the stack answers a conflict until
+the old update ends. To unlock the stack, run `pulumi cancel` on it. The
 cancel ends the update as canceled and builds its checkpoint from the journal,
 as for any update whose lease ran out. When the restore expired at least one
 lease, the audit log holds one entry of the restore that gives the count of the
@@ -631,6 +642,12 @@ bootstrap admin token can restore into the empty installation. The new
 database may be the other kind. The new installation has no record of the
 backup, so check it with `opendustpan restore --backup <id> --check-only`, not
 with `backup check`.
+
+Stop every old server and every old runner before you restore into an empty
+database. The new database does not know the failover versions that the old
+installation used after the backup, so it can accept a write of an old server.
+When you cannot stop an old server, give the new database another address or
+other credentials, so that the old server cannot connect to it.
 
 A restore replaces the access tables only when the caller holds server:restore-access, which only the site administrator holds. Any other restore keeps the current principals, temporary administrators, roles, grants, tokens, preferences of people and sign-in providers. It also keeps the [agent HMAC key](agent-connection.md#the-agent-hmac-key), the registration of the GitHub App and the map of GitHub installations to namespaces. A revoked token stays revoked, and a disabled sign-in provider stays disabled. The sign-in providers include their client secrets and the issuer of each provider ID. The keys of the model connection and the notification sinks come from the backup, and so do the installation keys that seal their values.
 
@@ -882,8 +899,10 @@ access tables did not change. The entry that the
 server writes when it accepts the start says `requested`, with the outcome
 `success`, because it records the accepted request only. A restore that fails
 after the swap writes an entry with the outcome `failure` and the text
-`failed after the swap`. The server increments the failover version of every namespace after
-a restore that stopped with no end, also after a cancel.
+`failed after the swap`. When the server recovers a restore that stopped
+without a final record, it adds one to each live failover version if the
+restore could have changed the installation. This check also applies to a
+cancel. A check of a backup alone does not change the versions.
 
 ### A backup that changes during a restore
 

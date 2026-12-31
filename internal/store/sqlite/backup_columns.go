@@ -693,7 +693,7 @@ func sqliteControlTables() []sqliteBackupTable {
 		{
 			table: backup.TableInstallation,
 			columns: []string{
-				"id", backupColState, "kind", "housekeeping_installed_at_ms",
+				"id", backupColState, "kind", "housekeeping_installed_at_ms", "failover_version_floor",
 			},
 		},
 	}
