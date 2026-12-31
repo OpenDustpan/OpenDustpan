@@ -99,6 +99,7 @@ func fullSettings(t *testing.T, source string) map[string]string {
 		"job-log-retention":              "72h",
 		"audit-sink-allowed-ranges":      "10.0.0.0/8",
 		"cas-allowed-ranges":             "10.0.0.0/8",
+		"header-allowed-ranges":          "10.0.0.0/8",
 		"git-host-allowed-ranges":        "10.0.0.0/8",
 		"allowed-origins":                "https://console.example",
 		"console-dir":                    builtConsole(t),
