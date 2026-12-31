@@ -415,6 +415,10 @@ func (r registryStore) PluginNamespaces(
 		return nil, err
 	}
 
+	if limit < 1 || limit > registry.MaxAddressPage {
+		return nil, registry.ErrInvalid
+	}
+
 	rows, err := r.s.queries.ListPluginNamespaces(ctx, db.ListPluginNamespacesParams{
 		AfterNamespace: after.String(), Plugin: name, Lim: int32(limit),
 	})

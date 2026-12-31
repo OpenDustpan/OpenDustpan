@@ -32,7 +32,7 @@ func signedPluginPath(t *testing.T, status int, body string, p pluginSet) string
 	}
 
 	if err := json.Unmarshal([]byte(body), &doc); err != nil || status != http.StatusOK {
-		t.Fatalf("the lookup of version %s = %d: %v", p.version, status, err)
+		t.Fatalf("the lookup of version %s = %d: %v: %s", p.version, status, err, body)
 	}
 
 	u, err := url.Parse(doc.PluginDownloadURL)
@@ -109,6 +109,7 @@ func TestPulumiPluginSignedURLEnds(t *testing.T) {
 	want("after a new session key version", kept, http.StatusOK, string(p.archive))
 	rotate(`{"reason":"a lost copy","retireAll":true}`)
 	want("after the retirement of its version", kept, http.StatusForbidden, invalid)
+	env.Clock(t).Advance(time.Millisecond)
 
 	revoked := issue()
 
@@ -215,13 +216,15 @@ func publishProductionPlugin(t *testing.T, server *productionServer) pluginSet {
 			t.Fatalf("the upload answer: %v", err)
 		}
 
-		role := "archive"
+		var role string
 
 		switch name {
 		case registry.PluginSumsName(pluginName, p.version):
 			role = "sums"
 		case registry.PluginSignatureName(pluginName, p.version):
 			role = "signature"
+		default:
+			role = "archive"
 		}
 
 		files = append(files, map[string]string{"role": role, "name": name, "upload": staged.Upload})

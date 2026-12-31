@@ -95,7 +95,10 @@ func runPluginBeforeUp(t *testing.T, cli e2e.Install) {
 	env.Step(ctx, t, failStep(installed, func(r e2e.Result) error {
 		t.Logf("%s: %s %s", installed, r.Stdout, r.Stderr)
 
-		if err := outputContains(filepath.Join("resource-"+pluginName+"-v1.0.0", "pulumi-resource-"+pluginName))(r); err != nil {
+		resource := filepath.Join(
+			"resource-"+pluginName+"-v1.0.0", "pulumi-resource-"+pluginName,
+		)
+		if err := outputContains(resource)(r); err != nil {
 			return err
 		}
 

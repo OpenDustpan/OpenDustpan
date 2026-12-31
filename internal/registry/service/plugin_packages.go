@@ -65,6 +65,10 @@ type readableRelease struct {
 func (s *Service) ListPluginPackages(ctx context.Context, c *Caller, req PluginPackageList) (PluginPackagePage, error) {
 	none := PluginPackagePage{Packages: nil, Next: ""}
 
+	if c == nil {
+		return none, identity.ErrUnauthenticated
+	}
+
 	if err := c.check(); err != nil {
 		return none, err
 	}

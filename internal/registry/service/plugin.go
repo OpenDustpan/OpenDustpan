@@ -883,6 +883,10 @@ func (dl *pluginDownload) event(req *PluginRequest) pluginEvent {
 func (s *Service) recordPlugin(
 	ctx context.Context, c *Caller, ev pluginEvent, outcome audit.Outcome, reason string,
 ) bool {
+	if c == nil {
+		return false
+	}
+
 	rec, req, arch := ev.rec, ev.req, ev.arch
 
 	e := s.entry(c, rec.Name, identity.ActionRegistryRead, rec.Name.String())

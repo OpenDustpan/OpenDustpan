@@ -530,17 +530,6 @@ func (m *mem) ListUnflagged(ctx context.Context, addr registry.Address) ([]regis
 	}), nil
 }
 
-// named reports whether a release of the namespace id names the hash.
-func (m *mem) named(id namespace.ID, hash string) bool {
-	for k := range m.releases {
-		if memID(k.addr.Namespace) == id && slices.Contains(m.releases[k].FileHashes(), hash) {
-			return true
-		}
-	}
-
-	return false
-}
-
 func (m *mem) PluginNamespaces(
 	_ context.Context, name string, after namespace.Name, limit int,
 ) ([]namespace.Name, error) {
@@ -564,4 +553,15 @@ func (m *mem) PluginNamespaces(
 	slices.Sort(out)
 
 	return out[:min(limit, len(out))], nil
+}
+
+// named reports whether a release of the namespace id names the hash.
+func (m *mem) named(id namespace.ID, hash string) bool {
+	for k := range m.releases {
+		if memID(k.addr.Namespace) == id && slices.Contains(m.releases[k].FileHashes(), hash) {
+			return true
+		}
+	}
+
+	return false
 }
