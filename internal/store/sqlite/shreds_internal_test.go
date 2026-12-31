@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/history/historytest"
+	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 )
 
 // Layer: the checks of the schema. Each statement goes straight to the
@@ -29,34 +30,72 @@ func TestShredSchemaRefuses(t *testing.T) {
 func TestShredWritesAreOneTransaction(t *testing.T) {
 	t.Parallel()
 
-	triggers := map[string]string{
-		"the audit entry fails": `CREATE TRIGGER spoil BEFORE INSERT ON audit_entries
-			BEGIN SELECT RAISE(ABORT, 'injected'); END`,
-		"the update changes no row": `CREATE TRIGGER spoil BEFORE UPDATE ON redaction_targets
-			BEGIN SELECT RAISE(IGNORE); END`,
-		"the update of the record changes no row": `CREATE TRIGGER spoil BEFORE UPDATE ON redactions
-			BEGIN SELECT RAISE(IGNORE); END`,
+	type triggerCase struct {
+		statement  string
+		recordOnly bool
 	}
 
-	for name, statement := range triggers {
+	triggers := map[string]triggerCase{
+		"the audit entry fails": {
+			statement: `CREATE TRIGGER spoil BEFORE INSERT ON audit_entries
+			BEGIN SELECT RAISE(ABORT, 'injected'); END`,
+			recordOnly: false,
+		},
+		"the update changes no row": {
+			statement: `CREATE TRIGGER spoil BEFORE UPDATE ON redaction_targets
+			BEGIN SELECT RAISE(IGNORE); END`,
+			recordOnly: false,
+		},
+		"the update of the record changes no row": {
+			statement: `CREATE TRIGGER spoil BEFORE UPDATE ON redactions
+			BEGIN SELECT RAISE(IGNORE); END`,
+			recordOnly: true,
+		},
+	}
+
+	for name, tc := range triggers {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			s := openInternalTemplated(t)
 
 			run := historytest.RunShredsUndone
-			if strings.Contains(name, "record") {
+			if tc.recordOnly {
 				run = historytest.RunShredStartUndone
 			}
 
 			run(t, s, func(t *testing.T) {
 				t.Helper()
 
-				if _, err := s.conn.ExecContext(t.Context(), statement); err != nil {
+				if _, err := s.conn.ExecContext(t.Context(), tc.statement); err != nil {
 					t.Fatalf("make the trigger: %v", err)
 				}
 			})
 		})
+	}
+}
+
+// TestUpdateRedactionKeyBlobsScopedToNamespace sends the write of the key
+// blobs straight to the query, as if the caller skipped the scoped read.
+func TestUpdateRedactionKeyBlobsScopedToNamespace(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	r := historytest.SeedShred(t, s)
+	q := db.New(s.conn)
+
+	n, err := q.UpdateRedactionKeyBlobs(t.Context(), db.UpdateRedactionKeyBlobsParams{
+		KeyBlobs: `["keys/other"]`, ID: string(r.ID), Namespace: "other",
+	})
+	if err != nil || n != 0 {
+		t.Errorf("update under another namespace = %d, %v, want 0, nil", n, err)
+	}
+
+	n, err = q.UpdateRedactionKeyBlobs(t.Context(), db.UpdateRedactionKeyBlobsParams{
+		KeyBlobs: `["keys/acme"]`, ID: string(r.ID), Namespace: "acme",
+	})
+	if err != nil || n != 1 {
+		t.Errorf("update under the namespace = %d, %v, want 1, nil", n, err)
 	}
 }
 

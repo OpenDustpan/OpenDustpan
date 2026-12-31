@@ -27,9 +27,10 @@ type ShredTx interface {
 	// UpdateShredTarget writes each column of row but its position and its name.
 	// It returns an error when no row changed.
 	UpdateShredTarget(ctx context.Context, id history.RedactionID, row RedactionTargetRow) error
-	// UpdateKeyBlobs writes the column of the key blobs of the record id. It
-	// returns an error when no row changed.
-	UpdateKeyBlobs(ctx context.Context, id history.RedactionID, keys string) error
+	// UpdateKeyBlobs writes the column of the key blobs of the record id of the
+	// namespace ns. It returns an error when no row changed, including a record
+	// of another namespace.
+	UpdateKeyBlobs(ctx context.Context, ns namespace.Name, id history.RedactionID, keys string) error
 	// AppendAuditEntry appends e to the audit chain of its namespace and returns
 	// the stored entry, with its hash.
 	AppendAuditEntry(ctx context.Context, e audit.Entry) (audit.Entry, error)
@@ -81,7 +82,7 @@ func StartShred(
 		return historyshredsvc.Try{}, err
 	}
 
-	if err := addKeyBlobs(ctx, tx, s, stored); err != nil {
+	if err := addKeyBlobs(ctx, tx, ns, s, stored); err != nil {
 		return historyshredsvc.Try{}, err
 	}
 
@@ -92,14 +93,17 @@ func StartShred(
 	return try, nil
 }
 
-// addKeyBlobs adds each key of s that the column stored does not hold.
-func addKeyBlobs(ctx context.Context, tx ShredTx, s historyshredsvc.Start, stored string) error {
+// addKeyBlobs adds each key of s that the column stored does not hold, in key
+// order.
+func addKeyBlobs(
+	ctx context.Context, tx ShredTx, ns namespace.Name, s historyshredsvc.Start, stored string,
+) error {
 	keys, err := decodeKeys(string(s.ID), stored)
 	if err != nil {
 		return err
 	}
 
-	known := len(keys)
+	before := slices.Clone(keys)
 
 	for _, key := range s.KeyBlobs {
 		if !slices.Contains(keys, key) {
@@ -107,16 +111,18 @@ func addKeyBlobs(ctx context.Context, tx ShredTx, s historyshredsvc.Start, store
 		}
 	}
 
-	if len(keys) == known {
+	if slices.Equal(keys, before) {
 		return nil
 	}
+
+	slices.Sort(keys)
 
 	raw, err := encodeKeys(keys)
 	if err != nil {
 		return err
 	}
 
-	return tx.UpdateKeyBlobs(ctx, s.ID, raw)
+	return tx.UpdateKeyBlobs(ctx, ns, s.ID, raw)
 }
 
 // FinishShred is the transaction of historyshredsvc.Log.FinishShred. The caller
@@ -145,7 +151,8 @@ type shredRef struct {
 }
 
 // changeShred stores the result of change on one target, and the audit entry e
-// when change asks for it.
+// when change asks for it. A change that asks for no entry and changes no
+// field writes nothing: for example a finish or a failure on a done target.
 func changeShred(
 	ctx context.Context, tx ShredTx, ref shredRef, e audit.Entry,
 	change func(history.ShredTarget) (history.ShredTarget, bool, error),
@@ -166,6 +173,10 @@ func changeShred(
 	}
 
 	if !audited {
+		if next == target {
+			return nil
+		}
+
 		return tx.UpdateShredTarget(ctx, ref.id, ToRedactionTargetRow(row.Ordinal, next))
 	}
 

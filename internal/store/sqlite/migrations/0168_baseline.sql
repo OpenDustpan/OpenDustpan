@@ -2021,7 +2021,7 @@ CREATE TABLE redaction_targets (
     CHECK ((kind = 'live') = (ref = '@live'))
 ) STRICT;
 
-CREATE INDEX redaction_targets_due ON redaction_targets (ref, next_try_at_ms, redaction_id) WHERE state = 'pending';
+CREATE INDEX redaction_targets_due ON redaction_targets (ref, state, next_try_at_ms, redaction_id);
 
 CREATE TABLE store_checks (
     id            TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 5 AND 40),

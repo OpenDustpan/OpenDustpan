@@ -413,9 +413,16 @@ func (t shredTx) UpdateShredTarget(
 }
 
 // UpdateKeyBlobs implements jobstore.ShredTx.
-func (t shredTx) UpdateKeyBlobs(ctx context.Context, id history.RedactionID, keys string) error {
-	n, err := t.locked.Queries().
-		UpdateRedactionKeyBlobs(ctx, db.UpdateRedactionKeyBlobsParams{KeyBlobs: keys, ID: string(id)})
+//
+// Defense in depth: the transaction checks the fence and ShredTarget reads
+// the record scoped to the namespace. This write checks the namespace too, so
+// a future caller cannot rewrite the key blobs of another namespace.
+func (t shredTx) UpdateKeyBlobs(
+	ctx context.Context, ns namespace.Name, id history.RedactionID, keys string,
+) error {
+	n, err := t.locked.Queries().UpdateRedactionKeyBlobs(ctx, db.UpdateRedactionKeyBlobsParams{
+		KeyBlobs: keys, ID: string(id), Namespace: ns.String(),
+	})
 	if err != nil {
 		return fmt.Errorf("update key blobs of a redaction: %w", err)
 	}

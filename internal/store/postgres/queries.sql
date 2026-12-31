@@ -8637,10 +8637,11 @@ WHERE redaction_targets.ref = sqlc.arg(ref)
   );
 
 -- name: UpdateRedactionKeyBlobs :execrows
--- The caller checks the fence and the namespace of the record in the same
--- transaction.
+-- The caller checks the fence in the same transaction. This lookup scopes the
+-- write to the namespace of the fence as a second layer.
 UPDATE redactions SET key_blobs = sqlc.arg(key_blobs)
-WHERE redactions.id = sqlc.arg(id);
+WHERE redactions.id = sqlc.arg(id)
+  AND redactions.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 
 -- name: UpdateRedactionTarget :execrows
 -- The caller checks the fence and the namespace of the record, and read the row,

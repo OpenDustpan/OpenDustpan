@@ -838,10 +838,16 @@ func (m *memArtifacts) changeShred(
 		return err
 	}
 
+	before := slices.Clone(r.KeyBlobs)
+
 	for _, key := range w.keys {
 		if !slices.Contains(r.KeyBlobs, key) {
 			r.KeyBlobs = append(slices.Clone(r.KeyBlobs), key)
 		}
+	}
+
+	if !slices.Equal(before, r.KeyBlobs) {
+		slices.Sort(r.KeyBlobs)
 	}
 
 	r.Targets[i] = next

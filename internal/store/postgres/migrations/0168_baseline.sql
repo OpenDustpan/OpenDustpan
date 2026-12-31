@@ -1717,7 +1717,7 @@ CREATE TABLE redaction_targets (
     CONSTRAINT redaction_targets_live_check CHECK (((kind = 'live'::text) = (ref = '@live'::text)))
 );
 
-CREATE INDEX redaction_targets_due ON redaction_targets USING btree (ref, next_try_at_ms, redaction_id) WHERE (state = 'pending'::text);
+CREATE INDEX redaction_targets_due ON redaction_targets USING btree (ref, state, next_try_at_ms, redaction_id);
 
 CREATE TABLE registry_blob_holds (
     namespace_id text NOT NULL,

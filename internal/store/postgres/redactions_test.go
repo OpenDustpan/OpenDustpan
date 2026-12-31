@@ -194,6 +194,23 @@ func TestRedactionRefusesBadPages(t *testing.T) {
 		}
 	}
 
+	// Defense in depth: the adapter checks the time before the transaction,
+	// so a zero time gives the domain error and not a driver or fence error.
+	finish := historyshredsvc.Finish{At: time.Time{}, ID: stored.ID, Target: history.LiveTarget, TryID: "sht-1"}
+	finishErr := s.FinishShred(t.Context(), finish, historytest.ShredEntry(stored), acme)
+	if !errors.Is(finishErr, history.ErrInvalidRedaction) {
+		t.Errorf("FinishShred with a zero time err = %v, want ErrInvalidRedaction", finishErr)
+	}
+
+	failure := historyshredsvc.Failure{
+		At: time.Time{}, NextTry: time.Time{}, ID: stored.ID, Target: history.LiveTarget,
+		Reason: historyshredsvc.Unreachable, TryID: "", Erased: 0, Started: false,
+	}
+	failureErr := s.NoteShredFailure(t.Context(), failure, historytest.ShredEntry(stored), acme)
+	if !errors.Is(failureErr, history.ErrInvalidRedaction) {
+		t.Errorf("NoteShredFailure with a zero time err = %v, want ErrInvalidRedaction", failureErr)
+	}
+
 	got, err := s.GetRedaction(t.Context(), "acme", stored.ID)
 	if err != nil {
 		t.Fatalf("get: %v", err)

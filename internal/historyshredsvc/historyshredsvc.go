@@ -235,7 +235,8 @@ func (f Failure) Validate() error {
 }
 
 // PendingTarget returns the shred target called name with no try yet. Its
-// next try is due at the time due.
+// next try is due at the time due; a zero time means due at once, as after a
+// requeue.
 func PendingTarget(name string, due time.Time) history.ShredTarget {
 	return history.ShredTarget{
 		DoneAt: time.Time{}, LastTryAt: time.Time{}, NextTryAt: due, Target: name, State: history.ShredPending,
@@ -306,9 +307,9 @@ func FinishTry(t history.ShredTarget, try TryID, at time.Time) (history.ShredTar
 
 // FailTry returns t after the failure f. The caller checked f with Validate. The
 // boolean reports whether the store writes the audit entry: not for a target
-// that is done, and not for a wait that keeps its reason. It returns
-// ErrSuperseded for a try that started and is not the current one, and
-// ErrNotDue for one that did not start before the time of the next try.
+// that is done, and not for a try that did not start with the stored reason.
+// It returns ErrSuperseded for a try that started and is not the current one,
+// and ErrNotDue for one that did not start before the time of the next try.
 func FailTry(t history.ShredTarget, f Failure) (history.ShredTarget, bool, error) {
 	if t.State == history.ShredDone {
 		return t, false, nil
@@ -325,7 +326,7 @@ func FailTry(t history.ShredTarget, f Failure) (history.ShredTarget, bool, error
 	}
 
 	waited := !f.Started && f.Reason.waits()
-	audited := !waited || Reason(t.Reason) != f.Reason
+	audited := f.Started || Reason(t.Reason) != f.Reason
 
 	if !f.Started && !waited {
 		t.Attempts = oneMore(t.Attempts)

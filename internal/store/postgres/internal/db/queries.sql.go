@@ -38703,17 +38703,19 @@ func (q *Queries) UpdateProxyRuleSet(ctx context.Context, arg UpdateProxyRuleSet
 const updateRedactionKeyBlobs = `-- name: UpdateRedactionKeyBlobs :execrows
 UPDATE redactions SET key_blobs = $1
 WHERE redactions.id = $2
+  AND redactions.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $3)
 `
 
 type UpdateRedactionKeyBlobsParams struct {
-	KeyBlobs string
-	ID       string
+	KeyBlobs  string
+	ID        string
+	Namespace string
 }
 
-// The caller checks the fence and the namespace of the record in the same
-// transaction.
+// The caller checks the fence in the same transaction. This lookup scopes the
+// write to the namespace of the fence as a second layer.
 func (q *Queries) UpdateRedactionKeyBlobs(ctx context.Context, arg UpdateRedactionKeyBlobsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateRedactionKeyBlobs, arg.KeyBlobs, arg.ID)
+	result, err := q.db.Exec(ctx, updateRedactionKeyBlobs, arg.KeyBlobs, arg.ID, arg.Namespace)
 	if err != nil {
 		return 0, err
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/history/historytest"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 )
 
 // Layer: the checks of the schema. Each statement goes straight to the
@@ -31,43 +32,81 @@ func TestShredSchemaRefuses(t *testing.T) {
 func TestShredWritesAreOneTransaction(t *testing.T) {
 	t.Parallel()
 
-	triggers := map[string][]string{
+	type triggerCase struct {
+		statements []string
+		recordOnly bool
+	}
+
+	triggers := map[string]triggerCase{
 		"the audit entry fails": {
-			`CREATE FUNCTION spoil() RETURNS trigger LANGUAGE plpgsql AS
-				'BEGIN RAISE EXCEPTION ''injected''; END'`,
-			`CREATE TRIGGER spoil BEFORE INSERT ON audit_entries FOR EACH ROW EXECUTE FUNCTION spoil()`,
+			statements: []string{
+				`CREATE FUNCTION spoil() RETURNS trigger LANGUAGE plpgsql AS
+					'BEGIN RAISE EXCEPTION ''injected''; END'`,
+				`CREATE TRIGGER spoil BEFORE INSERT ON audit_entries FOR EACH ROW EXECUTE FUNCTION spoil()`,
+			},
+			recordOnly: false,
 		},
 		"the update changes no row": {
-			`CREATE FUNCTION spoil() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`,
-			`CREATE TRIGGER spoil BEFORE UPDATE ON redaction_targets FOR EACH ROW EXECUTE FUNCTION spoil()`,
+			statements: []string{
+				`CREATE FUNCTION spoil() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`,
+				`CREATE TRIGGER spoil BEFORE UPDATE ON redaction_targets FOR EACH ROW EXECUTE FUNCTION spoil()`,
+			},
+			recordOnly: false,
 		},
 		"the update of the record changes no row": {
-			`CREATE FUNCTION spoil() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`,
-			`CREATE TRIGGER spoil BEFORE UPDATE ON redactions FOR EACH ROW EXECUTE FUNCTION spoil()`,
+			statements: []string{
+				`CREATE FUNCTION spoil() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`,
+				`CREATE TRIGGER spoil BEFORE UPDATE ON redactions FOR EACH ROW EXECUTE FUNCTION spoil()`,
+			},
+			recordOnly: true,
 		},
 	}
 
-	for name, statements := range triggers {
+	for name, tc := range triggers {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			s := openForSavedViews(t)
 
 			run := historytest.RunShredsUndone
-			if strings.Contains(name, "record") {
+			if tc.recordOnly {
 				run = historytest.RunShredStartUndone
 			}
 
 			run(t, s, func(t *testing.T) {
 				t.Helper()
 
-				for _, statement := range statements {
+				for _, statement := range tc.statements {
 					if _, err := s.pool.Exec(t.Context(), statement); err != nil {
 						t.Fatalf("make the trigger: %v", err)
 					}
 				}
 			})
 		})
+	}
+}
+
+// TestUpdateRedactionKeyBlobsScopedToNamespace sends the write of the key
+// blobs straight to the query, as if the caller skipped the scoped read.
+func TestUpdateRedactionKeyBlobsScopedToNamespace(t *testing.T) {
+	t.Parallel()
+
+	s := openForSavedViews(t)
+	r := historytest.SeedShred(t, s)
+	q := db.New(s.pool)
+
+	n, err := q.UpdateRedactionKeyBlobs(t.Context(), db.UpdateRedactionKeyBlobsParams{
+		KeyBlobs: `["keys/other"]`, ID: string(r.ID), Namespace: "other",
+	})
+	if err != nil || n != 0 {
+		t.Errorf("update under another namespace = %d, %v, want 0, nil", n, err)
+	}
+
+	n, err = q.UpdateRedactionKeyBlobs(t.Context(), db.UpdateRedactionKeyBlobsParams{
+		KeyBlobs: `["keys/acme"]`, ID: string(r.ID), Namespace: "acme",
+	})
+	if err != nil || n != 1 {
+		t.Errorf("update under the namespace = %d, %v, want 1, nil", n, err)
 	}
 }
 

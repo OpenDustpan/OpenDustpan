@@ -242,8 +242,8 @@ func FromRedactionRow(row RedactionRow, targets []history.ShredTarget) (history.
 }
 
 // FromRedactionTargetRow converts a row to a shred target. It refuses a state
-// and a reason that this version does not know, and a number that no store
-// writes.
+// and a reason that this version does not know, a number that no store writes,
+// and fields that contradict the state.
 func FromRedactionTargetRow(row RedactionTargetRow) (history.ShredTarget, error) {
 	state := history.ShredState(row.State)
 	if state != history.ShredPending && state != history.ShredDone {
@@ -257,14 +257,16 @@ func FromRedactionTargetRow(row RedactionTargetRow) (history.ShredTarget, error)
 			history.ErrInvalidRedaction)
 	}
 
-	// Defense in depth: the database checks the columns too. This check stays so
-	// that a row of another version cannot give a pause of zero or a negative
-	// position in the list of the blobs.
-	if row.Failures < 0 || row.ErasedCount < 0 || row.Attempts < 0 {
-		return history.ShredTarget{}, fmt.Errorf("%w: decode shred target: a count is out of range",
-			history.ErrInvalidRedaction)
+	if err := checkShredCounts(row); err != nil {
+		return history.ShredTarget{}, err
 	}
 
+	if err := checkShredStateFields(row, state, reason); err != nil {
+		return history.ShredTarget{}, err
+	}
+
+	// A pending target with a zero next try is due at once: a requeue writes
+	// it that way. A pending target with a reason always has a next try.
 	out := historyshredsvc.PendingTarget(row.Ref, timeOfMillis(row.NextTryAtMs))
 	out.State = state
 	out.Reason = string(reason)
@@ -276,6 +278,45 @@ func FromRedactionTargetRow(row RedactionTargetRow) (history.ShredTarget, error)
 	out.LastTryAt = timeOfMillis(row.LastTryAtMs)
 
 	return out, nil
+}
+
+// checkShredCounts refuses a negative count in a row of another version.
+//
+// Defense in depth: the database checks the columns too. This check stays so
+// that a row of another version cannot give a negative position in the list of
+// the blobs or a negative pause.
+func checkShredCounts(row RedactionTargetRow) error {
+	if row.Failures < 0 || row.ErasedCount < 0 || row.Attempts < 0 {
+		return fmt.Errorf("%w: decode shred target: a count is out of range", history.ErrInvalidRedaction)
+	}
+
+	return nil
+}
+
+// checkShredStateFields refuses fields that contradict the state.
+func checkShredStateFields(row RedactionTargetRow, state history.ShredState, reason historyshredsvc.Reason) error {
+	if state == history.ShredPending {
+		if row.DoneAtMs != 0 {
+			return fmt.Errorf("%w: decode shred target: pending with a done time", history.ErrInvalidRedaction)
+		}
+
+		if reason != "" && row.NextTryAtMs == 0 {
+			return fmt.Errorf("%w: decode shred target: pending with a reason and no next try",
+				history.ErrInvalidRedaction)
+		}
+
+		return nil
+	}
+
+	if row.DoneAtMs <= 0 {
+		return fmt.Errorf("%w: decode shred target: done without a time", history.ErrInvalidRedaction)
+	}
+
+	if row.NextTryAtMs != 0 || reason != "" || row.Failures != 0 || row.TryID != "" {
+		return fmt.Errorf("%w: decode shred target: done with pending fields", history.ErrInvalidRedaction)
+	}
+
+	return nil
 }
 
 // ToRedactionTargetRow converts the target at the position ordinal to its row.

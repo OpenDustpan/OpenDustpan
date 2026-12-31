@@ -186,8 +186,13 @@ func TestFromRedactionTargetRowRefusesUnknownStates(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		var row RedactionTargetRow
-		row.Ref, row.State = "backup-1", tt.state
+		row := ToRedactionTargetRow(
+			0, historyshredsvc.PendingTarget("backup-1", time.UnixMilli(1)),
+		)
+		row.State = tt.state
+		if tt.state == string(history.ShredDone) {
+			row.DoneAtMs, row.NextTryAtMs = 1, 0
+		}
 
 		_, err := FromRedactionTargetRow(row)
 		if tt.ok && err != nil {
@@ -205,22 +210,96 @@ func TestFromRedactionTargetRowRefusesUnknownStates(t *testing.T) {
 func TestFromRedactionTargetRowRefusesHostileRows(t *testing.T) {
 	t.Parallel()
 
-	tests := map[string]func(row *RedactionTargetRow){
-		"an unknown reason": func(row *RedactionTargetRow) { row.Reason = "AccessDenied" },
-		"negative failures": func(row *RedactionTargetRow) { row.Failures = -1 },
-		"a negative count":  func(row *RedactionTargetRow) { row.ErasedCount = -1 },
-		"negative tries":    func(row *RedactionTargetRow) { row.Attempts = -1 },
-	}
-
 	good := ToRedactionTargetRow(0, historyshredsvc.PendingTarget(history.LiveTarget, time.UnixMilli(1)))
 	if _, err := FromRedactionTargetRow(good); err != nil {
 		t.Fatalf("a good row: error = %v, want nil", err)
 	}
 
-	for name, edit := range tests {
-		row := good
-		edit(&row)
+	// A requeued target is pending with no next try and no reason.
+	requeued := ToRedactionTargetRow(0, historyshredsvc.PendingTarget(history.LiveTarget, time.Time{}))
+	if _, err := FromRedactionTargetRow(requeued); err != nil {
+		t.Errorf("a requeued row: error = %v, want nil", err)
+	}
 
+	done := good
+	done.State, done.DoneAtMs, done.NextTryAtMs = "done", 1000, 0
+	if _, err := FromRedactionTargetRow(done); err != nil {
+		t.Errorf("a done row: error = %v, want nil", err)
+	}
+
+	withReason := good
+	withReason.Reason = "unreachable"
+
+	tests := map[string]RedactionTargetRow{
+		"an unknown reason": func() RedactionTargetRow {
+			row := good
+			row.Reason = "AccessDenied"
+
+			return row
+		}(),
+		"negative failures": func() RedactionTargetRow {
+			row := good
+			row.Failures = -1
+
+			return row
+		}(),
+		"a negative count": func() RedactionTargetRow {
+			row := good
+			row.ErasedCount = -1
+
+			return row
+		}(),
+		"negative tries": func() RedactionTargetRow {
+			row := good
+			row.Attempts = -1
+
+			return row
+		}(),
+		"pending with a done time": func() RedactionTargetRow {
+			row := good
+			row.DoneAtMs = 1
+
+			return row
+		}(),
+		"pending with a reason and no next try": func() RedactionTargetRow {
+			row := withReason
+			row.NextTryAtMs = 0
+
+			return row
+		}(),
+		"done without a time": func() RedactionTargetRow {
+			row := done
+			row.DoneAtMs = 0
+
+			return row
+		}(),
+		"done with a reason": func() RedactionTargetRow {
+			row := done
+			row.Reason = "unreachable"
+
+			return row
+		}(),
+		"done with a next try": func() RedactionTargetRow {
+			row := done
+			row.NextTryAtMs = 1
+
+			return row
+		}(),
+		"done with a try": func() RedactionTargetRow {
+			row := done
+			row.TryID = "sht-1"
+
+			return row
+		}(),
+		"done with failures": func() RedactionTargetRow {
+			row := done
+			row.Failures = 1
+
+			return row
+		}(),
+	}
+
+	for name, row := range tests {
 		if _, err := FromRedactionTargetRow(row); !errors.Is(err, history.ErrInvalidRedaction) {
 			t.Errorf("%s: error = %v, want history.ErrInvalidRedaction", name, err)
 		}

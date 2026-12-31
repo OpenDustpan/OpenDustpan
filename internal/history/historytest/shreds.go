@@ -26,6 +26,7 @@ func shredCases() []redactionCase {
 		{name: "a lower count of erased blobs does not lower the stored one", test: testErasedNeverFalls},
 		{name: "the same wait two times writes one entry", test: testWaitOneEntry},
 		{name: "two waits at the same time write one entry", test: testWaitsAtOnce},
+		{name: "a repeated refusal with the same reason writes one entry", test: testRefusalOneEntry},
 		{name: "a try with bad values is refused", test: testShredInvalid},
 		{name: "an entry that is not valid changes nothing", test: testShredBadEntry},
 		{name: "a start gives each try a number and an ID", test: testStartResult},
@@ -275,9 +276,19 @@ func testTryHoldsTarget(t *testing.T, s RedactionStore) {
 
 	for _, reason := range []historyshredsvc.Reason{historyshredsvc.NotAllowed, historyshredsvc.BackupRunning} {
 		f := newFailure(r, history.LiveTarget, during, reason)
-		if err := s.NoteShredFailure(t.Context(), f, ShredEntry(r), fence); !errors.Is(err, historyshredsvc.ErrNotDue) {
-			t.Errorf("failure %s of another try while one runs err = %v, want ErrNotDue", reason, err)
+		failureErr := s.NoteShredFailure(t.Context(), f, ShredEntry(r), fence)
+		if !errors.Is(failureErr, historyshredsvc.ErrNotDue) {
+			t.Errorf("unstarted failure %s of another try while one runs err = %v, want ErrNotDue", reason, failureErr)
 		}
+	}
+
+	other := startedFailure(r, try, historyshredsvc.TimeLimit)
+	other.At = during
+	other.TryID = "sht-other"
+
+	err = s.NoteShredFailure(t.Context(), other, ShredEntry(r), fence)
+	if !errors.Is(err, historyshredsvc.ErrSuperseded) {
+		t.Errorf("started failure of another try while one runs err = %v, want ErrSuperseded", err)
 	}
 
 	after := redactionOf(t, s, r)
@@ -345,7 +356,8 @@ func testStartKeyBlobs(t *testing.T, s RedactionStore) {
 	shredsOf(s, r, fence).start(t, suiteTime(), "keys/one", "keys/two")
 	shredsOf(s, r, fence).start(t, suiteTime().Add(historyshredsvc.Lease), "keys/two", "keys/three", "keys/three")
 
-	want := []blob.Key{"keys/one", "keys/two", "keys/three"}
+	// The column holds the keys in key order, not in the order of arrival.
+	want := []blob.Key{"keys/one", "keys/three", "keys/two"}
 	if got := redactionOf(t, s, r).KeyBlobs; !slices.Equal(got, want) {
 		t.Errorf("key blobs = %v, want %v", got, want)
 	}
@@ -481,6 +493,37 @@ func testWaitOneEntry(t *testing.T, s RedactionStore) {
 
 	if n := len(auditEntries(t, s)); n != 2 {
 		t.Errorf("audit entries = %d, want 2: one for each new reason", n)
+	}
+}
+
+// testRefusalOneEntry repeats an unstarted refusal with the same reason: the
+// target keeps counting tries and grows its pause, but the audit log has one
+// entry. A different reason writes a second entry.
+func testRefusalOneEntry(t *testing.T, s RedactionStore) {
+	t.Helper()
+	r, fence := oneRedaction(t, s)
+	first := suiteTime()
+
+	shredsOf(s, r, fence).fail(t, newFailure(r, history.LiveTarget, first, historyshredsvc.NotAllowed))
+
+	second := first.Add(historyshredsvc.FirstPause)
+	shredsOf(s, r, fence).fail(t, newFailure(r, history.LiveTarget, second, historyshredsvc.NotAllowed))
+
+	got := liveOf(t, s, r)
+	if got.Reason != string(historyshredsvc.NotAllowed) || got.Attempts != 2 || got.Failures != 2 ||
+		!got.NextTryAt.Equal(second.Add(historyshredsvc.Pause(2))) {
+		t.Errorf("target after two equal refusals = %+v, want 2 tries, 2 failures and the doubled pause", got)
+	}
+
+	if n := len(auditEntries(t, s)); n != 1 {
+		t.Errorf("audit entries after two equal refusals = %d, want 1", n)
+	}
+
+	third := got.NextTryAt
+	shredsOf(s, r, fence).fail(t, newFailure(r, history.LiveTarget, third, historyshredsvc.DeleteRefused))
+
+	if n := len(auditEntries(t, s)); n != 2 {
+		t.Errorf("audit entries after a different refusal = %d, want 2", n)
 	}
 }
 
@@ -704,7 +747,7 @@ func checkUndone(
 
 	for name, write := range writes {
 		if err := write(); err == nil || errors.Is(err, historyshredsvc.ErrSuperseded) ||
-			errors.Is(err, historyshredsvc.ErrNotDue) {
+			errors.Is(err, historyshredsvc.ErrNotDue) || errors.Is(err, historyshredsvc.ErrDone) {
 			t.Errorf("%s with a statement that fails = %v, want the error of the statement", name, err)
 		}
 	}
@@ -735,11 +778,13 @@ func ShredSchemaViolations() map[string]string {
 	}
 }
 
-// checkSuperseded checks that no result of try is stored.
-func checkSuperseded(t *testing.T, h shreds, try historyshredsvc.Try) {
+// checkSuperseded checks that no result of try is stored and that the refused
+// writes append no audit entry.
+func checkSuperseded(t *testing.T, s RedactionStore, h shreds, try historyshredsvc.Try) {
 	t.Helper()
 
-	before := redactionOf(t, h.s, h.r).Targets[0]
+	before := redactionOf(t, s, h.r).Targets[0]
+	entriesBefore := len(auditEntries(t, s))
 	finish := historyshredsvc.Finish{At: suiteTime(), ID: h.r.ID, Target: history.LiveTarget, TryID: try.ID}
 
 	err := h.s.FinishShred(t.Context(), finish, ShredEntry(h.r), h.fence)
@@ -755,8 +800,12 @@ func checkSuperseded(t *testing.T, h shreds, try historyshredsvc.Try) {
 		t.Errorf("failure of an old try err = %v, want ErrSuperseded", err)
 	}
 
-	if after := redactionOf(t, h.s, h.r).Targets[0]; after != before {
+	if after := redactionOf(t, s, h.r).Targets[0]; after != before {
 		t.Errorf("target after an old try = %+v, want %+v", after, before)
+	}
+
+	if got := len(auditEntries(t, s)); got != entriesBefore {
+		t.Errorf("audit entries after an old try = %d, want %d", got, entriesBefore)
 	}
 }
 
@@ -772,11 +821,11 @@ func testRequeuedTry(t *testing.T, s RedactionStore) {
 			t.Fatalf("requeue: %v", err)
 		}
 
-		checkSuperseded(t, shredsOf(s, r, fence), try)
+		checkSuperseded(t, s, shredsOf(s, r, fence), try)
 	}
 
 	if n := len(auditEntries(t, s)); n != 1 {
-		t.Errorf("audit entries = %d, want 1: the start", n)
+		t.Errorf("audit entries = %d, want 1: the start only; two requeues and the refused results write none", n)
 	}
 }
 
@@ -788,7 +837,7 @@ func testOlderTry(t *testing.T, s RedactionStore) {
 	older := shredsOf(s, r, fence).start(t, suiteTime(), "keys/one")
 	later := shredsOf(s, r, fence).start(t, suiteTime().Add(historyshredsvc.Lease), "keys/two")
 
-	checkSuperseded(t, shredsOf(s, r, fence), older)
+	checkSuperseded(t, s, shredsOf(s, r, fence), older)
 
 	finish := historyshredsvc.Finish{At: suiteTime(), ID: r.ID, Target: history.LiveTarget, TryID: later.ID}
 	if err := s.FinishShred(t.Context(), finish, ShredEntry(r), fence); err != nil {
@@ -804,7 +853,7 @@ func testOneResult(t *testing.T, s RedactionStore) {
 	try := h.start(t, suiteTime())
 	h.fail(t, startedFailure(r, try, historyshredsvc.Unreachable))
 
-	checkSuperseded(t, h, try)
+	checkSuperseded(t, s, h, try)
 }
 
 // testManyRecords tries many records of one namespace at the same time. Each
