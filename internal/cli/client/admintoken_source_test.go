@@ -17,11 +17,13 @@ func TestAdminTokenFileRefusalNamesItsSource(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "tokens")
-	if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
+	mode := os.FileMode(0o600)
+	if err := os.WriteFile(path, []byte("x\n"), mode); err != nil {
 		t.Fatalf("write token file: %v", err)
 	}
 
-	if err := os.Chmod(path, 0o644); err != nil {
+	mode |= 0o044
+	if err := os.Chmod(path, mode); err != nil {
 		t.Fatalf("chmod token file: %v", err)
 	}
 

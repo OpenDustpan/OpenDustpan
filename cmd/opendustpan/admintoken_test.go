@@ -213,6 +213,8 @@ func TestBackupTokenFromFile(t *testing.T) {
 }
 
 func TestAdminTokenFileRefusalNamesItsSource(t *testing.T) {
+	t.Parallel()
+
 	path := writeTokenFile(t, "x\n", 0o644)
 	lookup := func(key string) (string, bool) {
 		if key == adminTokenFileEnvVar {
@@ -235,6 +237,8 @@ func TestAdminTokenFileRefusalNamesItsSource(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			_, err := adminAuthenticatorSource(t.Context(), lookup, tc.source)
 			if !errors.Is(err, errAdminTokenFilePermissions) {
 				t.Fatalf("authenticator = %v, want errAdminTokenFilePermissions", err)
