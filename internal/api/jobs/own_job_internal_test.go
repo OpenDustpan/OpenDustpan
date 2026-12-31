@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
@@ -78,6 +79,45 @@ func TestDocumentForTheOwnJobNamesNoPerson(t *testing.T) {
 		if !strings.Contains(own, want) {
 			t.Errorf("the document for the job has no %s: %s", want, own)
 		}
+	}
+}
+
+// A job can tell how an approval was made without learning who may
+// approve it or who did. The full answer still names both.
+func TestOwnJobKeepsTheMachineMarkWithoutThePrincipal(t *testing.T) {
+	t.Parallel()
+
+	var (
+		j      job.Job
+		phase  job.Phase
+		g      job.Gate
+		a      job.Approval
+		policy gate.ApproverPolicy
+	)
+
+	g.MachineIDs, g.HumansOnly = []string{"prn-bot"}, true
+	a.Subject, a.Credential = "build-bot", identity.CredentialAccessToken
+	phase.Gates, phase.Approvals = []job.Gate{g}, []job.Approval{a}
+	j.Phases = []job.Phase{phase}
+
+	full := toJobResponse(&j, policy, false)
+	own := withoutPersons(&full)
+	visible := full.Phases[0]
+	if !slices.Equal(visible.Gates[0].MachineIDs, g.MachineIDs) || visible.Approvals[0].Subject != a.Subject ||
+		!visible.Approvals[0].Machine {
+		t.Fatal("the full response lost the machine approval")
+	}
+
+	redacted := own.Phases[0]
+	if !visible.Gates[0].HumansOnly || !redacted.Gates[0].HumansOnly {
+		t.Fatal("the humans-only rule is missing")
+	}
+	if visible.Gates[0].MachineEligibility == nil || redacted.Gates[0].MachineEligibility != nil {
+		t.Fatal("only the full response may show which machines can approve")
+	}
+	if redacted.Gates[0].MachineIDs != nil || redacted.Approvals[0].Subject != "another-principal" ||
+		!redacted.Approvals[0].Machine {
+		t.Fatal("the job needs the machine mark without the principal names or IDs")
 	}
 }
 
@@ -188,5 +228,44 @@ func ownJobFields() []string {
 		".requiredLabels.key", ".source", ".state", ".steps[].name", ".steps[].phase", ".steps[].role",
 		".tokenLimit.actions[]", ".tokenLimit.startupReads[]", ".trigger.id", ".unit.id", ".unit.name",
 		".unit.tool", ".verification", ".wait", ".waitsFor",
+	}
+}
+
+// TestJobMachineEligibility checks the restrictions that a job adds to
+// its rule. A stored window excludes machines even when fresh steps are off.
+func TestJobMachineEligibility(t *testing.T) {
+	t.Parallel()
+
+	var (
+		j      job.Job
+		phase  job.Phase
+		g      job.Gate
+		policy gate.ApproverPolicy
+	)
+
+	j.StartedByID = "prn-a"
+	g.Approvals = 2
+	g.MachineIDs = []string{"prn-a", "prn-b", "prn-c"}
+	phase.Gates = []job.Gate{g}
+	j.Phases = []job.Phase{phase}
+	read := func(fresh bool) gateResponse {
+		return toJobResponse(&j, policy, fresh).Phases[0].Gates[0]
+	}
+	eligible := read(false).MachineEligibility
+	if eligible == nil || !eligible.MachinesAlone || len(eligible.Entries) != 3 ||
+		eligible.Entries[0].Eligible || eligible.Entries[0].Reason != "starter" {
+		t.Fatalf("want two machines besides the starter, got %+v", eligible)
+	}
+
+	j.Spec.Operation = job.OperationDestroy
+	destroy := read(true).MachineEligibility
+	if destroy.MachinesAlone || destroy.Entries[1].Eligible || destroy.Entries[1].Reason != "destroy-step" {
+		t.Fatalf("destroy with a fresh step admits a machine: %+v", destroy)
+	}
+
+	j.Phases[0].Gates[0].FreshAuth.Set = true
+	window := read(false).MachineEligibility
+	if window.MachinesAlone || window.Entries[1].Eligible || window.Entries[1].Reason != "fresh-window" {
+		t.Fatalf("stored window admits a machine: %+v", window)
 	}
 }

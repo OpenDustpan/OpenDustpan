@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/approvalinfo"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -294,13 +295,20 @@ type gateResponse struct {
 	Name string `json:"name"`
 	// Filled is the number of slots of the gate that the approvals fill, after
 	// each approver has been assigned to one slot of one gate.
-	Filled     int      `json:"filled"`
-	Approvals  int      `json:"approvals"`
-	Groups     []string `json:"groups,omitempty"`
-	Users      []string `json:"users,omitempty"`
-	UnitOwners bool     `json:"unitOwners"`
-	AllowSelf  bool     `json:"allowSelf"`
-	BindPlan   bool     `json:"bindPlan"`
+	Filled    int      `json:"filled"`
+	Approvals int      `json:"approvals"`
+	Groups    []string `json:"groups,omitempty"`
+	Users     []string `json:"users,omitempty"`
+	// MachineIDs holds the stable principal IDs of the service principals and
+	// the persons that may approve with an access token.
+	MachineIDs []string `json:"machineIds,omitempty"`
+	// HumansOnly keeps access tokens out of this requirement, even for a principal in MachineIDs.
+	HumansOnly bool `json:"humansOnly,omitempty"`
+	// MachineEligibility describes the named IDs in order. The server sets it.
+	MachineEligibility *approvalinfo.MachineEligibility `json:"machineEligibility,omitempty"`
+	UnitOwners         bool                             `json:"unitOwners"`
+	AllowSelf          bool                             `json:"allowSelf"`
+	BindPlan           bool                             `json:"bindPlan"`
 	// FreshAuthSeconds is the longest age of the fresh step of an approval of
 	// the gate. It is null for a gate that asks for none.
 	FreshAuthSeconds *int `json:"freshAuthSeconds"`
@@ -313,8 +321,10 @@ type approvalResponse struct {
 	Gate string `json:"gate"`
 	// For holds the names of the gates that the approval can fill: the gates
 	// whose groups held the approver when the approver signed.
-	For     []string  `json:"for,omitempty"`
-	Subject string    `json:"subject"`
+	For     []string `json:"for,omitempty"`
+	Subject string   `json:"subject"`
+	// Machine is true when the verdict came with an access token.
+	Machine bool      `json:"machine"`
 	Agent   string    `json:"agent,omitempty"`
 	Verdict string    `json:"verdict"`
 	Comment string    `json:"comment,omitempty"`
@@ -692,7 +702,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	}
 
 	for i := range j.Phases {
-		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j.StartedBy, policy, freshRequired))
+		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j, policy, freshRequired))
 	}
 
 	fillStartAction(j, &out)
@@ -775,7 +785,7 @@ func cleanupOf(j *job.Job) *cleanupResponse {
 	return &cleanupResponse{State: string(c.State), Branch: j.Intent.Branch, Reason: c.Reason, At: c.At}
 }
 
-func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {
+func toPhaseResponse(p *job.Phase, j *job.Job, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {
 	out := phaseResponse{
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
 		Refusals: toRefusals(p.Refusals),
@@ -803,33 +813,44 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		out.Plan = plan
 	}
 
-	_, filled := job.GatesProgress(p.Gates, p.Approvals, startedBy, policy, freshRequired)
+	_, filled := job.GatesProgress(p.Gates, p.Approvals, j.StartedBy, policy, freshRequired)
 
 	for i := range p.Gates {
 		g := &p.Gates[i]
 
 		slots := filled[g.Name]
-		status := g.Status(p.Approvals, startedBy, policy, freshRequired)
+		status := g.Status(p.Approvals, j.StartedBy, policy, freshRequired)
 		if g.Type == job.GateConfirmation && status == job.GateOpen {
 			slots = 1
 		}
 
+		conditions := approvalinfo.Conditions{
+			HumansOnly: g.HumansOnly, Window: g.FreshAuth.Set,
+			StarterID: j.StartedByID, DestroyStep: freshRequired && j.Spec.Operation == job.OperationDestroy,
+		}
 		out.Gates = append(out.Gates, gateResponse{
-			Type: string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals, Groups: g.Groups, Users: g.Users,
+			MachineEligibility: conditions.Describe(g.MachineIDs, g.Approvals),
+			Type:               string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals,
+			Groups: g.Groups, Users: g.Users,
+			MachineIDs: g.MachineIDs, HumansOnly: g.HumansOnly,
 			UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
 			FreshAuthSeconds: windowOf(g.FreshAuth), FreshAuthEnforced: g.FreshAuth.Set && freshRequired,
 		})
 	}
 
 	for i := range p.Approvals {
-		a := &p.Approvals[i]
-		out.Approvals = append(out.Approvals, approvalResponse{
-			Gate: string(a.Gate), For: a.For, Subject: a.Subject, Agent: a.Agent, Verdict: string(a.Verdict),
-			Comment: a.Comment, At: a.At,
-		})
+		out.Approvals = append(out.Approvals, toApprovalResponse(&p.Approvals[i]))
 	}
 
 	return out
+}
+
+// toApprovalResponse returns the wire form of a verdict.
+func toApprovalResponse(a *job.Approval) approvalResponse {
+	return approvalResponse{
+		Gate: string(a.Gate), For: a.For, Subject: a.Subject, Machine: a.Machine(), Agent: a.Agent,
+		Verdict: string(a.Verdict), Comment: a.Comment, At: a.At,
+	}
 }
 
 // windowOf returns the seconds of the window f, or nil for none.

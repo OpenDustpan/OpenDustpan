@@ -8,6 +8,7 @@ import (
 	"math"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/generationstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -94,6 +95,9 @@ func (s *Store) storeSession(
 	var stored session.Session
 
 	err := s.inAuditedTxThen(ctx, &e, func(q *db.Queries) error {
+		if err := signinpath.CheckRequestKey(ctx, sessionKeyTx{q: q}.RetiredAt); err != nil {
+			return err
+		}
 		var err error
 
 		stored, err = create(q)

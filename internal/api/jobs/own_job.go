@@ -84,6 +84,7 @@ func phasesWithoutPersons(in []phaseResponse) []phaseResponse {
 			g := &p.Gates[j]
 			phase.Gates = append(phase.Gates, gateResponse{
 				Type: g.Type, Name: g.Name, Filled: g.Filled, Approvals: g.Approvals, Groups: nil, Users: nil,
+				MachineIDs: nil, MachineEligibility: nil, HumansOnly: g.HumansOnly,
 				FreshAuthSeconds: g.FreshAuthSeconds, FreshAuthEnforced: g.FreshAuthEnforced,
 				UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
 			})
@@ -95,6 +96,7 @@ func phasesWithoutPersons(in []phaseResponse) []phaseResponse {
 				Gate:    a.Gate,
 				For:     a.For,
 				Subject: holdername.Other,
+				Machine: a.Machine,
 				Agent:   "",
 				Verdict: a.Verdict,
 				Comment: "",

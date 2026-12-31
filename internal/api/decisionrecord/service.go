@@ -83,6 +83,7 @@ func answerApprovers(rec gate.Record) gate.Record {
 		a.GroupIDs = emptyIfNil(a.GroupIDs)
 		a.Users = emptyIfNil(a.Users)
 		a.UserIDs = emptyIfNil(a.UserIDs)
+		a.MachineIDs = emptyIfNil(a.MachineIDs)
 	}
 
 	rec.Requirements = reqs

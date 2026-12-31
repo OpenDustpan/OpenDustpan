@@ -177,7 +177,21 @@ func (w *abandonWorld) serve(t *testing.T, srv *Server) {
 func (w *abandonWorld) request(t *testing.T, method, path, body string, want int) []byte {
 	t.Helper()
 
-	req, err := http.NewRequestWithContext(t.Context(), method, w.url+path, strings.NewReader(body))
+	status, _, got := w.exchange(t.Context(), t, method, path, body)
+	if status != want {
+		t.Fatalf("%s %s = %d %s, want %d", method, path, status, got, want)
+	}
+	return got
+}
+
+// exchange reads one response so the restore poll can check the retry header.
+func (w *abandonWorld) exchange(
+	ctx context.Context,
+	t *testing.T,
+	method, path, body string,
+) (int, http.Header, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, method, w.url+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
@@ -199,11 +213,7 @@ func (w *abandonWorld) request(t *testing.T, method, path, body string, want int
 		t.Fatalf("read the answer: %v, %v", err, closeErr)
 	}
 
-	if resp.StatusCode != want {
-		t.Fatalf("%s %s = %d %s, want %d", method, path, resp.StatusCode, got, want)
-	}
-
-	return got
+	return resp.StatusCode, resp.Header, got
 }
 
 // connect registers the app, and makes the connection and the unit.

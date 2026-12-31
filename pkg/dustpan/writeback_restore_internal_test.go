@@ -12,6 +12,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
+const restoreCollection = "/api/dustpan/v1/restores"
+
 // restoredCopy is a second installation that restored the backup of the first
 // one with the same Git host connection. It is still in maintenance mode. In
 // the backup the write-back runs. After the backup the first installation
@@ -59,7 +61,7 @@ func newRestoredCopy(t *testing.T) *restoredCopy {
 
 	c.second.request(t, http.MethodPost, "/api/dustpan/v1/maintenance/enter", "{}", http.StatusOK)
 	c.first.fake.ResetRequests()
-	c.second.background(t, "/api/dustpan/v1/restores", `{"backupID":"`+backupID+`"}`)
+	c.second.background(t, restoreCollection, `{"backupID":"`+backupID+`"}`)
 
 	var mode struct {
 		State string `json:"state"`
@@ -104,8 +106,10 @@ func (w *abandonWorld) background(t *testing.T, path, body string) string {
 	ctx, cancel := context.WithTimeout(t.Context(), abandonWait)
 	defer cancel()
 
-	tick := time.NewTicker(50 * time.Millisecond)
+	const interval = 50 * time.Millisecond
+	tick := time.NewTimer(interval)
 	defer tick.Stop()
+	poll := path + "/" + got.ID
 
 	for got.State != "succeeded" {
 		select {
@@ -114,13 +118,63 @@ func (w *abandonWorld) background(t *testing.T, path, body string) string {
 		case <-tick.C:
 		}
 
-		answer = w.request(t, http.MethodGet, path+"/"+got.ID, "", http.StatusOK)
+		status, header, bodyBytes := w.exchange(ctx, t, http.MethodGet, poll, "")
+		answer = bodyBytes
+		if restoreGap(path, status, header, answer) {
+			tick.Reset(5 * time.Second)
+			continue
+		}
+		if status != http.StatusOK {
+			t.Fatalf("GET %s = %d %s, want %d", poll, status, answer, http.StatusOK)
+		}
+		tick.Reset(interval)
 		if err := json.Unmarshal(answer, &got); err != nil {
 			t.Fatalf("decode %s: %v", path, err)
 		}
 	}
 
 	return got.ID
+}
+
+// restoreGap accepts only the documented database gap during the restore swap.
+func restoreGap(path string, status int, header http.Header, answer []byte) bool {
+	if path != restoreCollection || status != http.StatusServiceUnavailable || header.Get("Retry-After") != "5" {
+		return false
+	}
+	var problem struct {
+		Code string `json:"errorCode"`
+	}
+	return json.Unmarshal(answer, &problem) == nil && problem.Code == "namespace.unavailable"
+}
+
+func TestRestoreGap(t *testing.T) {
+	t.Parallel()
+	const gap = `{"errorCode":"namespace.unavailable"}`
+	for name, tc := range map[string]struct {
+		path        string
+		status      int
+		retry, body string
+		want        bool
+	}{
+		"swap":          {restoreCollection, 503, "5", gap, true},
+		"backup":        {"/api/dustpan/v1/backups", 503, "5", gap, false},
+		"status":        {restoreCollection, 500, "5", gap, false},
+		"missing delay": {restoreCollection, 503, "", gap, false},
+		"other delay":   {restoreCollection, 503, "1", gap, false},
+		"other error":   {restoreCollection, 503, "5", `{"errorCode":"other"}`, false},
+		"malformed":     {restoreCollection, 503, "5", "{", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			header := make(http.Header)
+			if tc.retry != "" {
+				header.Set("Retry-After", tc.retry)
+			}
+			if got := restoreGap(tc.path, tc.status, header, []byte(tc.body)); got != tc.want {
+				t.Fatalf("restore gap = %t, want %t", got, tc.want)
+			}
+		})
+	}
 }
 
 // leave leaves maintenance mode in the second installation.
