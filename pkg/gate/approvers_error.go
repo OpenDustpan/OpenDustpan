@@ -13,15 +13,18 @@ const (
 	ApproversGroupMissing
 	// ApproversUserInvalid is a user name that is not a name.
 	ApproversUserInvalid
-	// ApproversCountAbove is a count above the people who can approve.
+	// ApproversCountAbove is a count above the number of eligible approvers.
 	ApproversCountAbove
 	// ApproversUserMissing names a subject with no eligible principal.
 	ApproversUserMissing
+	// ApproversMachineMissing is a machine ID that no eligible principal has.
+	ApproversMachineMissing
 )
 
 // ApproversError is the error of an approver list that no one can meet. It
 // matches ErrApprovers with errors.Is. Count and People are set for
-// ApproversCountAbove only.
+// ApproversCountAbove only. People includes eligible machines unless the
+// requirement accepts only people.
 type ApproversError struct {
 	Reason ApproversReason
 	Count  int64
@@ -34,8 +37,12 @@ func (e *ApproversError) Error() string {
 	return fmt.Sprintf("%s: %s", ErrApprovers.Error(), e.detail)
 }
 
-// Is reports whether target is ErrApprovers.
-func (e *ApproversError) Is(target error) bool { return target == ErrApprovers }
+// Is matches ErrApprovers. An entry that names no eligible machine is
+// also an invalid principal ID. Keep the specific reason for callers
+// that must hide the result of the directory lookup.
+func (e *ApproversError) Is(target error) bool {
+	return target == ErrApprovers || (target == ErrInvalid && e.Reason == ApproversMachineMissing)
+}
 
 // newApproversError returns the error of reason with its detail text.
 func newApproversError(reason ApproversReason, detail string) *ApproversError {

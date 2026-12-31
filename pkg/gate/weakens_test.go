@@ -22,6 +22,7 @@ func storedRule(when ...gate.OwnershipEntry) gate.OwnershipRule {
 	r.Count, r.Paths = 2, []string{"modules/net/**", "modules/dns/**"}
 	r.FreshAuth = gate.FreshAuth{Set: true, Seconds: 300}
 	r.Approvers = gate.Approvers{
+		MachineIDs: nil, HumansOnly: false,
 		Groups: []string{"net", "sec"}, GroupIDs: []string{"id-net", "id-sec"},
 		Users: []string{"alice"}, UserIDs: []string{"id-alice"}, UnitOwners: false,
 	}
@@ -69,6 +70,39 @@ func TestOwnershipWeaken(t *testing.T) {
 		step := gate.OwnershipChangeStepForTest(storedRule(), next)
 		if step.Weaker != tt.weaker || step.Needed() != tt.weaker || step.Enforced || len(step.Auto) != 0 {
 			t.Errorf("%s: step = %+v, want weaker %v only", name, step, tt.weaker)
+		}
+	}
+}
+
+// TestOwnershipWeakenMachines checks membership by stable ID, regardless of order.
+func TestOwnershipWeakenMachines(t *testing.T) {
+	t.Parallel()
+
+	stored := storedRule()
+	stored.FreshAuth = gate.NoFreshAuth()
+	stored.Approvers.MachineIDs = []string{"prn-a", "prn-b"}
+	humans := stored
+	humans.Approvers.HumansOnly = true
+	if step := gate.OwnershipChangeStepForTest(humans, stored); !step.Weaker || !step.Needed() {
+		t.Errorf("allow machines again: step = %+v, want fresh authentication", step)
+	}
+
+	for name, tt := range map[string]struct {
+		ids    []string
+		weaker bool
+	}{
+		"added":     {[]string{"prn-a", "prn-b", "prn-c"}, true},
+		"removed":   {[]string{"prn-a"}, true},
+		"cleared":   {nil, true},
+		"replaced":  {[]string{"prn-a", "prn-c"}, true},
+		"reordered": {[]string{"prn-b", "prn-a"}, false},
+	} {
+		next := stored
+		next.Approvers.MachineIDs = tt.ids
+
+		step := gate.OwnershipChangeStepForTest(stored, next)
+		if step.Weaker != tt.weaker || step.Needed() != tt.weaker {
+			t.Errorf("%s: step = %+v, want weaker %v", name, step, tt.weaker)
 		}
 	}
 }

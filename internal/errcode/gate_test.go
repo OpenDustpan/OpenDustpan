@@ -28,6 +28,8 @@ const knownDir = "testdata/uncoded"
 // catalog.
 func gated() []errcodetest.Adapter {
 	return []errcodetest.Adapter{
+		// Approval eligibility writes no error answer. Gate any future writer.
+		api("approvalinfo", nil, nil),
 		api("audit", nil, nil),
 		api("changeorders", nil, nil),
 		api("decisionrecord", nil, nil),

@@ -1,7 +1,10 @@
 # Jobs
 
-A job runs a plan or an apply for one unit. The routes of this table act on a
-job that exists already. Each route needs an access token. A caller without `job:read`
+A job runs a plan or an apply for one unit. The routes in this table act on a
+job that exists already. Each route accepts a console session. All except the
+confirmation of a start also accept an access token. An approval with an access
+token counts only for a principal the requirement names. See
+[Let a machine approve](approval-rules.md#let-a-machine-approve). A caller without `job:read`
 on the unit gets the same 404 as for an unknown job.
 
 To start a job that changes a config value in git, see
@@ -312,7 +315,7 @@ codes for a job that exists:
 | `409` | `job.plan-stale` | The stored plan is too old, or was redacted. |
 | `409` | `job.already-approved` | The caller approved this phase already. |
 | `403` | `mfa.fresh-step-required` | The approval needs a newer fresh step. The step of the caller is too old for each gate, or there is none. |
-| `403` | `job.no-requirement` | The caller is a member of no group of any requirement of the phase. The message names the requirements. |
+| `403` | `job.no-requirement` | No requirement of the phase accepts the caller. No requirement names the person or a group of the person. For an access token, no requirement names the principal in `machineIds` or the requirement has `humansOnly` set to true. The message names the requirements. |
 
 `GET .../jobs/{job_id}` lists the gates of each phase. Each gate has these
 fields, in addition to `type` and `approvals`:
