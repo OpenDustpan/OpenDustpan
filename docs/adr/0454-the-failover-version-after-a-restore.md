@@ -1,6 +1,6 @@
 # 454. A restore gives a failover version above each version in use
 
-Status: accepted · 2026-12-22. The lead decided it. The project owner has yet to confirm it.
+Status: accepted · 2026-12-31. The project owner decided it.
 
 Changes:
 
@@ -25,17 +25,21 @@ the name of the namespace and not its ID.
 
 ## Decision
 
-1. **The version after a restore (lead, 2026-12-22, owner to confirm).** A
-   restore gives every restored namespace a failover version above each version
-   that this installation ever used and above each version in the backup, and a
-   namespace that is made later never starts below it.
-2. **The installation stores the number (lead, 2026-12-22, owner to confirm).**
-   The row of the installation holds the highest version that a restore gave.
-   Each restore takes the maximum of this number, the live versions and the
-   versions in the backup, and adds one. It does so also when the backup holds
-   no namespace. The server reads and writes the number in the transaction of
-   the swap. A restore keeps the row of the installation, and the number in a
-   backup of another installation does not count.
+1. **The version after a restore (owner, 2026-12-31).** The swap transaction
+   gives every restored namespace one more than the maximum of the
+   installation floor, the live namespace versions and the incoming namespace
+   versions. A write that read a version before the restore cannot commit
+   into the restored data, and a namespace that is made later never starts
+   below the floor.
+2. **The installation stores the number (owner, 2026-12-31).** The row of the
+   installation holds the highest failover version that a restore gave. Each
+   restore takes the maximum of this floor, the live versions and the versions
+   in the backup, and adds one. It does so also when the backup holds no
+   namespace. The server reads and writes the floor in the transaction of the
+   swap. The floor stays local and only rises: a restore keeps the row of the
+   installation, repeats and undos keep it or raise it, namespace creation
+   does not change it, and the floor in a backup of another installation does
+   not count.
 3. **A new namespace.** The store refuses a new namespace with a version below
    the stored number, in the statement that makes it. The service then tries
    again with that number. An installation that never restored still gives
