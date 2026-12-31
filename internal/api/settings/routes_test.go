@@ -72,7 +72,8 @@ func TestRoutesNeedSignIn(t *testing.T) {
 	r := newRig(t, fullAccess()...)
 
 	for _, route := range r.h.Routes() {
-		path := strings.NewReplacer("{namespace}", "acme", "{unit_id}", netID).Replace(route.Path)
+		path := strings.NewReplacer("{namespace}", "acme", "{unit_id}", netID, "{collection}", "payments").
+			Replace(route.Path)
 
 		rec := serve(t, r.h, request{method: route.Method, path: path, token: "", body: "{}", header: nil})
 		if rec.Code != http.StatusUnauthorized {
@@ -93,8 +94,10 @@ func TestRoutesNeedSignIn(t *testing.T) {
 // checksOf returns the checks that the wrapper makes for route, in order, and
 // the number of them that are reads.
 func checksOf(route *settings.Route) ([]string, int) {
-	object := "opentofu:acme/net"
-	if strings.Contains(route.Path, "/settings/unit-defaults") || strings.Contains(route.Path, "/unit-settings/") {
+	object := netObject
+	if strings.Contains(route.Path, "/collections/") {
+		object = collectionObject
+	} else if strings.Contains(route.Path, "/settings/unit-defaults") || strings.Contains(route.Path, "/unit-settings/") {
 		object = "acme"
 	}
 
@@ -124,7 +127,8 @@ func TestRoutesCheckTheirActionsInOrder(t *testing.T) {
 	for i := range routes {
 		route := &routes[i]
 		name := route.Method + " " + route.Path
-		path := strings.NewReplacer("{namespace}", "acme", "{unit_id}", netID).Replace(route.Path)
+		path := strings.NewReplacer("{namespace}", "acme", "{unit_id}", netID, "{collection}", "payments").
+			Replace(route.Path)
 		checks, reads := checksOf(route)
 
 		for held := range checks {

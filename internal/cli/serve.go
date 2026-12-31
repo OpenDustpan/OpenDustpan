@@ -69,6 +69,7 @@ func ServeFlags() []*Setting {
 		"audit-sink",
 		"audit-sink-allowed-ranges",
 		"destination-ports",
+		"cas-allowed-ranges",
 		"oidc-issuer",
 		"oidc-provider",
 		"oidc-display-name",

@@ -78,10 +78,18 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 
 	service, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: cfg.unitSettingsStore, Fences: jobFences{namespaces: svc.namespaces},
-		Connections: cfg.gitHost.store, Pools: cfg.runners, Now: cfg.now,
+		Connections: cfg.gitHost.store, Pools: cfg.runners, Profiles: cfg.profiles.store,
+		Authorizer: cfg.authorizer, Now: cfg.now,
+		// No part of the server applies before the merge.
+		PreMergeApply: false,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("unit settings service: %w", err)
+	}
+
+	execution, _, err := newExecutionSettings(cfg)
+	if err != nil {
+		return nil, false, err
 	}
 
 	idem, err := idempotencyMiddleware(cfg)
@@ -94,6 +102,8 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 		Namespaces:     svc.namespaces,
 		Units:          cfg.inventoryReader,
 		Service:        service,
+		Collections:    svc.collections,
+		Execution:      execution,
 		Suggestions:    nil,
 		Authenticator:  cfg.authenticator,
 		Authorizer:     cfg.authorizer,
@@ -110,4 +120,20 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 	}
 
 	return handler, true, nil
+}
+
+// newExecutionSettings returns the reader of the execution settings of the units. The bool
+// is false when the server keeps no unit settings: each job then has the default steps of
+// its tool. The reader refuses the source profile when the server keeps no profiles.
+func newExecutionSettings(cfg *settings) (*unitsettingssvc.Execution, bool, error) {
+	if cfg.unitSettingsStore == nil {
+		return nil, false, nil
+	}
+
+	out, err := unitsettingssvc.NewExecution(cfg.unitSettingsStore, cfg.profiles.store)
+	if err != nil {
+		return nil, false, fmt.Errorf("execution settings: %w", err)
+	}
+
+	return out, true, nil
 }

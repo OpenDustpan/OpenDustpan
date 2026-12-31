@@ -17,8 +17,11 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -57,10 +60,14 @@ type fakeUnits struct {
 	created int
 	// written counts the state writes that reached WriteState.
 	written int
+	// writeAttempts holds the job and the attempt of each state write.
+	writeAttempts []string
 	// lockJobs holds the job ID of each lock request.
 	lockJobs []string
 	// forced holds the audit entry template of each force-unlock.
 	forced []audit.Entry
+	// onForce, when set, runs at each force-unlock, and its error is the answer.
+	onForce func(ctx context.Context) error
 	// change and changeErr are what ReadWriteChange answers.
 	change    workspace.RollbackChange
 	changeErr error
@@ -89,20 +96,22 @@ func newFakeUnits(exists bool) *fakeUnits {
 			Overrides:   on, Origin: identity.StateOrigin{Job: "", Commit: ""},
 			InCollection: true,
 		},
-		exists:    exists,
-		hideOnce:  false,
-		createErr: nil,
-		writeErr:  nil,
-		lockErr:   nil,
-		admitErr:  nil,
-		created:   0,
-		written:   0,
-		lockJobs:  nil,
-		forced:    nil,
-		change:    workspace.RollbackChange{Current: "sv-1", Resources: 1, Removed: []string{}, Encrypted: false},
-		changeErr: nil,
-		expects:   nil,
-		maxState:  1 << 20,
+		exists:        exists,
+		hideOnce:      false,
+		createErr:     nil,
+		writeErr:      nil,
+		lockErr:       nil,
+		onForce:       nil,
+		admitErr:      nil,
+		created:       0,
+		written:       0,
+		writeAttempts: nil,
+		lockJobs:      nil,
+		forced:        nil,
+		change:        workspace.RollbackChange{Current: "sv-1", Resources: 1, Removed: []string{}, Encrypted: false},
+		changeErr:     nil,
+		expects:       nil,
+		maxState:      1 << 20,
 	}
 }
 
@@ -231,9 +240,15 @@ func (f *fakeUnits) RepeatsRelease(w workspace.Workspace, q workspace.ReleaseRep
 //
 //nolint:revive // The port takes the lock ID beside the caller, the allowance and the audit record.
 func (f *fakeUnits) ForceUnlockLock(
-	_ context.Context, _ workspace.ID, expect workspace.Lock, _ string, _ namespace.Overrides, _ func() error,
+	ctx context.Context, _ workspace.ID, expect workspace.Lock, _ string, _ namespace.Overrides, _ func() error,
 	entry audit.Entry,
 ) (workspace.Workspace, bool, error) {
+	if f.onForce != nil {
+		if err := f.onForce(ctx); err != nil {
+			return workspace.Workspace{}, false, err
+		}
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -251,8 +266,8 @@ func (f *fakeUnits) ForceUnlockLock(
 	return f.ws, false, nil
 }
 
-// Current answers that the unit has no state.
-func (f *fakeUnits) Current(context.Context, workspace.ID) (workspace.StateVersion, error) {
+// ReadStateForClaim answers that the unit has no state.
+func (f *fakeUnits) ReadStateForClaim(context.Context, workspace.ID, string) (workspace.StateVersion, error) {
 	var none workspace.StateVersion
 
 	return none, workspace.ErrNoState
@@ -265,10 +280,17 @@ func (f *fakeUnits) Open(context.Context, workspace.StateVersion) (io.ReadCloser
 
 // WriteState applies the lock rules of a streamed write, then drains the body.
 func (f *fakeUnits) WriteState(
-	_ context.Context, _ workspace.ID, in workspace.StreamInput, _ workspace.StreamAuthority, body io.Reader,
+	ctx context.Context, _ workspace.ID, in workspace.StreamInput, _ workspace.StreamAuthority, body io.Reader,
 ) (workspace.StateVersion, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	attempt, err := jobattempt.Of(ctx, workspace.JobFrom(ctx))
+	if err != nil {
+		attempt = identity.StoredJobAttempt("")
+	}
+
+	f.writeAttempts = append(f.writeAttempts, workspace.JobFrom(ctx)+" "+attempt.Reveal())
 
 	var none workspace.StateVersion
 
@@ -322,7 +344,7 @@ func (fakeNamespaces) Get(context.Context, namespace.Name) (namespace.Namespace,
 type tokenAuth struct{}
 
 // AuthenticateToken returns the principal of token.
-func (tokenAuth) AuthenticateToken(_ context.Context, token string) (identity.Principal, error) {
+func (tokenAuth) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
 	switch token {
 	case adminToken:
 		return identity.Principal{
@@ -342,6 +364,8 @@ func (tokenAuth) AuthenticateToken(_ context.Context, token string) (identity.Pr
 			// A principal that carries a job ID with another credential.
 			cred = identity.CredentialAccessToken
 		}
+
+		jobattempt.Bind(ctx, "job-1", identity.NewJobAttempt("op-1", 1))
 
 		return identity.Principal{
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
@@ -443,10 +467,20 @@ func do(
 	}
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h.ServeHTTP(deadlineRecorder{ResponseRecorder: rec}, req)
 
 	return rec
 }
+
+// deadlineRecorder is a recorder that accepts a read deadline, as the
+// connection of a real server does. The write path refuses a writer that
+// cannot set one.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+}
+
+// SetReadDeadline accepts each deadline.
+func (deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
 
 // bearer returns the header of a Bearer token.
 func bearer(token string) map[string]string {
@@ -1002,6 +1036,12 @@ func TestRefusedUnlockedWriteIsAudited(t *testing.T) {
 			wantAction: string(identity.ActionUnitWriteUnlocked),
 		},
 		{
+			name:       "manual lock",
+			err:        fmt.Errorf("%w: %w", workspace.ErrLocked, manuallock.ErrLocked),
+			wantStatus: http.StatusLocked,
+			wantAction: string(identity.ActionUnitWriteUnlocked),
+		},
+		{
 			name: "forced",
 			err: workspace.NewOverrideRefusedError(
 				workspace.OverrideForced, "write refused: the forced-write switch is off",
@@ -1049,6 +1089,44 @@ func TestRefusedUnlockedWriteIsAudited(t *testing.T) {
 				t.Fatalf("entry = %+v, want denied override entry with action %s", e, tc.wantAction)
 			}
 		})
+	}
+}
+
+// TestManualLockRefusalIsNotHidden proves that a write that a manual lock
+// stopped has a denied entry of its own, also just after a refusal of the
+// unlocked-write switch for the same person.
+func TestManualLockRefusalIsNotHidden(t *testing.T) {
+	t.Parallel()
+
+	store := &recordingAudit{Store: nil, err: nil, entries: nil, mu: sync.Mutex{}}
+	units := newFakeUnits(true)
+
+	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
+		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store, Gate: nil, OnAuditFailure: nil,
+		DenialLimiter: denylimit.New(denylimit.Config{
+			Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: nil,
+		}),
+		StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(),
+		AddressGate: nil,
+	})
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+
+	for _, refusal := range []error{
+		workspace.NewOverrideRefusedError(workspace.OverrideUnlocked, "the unlocked-write switch is off"),
+		fmt.Errorf("%w: %w", workspace.ErrLocked, manuallock.ErrLocked),
+	} {
+		units.writeErr = refusal
+		do(h, http.MethodPost, unitPath, `{"version":4}`, bearer(userToken))
+	}
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+
+	if len(store.entries) != 2 || !strings.Contains(store.entries[1].Reason, "manual lock") {
+		t.Fatalf("entries = %+v, want one for the switch and one for the manual lock", store.entries)
 	}
 }
 

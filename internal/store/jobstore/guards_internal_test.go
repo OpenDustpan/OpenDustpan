@@ -1,23 +1,29 @@
 package jobstore
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
-// reserveNewKey is a key function that the reserve check needs to see as set.
-func reserveNewKey(context.Context, secret.ItemKeyTx, secret.ItemRef, namespace.Fence) (secret.ItemKey, error) {
-	var key secret.ItemKey
+// reserveKey returns the prepared item key of the log version id in acme.
+func reserveKey(t *testing.T, id string) secret.PreparedItemKey {
+	t.Helper()
 
-	return key, nil
+	ref, err := job.LogItem(history.Unit{Namespace: "acme", Tool: "opentofu", ID: "unt-1"}, id).KeyRef()
+	if err != nil {
+		t.Fatalf("key ref: %v", err)
+	}
+
+	return secrettest.PreparedKey(t, ref)
 }
 
 // fenceOf returns a fence for the namespace ns.
@@ -29,12 +35,35 @@ func fenceOf(ns namespace.Name) namespace.Fence {
 }
 
 // validReserve returns a request that checkLogVersionReserve accepts.
-func validReserve() job.LogVersionReserve {
+func validReserve(t *testing.T) job.LogVersionReserve {
+	t.Helper()
+
 	var p job.LogVersionReserve
 	p.Namespace, p.Fence = "acme", fenceOf("acme")
-	p.Job, p.From, p.ID, p.NewKey = "job-1", "jlv-old", "jlv-new", reserveNewKey
+	p.Job, p.From, p.ID, p.Key = "job-1", "jlv-old", "jlv-new", reserveKey(t, "jlv-new")
 
 	return p
+}
+
+// TestCountWaitCountsOnlyARelease sends a delay on each end directly to the count.
+func TestCountWaitCountsOnlyARelease(t *testing.T) {
+	t.Parallel()
+
+	for ev, want := range map[job.Event]int{job.EventRelease: 1, job.EventPhaseFailed: 0, job.EventDelivered: 0} {
+		var (
+			next job.Job
+			c    job.Change
+			end  job.OperationEnd
+		)
+
+		next.Phases = make([]job.Phase, 1)
+		end.Delay, c.Event, c.End = time.Second, ev, &end
+		countWait(&next, &c)
+
+		if got := next.Phases[0].Waits; got != want {
+			t.Errorf("%s with a delay counts %d waits, want %d", ev, got, want)
+		}
+	}
 }
 
 // TestCheckTargetNameRefusesHostileNames sends each hostile name directly to the
@@ -186,14 +215,19 @@ func TestCheckLogVersionReserveRefusesHostileRequests(t *testing.T) {
 		{"no version to replace", func(p *job.LogVersionReserve) { p.From = "" }, job.ErrInvalid},
 		{"ID without the prefix", func(p *job.LogVersionReserve) { p.ID = "x-new" }, job.ErrInvalid},
 		{"ID of the replaced version", func(p *job.LogVersionReserve) { p.ID = p.From }, job.ErrInvalid},
-		{"no key function", func(p *job.LogVersionReserve) { p.NewKey = nil }, job.ErrInvalid},
+		{"no key", func(p *job.LogVersionReserve) { p.Key = secret.PreparedItemKey{} }, job.ErrInvalid},
+		{
+			"the key of another version",
+			func(p *job.LogVersionReserve) { p.Key = reserveKey(t, "jlv-other") },
+			secret.ErrInvalidItemRef,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			p := validReserve()
+			p := validReserve(t)
 			tt.change(&p)
 
 			err := checkLogVersionReserve(&p)
@@ -212,7 +246,7 @@ func validCommit() job.LogVersionCommit {
 
 	var row job.ChunkRow
 	row.Confirmed, row.Size, row.BlobKey = true, 1, "job/job-1/log/a"
-	c.Chunks = []job.ChunkRow{row}
+	c.Chunks, c.Stored = []job.ChunkRow{row}, []blob.Digest{{Size: 2, MD5: [16]byte{1}}}
 
 	return c
 }
@@ -241,6 +275,7 @@ func TestCheckLogVersionCommitRefusesHostileRequests(t *testing.T) {
 		{"next is open", func(c *job.LogVersionCommit) { c.Next.ClosedAt = time.Time{} }, job.ErrInvalid},
 		{"next is redacted", func(c *job.LogVersionCommit) { c.Next.RedactedAt = time.Unix(2, 0) }, job.ErrInvalid},
 		{"fewer rows than chunks", func(c *job.LogVersionCommit) { c.Chunks = nil }, job.ErrInvalid},
+		{"no stored bytes", func(c *job.LogVersionCommit) { c.Stored = nil }, job.ErrInvalid},
 	}
 
 	for _, tt := range tests {
@@ -291,6 +326,39 @@ func TestCheckCommitChunksRefusesHostileRows(t *testing.T) {
 			err := checkCommitChunks(tt.chunks)
 			if tt.ok && err != nil || !tt.ok && !errors.Is(err, job.ErrInvalid) {
 				t.Fatalf("checkCommitChunks = %v, want ok = %t", err, tt.ok)
+			}
+		})
+	}
+}
+
+// TestCheckStoredChunksRefusesHostileEntries sends lists for two chunks with a
+// wrong count of entries, or with an entry that has no size or no MD5.
+func TestCheckStoredChunksRefusesHostileEntries(t *testing.T) {
+	t.Parallel()
+
+	good := blob.Digest{Size: 2, MD5: [16]byte{1}}
+
+	tests := []struct {
+		name   string
+		stored []blob.Digest
+		ok     bool
+	}{
+		{"one entry for each chunk", []blob.Digest{good, good}, true},
+		{"no entries", nil, false},
+		{"fewer entries than chunks", []blob.Digest{good}, false},
+		{"more entries than chunks", []blob.Digest{good, good, good}, false},
+		{"no size", []blob.Digest{good, {Size: 0, MD5: [16]byte{1}}}, false},
+		{"negative size", []blob.Digest{good, {Size: -1, MD5: [16]byte{1}}}, false},
+		{"no MD5", []blob.Digest{good, {Size: 2, MD5: [16]byte{}}}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := checkStoredChunks(2, tt.stored)
+			if tt.ok && err != nil || !tt.ok && !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("checkStoredChunks = %v, want ok = %t", err, tt.ok)
 			}
 		})
 	}

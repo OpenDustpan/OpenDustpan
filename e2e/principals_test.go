@@ -20,6 +20,7 @@ import (
 type e2ePrincipal struct {
 	ID          string `json:"id"`
 	Subject     string `json:"subject"`
+	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	Kind        string `json:"kind"`
 	Source      string `json:"source"`
@@ -610,7 +611,7 @@ var freshAuthRules = []freshAuthRule{
 	},
 	{regexp.MustCompile(`^/api/server/(?:session|token)-policy$`), []string{http.MethodPatch}},
 	{
-		regexp.MustCompile(`^/api/server/sign-in-providers(?:/[^/]+)?$`),
+		regexp.MustCompile(`^/api/server/sign-in-providers(?:/[^/]+(?:/rebind)?)?$`),
 		[]string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete},
 	},
 	{regexp.MustCompile(`^/api/server/roles(?:/[^/]+)?$`), []string{http.MethodPost, http.MethodPatch}},

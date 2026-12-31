@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
@@ -112,8 +115,8 @@ func TestLauncherRestartKeepsLogCountAndHash(t *testing.T) {
 		t.Fatalf("load the stored state: %v", err)
 	}
 
-	// The chunk size is 1, so each byte of the cleanup mode note is a chunk.
-	note := run.CleanupModeLine("process-group")
+	// The chunk size is 1, so each byte of the two notes is a chunk.
+	note := run.CleanupModeLine("process-group") + run.NoCodeLine
 	chunks := len(note) + 3
 
 	if st.NextLogSeq != chunks || st.LogChunks != chunks || st.LogSHA256 != sum(note+"abc") {
@@ -229,7 +232,7 @@ func TestLauncherResumesTheStreamAtTheNextSeq(t *testing.T) {
 		t.Fatalf("load the stored state: %v", err)
 	}
 
-	note := run.CleanupModeLine("process-group")
+	note := run.CleanupModeLine("process-group") + run.NoCodeLine
 	want := len(note) + 3
 
 	if st.NextLogSeq != want || st.LogChunks != want || st.LogSHA256 != sum(note+"abc") {
@@ -489,9 +492,9 @@ func TestRunsTheStepsAndFinishes(t *testing.T) {
 	}
 
 	end := f.ends["say"]
-	// The log of each step starts with the note of the cleanup mode.
+	// The log starts with the notes on the cleanup mode and on the missing code.
 	if end.ExitCode != 0 || end.LogChunks != len(f.logs["say"]) ||
-		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+"hello world\n") ||
+		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+run.NoCodeLine+"hello world\n") ||
 		end.FinishedAt.Before(end.StartedAt) {
 		t.Fatalf("end of say = %+v", end)
 	}
@@ -715,7 +718,7 @@ func TestMasksAcrossChunkBorders(t *testing.T) {
 
 	end := f.ends["leak"]
 	if end.LogChunks != len(f.logs["leak"]) || end.LogChunks < 2 ||
-		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+got) {
+		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+run.NoCodeLine+got) {
 		t.Fatalf("end = %+v with %d chunks, want the count and the hash of the stored log", end, len(f.logs["leak"]))
 	}
 }
@@ -729,7 +732,7 @@ func TestTheStepEnvironment(t *testing.T) {
 	wantExit(t, config(t, f), launcher.ExitOK)
 
 	want := "DUSTPAN_JOB_ID DUSTPAN_NAMESPACE DUSTPAN_PHASE DUSTPAN_SERVER_URL DUSTPAN_STEP DUSTPAN_UNIT HOME LANG " +
-		helperVar + " PATH TMPDIR\n"
+		helperVar + " PATH TF_FORCE_LOCAL_BACKEND TMPDIR\n"
 	// A test binary that was built with -cover prints this line to stderr when
 	// it starts as the step program and GOCOVERDIR is not set. The launcher
 	// contract hides GOCOVERDIR from the step, so the line is not a variable.
@@ -766,7 +769,15 @@ func TestACancelStopsTheProcessGroup(t *testing.T) {
 			return nil
 		}
 
-		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: true, SessionOpen: false})
+		return answer(
+			200,
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Now(),
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    true,
+				SessionOpen: false,
+			},
+		)
 	}
 
 	wantExit(t, config(t, f), launcher.ExitOK)
@@ -796,7 +807,13 @@ func TestALostClaimKillsTheStep(t *testing.T) {
 		return refusal(409, protocol.ErrorClaimLost)
 	}
 
-	wantExit(t, config(t, f), launcher.ExitClaimLost)
+	// The clock stands still, so the lease never ends: only the answer of the
+	// server can end the step before its timeout.
+	f.assignment.Steps[0].Timeout = protocol.FromStd(20 * time.Second)
+	cfg := config(t, f)
+	cfg.Clock = func() (time.Duration, error) { return 0, nil }
+
+	wantExit(t, cfg, launcher.ExitClaimLost)
 	wantGone(t, childOf(t, f.log("wait")))
 
 	if f.finishes != 0 || len(f.ends) != 0 {
@@ -992,6 +1009,256 @@ func TestTheLauncherStopsAStep(t *testing.T) {
 	}
 }
 
+// TestThePhaseLimitStopsTheStep checks that the time limit of the phase stops the running
+// step with SIGINT, also when the step has a longer timeout, and that no other step starts.
+func TestThePhaseLimitStopsTheStep(t *testing.T) {
+	t.Parallel()
+
+	slow := step("slow", "sleep", "30")
+	slow.Timeout = protocol.FromStd(time.Minute)
+	slow.AllowFailure = true
+
+	f := newFake(step("first", "true"), slow, step("last", "true"))
+	f.assignment.TimeLimit = protocol.FromStd(time.Second)
+
+	started := time.Now()
+	wantExit(t, config(t, f), launcher.ExitOK)
+	wantStopped(t, f, "step slow: the phase did not end in its time limit of 1s", time.Since(started))
+
+	if slices.Contains(f.begun, "last") {
+		t.Fatalf("begun = %v, want no step after the limit", f.begun)
+	}
+}
+
+// TestNoStepStartsAfterThePhaseLimit checks that a step whose turn comes after the limit
+// does not start its command. The first step ends in time, and the server is slow to take
+// its log. The launcher would refuse the second step for the kind of its output too: the
+// limit comes first, before the launcher reads more of the step.
+func TestNoStepStartsAfterThePhaseLimit(t *testing.T) {
+	t.Parallel()
+
+	late := step("late", "true")
+	late.Outputs = []protocol.Output{{Kind: "unknown", Path: "plan", Args: nil, Needed: true}}
+
+	f := newFake(step("first", "printf", "x"), late)
+	f.assignment.TimeLimit = protocol.FromStd(time.Second)
+	f.logAnswer = func(name string, _ int) *session.Response {
+		if name == "first" {
+			<-time.After(1100 * time.Millisecond)
+		}
+
+		return nil
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if f.finish == nil || f.finish.Succeeded ||
+		f.finish.Message != "step late: the phase did not end in its time limit of 1s" {
+		t.Fatalf("finish = %+v, want the time limit of the phase", f.finish)
+	}
+
+	if end := f.ends["late"]; end.ExitCode != -1 {
+		t.Fatalf("end = %+v, want the exit code of a step that did not start", end)
+	}
+}
+
+// TestASlowBeginStartsNoStepAfterTheLimit makes the server slow to record the begin of a
+// step. The limit ends in that call, so the command of the step does not start.
+func TestASlowBeginStartsNoStepAfterTheLimit(t *testing.T) {
+	t.Parallel()
+
+	mark := filepath.Join(t.TempDir(), "ran")
+
+	f := newFake(step("late", "touch", mark))
+	f.assignment.TimeLimit = protocol.FromStd(time.Second)
+	f.begin = func(string) *session.Response {
+		<-time.After(1100 * time.Millisecond)
+
+		return nil
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if f.finish == nil || f.finish.Message != "step late: the phase did not end in its time limit of 1s" ||
+		f.ends["late"].ExitCode != -1 {
+		t.Fatalf("finish = %+v, end = %+v, want the time limit of the phase", f.finish, f.ends["late"])
+	}
+
+	if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the command of the step ran: %v", err)
+	}
+}
+
+// TestSlowCredentialsStartNoStepAfterTheLimit makes the server slow to give the credentials
+// of a tool step. That call is the last one before the process starts.
+func TestSlowCredentialsStartNoStepAfterTheLimit(t *testing.T) {
+	t.Parallel()
+
+	mark := filepath.Join(t.TempDir(), "ran")
+
+	f := newFake(toolStep("touch " + mark))
+	f.assignment.TimeLimit = protocol.FromStd(time.Second)
+	f.credentials = func(string) *session.Response {
+		<-time.After(1100 * time.Millisecond)
+
+		return answer(200, &protocol.CredentialsResponse{
+			Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil, Files: nil,
+		})
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if f.finish == nil || f.finish.Message != "step tool: the phase did not end in its time limit of 1s" ||
+		f.ends["tool"].ExitCode != -1 {
+		t.Fatalf("finish = %+v, end = %+v, want the time limit of the phase", f.finish, f.ends["tool"])
+	}
+
+	if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the command of the step ran: %v", err)
+	}
+}
+
+// TestACancelGoesBeforeTheLimitAsTheReason ends a phase with a cancel or a stop signal while a call
+// to the server is slow, and the limit ends in the same call. The step does not start, and
+// the reason is the cancel or the stop signal, not the limit.
+func TestACancelGoesBeforeTheLimitAsTheReason(t *testing.T) {
+	t.Parallel()
+
+	ends := map[string]func(f *fakeServer, cfg *runConfig) func(){
+		"the job was canceled": cancelOnCall, "the launcher got a stop signal": stopOnCall,
+	}
+
+	for call, install := range slowCalls() {
+		for reason, end := range ends {
+			t.Run(call+", "+reason, func(t *testing.T) {
+				t.Parallel()
+
+				synctest.Test(t, func(t *testing.T) {
+					mark := filepath.Join(t.TempDir(), "ran")
+					f := newFake(step("first", "printf", "x"), toolStep("touch "+mark))
+					f.assignment.TimeLimit = protocol.FromStd(time.Second)
+
+					cfg := config(t, f)
+					// Keep the one-byte log for the final flush after printf exits.
+					cfg.FlushEvery = f.assignment.TimeLimit.Std()
+					install(f, end(f, &cfg))
+					wantExit(t, cfg, launcher.ExitOK)
+
+					checkCanceledTool(t, f, mark, reason)
+				})
+			})
+		}
+	}
+}
+
+// checkCanceledTool verifies that the first step finished and only the tool was refused.
+func checkCanceledTool(t *testing.T, f *fakeServer, mark, reason string) {
+	t.Helper()
+
+	if first, ok := f.ends["first"]; !ok || first.ExitCode != 0 {
+		t.Errorf("first step = %+v, recorded = %t, want a successful exit", first, ok)
+	}
+
+	if f.finish == nil || f.finish.Succeeded || f.finish.Message != "step tool: "+reason {
+		t.Errorf("finish = %+v, want %q", f.finish, reason)
+	}
+
+	if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the command of the step ran: %v", err)
+	}
+}
+
+// slowCalls holds each response for one phase limit on the synctest clock.
+// The clock can reach that deadline only after the renewal loop has processed
+// the earlier cancel. Log and credentials release the fake lock for renewals.
+func slowCalls() map[string]func(f *fakeServer, end func()) {
+	slow := func(f *fakeServer, end func()) func() {
+		return sync.OnceFunc(func() {
+			end()
+			<-time.After(f.assignment.TimeLimit.Std())
+		})
+	}
+	unlocked := func(f *fakeServer, call func()) {
+		f.mu.Unlock()
+		defer f.mu.Lock()
+
+		call()
+	}
+
+	return map[string]func(f *fakeServer, end func()){
+		"log": func(f *fakeServer, end func()) {
+			call := slow(f, end)
+			f.logAnswer = func(name string, _ int) *session.Response {
+				if name == "first" {
+					unlocked(f, call)
+				}
+
+				return nil
+			}
+		},
+		"begin": func(f *fakeServer, end func()) {
+			call := slow(f, end)
+			f.begin = func(name string) *session.Response {
+				if name == "tool" {
+					call()
+				}
+
+				return nil
+			}
+		},
+		"credentials": func(f *fakeServer, end func()) {
+			call := slow(f, end)
+			f.credentials = func(string) *session.Response {
+				unlocked(f, call)
+
+				return answer(200, &protocol.CredentialsResponse{
+					Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil, Files: nil,
+				})
+			}
+		},
+	}
+}
+
+// cancelOnCall returns a function that cancels the job: the next renewal says so.
+func cancelOnCall(f *fakeServer, _ *runConfig) func() {
+	var canceled atomic.Bool
+
+	f.renew = func(int) *session.Response {
+		if !canceled.Load() {
+			return nil
+		}
+
+		return answer(200, &protocol.RenewResponse{
+			ExpiresAt: time.Now(), Lease: protocol.FromStd(time.Minute), Canceled: true, SessionOpen: false,
+		})
+	}
+
+	return func() { canceled.Store(true) }
+}
+
+// stopOnCall returns a function that sends the stop signal to the launcher.
+func stopOnCall(_ *fakeServer, cfg *runConfig) func() {
+	stop := make(chan struct{})
+	cfg.Stop = stop
+
+	return func() { close(stop) }
+}
+
+// TestAStepTimeoutBelowTheLimitStopsTheStep gives a step a shorter timeout than its phase.
+func TestAStepTimeoutBelowTheLimitStopsTheStep(t *testing.T) {
+	t.Parallel()
+
+	slow := step("slow", "sleep", "30")
+	slow.Timeout = protocol.FromStd(200 * time.Millisecond)
+
+	f := newFake(slow)
+	f.assignment.TimeLimit = protocol.FromStd(time.Minute)
+
+	started := time.Now()
+	wantExit(t, config(t, f), launcher.ExitOK)
+	wantStopped(t, f, "step slow: the step did not end in 200ms", time.Since(started))
+}
+
 // wantStopped checks that the launcher stopped the step with SIGINT, with the
 // message, and in less than 10 seconds.
 func wantStopped(t *testing.T, f *fakeServer, message string, ran time.Duration) {
@@ -1071,6 +1338,44 @@ echo "$TF_CLI_CONFIG_FILE" > "$HOME/path" && echo config-found`)
 
 	if got := f.log("hook"); !strings.Contains(got, "gone:unset") {
 		t.Errorf("log of the hook step = %q, want no configuration", got)
+	}
+}
+
+// TestToolStepGetsThePulumiHome proves the files of a tool step of a Pulumi
+// job: a Pulumi home with the credentials file and the shared plugin directory,
+// and the variables of the CLI. The token is masked in the log, and the home is
+// gone after the step.
+//
+// Removal test: remove the call of addPulumi from addToolFiles.
+func TestToolStepGetsThePulumiHome(t *testing.T) {
+	t.Parallel()
+
+	first := toolStep(`f="$PULUMI_HOME/credentials.json"
+test "$(stat -c %a "$f")" = 600 && test "$(stat -c %a "$PULUMI_HOME")" = 700 &&
+grep -q "\"current\":\"$PULUMI_BACKEND_URL\"" "$f" && echo x > "$PULUMI_HOME/plugins/kept" &&
+echo "$PULUMI_HOME" > "$HOME/path" && cat "$f" &&
+echo "store=$PULUMI_CREDENTIAL_STORE helper=$PULUMI_CREDENTIAL_HELPER tofu=${TF_CLI_CONFIG_FILE:-unset}"`)
+	second := step("hook", "sh", "-c", `test -s "$HOME/path" && test ! -e "$(cat "$HOME/path")" &&
+test -e "$HOME/.pulumi/plugins/kept" && echo "gone:${PULUMI_HOME:-unset}:${PULUMI_BACKEND_URL:-unset}"`)
+	f := newFake(first, second)
+	f.assignment.Tool = "pulumi"
+	rc := config(t, f)
+
+	if code := run.Run(t.Context(), rc.Config); code != launcher.ExitOK {
+		t.Fatalf("Run() = %d, want ExitOK; log %q", code, f.log("tool"))
+	}
+
+	got := f.log("tool")
+	if !strings.Contains(got, "store=plaintext helper=none tofu=unset") {
+		t.Errorf("log of the tool step = %q, want the variables of the CLI", got)
+	}
+
+	if strings.Contains(got, stubBearer()) || !strings.Contains(got, "[masked]") {
+		t.Error("the log of the tool step holds the job token, or no mask")
+	}
+
+	if hook := f.log("hook"); !strings.Contains(hook, "gone:unset:unset") {
+		t.Errorf("log of the hook step = %q, want no Pulumi home and the kept plugin", hook)
 	}
 }
 
@@ -1199,6 +1504,51 @@ func TestToolStepReportsHelperDenials(t *testing.T) {
 	want := []protocol.HelperDenial{{Reason: protocol.HelperDeniedRequest, Count: 1}}
 	if got := f.ends["tool"].HelperDenials; !slices.Equal(got, want) {
 		t.Fatalf("helper denials = %+v, want %+v", got, want)
+	}
+}
+
+// TestToolStepReportsGitRefusals proves that the step end carries the git
+// requests that the launcher refused: a step asks for the repository of the
+// job, for another repository and with no path. The first one gets the
+// credential, and the server gets one record for each of the others. The next
+// step reports none of them.
+//
+// Removal test: send no refusals in the step end, and the records are missing.
+func TestToolStepReportsGitRefusals(t *testing.T) {
+	t.Parallel()
+
+	tool := selfStep(t, "tool", "helper-git")
+	tool.Role = string(job.RoleTool)
+
+	f := newFake(tool, step("hook", "true"))
+	f.assignment.GitCredentials = "forge"
+	f.credentials = func(string) *session.Response {
+		return answer(200, &protocol.CredentialsResponse{
+			Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil,
+			Git: &protocol.GitCredential{
+				Host: "git.example.test", Repository: "acme/infra", Username: "x-access-token",
+				Token: stubBearer() + "-git", ExpiresAt: time.Now().Add(time.Hour),
+			},
+		})
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	const wantLog = "credential=true refused=false\ncredential=false refused=true\ncredential=false refused=true\n"
+	if got := f.log("tool"); !strings.Contains(got, wantLog) {
+		t.Fatalf("log = %q, want %q", got, wantLog)
+	}
+
+	want := []protocol.GitRefusal{
+		{Reason: protocol.GitRefusedRepository, Repository: "acme/other", Count: 1},
+		{Reason: protocol.GitRefusedNoPath, Repository: "", Count: 1},
+	}
+	if got := f.ends["tool"].GitRefusals; !slices.Equal(got, want) {
+		t.Fatalf("git refusals = %+v, want %+v", got, want)
+	}
+
+	if got := f.ends["hook"].GitRefusals; len(got) != 0 {
+		t.Fatalf("git refusals of the next step = %+v, want none", got)
 	}
 }
 

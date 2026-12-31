@@ -70,7 +70,12 @@ type Store interface {
 	// The claim sets the state to running, increments the token and the
 	// attempt, records req.Owner, and sets the expiry to now plus req.Lease.
 	// A claim of a running operation whose claim expired also increments
-	// Expiries.
+	// Expiries, unless the store holds a heartbeat of the owner of the
+	// expired claim with a time after the expiry: that instance lived through
+	// a gap and did not crash. Such a claim increments LivingExpiries instead.
+	// The store reads the heartbeat in the
+	// transaction of the claim. It keeps the owner and the expiry of each
+	// claim that it counts, for RecheckExpiries.
 	// An operation with an expired claim and a requested cancel ends
 	// canceled instead, and Claim looks for another one, unless
 	// req.TakeCanceled is true: then the claim takes it like any expired
@@ -120,6 +125,17 @@ type Store interface {
 	// canceled instead, and returns nil.
 	Release(ctx context.Context, c Claim) error
 
+	// ReleaseAvoiding releases the operation of c as Release does, and keeps
+	// it from the claims of a.Owners until now plus a.For, on the clock of the
+	// store. Claim and CountClaimable of such an owner skip the operation
+	// until then. The next ReleaseAvoiding replaces the owners and the time, and
+	// one with the empty Avoidance clears them. Every other method keeps them.
+	// It returns ErrInvalid for an a that fails Validate,
+	// and ErrClaimLost when c is not the live claim, and then changes
+	// nothing. When a cancel is requested, it ends the operation canceled
+	// instead, and returns nil.
+	ReleaseAvoiding(ctx context.Context, c Claim, a Avoidance) error
+
 	// ReleaseAtDeadline releases the operation of c as Release does, and adds
 	// 1 to DeadlineReleases, unless a cancel is requested: then the operation
 	// ends canceled and the count is set to 0, as every other end of a claim
@@ -139,6 +155,28 @@ type Store interface {
 	// with its cancel until the claim expires, and a Claim with
 	// TakeCanceled then gives it to a holder that ends both.
 	GiveBack(ctx context.Context, c Claim) error
+
+	// RecheckExpiries checks again each expiry that Expiries of the operation
+	// of c counts, and returns the counts after the check. An expiry does not stay
+	// when the store now holds a heartbeat of the owner of the expired claim
+	// with a time after the expiry: the owner wrote it after the takeover. The
+	// store takes such an expiry from Expiries, so that it never counts again.
+	// It adds the expiry to LivingExpiries when the claim expired after the
+	// last recorded step.
+	// A holder calls it before it ends an operation because of its expiries.
+	// It returns ErrClaimLost when c is not the live claim. A requested cancel
+	// changes nothing here. On an error it changes nothing.
+	RecheckExpiries(ctx context.Context, c Claim) (ExpiryCounts, error)
+
+	// FailStuck ends the operation of c failed because of stuck, as Fail with
+	// a final failure does, with the text of stuck as the last error. It
+	// appends one audit entry in the scope of the installation, in the same
+	// transaction: the entry names the operation, its kind, the step and the
+	// count. It returns ErrClaimLost when c is not the live claim, and
+	// ErrInvalid for a stuck without a step or a count, and then changes
+	// nothing. When a cancel is requested, it ends the operation canceled
+	// instead, appends no entry, and returns nil.
+	FailStuck(ctx context.Context, c Claim, stuck StuckStepError) error
 
 	// Cancel stops the operation id. A pending operation ends canceled at
 	// once. A running operation records the request. Its holder then gets

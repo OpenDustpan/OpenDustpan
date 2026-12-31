@@ -207,6 +207,13 @@ func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j.Spec.Unit = unit
 	j.Phases[0].Plan = f.plan
 
+	// The plan phase declares where it writes its plan.
+	var planStep job.Step
+
+	planStep.Name, planStep.Phase = "plan-output", job.PhasePlan
+	planStep.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: "tfplan", Args: nil}}
+	j.Spec.Steps = append(slices.Clone(j.Spec.Steps), planStep)
+
 	if later := f.later.Load(); later != nil {
 		j.Phases[0].Plan = later
 	}
@@ -217,7 +224,10 @@ func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		ProxyLogs: nil, Refusals: nil,
+		Waits:     0,
+		HeldToken: 0,
+		Decision:  nil,
 	})
 
 	if op := f.operation.Load(); op != nil {
@@ -278,6 +288,10 @@ func (c *phaseClaimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Ass
 	if c.jobs != nil {
 		op := string(a.Claim.Claim.Operation)
 		c.jobs.operation.Store(&op)
+
+		if a.Job, err = c.jobs.Get(ctx, a.Claim.Job); err != nil {
+			return job.Assignment{}, err
+		}
 	}
 
 	return a, nil
@@ -643,8 +657,8 @@ func TestPlanCommitIsChecked(t *testing.T) {
 		{"a size above the limit", protocol.PlanCommit{Parts: []protocol.PlanPart{
 			{Kind: "plan-apply", Size: job.MaxPlanPart + 1, SHA256: textHash("x")},
 		}}},
-		{"an unknown field", map[string]any{"parts": []any{}, "plan": "pln-other"}},
-		{"a plan ID of another plan", map[string]any{"parts": good, "id": "pln-other"}},
+		{"no part and a field that the server ignores", map[string]any{"parts": []any{}, "plan": "pln-other"}},
+		{"a field in another letter case", map[string]any{"Parts": good}},
 	}
 
 	for _, b := range wiringBackends() {
@@ -990,7 +1004,7 @@ func TestAssignmentNamesThePlanToApply(t *testing.T) {
 	want := &protocol.Plan{ID: planID, Parts: []protocol.PlanPart{
 		{Kind: string(job.OutputPlanDisplay), Size: int64(len(planDisplayText)), SHA256: textHash(planDisplayText)},
 		{Kind: string(job.OutputPlanApply), Size: int64(len(planApplyText)), SHA256: textHash(planApplyText)},
-	}}
+	}, ApplyPath: "tfplan"}
 
 	tests := []struct {
 		name   string
@@ -1020,7 +1034,7 @@ func TestAssignmentNamesThePlanToApply(t *testing.T) {
 
 				got := resp.Assignment.Plan
 				if (got == nil) != (tc.want == nil) ||
-					(got != nil && (got.ID != tc.want.ID || !slices.Equal(got.Parts, tc.want.Parts))) {
+					(got != nil && (got.ID != tc.want.ID || got.ApplyPath != tc.want.ApplyPath || !slices.Equal(got.Parts, tc.want.Parts))) {
 					t.Fatalf("assignment plan = %+v, want %+v", got, tc.want)
 				}
 			})
@@ -1173,5 +1187,42 @@ func checkPlanRefused(t *testing.T, log *testAudit, status int, body []byte, tc 
 
 	if text := fmt.Sprint(entries[0]); strings.Contains(text, "hostile") || strings.Contains(text, planID) {
 		t.Fatalf("refusal entry %s holds text of the plan", text)
+	}
+}
+
+// TestApplyPhaseGetsItsOwnTimeLimit claims the apply phase at index 1 of a job whose plan
+// phase has another limit. The work of the runner and the assignment of the launcher have
+// the limit of the apply.
+func TestApplyPhaseGetsItsOwnTimeLimit(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newPlanEnv(t, b, 1, storedPlan())
+
+			j, err := s.planJobs.Get(t.Context(), "job-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if want := runner.LimitsFor(j.Spec.Steps, applyTimeLimit).Deadline; s.work.Deadline.Std() != want {
+				t.Errorf("deadline = %v, want %v from the time limit of the apply", s.work.Deadline.Std(), want)
+			}
+
+			status, body := s.sendExchange(s.newExchange(s.runner.handoff(s.work.Operation)))
+			if status != http.StatusOK {
+				t.Fatalf("exchange = %d %s, want 200", status, body)
+			}
+
+			var resp protocol.SessionResponse
+
+			decode(t, body, &resp)
+
+			if got := resp.Assignment.TimeLimit.Std(); got != applyTimeLimit {
+				t.Errorf("time limit = %v, want %v", got, applyTimeLimit)
+			}
+		})
 	}
 }

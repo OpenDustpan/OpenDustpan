@@ -66,6 +66,7 @@ Do not report work as finished if any of these fail. Say what fails instead.
 cmd/opendustpan/       the binary: flags, env, built-in adapters. Only place that may exit.
 cmd/clientgen/         the client generator: reads openapi.json and writes a client (make clients-generate)
 cmd/subtestcheck/      the check for a parallel subtest (make subtestcheck); its logic is in internal/subtestcheck
+cmd/perfcompare/       the budget check of the nightly performance run: report adapters, comparison and regression issues
 cmd/s3bench/           the S3 latency benchmark: blob writes behind Toxiproxy on MinIO and Garage (make bench-s3)
 pkg/                   the public SDK: dustpan, the port packages and the conformance suites (ADR 35, ADR 272)
   <domain>/            one package for each domain or port. `go doc ./pkg/<domain>` gives its purpose
@@ -73,12 +74,13 @@ pkg/                   the public SDK: dustpan, the port packages and the confor
   <domain>/<domain>test/ the conformance suite of a port (for example stack/stacktest)
 internal/              code that is not part of the SDK
   <domain>svc/         the service of each split domain package (for example outputsharesvc); the ports stay in pkg/<domain>
-  agent/, dependency/, source/ (the source pipeline of runner jobs), stepup/, unmanaged/, unitimport/, scopeaudit/, cron/
+  agent/, dependency/, dirrebind/, source/ (the source pipeline of runner jobs), stepup/, unmanaged/, unitimport/, scopeaudit/, cron/
                        domain packages and helpers that the SDK port closure does not reach
   calendar/, chatops/, cost/, freeze/, incident/, oncall/, policy/, quota/, selfservice/
                        features with their own package and suite (<name>test/)
   expr/                the built-in Expr engine (selfservice.Evaluator); the only package that imports the Expr library
   registry/            the registry service (service/), the release check (releasecheck/) and the signature fixture (pgpfixture/)
+  serviceclass/        the principals of external accounts and the rules that make them service principals; it has no store
   egress/egresshttp/   the HTTP client that applies the egress rules
   store/               the built-in SQL adapters (sqlite/, postgres/, schema/) and their helper packages; dustpan.OpenStore opens them; storefault is a test helper
   breakglass/, graph/, history/, blob/, notify/
@@ -100,6 +102,7 @@ internal/              code that is not part of the SDK
                        metrics, the PostgreSQL test database and the test server
 clients/typescript/    the generated TypeScript client package; not in Git: run make clients-generate (make clients-check runs the generator)
 load/                  load harness that replays recorded CLI traffic (make load); not part of make check
+perf/                  the nightly performance run: a wrapper for each suite, budgets.json and the library of cmd/perfcompare (compare/)
 e2e/                   end-to-end suite driving real CLI binaries of every supported tool (make e2e)
   githubfake/          the fake GitHub host of the tests: REST, GraphQL and signed webhook events. The binary never links it
 openspec/              OpenSpec: project.md (rules for specs), config.yaml, specs/ and changes/ (one directory for each change)
@@ -164,6 +167,9 @@ The platform must be observable and intuitive. A user must be able to see and ex
   testify (depguard bans them). Logging is `log/slog` with an injected logger.
 - Tests: standard `testing` only, black-box `_test` packages, `t.Parallel()`,
   table-driven where it helps. Use `t.Context()`.
+  A new test of `pkg/dustpan` that needs a SQLite database opens
+  `sqlitetest.Path(t)`, a copy of a migrated database. Only a test of the first
+  open or of the migration opens a new file.
 - Security code: write one table of hostile cases for each layer. The layers are the port adapter, the service and the HTTP handler. For each guard, show a test that fails when you remove the guard.
 
 ## APIs

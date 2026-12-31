@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -113,7 +114,8 @@ func (s *Store) inRevokingFencedTx(
 			return err
 		}
 
-		if err := checkFenceForUpdate(ctx, tx.q, fence); err != nil {
+		locked, err := auditlock.Fence(ctx, tx.q, fence)
+		if err != nil {
 			return err
 		}
 
@@ -121,7 +123,7 @@ func (s *Store) inRevokingFencedTx(
 			return err
 		}
 
-		if _, err := appendAuditEntry(ctx, tx.q, e); err != nil {
+		if _, err := appendAuditEntry(ctx, locked, e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
@@ -395,6 +397,9 @@ type replayStep func(ctx context.Context, q *db.Queries, r maintenance.Revocatio
 func replayPlan(kind string) ([]replayStep, bool) {
 	switch kind {
 	case maintenance.RevokedSession:
+		// Defense in depth: endRestoredSessions ends every session of the restore
+		// after the replay. This step stays and does not rely on it. It also
+		// keeps the time and the reason of the end that a person made.
 		return []replayStep{replayEndSession}, true
 	case maintenance.RevokedToken:
 		return []replayStep{replayRevokeToken}, true

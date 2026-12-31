@@ -53,6 +53,7 @@ func stateCases() []stateCase {
 		{name: "BumpWithTheStoredGenerationPasses", test: testBumpExpectedPasses},
 		{name: "BumpWithAnotherGenerationIsRefusedAndChangesNothing", test: testBumpExpectedRefused},
 		{name: "ConcurrentBumpsWithOneExpectedGenerationPassOnce", test: testBumpExpectedConcurrent},
+		{name: "AStartAnswersTheStoredGeneration", test: testStartAnswersGeneration},
 	}
 }
 

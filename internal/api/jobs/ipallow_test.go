@@ -68,13 +68,16 @@ func newRefusalHandler(
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate:    nil,
-		Principals:     nil,
-		Namespaces:     namespaces,
-		Jobs:           newFakeJobs(runningJob(t, testJob)),
-		Units:          nil,
-		Artifacts:      nil,
-		PlanReaders:    nil,
+		Idempotency: nil,
+		Edits:       nil,
+		Decisions:   nil,
+		AddressGate: nil,
+		Principals:  nil,
+		Namespaces:  namespaces,
+		Jobs:        newFakeJobs(runningJob(t, testJob)),
+		Units:       nil,
+		Artifacts:   nil,
+		PlanReaders: nil, PlanRevealers: nil,
 		Starter:        nil,
 		Freezes:        nil,
 		Workers:        nil,
@@ -385,9 +388,12 @@ func TestAddressGateRefusesWithNoNamespaceRead(t *testing.T) {
 	store := newFakeJobs(runningJob(t, testJob))
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		Idempotency: nil,
+		Edits:       nil,
+		Decisions:   nil,
 		Principals:  nil,
 		AddressGate: refusedAddresses{},
-		Namespaces:  namespaces, Jobs: store, Units: nil, Artifacts: nil, PlanReaders: nil,
+		Namespaces:  namespaces, Jobs: store, Units: nil, Artifacts: nil, PlanReaders: nil, PlanRevealers: nil,
 		Starter: nil, Freezes: nil, Workers: nil, Pools: nil, Runners: nil,
 		Authenticator: tokenAuthenticator{}, Authorizer: unitGrantOnly{},
 		Audit: newTestAudit(), OnAuditFailure: nil, DenialLimiter: nil,

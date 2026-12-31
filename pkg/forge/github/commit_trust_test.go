@@ -421,7 +421,7 @@ func (m *movedBranch) serve(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case strings.Contains(r.URL.Path, "/git/ref/heads/"):
-		answer(w, http.StatusOK, `{"object":{"sha":"`+rawCommit+`"}}`)
+		answer(w, http.StatusOK, headOfPath(r, rawCommit))
 	case strings.Contains(r.URL.Path, "/compare/"):
 		answer(w, http.StatusOK, aheadOf(rawBase))
 	case strings.HasSuffix(r.URL.Path, "/git/trees/"+rawBase):

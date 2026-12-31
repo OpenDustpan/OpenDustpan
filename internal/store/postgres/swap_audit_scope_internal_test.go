@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -280,7 +282,16 @@ func TestSwapRetriesOnlyTheLockTimeout(t *testing.T) {
 			return
 		}
 
-		if err == nil || errors.Is(err, errSwapLockHeld) || !strings.Contains(err.Error(), "lock restore swap: ") {
+		// The gap error hides the driver's text. Its cause must still name the
+		// lock statement, and a lost session must not look like a lock timeout.
+		gap, ok := errors.AsType[*storeerr.Error](err)
+		if !ok || gap == nil || gap.Class() != storeerr.ConnectionFailed || errors.Is(err, errSwapLockHeld) {
+			t.Fatalf("swap after the end of its session = %v, want a lost connection", err)
+		}
+
+		if !slices.ContainsFunc(gap.Unwrap(), func(cause error) bool {
+			return cause != nil && strings.Contains(cause.Error(), "lock restore swap: ")
+		}) {
 			t.Errorf("swap after the end of its session = %v, want the error of the lock statement", err)
 		}
 	})

@@ -1,0 +1,146 @@
+{
+  "time": "2026-12-22T00:56:08Z",
+  "store": "postgres",
+  "namespace": "load",
+  "units": 50,
+  "durationMs": 9695.09702,
+  "seedMs": 921.250771,
+  "checkpoints": [
+    {
+      "sizeBytes": 262409,
+      "fullMs": 28.075256,
+      "deltaMs": 19.279988,
+      "fullPeakAllocBytes": 11653736,
+      "deltaPeakAllocBytes": 9264432
+    },
+    {
+      "sizeBytes": 1048999,
+      "fullMs": 44.196852,
+      "deltaMs": 20.941606,
+      "fullPeakAllocBytes": 16104592,
+      "deltaPeakAllocBytes": 18585904
+    },
+    {
+      "sizeBytes": 4194519,
+      "fullMs": 172.804675,
+      "deltaMs": 70.265324,
+      "fullPeakAllocBytes": 32215608,
+      "deltaPeakAllocBytes": 48057624
+    }
+  ],
+  "imports": [
+    {
+      "sizeBytes": 262382,
+      "importMs": 74.548063,
+      "peakAllocBytes": 15463624,
+      "checkpointBytes": 262382
+    },
+    {
+      "sizeBytes": 1048972,
+      "importMs": 82.285819,
+      "peakAllocBytes": 17175512,
+      "checkpointBytes": 1048972
+    },
+    {
+      "sizeBytes": 4194492,
+      "importMs": 198.712185,
+      "peakAllocBytes": 34800096,
+      "checkpointBytes": 4194492
+    }
+  ],
+  "workspaceLocks": {
+    "goroutines": 16,
+    "rounds": 8,
+    "locks": 7,
+    "conflicts": 121,
+    "p50Ms": 38.790244
+  },
+  "updateConflicts": {
+    "attempts": 64,
+    "started": 1,
+    "conflicts": 63,
+    "p50Ms": 435.166688
+  },
+  "namespaceUpdates": {
+    "attempts": 64,
+    "started": 64,
+    "conflicts": 0,
+    "p50Ms": 367.603568
+  },
+  "database": {
+    "instances": 2,
+    "storesOpen": 2,
+    "firstP50Ms": 8.151938,
+    "secondP50Ms": 12.150637,
+    "secondPresent": true
+  },
+  "lists": {
+    "units": 50,
+    "unitsListed": 100,
+    "workspaceListP50Ms": 40.301284,
+    "workspaceListFullMs": 16.221957,
+    "inventoryMs": 13.694667
+  },
+  "journal": {
+    "supported": true,
+    "runs": [
+      {
+        "entriesPerBatch": 2,
+        "batches": 20,
+        "batchBytes": 902,
+        "sentBytes": 18040,
+        "appendP50Ms": 9.507261,
+        "appendMaxMs": 25.744435,
+        "appendTotalMs": 210.386628,
+        "completeMs": 103.585696,
+        "peakAllocBytes": 10851344
+      },
+      {
+        "entriesPerBatch": 20,
+        "batches": 20,
+        "batchBytes": 8983,
+        "sentBytes": 179660,
+        "appendP50Ms": 16.6517,
+        "appendMaxMs": 24.369694,
+        "appendTotalMs": 338.729944,
+        "completeMs": 125.589315,
+        "peakAllocBytes": 14901264
+      },
+      {
+        "entriesPerBatch": 200,
+        "batches": 20,
+        "batchBytes": 90513,
+        "sentBytes": 1810260,
+        "appendP50Ms": 67.474937,
+        "appendMaxMs": 118.952562,
+        "appendTotalMs": 1320.630463,
+        "completeMs": 335.667298,
+        "peakAllocBytes": 15000072
+      }
+    ]
+  },
+  "access": {
+    "requests": 200,
+    "listEntries": 16,
+    "runnerRoute": {
+      "method": "GET",
+      "path": "/api/dustpan/v1/namespaces/{namespace}/runner-pools",
+      "gateOffP50Ms": 0.679879,
+      "gateNoListP50Ms": 1.074713,
+      "gateListP50Ms": 1.055298,
+      "gateRefusedP50Ms": 0.945672,
+      "refusedStatus": 403,
+      "refusedCode": "access.ip-not-allowed"
+    },
+    "jobsRoute": {
+      "method": "GET",
+      "path": "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}",
+      "gateOffP50Ms": 1.139424,
+      "gateNoListP50Ms": 1.616176,
+      "gateListP50Ms": 1.584237,
+      "gateRefusedP50Ms": 1.206946,
+      "refusedStatus": 403,
+      "refusedCode": "access.ip-not-allowed"
+    }
+  }
+}

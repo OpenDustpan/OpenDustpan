@@ -24,7 +24,7 @@ Endpoints (no new route, no change of scope):
 | `workspace.ErrWholeUnitLocked` | 423 | `state-version.whole-unit-locked` | Workspace holds whole-unit lock for <case>. Run `dustpan workspace lock show <name>`. |
 | `workspace.ErrClaimEnded` | 409 | `claim.ended` | Claim already ended. Run `tofu plan`. |
 
-No table, column or CLI output changes.
+The table `workspace_claims` gets the column `last_client_serial`: the client serial of the last committed upload under the claim, or -1 for none. The baseline schema of both dialects changes in place. A backup leaves out the claims, so it does not hold the column. No CLI output changes.
 
 ## Risks
 

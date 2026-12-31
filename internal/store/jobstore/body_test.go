@@ -9,10 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -43,15 +46,18 @@ func fullJob(t *testing.T) job.Job {
 			Steps: []job.Step{{
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"},
 				Env: map[string]string{"A": "b"}, Dir: "sub", Timeout: time.Minute, AllowFailure: true,
-				ChangesResources: true, Outputs: []job.Output{{Kind: job.OutputPlanDisplay, Path: "plan.json"}},
+				ChangesResources: true, Outputs: []job.Output{
+					{Kind: job.OutputPlanDisplay, Path: "plan.json", Args: nil},
+					{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show", "-json", "tfplan"}},
+				},
 			}},
 			Pool: "pool-1", Profile: "prf-1", Defaulted: []string{"pool", "profile"},
 			Edits:        []job.FileEdit{{Path: "a.json", Keys: map[string][]byte{"k": []byte(`"v"`)}}},
 			Delivery:     job.DeliveryReviewRequest,
 			RefProtected: false,
 		},
-		State:  job.StateAwaitingState,
-		Wait:   job.WaitFrozen,
+		State: job.StateAwaitingState,
+		Wait:  job.WaitFrozen, WaitsFor: "",
 		Reason: "because",
 		Phases: []job.Phase{{
 			Kind: job.PhaseDeliver, Operation: "dop-1", Claims: 2, Executor: "runner-1",
@@ -70,6 +76,23 @@ func fullJob(t *testing.T) job.Job {
 				CleanupMode: "",
 				RunAs:       nil,
 			}},
+			ProxyLogs: []job.ProxyLog{
+				{
+					Token:       3,
+					Owner:       "@runner",
+					Session:     "rps-1",
+					RulesDigest: strings.Repeat("ee", 32),
+					OpenedAt:    at,
+					EndedAt:     at.Add(time.Minute),
+					EndedPhase:  true,
+					Counts:      proxyrecord.RecordCounts{Allowed: 7, Refused: 8},
+					Log: &job.LogRef{
+						ID: "jlv-9", ItemKey: "ik-9", Version: 1, Chunks: 2, SHA256: "", Size: 70, CreatedAt: at,
+						ClosedAt: at, ExpiresAt: at, RedactedAt: at, ReplacedBy: "", Matches: 0, Replaces: "",
+					},
+					Mark: nil,
+				},
+			},
 			StateVersion: "sv-1",
 			Plan: &job.PlanRef{
 				ID:           "pln-1",
@@ -88,14 +111,15 @@ func fullJob(t *testing.T) job.Job {
 			Gates: []job.Gate{
 				{
 					Type: job.GateApproval, Name: "default/namespace/acme",
-					Approvals:  2,
-					Groups:     []string{"ops"},
-					GroupIDs:   []string{"grp-ops"},
-					AllowSelf:  true,
-					Timeout:    time.Hour,
-					BindPlan:   true,
-					Users:      []string{"bo", "cy"},
-					UserIDs:    []string{"prn-bo", "prn-cy"},
+					Approvals: 2,
+					Groups:    []string{"ops"},
+					GroupIDs:  []string{"grp-ops"},
+					AllowSelf: true,
+					Timeout:   time.Hour,
+					BindPlan:  true,
+					FreshAuth: gate.FreshAuth{Set: true, Seconds: 300},
+					Users:     []string{"bo", "cy"},
+					UserIDs:   []string{"prn-bo", "prn-cy"}, MachineIDs: nil, HumansOnly: true,
 					UnitOwners: true, Scope: gate.NamespaceScope("acme"),
 				},
 			},
@@ -110,11 +134,19 @@ func fullJob(t *testing.T) job.Job {
 					Plan:    &binding,
 					At:      at,
 					Auth:    job.ConfirmAuthMFA,
-					AuthAt:  at,
+					AuthAt:  at, Credential: identity.CredentialSession, MachineID: "",
 				},
 			},
 			StartedAt: at, FinishedAt: at,
-			Refusals: 0,
+			Refusals: []job.Refusal{
+				{Runner: "run-1", Reason: job.ReleaseImagePullFailed, At: at, OthersFirstUntil: at},
+			},
+			Waits:     0,
+			HeldToken: 0,
+			Decision: &job.PlanDecision{
+				Record: "gdr-1", Result: gate.ResultWarn, Plan: binding, At: at,
+				Start: &job.PlanStart{Decision: "gdr-1", Subject: "ada", PrincipalID: "prn-1", At: at},
+			},
 		}},
 		Current:    1,
 		StartedBy:  "ada",
@@ -127,17 +159,22 @@ func fullJob(t *testing.T) job.Job {
 			Delivery: job.DeliveryReviewRequest, Commit: "c0ffee", Branch: "b", ReviewRequest: "https://x/1",
 			MergedAt: at, DeliveredAt: at,
 		},
+		Intent:  &job.DeliveryIntent{Branch: "dustpan/job-1", Changes: "sha256:aa"},
+		Cleanup: &job.Cleanup{State: job.CleanupKept, Reason: "a person pushed", At: at},
 		Closed: &job.StateVersion{
 			Unit: unit, VersionID: "sv-2", Commit: "c0ffee", Job: "job-1", At: at, Final: true,
 		},
-		Verification:   job.VerificationPending,
-		IdempotencyKey: "key",
-		RequestHash:    "hash",
-		Version:        7,
-		CreatedAt:      at,
-		UpdatedAt:      at,
-		StateChangedAt: time.Time{},
-		StartedByID:    "prn-alice",
+		Verification:     job.VerificationPending,
+		VerificationNote: nil,
+		IdempotencyKey:   "key",
+		RequestHash:      "hash",
+		Version:          7,
+		CreatedAt:        at,
+		UpdatedAt:        at,
+		StateChangedAt:   time.Time{},
+		StartedByID:      "prn-alice",
+		StartedWith:      identity.CredentialSession,
+		Restored:         nil,
 	}
 }
 
@@ -169,6 +206,96 @@ func TestBodyRoundTrip(t *testing.T) {
 	}
 }
 
+// TestJobBodyBeforeHumansOnly checks the stored form that predates the flag.
+func TestJobBodyBeforeHumansOnly(t *testing.T) {
+	t.Parallel()
+
+	body := damagedBody(t, `"humansOnly":true,`, "")
+	var got job.Job
+
+	if err := jobstore.DecodeJobBody(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Phases[0].Gates[0].HumansOnly {
+		t.Fatal("an old gate acquired a humans-only rule")
+	}
+}
+
+// profileExecution returns evidence whose values all come from a profile.
+func profileExecution(t *testing.T) job.Execution {
+	t.Helper()
+
+	o := job.ProfileOrigin("prf-1", 3, "sha256:"+strings.Repeat("ab", 32))
+
+	e, err := job.NewExecution(o, map[job.PhaseKind]time.Duration{job.PhasePlan: time.Hour}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return e
+}
+
+// TestBodyKeepsTheExecution checks that a stored job keeps the evidence of its execution
+// settings, and that a body with no evidence reads as the defaults of the tool.
+func TestBodyKeepsTheExecution(t *testing.T) {
+	t.Parallel()
+
+	for _, e := range []job.Execution{profileExecution(t), {}} {
+		j := fullJob(t)
+		j.Spec = j.Spec.WithExecution(e)
+
+		body, err := jobstore.EncodeJobBody(&j)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var got job.Job
+		if err := jobstore.DecodeJobBody(body, &got); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := got.Spec.Execution(); !reflect.DeepEqual(got, e) {
+			t.Errorf("execution = %+v, want %+v", got, e)
+		}
+	}
+}
+
+// TestBodyRefusesADamagedExecution changes the stored evidence as a restore or another
+// version could. The error names the field and never the value.
+func TestBodyRefusesADamagedExecution(t *testing.T) {
+	t.Parallel()
+
+	j := fullJob(t)
+	j.Spec = j.Spec.WithExecution(profileExecution(t))
+
+	body, err := jobstore.EncodeJobBody(&j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for from, to := range map[string]string{
+		`"source":"profile"`:          `"source":"hostile"`,
+		`"timeoutNanos":{"plan":36`:   `"timeoutNanos":{"plan":-36`,
+		`"revision":3`:                `"revision":-3`,
+		`"timeoutNanos":{"plan"`:      `"timeoutNanos":{"hostile"`,
+		`"digest":"sha256:ab`:         `"digest":"sha256:zz`,
+		`"steps":{"source":"profile"`: `"steps":{"source":"default"`,
+	} {
+		damaged := strings.Replace(body, from, to, 1)
+		if damaged == body {
+			t.Fatalf("the body has no %s", from)
+		}
+
+		var got job.Job
+
+		err := jobstore.DecodeJobBody(damaged, &got)
+		if !errors.Is(err, jobstore.ErrDamaged) || errors.Is(err, job.ErrInvalid) ||
+			!strings.Contains(err.Error(), "execution") || strings.Contains(err.Error(), "hostile") {
+			t.Errorf("%s: err = %v, want ErrDamaged that names the field only", to, err)
+		}
+	}
+}
+
 // TestLogOfRowFindsEarlierVersion proves that the store finds the version of a
 // step record after a redaction moved it to the earlier versions, so a retry
 // does not report the version as missing.
@@ -187,7 +314,7 @@ func TestLogOfRowFindsEarlierVersion(t *testing.T) {
 	var j job.Job
 	j.Phases = []job.Phase{phase}
 
-	row := jobstore.LogRow{ID: "jlv-old", Job: "job-1", Phase: 0, Step: "plan", Token: 3, CreatedMs: 0}
+	row := jobstore.LogRow{ID: "jlv-old", Job: "job-1", Phase: 0, Step: "plan", Token: 3, CreatedMs: 0, ExpiresMs: 0}
 	got := jobstore.FindLogOfRow(&j, &row)
 	if got == nil || got.ID != "jlv-old" {
 		t.Fatalf("FindLogOfRow = %v, want version jlv-old", got)
@@ -221,7 +348,7 @@ func TestLogOfRowRefusesAVersionOfAnotherStep(t *testing.T) {
 	j.Phases = []job.Phase{phase}
 
 	rowOf := func(id, step string, token int64) jobstore.LogRow {
-		return jobstore.LogRow{ID: id, Job: "job-1", Phase: 0, Step: step, Token: token, CreatedMs: 0}
+		return jobstore.LogRow{ID: id, Job: "job-1", Phase: 0, Step: step, Token: token, CreatedMs: 0, ExpiresMs: 0}
 	}
 
 	tests := []struct {
@@ -249,6 +376,30 @@ func TestLogOfRowRefusesAVersionOfAnotherStep(t *testing.T) {
 				t.Fatalf("FindLogOfRow = %v, want version %s", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestBodyKeepsTheVerificationNote proves that the rule and the reason survive the body.
+func TestBodyKeepsTheVerificationNote(t *testing.T) {
+	t.Parallel()
+
+	for state, note := range map[job.Verification]job.VerificationNote{
+		job.VerificationVerified:   {Rule: job.RuleMergeCommit, Reason: ""},
+		job.VerificationUnverified: {Rule: "", Reason: "no commit"},
+	} {
+		j := fullJob(t)
+		j.Verification, j.VerificationNote = state, &note
+
+		body, err := jobstore.EncodeJobBody(&j)
+		if err != nil {
+			t.Fatalf("EncodeJobBody = %v", err)
+		}
+
+		var got job.Job
+		if err = jobstore.DecodeJobBody(body, &got); err != nil || got.VerificationNote == nil ||
+			*got.VerificationNote != note {
+			t.Errorf("note = %+v, %v; want %+v", got.VerificationNote, err, note)
+		}
 	}
 }
 
@@ -286,6 +437,7 @@ func TestBodyChecksTheEnumValues(t *testing.T) {
 		{"verification", string(job.VerificationPending)},
 		{"verification", string(job.VerificationVerified)},
 		{"verification", string(job.VerificationUnverified)},
+		{"verification", string(job.VerificationUnknown)},
 	}
 
 	for _, tt := range tests {
@@ -330,9 +482,20 @@ func TestBodyRefusesDamagedEnumValues(t *testing.T) {
 		{"agent mode", `"agentMode":"direct"`, `"agentMode":"bogus"`, "bogus"},
 		{"verification", `"verification":"pending"`, `"verification":"bogus"`, "bogus"},
 		{"source", `"source":"schedule"`, `"source":""`, ""},
+		{"refusal reason", `"reason":"image-pull-failed"`, `"reason":"bogus"`, "bogus"},
+		{"refusal reason", `"reason":"image-pull-failed"`, `"reason":""`, ""},
+		{"refusal reason", `"reason":"image-pull-failed"`, `"reason":"give-back"`, "give-back"},
+		{"refusal runner", `"runner":"run-1"`, `"runner":""`, ""},
+		{"refusal runner", `"runner":"run-1"`, `"runner":"run <b>"`, "run <b>"},
+		{"refusal runner", `"runner":"run-1"`, `"runner":"run\r\n1"`, "run\r\n1"},
+		{"refusal runner", `"runner":"run-1"`, `"runner":"` + strings.Repeat("r", 65) + `"`, strings.Repeat("r", 65)},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"alice"`, "alice"},
+		{"ID of the person", `"principalID":"prn-1"`, `"principalID":"<b>"`, "<b>"},
+		{"ID of the person", `"principalID":"prn-1"`, `"principalID":""`, ""},
+		{"start credential", `"startedWith":"session"`, `"startedWith":"root"`, "root"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-a b"`, "prn-a b"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-"`, "prn-"},
+		{"waitsFor", `"startedByID":"prn-alice"`, `"waitsFor":"<b>"`, "<b>"},
 	}
 
 	for _, tt := range tests {
@@ -425,6 +588,42 @@ func TestEncodeBodyRefusesDamagedGateScope(t *testing.T) {
 	}
 }
 
+// TestBodyRefusesDamagedGateWindow checks that a stored window that no rule
+// allows fails the decode, so that a damaged row never loses its window.
+func TestBodyRefusesDamagedGateWindow(t *testing.T) {
+	t.Parallel()
+
+	for _, field := range []string{
+		`"freshAuth":-1`, `"freshAuth":1`, `"freshAuth":59`, `"freshAuth":901`, `"otherKey":300`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+
+			var got job.Job
+
+			err := jobstore.DecodeJobBody(damagedBody(t, `"freshAuth":300`, field), &got)
+			if !errors.Is(err, jobstore.ErrDamaged) {
+				t.Fatalf("decode = %v, want ErrDamaged", err)
+			}
+		})
+	}
+}
+
+// TestEncodeBodyRefusesDamagedGateWindow keeps a window that cannot decode out
+// of the store.
+func TestEncodeBodyRefusesDamagedGateWindow(t *testing.T) {
+	t.Parallel()
+
+	for _, seconds := range []int{-1, 59, 901} {
+		j := fullJob(t)
+		j.Phases[0].Gates[0].FreshAuth = gate.FreshAuth{Set: true, Seconds: seconds}
+
+		if _, err := jobstore.EncodeJobBody(&j); !errors.Is(err, job.ErrInvalid) {
+			t.Fatalf("encode a window of %d = %v, want ErrInvalid", seconds, err)
+		}
+	}
+}
+
 // damagedBody returns the body of a full job with the text from replaced by
 // to. A write refuses a value that this server never writes, and a stored row
 // is untrusted, so the damaged body starts from one that this server writes.
@@ -446,6 +645,85 @@ func damagedBody(t *testing.T, from, to string) string {
 	return damaged
 }
 
+// TestBodyRefusesDamagedProxyLogs is the table of the hostile proxy logs of a
+// stored row. The end of a phase puts these values in an audit entry, so the
+// decode and the check of a backup row both refuse them, and no text holds the
+// stored value.
+func TestBodyRefusesDamagedProxyLogs(t *testing.T) {
+	t.Parallel()
+
+	digest := strings.Repeat("ee", 32)
+
+	for name, tt := range map[string]struct{ from, to string }{
+		"a session with a line break":    {`"session":"rps-1"`, `"session":"x\rFAKE"`},
+		"an empty session":               {`"session":"rps-1"`, `"session":""`},
+		"a session that is too long":     {`"session":"rps-1"`, `"session":"` + strings.Repeat("x", 5000) + `"`},
+		"a digest with a line break":     {digest, `FAKE\rvalue`},
+		"a digest that is not a SHA-256": {digest, "FAKE"},
+		"a negative count of allowed":    {`"allowed":7`, `"allowed":-7`},
+		"a negative count of refused":    {`"refused":8`, `"refused":-8`},
+		"a count above the limit":        {`"allowed":7`, `"allowed":65536001`},
+		"a count at the end of int64":    {`"refused":8`, `"refused":9223372036854775807`},
+		"a phase kind with a line break": {`"kind":"deliver"`, `"kind":"plan\rFAKE"`},
+		"an unknown phase kind":          {`"kind":"deliver"`, `"kind":"FAKE"`},
+		"an operation with a line break": {`"operation":"dop-1"`, `"operation":"op\rFAKE"`},
+		"an operation that is too long":  {`"operation":"dop-1"`, `"operation":"` + strings.Repeat("o", 200) + `"`},
+		"a mark with negative batches":   {`"allowed":7`, `"mark":{"batches":-1,"missing":0},"allowed":7`},
+		"a mark with a negative count":   {`"allowed":7`, `"mark":{"batches":0,"missing":-1},"allowed":7`},
+		"a mark with a huge count": {
+			`"allowed":7`, `"mark":{"batches":0,"missing":9223372036854775807},"allowed":7`,
+		},
+		"a negative token of the session": {`"token":3,"owner":"@runner"`, `"token":-3,"owner":"@runner"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			body := damagedBody(t, tt.from, tt.to)
+
+			var got job.Job
+			got.ID = "job-1"
+
+			err := jobstore.DecodeJobBody(body, &got)
+			if !errors.Is(err, jobstore.ErrDamaged) || errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("DecodeJobBody = %v, want ErrDamaged and no job.ErrInvalid", err)
+			}
+
+			if strings.Contains(err.Error(), "FAKE") {
+				t.Fatalf("DecodeJobBody = %v, want no stored value", err)
+			}
+
+			j := fullJob(t)
+
+			var r jobstore.Row
+			r.ID, r.Namespace, r.NamespaceID, r.UnitID = j.ID, "acme", j.NamespaceID, "unt-1"
+			r.State, r.Version, r.Body = j.State, j.Version, body
+
+			err = jobstore.CheckBackupRow(&r)
+			if err == nil || strings.Contains(err.Error(), "FAKE") {
+				t.Fatalf("CheckBackupRow = %v, want a refusal with no stored value", err)
+			}
+		})
+	}
+}
+
+// TestEncodeBodyRefusesAProxyLogThatDoesNotDecode proves that a write never
+// stores a proxy log that a later read refuses.
+func TestEncodeBodyRefusesAProxyLogThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+
+	j := fullJob(t)
+
+	for i := range j.Phases {
+		for k := range j.Phases[i].ProxyLogs {
+			j.Phases[i].ProxyLogs[k].Counts.Allowed = -1
+		}
+	}
+
+	if _, err := jobstore.EncodeJobBody(&j); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("EncodeJobBody = %v, want job.ErrInvalid", err)
+	}
+}
+
 // TestEncodeBodyRefusesUnknownEnumValues proves that a write of a source
 // kind, an agent mode or a verification result that this server never writes
 // fails with job.ErrInvalid: the write never stores a row that cannot decode.
@@ -460,6 +738,7 @@ func TestEncodeBodyRefusesUnknownEnumValues(t *testing.T) {
 		{"agent mode", "bogus"},
 		{"verification", "bogus"},
 		{"source", ""},
+		{"waitsFor", "<b>"},
 	}
 
 	for _, tt := range tests {
@@ -475,6 +754,8 @@ func TestEncodeBodyRefusesUnknownEnumValues(t *testing.T) {
 				j.AgentMode = job.AgentMode(tt.value)
 			case "verification":
 				j.Verification = job.Verification(tt.value)
+			case "waitsFor":
+				j.WaitsFor = tt.value
 			default:
 				t.Fatalf("unknown field %q", tt.field)
 			}
@@ -483,6 +764,30 @@ func TestEncodeBodyRefusesUnknownEnumValues(t *testing.T) {
 				t.Fatalf("EncodeJobBody of a %s %q = %v, want job.ErrInvalid", tt.field, tt.value, err)
 			}
 		})
+	}
+}
+
+// TestBodyHidesTheHolderOfAJobThatDoesNotWait proves that a job with no wait shows
+// no holder, also when its body kept one: the cancel of a job that a server cannot
+// read changes the row and not the body.
+func TestBodyHidesTheHolderOfAJobThatDoesNotWait(t *testing.T) {
+	t.Parallel()
+
+	j := fullJob(t)
+	j.WaitsFor = "job-2"
+
+	body, err := jobstore.EncodeJobBody(&j)
+	if err != nil {
+		t.Fatalf("EncodeJobBody = %v", err)
+	}
+
+	for wait, want := range map[job.WaitReason]string{job.WaitNone: "", job.WaitUnitBusy: "job-2"} {
+		var got job.Job
+
+		got.Wait = wait
+		if err := jobstore.DecodeJobBody(body, &got); err != nil || got.WaitsFor != want {
+			t.Fatalf("job that waits at %q = waits for %q, %v; want %q", wait, got.WaitsFor, err, want)
+		}
 	}
 }
 
@@ -548,6 +853,27 @@ func TestDamageReasonNamesTheKindOnly(t *testing.T) {
 		"a trigger reference that is not valid": {
 			`{"spec":{` + unit + `},"source":"api","trigger":{"id":"","saver":""}}`,
 			"the body holds a trigger reference that is not valid",
+		},
+		"an intent with no digest": {
+			`{"spec":{` + unit + `},"source":"api","intent":{"branch":"` + stored + `","changes":""}}`,
+			"the body holds a delivery intent or a cleanup that is not valid",
+		},
+		"an intent with a line break": {
+			`{"spec":{` + unit + `},"source":"api","intent":{"branch":"` + stored + `\n","changes":"x"}}`,
+			"the body holds a delivery intent or a cleanup that is not valid",
+		},
+		"a cleanup state that this version does not know": {
+			`{"spec":{` + unit + `},"source":"api","cleanup":{"state":"` + stored + `"}}`,
+			"the body holds a delivery intent or a cleanup that is not valid",
+		},
+		"a verified job with a rule that this version does not know": {
+			`{"spec":{` + unit + `},"source":"api","verification":"verified","verificationNote":{"rule":"` + stored + `"}}`,
+			"the body holds a verification note that is not valid",
+		},
+		"a verification reason with a line break": {
+			`{"spec":{` + unit + `},"source":"api","verification":"unknown","verificationNote":{"reason":"` + stored +
+				`\n"}}`,
+			"the body holds a verification note that is not valid",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -781,6 +1107,81 @@ func TestBodyRefusesAnUnitIDThatIsNotAStableID(t *testing.T) {
 			_, err = jobstore.RowToJob(&r)
 			if got := errors.Is(err, jobstore.ErrDamaged); got != tt.damage {
 				t.Fatalf("RowToJob with unit ID %q = %v, want damaged %v", tt.id, err, tt.damage)
+			}
+		})
+	}
+}
+
+// TestCheckBackupRowTakesTheLeftOutBodyOnlyOfAnEndedJob proves that the check of a backup
+// row refuses the short body of a left out job for a job that did not end. A restored
+// job with that body cannot run, and nothing can read its state.
+func TestCheckBackupRowTakesTheLeftOutBodyOnlyOfAnEndedJob(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range append(job.States(), "", "exploded") {
+		var r jobstore.Row
+
+		r.ID, r.Namespace, r.NamespaceID, r.UnitID = "job-1", "acme", "ns-1", "unt-1"
+		r.State, r.Version, r.Body = state, 1, backup.LeftOutJobBody
+
+		err := jobstore.CheckBackupRow(&r)
+		if _, damaged := errors.AsType[*backup.DamagedJobError](err); damaged == state.Terminal() {
+			t.Errorf("CheckBackupRow of the state %q = %v, want a refusal: %t", state, err, !state.Terminal())
+		}
+	}
+}
+
+// TestCheckBackupRowRefusesTheIDsOfALeftOutJob proves that the short body does not take
+// a row past the checks of its IDs. The error names the reason and holds no control
+// character of the row.
+func TestCheckBackupRowRefusesTheIDsOfALeftOutJob(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		job    job.ID
+		unit   string
+		damage bool
+	}{
+		{name: "stable IDs", job: "job-1", unit: "unt-abc123", damage: false},
+		{name: "empty unit ID", job: "job-1", unit: "", damage: false},
+		{name: "unit LF", job: "job-1", unit: "unt-1\nFORGED", damage: true},
+		{name: "unit CR", job: "job-1", unit: "unt-1\rx", damage: true},
+		{name: "unit U+202E", job: "job-1", unit: "unt-1" + string(rune(0x202e)) + "x", damage: true},
+		{name: "unit U+2028", job: "job-1", unit: "unt-1" + string(rune(0x2028)) + "x", damage: true},
+		{name: "unit free text", job: "job-1", unit: "unt 1 and a sentence", damage: true},
+		{name: "unit too long", job: "job-1", unit: "unt-" + strings.Repeat("a", 65), damage: true},
+		{name: "empty job ID", job: "", unit: "unt-1", damage: true},
+		{name: "job ESC", job: "job-1\x1b[2J", unit: "unt-1", damage: true},
+		{name: "job LF", job: "job-1\nFORGED", unit: "unt-1", damage: true},
+		{name: "job with no prefix", job: "unt-1", unit: "unt-1", damage: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var r jobstore.Row
+
+			r.ID, r.Namespace, r.NamespaceID, r.UnitID = tt.job, "acme", "ns-1", tt.unit
+			r.State, r.Version, r.Body = job.StateCanceled, 1, backup.LeftOutJobBody
+
+			err := jobstore.CheckBackupRow(&r)
+			if !tt.damage {
+				if err != nil {
+					t.Fatalf("CheckBackupRow = %v, want nil", err)
+				}
+
+				return
+			}
+
+			if _, ok := errors.AsType[*backup.DamagedJobError](err); !ok {
+				t.Fatalf("CheckBackupRow = %v, want a damaged job", err)
+			}
+
+			if text := err.Error(); !strings.Contains(text, backup.ReasonLeftOutRowID) ||
+				strings.ContainsFunc(text, ident.IsHiddenRune) {
+				t.Fatalf("CheckBackupRow = %q, want the reason and no hidden character", text)
 			}
 		})
 	}

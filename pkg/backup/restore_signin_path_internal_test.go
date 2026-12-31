@@ -23,21 +23,23 @@ func TestRestoreRefusalOfTheSignInPath(t *testing.T) {
 	cause := fmt.Errorf("apply staged data: check the sign-in path of the restored data: %w: %w",
 		localuser.ErrNoSignInPath, ErrCorrupt)
 
-	if got := sanitizeRestoreError(cause); got != localuser.ErrNoSignInPath.Error() {
+	if got := stableRestoreText(cause); got != localuser.ErrNoSignInPath.Error() {
 		t.Fatalf("stored text = %q, want the text of the rule", got)
 	}
 
-	reason := refusalReason(cause)
-	if !strings.Contains(reason, localuser.ErrNoSignInPath.Error()) {
-		t.Fatalf("reason = %q, want the text of the rule", reason)
+	reason := endReasonOf(cause)
+	if !strings.Contains(reason.text, localuser.ErrNoSignInPath.Error()) || !reason.denied {
+		t.Fatalf("reason = %+v, want the text of the rule and a denial", reason)
 	}
 
-	if got := refusalReason(fmt.Errorf("apply: %w", ErrCorrupt)); got != "" {
-		t.Fatalf("reason of a plain corrupt backup = %q, want none", got)
+	none := endReason{text: "", denied: false}
+
+	if got := endReasonOf(fmt.Errorf("apply: %w", ErrCorrupt)); got != none {
+		t.Fatalf("reason of a plain corrupt backup = %+v, want none", got)
 	}
 
-	if got := refusalReason(errOtherCause); got != "" {
-		t.Fatalf("reason of another cause = %q, want none", got)
+	if got := endReasonOf(errOtherCause); got != none {
+		t.Fatalf("reason of another cause = %+v, want none", got)
 	}
 }
 
@@ -59,7 +61,7 @@ func TestSwapDecisionCarriesTheSignInPath(t *testing.T) {
 		t.Fatalf("decision rule = %+v, want the rule of the configuration", d.Guard)
 	}
 
-	got, err := DecodeRestoreSwapDecision(EncodeRestoreSwap(KeepAccessResult{ExpiredUpdateLeases: 0}, d))
+	got, err := DecodeRestoreSwapDecision(EncodeRestoreSwap(noChanges(), d))
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}

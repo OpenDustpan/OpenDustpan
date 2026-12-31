@@ -160,7 +160,13 @@ func (x *Expirer) deny(
 		refusal = fmt.Errorf("expire item %s: %w: %w", r.Item.Item, identity.ErrDenied, cause)
 	}
 
-	e := x.entry(ctx, unit, r, audit.OutcomeDenied, "the housekeeping principal may not redact the unit")
+	e := x.entry(
+		ctx,
+		unit,
+		r,
+		audit.OutcomeDenied,
+		"the grants of the housekeeping principal, or the IP allowlist of the namespace, do not allow the redaction",
+	)
 	if _, err := x.denials.Append(ctx, fence, e); err != nil {
 		return errors.Join(refusal, fmt.Errorf("write the denial entry: %w", err))
 	}

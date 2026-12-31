@@ -23,10 +23,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -102,23 +104,45 @@ func pause(t *testing.T, d time.Duration) {
 type sink struct {
 	mu   sync.Mutex
 	recs []proxy.Record
-	fail atomic.Bool
+	// starts are the starts of the allowed requests. The other helpers see only
+	// the last record of each request.
+	starts []proxy.Record
+	fail   atomic.Bool
 }
 
 func newSink() *sink {
-	return &sink{mu: sync.Mutex{}, recs: nil, fail: atomic.Bool{}}
+	return &sink{mu: sync.Mutex{}, recs: nil, starts: nil, fail: atomic.Bool{}}
 }
 
-func (s *sink) Write(rec proxy.Record) error {
+func (*sink) End(int64) error { return nil }
+
+func (*sink) Stopped(error) error { return nil }
+
+func (s *sink) Write(recs []proxy.Record) error {
 	if s.fail.Load() {
 		return errSinkDown
 	}
 
 	s.mu.Lock()
-	s.recs = append(s.recs, rec)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+
+	for i := range recs {
+		if recs[i].Part == proxyrecord.PartStart {
+			s.starts = append(s.starts, recs[i])
+		} else {
+			s.recs = append(s.recs, recs[i])
+		}
+	}
 
 	return nil
+}
+
+// allStarts returns the starts.
+func (s *sink) allStarts() []proxy.Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]proxy.Record(nil), s.starts...)
 }
 
 func (s *sink) all() []proxy.Record {
@@ -443,6 +467,10 @@ type options struct {
 	upstream *proxy.UpstreamProxy
 	// edit, when set, changes the Config before newEnv builds the proxy.
 	edit func(proxy.Config) proxy.Config
+	// host, when set, changes each connection of the fake host of newPipeEnv.
+	host func(net.Conn) net.Conn
+	// http1 makes the fake host of newPipeEnv serve only HTTP/1.1.
+	http1 bool
 }
 
 // option changes options.
@@ -464,7 +492,8 @@ func withConfig(f func(proxy.Config) proxy.Config) option { return func(o *optio
 func noLimits() proxy.Limits {
 	return proxy.Limits{
 		HeaderTimeout: 0, HandshakeTimeout: 0, DialTimeout: 0, ResponseHeaderTimeout: 0,
-		IdleTimeout: 0, MaxHeaderBytes: 0, MaxRequestBody: 0, MaxConnections: 0,
+		IdleTimeout: 0, HalfClosedTimeout: 0, MaxHeaderBytes: 0, MaxRequestBody: 0, MaxConnections: 0,
+		MaxServerConnections: 0,
 	}
 }
 
@@ -514,7 +543,8 @@ func baseConfig(s proxy.Records) proxy.Config {
 		Rendered: jobproxy.Rendered{}, Operation: jobproxy.OperationPlan,
 		Job: "job-1", Phase: "plan", Unit: "acme/payments",
 		Egress: egress.Rules{Allow: nil, LoopbackForTests: false}, Credentials: nil, Trust: nil,
-		SystemRoots: nil, Records: s, RecordBuffer: 0, RecordRetry: 10 * time.Millisecond,
+		SystemRoots: nil, Records: []proxy.Records{s}, RecordBuffer: 0, RecordRetry: 10 * time.Millisecond,
+		RecordInterval: time.Millisecond, Server: proxy.Server{Host: "", Port: 0},
 		Resolver: nil, CALifetime: time.Hour, Now: nil, Limits: noLimits(),
 	}
 }
@@ -524,9 +554,18 @@ func newEnv(t *testing.T, opts ...option) *env {
 	t.Helper()
 
 	o := options{
-		maxTLS: 0,
-		rules:  defaultRules, creds: nil, egress: egress.Rules{Allow: nil, LoopbackForTests: true},
-		res: loopbackResolver(), limits: noLimits(), buffer: 0, handler: nil, upstream: nil, edit: nil,
+		maxTLS:   0,
+		rules:    defaultRules,
+		creds:    nil,
+		egress:   egress.Rules{Allow: nil, LoopbackForTests: true},
+		res:      loopbackResolver(),
+		limits:   noLimits(),
+		buffer:   0,
+		handler:  nil,
+		upstream: nil,
+		edit:     nil,
+		host:     nil,
+		http1:    false,
 	}
 	for _, f := range opts {
 		f(&o)
@@ -639,6 +678,17 @@ func (e *env) dialProxy(t *testing.T) net.Conn {
 	bound(t, c, 2*ioWait)
 
 	return c
+}
+
+// sentRecords returns the records of requests after the queue sent what it holds. Call it
+// only in a synctest bubble: it lets the fake time of one send interval pass.
+func (e *env) sentRecords(t *testing.T) []proxy.Record {
+	t.Helper()
+
+	pause(t, time.Second)
+	synctest.Wait()
+
+	return e.sink.requestRecords()
 }
 
 // caPool returns the pool with the CA of the proxy.

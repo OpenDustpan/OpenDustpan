@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/cli/client"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
 // serveFailedRestore answers a restore start with the ID rst-test and every
@@ -99,7 +100,9 @@ func TestRestoreOfCorruptDataNamesTheBackupCheck(t *testing.T) {
 func TestRestoreStoppedAtLiveBlobsNamesTheRepair(t *testing.T) {
 	t.Setenv(client.AdminTokenEnvVar, "test-token")
 
-	damagedHelp := "put the good bytes back at the keys above from a copy of the blob store, then run opendustpan " +
+	damagedHelp := "keep each wrong file under another name, then put the good bytes back at the keys above: " +
+		"copy them from blobs/<key> in the backup target when the backup holds the file, " +
+		"or from another copy of the blob store, then run opendustpan " +
 		"restore --server %s --backup bkp-aaa again"
 	missingHelp := "run opendustpan store check --server %s --target blobs to check the blob store setting of the " +
 		"server, then run opendustpan restore --server %s --backup bkp-aaa again"
@@ -139,6 +142,12 @@ func TestRestoreStoppedAtLiveBlobsNamesTheRepair(t *testing.T) {
 			help: "restore a backup that holds no break-glass account with a local password",
 			errText: `restore holds 1 break-glass accounts with a local password: break-glass account must have ` +
 				`no local password: remove the password first`,
+		},
+		{
+			name: "live data that is checked", code: "restore.data-live",
+			help: "do not run the restore again; the next restore of another backup drops the staging data that stays",
+			errText: `the restored data is live and checked, but the last steps of the restore did not end: ` +
+				`a step did not end`,
 		},
 	} {
 		srv := serveCodedRestore(t, tc.errText, tc.code)
@@ -198,5 +207,50 @@ func TestRestoreReadFailureSaysTheServerResumes(t *testing.T) {
 		srv.URL + "/api/dustpan/v1/restores/rst-test"
 	if got := err.Error(); !strings.Contains(got, want) || strings.Contains(got, " again") {
 		t.Fatalf("restore = %q, want %q and no hint to run it again", got, want)
+	}
+}
+
+// TestRestoreRefusedForAJobDoesNotOfferForceFirst proves that the help for a
+// restore that a job stopped says to wait or to cancel the job, and what force
+// can cost, and that the help for an update alone still offers --force. The
+// test sets the admin token, so it cannot run in parallel.
+func TestRestoreRefusedForAJobDoesNotOfferForceFirst(t *testing.T) {
+	t.Setenv(client.AdminTokenEnvVar, "test-token")
+
+	refusal := func(work string, hasJobs bool) string {
+		return (&maintenance.ActiveWorkError{Work: []string{work}, HasJobs: hasJobs, Canceled: nil}).Error()
+	}
+
+	for _, tc := range []struct {
+		name    string
+		errText string
+		want    string
+		deny    string
+	}{
+		{
+			name: "job", errText: refusal("job job-1 of opentofu:acme/network (phase apply)", true),
+			want: "wait until each job ends, or cancel it, then run opendustpan restore --server %s --backup bkp-aaa " +
+				"again. Use --force only when you accept that a job can lose its result and its state",
+			deny: "--backup bkp-aaa --force",
+		},
+		{
+			name: "update", errText: refusal("pulumi:acme/web/prod", false),
+			want: "--backup bkp-aaa --force", deny: "wait until each job ends",
+		},
+	} {
+		srv := serveCodedRestore(t, tc.errText, "maintenance.active-work")
+
+		var stdout, stderr bytes.Buffer
+
+		err := client.RestoreCommand(t.Context(),
+			[]string{"--server", srv.URL, "--backup", "bkp-aaa"}, &stdout, &stderr)
+		if err == nil || !errors.Is(err, client.ErrRestoreFailed) {
+			t.Fatalf("%s: restore = %v, want ErrRestoreFailed", tc.name, err)
+		}
+
+		if got := err.Error(); !strings.Contains(got, strings.ReplaceAll(tc.want, "%s", srv.URL)) ||
+			strings.Contains(got, tc.deny) {
+			t.Fatalf("%s: restore = %q, want %q and not %q", tc.name, got, tc.want, tc.deny)
+		}
 	}
 }

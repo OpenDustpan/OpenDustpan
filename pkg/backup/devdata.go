@@ -111,6 +111,8 @@ const (
 	RemovedSessions DevRemovalClass = "sessions"
 	// RemovedAccessTokens counts access tokens of a removed principal.
 	RemovedAccessTokens DevRemovalClass = "access-tokens"
+	// RemovedPreviewExemptions counts exceptions of removed principals.
+	RemovedPreviewExemptions DevRemovalClass = "preview_exemptions"
 	// RemovedPreferences counts the preferences rows of a removed principal.
 	RemovedPreferences DevRemovalClass = "preferences"
 	// RemovedForgeLinks counts the Git host account links of a removed
@@ -118,10 +120,6 @@ const (
 	RemovedForgeLinks DevRemovalClass = "git-host-links"
 	// RemovedForgeLinkRequests counts the link requests of a removed principal.
 	RemovedForgeLinkRequests DevRemovalClass = "git-host-link-requests"
-	// RemovedSignInRequests counts open sign-in requests that name the
-	// reserved provider ID. A sign-in request holds no principal, so the class
-	// has no principal.
-	RemovedSignInRequests DevRemovalClass = "sign-in-requests"
 	// RemovedProviders counts sign-in providers and issuer records with the
 	// reserved provider ID.
 	RemovedProviders DevRemovalClass = "providers"
@@ -151,6 +149,9 @@ const (
 	// sponsor row whose agent, sponsor or adder the strip removes. A record
 	// says who answers for an agent, so it goes with the person.
 	RemovedAgentRecords DevRemovalClass = "agent-records"
+	// RemovedExternalPrincipals counts the external values of a removed
+	// principal: the last username, the classification and the owner.
+	RemovedExternalPrincipals DevRemovalClass = "external-principals"
 	// RemovedApprovers counts dev subjects removed from Approvers.Users of
 	// approval rules, approval defaults and ownership rules. The rule stays.
 	// A rule that loses its last approver gets Users with the value
@@ -160,10 +161,10 @@ const (
 	RemovedApprovers DevRemovalClass = "approvers"
 	// RemovedDangling counts grants, group memberships, sessions, tokens,
 	// preferences, trust rules, local user records, session generations,
-	// passkeys, TOTP factors and agent records that name a principal
-	// that does not exist, or a subject with the reserved prefix and no
-	// principal row. Data that was already wrong
-	// before the restore is in this class.
+	// passkeys, TOTP factors, external values and agent records that name a
+	// principal that does not exist, or a subject with the reserved prefix and
+	// no principal row. Data that was already wrong before the restore is in
+	// this class.
 	RemovedDangling DevRemovalClass = "dangling"
 )
 
@@ -184,8 +185,8 @@ type DevRemoval struct {
 	// owns: RemovedGrants, RemovedGroupMembers, RemovedSessions,
 	// RemovedAccessTokens, RemovedPreferences, RemovedForgeLinks,
 	// RemovedForgeLinkRequests, RemovedTempAdmins, RemovedTrustRules,
-	// RemovedLocalUsers, RemovedSessionGenerations, RemovedPasskeys and
-	// RemovedTOTPFactors. The other classes are not in it.
+	// RemovedLocalUsers, RemovedSessionGenerations, RemovedPasskeys,
+	// RemovedTOTPFactors and RemovedExternalPrincipals. The other classes are not in it.
 	Counts map[DevRemovalClass]int64 `json:"counts"`
 }
 
@@ -236,6 +237,22 @@ type DevStripReport struct {
 	// keys as they are. It is nil for a backup with no such blob. The restore
 	// service sets it.
 	NotHeld *BlobFindings `json:"notHeld,omitempty"`
+	// UnprovenKey is the key-encryption key that the restore could not prove,
+	// because the backup holds no copy of any key that it wraps. It is nil when
+	// the restore proved the key. The restore service sets it.
+	UnprovenKey *UnprovenKey `json:"unprovenKey,omitempty"`
+	// Jobs is what the swap did with the jobs of the backup. It is nil when the
+	// swap ended no job and no workspace stays locked. The restore service sets
+	// it.
+	Jobs *JobChanges `json:"jobs,omitempty"`
+	// LeftOutJobs names the ended jobs whose body the restored backup left
+	// out. The job history keeps the line of each. It is nil for a backup with
+	// no such job. The restore service sets it.
+	LeftOutJobs *LeftOutJobs `json:"leftOutJobs,omitempty"`
+	// Runners is what the restore changed in the runners and the join tokens
+	// of the backup, nil when it changed none and brought back none that an
+	// operator must check. The restore service sets it.
+	Runners *RunnerChanges `json:"runners,omitempty"`
 	// ErrorCode is the catalog code of the refusal that ended the restore,
 	// empty for a restore that succeeded or that ended with an error that
 	// has no code. The restore service sets it.
@@ -322,8 +339,8 @@ const (
 	// dev people and their grants, and removed nothing.
 	WarnDevBackupWouldRemove RestoreWarningCode = "dev-backup-would-remove"
 	// WarnProductionBackupIntoDev is an info warning: a dev installation
-	// restored a production backup, so production tokens and sessions now
-	// sit in a dev data directory.
+	// restored a production backup, so production tokens now
+	// sit in a dev data directory. The restore ended the sessions.
 	WarnProductionBackupIntoDev RestoreWarningCode = "production-backup-into-dev"
 	// WarnAuditAppendFailed says that the restore finished but an audit
 	// entry could not be written. The restore record holds the report.
@@ -337,6 +354,17 @@ const (
 	// and that backup found them missing or damaged. The restore leaves those
 	// live keys as they are.
 	WarnBlobsNotHeld RestoreWarningCode = "blobs-not-held"
+	// WarnKeyNotProven says that the restore could not open a key of the backup
+	// with the key of the server, because the backup holds no copy of any key
+	// that it wraps. The IDs match.
+	WarnKeyNotProven RestoreWarningCode = "key-not-proven"
+	// WarnJobsLeftOut says that the restored backup left out the body of ended
+	// jobs that the server of the backup could not read.
+	WarnJobsLeftOut RestoreWarningCode = "jobs-left-out"
+	// WarnRunnersActive says that a restore into an empty installation brought
+	// back runners or open join tokens as the backup holds them. The server
+	// cannot know which of them ended after the backup.
+	WarnRunnersActive RestoreWarningCode = "restored-runners-active"
 )
 
 // RestoreWarning is a warning in the answer of the restore API. The restore

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // AgentSubject is the subject of the one agent record that the model
@@ -145,6 +146,10 @@ func isGroupID(id string) bool {
 // internal/agent does not call CreateAgent: it calls ValidateAgentRecord
 // itself and writes a denied entry for each refusal.
 func (s *Service) CreateAgent(ctx context.Context, e audit.Entry, in AgentInput) (Principal, error) {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return Principal{}, err
+	}
+
 	if err := ValidateAgentRecord(in); err != nil {
 		return Principal{}, s.refuseAgent(ctx, e, "the agent record is not valid", err)
 	}
@@ -159,7 +164,7 @@ func (s *Service) CreateAgent(ctx context.Context, e audit.Entry, in AgentInput)
 		DisplayName: in.Subject,
 		Kind:        KindAgent,
 		Source:      SourceLocal,
-		Namespace:   "", GroupCount: 0, BreakGlass: false,
+		Namespace:   "", GroupCount: 0, BreakGlass: false, name: "",
 	}
 
 	record := AgentRecord{

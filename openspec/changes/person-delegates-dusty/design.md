@@ -1,3 +1,5 @@
+> Withdrawn. Do not implement this draft. The [owner answers](proposal.md#open-questions) supersede all question and blocker references below.
+
 ## Context
 
 A delegation is a stored record. It lets one person use one agent principal for a time, with a mode and a scope (ADR 354, RFC 121 decisions 11 to 17). This change writes, reads, lists, renews and ends the record. It starts no run and enforces no tool call. The agent of the first delegation is Dusty. Dusty exists only after a model connect change, which is a dependency to be written (see the proposal).

@@ -2,7 +2,9 @@ package unitsettingstest_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -25,6 +27,12 @@ type memSpace struct {
 	records  map[string]unitsettings.Settings
 	defaults unitsettings.NamespaceDefaults
 	audit    []audit.Entry
+	// collections are the live collections by name, members the collection name of
+	// each unit ID, and levels the defaults by collection ID.
+	collections map[string]identity.Object
+	members     map[string]string
+	levels      map[string]unitsettings.CollectionDefaults
+	made        int
 }
 
 // memStore is a unitsettings.Store in memory. It proves that the cases hold
@@ -88,8 +96,7 @@ func (m *memStore) Put(
 
 	// The defaults come from the same critical section as the write, as the
 	// SQL adapters read them in the transaction of the write.
-	defaults := sp.defaults
-	defaults.Namespace = s.Unit.Namespace()
+	levels := sp.levelsOf(s.Unit.Namespace(), sp.collections[sp.members[s.Unit.UnitID()]])
 
 	old, has := sp.records[s.Unit.UnitID()]
 	if old.Version != expected {
@@ -97,7 +104,7 @@ func (m *memStore) Put(
 	}
 
 	if has && unitsettings.Equal(&old, s) {
-		result := unitsettings.PutResult{Settings: old, Defaults: defaults}
+		result := unitsettings.PutResult{Settings: old, Levels: levels}
 
 		if err := m.finish(ctx, result); err != nil {
 			return unitsettings.PutResult{}, err
@@ -111,11 +118,15 @@ func (m *memStore) Put(
 		prev = &old
 	}
 
+	if err := unitsettings.CheckOverride(prev, s, &levels); err != nil {
+		return unitsettings.PutResult{}, err
+	}
+
 	next := *s
 	next.Version = expected + 1
 	next.UpdatedAt = e.At
 
-	result := unitsettings.PutResult{Settings: next, Defaults: defaults}
+	result := unitsettings.PutResult{Settings: next, Levels: levels}
 
 	// The answer is the last step. A lost record changes nothing.
 	if err := m.finish(ctx, result); err != nil {
@@ -207,7 +218,7 @@ func (m *memStore) SetDefaults(
 		return emptyDefaults(), unitsettings.ErrConflict
 	}
 
-	if sp.defaults.Pool == d.Pool {
+	if unitsettings.SameDefaults(sp.defaults, d) {
 		if err := m.finish(ctx, sp.defaults); err != nil {
 			return emptyDefaults(), err
 		}
@@ -218,9 +229,10 @@ func (m *memStore) SetDefaults(
 	old := sp.defaults
 	next := unitsettings.NamespaceDefaults{
 		Namespace: d.Namespace,
-		Pool:      d.Pool,
-		Version:   expected + 1,
-		UpdatedAt: e.At,
+		Pool:      d.Pool, ApplyTiming: d.ApplyTiming,
+		ForbidTimingOverride: d.ForbidTimingOverride,
+		Version:              expected + 1,
+		UpdatedAt:            e.At,
 	}
 
 	if err := m.finish(ctx, next); err != nil {
@@ -233,6 +245,153 @@ func (m *memStore) SetDefaults(
 	return sp.defaults, nil
 }
 
+// levelsOf returns the levels of ns and of the collection c, the zero object for none.
+func (sp *memSpace) levelsOf(ns namespace.Name, c identity.Object) unitsettings.Levels {
+	l := unitsettings.Levels{Namespace: sp.defaults, Collection: sp.levels[c.CollectionID()]}
+	l.Namespace.Namespace = ns
+	l.Collection.Collection = c
+
+	return l
+}
+
+// Levels implements unitsettings.Store.
+func (m *memStore) Levels(_ context.Context, unit identity.Object) (unitsettings.Levels, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	sp, ok := m.spaces[unit.Namespace()]
+	if !ok || sp.units[unit.UnitID()] != unit.String() {
+		return unitsettings.Levels{}, unitsettings.ErrUnknownUnit
+	}
+
+	return sp.levelsOf(unit.Namespace(), sp.collections[sp.members[unit.UnitID()]]), nil
+}
+
+// CollectionLevels implements unitsettings.Store.
+func (m *memStore) CollectionLevels(_ context.Context, c identity.Object) (unitsettings.Levels, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	sp, err := m.known(c)
+	if err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	return sp.levelsOf(c.Namespace(), c), nil
+}
+
+// SetCollectionDefaults implements unitsettings.Store.
+func (m *memStore) SetCollectionDefaults(
+	ctx context.Context, d *unitsettings.CollectionDefaults, expected int64, fence namespace.Fence, e audit.Entry,
+) (unitsettings.Levels, error) {
+	if err := errors.Join(d.Validate(), checkEntry(fence, e)); err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, err := m.space(d.Collection.Namespace(), fence); err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	sp, err := m.known(d.Collection)
+	if err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	levels := sp.levelsOf(d.Collection.Namespace(), d.Collection)
+	old := levels.Collection
+
+	if old.Version != expected {
+		return unitsettings.Levels{}, unitsettings.ErrConflict
+	}
+
+	same := unitsettings.SameCollectionDefaults(&old, d)
+	if !same {
+		if err := unitsettings.CheckCollectionOverride(&old, d, levels.Namespace); err != nil {
+			return unitsettings.Levels{}, err
+		}
+
+		levels.Collection = *d
+		levels.Collection.Version, levels.Collection.UpdatedAt = expected+1, e.At
+	}
+
+	if err := m.finish(ctx, levels); err != nil || same {
+		return levels, err
+	}
+
+	entry := unitsettings.CollectionDefaultsEntry(e, &old, &levels.Collection)
+	entry.ObjectID = d.Collection.CollectionID()
+	sp.audit = append(sp.audit, entry)
+	sp.levels[d.Collection.CollectionID()] = levels.Collection
+
+	return levels, nil
+}
+
+func newMemSpace() *memSpace {
+	return &memSpace{
+		units: map[string]string{}, records: map[string]unitsettings.Settings{},
+		defaults: emptyDefaults(), audit: nil, collections: map[string]identity.Object{},
+		members: map[string]string{}, levels: map[string]unitsettings.CollectionDefaults{}, made: 0,
+	}
+}
+
+// mustSpace returns the space of ns, which the case made before. The caller holds the lock.
+func (m *memStore) mustSpace(t *testing.T, ns namespace.Name) *memSpace {
+	t.Helper()
+
+	sp, ok := m.spaces[ns]
+	if !ok || sp == nil {
+		t.Fatalf("the case made no namespace %s", ns)
+
+		return newMemSpace()
+	}
+
+	return sp
+}
+
+func (m *memStore) makeCollection(t *testing.T, ns, name string) identity.Object {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	sp := m.mustSpace(t, namespace.Name(ns))
+	sp.made++
+
+	c := identity.CollectionObject(namespace.Name(ns), name).WithCollectionID("col-" + ns + strconv.Itoa(sp.made))
+	sp.collections[name] = c
+
+	return c
+}
+
+func (m *memStore) move(t *testing.T, unit, c identity.Object) {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.mustSpace(t, unit.Namespace()).members[unit.UnitID()] = c.CollectionName()
+}
+
+func (m *memStore) deleteCollection(t *testing.T, c identity.Object) {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var e audit.Entry
+
+	sp := m.mustSpace(t, c.Namespace())
+	old := sp.levels[c.CollectionID()]
+	e.Changes = unitsettings.RemovedCollectionDefaults(&old)
+	sp.audit = append(sp.audit, e)
+
+	delete(sp.levels, c.CollectionID())
+	delete(sp.collections, c.CollectionName())
+}
+
 func (m *memStore) harness() unitsettingstest.Harness {
 	return unitsettingstest.Harness{
 		Records:   m.records,
@@ -240,6 +399,8 @@ func (m *memStore) harness() unitsettingstest.Harness {
 		Namespace: m.makeNamespace,
 		Unit:      m.makeUnit,
 		Audit:     m.entries,
+
+		Collection: m.makeCollection, Move: m.move, DeleteCollection: m.deleteCollection,
 	}
 }
 
@@ -255,10 +416,7 @@ func (m *memStore) makeNamespace(t *testing.T, name string) namespace.Fence {
 	defer m.mu.Unlock()
 
 	if _, ok := m.spaces[ns]; !ok {
-		m.spaces[ns] = &memSpace{
-			units: map[string]string{}, records: map[string]unitsettings.Settings{},
-			defaults: emptyDefaults(), audit: nil,
-		}
+		m.spaces[ns] = newMemSpace()
 	}
 
 	return namespace.Fence{Namespace: ns, FailoverVersion: memFence}
@@ -395,4 +553,18 @@ func emptyDefaults() unitsettings.NamespaceDefaults {
 	var d unitsettings.NamespaceDefaults
 
 	return d
+}
+
+// known returns the space of the live collection c.
+func (m *memStore) known(c identity.Object) (*memSpace, error) {
+	if !c.IsCollection() || c.CollectionID() == "" {
+		return nil, unitsettings.ErrInvalid
+	}
+
+	sp, ok := m.spaces[c.Namespace()]
+	if !ok || sp.collections[c.CollectionName()].CollectionID() != c.CollectionID() {
+		return nil, unitsettings.ErrUnknownCollection
+	}
+
+	return sp, nil
 }
