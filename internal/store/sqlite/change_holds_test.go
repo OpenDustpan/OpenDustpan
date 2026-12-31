@@ -25,7 +25,7 @@ func TestChangeHoldConformance(t *testing.T) {
 			return holdRows(t, r.store, unitID)
 		}
 	}
-	jobtest.RunChangeHolds(t, newHarness)
+	jobtest.RunChangeHolds(t, newHarness, storetest.WriteHoldState)
 	jobtest.RunHoldState(t, newHarness, storetest.WriteHoldState)
 }
 
@@ -75,6 +75,33 @@ func TestChangeHoldStopsEachWritePath(t *testing.T) {
 					t.Fatalf("count the change holds: %v", err)
 				}
 
+				return n
+			},
+		}
+	})
+}
+
+func TestUnstoredInstall(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunUnstoredInstall(t, func(t *testing.T) storetest.ChangeHoldWorld {
+		t.Helper()
+		s, raw := openJobTokenStore(t)
+
+		return storetest.ChangeHoldWorld{
+			Workspaces: s, Updates: s, Claims: s, EmptyBytes: "x''",
+			Exec: func(t *testing.T, statement string) {
+				t.Helper()
+				if _, err := raw.ExecContext(t.Context(), statement); err != nil {
+					t.Fatalf("exec %q: %v", statement, err)
+				}
+			},
+			CountHolds: func(t *testing.T) int {
+				t.Helper()
+				var n int
+				if err := raw.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM change_holds").Scan(&n); err != nil {
+					t.Fatalf("count holds: %v", err)
+				}
 				return n
 			},
 		}

@@ -295,6 +295,73 @@ Ask the runner operator to check whether the tool still runs. Compare
 the resources at the provider with the stored state. A drift check can
 help with this comparison. It does not clear the hold.
 
+### Final state missing
+
+A signed result can arrive when the server has no durable final state of the
+attempt. For example, the last state save failed or the server refused it.
+The hold then opens with the reason code `final-state-missing` or
+`final-state-refused`. A kept or lost recovery file also keeps the hold. The
+job keeps its recorded result. A refresh or an unlock of the tool lock does not
+clear this hold. The refusal text says "Final state missing. Further writes
+are blocked."
+
+A job can have a tool lock that is gone while the workspace still has the
+hold. Check both `lock` and `changeHolds` in the
+[unit document](../reference/inventory-api.md).
+
+### Recovery file of a changing step
+
+When an OpenTofu apply cannot save its state, the launcher can leave an
+`errored.tfstate` file. The server accepts this file through the runner
+protocol before the signed finish and through the late window after the claim
+lease ends. The file is encrypted and bound to the job, attempt, invocation,
+step and signed SHA-256. It never becomes a state version on its own.
+
+Read the `unstoredState` items in the [job document](../reference/jobs-api.md#the-job-document).
+Each item gives the attempt, invocation, step, result (`kept` or `lost`), the
+reason of a loss, the last durable state version, the size, SHA-256 and the
+expiry. A kept item also gives the stored version, person and time after a
+person stores it.
+
+A person with `job:read`, `unit:read` and `unit:read-secrets` can read the
+record or download the kept file. Every download writes an audit reveal entry.
+
+```sh
+opendustpan job unstored-state show --namespace acme \
+  --attempt att-0123456789abcdef0123456789abcdef \
+  --invocation inv-0123456789abcdef0123456789abcdef job-1
+
+opendustpan job unstored-state read --namespace acme \
+  --attempt att-0123456789abcdef0123456789abcdef \
+  --invocation inv-0123456789abcdef0123456789abcdef \
+  --out errored.tfstate job-1
+```
+
+The read command creates a new file with mode 0600 and does not overwrite an
+existing file. Compare the file with the stored state and the real resources
+before you store it. A kept file is untrusted: a step of the job can write the
+file.
+
+A person with `unit:write` and `unit:write-forced` can store a timely kept
+file once, after the job ends. The store requires the original whole-workspace
+hold, the expected current state version, the reviewed SHA-256, the
+`state.write` gate, no manual lock, no live competing writer and no apply claim
+for part of the state. It keeps the exact bytes, lineage and a higher serial,
+including valid serial jumps. If the bytes already match the current state
+version, the server records that version without a second write.
+
+```sh
+opendustpan job unstored-state store --namespace acme \
+  --attempt att-0123456789abcdef0123456789abcdef \
+  --invocation inv-0123456789abcdef0123456789abcdef \
+  --sha256 SHA256 --version sv-1 job-1
+```
+
+A late file serves only as evidence and the store refuses it with 409. The
+store never clears the hold. Release the hold after reconciliation with
+`opendustpan units release-hold` as described below. Never overwrite a
+disjoint change with a whole file.
+
 ### Release a change hold
 
 Leave the hold in place until the process has stopped and you have

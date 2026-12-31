@@ -697,6 +697,8 @@ func (s *Store) PutBuiltCheckpoint(
 		return closeErr
 	})
 	if err != nil {
+		s.recordCheckpointRefusal(ctx, fence, cp.Ref, cp.Update)
+
 		return nil, err
 	}
 

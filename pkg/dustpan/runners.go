@@ -483,6 +483,13 @@ func newRunnerHandler(
 		forges = svc.forgeSvc
 	}
 
+	var unstored runnerapi.UnstoredRecorder
+	if store, ok, storeErr := newUnstoredStore(svc, cfg); storeErr != nil {
+		return nil, storeErr
+	} else if ok {
+		unstored = store
+	}
+
 	config := runnerapi.Config{
 		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners, Handoffs: cfg.runners,
 		Claimer: claimer, Sweeps: sweeps.claimer, Operations: cfg.durableStore,
@@ -492,7 +499,7 @@ func newRunnerHandler(
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, Sources: nil, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
-		Claims: claims, JobBlocker: blocker, Forges: forges,
+		Claims: claims, JobBlocker: blocker, Forges: forges, Unstored: unstored,
 	}
 	if sourceErr := setSourceReader(&config, cfg, svc); sourceErr != nil {
 		return nil, sourceErr

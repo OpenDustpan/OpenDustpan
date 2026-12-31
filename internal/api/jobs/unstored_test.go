@@ -1,0 +1,468 @@
+package jobs_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/workspace"
+)
+
+type fakeUnstored struct {
+	rec  job.UnstoredReceipt
+	body []byte
+	err  error
+}
+
+func (f *fakeUnstored) Receipt(
+	context.Context, namespace.Name, job.ID, string, string,
+) (job.UnstoredReceipt, error) {
+	if f.err != nil {
+		return job.UnstoredReceipt{}, f.err
+	}
+
+	return f.rec, nil
+}
+
+func (f *fakeUnstored) Receipts(context.Context, namespace.Name, job.ID) ([]job.UnstoredReceipt, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.rec.Attempt == "" {
+		return nil, nil
+	}
+
+	return []job.UnstoredReceipt{f.rec}, nil
+}
+
+func (f *fakeUnstored) Open(context.Context, namespace.Name, job.UnstoredReceipt) (io.ReadCloser, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+
+	return io.NopCloser(bytes.NewReader(f.body)), nil
+}
+
+type fakeInstaller struct {
+	called bool
+	in     workspace.UnstoredInstall
+	err    error
+}
+
+func (f *fakeInstaller) InstallUnstoredState(
+	_ context.Context, in workspace.UnstoredInstall,
+) (workspace.StateVersion, error) {
+	f.called, f.in = true, in
+
+	return workspace.StateVersion{}, f.err
+}
+
+const unstoredAttempt = "att-0123456789abcdef0123456789abcdef"
+const unstoredInvocation = "inv-0123456789abcdef0123456789abcdef"
+const unstoredSHA = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+
+func unstoredJob(t *testing.T) job.Job {
+	t.Helper()
+	j := runningJob(t, testJob)
+	j.Current = 0
+	j.Phases = []job.Phase{{
+		Kind: job.PhaseApply, Operation: "op-lost", Claims: 1, Executor: "runner-1",
+		Steps: []job.StepRecord{{Name: "apply", Token: 1, ExitCode: 0, StartedAt: time.Unix(1, 0), FinishedAt: time.Unix(2, 0)}},
+	}}
+	j.Spec.Steps = []job.Step{{
+		Name: "apply", Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{"tofu", "apply"},
+		ChangesResources: true,
+	}}
+
+	return j
+}
+
+func unstoredReceipt(t *testing.T) job.UnstoredReceipt {
+	t.Helper()
+	size := int64(5)
+
+	return job.UnstoredReceipt{
+		Job: testJob, Attempt: unstoredAttempt, Invocation: unstoredInvocation, WorkspaceID: testUnit,
+		SessionID: "ses-1", Step: "apply", ClaimID: "op-lost/1", Timing: job.UnstoredTimely,
+		Result: job.UnstoredKept, SHA256: unstoredSHA, Size: &size, ReceivedAt: time.Unix(3, 0).UTC(),
+		StoredAt: time.Unix(3, 0).UTC(),
+	}
+}
+
+func unstoredPath(suffix string) string {
+	return jobPath("acme", testJob) + "/attempts/" + unstoredAttempt + "/invocations/" + unstoredInvocation +
+		"/unstored-state" + suffix
+}
+
+func serveWith(
+	t *testing.T, h http.Handler, method, path, token string, body []byte,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(body))
+	if token != "" {
+		req.Header.Set("Authorization", "token "+token)
+	}
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	return rec
+}
+
+func unstoredHandler(t *testing.T, authz identity.Authorizer, jobsStore job.Store, svc *fakeUnstored, inst *fakeInstaller, auditStore *testAudit) http.Handler {
+	t.Helper()
+	cfg := handlerConfig(t, authz, handlerDeps{jobs: jobsStore, entries: auditStore})
+	cfg.Unstored = svc
+	cfg.UnstoredInstaller = inst
+	cfg.StateGuard = stategate.Off("test")
+
+	return serveConfig(t, cfg)
+}
+
+func TestUnstoredStateDownload(t *testing.T) {
+	t.Parallel()
+
+	body := []byte("hello")
+	svc := &fakeUnstored{rec: unstoredReceipt(t), body: body}
+	store := newFakeJobs(unstoredJob(t))
+	auditStore := newTestAudit()
+	authz := newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitRead)+" opentofu:acme/net",
+		string(identity.ActionUnitReadSecrets)+" opentofu:acme/net",
+	)...)
+	h := unstoredHandler(t, authz, store, svc, &fakeInstaller{}, auditStore)
+
+	rec := serveWith(t, h, http.MethodGet, unstoredPath(""), testToken, nil)
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), body) {
+		t.Fatalf("GET = %d %q, want 200 with the file", rec.Code, rec.Body.String())
+	}
+	entries := auditStore.entries
+	if len(entries) != 1 || entries[0].Kind != "reveal" || entries[0].JobID != "" {
+		t.Fatalf("audit entries = %+v, want one reveal of the recovery file", entries)
+	}
+
+	// Without the reveal right the download is refused and writes no entry.
+	noSecrets := newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitRead)+" opentofu:acme/net",
+	)...)
+	h = unstoredHandler(t, noSecrets, store, svc, &fakeInstaller{}, auditStore)
+	rec = serveWith(t, h, http.MethodGet, unstoredPath(""), testToken, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("GET without read-secrets = %d, want 403", rec.Code)
+	}
+	if len(auditStore.entries) != 2 || auditStore.entries[1].Outcome == "success" ||
+		auditStore.entries[1].Action != string(identity.ActionUnitReadSecrets) {
+		t.Fatalf("audit entries after refusal = %+v, want the reveal and one denied entry", auditStore.entries)
+	}
+
+	// A missing receipt is 404 unstored-state.none.
+	svc.err = job.ErrUnstoredNone
+	h = unstoredHandler(t, authz, store, svc, &fakeInstaller{}, newTestAudit())
+	rec = serveWith(t, h, http.MethodGet, unstoredPath(""), testToken, nil)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "unstored-state.none") {
+		t.Fatalf("GET without receipt = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestUnstoredStateStore(t *testing.T) {
+	t.Parallel()
+
+	body := []byte("hello")
+	svc := &fakeUnstored{rec: unstoredReceipt(t), body: body}
+	inst := &fakeInstaller{}
+	store := newFakeJobs(unstoredJob(t))
+	authz := newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitWrite)+" opentofu:acme/net",
+		string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
+	)...)
+	h := unstoredHandler(t, authz, store, svc, inst, newTestAudit())
+
+	payload, _ := json.Marshal(map[string]string{"sha256": unstoredSHA, "version": ""})
+	rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), testToken, payload)
+	if rec.Code != http.StatusOK || !inst.called {
+		t.Fatalf("POST = %d %s, called = %t", rec.Code, rec.Body.String(), inst.called)
+	}
+	if inst.in.Workspace != workspace.ID(testUnit) || inst.in.SHA256 != unstoredSHA ||
+		string(inst.in.Body) != string(body) || inst.in.Job != testJob || inst.in.Phase != 0 ||
+		inst.in.Attempt != unstoredAttempt || inst.in.Invocation != unstoredInvocation || inst.in.Actor != "ada" {
+		t.Fatalf("install input = %+v", inst.in)
+	}
+
+	// Missing forced-write right is 403 and installs nothing.
+	inst2 := &fakeInstaller{}
+	onlyWrite := newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitWrite)+" opentofu:acme/net",
+	)...)
+	h = unstoredHandler(t, onlyWrite, store, svc, inst2, newTestAudit())
+	rec = serveWith(t, h, http.MethodPost, unstoredPath("/store"), testToken, payload)
+	if rec.Code != http.StatusForbidden || inst2.called {
+		t.Fatalf("POST without write-forced = %d called=%t", rec.Code, inst2.called)
+	}
+
+	// Wrong reviewed digest changes nothing.
+	inst3 := &fakeInstaller{}
+	h = unstoredHandler(t, authz, store, svc, inst3, newTestAudit())
+	bad, _ := json.Marshal(map[string]string{"sha256": "00", "version": ""})
+	rec = serveWith(t, h, http.MethodPost, unstoredPath("/store"), testToken, bad)
+	if rec.Code != http.StatusBadRequest || inst3.called {
+		t.Fatalf("POST with bad digest = %d called=%t", rec.Code, inst3.called)
+	}
+}
+
+var _ jobs.UnstoredService = (*fakeUnstored)(nil)
+
+// jobTokenAuthenticator signs in a job token of testJob for testToken.
+type jobTokenAuthenticator struct{}
+
+func (jobTokenAuthenticator) AuthenticateToken(_ context.Context, token string) (identity.Principal, error) {
+	if token != testToken {
+		return identity.Principal{}, identity.ErrUnauthenticated
+	}
+	return identity.Principal{
+		Subject: "job-token", DisplayName: "job-token", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.KindWorkload,
+		Credential: identity.CredentialJobToken, JobID: testJob,
+	}, nil
+}
+
+// denyGuard is a state.write guard that refuses every write.
+type denyGuard struct{}
+
+func (denyGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Decision, error) {
+	return gate.Decision{
+		Record: "gdr-test", Result: gate.ResultError,
+		Requirements: nil, Warnings: nil, AutoApply: false,
+	}, &gate.RefusalError{
+		Err: gate.ErrDenied, Record: "gdr-test", Messages: []string{"the gate refuses state writes"}, Job: nil,
+	}
+}
+
+func (denyGuard) GuardJobWrite(context.Context, gate.StateWrite) error { return nil }
+
+// fakeLastDurable answers the current state version of testUnit.
+type fakeLastDurable struct {
+	version workspace.StateVersion
+	err     error
+}
+
+func (f fakeLastDurable) Current(context.Context, workspace.ID) (workspace.StateVersion, error) {
+	return f.version, f.err
+}
+
+func TestUnstoredStateJobTokenRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   []byte
+	}{
+		{"download", http.MethodGet, unstoredPath(""), nil},
+		{"store", http.MethodPost, unstoredPath("/store"), []byte(`{"sha256":"` + unstoredSHA + `","version":""}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			auditStore := newTestAudit()
+			cfg := handlerConfig(t, newAuthorizer(append(holdsBoth(),
+				string(identity.ActionUnitRead)+" opentofu:acme/net",
+				string(identity.ActionUnitReadSecrets)+" opentofu:acme/net",
+				string(identity.ActionUnitWrite)+" opentofu:acme/net",
+				string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
+			)...), handlerDeps{jobs: newFakeJobs(unstoredJob(t)), entries: auditStore})
+			cfg.Authenticator = jobTokenAuthenticator{}
+			cfg.Unstored = &fakeUnstored{rec: unstoredReceipt(t), body: []byte("hello")}
+			cfg.UnstoredInstaller = &fakeInstaller{}
+			cfg.StateGuard = stategate.Off("test")
+			h := serveConfig(t, cfg)
+
+			rec := serveWith(t, h, tc.method, tc.path, testToken, tc.body)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("%s = %d %s, want 404 for a job token", tc.name, rec.Code, rec.Body.String())
+			}
+			if len(auditStore.entries) == 0 || auditStore.entries[len(auditStore.entries)-1].Outcome == "success" {
+				t.Fatalf("audit entries = %+v, want a denial", auditStore.entries)
+			}
+		})
+	}
+}
+
+func TestUnstoredStateStoreRefusals(t *testing.T) {
+	t.Parallel()
+
+	body := []byte("hello")
+	authz := newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitWrite)+" opentofu:acme/net",
+		string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
+	)...)
+	payload, _ := json.Marshal(map[string]string{"sha256": unstoredSHA, "version": ""})
+
+	for _, tc := range []struct {
+		name     string
+		install  error
+		guard    stategate.Guard
+		want     int
+		wantCode string
+	}{
+		{"gate refusal", nil, denyGuard{}, http.StatusForbidden, "access.denied"},
+		{"manual lock", workspace.ErrLocked, stategate.Off("test"), http.StatusConflict, "state-version.upload-locked"},
+		{"hold ended", workspace.ErrUnstoredNotHeld, stategate.Off("test"), http.StatusConflict, "unstored-state.not-held"},
+		{"already stored", workspace.ErrUnstoredStored, stategate.Off("test"), http.StatusConflict, "unstored-state.stored"},
+		{"late receipt", workspace.ErrUnstoredLate, stategate.Off("test"), http.StatusConflict, "unstored-state.late"},
+		{"partial claim", workspace.ErrUnstoredClaimed, stategate.Off("test"), http.StatusConflict, "unstored-state.claimed"},
+		{"not next", workspace.ErrUnstoredNotNext, stategate.Off("test"), http.StatusConflict, "unstored-state.not-next"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc := &fakeUnstored{rec: unstoredReceipt(t), body: body}
+			inst := &fakeInstaller{err: tc.install}
+			cfg := handlerConfig(t, authz, handlerDeps{jobs: newFakeJobs(unstoredJob(t)), entries: newTestAudit()})
+			cfg.Unstored = svc
+			cfg.UnstoredInstaller = inst
+			cfg.StateGuard = tc.guard
+			h := serveConfig(t, cfg)
+
+			rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), testToken, payload)
+			if rec.Code != tc.want {
+				t.Fatalf("%s = %d %s, want %d", tc.name, rec.Code, rec.Body.String(), tc.want)
+			}
+			if tc.wantCode != "" && !strings.Contains(rec.Body.String(), tc.wantCode) {
+				t.Fatalf("%s body = %s, want code %s", tc.name, rec.Body.String(), tc.wantCode)
+			}
+			if tc.name == "gate refusal" && inst.called {
+				t.Fatal("the installer ran after a gate refusal")
+			}
+		})
+	}
+
+	// A missing state.write guard refuses the store closed.
+	cfg := handlerConfig(t, authz, handlerDeps{jobs: newFakeJobs(unstoredJob(t)), entries: newTestAudit()})
+	cfg.Unstored = &fakeUnstored{rec: unstoredReceipt(t), body: body}
+	cfg.UnstoredInstaller = &fakeInstaller{}
+	h := serveConfig(t, cfg)
+	rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), testToken, payload)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "gate.unavailable") {
+		t.Fatalf("POST without guard = %d %s, want 503 gate.unavailable", rec.Code, rec.Body.String())
+	}
+}
+
+func TestUnstoredStateJobDocument(t *testing.T) {
+	t.Parallel()
+
+	rec := unstoredReceipt(t)
+	rec.Timing = job.UnstoredLate
+	rec.ExpiresAt = time.Unix(5, 0).UTC()
+	rec.StoredVersionID = "sv-recovered"
+	rec.StoredBy = "alice"
+	rec.StoredAt = time.Unix(4, 0).UTC()
+	j := unstoredJob(t)
+	auditStore := newTestAudit()
+	authz := newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitRead)+" opentofu:acme/net",
+		string(identity.ActionUnitReadSecrets)+" opentofu:acme/net",
+	)...)
+	cfg := handlerConfig(t, authz, handlerDeps{jobs: newFakeJobs(j), entries: auditStore})
+	cfg.Unstored = &fakeUnstored{rec: rec}
+	cfg.LastDurable = fakeLastDurable{version: workspace.StateVersion{ID: "sv-current"}}
+	h := serveConfig(t, cfg)
+
+	resp := serveWith(t, h, http.MethodGet, jobPath("acme", testJob), testToken, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("GET job = %d %s", resp.Code, resp.Body.String())
+	}
+	var doc struct {
+		UnstoredState []struct {
+			Attempt            string `json:"attempt"`
+			Invocation         string `json:"invocation"`
+			Step               string `json:"step"`
+			Result             string `json:"result"`
+			LastDurableVersion string `json:"lastDurableVersion"`
+			Size               *int64 `json:"size"`
+			SHA256             string `json:"sha256"`
+			Limit              int64  `json:"limit"`
+			Late               bool   `json:"late"`
+			ReceivedAt         string `json:"receivedAt"`
+			ExpiresAt          string `json:"expiresAt"`
+			Stored             *struct {
+				Version string `json:"version"`
+				By      string `json:"by"`
+				At      string `json:"at"`
+			} `json:"stored"`
+		} `json:"unstoredState"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decode job: %v", err)
+	}
+	if len(doc.UnstoredState) != 1 {
+		t.Fatalf("unstoredState = %+v, want one item", doc.UnstoredState)
+	}
+	got := doc.UnstoredState[0]
+	if got.Attempt != unstoredAttempt || got.Invocation != unstoredInvocation || got.Step != "apply" ||
+		got.Result != job.UnstoredKept || got.LastDurableVersion != "sv-current" || got.SHA256 != unstoredSHA ||
+		got.Size == nil || *got.Size != 5 || got.Limit != job.MaxUnstoredStateBytes || !got.Late ||
+		got.ReceivedAt == "" || got.ExpiresAt == "" || got.Stored == nil ||
+		got.Stored.Version != "sv-recovered" || got.Stored.By != "alice" || got.Stored.At == "" {
+		t.Fatalf("unstoredState item = %+v", got)
+	}
+}
+
+func TestUnstoredStateDownloadRefusesBadShapes(t *testing.T) {
+	t.Parallel()
+
+	authz := newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitRead)+" opentofu:acme/net",
+		string(identity.ActionUnitReadSecrets)+" opentofu:acme/net",
+	)...)
+	for _, tc := range []struct {
+		name string
+		path string
+		rec  job.UnstoredReceipt
+		err  error
+	}{
+		{"bad attempt", "/attempts/att-x/invocations/" + unstoredInvocation + "/unstored-state", unstoredReceipt(t), nil},
+		{"other job", unstoredPath(""), func() job.UnstoredReceipt {
+			r := unstoredReceipt(t)
+			r.Job = otherJob
+			return r
+		}(), nil},
+		{"loss record", unstoredPath(""), func() job.UnstoredReceipt {
+			r := unstoredReceipt(t)
+			r.Result = job.UnstoredLost
+			return r
+		}(), nil},
+		{"store failure", unstoredPath(""), unstoredReceipt(t), errors.New("store down")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc := &fakeUnstored{rec: tc.rec, body: []byte("hello"), err: tc.err}
+			cfg := handlerConfig(t, authz, handlerDeps{jobs: newFakeJobs(unstoredJob(t)), entries: newTestAudit()})
+			cfg.Unstored = svc
+			cfg.UnstoredInstaller = &fakeInstaller{}
+			cfg.StateGuard = stategate.Off("test")
+			h := serveConfig(t, cfg)
+			path := tc.path
+			if !strings.HasPrefix(path, "/") {
+				path = "/api/dustpan/v1/namespaces/acme/jobs/" + testJob + path
+			}
+			rec := serveWith(t, h, http.MethodGet, path, testToken, nil)
+			if rec.Code == http.StatusOK {
+				t.Fatalf("%s GET succeeded with %q", tc.name, rec.Body.String())
+			}
+		})
+	}
+}

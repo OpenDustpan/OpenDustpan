@@ -37,7 +37,10 @@ type jobResponse struct {
 	// ChangeHold is absent on lists and mutations, null on a read with no
 	// open hold, and an object on a read with a recorded opening.
 	ChangeHold **changeHoldResponse `json:"changeHold,omitempty"`
-	Wait       string               `json:"wait,omitempty"`
+	// UnstoredState lists the recovery files of the changing steps of the
+	// job, newest first. It is absent on lists and mutations.
+	UnstoredState []unstoredStateResponse `json:"unstoredState,omitempty"`
+	Wait          string                  `json:"wait,omitempty"`
 	// WaitsFor is the ID of the job or of the change freeze that holds a queued
 	// job, or the kind of the object with the manual lock that holds it.
 	WaitsFor     string           `json:"waitsFor,omitempty"`
@@ -438,6 +441,9 @@ func (h *Handler) document(ctx context.Context, j *job.Job) (jobResponse, error)
 	out.Pool = name
 
 	if err := h.fillChangeHold(ctx, j, &out); err != nil {
+		return jobResponse{}, err
+	}
+	if err := h.fillUnstoredState(ctx, j, &out); err != nil {
 		return jobResponse{}, err
 	}
 

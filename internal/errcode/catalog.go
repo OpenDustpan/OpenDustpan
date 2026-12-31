@@ -152,6 +152,7 @@ func lastAreas() []func() []Spec {
 		unitSettingsSpecs,
 		trustRuleSpecs,
 		unitSpecs,
+		unstoredStateSpecs,
 		updateSpecs,
 		upgradeSpecs,
 		viewSpecs,

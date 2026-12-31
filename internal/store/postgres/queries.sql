@@ -643,14 +643,23 @@ FROM updates
 WHERE stack_id = $1 AND id = $2
 FOR SHARE;
 
--- name: ConfirmChangeHold :one
+-- name: ConfirmChangeHold :execrows
 -- Ends the hold of one phase with the signed result of the claim that began
--- it. A hold that opened or ended stays as it is.
+-- it, only when the attempt stored a durable final state and no later state
+-- write of the attempt was refused. A hold that opened or ended stays as it is.
 UPDATE change_holds SET ended_at_ms = sqlc.arg(ended_at_ms), end_kind = 'confirmed'
 WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
   AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
   AND opened_at_ms IS NULL AND ended_at_ms IS NULL
-RETURNING state_stored;
+  AND state_stored AND NOT state_refused;
+
+-- name: GetChangeHoldForConfirm :one
+-- Reads the state of one unopened hold and identifies the attempt of the
+-- claim that asks to confirm it. A different claim is not that attempt.
+SELECT state_stored, state_refused FROM change_holds
+WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL;
 
 -- name: DeleteChangeHoldsOfUnit :exec
 -- Deletes the change holds of a unit that is purged, with the ended ones.
@@ -712,12 +721,13 @@ SELECT EXISTS (
 -- under the same claim keeps it. A row that ended, that opened or that is of
 -- another claim gives no row, so the step cannot begin without a hold.
 INSERT INTO change_holds (
-    unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, started_at_ms
+    unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, started_at_ms, base_state_version_id
 )
 VALUES (
     sqlc.arg(unit_id), sqlc.arg(cause), sqlc.arg(job_id), sqlc.arg(phase),
     (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)),
-    sqlc.arg(tool), sqlc.arg(operation_id), sqlc.arg(claim_token), sqlc.arg(started_at_ms)
+    sqlc.arg(tool), sqlc.arg(operation_id), sqlc.arg(claim_token), sqlc.arg(started_at_ms),
+    sqlc.arg(base_state_version_id)
 )
 ON CONFLICT (unit_id, cause, job_id, phase) DO UPDATE SET claim_token = excluded.claim_token
 WHERE change_holds.claim_token = excluded.claim_token AND change_holds.operation_id = excluded.operation_id
@@ -809,6 +819,7 @@ ORDER BY h.opened_at_ms, h.job_id, h.phase;
 -- apply claim of the unit. An operation that does not exist or does not run
 -- gives the token 0.
 SELECT h.unit_id, h.cause, h.job_id, h.phase, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code, h.accepted_outcome,
+       h.state_stored, h.state_refused, h.base_state_version_id,
        h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason,
        CAST(COALESCE(o.claim_token, 0) AS BIGINT) AS lease_token,
        CAST(COALESCE(o.claim_expires_at_ms, 0) AS BIGINT) AS lease_until_ms,
@@ -824,21 +835,97 @@ ORDER BY h.started_at_ms, h.job_id, h.phase;
 
 -- name: MarkStackHoldStored :exec
 -- A checkpoint of the update bound to this claim reached storage.
-UPDATE change_holds SET state_stored = TRUE
+UPDATE change_holds SET state_stored = TRUE, state_refused = FALSE
 WHERE unit_id = sqlc.arg(unit_id) AND job_id = sqlc.arg(job_id)
   AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
-  AND opened_at_ms IS NULL AND ended_at_ms IS NULL AND NOT state_stored;
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL;
 
 -- name: MarkWorkspaceHoldStored :exec
 -- Read the attempt recorded at declaration, never an origin supplied at finalization.
-UPDATE change_holds SET state_stored = TRUE
-WHERE unit_id = sqlc.arg(unit_id) AND opened_at_ms IS NULL AND ended_at_ms IS NULL AND NOT state_stored
+UPDATE change_holds SET state_stored = TRUE, state_refused = FALSE,
+  base_state_version_id = sqlc.arg(version_id)
+WHERE unit_id = sqlc.arg(unit_id) AND opened_at_ms IS NULL AND ended_at_ms IS NULL
   AND EXISTS (
       SELECT 1 FROM state_versions AS v
       WHERE v.workspace_id = change_holds.unit_id AND v.id = sqlc.arg(version_id) AND v.status = 'finalized'
         AND v.origin_job = change_holds.job_id
         AND v.origin_attempt = change_holds.operation_id || '/' || CAST(change_holds.claim_token AS TEXT)
   );
+
+-- name: MarkChangeHoldRefused :execrows
+-- The server refused a state write of the attempt after the changing step
+-- began. A later stored final state clears this mark.
+UPDATE change_holds SET state_refused = TRUE
+WHERE unit_id = sqlc.arg(unit_id) AND job_id = sqlc.arg(job_id)
+  AND operation_id = sqlc.arg(operation_id) AND claim_token = sqlc.arg(claim_token)
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
+-- name: GetDurableOperationClaim :one
+SELECT claim_token, claim_expires_at_ms, state FROM durable_operations WHERE id = sqlc.arg(id);
+
+-- name: LauncherSessionForClaim :one
+SELECT EXISTS (
+    SELECT 1 FROM runner_sessions AS s
+    WHERE s.id = sqlc.arg(session_id) AND s.operation_id = sqlc.arg(operation_id)
+      AND s.token = sqlc.arg(token) AND s.kind = 'launcher'
+);
+
+-- name: GetJobUnstoredState :one
+SELECT u.namespace_id, u.job_id, u.attempt_id, u.invocation_id, u.workspace_id, u.session_id, u.step, u.claim_id,
+       u.timing, u.result, u.reason, u.item_key, u.blob_key, u.stored_md5, u.stored_size, u.sha256, u.size,
+       u.received_at_ms, u.stored_at_ms, u.expires_at_ms, u.reconciled_at_ms, u.stored_version_id, u.stored_by
+FROM job_unstored_states AS u
+JOIN namespaces AS n ON n.id = u.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND u.job_id = sqlc.arg(job_id)
+  AND u.attempt_id = sqlc.arg(attempt_id) AND u.invocation_id = sqlc.arg(invocation_id);
+
+-- name: ListJobUnstoredStates :many
+SELECT u.namespace_id, u.job_id, u.attempt_id, u.invocation_id, u.workspace_id, u.session_id, u.step, u.claim_id,
+       u.timing, u.result, u.reason, u.item_key, u.blob_key, u.stored_md5, u.stored_size, u.sha256, u.size,
+       u.received_at_ms, u.stored_at_ms, u.expires_at_ms, u.reconciled_at_ms, u.stored_version_id, u.stored_by
+FROM job_unstored_states AS u
+JOIN namespaces AS n ON n.id = u.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND u.job_id = sqlc.arg(job_id)
+ORDER BY u.received_at_ms DESC, u.invocation_id ASC;
+
+-- name: InsertJobUnstoredState :execrows
+INSERT INTO job_unstored_states (
+    namespace_id, job_id, attempt_id, invocation_id, workspace_id, session_id, step, claim_id, timing, result, reason,
+    item_key, blob_key, stored_md5, stored_size, sha256, size, received_at_ms, stored_at_ms, expires_at_ms,
+    stored_version_id, stored_by
+) VALUES (
+    sqlc.arg(namespace_id), sqlc.arg(job_id), sqlc.arg(attempt_id), sqlc.arg(invocation_id), sqlc.arg(workspace_id),
+    sqlc.arg(session_id), sqlc.arg(step), sqlc.arg(claim_id), sqlc.arg(timing), sqlc.arg(result), sqlc.arg(reason),
+    sqlc.arg(item_key), sqlc.arg(blob_key), sqlc.arg(stored_md5), sqlc.arg(stored_size), sqlc.arg(sha256), sqlc.arg(size),
+    sqlc.arg(received_at_ms), sqlc.arg(stored_at_ms), sqlc.arg(expires_at_ms), sqlc.arg(stored_version_id),
+    sqlc.arg(stored_by)
+) ON CONFLICT (namespace_id, job_id, attempt_id, invocation_id) DO NOTHING;
+
+-- name: MarkJobUnstoredStateStored :execrows
+UPDATE job_unstored_states SET stored_version_id = sqlc.arg(stored_version_id), stored_by = sqlc.arg(stored_by)
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND job_id = sqlc.arg(job_id) AND attempt_id = sqlc.arg(attempt_id) AND invocation_id = sqlc.arg(invocation_id)
+  AND result = 'kept' AND timing = 'timely' AND stored_version_id = '';
+
+-- name: GetUnstoredStoreHold :one
+SELECT phase, operation_id, claim_token FROM change_holds
+WHERE unit_id = sqlc.arg(unit_id) AND job_id = sqlc.arg(job_id) AND cause = 'end-not-confirmed'
+  AND phase = sqlc.arg(phase) AND opened_at_ms IS NOT NULL AND ended_at_ms IS NULL;
+
+-- name: JobPartClaimExists :one
+SELECT EXISTS (
+    SELECT 1 FROM workspace_claims
+    WHERE workspace_id = sqlc.arg(workspace_id) AND job_id = sqlc.arg(job_id) AND job_id <> ''
+      AND (strict_case <> 'whole-workspace' OR addresses <> '[]')
+);
+
+-- name: JobTerminalInUnit :one
+SELECT EXISTS (
+    SELECT 1 FROM jobs
+    WHERE id = sqlc.arg(job_id) AND unit_id = sqlc.arg(unit_id)
+      AND state IN ('succeeded', 'failed', 'canceled')
+);
 
 -- name: OpenChangeHold :execrows
 -- Opens the hold of one phase. A hold that opened or ended stays as it is.

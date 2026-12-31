@@ -31,6 +31,7 @@ func (t *jobTx) InsertHold(ctx context.Context, ns namespace.Name, tool string, 
 	n, err := t.q.InsertChangeHold(ctx, db.InsertChangeHoldParams{
 		UnitID: h.UnitID, Cause: string(h.Cause), JobID: h.Job, Phase: int64(h.Phase), Namespace: ns.String(),
 		Tool: tool, OperationID: h.Operation, ClaimToken: h.Token, StartedAtMs: codec.Millis(h.StartedAt),
+		BaseStateVersionID: h.BaseStateVersionID,
 	})
 	if err != nil {
 		return fmt.Errorf("insert change hold: %w", err)
@@ -53,21 +54,40 @@ func (t *jobTx) StandingHolds(ctx context.Context, unitID string, now time.Time)
 // ConfirmHold implements jobstore.HoldTx.
 func (t *jobTx) ConfirmHold(
 	ctx context.Context, key changehold.Key, claim durable.Claim, at time.Time,
-) (bool, error) {
-	stored, err := t.q.ConfirmChangeHold(ctx, db.ConfirmChangeHoldParams{
+) (changehold.ConfirmResult, error) {
+	params := db.GetChangeHoldForConfirmParams{
+		UnitID: key.UnitID, Cause: string(key.Cause), JobID: key.Job, Phase: int64(key.Phase),
+		OperationID: string(claim.Operation), ClaimToken: claim.Token,
+	}
+	state, err := t.q.GetChangeHoldForConfirm(ctx, params)
+	if errors.Is(err, sql.ErrNoRows) {
+		return changehold.ConfirmOpened, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read change hold for confirmation: %w", err)
+	}
+
+	result := changehold.ConfirmMissing
+	if state.StateRefused != 0 {
+		result = changehold.ConfirmRefused
+	}
+	if state.StateStored == 0 || state.StateRefused != 0 {
+		return result, nil
+	}
+
+	n, err := t.q.ConfirmChangeHold(ctx, db.ConfirmChangeHoldParams{
 		EndedAtMs: sql.NullInt64{Int64: codec.Millis(at), Valid: true}, UnitID: key.UnitID,
 		Cause: string(key.Cause), JobID: key.Job, Phase: int64(key.Phase),
 		OperationID: string(claim.Operation), ClaimToken: claim.Token,
 	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-
 	if err != nil {
-		return false, fmt.Errorf("confirm change hold: %w", err)
+		return "", fmt.Errorf("confirm change hold: %w", err)
+	}
+	if n != 1 {
+		return changehold.ConfirmOpened, nil
 	}
 
-	return stored == 0, nil
+	return changehold.ConfirmConfirmed, nil
 }
 
 // RecordHoldResult implements jobstore.HoldTx.
@@ -270,6 +290,8 @@ func standingHolds(ctx context.Context, q *db.Queries, unitID string, now time.T
 				OpenedAt: holdTime(r.OpenedAtMs), OpenCode: changehold.OpenCode(r.OpenCode),
 				EndedAt: holdTime(r.EndedAtMs), EndKind: changehold.EndKind(r.EndKind),
 				EndedBy: r.EndedBy, EndReason: r.EndReason,
+				StateStored: r.StateStored == 1, StateRefused: r.StateRefused == 1,
+				BaseStateVersionID: r.BaseStateVersionID,
 			},
 			Lease:    changehold.Lease{Token: r.LeaseToken, Until: time.UnixMilli(r.LeaseUntilMs).UTC()},
 			HasClaim: r.HasClaim, AcceptedOutcome: r.AcceptedOutcome,
@@ -452,6 +474,8 @@ func (t *jobTx) HoldForOpening(ctx context.Context, in changehold.Opening) (*cha
 		OpenedAt: holdTime(row.OpenedAtMs), OpenCode: changehold.OpenCode(row.OpenCode),
 		EndedAt: holdTime(row.EndedAtMs), EndKind: changehold.EndKind(row.EndKind),
 		EndedBy: row.EndedBy, EndReason: row.EndReason,
+		StateStored: row.StateStored == 1, StateRefused: row.StateRefused == 1,
+		BaseStateVersionID: row.BaseStateVersionID,
 	}
 	if validateErr := h.Validate(); validateErr != nil {
 		return nil, false, validateErr

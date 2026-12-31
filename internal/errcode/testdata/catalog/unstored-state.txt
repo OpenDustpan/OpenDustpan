@@ -1,0 +1,6 @@
+unstored-state.claimed
+unstored-state.late
+unstored-state.none
+unstored-state.not-held
+unstored-state.not-next
+unstored-state.stored

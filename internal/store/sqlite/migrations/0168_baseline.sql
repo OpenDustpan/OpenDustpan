@@ -511,6 +511,8 @@ CREATE TABLE change_holds (
     ended_by      TEXT    NOT NULL DEFAULT '',
     end_reason    TEXT    NOT NULL DEFAULT '',
     state_stored  INTEGER NOT NULL DEFAULT 0 CHECK (state_stored IN (0, 1)),
+    state_refused INTEGER NOT NULL DEFAULT 0 CHECK (state_refused IN (0, 1)),
+    base_state_version_id TEXT NOT NULL DEFAULT '',
     accepted_outcome TEXT NOT NULL DEFAULT '' CHECK (accepted_outcome IN ('', 'succeeded', 'failed')),
     CHECK (accepted_outcome = '' OR opened_at_ms IS NOT NULL),
     PRIMARY KEY (unit_id, cause, job_id, phase),
@@ -1643,7 +1645,7 @@ CREATE TABLE item_keys (
     id             TEXT    NOT NULL PRIMARY KEY,
     namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
     scope_id       TEXT    NOT NULL,
-    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log')),
+    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log', 'unstored-state')),
     item           TEXT    NOT NULL,
     wrapper_id     TEXT    NOT NULL,
     created_at_ms  INTEGER NOT NULL,
@@ -1709,6 +1711,47 @@ CREATE TABLE job_tokens (
     expires_at_ms   INTEGER NOT NULL,
     created_at_ms   INTEGER NOT NULL
 ) STRICT;
+
+CREATE TABLE job_unstored_states (
+    namespace_id       TEXT    NOT NULL REFERENCES namespaces (id),
+    job_id             TEXT    NOT NULL CHECK (job_id <> ''),
+    attempt_id         TEXT    NOT NULL CHECK (attempt_id <> ''),
+    invocation_id      TEXT    NOT NULL CHECK (invocation_id <> ''),
+    workspace_id       TEXT    NOT NULL CHECK (workspace_id <> ''),
+    session_id         TEXT    NOT NULL CHECK (session_id <> ''),
+    step               TEXT    NOT NULL CHECK (step <> ''),
+    claim_id           TEXT    NOT NULL CHECK (claim_id <> ''),
+    timing             TEXT    NOT NULL CHECK (timing IN ('timely', 'late')),
+    result             TEXT    NOT NULL CHECK (result IN ('kept', 'lost')),
+    reason             TEXT    NOT NULL DEFAULT '',
+    item_key           TEXT    NOT NULL DEFAULT '',
+    blob_key           TEXT    NOT NULL DEFAULT '' CHECK (length(blob_key) <= 512),
+    stored_md5         TEXT    NOT NULL DEFAULT '',
+    stored_size        INTEGER,
+    sha256             TEXT    NOT NULL DEFAULT '',
+    size               INTEGER,
+    received_at_ms     INTEGER NOT NULL,
+    stored_at_ms       INTEGER,
+    expires_at_ms      INTEGER,
+    reconciled_at_ms   INTEGER,
+    stored_version_id  TEXT    NOT NULL DEFAULT '',
+    stored_by          TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (namespace_id, job_id, attempt_id, invocation_id),
+    CHECK ((result = 'kept' AND reason = '' AND item_key <> '' AND blob_key <> ''
+            AND stored_md5 <> '' AND stored_size IS NOT NULL AND stored_at_ms IS NOT NULL)
+        OR (result = 'lost' AND reason <> '' AND item_key = '' AND blob_key = ''
+            AND stored_md5 = '' AND stored_size IS NULL AND stored_at_ms IS NULL)),
+    CHECK ((stored_version_id = '') = (stored_by = '')),
+    CHECK ((size IS NULL) = (size IS NULL) AND (size IS NULL OR size >= 0)),
+    CHECK ((stored_size IS NULL) = (stored_at_ms IS NULL)),
+    CHECK (timing IN ('timely', 'late')),
+    CHECK (reason IN ('', 'too-large', 'not-readable', 'not-accepted')),
+    CHECK (sha256 = '' OR (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'))
+) STRICT;
+
+CREATE INDEX job_unstored_states_expiry ON job_unstored_states (expires_at_ms) WHERE expires_at_ms > 0;
+
+CREATE INDEX job_unstored_states_job ON job_unstored_states (job_id);
 
 CREATE TABLE drift_results (
     unit_id        TEXT    NOT NULL PRIMARY KEY,
@@ -1984,7 +2027,7 @@ CREATE TABLE redactions (
     namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
     tool           TEXT    NOT NULL CHECK (tool <> ''),
     unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
-    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log')),
+    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log', 'unstored-state')),
     item_id        TEXT    NOT NULL CHECK (item_id <> ''),
     cause          TEXT    NOT NULL CHECK (cause IN ('request', 'retention', 'restore')),
     -- The reason of the person. It holds no text of the match.

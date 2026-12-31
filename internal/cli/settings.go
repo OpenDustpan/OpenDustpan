@@ -833,6 +833,31 @@ var Settings = []*Setting{
 		referenceNone,
 	),
 	stringSetting(
+		"attempt", "", "",
+		"server-derived attempt ID of a recovery file",
+		referenceNone,
+	),
+	stringSetting(
+		"invocation", "", "",
+		"server-derived invocation ID of a recovery file",
+		referenceNone,
+	),
+	stringSetting(
+		"out", "", "",
+		"new file to create with mode 0600 for the recovery file bytes",
+		referenceNone,
+	),
+	stringSetting(
+		"sha256", "", "",
+		"reviewed lower-case SHA-256 of the recovery file to store",
+		referenceNone,
+	),
+	stringSetting(
+		"version", "", "",
+		"expected current state version for the recovery file store, or empty for no state",
+		referenceNone,
+	),
+	stringSetting(
 		"backup", "", "",
 		"backup ID to check or restore, for example bkp-aaa",
 		referenceNone,

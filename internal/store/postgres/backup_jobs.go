@@ -70,6 +70,16 @@ func pgCopyJobTables() []pgCopyTable {
 			orderBy: []string{"log_id", pgColSeq},
 		},
 		{
+			table: "job_unstored_states",
+			columns: []string{
+				pgColNamespaceID, pgColJobID, "attempt_id", "invocation_id", "workspace_id", "session_id", "step",
+				"claim_id", "timing", "result", "reason", "item_key", pgColBlobKey, "stored_md5", "stored_size",
+				"sha256", "size", "received_at_ms", "stored_at_ms", "expires_at_ms", "reconciled_at_ms",
+				"stored_version_id", "stored_by",
+			},
+			orderBy: []string{pgColNamespaceID, pgColJobID, "attempt_id", "invocation_id"},
+		},
+		{
 			table:   changeHoldTable,
 			columns: changeHoldColumns(),
 			orderBy: []string{pgColUnitID, pgColCause, pgColJobID, pgColPhase},

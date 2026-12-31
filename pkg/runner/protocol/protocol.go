@@ -129,6 +129,8 @@ const (
 	// the claim (runner.SweepClaimer.Report). Only the session key of the
 	// claim can upload it.
 	PathSessionSweepReport = Prefix + "/session/sweep-report"
+	// PathSessionUnstoredState uploads the recovery file of a changing step.
+	PathSessionUnstoredState = Prefix + "/session/unstored-state/{step}"
 	// PathSessionFinish ends the phase with its outcome (Finish).
 	PathSessionFinish = Prefix + "/session/finish"
 )
@@ -288,6 +290,7 @@ const (
 	ErrorVersionAhead       = "version-ahead"       // 426: retry with backoff
 	ErrorRateLimited        = "rate-limited"        // 429 with Retry-After
 	ErrorUnavailable        = "unavailable"         // 503 with Retry-After
+	ErrorTooLarge           = "too-large"           // 413: the recovery file is above the state upload limit
 )
 
 // The codes of Error of the paths of the job proxy, and the HTTP status of
@@ -1004,6 +1007,19 @@ type Finish struct {
 	// the server keeps the change hold on the unit even when this report
 	// says the phase succeeded. A state lock that the step still holds stays.
 	LeaseLost bool `json:"leaseLost,omitempty"`
+	// UnstoredState is the recovery file fact of the changing step, or absent
+	// when the launcher found no new file.
+	UnstoredState *UnstoredState `json:"unstoredState,omitempty"`
+}
+
+// UnstoredState is what the launcher reports about the recovery file
+// errored.tfstate of one changing step.
+type UnstoredState struct {
+	Step   string `json:"step"`
+	Result string `json:"result"`
+	Size   *int64 `json:"size,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // ResourcesLeft is a count of the managed resources in one state.

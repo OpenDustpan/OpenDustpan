@@ -65,12 +65,20 @@ const (
 	OpenReconciled OpenCode = "reconciled"
 	// OpenRestored is a hold that was not open when a restore ran.
 	OpenRestored OpenCode = "restored"
+	// OpenFinalStateMissing is a phase that ended with no stored final state:
+	// the signed finish carried no final save, or the launcher kept or lost
+	// the recovery file. A refresh cannot clear this hold.
+	OpenFinalStateMissing OpenCode = "final-state-missing"
+	// OpenFinalStateRefused is a phase whose last state write the server
+	// refused, even when the launcher reported nothing.
+	OpenFinalStateRefused OpenCode = "final-state-refused"
 )
 
 // Valid reports whether c is a code of this package.
 func (c OpenCode) Valid() bool {
 	switch c {
-	case OpenLeaseEnded, OpenLeaseLost, OpenStepNotEnded, OpenGivenBack, OpenCanceled, OpenReconciled, OpenRestored:
+	case OpenLeaseEnded, OpenLeaseLost, OpenStepNotEnded, OpenGivenBack, OpenCanceled, OpenReconciled, OpenRestored,
+		OpenFinalStateMissing, OpenFinalStateRefused:
 		return true
 	default:
 		return false
@@ -113,6 +121,17 @@ type Hold struct {
 	// EndedBy is the person of a release, and EndReason the reason.
 	EndedBy   string
 	EndReason string
+
+	// StateStored is true when the unit stored a durable final state version
+	// of this attempt after the changing step began.
+	StateStored bool
+	// StateRefused is true when the server refused the last state write of
+	// this attempt after the changing step began.
+	StateRefused bool
+	// BaseStateVersionID is the last durable state version of the unit of
+	// this attempt: the version at the recorded start, then each stored
+	// version. It is empty for a unit with no state.
+	BaseStateVersionID string
 }
 
 // Validate returns an error that wraps ErrInvalid for a hold that no write
@@ -228,6 +247,8 @@ func (h *Hold) validateRecord() error {
 		return fmt.Errorf("%w: the phase, the claim or the start is missing", ErrInvalid)
 	case h.OpenedAt.IsZero() != (h.OpenCode == ""):
 		return fmt.Errorf("%w: the opening has no time or no known code", ErrInvalid)
+	case len(h.BaseStateVersionID) > 128:
+		return fmt.Errorf("%w: the base state version ID is too long", ErrInvalid)
 	default:
 		return h.validateEnd()
 	}
@@ -313,7 +334,7 @@ func checkRows(rows []Row, u Unit, now time.Time, blocks func(*Hold, Standing) b
 		if blocks(h, Standing{Lease: rows[i].Lease, HasClaim: rows[i].HasClaim, Now: now}) {
 			return &HeldError{
 				Noun: u.Noun, Name: u.Name, Namespace: u.Namespace, UnitID: u.ID, Job: h.Job,
-				Running: h.Live(rows[i].Lease, now),
+				Running: h.Live(rows[i].Lease, now), OpenCode: h.OpenCode,
 			}
 		}
 	}
@@ -331,6 +352,8 @@ type HeldError struct {
 	Job       string
 	// Running is true while the job of the hold runs.
 	Running bool
+	// OpenCode is the reason of the opening when the hold is open, else empty.
+	OpenCode OpenCode
 }
 
 // Error returns the refusal with the one command that helps.
@@ -338,6 +361,10 @@ func (e *HeldError) Error() string {
 	if e.Running {
 		return fmt.Sprintf("%s %s has a change hold: the job %s changes it now. "+
 			"Wait for the end of the job, then try again", e.Noun, e.Name, e.Job)
+	}
+	if e.OpenCode == OpenFinalStateMissing || e.OpenCode == OpenFinalStateRefused {
+		return fmt.Sprintf("%s %s has a change hold: Final state missing. Further writes are blocked. "+
+			"Examine the infrastructure, then run %s", e.Noun, e.Name, e.ReleaseCommand())
 	}
 
 	return fmt.Sprintf("%s %s has a change hold: the end of the job %s is not confirmed. "+

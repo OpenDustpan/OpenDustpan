@@ -142,6 +142,9 @@ type Outcome struct {
 	// executor and no proof: the server uses it only for a state that the client
 	// encrypted.
 	ResourcesLeft *ResourceCount
+	// UnstoredState is what the launcher reports about a recovery file of a
+	// changing step: kept, lost or nil when it found no new file.
+	UnstoredState *UnstoredState
 }
 
 // Claimer is the port through which an executor takes, keeps and ends a

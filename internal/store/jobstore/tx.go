@@ -405,10 +405,11 @@ type HoldTx interface {
 	// StandingHolds returns the holds of the unit unitID that did not end, as
 	// they are at now.
 	StandingHolds(ctx context.Context, unitID string, now time.Time) ([]changehold.Row, error)
-	// ConfirmHold ends the hold of key that claim began, at the time
-	// at. It reports true only if it ended a live hold and the claim stored
-	// no state since that hold began.
-	ConfirmHold(ctx context.Context, key changehold.Key, claim durable.Claim, at time.Time) (bool, error)
+	// ConfirmHold ends the unopened hold of key that claim began, at the
+	// time at, only when the attempt stored a durable final state version and
+	// the server recorded no refused state write after that. It reports the
+	// reason when the hold stays unopened for a person.
+	ConfirmHold(ctx context.Context, key changehold.Key, claim durable.Claim, at time.Time) (changehold.ConfirmResult, error)
 	// RecordHoldResult keeps the first accepted result for an open hold of
 	// this phase and claim. It never opens, confirms or releases a hold.
 	RecordHoldResult(ctx context.Context, key changehold.Key, claim durable.Claim, state job.State) error

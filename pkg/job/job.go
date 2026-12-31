@@ -690,6 +690,10 @@ type Phase struct {
 	Decision   *PlanDecision
 	StartedAt  time.Time
 	FinishedAt time.Time
+	// ReportedAt is the time the phase ended with a signed result of its
+	// holder, or zero. A finish closes the recovery window of the phase at
+	// this time, even when a hold stays open for a missing final state.
+	ReportedAt time.Time
 }
 
 // DeliveryResult is what the deliver phase of a write-back job wrote.

@@ -277,6 +277,7 @@ var Tables = []string{
 	"job_plans",
 	"job_logs",
 	"job_log_chunks",
+	"job_unstored_states",
 	"change_holds",
 	"profiles",
 	"profile_revisions",

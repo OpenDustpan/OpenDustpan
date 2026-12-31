@@ -47,6 +47,19 @@ access token or a console session.
 | `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-plans` on the same object | What the stored plan of the job changes, with masked values |
 | `GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` | The same actions as for the log | A page of the requests that the steps of a phase sent through the job proxy |
 | `POST /namespaces/{namespace}/jobs/{job_id}/plan/reveal` | The same as for the summary, and `unit:read-secrets` on the stack or workspace of the job | The same summary with the plain values |
+| `GET /namespaces/{namespace}/jobs/{job_id}/attempts/{attempt}/invocations/{invocation}/unstored-state` | `namespace:read`, `job:read`, `unit:read` and `unit:read-secrets` on the stack or workspace of the job. A person only | The kept recovery file bytes, as `application/octet-stream`. Every answer writes a `reveal` audit entry |
+| `POST /namespaces/{namespace}/jobs/{job_id}/attempts/{attempt}/invocations/{invocation}/unstored-state/store` | `namespace:read`, `job:read`, `unit:write` and `unit:write-forced` on the stack or workspace of the job. A person only, and the `state.write` gate and manual lock checks apply | The job document after the recovery file becomes the next state version |
+
+The recovery file routes exist only when the server keeps recovery files. The
+get route answers 404 `job.not-found` for a missing job or an attempt and
+invocation that do not name a receipt, and 404 `unstored-state.none` for a
+lost receipt. Both routes refuse a job token. A store request sends
+`{"sha256":"...","version":"..."}` with the reviewed lowercase SHA-256 and the
+expected current state version, or an empty version for a workspace with no
+state. The store answers 409 with `unstored-state.late`, `unstored-state.stored`,
+`unstored-state.not-held`, `unstored-state.claimed` or `unstored-state.not-next`,
+and 409 with the state lock code under a manual lock. A gate refusal answers
+403 `access.denied`. The store never clears the change hold.
 
 The server serves the `POST` route only when it has the stores of runners, the
 inventory and the gates. Without them, the server serves the `GET` routes only. The
@@ -926,7 +939,8 @@ launcher gets an error and can send the end of the phase again.
 | `operation` | `plan`, `apply`, `destroy` or `refresh` |
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
-| `changeHold` | On a read of one job, the time the hold opened (`openedAt`, RFC 3339) and the reason code (`reason`). The built-in stores return `null` if the job has no recorded open hold. Lists and writes omit this field. |
+| `changeHold` | On a read of one job, the time the hold opened (`openedAt`, RFC 3339) and the reason code (`reason`). Reason codes include `lease-ended`, `lease-lost-reported`, `step-not-ended`, `given-back`, `canceled`, `reconciled`, `restored`, `final-state-missing` and `final-state-refused`. The built-in stores return `null` if the job has no recorded open hold. Lists and writes omit this field. |
+| `unstoredState` | On a read of one job, the recovery files of its changing steps, newest first. Each item has `attempt`, `invocation`, `step`, `result` (`kept` or `lost`), `reason` for a loss, `lastDurableVersion`, `size`, `sha256`, `limit` in bytes, `late`, `receivedAt` and optional `expiresAt` in RFC 3339. After a person stores a kept file, `stored` has `version`, `by` and `at`. Lists and writes omit this field. |
 | `outcomeCode` | On a read of one job, `end-not-confirmed` when the job has an open change hold. The hold stays even if the server accepts a result later. |
 | `outcome` | On a read of one job with an open hold, the result the server accepted for that attempt (`succeeded` or `failed`). Without a record of that result, the answer is `unknown`, even if a restore marked the job as failed. A failed job can still have changed resources. |
 | `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked`, `change-hold`, `approval-defaults` or `plan-gates`. Or `git-host-budget`: a `dispatched` write-back job waits for its share of the calls to the Git host, and the server takes it again after the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. `plan-gates` means that no gate decision lets the apply of the stored plan start. The apply phase does not start. The `decision` of the apply phase names the decision record that says why. After a `warn` the job waits for a person who [starts the apply](#start-an-apply-after-a-warn). A start by a user of the development sign-in does not count on a production installation: cancel such a job. After `awaiting-approval` it waits, because the server cannot continue such a job yet. Cancel it, or change the program and start a new job. After an `error` the server asks the gates again after 10 minutes. With no `decision` it asks them at its next check. That does not help when the principal that started the job is deleted, disabled, replaced or an agent. It also does not help when the job names no credential that the gates know. `waitsFor` and the audit entry of the job then say so. Start a new job. The field is not there when nothing holds the job. |

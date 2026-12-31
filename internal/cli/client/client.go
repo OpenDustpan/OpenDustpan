@@ -38,6 +38,9 @@ var ErrUsage = errors.New(
 		"  opendustpan placement delete <namespace> <rule-id>\n" +
 		"  opendustpan runner pools list --namespace <namespace>\n" +
 		"  opendustpan job plan --namespace <namespace> <job-id>\n" +
+		"  opendustpan job unstored-state show --namespace <namespace> --attempt <attempt> --invocation <invocation> <job-id>\n" +
+		"  opendustpan job unstored-state read --namespace <namespace> --attempt <attempt> --invocation <invocation> --out <file> <job-id>\n" +
+		"  opendustpan job unstored-state store --namespace <namespace> --attempt <attempt> --invocation <invocation> --sha256 <sha256> --version <version> <job-id>\n" +
 		"  opendustpan units release-hold --namespace <namespace> <unit-id> --reason <text> [--deleted-at <time>] [--yes]\n" +
 		"  opendustpan registry release list --namespace <namespace>\n" +
 		"  opendustpan registry release show --namespace <namespace>\n" +

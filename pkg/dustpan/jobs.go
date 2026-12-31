@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/pulumiplan"
 	"opendustpan.org/opendustpan/internal/tofuplan"
@@ -107,6 +108,26 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		pools, members = cfg.runners, cfg.runners
 	}
 
+	var unstored jobsapi.UnstoredService
+	var installer jobsapi.UnstoredInstaller
+	var lastDurable jobsapi.LastDurableReader
+	var stateGuard stategate.Guard
+	if store, ok, err := newUnstoredStore(svc, cfg); err != nil {
+		return nil, err
+	} else if ok {
+		unstored = store
+		if svc.workspaces != nil {
+			installer = svc.workspaces
+			lastDurable = svc.workspaces
+		}
+		if svc.stateWrite.guard != nil {
+			stateGuard = svc.stateWrite.guard
+		}
+	}
+	if svc.workspaces != nil && lastDurable == nil {
+		lastDurable = svc.workspaces
+	}
+
 	config := jobsapi.Config{
 		Edits:         nil,
 		Decisions:     nil,
@@ -122,23 +143,27 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 			Poll: 0, MaxLife: 0, WriteTimeout: 0, PerPrincipal: 0, Total: 0,
 			Stopping: cfg.streamStop.isStopping,
 		},
-		Cursors:        cfg.secretWrapper,
-		Approvers:      jobApprovers(cfg),
-		Starter:        starter,
-		Principals:     NewJobApprovalReaders(principalStoreOf(cfg)).Principals,
-		Freezes:        nil,
-		Now:            cfg.now,
-		Workers:        cfg.watch,
-		Pools:          pools,
-		Runners:        members,
-		Authenticator:  cfg.authenticator,
-		Authorizer:     cfg.authorizer,
-		Audit:          neutralAudit,
-		OnAuditFailure: onFailure,
-		DenialLimiter:  cfg.denialLimiter,
-		Sessions:       cfg.sessionCookies,
-		Logger:         cfg.logger,
-		FreshPolicy:    freshPolicyOf(cfg),
+		Cursors:           cfg.secretWrapper,
+		Approvers:         jobApprovers(cfg),
+		Starter:           starter,
+		Principals:        NewJobApprovalReaders(principalStoreOf(cfg)).Principals,
+		Freezes:           nil,
+		Now:               cfg.now,
+		Workers:           cfg.watch,
+		Pools:             pools,
+		Runners:           members,
+		Authenticator:     cfg.authenticator,
+		Authorizer:        cfg.authorizer,
+		Audit:             neutralAudit,
+		OnAuditFailure:    onFailure,
+		DenialLimiter:     cfg.denialLimiter,
+		Sessions:          cfg.sessionCookies,
+		Logger:            cfg.logger,
+		FreshPolicy:       freshPolicyOf(cfg),
+		Unstored:          unstored,
+		UnstoredInstaller: installer,
+		LastDurable:       lastDurable,
+		StateGuard:        stateGuard,
 	}
 
 	err = addOptionalPorts(&config, svc, cfg)

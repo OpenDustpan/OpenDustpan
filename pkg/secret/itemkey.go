@@ -126,12 +126,14 @@ const (
 	ItemKindPlan ItemKind = "plan"
 	// ItemKindJobLog is one version of a job log, with all its chunks.
 	ItemKindJobLog ItemKind = "job-log"
+	// ItemKindUnstoredState is one kept recovery file of a changing step.
+	ItemKindUnstoredState ItemKind = "unstored-state"
 )
 
 // Valid reports whether k is one of the item kinds.
 func (k ItemKind) Valid() bool {
 	switch k {
-	case ItemKindState, ItemKindPlan, ItemKindJobLog:
+	case ItemKindState, ItemKindPlan, ItemKindJobLog, ItemKindUnstoredState:
 		return true
 	default:
 		return false

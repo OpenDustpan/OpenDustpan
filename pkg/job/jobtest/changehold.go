@@ -67,6 +67,7 @@ type holdCase struct {
 // them. With an outbox, the suite also checks the opening records.
 func RunChangeHolds(
 	t *testing.T, newHarness func(t *testing.T) (RecorderHarness, func(t *testing.T, unitID string) []string),
+	write func(*testing.T, RecorderHarness, job.PhaseClaim, identity.Object, string),
 ) {
 	t.Helper()
 
@@ -101,7 +102,7 @@ func RunChangeHolds(
 	h, holds := newHarness(t)
 	f := setUp(t, h.Harness)
 
-	for i, tc := range slices.Concat(confirmedHolds(), openHolds(), openSuccesses()) {
+	for i, tc := range slices.Concat(confirmedHolds(write), openHolds(), openSuccesses()) {
 		// The cases run one after the other, because each claims the next phase.
 		j := dispatched(t, h.Harness, f, plannedJob{
 			unit: unitName(i), op: job.OperationRefresh, steps: stepsThatMayFail(),
@@ -543,8 +544,11 @@ func testExpiryDuringCancelHolds(t *testing.T, h heldHarness) {
 }
 
 // confirmedHolds returns the cases with no hold or with a confirmed end.
-func confirmedHolds() []holdCase {
+func confirmedHolds(
+	write func(*testing.T, RecorderHarness, job.PhaseClaim, identity.Object, string),
+) []holdCase {
 	confirmed := []holdRow{{Phase: 0, OpenCode: "", EndKind: "confirmed"}}
+	opened := func(code string) []holdRow { return []holdRow{{Phase: 0, OpenCode: code, EndKind: ""}} }
 
 	return []holdCase{
 		{"no changing step began", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
@@ -555,16 +559,40 @@ func confirmedHolds() []holdCase {
 			t.Helper()
 			runSteps(t, h, a, noEnd)
 		}, []holdRow{{Phase: 0, OpenCode: "", EndKind: ""}}},
-		{"success", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
+		{"success with a final state", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
+			t.Helper()
+			runSteps(t, h, a, 0)
+			write(t, h, a.Claim, a.Job.Spec.Unit, "during")
+			finishPhase(t, h, a, true, false)
+		}, confirmed},
+		{"failure with a final state", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
+			t.Helper()
+			runSteps(t, h, a, 1)
+			write(t, h, a.Claim, a.Job.Spec.Unit, "during")
+			finishPhase(t, h, a, false, false)
+		}, confirmed},
+		{"success without a final state", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 			t.Helper()
 			runSteps(t, h, a, 0)
 			finishPhase(t, h, a, true, false)
-		}, confirmed},
-		{"failure with an exit code of the tool", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
+		}, opened("final-state-missing")},
+		{"failure without a final state", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 			t.Helper()
 			runSteps(t, h, a, 1)
 			finishPhase(t, h, a, false, false)
-		}, confirmed},
+		}, opened("final-state-missing")},
+		{"success with only an intermediate state", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
+			t.Helper()
+			runSteps(t, h, a, 0)
+			write(t, h, a.Claim, a.Job.Spec.Unit, "partial")
+			finishPhase(t, h, a, true, false)
+		}, opened("final-state-missing")},
+		{"success after a refused final state", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
+			t.Helper()
+			runSteps(t, h, a, 0)
+			write(t, h, a.Claim, a.Job.Spec.Unit, "refused")
+			finishPhase(t, h, a, true, false)
+		}, opened("final-state-refused")},
 	}
 }
 
@@ -733,7 +761,7 @@ func RunHoldState(
 	t.Helper()
 
 	for _, tool := range []string{"opentofu", holdStackTool} {
-		cases := []string{"no write", holdBefore, holdDuring, "failed", "partial"}
+		cases := []string{"no write", holdBefore, holdDuring, "failed", "partial", "refused"}
 		if tool == holdStackTool {
 			cases = append(cases, holdJournal)
 		}
@@ -803,12 +831,20 @@ func testHoldReason(t *testing.T, h RecorderHarness, f fixture, holds func(*test
 		t.Fatal(err)
 	}
 
-	j = jobOf(t, h.Harness, j.ID)
-	if got := holds(t, j.Spec.Unit.UnitID()); !slices.Equal(got, []string{"0//confirmed"}) {
-		t.Errorf("holds = %v, want one confirmed end", got)
+	stored := w.when == holdDuring || w.when == holdJournal
+	wantHold := "0//confirmed"
+	if !stored {
+		wantHold = "0/final-state-missing/"
+	}
+	if w.when == "refused" {
+		wantHold = "0/final-state-refused/"
 	}
 
-	stored := w.when == holdDuring || w.when == holdJournal
+	j = jobOf(t, h.Harness, j.ID)
+	if got := holds(t, j.Spec.Unit.UnitID()); !slices.Equal(got, []string{wantHold}) {
+		t.Errorf("holds = %v, want %s", got, wantHold)
+	}
+
 	missing := strings.Contains(j.Reason, missingStateReason)
 	if !j.State.Terminal() || missing == stored || !strings.Contains(j.Reason, message) {
 		t.Errorf("job = %s, reason = %q, write = %s", j.State, j.Reason, w.when)

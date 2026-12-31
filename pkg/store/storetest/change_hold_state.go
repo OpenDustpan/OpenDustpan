@@ -56,6 +56,21 @@ func WriteHoldState(t *testing.T, h jobtest.RecorderHarness, pc job.PhaseClaim, 
 	if finErr := finalizeForClaim(t, s, pc.Fence, finalizedVersion(pending, now(), "v1"), commit); finErr != nil {
 		t.Fatal(finErr)
 	}
+
+	if mode != "refused" {
+		return
+	}
+
+	// A later state write of the same attempt is refused. The stored version
+	// stays, but the last write of the attempt did not save.
+	refused := newPendingVersion(t, w, w.Lock.ID, stateInput("l1", "v2", 1))
+	refused.Origin.Job = string(pc.Job)
+	refused = refused.WithAttempt(identity.NewJobAttempt(string(pc.Claim.Operation), pc.Claim.Token))
+	refused = createPendingVersion(t, s, ns, refused)
+	next := holdSnapshotClaim(t, s, w.ID, pc.Job)
+	if finErr := finalizeForClaim(t, s, pc.Fence, finalizedVersion(refused, now(), "v2"), next); finErr == nil {
+		t.Fatal("a stale state write of the attempt was not refused")
+	}
 }
 
 func holdSnapshotClaim(t *testing.T, s ClaimFinalizeStore, ws workspace.ID, id job.ID) workspace.ClaimFinalize {
@@ -109,6 +124,14 @@ func writeHoldCheckpoint(t *testing.T, s UpdatesStore, pc job.PhaseClaim, mode s
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if mode == "refused" {
+		bad := f.checkpoint(t, u, 2, "{}")
+		bad.BlobKey = ""
+		if _, refuseErr := s.PutCheckpoint(t.Context(), bad, pc.Fence); refuseErr == nil {
+			t.Fatal("a checkpoint without a blob key was not refused")
+		}
 	}
 
 	f.end(t, u, stack.StatusSucceeded)

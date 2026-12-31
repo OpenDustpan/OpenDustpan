@@ -286,6 +286,24 @@ func (h *Handler) lookupSession(
 		return sess, nil, nil
 	}
 
+	if rt.Path == protocol.PathSessionUnstoredState && errors.Is(err, runner.ErrClaimLost) {
+		ended, endedErr := h.handoffs.EndedSession(ctx, id)
+		if endedErr != nil {
+			return runner.Session{}, nil, fmt.Errorf("look up the session of an ended claim: %w", endedErr)
+		}
+		if ended.Kind != runner.SessionKindLauncher {
+			return runner.Session{}, nil, fmt.Errorf("look up the session of a recovery file: wrong session kind")
+		}
+
+		sess := runner.Session{
+			ID: ended.ID, Kind: ended.Kind, Operation: string(ended.Claim.Operation), Token: ended.Claim.Token,
+			Runner: ended.Claim.Owner, Key: ended.Key, CreatedAt: time.Time{}, StepUser: nil,
+		}
+		late := &runner.LateSession{Session: sess, Job: ended.Job, Phase: -1}
+
+		return sess, late, nil
+	}
+
 	if rt.Path != protocol.PathProxyRecords || !errors.Is(err, runner.ErrClaimLost) {
 		return runner.Session{}, nil, fmt.Errorf("look up the session: %w", err)
 	}
@@ -2039,6 +2057,12 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	if err = h.finishUnstoredState(ctx, c, &sp, unstoredStateOf(req.UnstoredState)); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	if err = h.finishPhase(ctx, &sp, outcomeOf(&req)); err != nil {
 		if errors.Is(err, job.ErrUnprovenSuccess) {
 			h.recordUnprovenFinish(r, c, &sp)
@@ -2140,12 +2164,38 @@ func decodeFinish(body []byte) (protocol.Finish, int, error) {
 		return req, 0, fmt.Errorf("%w: the count of the resources is not valid", runner.ErrInvalid)
 	}
 
+	if unf := unstoredStateOf(req.UnstoredState); unf != nil {
+		if err := unf.Validate(); err != nil {
+			return req, 0, fmt.Errorf("%w: the recovery file report is not valid: %w", runner.ErrInvalid, err)
+		}
+	}
+
 	return req, ignored, nil
+}
+
+// unstoredStateOf converts the wire report into the job model report.
+func unstoredStateOf(in *protocol.UnstoredState) *job.UnstoredState {
+	if in == nil {
+		return nil
+	}
+
+	var size *int64
+	if in.Size != nil {
+		v := *in.Size
+		size = &v
+	}
+
+	return &job.UnstoredState{
+		Step: in.Step, Result: in.Result, Reason: in.Reason, Size: size, SHA256: in.SHA256,
+	}
 }
 
 // outcomeOf returns the outcome of the phase that req ends.
 func outcomeOf(req *protocol.Finish) job.Outcome {
-	o := job.Outcome{Succeeded: req.Succeeded, Message: req.Message, ResourcesLeft: nil, LeaseLost: req.LeaseLost}
+	o := job.Outcome{
+		Succeeded: req.Succeeded, Message: req.Message, ResourcesLeft: nil, LeaseLost: req.LeaseLost,
+		UnstoredState: unstoredStateOf(req.UnstoredState),
+	}
 	if left := req.ResourcesLeft; left != nil && left.Count != nil {
 		o.ResourcesLeft = &job.ResourceCount{Resources: *left.Count, State: left.State}
 	}

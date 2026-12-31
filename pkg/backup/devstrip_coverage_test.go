@@ -201,6 +201,10 @@ var devColumnDecisions = map[string]devDecision{
 		strip:  false,
 		reason: "history text of who released the hold; without the row, the hold would come back",
 	},
+	"job_unstored_states.stored_by": {
+		strip:  false,
+		reason: "history text of the person who stored the kept recovery file; the receipt names that person",
+	},
 	"runner_join_tokens.created_by": {strip: false, reason: "history text of who made the join token"},
 	"runner_join_tokens.used_by":    {strip: false, reason: "ID of a runner, not of a person"},
 	"runner_pool_proxy_settings.updated_by": {

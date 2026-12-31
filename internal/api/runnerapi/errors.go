@@ -440,6 +440,22 @@ func classifyProtocolOther(
 		return mk(http.StatusNotFound, protocol.ErrorNotFound, errSweepStoreOff)
 	}
 
+	if errors.Is(err, job.ErrUnstoredTooLarge) {
+		return mk(http.StatusRequestEntityTooLarge, protocol.ErrorTooLarge, job.ErrUnstoredTooLarge)
+	}
+
+	if errors.Is(err, job.ErrUnstoredConflict) {
+		return mk(http.StatusConflict, protocol.ErrorConflict, job.ErrUnstoredConflict)
+	}
+
+	if errors.Is(err, job.ErrUnstoredClosed) {
+		return mk(http.StatusConflict, protocol.ErrorClaimLost, job.ErrUnstoredClosed)
+	}
+
+	if errors.Is(err, job.ErrUnstoredNone) {
+		return mk(http.StatusBadRequest, protocol.ErrorInvalid, job.ErrUnstoredNone)
+	}
+
 	if refusal, ok := sweepFinishRefused(err, mk); ok {
 		return refusal.status, refusal.body
 	}

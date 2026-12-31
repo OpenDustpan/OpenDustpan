@@ -10,8 +10,8 @@ Changes:
 
 Changed by:
 
-- ADR 474 extends decision 4: a runner job holds the whole unit in the interim, until the server knows the address set.
 - ADR 478 changes decision 2: the client supplies the serial under a whole-workspace claim.
+- ADR 481 changes decision 4: a refresh cannot clear this hold. A person needs forced write access to release it.
 
 ## Context
 

@@ -622,6 +622,8 @@ func (s *Store) PutCheckpoint(ctx context.Context, cp stack.Checkpoint, fence na
 		return writeErr
 	})
 	if err != nil {
+		s.recordCheckpointRefusal(ctx, fence, cp.Ref, cp.Update)
+
 		return false, err
 	}
 

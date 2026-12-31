@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -65,6 +66,15 @@ type PlanRow struct {
 	ID          string
 	Body        string
 	Shredded    bool
+}
+
+// UnstoredRow is one kept recovery file row and its stored bytes.
+type UnstoredRow struct {
+	NamespaceID string
+	JobID       string
+	BlobKey     string
+	StoredSize  int64
+	StoredMD5   string
 }
 
 // ReleaseRow is one row of the registry release table. Release is the
@@ -223,6 +233,43 @@ func (c *Collector) Plan(row PlanRow) error {
 
 		c.add(key, part.StoredSize, sum[:])
 	}
+
+	return nil
+}
+
+// Unstored adds the blob of one kept recovery file of a changing step.
+func (c *Collector) Unstored(row UnstoredRow) error {
+	if !idRE.MatchString(row.NamespaceID) || !idRE.MatchString(row.JobID) {
+		return fmt.Errorf("%w: recovery file of job %q", ErrRow, row.JobID)
+	}
+	key, err := blob.ParseKey(row.BlobKey)
+	if err != nil {
+		return fmt.Errorf("%w: recovery file key: %w", ErrRow, err)
+	}
+	prefix := "job/" + row.JobID + "/unstored-state/"
+	rel, ok := strings.CutPrefix(key.String(), prefix)
+	if !ok {
+		return fmt.Errorf("%w: recovery file key of another job", ErrRow)
+	}
+	parts := strings.Split(rel, "/")
+	if len(parts) != 3 {
+		return fmt.Errorf("%w: recovery file key", ErrRow)
+	}
+	built, err := job.UnstoredStateBlobKey(job.ID(row.JobID), parts[0], parts[1], parts[2])
+	if err != nil || built.String() != key.String() {
+		return fmt.Errorf("%w: recovery file key", ErrRow)
+	}
+	scoped, err := scopedKey(row.NamespaceID, key.String())
+	if err != nil {
+		return err
+	}
+	sum, ok := parseMD5(row.StoredMD5)
+	if !ok {
+		c.add(scoped, row.StoredSize, nil)
+
+		return nil
+	}
+	c.add(scoped, row.StoredSize, sum[:])
 
 	return nil
 }

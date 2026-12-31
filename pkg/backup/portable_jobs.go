@@ -95,7 +95,42 @@ func portableJobArtifactTables() []PortableTable {
 				{Name: portColBlobKey, Kind: KindText},
 			},
 		},
+		portableUnstoredStateTable(),
 		portableChangeHoldTable(),
+	}
+}
+
+// portableUnstoredStateTable describes the kept recovery files and losses of
+// changing steps. A restore preserves the encrypted file and its receipt.
+func portableUnstoredStateTable() PortableTable {
+	return PortableTable{
+		Table:   "job_unstored_states",
+		OrderBy: []string{"namespace_id", "job_id", "attempt_id", "invocation_id"},
+		Columns: []Column{
+			{Name: "namespace_id", Kind: KindText},
+			{Name: portColJobID, Kind: KindText},
+			{Name: "attempt_id", Kind: KindText},
+			{Name: "invocation_id", Kind: KindText},
+			{Name: "workspace_id", Kind: KindText},
+			{Name: "session_id", Kind: KindText},
+			{Name: "step", Kind: KindText},
+			{Name: "claim_id", Kind: KindText},
+			{Name: "timing", Kind: KindText},
+			{Name: "result", Kind: KindText},
+			{Name: "reason", Kind: KindText},
+			{Name: "item_key", Kind: KindText},
+			{Name: "blob_key", Kind: KindText},
+			{Name: "stored_md5", Kind: KindText},
+			{Name: "stored_size", Kind: KindInteger},
+			{Name: "sha256", Kind: KindText},
+			{Name: "size", Kind: KindInteger},
+			{Name: "received_at_ms", Kind: KindTime},
+			{Name: "stored_at_ms", Kind: KindTime},
+			{Name: "expires_at_ms", Kind: KindTime},
+			{Name: "reconciled_at_ms", Kind: KindTime},
+			{Name: "stored_version_id", Kind: KindText},
+			{Name: "stored_by", Kind: KindText},
+		},
 	}
 }
 
@@ -123,6 +158,8 @@ func portableChangeHoldTable() PortableTable {
 			{Name: "ended_by", Kind: KindText},
 			{Name: "end_reason", Kind: KindText},
 			{Name: "state_stored", Kind: KindBool},
+			{Name: "state_refused", Kind: KindBool},
+			{Name: "base_state_version_id", Kind: KindText},
 			{Name: "accepted_outcome", Kind: KindText},
 		},
 	}

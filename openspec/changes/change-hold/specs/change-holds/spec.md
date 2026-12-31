@@ -16,22 +16,37 @@ The server SHALL store a change hold on the unit ID in the transaction that reco
 
 ### Requirement: End of a change hold
 
-The server SHALL end a change hold only for a signed result of the phase before the end of its lease or for the release by a person.
+The server SHALL end a change hold only for a signed result of the phase before the end of its lease, when each changing step ended with an exit code of its own process and the server stored the durable final state of the attempt, or for the release by a person.
 
 #### Scenario: Success in time
 
-- **WHEN** the server accepts the signed success of the phase, with no mark of a lost lease
+- **WHEN** the server accepts the signed success of the phase, with no mark of a lost lease, each changing step ended with an exit code of its own process, and the attempt stored a durable final state
 - **THEN** the hold ends in the transaction that ends the phase, and a next apply can start
 
 #### Scenario: Failure in time
 
-- **WHEN** the server accepts the signed failure of the phase, and each changing step that began ended with an exit code of its own process
+- **WHEN** the server accepts the signed failure of the phase, each changing step that began ended with an exit code of its own process, and the attempt stored a durable final state
 - **THEN** the hold ends, and a next apply can start
 
 #### Scenario: No state after the apply
 
-- **WHEN** the signed result ends the hold, and the job stored no state version after the step began
-- **THEN** the reason of the job says "no state was stored after the apply"
+- **WHEN** the signed result is in time with each changing step ended by its own exit code, and the attempt stored no state version after the step began
+- **THEN** the hold stays open with the opening code `final-state-missing`, and the reason of the job says "no state was stored after the apply"
+
+#### Scenario: Refused final state
+
+- **WHEN** the last state write of the attempt after the changing step began is refused by the server
+- **THEN** the hold stays open with the opening code `final-state-refused`, and the job keeps its recorded result
+
+#### Scenario: Recovery file kept or lost
+
+- **WHEN** the signed finish reports a kept or lost recovery file of a changing step, even when the attempt stored a state version
+- **THEN** the hold stays open, and the job keeps its recorded result
+
+#### Scenario: Refresh under a missing final state
+
+- **WHEN** a refresh job of a unit whose hold opened for a missing or refused final state succeeds
+- **THEN** the hold stays open, and the next changing job stays queued
 
 #### Scenario: Lost lease
 

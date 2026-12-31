@@ -65,9 +65,22 @@ func sqliteJobBackupTables() []sqliteBackupTable {
 			columns: sqliteJobChunkColumns(),
 		},
 		{
+			table:   "job_unstored_states",
+			columns: unstoredStateColumns(),
+		},
+		{
 			table:   changeHoldTable,
 			columns: changeHoldColumns(),
 		},
+	}
+}
+
+// unstoredStateColumns returns the backup columns of the recovery files.
+func unstoredStateColumns() []string {
+	return []string{
+		backupColNamespaceID, backupColJobID, "attempt_id", "invocation_id", "workspace_id", "session_id", "step",
+		"claim_id", "timing", "result", "reason", "item_key", backupColBlobKey, "stored_md5", "stored_size", "sha256",
+		"size", "received_at_ms", "stored_at_ms", "expires_at_ms", "reconciled_at_ms", "stored_version_id", "stored_by",
 	}
 }
 

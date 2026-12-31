@@ -202,6 +202,8 @@ CREATE TABLE change_holds (
     ended_by      TEXT    NOT NULL DEFAULT '',
     end_reason    TEXT    NOT NULL DEFAULT '',
     state_stored  BOOLEAN NOT NULL DEFAULT FALSE,
+    state_refused BOOLEAN NOT NULL DEFAULT FALSE,
+    base_state_version_id TEXT NOT NULL DEFAULT '',
     accepted_outcome TEXT NOT NULL DEFAULT '' CHECK (accepted_outcome IN ('', 'succeeded', 'failed')),
     CHECK (accepted_outcome = '' OR opened_at_ms IS NOT NULL),
     PRIMARY KEY (unit_id, cause, job_id, phase),
@@ -928,7 +930,7 @@ CREATE TABLE item_keys (
     CONSTRAINT item_keys_blob_md5_check CHECK ((length(blob_md5) = 16)),
     CONSTRAINT item_keys_blob_size_check CHECK ((blob_size >= 1)),
     CONSTRAINT item_keys_blob_version_check CHECK ((blob_version >= 1)),
-    CONSTRAINT item_keys_kind_check CHECK ((kind = ANY (ARRAY['state'::text, 'plan'::text, 'job-log'::text]))),
+    CONSTRAINT item_keys_kind_check CHECK ((kind = ANY (ARRAY['state'::text, 'plan'::text, 'job-log'::text, 'unstored-state'::text]))),
     CONSTRAINT item_keys_shredded_at_ms_check CHECK ((shredded_at_ms >= 0))
 );
 
@@ -1013,6 +1015,57 @@ CREATE TABLE job_tokens (
     CONSTRAINT job_tokens_unit_id_check CHECK ((unit_id <> ''::text)),
     CONSTRAINT job_tokens_unit_tool_check CHECK ((unit_tool <> ''::text))
 );
+
+CREATE TABLE job_unstored_states (
+    namespace_id text NOT NULL,
+    job_id text NOT NULL,
+    attempt_id text NOT NULL,
+    invocation_id text NOT NULL,
+    workspace_id text NOT NULL,
+    session_id text NOT NULL,
+    step text NOT NULL,
+    claim_id text NOT NULL,
+    timing text NOT NULL,
+    result text NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    item_key text DEFAULT ''::text NOT NULL,
+    blob_key text DEFAULT ''::text NOT NULL,
+    stored_md5 text DEFAULT ''::text NOT NULL,
+    stored_size bigint,
+    sha256 text DEFAULT ''::text NOT NULL,
+    size bigint,
+    received_at_ms bigint NOT NULL,
+    stored_at_ms bigint,
+    expires_at_ms bigint,
+    reconciled_at_ms bigint,
+    stored_version_id text DEFAULT ''::text NOT NULL,
+    stored_by text DEFAULT ''::text NOT NULL,
+    CONSTRAINT job_unstored_states_pkey PRIMARY KEY (namespace_id, job_id, attempt_id, invocation_id),
+    CONSTRAINT job_unstored_states_job_id_check CHECK ((job_id <> ''::text)),
+    CONSTRAINT job_unstored_states_attempt_id_check CHECK ((attempt_id <> ''::text)),
+    CONSTRAINT job_unstored_states_invocation_id_check CHECK ((invocation_id <> ''::text)),
+    CONSTRAINT job_unstored_states_workspace_id_check CHECK ((workspace_id <> ''::text)),
+    CONSTRAINT job_unstored_states_session_id_check CHECK ((session_id <> ''::text)),
+    CONSTRAINT job_unstored_states_step_check CHECK ((step <> ''::text)),
+    CONSTRAINT job_unstored_states_claim_id_check CHECK ((claim_id <> ''::text)),
+    CONSTRAINT job_unstored_states_timing_check CHECK ((timing = ANY (ARRAY['timely'::text, 'late'::text]))),
+    CONSTRAINT job_unstored_states_result_check CHECK ((result = ANY (ARRAY['kept'::text, 'lost'::text]))),
+    CONSTRAINT job_unstored_states_reason_check CHECK ((reason = ANY (ARRAY[''::text, 'too-large'::text, 'not-readable'::text, 'not-accepted'::text]))),
+    CONSTRAINT job_unstored_states_shape_check CHECK (
+        (result = 'kept'::text AND reason = ''::text AND item_key <> ''::text AND blob_key <> ''::text
+            AND stored_md5 <> ''::text AND stored_size IS NOT NULL AND stored_at_ms IS NOT NULL)
+        OR (result = 'lost'::text AND reason <> ''::text AND item_key = ''::text AND blob_key = ''::text
+            AND stored_md5 = ''::text AND stored_size IS NULL AND stored_at_ms IS NULL)),
+    CONSTRAINT job_unstored_states_stored_check CHECK ((stored_version_id = ''::text) = (stored_by = ''::text)),
+    CONSTRAINT job_unstored_states_size_check CHECK ((size IS NULL OR size >= 0)),
+    CONSTRAINT job_unstored_states_stored_pair_check CHECK ((stored_size IS NULL) = (stored_at_ms IS NULL)),
+    CONSTRAINT job_unstored_states_blob_key_check CHECK ((length(blob_key) <= 512)),
+    CONSTRAINT job_unstored_states_sha256_check CHECK ((sha256 = ''::text OR (length(sha256) = 64 AND sha256 ~ '^[0-9a-f]{64}$'::text)))
+);
+
+CREATE INDEX job_unstored_states_expiry ON job_unstored_states USING btree (expires_at_ms) WHERE (expires_at_ms > 0);
+
+CREATE INDEX job_unstored_states_job ON job_unstored_states USING btree (job_id);
 
 CREATE TABLE jobs (
     id text NOT NULL,
@@ -1676,7 +1729,7 @@ CREATE TABLE redactions (
     CONSTRAINT redactions_id_check CHECK ((substr(id, 1, 4) = 'rdx-'::text AND length(id) BETWEEN 5 AND 100)),
     CONSTRAINT redactions_tool_check CHECK ((tool <> ''::text)),
     CONSTRAINT redactions_unit_id_check CHECK ((unit_id <> ''::text)),
-    CONSTRAINT redactions_kind_check CHECK ((kind = ANY (ARRAY['state'::text, 'plan'::text, 'job-log'::text]))),
+    CONSTRAINT redactions_kind_check CHECK ((kind = ANY (ARRAY['state'::text, 'plan'::text, 'job-log'::text, 'unstored-state'::text]))),
     CONSTRAINT redactions_item_id_check CHECK ((item_id <> ''::text)),
     CONSTRAINT redactions_cause_check CHECK ((cause = ANY (ARRAY['request'::text, 'retention'::text, 'restore'::text]))),
     CONSTRAINT redactions_actor_subject_check CHECK ((actor_subject <> ''::text)),

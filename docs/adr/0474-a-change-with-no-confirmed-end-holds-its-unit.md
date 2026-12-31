@@ -7,6 +7,7 @@ Changes:
 - Extends ADR 439 decisions 1 and 16: a stored hold on the unit is the fence, and a restore keeps it and its release.
 - Extends ADR 368 decision 4: the held address set is a hold with a scope, and the whole unit is an interim state.
 - Extends ADR 28 decision 6: one more route releases a hold, because the tools cannot send a reason.
+- Changes ADR 481 decision 1: a signed result ends the hold only when the server has the durable final state of the attempt. A missing or refused final state keeps the hold, even after an exit code of the tool.
 
 ## Context
 
@@ -25,9 +26,11 @@ them run no code at all, for example when the only runner dies.
    records the start of a step that changes resources. The key holds the stable ID of the unit. The hold
    survives the job, its claims and a lock that the tool released.
 2. **What ends it (lead, 2026-12-26).** A signed result in time ends the hold, when each changing step that
-   began has an end record with an exit code of its own process. This applies to a success and to a failure.
-   The hold stays after a step with no end record, a step that a signal ended, a step whose process the
-   launcher lost, and a result that says that the lease was lost. This is a reading of ADR 439 decision 1.
+   began has an end record with an exit code of its own process and the server stored the durable final state
+   of the attempt. This applies to a success and to a failure. The hold stays after a step with no end record,
+   a step that a signal ended, a step whose process the launcher lost, and a result that says that the lease
+   was lost. This is a reading of ADR 439 decision 1. ADR 481 decision 1 adds that a missing or refused final
+   state keeps the hold, and a kept or lost recovery file keeps it too. A refresh cannot clear it.
 3. **Two scopes (lead, 2026-12-26).** Both owner decisions apply as they are written.
    - The apply held the state lock: the hold is on the whole unit. The release needs `unit:write-forced`
      (ADR 439 decision 16).
@@ -56,9 +59,10 @@ them run no code at all, for example when the only runner dies.
 
 ## Not decided here
 
-- **A state that a tool could not save.** A tool can end with an exit code of its own and leave a file
-  `errored.tfstate`. ADR 439 ends the fence at the signed result, and ADR 368 decision 4 holds the address set
-  after an apply claim with no final upload. The question is with the owner. The hold can take a second cause.
+- **A state that a tool could not save.** ADR 481 decides this question. A tool that ends with an exit code of
+  its own and leaves `errored.tfstate`, or whose last state save the server refused, keeps the hold. The server
+  can keep the encrypted recovery file of the attempt and a person can store a timely whole-workspace file once,
+  after reconciliation. A late file serves only as evidence.
 - **The claim of the local wrapper.** ADR 368 decision 4 covers it too. It has no job and no recorded start. No
   change builds its hold yet.
 - **A refresh that finds too little.** A refresh reads only the resources that are in the state. It does not

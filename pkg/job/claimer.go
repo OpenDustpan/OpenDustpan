@@ -551,7 +551,7 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 					Refusal: "", Reported: true, LeaseLost: o.LeaseLost,
 					Delay:   0,
 					Avoid:   nil,
-					Failure: noFailure(),
+					Failure: noFailure(), UnstoredState: o.UnstoredState,
 				},
 			}, nil
 		}
@@ -569,9 +569,10 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 				Claim:   pc.Claim,
 				Kind:    EndFail,
 				Refusal: "", Reported: true, LeaseLost: o.LeaseLost,
-				Delay:   0,
-				Avoid:   nil,
-				Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+				Delay:         0,
+				Avoid:         nil,
+				Failure:       durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+				UnstoredState: o.UnstoredState,
 			},
 		}, nil
 	})
@@ -900,6 +901,10 @@ func (c *DurableClaimer) claimRunnable(
 // claim has no end records under the current claim, and it must learn that it
 // lost the phase.
 func (c *DurableClaimer) checkOutcome(ctx context.Context, j *Job, pc *PhaseClaim, o Outcome) error {
+	if err := o.UnstoredState.Validate(); err != nil {
+		return err
+	}
+
 	if !o.Succeeded {
 		return nil
 	}

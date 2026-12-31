@@ -877,9 +877,14 @@ func (s *Store) FinalizeStateVersion(
 		return err
 	}
 
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+	err = s.inFencedTx(ctx, fence, func(q *db.Queries) error {
 		return finalizeInTx(ctx, s.publication(q, fence), sv, row, nil)
 	})
+	if err != nil {
+		s.recordFinalizeRefusal(ctx, fence, row.WorkspaceID, row.OriginJob, row.OriginAttempt)
+	}
+
+	return err
 }
 
 // FinalizeStateVersionExpecting implements workspace.StateStore. It runs the
@@ -896,9 +901,14 @@ func (s *Store) FinalizeStateVersionExpecting(
 		return err
 	}
 
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+	err = s.inFencedTx(ctx, fence, func(q *db.Queries) error {
 		return finalizeInTx(ctx, s.publication(q, fence), sv, row, &expect)
 	})
+	if err != nil {
+		s.recordFinalizeRefusal(ctx, fence, row.WorkspaceID, row.OriginJob, row.OriginAttempt)
+	}
+
+	return err
 }
 
 // FinalizeRestore implements workspace.StateStore. It runs the checks of
@@ -945,7 +955,7 @@ func (s *Store) FinalizeStateVersionForClaim(
 		return err
 	}
 
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+	err = s.inFencedTx(ctx, fence, func(q *db.Queries) error {
 		tx := s.publication(q, fence)
 
 		wrow, guardErr := checkFinalizeGuards(ctx, tx, sv, row, &c.Expect)
@@ -984,6 +994,11 @@ func (s *Store) FinalizeStateVersionForClaim(
 			},
 		)
 	})
+	if err != nil {
+		s.recordFinalizeRefusal(ctx, fence, row.WorkspaceID, row.OriginJob, row.OriginAttempt)
+	}
+
+	return err
 }
 
 func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error {

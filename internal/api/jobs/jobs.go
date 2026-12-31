@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
+	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/plansummary"
@@ -35,6 +36,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // ErrMissingDependency reports a Config without a required dependency.
@@ -133,6 +135,18 @@ type Config struct {
 	// FreshPolicy says if the approval of a destroy and the reveal of a plan
 	// need a fresh authentication. Nil requires the step (fail closed).
 	FreshPolicy freshstep.Policy
+	// Unstored reads the recovery files of changing steps. Nil serves no
+	// recovery file route and names none in a job document.
+	Unstored UnstoredService
+	// UnstoredInstaller installs a kept recovery file as the next state
+	// version. Nil serves no store route.
+	UnstoredInstaller UnstoredInstaller
+	// LastDurable names the last durable state version of a unit in the job
+	// document. Nil leaves it empty.
+	LastDurable LastDurableReader
+	// StateGuard checks the state.write gate of a manual recovery write. Nil
+	// refuses the store route closed.
+	StateGuard stategate.Guard
 }
 
 // Handler serves the jobs API under /api/dustpan/v1/.
@@ -176,10 +190,14 @@ type Handler struct {
 	// freshGuard says if the approval of a destroy needs a fresh
 	// authentication. A nil Config.FreshPolicy gives a guard that always
 	// requires the step (fail closed).
-	freshGuard freshstep.Guard
-	mux        *patternMux
-	routes     []Route
-	clock      func() time.Time
+	freshGuard  freshstep.Guard
+	mux         *patternMux
+	routes      []Route
+	clock       func() time.Time
+	unstored    UnstoredService
+	installer   UnstoredInstaller
+	lastDurable LastDurableReader
+	stateAdmit  *stategate.Admitter
 }
 
 // NewHandler returns a Handler. Every Config field except Sessions is
@@ -205,7 +223,19 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("denial recorder: %w", err)
 	}
 
+	var stateAdmit *stategate.Admitter
+	if cfg.StateGuard != nil {
+		stateAdmit, err = stategate.New(cfg.StateGuard, cfg.Logger)
+		if err != nil {
+			return nil, fmt.Errorf("state guard: %w", err)
+		}
+	}
+
 	h := &Handler{
+		unstored:      cfg.Unstored,
+		installer:     cfg.UnstoredInstaller,
+		lastDurable:   cfg.LastDurable,
+		stateAdmit:    stateAdmit,
 		namespaces:    cfg.Namespaces,
 		jobs:          cfg.Jobs,
 		units:         cfg.Units,
@@ -376,6 +406,28 @@ func classify(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusBadRequest, errcode.RequestPageTokenInvalid, err.Error()), true
 	case errors.Is(err, errInvalidQuery):
 		return problem.New(http.StatusBadRequest, errcode.RequestInvalidQuery, err.Error()), true
+	case errors.Is(err, job.ErrUnstoredNone):
+		return problem.New(http.StatusNotFound, errcode.UnstoredStateNone, job.ErrUnstoredNone.Error()), true
+	case errors.Is(err, workspace.ErrUnstoredLate):
+		return problem.New(http.StatusConflict, errcode.UnstoredStateLate, workspace.ErrUnstoredLate.Error()), true
+	case errors.Is(err, workspace.ErrUnstoredStored):
+		return problem.New(http.StatusConflict, errcode.UnstoredStateStored, workspace.ErrUnstoredStored.Error()), true
+	case errors.Is(err, workspace.ErrUnstoredNotHeld):
+		return problem.New(http.StatusConflict, errcode.UnstoredStateNotHeld, workspace.ErrUnstoredNotHeld.Error()), true
+	case errors.Is(err, workspace.ErrUnstoredClaimed):
+		return problem.New(http.StatusConflict, errcode.UnstoredStateClaimed, workspace.ErrUnstoredClaimed.Error()), true
+	case errors.Is(err, workspace.ErrUnstoredNotNext):
+		return problem.New(http.StatusConflict, errcode.UnstoredStateNotNext, workspace.ErrUnstoredNotNext.Error()), true
+	case errors.Is(err, job.ErrUnstoredConflict):
+		return problem.New(http.StatusConflict, errcode.UnstoredStateNotNext, job.ErrUnstoredConflict.Error()), true
+	case errors.Is(err, job.ErrUnstoredTooLarge), errors.Is(err, workspace.ErrTooLarge):
+		return problem.New(http.StatusRequestEntityTooLarge, errcode.StateVersionTooLarge, err.Error()), true
+	case errors.Is(err, workspace.ErrLocked):
+		return problem.New(http.StatusConflict, errcode.StateVersionUploadLocked, workspace.ErrLocked.Error()), true
+	case errors.Is(err, errUnstoredBody), errors.Is(err, workspace.ErrInvalidState):
+		return problem.New(http.StatusBadRequest, errcode.RequestBodyInvalid, err.Error()), true
+	case errors.Is(err, errUnstoredGuard):
+		return problem.New(http.StatusServiceUnavailable, errcode.GateUnavailable, errUnstoredGuard.Error()), true
 	default:
 		return classifyPlan(err)
 	}

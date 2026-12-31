@@ -42,6 +42,8 @@ func changeHoldColumns() []string {
 		"ended_by",
 		backupColEndReason,
 		"state_stored",
+		"state_refused",
+		"base_state_version_id",
 		"accepted_outcome",
 	}
 }
@@ -84,12 +86,14 @@ func checkStagedHolds(ctx context.Context, conn *sql.DB) error {
 			tool          string
 			started       int64
 			stored        bool
+			refused       bool
 			accepted      string
 			opened, ended sql.NullInt64
 		)
 
 		scanErr := rows.Scan(&h.UnitID, &h.Cause, &h.Job, &h.Phase, &namespaceID, &tool, &h.Operation, &h.Token,
-			&started, &opened, &h.OpenCode, &ended, &h.EndKind, &h.EndedBy, &h.EndReason, &stored, &accepted)
+			&started, &opened, &h.OpenCode, &ended, &h.EndKind, &h.EndedBy, &h.EndReason, &stored, &refused,
+			&h.BaseStateVersionID, &accepted)
 		if scanErr != nil {
 			return fmt.Errorf("read staged change holds: %w", backup.ErrExportRead)
 		}
@@ -125,18 +129,19 @@ func mergeChangeHolds(ctx context.Context, tx *sql.Tx) ([]string, error) {
 	}
 
 	const merge = "INSERT INTO main.change_holds (unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, " +
-		"started_at_ms, opened_at_ms, open_code, ended_at_ms, end_kind, ended_by, end_reason, state_stored, accepted_outcome) " +
+		"started_at_ms, opened_at_ms, open_code, ended_at_ms, end_kind, ended_by, end_reason, state_stored, state_refused, base_state_version_id, accepted_outcome) " +
 		"SELECT h.unit_id, h.cause, h.job_id, h.phase, " +
 		"COALESCE((SELECT n.id FROM main.workspaces AS w JOIN main.namespaces AS n ON n.name = w.namespace WHERE w.id = h.unit_id), " +
 		"(SELECT n.id FROM main.stacks AS s JOIN main.namespaces AS n ON n.name = s.namespace WHERE s.id = h.unit_id), h.namespace_id), " +
 		"h.tool, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code, " +
-		"h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason, h.state_stored, h.accepted_outcome " +
+		"h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason, h.state_stored, h.state_refused, h.base_state_version_id, h.accepted_outcome " +
 		"FROM live.change_holds AS h WHERE true " +
 		"ON CONFLICT (unit_id, cause, job_id, phase) DO UPDATE SET " +
 		"namespace_id = excluded.namespace_id, tool = excluded.tool, operation_id = excluded.operation_id, claim_token = excluded.claim_token, " +
 		"started_at_ms = excluded.started_at_ms, opened_at_ms = excluded.opened_at_ms, open_code = excluded.open_code, ended_at_ms = excluded.ended_at_ms, " +
 		"end_kind = excluded.end_kind, ended_by = excluded.ended_by, end_reason = excluded.end_reason, " +
-		"state_stored = excluded.state_stored, accepted_outcome = excluded.accepted_outcome"
+		"state_stored = excluded.state_stored, state_refused = excluded.state_refused, " +
+		"base_state_version_id = excluded.base_state_version_id, accepted_outcome = excluded.accepted_outcome"
 
 	const openAll = "UPDATE main.change_holds SET opened_at_ms = ?, open_code = ? " +
 		"WHERE ended_at_ms IS NULL AND opened_at_ms IS NULL"

@@ -54,6 +54,10 @@ A lock that a person puts on one unit, on one collection or on a whole namespace
 _Avoid_: Freeze (that is a schedule of a namespace), hold, pause
 _Copy says_: "manual lock", on a stack, a workspace, a collection or a namespace. Both stacks and workspaces: "stacks and workspaces". The `unit:lock` and `unit:manage` action names stay in the API.
 
+**Kept state**:
+The encrypted recovery file that the server received from an apply that could not save its final state, together with its receipt. It is evidence only. It never becomes a state version without a person who stores it under the recovery rules.
+_Avoid_: Failed state, errored state, unstored state
+
 **State**:
 The record that a tool keeps of the resources it manages for one unit. OpenDustpan stores state and may read it. A read masks secret values (ADR 41).
 _Avoid_: State file (except for OpenTofu), snapshot

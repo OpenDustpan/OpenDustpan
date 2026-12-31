@@ -70,6 +70,10 @@ func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now t
 		return err
 	}
 
+	if c.End != nil && c.End.Reported && next.Current < len(next.Phases) && next.Phases[next.Current].ReportedAt.IsZero() {
+		next.Phases[next.Current].ReportedAt = now
+	}
+
 	//nolint:exhaustive // Every event that is not listed changes the state only.
 	switch c.Event {
 	case job.EventDispatch:

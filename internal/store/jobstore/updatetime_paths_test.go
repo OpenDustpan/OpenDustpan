@@ -544,8 +544,14 @@ func (f *fakeTx) StandingHolds(context.Context, string, time.Time) ([]changehold
 	return nil, nil
 }
 
-func (f *fakeTx) ConfirmHold(context.Context, changehold.Key, durable.Claim, time.Time) (bool, error) {
-	return false, nil
+func (f *fakeTx) ConfirmHold(
+	context.Context, changehold.Key, durable.Claim, time.Time,
+) (changehold.ConfirmResult, error) {
+	return changehold.ConfirmConfirmed, nil
+}
+
+func (f *fakeTx) StateVersion(context.Context, namespace.Name, string) (string, error) {
+	return "", nil
 }
 
 func (f *fakeTx) RecordHoldResult(context.Context, changehold.Key, durable.Claim, job.State) error {

@@ -53,6 +53,19 @@ var operationLabels = map[string]apidesc.Label{
 	).On(apidesc.KindUnit).WithQuery(planPageParams()...).WithBodies(
 		apidesc.Typed[planRevealBody]("RevealJobPlanRequest"), planSummarySchema(),
 	),
+	// The answer is the raw bytes of the recovery file, with the media type
+	// application/octet-stream. The description holds JSON bodies only, so it
+	// does not show this body.
+	apidesc.Pattern(http.MethodGet, unstoredStatePath): apidesc.Name(
+		"getJobUnstoredState",
+		"jobs",
+	).WithStatus(http.StatusOK).On(apidesc.KindUnit).WithBodies(apidesc.NoBody, apidesc.NoBody),
+	apidesc.Pattern(http.MethodPost, unstoredStateStorePath): apidesc.Name(
+		"storeJobUnstoredState",
+		"jobs",
+	).WithETag().On(apidesc.KindUnit).WithBodies(
+		apidesc.Typed[unstoredStoreBody]("StoreJobUnstoredStateRequest"), jobSchema,
+	),
 	apidesc.Pattern(http.MethodPost, "/api/dustpan/v1/namespaces/{namespace}/jobs"): apidesc.Name(
 		"startJob",
 		"jobs",

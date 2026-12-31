@@ -36,9 +36,15 @@ func beginHold(ctx context.Context, tx Tx, b begunStep) error {
 		return nil
 	}
 
+	base, err := tx.StateVersion(ctx, j.Spec.Unit.Namespace(), j.Spec.Unit.UnitID())
+	if err != nil {
+		return fmt.Errorf("read the base state version of the change: %w", err)
+	}
+
 	return tx.InsertHold(ctx, pc.Fence.Namespace, j.Spec.Unit.Tool(), &changehold.Hold{
 		Key: holdKey(j, pc.Phase), Operation: string(pc.Claim.Operation), Token: pc.Claim.Token, StartedAt: b.at,
 		OpenedAt: time.Time{}, OpenCode: "", EndedAt: time.Time{}, EndKind: "", EndedBy: "", EndReason: "",
+		BaseStateVersionID: base,
 	})
 }
 
@@ -60,17 +66,21 @@ func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 	key := holdKey(cur, cur.Current)
 
 	if changes.confirmedBy(end) {
-		// A hold that already opened stays open: ConfirmHold does not match it.
-		missing, err := tx.ConfirmHold(ctx, key, end.Claim, now)
-		if missing {
-			if next.Reason != "" {
-				next.Reason += ": "
-			}
-
-			next.Reason += "no state was stored after the apply"
+		if end.UnstoredState != nil {
+			return openFinalStateHold(ctx, tx, cur, next, key, changehold.OpenFinalStateMissing, now)
 		}
 
-		return err
+		// A hold that already opened stays open: ConfirmHold does not match it.
+		result, err := tx.ConfirmHold(ctx, key, end.Claim, now)
+		if err != nil {
+			return err
+		}
+
+		if code, open := result.NeedsOpening(); open {
+			return openFinalStateHold(ctx, tx, cur, next, key, code, now)
+		}
+
+		return nil
 	}
 
 	actor, ok := holdActor()
@@ -79,6 +89,29 @@ func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 	}
 
 	event := holdOpening{key: key, unit: cur.Spec.Unit, at: now, by: actor.Subject, code: openCode(cur, end)}
+	_, err := event.open(ctx, tx)
+
+	return err
+}
+
+// openFinalStateHold keeps the hold of a timely signed result that has no
+// durable final save, and records the reason in the job text without changing
+// its recorded result.
+func openFinalStateHold(
+	ctx context.Context, tx Tx, cur, next *job.Job, key changehold.Key, code changehold.OpenCode, now time.Time,
+) error {
+	if next.Reason != "" {
+		next.Reason += ": "
+	}
+
+	next.Reason += "no state was stored after the apply"
+
+	actor, ok := holdActor()
+	if !ok {
+		return identity.ErrDenied
+	}
+
+	event := holdOpening{key: key, unit: cur.Spec.Unit, at: now, by: actor.Subject, code: code}
 	_, err := event.open(ctx, tx)
 
 	return err

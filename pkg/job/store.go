@@ -112,6 +112,9 @@ type OperationEnd struct {
 	// LeaseLost says that the launcher could not confirm its last renewal.
 	// Such a result cannot confirm that a change ended.
 	LeaseLost bool
+	// UnstoredState is the recovery file fact of the finish, or nil when the
+	// launcher reported none. A kept or lost file keeps the hold.
+	UnstoredState *UnstoredState
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or
@@ -119,6 +122,10 @@ type OperationEnd struct {
 // Refusal that does not count as a refusal, and for an Avoid on another end than a
 // refused release.
 func (e *OperationEnd) Validate() error {
+	if err := e.UnstoredState.Validate(); err != nil {
+		return err
+	}
+
 	switch {
 	case e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0:
 		return fmt.Errorf("%w: the end of an operation needs a claim with an operation, an owner and a token",
