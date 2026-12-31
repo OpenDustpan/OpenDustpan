@@ -1415,6 +1415,14 @@ func sqliteRemoteRunBackupTables() []sqliteBackupTable {
 				"message", "end_state", backupColReason, backupColEndedAtMs,
 			},
 		},
+		{
+			table: "file_sets",
+			columns: []string{
+				backupColNamespaceID, backupColTool, backupColUnitID, "item", "manifest", "tar_size",
+				"item_key_id", backupColCreatedBy, backupColCreatedAtMs, "tar_blob", "stored_size", "stored_md5",
+				"redacted_at_ms",
+			},
+		},
 	}
 }
 

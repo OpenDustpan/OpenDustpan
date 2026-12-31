@@ -1608,6 +1608,41 @@ func (q *Queries) CloseJournal(ctx context.Context, arg CloseJournalParams) erro
 	return err
 }
 
+const commitFileSet = `-- name: CommitFileSet :execrows
+UPDATE file_sets
+SET tar_blob = $1, stored_size = $2, stored_md5 = $3
+WHERE file_sets.tar_blob = '' AND file_sets.tool = $4 AND file_sets.unit_id = $5
+  AND file_sets.item = $6
+  AND file_sets.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $7)
+`
+
+type CommitFileSetParams struct {
+	TarBlob    string
+	StoredSize int64
+	StoredMd5  []byte
+	Tool       string
+	UnitID     string
+	Item       string
+	Namespace  string
+}
+
+// Only a row with no tar file changes, so the first commit stays.
+func (q *Queries) CommitFileSet(ctx context.Context, arg CommitFileSetParams) (int64, error) {
+	result, err := q.db.Exec(ctx, commitFileSet,
+		arg.TarBlob,
+		arg.StoredSize,
+		arg.StoredMd5,
+		arg.Tool,
+		arg.UnitID,
+		arg.Item,
+		arg.Namespace,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const completeIdempotencyRecord = `-- name: CompleteIdempotencyRecord :execrows
 UPDATE idempotency_records
 SET status = $1, headers = $2, body = $3
@@ -5464,6 +5499,23 @@ func (q *Queries) DeleteExternalPrincipal(ctx context.Context, id string) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteFileSetsOfUnit = `-- name: DeleteFileSetsOfUnit :exec
+DELETE FROM file_sets
+WHERE file_sets.tool = $1 AND file_sets.unit_id = $2
+  AND file_sets.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $3)
+`
+
+type DeleteFileSetsOfUnitParams struct {
+	Tool      string
+	UnitID    string
+	Namespace string
+}
+
+func (q *Queries) DeleteFileSetsOfUnit(ctx context.Context, arg DeleteFileSetsOfUnitParams) error {
+	_, err := q.db.Exec(ctx, deleteFileSetsOfUnit, arg.Tool, arg.UnitID, arg.Namespace)
+	return err
 }
 
 const deleteFirstAdministratorCode = `-- name: DeleteFirstAdministratorCode :execrows
@@ -10597,6 +10649,64 @@ func (q *Queries) GetFailoverVersionForUpdate(ctx context.Context, name string) 
 	var failover_version int64
 	err := row.Scan(&failover_version)
 	return failover_version, err
+}
+
+const getFileSet = `-- name: GetFileSet :one
+SELECT n.name AS namespace, f.tool, f.unit_id, f.item, f.manifest, f.tar_size, f.item_key_id,
+       f.created_by, f.created_at_ms, f.tar_blob, f.stored_size, f.stored_md5, f.redacted_at_ms
+FROM file_sets AS f
+JOIN namespaces AS n ON n.id = f.namespace_id
+WHERE n.name = $1 AND f.tool = $2 AND f.unit_id = $3
+  AND f.item = $4
+`
+
+type GetFileSetParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+	Item      string
+}
+
+type GetFileSetRow struct {
+	Namespace    string
+	Tool         string
+	UnitID       string
+	Item         string
+	Manifest     []byte
+	TarSize      int64
+	ItemKeyID    string
+	CreatedBy    string
+	CreatedAtMs  int64
+	TarBlob      string
+	StoredSize   int64
+	StoredMd5    []byte
+	RedactedAtMs int64
+}
+
+func (q *Queries) GetFileSet(ctx context.Context, arg GetFileSetParams) (GetFileSetRow, error) {
+	row := q.db.QueryRow(ctx, getFileSet,
+		arg.Namespace,
+		arg.Tool,
+		arg.UnitID,
+		arg.Item,
+	)
+	var i GetFileSetRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.Tool,
+		&i.UnitID,
+		&i.Item,
+		&i.Manifest,
+		&i.TarSize,
+		&i.ItemKeyID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.TarBlob,
+		&i.StoredSize,
+		&i.StoredMd5,
+		&i.RedactedAtMs,
+	)
+	return i, err
 }
 
 const getFirstAdministratorCode = `-- name: GetFirstAdministratorCode :one
@@ -18276,6 +18386,48 @@ func (q *Queries) InsertDurableStep(ctx context.Context, arg InsertDurableStepPa
 		arg.NowMs,
 	)
 	return err
+}
+
+const insertFileSet = `-- name: InsertFileSet :execrows
+INSERT INTO file_sets (
+    namespace_id, tool, unit_id, item, manifest, tar_size, item_key_id, created_by, created_at_ms
+)
+VALUES (
+    (SELECT n.id FROM namespaces AS n WHERE n.name = $1),
+    $2, $3, $4, $5,
+    $6, $7, $8, $9
+)
+`
+
+type InsertFileSetParams struct {
+	Namespace   string
+	Tool        string
+	UnitID      string
+	Item        string
+	Manifest    []byte
+	TarSize     int64
+	ItemKeyID   string
+	CreatedBy   string
+	CreatedAtMs int64
+}
+
+// The caller checks the fence and the unit in the same transaction.
+func (q *Queries) InsertFileSet(ctx context.Context, arg InsertFileSetParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertFileSet,
+		arg.Namespace,
+		arg.Tool,
+		arg.UnitID,
+		arg.Item,
+		arg.Manifest,
+		arg.TarSize,
+		arg.ItemKeyID,
+		arg.CreatedBy,
+		arg.CreatedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertFirstAdministratorMarker = `-- name: InsertFirstAdministratorMarker :exec
@@ -33454,6 +33606,36 @@ func (q *Queries) MarkChangeHoldRefused(ctx context.Context, arg MarkChangeHoldR
 		arg.JobID,
 		arg.OperationID,
 		arg.ClaimToken,
+		arg.Namespace,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markFileSetRedacted = `-- name: MarkFileSetRedacted :execrows
+UPDATE file_sets
+SET redacted_at_ms = $1
+WHERE file_sets.redacted_at_ms = 0 AND file_sets.tool = $2 AND file_sets.unit_id = $3
+  AND file_sets.item = $4
+  AND file_sets.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $5)
+`
+
+type MarkFileSetRedactedParams struct {
+	RedactedAtMs int64
+	Tool         string
+	UnitID       string
+	Item         string
+	Namespace    string
+}
+
+func (q *Queries) MarkFileSetRedacted(ctx context.Context, arg MarkFileSetRedactedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markFileSetRedacted,
+		arg.RedactedAtMs,
+		arg.Tool,
+		arg.UnitID,
+		arg.Item,
 		arg.Namespace,
 	)
 	if err != nil {

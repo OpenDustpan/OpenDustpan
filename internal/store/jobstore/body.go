@@ -306,6 +306,21 @@ type phaseBody struct {
 	StartedAt    time.Time      `json:"startedAt"`
 	FinishedAt   time.Time      `json:"finishedAt"`
 	ReportedAt   time.Time      `json:"reportedAt,omitempty"`
+	// EarlierAttempts is absent from a phase that no replan ran again.
+	EarlierAttempts []phaseAttemptBody `json:"earlierAttempts,omitempty"`
+}
+
+// phaseAttemptBody is the stored form of job.PhaseAttempt.
+type phaseAttemptBody struct {
+	Claims       int       `json:"claims"`
+	Steps        int       `json:"steps"`
+	Executor     string    `json:"executor"`
+	StateVersion string    `json:"stateVersion"`
+	Plan         string    `json:"plan"`
+	Reason       string    `json:"reason"`
+	StartedAt    time.Time `json:"startedAt"`
+	FinishedAt   time.Time `json:"finishedAt"`
+	ReplacedAt   time.Time `json:"replacedAt"`
 }
 
 type deliveryBody struct {
@@ -765,6 +780,12 @@ func encodePhase(p *job.Phase) phaseBody {
 		StartedAt:    p.StartedAt,
 		FinishedAt:   p.FinishedAt,
 		ReportedAt:   p.ReportedAt,
+
+		EarlierAttempts: nil,
+	}
+
+	for i := range p.Earlier {
+		out.EarlierAttempts = append(out.EarlierAttempts, phaseAttemptBody(p.Earlier[i]))
 	}
 
 	for _, r := range p.Refusals {
@@ -861,6 +882,60 @@ func storedGateScope(g *gateBody, unit identity.Object) (gate.Scope, bool) {
 	return scope, err == nil
 }
 
+// wholeAttempts reports whether the totals of the earlier attempts of b can be true:
+// they never go down, and never pass the totals of the phase. A client uses Steps as
+// a position in the step records.
+func wholeAttempts(b *phaseBody) bool {
+	claims, steps := 0, 0
+
+	for i := range b.EarlierAttempts {
+		a := &b.EarlierAttempts[i]
+		// Only a replan writes an attempt: on a plan phase, with its time.
+		if b.Kind != string(job.PhasePlan) || a.ReplacedAt.IsZero() || a.Claims < claims || a.Steps < steps {
+			return false
+		}
+
+		claims, steps = a.Claims, a.Steps
+	}
+
+	return claims <= b.Claims && steps <= len(b.Steps)
+}
+
+// decodeAttempts returns the earlier attempts of a stored phase, when their totals can
+// be true.
+func decodeAttempts(b *phaseBody) ([]job.PhaseAttempt, error) {
+	if !wholeAttempts(b) {
+		return nil, fmt.Errorf("%w: %w: the counts of an earlier attempt", errBodyValue, ErrDamaged)
+	}
+
+	var out []job.PhaseAttempt
+
+	for i := range b.EarlierAttempts {
+		out = append(out, job.PhaseAttempt(b.EarlierAttempts[i]))
+	}
+
+	return out, nil
+}
+
+// decodeRefusals returns the refusals of a stored phase. The API shows the reason, so a
+// row holds only a known one.
+func decodeRefusals(bodies []refusalBody) ([]job.Refusal, error) {
+	var out []job.Refusal
+
+	for _, r := range bodies {
+		reason := job.ReleaseReason(r.Reason)
+		if !reason.Counts() {
+			return nil, fmt.Errorf("%w: %w: refusal reason", errBodyValue, ErrDamaged)
+		}
+
+		out = append(out, job.Refusal{
+			Runner: r.Runner, Reason: reason, At: r.At, OthersFirstUntil: r.OthersFirstUntil,
+		})
+	}
+
+	return out, nil
+}
+
 func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	out := job.Phase{
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
@@ -872,23 +947,22 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		Refusals:   nil,
 		Waits:      b.Waits,
 		HeldToken:  b.HeldToken,
+		Earlier:    nil,
 	}
 
-	for _, r := range b.Refusals {
-		// The API shows the reason, so a row holds only a known one.
-		reason := job.ReleaseReason(r.Reason)
-		if !reason.Counts() {
-			return job.Phase{}, fmt.Errorf("%w: %w: refusal reason", errBodyValue, ErrDamaged)
-		}
+	var err error
 
-		out.Refusals = append(out.Refusals, job.Refusal{
-			Runner: r.Runner, Reason: reason, At: r.At, OthersFirstUntil: r.OthersFirstUntil,
-		})
+	if out.Earlier, err = decodeAttempts(b); err != nil {
+		return job.Phase{}, err
+	}
+
+	if out.Refusals, err = decodeRefusals(b.Refusals); err != nil {
+		return job.Phase{}, err
 	}
 
 	// The error does not wrap job.ErrInvalid, because the request is not at
 	// fault.
-	if err := job.CheckStoredProxyLogs(&out); err != nil {
+	if err = job.CheckStoredProxyLogs(&out); err != nil {
 		return job.Phase{}, fmt.Errorf("%w: %w: proxy log", errBodyValue, ErrDamaged)
 	}
 
@@ -1094,7 +1168,7 @@ func encodeBody(j *job.Job) (string, error) {
 	// Defense in depth: the decode checks each stored body again. This check
 	// stays so that a write of an unknown value fails at the write and never
 	// stores a row that cannot decode.
-	if err = checkEnums(&b, job.ErrInvalid); err != nil {
+	if err = checkWrite(&b); err != nil {
 		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
 	}
 
@@ -1104,6 +1178,18 @@ func encodeBody(j *job.Job) (string, error) {
 	}
 
 	return string(raw), nil
+}
+
+// checkWrite returns an error that wraps job.ErrInvalid for a body that the decode
+// refuses for its enum values or its earlier attempts.
+func checkWrite(b *jobBody) error {
+	for i := range b.Phases {
+		if !wholeAttempts(&b.Phases[i]) {
+			return fmt.Errorf("%w: earlier attempts of phase %d", job.ErrInvalid, i)
+		}
+	}
+
+	return checkEnums(b, job.ErrInvalid)
 }
 
 // checkStoredGates returns an error that wraps job.ErrInvalid for a gate of phase that a

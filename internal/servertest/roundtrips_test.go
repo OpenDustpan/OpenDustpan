@@ -2194,13 +2194,17 @@ func (m costModel) withoutClaimReads() costModel {
 // directory exists.
 func backupModel() costModel {
 	return costModel{
-		fixed:        47 + attemptClaimTrips + stateBatchReadTrips,
+		fixed:        47 + attemptClaimTrips + stateBatchReadTrips + fileSetBlobRefTrips,
 		perTable:     3 + claimReadTrips,
 		perOther:     1,
 		perMigration: 0,
 		perUnit:      0,
 	}
 }
+
+// fileSetBlobRefTrips is the read of the file sets for the blob references of a
+// backup, one statement. The count does not grow with the file sets.
+const fileSetBlobRefTrips = 1
 
 // stateBatchReadTrips is the number of round trips of the check of the sealed
 // state blobs of one page of a backup: the read of the state versions, of

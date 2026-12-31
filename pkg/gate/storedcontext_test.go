@@ -55,6 +55,65 @@ func TestStoredGateWithTheWholeContextFails(t *testing.T) {
 	}
 }
 
+// TestStoredLegacyChangeRulesFailBeforeUse proves that the rules of schema 1.1
+// validate a gate that a store holds from before the change, before the gate
+// decides anything. The record names the gate and its diagnostic, and the gate
+// is in error.
+func TestStoredLegacyChangeRulesFailBeforeUse(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		condition string
+		want      string
+	}{
+		"old changed paths": {
+			condition: `context.change.paths.contains("main.tf")`, want: "context.change.available",
+		},
+		"unguarded input keys": {
+			condition: `context.change.inputKeys.contains("cidr")`, want: "context.change.available",
+		},
+		"short-circuit bypass": {
+			condition: `context.change.available || !context.change.inputKeys.contains("cidr")`,
+			want:      "on the branch that evaluates it",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnv(t, nil, changeProducer(), planProducer(1))
+
+			g := gate.Gate{
+				Scope: gate.NamespaceScope("acme"), ID: "legacy", Version: 0,
+				DecisionPoint: gate.PointChangePlanned, Condition: tc.condition, Unless: "",
+				Outcome: gate.OutcomeDeny, Message: "legacy", Mode: gate.ModeEnforce, OnError: gate.OnErrorFail,
+				Final: false, State: "", Reads: nil,
+				CheckedWith: gate.CheckedWith{
+					Engine: "cedargo-go/1.9.4",
+					Schema: gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+				},
+			}
+			if _, err := e.store.Gates().Put(t.Context(), g, 0, e.fence, swEntry()); err != nil {
+				t.Fatalf("store the legacy gate: %v", err)
+			}
+
+			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+			if !errors.Is(err, gate.ErrRuleFailed) {
+				t.Fatalf("Evaluate() = %v, want ErrRuleFailed", err)
+			}
+
+			rec := e.onlyRecord(t)
+			if len(rec.Units) != 1 || len(rec.Units[0].Gates) != 1 {
+				t.Fatalf("record = %+v, want one gate", rec)
+			}
+
+			pr := rec.Units[0].Gates[0]
+			if !pr.Error || !strings.Contains(pr.Diagnostic, tc.want) {
+				t.Fatalf("gate = %+v, want an error that names %q", pr, tc.want)
+			}
+		})
+	}
+}
+
 // TestStoredGateWithTheWholeContextAndNoState has a state that the server cannot read.
 // The server cannot say that the gate does not read the state, so it refuses the write,
 // also for a gate that skips its own errors.

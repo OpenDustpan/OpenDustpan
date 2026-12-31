@@ -89,7 +89,7 @@ func producerFillsItsGroup(t *testing.T, p gate.Producer, known gate.Change) {
 func factGroups(t *testing.T, f *gate.Facts) map[string]any {
 	t.Helper()
 
-	f.Schema = gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0}
+	f.Schema = gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1}
 
 	raw, err := json.Marshal(f)
 	if err != nil {

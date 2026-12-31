@@ -555,8 +555,10 @@ the action that starts such a job: `unit:run-apply`, or `unit:run-destroy` for a
 destroy. The field `startAction` names it. The person who started the job can
 start the apply too.
 
-This version has no source for the facts `context.change`, so each evaluation of a
-job ends with `error` and no job waits for this start yet.
+The server has no source for the input keys of a change yet, so
+`context.change.available` is `false` and each key set is empty. A gate that
+reads the keys uses its guard for unknown keys. A plan decision error still
+keeps the job waiting.
 
 Only a person can do this, with a console session or an access token of their
 own. An agent principal, a service, a job and a CI token cannot, and the
@@ -1042,6 +1044,7 @@ job waits for it. There is nothing to cancel. To check the change yourself, see
 | `approvals` | The approvals and confirmations that the gates got: `gate`, `for`, `subject`, `machine` (true for an approval with an access token), `agent`, `verdict`, `comment` and `at` |
 | `decision` | For an apply phase after a plan phase: the decision of the gates of `change.planned` for the stored plan. `record` is the ID of the decision record, `result` is `allow`, `warn`, `awaiting-approval`, `deny` or `error`, and `at` is the time. After an `error`, `nextEvaluationAt` is the first time at which the server asks the gates again. While the job waits for a person after a `warn`, `startAction` is the action that this person needs on the stack or workspace. After the start, `start` has the `subject`, the `principalID` and the time `at` of the start. The field is not there before the first decision. The read of one job also gives `gates`, each gate in `enforce` mode that matched or failed, and `cause`, why no gate decided. Each gate has `id`, `policy` (its scope and its ID), `version`, `outcome` and `failed`. Only a gate with a nonempty message has `message`. `unchecked` names each gate in `enforce` mode that did not match and could not check facts, because the server does not know them. Each entry has `id`, `policy`, `version` and `note`. Only callers with `namespace:read-gates` on the namespace get `gates`, `cause` and `unchecked`. The list of jobs never has these fields. An empty `gates` list means that no such gate exists in the record. With no `gates` field, the caller cannot read the gates, or the server cannot read the record. |
 | `startedAt`, `finishedAt` | Times in RFC 3339 format. A field is not there until the event happened. |
+| `earlierAttempts` | Earlier attempts of a plan phase, oldest first. The server records an attempt when it schedules a replan, even if the previous attempt was still queued. An attempt that never started has no `startedAt`, `finishedAt` or `plan`. A job token does not see it. An attempt has `executor`, `stateVersion`, `plan` (the ID of its plan), `startedAt`, `finishedAt`, `reason` (why the job planned again), `replacedAt` (when it did so), `claims` and `steps`. The stored plan can be gone after its retention ends. `claims` and `steps` are totals from the first attempt to the end of this one. The `steps` list of the phase holds the records of all attempts in order. If `steps` is 2 and then 4, the third and the fourth record belong to the second attempt. `proxyRecords` covers the connection records of all attempts. The other fields of the phase describe the attempt that goes on. Until its first claim, `executor` still names the runner of the attempt before. |
 
 The document holds the metadata of plans and logs. It never holds their
 content.

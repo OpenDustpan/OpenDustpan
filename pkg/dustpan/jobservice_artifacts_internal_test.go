@@ -465,6 +465,7 @@ func artifactRouteJobValue(t *testing.T, ns namespace.Name, log job.LogRef) job.
 		Waits:     0,
 		HeldToken: 0,
 		Decision:  nil,
+		Earlier:   nil,
 	}
 
 	var spec job.Spec
