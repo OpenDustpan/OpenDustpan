@@ -125,7 +125,7 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 		probe:    how == recordNothing,
 		resource: resource,
 		limits:   limits,
-		answer:   Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
+		answer:   Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil, Unchecked: nil},
 		facts: AccessFacts{
 			Schema:         accessSchema(),
 			Principal:      PrincipalFacts{Kind: subject.Kind, Credential: subject.Credential},
@@ -175,7 +175,7 @@ func (s *Service) refusePrincipal(ctx context.Context, call AccessCall, how reco
 
 	lc := limitCheck{
 		subject: subject, call: call, resource: resource, limits: limits, probe: how == recordNothing,
-		answer: Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
+		answer: Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil, Unchecked: nil},
 		facts: AccessFacts{
 			Schema: accessSchema(), Principal: PrincipalFacts{Kind: "", Credential: ""},
 			AuthAgeSeconds: s.authAge(subject), Unit: AccessUnitFacts{Collection: coll.String(), Labels: nil},
@@ -250,6 +250,7 @@ func (lc *limitCheck) verdict() limitVerdict {
 			Skipped:    false,
 			BrokenBy:   "",
 			Message:    "",
+			Note:       "",
 		}
 
 		for _, d := range lc.answer.Diagnostics {

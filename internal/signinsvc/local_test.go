@@ -19,6 +19,7 @@ func localRequest() *signinsvc.LocalRequest {
 			AuthTimeKnown: true,
 		},
 		Generation: 7, ChangeRequired: true,
+		Counts: nil, SecondFactorRequired: false,
 	}
 }
 

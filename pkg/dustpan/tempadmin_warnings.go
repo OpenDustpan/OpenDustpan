@@ -79,5 +79,6 @@ func (s *Server) lastAdminWarningKind() durable.KindSpec {
 				return nil, nil
 			}},
 		},
+		EndStuck: nil,
 	}
 }

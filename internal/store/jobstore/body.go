@@ -80,6 +80,8 @@ type specBody struct {
 	// job whose request gave every value, and both decode to no list.
 	Defaulted    []string `json:"defaulted,omitempty"`
 	RefProtected bool     `json:"refProtected,omitempty"`
+	// RevisionSource is absent from a body of a job with no commit.
+	RevisionSource string `json:"revisionSource,omitempty"`
 	// RequiredLabels is absent from a body of a job that requires no label.
 	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
 	// Execution is absent from a body of a job whose steps and time limits are
@@ -196,6 +198,8 @@ type gateBody struct {
 	GroupIDs     []string `json:"groupIds"`
 	Users        []string `json:"users"`
 	UserIDs      []string `json:"userIds"`
+	MachineIDs   []string `json:"machineIds"`
+	HumansOnly   bool     `json:"humansOnly,omitempty"`
 	UnitOwners   bool     `json:"unitOwners"`
 	Scope        string   `json:"scope"`
 	AllowSelf    bool     `json:"allowSelf"`
@@ -242,6 +246,23 @@ type bindingBody struct {
 	StateVersion  string `json:"stateVersion"`
 }
 
+// decisionBody is the stored form of job.PlanDecision.
+type decisionBody struct {
+	Record string      `json:"record"`
+	Result string      `json:"result"`
+	Plan   bindingBody `json:"plan"`
+	At     time.Time   `json:"at"`
+	Start  *startBody  `json:"start,omitempty"`
+}
+
+// startBody is the stored form of job.PlanStart.
+type startBody struct {
+	Decision    string    `json:"decision"`
+	Subject     string    `json:"subject"`
+	PrincipalID string    `json:"principalID"`
+	At          time.Time `json:"at"`
+}
+
 type approvalBody struct {
 	Gate    string       `json:"gate"`
 	For     []string     `json:"for"`
@@ -253,6 +274,10 @@ type approvalBody struct {
 	At      time.Time    `json:"at"`
 	Auth    string       `json:"auth"`
 	AuthAt  time.Time    `json:"authAt"`
+	// Credential and MachineID say who approved: a person in a session, or
+	// the machine with this stable ID.
+	Credential string `json:"credential"`
+	MachineID  string `json:"machineID"`
 }
 
 type refusalBody struct {
@@ -277,6 +302,7 @@ type phaseBody struct {
 	Plan         *planBody      `json:"plan"`
 	Gates        []gateBody     `json:"gates"`
 	Approvals    []approvalBody `json:"approvals"`
+	Decision     *decisionBody  `json:"decision,omitempty"`
 	StartedAt    time.Time      `json:"startedAt"`
 	FinishedAt   time.Time      `json:"finishedAt"`
 }
@@ -333,6 +359,7 @@ type jobBody struct {
 	Phases           []phaseBody           `json:"phases"`
 	StartedBy        string                `json:"startedBy"`
 	StartedByID      string                `json:"startedByID,omitempty"`
+	StartedWith      string                `json:"startedWith,omitempty"`
 	Source           string                `json:"source"`
 	Agent            string                `json:"agent"`
 	AgentMode        string                `json:"agentMode"`
@@ -387,6 +414,7 @@ func encodeSpec(s *job.Spec) specBody {
 		Location: locationBody(s.Location), LocationSource: string(s.LocationSource), Steps: nil, Pool: s.Pool,
 		Profile: s.Profile, Edits: nil, Delivery: string(s.Delivery), Defaulted: slices.Clone(s.Defaulted),
 		RefProtected:   s.RefProtected,
+		RevisionSource: string(s.RevisionSource()),
 		RequiredLabels: s.RequiredLabels(),
 		Execution:      encodeExecution(s.Execution()),
 	}
@@ -492,6 +520,14 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 	out, err = out.WithRequiredLabels(b.RequiredLabels)
 	if err != nil {
 		return job.Spec{}, fmt.Errorf("%w: required labels", errBodyValue)
+	}
+
+	// Defense in depth: the service sets the source of the commit. This check
+	// stays so that a row that a restore or another version wrote cannot give a
+	// source to a commit that is not a full commit ID.
+	out, err = out.WithRevisionSource(job.RevisionSource(b.RevisionSource))
+	if err != nil {
+		return job.Spec{}, fmt.Errorf("%w: the source of the commit", errBodyValue)
 	}
 
 	e, err := decodeExecution(b.Execution)
@@ -672,6 +708,41 @@ func decodeBinding(b *bindingBody) *job.PlanBinding {
 	return &p
 }
 
+func encodeDecision(d *job.PlanDecision) *decisionBody {
+	if d == nil {
+		return nil
+	}
+
+	out := &decisionBody{
+		Record: string(d.Record), Result: string(d.Result), Plan: bindingBody(d.Plan), At: d.At, Start: nil,
+	}
+	if s := d.Start; s != nil {
+		out.Start = &startBody{
+			Decision: string(s.Decision), Subject: s.Subject, PrincipalID: s.PrincipalID, At: s.At,
+		}
+	}
+
+	return out
+}
+
+func decodeDecision(b *decisionBody) *job.PlanDecision {
+	if b == nil {
+		return nil
+	}
+
+	out := &job.PlanDecision{
+		Record: gate.RecordID(b.Record), Result: gate.Result(b.Result), Plan: job.PlanBinding(b.Plan), At: b.At,
+		Start: nil,
+	}
+	if s := b.Start; s != nil {
+		out.Start = &job.PlanStart{
+			Decision: gate.RecordID(s.Decision), Subject: s.Subject, PrincipalID: s.PrincipalID, At: s.At,
+		}
+	}
+
+	return out
+}
+
 func encodePhase(p *job.Phase) phaseBody {
 	out := phaseBody{
 		Kind: string(
@@ -689,6 +760,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		Plan:         encodePlan(p.Plan),
 		Gates:        nil,
 		Approvals:    nil,
+		Decision:     encodeDecision(p.Decision),
 		StartedAt:    p.StartedAt,
 		FinishedAt:   p.FinishedAt,
 	}
@@ -722,7 +794,7 @@ func encodePhase(p *job.Phase) phaseBody {
 			Type: string(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
 			Users: g.Users, UserIDs: g.UserIDs, UnitOwners: g.UnitOwners, Scope: g.Scope.Key(),
 			AllowSelf: g.AllowSelf, TimeoutNanos: int64(g.Timeout), BindPlan: g.BindPlan,
-			FreshAuth: encodeWindow(g.FreshAuth),
+			FreshAuth: encodeWindow(g.FreshAuth), MachineIDs: g.MachineIDs, HumansOnly: g.HumansOnly,
 		})
 	}
 
@@ -731,6 +803,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		out.Approvals = append(out.Approvals, approvalBody{
 			Gate: string(a.Gate), For: a.For, Subject: a.Subject, Agent: a.Agent, Verdict: string(a.Verdict),
 			Comment: a.Comment, Plan: encodeBinding(a.Plan), At: a.At, Auth: string(a.Auth), AuthAt: a.AuthAt,
+			Credential: string(a.Credential), MachineID: a.MachineID,
 		})
 	}
 
@@ -791,6 +864,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
 		ProxyLogs:    decodeProxyLogs(b.ProxyLogs),
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
+		Decision:   decodeDecision(b.Decision),
 		FinishedAt: b.FinishedAt,
 		Refusals:   nil,
 		Waits:      b.Waits,
@@ -849,7 +923,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		out.Approvals = append(out.Approvals, job.Approval{
 			Gate: job.GateType(a.Gate), For: a.For, Subject: a.Subject, Agent: a.Agent, Verdict: job.Verdict(a.Verdict),
 			Comment: a.Comment, Plan: decodeBinding(a.Plan), At: a.At, Auth: job.ConfirmAuth(a.Auth),
-			AuthAt: a.AuthAt,
+			AuthAt: a.AuthAt, Credential: identity.Credential(a.Credential), MachineID: a.MachineID,
 		})
 	}
 
@@ -873,6 +947,7 @@ func decodeStoredGate(g *gateBody, unit identity.Object) (job.Gate, error) {
 		AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
 		Users:      g.Users,
 		UserIDs:    g.UserIDs,
+		MachineIDs: g.MachineIDs, HumansOnly: g.HumansOnly,
 		UnitOwners: g.UnitOwners,
 		Scope:      scope,
 		FreshAuth:  window,
@@ -963,6 +1038,7 @@ func encodeBody(j *job.Job) (string, error) {
 		Phases:           nil,
 		StartedBy:        j.StartedBy,
 		StartedByID:      j.StartedByID,
+		StartedWith:      string(j.StartedWith),
 		Source:           string(j.Source),
 		Agent:            j.Agent,
 		AgentMode:        string(j.AgentMode),
@@ -1073,10 +1149,8 @@ func checkEnums(b *jobBody, sentinel error) error {
 		return fmt.Errorf("verification: %w", sentinel)
 	}
 
-	// The credentials path reads the starter of the job by this ID. An ID of
-	// another form names no principal that this server makes.
-	if b.StartedByID != "" && !principal.ValidID(b.StartedByID) {
-		return fmt.Errorf("starter ID: %w", sentinel)
+	if err := checkStarters(b, sentinel); err != nil {
+		return err
 	}
 
 	// Defense in depth: Hold checks the holder too. This check stays so that a
@@ -1097,6 +1171,40 @@ func checkEnums(b *jobBody, sentinel error) error {
 	}
 
 	return nil
+}
+
+// checkStarters returns an error that wraps sentinel for an ID or a credential of
+// a start in b that no start writes. The error never has the value.
+func checkStarters(b *jobBody, sentinel error) error {
+	// The credentials path reads the starter of the job by this ID. An ID of
+	// another form names no principal that this server makes.
+	if b.StartedByID != "" && !principal.ValidID(b.StartedByID) {
+		return fmt.Errorf("starter ID: %w", sentinel)
+	}
+
+	// The job document shows this ID, so a restored row cannot put other text there.
+	for i := range b.Phases {
+		d := b.Phases[i].Decision
+		if d != nil && d.Start != nil && !principal.ValidID(d.Start.PrincipalID) {
+			return fmt.Errorf("ID of the person who started the apply: %w", sentinel)
+		}
+	}
+
+	// The gates read this kind as a fact. A restore cannot give them a kind that
+	// no start writes.
+	if b.StartedWith != "" && !knownCredential(identity.Credential(b.StartedWith)) {
+		return fmt.Errorf("start credential: %w", sentinel)
+	}
+
+	return nil
+}
+
+// knownCredential reports whether c is a kind of credential that a start can have.
+func knownCredential(c identity.Credential) bool {
+	return slices.Contains([]identity.Credential{
+		identity.CredentialSession, identity.CredentialAccessToken, identity.CredentialJobToken,
+		identity.CredentialTrustToken, identity.CredentialServer,
+	}, c)
 }
 
 // maxRefusalRunnerLen is the maximum length of the ID of the runner of a refusal.
@@ -1244,6 +1352,7 @@ func decodeBody(body string, j *job.Job) error {
 	}
 
 	j.StartedByID = b.StartedByID
+	j.StartedWith = identity.Credential(b.StartedWith)
 	j.Source = job.SourceKind(b.Source)
 	j.Closed, j.Verification = closed, job.Verification(b.Verification)
 	j.RequestHash = b.RequestHash

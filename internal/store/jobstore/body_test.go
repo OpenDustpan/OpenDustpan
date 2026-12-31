@@ -111,15 +111,15 @@ func fullJob(t *testing.T) job.Job {
 			Gates: []job.Gate{
 				{
 					Type: job.GateApproval, Name: "default/namespace/acme",
-					Approvals:  2,
-					Groups:     []string{"ops"},
-					GroupIDs:   []string{"grp-ops"},
-					AllowSelf:  true,
-					Timeout:    time.Hour,
-					BindPlan:   true,
-					FreshAuth:  gate.FreshAuth{Set: true, Seconds: 300},
-					Users:      []string{"bo", "cy"},
-					UserIDs:    []string{"prn-bo", "prn-cy"},
+					Approvals: 2,
+					Groups:    []string{"ops"},
+					GroupIDs:  []string{"grp-ops"},
+					AllowSelf: true,
+					Timeout:   time.Hour,
+					BindPlan:  true,
+					FreshAuth: gate.FreshAuth{Set: true, Seconds: 300},
+					Users:     []string{"bo", "cy"},
+					UserIDs:   []string{"prn-bo", "prn-cy"}, MachineIDs: nil, HumansOnly: true,
 					UnitOwners: true, Scope: gate.NamespaceScope("acme"),
 				},
 			},
@@ -134,7 +134,7 @@ func fullJob(t *testing.T) job.Job {
 					Plan:    &binding,
 					At:      at,
 					Auth:    job.ConfirmAuthMFA,
-					AuthAt:  at,
+					AuthAt:  at, Credential: identity.CredentialSession, MachineID: "",
 				},
 			},
 			StartedAt: at, FinishedAt: at,
@@ -143,6 +143,10 @@ func fullJob(t *testing.T) job.Job {
 			},
 			Waits:     0,
 			HeldToken: 0,
+			Decision: &job.PlanDecision{
+				Record: "gdr-1", Result: gate.ResultWarn, Plan: binding, At: at,
+				Start: &job.PlanStart{Decision: "gdr-1", Subject: "ada", PrincipalID: "prn-1", At: at},
+			},
 		}},
 		Current:    1,
 		StartedBy:  "ada",
@@ -169,6 +173,7 @@ func fullJob(t *testing.T) job.Job {
 		UpdatedAt:        at,
 		StateChangedAt:   time.Time{},
 		StartedByID:      "prn-alice",
+		StartedWith:      identity.CredentialSession,
 		Restored:         nil,
 	}
 }
@@ -198,6 +203,21 @@ func TestBodyRoundTrip(t *testing.T) {
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded job differs from the job:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// TestJobBodyBeforeHumansOnly checks the stored form that predates the flag.
+func TestJobBodyBeforeHumansOnly(t *testing.T) {
+	t.Parallel()
+
+	body := damagedBody(t, `"humansOnly":true,`, "")
+	var got job.Job
+
+	if err := jobstore.DecodeJobBody(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Phases[0].Gates[0].HumansOnly {
+		t.Fatal("an old gate acquired a humans-only rule")
 	}
 }
 
@@ -470,6 +490,9 @@ func TestBodyRefusesDamagedEnumValues(t *testing.T) {
 		{"refusal runner", `"runner":"run-1"`, `"runner":"run\r\n1"`, "run\r\n1"},
 		{"refusal runner", `"runner":"run-1"`, `"runner":"` + strings.Repeat("r", 65) + `"`, strings.Repeat("r", 65)},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"alice"`, "alice"},
+		{"ID of the person", `"principalID":"prn-1"`, `"principalID":"<b>"`, "<b>"},
+		{"ID of the person", `"principalID":"prn-1"`, `"principalID":""`, ""},
+		{"start credential", `"startedWith":"session"`, `"startedWith":"root"`, "root"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-a b"`, "prn-a b"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-"`, "prn-"},
 		{"waitsFor", `"startedByID":"prn-alice"`, `"waitsFor":"<b>"`, "<b>"},

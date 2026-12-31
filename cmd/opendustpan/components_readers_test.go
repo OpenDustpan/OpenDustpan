@@ -82,8 +82,7 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 // decides which of the two it is.
 //
 // The worker component runs the job sweeps (the inactivity disable, the
-// deleted-object purge, the pruning of sign-in requests and of replay
-// records), the audit shipper and the audit chain check. A function that
+// deleted-object purge, the pruning of replay records), the audit shipper and the audit chain check. A function that
 // builds a service for the routes is "api" even though every process builds it.
 // The metrics route of a worker-only process takes the CORS rule, and the
 // request log of that process takes the client address rule, so buildMux and
@@ -109,7 +108,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"signInCondition":       "api",
 	},
 	"issuerBaseURL": {"checkSettings": "api", "newIssuerService": "api"},
-	"proxies":       {"routes": "all"},
+	"proxies": {
+		"routes": "all", "completeServerHandler": "api", "newInstallationAPI": "api",
+	},
 	"ipAllowlists": {
 		"checkTLSAndAllowlist": "api", "newPulumiHandler": "api",
 		"newAuthPorts": "api", "newTFEHandler": "api",
@@ -130,7 +131,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"newUnitSettingsHandler": "api", "sourceGitConfig": "all", "gitHostRules": "all",
 	},
 	"oidcProviders": {
-		"bindingOf":             "api",
+		"staticBinding":         "api",
 		"signInCondition":       "api",
 		"identityProviders":     "api",
 		"newProviderAdmin":      "api",
@@ -147,7 +148,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	},
 	"casAllowed": {"newProviderAdmin": "api", "newSignIn": "api", "storedProvidersOf": "api"},
 	"ldapProviders": {
-		"bindingOf":         "api",
+		"staticBinding":     "api",
 		"signInCondition":   "api",
 		"identityProviders": "api",
 		"ldapIDs":           "api",

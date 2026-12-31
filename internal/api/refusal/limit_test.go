@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // person returns an authenticated principal with the subject.
@@ -838,7 +839,14 @@ func TestChannelOfTheRequest(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", http.NoBody)
 			if tc.session {
 				req = req.WithContext(
-					sessionauth.WithSession(req.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""}),
+					sessionauth.WithSession(req.Context(), sessionauth.SignIn{
+						At: time.Time{}, Provider: "",
+						Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+						Owner: session.Owner{
+							ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+							Kind: "", BreakGlass: false,
+						},
+					}),
 				)
 			}
 

@@ -89,7 +89,8 @@ func newRenameEnv(t *testing.T, st *BuiltinStore) *renameEnv {
 	return &renameEnv{store: st, cfg: cfg, svc: svc, ns: ns, unit: seedStack(t, st, ns, renameOld, renameID)}
 }
 
-// create stores a queued apply job of the stack, with a stored plan.
+// create stores a queued apply job of the stack, with a stored plan that the gates
+// allowed.
 func (e *renameEnv) create(t *testing.T) job.Job {
 	t.Helper()
 
@@ -112,6 +113,12 @@ func (e *renameEnv) create(t *testing.T) job.Job {
 		},
 		CreatedAt: made, ExpiresAt: made.Add(time.Hour), RedactedAt: time.Time{},
 	}
+
+	var allowed job.PlanDecision
+
+	allowed.Record, allowed.Result = gate.NewRecordID(), gate.ResultAllow
+	allowed.Plan, allowed.At = j.Phases[0].Plan.Binding(), made
+	j.Phases[1].Decision = &allowed
 
 	created, _, err := e.cfg.jobStore.Create(t.Context(), j, nil, e.ns.Fence(), nil)
 	if err != nil {
@@ -225,6 +232,7 @@ func (e *renameEnv) approve(t *testing.T, j *job.Job) {
 
 	c.Job, c.Version, c.Event = j.ID, j.Version, job.EventApproved
 	c.Approval = &job.Approval{
+		Credential: identity.CredentialSession, MachineID: "",
 		Gate: job.GateApproval, For: []string{j.Phases[1].Gates[0].Name}, Subject: "bo", Agent: "",
 		Verdict: job.VerdictApprove, Comment: "ok", Plan: &binding, At: renameTime(), Auth: "", AuthAt: time.Time{},
 	}
@@ -341,6 +349,7 @@ func approvedAcrossRename(t *testing.T, e *renameEnv, renamedAt job.State) {
 		e.rename(t)
 	}
 
+	createPrincipals(t, e.store, e.ns.CreatedAt, "bo")
 	e.approve(t, &waiting)
 	e.wantJob(t, job.StateQueued)
 
@@ -527,6 +536,7 @@ func (e *renameEnv) approveByService(t *testing.T, j *job.Job) error {
 	var a job.Actor
 
 	a.Principal.Subject = "bo"
+	a.Principal.Kind, a.Principal.Credential = identity.KindPerson, identity.CredentialSession
 
 	_, err = starter.Approve(t.Context(), a, j.ID, job.VerdictApprove, j.Phases[0].Plan.Binding(), "ok")
 

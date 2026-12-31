@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/jobexpiry"
+	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/store/snapshotstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -633,6 +635,13 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 	return string(op.ID), nil
 }
 
+// BeginSource implements jobstore.Tx.
+func (t *jobTx) BeginSource(
+	ctx context.Context, r *source.Request, id job.ID, fence namespace.Fence,
+) (source.Snapshot, bool, error) {
+	return snapshotstore.Begin(ctx, sourceSnapshotTx{q: t.q}, r, string(id), fence)
+}
+
 // RestartOperation implements jobstore.Tx.
 func (t *jobTx) RestartOperation(ctx context.Context, id durable.ID, last int64) error {
 	kind, restarted, err := restartDurable(ctx, t.q, id, last)
@@ -696,6 +705,11 @@ func (t *jobTx) AppendAudit(ctx context.Context, entries []audit.Entry) error {
 	}
 
 	return nil
+}
+
+// FinishCompletion implements jobstore.Tx.
+func (t *jobTx) FinishCompletion(ctx context.Context, result any) error {
+	return finishCompletion(ctx, t.q, result)
 }
 
 // zeroRow returns the row that a lookup answers when it finds none.

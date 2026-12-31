@@ -87,6 +87,7 @@ func approvePhase(kind job.PhaseKind, plan *job.PlanRef, gates []job.Gate) job.P
 		Refusals:     nil,
 		Waits:        0,
 		HeldToken:    0,
+		Decision:     nil,
 	}
 }
 
@@ -99,9 +100,9 @@ func partOf(kind job.OutputKind, hash string) job.PlanPart {
 func twoApprovals() job.Gate {
 	return job.Gate{
 		Type: job.GateApproval, Name: "", Approvals: 2, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   true,
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan: true,
+		Users:    nil,
+		UserIDs:  nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 		FreshAuth:  gate.NoFreshAuth(),
@@ -150,6 +151,7 @@ func (r *rig) seed(mod func(*job.Job)) job.Job {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		StartedWith:      "",
 		Restored:         nil,
 	}
 
@@ -192,13 +194,14 @@ func approvedBy(subject string) job.Approval {
 		Plan:    nil,
 		At:      time.Time{},
 		Auth:    "",
-		AuthAt:  time.Time{},
+		AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}
 }
 
 // actorWithToken is actorOf with the ID of the access token of the request.
 func actorWithToken(subject, tokenID string) job.Actor {
 	a := actorOf(subject)
+	a.Principal.Credential = identity.CredentialAccessToken
 	a.Principal.TokenID = tokenID
 
 	return a

@@ -200,14 +200,16 @@ func (s *Store) leaveWithin(ctx context.Context, within func(q *db.Queries) erro
 func checkNoChainWait(ctx context.Context, q *db.Queries) error {
 	if _, err := q.LockInstallationState(ctx); err != nil {
 		return fmt.Errorf(
-			"lock installation state postgres database: %w", storeerr.Sentinel(maintenance.ErrUnavailable, err),
+			"lock installation state postgres database: %w",
+			storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
 		)
 	}
 
 	pending, err := q.LockAuditChainWait(ctx)
 	if err != nil {
 		return fmt.Errorf(
-			"read audit chain state postgres database: %w", storeerr.Sentinel(maintenance.ErrUnavailable, err),
+			"read audit chain state postgres database: %w",
+			storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
 		)
 	}
 

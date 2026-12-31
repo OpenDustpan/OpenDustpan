@@ -1260,8 +1260,30 @@ func (c *DurableClaimer) missingReason() string {
 	return ""
 }
 
+// undecidedReason returns the reason of the refusal of an apply phase whose plan
+// has no allowing decision, and an empty string for each other phase. Only a
+// valid decision names its record, whose ID is checked. A decision that is not
+// valid can hold any text, which only the log shows: an audit reason that is too
+// long would keep the phase from its end.
+func (c *DurableClaimer) undecidedReason(ctx context.Context, j *Job) string {
+	err := CheckPlanDecision(j)
+
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrPlanDenied), errors.Is(err, ErrPlanHeld):
+		return reasonGateCovers + err.Error()
+	default:
+		c.log.WarnContext(ctx, "the claim is refused: the plan has no decision",
+			slog.String("job", logText(string(j.ID))), slog.String("error", logText(err.Error())))
+
+		return reasonGateCovers + ErrPlanUndecided.Error()
+	}
+}
+
 // gateReason asks the guard for the enforced gates of the unit of j. It
-// returns the reason of the refusal and true when the claim must not run.
+// returns the reason of the refusal and true when the claim must not run, also
+// for an apply phase whose plan has no allowing decision.
 // When the guard cannot read the gates, it logs the cause at error level and
 // returns an error: the claim must not run, and the job does not fail for an
 // error that a later poll may not meet.
@@ -1278,6 +1300,13 @@ func (c *DurableClaimer) gateReason(ctx context.Context, op *durable.Operation, 
 
 	if missing := c.missingReason(); changes && missing != "" {
 		return missing, true, nil
+	}
+
+	// Defense in depth: the store refuses the claim too, but then the job keeps
+	// its unit and each poll meets it again. This check ends the phase with a
+	// denied entry. It does not rely on the store or on the dispatch.
+	if reason := c.undecidedReason(ctx, j); reason != "" {
+		return reason, true, nil
 	}
 
 	enforced, err := c.gates.Enforced(ctx, j.Spec.Unit)

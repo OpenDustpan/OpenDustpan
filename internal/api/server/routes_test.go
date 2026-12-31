@@ -406,15 +406,17 @@ func newServiceBackedHandlerAt(
 		SessionPolicy:    sessionPolicies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
-			CASAllowedRanges: nil,
-			Service:          newTestSignInService(t, st, sessions, routePrincipals),
-			OnDevRefused:     nil,
-			Sealer:           testSealer(),
-			ChallengeSealer:  nil,
-			Switch:           nil,
-			Sessions:         sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
-			PasswordLimiter: &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false},
+			Rebind:           nil,
+			CASAllowedRanges: nil, ChallengeSealer: nil, Switch: nil,
+			Service:         newTestSignInService(t, st, sessions, routePrincipals),
+			OnDevRefused:    nil,
+			Sealer:          testSealer(),
+			StateSealer:     testStateSealer(),
+			OnExchangeLimit: nil,
+			Sessions:        sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
+			PasswordLimiter: &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false},
 			Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
+			SecondFactorBeginLimiter: nil,
 			Providers: []apiserver.SignInProvider{
 				{
 					Method:      redirectMethod(t, stubOIDC{}, testProvider, time.Now),
@@ -428,8 +430,10 @@ func newServiceBackedHandlerAt(
 					Stored:      false,
 				},
 			},
-			DevCode:  devCode,
-			DevAdmin: bootstrapAdmin,
+			DevCode:      devCode,
+			DevAdmin:     bootstrapAdmin,
+			SecondFactor: nil,
+			MFA:          nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   fakeEpochs{},
 		DenialLimiter:      nil,
@@ -1963,8 +1967,8 @@ func (stubBackupRegistry) GetBackup(_ context.Context, _ backup.ID) (backup.Reco
 	return backup.Record{}, backup.ErrNotFound
 }
 
-func (stubBackupRegistry) GetBackupStatus(_ context.Context, _ backup.ID) (backup.Record, int64, error) {
-	return backup.Record{}, 0, backup.ErrNotFound
+func (stubBackupRegistry) GetBackupStatus(_ context.Context, _ backup.ID) (backup.Record, durable.ExpiryCounts, error) {
+	return backup.Record{}, durable.ExpiryCounts{}, backup.ErrNotFound
 }
 
 func (stubBackupRegistry) ListBackups(_ context.Context) ([]backup.Record, error) { return nil, nil }
@@ -2278,6 +2282,7 @@ func newRouteLocalUsers(t *testing.T, st *sqlite.Store) *localusersvc.Service {
 		Subjects: st,
 		Kind:     installation.KindProduction,
 		Now:      nil,
+		MFA:      nil,
 	})
 	if err != nil {
 		t.Fatalf("local user service: %v", err)

@@ -683,21 +683,17 @@ func settleStagedAccess(
 	return changes, endStagedSessions(ctx, tx, restore)
 }
 
-// endStagedSessions ends every console session of the staged file, in tx, and
-// deletes every sign-in request, also the request of a signed-in person that
-// proves the sign-in again. It appends one audit entry when it changed a row.
-// The rows of a backup can hold a session that ended later, or a request that
-// was used later, so none from before the restore stays. It runs after the
-// replay of the revocations, which keeps the time and the reason of an earlier
-// end.
+// endStagedSessions ends each console session in the restore transaction
+// and records one audit entry if it changed a row. It runs after replay of
+// the revocations, so the time and reason of an earlier end survive.
+// The restore drops the session key ring that opened sign-in cookies.
 //
 // Defense in depth: the replay ends the sessions that were revoked in this
 // stay in maintenance mode, and the empty session key ring ends the access
 // cookies. This end stays and does not rely on them.
 func endStagedSessions(ctx context.Context, tx *sql.Tx, restore backup.RestoreID) error {
 	const (
-		end    = `UPDATE main.sessions SET ended_at_ms = ?, end_reason = ? WHERE ended_at_ms IS NULL`
-		forget = `DELETE FROM main.sign_in_requests`
+		end = `UPDATE main.sessions SET ended_at_ms = ?, end_reason = ? WHERE ended_at_ms IS NULL`
 	)
 
 	q := db.New(tx)
@@ -712,16 +708,11 @@ func endStagedSessions(ctx context.Context, tx *sql.Tx, restore backup.RestoreID
 		return fmt.Errorf("end restored sessions: %w", err)
 	}
 
-	pending, err := execCount(ctx, tx, forget)
-	if err != nil {
-		return fmt.Errorf("delete restored sign-in requests: %w", err)
-	}
-
-	if sessions == 0 && pending == 0 {
+	if sessions == 0 {
 		return nil
 	}
 
-	entry := backup.EndedSessionsEntry(restore, sessions, pending, codec.FromMillis(nowMs))
+	entry := backup.EndedSessionsEntry(restore, sessions, 0, codec.FromMillis(nowMs))
 	if _, err := appendAuditEntry(ctx, q, entry); err != nil {
 		return fmt.Errorf("append ended sessions entry: %w", err)
 	}
@@ -981,7 +972,7 @@ func (s *Store) liveBookkeeping(ctx context.Context) (bookkeeping, error) {
 }
 
 // durableOperationColumns lists the columns of durable_operations.
-const durableOperationColumns = `id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, ` +
+const durableOperationColumns = `id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, ` +
 	`last_error, claim_owner, claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, ` +
 	`updated_at_ms, required_labels, avoid_owners, avoid_until_ms`
 

@@ -179,6 +179,7 @@ func (f *fixture) serviceWithCounter(
 		Store:         f.store, Principals: f.principals, Hasher: f.hasher, Blocklist: blocklist.Embedded(),
 		Audit: f.store, Locks: locks, Keys: f.store, Settings: f.settings, SSO: nil, Kind: "", Now: nil,
 		Reach: noReach(), Subjects: nil, Log: slog.New(slog.NewTextHandler(logs, nil)),
+		MFA: nil,
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)

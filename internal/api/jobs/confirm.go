@@ -60,7 +60,7 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 
 	// Defense in depth: the job service checks the verdict again.
 	verdict, bound, err := checkApproveBody(
-		&approveBody{Verdict: body.Verdict, PlanBinding: body.PlanBinding, Comment: ""},
+		&approveBody{Verdict: body.Verdict, PlanBinding: body.PlanBinding, Comment: "", Machine: false, For: nil},
 	)
 	if err != nil {
 		h.writeError(ctx, w, err)

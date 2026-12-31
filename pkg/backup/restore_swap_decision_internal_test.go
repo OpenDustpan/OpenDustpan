@@ -87,7 +87,9 @@ func TestStepSwapRefusesAnInvalidDecision(t *testing.T) {
 			var op durable.Operation
 
 			op.Steps = []durable.StepRecord{{
-				Name: RestoreStepStage, Result: []byte(`{"area":"` + area.String() + `"}`), DoneAt: time.Time{},
+				Name:   RestoreStepStage,
+				Result: []byte(`{"area":"` + area.String() + `","recordWrapperIDs":[]}`),
+				DoneAt: time.Time{},
 			}}
 
 			var (
@@ -144,7 +146,7 @@ func TestStepSwapFailsTheOperationAtOnce(t *testing.T) {
 
 	steps := []durable.Step{
 		{Name: RestoreStepStage, Run: func(context.Context, durable.StepContext) ([]byte, error) {
-			return []byte(`{"area":"` + area.String() + `"}`), nil
+			return []byte(`{"area":"` + area.String() + `","recordWrapperIDs":[]}`), nil
 		}},
 		{Name: RestoreStepSwap, Run: func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 			var in restoreInput
@@ -158,12 +160,22 @@ func TestStepSwapFailsTheOperationAtOnce(t *testing.T) {
 	store := durabletest.NewMem().Store()
 
 	runner, err := durable.NewRunner(durable.RunnerConfig{
-		Store: store, Owner: "test", Kinds: []durable.KindSpec{{Kind: kind, Version: 1, MinVersion: 1, Steps: steps}},
-		Lease: time.Minute, RenewEvery: 0, PollEvery: time.Millisecond, MaxAttempts: 50, ExpiryLimit: 50,
+		Store:                store,
+		Owner:                "test",
+		Kinds:                []durable.KindSpec{{Kind: kind, Version: 1, MinVersion: 1, Steps: steps, EndStuck: nil}},
+		Lease:                time.Minute,
+		RenewEvery:           0,
+		PollEvery:            time.Millisecond,
+		MaxAttempts:          50,
+		ExpiryLimit:          50,
 		DeadlineReleaseLimit: 0,
 		Backoff:              durable.Backoff{Base: time.Millisecond, Max: time.Millisecond},
-		ClaimBackoff:         durable.Backoff{Base: 0, Max: 0}, WriteTimeout: time.Second, Deferred: nil,
-		StopOnRenewalError: false, Logger: nil, Rand: nil,
+		ClaimBackoff:         durable.Backoff{Base: 0, Max: 0},
+		WriteTimeout:         time.Second,
+		Deferred:             nil,
+		StopOnRenewalError:   false,
+		Logger:               nil,
+		Rand:                 nil,
 	})
 	if err != nil {
 		t.Fatalf("new runner: %v", err)
@@ -232,7 +244,7 @@ func TestStepSwapFailsTheOperationOnStoreRefusal(t *testing.T) {
 
 	steps := []durable.Step{
 		{Name: RestoreStepStage, Run: func(context.Context, durable.StepContext) ([]byte, error) {
-			return []byte(`{"area":"` + area.String() + `"}`), nil
+			return []byte(`{"area":"` + area.String() + `","recordWrapperIDs":[]}`), nil
 		}},
 		{Name: RestoreStepSwap, Run: func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 			var in restoreInput
@@ -246,12 +258,22 @@ func TestStepSwapFailsTheOperationOnStoreRefusal(t *testing.T) {
 	store := durabletest.NewMem().Store()
 
 	runner, err := durable.NewRunner(durable.RunnerConfig{
-		Store: store, Owner: "test", Kinds: []durable.KindSpec{{Kind: kind, Version: 1, MinVersion: 1, Steps: steps}},
-		Lease: time.Minute, RenewEvery: 0, PollEvery: time.Millisecond, MaxAttempts: 50, ExpiryLimit: 50,
+		Store:                store,
+		Owner:                "test",
+		Kinds:                []durable.KindSpec{{Kind: kind, Version: 1, MinVersion: 1, Steps: steps, EndStuck: nil}},
+		Lease:                time.Minute,
+		RenewEvery:           0,
+		PollEvery:            time.Millisecond,
+		MaxAttempts:          50,
+		ExpiryLimit:          50,
 		DeadlineReleaseLimit: 0,
 		Backoff:              durable.Backoff{Base: time.Millisecond, Max: time.Millisecond},
-		ClaimBackoff:         durable.Backoff{Base: 0, Max: 0}, WriteTimeout: time.Second, Deferred: nil,
-		StopOnRenewalError: false, Logger: nil, Rand: nil,
+		ClaimBackoff:         durable.Backoff{Base: 0, Max: 0},
+		WriteTimeout:         time.Second,
+		Deferred:             nil,
+		StopOnRenewalError:   false,
+		Logger:               nil,
+		Rand:                 nil,
 	})
 	if err != nil {
 		t.Fatalf("new runner: %v", err)

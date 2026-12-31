@@ -59,6 +59,31 @@ func (w *fetchWorld) sweep(t *testing.T) sourcesvc.SweepResult {
 	return res
 }
 
+// skipFirstSourceSweep moves the next scheduled sweep an hour ahead. The
+// first tick is due immediately and could delete the orphan before the
+// sweep that the test starts. Cancel it before the worker can claim it.
+func (w *fetchWorld) skipFirstSourceSweep(t *testing.T) {
+	t.Helper()
+
+	store := w.st.DurableOperations()
+	spec := durable.ScheduleSpec{
+		Name: sourcesvc.SweepName, Kind: sourcesvc.KindSweep, Version: sourcesvc.SweepVersion,
+		Interval: sourcesvc.SweepInterval, Input: nil,
+	}
+	if _, err := store.EnsureSchedule(t.Context(), spec, "test"); err != nil {
+		t.Fatalf("ensure the source sweep schedule: %v", err)
+	}
+
+	tick, err := store.ClaimTick(t.Context(), spec)
+	if err != nil {
+		t.Fatalf("claim the first source sweep: %v", err)
+	}
+
+	if err := store.Cancel(t.Context(), tick.Operation.ID); err != nil {
+		t.Fatalf("cancel the first source sweep: %v", err)
+	}
+}
+
 // TestSourceSweepOperation runs the sweep with the worker of a server, with the stored
 // grant of the install. It deletes old blobs that no snapshot names, keeps the code of a
 // job that is not at its end, and writes both audit entries.
@@ -68,6 +93,7 @@ func TestSourceSweepOperation(t *testing.T) {
 	const orphan = "src-aaaaaaaaaaaaaaaaaaaa"
 
 	w := newFetchWorld(t)
+	w.skipFirstSourceSweep(t)
 	w.runWorker(t)
 
 	kept := w.fetch(t, w.push(t, map[string]string{"network/main.tf": "locals {}\n"}))

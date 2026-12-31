@@ -185,10 +185,21 @@ suffix" for each reason that gets this text.
   - The person of the dev sign-in of `opendustpan dev` never counts.
   - Each other person needs the identity provider that the subject names: a
     provider of the configuration, or an enabled stored provider.
+  This rule also covers a change that takes only the way to sign in: the
+  create, the change and the disable of a stored provider, the removal of a
+  passkey, and a change of the installation settings. For these changes, the
+  audit entry has the outcome `denied`.
+  One caller has an exception: a temporary administrator that did not end, with
+  its own live access token, can disable a stored provider. The change can hold
+  nothing else. The audit entry then has the outcome `success` and the reason
+  `sign-in-provider.no-administrator-left`, and the answer has a warning. This is
+  the way back when the provider is broken or in wrong hands. In maintenance mode
+  the exception holds too.
 - In both cases, the server answers 409 with the code
   `access.last-site-administrator` and changes nothing. The store counts the
   administrators in the same transaction as the change. The store does not
   refuse a change when the count is already 0 before the change. The refusal
+  of the end of a principal, a membership, a group or a grant
   writes an audit entry with the outcome `failure` and the reason
   `access.last-site-administrator`
   ([Delete a principal](../guides/principals-and-groups.md#delete-a-principal)).
@@ -223,8 +234,8 @@ suffix" for each reason that gets this text.
     restore replays it with the same rule. It writes the audit entry in the
     same transaction.
   - The server warns before a temporary administrator expires as the last site
-    administrator who can sign in. A job on a schedule looks for such an expiry each 5 minutes,
-    from 30 minutes before it. Each time, it writes one audit entry
+    administrator who can sign in. A job on a schedule looks for such an
+    expiry each 5 minutes, from 30 minutes before it. Each time, it writes one audit entry
     `temp-admin:expiry-warning`. The first time, it also records one
     notification `site-administrator.last-expiring`. The job runs as the
     service principal `housekeeping:temp-admin-expiry`, with its stored grant.
@@ -344,6 +355,9 @@ suffix" for each reason that gets this text.
     `local-user.demo-fixed` first.
 - One person holds at most 20 passkeys (`mfa.MaxPasskeys`). The server
   answers 409 with the code `mfa.passkey-limit` and the argument `limit`.
+- The limits of the sign-in with a passkey are fixed numbers in the code. The
+  settings of the installation show them in `passkeySignInLimits`: see
+  [Limits of the sign-in](settings-api.md#limits-of-the-sign-in).
 
 ## Break-glass accounts: kind and review
 
@@ -430,6 +444,16 @@ records `unit:write` with outcome `denied` in the audit log.
   no job can approve itself, start a job, give access or change the settings of
   its unit. The server answers 403 with the code
   `access.denied` and writes an audit entry with the outcome `denied`.
+- A job token can call only a fixed list of routes. [Routes of a job
+  token](../guides/job-token-routes.md) has the list. The server answers 403 with the
+  code `access.denied` on each other route, before the route does any work. The audit
+  entry has the action `caller:use-route` and the outcome `denied`, and its reason
+  names the route. The reason for the rule: an action such as `unit:read` opens more
+  routes than a run needs, and a new route is closed to a job until a change opens it.
+- A job token can read the document of its own job, and of no other job. The document
+  has no login, no approver group, no comment and no reason, because a step of a plan
+  can read it. For another job, the server answers the 404 of an unknown job and writes
+  an audit entry with the outcome `denied`.
 - A job token can also read the entitlement set of the organization of its job,
   because OpenTofu with a `cloud` block reads it at its start. The person who
   started the job must still have a grant that opens the namespace. The answer
@@ -475,11 +499,12 @@ records `unit:write` with outcome `denied` in the audit log.
   the outcome `denied`. A write under the lock of another caller gets 409 or 423.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
-  phase sets `allowSelf`. This also covers a person who approves a job that
+  phase sets `allowSelf`. For an approval with an access token, `allowSelf` has no
+  effect: a machine never approves a job that it started. The rule also covers a person who approves a job that
   their agent started. The service tests for an agent before it tests for the starter. An agent
   that tries to approve gets `job.agent-denied`, not `job.self-approval`. The server answers 403 with the code `job.self-approval`
   and writes an audit entry for the action `job:approve` with the outcome
-  `denied` and the reason `the person who started the job cannot approve it`,
+  `denied` and the reason `the principal that started the job cannot approve it`,
   with the route suffix.
 <!-- code-rule: job.ErrAgentDenied -->
 - An agent cannot approve or confirm a job, cannot ask for break-glass, cannot
@@ -505,6 +530,20 @@ records `unit:write` with outcome `denied` in the audit log.
   the code `access.denied` and writes an audit entry with the outcome
   `denied` and the reason `only the person who started the job can confirm
   it`, with the route suffix.
+<!-- code-rule: job.ErrPersonNeeded -->
+- Only a person can start an apply after a `warn` of the gates. The person acts
+  with a session or an access token of their own. A service, an agent, a job, a
+  CI token and the bootstrap administrator token cannot start it, whatever grant
+  they hold. A person with no active record, for example a disabled one, cannot
+  start it. On a production installation, a user of the development sign-in
+  cannot start it either. The service tests the start action first. A caller
+  without it, and each job token, gets 403 with the code `access.denied`. Each
+  other refusal of this rule answers 403 with the code `job.person-needed`. It
+  writes an audit entry with the start action of the job, the outcome `denied`
+  and the reason `only a person can start an apply after a warn`, with the
+  route suffix. The reconcile tests the development sign-in again before it
+  dispatches the apply. If it refuses the start there, the job waits with the
+  reason `plan-gates`.
 <!-- code-rule: workspace.ErrClaimNoApply -->
 - Only a job with an apply phase registers an apply claim. A claim reserves
   resources for an apply, so the claim of a job that only plans would block the
@@ -547,6 +586,13 @@ records `unit:write` with outcome `denied` in the audit log.
   must always end with the job blocked. The reason of a blocked job holds only
   printable ASCII of the address, cut at 64 characters.
 
+- The server refuses a start on a Git host connection after 10 starts of one caller,
+  or 30 starts in one namespace, asked the Git host in 60 seconds and made no job.
+  A person sees 429 with the code `job.source-limit` and the wait in the header
+  `Retry-After`. The audit log has one denied entry with the reason `too many
+  starts asked the Git host and made no job`, with the route suffix
+  ([Limit of the starts that make no job](jobs-api.md#limit-of-the-starts-that-make-no-job)).
+  <!-- code-rule: job.ErrSourceLimit -->
 - A restore ends each open apply, destroy and write-back of the backup, except a
   write-back that waits for its state version. No grant and no setting changes
   this. The reason: a person can have canceled the job after the backup, and the
@@ -648,6 +694,74 @@ records `unit:write` with outcome `denied` in the audit log.
   (`namespace.ErrUnreachable`), or an error that the `Deferred` function of the
   runner matches. The server releases the operation with no count, and the
   count goes to 0. A database gap does not fail an operation with this limit.
+- A step that fails because the database cannot be reached
+  (`namespace.ErrUnreachable`) gives its attempt back. The server counts no
+  failure, and the operation runs again. This holds for every background
+  operation that runs again after an error. These jobs are the exceptions:
+  - The warning that a temporary administrator expires as the last site
+    administrator does not run again after a gap. The next tick of its schedule
+    does the work, so that one tick writes at most one audit entry for each person.
+  - The warning that a token expires counts a gap as a failure. When the server
+    cannot read the permissions of the job in a gap, the job ends failed at once.
+    The next tick of its schedule does the work.
+  - A sweep that runs on a schedule stops, and its next tick does the rest.
+- A statement timeout, a server that refuses more connections and a
+  full connection pool count as a failure, and at 5 failures the operation ends
+  failed. A pool can be full because its connections stopped answering in a gap.
+  A step that waits 30 seconds for such a pool counts as a failure too.
+- A failed end of a backup or a restore records `failed` on its operation, in the
+  transaction that ends the row. When the server loses the answer of that
+  transaction, the next claim finds the record, runs no step and ends the
+  operation failed. The audit entries of a failed restore are in the same
+  transaction.
+- The server writes the end entry of a `store-check` object after the transaction that
+  stores the result. When the answer of that transaction is lost, or the instance
+  stops before the entry, the audit log has no such entry. The result stays.
+- A restore counts each try of its swap before the swap starts. A database gap
+  that stops a swap uses one of the 3 tries.
+- An expiry is a claim that ends with no end write of its holder. The server
+  counts the expiries of each operation, and at 3 it ends the operation failed.
+  An expiry does not count when the instance that held the claim wrote a
+  heartbeat after the claim expired: that instance lived through a gap, and it
+  did not crash. The server compares the two times when an instance takes the
+  operation over. It compares them again for each counted expiry before it ends
+  an operation with this limit. The log has a line when the count goes down. No grant, setting or
+  administrator changes the limit of 3.
+- A living expiry is an expiry whose holder wrote a heartbeat after it: the
+  instance lived, but the step did not end in the claim. The server counts the
+  living expiries since the last recorded step. Only a recorded step sets the
+  count to 0. The record of a failure keeps it.
+  The expiry of an instance that crashed does not change it. A database gap gives
+  one living expiry, because no instance claims while the database is away. At
+  20, the server does not run the step again and ends the operation failed. The
+  error names the step and the count: "durable operation step did not end". The
+  audit log gets one entry with the action `operation:end-stuck-step`. The answer
+  of a backup shows the count as `livingExpiryCount`. No grant, setting or
+  administrator changes the limit of 20. The limit covers a step that returns
+  late, after its claim ended. A step that never returns holds its process, and
+  a step that hangs while its claim is renewed has no expiry. A restart of the
+  process ends both.
+- A restore that reaches this limit after its swap, before the end of the step
+  `after-apply`, has the error code `restore.data-not-checked`: the restored data
+  is live, and that step did not end. After the end of `after-apply`, the code is
+  `restore.data-live`. Before the swap, the code is `restore.stuck-step`. The
+  restore never ends succeeded. After the swap, it leaves the maintenance mode
+  that it entered, unless a change of the audit chain waits.
+- A restore whose operation ended with no end write gets the same two codes after
+  its swap. A record of `after-apply` with no result from an older server
+  can also come from a failure. The server then says `restore.data-not-checked`
+  unless it has a record of the next step. Before the swap, its text says to
+  start the restore again.
+- The end of a failed restore and its audit entries are one write. A database that
+  is too slow or full for the write counts as a failure, and the next attempt
+  writes again. At the last of 5 attempts, the server writes the end without the
+  entries, and the log names the restore.
+- On PostgreSQL, a write to the backup target that takes more than 15 minutes ends
+  the backup failed. The database ends an idle transaction at the same bound. The
+  end of a session at a bound of the server is no database gap.
+- Before each batch of 100 units or records, the retention sweep sends a query on
+  the database connection that holds its lock. When the query fails, the sweep
+  stops, and the next sweep does the rest.
 
 ## Credential file variables
 

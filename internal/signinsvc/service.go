@@ -5,6 +5,8 @@
 //  1. It checks the Assertion.
 //  2. It checks that the provider of the route is the provider of the
 //     Assertion, and that the kind of the method is the kind of the provider.
+//     For a provider of the configuration, it then writes the record of what
+//     identifies the people of the provider, or compares it with the record.
 //  3. It finds the principal. The source of a new principal comes from the
 //     kind of the method, never from a second value.
 //  4. For a method that reports the person as disabled, it disables the
@@ -42,7 +44,9 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -63,6 +67,7 @@ var ErrNoMembershipSource = errors.New("the sign-in provider has no membership s
 const (
 	ReasonAssertion          = "sign-in assertion is not valid"
 	ReasonProviderMismatch   = "assertion names another provider than the route"
+	ReasonProviderBinding    = "sign-in provider does not match its record"
 	ReasonMethodMismatch     = "assertion method is not the method of the provider"
 	ReasonNoSource           = "sign-in method has no principal source"
 	ReasonProviderKind       = "sign-in provider has no method kind that the service accepts"
@@ -90,6 +95,7 @@ const (
 	ReasonDisableFailed      = "identity provider reports the person as disabled, and the disable failed"
 	ReasonLocalPrincipalGone = "principal of the local user was not found"
 	ReasonDisableLastAdmin   = "identity provider reports the last administrator as disabled, and the server keeps the person"
+	ReasonSecondFactor       = "password needs a second factor and built-in MFA asked for none"
 	ReasonGenerationChanged  = "session generation changed during the sign-in"
 	// ReasonSubjectMissing is a code of the catalog: an administrator finds a
 	// provider that sends no sub claim by it.
@@ -112,7 +118,7 @@ const (
 )
 
 // RefusedError is the error of a refused sign-in. The service wrote the audit
-// entry before it returned the RefusedError. Reason is safe to show: it holds no
+// entry before it returned the RefusedError, unless IsUnrecorded says no. Reason is safe to show: it holds no
 // secret.
 type RefusedError struct {
 	// Reason is the real reason, as the audit entry records it.
@@ -120,6 +126,9 @@ type RefusedError struct {
 	// Answer is the answer that the adapter gives.
 	Answer Answer
 	cause  error
+	// unrecorded is true when the failure budget of the address was spent, so
+	// the service wrote no entry.
+	unrecorded bool
 }
 
 // Error implements error.
@@ -133,6 +142,15 @@ func (r *RefusedError) Error() string {
 
 // Unwrap returns the error of the method, or nil.
 func (r *RefusedError) Unwrap() error { return r.cause }
+
+// IsUnrecorded reports whether err is a refusal with no audit entry of its own,
+// because the failure budget of the address was spent. The caller records it
+// through a limiter.
+func IsUnrecorded(err error) bool {
+	var refused *RefusedError
+
+	return errors.As(err, &refused) && refused.unrecorded
+}
 
 // Provider is what the service needs to know about the provider of a route.
 type Provider struct {
@@ -169,6 +187,10 @@ type Request struct {
 	// verifiedPerson is the person of the passkey that the server checked, for
 	// the entry of a refusal. It is empty for every other method.
 	verifiedPerson string
+	// spend uses one unit of the failure budget of the address for a refusal. A
+	// refusal with a spent budget gets no entry of its own. Nil records each
+	// refusal: the caller then has its own budget in front of the service.
+	spend func(ctx context.Context) bool
 }
 
 // LocalRequest is a sign-in that the local password completed. The
@@ -188,12 +210,22 @@ type LocalRequest struct {
 	// Generation is the session generation that the read of the record
 	// returned. The session must carry it.
 	Generation uint64
+	// Counts are the failure counts of the password, for the end of a sign-in
+	// with a second factor.
+	Counts []authgate.PasswordCount
 	// ChangeRequired reports that the person must change the password.
 	ChangeRequired bool
+	// SecondFactorRequired reports a password next to an SSO provider: it
+	// never gives a session alone.
+	SecondFactorRequired bool
 }
 
-// Result is a started session.
+// Result is a started session, or a pending sign-in that needs a second
+// factor.
 type Result struct {
+	// Pending is the pending sign-in. When its field Needed is true, the
+	// Result holds no session, and the adapter sets the pending cookie.
+	Pending mfasvc.PendingSignIn
 	// Session is the new session.
 	Session session.Session
 	// Secret is the secret of the session cookie.
@@ -210,6 +242,18 @@ type Result struct {
 	// authentication, the AuthTime of the session. Only then can the access
 	// cookie carry an SSO fact.
 	AuthTimeKnown bool
+}
+
+// Bindings keeps the record of what identifies the people of each provider of
+// the configuration.
+type Bindings interface {
+	// Bind records the issuer or the directory of the provider id when it has
+	// no record, and compares it with the record when it has one. It returns an
+	// error that matches session.ErrIssuerChanged for another record,
+	// session.ErrBindingLost or session.ErrProviderHasPeople when the record is
+	// gone and people signed in before, and session.ErrProviderNotFound for a
+	// provider that is not in the configuration.
+	Bind(ctx context.Context, id string) error
 }
 
 // Principals finds or makes the principal of a sign-in.
@@ -249,6 +293,14 @@ type Audit interface {
 	AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error)
 }
 
+// SecondFactor decides whether a correct password needs a second factor.
+// *mfasvc.Gate meets it.
+type SecondFactor interface {
+	// Begin makes the pending sign-in of the password f when it needs a
+	// second factor. An error means no session.
+	Begin(ctx context.Context, base audit.Entry, f *mfasvc.FirstFactor) (mfasvc.PendingSignIn, error)
+}
+
 // Removals records the members that a group claim sync removed, for the
 // removal alert. Nil records nothing.
 type Removals interface {
@@ -262,6 +314,9 @@ type Removals interface {
 // Config holds the ports of a Service. Groups may be nil: the service then
 // applies no group claim, and the audit entry of the session says so.
 type Config struct {
+	// Bindings is asked before a provider of the configuration makes, finds or
+	// disables a person.
+	Bindings    Bindings
 	Principals  Principals
 	Disabler    Disabler
 	Generations Generations
@@ -279,6 +334,12 @@ type Config struct {
 	// States reads the state of a person for the passkey sign-in. Nil means
 	// that the passkey sign-in refuses every request.
 	States States
+	// SecondFactor stands between a correct password and the session. It needs
+	// States. Nil means that the server has no built-in MFA.
+	SecondFactor SecondFactor
+	// NextToSSO reports whether the password sign-in is set to on next to an
+	// SSO provider. Nil means that it is not.
+	NextToSSO func(ctx context.Context) (bool, error)
 	// Locks counts the failed attempts of a password method. Nil, or a nil
 	// NameKeys, means that CompletePassword refuses every request.
 	Locks authgate.NameLockCounter
@@ -299,6 +360,8 @@ type Service struct {
 // required port.
 func New(cfg Config) (*Service, error) {
 	switch {
+	case cfg.Bindings == nil:
+		return nil, fmt.Errorf("%w: provider bindings", ErrMissingDependency)
 	case cfg.Principals == nil:
 		return nil, fmt.Errorf("%w: principals", ErrMissingDependency)
 	case cfg.Disabler == nil:
@@ -311,6 +374,8 @@ func New(cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("%w: audit log", ErrMissingDependency)
 	case cfg.TempAdmins == nil:
 		return nil, fmt.Errorf("%w: temporary administrators", ErrMissingDependency)
+	case cfg.SecondFactor != nil && cfg.States == nil:
+		return nil, fmt.Errorf("%w: person states of the second factor", ErrMissingDependency)
 	case cfg.Logger == nil:
 		return nil, fmt.Errorf("%w: logger", ErrMissingDependency)
 	}
@@ -383,78 +448,7 @@ func IsRefusal(err error) bool {
 // when a stored provider went off between the lookup and the start, and
 // another error when a store fails.
 func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
-	var none Result
-
-	if req.MethodErr != nil && checkProviderKind(&req.Provider) == "" {
-		return none, s.methodFailed(ctx, req)
-	}
-
-	// Steps 1 and 2.
-	source, r := s.admit(ctx, req)
-	if r != nil {
-		return none, s.refuse(ctx, req, r)
-	}
-
-	a := &req.Assertion
-	subject := session.SubjectPrefix(req.Provider.ID) + a.Subject
-
-	// Step 3.
-	e := entryOf(&req.Entry, subject, a.Subject)
-
-	p, _, err := s.cfg.Principals.SignInPrincipal(ctx, e, principal.SignInInput{
-		Subject: subject, Source: source, Names: a.Names, Create: req.Provider.AutoCreate,
-	})
-	if reason := principalRefusal(err); reason != "" {
-		if reason == ReasonTargetLookup {
-			s.cfg.Logger.WarnContext(ctx, "sign-in refused: the read of the temporary administrators failed",
-				slog.String("provider", req.Provider.ID), slog.String("cause", causeType(err)))
-		}
-
-		return none, s.refuse(ctx, req, principalRefusalOf(reason, a.Subject, err))
-	}
-
-	if err != nil {
-		return none, fmt.Errorf("find the principal of a sign-in: %w", err)
-	}
-
-	// Defense in depth: SignInPrincipal returns only a person of this subject,
-	// and refuses a temporary administrator. This check does not rely on it, so
-	// that a faulty lookup can never start a session for another person, for a
-	// principal of another kind or for a temporary administrator.
-	target, targetErr := s.isTarget(ctx, &p, subject)
-	if targetErr != nil {
-		s.cfg.Logger.WarnContext(ctx, "sign-in refused: the read of the temporary administrators failed",
-			slog.String("provider", req.Provider.ID), slog.String("cause", causeType(targetErr)))
-
-		return none, s.refuse(ctx, req, &refusal{
-			reason: ReasonTargetLookup, answer: AnswerFailed, idpSubject: a.Subject, cause: targetErr,
-		})
-	}
-
-	if !target {
-		return none, s.refuse(ctx, req, &refusal{
-			reason: ReasonNotTarget, answer: AnswerRefused, idpSubject: a.Subject, cause: nil,
-		})
-	}
-
-	// Step 5.
-	note, err := s.applyGroups(ctx, e, &req.Provider, a, p.ID)
-	if err != nil {
-		return none, s.groupsFailed(ctx, req, a.Subject, err)
-	}
-
-	// Step 6.
-	e.Changes = startChanges(a)
-	if note != "" {
-		e.Changes = append(e.Changes, change("groups", note))
-	}
-
-	out := s.startSession(ctx, e, &session.Start{
-		AuthTime: authTime(a, s.cfg.Sessions.Now()), PrincipalID: p.ID, Provider: req.Provider.ID, Reason: "",
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: 0, Stored: req.Provider.Stored, Alert: nil,
-	})
-
-	return s.started(ctx, req, a.Subject, &out)
+	return s.finishMethod(ctx, req, nil)
 }
 
 // CompleteLocal finishes a sign-in of the local password. The Assertion
@@ -469,6 +463,7 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 	a := &req.Assertion
 	ref := &Request{
 		verifiedPerson: "",
+		spend:          nil,
 		Peer:           netip.Addr{},
 		MethodErr:      nil,
 		Entry:          req.Entry,
@@ -502,6 +497,25 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	if req.ChangeRequired {
 		e.Changes = append(e.Changes, change("changeRequired", "true"))
+	}
+
+	pending, err := s.secondFactor(ctx, e, &mfasvc.FirstFactor{
+		AuthTime: a.AuthTime, PersonID: a.PrincipalID, Provider: session.LocalProviderID,
+		Generation: req.Generation, Counts: req.Counts,
+		SSOProviderExists: req.SecondFactorRequired, LocalPasswordSet: req.SecondFactorRequired,
+	})
+	if err != nil || pending.Needed {
+		return pendingResult(ref, pending), err
+	}
+
+	// Defense in depth: the service of the local users refuses this password
+	// while built-in MFA is off, and the gate asks for the factor while it is
+	// on. This check stays so that a change of the setting between the two
+	// reads never gives a session for the password alone.
+	if req.SecondFactorRequired {
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonSecondFactor, answer: AnswerFailed, idpSubject: "", cause: nil,
+		})
 	}
 
 	out := s.startSession(ctx, e, &session.Start{
@@ -560,6 +574,39 @@ func (s *Service) admit(ctx context.Context, req *Request) (principal.Source, *r
 	return source, nil
 }
 
+// bindProvider makes sure that a provider of the configuration has its record
+// before it reaches a person, and refuses the sign-in when the record names
+// another issuer or directory. A failed read or write returns the error, so the
+// sign-in stops.
+//
+// Defense in depth: the start of the server does the same check. This check does
+// not rely on it, because a restore can remove or replace the record while the
+// server runs. A stored provider has no check here: a restore and a
+// rebind change its record and its settings together. The start of its session
+// checks only that the provider is on.
+func (s *Service) bindProvider(ctx context.Context, req *Request) error {
+	if req.Provider.Stored {
+		return nil
+	}
+
+	err := s.cfg.Bindings.Bind(ctx, req.Provider.ID)
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, session.ErrIssuerChanged) && !errors.Is(err, session.ErrBindingLost) &&
+		!errors.Is(err, session.ErrProviderHasPeople) && !errors.Is(err, session.ErrProviderNotFound) {
+		return fmt.Errorf("check the record of the sign-in provider: %w", err)
+	}
+
+	s.cfg.Logger.WarnContext(ctx, "sign-in refused: the sign-in provider does not match its record",
+		slog.String("provider", req.Provider.ID), slog.String("error", err.Error()))
+
+	return s.refuse(ctx, req, &refusal{
+		reason: ReasonProviderBinding, answer: AnswerFailed, idpSubject: "", cause: err,
+	})
+}
+
 // isTarget reports whether the principal p is the person of the subject that
 // an identity provider may sign in or disable: a person of exactly this
 // subject, in no namespace, not a break-glass account and not a temporary
@@ -607,6 +654,94 @@ func checkLocal(req *LocalRequest) string {
 	}
 }
 
+// secondFactor asks the gate whether the password f needs a second factor.
+func (s *Service) secondFactor(
+	ctx context.Context, e audit.Entry, f *mfasvc.FirstFactor,
+) (mfasvc.PendingSignIn, error) {
+	var none mfasvc.PendingSignIn
+
+	if s.cfg.SecondFactor == nil {
+		return none, nil
+	}
+
+	p, err := s.cfg.SecondFactor.Begin(ctx, e, f)
+	if err != nil {
+		// The gate wrote the audit entry.
+		return none, fmt.Errorf("begin the second factor: %w", err)
+	}
+
+	return p, nil
+}
+
+// directorySecondFactor is secondFactor for the password of a directory. The
+// directory knows no session generation, so it reads the one of the person.
+func (s *Service) directorySecondFactor(
+	ctx context.Context, e audit.Entry, f *mfasvc.FirstFactor,
+) (mfasvc.PendingSignIn, error) {
+	var none mfasvc.PendingSignIn
+
+	if s.cfg.SecondFactor == nil {
+		return none, nil
+	}
+
+	state, err := s.cfg.States.PrincipalState(ctx, f.PersonID)
+	if err != nil {
+		return none, s.stateUnavailable(ctx, e, f.PersonID, err)
+	}
+
+	f.Generation = state.Generation
+
+	if s.cfg.NextToSSO != nil {
+		next, ssoErr := s.cfg.NextToSSO(ctx)
+		if ssoErr != nil {
+			// Fail closed: while built-in MFA is on, the password then needs
+			// a second factor.
+			s.cfg.Logger.WarnContext(ctx, "the facts about the SSO providers cannot be read: "+
+				"the sign-in asks for a second factor while built-in MFA is on",
+				slog.String("cause", causeType(ssoErr)))
+
+			next = true
+		}
+
+		f.SSOProviderExists, f.LocalPasswordSet = next, next
+	}
+
+	return s.secondFactor(ctx, e, f)
+}
+
+// stateUnavailable writes the entry of a password whose person cannot be read,
+// and returns an error that wraps mfa.ErrUnavailable. The sign-in fails closed.
+func (s *Service) stateUnavailable(ctx context.Context, e audit.Entry, person string, cause error) error {
+	e.At, e.Namespace, e.Kind = s.cfg.Sessions.Now(), audit.ServerScope, audit.KindSecurity
+	e.Action, e.Outcome, e.Object = mfasvc.ActionSecondFactorRefused, audit.OutcomeDenied, principal.Ref(person)
+	e.Changes = []audit.Change{change("cause", "the state of the person cannot be read")}
+
+	// A client that goes away cannot stop the entry of its own refusal.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
+	defer cancel()
+
+	if _, err := s.cfg.Audit.AppendServer(ctx, e); err != nil {
+		if s.cfg.OnAuditFailure != nil {
+			s.cfg.OnAuditFailure()
+		}
+
+		s.cfg.Logger.ErrorContext(ctx, "the entry of a refused sign-in was not written",
+			slog.String("cause", causeType(err)))
+	}
+
+	return fmt.Errorf("%w: read the state of the person of a password: %w", mfa.ErrUnavailable, cause)
+}
+
+// pendingResult returns the Result of a pending sign-in: it has no session.
+func pendingResult(req *Request, p mfasvc.PendingSignIn) Result {
+	var out Result
+
+	out.Pending = p
+	out.Method = req.Provider.Kind
+
+	return out
+}
+
 // startResult is what the store answered to the start of a session.
 type startResult struct {
 	err    error
@@ -621,6 +756,118 @@ func (s *Service) startSession(ctx context.Context, e audit.Entry, in *session.S
 	return startResult{err: err, sess: sess, secret: secret}
 }
 
+// finishMethod is Complete with the failure counts of a password method.
+func (s *Service) finishMethod(ctx context.Context, req *Request, counts []authgate.PasswordCount) (Result, error) {
+	var none Result
+
+	if req.MethodErr != nil && checkProviderKind(&req.Provider) == "" {
+		return none, s.methodFailed(ctx, req)
+	}
+
+	// Steps 1 and 2.
+	source, r := s.admit(ctx, req)
+	if r != nil {
+		return none, s.refuse(ctx, req, r)
+	}
+
+	if err := s.bindProvider(ctx, req); err != nil {
+		return none, err
+	}
+
+	a := &req.Assertion
+	subject := session.SubjectPrefix(req.Provider.ID) + a.Subject
+
+	// Step 3.
+	e := entryOf(&req.Entry, subject, a.Subject)
+
+	p, _, err := s.cfg.Principals.SignInPrincipal(ctx, e, principal.SignInInput{
+		Subject: subject, Source: source, Names: a.Names, Create: req.Provider.AutoCreate,
+	})
+	if reason := principalRefusal(err); reason != "" {
+		if reason == ReasonTargetLookup {
+			s.cfg.Logger.WarnContext(ctx, "sign-in refused: the read of the temporary administrators failed",
+				slog.String("provider", req.Provider.ID), slog.String("cause", causeType(err)))
+		}
+
+		return none, s.refuse(ctx, req, principalRefusalOf(reason, a.Subject, err))
+	}
+
+	if err != nil {
+		return none, fmt.Errorf("find the principal of a sign-in: %w", err)
+	}
+
+	// Defense in depth: SignInPrincipal returns only a person of this subject,
+	// and refuses a temporary administrator. This check does not rely on it, so
+	// that a faulty lookup can never start a session for another person, for a
+	// principal of another kind or for a temporary administrator.
+	target, targetErr := s.isTarget(ctx, &p, subject)
+	if targetErr != nil {
+		s.cfg.Logger.WarnContext(ctx, "sign-in refused: the read of the temporary administrators failed",
+			slog.String("provider", req.Provider.ID), slog.String("cause", causeType(targetErr)))
+
+		return none, s.refuse(ctx, req, &refusal{
+			reason: ReasonTargetLookup, answer: AnswerFailed, idpSubject: a.Subject, cause: targetErr,
+		})
+	}
+
+	if !target {
+		return none, s.refuse(ctx, req, &refusal{
+			reason: ReasonNotTarget, answer: AnswerRefused, idpSubject: a.Subject, cause: nil,
+		})
+	}
+
+	return s.startOrPend(ctx, req, e, p.ID, counts)
+}
+
+// startOrPend applies the groups of the sign-in and starts the session of the
+// person, or starts a pending sign-in when a directory password needs a second
+// factor.
+func (s *Service) startOrPend(
+	ctx context.Context, req *Request, e audit.Entry, person string, counts []authgate.PasswordCount,
+) (Result, error) {
+	var none Result
+
+	a := &req.Assertion
+
+	// Step 5.
+	note, err := s.applyGroups(ctx, e, &req.Provider, a, person)
+	if err != nil {
+		return none, s.groupsFailed(ctx, req, a.Subject, err)
+	}
+
+	// Step 6.
+	e.Changes = startChanges(a)
+	if note != "" {
+		e.Changes = append(e.Changes, change("groups", note))
+	}
+
+	at := authTime(a, s.cfg.Sessions.Now())
+
+	if req.Provider.Kind == session.MethodLDAP {
+		pending, beginErr := s.directorySecondFactor(ctx, e, &mfasvc.FirstFactor{
+			AuthTime: at, PersonID: person, Provider: req.Provider.ID, Generation: 0,
+			Counts: counts, SSOProviderExists: false, LocalPasswordSet: false,
+		})
+		if beginErr != nil || pending.Needed {
+			return pendingResult(req, pending), beginErr
+		}
+	}
+
+	out := s.startSession(ctx, e, &session.Start{
+		AuthTime:    at,
+		PrincipalID: person,
+		Provider:    req.Provider.ID,
+		SourceIP:    e.SourceIP,
+		UserAgent:   e.UserAgent,
+		Generation:  0,
+		Stored:      req.Provider.Stored,
+		Reason:      "",
+		Alert:       nil,
+	})
+
+	return s.started(ctx, req, a.Subject, &out)
+}
+
 // started turns the result of the start of a session into the Result or the
 // refusal.
 func (s *Service) started(ctx context.Context, req *Request, idpSubject string, out *startResult) (Result, error) {
@@ -629,9 +876,16 @@ func (s *Service) started(ctx context.Context, req *Request, idpSubject string, 
 	switch {
 	case out.err == nil:
 		return Result{
+			Pending: mfasvc.PendingSignIn{ExpiresAt: time.Time{}, Cookie: "", Needed: false},
 			Session: out.sess, Secret: out.secret, Method: req.Assertion.Method, ChangeRequired: false,
 			BreakGlass: false, AuthTimeKnown: req.Assertion.AuthTimeKnown,
 		}, nil
+	case errors.Is(out.err, session.ErrRequestBinding):
+		return none, s.refuse(
+			ctx,
+			req,
+			&refusal{reason: ReasonBinding, answer: AnswerFailed, idpSubject: "", cause: session.ErrRequestBinding},
+		)
 	case errors.Is(out.err, session.ErrProviderDisabled), errors.Is(out.err, session.ErrProviderNotFound):
 		// The provider was disabled or deleted after the lookup of this
 		// callback. The adapter answers as for an unknown provider.

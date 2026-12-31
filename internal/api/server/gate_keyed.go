@@ -85,8 +85,11 @@ func (h *Handler) refuseGate(w http.ResponseWriter, r *http.Request, err error) 
 	h.writeError(r.Context(), w, err)
 }
 
-func gateAnswer(stored gate.Gate) (idempotency.Answer, error) {
-	return jsonAnswer(http.StatusOK, stored.Version, gateOf(stored), "")
+func gateAnswer(stored gate.Gate, warnings []string) (idempotency.Answer, error) {
+	out := gateOf(stored)
+	out.Warnings = warnings
+
+	return jsonAnswer(http.StatusOK, stored.Version, out, "")
 }
 
 func accessLimitAnswer(stored gate.AccessLimit) (idempotency.Answer, error) {

@@ -625,7 +625,7 @@ func TestDisabledRefusalNamesNoReservedSubject(t *testing.T) {
 }
 
 // TestCompleteStartRefusals checks the refusal for each error of the start of
-// the session that is about the principal.
+// the session that is about the principal or the sign-in request.
 func TestCompleteStartRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -635,6 +635,7 @@ func TestCompleteStartRefusals(t *testing.T) {
 		reason string
 	}{
 		{session.ErrPrincipalDisabled, "principal disabled after the lookup", signinsvc.ReasonDisabled},
+		{session.ErrRequestBinding, "restore during the exchange", signinsvc.ReasonBinding},
 		{session.ErrPrincipalNotFound, "principal gone after the lookup", signinsvc.ReasonNotTarget},
 	}
 
@@ -1037,6 +1038,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 		name  string
 		clear func(cfg *signinsvc.Config)
 	}{
+		{"provider bindings", func(cfg *signinsvc.Config) { cfg.Bindings = nil }},
 		{"principals", func(cfg *signinsvc.Config) { cfg.Principals = nil }},
 		{"disabler", func(cfg *signinsvc.Config) { cfg.Disabler = nil }},
 		{"generations", func(cfg *signinsvc.Config) { cfg.Generations = nil }},
@@ -1052,6 +1054,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 
 			w := newWorld()
 			cfg := signinsvc.Config{
+				Bindings:       w,
 				Principals:     w,
 				Disabler:       w,
 				Generations:    w,
@@ -1065,6 +1068,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 				NameKeys:       nil,
 				Logger:         slog.New(slog.DiscardHandler),
 				OnAuditFailure: nil,
+				SecondFactor:   nil, NextToSSO: nil,
 			}
 			tc.clear(&cfg)
 

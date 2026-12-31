@@ -1587,7 +1587,8 @@ FROM backups
 WHERE id = ?;
 
 -- name: GetBackupStatus :one
-SELECT sqlc.embed(b), CAST(COALESCE(o.expiries, 0) AS INTEGER) AS expiry_count
+SELECT sqlc.embed(b), CAST(COALESCE(o.expiries, 0) AS INTEGER) AS expiry_count,
+    CAST(COALESCE(o.living_expiries, 0) AS INTEGER) AS living_expiry_count
 FROM backups b
 LEFT JOIN durable_operations o
   ON o.start_key = sqlc.arg('prefix') || b.id AND o.kind = sqlc.arg('kind')
@@ -3754,18 +3755,6 @@ WHERE id = sqlc.arg('id') AND ended_at_ms IS NULL;
 -- name: CountSession :one
 SELECT COUNT(*) FROM sessions WHERE id = ?;
 
--- name: CreateSignInRequest :execrows
-INSERT INTO sign_in_requests (digest, provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT DO NOTHING;
-
--- name: TakeSignInRequest :one
-DELETE FROM sign_in_requests WHERE digest = ?
-RETURNING provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms;
-
--- name: PruneSignInRequests :execrows
-DELETE FROM sign_in_requests WHERE expires_at_ms <= ?;
-
 -- name: DeleteEndedAssertion :execrows
 DELETE FROM used_assertions
 WHERE provider_id = sqlc.arg(provider_id) AND assertion_digest = sqlc.arg(digest) AND until_ms <= sqlc.arg(until_ms);
@@ -3848,6 +3837,27 @@ FROM temp_admins t
 JOIN principals p ON p.id = t.principal_id
 WHERE p.subject = ? AND p.deleted_at_ms IS NULL
 LIMIT 2;
+
+-- name: CountTempAdminCallers :one
+-- Answers 1 when the subject is a temporary administrator that did not end,
+-- and the token is a live access token of the same person. Defense in depth:
+-- the authentication refuses an ended person and an ended token too, and the
+-- route checks the role; the query reads all of it again in the transaction of
+-- the change and does not rely on them. The role must be a grant to the person
+-- itself, as the host command makes it.
+SELECT COUNT(*)
+FROM temp_admins t
+JOIN principals p ON p.id = t.principal_id
+JOIN access_tokens a ON a.principal_id = p.id
+WHERE p.subject = CAST(sqlc.arg('subject') AS TEXT) AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND t.ended_at_ms IS NULL AND t.expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER)
+  AND a.id = CAST(sqlc.arg('token_id') AS TEXT) AND a.revoked_at_ms IS NULL AND a.disabled_at_ms IS NULL
+  AND a.expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER)
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = p.id AND g.role = CAST(sqlc.arg('role') AS TEXT)
+      AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.condition IS NULL
+      AND (g.expires_at_ms IS NULL OR g.expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER)));
 
 -- name: ListLastSiteAdministratorExpiries :many
 -- The records of temporary administrators that end after now and at or before
@@ -4078,6 +4088,15 @@ WHERE pg.deleted_at_ms IS NULL
       WHERE m.group_id = pg.id AND m.removed_at_ms IS NULL AND p.deleted_at_ms IS NULL
         AND substr(p.subject, 1, length(sqlc.arg('prefix'))) = sqlc.arg('prefix')))
 ORDER BY pg.id;
+
+-- name: LockOIDCProviderIssuer :one
+-- The read of a rebind. The write transaction makes two rebinds run one after the other.
+SELECT issuer FROM oidc_providers WHERE provider_id = ?;
+
+-- name: SetOIDCProviderIssuer :exec
+-- A rebind replaces the record of an LDAP provider, or writes a lost one.
+INSERT INTO oidc_providers (provider_id, issuer, created_at_ms) VALUES (?, ?, ?)
+ON CONFLICT (provider_id) DO UPDATE SET issuer = excluded.issuer;
 
 -- name: CancelAgentPendingProbes :exec
 UPDATE agent_probes SET state = 'canceled'
@@ -4336,6 +4355,16 @@ WHERE ended_at_ms IS NULL
 -- and no case folding. Deleted principals count too.
 SELECT COUNT(*) FROM principals WHERE substr(subject, 1, length(sqlc.arg('prefix'))) = sqlc.arg('prefix');
 
+-- name: CountProviderPrincipals :one
+-- Counts the principals with the prefix "<provider ID>:" by where they came
+-- from. The compare is exact, and deleted principals count, as in
+-- CountPrincipalsWithSubjectPrefix.
+SELECT COUNT(*) AS total,
+  CAST(COALESCE(SUM(CASE WHEN source = 'ldap' THEN 1 ELSE 0 END), 0) AS INTEGER) AS directory,
+  CAST(COALESCE(SUM(CASE WHEN source NOT IN ('ldap', 'local') THEN 1 ELSE 0 END), 0) AS INTEGER) AS other,
+  CAST(COALESCE(SUM(CASE WHEN source <> 'local' OR last_sign_in_at_ms IS NOT NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS signed_in
+FROM principals WHERE substr(subject, 1, length(sqlc.arg('prefix'))) = sqlc.arg('prefix');
+
 -- Durable operations. Every time comes from DatabaseNowMs, the clock of the
 -- store. Each write runs in the write transaction of the store, which begins
 -- IMMEDIATE (the store opens its database with _txlock=immediate), so the
@@ -4343,19 +4372,19 @@ SELECT COUNT(*) FROM principals WHERE substr(subject, 1, length(sqlc.arg('prefix
 
 -- name: InsertDurableOperation :exec
 INSERT INTO durable_operations (
-    id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
+    id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
     required_labels, avoid_owners, avoid_until_ms
-) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?, '[]', 0);
+) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?, '[]', 0);
 
 -- name: GetDurableOperation :one
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
     required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE id = ?;
 
 -- name: GetDurableOperationByKey :one
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
     required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE start_key = ?;
@@ -4369,10 +4398,35 @@ SELECT COUNT(*) FROM durable_operations WHERE kind = ? AND state IN ('pending', 
 -- name: UpdateDurableOperation :exec
 -- Writes every column that changes after the start of an operation.
 UPDATE durable_operations
-SET state = ?, attempt = ?, expiries = ?, deadline_releases = ?, failures = ?, last_error = ?, claim_owner = ?, claim_token = ?,
+SET state = ?, attempt = ?, expiries = ?, living_expiries = ?, deadline_releases = ?, failures = ?, last_error = ?, claim_owner = ?, claim_token = ?,
     claim_expires_at_ms = ?, cancel_requested = ?, cancel_requested_at_ms = ?, not_before_ms = ?, updated_at_ms = ?,
     avoid_owners = ?, avoid_until_ms = ?
 WHERE id = ?;
+
+-- name: CountDurableHeartbeatAfter :one
+-- Counts the heartbeat of the owner when its time is after the expiry of a
+-- claim: 1 when the owner lived past the expiry, else 0.
+SELECT COUNT(*) FROM durable_heartbeats
+WHERE owner = sqlc.arg('owner') AND at_ms > sqlc.arg('expired_at_ms');
+
+-- name: InsertDurableExpiry :exec
+-- Keeps an expired claim that a takeover counts.
+INSERT INTO durable_expiries (operation_id, claim_token, owner, expired_at_ms)
+VALUES (sqlc.arg('operation_id'), sqlc.arg('claim_token'), sqlc.arg('owner'), sqlc.arg('expired_at_ms'));
+
+-- name: LastDurableStepAt :one
+-- Returns the time of the last recorded step of an operation, or 0.
+SELECT CAST(COALESCE(MAX(done_at_ms), 0) AS INTEGER) AS done_at_ms FROM durable_steps WHERE operation_id = ?;
+
+-- name: DeleteRefutedDurableExpiries :many
+-- Deletes the counted expiries of one operation whose owner wrote a heartbeat
+-- after the expiry: that instance lived through a gap.
+DELETE FROM durable_expiries
+WHERE operation_id = sqlc.arg('operation_id') AND EXISTS (
+    SELECT 1 FROM durable_heartbeats AS h
+    WHERE h.owner = durable_expiries.owner AND h.at_ms > durable_expiries.expired_at_ms
+)
+RETURNING expired_at_ms;
 
 -- name: ListDurableSteps :many
 SELECT name, result, done_at_ms FROM durable_steps WHERE operation_id = ? ORDER BY seq;
@@ -4380,6 +4434,11 @@ SELECT name, result, done_at_ms FROM durable_steps WHERE operation_id = ? ORDER 
 -- name: DeleteDurableSteps :exec
 -- Removes the steps of an operation that runs again.
 DELETE FROM durable_steps WHERE operation_id = ?;
+
+-- name: DeleteDurableExpiries :exec
+-- Removes the counted expiries of an operation that runs again: its count
+-- starts at 0, so no later check must take one of them from it.
+DELETE FROM durable_expiries WHERE operation_id = ?;
 
 -- name: CountDurableStep :one
 SELECT COUNT(*) FROM durable_steps WHERE operation_id = ? AND name = ?;
@@ -5076,7 +5135,7 @@ ORDER BY seq LIMIT 1;
 -- client declared: the version is still pending. last_client_serial is -1
 -- before the first upload of the claim, and base_serial is -1 when the base is
 -- not a finalized version of the workspace.
-SELECT c.id, c.base, c.job_id, v.holder, v.serial AS client_serial, v.force, c.last_client_serial,
+SELECT c.id, c.base, c.no_state, c.strict_case, c.job_id, v.holder, v.origin_attempt, v.serial AS client_serial, v.force, c.last_client_serial,
        CAST(COALESCE(b.serial, -1) AS INTEGER) AS base_serial
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 LEFT JOIN state_versions AS b ON b.id = c.base AND b.workspace_id = c.workspace_id AND b.status = 'finalized'

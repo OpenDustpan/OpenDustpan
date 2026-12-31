@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"maps"
 	"reflect"
 	"strings"
@@ -42,6 +43,7 @@ func samplePending(now time.Time) session.PendingClaims {
 	return session.PendingClaims{
 		CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute), AuthTime: now, PrincipalID: "prn-alice",
 		Provider: "local", Restriction: session.RestrictionEnrollOnly, Generation: 3, RefreshKey: fill(0x55),
+		Counts: [][2]string{{"digest-of-alice", "192.0.2.0/24"}},
 	}
 }
 
@@ -179,6 +181,7 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 		"ANonceOlderThanTheWindowIsStale":                     stateANonceOlderThanTheWindowIsStale,
 		"ANonceUpTo5SecondsAheadOpens":                        stateANonceUpTo5SecondsAheadOpens,
 		"ANonceMoreThan5SecondsAheadIsStale":                  stateANonceMoreThan5SecondsAheadIsStale,
+		"SignInAcrossRestore":                                 stateSignInAcrossRestore,
 		"SignInRequestRoundTrip":                              stateSignInRequestRoundTrip,
 		"PendingRoundTrip":                                    statePendingRoundTrip,
 		"ASignInRequestAfterItsExpiryIsExpired":               stateASignInRequestAfterItsExpiryIsExpired,
@@ -468,6 +471,37 @@ func stateANonceMoreThan5SecondsAheadIsStale(t *testing.T, h RingHarness) {
 
 	_, err = h.Ring.StateSealer().OpenNonce(t.Context(), v, now)
 	wantIs(t, err, session.ErrNonceStale)
+}
+
+// stateSignInAcrossRestore leaves two replicas with the old ring. Neither
+// waits for the scheduled reload. A normal rotation preserves the request.
+func stateSignInAcrossRestore(t *testing.T, h RingHarness) {
+	t.Helper()
+	ctx := t.Context()
+	other := h.NewReplica(t, h.Clock, 0)
+	claims := sampleRequest(h.Clock.Now())
+	raw, err := h.Ring.StateSealer().SealRequest(ctx, claims)
+	if err != nil {
+		t.Fatalf("seal request: %v", err)
+	}
+	id := h.NewestID(t)
+	h.Rotate(t, false)
+	_, got, err := other.StateSealer().OpenBoundRequest(ctx, raw, h.Clock.Now())
+	if err != nil || got != id {
+		t.Fatalf("request after rotation: correct version %t, error %v", got == id, err)
+	}
+	h.Store.Empty()
+	next, err := h.Ring.StateSealer().SealRequest(ctx, claims)
+	if err != nil {
+		t.Fatalf("first request after restore: %v", err)
+	}
+	_, err = other.StateSealer().OpenRequest(ctx, raw, h.Clock.Now())
+	if !errors.Is(err, session.ErrCookieKeyUnknown) {
+		t.Fatalf("old request: %v, want unknown key", err)
+	}
+	if _, err = other.StateSealer().OpenRequest(ctx, next, h.Clock.Now()); err != nil {
+		t.Fatalf("new request: %v", err)
+	}
 }
 
 func stateSignInRequestRoundTrip(t *testing.T, h RingHarness) {

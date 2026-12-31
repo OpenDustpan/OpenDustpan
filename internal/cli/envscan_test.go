@@ -60,6 +60,8 @@ func readsAnyEnvAllowed() map[string]string {
 		"SSL_CERT_DIR":                     "the paths of root certificate directories; they hold no secret",
 		"LocalAppData":                     "the base of the user data directory; it holds no secret",
 		"XDG_DATA_HOME":                    "the base of the user data directory; it holds no secret",
+		"GITHUB_REPOSITORY":                "the name of the repository of a workflow run; it holds no secret",
+		"GITHUB_RUN_ATTEMPT":               "the attempt number of a workflow run; it holds no secret",
 	}
 }
 
@@ -105,7 +107,7 @@ func dynamicEnvReadsAllowed() map[string]siteAllowance {
 			"the step child mode gives its own environment to the step child code, which refuses to run " +
 				"when the environment is not empty; the launcher starts it with an empty one", 1,
 		},
-		"internal/testchild/testchild.go#Run": {
+		"internal/testchild/testchild.go#RunContext": {
 			"the test child process inherits the environment of the test on purpose; no server code uses it", 1,
 		},
 	}

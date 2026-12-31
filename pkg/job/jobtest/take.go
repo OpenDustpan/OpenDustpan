@@ -58,7 +58,8 @@ func readyApply(t *testing.T, h Harness, f fixture, base string) job.Job {
 		CreatedAt: made, ExpiresAt: history.ExpiresAt(made, history.DefaultRetention), RedactedAt: time.Time{},
 	}
 
-	stored := create(t, h, f, j, nil)
+	stored := storedJob(t, h, f, j)
+	stored = allowPlan(t, h, f, &stored)
 
 	return apply(t, h, f, dispatch(&stored))
 }

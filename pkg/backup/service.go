@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // FormatVersion is the manifest format number of the portable format. Check
@@ -202,8 +203,10 @@ type Config struct {
 	// starts the operation in the transaction of the backup row, so both
 	// must name one database.
 	Operations durable.Store
-	// Owner names this instance in the claims on backup operations, for
-	// status only. An empty Owner means "backup".
+	// Owner names this instance in the claims on backup operations. It is
+	// the owner of the heartbeats of this instance, so that a database gap
+	// counts no expiry. An empty Owner means "backup", a name with no heartbeat:
+	// each expiry then counts.
 	Owner string
 	// Lease is the time from a claim or a renewal to its expiry. Zero means
 	// the default of the durable runner. The runner renews the claim while a
@@ -523,12 +526,12 @@ func (s *Service) Get(ctx context.Context, id ID) (Record, error) {
 	return record, nil
 }
 
-// Status returns the backup and the number of recorded claim expiries.
+// Status returns the backup and the counts of its recorded claim expiries.
 // A release adds none. A backup created without an operation has zero.
-func (s *Service) Status(ctx context.Context, id ID) (Record, int64, error) {
+func (s *Service) Status(ctx context.Context, id ID) (Record, durable.ExpiryCounts, error) {
 	record, count, err := s.registry.GetBackupStatus(ctx, id)
 	if err != nil {
-		return Record{}, 0, fmt.Errorf("get the status of backup %s: %w", id, err)
+		return Record{}, durable.ExpiryCounts{}, fmt.Errorf("get the status of backup %s: %w", id, err)
 	}
 
 	return record, count, nil
@@ -830,6 +833,7 @@ func (s *Service) newRunner(cfg Config) (*durable.Runner, error) {
 				{Name: StepWrite, Run: s.stepWrite},
 				{Name: StepFinish, Run: s.stepFinish},
 			},
+			EndStuck: s.endStuck,
 		}},
 		Lease:                cfg.Lease,
 		RenewEvery:           0,
@@ -889,7 +893,7 @@ func (s *Service) failEnded(ctx context.Context) {
 // files records its attempt on the backups row in the same fenced transaction
 // that records this step, so the database decides which attempt counts. A
 // stop of the runner (the context ends, the claim moves or a cancel wins)
-// returns with no write to the row: the next claim runs the step again. Any
+// and a database that cannot be reached return with no write to the row: the next claim runs the step again. Any
 // other error marks the row failed with the fence of this claim and ends the
 // operation.
 func (s *Service) stepWrite(ctx context.Context, sc durable.StepContext) ([]byte, error) {
@@ -928,7 +932,10 @@ func (s *Service) stepWrite(ctx context.Context, sc durable.StepContext) ([]byte
 		return nil, nil
 	}
 
-	if ctx.Err() != nil || errors.Is(backupErr, durable.ErrClaimLost) || errors.Is(backupErr, durable.ErrCanceled) {
+	// A database gap is no failure of the backup: the row stays running, and
+	// the next claim runs the step again.
+	if ctx.Err() != nil || errors.Is(backupErr, durable.ErrClaimLost) || errors.Is(backupErr, durable.ErrCanceled) ||
+		errors.Is(backupErr, namespace.ErrUnreachable) {
 		return nil, backupErr
 	}
 
@@ -1034,20 +1041,39 @@ func (s *Service) refuseFinished(ctx context.Context, id ID) error {
 	}
 }
 
-// failRow marks backup id failed under fence and returns the error that ends
-// operation: the backup error as a permanent error, or the error of the write
-// when the claim is lost or the operation is canceled, which the runner reads
-// as a stop. A failed row keeps the attempt that it holds: the finish commit
+// endStuck marks the backup of sc failed because one of its steps did not end.
+func (s *Service) endStuck(ctx context.Context, sc durable.StepContext, cause error) error {
+	in, err := readInput(sc.Operation)
+	if err != nil {
+		return err
+	}
+
+	return s.failRow(ctx, sc.Fence, in.ID, cause)
+}
+
+// failRow marks backup id failed under the claim of fence and returns the
+// error that ends the operation: the backup error as a permanent error, or the
+// error of the write when the claim is lost or the operation is canceled,
+// which the runner reads as a stop, or when the database cannot be reached,
+// which defers the step. The write records durable.StepFailed and not the step
+// of fence, so the operation ends failed also when the answer of the write is
+// lost. A failed row keeps the attempt that it holds: the finish commit
 // compares the attempt only for a row that reads succeeded, so this call
 // passes none.
 func (s *Service) failRow(ctx context.Context, fence durable.StepFence, id ID, backupErr error) error {
-	_, finishErr := s.registry.FinishBackup(ctx, fence, id, StateFailed, backupErr.Error(), s.now().UTC(), "")
+	failed := durable.StepFence{Operation: fence.Operation, Token: fence.Token, Step: durable.StepFailed}
+	_, finishErr := s.registry.FinishBackup(ctx, failed, id, StateFailed, backupErr.Error(), s.now().UTC(), "")
 
 	switch {
 	case finishErr == nil:
 		return durable.Permanent(backupErr)
 	case errors.Is(finishErr, durable.ErrClaimLost), errors.Is(finishErr, durable.ErrCanceled):
 		return finishErr
+	case errors.Is(finishErr, namespace.ErrUnreachable):
+		// Either nothing recorded the end, and the next claim runs the step
+		// again, or only the answer was lost, and the runner of the next claim
+		// finds the recorded failure.
+		return fmt.Errorf("mark backup %s failed: %w", id, finishErr)
 	default:
 		return durable.Permanent(errors.Join(backupErr, fmt.Errorf("mark backup %s failed: %w", id, finishErr)))
 	}
@@ -1176,8 +1202,9 @@ func (s *Service) writeFinishPointer(
 }
 
 // commitFinishAttempt commits the row and the step record in one fenced
-// transaction. A lost claim or a cancel ends the step; any other finish
-// error is permanent.
+// transaction. A lost claim or a cancel ends the step, and a database that
+// cannot be reached lets the next claim run it again. Any other finish error is
+// permanent.
 func (s *Service) commitFinishAttempt(ctx context.Context, fence durable.StepFence, id ID, prefix attemptPrefix) error {
 	_, finishErr := s.registry.FinishBackup(ctx, fence, id, StateSucceeded, "", s.now().UTC(), prefix.attempt)
 
@@ -1186,6 +1213,10 @@ func (s *Service) commitFinishAttempt(ctx context.Context, fence durable.StepFen
 		return nil
 	case errors.Is(finishErr, durable.ErrClaimLost), errors.Is(finishErr, durable.ErrCanceled):
 		return finishErr
+	case errors.Is(finishErr, namespace.ErrUnreachable):
+		// The database cannot be reached. The next claim runs the step again
+		// and commits, or finds the step recorded.
+		return fmt.Errorf("finish backup %s: %w", id, finishErr)
 	default:
 		return durable.Permanent(fmt.Errorf("finish backup %s: %w", id, finishErr))
 	}
@@ -1242,33 +1273,8 @@ func (s *Service) backup(ctx context.Context, run backupRun) (LeftOutJobs, error
 
 	s.logExport(ctx, id, &exported.sum)
 
-	// The refusal comes before the first copy and before the manifest, so a
-	// refused backup leaves no manifest that a restore would accept as
-	// complete.
-	if boundErr := refuseUnverified(exported.sum.Unverified, s.unverifiedLimit()); boundErr != nil {
-		s.logger.WarnContext(ctx, "backup refused: the data names too many blobs without a check value",
-			slog.String("backup", id.String()), slog.Int("blobs", len(exported.sum.Unverified)),
-			slog.Int("limit", s.unverifiedLimit()))
-
-		return none, boundErr
-	}
-
-	// A registry file above the limit that a restore applies stops the backup
-	// here too, before the first copy and before the manifest. Defense in
-	// depth: the store collector checks the same limit, and this check does
-	// not rely on it, so an exporter that does not check cannot write a
-	// manifest that no restore accepts.
-	if limitErr := CheckRegistryFileLimits(exported.sum.RegistryFiles); limitErr != nil {
-		s.logger.WarnContext(ctx, "backup refused: a registry file is above the limit of a restore",
-			slog.String("backup", id.String()))
-
-		return none, limitErr
-	}
-
-	// The export refuses a key that a restore would refuse, so a poisoned row
-	// cannot make this backup and every later one unrestorable.
-	if keyErr := checkExportKeys(id, exported.sum.Blobs); keyErr != nil {
-		return none, keyErr
+	if refusal := s.refuseExport(ctx, id, exported.sum); refusal != nil {
+		return none, refusal
 	}
 
 	ordered, err := s.orderExportedBlobs(ctx, id, exported.sum.Blobs)
@@ -1333,6 +1339,46 @@ func (s *Service) logExport(ctx context.Context, id ID, sum *Summary) {
 	s.logger.WarnContext(ctx, "backup left out the unreadable record of ended jobs",
 		slog.String("backup", id.String()), slog.Int("jobs", left.Count), slog.String("first", left.Jobs[0].ID),
 		slog.String("reason", left.Jobs[0].Reason))
+}
+
+// refuseExport refuses an export whose lists no restore accepts. It runs before
+// the first copy and before the manifest.
+func (s *Service) refuseExport(ctx context.Context, id ID, sum Summary) error {
+	// The refusal comes before the first copy and before the manifest, so a
+	// refused backup leaves no manifest that a restore would accept as
+	// complete.
+	if boundErr := refuseUnverified(sum.Unverified, s.unverifiedLimit()); boundErr != nil {
+		s.logger.WarnContext(ctx, "backup refused: the data names too many blobs without a check value",
+			slog.String("backup", id.String()), slog.Int("blobs", len(sum.Unverified)),
+			slog.Int("limit", s.unverifiedLimit()))
+
+		return boundErr
+	}
+
+	// A registry file above a limit that a restore applies stops the backup
+	// here too, before the first copy and before the manifest. Defense in
+	// depth: the store collector checks the same limits, and this check does
+	// not rely on it, so an exporter that does not check cannot write a
+	// manifest that no restore accepts.
+	if limitErr := CheckRegistryFileLimits(sum.RegistryFiles); limitErr != nil {
+		s.logger.WarnContext(ctx, "backup refused: a registry file is above the limit of a restore",
+			slog.String("backup", id.String()))
+
+		return limitErr
+	}
+
+	// The reader of a manifest refuses the same lists of key IDs, so the backup
+	// stops here, before the first copy, and not at its restore.
+	if idErr := checkWrapperIDs(sum.WrapperIDs); idErr != nil {
+		s.logger.WarnContext(ctx, "backup refused: a restore does not accept its key-encryption key IDs",
+			slog.String("backup", id.String()), slog.Int("keys", len(sum.WrapperIDs)))
+
+		return fmt.Errorf("backup %s: the stored keys: %w", id, idErr)
+	}
+
+	// The export refuses a key that a restore would refuse, so a poisoned row
+	// cannot make this backup and every later one unrestorable.
+	return checkExportKeys(id, sum.Blobs)
 }
 
 // orderExportedBlobs orders the blob references of the export of backup id
@@ -1800,6 +1846,7 @@ func abortOpen(writers []*targetWriter, cause error) int {
 // later Close returns the error of the first Close, or nil after an Abort.
 type targetWriter struct {
 	pipe     *io.PipeWriter
+	cancel   context.CancelFunc
 	done     chan error
 	size     int64
 	limit    int64
@@ -1817,9 +1864,12 @@ var _ abortSink = (*targetWriter)(nil)
 func newTargetWriter(ctx context.Context, target blob.Store, key blob.Key, limit int64) *targetWriter {
 	reader, writer := io.Pipe()
 	done := make(chan error, 1)
+	putCtx, cancel := context.WithCancel(ctx)
 
 	go func() {
-		err := target.Put(ctx, key, reader)
+		defer cancel()
+
+		err := target.Put(putCtx, key, reader)
 		if err != nil {
 			_ = reader.CloseWithError(err) // PipeReader.CloseWithError always returns nil.
 		}
@@ -1827,7 +1877,9 @@ func newTargetWriter(ctx context.Context, target blob.Store, key blob.Key, limit
 		done <- err
 	}()
 
-	return &targetWriter{pipe: writer, done: done, size: 0, limit: limit, once: sync.Once{}, closeErr: nil}
+	return &targetWriter{
+		pipe: writer, cancel: cancel, done: done, size: 0, limit: limit, once: sync.Once{}, closeErr: nil,
+	}
 }
 
 // Write streams p into the object. It fails above the limit, so an oversized
@@ -1862,9 +1914,10 @@ func (w *targetWriter) Close() error {
 }
 
 // Abort ends the object with err, so the target stores nothing for it. It
-// waits until the target Put returns. It does nothing after a Close or an
-// Abort.
+// cancels the target Put, also while a Write or a Close waits for it, and waits
+// until the Put returns. It does nothing after a Close or an Abort.
 func (w *targetWriter) Abort(err error) {
+	w.cancel()
 	w.abortOpen(err)
 }
 
@@ -2238,6 +2291,12 @@ func (s *Service) writeManifest(ctx context.Context, in manifestInput) error {
 		return boundErr
 	}
 
+	// Defense in depth: backup checks the key IDs before the first copy. This
+	// check stays so that no caller writes a manifest that no reader accepts.
+	if idErr := checkWrapperIDs(in.sum.WrapperIDs); idErr != nil {
+		return fmt.Errorf("write manifest of backup %s: %w", in.id, idErr)
+	}
+
 	manifest := Manifest{
 		CreatedAt:            in.startedAt,
 		ID:                   in.id,
@@ -2573,12 +2632,22 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("backup %s: %w", id, ErrManifestKindInvalid)
 	}
 
+	if err := checkManifestLists(manifest); err != nil {
+		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
+	}
+
+	return manifest, nil
+}
+
+// checkManifestLists refuses a manifest with a list that no backup of this
+// server writes.
+func checkManifestLists(manifest Manifest) error {
 	// The descriptors name the objects that Check, restore and the key peek
 	// read. Check their names here, before any object is opened. The rows of
 	// each table file are counted again when the data is staged, in both
 	// dialects.
 	if _, err := indexPortableDescriptors(manifest.SQLFiles); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
+		return err
 	}
 
 	// Defense in depth: staging counts the rows that it loads and compares
@@ -2586,14 +2655,20 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 	// loads nothing, refuses a manifest whose totals do not match its table
 	// files, and so that a restore refuses it before it opens an object.
 	if err := checkManifestPins(manifest); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
+		return err
+	}
+
+	// A changed manifest can name IDs of any length and number, and the errors
+	// of a restore name them.
+	if err := checkWrapperIDs(manifest.WrapperIDs); err != nil {
+		return err
 	}
 
 	if err := cmp.Or(checkDamagedList(manifest), validLeftOut(manifest.LeftOutJobs)); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
+		return fmt.Errorf("%w: %w", err, ErrCorrupt)
 	}
 
-	return manifest, nil
+	return nil
 }
 
 // checkDamagedList checks the damaged list of manifest: the form of each entry,

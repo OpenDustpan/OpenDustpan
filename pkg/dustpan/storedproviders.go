@@ -14,6 +14,7 @@ import (
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/casauth"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/internal/headerauth"
 	"opendustpan.org/opendustpan/internal/oauth"
@@ -56,6 +57,7 @@ func WithCASAllowedRanges(ranges ...netip.Prefix) Option {
 type providerStores interface {
 	session.ProviderConfigStore
 	session.ProviderStore
+	dirrebind.Store
 	secret.InstallationKeyStore
 }
 

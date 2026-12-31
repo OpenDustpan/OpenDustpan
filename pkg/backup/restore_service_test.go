@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -173,6 +174,11 @@ type devLiveState struct {
 	order *orderLog
 	// appendErr fails the audit appends after the swap.
 	appendErr error
+	// finishErr fails the end write of a restore.
+	finishErr error
+	// loseErr is the error of an end write that committed and whose answer
+	// was lost.
+	loseErr error
 
 	stageOpts []backup.StageOptions
 	strips    []backup.DevStripMode
@@ -185,6 +191,14 @@ func (l *restoreServiceLive) ExportPortable(
 	ctx context.Context, sink backup.PortableSink,
 ) (backup.Summary, []backup.PortableFile, error) {
 	return l.checks.ExportPortable(ctx, sink)
+}
+
+// VisitPortableItemKeys implements backup.KeyPeeker over the check store.
+func (l *restoreServiceLive) VisitPortableItemKeys(
+	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
+	visit func(ns namespace.ID, record secret.ItemKey),
+) error {
+	return l.checks.VisitPortableItemKeys(ctx, open, files, wrapperID, visit)
 }
 
 func (l *restoreServiceLive) PeekPortableKey(
@@ -2255,7 +2269,7 @@ func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
 		LeftOutJobs: nil,
 		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: "",
+		PreBackupFound: nil, NotHeld: nil, UnprovenKey: nil, Runners: nil, ErrorCode: "",
 		Jobs: nil,
 	}
 }
@@ -2297,6 +2311,8 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 			runners:       noRunnerChanges(),
 			order:         nil,
 			appendErr:     nil,
+			finishErr:     nil,
+			loseErr:       nil,
 			stageOpts:     nil,
 			strips:        nil,
 			records:       nil,

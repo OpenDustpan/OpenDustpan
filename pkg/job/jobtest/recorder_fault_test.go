@@ -141,6 +141,7 @@ func newPlanJob(unit identity.Object) *job.Job {
 		},
 		Phases:      make([]job.Phase, len(phases)),
 		StartedByID: "", Restored: nil,
+		StartedWith: "",
 	}
 
 	for i, k := range phases {
@@ -352,7 +353,7 @@ func TestRecorderPutPlanCommitError(t *testing.T) {
 			WriteState: nil,
 			FailAudit:  nil,
 			AgeJob:     nil,
-			Outbox:     nil,
+			Outbox:     nil, KeyRecords: nil,
 		},
 		Records:  commitThenFail{RecordStore: db},
 		ItemKeys: keys,

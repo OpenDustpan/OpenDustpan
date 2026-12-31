@@ -150,7 +150,7 @@ func (h *Handler) admitDevCode(r *http.Request) error {
 	// code is a secret of the token file. This check stays so that a page of
 	// another site never signs a browser in, even with a code that leaked.
 	if err := h.signIn.checker.SignInFromBody(r); err != nil {
-		return h.refuseSignInOrigin(r, devCodeAuditActor, err)
+		return h.refuseSignInOrigin(r, devCodeSignInRoute(), err)
 	}
 
 	if err := h.admitSignIn(ctx); err != nil {
