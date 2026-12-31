@@ -587,8 +587,8 @@ func restoreProviderTable(t *testing.T, env *e2e.Env) {
 func waitForProvidersBack(t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	ctx := t.Context()
-	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 
 	for {
 		status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/server/sign-in-providers", "")
@@ -596,15 +596,11 @@ func waitForProvidersBack(t *testing.T, env *e2e.Env) {
 			return
 		}
 
-		if time.Now().After(deadline) {
-			t.Fatalf("ordinary request after the table was restored = %d %q, %v; want 200", status, body, err)
-		}
-
 		timer := time.NewTimer(100 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			t.Fatalf("wait for the provider table to be back: %v", ctx.Err())
+			t.Fatalf("ordinary request after the table was restored = %d %q, %v; want 200: %v", status, body, err, ctx.Err())
 		case <-timer.C:
 		}
 	}
