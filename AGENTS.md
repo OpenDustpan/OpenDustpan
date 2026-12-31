@@ -79,6 +79,7 @@ internal/              code that is not part of the SDK
   calendar/, chatops/, cost/, freeze/, incident/, oncall/, policy/, quota/, selfservice/
                        features with their own package and suite (<name>test/)
   expr/                the built-in Expr engine (selfservice.Evaluator); the only package that imports the Expr library
+  filesets/            the uploaded file sets of a unit: the store port, the vault that seals them and their purge
   registry/            the registry service (service/), the release check (releasecheck/) and the signature fixture (pgpfixture/)
   serviceclass/        the principals of external accounts and the rules that make them service principals; it has no store
   egress/egresshttp/   the HTTP client that applies the egress rules

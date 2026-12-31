@@ -745,8 +745,10 @@ records `unit:write` with outcome `denied` in the audit log.
   `after-apply`, has the error code `restore.data-not-checked`: the restored data
   is live, and that step did not end. After the end of `after-apply`, the code is
   `restore.data-live`. Before the swap, the code is `restore.stuck-step`. The
-  restore never ends succeeded. After the swap, it leaves the maintenance mode
-  that it entered, unless a change of the audit chain waits.
+  restore never ends succeeded. While the restored data is unchecked, the
+  installation stays in maintenance mode. The maintenance answer names the
+  restore with `restore.data-unchecked`. After `after-apply` succeeds, the
+  restore leaves the mode it entered unless a change of the audit chain waits.
 - A restore whose operation ended with no end write gets the same two codes after
   its swap. A record of `after-apply` with no result from an older server
   can also come from a failure. The server then says `restore.data-not-checked`
@@ -756,6 +758,23 @@ records `unit:write` with outcome `denied` in the audit log.
   is too slow or full for the write counts as a failure, and the next attempt
   writes again. At the last of 5 attempts, the server writes the end without the
   entries, and the log names the restore.
+- A restore persists its failure under the claim before the audit entry, the
+  cleanup and the end of the row. A replacement worker cannot end that restore
+  succeeded. A failure record that does not decode counts as a failure.
+- The swap marks the restored data as unchecked in the transaction that makes
+  the data live. Only a test that passes clears that mark. A failure before the
+  swap or after the tests pass can leave the maintenance mode that the restore
+  entered. A failure between the swap and the end of the tests keeps
+  maintenance mode until a later restore passes its tests or an authorized
+  operator makes an explicit leave. An operator-entered maintenance mode stays.
+  While the tests run, no leave succeeds.
+- An explicit leave of unchecked restored data names the exact failed restore
+  ID. The store compares the ID in the transaction that ends the mode. The leave
+  needs the action `server:maintenance` and writes an audit entry with the
+  person, the restore, the code and the acknowledged risk. It is an override
+  and not a test of the data: the restore stays `failed`, keeps its warning,
+  and the health probes disclose no restore details. Another restore whose data
+  passes its tests is the preferred way out.
 - On PostgreSQL, a write to the backup target that takes more than 15 minutes ends
   the backup failed. The database ends an idle transaction at the same bound. The
   end of a session at a bound of the server is no database gap.

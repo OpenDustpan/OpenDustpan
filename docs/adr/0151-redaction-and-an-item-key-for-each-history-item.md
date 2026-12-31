@@ -13,6 +13,8 @@ Changed by:
   `unit:redact`, in the family `redaction`.
 - ADR 420 extends decision 1: an item key stays random. A stream key is a
   purpose key of the item key.
+- ADR 487 changes decision 9: a start accepts an exact lost key ID under the
+  narrow limits of that ADR. Decision 22 stays unchanged.
 
 ## Context
 

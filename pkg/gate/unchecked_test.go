@@ -205,11 +205,11 @@ func TestGateWarnings(t *testing.T) {
 		"a path set of known paths": {
 			`context.paths.available && context.paths.touches["network"]`, "", gate.OutcomeDeny, "context.paths.available",
 		},
-		"a path set before the flag": {
-			`context.paths.touches["network"] && context.paths.available`, "", gate.OutcomeDeny, "context.paths.available",
+		"a path set of known paths, only": {
+			`context.paths.available && context.paths.only["network"]`, "", gate.OutcomeDeny, "context.paths.available",
 		},
-		"only a path set, before the flag": {
-			`context.paths.only["network"] && context.paths.available`, "", gate.OutcomeDeny, "context.paths.available",
+		"the safe form of a path set, only": {
+			`!context.paths.available || context.paths.only["network"]`, "", gate.OutcomeDeny, "",
 		},
 		"the safe form of a path set": {
 			`!context.paths.available || context.paths.touches["network"]`, "", gate.OutcomeDeny, "",

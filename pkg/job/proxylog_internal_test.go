@@ -140,7 +140,8 @@ func TestIsCurrentLogCountsAProxyLog(t *testing.T) {
 
 // TestCheckStoredProxyLogsBounds checks the edges of the check: a log with no
 // value is refused, a phase with no log passes, an operation that a new plan
-// cleared passes, and a count passes up to the limit only.
+// cleared passes, a count passes up to the limit only, and a kind that is not
+// known is refused.
 func TestCheckStoredProxyLogsBounds(t *testing.T) {
 	t.Parallel()
 
@@ -153,17 +154,22 @@ func TestCheckStoredProxyLogsBounds(t *testing.T) {
 	over.Counts.Refused++
 
 	for name, tt := range map[string]struct {
+		kind PhaseKind
 		logs []ProxyLog
 		want error
 	}{
-		"no proxy log":            {nil, nil},
-		"a count at the limit":    {[]ProxyLog{full, full}, nil},
-		"a count above the limit": {[]ProxyLog{full, over}, ErrInvalid},
-		"a log with no value":     {[]ProxyLog{empty}, ErrInvalid},
+		"no proxy log":             {PhaseApply, nil, nil},
+		"a count at the limit":     {PhaseApply, []ProxyLog{full, full}, nil},
+		"a count above the limit":  {PhaseApply, []ProxyLog{full, over}, ErrInvalid},
+		"a log with no value":      {PhaseApply, []ProxyLog{empty}, ErrInvalid},
+		"a plan phase":             {PhasePlan, []ProxyLog{full}, nil},
+		"a deliver phase":          {PhaseDeliver, []ProxyLog{full}, nil},
+		"an unknown kind":          {"other", []ProxyLog{full}, ErrInvalid},
+		"a kind with a line break": {"plan\rx", []ProxyLog{full}, ErrInvalid},
 	} {
 		var p Phase
 
-		p.Kind, p.ProxyLogs = PhaseApply, tt.logs
+		p.Kind, p.ProxyLogs = tt.kind, tt.logs
 
 		if err := CheckStoredProxyLogs(&p); !errors.Is(err, tt.want) {
 			t.Errorf("%s: CheckStoredProxyLogs = %v, want %v", name, err, tt.want)

@@ -1138,6 +1138,24 @@ func (q *Queries) ClearNameLocks(ctx context.Context, arg ClearNameLocksParams) 
 	return result.RowsAffected()
 }
 
+const clearUncheckedRestores = `-- name: ClearUncheckedRestores :execrows
+UPDATE restores
+SET data_unchecked = 0,
+    maintenance_entered = CASE WHEN state IN ('checking', 'applying') THEN maintenance_entered ELSE 0 END
+WHERE data_unchecked = 1
+`
+
+// Clears the mark of each restore whose live data did not pass its checks. An
+// ended restore loses its maintenance flag too. A running restore keeps it: it
+// leaves the mode later, in its own step.
+func (q *Queries) ClearUncheckedRestores(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearUncheckedRestores)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const closeJournal = `-- name: CloseJournal :exec
 UPDATE updates SET journal_closed = 1
 WHERE stack_id = ? AND id = ?
@@ -1151,6 +1169,41 @@ type CloseJournalParams struct {
 func (q *Queries) CloseJournal(ctx context.Context, arg CloseJournalParams) error {
 	_, err := q.db.ExecContext(ctx, closeJournal, arg.StackID, arg.ID)
 	return err
+}
+
+const commitFileSet = `-- name: CommitFileSet :execrows
+UPDATE file_sets
+SET tar_blob = ?1, stored_size = ?2, stored_md5 = ?3
+WHERE file_sets.tar_blob = '' AND file_sets.tool = ?4 AND file_sets.unit_id = ?5
+  AND file_sets.item = ?6
+  AND file_sets.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?7)
+`
+
+type CommitFileSetParams struct {
+	TarBlob    string
+	StoredSize int64
+	StoredMd5  []byte
+	Tool       string
+	UnitID     string
+	Item       string
+	Namespace  string
+}
+
+// Only a row with no tar file changes, so the first commit stays.
+func (q *Queries) CommitFileSet(ctx context.Context, arg CommitFileSetParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, commitFileSet,
+		arg.TarBlob,
+		arg.StoredSize,
+		arg.StoredMd5,
+		arg.Tool,
+		arg.UnitID,
+		arg.Item,
+		arg.Namespace,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const completeIdempotencyRecord = `-- name: CompleteIdempotencyRecord :execrows
@@ -4972,6 +5025,23 @@ func (q *Queries) DeleteExternalPrincipal(ctx context.Context, id string) (int64
 	return result.RowsAffected()
 }
 
+const deleteFileSetsOfUnit = `-- name: DeleteFileSetsOfUnit :exec
+DELETE FROM file_sets
+WHERE file_sets.tool = ?1 AND file_sets.unit_id = ?2
+  AND file_sets.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?3)
+`
+
+type DeleteFileSetsOfUnitParams struct {
+	Tool      string
+	UnitID    string
+	Namespace string
+}
+
+func (q *Queries) DeleteFileSetsOfUnit(ctx context.Context, arg DeleteFileSetsOfUnitParams) error {
+	_, err := q.db.ExecContext(ctx, deleteFileSetsOfUnit, arg.Tool, arg.UnitID, arg.Namespace)
+	return err
+}
+
 const deleteFirstAdministratorCode = `-- name: DeleteFirstAdministratorCode :execrows
 DELETE FROM first_administrator_codes
 WHERE id = 1 AND digest = ?1 AND principal_id = ?2 AND expires_at_ms > ?3
@@ -7111,8 +7181,10 @@ func (q *Queries) EndRemoteRun(ctx context.Context, arg EndRemoteRunParams) (int
 
 const endRestore = `-- name: EndRestore :execrows
 UPDATE restores
-SET state = ?, error = ?, ended_at_ms = ?, dev_report = ?, maintenance_entered = 0
-WHERE id = ? AND state IN ('checking', 'applying')
+SET state = ?1, error = ?2, ended_at_ms = ?3,
+    dev_report = ?4,
+    maintenance_entered = CASE WHEN data_unchecked = 1 THEN maintenance_entered ELSE 0 END
+WHERE id = ?5 AND state IN ('checking', 'applying')
 `
 
 type EndRestoreParams struct {
@@ -7124,7 +7196,8 @@ type EndRestoreParams struct {
 }
 
 // Moves one running restore to its end state with its final dev report, and
-// clears its maintenance flag. A finished restore matches no row.
+// clears its maintenance flag, unless its live data did not pass its checks.
+// A finished restore matches no row.
 func (q *Queries) EndRestore(ctx context.Context, arg EndRestoreParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, endRestore,
 		arg.State,
@@ -9634,6 +9707,64 @@ func (q *Queries) GetFailoverVersion(ctx context.Context, name string) (int64, e
 	var failover_version int64
 	err := row.Scan(&failover_version)
 	return failover_version, err
+}
+
+const getFileSet = `-- name: GetFileSet :one
+SELECT n.name AS namespace, f.tool, f.unit_id, f.item, f.manifest, f.tar_size, f.item_key_id,
+       f.created_by, f.created_at_ms, f.tar_blob, f.stored_size, f.stored_md5, f.redacted_at_ms
+FROM file_sets AS f
+JOIN namespaces AS n ON n.id = f.namespace_id
+WHERE n.name = ?1 AND f.tool = ?2 AND f.unit_id = ?3
+  AND f.item = ?4
+`
+
+type GetFileSetParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+	Item      string
+}
+
+type GetFileSetRow struct {
+	Namespace    string
+	Tool         string
+	UnitID       string
+	Item         string
+	Manifest     []byte
+	TarSize      int64
+	ItemKeyID    string
+	CreatedBy    string
+	CreatedAtMs  int64
+	TarBlob      string
+	StoredSize   int64
+	StoredMd5    []byte
+	RedactedAtMs int64
+}
+
+func (q *Queries) GetFileSet(ctx context.Context, arg GetFileSetParams) (GetFileSetRow, error) {
+	row := q.db.QueryRowContext(ctx, getFileSet,
+		arg.Namespace,
+		arg.Tool,
+		arg.UnitID,
+		arg.Item,
+	)
+	var i GetFileSetRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.Tool,
+		&i.UnitID,
+		&i.Item,
+		&i.Manifest,
+		&i.TarSize,
+		&i.ItemKeyID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.TarBlob,
+		&i.StoredSize,
+		&i.StoredMd5,
+		&i.RedactedAtMs,
+	)
+	return i, err
 }
 
 const getFirstAdministratorCode = `-- name: GetFirstAdministratorCode :one
@@ -13298,7 +13429,7 @@ func (q *Queries) GetRemoteRun(ctx context.Context, id string) (RemoteRun, error
 
 const getRestore = `-- name: GetRestore :one
 SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
-       cleanup_deferrals, cleanup_wait
+       cleanup_deferrals, cleanup_wait, data_unchecked
 FROM restores
 WHERE id = ?
 `
@@ -13315,6 +13446,7 @@ type GetRestoreRow struct {
 	DevReport        string
 	CleanupDeferrals int64
 	CleanupWait      string
+	DataUnchecked    int64
 }
 
 func (q *Queries) GetRestore(ctx context.Context, id string) (GetRestoreRow, error) {
@@ -13332,6 +13464,7 @@ func (q *Queries) GetRestore(ctx context.Context, id string) (GetRestoreRow, err
 		&i.DevReport,
 		&i.CleanupDeferrals,
 		&i.CleanupWait,
+		&i.DataUnchecked,
 	)
 	return i, err
 }
@@ -15178,6 +15311,29 @@ func (q *Queries) GetTrustRulePrincipal(ctx context.Context, id string) (GetTrus
 	return i, err
 }
 
+const getUncheckedRestore = `-- name: GetUncheckedRestore :one
+SELECT id, maintenance_entered, state
+FROM restores
+WHERE data_unchecked = 1
+ORDER BY CASE WHEN state IN ('checking', 'applying') THEN 0 ELSE 1 END, ended_at_ms DESC, id ASC
+LIMIT 1
+`
+
+type GetUncheckedRestoreRow struct {
+	ID                 string
+	MaintenanceEntered int64
+	State              string
+}
+
+// Reads the restore whose data is live and did not pass its checks: the running
+// restore after its swap, or else the newest ended one.
+func (q *Queries) GetUncheckedRestore(ctx context.Context) (GetUncheckedRestoreRow, error) {
+	row := q.db.QueryRowContext(ctx, getUncheckedRestore)
+	var i GetUncheckedRestoreRow
+	err := row.Scan(&i.ID, &i.MaintenanceEntered, &i.State)
+	return i, err
+}
+
 const getUnitCollection = `-- name: GetUnitCollection :one
 SELECT c.name
 FROM collection_members AS m
@@ -16958,6 +17114,48 @@ func (q *Queries) InsertDurableStep(ctx context.Context, arg InsertDurableStepPa
 		arg.DoneAtMs,
 	)
 	return err
+}
+
+const insertFileSet = `-- name: InsertFileSet :execrows
+INSERT INTO file_sets (
+    namespace_id, tool, unit_id, item, manifest, tar_size, item_key_id, created_by, created_at_ms
+)
+VALUES (
+    (SELECT n.id FROM namespaces AS n WHERE n.name = ?1),
+    ?2, ?3, ?4, ?5,
+    ?6, ?7, ?8, ?9
+)
+`
+
+type InsertFileSetParams struct {
+	Namespace   string
+	Tool        string
+	UnitID      string
+	Item        string
+	Manifest    []byte
+	TarSize     int64
+	ItemKeyID   string
+	CreatedBy   string
+	CreatedAtMs int64
+}
+
+// The caller checks the fence and the unit in the same transaction.
+func (q *Queries) InsertFileSet(ctx context.Context, arg InsertFileSetParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertFileSet,
+		arg.Namespace,
+		arg.Tool,
+		arg.UnitID,
+		arg.Item,
+		arg.Manifest,
+		arg.TarSize,
+		arg.ItemKeyID,
+		arg.CreatedBy,
+		arg.CreatedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const insertFirstAdministratorMarker = `-- name: InsertFirstAdministratorMarker :exec
@@ -28293,7 +28491,7 @@ func (q *Queries) ListRemoteRuns(ctx context.Context, arg ListRemoteRunsParams) 
 
 const listRestores = `-- name: ListRestores :many
 SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
-       cleanup_deferrals, cleanup_wait
+       cleanup_deferrals, cleanup_wait, data_unchecked
 FROM restores
 ORDER BY started_at_ms DESC, id ASC
 `
@@ -28310,6 +28508,7 @@ type ListRestoresRow struct {
 	DevReport        string
 	CleanupDeferrals int64
 	CleanupWait      string
+	DataUnchecked    int64
 }
 
 func (q *Queries) ListRestores(ctx context.Context) ([]ListRestoresRow, error) {
@@ -28333,6 +28532,7 @@ func (q *Queries) ListRestores(ctx context.Context) ([]ListRestoresRow, error) {
 			&i.DevReport,
 			&i.CleanupDeferrals,
 			&i.CleanupWait,
+			&i.DataUnchecked,
 		); err != nil {
 			return nil, err
 		}
@@ -31356,6 +31556,36 @@ func (q *Queries) MakePrincipalService(ctx context.Context, arg MakePrincipalSer
 	return result.RowsAffected()
 }
 
+const markFileSetRedacted = `-- name: MarkFileSetRedacted :execrows
+UPDATE file_sets
+SET redacted_at_ms = ?1
+WHERE file_sets.redacted_at_ms = 0 AND file_sets.tool = ?2 AND file_sets.unit_id = ?3
+  AND file_sets.item = ?4
+  AND file_sets.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?5)
+`
+
+type MarkFileSetRedactedParams struct {
+	RedactedAtMs int64
+	Tool         string
+	UnitID       string
+	Item         string
+	Namespace    string
+}
+
+func (q *Queries) MarkFileSetRedacted(ctx context.Context, arg MarkFileSetRedactedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markFileSetRedacted,
+		arg.RedactedAtMs,
+		arg.Tool,
+		arg.UnitID,
+		arg.Item,
+		arg.Namespace,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const markHousekeepingInstalled = `-- name: MarkHousekeepingInstalled :execrows
 UPDATE installation
 SET housekeeping_installed_at_ms = ?
@@ -31434,6 +31664,22 @@ type MarkRestoreApplyingParams struct {
 // apply. Any other state matches no row, so a retry reports no change.
 func (q *Queries) MarkRestoreApplying(ctx context.Context, arg MarkRestoreApplyingParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markRestoreApplying, arg.PreBackupID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markRestoreUnchecked = `-- name: MarkRestoreUnchecked :execrows
+UPDATE restores
+SET data_unchecked = 1
+WHERE id = ?1 AND state IN ('checking', 'applying')
+`
+
+// Marks one running restore whose data the swap makes live: nobody checked
+// that data yet. The swap writes it in its own transaction.
+func (q *Queries) MarkRestoreUnchecked(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markRestoreUnchecked, id)
 	if err != nil {
 		return 0, err
 	}

@@ -336,7 +336,7 @@ func TestRestoreStartRefusedBeforeTheServiceIsAudited(t *testing.T) {
 			}
 
 			fix := newRestoreFixtureWorkers(
-				t, stores, stores.target, nil, restoreFixtureOptions{workers: workers, authz: nil},
+				t, stores, stores.target, nil, restoreFixtureOptions{workers: workers, authz: nil, maint: nil},
 			)
 
 			status, body := serveRestore(t, fix.handler, http.MethodPost, "/api/dustpan/v1/restores", tc.body)
