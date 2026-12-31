@@ -3,6 +3,7 @@ package testchild_test
 import (
 	"context"
 	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"strings"
@@ -63,9 +64,15 @@ func TestRunContextBoundsChild(t *testing.T) {
 	t.Parallel()
 
 	if os.Getenv(childMode) == "deadline" {
-		deadline, ok := t.Deadline()
-		if !ok || time.Until(deadline) > time.Minute {
-			t.Fatal("child did not receive the one-minute time limit")
+		// Check the configured alarm, independent of how long startup took.
+		alarm := flag.Lookup("test.timeout")
+		if alarm == nil {
+			t.Fatal("child has no test timeout flag")
+		}
+
+		timeout, err := time.ParseDuration(alarm.Value.String())
+		if err != nil || timeout <= 0 || timeout > time.Minute {
+			t.Fatalf("child timeout = %v, %v, want a positive duration up to one minute", timeout, err)
 		}
 
 		t.Log("probe-deadline-marker")
