@@ -81,7 +81,7 @@ The settings are in key order.
 | `key` | The name of the setting |
 | `scope` | `installation` or `namespace` |
 | `kind` | `string`, `bool` or `int`. The kind says if `value` is a string, a boolean or a whole number. |
-| `value` | The effective value |
+| `value` | The effective value. It is `set` or `not set` for a file path and `set` for a text that the server did not check |
 | `default` | The value that the setting has when no layer sets it |
 | `source` | The layer of the effective value: `flag`, `env`, `file`, `database` or `default` |
 | `locked` | `true` when the API cannot set the key |
@@ -98,7 +98,9 @@ The settings are in key order.
 
 A secret never shows its value, its default or a database value. These fields
 are `null`. The `set` field says if the secret has a value. No answer, log
-line or audit entry holds the text of a secret.
+line or audit entry holds the text of a secret. A setting that holds a file
+path shows `set` or `not set` and no path. A text that the server did not
+check shows `set` too. The `source` field gives its layer.
 
 The settings that the server reads from the static layer at start, for
 example `listen` and `database`, are in the resource too. They have no

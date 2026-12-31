@@ -59,7 +59,7 @@ func TestServeConfigFile(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"msg=setting key=config value=" + config + " layer=flag",
+		"msg=setting key=config value=set layer=flag",
 		"msg=setting key=database value=set layer=file",
 		"msg=setting key=installation value=from-env layer=env",
 		"msg=setting key=listen value=127.0.0.1:0 layer=flag",
@@ -75,7 +75,7 @@ func TestServeConfigFile(t *testing.T) {
 		}
 	}
 
-	for _, secret := range []string{database, adminTestToken, testKeyBase64()} {
+	for _, secret := range []string{database, adminTestToken, testKeyBase64(), config} {
 		if form := leak(logs, secret); form != "" {
 			t.Errorf("logs hold %s of a sensitive value", form)
 		}
@@ -259,8 +259,8 @@ func checkStartSettings(t *testing.T, settings []audit.Change, secrets []string)
 	}
 
 	for key, want := range map[string]string{
-		"database": "set@file", "installation": "from-env@env", "listen": "127.0.0.1:0@flag",
-		"log-level": "info@default", "DUSTPAN_ADMIN_TOKEN": "set@env",
+		"config": "set@flag", "database": "set@file", "installation": "from-env@env",
+		"listen": "127.0.0.1:0@flag", "log-level": "info@default", "DUSTPAN_ADMIN_TOKEN": "set@env",
 	} {
 		if got[key] != want {
 			t.Errorf("start entry setting %s = %q, want %q", key, got[key], want)
@@ -351,7 +351,7 @@ func TestServeRefusesBadConfigFile(t *testing.T) {
 
 	t.Run("missing file", func(t *testing.T) {
 		err := serve(t.Context(), []string{"--config", filepath.Join(t.TempDir(), "none.yaml")}, os.Stderr)
-		if err == nil || !strings.Contains(err.Error(), "open config file") {
+		if err == nil || !strings.Contains(err.Error(), "invalid --config (DUSTPAN_CONFIG)") {
 			t.Fatalf("serve = %v, want the open error", err)
 		}
 	})

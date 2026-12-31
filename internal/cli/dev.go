@@ -39,7 +39,7 @@ var devSettings = []*Setting{
 			"On Windows, it is `%LocalAppData%\\opendustpan\\dev`. "+
 			"With `"+DevDataDirEnv+"` set, it is the directory `dev` in the one that the variable names. "+
 			"Not with `--ephemeral`",
-	),
+	).WithFilePath(),
 	boolSetting(
 		"demo", "",
 		"set up the demo person, with a password that dev prints once",
@@ -73,7 +73,7 @@ var devSettings = []*Setting{
 		"admin-token-file", "", "",
 		"file that holds the administrator token, in place of a token that dev makes",
 		"(none: dev makes a token and keeps it in the token file). Only its owner can read it",
-	),
+	).WithFilePath(),
 	DevByFlagFromServe("console-dir"),
 	DevByFlagFromServe("log-level"),
 	DevByFlagFromServe("log-format"),

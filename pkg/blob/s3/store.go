@@ -451,10 +451,24 @@ func (s *Store) checkSecondProbe(ctx context.Context, key blob.Key, budget *clea
 // the bucket, or the bucket and the region for AWS.
 func (s *Store) describe() string {
 	if s.signer.Endpoint != "" {
-		return fmt.Sprintf("endpoint %q bucket %q", s.signer.Endpoint, s.signer.Bucket)
+		return fmt.Sprintf("endpoint %q bucket %q", endpointText(s.signer.Endpoint), s.signer.Bucket)
 	}
 
 	return fmt.Sprintf("bucket %q region %q", s.signer.Bucket, s.signer.Region)
+}
+
+// endpointText answers the scheme and the host of endpoint.
+//
+// Defense in depth: objectURL refuses an endpoint with user information, a
+// query or a fragment. This function stays and does not rely on that check:
+// each error of the open names the endpoint, and those parts can hold a token.
+func endpointText(endpoint string) string {
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return "(not a URL)"
+	}
+
+	return parsed.Scheme + "://" + parsed.Host
 }
 
 // putLoop sends the staged upload with retries.

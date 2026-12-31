@@ -57,7 +57,7 @@ func (f *serveFlags) wireSettings(ss setting.Store, extra ...setting.Declaration
 	return settingsWiring{
 		options: []dustpan.Option{dustpan.WithSettings(ss, declarations, layer)},
 		sync: func(ctx context.Context) error {
-			if _, _, syncErr := ss.Sync(ctx, registry.Digest(layer)); syncErr != nil {
+			if _, _, syncErr := ss.Sync(ctx, layer.Digest(registry)); syncErr != nil {
 				return fmt.Errorf("record the static layer of the settings: %w", syncErr)
 			}
 

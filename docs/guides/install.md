@@ -71,7 +71,7 @@ with plain HTTP on an address that is not loopback. Set one of these:
 Without one of these, `serve` stops before it opens the database:
 
 ```text
-opendustpan: --listen ":8080" (DUSTPAN_LISTEN) is not a loopback address and has no TLS: set --tls-cert and --tls-key (DUSTPAN_TLS_CERT, DUSTPAN_TLS_KEY), or set --public-url (DUSTPAN_PUBLIC_URL) to the https URL of the proxy that ends TLS, or set --allow-plain-http (DUSTPAN_ALLOW_PLAIN_HTTP) to serve plain HTTP
+opendustpan: invalid --listen (DUSTPAN_LISTEN): the address is not a loopback address and has no TLS: set --tls-cert and --tls-key (DUSTPAN_TLS_CERT, DUSTPAN_TLS_KEY), or set --public-url (DUSTPAN_PUBLIC_URL) to the https URL of the proxy that ends TLS, or set --allow-plain-http (DUSTPAN_ALLOW_PLAIN_HTTP) to serve plain HTTP
 ```
 
 A loopback address, for example `127.0.0.1:8080`, needs none of these.
@@ -93,8 +93,12 @@ postgres://opendustpan@db.example:5432/opendustpan?sslmode=verify-full&sslrootce
 With another mode, `serve` stops before it opens the database:
 
 ```text
-opendustpan: check --database: the database URL uses sslmode require for host db.example:5432, which does not verify the server. Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA. To accept a connection without verified TLS, set --allow-insecure-database (DUSTPAN_ALLOW_INSECURE_DATABASE).
+opendustpan: invalid --database (DUSTPAN_DATABASE), set by the flag: the database URL uses sslmode require, which does not verify the server. Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA. To accept a connection without verified TLS, set --allow-insecure-database (DUSTPAN_ALLOW_INSECURE_DATABASE).
 ```
+
+A password in the URL needs percent encoding, for example `%40` for `@`.
+`serve` refuses a URL in which the user part, the host or the port is not
+clear, and the error shows no part of the URL.
 
 For a local test database with no TLS, set `sslmode=disable` and
 `--allow-insecure-database` (`DUSTPAN_ALLOW_INSECURE_DATABASE`). The setting

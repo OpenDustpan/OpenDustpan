@@ -13,6 +13,7 @@ package client
 // on a 2xx answer and 1 on each other result.
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -73,9 +74,10 @@ func RunHealth(ctx context.Context, args []string, stdout, stderr io.Writer) err
 
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { cli.PrintUsage(fs, cli.HealthCommand(nil).Settings) }
 	f.Register(fs)
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -83,7 +85,7 @@ func RunHealth(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return ErrUsage
 	}
 
-	url, err := HealthURL(f.Listen, f.TLSCert)
+	url, err := HealthURL(cli.ByFlag("listen").SourceIn(fs), f.Listen, f.TLSCert)
 	if err != nil {
 		return err
 	}
@@ -116,13 +118,15 @@ func RunHealth(ctx context.Context, args []string, stdout, stderr io.Writer) err
 // HealthURL answers the readiness address for listen with the scheme that
 // tlsCert selects: https when set, else http. An empty or wildcard host
 // probes loopback, so a server that binds every interface still answers.
-func HealthURL(listen, tlsCert string) (string, error) {
+func HealthURL(source cli.Source, listen, tlsCert string) (string, error) {
+	reason := cli.ListenFault(strings.TrimSpace(listen))
+
 	host, port, err := net.SplitHostPort(strings.TrimSpace(listen))
-	if err != nil || strings.TrimSpace(port) == "" {
+	if err != nil || reason != "" {
 		return "", fmt.Errorf(
-			"%w: listen address %q: set --listen (DUSTPAN_LISTEN) to host:port and run opendustpan health again",
+			"%w: %w, and run opendustpan health again",
 			ErrHealthFailed,
-			listen,
+			cli.ByFlag("listen").Refuse(source, cmp.Or(reason, cli.ErrListenForm), nil),
 		)
 	}
 

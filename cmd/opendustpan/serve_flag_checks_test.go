@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -35,7 +34,11 @@ func TestServeCheckNamesSignInFlags(t *testing.T) {
 	t.Parallel()
 
 	oidc := []string{"--oidc-issuer", "https://id.example.com", "--oidc-provider", "corp", "--oidc-client-id", "app"}
-	ldap := []string{"--ldap-url", "ldaps://ldap.example.com", "--ldap-provider", "corp-ldap"}
+	ldap := []string{
+		"--ldap-url", "ldaps://ldap.example.com", "--ldap-provider", "corp-ldap", "--ldap-bind-dn", "cn=reader,dc=x",
+		"--ldap-base-dn", "dc=x", "--ldap-user-filter", "(uid={user})", "--ldap-group-filter", "(objectClass=*)",
+		"--ldap-group-member-attribute", "member", "--ldap-group-name-attribute", "cn",
+	}
 
 	missingCA := filepath.Join(t.TempDir(), "nofile-ca.pem")
 
@@ -80,7 +83,7 @@ func TestServeCheckNamesSignInFlags(t *testing.T) {
 		},
 		{
 			"ldap ca file missing", append(append([]string{}, ldap...), "--ldap-ca-file", missingCA),
-			[]string{"--ldap-ca-file", missingCA},
+			[]string{"--ldap-ca-file (DUSTPAN_LDAP_CA_FILE)", "no such file"},
 		},
 		{
 			"oidc provider dev",
@@ -129,7 +132,7 @@ func TestServeCheckNamesSignInFlags(t *testing.T) {
 		{
 			"origin with path",
 			[]string{"--allowed-origins", "https://a.example.com,https://b.example.com/x"},
-			[]string{"--allowed-origins", "b.example.com/x"},
+			[]string{"--allowed-origins", "item 2"},
 		},
 	}
 
@@ -213,7 +216,7 @@ func TestCheckTLSPolicyFlags(t *testing.T) {
 }
 
 // TestServeCheckTLSFilesNamesTheFlag proves that a TLS file that does not
-// exist is refused with the flag, the variable and the whole path.
+// exist is refused with the flag and the variable, and not with the path.
 func TestServeCheckTLSFilesNamesTheFlag(t *testing.T) {
 	t.Parallel()
 
@@ -228,15 +231,13 @@ func TestServeCheckTLSFilesNamesTheFlag(t *testing.T) {
 		t.Fatalf("checkTLSFiles = %v, want errTLSFile and not exist", err)
 	}
 
-	for _, w := range []string{"--tls-cert", "DUSTPAN_TLS_CERT", missing} {
-		if !strings.Contains(err.Error(), w) {
-			t.Fatalf("error %q does not hold %q", err, w)
-		}
+	if !strings.Contains(err.Error(), "--tls-cert (DUSTPAN_TLS_CERT)") || strings.Contains(err.Error(), missing) {
+		t.Fatalf("error %q does not name the flag and the variable, or holds the path", err)
 	}
 
 	keyErr := parseCheckFlags(t, "--tls-cert", certFile(t), "--tls-key", missing).checkTLSFiles()
-	if keyErr == nil || !strings.Contains(keyErr.Error(), "set --tls-key (DUSTPAN_TLS_KEY)") ||
-		strings.Contains(keyErr.Error(), "set --tls-cert") {
+	if keyErr == nil || !strings.Contains(keyErr.Error(), "--tls-key (DUSTPAN_TLS_KEY)") ||
+		strings.Contains(keyErr.Error(), "--tls-cert") {
 		t.Fatalf("checkTLSFiles with a missing key = %v, want the key flag only", keyErr)
 	}
 
@@ -265,17 +266,17 @@ func TestServeCheckTLSFilesQuotesThePath(t *testing.T) {
 	}
 }
 
-// TestLDAPRootsNamesTheWholePath proves that the error for a CA file names
-// the whole path, with the leading separator, and not the last element only.
-func TestLDAPRootsNamesTheWholePath(t *testing.T) {
+// TestLDAPRootsHidesThePath proves that the error for a CA file names the flag
+// and the cause, and holds no part of the path.
+func TestLDAPRootsHidesThePath(t *testing.T) {
 	t.Parallel()
 
 	missing := filepath.Join(t.TempDir(), "nonexistent.pem")
 
 	_, err := ldapRoots(missing)
-	if err == nil || !strings.Contains(err.Error(), "--ldap-ca-file "+strconv.Quote(missing)+":") ||
-		strings.Contains(err.Error(), "openat") {
-		t.Fatalf("ldapRoots = %v, want the flag and the whole path and no system call", err)
+	if err == nil || !strings.Contains(err.Error(), "--ldap-ca-file (DUSTPAN_LDAP_CA_FILE)") ||
+		strings.Contains(err.Error(), "openat") || strings.Contains(err.Error(), "nonexistent.pem") {
+		t.Fatalf("ldapRoots = %v, want the flag, no path and no system call", err)
 	}
 }
 
@@ -466,10 +467,10 @@ func TestServeStopsOnMissingTLSFileBeforeTheDatabase(t *testing.T) {
 	err := serveWithIO(t.Context(), []string{
 		"--database", "sqlite:" + database, "--tls-cert", missing, "--tls-key", missing,
 	}, &bytes.Buffer{}, false)
-	flagText := "set --tls-cert (DUSTPAN_TLS_CERT)"
+	flagText := "invalid --tls-cert (DUSTPAN_TLS_CERT), set by the flag"
 	if err == nil || !errors.Is(err, errTLSFile) || !strings.Contains(err.Error(), flagText) ||
-		!strings.Contains(err.Error(), missing) {
-		t.Fatalf("serve = %v, want the TLS cert flag error with the path", err)
+		strings.Contains(err.Error(), missing) {
+		t.Fatalf("serve = %v, want the TLS cert flag error without the path", err)
 	}
 
 	if _, statErr := os.Stat(database); !errors.Is(statErr, os.ErrNotExist) {

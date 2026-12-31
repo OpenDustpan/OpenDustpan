@@ -272,10 +272,17 @@ func TestParseConfigErrorShape(t *testing.T) {
 		t.Fatalf("syntax error %q echoes the file", err)
 	}
 
-	_, err = cli.ParseConfig([]byte(strings.Repeat("a", 40) + ": x\n"))
-	if err == nil || !strings.Contains(err.Error(), `"`+strings.Repeat("a", 32)+`" (cut)`) ||
-		strings.Contains(err.Error(), strings.Repeat("a", 33)) {
-		t.Fatalf("unknown key error = %v, want the key cut to 32 characters", err)
+	// A key can be a secret in the wrong place, so the error shows only the line
+	// and a declared key that is close to it.
+	for key, want := range map[string]string{
+		canaryValue:                        "config file key has no setting: line 2",
+		"\"database:" + canaryValue + "\"": "config file key has no setting: line 2: did you mean database",
+		"istallation":                      "config file key has no setting: line 2: did you mean installation",
+	} {
+		_, err = cli.ParseConfig([]byte("\n" + key + ": x\n"))
+		if err == nil || err.Error() != want {
+			t.Fatalf("unknown key error = %v, want %q", err, want)
+		}
 	}
 
 	// The URL is built in parts, so no commit holds a contiguous URL with a

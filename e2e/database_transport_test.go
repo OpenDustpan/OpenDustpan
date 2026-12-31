@@ -27,8 +27,8 @@ func TestServeDatabaseTransport(t *testing.T) {
 	writeServeKey(t, bin, keyFile)
 
 	const (
-		refusedText  = "the database URL uses sslmode require for host 127.0.0.1:1, which does not verify the server"
-		fallbackText = "the database URL uses sslmode prefer for host 127.0.0.1:1, which can fall back to plain text"
+		refusedText  = "the database URL uses sslmode require, which does not verify the server"
+		fallbackText = "the database URL uses sslmode prefer or has no sslmode, which can fall back to plain text"
 		warningText  = `"level":"WARN","msg":"the database connection has no verified TLS","mode":"disable",` +
 			`"host":"127.0.0.1:1","setting":"allow-insecure-database"`
 	)

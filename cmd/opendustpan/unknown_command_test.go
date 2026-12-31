@@ -18,7 +18,8 @@ func TestUnknownCommandNamesTheProblem(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"unknown word", []string{"bogus"}, `unknown command "bogus"`},
+		{"unknown word", []string{"bogus"}, "the first word is not a command: run"},
+		{"mistyped command", []string{"serv"}, "the first word is not a command: did you mean serve"},
 		{"incomplete command", []string{"key"}, `"key" is not complete or is not known`},
 		{"unknown subcommand", []string{"collection", "no-such"}, `"collection" is not complete or is not known`},
 	}

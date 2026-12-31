@@ -130,8 +130,7 @@ func (a *appLog) openSinkHandler(
 	}
 
 	if seen[name] {
-		return nil, fmt.Errorf("%w: two log sinks are named %q: give each a name, for example app=file:<path>",
-			errLogSink, name)
+		return nil, refuse("log-sink", errSinkTwice, errLogSink)
 	}
 
 	seen[name] = true

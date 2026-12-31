@@ -119,7 +119,7 @@ func TestCheckListenKinds(t *testing.T) {
 }
 
 // TestCheckListenRefusalNamesTheFixes proves that the refusal is one message
-// that names the address and the three fixes, with their variables.
+// that names the setting and the three fixes, with their variables.
 func TestCheckListenRefusalNamesTheFixes(t *testing.T) {
 	t.Parallel()
 
@@ -131,7 +131,7 @@ func TestCheckListenRefusalNamesTheFixes(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		`--listen ":8080"`, "DUSTPAN_LISTEN",
+		"invalid --listen (DUSTPAN_LISTEN)",
 		"--tls-cert", "--tls-key", "DUSTPAN_TLS_CERT",
 		"--public-url", "DUSTPAN_PUBLIC_URL", "https",
 		"--allow-plain-http", "DUSTPAN_ALLOW_PLAIN_HTTP",

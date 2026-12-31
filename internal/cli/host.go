@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"errors"
-	"fmt"
 	"strings"
 )
 
@@ -24,16 +22,12 @@ func HostCreateTempAdminCommand(run RunFunc) Command {
 	}
 }
 
-// ErrBadBool reports a bool variable with a value that is not accepted:
-// for a setting, strconv.ParseBool must accept it; for the host switch, only true, 1, false, 0 or empty.
-var ErrBadBool = errors.New("not a bool value")
-
 // HostRecoveryOff reads the off switch of the host command with lookup:
 // true for `true` or `1`, false when the variable is unset, empty, `false`
 // or `0`. Any other value is an error, so a typo in the switch never turns
 // the command on.
 func HostRecoveryOff(lookup LookupFunc) (bool, error) {
-	return EnvBoolStrict(lookup, ByFlag("disable-host-recovery").Env)
+	return ByFlag("disable-host-recovery").EnvBoolStrict(lookup)
 }
 
 // EnvWith reads the variable key with lookup, or answers fallback when it
@@ -46,11 +40,11 @@ func EnvWith(lookup LookupFunc, key, fallback string) string {
 	return fallback
 }
 
-// EnvBoolStrict reads the bool variable key with lookup: true for `true`
+// EnvBoolStrict reads the bool variable of the declaration with lookup: true for `true`
 // or `1`, false when it is unset, empty, `false` or `0`, with no case and
 // no surrounding space. Any other value returns ErrBadBool.
-func EnvBoolStrict(lookup LookupFunc, key string) (bool, error) {
-	raw, ok := lookup(key)
+func (s *Setting) EnvBoolStrict(lookup LookupFunc) (bool, error) {
+	raw, ok := lookup(s.Env)
 	if !ok {
 		return false, nil
 	}
@@ -64,6 +58,6 @@ func EnvBoolStrict(lookup LookupFunc, key string) (bool, error) {
 		// The error names the variable, never the value: a wrong value can be a
 		// secret that was put in the wrong variable, and the value can hold CR,
 		// LF or a terminal escape.
-		return false, fmt.Errorf("%w: %s: set true, 1, false or 0", ErrBadBool, key)
+		return false, s.Refuse(SourceEnv, ErrBadBool, nil)
 	}
 }
