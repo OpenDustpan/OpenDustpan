@@ -18,9 +18,9 @@ Changes:
 
 Changed by:
 
-- ADR 459 changes decision 6: a restore ends the lease of the claim and does not wait for the evidence of the end.
-- ADR 459 changes decision 15: a job that the backup does not hold has no page, so only its unit shows the banner.
-- ADR 459 changes decision 16: after a restore, the server refuses a late signed result.
+- ADR 459 changes decision 6: a restore ends the lease of the claim and does not wait for evidence of the end. This applies with or without force.
+- ADR 459 changes decision 15: a missing job page needs a minimal durable record outside the replaced rows. The warning, the alert and the audit trail stay also when the unit is missing.
+- ADR 459 changes decision 16: the server refuses pre-swap signed writes after the swap. It records verified late outcome metadata without a change to the restored history. It keeps an accepted recovery artifact under its original authorization boundary.
 
 ## Context
 
