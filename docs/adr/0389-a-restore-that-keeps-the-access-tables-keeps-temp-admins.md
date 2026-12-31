@@ -6,6 +6,11 @@ Changes:
 
 - Changes ADR 253 decision 6: on the path with `KeepAccessTables`, the swap keeps the live `temp_admins` rows. The test row 2g changes with it.
 
+Changed by:
+
+- ADR 461 changes decision 3: a temporary administrator that ended stays ended
+  after a restore with `server:restore-access`.
+
 ## Context
 
 ADR 70 decision 7 says that a restore by a caller without `server:restore-access` "replaces the other data and keeps the current access tables". The list of access tables is `backup.AccessTables`. It holds the principals, the grants, the sessions, the access tokens, the local users and the other tables that decide who can act.
