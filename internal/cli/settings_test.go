@@ -439,7 +439,7 @@ func TestURLSettingsRefuseQueryAndFragment(t *testing.T) {
 			"s3:?" + canaryValue,
 		} {
 			err := s.CheckURL(cli.SourceFlag, value)
-			if !errors.Is(err, cli.ErrURLQuery) {
+			if err == nil || !errors.Is(err, cli.ErrURLQuery) {
 				t.Errorf("%s.CheckURL(%q) = %v, want ErrURLQuery", s.Name(), value, err)
 
 				continue
