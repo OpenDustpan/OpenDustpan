@@ -684,6 +684,15 @@
           "comment": {
             "type": "string"
           },
+          "for": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "boolean"
+          },
           "planBinding": {
             "oneOf": [
               {
@@ -708,6 +717,18 @@
       "Approvers": {
         "properties": {
           "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "humansOnly": {
+            "type": "boolean"
+          },
+          "machineEligibility": {
+            "$ref": "#/components/schemas/MachineEligibility"
+          },
+          "machineIds": {
             "items": {
               "type": "string"
             },
@@ -3061,6 +3082,15 @@
             },
             "type": "array"
           },
+          "humansOnly": {
+            "type": "boolean"
+          },
+          "machineIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "unitOwners": {
             "type": "boolean"
           },
@@ -3080,6 +3110,7 @@
         "required": [
           "groupIds",
           "groups",
+          "machineIds",
           "unitOwners",
           "userIds",
           "users"
@@ -4009,6 +4040,7 @@
           "gate.approvers-count-above",
           "gate.approvers-group-invalid",
           "gate.approvers-group-missing",
+          "gate.approvers-machine-missing",
           "gate.approvers-unmet",
           "gate.approvers-user-invalid",
           "gate.approvers-user-missing",
@@ -5676,6 +5708,9 @@
           "gate": {
             "type": "string"
           },
+          "machine": {
+            "type": "boolean"
+          },
           "subject": {
             "type": "string"
           },
@@ -5686,6 +5721,7 @@
         "required": [
           "at",
           "gate",
+          "machine",
           "subject",
           "verdict"
         ],
@@ -5884,6 +5920,18 @@
             ]
           },
           "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "humansOnly": {
+            "type": "boolean"
+          },
+          "machineEligibility": {
+            "$ref": "#/components/schemas/MachineEligibility"
+          },
+          "machineIds": {
             "items": {
               "type": "string"
             },
@@ -7903,6 +7951,39 @@
           }
         },
         "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "MachineEligibility": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/MachineEligibilityEntry"
+            },
+            "type": "array"
+          },
+          "machinesAlone": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "entries",
+          "machinesAlone"
+        ],
+        "type": "object"
+      },
+      "MachineEligibilityEntry": {
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "eligible",
           "reason"
         ],
         "type": "object"

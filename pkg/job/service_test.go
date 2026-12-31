@@ -652,7 +652,7 @@ func actorOf(subject string) job.Actor {
 		Principal: identity.Principal{
 			Subject: subject, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.KindPerson,
-			Credential: "", JobID: "",
+			Credential: identity.CredentialSession, JobID: "",
 		},
 		Agent: "", Mode: "", ConfirmAuth: "", AuthAt: time.Time{},
 	}
@@ -1429,6 +1429,7 @@ func TestStartGateOnFirstPhase(t *testing.T) {
 					Approvals:  1,
 					Groups:     nil,
 					GroupIDs:   nil,
+					MachineIDs: nil, HumansOnly: false,
 					AllowSelf:  false,
 					Timeout:    0,
 					BindPlan:   false,
@@ -2337,6 +2338,7 @@ func TestStartIsAtomicAtTheFirstGate(t *testing.T) {
 					Approvals:  1,
 					Groups:     nil,
 					GroupIDs:   nil,
+					MachineIDs: nil, HumansOnly: false,
 					AllowSelf:  false,
 					Timeout:    0,
 					BindPlan:   false,

@@ -21,20 +21,26 @@ func TestWindowGuardsAlone(t *testing.T) {
 
 	for _, tc := range []struct {
 		name  string
-		agent AgentRef
 		names string
+		edit  func(*Actor)
 		want  error
 	}{
-		{"a person", "", "default", nil},
-		{"an agent with the step of a person", "dusty", "default", ErrStepWindow},
-		{"an unknown gate", "", "other", ErrStepWindow},
+		{"a person", "default", func(*Actor) {}, nil},
+		{"an agent with the step of a person", "default", func(a *Actor) { a.Agent = "dusty" }, ErrStepWindow},
+		{"an access token", "default", func(a *Actor) {
+			a.Principal.Credential = identity.CredentialAccessToken
+		}, ErrStepWindow},
+		{"a token ID", "default", func(a *Actor) { a.Principal.TokenID = "tok-1" }, ErrStepWindow},
+		{"a service principal", "default", func(a *Actor) { a.Principal.Kind = identity.KindService }, ErrStepWindow},
+		{"an unknown gate", "other", func(*Actor) {}, ErrStepWindow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			var a Actor
 			a.Principal.Kind, a.Principal.Credential = identity.KindPerson, identity.CredentialSession
-			a.Agent, a.ConfirmAuth, a.AuthAt = tc.agent, ConfirmAuthMFA, now
+			a.ConfirmAuth, a.AuthAt = ConfirmAuthMFA, now
+			tc.edit(&a)
 
 			var ap Approval
 			ap.For, ap.At = []string{tc.names}, now

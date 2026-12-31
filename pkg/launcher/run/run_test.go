@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
@@ -1132,34 +1133,49 @@ func TestACancelGoesBeforeTheLimitAsTheReason(t *testing.T) {
 			t.Run(call+", "+reason, func(t *testing.T) {
 				t.Parallel()
 
-				mark := filepath.Join(t.TempDir(), "ran")
-				f := newFake(step("first", "printf", "x"), toolStep("touch "+mark))
-				f.assignment.TimeLimit = protocol.FromStd(time.Second)
+				synctest.Test(t, func(t *testing.T) {
+					mark := filepath.Join(t.TempDir(), "ran")
+					f := newFake(step("first", "printf", "x"), toolStep("touch "+mark))
+					f.assignment.TimeLimit = protocol.FromStd(time.Second)
 
-				cfg := config(t, f)
-				install(f, end(f, &cfg))
-				wantExit(t, cfg, launcher.ExitOK)
+					cfg := config(t, f)
+					// Keep the one-byte log for the final flush after printf exits.
+					cfg.FlushEvery = f.assignment.TimeLimit.Std()
+					install(f, end(f, &cfg))
+					wantExit(t, cfg, launcher.ExitOK)
 
-				if f.finish == nil || f.finish.Message != "step tool: "+reason {
-					t.Errorf("finish = %+v, want %q", f.finish, reason)
-				}
-
-				if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
-					t.Errorf("the command of the step ran: %v", err)
-				}
+					checkCanceledTool(t, f, mark, reason)
+				})
 			})
 		}
 	}
 }
 
-// slowCalls returns the calls between two steps. Each one runs end and then waits until
-// the limit of 1 second ended. The fake holds its lock in the calls log and credentials:
-// they give it back for the wait, so that a renewal can bring a cancel.
+// checkCanceledTool verifies that the first step finished and only the tool was refused.
+func checkCanceledTool(t *testing.T, f *fakeServer, mark, reason string) {
+	t.Helper()
+
+	if first, ok := f.ends["first"]; !ok || first.ExitCode != 0 {
+		t.Errorf("first step = %+v, recorded = %t, want a successful exit", first, ok)
+	}
+
+	if f.finish == nil || f.finish.Succeeded || f.finish.Message != "step tool: "+reason {
+		t.Errorf("finish = %+v, want %q", f.finish, reason)
+	}
+
+	if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the command of the step ran: %v", err)
+	}
+}
+
+// slowCalls holds each response for one phase limit on the synctest clock.
+// The clock can reach that deadline only after the renewal loop has processed
+// the earlier cancel. Log and credentials release the fake lock for renewals.
 func slowCalls() map[string]func(f *fakeServer, end func()) {
-	slow := func(end func()) func() {
+	slow := func(f *fakeServer, end func()) func() {
 		return sync.OnceFunc(func() {
 			end()
-			<-time.After(1300 * time.Millisecond)
+			<-time.After(f.assignment.TimeLimit.Std())
 		})
 	}
 	unlocked := func(f *fakeServer, call func()) {
@@ -1171,7 +1187,7 @@ func slowCalls() map[string]func(f *fakeServer, end func()) {
 
 	return map[string]func(f *fakeServer, end func()){
 		"log": func(f *fakeServer, end func()) {
-			call := slow(end)
+			call := slow(f, end)
 			f.logAnswer = func(name string, _ int) *session.Response {
 				if name == "first" {
 					unlocked(f, call)
@@ -1181,7 +1197,7 @@ func slowCalls() map[string]func(f *fakeServer, end func()) {
 			}
 		},
 		"begin": func(f *fakeServer, end func()) {
-			call := slow(end)
+			call := slow(f, end)
 			f.begin = func(name string) *session.Response {
 				if name == "tool" {
 					call()
@@ -1191,7 +1207,7 @@ func slowCalls() map[string]func(f *fakeServer, end func()) {
 			}
 		},
 		"credentials": func(f *fakeServer, end func()) {
-			call := slow(end)
+			call := slow(f, end)
 			f.credentials = func(string) *session.Response {
 				unlocked(f, call)
 
