@@ -418,10 +418,27 @@ func checkShownOnlyInItsLine(t *testing.T, s *cli.Setting, output string) {
 	}
 }
 
-// secretVariable reports whether s is a variable that holds a secret itself. A
-// start cannot refuse each wrong secret, so TestNoPlaceShowsASecret reads
-// these.
-func secretVariable(s *cli.Setting) bool { return s.Sensitive && s.Flag == "" }
+// secretVariable reports whether s is a variable that holds a secret itself,
+// or a variable that names the file of a secret. A start cannot refuse each
+// wrong secret or path in the walk of refused settings, so
+// TestNoPlaceShowsASecret reads these.
+func secretVariable(s *cli.Setting) bool {
+	if s.Flag != "" {
+		return false
+	}
+
+	if s.Sensitive {
+		return true
+	}
+
+	if !strings.HasSuffix(s.Env, "_FILE") {
+		return false
+	}
+
+	direct := cli.ByEnv(strings.TrimSuffix(s.Env, "_FILE"))
+
+	return direct != nil && direct.Sensitive
+}
 
 // walkCase is one wrong value of one setting from one source.
 type walkCase struct {
