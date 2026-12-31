@@ -101,8 +101,8 @@ func startInstanceSignIn(
 	}
 
 	if authResp.Body != nil {
-		if err := authResp.Body.Close(); err != nil {
-			t.Fatalf("close the authorization answer: %v", err)
+		if closeErr := authResp.Body.Close(); closeErr != nil {
+			t.Fatalf("close the authorization answer: %v", closeErr)
 		}
 	}
 

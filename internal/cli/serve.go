@@ -7,7 +7,7 @@ const ServeSynopsis = "Run the server with the built-in adapters."
 // the configuration file, then the database, installation, network, storage, key
 // and limit settings.
 func ServeFlags() []*Setting {
-	return SettingsFor(append([]string{
+	flags := []string{
 		"config",
 		"database",
 		"database-allow-wide-file-mode",
@@ -69,6 +69,18 @@ func ServeFlags() []*Setting {
 		"audit-sink",
 		"audit-sink-allowed-ranges",
 		"destination-ports",
+	}
+
+	flags = append(flags, signInServeFlags()...)
+	flags = append(flags, ldapServeFlags()...)
+
+	return SettingsFor(flags...)
+}
+
+// signInServeFlags returns the flags of the sign-in providers other than LDAP,
+// in reference order.
+func signInServeFlags() []string {
+	return []string{
 		"cas-allowed-ranges",
 		"header-allowed-ranges",
 		"oidc-issuer",
@@ -77,7 +89,7 @@ func ServeFlags() []*Setting {
 		"oidc-client-id",
 		"oidc-scopes",
 		"oidc-no-auto-create",
-	}, ldapServeFlags()...)...)
+	}
 }
 
 // ldapServeFlags answers the flags of the static LDAP sign-in provider, in

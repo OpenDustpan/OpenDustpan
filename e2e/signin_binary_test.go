@@ -31,7 +31,7 @@ func (want refusalWant) entries(t *testing.T, env *e2e.Env) []auditListItem {
 
 	entries := readAuditEntries(t.Context(), t, env, "@server")
 
-	var out []auditListItem
+	out := make([]auditListItem, 0)
 
 	for i := range entries {
 		e := &entries[i]
@@ -361,6 +361,10 @@ func checkHeaderUntrustedProxy(t *testing.T, env *e2e.Env, proxy *proxytest.Prox
 	checkOneMoreRefusal(t, env, want, before)
 
 	refused := want.entries(t, env)
+	if len(refused) == 0 {
+		t.Fatal("the refused header sign-in wrote no audit entry")
+	}
+
 	if got := auditChangeOf(&refused[0], "peer"); got != "127.0.0.1" {
 		t.Fatalf("audit peer = %q, want the TCP peer 127.0.0.1", got)
 	}
@@ -600,7 +604,8 @@ func waitForProvidersBack(t *testing.T, env *e2e.Env) {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			t.Fatalf("ordinary request after the table was restored = %d %q, %v; want 200: %v", status, body, err, ctx.Err())
+			t.Fatalf("ordinary request after the table was restored = %d %q, %v; want 200: %v",
+				status, body, err, ctx.Err())
 		case <-timer.C:
 		}
 	}
