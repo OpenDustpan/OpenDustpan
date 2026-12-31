@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -54,6 +55,7 @@ func Run(t *testing.T, newStore Factory) {
 		name string
 	}{
 		{name: "session round trip", test: testRoundTrip},
+		{name: "restore during the provider exchange", test: testRestoreDuringExchange},
 		{name: "a lost key rolls back the session", test: testLostSessionKey},
 		{name: "a session carries the session generation of its principal", test: testGenerationRules},
 		{name: "a session keeps the reason of its sign-in", test: testSignInReason},
@@ -269,6 +271,21 @@ func testLostSessionKey(t *testing.T, s Store) {
 	}
 
 	wantNoSession(t, s, "lost key", ss.ID)
+	mustSession(t, s, ss, digest(1))
+}
+
+// testRestoreDuringExchange models a callback that opened before the swap.
+// Its authenticated version is absent when the session write takes the lock.
+func testRestoreDuringExchange(t *testing.T, s Store) {
+	t.Helper()
+	mustPerson(t, s, "prn-1")
+	ss := newSession("ses-1", "prn-1", at(1))
+	ctx := signinpath.WithRequestKey(t.Context(), session.KeyIDPrefix+"abcdefghijklmnopqrst")
+	_, err := s.CreateSession(ctx, ss, digest(1), entry(ss.ID, ss.CreatedAt))
+	if !errors.Is(err, session.ErrRequestBinding) {
+		t.Fatalf("session from an old request: %v, want a binding refusal", err)
+	}
+	wantNoSession(t, s, "removed version", ss.ID)
 	mustSession(t, s, ss, digest(1))
 }
 
