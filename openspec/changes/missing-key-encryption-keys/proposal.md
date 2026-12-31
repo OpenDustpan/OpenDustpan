@@ -7,8 +7,9 @@ Issue: none. The lead directed this change; no issue exists.
 ## Owner decision of 31 December 2026
 
 The owner approved separate exceptions for startup and restore for lost
-encryption keys (`#5548`, 31 December 2026). The default stays refusal. ADR
-151 decision 9 and ADR 217 are amended narrowly. The exact limits:
+encryption keys (`#5548`, 31 December 2026), recorded in ADR 486. The
+default stays refusal. ADR 151 decision 9 and ADR 217 decisions 21 and 23
+are amended narrowly. The exact limits:
 
 - Startup requires an exact lost key ID in the startup configuration. A
   stored record from an earlier start or a restore does not replace it.
@@ -50,17 +51,20 @@ The user path:
    plan, an installation or namespace data key, unknown material or a mixed
    use. It also refuses when required retained evidence has no independently
    readable copy. On acceptance it stores one record and one audit entry for
-   each ID, marks each item unreadable, and starts.
+   each ID, marks each item key unreadable, and starts.
 3. **API.** The operator reads the records with
    `GET /api/dustpan/v1/accepted-missing-keys` and sees each unreadable item
    in its normal list with metadata and an unreadable marker. A read or a
    replay of such an item fails with an error that names the key ID.
 4. **CLI.** The operator previews a restore with
-   `opendustpan restore --check-only`. It lists each missing key with counts
-   of proven historical event logs, obsolete plans and job logs, plus items
-   that block the exception. In a separate restore request, after the
-   preview, the operator names each selected lost key ID with
-   `--accept-missing-key`. The restore names the preview and the exact IDs.
+   `opendustpan restore --check-only`. It prints the preview restore ID and
+   lists each missing key with counts of proven historical event logs,
+   obsolete plans and job logs, plus items that block the exception. In a
+   separate restore request, after the preview, the operator names the
+   preview with `--preview-restore-id <id>` and each selected lost key ID
+   with `--accept-missing-key <key ID>`. The restore sends `previewRestoreId`
+   and the exact IDs. Another caller's preview and a preview whose complete
+   proof changed refuse, also when the counts stay the same.
 5. **Docs.** `docs/guides/backup-restore-upgrade.md` says what is lost, the
    limits of the exception, the audit and unreadable marks, the prohibition
    of replay, that loss is not deletion, and to keep each key that still
@@ -76,8 +80,8 @@ Errors the person may hit, and the one command that helps:
 | Start with a named ID that wraps state, secrets, an active plan, unknown material or mixed uses | The ID, each blocking item and its use | `opendustpan serve` with the key |
 | Start with a named ID that blocks required retained evidence | Each item and that an independently readable copy is missing | Make or verify an independently readable copy, then `opendustpan serve` |
 | Start with a named ID that is the key of the server, has no item key, or is not in the setting on this start | The ID and the reason | `opendustpan serve` with the IDs of the error text in `DUSTPAN_ACCEPT_MISSING_KEYS` |
-| Restore of a backup with a missing key and no selection (`restore.keys-missing`) | The preview counts for each ID and each blocker | `opendustpan restore --server <url> --backup <id> --check-only`, then a restore with `--accept-missing-key <key ID>` |
-| Restore with a selection but no current preview for that backup (`restore.preview-required`) or with counts from another preview (`restore.preview-stale`) | The preview ID that is missing or stale and the counts | `opendustpan restore --check-only`, then repeat the restore with its preview |
+| Restore of a backup with a missing key and no selection (`restore.keys-missing`) | The preview counts for each ID and each blocker | `opendustpan restore --server <url> --backup <id> --check-only`, then a restore with `--preview-restore-id <id>` and `--accept-missing-key <key ID>` |
+| Restore with a selection but no current preview for that backup (`restore.preview-required`), a preview of another caller (`restore.preview-not-owner`) or a preview whose proof changed (`restore.preview-stale`) | The preview ID that is missing, of another caller or stale, and the counts | `opendustpan restore --check-only`, then repeat the restore with its preview and exact IDs |
 | Restore that selects a key that is not missing (`restore.key-not-missing`) or is not acceptable (`restore.key-not-allowed`) | The ID, the reason and each blocking item | `opendustpan restore --check-only` |
 | Restore that blocks required retained evidence | Each item and that an independently readable copy is missing | Make or verify an independently readable copy, then preview again |
 | Read or replay of an unreadable item | The key ID and that the item is unreadable because the key is lost | Restore the lost key in `DUSTPAN_KEY_ENCRYPTION_KEY_OLD` or the current key variable |
@@ -86,7 +90,9 @@ Errors the person may hit, and the one command that helps:
 
 - The start check of the server counts the item keys and refuses each missing
   wrapper ID by default. This completes ADR 151 decision 9. A wrapper ID of
-  another family that the process does not hold is refused as on main.
+  another family that the process does not hold is refused by the five-family
+  start check of this change and the change `key-encryption-key-rotation`, and
+  the exception never accepts it. This is not the rule of main alone.
 - NEW control table `accepted_missing_keys`, the record of each accepted lost
   key. Startup and restore both write to it. The record is history and an
   audit anchor. It never replaces the exact startup setting or the exact
@@ -98,10 +104,11 @@ Errors the person may hit, and the one command that helps:
   insufficient. State, secrets, an active plan, installation or namespace
   data keys, unknown material and mixed uses are never accepted.
 - NEW column `unreadable_at_ms` of `item_keys`: the unreadable mark of each
-  item under an accepted lost key. It is distinct from a shred and from the
-  exclusion mark of a damaged record under a held key. A read or a replay of
-  a marked item fails with an error. Nothing is deleted and no item becomes
-  empty or "not found".
+  item key under an accepted lost key. It is distinct from a shred and from
+  the exclusion mark of a damaged record under a held key. A read or a
+  replay of a marked item fails with an error. Nothing is deleted and no
+  item becomes empty or "not found". No other record family has this column
+  or an unreadable count.
 - NEW proof of a lost key: every record that names the wrapper ID must be a
   proven historical event log, an obsolete plan or a job log. The proof reads
   the item records and their references. If any record protects another use,
@@ -199,14 +206,16 @@ key.
 the owner: "The owner approved every decision of this ADR on 2026-10-17,
 after review rounds 1 and 2 of the pull request that adds it.").
 
-- Changed by: ADR 154, 210, 217, 220, 384 and 420. None of them changes
-  decision 9 before this decision. Current rule: this ADR with these.
+- Changed by: ADR 154, 210, 217, 220, 384, 420 and 486. None of them changes
+  decision 9 before this decision. Current rule: this ADR with these and ADR
+  486.
 - Quote 9: "The wrapper IDs of the item key records count in the start-up
   check of ADR 23 decision 3, as the wrapper IDs of data keys do."
 - Effect: this change does what decision 9 says. **Changed by the owner on 31
-  December 2026:** decision 9 gets a narrow exception for startup and
-  restore, with refusal as the default. ADR 453 records it as "Changes ADR
-  151 decision 9 (owner, 2026-12-31)" with every limit of the owner decision.
+  December 2026, recorded in ADR 486:** decision 9 gets a narrow exception for
+  startup and restore, with refusal as the default. ADR 486 records "Changes
+  ADR 151 decision 9 (owner, 2026-12-31)" with every limit of the owner
+  decision.
 - Decision 1 says that the item key will also seal the checkpoints of an
   update and the OpenTofu state. Main does not do this yet. The exception
   never covers such a key (design decision 11). The owner decision also
@@ -222,27 +231,28 @@ the decision).
   does not match their wrapper ID, the server refuses to start. The error
   names the variable."
 - Effect: refusal stays the default for each ID. Only the narrow exception of
-  the owner decision of 31 December 2026 can accept an exact lost ID, and
-  never for a key that protects state, secrets, an active plan, data keys,
-  unknown material or a mixed use. ADR 453 records the narrow change.
+  the owner decision of 31 December 2026, recorded in ADR 486 as a change to
+  ADR 151 decision 9, can accept an exact lost ID for item keys. It never
+  accepts an ID that protects state, secrets, an active plan, data keys,
+  unknown material or a mixed use. ADR 486 does not change ADR 23 decision 3.
 
 **ADR 217: Customer-managed keys for each namespace: the key hierarchy and
 rotation (owner)** (owner-tagged by its title).
 
-- Changed by: ADR 220 (decision 18) and ADR 420 (decision 1). Current rule:
-  this ADR with these.
+- Changed by: ADR 220 (decision 18), ADR 420 (decision 1) and ADR 486
+  (decisions 21 and 23). Current rule: this ADR with these and ADR 486.
 - Quote 21: "A restore of a backup made before a rotation of the
   key-encryption key needs the old key-encryption key, because the backup
   holds the wraps under it."
 - Quote 23: "**A restore of the installation** needs the key-encryption key.
   The check before apply (ADR 38 decision 3) opens each namespace key
   version."
-- Effect: **amended narrowly by the owner on 31 December 2026.** Refusal
-  stays the default. A restore can go on only after a preview of counts and
-  a separate explicit selection per restore of each exact lost key ID, and
-  only for proven historical event logs, obsolete plans and job logs. The
-  other limits of the owner decision apply in full. ADR 453 records
-  "Changes ADR 217 decisions 21 and 23 narrowly (owner, 2026-12-31)".
+- Effect: **amended narrowly by the owner on 31 December 2026, recorded in
+  ADR 486.** Refusal stays the default. A restore can go on only after a
+  preview of counts and a separate explicit selection per restore of each
+  exact lost key ID, and only for proven historical event logs, obsolete
+  plans and job logs. The other limits of the owner decision apply in full.
+  ADR 486 records "Changes ADR 217 decisions 21 and 23 (owner, 2026-12-31)".
 
 **ADR 30: Backups and restore** (no owner tag).
 
@@ -251,9 +261,10 @@ rotation (owner)** (owner-tagged by its title).
 - Quote 7: "If the manifest lists wrapper IDs, restore stops before it writes
   anything, unless the key gives one of them and opens one data key."
 - Effect: refusal stays the default. The owner-approved narrow exception of
-  31 December 2026 permits a restore only with the preview, the separate
-  explicit per-restore selection and the proof of allowed use. ADR 453
-  records "Changes ADR 30 decision 7 (owner, 2026-12-31)".
+  31 December 2026, recorded in ADR 486 as a change to ADR 217 decisions 21
+  and 23, permits a restore only with the preview, the separate explicit
+  per-restore selection and the proof of allowed use. ADR 486 does not change
+  ADR 30 decision 7.
 
 **ADR 38: Restore through the server, in maintenance mode** (decision 3 has
 no owner tag).
@@ -278,6 +289,8 @@ Open questions: none. The owner answered the two questions on 31 December
 | May the exception go on when required retained evidence has no independently readable copy? | No. The exception stays blocked and names each item. |
 | Does loss authorize deletion or replay? | No. Loss is never authorized deletion, and replay of an unreadable item is prohibited. |
 
-ADR 453 is reserved for the accepted decision: it records the narrow changes
-to ADR 151 decision 9 and to ADR 217, the default refusal and each limit of
-the owner decision. No part of this change is built until its tasks run.
+ADR 486 records the accepted decision of 31 December 2026: the narrow
+changes to ADR 151 decision 9 and ADR 217 decisions 21 and 23, the default
+refusal and each limit of the owner decision. ADR 151 decision 22 and ADR 30
+decision 8 stay unchanged. No part of this change is built until its tasks
+run.

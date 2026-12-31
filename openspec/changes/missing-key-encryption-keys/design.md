@@ -5,9 +5,10 @@ backup with item keys of another key. This change makes the start check
 complete and gives one narrow way to go on without a lost key.
 
 The owner approved separate exceptions for startup and restore for lost
-encryption keys on 31 December 2026 (`#5548`). The default stays refusal.
-ADR 151 decision 9 and ADR 217 are amended narrowly. Startup requires an
-exact lost key ID in the startup configuration. Restore requires a separate
+encryption keys on 31 December 2026 (`#5548`), recorded in ADR 486. The
+default stays refusal. ADR 151 decision 9 and ADR 217 decisions 21 and 23
+are amended narrowly. Startup requires an exact lost key ID in the startup
+configuration. Restore requires a separate
 explicit selection for each restore, after a preview of the counts. The
 server audits the loss, marks unreadable items and prohibits replay. Only
 proven historical event logs, obsolete plans and job logs qualify. The
@@ -23,12 +24,18 @@ blocked. The server never treats loss as authorized deletion.
    `accepted_missing_keys` has one row for each accepted lost wrapper ID and
    source: the ID, the source (`setting` or `restore`), the instance ID or
    the restore ID, the preview restore ID for a restore, the actor, the time,
-   the item count, the counts by proven use and the audit hash. A backup
-   leaves the table out, and a restore keeps the live rows. The server never
-   deletes or changes a row. A row is history, an audit anchor and the cause
-   of the unreadable marks. It never authorizes a later start without the
-   exact ID in the startup setting, and it never authorizes a later restore
-   without a new preview and a new explicit selection.
+   the count of accepted item keys, the counts of those item keys by proven
+   use and the audit hash. A backup leaves the table out, and a restore keeps
+   the live rows. The server never deletes or changes a row. A row is
+   history, an audit anchor and the cause of the unreadable marks. It never
+   authorizes a later start without the exact ID in the startup setting, and
+   it never authorizes a later restore without a new preview and a new
+   explicit selection. **Only item keys can be accepted.** The counts of
+   accepted items are item key counts. A data key, installation data key,
+   session key version or idempotency server key under the same wrapper ID
+   is a blocker count in the record and the answer, never an unreadable
+   item. The new column `unreadable_at_ms` of decision 4 exists only on
+   `item_keys` for that reason.
 2. **Default refusal and the exact startup setting.** `startUp` reads the
    wrapper IDs of the five families that the key-encryption key wraps,
    including the item keys that are not shredded. It refuses each ID that
@@ -85,17 +92,21 @@ blocked. The server never treats loss as authorized deletion.
    transaction sets NEW column `unreadable_at_ms` on each item key under the
    wrapper ID (0 when readable) and writes one audit entry of kind `change`
    in the scope `@server` for each accepted ID. The entry holds the actor,
-   the time, the source, the ID, the counts by proven use, the unreadable
-   count and each verified independently readable copy, and never key
-   bytes. The unreadable mark is not `shredded_at_ms`:
-   it records that the key is lost, changes no key, blob or wrapper ID and
-   deletes nothing. It is not the exclusion mark of the change
-   `key-encryption-key-rotation`. A read of a marked item returns an error
-   that names the key ID and says that the key is lost. It never returns an
-   empty value, an empty list or "not found". The normal lists keep the item
-   with its metadata and an unreadable marker. When a server that holds the
-   key verifies that the item opens, it clears the mark in an audited
-   transaction; the accepted row stays as history.
+   the time, the source, the ID, the counts of item keys by proven use, the
+   unreadable count, the blocker counts of the other families and each
+   verified independently readable copy, and never key bytes. The unreadable
+   mark exists only on `item_keys`, because only item keys can be accepted.
+   A data key, installation data key, session key version or idempotency
+   server key gets no mark and no unreadable count: it is a blocker count in
+   the record, the preview and the answer. The unreadable mark is not
+   `shredded_at_ms`: it records that the key is lost, changes no key, blob
+   or wrapper ID and deletes nothing. It is not the exclusion mark of the
+   change `key-encryption-key-rotation`. A read of a marked item returns an
+   error that names the key ID and says that the key is lost. It never
+   returns an empty value, an empty list or "not found". The normal lists
+   keep the item with its metadata and an unreadable marker. When a server
+   that holds the key verifies that the item opens, it clears the mark in an
+   audited transaction; the accepted row stays as history.
 5. **Prohibit replay and never treat loss as authorized deletion.** Any
    operation that would replay, apply, approve, rebuild or otherwise consume
    the content of an unreadable item is refused before it changes anything,
@@ -127,36 +138,59 @@ blocked. The server never treats loss as authorized deletion.
    restored item and blocks it when the digest disagrees.
 7. **Preview counts, then a separate explicit selection per restore.**
    - **Preview.** `POST /api/dustpan/v1/restores` with `checkOnly` runs the
-     restore checks and returns a preview restore ID and `missingKeys`, with
-     one entry for each missing wrapper ID and each marked item key whose key
-     blob is missing or damaged: the exact lost key ID, the counts by proven
-     use (`events`, `plan`, `job-log`), the counts and uses that block
-     (`state`, `secrets`, `activePlan`, `dataKey`, `installationKey`,
-     `unknown`, `mixed`), the required retained-evidence items without a
-     copy, the unreadable item count, `acceptable` and `accepted`. The
-     preview applies nothing. A restore without a selection ends failed with
-     `restore.keys-missing` before maintenance mode and gives these counts.
+     restore checks and returns a preview restore ID, `previewActor` and
+     `previewProofDigest`, with `missingKeys` that has one entry for each
+     missing wrapper ID: the exact missing key ID, the counts of item keys by
+     proven use (`events`, `plan`, `job-log`), the blocker counts and uses
+     from all five families (`state`, `secrets`, `activePlan`, `dataKey`,
+     `installationKey`, `unknown`, `mixed`), the required retained-evidence
+     items without a copy, `acceptable` and `accepted`. Only item keys can
+     be `acceptable`; other record families are blockers and have no
+     unreadable count. The preview applies nothing. A restore without a
+     selection ends failed with `restore.keys-missing` before maintenance
+     mode and gives these counts.
+   - **Preview binding and staleness.** The check-only restore row stores the
+     caller principal ID in `previewActor`, the action `server:restore`, the
+     backup ID, the target ID and `previewProofDigest`. The digest covers the
+     complete proof: the wrapper IDs, each item's proven use, each blocker
+     record and use, the item counts, each required retained-evidence
+     requirement and verified copy, and the staged record and manifest bytes
+     that the proof read. A selection uses a preview restore ID of the same
+     caller principal, with the same action, for the same backup and target.
+     Another caller's preview answers 409 `restore.preview-not-owner`. At the
+     restore check and again in the swap transaction under the same lock and
+     fence, the server recomputes the full proof and its digest. A different
+     digest answers 409 `restore.preview-stale`, also when the counts stayed
+     the same, for example a plan became active or a retained-evidence
+     requirement appeared.
    - **Selection.** `acceptMissingKeys` is part of the durable input and
-     holds exact lost key IDs, each a missing wrapper ID or an exact marked
-     item key ID whose key blob is missing or damaged. `previewRestoreId`
-     names a completed
-     check-only restore for the same backup and target. The server
-     recomputes the counts and refuses with `restore.preview-required` when
-     no preview matches, `restore.preview-stale` when the counts or the
-     stored records changed since the preview, `restore.key-not-missing` for
-     an ID that is not missing and `restore.key-not-allowed` for an ID that
-     fails the proof or a blocker. A wildcard, a prefix and an inherited
-     selection are refused. A selection from startup, from a row of
-     `accepted_missing_keys` or from an earlier restore never counts.
+     holds exact missing wrapper IDs. `previewRestoreId` names the completed
+     check-only restore for the same backup and target. The server refuses
+     with `restore.preview-required` when no preview matches,
+     `restore.preview-not-owner` for a preview of another caller,
+     `restore.preview-stale` for a changed proof digest,
+     `restore.key-not-missing` for an ID that is not missing,
+     `restore.key-not-allowed` for an ID that fails the proof or a blocker,
+     and `restore.retained-evidence-blocked` for a missing independent copy.
+     A wildcard, a prefix and an inherited selection are refused. A
+     selection from startup, from a row of `accepted_missing_keys` or from an
+     earlier restore never counts.
+   - **CLI.** `opendustpan restore --check-only` prints the preview restore ID
+     and the counts and blockers for each missing key. The restore command
+     takes `--preview-restore-id <preview restore ID>` and one or more
+     `--accept-missing-key <key ID>`, and sends them as `previewRestoreId`
+     and `acceptMissingKeys`. A selection without `--preview-restore-id`
+     refuses with `restore.preview-required`.
    - **Apply.** On success, the swap transaction inserts the rows (source
-     `restore`, restore ID, preview restore ID, actor, counts), writes one
-     audit entry for each ID and marks each item under the accepted ID
-     unreadable. The answer lists the unreadable items and counts. If one
-     missing ID is not selected, or one selected ID has a blocker, the
-     restore refuses before maintenance mode and changes nothing. An
-     accepted restore does not open its items and does not authorize a
-     replay. Every later restore needs its own preview and its own explicit
-     selection.
+     `restore`, restore ID, preview restore ID, actor, counts of item keys by
+     proven use and blocker counts), writes one audit entry for each ID and
+     marks each item key under the accepted ID unreadable. The answer lists
+     the unreadable item keys and counts and the blocker counts, with no mark
+     for another family. If one missing ID is not selected, or one selected
+     ID has a blocker, the restore refuses before maintenance mode and
+     changes nothing. An accepted restore does not open its items and does
+     not authorize a replay. Every later restore needs its own preview and
+     its own explicit selection.
 8. **A record of another ID opens nothing.** The startup setting, the
    preview, the selection and the marks compare exact IDs. A row or a mark
    for one ID never covers another one. A prefix of an ID never matches.
@@ -190,8 +224,8 @@ blocked. The server never treats loss as authorized deletion.
     - A named key is accepted only when each of its item keys has the
       content `events`, `plan` or `job-log` **and** the proof of decision 3
       proves each actual use. The content alone accepts nothing. `state`, an
-      empty value and an unknown value are refused at the start and at a
-      restore.
+      empty value, an unknown value and every record that protects secrets
+      are refused at the start and at a restore.
     - **No conversion.** Before the first tag the baseline changes in place,
       so no stored row needs a conversion. A backup from before this column
       does not restore: its rows of `item_keys` have a missing field, and
@@ -237,9 +271,12 @@ The rows have one writer: NEW `AcceptMissingKeys(ctx, tx, []AcceptedKey,
 use. `AcceptedKey` has unexported fields, and its constructor checks the ID
 and refuses a held one. The proof reads many tables, so no type can hold it.
 It is one guard in the transaction of the writer, with a removal test. The
-unreadable mark has one writer in the same transaction. No route clears a
-mark or authorizes a replay. A read or replay path calls one function that
-checks the unreadable mark before it opens content.
+unreadable mark has one writer in the same transaction and exists only on
+`item_keys`. The preview restore row binds the preview to its caller
+principal, action, backup, target and proof digest; the restore check and the
+swap transaction recompute that digest. No route clears a mark or authorizes
+a replay. A read or replay path calls one function that checks the unreadable
+mark before it opens content.
 
 ## Contract
 
@@ -250,34 +287,44 @@ checks the unreadable mark before it opens content.
 - `GET /api/dustpan/v1/accepted-missing-keys`: action `server:restore` on
   the installation. The answer has the rows, at most 100 for a page:
   `wrapperId`, `source`, `restoreId`, `previewRestoreId`, `actor`, `at`
-  (RFC 3339), `itemKeys`, `unreadable` and counts by proven use.
+  (RFC 3339), `itemKeys` (accepted item keys only), counts of item keys by
+  proven use, blocker counts by family and use, and `unreadable` (item key
+  count only). No other family has an unreadable count.
 - `POST /api/dustpan/v1/restores`: preview with `checkOnly` answers
-  `previewRestoreId` and `missingKeys`. A restore has `acceptMissingKeys`
-  (exact lost key IDs: a missing wrapper ID or an exact marked item key ID
-  whose key blob is missing or damaged) and `previewRestoreId`. New answers: 400 `restore.invalid-missing-key`,
-  400 `restore.key-not-missing`, 409 `restore.key-not-allowed`, 409
-  `restore.preview-required`, 409 `restore.preview-stale` and 409
+  `previewRestoreId`, `previewActor`, `previewProofDigest` and
+  `missingKeys`. A restore has `acceptMissingKeys` (exact missing wrapper
+  IDs), `previewRestoreId` and no other selection. New answers: 400
+  `restore.invalid-missing-key`, 400 `restore.key-not-missing`, 409
+  `restore.key-not-allowed`, 409 `restore.preview-required`, 409
+  `restore.preview-not-owner`, 409 `restore.preview-stale` and 409
   `restore.retained-evidence-blocked`.
-- `GET /api/dustpan/v1/restores/{id}`: `missingKeys`, at most 100 entries,
-  with `wrapperId`, `itemKeys` by content (`events`, `plan`, `job-log`,
-  `state`, `unknown`), `proven` by use (`events`, `plan`, `job-log`),
-  `blockers` (`state`, `secrets`, `activePlan`, `dataKey`,
-  `installationKey`, `unknown`, `mixed`, `retainedEvidence`), each with the
-  number of records and the item IDs for a blocker, `acceptable` and
-  `accepted`; `previewRestoreId`; `errorCode` `restore.keys-missing` or
-  `restore.retained-evidence-blocked`.
-- Item lists carry `unreadable` and `unreadableKeyId` for an item under an
-  accepted lost key. A read or replay of the item returns 409 with the code
-  `secret.key-lost-unreadable` and the key ID, never an empty value.
-- `POST /api/dustpan/v1/restores/{id}` with a selection after a preview of a
-  different backup or changed counts answers the codes above. No selection
-  is inherited.
-- CLI: `opendustpan restore --accept-missing-key <key ID>`, more than one
-  time, after `opendustpan restore --check-only`.
+- `GET /api/dustpan/v1/restores/{id}`: `previewRestoreId`, `previewActor`,
+  `previewProofDigest`; `missingKeys`, at most 100 entries, with
+  `wrapperId`, `itemKeys` by content (`events`, `plan`, `job-log`, `state`,
+  `unknown`), `proven` counts of item keys by use (`events`, `plan`,
+  `job-log`), `blockers` counts by family and use (`state`, `secrets`,
+  `activePlan`, `dataKey`, `installationKey`, `unknown`, `mixed`,
+  `retainedEvidence`), each with the number of records and the item IDs for
+  a blocker, `acceptable` and `accepted`; `errorCode` `restore.keys-missing`
+  or `restore.retained-evidence-blocked`. Only item keys can be `acceptable`
+  and marked; every other family is a blocker count with no mark.
+- Item lists carry `unreadable` and `unreadableKeyId` for an item key under
+  an accepted lost key. A read or replay of the item returns 409 with the
+  code `secret.key-lost-unreadable` and the key ID, never an empty value.
+- `POST /api/dustpan/v1/restores/{id}` refuses a preview of another caller
+  with `restore.preview-not-owner`, a preview of another backup or target
+  with `restore.preview-required`, and any change to the complete proof
+  digest, also with the same counts, with `restore.preview-stale`. No
+  selection is inherited.
+- CLI: `opendustpan restore --check-only` prints the preview restore ID and
+  the counts and blockers for each missing key. `opendustpan restore
+  --preview-restore-id <id> --accept-missing-key <key ID>`, one or more of
+  the latter, is the only path for a selection.
 - Sentinels: `ErrMissingKeyNotAccepted`, `ErrKeyNotMissing`, `ErrKeyNotAllowed`,
-  `ErrPreviewRequired`, `ErrPreviewStale`, `ErrRetainedEvidenceBlocked` and
-  `ErrLostKeyUnreadable`. Each wraps `ErrWrapperMismatch` where main returns
-  it. NEW `ErrItemContent` reports content that the record does not allow.
+  `ErrPreviewRequired`, `ErrPreviewNotOwner`, `ErrPreviewStale`,
+  `ErrRetainedEvidenceBlocked` and `ErrLostKeyUnreadable`. Each wraps
+  `ErrWrapperMismatch` where main returns it. NEW `ErrItemContent` reports
+  content that the record does not allow.
 
 ## Threat model
 
@@ -289,7 +336,9 @@ checks the unreadable mark before it opens content.
 | Backup to server | Mixed or unknown uses hide behind permitted items | The proof accepts an ID only when every record under it is one permitted use; one refused use blocks the whole ID | One wrapper ID with an event log and a state item; one event log and an active plan; an orphan or reference-less item key; removal proof |
 | Operator to server | Loss is used as deletion or replay | No deletion path, no redaction, shred or purge; reads and replays refuse the unreadable mark | Delete, shred and purge attempts; a replay of an unreadable journal and an apply of an unreadable plan; rows, keys and blobs still exist; audit holds the loss |
 | Backup to server | Required retained evidence is lost through the exception | Each live requirement is read; an independently readable copy must be verified without the lost key | A required item with no copy; a copy that needs the lost key; a copy with a wrong digest; a verified copy; removal proof |
-| Operator to server | A startup or restore selection is inherited or made before counts | Each startup needs the exact setting; each restore needs a current preview ID and its own exact selection | A stored row without the setting; a selection with no preview; a stale preview; a selection from an earlier restore; removal proof for each compare |
+| Operator to server | A startup or restore selection is inherited or made before counts | Each startup needs the exact setting; each restore needs a current preview ID and its own exact selection | A stored row without the setting; a selection with no preview; a preview of another caller; a stale preview; a selection from an earlier restore; removal proof for each compare |
+| Operator to server | A change that leaves counts equal hides a new risk after the preview | The preview stores the caller principal, action, backup, target and a proof digest; the restore recomputes the full proof at check and in the swap transaction | A plan becomes active, a retained-evidence requirement appears, a verified copy is removed or a reference changes with the same counts; `restore.preview-stale`; preview by another principal; `restore.preview-not-owner`; removal proof for each compare |
+| Operator to server | An unreadable mark is put on a non-item record or reported as an unreadable count | Only item keys can be accepted and marked; other families are blocker counts and never marked | A wrapper ID with a data key, installation data key, session key version or idempotency key; the answer has a blocker count and no mark; removal proof for the mark writer and the counts |
 | Database to server | A row for one ID opens the start for another one | Exact compare | A row for an ID that is a prefix of the missing one |
 | Backup to server | A changed `content` hides a lost state behind an accepted key | The compare with the state rows, the proof from references, the label of the wrapped key, the allowlist | `state` changed to `events` with correct digests, with the key held; an empty and an unknown content; a row with no content field; the change that first seals state adds the case with the key lost |
 | Later code to server | Code seals state under an exempt key, or before the compare exists | The sealer compares the content, and refuses `state` until the compare exists | A seal of state under a record with `events`; a new key and a seal with the content `state` |

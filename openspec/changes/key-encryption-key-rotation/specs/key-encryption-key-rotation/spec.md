@@ -137,16 +137,12 @@ The site administrator SHALL be able to mark named records that the server prove
 - **THEN** The server starts (row 12), and a check and a new rotation move the record and clear its mark.
 
 #### Scenario: Backup with a marked item key
-- **WHEN** A backup runs after the finish, with three marked item keys of obsolete plans: the blob of one is absent, the blob of one does not match the size or the MD5 of its record, and the blob of one matches its record and does not open.
-- **THEN** The backup succeeds under the narrow owner-approved exception of 31 December 2026, copies the blob that matches its record, names the other two item keys in its manifest, lists the ID of the old key in `wrapperIds`, writes one audit entry for the loss, marks the two items unreadable, and deletes nothing.
+- **WHEN** A backup runs after the finish, with three marked item keys of plans: the blob of one is absent, the blob of one does not match the size or the MD5 of its record, and the blob of one matches its record and does not open.
+- **THEN** The backup succeeds, copies the blob of the third item key whose blob matches its record and keeps that item marked, names in its manifest the other two item keys whose blobs are absent or do not match their record (it copies neither), and lists the ID of the old key in `wrapperIds`. The manifest does not name the third item key as a missing blob. This scenario waits for Q-5.
 
 #### Scenario: Restore with marked item keys and both keys
-- **WHEN** That backup is restored on a server that holds both keys, after a check-only preview of the counts and with a separate explicit selection of each exact item key ID whose blob is missing or damaged.
-- **THEN** The restore succeeds, the answer and the audit log give the number of the marked records and name all three, and the audit names the selected lost key IDs. The two item keys that the manifest names keep the mark and a read or replay refuses them. The third one has no mark after the restore, and the next check lists it.
-
-#### Scenario: Restore with marked item keys and no selection
-- **WHEN** That backup is restored on a server that holds both keys, and the restore request does not preview and select the exact item key ID whose blob is missing.
-- **THEN** The restore refuses before maintenance mode, the preview gives the counts, the live data stays the same, and a denial entry exists.
+- **WHEN** That backup is restored on a server that holds both keys.
+- **THEN** The restore succeeds, and the answer and the audit log give the number of the marked records and name all three. The two item keys that the manifest names keep the mark, and a read or replay of either one refuses. The third item key, whose blob was copied, has no mark after the restore, and the next check lists it. This scenario waits for Q-5.
 
 #### Scenario: Restore with marked records and without the old key
 - **WHEN** That backup is restored on a server with the new key alone, and the request accepts no missing key.
@@ -155,18 +151,6 @@ The site administrator SHALL be able to mark named records that the server prove
 #### Scenario: Preview of a restore with marked records
 - **WHEN** A check-only restore reads that backup.
 - **THEN** The answer gives the number of the marked records for each family, wrapper ID and content and names them, and nothing changes.
-
-#### Scenario: Lost key blob with a state item, a secret or an active plan
-- **WHEN** The missing or damaged key blob belongs to a marked item key that protects state, a secret, an active plan, an installation or namespace data key, unknown material or a mixed use.
-- **THEN** A backup stops at that blob and a restore refuses before maintenance mode, also when the manifest names the item key and the request selects it. A key kind or content label alone does not pass.
-
-#### Scenario: Required retained evidence blocks the lost key blob
-- **WHEN** The marked item key with a missing or damaged key blob is required retained evidence, and no independently readable copy is verified without the lost key.
-- **THEN** The exception stays blocked with an error that names the item, a backup does not drop it, and a restore refuses before maintenance mode.
-
-#### Scenario: Loss of a key blob is not deletion
-- **WHEN** The narrow exception accepts a missing or damaged key blob at a backup or a restore.
-- **THEN** No redaction, shred, purge, tombstone or deletion ledger is written, the item row and its metadata stay, and a read or replay of the unreadable item fails with an error that names the lost key ID.
 
 #### Scenario: Forged mark on a data key
 - **WHEN** A person who can write to the backup target sets the mark on a good data key and corrects each digest of the backup.
@@ -177,8 +161,8 @@ The site administrator SHALL be able to mark named records that the server prove
 - **THEN** The record has no mark, and the start writes the warning with the ID of the old key and counts this item key.
 
 #### Scenario: Missing blob with another content
-- **WHEN** The blob of a marked item key is missing or does not match its record, and the item key protects state, secrets, an active plan, an installation or namespace data key, has an empty or unknown content, or has unknown or mixed uses
-- **THEN** A backup stops at that blob, and a restore refuses before maintenance mode, also when the manifest names the item key and the request selects it.
+- **WHEN** The blob of a marked item key is missing or does not match its record, and the content of the record is `state`, empty or unknown.
+- **THEN** A backup stops at that blob, and a restore refuses before maintenance mode, also when the manifest names the item key.
 
 #### Scenario: Missing blob without a mark
 - **WHEN** The blob of an item key without a mark is missing or does not match its record.
@@ -433,8 +417,8 @@ The server SHALL finish a rotation only when the last pass succeeded, no record 
 The server SHALL decide at start-up from the latest rotation row, the wrapper of the process and the stored wrapper IDs, by the table of the scenario "Each row of the table".
 
 #### Scenario: Each row of the table
-- **WHEN** The server starts with the wrapper and the store of one row. S is the set of stored IDs of the five families. A marked record counts in the rows 11 and 12 only. An item key record under an ID that the process does not hold does not count, as on main, except in the rows 5 and 5a. P is the ID of a plain wrapper, O and N the IDs of a `Rotating` wrapper, R the latest row. A wrapper ID is retired when the latest rotation that names it is finished and names it as the old ID.
-- **THEN** The result is the result of that row of the table below, and the NEW test `TestStartUpMatrix` has one case for each of the 15 rows and for each of the five families. For the item keys, the case of an ID that the process does not hold starts the server in the rows 2, 4, 8, 10 and 14, unless another record or a retired P refuses it.
+- **WHEN** The server starts with the wrapper and the store of one row. S is the set of stored IDs of the five families. A marked record counts in the rows 11 and 12 only. An item key record under an ID that the process does not hold does not count, as on main, except in the rows 5, 5a, 6, 7 and 8, where `CountRotationWrapperIDs` counts every unmarked item key under R.old and R.new whether or not the process holds that key. P is the ID of a plain wrapper, O and N the IDs of a `Rotating` wrapper, R the latest row. A wrapper ID is retired when the latest rotation that names it is finished and names it as the old ID.
+- **THEN** The result is the result of that row of the table below, and the NEW test `TestStartUpMatrix` has one case for each of the 15 rows and for each of the five families, including an unheld item key under R.old for rows 5 and 5a. For the item keys, the case of an ID that the process does not hold starts the server in the rows 2, 4, 8, 10 and 14, unless another record or a retired P refuses it.
 
 | # | Row R | Wrapper | Stored IDs S | Result |
 | --- | --- | --- | --- | --- |
@@ -465,6 +449,10 @@ The server SHALL decide at start-up from the latest rotation row, the wrapper of
 #### Scenario: Old key lost with records left
 - **WHEN** A rotation A to B is started, one unmarked record of any of the five families holds A, also when it is only an item key, and the server starts with B alone.
 - **THEN** The start fails with `ErrRotationActive`, and the text gives the ID of A and the number of records for each family. The only way out is the narrow owner-approved exception of the change `missing-key-encryption-keys`: the exact lost key ID in the startup configuration, only proven historical event logs, obsolete plans or job logs, never state, secrets, an active plan, installation or namespace data keys, unknown material or mixed uses, an independently readable copy for required retained evidence, an audit, unreadable marks, no replay and no deletion.
+
+#### Scenario: Old key lost with an unheld item key left
+- **WHEN** A rotation A to B is started, one unmarked item key under A exists, the process holds B alone and it does not hold A, and the server starts.
+- **THEN** The rotation-scoped count counts that item key under A even though the process does not hold A. Row 5 refuses with the count of item keys, and row 5a does not start. With no unmarked record under A, row 5a starts. A worker with B alone also defers its claim while that unheld item key exists.
 
 #### Scenario: Old key lost with an active plan left
 - **WHEN** A rotation A to B is started, an item key under A protects an active plan or a state item, and the operator names A in the startup configuration
@@ -512,7 +500,7 @@ The server SHALL decide at start-up from the latest rotation row, the wrapper of
 
 ### Requirement: Restore across a rotation
 
-A restore SHALL need the key of every wrapper ID of the manifest and of every staged record, marked or not, by default, and SHALL be refused while a rotation is started. Only the narrow lost-key exception of the change `missing-key-encryption-keys` can accept an exact lost key ID.
+A restore SHALL need the key of every wrapper ID of the manifest and of every staged record, marked or not, by default, and SHALL be refused while a rotation is started. Only the narrow startup and restore exception approved by the owner on 31 December 2026 (ADR 486) and held by the change `missing-key-encryption-keys` can accept an exact lost key ID.
 
 #### Scenario: Manifest with two IDs and a plain wrapper
 - **WHEN** The manifest holds two wrapper IDs and the wrapper holds one of them.
@@ -524,14 +512,14 @@ A restore SHALL need the key of every wrapper ID of the manifest and of every st
 
 #### Scenario: Manifest lists each family of the backup
 - **WHEN** A backup holds an item key under a wrapper ID that no data key holds, on SQLite and on PostgreSQL.
-- **THEN** The manifest lists that ID. The key check opens the item key with its blob in the backup, and refuses the backup when it does not open, except the narrow owner-approved missing-key exception of `missing-key-encryption-keys` with its preview, exact selection and proof.
+- **THEN** The manifest lists that ID. The key check opens the item key with its blob in the backup, and refuses the backup when it does not open, except the narrow owner-approved lost-key exception of ADR 486 in the change `missing-key-encryption-keys` with its preview, exact selection and proof.
 
 #### Scenario: Restore while a rotation is started
 - **WHEN** A rotation is started and a restore starts.
 - **THEN** The restore fails in `admitStart` with the NEW 409 code `restore.key-rotation-active` and changes nothing.
 
 #### Scenario: Lost key exception in a restore
-- **WHEN** The restore meets a lost key and the operator claims the narrow owner-approved exception of 31 December 2026.
+- **WHEN** The restore meets a lost key and the operator uses the narrow owner-approved exception of 31 December 2026 in ADR 486.
 - **THEN** The exception applies only to a proven historical event log, an obsolete plan or a job log, and only with the exact preview of counts, a separate explicit selection in that restore, an independently readable copy for required retained evidence, an audit of the loss, unreadable marks, no replay and no deletion. It never applies to state, secrets, an active plan, installation or namespace data keys, unknown material or mixed uses, and a key kind or content label alone is insufficient.
 
 ### Requirement: Backup during a rotation

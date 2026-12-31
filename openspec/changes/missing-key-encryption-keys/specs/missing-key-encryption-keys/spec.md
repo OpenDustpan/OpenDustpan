@@ -11,9 +11,9 @@ selects an exact lost key ID.
 - **WHEN** the database holds one item key of another key and no data key
 - **THEN** the start fails, and the text names the key ID, the number of its item keys and `DUSTPAN_ACCEPT_MISSING_KEYS`
 
-#### Scenario: Data key of a missing key
-- **WHEN** the database holds a data key or an installation data key of another key
-- **THEN** the start fails as on main and no setting accepts that key
+#### Scenario: Other record families of a missing key
+- **WHEN** the database holds a data key, an installation data key, a session key version or the idempotency server key of another key
+- **THEN** the start fails, no setting accepts that key, and the answer gives a blocker count for the record and no unreadable mark
 
 #### Scenario: Shredded item key
 - **WHEN** only shredded item keys name the other key
@@ -43,12 +43,12 @@ refusal.
 - **WHEN** the named key wraps only a job log version
 - **THEN** the start succeeds, the job log item is unreadable, and the audit entry holds its count
 
-#### Scenario: Data key
-- **WHEN** a named ID wraps a data key or an installation data key
-- **THEN** the start fails, the text names the family and the ID, and no record is written
+#### Scenario: Other record families are blockers, not marked
+- **WHEN** a named ID wraps a data key, an installation data key, a session key version or the idempotency server key of another key
+- **THEN** the start fails, the answer gives each family and count as a blocker, and no unreadable mark is written because `unreadable_at_ms` exists only on item keys
 
 #### Scenario: Key that protects state or secrets
-- **WHEN** a named ID wraps an item key with the content `state`, `state` or an unknown content, a checkpoint or state item, a session key version or the idempotency server key
+- **WHEN** a named ID wraps an item key with the content `state`, an empty content or an unknown content, a checkpoint or state item, or a key that protects secrets: a data key, an installation data key, a session key version or the idempotency server key
 - **THEN** the start fails, the text names the ID and each blocking use, and no record is written
 
 #### Scenario: Active plan
@@ -89,30 +89,39 @@ refusal.
 
 ### Requirement: Preview a restore and select a lost key separately
 
-The server SHALL show the counts for each missing key in a restore preview
-before it accepts a selection. It SHALL require a separate explicit
-selection naming each exact lost key ID in each restore. Refusal stays the
-default. Only proven historical event logs, obsolete plans and job logs
-qualify, under the limits of the startup exception.
+The server SHALL show counts for each missing key in a restore preview
+before it accepts a selection. It SHALL bind the preview to the caller and
+action, and refuse another caller's preview or a changed proof. Each restore
+SHALL need its own explicit selection of exact lost key IDs. Refusal stays
+the default. Only proven historical event logs, obsolete plans and job logs
+qualify; only item keys get the unreadable mark.
 
 #### Scenario: Preview counts
 - **WHEN** a check-only restore reads a backup with a missing key
-- **THEN** the answer names the preview restore ID, each missing key ID, the proven counts of event logs, obsolete plans and job logs, each blocking use and each required retained-evidence item without a copy, and nothing changes
+- **THEN** the answer names the preview restore ID, the preview actor and proof digest, each missing key ID, the proven counts of event logs, obsolete plans and job logs, each blocking use and count from all five families, each required retained-evidence item without a copy, and nothing changes
 
 #### Scenario: Restore without a selection
 - **WHEN** a restore meets a missing key and the request names no selection
 - **THEN** the restore ends failed with `restore.keys-missing` before maintenance mode, its answer gives the preview counts, the live data stays the same, and a denial entry exists
 
 #### Scenario: Selection after a preview
-- **WHEN** a restore request names a completed preview restore ID for the same backup and target, and names each missing key ID exactly in `acceptMissingKeys`
-- **THEN** the restore succeeds, the swap writes one accepted record and one audit entry for each selected ID, marks each item unreadable, and the answer lists the unreadable items
+- **WHEN** a restore request names a completed preview restore ID of the same caller principal and action for the same backup and target, and names each missing key ID exactly in `acceptMissingKeys`
+- **THEN** the restore succeeds, the swap writes one accepted record and one audit entry for each selected ID, marks each item key under the accepted ID unreadable, and the answer lists the unreadable item keys, their counts and the blocker counts of other families
+
+#### Scenario: CLI preview and selection
+- **WHEN** the operator runs `opendustpan restore --check-only` and then `opendustpan restore --preview-restore-id <id> --accept-missing-key <key ID>`
+- **THEN** the check-only output prints the preview restore ID and the counts and blockers for each missing key, and the restore sends `previewRestoreId` and `acceptMissingKeys`. A restore with `--accept-missing-key` and no `--preview-restore-id` fails with `restore.preview-required`.
 
 #### Scenario: Selection with no preview
 - **WHEN** a restore request names a lost key ID but no completed check-only preview for that backup and target
 - **THEN** the restore fails with `restore.preview-required` and changes nothing
 
+#### Scenario: Preview of another caller
+- **WHEN** a restore request names a preview restore ID of another caller principal, or one made under another action
+- **THEN** the restore fails with `restore.preview-not-owner` and changes nothing
+
 #### Scenario: Stale preview
-- **WHEN** the stored records or the backup counts change between the preview and the restore, or the request names a preview of another backup
+- **WHEN** the complete proof changes between the preview and the restore, for example a plan becomes active, a retained-evidence requirement appears, a verified copy disappears or a reference changes, also when the counts stay the same, or the request names a preview of another backup
 - **THEN** the restore fails with `restore.preview-stale` and changes nothing
 
 #### Scenario: Inherited selection
@@ -131,9 +140,9 @@ qualify, under the limits of the startup exception.
 - **WHEN** a required retained-evidence item under the lost key has no independently readable copy
 - **THEN** the restore refuses before maintenance mode with `restore.retained-evidence-blocked`, names each item, and changes nothing
 
-#### Scenario: Item key that protects state in a backup
-- **WHEN** the request names a missing key that wraps an item key with the content `state`, with an empty content or with an unknown content
-- **THEN** the restore refuses before maintenance mode, its answer shows the key as not acceptable, and the live data stays the same
+#### Scenario: Item key that protects state or secrets in a backup
+- **WHEN** the request names a missing key that wraps an item key with the content `state`, an empty content or an unknown content, or a record that protects state or secrets: a checkpoint or state item, a data key, an installation data key, a session key version or the idempotency server key
+- **THEN** the restore refuses before maintenance mode, its answer shows the key as not acceptable with the blocker count and no unreadable mark for the other family, and the live data stays the same
 
 #### Scenario: Backup row with no content field
 - **WHEN** a row of an item key in a backup has no content field, because the backup is from before the column or because a person removed the field
@@ -157,10 +166,16 @@ qualify, under the limits of the startup exception.
 
 ### Requirement: Mark unreadable items and prohibit replay
 
-The server SHALL mark each item under an accepted lost key unreadable and
+The server SHALL mark each item key under an accepted lost key unreadable and
 SHALL refuse every read and every replay or apply that needs its content.
-The mark SHALL change no key, blob or row and SHALL be clearable only after
-the server holds the key and proves that the item opens.
+Only item keys can be accepted and marked; a data key, installation data key,
+session key version or idempotency server key is a blocker count and never
+gets a mark. The mark SHALL change no key, blob or row and SHALL be
+clearable only after the server holds the key and proves that the item opens.
+
+#### Scenario: Only item keys are marked
+- **WHEN** a wrapper ID named in the setting or the selection names item keys and also a data key, an installation data key, a session key version or the idempotency server key
+- **THEN** the whole ID is refused as a mixed use and neither the start nor the restore marks any record of another family; the answer gives blocker counts for them
 
 #### Scenario: Read of an unreadable item
 - **WHEN** a person or a tool reads an event log, an obsolete plan or a job log under an accepted lost key

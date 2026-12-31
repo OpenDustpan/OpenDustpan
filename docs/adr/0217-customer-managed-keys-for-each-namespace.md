@@ -7,6 +7,8 @@ Changed by:
 - ADR 220 changes decision 18: the item key blob name gets a namespace prefix.
 - ADR 420 changes decision 1: the rule that no key comes from another key
   applies to key versions. A purpose key can come from a key version.
+- ADR 486 changes decisions 21 and 23: a restore accepts an exact lost key ID
+  under the narrow limits of that ADR.
 
 ## Context
 
