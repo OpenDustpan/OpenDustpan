@@ -18,6 +18,7 @@ Changed by:
   installations.
 - ADR 454 changes decision 7: the failover version after a restore.
 - ADR 459 extends decision 5: the jobs, the durable wait, the hold of new changes and the skip. It also extends the maintenance route and stale-write fencing before forced continuation.
+- ADR 461 changes decision 8: the undo of a restore does not undo a revocation.
 
 ## Context
 
