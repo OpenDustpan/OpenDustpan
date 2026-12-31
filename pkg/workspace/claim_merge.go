@@ -123,11 +123,12 @@ func (s *Service) acceptedClaim(ctx context.Context, ws ID, jobID string) (Claim
 		}
 		return *c, true, nil
 	}
-	return none, false, nil
+	return none, false, refuseEndedWhole(claims, ws, jobID, now)
 }
 
 // ReadStateForClaim returns the named base state version of the accepted claim
-// of jobID on workspace id.
+// of jobID on workspace id. A claim of the whole workspace reads the current version,
+// which is its base or a version of the job.
 func (s *Service) ReadStateForClaim(ctx context.Context, id ID, jobID string) (StateVersion, error) {
 	if s.claims == nil || jobID == "" {
 		return s.Current(ctx, id)
@@ -138,6 +139,9 @@ func (s *Service) ReadStateForClaim(ctx context.Context, id ID, jobID string) (S
 	}
 	if !ok {
 		return s.Current(ctx, id)
+	}
+	if c.WorkspaceID == id && c.StrictCase == StrictWholeWorkspace {
+		return s.readWhole(ctx, &c)
 	}
 	sv, err := s.ReadState(ctx, c.Base)
 	if err != nil {
@@ -1079,22 +1083,28 @@ func (s *Service) resolveMergeClaim(
 	ctx context.Context,
 	sv StateVersion,
 ) (mergeClaimResolution, error) {
-	if s.claims == nil || sv.Origin.Job == "" || sv.UnlockedWrite {
+	if s.claims == nil || sv.Origin.Job == "" {
 		return noMergeResolution(), nil
 	}
 	claim, found, listErr := s.claimForJob(ctx, sv.Workspace, sv.Origin.Job)
 	if listErr != nil {
 		return noMergeResolution(), listErr
 	}
-	if !found {
+	if !found || (sv.UnlockedWrite && claim.StrictCase != StrictWholeWorkspace) {
 		return noMergeResolution(), nil
 	}
 	if preErr := s.checkMergePreconditions(ctx, sv, claim); preErr != nil {
 		return noMergeResolution(), preErr
 	}
-	base, cm, baseErr := s.loadResolutionBase(ctx, sv, claim)
-	if baseErr != nil {
-		return noMergeResolution(), baseErr
+	var base StateVersion
+	var cm claimMerge
+	// An upload under a claim of the whole workspace merges nothing, and its claim can
+	// have no base.
+	if claim.StrictCase != StrictWholeWorkspace {
+		var baseErr error
+		if base, cm, baseErr = s.loadResolutionBase(ctx, sv, claim); baseErr != nil {
+			return noMergeResolution(), baseErr
+		}
 	}
 	liveFound, liveErr := s.checkMergeLiveness(ctx, sv)
 	if liveErr != nil {
@@ -1268,16 +1278,37 @@ func (s *Service) finalizeMergedVersion(
 	sv.Serial = in.current.Serial + 1
 	sv.Lineage = in.current.Lineage
 	sv.MD5 = in.stored.digest.MD5
+	return s.commitForClaim(ctx, &claimCommit{
+		workspace: in.workspace, fence: in.fence, version: sv,
+		expect: in.current.ID, changed: in.changed, claim: in.claim,
+	})
+}
+
+// claimCommit carries one finalize under a claim. version holds the key of its
+// stored content, and expect is the current version that the caller read.
+type claimCommit struct {
+	workspace Workspace
+	fence     namespace.Fence
+	version   StateVersion
+	expect    StateVersionID
+	changed   map[string]struct{}
+	claim     *Claim
+}
+
+// commitForClaim finalizes the version of in under its claim and records the touched
+// addresses. A refusal deletes the stored content of the version.
+func (s *Service) commitForClaim(ctx context.Context, in *claimCommit) (StateVersion, error) {
+	sv := in.version
 	// Defense in depth: NewServiceWithClaims sets the registry with the claim
 	// store, and only a service with a claim store merges. This check does not
 	// rely on NewServiceWithClaims; it stays so that a service built another
 	// way never commits a merge that no registration reads.
 	if s.registry == nil {
 		missing := fmt.Errorf("%w: claim registry", ErrMissingDependency)
-		return StateVersion{}, errors.Join(missing, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
+		return StateVersion{}, errors.Join(missing, s.deleteOnCleanup(ctx, in.workspace, sv.Content))
 	}
 	if liveErr := s.checkCommitLiveness(ctx, sv); liveErr != nil {
-		return StateVersion{}, errors.Join(liveErr, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
+		return StateVersion{}, errors.Join(liveErr, s.deleteOnCleanup(ctx, in.workspace, sv.Content))
 	}
 	// The finalize is a compare-and-swap on the current version in the fenced
 	// transaction: of two merges from the same current version, one commits.
@@ -1289,7 +1320,7 @@ func (s *Service) finalizeMergedVersion(
 	// changes a resource. An upload that changes nothing after the last version of
 	// the attempt has no touch: the touch of that version names the addresses.
 	commit := ClaimFinalize{
-		Expect: in.current.ID, ClaimID: in.claim.ID, Now: s.clock(),
+		Expect: in.expect, ClaimID: in.claim.ID, Now: s.clock(),
 		Addresses: nil, AllAddresses: in.claim.StrictCase != StrictNone,
 	}
 	if !commit.AllAddresses {
@@ -1304,16 +1335,17 @@ func (s *Service) finalizeMergedVersion(
 // refusedCommit returns the refusal of a merge whose finalize returned err. It
 // deletes the merged blob when the store rejected the commit. It keeps the blob
 // after any other error, because the commit may have landed.
-func (s *Service) refusedCommit(ctx context.Context, in *finalizeMergedInput, err error) error {
+func (s *Service) refusedCommit(ctx context.Context, in *claimCommit, err error) error {
 	wrapped := fmt.Errorf("finalize state %s: %w", in.version.ID, err)
 	_, staleClient := errors.AsType[*StaleClientSerialError](err)
 	// A stale client serial is a replay under the claim, not a lost commit race,
 	// so it keeps its own refusal. Any other stale serial is the merged serial,
 	// the next one of the current version that the merge read, so it means that
 	// another commit landed.
-	lost := !staleClient && (errors.Is(err, ErrConcurrentModification) || errors.Is(err, ErrStaleSerial))
+	staleMerge := in.claim.StrictCase != StrictWholeWorkspace && errors.Is(err, ErrStaleSerial)
+	lost := !staleClient && (errors.Is(err, ErrConcurrentModification) || staleMerge)
 	if lost {
-		wrapped = fmt.Errorf("%w: another merge committed after %s: %w", ErrInstanceConflict, in.current.ID, wrapped)
+		wrapped = fmt.Errorf("%w: another version committed after %s: %w", ErrInstanceConflict, in.expect, wrapped)
 	}
 	// Defense in depth: the merge reads the base before it stores the blob, and
 	// refuses a missing one. ErrBaseSuperseded stays here so that a base that is
@@ -1322,7 +1354,7 @@ func (s *Service) refusedCommit(ctx context.Context, in *finalizeMergedInput, er
 	if !refused && !rejected(wrapped) {
 		return wrapped
 	}
-	return errors.Join(wrapped, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
+	return errors.Join(wrapped, s.deleteOnCleanup(ctx, in.workspace, in.version.Content))
 }
 
 // MergeStateUpload merges the upload of a claim-bound version and gives every
@@ -1359,13 +1391,17 @@ func (s *Service) MergeStateUpload(
 		// strict claim names a job: a claim store refuses to store or to read one
 		// that does not, and the finalize refuses the upload if it meets one.
 		if sv.Origin.Job != "" {
-			if heldErr := s.refuseDuringStrictClaim(ctx, sv.Workspace, sv.Origin.Job); heldErr != nil {
+			heldErr := s.refuseDuringStrictClaim(ctx, sv.Workspace, sv.Origin.Job, sv.Attempt())
+			if heldErr != nil {
 				return StateVersion{}, heldErr
 			}
 		}
 		// Reuse the version read under this stripe lock. Recheck expiry after
 		// the claim lookup. The store still checks pending status at finalize.
 		return s.uploadHeld(ctx, sv, tok, content)
+	}
+	if resolution.claim.StrictCase == StrictWholeWorkspace {
+		return s.uploadWhole(ctx, sv, &resolution.claim, content)
 	}
 	return s.mergeClaimUpload(ctx, sv, &resolution, content)
 }

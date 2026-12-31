@@ -142,6 +142,12 @@ The search `rg -i 'apply|destroy' docs/adr docs/rfc`, and the narrower `rg -i 'p
 - Effect: The change uses stored approval defaults with server-produced facts and fails closed when a needed fact is unavailable.
 - Conflict: none.
 
+**ADR 368 decision 2, changed by ADR 478 (owner, 2026-12-30).**
+
+- Quote from ADR 478 decision 1: "The job that holds the whole workspace can change the entire document."
+- Effect on 2.1f: store the exact bytes under an exclusive claim. The first state sets its serial and lineage. Later serials must increase. Keep the server serial for merges.
+- Conflict: resolved by the owner through RFC 155 and ADR 478. The recovery hold in 2.1g stays a prerequisite for runner applies.
+
 ## Open questions
 
 Open questions: none
