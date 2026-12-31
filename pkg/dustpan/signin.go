@@ -194,7 +194,6 @@ func newSignInServer(
 		ChallengeSealer: nil,
 		Switch:          cfg.providerBinds,
 	}
-
 }
 
 // setStoredProviders gives in the management of the providers of the API,
