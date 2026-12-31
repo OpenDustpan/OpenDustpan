@@ -120,6 +120,9 @@ func restoreTerms() []tripTerm {
 		// data does not hold, under the lock of the control tables. A restore that drops a
 		// credential also appends one audit entry; the restores of this test drop none.
 		{"droppedRunnerCredential", 2},
+		// The restore checks the columns of durable_expiries once and leaves it empty.
+		// That takes one round trip where perOther gives two.
+		{"durableExpiriesTable", -1},
 		// The change in the fixed part for the write that marks ended backups failed. It was one
 		// statement, and is now a transaction that checks the minimum binary version first:
 		// begin, minimum version, write, commit. The count does not grow with the units.
@@ -129,10 +132,10 @@ func restoreTerms() []tripTerm {
 		// This fixture has no open job, so the cost is fixed at both sizes.
 		{"endedJobs", 8},
 		// The change in the fixed part for the end of the sessions in the swap transaction: it
-		// reads the clock of the database, ends the console sessions and deletes the sign-in
-		// requests. The backup of this test holds no session, so the swap writes no audit entry.
+		// reads the clock of the database and ends the console sessions.
+		// The backup of this test holds no session, so the swap writes no audit entry.
 		// The count does not grow with the sessions or the units.
-		{"endedSessions", 3},
+		{"endedSessions", 2},
 		// The number of round trips that the two tables of the Git host event receipts take off
 		// the fixed part: the receipts and their counter. A restore leaves each table empty and
 		// reads it only for its column check, 1 round trip, so each costs 1 less than the 2 that
@@ -437,6 +440,9 @@ func swapRetryTerms() []tripTerm {
 		// one, and the readers of the restore access setting read through it in each attempt.
 		// These reads are not reads of the reach setting: the request cache is a value of the
 		// context, so each authorizer of one request shares the reach value.
+		// The original dev strip counted sign_in_requests before the lock.
+		// Sealed requests have no table to count on a failed swap.
+		{"signInRequestStripRetry", -1},
 		{"swapAccessSettingRead", swapAccessSettingReadTrips},
 		{"swapFirstPass", swapFirstPassTrips},
 		{"swapHousekeeping", swapHousekeepingTrips},

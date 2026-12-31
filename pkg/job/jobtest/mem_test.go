@@ -37,8 +37,8 @@ func TestMemConformance(t *testing.T) {
 		db := newMemDB()
 
 		return jobtest.Harness{
-			Claims:     nil,
-			Outbox:     nil,
+			Claims: nil,
+			Outbox: nil, KeyRecords: nil,
 			Jobs:       db,
 			Durable:    db.durable,
 			Freezes:    db,
@@ -89,7 +89,7 @@ func allowApplyClaimer(
 
 // errAuditAppend is the error of an audit append that the fault of the memory
 // database makes fail.
-var errAuditAppend = errors.New("forced audit append failure")
+var errAuditAppend = errors.New("forced audit failure")
 
 // errPrincipalExists is the error of a principal with a subject that is taken.
 var errPrincipalExists = errors.New("the principal exists")
@@ -1126,6 +1126,36 @@ func (m *memDB) DecidePlan(
 	}, want)
 }
 
+// StartPlan implements the plan decision store of the suite.
+func (m *memDB) StartPlan(
+	_ context.Context, q *job.Job, start job.PlanStart, f namespace.Fence, e audit.Entry,
+) error {
+	if start.Subject == "" || start.PrincipalID == "" || start.Subject != e.Subject ||
+		e.Outcome != audit.OutcomeSuccess {
+		return job.ErrInvalid
+	}
+
+	e.Outcome = audit.OutcomeDenied
+
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
+		if err := job.QueuedPlanStart(cur, start.Decision); err != nil {
+			return false, err
+		}
+
+		if err := m.checkStoredPlan(cur); err != nil {
+			return false, err
+		}
+
+		start.At = time.Now().UTC()
+		d := *cur.Phases[cur.Current].Decision
+		d.Start = &start
+		cur.Phases[cur.Current].Decision = &d
+		cur.Wait, cur.WaitsFor = job.WaitNone, ""
+
+		return true, nil
+	}, audit.OutcomeSuccess)
+}
+
 // checkStoredPlan checks the unit and the plan of j before a write of the plan
 // decision or of its wait. The caller holds m.mu.
 func (m *memDB) checkStoredPlan(j *job.Job) error {
@@ -1588,7 +1618,8 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		kind = m.principals[c.Approval.Subject]
 	}
 
-	if err := checkDestroyProof(next, c.Approval, kind, now); err != nil {
+	err := errors.Join(checkDestroyProof(next, c.Approval, kind, now), checkApprover(next, c.Approval, kind))
+	if err != nil {
 		return err
 	}
 
@@ -1664,6 +1695,48 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, kind identity.Kind, now tim
 	// Defense in depth: the handler and service check the verdict too.
 	// Keep this check so that a direct store caller cannot skip it.
 	return checkSignature(j, ap, now)
+}
+
+// checkApprover refuses an approval by a principal that is neither a person in
+// a session nor a machine that each named gate accepts, as the real store does.
+func checkApprover(j *job.Job, ap *job.Approval, kind identity.Kind) error {
+	if ap == nil || ap.Verdict != job.VerdictApprove || ap.Gate == job.GateConfirmation {
+		return nil
+	}
+
+	machinesOnly := slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool {
+		return g.MachinesOnly() && slices.Contains(ap.For, g.Name)
+	})
+	if ap.Credential == identity.CredentialSession && ap.MachineID == "" &&
+		kind == identity.KindPerson && !machinesOnly {
+		return nil
+	}
+
+	if machineNamed(j, ap, kind) {
+		return nil
+	}
+
+	return job.ErrApproverCredential
+}
+
+// machineNamed reports whether an access token belongs to a person or
+// service other than the starter and each named gate accepts the machine.
+func machineNamed(j *job.Job, ap *job.Approval, kind identity.Kind) bool {
+	if (kind != identity.KindService && kind != identity.KindPerson) || ap.Agent != "" || ap.Subject == j.StartedBy {
+		return false
+	}
+
+	if !ap.Machine() || ap.MachineID != "prn-"+ap.Subject || len(ap.For) == 0 {
+		return false
+	}
+
+	p := &j.Phases[j.Current]
+
+	return !slices.ContainsFunc(ap.For, func(name string) bool {
+		return !slices.ContainsFunc(p.Gates, func(g job.Gate) bool {
+			return g.Name == name && g.AcceptsMachine(ap.MachineID)
+		})
+	})
 }
 
 func checkRejection(j *job.Job, ap *job.Approval, kind identity.Kind) error {

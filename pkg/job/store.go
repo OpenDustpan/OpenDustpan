@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -313,6 +314,14 @@ type planDecisionStore interface {
 	// returns ErrInvalid for an unknown holder, and ErrUnitGone and ErrPlanStale as
 	// DecidePlan does.
 	HoldPlan(ctx context.Context, expected *Job, h PlanHolder, fence namespace.Fence, e audit.Entry) error
+	// StartPlan stores the start of a person in the decision of the queued apply
+	// phase, sets start.At, clears the wait and appends the success entry e, in
+	// one transaction. It returns the errors of QueuedPlanStart, ErrConflict for a
+	// stale job, ErrNotFound outside the fence, ErrInvalid for an incomplete start
+	// or an entry that does not describe it, and ErrUnitGone and ErrPlanStale as
+	// DecidePlan does. As the last step of the transaction it finishes the
+	// idempotency.Completion of ctx, with the stored Job as the result.
+	StartPlan(ctx context.Context, expected *Job, start PlanStart, fence namespace.Fence, e audit.Entry) error
 }
 
 // StartStore stores the job of a start, and finds the job of a retry.
@@ -693,6 +702,14 @@ type Service interface {
 	// no agent and the requester; it needs no fresh authentication and no
 	// plan binding.
 	Confirm(ctx context.Context, a Actor, id ID, v Verdict, plan PlanBinding) (Job, error)
+	// StartAfterWarn records that a person starts the apply of the job id after
+	// the gates gave the warn of the decision record. It needs the start action of
+	// the job on its unit. It returns ErrPersonNeeded for a service, an agent, a job
+	// token and a CI token, ErrPlanChanged when the job has another decision,
+	// ErrPlanStale for a plan that is no longer current, ErrTransition for a job
+	// that does not wait for this start, and ErrFinished for a job that ended.
+	// The approvals of the job still hold.
+	StartAfterWarn(ctx context.Context, a Actor, id ID, record gate.RecordID) (Job, error)
 	// RedactLog replaces each match of subs in the log version with the ID
 	// version, of the job id, writes the result as the next version with
 	// ArtifactStore.ReplaceLog, and then redacts version through

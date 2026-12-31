@@ -581,6 +581,25 @@
         "additionalProperties": true,
         "type": "object"
       },
+      "ApplyStartResponse": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "principalID": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "subject"
+        ],
+        "type": "object"
+      },
       "ApprovalDefault": {
         "properties": {
           "approvers": {
@@ -665,6 +684,15 @@
           "comment": {
             "type": "string"
           },
+          "for": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "boolean"
+          },
           "planBinding": {
             "oneOf": [
               {
@@ -689,6 +717,18 @@
       "Approvers": {
         "properties": {
           "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "humansOnly": {
+            "type": "boolean"
+          },
+          "machineEligibility": {
+            "$ref": "#/components/schemas/MachineEligibility"
+          },
+          "machineIds": {
             "items": {
               "type": "string"
             },
@@ -1787,6 +1827,10 @@
           "leftOutJobs": {
             "$ref": "#/components/schemas/LeftOutJobs"
           },
+          "livingExpiryCount": {
+            "format": "int64",
+            "type": "integer"
+          },
           "notHeld": {
             "$ref": "#/components/schemas/BlobFindings"
           }
@@ -1794,7 +1838,37 @@
         "required": [
           "complete",
           "expiryCount",
-          "id"
+          "id",
+          "livingExpiryCount"
+        ],
+        "type": "object"
+      },
+      "ClientAddressSettings": {
+        "properties": {
+          "trustedProxies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "trustedProxyHeader": {
+            "type": "string"
+          },
+          "untrustedForwarder": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UntrustedForwarder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "trustedProxies",
+          "trustedProxyHeader",
+          "untrustedForwarder"
         ],
         "type": "object"
       },
@@ -2825,6 +2899,37 @@
         ],
         "type": "object"
       },
+      "DecisionGateResponse": {
+        "properties": {
+          "failed": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "policy": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "failed",
+          "id",
+          "outcome",
+          "policy",
+          "version"
+        ],
+        "type": "object"
+      },
       "DecisionRecord": {
         "properties": {
           "access": {
@@ -2977,6 +3082,15 @@
             },
             "type": "array"
           },
+          "humansOnly": {
+            "type": "boolean"
+          },
+          "machineIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "unitOwners": {
             "type": "boolean"
           },
@@ -2996,6 +3110,7 @@
         "required": [
           "groupIds",
           "groups",
+          "machineIds",
           "unitOwners",
           "userIds",
           "users"
@@ -3102,6 +3217,9 @@
             "type": "string"
           },
           "mode": {
+            "type": "string"
+          },
+          "note": {
             "type": "string"
           },
           "outcome": {
@@ -3260,6 +3378,15 @@
             "format": "date-time",
             "type": "string"
           },
+          "cause": {
+            "type": "string"
+          },
+          "gates": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionGateResponse"
+            },
+            "type": "array"
+          },
           "nextEvaluationAt": {
             "format": "date-time",
             "type": "string"
@@ -3269,6 +3396,18 @@
           },
           "result": {
             "type": "string"
+          },
+          "start": {
+            "$ref": "#/components/schemas/ApplyStartResponse"
+          },
+          "startAction": {
+            "type": "string"
+          },
+          "unchecked": {
+            "items": {
+              "$ref": "#/components/schemas/UncheckedGateResponse"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -3897,6 +4036,7 @@
           "gate.approvers-count-above",
           "gate.approvers-group-invalid",
           "gate.approvers-group-missing",
+          "gate.approvers-machine-missing",
           "gate.approvers-unmet",
           "gate.approvers-user-invalid",
           "gate.approvers-user-missing",
@@ -3966,6 +4106,7 @@
           "job.no-source",
           "job.not-awaiting-approval",
           "job.not-found",
+          "job.person-needed",
           "job.plan-changed",
           "job.plan-not-available",
           "job.plan-redacted",
@@ -4036,7 +4177,9 @@
           "mfa.passkey-not-found",
           "mfa.passkey-suspended",
           "mfa.rate-limited",
+          "mfa.second-factor-failed",
           "mfa.session-required",
+          "mfa.sign-in-busy",
           "mfa.sign-in-failed",
           "mfa.unavailable",
           "mtls.ambiguous-rule",
@@ -4165,10 +4308,13 @@
           "request.precondition-required",
           "restore.already-running",
           "restore.blobs-missing",
+          "restore.data-live",
+          "restore.data-not-checked",
           "restore.ended",
           "restore.live-blobs-damaged",
           "restore.live-blobs-missing",
           "restore.pre-backup-foreign",
+          "restore.stuck-step",
           "restore.swapped",
           "runner.immutable",
           "runner.invalid",
@@ -4218,6 +4364,7 @@
           "sign-in.failed",
           "sign-in.fresh-unsupported",
           "sign-in.other-site",
+          "sign-in.provider-busy",
           "sign-in.providers-unavailable",
           "sign-in.refused",
           "sign-in.subject-missing",
@@ -4626,6 +4773,12 @@
           "version": {
             "format": "int64",
             "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -4731,6 +4884,10 @@
           "id": {
             "type": "string"
           },
+          "livingExpiryCount": {
+            "format": "int64",
+            "type": "integer"
+          },
           "manifest": {
             "$ref": "#/components/schemas/BackupManifest"
           },
@@ -4758,6 +4915,7 @@
         "required": [
           "expiryCount",
           "id",
+          "livingExpiryCount",
           "startedAt",
           "state",
           "target",
@@ -5163,6 +5321,47 @@
         ],
         "type": "object"
       },
+      "InstallationSettings": {
+        "properties": {
+          "clientAddress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClientAddressSettings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "passkeySignInLimits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PasskeySignInLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/Setting"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "clientAddress",
+          "passkeySignInLimits",
+          "revision",
+          "settings"
+        ],
+        "type": "object"
+      },
       "IssueBreakGlassPassRequest": {
         "properties": {
           "reason": {
@@ -5502,6 +5701,9 @@
           "gate": {
             "type": "string"
           },
+          "machine": {
+            "type": "boolean"
+          },
           "subject": {
             "type": "string"
           },
@@ -5512,6 +5714,7 @@
         "required": [
           "at",
           "gate",
+          "machine",
           "subject",
           "verdict"
         ],
@@ -5710,6 +5913,18 @@
             ]
           },
           "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "humansOnly": {
+            "type": "boolean"
+          },
+          "machineEligibility": {
+            "$ref": "#/components/schemas/MachineEligibility"
+          },
+          "machineIds": {
             "items": {
               "type": "string"
             },
@@ -7724,6 +7939,39 @@
         ],
         "type": "object"
       },
+      "MachineEligibility": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/MachineEligibilityEntry"
+            },
+            "type": "array"
+          },
+          "machinesAlone": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "entries",
+          "machinesAlone"
+        ],
+        "type": "object"
+      },
+      "MachineEligibilityEntry": {
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "eligible",
+          "reason"
+        ],
+        "type": "object"
+      },
       "MaintenanceActiveWorkError": {
         "description": "The error answer with the code maintenance.active-work.",
         "properties": {
@@ -8768,6 +9016,83 @@
         },
         "required": [
           "publicKey"
+        ],
+        "type": "object"
+      },
+      "PasskeySignInLimits": {
+        "properties": {
+          "breakGlassChecksAtOnceOfServer": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "breakGlassReloadSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "checkWaitSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "checksAtOnceOfServer": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failureWindowSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failures": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lookupsAtOnce": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lookupsAtOnceOfServer": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "startDelaySeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "startRefillSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "starts": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "usedChallengesOfServer": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "waitingFinishes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "waitingFinishesOfServer": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "breakGlassChecksAtOnceOfServer",
+          "breakGlassReloadSeconds",
+          "checkWaitSeconds",
+          "checksAtOnceOfServer",
+          "failureWindowSeconds",
+          "failures",
+          "lookupsAtOnce",
+          "lookupsAtOnceOfServer",
+          "startDelaySeconds",
+          "startRefillSeconds",
+          "starts",
+          "usedChallengesOfServer",
+          "waitingFinishes",
+          "waitingFinishesOfServer"
         ],
         "type": "object"
       },
@@ -11511,6 +11836,23 @@
         ],
         "type": "object"
       },
+      "SecondFactorRequest": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "response": {
+            "description": "A JSON object of the WebAuthn protocol. The members are the ones that the PublicKeyCredentialCreationOptions and the PublicKeyCredential of the protocol name."
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "type": "object"
+      },
       "SelfServiceBlueprint": {
         "properties": {
           "collectionID": {
@@ -12273,6 +12615,9 @@
           "description": {
             "type": "string"
           },
+          "ignoredReason": {
+            "type": "string"
+          },
           "key": {
             "type": "string"
           },
@@ -12313,6 +12658,7 @@
           "databaseValue",
           "default",
           "description",
+          "ignoredReason",
           "key",
           "kind",
           "locked",
@@ -12839,6 +13185,17 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "StartJobApplyRequest": {
+        "properties": {
+          "decision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision"
+        ],
         "type": "object"
       },
       "StartJobRequest": {
@@ -13809,6 +14166,30 @@
         },
         "required": [
           "rules"
+        ],
+        "type": "object"
+      },
+      "UncheckedGateResponse": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "policy": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "note",
+          "policy",
+          "version"
         ],
         "type": "object"
       },
@@ -14852,6 +15233,22 @@
         ],
         "type": "object"
       },
+      "UntrustedForwarder": {
+        "properties": {
+          "lastSeenAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "peer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lastSeenAt",
+          "peer"
+        ],
+        "type": "object"
+      },
       "UpdateContextRequest": {
         "properties": {
           "links": {
@@ -15452,6 +15849,12 @@
         "description": "The CSRF value of the session of the console. A request with the session cookie needs it when its method is not GET, HEAD or OPTIONS. Without it, or with a wrong value, the answer is 403 with the errorCode session.csrf. The server ignores it on the other methods.",
         "in": "header",
         "name": "X-Dustpan-Csrf",
+        "type": "apiKey"
+      },
+      "pendingCookie": {
+        "description": "The sealed cookie of a password that waits for its second factor. The server sets it with the answer 202 of a password sign-in. Only the operations signInWithSecondFactor and beginSecondFactorPasskey read it, and it gives access to nothing else.",
+        "in": "cookie",
+        "name": "__Host-dustpan_pending",
         "type": "apiKey"
       },
       "sessionCookie": {
@@ -24464,6 +24867,98 @@
           },
           {
             "action": "job:read",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/apply-starts": {
+      "post": {
+        "operationId": "startJobApply",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartJobApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "unit:run-plan",
+            "object": "unit"
+          },
+          {
+            "action": "unit:run-apply",
+            "object": "unit"
+          },
+          {
+            "action": "unit:run-destroy",
+            "object": "unit"
+          },
+          {
+            "action": "unit:write-back",
             "object": "unit"
           }
         ]
@@ -37930,7 +38425,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Settings"
+                  "$ref": "#/components/schemas/InstallationSettings"
                 }
               }
             },
@@ -38101,6 +38596,9 @@
           "required": true
         },
         "responses": {
+          "202": {
+            "description": "The request succeeded."
+          },
           "204": {
             "description": "The request succeeded."
           },
@@ -38146,7 +38644,87 @@
           "required": true
         },
         "responses": {
+          "202": {
+            "description": "The request succeeded."
+          },
           "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "security": [],
+        "tags": [
+          "sign-in"
+        ],
+        "x-dustpan-actions": []
+      }
+    },
+    "/api/dustpan/v1/sign-in/second-factor": {
+      "post": {
+        "operationId": "signInWithSecondFactor",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecondFactorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "security": [],
+        "tags": [
+          "sign-in"
+        ],
+        "x-dustpan-actions": []
+      }
+    },
+    "/api/dustpan/v1/sign-in/second-factor/passkey-options": {
+      "post": {
+        "operationId": "beginSecondFactorPasskey",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyRequestOptions"
+                }
+              }
+            },
             "description": "The request succeeded."
           },
           "default": {

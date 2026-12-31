@@ -25,12 +25,14 @@ import (
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -216,6 +218,7 @@ func coverageLocalUsers(
 		Keys:          st,
 		Settings:      nil,
 		SSO:           nil,
+		MFA:           nil,
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Settings: settings,
@@ -246,6 +249,8 @@ func coveragePasskeys(tb testing.TB, st *sqlite.Store) *mfasvc.Service {
 		mfasvc.Config{
 			Store:       st,
 			Used:        st,
+			Principals:  st,
+			Lanes:       nil,
 			RP:          rp,
 			Audit:       st,
 			Now:         nil,
@@ -322,6 +327,8 @@ func (coveragePasswordLimiter) Admit(context.Context) error { return nil }
 
 func (coveragePasswordLimiter) Fail(context.Context) {}
 
+func (coveragePasswordLimiter) Spend(context.Context) (bool, error) { return false, nil }
+
 // coveragePasswordMethod is the method of the password provider of the
 // coverage handler. The coverage test calls no route, so it checks nothing.
 type coveragePasswordMethod struct{}
@@ -380,6 +387,8 @@ func coverageSignInService(
 		Groups:         nil,
 		Removals:       nil,
 		States:         st,
+		SecondFactor:   nil,
+		NextToSSO:      nil,
 		Locks:          st,
 		NameKeys:       st,
 		Logger:         slog.New(slog.DiscardHandler),
@@ -403,7 +412,9 @@ func coverageSignIn(
 		CASAllowedRanges:  nil,
 		Service:           service,
 		OnDevRefused:      nil,
+		OnExchangeLimit:   nil,
 		Sealer:            coverageSealer(),
+		StateSealer:       coverageStateSealer(),
 		ChallengeSealer:   coverageRing().StateSealer(),
 		Switch:            nil,
 		Sessions:          sessions,
@@ -420,9 +431,46 @@ func coverageSignIn(
 		// budget for the starts and a budget for the failures.
 		PasskeyBeginLimiter: coveragePasswordLimiter{},
 		PasskeyLimiter:      coveragePasswordLimiter{},
+		SecondFactor:        coverageSecondFactor{},
+		MFA:                 nil,
 		DevCode:             code,
 		DevAdmin:            identity.Principal{}, //nolint:exhaustruct_v5 // The coverage test calls no route.
+
+		SecondFactorBeginLimiter: coveragePasswordLimiter{},
 	}
+}
+
+// coverageSecondFactor mounts the routes of the second factor. The coverage
+// test calls no route.
+type coverageSecondFactor struct{}
+
+func (coverageSecondFactor) PendingBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
+	return mfasvc.Binding{}, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) PasskeyBinding(context.Context, audit.Entry, string) (mfasvc.Binding, error) {
+	return mfasvc.Binding{}, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) PasskeyOptions(
+	context.Context,
+	audit.Entry,
+	string,
+	func(context.Context) error,
+) ([]byte, error) {
+	return nil, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) Finish(
+	context.Context, audit.Entry, string, *mfasvc.FactorAnswer,
+) (mfasvc.SecondFactorSignIn, error) {
+	var none mfasvc.SecondFactorSignIn
+
+	return none, mfa.ErrUnavailable
+}
+
+func (coverageSecondFactor) HasFactor(context.Context, string) (bool, error) {
+	return false, mfa.ErrUnavailable
 }
 
 // coverageSessionPolicyStore holds the default session policy: the route
@@ -469,12 +517,16 @@ func coverageSessionKeys(tb testing.TB) *sessionkeysvc.Ring {
 // coverageKeyBytes is the length of a key-encryption key of the coverage.
 const coverageKeyBytes = 32
 
-// coverageSealer returns the sealer of coverageRing.
+// coverageSealer returns the sealer of the access cookie of the coverage
+// handler.
 func coverageSealer() sessionkeysvc.RingSealer { return coverageRing().Sealer() }
 
+// coverageStateSealer returns the sealer of the sign-in request cookie of the
+// coverage handler.
+func coverageStateSealer() sessionkeysvc.RingStateSealer { return coverageRing().StateSealer() }
+
 // coverageRing returns a loaded session key ring over a store in memory, for
-// the sign-in of the coverage handler. It panics on an error: the coverage
-// helpers have no test to fail.
+// the sign-in of the coverage handler. It panics on an error: the coverage helpers have no test to fail.
 func coverageRing() *sessionkeysvc.Ring {
 	key := make([]byte, coverageKeyBytes)
 	_, _ = rand.Read(key)

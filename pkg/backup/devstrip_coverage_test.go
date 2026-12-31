@@ -428,8 +428,13 @@ func checkApproverFieldNames(t *testing.T) {
 
 	for field := range reflect.TypeFor[gate.Approvers]().Fields() {
 		switch name := field.Name; name {
-		case "Users", "UserIDs", "Groups", "GroupIDs", "UnitOwners":
+		case "HumansOnly", "Users", "UserIDs", "Groups", "GroupIDs", "UnitOwners", "MachineIDs":
+			// Keep HumansOnly. It names no principal, and removing it
+			// could let a machine approve after the restore.
 			// Strip Users and UserIDs together. Keep the groups and owner flag.
+			// Keep the machine IDs. The strip deletes the row of each dev principal, so its
+			// ID resolves to no principal and fills no place. The requirement
+			// then needs an approval that nobody can give: it never widens.
 		default:
 			t.Errorf("Approvers has the new field %s: decide it in the strip and in this test", name)
 		}
@@ -482,6 +487,14 @@ var devJobFieldDecisions = map[string]devDecision{
 	"Approval.Agent":  {strip: false, reason: "name of an agent, not of a person; an agent verdict never counts"},
 	"Approval.Auth":   {strip: false, reason: "kind of fresh authentication, not a subject"},
 	"Approval.AuthAt": {strip: false, reason: "time of a fresh authentication, not a subject"},
+	"PlanStart.Subject": {
+		strip:  false,
+		reason: "history text of who started the apply after a warn; the reconcile counts no start that CountsAsSignature refuses",
+	},
+	"PlanStart.PrincipalID": {
+		strip:  false,
+		reason: "ID of that person; the reconcile counts no start that CountsAsSignature refuses",
+	},
 	"ProxyLog.Owner": {
 		strip:  false,
 		reason: "history text of the runner that held the claim, not of a person; it gives no access",

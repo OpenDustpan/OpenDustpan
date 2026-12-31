@@ -47,6 +47,7 @@ func RunVault(t *testing.T, newFixture Factory) {
 		"put for a unit that is not live": vaultNoUnit,
 		"canceled put":                    vaultCanceled,
 		"blob store that refuses":         vaultOutOfScope,
+		"blob errors hide the digest":     vaultBlobErrors,
 		"purge of a unit":                 vaultPurge,
 		"purge while a backup runs":       vaultPurgeWaits,
 		"hostile purges":                  vaultPurgeHostile,
@@ -392,6 +393,7 @@ func vaultRedactRace(t *testing.T, w *world) {
 
 	_, err := v.Redact(t.Context(), noBlobs, nil, redactEntry(rec), w.acme.Fence())
 	wantErr(t, "redaction during an upload", err, history.ErrInProgress)
+	wantPrivate(t, err, rec.Ref.Item().Item)
 
 	if raw, readErr := w.read(t.Context(), rec.Ref); readErr != nil || !bytes.Equal(raw, u.tar) {
 		t.Errorf("read after the refused redaction: %v", readErr)
@@ -491,14 +493,90 @@ func vaultOutOfScope(t *testing.T, w *world) {
 		t.Errorf("recorded refusals = %d, want 1", w.refused.n)
 	}
 
-	if err != nil && strings.Contains(err.Error(), w.key(t, rec).String()) {
-		t.Errorf("the error holds the blob key: %v", err)
-	}
+	wantPrivate(t, err, rec.Ref.Item().Item)
 
 	var hidden interface{ Redacted() }
 	if !errors.As(err, &hidden) {
 		t.Errorf("the error %v does not say that it hides a text", err)
 	}
+}
+
+// wantPrivate checks the common part of the digest, the item ID and the blob key.
+func wantPrivate(t *testing.T, err error, hash string) {
+	t.Helper()
+	if err != nil && strings.Contains(err.Error(), hash) {
+		t.Error("the error contains the file set digest")
+	}
+}
+
+// failingBlobs includes a blob key in failures at the store boundary.
+type failingBlobs struct {
+	blob.Store
+}
+
+// Put refuses the upload. The vault also tries to delete the partial blob.
+func (failingBlobs) Put(_ context.Context, key blob.Key, _ io.Reader) error {
+	return fmt.Errorf("put %s: %w", key, blob.ErrOutOfScope)
+}
+
+func (failingBlobs) Delete(_ context.Context, key blob.Key) error {
+	return fmt.Errorf("delete %s: %w", key, errInjected)
+}
+
+func (s failingBlobs) Get(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
+	r, err := s.Store.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return &failingStream{ReadCloser: r, key: key}, nil
+}
+
+// failingStream returns the full sealed file and then a storage error in place of EOF.
+type failingStream struct {
+	io.ReadCloser
+
+	key blob.Key
+}
+
+func (r *failingStream) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		return n, fmt.Errorf("read %s: %w", r.key, errInjected)
+	}
+	if err != nil {
+		return n, fmt.Errorf("read stored tar: %w", err)
+	}
+	return n, nil
+}
+
+func (r *failingStream) Close() error {
+	return errors.Join(r.ReadCloser.Close(), fmt.Errorf("close %s: %w", r.key, errInjected))
+}
+
+func vaultBlobErrors(t *testing.T, w *world) {
+	t.Helper()
+
+	u := convert(t, planSecret)
+	v := w.vaultOver(t, failingBlobs{Store: w.blobs}, w.Store)
+	_, err := v.Put(t.Context(), u.put(w.unit(unitOne)), w.acme.Fence())
+	wantErr(t, "put", err, blob.ErrOutOfScope)
+	wantErr(t, "delete", err, errInjected)
+	wantPrivate(t, err, strings.TrimPrefix(u.set.Digest(), "sha256:"))
+	if w.refused.n != 1 {
+		t.Errorf("recorded refusals = %d, want 1", w.refused.n)
+	}
+
+	rec := w.mustPut(t, w.unit(unitOne), u)
+	_, r, err := v.Open(t.Context(), rec.Ref, fileset.DefaultLimits())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	_, readErr := io.ReadAll(r)
+	closeErr := r.Close()
+	wantErr(t, "read", readErr, errInjected)
+	wantPrivate(t, readErr, rec.Ref.Item().Item)
+	wantErr(t, "close", closeErr, errInjected)
+	wantPrivate(t, closeErr, rec.Ref.Item().Item)
 }
 
 // vaultChangedRecord opens records that a writer of the database changed.
@@ -677,6 +755,7 @@ func vaultRedacted(t *testing.T, w *world) {
 
 	_, err = w.vault.Put(t.Context(), u.put(w.unit(unitOne)), w.acme.Fence())
 	wantErr(t, "put of a redacted file set", err, history.ErrRedacted)
+	wantPrivate(t, err, rec.Ref.Item().Item)
 
 	if _, err = w.read(t.Context(), twin.Ref); err != nil {
 		t.Errorf("the same files of another unit do not open: %v", err)

@@ -403,8 +403,10 @@ func handlerConfig(t *testing.T, authz identity.Authorizer, deps handlerDeps) jo
 	}
 
 	return jobsapi.Config{
+		Idempotency:    nil,
 		AddressGate:    nil,
 		Edits:          nil,
+		Decisions:      nil,
 		Principals:     requesterIDs{},
 		Namespaces:     namespaces,
 		Jobs:           deps.jobs,
@@ -560,17 +562,17 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 				},
 				Gates: []job.Gate{
 					{
-						Type:       job.GateApproval,
-						Name:       "",
-						Approvals:  1,
-						Groups:     []string{"ops"},
-						GroupIDs:   nil,
-						AllowSelf:  false,
-						Timeout:    0,
-						BindPlan:   true,
-						FreshAuth:  gate.NoFreshAuth(),
-						Users:      nil,
-						UserIDs:    nil,
+						Type:      job.GateApproval,
+						Name:      "",
+						Approvals: 1,
+						Groups:    []string{"ops"},
+						GroupIDs:  nil,
+						AllowSelf: false,
+						Timeout:   0,
+						BindPlan:  true,
+						FreshAuth: gate.NoFreshAuth(),
+						Users:     nil,
+						UserIDs:   nil, MachineIDs: nil, HumansOnly: false,
 						UnitOwners: false,
 						Scope:      gate.Scope{},
 					},
@@ -606,7 +608,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						Plan:    nil,
 						At:      at,
 						Auth:    "",
-						AuthAt:  time.Time{},
+						AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 					},
 				},
 				StartedAt: time.Time{}, FinishedAt: time.Time{},
@@ -1018,7 +1020,9 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
+		Idempotency: nil,
 		Edits:       nil,
+		Decisions:   nil,
 		AddressGate: nil,
 		Principals:  requesterIDs{},
 		Namespaces:  nil,

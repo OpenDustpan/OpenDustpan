@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -71,6 +72,10 @@ type Harness struct {
 	// no notifications leaves it nil, and the cases of the notifications of a
 	// job do not run.
 	Outbox notify.Outbox
+	// KeyRecords holds the replay records of the Idempotency-Key header of the same
+	// database. A harness whose database keeps none leaves it nil, and the cases of
+	// a start with a key do not run.
+	KeyRecords idempotency.Store
 }
 
 // StateWriter writes the state of a unit through the store of its tool. The
@@ -201,10 +206,10 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 	j.State = job.StateAwaitingApproval
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   false,
-		FreshAuth:  gate.NoFreshAuth(),
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan:  false,
+		FreshAuth: gate.NoFreshAuth(),
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -218,7 +223,7 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 		Plan:    nil,
 		At:      time.Now().UTC(),
 		Auth:    job.ConfirmAuthNone,
-		AuthAt:  time.Time{},
+		AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}}
 
 	if _, _, err := h.Jobs.Create(t.Context(), *j, nil, f.fence, nil); !errors.Is(err, job.ErrAuthStale) {
@@ -433,6 +438,14 @@ func setUp(t *testing.T, h Harness) fixture {
 	unit, err := h.Domain.CreateUnit(t.Context(), fence, "opentofu", "network")
 	if err != nil {
 		t.Fatalf("CreateUnit: %v", err)
+	}
+
+	// The people of the approval cases. The store reads the kind of each
+	// approver.
+	for _, subject := range []string{"cy", "di", "ed"} {
+		if err := h.Domain.CreatePrincipal(t.Context(), subject, identity.KindPerson); err != nil {
+			t.Fatalf("CreatePrincipal(%s): %v", subject, err)
+		}
 	}
 
 	return fixture{fence: fence, unit: unit}

@@ -52,6 +52,8 @@ claim ID from history.
 Each merge has one entry for `unit:write` with reason `merged`. Compare
 the version and job with history. The `changes` list names `claimID`,
 `baseVersionID` and `parentVersionID`. Use the base to find related commits.
+The first state of a workspace under the claim of an apply job has no base: its
+entry has `noState` with the value `true` in place of `baseVersionID`.
 The filter applies to each page of the audit log. A page can have no entry
 and a `nextPageToken`: this is normal when the entries of that page are for
 other claims. If the response includes `nextPageToken`, send it as

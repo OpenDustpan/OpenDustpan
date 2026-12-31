@@ -668,7 +668,7 @@ func (e swEnv) putRule(t *testing.T) {
 			GroupIDs:   nil,
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 		},
 		Count:            2,
 		AuthorMayApprove: false,
@@ -813,19 +813,19 @@ func TestEngineAnswerIsRefused(t *testing.T) {
 	for name, answers := range map[string][]gate.Answer{
 		"no answer for the request": {},
 		"a match of an unknown gate": {
-			{RequestID: web, Matched: []gate.PolicyID{ghost}, Diagnostics: nil, StateIndependent: nil},
+			{RequestID: web, Matched: []gate.PolicyID{ghost}, Diagnostics: nil, StateIndependent: nil, Unchecked: nil},
 		},
 		"a diagnostic of an unknown gate": {
 			{
-				RequestID: web, Matched: nil, StateIndependent: nil,
+				RequestID: web, Matched: nil, StateIndependent: nil, Unchecked: nil,
 				Diagnostics: []gate.Diagnostic{{Policy: ghost, Message: "x"}},
 			},
 		},
 		"an unknown gate that needs no state": {
-			{RequestID: web, Matched: nil, Diagnostics: nil, StateIndependent: []gate.PolicyID{ghost}},
+			{RequestID: web, Matched: nil, Diagnostics: nil, StateIndependent: []gate.PolicyID{ghost}, Unchecked: nil},
 		},
 		"another request ID": {
-			{RequestID: "opentofu:acme/other", Matched: nil, Diagnostics: nil, StateIndependent: nil},
+			{RequestID: "opentofu:acme/other", Matched: nil, Diagnostics: nil, StateIndependent: nil, Unchecked: nil},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

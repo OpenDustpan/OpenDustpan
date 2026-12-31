@@ -40,6 +40,17 @@ type jobEndStore interface {
 	audit.Store
 }
 
+// gateAnswer is what the gates of a job said about its plan before the backup.
+type gateAnswer int
+
+const (
+	noGates gateAnswer = iota
+	// warned is a warn that no person answered, so the job waits.
+	warned
+	// warnedAndStarted is a warn after which a person started the apply.
+	warnedAndStarted
+)
+
 // restoredJobCase is one job of the backup and what a restore makes of it.
 type restoredJobCase struct {
 	name      string
@@ -65,6 +76,8 @@ type restoredJobCase struct {
 	// cleaned is true when the restore must start the cleanup of the review
 	// request and of the branch.
 	cleaned bool
+	// gates is the answer of the gates in the backup.
+	gates gateAnswer
 }
 
 const (
@@ -79,7 +92,7 @@ func restoredJobCases() []restoredJobCase {
 		return restoredJobCase{
 			name: name, operation: job.OperationApply, purpose: "", executor: job.ExecutorRunner,
 			state: state, began: began, want: want, ended: true, reason: reason, locked: began,
-			delivery: "", claimed: false, cleaned: false,
+			delivery: "", claimed: false, cleaned: false, gates: noGates,
 		}
 	}
 
@@ -112,14 +125,19 @@ func restoredJobCases() []restoredJobCase {
 	writeBack.name, writeBack.executor = "a queued write-back", job.ExecutorWriteBack
 	writeBack.delivery = job.DeliveryDirectPush
 
-	cases = append(cases, destroy, writeBack)
+	waits, started, waitsDestroy := cases[0], cases[0], destroy
+	waits.name, waits.gates = "an apply that waits for a person after a warn", warned
+	started.name, started.gates = "an apply that a person started after a warn", warnedAndStarted
+	waitsDestroy.name, waitsDestroy.gates = "a destroy that waits for a person after a warn", warned
+
+	cases = append(cases, destroy, writeBack, waits, started, waitsDestroy)
 	cases = append(cases, claimedWriteBacks(writeBack)...)
 
 	keep := func(name string, op job.Operation, purpose job.Purpose, state job.State) restoredJobCase {
 		return restoredJobCase{
 			name: name, operation: op, purpose: purpose, executor: job.ExecutorRunner, state: state,
 			began: false, want: state, ended: false, reason: "", locked: false,
-			delivery: "", claimed: false, cleaned: false,
+			delivery: "", claimed: false, cleaned: false, gates: noGates,
 		}
 	}
 
@@ -335,7 +353,7 @@ func restoreJobOfEndedRunner(t *testing.T, b JobBackup, kind RestoreKind) {
 	// The gates allowed the plan, else the reconcile does not dispatch the apply.
 	seeded.Phases[seeded.Current].Decision = &job.PlanDecision{
 		Record: gate.NewRecordID(), Result: gate.ResultAllow, Plan: seeded.Phases[0].Plan.Binding(),
-		At: seeded.Phases[0].Plan.CreatedAt,
+		At: seeded.Phases[0].Plan.CreatedAt, Start: nil,
 	}
 
 	j, _, err := b.Jobs.Create(ctx, seeded, nil, fence, seedEntries(&apply, unit))
@@ -721,7 +739,33 @@ func (c *restoredJobCase) job(t *testing.T, unit identity.Object) job.Job {
 		j.Phases[j.Current].ProxyLogs = openProxyLogs()
 	}
 
+	if c.gates != noGates {
+		decideByWarn(&j, c.gates)
+	}
+
 	return j
+}
+
+// decideByWarn stores a plan and a warn of the gates for it in the queued job j.
+// After warnedAndStarted a person started the apply. After warned the job waits.
+func decideByWarn(j *job.Job, answer gateAnswer) {
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	plan := &job.PlanRef{
+		ID: "pln-1", ItemKey: "ik-1", StateVersion: "", Parts: nil,
+		CreatedAt: at, ExpiresAt: time.Time{}, RedactedAt: time.Time{},
+	}
+	d := &job.PlanDecision{
+		Record: gate.NewRecordID(), Result: gate.ResultWarn, Plan: plan.Binding(), At: at, Start: nil,
+	}
+	j.Phases[0].Plan, j.Phases[j.Current].Decision = plan, d
+
+	if answer == warnedAndStarted {
+		d.Start = &job.PlanStart{Decision: d.Record, Subject: "alice", PrincipalID: "prn-alice", At: at}
+
+		return
+	}
+
+	j.Wait, j.WaitsFor = job.WaitPlanGates, string(job.PlanHolderStarter)
 }
 
 // proxied reports whether a runner had the job of c in the backup, so its phase
@@ -817,6 +861,10 @@ func checkJobsEndedByRestore(t *testing.T, b JobBackup, jobs []seededJob) {
 
 		if got.State != c.want || !strings.Contains(got.Reason, c.reason) {
 			t.Errorf("%s: %s, reason %q; want %s, reason %q", c.name, got.State, got.Reason, c.want, c.reason)
+		}
+
+		if c.ended && (got.Wait != job.WaitNone || got.WaitsFor != "") {
+			t.Errorf("%s: waits for %q %q after the restore, want no wait", c.name, got.Wait, got.WaitsFor)
 		}
 
 		checkRestoreMark(t, c, got.Restored)

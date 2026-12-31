@@ -37,14 +37,9 @@ type matrixMethod struct {
 // TestSignInMatrix signs a person in with each sign-in method, with no second
 // factor, over TLS, on each store. Each session makes a personal access token,
 // and both CLIs write state with it. The audit log holds one entry for each
-// sign-in.
+// sign-in. The binary skips methods whose fixtures need unsupported addresses.
 func TestSignInMatrix(t *testing.T) {
 	t.Parallel()
-
-	if e2e.UseBinaryServer() {
-		t.Skip("the matrix runs against the in-process server: the binary refuses the test LDAP directory, the test " +
-			"CAS server and the test key URL, which are on the loopback")
-	}
 
 	fetcher := sharedFetcher(t)
 
@@ -86,39 +81,87 @@ func TestSignInMatrix(t *testing.T) {
 func runProviderMatrix(t *testing.T, clis matrixCLIs, store e2e.Store) {
 	t.Helper()
 
-	ctx := t.Context()
+	server := newMatrixServer(t, clis, store)
+	env := server.env
+	checkReady(t.Context(), t, env)
+	createMatrixProviders(t, env)
 
-	dir := ldaptest.Start(t)
+	for _, m := range matrixMethods(env) {
+		t.Run(m.name, func(t *testing.T) {
+			if m.provider == e2e.LDAPTLSProvider && !server.hasLDAP {
+				t.Skip("the binary needs a private address for the LDAP directory")
+			}
+
+			if e2e.UseBinaryServer() &&
+				(m.provider == e2e.CASSignInProvider || m.provider == e2e.HeaderSignInProvider) {
+				t.Skip("the binary refuses the test CAS server and the key URL on the loopback")
+			}
+
+			checkMatrixMethod(t, clis, env, m)
+		})
+	}
+}
+
+// matrixServer has a working server even when this host has no private address
+// for the LDAP directory.
+type matrixServer struct {
+	env     *e2e.Env
+	hasLDAP bool
+}
+
+// newMatrixServer starts the server with an LDAP directory where possible.
+// The binary only accepts the directory on a private address off the loopback.
+func newMatrixServer(t *testing.T, clis matrixCLIs, store e2e.Store) matrixServer {
+	t.Helper()
+
+	var dir *ldaptest.Server
+	if e2e.UseBinaryServer() {
+		ip, ok := e2e.PrivateAddress()
+		if !ok {
+			return matrixServer{env: e2e.NewEnvWithRealTimeSignIn(t.Context(), t, clis.tofu, store), hasLDAP: false}
+		}
+
+		dir = ldaptest.StartOn(t, ip)
+	} else {
+		dir = ldaptest.Start(t)
+	}
+
 	dir.AddUser(ldaptest.User{
 		Attributes: map[string][]string{"entryUUID": {ldapE2EUUID}}, UserName: "alice", Password: ldapE2EPassword,
 	})
 
-	env := e2e.NewEnvWithLDAP(ctx, t, clis.tofu, store, dir)
-	checkReady(ctx, t, env)
-	createMatrixProviders(t, env)
-
-	for _, m := range matrixMethods(env) {
-		b := newBrowser(t, env)
-		m.signIn(t, b)
-
-		sess, status := b.session(t)
-		if status != http.StatusOK || sess.Subject != m.subject || sess.Provider != m.provider {
-			t.Fatalf("%s: session = %d %+v, want the subject %s", m.name, status, sess, m.subject)
-		}
-
-		tok := b.ownToken(t, `{"name":"matrix"}`)
-
-		status, body := env.FreshAdminAPIStatus(ctx, t, e2e.SessionRequest{
-			Method: http.MethodPost, Path: "/api/server/namespaces/" + e2e.Namespace + "/grants",
-			Body: `{"subject":"principal:` + tok.PrincipalID + `","role":"maintainer"}`,
-		})
-		if status != http.StatusCreated {
-			t.Fatalf("%s: grant maintainer = %d: %s", m.name, status, body)
-		}
-
-		checkMatrixCLIs(t, env, clis, m.name, tok)
-		checkMatrixEntry(t, env, m.name, tok.PrincipalID)
+	if e2e.UseBinaryServer() {
+		return matrixServer{env: e2e.NewEnvWithLDAPBinary(t.Context(), t, clis.tofu, store, dir), hasLDAP: true}
 	}
+
+	return matrixServer{env: e2e.NewEnvWithLDAP(t.Context(), t, clis.tofu, store, dir), hasLDAP: true}
+}
+
+// checkMatrixMethod checks one sign-in, its token and its audit entry.
+func checkMatrixMethod(t *testing.T, clis matrixCLIs, env *e2e.Env, m matrixMethod) {
+	t.Helper()
+
+	ctx := t.Context()
+	b := newBrowser(t, env)
+	m.signIn(t, b)
+
+	sess, status := b.session(t)
+	if status != http.StatusOK || sess.Subject != m.subject || sess.Provider != m.provider {
+		t.Fatalf("%s: session = %d %+v, want the subject %s", m.name, status, sess, m.subject)
+	}
+
+	tok := b.ownToken(t, `{"name":"matrix"}`)
+
+	status, body := env.FreshAdminAPIStatus(ctx, t, e2e.SessionRequest{
+		Method: http.MethodPost, Path: "/api/server/namespaces/" + e2e.Namespace + "/grants",
+		Body: `{"subject":"principal:` + tok.PrincipalID + `","role":"maintainer"}`,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("%s: grant maintainer = %d: %s", m.name, status, body)
+	}
+
+	checkMatrixCLIs(t, env, clis, m.name, tok)
+	checkMatrixEntry(t, env, m.name, tok.PrincipalID)
 }
 
 // createMatrixProviders creates the plain OAuth 2.0, the CAS and the trusted
@@ -126,18 +169,24 @@ func runProviderMatrix(t *testing.T, clis matrixCLIs, store e2e.Store) {
 func createMatrixProviders(t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	hub, proxy := env.PlainIdentityProvider(t), env.HeaderIdentityProvider(t)
+	hub := env.PlainIdentityProvider(t)
 
-	for id, body := range map[string]string{
+	providers := map[string]string{
 		e2e.PlainSignInProvider: `"mode":"oauth","clientID":"` + e2e.PlainClientID + `","clientSecret":"` +
 			e2e.PlainClientSecret + `","authorizationURL":"` + hub.AuthorizationEndpoint() + `","tokenURL":"` +
 			hub.TokenEndpoint() + `","userinfoURL":"` + hub.UserinfoEndpoint() + `"`,
-		e2e.CASSignInProvider: `"mode":"cas","cas":{"serverURL":"` + env.CASIdentityProvider(t).URL() +
-			`","subjectAttribute":"employeeNumber"}`,
-		e2e.HeaderSignInProvider: `"mode":"header","header":{"name":"` + proxytest.Header + `","issuer":"` +
+	}
+
+	if !e2e.UseBinaryServer() {
+		proxy := env.HeaderIdentityProvider(t)
+		providers[e2e.CASSignInProvider] = `"mode":"cas","cas":{"serverURL":"` + env.CASIdentityProvider(t).URL() +
+			`","subjectAttribute":"employeeNumber"}`
+		providers[e2e.HeaderSignInProvider] = `"mode":"header","header":{"name":"` + proxytest.Header + `","issuer":"` +
 			proxytest.Issuer + `","audience":"` + proxytest.Audience + `","keyURL":"` + proxy.KeyURL() +
-			`","trustedProxies":["127.0.0.1"]}`,
-	} {
+			`","trustedProxies":["127.0.0.1"]}`
+	}
+
+	for id, body := range providers {
 		status, raw := env.FreshAdminAPIStatus(t.Context(), t, e2e.SessionRequest{
 			Method: http.MethodPost, Path: "/api/server/sign-in-providers",
 			Body: `{"id":"` + id + `","autoCreate":true,` + body + `}`,
@@ -277,7 +326,7 @@ func checkMatrixCLIs(t *testing.T, env *e2e.Env, clis matrixCLIs, method string,
 func checkMatrixUnits(t *testing.T, env *e2e.Env, method, tokenID string) {
 	t.Helper()
 
-	entries, err := env.AuditEntries(t.Context(), e2e.Namespace)
+	entries, err := fetchAuditEntries(t.Context(), env, e2e.Namespace)
 	if err != nil {
 		t.Fatalf("%s: %v", method, err)
 	}
@@ -286,7 +335,7 @@ func checkMatrixUnits(t *testing.T, env *e2e.Env, method, tokenID string) {
 
 	for i := range entries {
 		if entries[i].Action == string(identity.ActionCollectionCreateUnit) &&
-			entries[i].Outcome == audit.OutcomeSuccess {
+			entries[i].Outcome == string(audit.OutcomeSuccess) {
 			made[entries[i].Object] = entries[i].TokenID
 		}
 	}

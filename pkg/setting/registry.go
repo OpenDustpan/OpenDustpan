@@ -75,7 +75,7 @@ func (r *Registry) Lookup(level Level, key string) (Declaration, bool) {
 func Effective(d Declaration, stored *string, static *StaticValue) Item {
 	item := Item{
 		Key: d.Key, Level: d.Level, Kind: d.Kind, Value: d.Default, Default: d.Default, Source: SourceDefault,
-		Locked: !d.Database, LockedBy: "", DatabaseValue: "", HasDatabaseValue: false, Shadowed: false,
+		Locked: !d.Database, LockedBy: "", DatabaseValue: "", HasDatabaseValue: false, Ignored: "", Shadowed: false,
 		Apply: d.Apply, Secret: d.Secret, Set: !d.Secret, Database: d.Database,
 		ReducesSecurity: d.ReducesSecurity != nil, Doc: d.Doc,
 	}

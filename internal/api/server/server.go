@@ -330,14 +330,17 @@ type Handler struct {
 	passkeys      PasskeyService
 	passkeyBegins *beginLimiter
 	settings      *setting.Service
-	gitHost       *forge.Service
-	idem          *idempotent.Middleware
-	instances     installation.InstanceStore
-	agreement     *Agreement
-	storeChecks   *storecheck.Service
-	cursors       secret.Wrapper
-	proxyRules    *jobproxysvc.Service
-	agent         *agentsvc.Service
+	// protection is what the settings of the installation show about the
+	// limits for callers who have not signed in, or nil.
+	protection  *SignInProtection
+	gitHost     *forge.Service
+	idem        *idempotent.Middleware
+	instances   installation.InstanceStore
+	agreement   *Agreement
+	storeChecks *storecheck.Service
+	cursors     secret.Wrapper
+	proxyRules  *jobproxysvc.Service
+	agent       *agentsvc.Service
 	// freshGuard says if a change needs a fresh authentication. Without a
 	// SetFreshPolicy call it requires the step (fail closed).
 	freshGuard freshstep.Guard
@@ -361,6 +364,10 @@ func NewHandler(cfg *Config) (*Handler, error) {
 	// sign-in with no sealer fails at the start, never later with no cookie.
 	if cfg.SignIn != nil && cfg.SignIn.Sealer == nil {
 		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
+	}
+
+	if cfg.SignIn != nil && cfg.SignIn.StateSealer == nil {
+		return nil, fmt.Errorf("%w: sign-in sealer of the request cookie", ErrMissingDependency)
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -422,7 +429,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		sessionKeys:      cfg.SessionKeys,
 		epochs:           cfg.CheckpointEpochs,
 		onAuditFailure:   cfg.OnAuditFailure,
-		now:              cfg.Now,
+		now:              cfg.handlerClock(),
 		auditSinks:       cfg.AuditSinks,
 		workers:          cfg.Workers,
 		signIn:           signIn,
@@ -452,10 +459,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		mux:         newPatternMux(),
 		headers:     newHeaderRuleCache(),
 		routes:      nil,
-	}
-
-	if h.now == nil {
-		h.now = time.Now
+		protection:  nil,
 	}
 
 	if signIn != nil {
@@ -463,6 +467,15 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 	}
 
 	return h
+}
+
+// handlerClock selects the system clock when the caller provides none.
+func (cfg *Config) handlerClock() func() time.Time {
+	if cfg.Now == nil {
+		return time.Now
+	}
+
+	return cfg.Now
 }
 
 // newGuard returns the recorder of the refused requests of the installation
@@ -696,6 +709,7 @@ func problemFor(err error) (problem.Problem, bool) {
 		// bug is in the server and not in the request, so the writer answers
 		// the internal error.
 		p := problem.New(coded.status, coded.code, coded.message, coded.args...)
+		p.RetryAfter = retryAfter(err)
 		p.NoSignIn = errors.Is(err, errNoFactorStep)
 
 		return p, true
@@ -726,12 +740,17 @@ func forbiddenCode(f failure, err error) string {
 }
 
 // retryAfter returns the wait that the answer to err names in Retry-After: a
-// refusal of maintenance mode names maintenanceRetryAfter, any other error 0.
+// refusal of maintenance mode names maintenanceRetryAfter, a busy identity
+// provider exchangeRetryAfter, any other error 0.
 // A failure with its own wait, for example the refusal of a drain, names that
 // wait through failure.retryAfter.
 func retryAfter(err error) time.Duration {
 	if errors.Is(err, maintenance.ErrInMaintenance) || errors.Is(err, maintenance.ErrBusy) {
 		return maintenanceRetryAfter
+	}
+
+	if errors.Is(err, errSignInBusy) {
+		return exchangeRetryAfter
 	}
 
 	return 0

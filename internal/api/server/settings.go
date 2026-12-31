@@ -61,6 +61,7 @@ type settingBody struct {
 	LockedBy        string       `json:"lockedBy"`
 	Shadowed        bool         `json:"shadowed"`
 	DatabaseValue   settingValue `json:"databaseValue"`
+	Ignored         string       `json:"ignoredReason"`
 	Apply           string       `json:"apply"`
 	Secret          bool         `json:"secret"`
 	Set             bool         `json:"set"`
@@ -215,7 +216,7 @@ func settingOf(item *setting.Item) settingBody {
 	body := settingBody{
 		Key: item.Key, Scope: string(item.Level), Kind: string(item.Kind), Value: nil, Default: nil,
 		Source: string(item.Source), Locked: item.Locked, LockedBy: item.LockedBy, Shadowed: item.Shadowed,
-		DatabaseValue: nil, Apply: string(item.Apply), Secret: item.Secret, Set: item.Set,
+		DatabaseValue: nil, Ignored: item.Ignored, Apply: string(item.Apply), Secret: item.Secret, Set: item.Set,
 		DatabaseLayer: item.Database, ReducesSecurity: item.ReducesSecurity, Description: item.Doc,
 	}
 
@@ -360,7 +361,9 @@ func manageAction(obj identity.Object) identity.Action {
 
 // getSettings serves GET /api/dustpan/v1/settings and the namespace form. It
 // answers 200 with each declared setting of the scope and the revision, which
-// is also the ETag.
+// is also the ETag. The answer of the installation also holds the limits for
+// callers who have not signed in. They are not settings, so the revision does
+// not count them.
 func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	h.getSettingsOf(w, r, p, obj, wholeResource)
 }
@@ -387,8 +390,17 @@ func (h *Handler) getSettingsOf(
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", settingsETag(res.Revision))
+
 	readable := readableSettings(h.hiddenSettings(ctx, p, obj), res)
-	h.writeJSON(ctx, w, http.StatusOK, group.of(h.scopeSettings(obj, readable)))
+	body := group.of(h.scopeSettings(obj, readable))
+
+	if obj.Namespace() == "" && group == wholeResource {
+		h.writeJSON(ctx, w, http.StatusOK, h.installationSettings(body))
+
+		return
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, body)
 }
 
 // patchSettings serves PATCH /api/dustpan/v1/settings and the namespace form.

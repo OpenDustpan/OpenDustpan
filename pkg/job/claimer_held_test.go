@@ -73,8 +73,8 @@ func (o *heldOps) Claim(context.Context, durable.ClaimRequest) (durable.Operatio
 
 	return durable.Operation{
 		ID: id, Key: job.PhaseKey(job.ID(fmt.Sprintf("job-%d", o.claims)), 0), Kind: "", Version: 0, Input: nil,
-		State: durable.StateRunning, Steps: nil, Attempt: 0, Failures: 0, Expiries: 0, DeadlineReleases: 0,
-		LastError:       "",
+		State: durable.StateRunning, Steps: nil, Attempt: 0, Failures: 0, Expiries: 0, LivingExpiries: 0,
+		DeadlineReleases: 0, LastError: "",
 		Claim:           durable.Claim{Operation: id, Owner: "runner-1", Token: 1, ExpiresAt: time.Time{}},
 		CancelRequested: false, NotBefore: time.Time{}, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
 	}, nil

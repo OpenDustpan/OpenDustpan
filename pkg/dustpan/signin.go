@@ -145,27 +145,30 @@ func newSignIn(
 	}
 
 	in := &serverapi.SignIn{
-		Rebind:              nil,
-		Service:             nil,
-		Sessions:            sessions,
-		Limiter:             nil,
-		Stored:              nil,
-		CASAllowedRanges:    rangeTexts(cfg.casAllowed),
-		Admin:               nil,
-		Providers:           providers,
-		PasswordProviders:   nil,
-		Origins:             append([]string{origin}, cfg.allowedOrigins...),
-		PasswordLimiter:     nil,
-		Passkeys:            nil,
-		PasskeySignIn:       nil,
-		PasskeyBeginLimiter: nil,
-		PasskeyLimiter:      nil,
-		DevCode:             nil,
-		DevAdmin:            noDevAdmin,
-		OnDevRefused:        devRefusalAudit(cfg),
-		Sealer:              nil,
-		ChallengeSealer:     nil,
-		Switch:              cfg.providerBinds,
+		Rebind:                   nil,
+		Service:                  nil,
+		Sessions:                 sessions,
+		Limiter:                  nil,
+		Stored:                   nil,
+		CASAllowedRanges:         rangeTexts(cfg.casAllowed),
+		Admin:                    nil,
+		Providers:                providers,
+		PasswordProviders:        nil,
+		Origins:                  append([]string{origin}, cfg.allowedOrigins...),
+		PasswordLimiter:          nil,
+		Passkeys:                 nil,
+		PasskeySignIn:            nil,
+		PasskeyBeginLimiter:      nil,
+		SecondFactorBeginLimiter: nil,
+		PasskeyLimiter:           nil,
+		SecondFactor:             nil,
+		MFA:                      nil,
+		DevCode:                  nil,
+		DevAdmin:                 noDevAdmin,
+		OnDevRefused:             devRefusalAudit(cfg),
+		Sealer:                   nil, StateSealer: nil, OnExchangeLimit: exchangeLimitHook(cfg),
+		ChallengeSealer: nil,
+		Switch:          cfg.providerBinds,
 	}
 
 	if cfg.devSignIn != nil {
@@ -254,6 +257,16 @@ func staticSignInProviders(cfg *settings, base string) ([]serverapi.SignInProvid
 	return providers, nil
 }
 
+// exchangeLimitHook counts each sign-in callback that meets the limit of the token
+// requests. A server with no metrics counts nothing.
+func exchangeLimitHook(cfg *settings) func(serverapi.ExchangeLimit) {
+	return func(l serverapi.ExchangeLimit) {
+		if cfg.observed != nil {
+			cfg.observed.IncSignInExchangeLimit(string(l))
+		}
+	}
+}
+
 // newConsoleSignIn builds the session policy service and the console
 // sign-in of cfg, and sets the session cookie check of cfg for the APIs
 // other than the installation API. A session applies the account
@@ -274,14 +287,14 @@ func newConsoleSignIn(
 	}
 
 	if signIn != nil {
-		// The sign-in seals the access cookie with the ring. A store with no
+		// The sign-in seals the access cookie and the request cookie with the ring. A store with no
 		// session key ring cannot carry a console sign-in.
 		if ring == nil {
 			return nil, nil, fmt.Errorf("%w: the console sign-in needs the session key ring of the store",
 				errSignInSetup)
 		}
 
-		signIn.Sealer = ring.Sealer()
+		signIn.Sealer, signIn.StateSealer = ring.Sealer(), ring.StateSealer()
 		signIn.ChallengeSealer = ring.StateSealer()
 	}
 
@@ -406,21 +419,21 @@ func (tokenInactivity) AccountInactive(o session.Owner, p session.AccountPolicy,
 	}, now)
 }
 
-// signInRequestPruneEvery is the period of the deletion of the expired
-// sign-in requests: one lifetime of a request.
-const signInRequestPruneEvery = session.RequestLifetime
+// usedTicketPruneEvery is the period of the deletion of the expired
+// records of used CAS tickets and passkey responses.
+const usedTicketPruneEvery = session.RequestLifetime
 
-// pruneSignInRequests deletes the expired sign-in requests once each
+// pruneUsedTickets deletes the expired sign-in responses once each
 // signInPruneEvery, until ctx is done. A failed run logs no error
 // text, which may hold driver detail, and the next run tries again.
-func (s *Server) pruneSignInRequests(ctx context.Context) {
-	if s.signInRequests == nil {
+func (s *Server) pruneUsedTickets(ctx context.Context) {
+	if s.usedTickets == nil {
 		return
 	}
 
 	every := s.signInPruneEvery
 	if every <= 0 {
-		every = signInRequestPruneEvery
+		every = usedTicketPruneEvery
 	}
 
 	ticker := time.NewTicker(every)
@@ -431,24 +444,8 @@ func (s *Server) pruneSignInRequests(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.pruneSignInRequestsOnce(ctx)
+			s.pruneUsedTicketsOnce(ctx)
 		}
-	}
-}
-
-// pruneSignInRequestsOnce deletes the expired sign-in requests and the
-// expired records of used CAS tickets once.
-func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
-	s.pruneUsedTicketsOnce(ctx)
-
-	n, err := s.signInRequests.PruneRequests(ctx)
-
-	switch {
-	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
-		s.logger.WarnContext(ctx, "prune of the expired sign-in requests failed")
-	case n > 0:
-		s.logger.InfoContext(ctx, "pruned the expired sign-in requests", slog.Int64("requests", n))
-	default:
 	}
 }
 
@@ -596,12 +593,12 @@ var errSignInUngated = errors.New(
 // checks of the handler. A nil limit means no failure limit, so with tokens
 // it refuses a missing gate, and the server does not start.
 func setSignInLimiters(gates signInGates, tokens *accesstoken.Service, in *serverapi.SignIn) error {
-	// Defense in depth: gatedAuthenticator makes all three gates when the
+	// Defense in depth: gatedAuthenticator makes all the gates when the
 	// store keeps tokens, and the assembly passes them here. This check stays
 	// so that a new order of the assembly or a new caller cannot start the
 	// sign-in routes with no failure limit.
 	if tokens != nil && (gates.signInGate == nil || gates.passwordGate == nil || gates.passkeyGate == nil ||
-		gates.passkeyBeginGate == nil) {
+		gates.passkeyBeginGate == nil || gates.secondFactorBeginGate == nil) {
 		return errSignInUngated
 	}
 
@@ -619,6 +616,10 @@ func setSignInLimiters(gates signInGates, tokens *accesstoken.Service, in *serve
 
 	if gates.passkeyBeginGate != nil {
 		in.PasskeyBeginLimiter = gates.passkeyBeginGate
+	}
+
+	if gates.secondFactorBeginGate != nil {
+		in.SecondFactorBeginLimiter = gates.secondFactorBeginGate
 	}
 
 	return nil

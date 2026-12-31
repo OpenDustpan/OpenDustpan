@@ -91,6 +91,7 @@ func (f *Fetch) Kind(maxAttempts int) durable.KindSpec {
 		Steps: []durable.Step{{Name: stepFetch, Run: func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 			return nil, f.run(ctx, sc.Operation, sc.Operation.Failures+1 >= maxAttempts)
 		}}},
+		EndStuck: nil,
 	}
 }
 
@@ -161,9 +162,11 @@ func (f *Fetch) run(ctx context.Context, op durable.Operation, last bool) error 
 	}
 
 	reason := reasonOf(err, last)
-	// A step that must stop, and a server in maintenance mode, say nothing about
-	// the commit. The operation runs again.
-	if reason == "" || ctx.Err() != nil || errors.Is(err, maintenance.ErrInMaintenance) {
+	// A step that must stop, a server in maintenance mode and a database that
+	// cannot be reached say nothing about the commit. The operation runs again,
+	// also after the last attempt: the runner counts no failure for a gap.
+	if reason == "" || ctx.Err() != nil || errors.Is(err, maintenance.ErrInMaintenance) ||
+		errors.Is(err, namespace.ErrUnreachable) {
 		return err
 	}
 

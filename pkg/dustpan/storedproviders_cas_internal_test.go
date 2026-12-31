@@ -229,23 +229,9 @@ func TestPruneUsedTicketsOnce(t *testing.T) {
 	srv := sweepChainServer(t, log, nil, nil, nil)
 	srv.usedTickets, srv.now = f.lookup.tickets, time.Now
 
-	store, ok := f.lookup.tickets.TicketStore.(session.Store)
-	if !ok {
-		t.Fatal("the ticket store keeps no sessions")
-	}
-
-	sessions, err := session.NewSessions(session.SessionsConfig{
-		Store: store, Providers: nil, Inactivity: nil, Now: time.Now,
-	})
-	if err != nil {
-		t.Fatalf("sessions: %v", err)
-	}
-
-	srv.signInRequests = sessions
-
 	at := srv.now()
 	for name, until := range map[string]time.Time{"old": at, "live": at.Add(time.Hour)} {
-		err = f.lookup.tickets.UseTicket(
+		err := f.lookup.tickets.UseTicket(
 			t.Context(),
 			"campus",
 			session.DigestOfTicket(name),
@@ -257,13 +243,13 @@ func TestPruneUsedTicketsOnce(t *testing.T) {
 		}
 	}
 
-	srv.pruneSignInRequestsOnce(t.Context())
+	srv.pruneUsedTicketsOnce(t.Context())
 
 	if !strings.Contains(log.String(), "tickets=1") {
 		t.Fatalf("log = %q, want a prune of 1 ticket", log.String())
 	}
 
-	err = f.lookup.tickets.UseTicket(t.Context(), "campus", session.DigestOfTicket("live"), at, at.Add(time.Hour))
+	err := f.lookup.tickets.UseTicket(t.Context(), "campus", session.DigestOfTicket("live"), at, at.Add(time.Hour))
 	if !errors.Is(err, session.ErrReplay) {
 		t.Fatalf("second use of the live ticket = %v, want ErrReplay", err)
 	}

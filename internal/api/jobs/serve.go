@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/approvalinfo"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -227,34 +228,6 @@ type phaseResponse struct {
 	ProxyRecords *recordsCompleteness `json:"proxyRecords,omitempty"`
 }
 
-// decisionResponse names the decision record of a stored plan and its result:
-// allow, warn, awaiting-approval, deny or error.
-type decisionResponse struct {
-	Record string    `json:"record"`
-	Result string    `json:"result"`
-	At     time.Time `json:"at"`
-	// NextEvaluationAt is the first time at which the server asks the gates
-	// again. Only the result error has it.
-	NextEvaluationAt *time.Time `json:"nextEvaluationAt,omitempty"`
-}
-
-// decisionOf returns the answer for d, or nil for a phase with no valid decision.
-func decisionOf(d *job.PlanDecision) *decisionResponse {
-	// Defense in depth: the store validates a decision before it keeps it. This
-	// check stays so that a restored row cannot put text into the answer. Such a
-	// decision decides nothing. The check does not rely on the store.
-	if d.Validate() != nil {
-		return nil
-	}
-
-	out := &decisionResponse{Record: string(d.Record), Result: string(d.Result), At: d.At, NextEvaluationAt: nil}
-	if next, again := d.NextEvaluation(); again {
-		out.NextEvaluationAt = &next
-	}
-
-	return out
-}
-
 // recordsCompleteness says if the server has each connection record of a phase.
 type recordsCompleteness struct {
 	// State is pending, complete or not-complete.
@@ -317,13 +290,20 @@ type gateResponse struct {
 	Name string `json:"name"`
 	// Filled is the number of slots of the gate that the approvals fill, after
 	// each approver has been assigned to one slot of one gate.
-	Filled     int      `json:"filled"`
-	Approvals  int      `json:"approvals"`
-	Groups     []string `json:"groups,omitempty"`
-	Users      []string `json:"users,omitempty"`
-	UnitOwners bool     `json:"unitOwners"`
-	AllowSelf  bool     `json:"allowSelf"`
-	BindPlan   bool     `json:"bindPlan"`
+	Filled    int      `json:"filled"`
+	Approvals int      `json:"approvals"`
+	Groups    []string `json:"groups,omitempty"`
+	Users     []string `json:"users,omitempty"`
+	// MachineIDs holds the stable principal IDs of the service principals and
+	// the persons that may approve with an access token.
+	MachineIDs []string `json:"machineIds,omitempty"`
+	// HumansOnly keeps access tokens out of this requirement, even for a principal in MachineIDs.
+	HumansOnly bool `json:"humansOnly,omitempty"`
+	// MachineEligibility describes the named IDs in order. The server sets it.
+	MachineEligibility *approvalinfo.MachineEligibility `json:"machineEligibility,omitempty"`
+	UnitOwners         bool                             `json:"unitOwners"`
+	AllowSelf          bool                             `json:"allowSelf"`
+	BindPlan           bool                             `json:"bindPlan"`
 	// FreshAuthSeconds is the longest age of the fresh step of an approval of
 	// the gate. It is null for a gate that asks for none.
 	FreshAuthSeconds *int `json:"freshAuthSeconds"`
@@ -336,8 +316,10 @@ type approvalResponse struct {
 	Gate string `json:"gate"`
 	// For holds the names of the gates that the approval can fill: the gates
 	// whose groups held the approver when the approver signed.
-	For     []string  `json:"for,omitempty"`
-	Subject string    `json:"subject"`
+	For     []string `json:"for,omitempty"`
+	Subject string   `json:"subject"`
+	// Machine is true when the verdict came with an access token.
+	Machine bool      `json:"machine"`
 	Agent   string    `json:"agent,omitempty"`
 	Verdict string    `json:"verdict"`
 	Comment string    `json:"comment,omitempty"`
@@ -392,7 +374,7 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, p identity.Prin
 
 	if !p.ClaimsJob() {
 		setETag(w, &t.job)
-		h.answerJob(r.Context(), w, http.StatusOK, &t.job)
+		h.answerJob(r.Context(), w, p, &t.job)
 
 		return
 	}
@@ -410,10 +392,10 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, p identity.Prin
 	h.answerOwnJob(r.Context(), w, &t.job)
 }
 
-// answerJob writes the document of j with the status. It names the pool of
-// the job. A failed read of the pool answers 500, and never a document with a
-// silent blank in place of the name.
-func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status int, j *job.Job) {
+// answerJob writes the document of j for p. Only a reader of the gates gets
+// the gates of each plan decision. A job token takes the separate path in
+// answerOwnJob without a read of the decision records.
+func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, p identity.Principal, j *job.Job) {
 	out, err := h.document(ctx, j)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -421,7 +403,8 @@ func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status i
 		return
 	}
 
-	h.writeJSON(ctx, w, status, out)
+	h.fillDecisions(ctx, p, j, &out)
+	h.writeJSON(ctx, w, http.StatusOK, out)
 }
 
 // answerOwnJob writes the document of j for the job token of j. The document names
@@ -536,8 +519,11 @@ func (h *Handler) poolName(ctx context.Context, j *job.Job) (string, error) {
 // setETag sets the ETag header of j: its version, in quotes. The version grows
 // at each change of the job record.
 func setETag(w http.ResponseWriter, j *job.Job) {
-	w.Header().Set("ETag", `"v`+strconv.FormatInt(j.Version, 10)+`"`)
+	w.Header().Set("ETag", etagOf(j))
 }
+
+// etagOf returns the ETag of j: its version, in quotes.
+func etagOf(j *job.Job) string { return `"v` + strconv.FormatInt(j.Version, 10) + `"` }
 
 // answerLocation maps the effective code location of s to its wire shape. It
 // names the source of the location. A repository that job.CheckRepository
@@ -704,8 +690,10 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	}
 
 	for i := range j.Phases {
-		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j.StartedBy, policy, freshRequired))
+		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j, policy, freshRequired))
 	}
+
+	fillStartAction(j, &out)
 
 	if m := j.Restored; m != nil {
 		out.Restored = &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State)}
@@ -781,7 +769,7 @@ func cleanupOf(j *job.Job) *cleanupResponse {
 	return &cleanupResponse{State: string(c.State), Branch: j.Intent.Branch, Reason: c.Reason, At: c.At}
 }
 
-func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {
+func toPhaseResponse(p *job.Phase, j *job.Job, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {
 	out := phaseResponse{
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
 		Refusals: toRefusals(p.Refusals),
@@ -809,33 +797,44 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		out.Plan = plan
 	}
 
-	_, filled := job.GatesProgress(p.Gates, p.Approvals, startedBy, policy, freshRequired)
+	_, filled := job.GatesProgress(p.Gates, p.Approvals, j.StartedBy, policy, freshRequired)
 
 	for i := range p.Gates {
 		g := &p.Gates[i]
 
 		slots := filled[g.Name]
-		status := g.Status(p.Approvals, startedBy, policy, freshRequired)
+		status := g.Status(p.Approvals, j.StartedBy, policy, freshRequired)
 		if g.Type == job.GateConfirmation && status == job.GateOpen {
 			slots = 1
 		}
 
+		conditions := approvalinfo.Conditions{
+			HumansOnly: g.HumansOnly, Window: g.FreshAuth.Set,
+			StarterID: j.StartedByID, DestroyStep: freshRequired && j.Spec.Operation == job.OperationDestroy,
+		}
 		out.Gates = append(out.Gates, gateResponse{
-			Type: string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals, Groups: g.Groups, Users: g.Users,
+			MachineEligibility: conditions.Describe(g.MachineIDs, g.Approvals),
+			Type:               string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals,
+			Groups: g.Groups, Users: g.Users,
+			MachineIDs: g.MachineIDs, HumansOnly: g.HumansOnly,
 			UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
 			FreshAuthSeconds: windowOf(g.FreshAuth), FreshAuthEnforced: g.FreshAuth.Set && freshRequired,
 		})
 	}
 
 	for i := range p.Approvals {
-		a := &p.Approvals[i]
-		out.Approvals = append(out.Approvals, approvalResponse{
-			Gate: string(a.Gate), For: a.For, Subject: a.Subject, Agent: a.Agent, Verdict: string(a.Verdict),
-			Comment: a.Comment, At: a.At,
-		})
+		out.Approvals = append(out.Approvals, toApprovalResponse(&p.Approvals[i]))
 	}
 
 	return out
+}
+
+// toApprovalResponse returns the wire form of a verdict.
+func toApprovalResponse(a *job.Approval) approvalResponse {
+	return approvalResponse{
+		Gate: string(a.Gate), For: a.For, Subject: a.Subject, Machine: a.Machine(), Agent: a.Agent,
+		Verdict: string(a.Verdict), Comment: a.Comment, At: a.At,
+	}
 }
 
 // windowOf returns the seconds of the window f, or nil for none.

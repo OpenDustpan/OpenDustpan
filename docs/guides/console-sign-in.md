@@ -236,8 +236,8 @@ The rules:
   provider while `signIn.localPassword.enabled` is `"false"`. The answer is
   409 with the code `local-user.no-sign-in-path`, the server changes
   nothing, and it writes an audit entry with the outcome `denied`. Else no
-  person could sign in. Set `signIn.localPassword.enabled` to `"true"` or
-  to `null` first, or add another identity provider. When the server
+  person could sign in. Set `signIn.localPassword.enabled` to `null` first,
+  or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
 - A rebind is for LDAP providers only. See
@@ -425,14 +425,27 @@ a service principal.
 
 1. The console sends the browser to
    `GET /api/server/sign-in/<provider ID>?return=<path>`. The return path
-   must be a path of this server, for example `/console`.
-2. The server stores the sign-in request for 10 minutes. It sets the
-   `__Host-dustpan_signin` cookie and sends the browser to the provider.
-3. The provider sends the browser back to the callback. The server checks
-   the state against the cookie, uses the request once, and checks the ID
-   token.
+   must be a path of this server, for example `/console`, of at most 1024
+   bytes.
+2. The server encrypts the sign-in request into the `__Host-dustpan_signin`
+   cookie and sends the browser to the provider. The server stores no
+   request. The cookie works for 10 minutes.
+3. The provider sends the browser back to the callback. The server deletes
+   the cookie, checks the state against it, and checks the ID token. Each
+   server sends the code of a callback once. It keeps the used callbacks in
+   memory for 10 minutes, and does not share them with the other servers of
+   the installation. So the provider must accept each code only once too. If
+   it does not, a copy of the callback URL and of the cookie can sign in again
+   on another server, or after a restart, until the cookie expires.
 4. The server sets the `__Host-dustpan_session` cookie and sends the
    browser to the return path.
+
+Each server exchanges at most 64 codes at once with each provider. A sign-in over
+this limit waits up to 3 seconds for a place. Without a place, the answer is `503`
+with the code `sign-in.provider-busy`. Start the sign-in again after 5 seconds. The
+metric `dustpan_signin_exchange_limit_total` counts these sign-ins. Local users and
+break-glass accounts do not use this path, so they can sign in while a provider is
+busy.
 
 Both cookies are `Secure` and `HttpOnly`, with the path `/` and no domain.
 The `__Host-dustpan_signin` cookie is `SameSite=Lax`, so the browser sends it
@@ -509,8 +522,8 @@ one.
 
 The rules of this section apply when the installation setting
 `freshAuthEnabled` is on. Its default is `false`: the server then asks for no
-fresh sign-in, and an access token that holds the grant may approve a `destroy`
-and make a setting weaker. See "The setting freshAuthEnabled" in
+fresh sign-in, and an access token that holds the grant may make a setting
+weaker. A token approves a job only when a requirement names its principal. See "The setting freshAuthEnabled" in
 [approval rules](approval-rules.md).
 
 A signed-in person can create and rotate access tokens from the console,
@@ -580,20 +593,21 @@ record in the fields `freshKind` and `freshAt`.
 | --- | --- |
 | A passkey with user verification | Yes. Only a local user or a break-glass account can sign in with a passkey. |
 | A password and a second factor | Yes, for each sign-in method. |
-| A new authentication at an OpenID Connect or CAS provider | Yes. |
-| A password alone, local or LDAP | Only for a person with no passkey, when there is no configured or enabled OpenID Connect, CAS, plain OAuth 2.0 or trusted-header provider. A damaged provider still counts. |
+| A new authentication at an OpenID Connect, SAML or CAS provider | Yes. |
+| A password alone, local or LDAP | Only for a person with no factor. A configured or enabled identity provider or a policy that requires a factor for all users rules this out. A damaged provider still counts. The policy requires a factor when both `mfa.enabled` and `mfa.requireForAll` are on. |
 | A plain OAuth 2.0 provider or the trusted header of a proxy | No. Make the change as a local user with a passkey. |
 | A dev sign-in, or a session renewed after a password change | No. |
 
 An agent never does a fresh step.
 
-Some steps do not read this record yet. They read only the time of the
-last sign-in of the session: the reveal of a state value through the
-Pulumi Cloud-compatible API or the TFE-compatible API, the reveal of a
-profile value, a change of an issuer, and a change of a trust rule bundle.
-For these steps, each new sign-in in the table gives a fresh step, also a
-password alone, a plain OAuth 2.0 sign-in with `fresh=1` and a sign-in
-through the trusted header.
+Some steps read this record only while built-in MFA is on (`mfa.enabled`):
+the reveal of a state value through the Pulumi Cloud-compatible API or the
+TFE-compatible API, the reveal of a profile value, and a change of an issuer,
+a trust rule or a trust rule bundle.
+While built-in MFA is off, these steps read only the time of the last sign-in
+of the session. Each new sign-in then gives a fresh step, also a password
+alone, a plain OAuth 2.0 sign-in with `fresh=1` and a sign-in through the
+trusted header.
 
 A person who has no step that counts gets 403 with `mfa.fresh-step-required`
 and the message `this change needs a fresh step with a factor, and this
@@ -630,26 +644,34 @@ the limit. The audit entry of each refused sign-in records the real reason,
 the provider ID and the method kind (`oidc` or `oauth`) in its changes with
 the keys `reason`, `provider` and `method`. The reason is one of these:
 
-- `callback does not match the sign-in request`: the state, the sign-in
-  cookie or the stored sign-in request does not match, or the request was
-  used before.
+- `callback does not match the sign-in request`: the sign-in cookie is
+  missing, changed or older than 10 minutes, or the state or the provider
+  does not match it. A reload of the callback page gives this reason, because
+  the first callback deleted the cookie. A restore, the end of all sessions and
+  a key ring that the server cannot read give it too. The server log then has
+  the line `the sign-in request cookie does not open` with the cause. A forged cookie
+  that names an unknown key writes this line too.
 - `identity provider answered an error`: the provider sent an error in the
-  callback, or its token endpoint refused the code.
+  callback, or its token endpoint refused the code. A copy of
+  a used callback gives this reason when another server of the installation
+  answered the first one.
 - `ID token was refused`: an OpenID Connect provider sent an ID token that
   failed a check. A plain OAuth 2.0 provider has no ID token and never has
   this reason.
 - `identity provider answer failed a check`: another answer of the provider
   failed a check, for example the user-info answer of a plain OAuth 2.0
   provider.
-- `identity provider is not available`: the provider did not answer, or the
-  network refused the connection.
+- `identity provider is not available`: the provider did not answer, the
+  network refused the connection, or all 64 places for a sign-in through this
+  provider on this server were in use.
 - `sign-in provider is off`: the provider is turned off.
 - `sign-in assertion is not valid`: the sign-in method accepted the answer,
   and the second check of the server refused it. The password sign-in of a
   local user has this check and this reason too.
 - `sign-in input is not valid`: the callback failed the form check of the
   method.
-- `sign-in value was used before`: a one-use value came a second time.
+- `sign-in value was used before`: a one-use value came a second time. A copy
+  of a used callback with its cookie gives this reason.
 - `sign-in method failed for a reason that the service does not know`: the
   method returned an error of no known class. The sign-in fails closed.
 - `no principal`, `principal is disabled`, `principal cannot sign in through

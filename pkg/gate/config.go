@@ -73,6 +73,11 @@ type UserResolver interface {
 	// ResolveUser returns the principal with this exact subject, or ErrNotFound
 	// for an absent, disabled or ineligible principal. A read failure is an error.
 	ResolveUser(ctx context.Context, name string) (UserRef, error)
+	// ResolveMachine returns the principal with this exact stable ID that can
+	// approve with an access token: an enabled person or service principal.
+	// It returns ErrNotFound for an absent, disabled or ineligible principal.
+	// A name never matches. A read failure is an error.
+	ResolveMachine(ctx context.Context, id string) (UserRef, error)
 }
 
 // ConfigService reads and writes the gates, the access limits, the approval
@@ -269,7 +274,7 @@ func (s *ConfigService) PutApprovalDefault(
 		return ApprovalDefault{}, err
 	}
 
-	approvers, err := s.checkApprovers(ctx, d.Approvers, d.Count, d.FreshAuth)
+	approvers, err := s.checkApprovers(ctx, ScopedDefaultRequirement(d.Scope), d.Approvers, d.Count, d.FreshAuth)
 	if err != nil {
 		return ApprovalDefault{}, err
 	}
@@ -381,7 +386,7 @@ func (s *ConfigService) PutApprovalRule(
 		return ApprovalRule{}, err
 	}
 
-	approvers, err := s.checkApprovers(ctx, r.Approvers, r.Count, r.FreshAuth)
+	approvers, err := s.checkApprovers(ctx, RuleRequirement(r.ID), r.Approvers, r.Count, r.FreshAuth)
 	if err != nil {
 		return ApprovalRule{}, err
 	}

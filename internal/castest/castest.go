@@ -136,6 +136,7 @@ type Server struct {
 	login       Person
 	redirectTo  string
 	services    []string
+	renew       []string
 	slowFor     time.Duration
 	validations atomic.Int64
 	pgtURLs     atomic.Int64
@@ -165,6 +166,7 @@ func New(tb testing.TB, cfg Config) *Server {
 		login:       Person{AuthTime: time.Time{}, Attributes: nil, User: ""},
 		redirectTo:  cfg.RedirectTo,
 		services:    nil,
+		renew:       nil,
 		slowFor:     slow,
 		validations: atomic.Int64{},
 		pgtURLs:     atomic.Int64{},
@@ -257,6 +259,14 @@ func (s *Server) PGTURLs() int64 {
 	return s.pgtURLs.Load()
 }
 
+// ValidationRenew returns all values of renew in the last validation request.
+func (s *Server) ValidationRenew() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.renew)
+}
+
 // Services returns the service URLs of the validation requests, in order.
 func (s *Server) Services() []string {
 	s.mu.Lock()
@@ -304,6 +314,7 @@ func (s *Server) serveValidate(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	s.services = append(s.services, q.Get("service"))
+	s.renew = slices.Clone(q["renew"])
 	tk, ok := s.tickets[q.Get("ticket")]
 	delete(s.tickets, q.Get("ticket"))
 	s.mu.Unlock()

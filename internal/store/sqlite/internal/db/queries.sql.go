@@ -1569,6 +1569,25 @@ func (q *Queries) CountDeclaredFollowers(ctx context.Context, arg CountDeclaredF
 	return count, err
 }
 
+const countDurableHeartbeatAfter = `-- name: CountDurableHeartbeatAfter :one
+SELECT COUNT(*) FROM durable_heartbeats
+WHERE owner = ?1 AND at_ms > ?2
+`
+
+type CountDurableHeartbeatAfterParams struct {
+	Owner       string
+	ExpiredAtMs int64
+}
+
+// Counts the heartbeat of the owner when its time is after the expiry of a
+// claim: 1 when the owner lived past the expiry, else 0.
+func (q *Queries) CountDurableHeartbeatAfter(ctx context.Context, arg CountDurableHeartbeatAfterParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countDurableHeartbeatAfter, arg.Owner, arg.ExpiredAtMs)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countDurableStep = `-- name: CountDurableStep :one
 SELECT COUNT(*) FROM durable_steps WHERE operation_id = ? AND name = ?
 `
@@ -4078,40 +4097,6 @@ func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProv
 	return result.RowsAffected()
 }
 
-const createSignInRequest = `-- name: CreateSignInRequest :execrows
-INSERT INTO sign_in_requests (digest, provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT DO NOTHING
-`
-
-type CreateSignInRequestParams struct {
-	Digest      string
-	Provider    string
-	Nonce       string
-	Verifier    string
-	ReturnPath  string
-	CreatedAtMs int64
-	ExpiresAtMs int64
-	MaxAgeMs    sql.NullInt64
-}
-
-func (q *Queries) CreateSignInRequest(ctx context.Context, arg CreateSignInRequestParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, createSignInRequest,
-		arg.Digest,
-		arg.Provider,
-		arg.Nonce,
-		arg.Verifier,
-		arg.ReturnPath,
-		arg.CreatedAtMs,
-		arg.ExpiresAtMs,
-		arg.MaxAgeMs,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const createStack = `-- name: CreateStack :execrows
 INSERT INTO stacks (namespace, project, name, id, version, created_at_ms, updated_at_ms)
 VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -4789,6 +4774,17 @@ type DeleteDriftResultParams struct {
 
 func (q *Queries) DeleteDriftResult(ctx context.Context, arg DeleteDriftResultParams) error {
 	_, err := q.db.ExecContext(ctx, deleteDriftResult, arg.UnitID, arg.Namespace)
+	return err
+}
+
+const deleteDurableExpiries = `-- name: DeleteDurableExpiries :exec
+DELETE FROM durable_expiries WHERE operation_id = ?
+`
+
+// Removes the counted expiries of an operation that runs again: its count
+// starts at 0, so no later check must take one of them from it.
+func (q *Queries) DeleteDurableExpiries(ctx context.Context, operationID string) error {
+	_, err := q.db.ExecContext(ctx, deleteDurableExpiries, operationID)
 	return err
 }
 
@@ -6219,6 +6215,40 @@ func (q *Queries) DeleteProxyRuleSet(ctx context.Context, arg DeleteProxyRuleSet
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteRefutedDurableExpiries = `-- name: DeleteRefutedDurableExpiries :many
+DELETE FROM durable_expiries
+WHERE operation_id = ?1 AND EXISTS (
+    SELECT 1 FROM durable_heartbeats AS h
+    WHERE h.owner = durable_expiries.owner AND h.at_ms > durable_expiries.expired_at_ms
+)
+RETURNING expired_at_ms
+`
+
+// Deletes the counted expiries of one operation whose owner wrote a heartbeat
+// after the expiry: that instance lived through a gap.
+func (q *Queries) DeleteRefutedDurableExpiries(ctx context.Context, operationID string) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, deleteRefutedDurableExpiries, operationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var expired_at_ms int64
+		if err := rows.Scan(&expired_at_ms); err != nil {
+			return nil, err
+		}
+		items = append(items, expired_at_ms)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteRegistryBlobHoldsOfHolder = `-- name: DeleteRegistryBlobHoldsOfHolder :exec
@@ -8549,7 +8579,8 @@ func (q *Queries) GetBackup(ctx context.Context, id string) (Backup, error) {
 }
 
 const getBackupStatus = `-- name: GetBackupStatus :one
-SELECT b.id, b.state, b.started_at_ms, b.ended_at_ms, b.target, b.error, b.attempt, CAST(COALESCE(o.expiries, 0) AS INTEGER) AS expiry_count
+SELECT b.id, b.state, b.started_at_ms, b.ended_at_ms, b.target, b.error, b.attempt, CAST(COALESCE(o.expiries, 0) AS INTEGER) AS expiry_count,
+    CAST(COALESCE(o.living_expiries, 0) AS INTEGER) AS living_expiry_count
 FROM backups b
 LEFT JOIN durable_operations o
   ON o.start_key = ?1 || b.id AND o.kind = ?2
@@ -8563,8 +8594,9 @@ type GetBackupStatusParams struct {
 }
 
 type GetBackupStatusRow struct {
-	Backup      Backup
-	ExpiryCount int64
+	Backup            Backup
+	ExpiryCount       int64
+	LivingExpiryCount int64
 }
 
 func (q *Queries) GetBackupStatus(ctx context.Context, arg GetBackupStatusParams) (GetBackupStatusRow, error) {
@@ -8579,6 +8611,7 @@ func (q *Queries) GetBackupStatus(ctx context.Context, arg GetBackupStatusParams
 		&i.Backup.Error,
 		&i.Backup.Attempt,
 		&i.ExpiryCount,
+		&i.LivingExpiryCount,
 	)
 	return i, err
 }
@@ -9369,7 +9402,7 @@ func (q *Queries) GetDriftResult(ctx context.Context, arg GetDriftResultParams) 
 }
 
 const getDurableOperation = `-- name: GetDurableOperation :one
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
     required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE id = ?
@@ -9387,6 +9420,7 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 		&i.State,
 		&i.Attempt,
 		&i.Expiries,
+		&i.LivingExpiries,
 		&i.DeadlineReleases,
 		&i.Failures,
 		&i.LastError,
@@ -9406,7 +9440,7 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 }
 
 const getDurableOperationByKey = `-- name: GetDurableOperationByKey :one
-SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
+SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
     required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE start_key = ?
@@ -9424,6 +9458,7 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.State,
 		&i.Attempt,
 		&i.Expiries,
+		&i.LivingExpiries,
 		&i.DeadlineReleases,
 		&i.Failures,
 		&i.LastError,
@@ -11301,7 +11336,7 @@ func (q *Queries) GetLatestStateVersionOfClaim(ctx context.Context, arg GetLates
 }
 
 const getLiveClaimOfStateVersion = `-- name: GetLiveClaimOfStateVersion :one
-SELECT c.id, c.base, c.job_id, v.holder, v.serial AS client_serial, v.force, c.last_client_serial,
+SELECT c.id, c.base, c.no_state, c.strict_case, c.job_id, v.holder, v.origin_attempt, v.serial AS client_serial, v.force, c.last_client_serial,
        CAST(COALESCE(b.serial, -1) AS INTEGER) AS base_serial
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 LEFT JOIN state_versions AS b ON b.id = c.base AND b.workspace_id = c.workspace_id AND b.status = 'finalized'
@@ -11318,8 +11353,11 @@ type GetLiveClaimOfStateVersionParams struct {
 type GetLiveClaimOfStateVersionRow struct {
 	ID               string
 	Base             string
+	NoState          int64
+	StrictCase       string
 	JobID            string
 	Holder           string
+	OriginAttempt    string
 	ClientSerial     int64
 	Force            bool
 	LastClientSerial int64
@@ -11339,8 +11377,11 @@ func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveCla
 	err := row.Scan(
 		&i.ID,
 		&i.Base,
+		&i.NoState,
+		&i.StrictCase,
 		&i.JobID,
 		&i.Holder,
+		&i.OriginAttempt,
 		&i.ClientSerial,
 		&i.Force,
 		&i.LastClientSerial,
@@ -16933,13 +16974,36 @@ func (q *Queries) InsertDeletedInventory(ctx context.Context, arg InsertDeletedI
 	return err
 }
 
+const insertDurableExpiry = `-- name: InsertDurableExpiry :exec
+INSERT INTO durable_expiries (operation_id, claim_token, owner, expired_at_ms)
+VALUES (?1, ?2, ?3, ?4)
+`
+
+type InsertDurableExpiryParams struct {
+	OperationID string
+	ClaimToken  int64
+	Owner       string
+	ExpiredAtMs int64
+}
+
+// Keeps an expired claim that a takeover counts.
+func (q *Queries) InsertDurableExpiry(ctx context.Context, arg InsertDurableExpiryParams) error {
+	_, err := q.db.ExecContext(ctx, insertDurableExpiry,
+		arg.OperationID,
+		arg.ClaimToken,
+		arg.Owner,
+		arg.ExpiredAtMs,
+	)
+	return err
+}
+
 const insertDurableOperation = `-- name: InsertDurableOperation :exec
 
 INSERT INTO durable_operations (
-    id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
+    id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
     required_labels, avoid_owners, avoid_until_ms
-) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?, '[]', 0)
+) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?, '[]', 0)
 `
 
 type InsertDurableOperationParams struct {
@@ -20667,6 +20731,18 @@ func (q *Queries) LastAuditEntryOfAction(ctx context.Context, arg LastAuditEntry
 		&i.SubjectNamespace,
 	)
 	return i, err
+}
+
+const lastDurableStepAt = `-- name: LastDurableStepAt :one
+SELECT CAST(COALESCE(MAX(done_at_ms), 0) AS INTEGER) AS done_at_ms FROM durable_steps WHERE operation_id = ?
+`
+
+// Returns the time of the last recorded step of an operation, or 0.
+func (q *Queries) LastDurableStepAt(ctx context.Context, operationID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, lastDurableStepAt, operationID)
+	var done_at_ms int64
+	err := row.Scan(&done_at_ms)
+	return done_at_ms, err
 }
 
 const lastSelfServiceBlueprintVersion = `-- name: LastSelfServiceBlueprintVersion :one
@@ -32527,18 +32603,6 @@ func (q *Queries) PruneSignInFailures(ctx context.Context, windowEndMs int64) (i
 	return result.RowsAffected()
 }
 
-const pruneSignInRequests = `-- name: PruneSignInRequests :execrows
-DELETE FROM sign_in_requests WHERE expires_at_ms <= ?
-`
-
-func (q *Queries) PruneSignInRequests(ctx context.Context, expiresAtMs int64) (int64, error) {
-	result, err := q.db.ExecContext(ctx, pruneSignInRequests, expiresAtMs)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const pruneUsedAssertions = `-- name: PruneUsedAssertions :execrows
 DELETE FROM used_assertions WHERE until_ms <= ?
 `
@@ -36671,36 +36735,6 @@ func (q *Queries) TakePasskeyChallenge(ctx context.Context, digest string) (Pass
 	return i, err
 }
 
-const takeSignInRequest = `-- name: TakeSignInRequest :one
-DELETE FROM sign_in_requests WHERE digest = ?
-RETURNING provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, max_age_ms
-`
-
-type TakeSignInRequestRow struct {
-	Provider    string
-	Nonce       string
-	Verifier    string
-	ReturnPath  string
-	CreatedAtMs int64
-	ExpiresAtMs int64
-	MaxAgeMs    sql.NullInt64
-}
-
-func (q *Queries) TakeSignInRequest(ctx context.Context, digest string) (TakeSignInRequestRow, error) {
-	row := q.db.QueryRowContext(ctx, takeSignInRequest, digest)
-	var i TakeSignInRequestRow
-	err := row.Scan(
-		&i.Provider,
-		&i.Nonce,
-		&i.Verifier,
-		&i.ReturnPath,
-		&i.CreatedAtMs,
-		&i.ExpiresAtMs,
-		&i.MaxAgeMs,
-	)
-	return i, err
-}
-
 const touchAccessToken = `-- name: TouchAccessToken :exec
 UPDATE access_tokens SET last_used_at_ms = CAST(?1 AS INTEGER)
 WHERE id = ?2
@@ -37140,7 +37174,7 @@ func (q *Queries) UpdateCollectionDefaults(ctx context.Context, arg UpdateCollec
 
 const updateDurableOperation = `-- name: UpdateDurableOperation :exec
 UPDATE durable_operations
-SET state = ?, attempt = ?, expiries = ?, deadline_releases = ?, failures = ?, last_error = ?, claim_owner = ?, claim_token = ?,
+SET state = ?, attempt = ?, expiries = ?, living_expiries = ?, deadline_releases = ?, failures = ?, last_error = ?, claim_owner = ?, claim_token = ?,
     claim_expires_at_ms = ?, cancel_requested = ?, cancel_requested_at_ms = ?, not_before_ms = ?, updated_at_ms = ?,
     avoid_owners = ?, avoid_until_ms = ?
 WHERE id = ?
@@ -37150,6 +37184,7 @@ type UpdateDurableOperationParams struct {
 	State               string
 	Attempt             int64
 	Expiries            int64
+	LivingExpiries      int64
 	DeadlineReleases    int64
 	Failures            int64
 	LastError           string
@@ -37171,6 +37206,7 @@ func (q *Queries) UpdateDurableOperation(ctx context.Context, arg UpdateDurableO
 		arg.State,
 		arg.Attempt,
 		arg.Expiries,
+		arg.LivingExpiries,
 		arg.DeadlineReleases,
 		arg.Failures,
 		arg.LastError,

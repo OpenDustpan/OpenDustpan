@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // storingPasses is fakePasses with the last step of the store: it keeps the
@@ -113,7 +114,14 @@ func (r keyedPassRig) post(t *testing.T, body string) *httptest.ResponseRecorder
 func inSession(t *testing.T) context.Context {
 	t.Helper()
 
-	return sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: time.UnixMilli(1), Provider: "corp"})
+	return sessionauth.WithSession(t.Context(), sessionauth.SignIn{
+		At: time.UnixMilli(1), Provider: "corp",
+		Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+		Owner: session.Owner{
+			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+			Kind: "", BreakGlass: false,
+		},
+	})
 }
 
 // postAs sends body with the key "k1" and the credential token.

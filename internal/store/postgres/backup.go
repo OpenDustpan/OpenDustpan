@@ -556,7 +556,7 @@ func pgControlTables() []pgCopyTable {
 			table: backup.TableDurableOperations,
 			columns: []string{
 				"id", "start_key", "kind", "input", pgColVersion, "state", pgColAttempt, "expiries",
-				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
+				"living_expiries", "deadline_releases", "failures", "last_error", "claim_owner", pgColClaimToken,
 				"claim_expires_at_ms", "cancel_requested",
 				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
 				"avoid_owners", "avoid_until_ms",
@@ -801,6 +801,18 @@ func pgUploadAttemptTables() []pgCopyTable {
 	}
 }
 
+// pgColClaimToken is the column that holds the token of a claim.
+const pgColClaimToken = "claim_token"
+
+// pgDurableExpiries is the emptied table of the counted expiries.
+func pgDurableExpiries() pgCopyTable {
+	return pgCopyTable{
+		table:   backup.TableDurableExpiries,
+		columns: []string{pgColOperationID, pgColClaimToken, pgColOwner, "expired_at_ms"},
+		orderBy: []string{pgColOperationID, pgColClaimToken},
+	}
+}
+
 // pgEmptiedBaseTables lists the emptied tables that are not claim tables.
 func pgEmptiedBaseTables() []pgCopyTable {
 	return []pgCopyTable{
@@ -817,6 +829,7 @@ func pgEmptiedBaseTables() []pgCopyTable {
 			columns: []string{"id", "wrapped_key", pgColWrapperID},
 			orderBy: []string{"id"},
 		},
+		pgDurableExpiries(),
 		{
 			table:   backup.TableDurableHeartbeats,
 			columns: []string{pgColOwner, pgColAtMs, "lease_ms"},
@@ -854,7 +867,7 @@ func pgEmptiedBaseTables() []pgCopyTable {
 			table: backup.TableJobTokens,
 			columns: []string{
 				pgColDigest, pgColNamespaceID, "starter_id", pgColJobID, pgColUnitTool,
-				pgColUnitID, "claim_operation", "claim_token", pgColExpiresAtMs, pgColCreatedAtMs,
+				pgColUnitID, "claim_operation", pgColClaimToken, pgColExpiresAtMs, pgColCreatedAtMs,
 			},
 			orderBy: []string{"digest"},
 		},
@@ -954,14 +967,6 @@ func pgCopySessionTables() []pgCopyTable {
 				"ended_at_ms", "end_reason", "sign_in_reason", "source_ip", "user_agent", "generation",
 			},
 			orderBy: []string{"id"},
-		},
-		{
-			table: "sign_in_requests",
-			columns: []string{
-				pgColDigest, "provider", "nonce", "verifier", "return_path", pgColCreatedAtMs, pgColExpiresAtMs,
-				"max_age_ms",
-			},
-			orderBy: []string{pgColDigest},
 		},
 		{
 			table:   "oidc_providers",
@@ -2619,23 +2624,25 @@ func (s *Store) GetBackup(ctx context.Context, id backup.ID) (backup.Record, err
 
 // GetBackupStatus implements backup.Registry: the backup row and the claim
 // expiries of its operation, read in one statement.
-func (s *Store) GetBackupStatus(ctx context.Context, id backup.ID) (backup.Record, int64, error) {
+func (s *Store) GetBackupStatus(ctx context.Context, id backup.ID) (backup.Record, durable.ExpiryCounts, error) {
 	row, err := s.queries.GetBackupStatus(ctx, db.GetBackupStatusParams{
 		Prefix: backup.OperationKeyPrefix,
 		Kind:   string(backup.OperationKind),
 		ID:     id.String(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return backup.Record{}, 0, backup.ErrNotFound
+		return backup.Record{}, durable.ExpiryCounts{}, backup.ErrNotFound
 	}
 	if err != nil {
-		return backup.Record{}, 0, fmt.Errorf("select backup status: %w", err)
+		return backup.Record{}, durable.ExpiryCounts{}, fmt.Errorf("select backup status: %w", err)
 	}
 	record, err := backupRecord(row.Backup)
 	if err != nil {
-		return backup.Record{}, 0, err
+		return backup.Record{}, durable.ExpiryCounts{}, err
 	}
-	return record, row.ExpiryCount, nil
+	return record, durable.ExpiryCounts{
+		Expiries: int(row.ExpiryCount), Living: int(row.LivingExpiryCount),
+	}, nil
 }
 
 // ListBackups implements backup.Registry: every backup row, newest first.

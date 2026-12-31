@@ -190,7 +190,7 @@ func stored(row *Row) (filesets.Record, error) {
 	}
 
 	if !rec.RedactedAt.IsZero() {
-		return rec, fmt.Errorf("file set %s: %w", rec.Ref.Digest, history.ErrRedacted)
+		return rec, fmt.Errorf("file set: %w", history.ErrRedacted)
 	}
 
 	return rec, nil
@@ -313,7 +313,7 @@ func targetOf(ctx context.Context, tx Tx, in *jobstore.RedactInput) (jobstore.Re
 	}
 
 	if !found {
-		return jobstore.RedactTarget{}, fmt.Errorf("%w: file set %s", history.ErrItemNotFound, in.Redaction.Item.Item)
+		return jobstore.RedactTarget{}, fmt.Errorf("file set: %w", history.ErrItemNotFound)
 	}
 
 	rec, err := Decode(&row)

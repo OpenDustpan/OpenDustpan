@@ -22,6 +22,10 @@ The server SHALL write, in the transaction of each namespace creation, one store
 - **WHEN** an operator creates a namespace
 - **THEN** the namespace has one stored grant of each of the roles `housekeeping-agent-run-reaper`, `housekeeping-history-retention`, `housekeeping-history-shred`, `housekeeping-issuer-rotation`, `housekeeping-job-reconcile`, `housekeeping-profile-purge`, `housekeeping-saved-view-cleanup` and `housekeeping-write-back-cleanup`, each with a creator and a time
 
+#### Scenario: Each new grant has an audit entry
+- **WHEN** an operator creates a namespace
+- **THEN** the audit chain of the namespace has one entry for each of the eight stored grants, and each entry names the role, the namespace, the server as the actor and the time of the grant
+
 #### Scenario: Revoked grant stays revoked
 - **WHEN** an operator revokes one of these grants and then creates another namespace
 - **THEN** the revoked grant stays revoked and the new namespace has its own grant of each role

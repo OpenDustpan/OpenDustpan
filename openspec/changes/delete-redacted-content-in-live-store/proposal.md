@@ -6,24 +6,26 @@ Issue: #6094 (the part for the live blob store). It also closes #1977 for a reda
 
 Today the server marks the item and its key, and refuses each read. It does not delete a byte. The sealed content and the wrapped item key stay in the blob store. A person who can read the blob store and holds the key-encryption key can still open them. `docs/guides/jobs.md` says so: "It does not delete the encrypted bytes yet."
 
+The owner decision of 31 December 2026 governs this change. A redaction immediately blocks reads. The durable retry history stays across failures, server restarts and restores. The server verifies the removal of the live ciphertext and of the wrapped keys separately. The user sees **access removed**, **deletion pending** and **deleted from live storage** as distinct facts. Recording an attempt is not evidence that a deletion completed, and no live state or record implies that a backup copy was erased.
+
 The user path that this change must make work:
 
-1. **API.** The administrator redacts a log version. The answer has the field `deletion` with the state.
-2. **API.** They read the job later. The redacted version shows `done` with a time, or `pending` or `refused` with a reason.
+1. **API.** The administrator redacts a log version. The redaction transaction marks the item and its item key, so each read fails at once (**access removed**). The answer has the field `deletion` with the state `pending` (**deletion pending**).
+2. **API.** They read the job later. The item still shows **access removed**. While the live target is `pending` or `refused`, it shows **deletion pending** with the reason and, when one exists, the time of the next try. Only after a try verifies both the wrapped key and the content are gone does it show **deleted from live storage** with a time.
 3. **API.** They list the blob keys of the redaction, to look for copies that the server cannot reach.
-4. **Docs page.** The guide says what each reason means and which one command helps.
+4. **Docs page.** The guide uses the three labels, says what each reason means, names the one command that helps, and says that backup copies and old object versions stay until their own deletion verifies them.
 
 What the person may meet, and the command that helps:
 
 | State and reason | What it says | The command that helps |
 | --- | --- | --- |
-| `pending`, `unreachable` | The blob store does not answer. The server tries again at the time in `nextTryAt`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
-| `pending`, `backup-running` | A backup or a restore runs. The server deletes after it. | the same |
-| `refused`, `old-versions-remain` | The bucket keeps old object versions, so the bytes are still there. An operator deletes the versions of the listed keys. | `GET /api/dustpan/v1/namespaces/{namespace}/redactions/{redaction_id}/keys` |
-| `refused`, `delete-refused` | The store refuses the delete, for example because of a missing permission. | the same |
-| `pending`, `not-allowed` | The server principal has no grant on the namespace. | `POST /api/server/namespaces/{namespace}/grants` with the role `housekeeping-history-shred` |
+| `pending`, `unreachable` | Deletion is pending. The blob store does not answer. The server tries again at the time in `nextTryAt`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
+| `pending`, `backup-running` | Deletion is pending. A backup or a restore runs. The server deletes after it. | the same |
+| `refused`, `old-versions-remain` | Deletion is pending and needs a person. The bucket keeps old object versions, so the bytes are still there. An operator deletes the versions of the listed keys. | `GET /api/dustpan/v1/namespaces/{namespace}/redactions/{redaction_id}/keys` |
+| `refused`, `delete-refused` | Deletion is pending and needs a person. The store refuses the delete, for example because of a missing permission. | the same |
+| `pending`, `not-allowed` | Deletion is pending. The server principal has no grant on the namespace. | `POST /api/server/namespaces/{namespace}/grants` with the role `housekeeping-history-shred` |
 
-The guide gives the other reasons too: `invalid-record`, `no-keys`, `no-erase`, `still-used`, `upload-window`, `restore-running` and `time-limit`.
+The guide gives the other reasons too: `invalid-record`, `no-keys`, `no-erase`, `still-used`, `upload-window`, `restore-running` and `time-limit`. `pending` and `refused` both show **deletion pending**; `done` shows **deleted from live storage**. **Access removed** is true from the redaction commit in each of these states.
 
 Evidence for the claims above:
 
@@ -33,14 +35,18 @@ Evidence for the claims above:
 
 ## What Changes
 
-- A redaction of a stored plan, a job log version or a file set stores the exact keys of its blobs. The store reads them in the transaction of the redaction. No caller can pass a key.
-- After the commit, the server deletes the wrapped item key and then the content from the live blob store. It tries again until the store shows no copy.
-- The state of the delete, its reason and its next try are in the API, in the audit log and in a metric. A new read of the redaction record shows them for each kind of item, also for a file set.
+- A redaction of a stored plan, a job log version or a file set stores the exact keys of its blobs. The store reads them in the transaction of the redaction. No caller can pass a key. The same transaction blocks each read at once. This is **access removed**; it does not depend on a delete.
+- After the commit, each durable try deletes the wrapped item key blobs and then the content blobs from the live blob store. Each try stores its attempt, new key blobs, failure reason, next try and progress in the same transaction as its audit entry. The history survives failures, server restarts and restores.
+- A try reports **deleted from live storage** only after it verifies separately that the live store holds no content blob and no wrapped-key blob of the item. The state stays **deletion pending** after an attempt that did not verify both. An audit entry or a failed erase is not evidence of deletion.
+- The state of the delete, its reason and its next try are in the API, in the audit log and in a metric. The API uses the labels **access removed**, **deletion pending** and **deleted from live storage** distinctly. A new read of the redaction record shows the state for each kind of item, also for a file set.
+- Backup copies are separate. A live try, a live `done` state and a live audit entry never state or imply that a backup copy was erased. Backup targets keep their own state and retention.
 - A new housekeeping principal `housekeeping:history-shred` does the work with a stored grant on each namespace.
+
+The work lands in parts. This change is the plan and specification, with no code. #6338 adds the durable try state machine and the store methods that record each try on SQLite and PostgreSQL. Later parts add the reading and storage of the exact blob keys, the eraser adapters, the deletion service, schedule and request try, the API, documentation and end-to-end check, and the restore calls. A task that a part does not complete stays open.
 
 Out of scope:
 
-- The delete in backup targets, and the ledger objects there. A later change builds them on this one. Today a redaction of a log stores no row for a backup target, so that change must also add the missing rows for older redactions.
+- The delete in backup targets, and the ledger objects there. A later change builds them on this one. Today a redaction of a log stores no row for a backup target, so that change must also add the missing rows for older redactions. This change never reports that backup copies were erased.
 - The purge of a stack or a workspace. It has its own record and its own delete.
 - The redaction of a state item. The stores refuse it today.
 - Old object versions in a bucket with versioning. The server says that they remain and does not delete them.
@@ -49,13 +55,13 @@ Out of scope:
 Depends on:
 
 - #6298: the record of a file set. This change replaces the part of its task 2.6c that deletes the content of a redaction.
-
-Next to it: #6092 (a restore applies redactions). The one that lands second adds the call of `RequeueShreds` for the live store after the swap. The call for a restore that ends without a swap is in this change.
+- #6092: a restore applies redactions. This change defines the requeue rules: a restore that copied blobs requeues `@live` when it ends without a swap; the restore part adds the call after a swap unless #6092 already did. The change that lands second adds the remaining call and its test.
 
 ## Usability
 
-- One redaction can need several tries. The state is in the job, so the person does not need the audit log.
-- `refused` needs a person. The answer names the reason, and the guide names the command.
+- One redaction can need several tries. The state is in the job, so the person does not need the audit log. The job shows **access removed** while the delete is still pending, and changes to **deleted from live storage** only after verification.
+- **Deletion pending** with a `refused` reason needs a person. The answer names the reason, and the guide names the command.
+- The guide says that backup copies, old object versions and copies outside the live store do not follow the live state. A recorded attempt does not claim that any copy is gone.
 - A redaction cannot be undone. A leaked secret must still be changed: a runner, a person or an older backup can hold a copy.
 
 ## ADR check
