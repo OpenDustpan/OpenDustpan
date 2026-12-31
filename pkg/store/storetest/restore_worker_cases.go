@@ -27,7 +27,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
-	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // workerLease is the lease of a claim that a case takes by hand.
@@ -76,6 +75,9 @@ func restoreWorkerCases() []restoreCase {
 	}
 
 	cases = append(cases, restoreCrashCases()...)
+	cases = append(cases, restoreEndCases()...)
+	cases = append(cases, restoreUncheckedCases()...)
+	cases = append(cases, restoreWindowCases()...)
 	cases = append(cases, restoreGapCases()...)
 	cases = append(cases, restoreStuckCases()...)
 	cases = append(cases, restoreEndAuditCases()...)
@@ -127,8 +129,7 @@ type restoreWorkerStore interface {
 	backup.RestoreLive
 	blobguard.Leases
 	maintenance.Store
-	secret.KeyStore
-	secrettest.ItemKeyStore
+	keyAndRedactionStore
 	installation.KindStore
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 }

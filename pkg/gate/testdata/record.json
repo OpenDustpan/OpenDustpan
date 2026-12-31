@@ -9,7 +9,7 @@
   "at": "2026-10-19T12:00:00Z",
   "subject": "alice",
   "principalID": "",
-  "schema": "change.planned/1.0",
+  "schema": "change.planned/1.1",
   "pathSets": [
     {
       "scope": "namespace/acme",
@@ -28,14 +28,12 @@
           "percentUsed": 82
         },
         "change": {
+          "available": true,
           "inputKeys": [
             "replicas"
           ],
           "secretKeys": [],
-          "truncatedKeys": [],
-          "paths": [
-            "modules/net/main.tf"
-          ]
+          "truncatedKeys": []
         },
         "cost": {
           "available": true,
@@ -73,6 +71,9 @@
         },
         "paths": {
           "available": true,
+          "changed": [
+            "modules/net/main.tf"
+          ],
           "touches": {
             "network": true
           },
@@ -105,7 +106,7 @@
           "advisoryFailed": 1,
           "unreadable": 0
         },
-        "schema": "change.planned/1.0",
+        "schema": "change.planned/1.1",
         "source": {
           "kind": "forge",
           "ref": "refs/heads/main",

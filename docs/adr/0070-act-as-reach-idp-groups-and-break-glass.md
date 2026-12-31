@@ -4,6 +4,7 @@ Status: accepted · 2026-10-15. The `server:` action names superseded in part by
 
 Changed by:
 
+- ADR 465 changes decision 1: the use of a `login/opendustpan` block is an act-as edge.
 - ADR 142 changes decision 26: the review after use of a break-glass session.
 - ADR 142 extends decision 13: server:review-break-glass is a sensitive
   action.
@@ -22,6 +23,7 @@ Changed by:
 - ADR 332 extends decisions 12, 14, 16 and 22: a claim rule records its rule. The rules are a sensitive setting.
 - ADR 354 changes decision 13: a delegation is a new edge kind.
 - ADR 470 extends decision 13: a data role on the installation protects its group.
+- ADR 479 extends decision 13: adds a separate policy-save and provider-add trust rule. A policy reference does not change the protected state of a group.
 - ADR 369 changes decision 9: a trust rule in person mode needs
   `server:manage-principals`.
 - ADR 372 changes: a wording refinement, the names of the recovery modes in
@@ -29,6 +31,7 @@ Changed by:
 - ADR 388 changes decision 6: the server revokes a service token when its maker loses the last act-as path. The flag of the access review stays for decision 2.
 - ADR 403 extends decision 24: the guard does not count an IP allowlist as a
   block, so it does not check network reach.
+- ADR 461 changes decisions 7 and 24: what was shut off in the live data stays off. The loss of an old passkey does not stop a restore.
 .
 ## Context
 

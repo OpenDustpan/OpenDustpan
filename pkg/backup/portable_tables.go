@@ -53,6 +53,7 @@ const (
 	portColPosition      = "position"
 	portColProject       = "project"
 	portColUnitID        = "unit_id"
+	portColItem          = "item"
 	portColUnitTool      = "unit_tool"
 	portColRequestID     = "request_id"
 	portColPrincipalID   = "principal_id"
@@ -575,6 +576,25 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
+			Table:   "file_sets",
+			OrderBy: []string{portColNamespaceID, portColTool, portColUnitID, portColItem},
+			Columns: []Column{
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: portColTool, Kind: KindText},
+				{Name: portColUnitID, Kind: KindText},
+				{Name: portColItem, Kind: KindText},
+				{Name: "manifest", Kind: KindBytes},
+				{Name: "tar_size", Kind: KindInteger},
+				{Name: "item_key_id", Kind: KindText},
+				{Name: portColCreatedBy, Kind: KindText},
+				{Name: portColCreatedAtMs, Kind: KindTime},
+				{Name: "tar_blob", Kind: KindText},
+				{Name: "stored_size", Kind: KindInteger},
+				{Name: "stored_md5", Kind: KindBytes},
+				{Name: "redacted_at_ms", Kind: KindTime},
+			},
+		},
+		{
 			Table:   "audit_entries",
 			OrderBy: []string{portColNamespace, portColSequence},
 			Columns: []Column{
@@ -987,6 +1007,7 @@ func portableRedactionTables() []PortableTable {
 				{Name: "item_key_id", Kind: KindText},
 				{Name: "audit_hash", Kind: KindText},
 				{Name: "blob_keys", Kind: KindText},
+				{Name: "key_blobs", Kind: KindText},
 				{Name: "redacted_at_ms", Kind: KindTime},
 			},
 		},
@@ -1002,7 +1023,11 @@ func portableRedactionTables() []PortableTable {
 				{Name: "done_at_ms", Kind: KindTime},
 				{Name: "attempts", Kind: KindInteger},
 				{Name: "last_try_at_ms", Kind: KindTime},
-				{Name: "last_error", Kind: KindText},
+				{Name: "next_try_at_ms", Kind: KindTime},
+				{Name: portColReason, Kind: KindText},
+				{Name: "failures", Kind: KindInteger},
+				{Name: "erased_count", Kind: KindInteger},
+				{Name: "try_id", Kind: KindText},
 			},
 		},
 	}

@@ -334,24 +334,10 @@ func (s *Store) ConfirmRestoreMaintenance(
 			return ownErr
 		}
 
-		restore, err := runningRestore(ctx, q, id)
+		entered, err = confirmedMaintenance(ctx, q, id, want)
 		if err != nil {
 			return err
 		}
-
-		state, err := q.GetInstallationState(ctx)
-		if err != nil {
-			return fmt.Errorf(
-				"read installation state postgres database: %w",
-				storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
-			)
-		}
-
-		if maintenance.State(state) != want {
-			return fmt.Errorf("installation state is not %q: %w", want, maintenance.ErrStateChanged)
-		}
-
-		entered = restore.MaintenanceEntered
 
 		result, err := backup.EncodeRestoreMaintenance(backup.RestoreMaintenanceResult{
 			Entered: entered, Canceled: canceled, Token: f.Token,
@@ -367,6 +353,54 @@ func (s *Store) ConfirmRestoreMaintenance(
 	}
 
 	return entered, nil
+}
+
+// confirmedMaintenance checks that the restore id runs and that the installation
+// is in the state want. It reports whether the restore entered maintenance mode,
+// or took the mode over from an earlier restore.
+func confirmedMaintenance(
+	ctx context.Context, q *db.Queries, id backup.RestoreID, want maintenance.State,
+) (bool, error) {
+	restore, err := runningRestore(ctx, q, id)
+	if err != nil {
+		return false, err
+	}
+
+	state, err := q.GetInstallationState(ctx)
+	if err != nil {
+		return false, fmt.Errorf(
+			"read installation state postgres database: %w",
+			storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+		)
+	}
+
+	if maintenance.State(state) != want {
+		return false, fmt.Errorf("installation state is not %q: %w", want, maintenance.ErrStateChanged)
+	}
+
+	if entered := restore.MaintenanceEntered; entered || want != maintenance.StateMaintenance {
+		return entered, nil
+	}
+
+	return inheritMaintenance(ctx, q, id)
+}
+
+// inheritMaintenance gives the restore id the maintenance mode that an earlier
+// restore entered and kept, because its live data did not pass its checks. It
+// reports whether there is one. The restore id then leaves that mode when its
+// own data passes the checks. The maintenance mode of an operator stays.
+func inheritMaintenance(ctx context.Context, q *db.Queries, id backup.RestoreID) (bool, error) {
+	kept, found, err := uncheckedRow(ctx, q)
+	if err != nil || !found || !kept.entered {
+		return false, err
+	}
+
+	params := db.SetRestoreMaintenanceEnteredParams{MaintenanceEntered: true, ID: id.String()}
+	if _, err := q.SetRestoreMaintenanceEntered(ctx, params); err != nil {
+		return false, fmt.Errorf("store the maintenance flag of restore %s: %w", id, err)
+	}
+
+	return true, nil
 }
 
 // MarkRestoreApplying implements backup.RestoreOperations.
@@ -701,6 +735,139 @@ func (s *Store) RestoreMaintenanceEntered(ctx context.Context, id backup.Restore
 	return row.MaintenanceEntered, nil
 }
 
+// UncheckedRestore implements backup.RestoreOperations.
+func (s *Store) UncheckedRestore(ctx context.Context) (backup.RestoreID, bool, error) {
+	row, found, err := uncheckedRow(ctx, s.queries)
+	if err != nil || !found || row.running {
+		return "", false, err
+	}
+
+	return row.id, true, nil
+}
+
+// LeaveUncheckedRestore implements backup.RestoreOperations.
+func (s *Store) LeaveUncheckedRestore(ctx context.Context, id backup.RestoreID, entry audit.Entry) error {
+	if err := validServerEntry(entry); err != nil {
+		return err
+	}
+
+	return runServerAuditTx(ctx, s.inControlTx, func(tx serverAuditTx) error {
+		// The same lock as for each other change of the installation state, and
+		// before any row, so that this leave and a restore cannot deadlock.
+		lockErr := lockWritesExclusive(ctx, tx.q, s.stateLockWait, lockTimeoutError(maintenance.StateNormal))
+		if lockErr != nil {
+			return lockErr
+		}
+
+		if err := leaveUnchecked(ctx, tx.q, id); err != nil {
+			return err
+		}
+
+		_, err := appendServerEntry(ctx, tx, entry)
+
+		return err
+	})
+}
+
+// leaveUnchecked moves the installation to normal operation and clears the
+// mark of the restore id, in the transaction of q. The move comes first: it
+// locks the state row, so the read after it sees the end of every restore that
+// committed before, and a restore that ends later finds the new state.
+func leaveUnchecked(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
+	// Defense in depth: the service reads the hold of the server too. This check
+	// stays, because a change of the audit chain can start to wait after that
+	// read, and it reads the wait in the transaction of the leave.
+	if err := checkNoChainWait(ctx, q); err != nil {
+		return err
+	}
+
+	n, err := q.SetInstallationStateIf(ctx, db.SetInstallationStateIfParams{
+		State: string(maintenance.StateNormal), State_2: string(maintenance.StateMaintenance),
+	})
+	if err != nil {
+		return fmt.Errorf("leave the maintenance mode of restore %s: %w", id, maintenance.ErrUnavailable)
+	}
+
+	if n == 0 {
+		return fmt.Errorf("installation is not in maintenance mode: %w", maintenance.ErrStateChanged)
+	}
+
+	keeper, found, err := uncheckedRow(ctx, q)
+
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		return maintenance.ErrNoUncheckedRestore
+	case keeper.id != id || keeper.running:
+		return keeper.refusal()
+	}
+
+	if err := q.ClearAuditChainMaintenanceNote(ctx); err != nil {
+		return fmt.Errorf("clear the maintenance note of the audit chain: %w", maintenance.ErrUnavailable)
+	}
+
+	return clearUnchecked(ctx, q)
+}
+
+// restoreSwapRecord is the record of the swap step of one restore.
+type restoreSwapRecord struct {
+	at      stepAt
+	fence   durable.StepFence
+	restore backup.RestoreID
+	result  []byte
+}
+
+// recordSwap records the swap step s and marks the data of its restore as not
+// checked, in the transaction of q that makes the data live.
+func recordSwap(ctx context.Context, q *db.Queries, s restoreSwapRecord) error {
+	if err := markUnchecked(ctx, q, s.restore); err != nil {
+		return err
+	}
+
+	return insertStep(ctx, q, s.at, s.fence, s.result)
+}
+
+// markUnchecked marks the running restore id: the transaction of q makes its
+// data live, and no check of that data ran yet.
+func markUnchecked(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
+	n, err := q.MarkRestoreUnchecked(ctx, id.String())
+	if err != nil {
+		return fmt.Errorf("mark the data of restore %s as not checked: %w", id, err)
+	}
+
+	if n == 0 {
+		return backup.ErrRestoreNotRunning
+	}
+
+	return nil
+}
+
+// clearUnchecked clears the marks of the restores with unchecked data.
+func clearUnchecked(ctx context.Context, q *db.Queries) error {
+	if _, err := q.ClearUncheckedRestores(ctx); err != nil {
+		return fmt.Errorf("clear the marks of unchecked restores: %w", maintenance.ErrUnavailable)
+	}
+
+	return nil
+}
+
+// refuseUnchecked returns an *maintenance.UncheckedRestoreError when a restore
+// keeps maintenance mode. The caller moved the state to normal in the
+// transaction of q before, for the reason that leaveUnchecked gives.
+func refuseUnchecked(ctx context.Context, q *db.Queries) error {
+	keeper, found, err := uncheckedRow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	if found {
+		return keeper.refusal()
+	}
+
+	return nil
+}
+
 // AppendRestoreAudit implements backup.RestoreOperations.
 func (s *Store) AppendRestoreAudit(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, entries []audit.Entry,
@@ -727,6 +894,57 @@ func (s *Store) AppendRestoreAudit(
 	return stored, nil
 }
 
+// PassRestoreChecks implements backup.RestoreOperations.
+func (s *Store) PassRestoreChecks(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID, entries []audit.Entry,
+) error {
+	for i := range entries {
+		if err := validServerEntry(entries[i]); err != nil {
+			return err
+		}
+	}
+
+	return runServerAuditTx(ctx, s.inControlTx, func(tx serverAuditTx) error {
+		if _, err := appendRestoreEntries(ctx, tx, f, id, entries); err != nil {
+			return err
+		}
+
+		return clearUnchecked(ctx, tx.q)
+	})
+}
+
+// PassRestoreChecksUnaudited implements backup.RestoreOperations.
+func (s *Store) PassRestoreChecksUnaudited(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID, result []byte,
+) error {
+	return s.inControlTx(ctx, func(q *db.Queries) error {
+		if err := recordedRestoreWith(ctx, q, f, id, result); err != nil {
+			return err
+		}
+
+		if err := applyingRestore(ctx, q, id); err != nil {
+			return err
+		}
+
+		return clearUnchecked(ctx, q)
+	})
+}
+
+// applyingRestore returns backup.ErrRestoreNotRunning unless the restore id is
+// applying.
+func applyingRestore(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
+	row, err := runningRestore(ctx, q, id)
+	if err != nil {
+		return err
+	}
+
+	if row.State != string(backup.RestoreApplying) {
+		return backup.ErrRestoreNotRunning
+	}
+
+	return nil
+}
+
 // appendRestoreEntries appends entries to the audit log of the installation
 // and records the step of f, in the locked transaction tx. The transaction
 // took the lock of the scope @server first, so the appends form one sequence
@@ -739,13 +957,8 @@ func appendRestoreEntries(
 		return nil, err
 	}
 
-	row, err := runningRestore(ctx, tx.q, id)
-	if err != nil {
+	if err := applyingRestore(ctx, tx.q, id); err != nil {
 		return nil, err
-	}
-
-	if row.State != string(backup.RestoreApplying) {
-		return nil, backup.ErrRestoreNotRunning
 	}
 
 	return appendServerEntries(ctx, tx, entries)
@@ -871,13 +1084,72 @@ func refuseSwappedEnd(ctx context.Context, q *db.Queries, f durable.StepFence, e
 func (s *Store) closeRestore(
 	ctx context.Context, q *db.Queries, end backup.RestoreEnd, row db.GetRestoreMaintenanceRow,
 ) error {
-	if row.MaintenanceEntered && end.LeaveMaintenance {
+	// The lock of the state row orders this end and a leave by an operator. Each
+	// of them takes it before it reads or changes a mark.
+	_, err := q.SetInstallationStateIf(ctx, db.SetInstallationStateIfParams{
+		State: string(maintenance.StateMaintenance), State_2: string(maintenance.StateMaintenance),
+	})
+	if err != nil {
+		return fmt.Errorf("lock the installation state for restore %s: %w", end.ID, maintenance.ErrUnavailable)
+	}
+
+	// The swap marked the row, and only checks that passed cleared the marks. So
+	// a mark that is left says that the live data of this restore, or of an
+	// earlier one, did not pass its checks.
+	_, keep, err := uncheckedRow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	if row.MaintenanceEntered && end.LeaveMaintenance && !keep {
 		if err := s.leaveAtRestoreEnd(ctx, q, end.ID); err != nil {
 			return err
 		}
 	}
 
 	return endRestore(ctx, q, end)
+}
+
+// uncheckedKeeper is a restore whose live data did not pass its checks.
+type uncheckedKeeper struct {
+	id backup.RestoreID
+	// entered says that the restore entered the maintenance mode that it keeps.
+	entered bool
+	// running says that the restore did not end: its checks can still pass.
+	running bool
+}
+
+// refusal is the error of a leave that the restore k refuses.
+func (k uncheckedKeeper) refusal() error {
+	return &maintenance.UncheckedRestoreError{Restore: k.id.String(), Running: k.running}
+}
+
+// uncheckedRow reads the restore whose live data did not pass its checks: a
+// running restore after its swap, or else the newest ended one. It reports
+// false when there is none.
+func uncheckedRow(ctx context.Context, q *db.Queries) (uncheckedKeeper, bool, error) {
+	none := uncheckedKeeper{id: "", entered: false, running: false}
+
+	stored, err := q.GetUncheckedRestore(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, false, nil
+	}
+
+	if err != nil {
+		return none, false, fmt.Errorf("select the restore with unchecked data: %w", maintenance.ErrUnavailable)
+	}
+
+	// The ID is data of the database, and it reaches answers and the audit log.
+	// A row with another shape is not one that this server wrote.
+	id, err := backup.ParseRestoreID(stored.ID)
+	if err != nil {
+		return none, false, fmt.Errorf("select the restore with unchecked data: %w", backup.ErrCorrupt)
+	}
+
+	return uncheckedKeeper{
+		id: id, entered: stored.MaintenanceEntered,
+		running: stored.State == string(backup.RestoreChecking) || stored.State == string(backup.RestoreApplying),
+	}, true, nil
 }
 
 // leaveAtRestoreEnd moves the installation from maintenance to normal
@@ -918,6 +1190,12 @@ func endRestore(ctx context.Context, q *db.Queries, end backup.RestoreEnd) error
 		return fmt.Errorf("select restore: %w", err)
 	}
 
+	if current.DataUnchecked {
+		if end, err = end.Unchecked(); err != nil {
+			return err
+		}
+	}
+
 	report := current.DevReport
 
 	if end.DevReport != nil {
@@ -945,7 +1223,9 @@ func endRestore(ctx context.Context, q *db.Queries, end backup.RestoreEnd) error
 }
 
 // FailEndedRestores implements backup.RestoreOperations.
-func (s *Store) FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]backup.RestoreRecord, error) {
+func (s *Store) FailEndedRestores(
+	ctx context.Context, endedAt time.Time, leave bool, ids []backup.RestoreID,
+) ([]backup.RestoreRecord, error) {
 	rows, err := s.ListRestores(ctx)
 	if err != nil {
 		return nil, err
@@ -954,11 +1234,15 @@ func (s *Store) FailEndedRestores(ctx context.Context, endedAt time.Time, leave 
 	var failed []backup.RestoreRecord
 
 	for i := range rows {
-		if rows[i].State != backup.RestoreChecking && rows[i].State != backup.RestoreApplying {
+		if !slices.Contains(ids, rows[i].ID) ||
+			(rows[i].State != backup.RestoreChecking && rows[i].State != backup.RestoreApplying) {
 			continue
 		}
 
-		record, ended, err := s.failEndedRestore(ctx, rows[i].ID, endedAt, leave)
+		record, ended, err := s.failEndedRestore(ctx, backup.RestoreEnd{
+			ID: rows[i].ID, State: backup.RestoreFailed, Error: "", EndedAt: endedAt, DevReport: nil,
+			LeaveMaintenance: leave, LiveUnchanged: false, Audit: nil,
+		})
 		if err != nil {
 			return failed, err
 		}
@@ -984,10 +1268,10 @@ func restoreOperationEnded(state string) (bool, error) {
 	}
 }
 
-// failEndedRestore marks the running restore id failed when its operation
+// failEndedRestore marks the running restore end.ID failed when its operation
 // ended canceled or failed, in one transaction. It reports whether it did.
 func (s *Store) failEndedRestore(
-	ctx context.Context, id backup.RestoreID, endedAt time.Time, leave bool,
+	ctx context.Context, end backup.RestoreEnd,
 ) (backup.RestoreRecord, bool, error) {
 	var (
 		out   backup.RestoreRecord
@@ -996,12 +1280,6 @@ func (s *Store) failEndedRestore(
 
 	err := s.inControlTx(ctx, func(q *db.Queries) error {
 		var failErr error
-
-		end := backup.RestoreEnd{
-			ID: id, State: backup.RestoreFailed, Error: "", EndedAt: endedAt, DevReport: nil, LeaveMaintenance: leave,
-			Audit:         nil,
-			LiveUnchanged: false,
-		}
 
 		out, ended, failErr = s.failEndedRestoreIn(ctx, q, end)
 
@@ -1206,7 +1484,10 @@ func (s *Store) ApplyRestoreArea(
 				return recordErr
 			}
 
-			return insertStep(ctx, q, stepAt{row: row, now: now}, f, backup.EncodeRestoreSwap(kept, recorded))
+			return recordSwap(ctx, q, restoreSwapRecord{
+				at: stepAt{row: row, now: now}, fence: f, restore: a.Restore,
+				result: backup.EncodeRestoreSwap(kept, recorded),
+			})
 		},
 	}
 

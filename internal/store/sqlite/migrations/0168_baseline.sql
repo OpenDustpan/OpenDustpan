@@ -167,7 +167,8 @@ CREATE TABLE restores (
     CHECK (maintenance_entered IN (0, 1)), audit_events TEXT NOT NULL DEFAULT '[]',
     cleanup_deferrals INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_deferrals >= 0),
     cleanup_wait TEXT NOT NULL DEFAULT '',
-    swap_tries INTEGER NOT NULL DEFAULT 0 CHECK (swap_tries >= 0)) STRICT;
+    swap_tries INTEGER NOT NULL DEFAULT 0 CHECK (swap_tries >= 0),
+    data_unchecked INTEGER NOT NULL DEFAULT 0 CHECK (data_unchecked IN (0, 1))) STRICT;
 
 CREATE TABLE update_journal_sequences (
     stack_id  TEXT    NOT NULL,
@@ -1609,7 +1610,7 @@ CREATE TABLE item_keys (
     id             TEXT    NOT NULL PRIMARY KEY,
     namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
     scope_id       TEXT    NOT NULL,
-    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log')),
+    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log', 'file-set')),
     item           TEXT    NOT NULL,
     wrapper_id     TEXT    NOT NULL,
     created_at_ms  INTEGER NOT NULL,
@@ -1794,6 +1795,31 @@ CREATE TABLE trust_rules (
     FOREIGN KEY (namespace, bundle_id) REFERENCES trust_bundles (namespace, id)
 ) STRICT;
 
+-- The file sets: the files of one upload, for the jobs that use them. The row
+-- holds the sealed manifest and names the sealed tar file, which is a blob. The
+-- item is the SHA-256 of the manifest. A row with no tar_blob is a reserve: its
+-- tar file is not stored yet. The table has no reference to a unit, because it
+-- holds the units of every tool. A purge of a unit deletes its rows.
+CREATE TABLE file_sets (
+    namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
+    tool           TEXT    NOT NULL CHECK (tool <> ''),
+    unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
+    item           TEXT    NOT NULL CHECK (length(item) = 64 AND item NOT GLOB '*[^0-9a-f]*'),
+    manifest       BLOB    NOT NULL CHECK (length(manifest) BETWEEN 1 AND 16777216),
+    tar_size       INTEGER NOT NULL CHECK (tar_size >= 1),
+    item_key_id    TEXT    NOT NULL CHECK (item_key_id <> ''),
+    created_by     TEXT    NOT NULL CHECK (created_by <> ''),
+    created_at_ms  INTEGER NOT NULL,
+    tar_blob       TEXT    NOT NULL DEFAULT '',
+    stored_size    INTEGER NOT NULL DEFAULT 0,
+    stored_md5     BLOB    NOT NULL DEFAULT x'',
+    redacted_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (redacted_at_ms >= 0),
+    PRIMARY KEY (namespace_id, tool, unit_id, item),
+    CHECK ((tar_blob = '') = (stored_size = 0)),
+    CHECK (length(stored_md5) = CASE WHEN tar_blob = '' THEN 0 ELSE 16 END),
+    CHECK (tar_blob <> '' OR redacted_at_ms = 0)
+) STRICT;
+
 -- The source snapshots: the code of one commit for the jobs that run it. The
 -- pack is a blob, and the row names it. A backup leaves both tables out and a
 -- restore empties them, so the next job fetches its commit again.
@@ -1950,7 +1976,7 @@ CREATE TABLE redactions (
     namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
     tool           TEXT    NOT NULL CHECK (tool <> ''),
     unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
-    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log')),
+    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log', 'file-set')),
     item_id        TEXT    NOT NULL CHECK (item_id <> ''),
     cause          TEXT    NOT NULL CHECK (cause IN ('request', 'retention', 'restore')),
     -- The reason of the person. It holds no text of the match.
@@ -1962,6 +1988,8 @@ CREATE TABLE redactions (
     audit_hash     TEXT    NOT NULL,
     -- The blob keys that the redaction deletes, as a JSON array of strings.
     blob_keys      TEXT    NOT NULL DEFAULT '[]',
+    -- The known blobs of the wrapped item key, as a JSON array of strings.
+    key_blobs      TEXT    NOT NULL DEFAULT '[]',
     redacted_at_ms INTEGER NOT NULL,
     UNIQUE (namespace_id, tool, unit_id, kind, item_id)
 ) STRICT;
@@ -1977,11 +2005,24 @@ CREATE TABLE redaction_targets (
     done_at_ms     INTEGER NOT NULL DEFAULT 0 CHECK (done_at_ms >= 0),
     attempts       INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     last_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (last_try_at_ms >= 0),
-    last_error     TEXT    NOT NULL DEFAULT '',
+    -- The earliest time of the next try, 0 for a target that is done or requeued.
+    next_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (next_try_at_ms >= 0),
+    -- Why the last try did not end the target.
+    reason         TEXT    NOT NULL DEFAULT '' CHECK (reason IN (
+        '', 'invalid-record', 'no-keys', 'no-erase', 'delete-refused', 'old-versions-remain', 'still-used',
+        'not-allowed', 'unreachable', 'backup-running', 'restore-running', 'time-limit', 'upload-window'
+    )),
+    failures       INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    -- The content keys that are gone, counted from the first one with no gap.
+    erased_count   INTEGER NOT NULL DEFAULT 0 CHECK (erased_count >= 0),
+    -- The try that can end the target. A later try and a requeue replace it.
+    try_id         TEXT    NOT NULL DEFAULT '',
     PRIMARY KEY (redaction_id, ordinal),
     UNIQUE (redaction_id, ref),
     CHECK ((kind = 'live') = (ref = '@live'))
 ) STRICT;
+
+CREATE INDEX redaction_targets_due ON redaction_targets (ref, state, next_try_at_ms, redaction_id);
 
 CREATE TABLE store_checks (
     id            TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 5 AND 40),

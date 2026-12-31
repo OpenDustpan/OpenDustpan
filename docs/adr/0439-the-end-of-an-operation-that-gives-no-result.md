@@ -16,6 +16,13 @@ Changes:
 - Changes ADR 20 decision 2: an unknown outcome or a result after the lease needs more than the right to update the stack.
 - Extends ADR 136 decision 6: the coordinator names the UID of the Job when it deletes the Job.
 
+Changed by:
+
+- ADR 481 changes decisions 1 and 16: a signed finish cannot clear a hold for a missing final state. A person reconciles the resources before release.
+- ADR 459 changes decision 6: a restore ends the lease of the claim and does not wait for evidence of the end. This applies with or without force.
+- ADR 459 changes decision 15: a missing job page needs a minimal durable record outside the replaced rows. The warning, the alert and the audit trail stay also when the unit is missing.
+- ADR 459 changes decision 16: the server refuses pre-swap signed writes after the swap. It records verified late outcome metadata without a change to the restored history. It keeps an accepted recovery artifact under its original authorization boundary.
+
 ## Context
 
 ADR 416 decision 3 asks for a recorded result, closed logs and evidence of

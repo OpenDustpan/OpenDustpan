@@ -2,6 +2,8 @@ package unitsettingssvc_test
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -406,8 +408,17 @@ func TestPutUsesTheDefaultsOfTheWrite(t *testing.T) {
 	}
 }
 
-func needs(connection string, steps bool) unitsettingssvc.Needs {
-	return unitsettingssvc.Needs{Connection: connection, Steps: steps, Execution: false, Profile: ""}
+func needs(fields []string, steps bool) unitsettingssvc.Needs {
+	return unitsettingssvc.Needs{ConnectionFields: fields, Steps: steps, Execution: false, Profile: ""}
+}
+
+func checkNeeds(t *testing.T, got, want unitsettingssvc.Needs) {
+	t.Helper()
+
+	if !slices.Equal(got.ConnectionFields, want.ConnectionFields) || got.Steps != want.Steps ||
+		got.Execution != want.Execution || got.Profile != want.Profile {
+		t.Fatalf("Needs = %+v, want %+v", got, want)
+	}
 }
 
 func TestNeedsOf(t *testing.T) {
@@ -430,18 +441,57 @@ func TestNeedsOf(t *testing.T) {
 		mutate func(s *unitsettings.Settings)
 		want   unitsettingssvc.Needs
 	}{
-		{"nothing new", func(*unitsettings.Settings) {}, needs("", false)},
+		{"nothing new", func(*unitsettings.Settings) {}, needs(nil, false)},
 		{
 			"names a connection", func(s *unitsettings.Settings) { s.CodeLocation.Connection = connRO },
-			needs(connRO, false),
+			needs([]string{unitsettingssvc.FieldConnection}, false),
 		},
 		{
 			"names the default connection", func(s *unitsettings.Settings) { s.CodeLocation.Connection = connRW },
-			needs(connRW, false),
+			needs([]string{unitsettingssvc.FieldConnection}, false),
+		},
+		{
+			"sets a repository of the default connection",
+			func(s *unitsettings.Settings) { s.CodeLocation.Repository = "acme/secrets" },
+			needs([]string{unitsettingssvc.FieldRepository}, false),
+		},
+		{
+			"changes only the branch",
+			func(s *unitsettings.Settings) { s.CodeLocation.Ref = "release" },
+			needs([]string{unitsettingssvc.FieldRef}, false),
+		},
+		{
+			"changes only the directory",
+			func(s *unitsettings.Settings) { s.CodeLocation.Directory = "stacks/net" },
+			needs(nil, false),
+		},
+		{
+			"changes only the pool",
+			func(s *unitsettings.Settings) { s.Pool = poolJobs },
+			needs(nil, false),
+		},
+		{
+			"changes the connection and the repository",
+			func(s *unitsettings.Settings) {
+				s.CodeLocation.Connection = connRO
+				s.CodeLocation.Repository = "acme/secrets"
+			},
+			needs([]string{unitsettingssvc.FieldConnection, unitsettingssvc.FieldRepository}, false),
+		},
+		{
+			"changes every code location field that needs the action",
+			func(s *unitsettings.Settings) {
+				s.CodeLocation.Connection = connRO
+				s.CodeLocation.Repository = "acme/secrets"
+				s.CodeLocation.Ref = "release"
+			},
+			needs([]string{
+				unitsettingssvc.FieldConnection, unitsettingssvc.FieldRepository, unitsettingssvc.FieldRef,
+			}, false),
 		},
 		{
 			"changes the steps", func(s *unitsettings.Settings) { s.Steps = []job.Step{step} },
-			needs("", true),
+			needs(nil, true),
 		},
 	}
 
@@ -452,30 +502,440 @@ func TestNeedsOf(t *testing.T) {
 			s := settingsFor(r.unit)
 			tc.mutate(&s)
 
-			if got := unitsettingssvc.NeedsOf(&cur, &s); got != tc.want {
-				t.Fatalf("NeedsOf = %+v, want %+v", got, tc.want)
-			}
+			checkNeeds(t, unitsettingssvc.NeedsOf(&cur, &s), tc.want)
 		})
 	}
 }
 
-func TestNeedsOfDropsToTheDefaultConnection(t *testing.T) {
+// TestNeedsOfClearsCodeLocationFields proves that a write that clears the
+// connection, the repository or the branch needs the use action, and that a
+// write that keeps all three does not. It also proves that the rule does not
+// look at the default connection.
+func TestNeedsOfClearsCodeLocationFields(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t, true)
+	r := newRig(t, false)
 	s := settingsFor(r.unit)
 	s.CodeLocation.Connection = connRO
+	s.CodeLocation.Repository = "acme/infra"
+	s.CodeLocation.Ref = "main"
 
 	view, err := r.svc.Put(t.Context(), byAda(), &s, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// A write that clears the named connection moves the effective connection
-	// to the default one, which is a new connection for the unit.
-	next := settingsFor(r.unit)
-	if got := unitsettingssvc.NeedsOf(&view, &next); got.Connection != connRW {
-		t.Fatalf("NeedsOf = %+v, want the default connection", got)
+	if view.DefaultConnection != "" {
+		t.Fatalf("default connection = %q, want none", view.DefaultConnection)
+	}
+
+	checkNeeds(t, unitsettingssvc.NeedsOf(&view, &s), needs(nil, false))
+
+	kept := s
+	kept.Pool = poolJobs
+	kept.CodeLocation.Directory = "stacks/net"
+	checkNeeds(t, unitsettingssvc.NeedsOf(&view, &kept), needs(nil, false))
+
+	clearedConnection := s
+	clearedConnection.CodeLocation.Connection = ""
+	checkNeeds(t, unitsettingssvc.NeedsOf(&view, &clearedConnection),
+		needs([]string{unitsettingssvc.FieldConnection}, false))
+
+	clearedRepository := s
+	clearedRepository.CodeLocation.Repository = ""
+	checkNeeds(t, unitsettingssvc.NeedsOf(&view, &clearedRepository),
+		needs([]string{unitsettingssvc.FieldRepository}, false))
+
+	clearedRef := s
+	clearedRef.CodeLocation.Ref = ""
+	checkNeeds(t, unitsettingssvc.NeedsOf(&view, &clearedRef), needs([]string{unitsettingssvc.FieldRef}, false))
+
+	moved := s
+	moved.CodeLocation.Repository = "acme/secrets"
+	checkNeeds(t, unitsettingssvc.NeedsOf(&view, &moved), needs([]string{unitsettingssvc.FieldRepository}, false))
+
+	// The namespace has no default connection. A repository, a connection and a
+	// branch still need the action, because a default connection can come
+	// later.
+	fresh := newRig(t, false)
+	cur, err := fresh.svc.Read(t.Context(), fresh.unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mutate := range []func(*unitsettings.Settings) []string{
+		func(s *unitsettings.Settings) []string {
+			s.CodeLocation.Repository = "acme/secrets"
+
+			return []string{unitsettingssvc.FieldRepository}
+		},
+		func(s *unitsettings.Settings) []string {
+			s.CodeLocation.Connection = connRO
+
+			return []string{unitsettingssvc.FieldConnection}
+		},
+		func(s *unitsettings.Settings) []string {
+			s.CodeLocation.Ref = "release"
+
+			return []string{unitsettingssvc.FieldRef}
+		},
+	} {
+		next := settingsFor(fresh.unit)
+		want := mutate(&next)
+		checkNeeds(t, unitsettingssvc.NeedsOf(&cur, &next), needs(want, false))
+	}
+}
+
+func TestNeedsKeyed(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		mutate func(s *unitsettings.Settings)
+		want   unitsettingssvc.Needs
+	}{
+		{"pool only", func(s *unitsettings.Settings) { s.Pool = poolJobs }, needs(nil, false)},
+		{
+			"names a connection", func(s *unitsettings.Settings) { s.CodeLocation.Connection = connRO },
+			needs([]string{unitsettingssvc.FieldConnection}, false),
+		},
+		{
+			"names a repository", func(s *unitsettings.Settings) { s.CodeLocation.Repository = "acme/infra" },
+			needs([]string{unitsettingssvc.FieldRepository}, false),
+		},
+		{
+			"names a branch", func(s *unitsettings.Settings) { s.CodeLocation.Ref = "main" },
+			needs([]string{unitsettingssvc.FieldRef}, false),
+		},
+		{
+			"names all three",
+			func(s *unitsettings.Settings) {
+				s.CodeLocation.Connection = connRO
+				s.CodeLocation.Repository = "acme/infra"
+				s.CodeLocation.Ref = "main"
+			},
+			needs([]string{
+				unitsettingssvc.FieldConnection, unitsettingssvc.FieldRepository, unitsettingssvc.FieldRef,
+			}, false),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := settingsFor(newRig(t, false).unit)
+			tc.mutate(&s)
+			checkNeeds(t, unitsettingssvc.NeedsKeyed(&s), tc.want)
+		})
+	}
+}
+
+// TestPutRefusesCodeLocationChangesWithoutTheUseAction proves the layer of the
+// service: a write that changes the repository, the connection or the branch
+// fails without the use action, names the fields that triggered it, writes
+// nothing and does not name the connection of the body. A write that keeps
+// those fields, such as a change of only the pool, needs no such action.
+func TestPutRefusesCodeLocationChangesWithoutTheUseAction(t *testing.T) {
+	t.Parallel()
+
+	const unavailable = "gitconn-0000000000000000000000000000ffff"
+
+	cases := []struct {
+		name   string
+		setup  func(t *testing.T, r *rig) unitsettings.Settings
+		fields []string
+	}{
+		{
+			name: "another repository without a default connection",
+			setup: func(t *testing.T, r *rig) unitsettings.Settings {
+				t.Helper()
+				s := settingsFor(r.unit)
+				s.CodeLocation.Repository = "acme/secrets"
+
+				return s
+			},
+			fields: []string{unitsettingssvc.FieldRepository},
+		},
+		{
+			name: "another connection",
+			setup: func(t *testing.T, r *rig) unitsettings.Settings {
+				t.Helper()
+				s := settingsFor(r.unit)
+				s.CodeLocation.Connection = unavailable
+
+				return s
+			},
+			fields: []string{unitsettingssvc.FieldConnection},
+		},
+		{
+			name: "another branch",
+			setup: func(t *testing.T, r *rig) unitsettings.Settings {
+				t.Helper()
+				s := settingsFor(r.unit)
+				s.CodeLocation.Repository = "acme/infra"
+				s.CodeLocation.Ref = "main"
+				mustPut(t, r, s)
+				s.CodeLocation.Ref = "release"
+
+				return s
+			},
+			fields: []string{unitsettingssvc.FieldRef},
+		},
+		{
+			name: "cleared connection",
+			setup: func(t *testing.T, r *rig) unitsettings.Settings {
+				t.Helper()
+				s := settingsFor(r.unit)
+				s.CodeLocation.Connection = connRO
+				s.CodeLocation.Repository = "acme/infra"
+				mustPut(t, r, s)
+				s.CodeLocation.Connection = ""
+
+				return s
+			},
+			fields: []string{unitsettingssvc.FieldConnection},
+		},
+		{
+			name: "cleared repository and branch",
+			setup: func(t *testing.T, r *rig) unitsettings.Settings {
+				t.Helper()
+				s := settingsFor(r.unit)
+				s.CodeLocation.Repository = "acme/infra"
+				s.CodeLocation.Ref = "main"
+				mustPut(t, r, s)
+				s.CodeLocation.Repository = ""
+				s.CodeLocation.Ref = ""
+
+				return s
+			},
+			fields: []string{unitsettingssvc.FieldRepository, unitsettingssvc.FieldRef},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkPutRefusal(t, tc.setup, tc.fields, unavailable)
+		})
+	}
+}
+
+// mustPut stores s as the settings of its unit.
+func mustPut(t *testing.T, r *rig, s unitsettings.Settings) {
+	t.Helper()
+
+	if _, err := r.svc.Put(t.Context(), byAda(), &s, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkPutRefusal sends the settings of setup to the service without the use
+// action, and checks that the service refuses the write and names the fields.
+func checkPutRefusal(
+	t *testing.T, setup func(t *testing.T, r *rig) unitsettings.Settings, fields []string, unavailable string,
+) {
+	t.Helper()
+
+	r := newRig(t, false)
+	s := setup(t, r)
+	before := len(r.store.entries)
+	r.authz.denied = map[identity.Action]bool{identity.ActionNamespaceUseGitHostConnection: true}
+
+	_, err := r.svc.Put(t.Context(), byAda(), &s, int64(before))
+
+	denied, ok := errors.AsType[*unitsettingssvc.DeniedError](err)
+	if !ok || denied.Action != identity.ActionNamespaceUseGitHostConnection {
+		t.Fatalf("Put = %v, want a denial of the use action", err)
+	}
+
+	if !slices.Equal(denied.Fields, fields) {
+		t.Fatalf("denied fields = %v, want %v", denied.Fields, fields)
+	}
+
+	if strings.Contains(denied.Error(), unavailable) {
+		t.Fatalf("denial text %q names the connection", denied.Error())
+	}
+
+	if len(r.store.entries) != before {
+		t.Fatalf("a refused write wrote %d entries", len(r.store.entries)-before)
+	}
+}
+
+// TestPutKeepingCodeLocationNeedsNoUseAction proves the service layer: a write
+// that keeps the connection, repository and branch and changes only the pool
+// succeeds without the use action.
+func TestPutKeepingCodeLocationNeedsNoUseAction(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, false)
+	s := settingsFor(r.unit)
+	s.CodeLocation.Repository = "acme/infra"
+	s.CodeLocation.Ref = "main"
+
+	if _, err := r.svc.Put(t.Context(), byAda(), &s, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	r.authz.denied = map[identity.Action]bool{identity.ActionNamespaceUseGitHostConnection: true}
+
+	next := s
+	next.Pool = poolJobs
+
+	if _, err := r.svc.Put(t.Context(), byAda(), &next, 1); err != nil {
+		t.Fatalf("Put of the pool until = %v, want nil", err)
+	}
+
+	if len(r.store.entries) != 2 {
+		t.Fatalf("the store has %d entries, want 2", len(r.store.entries))
+	}
+}
+
+// TestRequirementsNameTheFields checks that the requirement on the connection
+// carries the fields that triggered it and that the other requirements name no
+// fields.
+func TestRequirementsNameTheFields(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, false)
+	reqs, err := unitsettingssvc.Needs{
+		ConnectionFields: []string{unitsettingssvc.FieldRepository, unitsettingssvc.FieldRef},
+		Steps:            true, Execution: false, Profile: "",
+	}.Requirements(r.unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []unitsettingssvc.Requirement{
+		{
+			Action: identity.ActionNamespaceUseGitHostConnection,
+			Object: identity.NamespaceObject(r.unit.Namespace()),
+			Fields: []string{unitsettingssvc.FieldRepository, unitsettingssvc.FieldRef},
+		},
+		{Action: identity.ActionUnitDefineSteps, Object: r.unit, Fields: nil},
+	}
+
+	if len(reqs) != len(want) {
+		t.Fatalf("Requirements = %+v, want %+v", reqs, want)
+	}
+
+	for i := range reqs {
+		if reqs[i].Action != want[i].Action || reqs[i].Object.String() != want[i].Object.String() ||
+			!slices.Equal(reqs[i].Fields, want[i].Fields) {
+			t.Errorf("Requirement %d = %+v, want %+v", i, reqs[i], want[i])
+		}
+	}
+}
+
+// TestResetRefusesCustomCodeLocationWithoutTheUseAction proves the service
+// layer of the reset path: a removal that clears the connection, the repository
+// or the branch needs the use action, names the fields and writes nothing.
+// Removal test: set n.ConnectionFields to nil in NeedsReset, and Reset succeeds.
+func TestResetRefusesCustomCodeLocationWithoutTheUseAction(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		setup  func(s *unitsettings.Settings)
+		fields []string
+	}{
+		{
+			name:   "connection",
+			setup:  func(s *unitsettings.Settings) { s.CodeLocation.Connection = connRW },
+			fields: []string{unitsettingssvc.FieldConnection},
+		},
+		{
+			name:   "repository",
+			setup:  func(s *unitsettings.Settings) { s.CodeLocation.Repository = "acme/infra" },
+			fields: []string{unitsettingssvc.FieldRepository},
+		},
+		{
+			name:   "branch",
+			setup:  func(s *unitsettings.Settings) { s.CodeLocation.Ref = "main" },
+			fields: []string{unitsettingssvc.FieldRef},
+		},
+		{
+			name: "all three",
+			setup: func(s *unitsettings.Settings) {
+				s.CodeLocation.Connection = connRW
+				s.CodeLocation.Repository = "acme/infra"
+				s.CodeLocation.Ref = "main"
+			},
+			fields: []string{
+				unitsettingssvc.FieldConnection, unitsettingssvc.FieldRepository, unitsettingssvc.FieldRef,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkResetRefusal(t, tc.setup, tc.fields)
+		})
+	}
+}
+
+// checkResetRefusal stores the settings of setup, then checks that Reset
+// without the use action is refused with fields and keeps the record.
+func checkResetRefusal(t *testing.T, setup func(s *unitsettings.Settings), fields []string) {
+	t.Helper()
+
+	r := newRig(t, false)
+	s := settingsFor(r.unit)
+	setup(&s)
+	mustPut(t, r, s)
+	r.authz.denied = map[identity.Action]bool{identity.ActionNamespaceUseGitHostConnection: true}
+
+	err := r.svc.Reset(t.Context(), byAda(), r.unit, 1)
+
+	denied, ok := errors.AsType[*unitsettingssvc.DeniedError](err)
+	if !ok || denied.Action != identity.ActionNamespaceUseGitHostConnection {
+		t.Fatalf("Reset = %v, want a denial of the use action", err)
+	}
+
+	if !slices.Equal(denied.Fields, fields) {
+		t.Fatalf("denied fields = %v, want %v", denied.Fields, fields)
+	}
+
+	if strings.Contains(denied.Error(), connRW) {
+		t.Fatalf("denial text %q names the connection", denied.Error())
+	}
+
+	if len(r.store.entries) != 1 {
+		t.Fatalf("a refused reset wrote %d entries, want 1", len(r.store.entries))
+	}
+}
+
+// TestResetWithoutCustomCodeLocationNeedsNoUseAction proves the service layer:
+// a reset of a record that names no connection, repository or branch needs no
+// use action, also when the record sets a directory and a pool.
+func TestResetWithoutCustomCodeLocationNeedsNoUseAction(t *testing.T) {
+	t.Parallel()
+
+	for name, setup := range map[string]func(s *unitsettings.Settings){
+		"no code location": func(s *unitsettings.Settings) { s.Pool = poolJobs },
+		"directory only": func(s *unitsettings.Settings) {
+			s.Pool = poolJobs
+			s.CodeLocation.Directory = "stacks/net"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t, false)
+			s := settingsFor(r.unit)
+			setup(&s)
+			mustPut(t, r, s)
+			r.authz.denied = map[identity.Action]bool{identity.ActionNamespaceUseGitHostConnection: true}
+
+			if err := r.svc.Reset(t.Context(), byAda(), r.unit, 1); err != nil {
+				t.Fatalf("Reset = %v, want nil", err)
+			}
+
+			if len(r.store.entries) != 2 {
+				t.Fatalf("the store has %d entries, want 2", len(r.store.entries))
+			}
+		})
 	}
 }
 

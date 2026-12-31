@@ -47,8 +47,8 @@ type Tombstone struct {
 
 // Pending reports whether a target of t is still pending.
 func (t Tombstone) Pending() bool {
-	for _, target := range t.Targets {
-		if target.State != ShredDone {
+	for i := range t.Targets {
+		if t.Targets[i].State != ShredDone {
 			return true
 		}
 	}

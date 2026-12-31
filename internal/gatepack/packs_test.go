@@ -39,7 +39,7 @@ func TestStarterPacksHoldAnUnknownChange(t *testing.T) {
 	for i := range packs {
 		g := &packs[i].File.Gate
 		schema := gate.Schema{
-			Version: gate.SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}, PathSets: nil,
+			Version: packs[i].File.Cases[0].Facts.Schema, PathSets: nil,
 		}
 		p := gate.Policy{
 			ID: g.PolicyID(), Version: 1, Kind: gate.PolicyGate, Point: g.DecisionPoint, Condition: g.Condition,

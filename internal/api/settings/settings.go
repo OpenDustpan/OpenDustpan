@@ -242,7 +242,46 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 }
 
 func (h *Handler) writer() problem.Writer {
-	return problem.Writer{Logger: h.logger, KeepDenied: nil, Classify: classify}
+	return problem.Writer{Logger: h.logger, KeepDenied: keepDenied, Classify: classify}
+}
+
+// keepDenied adds the field that triggered the refusal and the step that helps
+// to the answer to a caller who lacks the action on the Git host connections: a
+// person who manages one unit can meet this refusal, and cannot see who holds
+// the right to grant the action. Every other denial keeps the shared answer.
+func keepDenied(err error) (problem.Problem, bool) {
+	var none problem.Problem
+
+	denial, ok := errors.AsType[*identity.DeniedError](err)
+	if !ok || denial == nil || denial.Action != identity.ActionNamespaceUseGitHostConnection {
+		return none, false
+	}
+
+	p := problem.Writer{Logger: nil, KeepDenied: nil, Classify: nil}.Problem(err)
+	// Another refusal can wrap the denial, for example the one of an access
+	// limit. A grant does not help there, so its answer stays.
+	if p.Code != errcode.AccessDenied {
+		return p, true
+	}
+
+	if denied, ok := errors.AsType[*unitsettingssvc.DeniedError](err); ok && len(denied.Fields) > 0 {
+		p.Message += " for " + fieldsText(denied.Fields)
+	}
+
+	p.Message += ": ask a person with the action " + string(identity.ActionNamespaceManageAccess) +
+		" on the namespace, for example an administrator, to grant it to you"
+
+	return p, true
+}
+
+// fieldsText names the fields that triggered a refusal. It uses only the names
+// of fields that the server sets, never a value from the request.
+func fieldsText(fields []string) string {
+	if len(fields) == 1 {
+		return "the field " + fields[0]
+	}
+
+	return "the fields " + strings.Join(fields, ", ")
 }
 
 // classify returns the answer to an error of the unit settings API, and false

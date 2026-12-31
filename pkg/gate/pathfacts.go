@@ -105,13 +105,20 @@ func cleanPath(p string, segments []string) bool {
 // available, with an error, when a set is not valid (ErrInvalid) and when ctx
 // ends first: the caller bounds the time with ctx.
 func computePathFacts(ctx context.Context, changed changedPaths, sets []PathSet) (PathFacts, error) {
-	unknown := PathFacts{Available: false, Touches: nil, Only: nil}
+	unknown := PathFacts{Available: false, Changed: nil, Touches: nil, Only: nil}
 	if !changed.known {
 		return unknown, nil
 	}
 
 	facts := PathFacts{
-		Available: true, Touches: make(map[ID]bool, len(sets)), Only: make(map[ID]bool, len(sets)),
+		Available: true,
+		Changed:   make([]string, len(changed.paths)),
+		Touches:   make(map[ID]bool, len(sets)),
+		Only:      make(map[ID]bool, len(sets)),
+	}
+
+	for i, segments := range changed.paths {
+		facts.Changed[i] = strings.Join(segments, "/")
 	}
 
 	for i := range sets {

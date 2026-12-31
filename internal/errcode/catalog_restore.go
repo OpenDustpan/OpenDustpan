@@ -45,6 +45,11 @@ const RestoreSwapped = "restore.swapped"
 // RestoreEnded means that a cancel came after the end of the restore.
 const RestoreEnded = "restore.ended"
 
+// RestoreDataUnchecked means that the data of a restore is live and did not
+// pass its checks. The installation stays in maintenance mode until another
+// restore passes its checks or an operator leaves the mode.
+const RestoreDataUnchecked = "restore.data-unchecked"
+
 // argRestore is the name of the argument that carries a restore ID.
 const argRestore = "restore"
 
@@ -59,6 +64,11 @@ func restoreSpecs() []Spec {
 		{
 			Code:    RestoreBlobsMissing,
 			Meaning: "the data of the backup names blobs that the backup does not hold, so the restore refused it",
+			Args:    nil,
+		},
+		{
+			Code:    RestoreDataUnchecked,
+			Meaning: "the restored data is live and did not pass its checks, so the installation stays in maintenance mode",
 			Args:    nil,
 		},
 		{

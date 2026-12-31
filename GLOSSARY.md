@@ -1136,6 +1136,10 @@ _Avoid_: Run (alone), cloud run
 One upload of the configuration of a workspace from the OpenTofu CLI, for remote runs. It waits for its upload, and it takes one content. It belongs to one workspace, and only a remote run of that workspace can plan it. Its files are a file set.
 _Avoid_: Upload (alone), state version (that is the state of a workspace)
 
+**File set**:
+The files of one upload, for the jobs that use them: a manifest and one tar file. The manifest lists each file with its hash, and the SHA-256 of the manifest is the digest that names the file set. A file set belongs to one unit, and two units never share one. The server stores both parts sealed. A redaction makes a file set unreadable and keeps its record.
+_Avoid_: Bundle, archive (that is the file that the client sends), snapshot (that is the code of one commit)
+
 **Job purpose**:
 The field `purpose` of the job spec. It says why a job runs when its operation alone does not say. `drift-check` is the only value. The server fixes it at start, and it selects the phase list of the operation: a drift check has the one phase `plan`. A job with no purpose has the phases of its operation. The purpose never changes what the policy sees: the policy gets the spec with the purpose.
 _Avoid_: Job type, job kind (a kind names a phase or a durable operation)
@@ -1147,6 +1151,10 @@ _Avoid_: Launcher (that is the program of a runner that starts each step)
 **Phase**:
 The work that one executor does with one claim (ADR 100 decision 4). A phase has one of four kinds. `plan` holds runner steps that change nothing, and the stored plan. `apply` holds runner steps that change resources or write state. `deliver` is the commit of a write-back job. `verify` comes after the apply phase of a runner apply job and of a runner destroy job. It holds runner steps that change nothing and check the change (ADR 148 decision 3). A job has a `verify` phase only when the unit settings name its steps. The executor gives the phases at start, and they do not change after. Each phase is one durable operation with the start key `<job ID>/<phase index>`. A takeover is a new claim on the same operation. Between two phases, no executor holds the job, so a wait for a person never keeps a runner busy.
 _Avoid_: Step (a step is one argument list that a runner starts in a phase), stage
+
+**Phase attempt**:
+One pass of a plan phase from its dispatch to its stored plan (`job.PhaseAttempt`). When the plan becomes stale, the job plans again, and the phase starts a new attempt. The phase keeps the record of each earlier attempt. A takeover is a new claim in the same attempt.
+_Avoid_: Run (alone), retry, takeover
 
 **Gate**:
 A stored rule at one decision point (ADR 224). Its condition is the body of one Cedar policy over the fact document of the decision point. Its outcome is data: `deny`, `approval:<rule>` or `warn`. Its mode is `enforce` or `evaluate`. Its `onError` is `fail` (the default) or `skip`, and an error of a gate with `fail` stops the change. A gate ID is unique in its scope, and its Cedar policy ID is `<scope key>/<id>`. A gate can be final (see Final gate). A gate has a scope: the installation, a namespace, a collection or a unit. The gates of a unit key on its stable unit ID, not on its name (ADR 317). A rename and a move between collections keep them. A new unit with the name of a deleted unit has none. A blueprint version or a profile can also hold gates. Any `deny` wins. Else the change waits for each named approval rule. Else each `warn` gives a warning, and a warning stops auto-apply. Else the change goes on. Any Cedar error of a gate in `enforce` mode stops the change with `gate.ErrRuleFailed`. A gate is stored in the server and configured through the API, never in a repository file. A lock, a freeze, a switch and the agent controls are fixed controls, not gates.
@@ -1773,8 +1781,12 @@ The act that destroys the content of one old history item and keeps its metadata
 _Avoid_: Masking, purge (that ends a whole unit), wipe, permanent delete
 
 **Shred**:
-To make an item key unusable, so that nobody can open the content that it sealed (ADR 151). In one fenced transaction, the server marks the key record shredded. From then on, each open of the content fails with `secret.ErrShredded`, on every instance. After the commit, the shred operation deletes the key blob and the content blobs from the live blob store and from each backup target. A redaction shreds the item key of one item. A purge shreds every item key of the unit.
+To make an item key unusable, so that nobody can open the content that it sealed (ADR 151). In one fenced transaction, the server marks the key record shredded. From then on, each open of the content fails with `secret.ErrShredded`, on every instance. After the commit, the shred operation deletes the key blob and the content blobs from the live blob store and from each backup target. A redaction shreds the item key of one item. A purge shreds every item key of the unit. One run of the shred operation on one shred target is a try.
 _Avoid_: Wipe, delete (alone)
+
+**Shred target**:
+One place where the shred operation deletes the blobs of a redaction or a purge (`history.ShredTarget`). It is the live blob store, with the name `@live`, or one backup target. A target is `pending` until a try finds no blob in it, and then `done`. For a redaction, it also holds the reason of the last try that did not end it, and the time of the next try (`historyshredsvc.Log`). A restore can bring blobs back, so it sets the target to `pending` again (a requeue).
+_Avoid_: Deletion job, shred queue
 
 **Redaction ledger**:
 The ledger objects that a backup target holds for each redaction and each purge (ADR 151). Before it deletes blobs in a target, the shred operation writes `redactions/<redaction ID>.json` or `tombstones/<tombstone ID>.json` there. A backup also writes each ledger object that its target does not hold yet. A redaction ledger object names the redaction, the cause, the unit, the item, the item key ID and the blob keys. It also holds the time and the hash of the audit entry, and no reason and no name. `backup check` and a restore treat each blob that the ledger names as an expected gap. A restore applies every redaction and every purge of the ledger.

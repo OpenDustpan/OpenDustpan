@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/historyshredsvc"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -154,12 +155,15 @@ func TestFromRedactionRowRefusesHostileBlobKeys(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			var row RedactionRow
-			row.ID, row.BlobKeys = "red-1", tt.keys
+			var content, itemKey RedactionRow
+			content.ID, content.BlobKeys, content.KeyBlobs = "red-1", tt.keys, "[]"
+			itemKey.ID, itemKey.BlobKeys, itemKey.KeyBlobs = "red-1", "[]", tt.keys
 
-			_, err := FromRedactionRow(row, nil)
-			if (err == nil) != tt.ok {
-				t.Fatalf("FromRedactionRow error = %v, want ok = %t", err, tt.ok)
+			for column, row := range map[string]RedactionRow{"blob_keys": content, "key_blobs": itemKey} {
+				_, err := FromRedactionRow(row, nil)
+				if (err == nil) != tt.ok {
+					t.Errorf("FromRedactionRow with %s error = %v, want ok = %t", column, err, tt.ok)
+				}
 			}
 		})
 	}
@@ -182,8 +186,13 @@ func TestFromRedactionTargetRowRefusesUnknownStates(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		var row RedactionTargetRow
-		row.Ref, row.State = "backup-1", tt.state
+		row := ToRedactionTargetRow(
+			0, historyshredsvc.PendingTarget("backup-1", time.UnixMilli(1)),
+		)
+		row.State = tt.state
+		if tt.state == string(history.ShredDone) {
+			row.DoneAtMs, row.NextTryAtMs = 1, 0
+		}
 
 		_, err := FromRedactionTargetRow(row)
 		if tt.ok && err != nil {
@@ -192,6 +201,107 @@ func TestFromRedactionTargetRowRefusesUnknownStates(t *testing.T) {
 
 		if !tt.ok && !errors.Is(err, history.ErrInvalidRedaction) {
 			t.Fatalf("state %q: error = %v, want history.ErrInvalidRedaction", tt.state, err)
+		}
+	}
+}
+
+// TestFromRedactionTargetRowRefusesHostileRows sends a row of a database that
+// has no checks, for example a damaged backup.
+func TestFromRedactionTargetRowRefusesHostileRows(t *testing.T) {
+	t.Parallel()
+
+	good := ToRedactionTargetRow(0, historyshredsvc.PendingTarget(history.LiveTarget, time.UnixMilli(1)))
+	if _, err := FromRedactionTargetRow(good); err != nil {
+		t.Fatalf("a good row: error = %v, want nil", err)
+	}
+
+	// A requeued target is pending with no next try and no reason.
+	requeued := ToRedactionTargetRow(0, historyshredsvc.PendingTarget(history.LiveTarget, time.Time{}))
+	if _, err := FromRedactionTargetRow(requeued); err != nil {
+		t.Errorf("a requeued row: error = %v, want nil", err)
+	}
+
+	done := good
+	done.State, done.DoneAtMs, done.NextTryAtMs = "done", 1000, 0
+	if _, err := FromRedactionTargetRow(done); err != nil {
+		t.Errorf("a done row: error = %v, want nil", err)
+	}
+
+	withReason := good
+	withReason.Reason = "unreachable"
+
+	tests := map[string]RedactionTargetRow{
+		"an unknown reason": func() RedactionTargetRow {
+			row := good
+			row.Reason = "AccessDenied"
+
+			return row
+		}(),
+		"negative failures": func() RedactionTargetRow {
+			row := good
+			row.Failures = -1
+
+			return row
+		}(),
+		"a negative count": func() RedactionTargetRow {
+			row := good
+			row.ErasedCount = -1
+
+			return row
+		}(),
+		"negative tries": func() RedactionTargetRow {
+			row := good
+			row.Attempts = -1
+
+			return row
+		}(),
+		"pending with a done time": func() RedactionTargetRow {
+			row := good
+			row.DoneAtMs = 1
+
+			return row
+		}(),
+		"pending with a reason and no next try": func() RedactionTargetRow {
+			row := withReason
+			row.NextTryAtMs = 0
+
+			return row
+		}(),
+		"done without a time": func() RedactionTargetRow {
+			row := done
+			row.DoneAtMs = 0
+
+			return row
+		}(),
+		"done with a reason": func() RedactionTargetRow {
+			row := done
+			row.Reason = "unreachable"
+
+			return row
+		}(),
+		"done with a next try": func() RedactionTargetRow {
+			row := done
+			row.NextTryAtMs = 1
+
+			return row
+		}(),
+		"done with a try": func() RedactionTargetRow {
+			row := done
+			row.TryID = "sht-1"
+
+			return row
+		}(),
+		"done with failures": func() RedactionTargetRow {
+			row := done
+			row.Failures = 1
+
+			return row
+		}(),
+	}
+
+	for name, row := range tests {
+		if _, err := FromRedactionTargetRow(row); !errors.Is(err, history.ErrInvalidRedaction) {
+			t.Errorf("%s: error = %v, want history.ErrInvalidRedaction", name, err)
 		}
 	}
 }
@@ -398,5 +508,29 @@ func TestCheckChunkBlobKeysRefusesBlobsOfOtherJobs(t *testing.T) {
 				t.Fatalf("checkChunkBlobKeys = %v, want ok = %t", err, tt.ok)
 			}
 		})
+	}
+}
+
+// TestCloneJobSharesNoAttempt checks that a write to an earlier attempt of a copy
+// leaves the job that it was made from. Remove the clone of Earlier in clonePhases
+// and this test fails.
+func TestCloneJobSharesNoAttempt(t *testing.T) {
+	t.Parallel()
+
+	var (
+		j job.Job
+		p job.Phase
+		a job.PhaseAttempt
+	)
+
+	a.Reason = "stale"
+	p.Earlier = []job.PhaseAttempt{a}
+	j.Phases = []job.Phase{p}
+
+	next := cloneJob(&j)
+	next.Phases[0].Earlier[0].Reason = "changed"
+
+	if got := j.Phases[0].Earlier[0].Reason; got != "stale" {
+		t.Fatalf("reason of the first job = %q, want stale", got)
 	}
 }

@@ -53,7 +53,7 @@ func newLimitWorld(t *testing.T) *limitWorld {
 		},
 	)}
 
-	id := w.unitObject(t, "network").UnitID()
+	id := w.networkUnit(t).UnitID()
 	storeGrant(t, w.st, "ada", access.RoleAdmin, identity.NamespaceObject("acme"))
 
 	ns, err := w.st.GetNamespace(t.Context(), "acme")
