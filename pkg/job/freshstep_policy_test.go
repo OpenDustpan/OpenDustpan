@@ -147,6 +147,9 @@ func TestDestroyApprovalFollowsTheFreshPolicy(t *testing.T) {
 			_, err := r.svc.Approve(t.Context(), a, approveID, job.VerdictApprove, r.binding(), "")
 
 			checkFreshOutcome(t, r, err, tc.wantErr, tc.wantAuth)
+			if tc.wantErr == nil && a.Principal.Credential == identity.CredentialAccessToken {
+				checkMachineEntry(t, r)
+			}
 		})
 	}
 }
