@@ -96,5 +96,6 @@ func testFailureInGap(t *testing.T, newStore RestoreFactory, at endGap) {
 		t.Fatalf("audit entries of restore %s = %d, want 1", id, n)
 	}
 
-	mustState(t, r.st, maintenance.StateNormal)
+	r.mustUnchecked(t, id)
+	mustState(t, r.st, maintenance.StateMaintenance)
 }

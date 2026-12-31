@@ -318,6 +318,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		Waits:     0,
 		HeldToken: 0,
 		Decision:  nil,
+		Earlier:   nil,
 	}
 
 	return job.Job{
@@ -459,6 +460,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 			Waits:     0,
 			HeldToken: 0,
 			Decision:  nil,
+			Earlier:   nil,
 		}
 	}
 

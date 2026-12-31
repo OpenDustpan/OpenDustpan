@@ -1,6 +1,6 @@
 # 38. Restore through the server, in maintenance mode
 
-Status: accepted · 2026-10-11. Superseded in part by ADR 151 (expected gaps). The `server:` action names superseded in part by ADR 210. The restore audit entries decided by ADR 212 decision 5. The home regions of the manifest amended by ADR 248 (primary installations)
+Status: accepted · 2026-10-11. Superseded in part by ADR 151 (expected gaps). The `server:` action names superseded in part by ADR 210. The restore audit entries decided by ADR 212 decision 5. The home regions of the manifest amended by ADR 248 (primary installations). Decision 9 amended by ADR 471
 
 Changed by:
 
@@ -19,6 +19,9 @@ Changed by:
 - ADR 454 changes decision 7: the failover version after a restore.
 - ADR 459 extends decision 5: the jobs, the durable wait, the hold of new changes and the skip. It also extends the maintenance route and stale-write fencing before forced continuation.
 - ADR 461 changes decision 8: the undo of a restore does not undo a revocation.
+- ADR 471 changes decision 9: maintenance mode stays after a restore that
+  failed after the swap until another restore passes its checks or an
+  authorized explicit leave ends it.
 
 ## Context
 

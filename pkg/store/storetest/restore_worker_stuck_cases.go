@@ -128,7 +128,12 @@ func testStuckRestore(t *testing.T, newStore RestoreFactory, want stuckRestore) 
 
 	r.checkStuckEntry(t, op.ID, want.step)
 	r.checkStuckEnd(t, row)
-	mustState(t, r.st, maintenance.StateNormal)
+	if want.after == backup.RestoreStepSwap {
+		r.mustUnchecked(t, id)
+		mustState(t, r.st, maintenance.StateMaintenance)
+	} else {
+		mustState(t, r.st, maintenance.StateNormal)
+	}
 }
 
 // checkStuckEnd fails unless the audit log holds one entry of the failed end of

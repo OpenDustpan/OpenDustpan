@@ -111,6 +111,53 @@ A third-party store uses the `With...Store` options and the conformance
 suites of the ports. The store options of a built-in store apply after all
 other options, so they replace a `With...Store` option for the same port.
 
+## Gate rules and schema 1.1
+
+The fact schemas of `change.propose`, `change.planned` and `change.apply` have
+version 1.1. The group `change` has the flag `available`, and the changed paths
+are in `context.paths.changed` with the flag `context.paths.available`.
+`change.available` and `paths.available` stay `false` and the sets stay empty
+until a producer fills them.
+
+An embedder that holds saved gates checks each rule against schema 1.1 before
+it upgrades a server. Rewrite each rule that reads a field of a group with a
+flag so that the flag guards the read on every branch that evaluates it:
+
+- `context.change.paths.contains("modules/net/main.tf")` becomes
+  `context.paths.available && context.paths.changed.contains("modules/net/main.tf")`.
+- `context.change.inputKeys.contains("cidr")` becomes
+  `!context.change.available || context.change.inputKeys.contains("cidr")` for a
+  fail-closed deny or approval gate, or
+  `context.change.available && context.change.inputKeys.contains("cidr")` when
+  unknown keys pass.
+- `!context.change.inputKeys.contains("cidr")` becomes
+  `!context.change.available || !context.change.inputKeys.contains("cidr")` for
+  a fail-closed deny or approval gate, or
+  `context.change.available && !context.change.inputKeys.contains("cidr")` when
+  unknown keys do not match.
+
+A rule that uses `context` as a whole value, also in a negation or a
+short-circuit branch, fails the check. Name one fact or group directly after
+`context` instead.
+
+Check each saved rule with the engine and the schema of its decision point:
+
+```go
+schema := gate.Schema{Version: gate.SchemaVersion{
+	Subject: string(g.DecisionPoint), Major: 1, Minor: 1,
+}}
+diags, err := engine.Check(ctx, schema, []gate.Policy{{
+	ID: g.PolicyID(), Version: g.Version, Kind: gate.PolicyGate,
+	Point: g.DecisionPoint, Condition: g.Condition, Unless: g.Unless,
+}})
+```
+
+For a gate at a change point, set `Schema.PathSets` to the path sets that the
+rule reads. A diagnostic means that the rule fails the new check. Save the
+rewritten rule again before the upgrade. The server also checks each stored
+gate again against schema 1.1 before it evaluates the gate, and a gate that
+fails counts as a gate in error.
+
 ## Profile provider and rotator adapters
 
 Package `pkg/profile/provider` holds two ports. A `Provider` gets a login,

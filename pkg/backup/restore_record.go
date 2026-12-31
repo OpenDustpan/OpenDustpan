@@ -65,6 +65,10 @@ type RestoreRecord struct {
 	CleanupWait string
 	// CleanupDeferrals is the number of cleanup tries that waited.
 	CleanupDeferrals int
+	// DataUnchecked reports that the data of this restore is live, and that
+	// it did not pass its checks. A later restore whose data passes them, and
+	// an operator who leaves maintenance mode, clear it.
+	DataUnchecked bool
 }
 
 // Sentinel errors returned by the restore registry.

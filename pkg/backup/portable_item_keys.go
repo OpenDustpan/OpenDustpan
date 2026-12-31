@@ -13,7 +13,7 @@ func portableItemKeyTables() []PortableTable {
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: portColScopeID, Kind: KindText},
 				{Name: portColKind, Kind: KindText},
-				{Name: "item", Kind: KindText},
+				{Name: portColItem, Kind: KindText},
 				{Name: portColWrapperID, Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: "shredded_at_ms", Kind: KindInteger},

@@ -131,7 +131,7 @@ func TestStartRestoreNeedsAWorker(t *testing.T) {
 
 			stores := openBackupDeps(t)
 			fix := newRestoreFixtureWorkers(
-				t, stores, stores.target, nil, restoreFixtureOptions{workers: tc.workers(), authz: nil},
+				t, stores, stores.target, nil, restoreFixtureOptions{workers: tc.workers(), authz: nil, maint: nil},
 			)
 
 			status, body := serveRestore(

@@ -11,7 +11,7 @@ import (
 )
 
 // addStoredBlobRefs adds the blob references of the rows of job plans, of job
-// log chunks and of registry releases to c. The three tables name blobs by
+// log chunks, of file sets and of registry releases to c. The tables name blobs by
 // their IDs, and the rows hold the size and the MD5 of the stored bytes. A row
 // without them goes to the list of blobs that the backup does not copy.
 func addStoredBlobRefs(ctx context.Context, conn *sql.DB, c *blobrefs.Collector) error {
@@ -20,6 +20,10 @@ func addStoredBlobRefs(ctx context.Context, conn *sql.DB, c *blobrefs.Collector)
 	}
 
 	if err := addChunkBlobRefs(ctx, conn, c); err != nil {
+		return err
+	}
+
+	if err := addFileSetBlobRefs(ctx, conn, c); err != nil {
 		return err
 	}
 

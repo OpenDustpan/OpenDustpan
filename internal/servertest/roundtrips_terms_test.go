@@ -141,6 +141,9 @@ func restoreTerms() []tripTerm {
 		// reads it only for its column check, 1 round trip, so each costs 1 less than the 2 that
 		// perOther gives.
 		{"eventReceipt", -2},
+		// The empty file_sets table costs two fewer trips than perTable.
+		// The staged check and the two reads of blob references add three.
+		{"fileSets", 3 - 2},
 		// The change in the fixed part for the two tables of the first administrator. The
 		// measured restore makes 3 round trips fewer than the model gives for them, at 3 and at
 		// 30 units, so the count does not grow with the units:
@@ -381,6 +384,9 @@ func restoreTerms() []tripTerm {
 		// than the 14 that the model gives two tables. The run saves no bundle, so the tables are
 		// empty.
 		{"trustBundle", -2},
+		// The swap marks the data unchecked, then the checks clear the mark. The
+		// leave reads the mark. The end locks the installation and reads the mark.
+		{"uncheckedRestore", 5},
 		// The number of round trips by which the state version of each unit changes the fixed
 		// part. The restore derives the versions with one statement for the workspaces and one
 		// for the stacks: 2 round trips. A restore closes no write-back job, so it reads no

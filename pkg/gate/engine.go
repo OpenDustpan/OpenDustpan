@@ -121,13 +121,14 @@ type Engine interface {
 	// nothing. It refuses a policy that does not parse, that holds a
 	// second policy, that names an action, an unknown fact or an unknown
 	// attribute, that uses has on an attribute of the schema, that reads a
-	// field of a group with available in a clause that does not read the
-	// flag, or that has a type
-	// error. It refuses an access limit whose effect is permit. It returns
-	// one diagnostic for each refused policy, in the order of policies, and
-	// a nil error. It returns ErrInvalid only for a schema that it cannot
-	// use. An external adapter returns ErrNoAnswer when the service does
-	// not answer, and ErrUnavailable when its answer does not authenticate.
+	// field of a group with available without the flag guarding the read on
+	// every branch that evaluates it, that uses context as a whole value in a
+	// gate, its unless or an access limit, or that has a type error. It
+	// refuses an access limit whose effect is permit. It returns one
+	// diagnostic for each refused policy, in the order of policies, and a nil
+	// error. It returns ErrInvalid only for a schema that it cannot use. An
+	// external adapter returns ErrNoAnswer when the service does not answer,
+	// and ErrUnavailable when its answer does not authenticate.
 	Check(ctx context.Context, schema Schema, policies []Policy) ([]Diagnostic, error)
 	// CheckLimitMembership checks the text of an access limit before Check
 	// does. It returns an error that wraps ErrLimitMembership for a text

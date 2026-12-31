@@ -190,9 +190,9 @@ start a new job.
 
 For an unknown plan, the decision warns that the `plan` facts are not available. If
 no gate decides against the plan, the apply waits for a person who
-[starts it](jobs-api.md#start-an-apply-after-a-warn). This version has no source for
-the facts `context.change`, so today each such evaluation ends with the result
-`error` before the server reads the plan.
+[starts it](jobs-api.md#start-an-apply-after-a-warn). The server has no source for
+the input keys of a change yet, so `context.change.available` is `false` and the
+key sets are empty.
 
 The readable part of a Pulumi plan is the output of
 `pulumi preview --json --show-sames --show-replacement-steps`. Without these flags,
@@ -202,6 +202,40 @@ The counts come from the readable part that the runner stored. The server cannot
 compare that part with the plan file that the runner applies. So a gate on counts
 trusts the runner.
 
+## The input keys of a change
+
+At `change.planned`, the group `context.change` describes the inputs that a
+change edits:
+
+| Fact | Meaning |
+| --- | --- |
+| `context.change.available` | `true` when the server knows the input keys. It is `false` for a runner job that applies a commit, and while no producer supplies the keys. |
+| `context.change.inputKeys` | The keys of the inputs that the change edits |
+| `context.change.secretKeys` | The keys of the secret inputs that the change edits |
+| `context.change.truncatedKeys` | The keys emptied to fit the facts into 256 KiB |
+
+When `context.change.available` is `false`, the three sets are empty, and an empty
+set does not mean that no input changes. A clause that reads a key must guard the
+read with `context.change.available` on the branch that evaluates it, or the save
+fails with 422. This condition denies a change that edits `cidr`, and also a
+change with unknown keys:
+
+```text
+!context.change.available || context.change.inputKeys.contains("cidr")
+```
+
+The opposite guard, `context.change.available && context.change.inputKeys.contains("cidr")`,
+lets a change with unknown keys pass. The decision record and the answer of the
+save show which branch the gate takes. A gate on `context.change.inputKeys` also
+matches on `context.document.truncated.contains("change.inputKeys")` when the
+server emptied that list.
+
+A stored gate from an earlier build can fail the current check. The server
+checks each stored gate against the current schema before it uses the gate, and
+a gate that fails counts as a gate in error. The migration example in
+[the Go SDK](sdk.md#gate-rules-and-schema-11) shows the rewrite and how to check
+stored rules before an upgrade.
+
 ## Install a starter pack
 
 `POST /namespaces/{namespace}/gate-packs/{id}/install` needs
@@ -209,9 +243,9 @@ trusts the runner.
 the pack to the namespace in `evaluate` mode, and a gate in that mode refuses
 no change. The server evaluates gates at `change.planned` for the stored plan of a
 runner job, before the apply. The decision record shows if the gate matched.
-This version has no source for the facts `context.change`. So each evaluation at
-`change.planned` of a job ends with the result `error`, and the record names no
-gate.
+The server has no source for the input keys of a change yet, so the record
+shows `context.change.available` false and empty key sets. A gate that requires
+known keys does not match until a producer supplies them.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
@@ -481,10 +515,22 @@ names an unknown fact, or that has a type error fails with 422. A gate at
 
 Write the name of a fact or a group directly after `context`, for example
 `context.plan.available`. The server refuses a clause that uses `context` alone,
-for example in an `if`, a record, a set or a comparison. Such a clause can hide
-which fact it reads. An unknown count then has the value 0 and looks like a known
-count. The server also refuses `context.paths` with no field directly after it. The
-same rules apply to the `if` of an ownership rule.
+for example in an `if`, a record, a set or a comparison, also inside a negation
+or a short-circuit branch. Such a clause can hide which fact it reads. An unknown
+count then has the value 0 and looks like a known count. The server also refuses
+`context.paths` with no field directly after it. The same rules apply to the
+`if` of an ownership rule and to each access limit.
+
+A clause that reads a field of a group with `available` must guard the read with
+that flag on the branch that evaluates it. The check follows negation, the
+short-circuit branches of `&&` and `||`, and `if`. A flag in the other branch or
+in the other clause does not count. An unavailable value cannot make a negative
+membership condition pass: the save refuses `!context.change.inputKeys.contains("cidr")`.
+Use `context.change.available && !context.change.inputKeys.contains("cidr")` to
+match only known keys, and
+`!context.change.available || !context.change.inputKeys.contains("cidr")` to
+match unknown keys explicitly as a fail-closed deny or approval gate. The
+migration example is in [the Go SDK](sdk.md#gate-rules-and-schema-11).
 
 A stored gate can fail a check that a later version of the server added. The server
 does not delete or change that gate. Each evaluation of the gate gives an error, and
@@ -590,7 +636,9 @@ no lock.
 
 An answer also holds `id` and `version`. The policy must have the effect
 `forbid`. A policy with the effect `permit` fails with 422. A policy that names
-an action that the server does not know also fails with 422. A policy that
+an action that the server does not know also fails with 422. So does a policy
+that uses `context` as a whole value, including inside a negation or a
+short-circuit branch. A policy that
 leaves no person who can manage the gates of the scope also fails with 422: see
 [A limit must leave a person who can delete it](../guides/state-write-gates.md#a-limit-must-leave-a-person-who-can-delete-it).
 
@@ -604,9 +652,9 @@ save it at the scope of the stack.
 
 A path set gives an ID to a group of file paths, for example `network` for the
 files of the network module. A gate reads the path set by its ID. The server
-stores path sets and the gates that read them. It does not evaluate gates at
-`change.propose`, `change.planned` or `change.apply` yet, so a path set has no
-effect today.
+stores path sets and the gates that read them. It evaluates gates at
+`change.planned` for the stored plan of a job. For a change with no list of
+paths, `context.paths.available` is `false` and the path facts have no value.
 
 | Field | Content |
 | --- | --- |
@@ -671,10 +719,11 @@ glob matches the whole path, not a part of it:
 
 ### A gate that reads a path set
 
-A gate reads two facts for each path set:
+A gate reads three facts for each path set:
 
 | Fact | True when |
 | --- | --- |
+| `context.paths.changed` | The changed paths, as relative paths |
 | `context.paths.touches["<ID>"]` | One or more changed paths are in the path set |
 | `context.paths.only["<ID>"]` | One or more paths changed, and each changed path is in the path set |
 
@@ -686,11 +735,10 @@ paths:
 - A path is not a clean relative path, for example a path with `..`, a backslash
   or a hidden character.
 
-The two facts then have no value. A clause that reads one of them must read
-`context.paths.available` too, or the save fails with 422. Write the condition so
-that the gate also matches when the paths are not available. This gate asks for
-an approval when a change touches the network module, or when the server does not
-know the paths:
+The three facts then have no value. A clause that reads one of them must guard
+the read with `context.paths.available` on the branch that evaluates it, or the
+save fails with 422. This gate asks for an approval when a change touches the
+network module, or when the server does not know the paths:
 
 ```json
 {
@@ -710,6 +758,12 @@ The server refuses the delete of a path set that a gate reads. The message names
 the gate. A change or a delete of a path set that a final gate reads needs a
 `reason`: the server answers 409 with `gate.final` without one. Send the reason of
 a delete in the query parameter `reason`.
+
+A gate reads `context.paths.changed` for the paths themselves. The fact document
+has a limit of 256 KiB. Above it, the server empties the largest lists and keeps
+`context.paths.available` true. It writes the name of each emptied list in
+`context.document.truncated`. A gate that denies on `context.paths.changed` must
+also match on `context.document.truncated.contains("paths.changed")`.
 
 ### Scopes of a path set
 

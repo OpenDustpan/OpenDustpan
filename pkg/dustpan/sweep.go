@@ -55,7 +55,10 @@ func newDeletedSweeper(
 		return nil, fmt.Errorf("inventory reader keeps no sweep lock: %w", ErrMissingOption)
 	}
 
-	stacks, workspaces := unitLifecycles(svc, cfg)
+	stacks, workspaces, err := unitLifecycles(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
 
 	sweeper, err := inventory.NewSweeper(inventory.SweeperConfig{
 		Expired:    expired,
@@ -216,27 +219,29 @@ func (d *deletedSweeper) logDue(ctx context.Context) {
 }
 
 // DeletePurgedBlobs implements inventory.SweepTool for Pulumi stacks,
-// within purgeBlobTimeout.
+// within purgeBlobTimeout. It deletes the checkpoints and the file sets.
 func (l pulumiLifecycle) DeletePurgedBlobs(ctx context.Context, ns namespace.ID, unitID string) error {
 	bounded, cancel := context.WithTimeout(ctx, purgeBlobTimeout)
 	defer cancel()
 
-	if err := l.updates.DeleteStackBlobs(bounded, ns, stack.ID(unitID)); err != nil {
-		return fmt.Errorf("delete blobs of stack %s: %w", unitID, err)
+	err := l.updates.DeleteStackBlobs(bounded, ns, stack.ID(unitID))
+	if err != nil {
+		err = fmt.Errorf("delete blobs of stack %s: %w", unitID, err)
 	}
 
-	return nil
+	return errors.Join(err, l.fileSets.DeleteUnit(bounded, ns, pulumiTool, unitID))
 }
 
 // DeletePurgedBlobs implements inventory.SweepTool for OpenTofu
-// workspaces, within purgeBlobTimeout.
+// workspaces, within purgeBlobTimeout. It deletes the states and the file sets.
 func (l opentofuLifecycle) DeletePurgedBlobs(ctx context.Context, ns namespace.ID, unitID string) error {
 	bounded, cancel := context.WithTimeout(ctx, purgeBlobTimeout)
 	defer cancel()
 
-	if err := l.workspaces.DeletePurgedBlobs(bounded, ns, workspace.ID(unitID)); err != nil {
-		return fmt.Errorf("delete blobs of workspace %s: %w", unitID, err)
+	err := l.workspaces.DeletePurgedBlobs(bounded, ns, workspace.ID(unitID))
+	if err != nil {
+		err = fmt.Errorf("delete blobs of workspace %s: %w", unitID, err)
 	}
 
-	return nil
+	return errors.Join(err, l.fileSets.DeleteUnit(bounded, ns, opentofuTool, unitID))
 }

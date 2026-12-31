@@ -10,6 +10,7 @@ Changed by:
 - ADR 439 changes decision 11: after the lease of the claim, the job session can still send one signed finish until the stored deadline.
 - ADR 450 changes decision 5: the clocks of the instances have no bound for the protection against a replay.
 - ADR 450 extends decision 9: a handoff token that replaces an earlier one writes an audit entry.
+- ADR 481 changes decision 11: the session can send the recovery file before the finish in the same late window.
 
 ## Context
 
