@@ -19,8 +19,8 @@ const DefaultRecordBuffer = 10000
 
 // Errors of the records.
 var (
-	// ErrRecordsLost is the error of Close when records were in the buffer that
-	// the sink did not take.
+	// ErrRecordsLost is the error of Close when a record or a request with no
+	// record did not reach the sink.
 	ErrRecordsLost = errors.New("the job proxy closed with records that the sink did not confirm")
 	// ErrRecordsFull is the error for a request with no room for its records.
 	ErrRecordsFull = errors.New("the records are full")
@@ -581,16 +581,38 @@ func (q *recordQueue) miss() {
 // endTries is the number of the calls of End after errors that are not final.
 const endTries = 3
 
-// close flushes the records, and then tells the sink how many are missing.
+// close flushes the records, and then tells the sink how many are missing. It returns
+// ErrRecordsLost also when a request with no record was refused or let through: the
+// runner operator must see each omission.
 func (q *recordQueue) close() error {
-	return errors.Join(q.flush(), q.mark())
+	err := errors.Join(q.flush(), q.mark())
+	if missing := q.missing(); missing > 0 && !errors.Is(err, ErrRecordsLost) {
+		err = errors.Join(err, lostError(int(missing)))
+	}
+
+	return err
+}
+
+// missingLocked returns the number of the records and of the requests with no record
+// that no batch has. The caller holds the lock.
+func (q *recordQueue) missingLocked() int64 {
+	return int64(q.lost) + int64(q.missed) + int64(len(q.waiting))
+}
+
+// missing returns the number of the records and of the requests with no record that no
+// batch has.
+func (q *recordQueue) missing() int64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	return q.missingLocked()
 }
 
 // mark gives the sink the number of the missing records. After the end of the phase of
 // the sink nothing takes it.
 func (q *recordQueue) mark() error {
 	q.mu.Lock()
-	missing := int64(q.lost) + int64(q.missed) + int64(len(q.waiting))
+	missing := q.missingLocked()
 	over := errors.Is(q.final, ErrRecordsEnded)
 	q.mu.Unlock()
 
@@ -669,17 +691,18 @@ func (q *recordQueue) left() int {
 	return len(q.waiting)
 }
 
-// loss returns the error of a queue with a final error that lost a record, with the error
-// of Stopped, or nil.
+// loss returns the error of a queue with a final error that lost a record or a request
+// with no record, with the error of Stopped, or nil.
 func (q *recordQueue) loss() error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if q.lost == 0 {
+	missing := q.lost + q.missed
+	if missing == 0 {
 		return q.tell
 	}
 
-	return errors.Join(lostError(q.lost), q.final, q.tell)
+	return errors.Join(lostError(missing), q.final, q.tell)
 }
 
 // lostError returns ErrRecordsLost with the number of lost records.
@@ -733,6 +756,14 @@ func (qs recordQueues) endedOr(err error) error {
 	}
 
 	return err
+}
+
+// phaseEnded reports whether the phase of a sink ended.
+func (qs recordQueues) phaseEnded() bool {
+	qs.lock()
+	defer qs.unlock()
+
+	return qs.endedOr(nil) != nil
 }
 
 // miss counts, for each sink, a request with no record: a refused one, or a tunnel to

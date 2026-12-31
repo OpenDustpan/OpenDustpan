@@ -86,6 +86,11 @@ same value as `proxyRecords` in each phase with a job proxy.
 | `not-complete` | The connection records are not complete, or a runner that ran a step opened no log for them. `missing` is the number of missing records, or `null` when it is not known. |
 | `pending` | The phase runs, or it ended less than about 30 seconds ago. The job proxy can still send records. |
 
+When a job proxy closes with one or more missing records, the coordinator of
+the runner writes the error line `the records of the job proxy are not
+complete` with the operation and the number. The runner operator reads this
+line.
+
 After the end of a phase, the server takes the last records for 30 seconds. It
 takes them only from the job proxy that ended the phase, and only for requests
 that started before the end. The audit log has one entry with the reason
@@ -130,8 +135,14 @@ machine dies. They also do not have:
   `blocked by the job proxy: - -: records-unavailable: <code>`.
 - A connection to the OpenDustpan server that opened when the proxy could not
   keep its record. The proxy lets it through, so that the job can save its state
-  and report its end. The state is then `not-complete`, and `missing` counts the
-  connection.
+  and report its end. Only the exact host and port of the configured server for
+  the active phase go on, with the checked destination pinned, TLS verification
+  and the normal authorization of the server. Each other host and each other
+  port gets 503, and after the end of the phase no connection goes on. The state
+  is then `not-complete`, and `missing` counts the connection. A CONNECT proxy
+  cannot check HTTP paths inside the TLS tunnel. A shared endpoint that can
+  forward arbitrary traffic needs a dedicated destination before this exception
+  is safe.
 
 ## How long the records stay
 

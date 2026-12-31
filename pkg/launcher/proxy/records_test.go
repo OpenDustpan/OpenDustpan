@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -70,6 +72,10 @@ func TestRecordsFullRefusesRequests(t *testing.T) {
 	}
 
 	awaitAccepted(t, e)
+
+	if err := e.p.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
+		t.Errorf("Close = %v, want %v", err, proxy.ErrRecordsLost)
+	}
 }
 
 // awaitAccepted waits until the proxy takes requests again.
@@ -504,6 +510,10 @@ func TestRequestNeedsTwoSlots(t *testing.T) {
 	if got := e.up.requests(); len(got) != 0 {
 		t.Errorf("the host got %d requests", len(got))
 	}
+
+	if err := e.p.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
+		t.Errorf("Close = %v, want %v", err, proxy.ErrRecordsLost)
+	}
 }
 
 // serverHost makes the test host the server.
@@ -589,6 +599,104 @@ func TestFinalErrorStopsEachRequest(t *testing.T) {
 		if status := connectStatus(t, e); status != toServer {
 			t.Errorf("%v: CONNECT to the server = %d, want %d", final, status, toServer)
 		}
+
+		wantLost := errors.Is(final, proxy.ErrRecordsRefused)
+		if err := e.p.Close(); errors.Is(err, proxy.ErrRecordsLost) != wantLost {
+			t.Errorf("%v: Close = %v, want lost %t", final, err, wantLost)
+		}
+	}
+}
+
+// serverPathRules names the test host on two ports and another host on the first port,
+// all with tunnel rules, so that only the configured server host and port can use the
+// exception.
+func serverPathRules(port int) string {
+	return fmt.Sprintf(`{"rules":[`+
+		`{"id":"t","operations":["plan"],"host":%q,"port":%d,"mode":"tunnel"},`+
+		`{"id":"t-next","operations":["plan"],"host":%q,"port":%d,"mode":"tunnel"},`+
+		`{"id":"t-other","operations":["plan"],"host":"other.example","port":%d,"mode":"tunnel"}]}`,
+		testHost, port, testHost, port+1, port)
+}
+
+// TestOnlyTheServerTargetPassesWithNoRecord checks the exact destination of the exception:
+// only the configured server host and port go on when the records are full or a sink
+// refused them. Another port of the server and another host get 503. TLS through the
+// server tunnel is the TLS of the server, with its own certificate verification. Each
+// omission counts as a missing request in Close.
+//
+// Guards under test: peerOf, passesWithNoRecord, and the missing count in close.
+func TestOnlyTheServerTargetPassesWithNoRecord(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		buffer int
+		final  error
+	}{
+		"full buffer":     {1, nil},
+		"refused records": {0, proxy.ErrRecordsRefused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newEnv(t, withRules(serverPathRules), serverHost, withBuffer(tt.buffer))
+
+			if tt.final != nil {
+				proxy.EndRecordsForTest(e.p, tt.final)
+			}
+
+			checkServerTunnelTLS(t, e)
+			checkServerDeniedTargets(t, e)
+			checkServerTunnelClose(t, e)
+		})
+	}
+}
+
+// checkServerTunnelTLS checks that the tunnel to the server opens and carries the TLS of
+// the server, verified with the server roots.
+func checkServerTunnelTLS(t *testing.T, e *env) {
+	t.Helper()
+
+	c, _, status := e.connectRaw(t, testHost+":"+portOf(e))
+	if status != http.StatusOK {
+		t.Errorf("CONNECT to the server = %d, want 200", status)
+
+		return
+	}
+
+	tc := tls.Client(c, &tls.Config{
+		ServerName: testHost, RootCAs: e.up.pool, MinVersion: tls.VersionTLS12,
+	})
+	if err := tc.HandshakeContext(t.Context()); err != nil {
+		t.Errorf("TLS through the server tunnel: %v", err)
+	}
+
+	if err := tc.Close(); err != nil {
+		t.Errorf("close the server tunnel: %v", err)
+	}
+}
+
+// checkServerDeniedTargets checks that another port of the server and another host get
+// 503.
+func checkServerDeniedTargets(t *testing.T, e *env) {
+	t.Helper()
+
+	for _, target := range []string{
+		testHost + ":" + strconv.Itoa(e.up.port+1),
+		"other.example:" + portOf(e),
+	} {
+		if _, _, status := e.connectRaw(t, target); status != http.StatusServiceUnavailable {
+			t.Errorf("CONNECT %s = %d, want 503", target, status)
+		}
+	}
+}
+
+// checkServerTunnelClose checks that Close counts each omission of the three requests.
+func checkServerTunnelClose(t *testing.T, e *env) {
+	t.Helper()
+
+	if err := e.p.Close(); !errors.Is(err, proxy.ErrRecordsLost) ||
+		!strings.Contains(err.Error(), "confirm: 3") {
+		t.Errorf("Close = %v, want %v with the count 3", err, proxy.ErrRecordsLost)
 	}
 }
 

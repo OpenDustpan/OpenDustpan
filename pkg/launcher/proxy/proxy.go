@@ -324,8 +324,8 @@ func (p *Proxy) CACertificatePEM() []byte {
 func (p *Proxy) CloseErrors() int64 { return p.closeErrors.Load() }
 
 // Close stops the servers, closes each connection, and flushes the records.
-// It returns ErrRecordsLost when the sink did not take every record. A second
-// call does nothing.
+// It returns ErrRecordsLost when the sink did not take every record or a request
+// had no record. A second call does nothing.
 func (p *Proxy) Close() error {
 	p.mu.Lock()
 	if p.closed {
@@ -616,12 +616,13 @@ func (p *Proxy) peerOf(key hostKey) peer {
 
 // start queues the start of an allowed request. The caller calls it before it
 // connects to the host, so that no host but the server gets a request with no record.
-// The record of finish is then the end. It returns false when a sink stopped: the
-// caller then refuses the request. A tunnel to the server goes on, and to is then
+// The record of finish is then the end. It returns false when a sink stopped, or when
+// the phase ended after a tunnel to the server got its place with no record: the caller
+// then refuses the request. A tunnel to the server goes on, and to is then
 // toServerNoRecord.
 func (p *Proxy) start(rec *Record, to *peer) bool {
 	if *to == toServerNoRecord {
-		return true
+		return !p.queue.phaseEnded()
 	}
 
 	cleanRecord(rec)

@@ -45,6 +45,9 @@ type Config struct {
 	// loopbackForTests lets the loopback addresses pass the outbound guard.
 	// Only the tests set it.
 	loopbackForTests bool
+	// recordBuffer is the size of the record buffer of the job proxy. Zero keeps
+	// the default. Only the tests set it.
+	recordBuffer int
 }
 
 // Server is the job proxy of one claim. Build it with New.
@@ -535,7 +538,7 @@ func coreConfig(cfg *Config, guard Guard) (proxy.Config, *BlockedLog, error) {
 		Records: []proxy.Records{
 			&logSink{blocked: blocked, logged: 0}, &serverSink{blocked: blocked, sender: cfg.Records, seq: 0},
 		},
-		RecordBuffer: 0, RecordRetry: 0, RecordInterval: 0,
+		RecordBuffer: cfg.recordBuffer, RecordRetry: 0, RecordInterval: 0,
 		Server:   proxy.Server{Host: host, Port: port},
 		Resolver: cfg.Resolver, CALifetime: claimCALifetime, Now: nil, Limits: proxy.Limits{
 			HeaderTimeout: 0, HandshakeTimeout: 0, DialTimeout: 0, ResponseHeaderTimeout: 0,
