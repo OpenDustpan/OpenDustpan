@@ -181,12 +181,18 @@ job runs, or the hold ended), 409 `unstored-state.claimed` (the job had an apply
 lock answer as for a state write.
 
 The job exposes `unstoredState` for each invocation, with `attempt`,
-`invocation`, `step`, `result`, `reason`, `lastDurableVersion`, `size`, `sha256`,
-`limit` in bytes, `late`, `receivedAt` and optional `expiresAt` in RFC 3339.
-After a store, `stored` names the version, person and time in RFC 3339.
-The workspace reports `state-not-stored` separately from the tool lock.
+`invocation`, `step`, `result`, `reason`, `scope`, `lastDurableVersion`, `size`,
+`sha256`, `limit` in bytes, `late`, `receivedAt` and optional `expiresAt` in
+RFC 3339. `scope` is `whole-workspace` or the complete claim address set that
+narrowed the hold. After a store, `stored` names the version, person and time
+in RFC 3339. The workspace reports `state-not-stored` separately from the tool
+lock.
 
-Use `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/change-hold/release`
+`GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/change-hold`
+returns the current hold, its scope and the exact set of affected jobs with
+their attempt and step. A person uses that set for release and the CLI prints
+it for confirmation. Use
+`POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/change-hold/release`
 with `{"jobs":["..."],"reason":"..."}` under the contract of `change-hold`.
 A stale set, competing writer or missing fence gives 409. Success gives 204.
 
@@ -197,8 +203,11 @@ In `pkg/job`:
 ```go
 type UnstoredStates interface {
 	// PutUnstoredState records a kept file, or a loss with no blob. The same
-	// record again changes nothing. It returns ErrClaimLost, ErrConflict, namespace.ErrFenced or
-	// ErrNotFound.
+	// record again returns nil and changes nothing, inside the open window. It
+	// returns ErrClaimLost, ErrConflict, ErrWindowClosed, namespace.ErrFenced or
+	// ErrNotFound. ErrWindowClosed means a finish, takeover, restore fence or the
+	// stored deadline precedes the upload, including an identical retry; the
+	// stored timing never changes on a retry.
 	PutUnstoredState(ctx context.Context, f namespace.Fence, claim PhaseClaim, s UnstoredState) error
 	// UnstoredState returns ErrNotFound.
 	UnstoredState(ctx context.Context, ns namespace.ID, job ID, attempt, invocation string) (UnstoredState, error)
@@ -215,13 +224,23 @@ In the store of `pkg/workspace`:
 StoreUnstoredState(ctx context.Context, f namespace.Fence, s StoreUnstored) (Workspace, error)
 ```
 
+`StoreUnstored` names the workspace fence, the expected parent state version
+(the hold's `base_state_version_id`), the reviewed digest and expected serial
+jump. The store locks the hold row and compares the expected parent with
+`base_state_version_id`. The transaction that records each state write of the
+job moves `base_state_version_id` to the new version, so the next store or
+apply of that job compares against the latest version it wrote.
+
 ### Tables
 
 `job_unstored_states`, in both dialects. The primary key is
-`(namespace_id, job_id, attempt_id, invocation_id)`. Preserve the identity
-independently of job cleanup. Index `expires_at_ms` for retention.
-The `timing` column holds `timely` or `late`: `late` maps to the boolean `late`
-in the API, and `timely` maps to `false`.
+`(namespace_id, job_id, attempt_id, invocation_id)`, so one invocation and
+attempt has at most one file. The `step` column must equal the changing step
+recorded for that invocation; an upload naming another step gets 400 `invalid`.
+Preserve the identity independently of job cleanup. Index `expires_at_ms` for
+retention. The `timing` column holds `timely` or `late`: `late` maps to the
+boolean `late` in the API, and `timely` maps to `false`. The first receipt sets
+it and no retry changes it.
 
 | Column | PostgreSQL | SQLite | Empty when |
 | --- | --- | --- | --- |
