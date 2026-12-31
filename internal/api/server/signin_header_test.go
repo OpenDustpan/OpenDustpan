@@ -592,15 +592,65 @@ func TestRemovedHeadersFollowTheProviders(t *testing.T) {
 type listFaultStore struct {
 	session.ProviderConfigStore
 
-	down atomic.Bool
+	down  atomic.Bool
+	reads atomic.Int64
 }
 
 func (s *listFaultStore) ListProviderConfigs(ctx context.Context) ([]session.ProviderConfig, error) {
+	s.reads.Add(1)
+
 	if s.down.Load() {
 		return nil, errStepProvidersDown
 	}
 
 	return s.ProviderConfigStore.ListProviderConfigs(ctx)
+}
+
+// TestProbesNeedNoHeaderRules checks the first request after startup. A probe
+// must reach its handler without waiting for a read of the sign-in providers.
+// An ordinary request on the same server still needs that first read.
+func TestProbesNeedNoHeaderRules(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{"/health/live", "/health/ready", "/health/ready/api"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			store := &listFaultStore{ProviderConfigStore: nil, down: atomic.Bool{}, reads: atomic.Int64{}}
+			e := newProviderEnvStore(t, nil, func(s *sqlite.Store) session.ProviderConfigStore {
+				store.ProviderConfigStore = s
+
+				return store
+			})
+
+			store.down.Store(true)
+			before := store.reads.Load()
+			handler := e.handler.RemoveUntrustedHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+
+			send := func(target string) int {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
+				req.RemoteAddr, req.Header = strangerConn, token("a.b.c")
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+
+				return rec.Code
+			}
+
+			if code := send(path); code != http.StatusNoContent || store.reads.Load() != before {
+				t.Fatalf("%s = %d, provider reads = %d, want 204 and no read", path, code, store.reads.Load()-before)
+			}
+
+			if code := send("/api/user"); code != http.StatusServiceUnavailable || store.reads.Load() == before {
+				t.Fatalf(
+					"ordinary request = %d, provider reads = %d, want 503 and a read",
+					code,
+					store.reads.Load()-before,
+				)
+			}
+		})
+	}
 }
 
 // TestNoRequestPassesBeforeTheFirstReadOfTheProviders proves that a server that
@@ -609,7 +659,7 @@ func (s *listFaultStore) ListProviderConfigs(ctx context.Context) ([]session.Pro
 func TestNoRequestPassesBeforeTheFirstReadOfTheProviders(t *testing.T) {
 	t.Parallel()
 
-	store := &listFaultStore{ProviderConfigStore: nil, down: atomic.Bool{}}
+	store := &listFaultStore{ProviderConfigStore: nil, down: atomic.Bool{}, reads: atomic.Int64{}}
 	e := newProviderEnvStore(t, nil, func(s *sqlite.Store) session.ProviderConfigStore {
 		store.ProviderConfigStore = s
 
@@ -661,7 +711,7 @@ func TestNoRequestPassesBeforeTheFirstReadOfTheProviders(t *testing.T) {
 func TestRemovedHeadersKeepTheLastProviders(t *testing.T) {
 	t.Parallel()
 
-	store := &listFaultStore{ProviderConfigStore: nil, down: atomic.Bool{}}
+	store := &listFaultStore{ProviderConfigStore: nil, down: atomic.Bool{}, reads: atomic.Int64{}}
 	e := newHeaderEnvOn(t, newProviderEnvStore(t, nil, func(s *sqlite.Store) session.ProviderConfigStore {
 		store.ProviderConfigStore = s
 
