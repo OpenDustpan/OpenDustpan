@@ -34,7 +34,7 @@ Out of scope:
 
 - The other five strict cases of ADR 302 decision 2. Their guards in the upload stay as they are.
 - A claim of the local `dustpan` wrapper. It has no stored plan on the server, so the server proves nothing about its data sources before the apply. The upload refuses them, as today. A change of the local wrapper must close this gap.
-- Plain local lock holders belong to [local-run-without-wrapper](../local-run-without-wrapper/specs/concurrent-applies/spec.md#requirement-runner-job-waits-for-plain-holder) (#4120). That change needs the same durable queue and order.
+- Plain local lock holders belong to [local-run-without-wrapper](../local-run-without-wrapper/specs/concurrent-applies/spec.md#requirement-runner-job-waits-for-plain-holder) (#4120). That change shares the FIFO order before dispatch. A refusal against a plain holder has no automatic successor.
 - Reopening a blocked job, automatic apply and reuse of approval.
 - A runner that registers its claim by itself, and the start of an apply job. Neither is on main (`rg -l "PathWorkspaceClaims|/runner/v1/workspaces" --glob '*.go' --glob '!*_test.go' .` prints only files of the server in `internal/api`), so the e2e step registers the claim with the job token, as the e2e steps of claims do today.
 - Splitting a plan with `-target`.
