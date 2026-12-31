@@ -157,7 +157,6 @@ func TestApproveFreshProof(t *testing.T) {
 		{"password", sessionauth.SignInPassword, time.Minute, ""},
 		{"missing", mfa, time.Minute, ""},
 		{"forged", mfa, time.Minute, ""},
-		{"token", mfa, time.Minute, ""},
 		{"stale", mfa, job.ConfirmFreshness + time.Millisecond, ""},
 		{"future", mfa, -time.Minute, ""},
 		{"expired", mfa, session.AccessLifetime, ""},

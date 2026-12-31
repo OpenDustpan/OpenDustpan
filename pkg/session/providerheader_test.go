@@ -136,6 +136,7 @@ func headerSettingCases() []headerCase {
 
 	return []headerCase{
 		{custom, func(p *session.ProviderConfig) { p.Mode = "plain" }, "the mode plain"},
+		{validProviderConfig, func(p *session.ProviderConfig) { p.Mode = "plain" }, "plain without header settings"},
 		{custom, func(p *session.ProviderConfig) { p.HeaderPreset = "plain" }, "the preset plain"},
 		{custom, func(p *session.ProviderConfig) { p.HeaderPreset = "" }, "no preset"},
 		{custom, func(p *session.ProviderConfig) { p.HeaderIssuer = "" }, "no issuer"},

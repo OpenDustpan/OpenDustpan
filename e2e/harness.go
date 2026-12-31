@@ -625,7 +625,7 @@ func startInprocessServer(
 	handler = cappedHandler(faultedHandler(build.handler, in.journalRefuser), in.journalCap)
 
 	if in.servesTLS() {
-		ts.TLS = inprocessTLS(tb, in, clientAuth)
+		ts.TLS = testServerTLS(tb, in, clientAuth)
 		ts.StartTLS()
 	} else {
 		ts.Start()
@@ -634,12 +634,12 @@ func startInprocessServer(
 	return &inprocessServer{URL: ts.URL, Client: ts.Client(), ts: ts, close: ts.Close}, build, signIn
 }
 
-// inprocessTLS returns the TLS configuration of an in-process server. The
+// testServerTLS configures the in-process server or the recording proxy. The
 // public URL of an env with passkeys has the host name localhost, and the
 // server puts it in the links of the state, so the certificate of that env
 // names localhost and the loopback address. The default certificate of httptest
 // does not name localhost.
-func inprocessTLS(tb testing.TB, in envInput, clientAuth tls.ClientAuthType) *tls.Config {
+func testServerTLS(tb testing.TB, in envInput, clientAuth tls.ClientAuthType) *tls.Config {
 	tb.Helper()
 
 	config := &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: clientAuth}
@@ -648,7 +648,7 @@ func inprocessTLS(tb testing.TB, in envInput, clientAuth tls.ClientAuthType) *tl
 	}
 
 	if in.passkeys {
-		files := writeBackendCert(tb, in.dir)
+		files := writeBackendCert(tb, tb.TempDir())
 
 		pair, err := tls.LoadX509KeyPair(files.cert, files.key)
 		if err != nil {

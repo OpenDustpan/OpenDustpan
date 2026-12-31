@@ -940,7 +940,14 @@ func (m *memStore) FinalizeStateVersionForClaim(
 		return err
 	}
 
-	serial, err := memClientSerial(m, sv.ID, &claim)
+	// Both SQL stores compare the expected parent before client serials.
+	m.mu.Lock()
+	changed := m.current[sv.Workspace] != c.Expect
+	m.mu.Unlock()
+	if changed {
+		return workspace.ErrConcurrentModification
+	}
+	serial, err := memClientSerial(m, sv, &claim)
 	if err != nil {
 		return err
 	}
@@ -1013,13 +1020,22 @@ func (m *memStore) LatestStateVersionOfClaim(
 	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
 }
 
-// memClientSerial returns the client serial of the pending version id after
+// memClientSerial returns the client serial of the pending version sv after
 // the check of the SQL adapters against the claim.
-func memClientSerial(m *memStore, id workspace.StateVersionID, claim *workspace.Claim) (int64, error) {
+func memClientSerial(m *memStore, sv workspace.StateVersion, claim *workspace.Claim) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	stored := m.versions[id]
+	stored := m.versions[sv.ID]
+	if claim.StrictCase == workspace.StrictWholeWorkspace {
+		if sv.Force || stored.Force {
+			return 0, workspace.ErrJobWrite
+		}
+		stored.Serial = sv.Serial
+		if claim.NoState && claim.Base == "" && claim.LastClientSerial == nil {
+			return stored.Serial, nil
+		}
+	}
 	if stored.Force {
 		return stored.Serial, nil
 	}

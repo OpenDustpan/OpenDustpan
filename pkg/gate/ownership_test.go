@@ -16,6 +16,7 @@ func ownershipRule(when ...gate.OwnershipEntry) gate.OwnershipRule {
 		Scope: gate.NamespaceScope("acme"), ID: "net-owners", Version: 0, Mode: gate.ModeEvaluate,
 		Paths: []string{"modules/net/**"}, When: when,
 		Approvers: gate.Approvers{
+			MachineIDs: nil, HumansOnly: false,
 			Groups: []string{"net"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil,
 		},
 		Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
