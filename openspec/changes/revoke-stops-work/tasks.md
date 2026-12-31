@@ -1,20 +1,20 @@
 ## 0. Confirm against the code first
 
 - [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
-- [ ] 0.2 BLOCKED by the open question of the proposal (the hours approval, RFC 142), by the re-written `person-delegates-dusty` and by the dependency to be written (work that carries the session or the standing approval). Check: the answer is a repository record, ADR 406 is on main, and each dependency is on main.
+- [ ] 0.2 Keep implementation parked. Before work starts, verify ADRs 406 and 442 and all implementation dependencies in the proposal on main.
 
 ## 1. Failing tests first
 
-Each scenario of the delta spec maps to one named test that fails on main. The package names follow the re-written `person-delegates-dusty`. Until it lands, `internal/approvalsvc` is the working name.
+Each scenario of the delta spec maps to one named test that fails on main. The package names follow the implementation of `dusty-approval`. Until it lands, `internal/approvalsvc` is the working name.
 
 - [ ] 1.1 In the NEW file `internal/approvalsvc/end_test.go`, add failing tests: `TestStepAfterEndAsksWithLiveSession`, `TestStepAfterEndWithNoSessionIsDenied`, `TestReplayOfAnAllowAnswerAfterEndIsNotAllowed`, `TestStoreErrorFailsClosed`, `TestDatabaseGapAnswers503`. Check: each fails on main with a build error.
-- [ ] 1.2 In the NEW file `internal/approvalsvc/hours_end_test.go`, add failing tests: `TestHoursApprovalEndsAtExpiry`, `TestHoursApprovalEndsOnRevoke`, `TestHoursApprovalOutlivesSignOutAndSessionEnd`. BLOCKED by the open question of the proposal (RFC 142). Check: each fails on main.
+- [ ] 1.2 In the NEW file `internal/approvalsvc/hours_end_test.go`, add failing tests: `TestHoursApprovalEndsAtExpiry`, `TestHoursApprovalEndsOnRevoke`, `TestHoursApprovalOutlivesSignOutAndSessionEnd`. Check: each fails on main.
 - [ ] 1.3 In the same file, add one failing test for each of the three causes of ADR 402 decision 3. Each test grants an hours approval, disables the object, checks that the next step under the approval is not allowed, and reads exactly one audit entry with the cause and the approval ID:
   - `TestHoursApprovalEndsWhenThePersonIsDisabled` (cause `person-disabled`),
   - `TestHoursApprovalEndsWhenDustyIsDisabled` (cause `agent-disabled`),
   - `TestHoursApprovalEndsWhenTheNamespaceGrantIsDisabled` (cause `grant-disabled`).
-  BLOCKED by the open question of the proposal (RFC 142). The cause names are working names of this change until the re-written `person-delegates-dusty` fixes them. Check: each fails on main.
-- [ ] 1.3a In the NEW file `internal/approvalsvc/always_end_test.go`, add failing tests for the ends of an "allow always" approval (ADR 402 decision 8). Each test grants an "allow always" approval, ends it by the cause, checks that the next step under it is not allowed, and reads exactly one audit entry with the cause and the approval ID: `TestAlwaysApprovalEndsWhenThePersonIsDisabled` (`person-disabled`), `TestAlwaysApprovalEndsWhenDustyIsDisabled` (`agent-disabled`) and `TestAlwaysApprovalEndsWhenTheNamespaceGrantIsRevoked` (`grant-revoked`). The cause names are working names of this change until the re-written `person-delegates-dusty` fixes them. Check: each fails on main.
+  The cause names are working names of this change until the implementation of `dusty-approval` fixes them. Check: each fails on main.
+- [ ] 1.3a In the NEW file `internal/approvalsvc/always_end_test.go`, add failing tests for the ends of an "allow always" approval (ADR 402 decision 8). Each test grants an "allow always" approval, ends it by the cause, checks that the next step under it is not allowed, and reads exactly one audit entry with the cause and the approval ID: `TestAlwaysApprovalEndsWhenThePersonIsDisabled` (`person-disabled`), `TestAlwaysApprovalEndsWhenDustyIsDisabled` (`agent-disabled`) and `TestAlwaysApprovalEndsWhenTheNamespaceGrantIsRevoked` (`grant-revoked`). The cause names are working names of this change until the implementation of `dusty-approval` fixes them. Check: each fails on main.
 - [ ] 1.4 In the NEW file `pkg/job/approval_end_test.go`, add failing tests: `TestRunningPhaseStopsAtTheNextCall`, `TestConfirmedPhaseFinishesByDefault` (value `finish-confirmed`), `TestStopNowStopsAConfirmedPhase` (value `stop-now`), `TestNoNewPhaseStartsAfterTheEnd`, `TestSettingShowsEffectiveValue` and `TestUnknownSettingValueIsRefused` (400 `settings.value-invalid`, the stored value stays, and one failure entry, as the other setting routes write). Check: each fails on main.
 - [ ] 1.5 In the NEW file `pkg/trigger/approval_end_test.go` (package `trigger_test`), add failing tests: `TestTriggerOfAnEndedStandingApprovalIsDisabled`, `TestScheduleOfAnEndedStandingApprovalIsDisabled`, `TestNoJobStartsFromAnEndedStandingApproval`. Check: each fails on main.
 - [ ] 1.6 In the NEW file `internal/agent/session_end_test.go`, add failing tests: `TestRunEndsWhenTheSessionEnds` (stop reason `session-ended`, and the end entry names the cause of the session end), `TestFinishedToolCallStands`. Check: each fails on main.
@@ -32,7 +32,7 @@ Each scenario of the delta spec maps to one named test that fails on main. The p
 - [ ] 2.4a Let the end routes run with no fresh step in each setting. Check: the test of 1.9 passes.
 - [ ] 2.4b In the denial transaction of a step from a standing object, disable that object and write its own disable entry. The "why" answer of the object names the denial entry. Check: the tests of 1.10 pass.
 - [ ] 2.5 Write the denial entry and each end entry in the shape of `every-step-audited`, one entry for each denial. Check: `GET /api/audit/entries` shows each end entry and each denial entry with the agent, the session, the approval ID and the cause.
-- [ ] 2.6 Add the NEW error code for `approval-unavailable` to `internal/errcode` and its line in the catalog file of the re-written `person-delegates-dusty`, in the name order. Check: `go test ./internal/errcode/ -run TestNewCodesHaveTheirLine -count=1` passes.
+- [ ] 2.6 Add the NEW error code for `approval-unavailable` to `internal/errcode` and its line in the catalog for `dusty-approval`, in the name order. Check: `go test ./internal/errcode/ -run TestNewCodesHaveTheirLine -count=1` passes.
 - [ ] 2.7 SECURITY. Add the hostile tests of the layers table of `design.md`. For each guard, one test fails when the guard is removed, and one test reads the denial entry that the guard writes. The guards and their tests:
   - service check with no allow cache: `TestStepAfterEndWithNoSessionIsDenied` and `TestReplayOfAnAllowAnswerAfterEndIsNotAllowed`;
   - disable path: the tests of 1.3 and 1.3a;
@@ -47,7 +47,7 @@ Each scenario of the delta spec maps to one named test that fails on main. The p
 ## 3. Side effects (computed from main)
 
 - [ ] 3.1 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`) when a route or an answer changes. Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
-- [ ] 3.2 ADR 406 (owner, 2026-12-05) records the answers of D1-1 to D1-7, in another pull request. The answer of RFC 142 becomes a repository record. This change adds no ADR itself, and it does not edit `docs/roadmap.md` (D1-7 is the PM's edit). Check: ADR 406 is on main, and `make adr-index` leaves no diff.
+- [ ] 3.2 ADR 406 (owner, 2026-12-05) records the answers of D1-1 to D1-7, in another pull request. ADR 442 records the answers to RFC 142. This change adds no ADR itself, and it does not edit `docs/roadmap.md` (D1-7 is the PM's edit). Check: ADR 406 is on main, and `make adr-index` leaves no diff.
 
 ## 4. Definition of done
 

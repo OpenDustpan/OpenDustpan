@@ -1,7 +1,7 @@
 ## 0. Confirm against the code
 
-- [ ] 0.1 Confirm on main: `internal/agent/agent.go` (`Run`, `Actor`, `StopCredentialEnded`), `internal/agent/store.go` (`NewRun`, `RunStore`), `internal/agent/loop.go` (`KindTurn`, `Credentials`, `TurnKind`), `pkg/audit/audit.go` (`ApprovalID` after `every-step-audited`), `internal/agent/agenttest/runs.go`. Confirm that no SQL `RunStore`, no start route and no server wiring of `TurnKind` exist. Confirm that the re-written `person-delegates-dusty` is on main with the Dusty session and the check order.
-- [ ] 0.2 BLOCKED by the open question of the proposal (the hours approval, RFC 142) for the check of a step under an hours approval. ADR 406 answers the other questions. Check: the answer is a repository record, and ADR 406 is on main.
+- [ ] 0.1 Confirm on main: `internal/agent/agent.go` (`Run`, `Actor`, `StopCredentialEnded`), `internal/agent/store.go` (`NewRun`, `RunStore`), `internal/agent/loop.go` (`KindTurn`, `Credentials`, `TurnKind`), `pkg/audit/audit.go` (`ApprovalID` after `every-step-audited`), `internal/agent/agenttest/runs.go`. Confirm that no SQL `RunStore`, no start route and no server wiring of `TurnKind` exist. Confirm that the implementation of `dusty-approval` is on main with the Dusty session and the check order.
+- [ ] 0.2 Keep implementation parked. Before work starts, verify ADRs 406 and 442 and all implementation dependencies in the proposal on main.
 
 ## 1. Failing tests first
 
