@@ -542,8 +542,10 @@ the action that starts such a job: `unit:run-apply`, or `unit:run-destroy` for a
 destroy. The field `startAction` names it. The person who started the job can
 start the apply too.
 
-This version has no source for the facts `context.change`, so each evaluation of a
-job ends with `error` and no job waits for this start yet.
+The server has no source for the input keys of a change yet, so
+`context.change.available` is `false` and each key set is empty. A gate that
+reads the keys uses its guard for unknown keys. A plan decision error still
+keeps the job waiting.
 
 Only a person can do this, with a console session or an access token of their
 own. An agent principal, a service, a job and a CI token cannot, and the

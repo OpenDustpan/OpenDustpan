@@ -59,6 +59,9 @@ const (
 	// CodeBreakGlassPassword is the code of a restore that stopped because
 	// the restored data holds a break-glass account with a local password.
 	CodeBreakGlassPassword RestoreErrorCode = "principal.break-glass-password"
+	// CodeDataUnchecked is the code of a restore whose data is live and did
+	// not pass its checks. The installation stays in maintenance mode.
+	CodeDataUnchecked RestoreErrorCode = "restore.data-unchecked"
 	// CodeDataNotChecked is the code of a restore that stopped after its swap,
 	// before the end of the check of the restored data.
 	CodeDataNotChecked RestoreErrorCode = "restore.data-not-checked"
@@ -75,13 +78,22 @@ func RestoreErrorCodes() []RestoreErrorCode {
 	return []RestoreErrorCode{
 		CodeActiveWork, CodeBlobsNotBacked, CodeLiveBlobsDamaged, CodeLiveBlobsMissing, CodePreBackupForeign,
 		CodeNoWorkingBreakGlass, CodeBreakGlassPassword, CodeDataNotChecked, CodeDataLive,
-		CodeStuckStep,
+		CodeStuckStep, CodeDataUnchecked,
 	}
 }
 
 // restoreErrorCode returns the code of the refusal err, or an empty code for
 // an error that has none.
 func restoreErrorCode(err error) RestoreErrorCode {
+	if failure, ok := errors.AsType[*restoreFailureError](err); ok && failure != nil {
+		return failure.Code
+	}
+
+	return sentinelRestoreCode(err)
+}
+
+// sentinelRestoreCode returns the code of the first matching refusal, or no code.
+func sentinelRestoreCode(err error) RestoreErrorCode {
 	switch {
 	case errors.Is(err, maintenance.ErrActiveWork):
 		return CodeActiveWork

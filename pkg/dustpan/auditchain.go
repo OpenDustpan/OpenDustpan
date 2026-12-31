@@ -926,6 +926,14 @@ func (c *auditChain) leaveForCancel(ctx context.Context, rec audit.ChainRecord) 
 			return rec, nil
 		}
 
+		// The mode stays, so its note stays too. The write that ends the mode
+		// clears the note.
+		if errors.Is(err, maintenance.ErrRestoreUnchecked) {
+			c.logKeptByRestore(ctx, err)
+
+			return rec, nil
+		}
+
 		return rec, fmt.Errorf("leave maintenance mode: %w", err)
 	}
 
@@ -1257,6 +1265,13 @@ func (c *auditChain) runMigrationStep(ctx context.Context, sc durable.StepContex
 	return nil, nil
 }
 
+// logKeptByRestore logs that the chain ended its part of the maintenance mode,
+// and that the restore that err names keeps the mode from now on.
+func (c *auditChain) logKeptByRestore(ctx context.Context, err error) {
+	c.logger.WarnContext(ctx, "The installation stays in maintenance mode after the change of the audit chain",
+		slog.Any("error", err))
+}
+
 // leaveAfterMigration leaves maintenance mode after a migration. It leaves
 // only when the chain entered maintenance mode itself, else it keeps the
 // maintenance mode of the operator. While a change waits, it changes nothing:
@@ -1277,7 +1292,11 @@ func (c *auditChain) leaveAfterMigration(ctx context.Context) error {
 	}
 
 	if err := c.maint.Leave(ctx); err != nil {
-		return fmt.Errorf("leave maintenance mode: %w", err)
+		if !errors.Is(err, maintenance.ErrRestoreUnchecked) {
+			return fmt.Errorf("leave maintenance mode: %w", err)
+		}
+
+		c.logKeptByRestore(ctx, err)
 	}
 
 	return nil

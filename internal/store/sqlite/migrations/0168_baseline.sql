@@ -167,7 +167,8 @@ CREATE TABLE restores (
     CHECK (maintenance_entered IN (0, 1)), audit_events TEXT NOT NULL DEFAULT '[]',
     cleanup_deferrals INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_deferrals >= 0),
     cleanup_wait TEXT NOT NULL DEFAULT '',
-    swap_tries INTEGER NOT NULL DEFAULT 0 CHECK (swap_tries >= 0)) STRICT;
+    swap_tries INTEGER NOT NULL DEFAULT 0 CHECK (swap_tries >= 0),
+    data_unchecked INTEGER NOT NULL DEFAULT 0 CHECK (data_unchecked IN (0, 1))) STRICT;
 
 CREATE TABLE update_journal_sequences (
     stack_id  TEXT    NOT NULL,

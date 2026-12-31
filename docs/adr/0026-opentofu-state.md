@@ -16,6 +16,7 @@ Changed by:
   database row decides which write wins.
 - ADR 368 changes decision 3: under a live apply claim, the server assigns the
   serial.
+- ADR 481 extends decision 3: a whole-workspace hold can take the place of the lock for a manual recovery write.
 
 ## Context
 

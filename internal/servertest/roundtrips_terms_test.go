@@ -382,6 +382,9 @@ func restoreTerms() []tripTerm {
 		// than the 14 that the model gives two tables. The run saves no bundle, so the tables are
 		// empty.
 		{"trustBundle", -2},
+		// The swap marks the data unchecked, then the checks clear the mark. The
+		// leave reads the mark. The end locks the installation and reads the mark.
+		{"uncheckedRestore", 5},
 		// The number of round trips by which the state version of each unit changes the fixed
 		// part. The restore derives the versions with one statement for the workspaces and one
 		// for the stacks: 2 round trips. A restore closes no write-back job, so it reads no

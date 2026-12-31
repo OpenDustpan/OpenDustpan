@@ -119,6 +119,11 @@ const restoreBreakGlassHelp = "restore a backup that holds at least 2 working br
 // with a local password.
 const restoreBreakGlassPasswordHelp = "restore a backup that holds no break-glass account with a local password"
 
+// restoreUncheckedHelp names the code of a restore whose live data did not pass
+// its checks, and the command that helps: the restore of another backup. The
+// error text of the server names the other way out.
+const restoreUncheckedHelp = "%s: run opendustpan restore --server %s with --backup and the ID of another backup"
+
 // restoreDataNotCheckedHelp names the action that helps after a restore that
 // stopped after its swap, before the end of the check of the restored data.
 const restoreDataNotCheckedHelp = "the restored data is live; run opendustpan backup and opendustpan backup check " +
@@ -695,6 +700,8 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 		return fmt.Sprintf(restoreCorruptHelp, server, id)
 	case backup.CodePreBackupForeign, backup.CodeStuckStep:
 		return fmt.Sprintf(restoreRerunHelp, server, id)
+	case backup.CodeDataUnchecked:
+		return fmt.Sprintf(restoreUncheckedHelp, doc.ErrorCode, server)
 	case backup.CodeNoWorkingBreakGlass, backup.CodeBreakGlassPassword, backup.CodeDataNotChecked,
 		backup.CodeDataLive:
 		return restoreFixedHelp(backup.RestoreErrorCode(doc.ErrorCode))
