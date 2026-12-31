@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package job
 
 import (
@@ -90,7 +89,7 @@ func (c *DurableClaimer) UseRemainingResources(r remainingResources) error {
 // returns the outcome that the server can prove. See checkOutcome and destroyOutcome.
 func (c *DurableClaimer) provenOutcome(ctx context.Context, j *Job, pc *PhaseClaim, o Outcome) (Outcome, error) {
 	if err := c.checkOutcome(ctx, j, pc, o); err != nil {
-		return Outcome{LeaseLost: false, Succeeded: false, Message: "", ResourcesLeft: nil}, err
+		return Outcome{LeaseLost: false, Succeeded: false, Message: "", ResourcesLeft: nil, UnstoredState: nil}, err
 	}
 
 	// The job shows the message of a success, so only the server writes one.
@@ -113,7 +112,13 @@ func (c *DurableClaimer) destroyOutcome(ctx context.Context, j *Job, phase int, 
 	// Defense in depth: a server with a missing wire must not end a destroy with a
 	// success. The start of the server refuses a missing count too.
 	if c.remaining == nil {
-		return Outcome{LeaseLost: false, Succeeded: false, Message: ReasonDestroyNotConfirmed, ResourcesLeft: nil}, nil
+		return Outcome{
+			LeaseLost:     false,
+			Succeeded:     false,
+			Message:       ReasonDestroyNotConfirmed,
+			ResourcesLeft: nil,
+			UnstoredState: nil,
+		}, nil
 	}
 
 	n, err := c.remaining.Remaining(ctx, j.Spec.Unit)
@@ -127,13 +132,26 @@ func (c *DurableClaimer) destroyOutcome(ctx context.Context, j *Job, phase int, 
 		c.log.WarnContext(ctx, "the server cannot count the resources that a destroy left",
 			slog.String("job", string(j.ID)), slog.Any("error", err))
 
-		return Outcome{LeaseLost: false, Succeeded: false, Message: ReasonDestroyNotConfirmed, ResourcesLeft: nil}, nil
+		return Outcome{
+			LeaseLost:     false,
+			Succeeded:     false,
+			Message:       ReasonDestroyNotConfirmed,
+			ResourcesLeft: nil,
+			UnstoredState: nil,
+		}, nil
 	case errors.Is(err, ErrCreateNotFinished):
-		return Outcome{LeaseLost: false, Succeeded: false, Message: ReasonCreateNotFinished, ResourcesLeft: nil}, nil
+		return Outcome{
+			LeaseLost:     false,
+			Succeeded:     false,
+			Message:       ReasonCreateNotFinished,
+			ResourcesLeft: nil,
+			UnstoredState: nil,
+		}, nil
 	case err != nil:
 		return Outcome{
 			LeaseLost: false, Succeeded: false,
 			Message: "", ResourcesLeft: nil,
+			UnstoredState: nil,
 		}, fmt.Errorf(
 			"count the resources that the destroy of job %s left: %w",
 			j.ID,
@@ -141,12 +159,19 @@ func (c *DurableClaimer) destroyOutcome(ctx context.Context, j *Job, phase int, 
 		)
 	case n < 0:
 		// Defense in depth: a count below 0 is a fault of the adapter and no proof.
-		return Outcome{LeaseLost: false, Succeeded: false, Message: ReasonDestroyNotConfirmed, ResourcesLeft: nil}, nil
+		return Outcome{
+			LeaseLost:     false,
+			Succeeded:     false,
+			Message:       ReasonDestroyNotConfirmed,
+			ResourcesLeft: nil,
+			UnstoredState: nil,
+		}, nil
 	case n > 0:
 		return Outcome{
 			LeaseLost: false, Succeeded: false,
 			Message:       "the destroy left " + resources(n) + " in the state",
 			ResourcesLeft: nil,
+			UnstoredState: nil,
 		}, nil
 	default:
 		return o, nil
@@ -159,18 +184,37 @@ func (c *DurableClaimer) destroyOutcome(ctx context.Context, j *Job, phase int, 
 func runnerCount(left *ResourceCount, current string) Outcome {
 	switch {
 	case left == nil, current == "", left.Resources < 0:
-		return Outcome{LeaseLost: false, Succeeded: false, Message: ReasonDestroyNotConfirmed, ResourcesLeft: nil}
+		return Outcome{
+			LeaseLost:     false,
+			Succeeded:     false,
+			Message:       ReasonDestroyNotConfirmed,
+			ResourcesLeft: nil,
+			UnstoredState: nil,
+		}
 	case left.State != current:
-		return Outcome{LeaseLost: false, Succeeded: false, Message: ReasonRunnerCountedOther, ResourcesLeft: nil}
+		return Outcome{
+			LeaseLost:     false,
+			Succeeded:     false,
+			Message:       ReasonRunnerCountedOther,
+			ResourcesLeft: nil,
+			UnstoredState: nil,
+		}
 	case left.Resources > 0:
 		return Outcome{
 			LeaseLost: false, Succeeded: false,
 			Message: "the destroy left " + resources(left.Resources) +
 				" in the state. The runner counted, because the client encrypted the state",
 			ResourcesLeft: nil,
+			UnstoredState: nil,
 		}
 	default:
-		return Outcome{LeaseLost: false, Succeeded: true, Message: ReasonRunnerCountedNone, ResourcesLeft: nil}
+		return Outcome{
+			LeaseLost:     false,
+			Succeeded:     true,
+			Message:       ReasonRunnerCountedNone,
+			ResourcesLeft: nil,
+			UnstoredState: nil,
+		}
 	}
 }
 

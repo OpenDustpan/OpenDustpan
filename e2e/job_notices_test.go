@@ -1,6 +1,5 @@
 //go:build e2e
 
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package e2e_test
 
 import (
@@ -208,7 +207,7 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 		t,
 		env,
 		runner,
-		protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+		protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil},
 	)
 	started := recv.waitFor(t, passed, "job.started")
 
@@ -225,7 +224,13 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 		t,
 		env,
 		runner,
-		protocol.Finish{Succeeded: false, Message: "exit 1: " + leakMarker, ResourcesLeft: nil, LeaseLost: false},
+		protocol.Finish{
+			Succeeded:     false,
+			Message:       "exit 1: " + leakMarker,
+			ResourcesLeft: nil,
+			LeaseLost:     false,
+			UnstoredState: nil,
+		},
 	)
 	recv.waitFor(t, failed, "job.failed")
 	// The server does not order its sends, so job.started can arrive after job.failed.

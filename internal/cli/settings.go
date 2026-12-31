@@ -537,8 +537,10 @@ var Settings = []*Setting{
 			"restores from a backup, and the host command refuses to run",
 	),
 	stringSetting(
-		"out", "", "",
-		"path of the new key file, required (key generate). The command refuses a file that exists",
+		"out",
+		"",
+		"",
+		"path of a new file that the command creates: the key file of key generate, or the recovery file of job unstored-state read",
 		referenceNone,
 	),
 	stringSetting(
@@ -856,11 +858,6 @@ var Settings = []*Setting{
 	stringSetting(
 		"invocation", "", "",
 		"server-derived invocation ID of a recovery file",
-		referenceNone,
-	),
-	stringSetting(
-		"out", "", "",
-		"new file to create with mode 0600 for the recovery file bytes",
 		referenceNone,
 	),
 	stringSetting(

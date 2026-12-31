@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -682,7 +681,13 @@ func TestSweepReportFinishRefused(t *testing.T) {
 			status, body := l.do(
 				l.post(
 					protocol.PathSessionFinish,
-					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+					protocol.Finish{
+						Succeeded:     true,
+						Message:       "",
+						ResourcesLeft: nil,
+						LeaseLost:     false,
+						UnstoredState: nil,
+					},
 				),
 			)
 			if status != http.StatusBadRequest || errorCode(t, body) != "runner.sweep-no-finish" ||

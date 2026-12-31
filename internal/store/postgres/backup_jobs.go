@@ -12,8 +12,6 @@ import (
 // pgCopyJobTables holds the COPY columns of the tables of jobs, change
 // freezes and the state records that the job rules read, in the order of
 // backup.Tables.
-//
-//nolint:funlen // The table lists each job table and its column order.
 func pgCopyJobTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
@@ -71,40 +69,44 @@ func pgCopyJobTables() []pgCopyTable {
 			},
 			orderBy: []string{"log_id", pgColSeq},
 		},
-		{
-			table: "job_unstored_states",
-			columns: []string{
-				pgColNamespaceID,
-				pgColJobID,
-				pgColAttemptID,
-				"invocation_id",
-				"workspace_id",
-				pgColSessionID,
-				pgColStep,
-				"claim_id",
-				"timing",
-				"result",
-				pgColReason,
-				"item_key",
-				pgColBlobKey,
-				pgColStoredMD5,
-				pgColStoredSize,
-				pgColSHA256,
-				"size",
-				"received_at_ms",
-				"stored_at_ms",
-				pgColExpiresAtMs,
-				"reconciled_at_ms",
-				"stored_version_id",
-				"stored_by",
-			},
-			orderBy: []string{pgColNamespaceID, pgColJobID, pgColAttemptID, "invocation_id"},
-		},
+		pgCopyJobUnstoredTable(),
 		{
 			table:   changeHoldTable,
 			columns: changeHoldColumns(),
 			orderBy: []string{pgColUnitID, pgColCause, pgColJobID, pgColPhase},
 		},
+	}
+}
+
+func pgCopyJobUnstoredTable() pgCopyTable {
+	return pgCopyTable{
+		table: "job_unstored_states",
+		columns: []string{
+			pgColNamespaceID,
+			pgColJobID,
+			pgColAttemptID,
+			"invocation_id",
+			"workspace_id",
+			pgColSessionID,
+			pgColStep,
+			"claim_id",
+			"timing",
+			"result",
+			pgColReason,
+			"item_key",
+			pgColBlobKey,
+			pgColStoredMD5,
+			pgColStoredSize,
+			pgColSHA256,
+			"size",
+			"received_at_ms",
+			"stored_at_ms",
+			pgColExpiresAtMs,
+			"reconciled_at_ms",
+			"stored_version_id",
+			"stored_by",
+		},
+		orderBy: []string{pgColNamespaceID, pgColJobID, pgColAttemptID, "invocation_id"},
 	}
 }
 

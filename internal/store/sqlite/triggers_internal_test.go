@@ -152,7 +152,7 @@ func TestCheckStagedTriggersRefusesANextSlotInTheFuture(t *testing.T) {
 	s := openInternalTemplated(t)
 	seedTriggers(t, s)
 
-	next := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli() //nolint:revive // Milliseconds since the epoch.
+	next := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
 
 	_, err := s.conn.ExecContext(t.Context(),
 		`UPDATE triggers SET preset = '', cron = '0 * * * *', next_slot_ms = ? WHERE id = 's1'`, next)

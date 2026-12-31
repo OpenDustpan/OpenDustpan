@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package changehold_test
 
 import (
@@ -25,6 +24,9 @@ func running() changehold.Hold {
 		UnitID: "unit-1", Cause: changehold.CauseEndNotConfirmed, Job: jobA, Phase: 1,
 		Operation: "op-1", Token: token, StartedAt: at(0),
 		OpenedAt: time.Time{}, OpenCode: "", EndedAt: time.Time{}, EndKind: "", EndedBy: "", EndReason: "",
+		StateStored:        false,
+		StateRefused:       false,
+		BaseStateVersionID: "",
 	}
 }
 
@@ -166,6 +168,7 @@ func TestHeldErrorNamesTheCommand(t *testing.T) {
 
 	e := &changehold.HeldError{
 		Noun: "Workspace", Name: "shop-prod", Namespace: "acme", UnitID: "ws-1", Job: jobA, Running: false,
+		OpenCode: "",
 	}
 	if !errors.Is(e, changehold.ErrHeld) {
 		t.Error("the refusal is not ErrHeld")

@@ -1,6 +1,5 @@
 //go:build e2e
 
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package e2e_test
 
 import (
@@ -60,16 +59,75 @@ func destroyResultOfWorkspace(t *testing.T, env *e2e.Env) {
 	mergeRun{env: env, ws: ws, base: left.id}.register(t, partial.job, partialToken.Token, "aws_instance.a")
 	partial.endsAsDestroy(t, "failed", "the destroy left 1 resource in the state")
 
+	// The failed destroy left the workspace hold open. Release it, then store
+	// the empty state on the lineage that the release fence writes.
+	releaser := changeOrderPerson(ctx, t, env, personGrants{name: "release", role: "admin", unitRole: ""})
+	releaseBody := fmt.Sprintf(`{"jobs":[%q],"reason":"I checked the real resources before release"}`, partial.job)
+	status, answer, err := env.APIStatusAs(ctx, releaser, http.MethodPost,
+		"/api/dustpan/v1/namespaces/"+e2e.Namespace+"/units/"+ws+"/change-hold/release", releaseBody)
+	if err != nil || status != http.StatusNoContent {
+		t.Fatalf("release hold = %d, %v: %s, want 204", status, err, answer)
+	}
+
 	full, fullToken := secondJobToken(ctx, t, env)
 
 	mergeLock(t, env, ws, "lock", env.TokenA())
-	empty := declareMerge(t, env, ws, env.TokenA(), mergeState{serial: 2, resources: ""})
+	empty := declareMergeAfterFence(t, env, ws)
 	empty.put(t, env)
 	mergeLock(t, env, ws, "unlock", env.TokenA())
 
 	env.PassDestroyOfJob(ctx, t, full.job)
 	mergeRun{env: env, ws: ws, base: empty.id}.register(t, full.job, fullToken.Token, "aws_instance.a")
 	full.endsAsDestroy(t, "succeeded", "")
+}
+
+type tfeCurrentStateVersion struct {
+	Data tfeCurrentStateVersionData `json:"data"`
+}
+
+type tfeCurrentStateVersionData struct {
+	ID         string                      `json:"id"`
+	Attributes tfeCurrentStateVersionAttrs `json:"attributes"`
+}
+
+type tfeCurrentStateVersionAttrs struct {
+	Lineage string `json:"lineage"`
+}
+
+// declareMergeAfterFence declares a state version after a hold release has
+// fenced the workspace with a new lineage and serial. It takes the lineage and
+// the serial from the current state version and sets resources to empty.
+func declareMergeAfterFence(t *testing.T, env *e2e.Env, ws string) mergeUpload {
+	t.Helper()
+
+	status, body, err := env.TFEStatus(t.Context(), env.TokenA(), http.MethodGet,
+		"/api/v2/workspaces/"+ws+"/current-state-version", "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("read the current state version = %d, %v: %s", status, err, body)
+	}
+	var current tfeCurrentStateVersion
+	if err = json.Unmarshal([]byte(body), &current); err != nil || current.Data.ID == "" {
+		t.Fatalf("decode the current state version = %v: %s", err, body)
+	}
+	content := downloadStateVersion(t.Context(), t, env, current.Data.ID)
+	var state struct {
+		Serial  int    `json:"serial"`
+		Lineage string `json:"lineage"`
+	}
+	if err = json.Unmarshal([]byte(content), &state); err != nil {
+		t.Fatalf("decode the current state = %v", err)
+	}
+	if state.Lineage == "" {
+		state.Lineage = current.Data.Attributes.Lineage
+	}
+	if state.Lineage == "" {
+		t.Fatal("the current state has no lineage")
+	}
+	serial := state.Serial + 1
+	empty := fmt.Sprintf(`{"version":4,"serial":%d,"lineage":%q,"outputs":{},"resources":[]}`,
+		serial, state.Lineage)
+
+	return declareMergeContent(t, env, ws, env.TokenA(), empty)
 }
 
 // stackDestroy is a state of a stack at the end of a destroy job and what the job shows.
@@ -130,7 +188,7 @@ func (r *launched) endsAsDestroy(t *testing.T, state, reason string) {
 			ctx,
 			t,
 			protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil},
 		)
 	})
 

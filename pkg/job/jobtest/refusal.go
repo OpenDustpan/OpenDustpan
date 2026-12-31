@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -84,14 +83,15 @@ func testRefusalOnOtherEvent(t *testing.T, h Harness) {
 
 	c := change(&before, job.EventLastPhaseDone)
 	c.End = &job.OperationEnd{
-		Claim:     a.Claim.Claim,
-		Kind:      job.EndComplete,
-		Reported:  false,
-		LeaseLost: false,
-		Refusal:   job.ReleaseLauncherExit,
-		Delay:     0,
-		Avoid:     nil,
-		Failure:   durable.Failure{Message: "", Final: false, RetryAfter: 0},
+		Claim:         a.Claim.Claim,
+		Kind:          job.EndComplete,
+		Reported:      false,
+		LeaseLost:     false,
+		Refusal:       job.ReleaseLauncherExit,
+		Delay:         0,
+		Avoid:         nil,
+		Failure:       durable.Failure{Message: "", Final: false, RetryAfter: 0},
+		UnstoredState: nil,
 	}
 
 	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrInvalid) {

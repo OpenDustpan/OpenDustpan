@@ -202,42 +202,25 @@ type Handler struct {
 
 // NewHandler returns a Handler. Every Config field except Sessions is
 // required.
-//
-//nolint:cyclop,funlen // The handler validates each optional dependency and wires its routes.
 func NewHandler(cfg Config) (*Handler, error) {
-	switch {
-	case cfg.Audit == nil:
-		return nil, fmt.Errorf("%w: audit store", ErrMissingDependency)
-	case cfg.Namespaces == nil:
-		return nil, fmt.Errorf("%w: namespace service", ErrMissingDependency)
-	case cfg.Jobs == nil:
-		return nil, fmt.Errorf("%w: job store", ErrMissingDependency)
-	case cfg.Authenticator == nil:
-		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
-	case cfg.Authorizer == nil:
-		return nil, fmt.Errorf("%w: authorizer", ErrMissingDependency)
-	case cfg.Logger == nil:
-		return nil, fmt.Errorf("%w: logger", ErrMissingDependency)
+	if err := validateHandlerConfig(cfg); err != nil {
+		return nil, err
 	}
 
 	recorder, err := refusal.New(cfg.Authorizer, cfg.Audit, cfg.Namespaces, cfg.Logger, cfg.OnAuditFailure)
 	if err != nil {
 		return nil, fmt.Errorf("denial recorder: %w", err)
 	}
-
-	var stateAdmit *stategate.Admitter
-	if cfg.StateGuard != nil {
-		stateAdmit, err = stategate.New(cfg.StateGuard, cfg.Logger)
-		if err != nil {
-			return nil, fmt.Errorf("state guard: %w", err)
-		}
+	admitted, err := newStateAdmit(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	h := &Handler{
 		unstored:      cfg.Unstored,
 		installer:     cfg.UnstoredInstaller,
 		lastDurable:   cfg.LastDurable,
-		stateAdmit:    stateAdmit,
+		stateAdmit:    admitted.admitter,
 		namespaces:    cfg.Namespaces,
 		jobs:          cfg.Jobs,
 		units:         cfg.Units,
@@ -287,6 +270,41 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	return h, nil
+}
+
+func validateHandlerConfig(cfg Config) error {
+	switch {
+	case cfg.Audit == nil:
+		return fmt.Errorf("%w: audit store", ErrMissingDependency)
+	case cfg.Namespaces == nil:
+		return fmt.Errorf("%w: namespace service", ErrMissingDependency)
+	case cfg.Jobs == nil:
+		return fmt.Errorf("%w: job store", ErrMissingDependency)
+	case cfg.Authenticator == nil:
+		return fmt.Errorf("%w: authenticator", ErrMissingDependency)
+	case cfg.Authorizer == nil:
+		return fmt.Errorf("%w: authorizer", ErrMissingDependency)
+	case cfg.Logger == nil:
+		return fmt.Errorf("%w: logger", ErrMissingDependency)
+	default:
+		return nil
+	}
+}
+
+type stateAdmitDeps struct {
+	admitter *stategate.Admitter
+}
+
+func newStateAdmit(cfg Config) (stateAdmitDeps, error) {
+	if cfg.StateGuard == nil {
+		return stateAdmitDeps{admitter: nil}, nil
+	}
+	admitter, err := stategate.New(cfg.StateGuard, cfg.Logger)
+	if err != nil {
+		return stateAdmitDeps{}, fmt.Errorf("state guard: %w", err)
+	}
+
+	return stateAdmitDeps{admitter: admitter}, nil
 }
 
 // ServeHTTP implements http.Handler.
@@ -386,9 +404,21 @@ func keepDenied(err error) (problem.Problem, bool) {
 // error that it does not know. Package problem answers a denial before this
 // classifier runs, and the other shared refusals in the same words for every
 // API.
-//
-//nolint:cyclop // The classifier maps each refusal sentinel of the jobs API.
 func classify(err error) (problem.Problem, bool) {
+	if p, ok := classifyLookup(err); ok {
+		return p, ok
+	}
+	if p, ok := classifyUnstoredOne(err); ok {
+		return p, ok
+	}
+	if p, ok := classifyUnstoredTwo(err); ok {
+		return p, ok
+	}
+
+	return classifyPlan(err)
+}
+
+func classifyLookup(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, errNotFound), errors.Is(err, namespace.ErrNotFound), errors.Is(err, job.ErrNotFound):
 		return problem.New(http.StatusNotFound, errcode.JobNotFound, errNotFound.Error()), true
@@ -399,7 +429,6 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errLogNotAvailable):
 		return problem.New(http.StatusNotFound, errcode.JobLogNotAvailable, errLogNotAvailable.Error()), true
 	case errors.Is(err, errRecordsStopped):
-		// The text is fixed: the wrapped error can hold driver text.
 		return problem.RefusedText(errRecordsStopped.Error(),
 			http.StatusServiceUnavailable, errcode.JobRecordsReadStopped), true
 	case errors.Is(err, errRecordsGone):
@@ -410,6 +439,13 @@ func classify(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusBadRequest, errcode.RequestPageTokenInvalid, err.Error()), true
 	case errors.Is(err, errInvalidQuery):
 		return problem.New(http.StatusBadRequest, errcode.RequestInvalidQuery, err.Error()), true
+	default:
+		return problem.Pass()
+	}
+}
+
+func classifyUnstoredOne(err error) (problem.Problem, bool) {
+	switch {
 	case errors.Is(err, job.ErrUnstoredNone):
 		return problem.New(http.StatusNotFound, errcode.UnstoredStateNone, job.ErrUnstoredNone.Error()), true
 	case errors.Is(err, workspace.ErrUnstoredLate):
@@ -436,6 +472,13 @@ func classify(err error) (problem.Problem, bool) {
 		), true
 	case errors.Is(err, job.ErrUnstoredConflict):
 		return problem.New(http.StatusConflict, errcode.UnstoredStateNotNext, job.ErrUnstoredConflict.Error()), true
+	default:
+		return problem.Pass()
+	}
+}
+
+func classifyUnstoredTwo(err error) (problem.Problem, bool) {
+	switch {
 	case errors.Is(err, job.ErrUnstoredTooLarge), errors.Is(err, workspace.ErrTooLarge):
 		return problem.New(http.StatusRequestEntityTooLarge, errcode.StateVersionTooLarge, err.Error()), true
 	case errors.Is(err, workspace.ErrLocked):
@@ -445,7 +488,7 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errUnstoredGuard):
 		return problem.New(http.StatusServiceUnavailable, errcode.GateUnavailable, errUnstoredGuard.Error()), true
 	default:
-		return classifyPlan(err)
+		return problem.Pass()
 	}
 }
 

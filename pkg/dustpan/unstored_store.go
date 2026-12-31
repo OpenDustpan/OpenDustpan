@@ -1,17 +1,17 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package dustpan
 
 import (
 	"bytes"
 	"context"
-	"crypto/md5" //nolint:gosec // Integrity of stored bytes for backup copies, as for log chunks.
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -21,11 +21,18 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
+// unstoredSealer seals a recovery file with a prepared item key before the
+// store commits its record.
+type unstoredSealer interface {
+	secret.ItemSealer
+	SealPreparedContent(ctx context.Context, p secret.PreparedItemKey, binding []byte, r io.Reader) (io.Reader, error)
+}
+
 // unstoredStoreConfig holds the dependencies of unstoredStore.
 type unstoredStoreConfig struct {
 	Records    job.UnstoredStates
 	Blobs      *job.ArtifactBlobs
-	Sealer     secret.ItemSealer
+	Sealer     unstoredSealer
 	Namespaces job.NamespaceReader
 	Now        func() time.Time
 }
@@ -34,7 +41,7 @@ type unstoredStoreConfig struct {
 type unstoredStore struct {
 	records    job.UnstoredStates
 	blobs      *job.ArtifactBlobs
-	sealer     secret.ItemSealer
+	sealer     unstoredSealer
 	namespaces job.NamespaceReader
 	now        func() time.Time
 }
@@ -68,98 +75,69 @@ func unstoredBinding(sha string) []byte {
 	return []byte("unstored-state\x00" + sha)
 }
 
+// unstoredItemID returns the history item ID of one recovery file from its
+// invocation ID. The ID is stable, so the opener of the stored receipt names
+// the same item and opens its sealed content.
+func unstoredItemID(invocation string) string {
+	return "ust-" + strings.TrimPrefix(invocation, "inv-")
+}
+
+type unstoredKept struct {
+	in         runnerapi.UnstoredKept
+	sha        string
+	size       int64
+	ns         namespace.Namespace
+	attempt    string
+	invocation string
+	ref        secret.ItemRef
+	key        secret.PreparedItemKey
+	blobKey    blob.Key
+	storedSize int64
+	storedMD5  string
+}
+
 // PutKept stores the exact recovery file bytes of a changing step. The signed
 // SHA-256 is the hash that the session proof signed. It returns the existing
 // receipt for an identical retry inside the window.
-//
-//nolint:cyclop,funlen,revive // One upload seals, stores and records the file before it reports the receipt.
-func (u *unstoredStore) PutKept(
-	ctx context.Context, pc job.PhaseClaim, unit identity.Object, sessionID, step string, body, signedSHA []byte,
-) (job.UnstoredReceipt, error) {
-	if !job.ValidStepName(step) {
-		return job.UnstoredReceipt{}, fmt.Errorf("%w: recovery file step %q", job.ErrInvalid, step)
-	}
-	if len(body) > job.MaxUnstoredStateBytes {
-		return job.UnstoredReceipt{}, job.ErrUnstoredTooLarge
-	}
-	if len(signedSHA) != sha256.Size {
-		return job.UnstoredReceipt{}, fmt.Errorf("%w: recovery file signed digest", job.ErrInvalid)
-	}
-	sum := sha256.Sum256(body)
-	if !bytes.Equal(sum[:], signedSHA) {
-		return job.UnstoredReceipt{}, fmt.Errorf("%w: recovery file does not match the signed SHA-256", job.ErrInvalid)
-	}
-	sha := hex.EncodeToString(sum[:])
-	size := int64(len(body))
-
-	ns, err := u.namespaces.GetNamespace(ctx, pc.Fence.Namespace)
+func (u *unstoredStore) PutKept(ctx context.Context, in runnerapi.UnstoredKept) (job.UnstoredReceipt, error) {
+	k, err := u.prepareKept(ctx, in)
 	if err != nil {
-		return job.UnstoredReceipt{}, fmt.Errorf("read namespace of recovery file: %w", err)
+		return job.UnstoredReceipt{}, err
 	}
-	if ns.ID == "" {
-		return job.UnstoredReceipt{}, fmt.Errorf("%w: recovery file namespace ID", job.ErrInvalid)
-	}
-	if unit.Tool() == "" || unit.UnitID() == "" || unit.Namespace() != ns.Name {
-		return job.UnstoredReceipt{}, fmt.Errorf("%w: recovery file unit", job.ErrInvalid)
-	}
-
-	attempt := job.UnstoredAttemptID(pc.Job, pc.Phase, string(pc.Claim.Operation), pc.Claim.Token)
-	invocation := job.UnstoredInvocationID(attempt, step)
-	itemID := ident.NewID("ust-")
-	unitRef := history.Unit{Namespace: ns.Name, Tool: unit.Tool(), ID: unit.UnitID()}
-	ref, err := (history.ItemRef{Unit: unitRef, Kind: secret.ItemKindUnstoredState, Item: itemID}).KeyRef()
-	if err != nil {
-		return job.UnstoredReceipt{}, fmt.Errorf("recovery file item reference: %w", err)
-	}
-
-	key, err := u.sealer.PrepareItemKey(ctx, ref, ns)
+	key, err := u.sealer.PrepareItemKey(ctx, k.ref, k.ns)
 	if err != nil {
 		return job.UnstoredReceipt{}, fmt.Errorf("prepare recovery file item key: %w", err)
 	}
-
-	writeID := ident.NewID("ustw-")
-	blobKey, err := job.UnstoredStateBlobKey(pc.Job, attempt, invocation, writeID)
+	k.key = key
+	blobKey, err := job.UnstoredStateBlobKey(k.in.Claim.Job, k.attempt, k.invocation, ident.NewID("ustw-"))
 	if err != nil {
 		u.sealer.DiscardItemKey(ctx, key)
 
 		return job.UnstoredReceipt{}, err
 	}
-
-	binding := unstoredBinding(sha)
-	sealed, err := u.sealer.SealContent(ctx, ref, binding, bytes.NewReader(body))
-	if err != nil {
+	k.blobKey = blobKey
+	if blobWritten, blobErr := u.putKeptBlob(ctx, k); blobErr != nil {
 		u.sealer.DiscardItemKey(ctx, key)
+		if blobWritten {
+			u.discardUnstoredBlob(ctx, k.ns.ID, k.in.Claim.Job, k.blobKey)
+		}
 
-		return job.UnstoredReceipt{}, fmt.Errorf("seal recovery file: %w", err)
+		return job.UnstoredReceipt{}, blobErr
 	}
-
-	digest := md5.New() //nolint:gosec // The stored-bytes checksum of backups, as for log chunks.
-	counted := &unstoredCountReader{r: io.TeeReader(sealed, digest)}
-	putErr := u.blobs.PutUnstoredState(ctx, ns.ID, pc.Job, blobKey, counted)
-	if putErr != nil {
-		u.sealer.DiscardItemKey(ctx, key)
-		u.discardUnstoredBlob(ctx, ns.ID, pc.Job, blobKey)
-
-		return job.UnstoredReceipt{}, fmt.Errorf("store recovery file: %w", putErr)
-	}
-
-	storedMD5 := hex.EncodeToString(digest.Sum(nil))
 	rec, created, err := u.records.PutUnstoredState(ctx, job.UnstoredStateInput{
-		PC: pc, SessionID: sessionID, Step: step, Result: job.UnstoredKept,
-		Size: &size, SHA256: sha, ItemKey: key, BlobKey: blobKey.String(),
-		StoredSize: counted.n, StoredMD5: storedMD5,
+		PC: k.in.Claim, SessionID: k.in.SessionID, Step: k.in.Step, Result: job.UnstoredKept,
+		Size: &k.size, SHA256: k.sha, ItemKey: k.key, BlobKey: k.blobKey.String(),
+		StoredSize: k.storedSize, StoredMD5: k.storedMD5, Reason: "",
 	})
 	if err != nil {
 		u.sealer.DiscardItemKey(ctx, key)
-		u.discardUnstoredBlob(ctx, ns.ID, pc.Job, blobKey)
+		u.discardUnstoredBlob(ctx, k.ns.ID, k.in.Claim.Job, k.blobKey)
 
 		return job.UnstoredReceipt{}, err
 	}
-
 	if !created {
-		// Another request stored the receipt first. Keep its file and drop ours.
 		u.sealer.DiscardItemKey(ctx, key)
-		u.discardUnstoredBlob(ctx, ns.ID, pc.Job, blobKey)
+		u.discardUnstoredBlob(ctx, k.ns.ID, k.in.Claim.Job, k.blobKey)
 	}
 
 	return rec, nil
@@ -183,7 +161,8 @@ func (u *unstoredStore) PutLost(
 
 	rec, _, err := u.records.PutUnstoredState(ctx, job.UnstoredStateInput{
 		PC: pc, SessionID: sessionID, Step: step, Result: job.UnstoredLost, Reason: report.Reason,
-		Size: report.Size, SHA256: report.SHA256,
+		Size: report.Size, SHA256: report.SHA256, ItemKey: secret.PreparedItemKey{},
+		BlobKey: "", StoredSize: 0, StoredMD5: "",
 	})
 	if err != nil {
 		return job.UnstoredReceipt{}, err
@@ -238,7 +217,7 @@ func (u *unstoredStore) Open(ctx context.Context, ns namespace.Name, rec job.Uns
 	if err != nil {
 		return nil, fmt.Errorf("recovery file scope: %w", err)
 	}
-	ref, err := secret.NewItemRef(scope, secret.ItemKindUnstoredState, string(rec.ItemKey))
+	ref, err := secret.NewItemRef(scope, secret.ItemKindUnstoredState, unstoredItemID(rec.Invocation))
 	if err != nil {
 		return nil, fmt.Errorf("recovery file item reference: %w", err)
 	}
@@ -260,6 +239,84 @@ func (u *unstoredStore) Open(ctx context.Context, ns namespace.Name, rec job.Uns
 	return &unstoredReadCloser{opened: opened, raw: raw}, nil
 }
 
+func (u *unstoredStore) prepareKept(ctx context.Context, in runnerapi.UnstoredKept) (*unstoredKept, error) {
+	sha, size, err := validateUnstoredKept(in)
+	if err != nil {
+		return nil, err
+	}
+	ns, err := u.namespaces.GetNamespace(ctx, in.Claim.Fence.Namespace)
+	if err != nil {
+		return nil, fmt.Errorf("read namespace of recovery file: %w", err)
+	}
+	if unitErr := checkKeptNamespaceUnit(ns, in.Unit); unitErr != nil {
+		return nil, unitErr
+	}
+	attempt := job.UnstoredAttemptID(
+		in.Claim.Job,
+		in.Claim.Phase,
+		string(in.Claim.Claim.Operation),
+		in.Claim.Claim.Token,
+	)
+	invocation := job.UnstoredInvocationID(attempt, in.Step)
+	itemID := unstoredItemID(invocation)
+	unitRef := history.Unit{Namespace: ns.Name, Tool: in.Unit.Tool(), ID: in.Unit.UnitID()}
+	ref, err := (history.ItemRef{Unit: unitRef, Kind: secret.ItemKindUnstoredState, Item: itemID}).KeyRef()
+	if err != nil {
+		return nil, fmt.Errorf("recovery file item reference: %w", err)
+	}
+
+	k := new(unstoredKept)
+	k.in, k.sha, k.size, k.ns, k.attempt, k.invocation, k.ref = in, sha, size, ns, attempt, invocation, ref
+
+	return k, nil
+}
+
+func validateUnstoredKept(in runnerapi.UnstoredKept) (string, int64, error) {
+	if !job.ValidStepName(in.Step) {
+		return "", 0, fmt.Errorf("%w: recovery file step %q", job.ErrInvalid, in.Step)
+	}
+	if len(in.Body) > job.MaxUnstoredStateBytes {
+		return "", 0, job.ErrUnstoredTooLarge
+	}
+	if len(in.SignedSHA) != sha256.Size {
+		return "", 0, fmt.Errorf("%w: recovery file signed digest", job.ErrInvalid)
+	}
+	sum := sha256.Sum256(in.Body)
+	if !bytes.Equal(sum[:], in.SignedSHA) {
+		return "", 0, fmt.Errorf("%w: recovery file does not match the signed SHA-256", job.ErrInvalid)
+	}
+
+	return hex.EncodeToString(sum[:]), int64(len(in.Body)), nil
+}
+
+func checkKeptNamespaceUnit(ns namespace.Namespace, unit identity.Object) error {
+	if ns.ID == "" {
+		return fmt.Errorf("%w: recovery file namespace ID", job.ErrInvalid)
+	}
+	if unit.Tool() == "" || unit.UnitID() == "" || unit.Namespace() != ns.Name {
+		return fmt.Errorf("%w: recovery file unit", job.ErrInvalid)
+	}
+
+	return nil
+}
+
+func (u *unstoredStore) putKeptBlob(ctx context.Context, k *unstoredKept) (bool, error) {
+	binding := unstoredBinding(k.sha)
+	sealed, err := u.sealer.SealPreparedContent(ctx, k.key, binding, bytes.NewReader(k.in.Body))
+	if err != nil {
+		return false, fmt.Errorf("seal recovery file: %w", err)
+	}
+	digest := blob.NewMD5()
+	counted := &unstoredCountReader{r: io.TeeReader(sealed, digest), n: 0}
+	if err := u.blobs.PutUnstoredState(ctx, k.ns.ID, k.in.Claim.Job, k.blobKey, counted); err != nil {
+		return true, fmt.Errorf("store recovery file: %w", err)
+	}
+	k.storedMD5 = hex.EncodeToString(digest.Sum(nil))
+	k.storedSize = counted.n
+
+	return true, nil
+}
+
 // discardUnstoredBlob removes a file that no receipt names. Cleanup is best
 // effort because the receipt already carries the answer.
 func (u *unstoredStore) discardUnstoredBlob(ctx context.Context, ns namespace.ID, id job.ID, key blob.Key) {
@@ -278,8 +335,14 @@ type unstoredCountReader struct {
 func (c *unstoredCountReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
-
-	return n, err //nolint:wrapcheck // Transparent wrapper: callers must see io.EOF unchanged.
+	switch {
+	case err == nil:
+		return n, nil
+	case errors.Is(err, io.EOF):
+		return n, io.EOF
+	default:
+		return n, fmt.Errorf("read recovery file: %w", err)
+	}
 }
 
 // unstoredReadCloser closes both the opened stream and its blob.
@@ -289,7 +352,15 @@ type unstoredReadCloser struct {
 }
 
 func (r *unstoredReadCloser) Read(p []byte) (int, error) {
-	return r.opened.Read(p) //nolint:wrapcheck // Transparent reader: callers see the stream errors unchanged.
+	n, err := r.opened.Read(p)
+	switch {
+	case err == nil:
+		return n, nil
+	case errors.Is(err, io.EOF):
+		return n, io.EOF
+	default:
+		return n, fmt.Errorf("read recovery file stream: %w", err)
+	}
 }
 
 func (r *unstoredReadCloser) Close() error {

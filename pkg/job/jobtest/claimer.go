@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -1011,13 +1010,22 @@ func testFinish(t *testing.T, h Harness) {
 			job.StateSucceeded, 1, durable.StateSucceeded,
 		},
 		{
-			"a phase that failed", job.OperationPlan,
-			job.Outcome{LeaseLost: false, Succeeded: false, Message: "exit code 1", ResourcesLeft: nil},
-			job.StateFailed, 0, durable.StateFailed,
+			"a phase that failed",
+			job.OperationPlan,
+			job.Outcome{
+				LeaseLost:     false,
+				Succeeded:     false,
+				Message:       "exit code 1",
+				ResourcesLeft: nil,
+				UnstoredState: nil,
+			},
+			job.StateFailed,
+			0,
+			durable.StateFailed,
 		},
 		{
 			"a phase that failed with no message", job.OperationPlan,
-			job.Outcome{LeaseLost: false, Succeeded: false, Message: "", ResourcesLeft: nil},
+			job.Outcome{LeaseLost: false, Succeeded: false, Message: "", ResourcesLeft: nil, UnstoredState: nil},
 			job.StateFailed, 0, durable.StateFailed,
 		},
 	}
@@ -1269,7 +1277,13 @@ func testFinishCancel(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	stopped := job.Outcome{LeaseLost: false, Succeeded: false, Message: "step plan: exit code 1", ResourcesLeft: nil}
+	stopped := job.Outcome{
+		LeaseLost:     false,
+		Succeeded:     false,
+		Message:       "step plan: exit code 1",
+		ResourcesLeft: nil,
+		UnstoredState: nil,
+	}
 
 	tests := []struct {
 		name  string
@@ -1359,7 +1373,13 @@ func checkFailedDeliverCancel(t *testing.T, h Harness, f fixture) {
 	a := claim(t, h, "instance-a", time.Minute, job.KindWriteBack)
 	cancelWithReason(t, h, f, j.ID)
 
-	refused := job.Outcome{LeaseLost: false, Succeeded: false, Message: "push refused", ResourcesLeft: nil}
+	refused := job.Outcome{
+		LeaseLost:     false,
+		Succeeded:     false,
+		Message:       "push refused",
+		ResourcesLeft: nil,
+		UnstoredState: nil,
+	}
 	if err := h.Claimer.Finish(t.Context(), a.Claim, refused); err != nil {
 		t.Fatalf("Finish of a failed deliver phase during a cancel = %v", err)
 	}
@@ -1450,7 +1470,13 @@ func testFinishDeliver(t *testing.T, h Harness) {
 	}
 
 	// A deliver phase that failed ends failed, with no delivery.
-	refused := job.Outcome{LeaseLost: false, Succeeded: false, Message: "push refused", ResourcesLeft: nil}
+	refused := job.Outcome{
+		LeaseLost:     false,
+		Succeeded:     false,
+		Message:       "push refused",
+		ResourcesLeft: nil,
+		UnstoredState: nil,
+	}
 	if err = h.Claimer.Finish(t.Context(), a.Claim, refused); err != nil {
 		t.Fatalf("Finish of a failed deliver phase = %v", err)
 	}

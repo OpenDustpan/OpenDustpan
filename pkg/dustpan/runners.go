@@ -430,8 +430,6 @@ type jobClaiming struct {
 // or returns nil when the server has no runner stores or no public URL. The
 // join challenge names the public URL without a trailing slash, so a runner
 // cannot join without it.
-//
-//nolint:cyclop,funlen // The wiring names each optional runner dependency.
 func newRunnerHandler(
 	cfg *settings, svc services, onFailure func(), proxies *proxysessionsvc.Service,
 ) (http.Handler, error) {
@@ -445,12 +443,7 @@ func newRunnerHandler(
 		return nil, nil //nolint:nilnil // No runner protocol: the server has no runner stores or no public URL.
 	}
 
-	release, err := runner.ParseRelease(cfg.version)
-	if err != nil {
-		// A development build has no release. It accepts only runners of the
-		// release 0.0.x.
-		release = runner.Release{Major: 0, Minor: 0, Patch: 0, Pre: ""}
-	}
+	release := runnerRelease(cfg.version)
 
 	// The claimer gets the guard of the rule of the state.write gates, the
 	// rule of the tool adapters.
@@ -480,17 +473,6 @@ func newRunnerHandler(
 
 	// A server with no Git host service gives a nil interface, so that the
 	// protocol sees no opener of forge connections and gives no git credential.
-	var forges runnerapi.ForgeConnections
-	if svc.forgeSvc != nil {
-		forges = svc.forgeSvc
-	}
-
-	var unstored runnerapi.UnstoredRecorder
-	if store, ok, storeErr := newUnstoredStore(svc, cfg); storeErr != nil {
-		return nil, storeErr
-	} else if ok {
-		unstored = store
-	}
 
 	config := runnerapi.Config{
 		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners, Handoffs: cfg.runners,
@@ -501,7 +483,11 @@ func newRunnerHandler(
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, Sources: nil, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
-		Claims: claims, JobBlocker: blocker, Forges: forges, Unstored: unstored,
+		Claims: claims, JobBlocker: blocker, Forges: nil, Unstored: nil,
+	}
+	setRunnerForges(&config, svc)
+	if storeErr := setRunnerUnstored(&config, svc, cfg); storeErr != nil {
+		return nil, storeErr
 	}
 	if sourceErr := setSourceReader(&config, cfg, svc); sourceErr != nil {
 		return nil, sourceErr
@@ -805,4 +791,31 @@ func newProxySessionService(cfg *settings, svc services) (*proxysessionsvc.Servi
 	}
 
 	return proxies, true, nil
+}
+
+func runnerRelease(raw string) runner.Release {
+	release, err := runner.ParseRelease(raw)
+	if err != nil {
+		// A development build has no release. It accepts only runners of the
+		// release 0.0.x.
+		return runner.Release{Major: 0, Minor: 0, Patch: 0, Pre: ""}
+	}
+
+	return release
+}
+
+func setRunnerForges(config *runnerapi.Config, svc services) {
+	if svc.forgeSvc != nil {
+		config.Forges = svc.forgeSvc
+	}
+}
+
+func setRunnerUnstored(config *runnerapi.Config, svc services, cfg *settings) error {
+	store, ok, err := newUnstoredStore(svc, cfg)
+	if err != nil || !ok {
+		return err
+	}
+	config.Unstored = store
+
+	return nil
 }

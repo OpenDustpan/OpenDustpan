@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobstore
 
 import (
@@ -46,6 +45,8 @@ func beginHold(ctx context.Context, tx Tx, b begunStep) error {
 		Key: holdKey(j, pc.Phase), Operation: string(pc.Claim.Operation), Token: pc.Claim.Token, StartedAt: b.at,
 		OpenedAt: time.Time{}, OpenCode: "", EndedAt: time.Time{}, EndKind: "", EndedBy: "", EndReason: "",
 		BaseStateVersionID: base,
+		StateStored:        false,
+		StateRefused:       false,
 	})
 }
 
@@ -68,7 +69,9 @@ func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 
 	if changes.confirmedBy(end) {
 		if end.UnstoredState != nil {
-			return openFinalStateHold(ctx, tx, cur, next, key, changehold.OpenFinalStateMissing, now)
+			return openFinalStateHold(ctx, tx, finalStateHold{
+				cur: cur, next: next, key: key, code: changehold.OpenFinalStateMissing, now: now,
+			})
 		}
 
 		// A hold that already opened stays open: ConfirmHold does not match it.
@@ -78,7 +81,7 @@ func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 		}
 
 		if code, open := result.NeedsOpening(); open {
-			return openFinalStateHold(ctx, tx, cur, next, key, code, now)
+			return openFinalStateHold(ctx, tx, finalStateHold{cur: cur, next: next, key: key, code: code, now: now})
 		}
 
 		return nil
@@ -98,23 +101,27 @@ func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 // openFinalStateHold keeps the hold of a timely signed result that has no
 // durable final save, and records the reason in the job text without changing
 // its recorded result.
-//
-//nolint:revive // The helper names each part of the hold opening.
-func openFinalStateHold(
-	ctx context.Context, tx Tx, cur, next *job.Job, key changehold.Key, code changehold.OpenCode, now time.Time,
-) error {
-	if next.Reason != "" {
-		next.Reason += ": "
+type finalStateHold struct {
+	cur  *job.Job
+	next *job.Job
+	key  changehold.Key
+	code changehold.OpenCode
+	now  time.Time
+}
+
+func openFinalStateHold(ctx context.Context, tx Tx, in finalStateHold) error {
+	if in.next.Reason != "" {
+		in.next.Reason += ": "
 	}
 
-	next.Reason += "no state was stored after the apply"
+	in.next.Reason += "no state was stored after the apply"
 
 	actor, ok := holdActor()
 	if !ok {
 		return identity.ErrDenied
 	}
 
-	event := holdOpening{key: key, unit: cur.Spec.Unit, at: now, by: actor.Subject, code: code}
+	event := holdOpening{key: in.key, unit: in.cur.Spec.Unit, at: in.now, by: actor.Subject, code: in.code}
 	_, err := event.open(ctx, tx)
 
 	return err

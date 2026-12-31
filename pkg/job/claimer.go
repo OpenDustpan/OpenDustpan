@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package job
 
 import (
@@ -394,9 +393,10 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 			pe.reason = RefusedReason(reason)
 			pe.operation = OperationEnd{
 				Claim: pc.Claim, Kind: EndFail, Reported: false, LeaseLost: false, Refusal: reason,
-				Delay:   0,
-				Avoid:   nil,
-				Failure: durable.Failure{Message: pe.reason, Final: true, RetryAfter: 0},
+				Delay:         0,
+				Avoid:         nil,
+				Failure:       durable.Failure{Message: pe.reason, Final: true, RetryAfter: 0},
+				UnstoredState: nil,
 			}
 
 			return pe, nil
@@ -451,9 +451,10 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 				Claim:    claim,
 				Kind:     EndFail,
 				Reported: false, LeaseLost: false, Refusal: "",
-				Delay:   0,
-				Avoid:   nil,
-				Failure: durable.Failure{Message: why, Final: true, RetryAfter: 0},
+				Delay:         0,
+				Avoid:         nil,
+				Failure:       durable.Failure{Message: why, Final: true, RetryAfter: 0},
+				UnstoredState: nil,
 			},
 		}
 	}
@@ -468,14 +469,15 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 	return phaseEnd{
 		event: ev, reason: why, delivery: nil, entries: nil, wait: WaitNone,
 		operation: OperationEnd{
-			Claim:     claim,
-			Kind:      kind,
-			Reported:  false,
-			LeaseLost: false,
-			Refusal:   "",
-			Delay:     0,
-			Avoid:     nil,
-			Failure:   noFailure(),
+			Claim:         claim,
+			Kind:          kind,
+			Reported:      false,
+			LeaseLost:     false,
+			Refusal:       "",
+			Delay:         0,
+			Avoid:         nil,
+			Failure:       noFailure(),
+			UnstoredState: nil,
 		},
 	}
 }
@@ -505,8 +507,6 @@ func (j *Job) succeededPhase(ev Event) Event {
 // Defense in depth: the session layer in internal/api/runnerapi denies the
 // apply start without an accepted claim too. This guard does not rely on it:
 // it denies the end of the apply even when the session layer is removed.
-//
-//nolint:funlen // The finish records the recovery report and keeps the hold evidence.
 func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) error {
 	ctx, cancel := endContext(ctx)
 	defer cancel()
@@ -526,58 +526,7 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 	}
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
-		proven, err := c.provenOutcome(ctx, j, &pc, o)
-		if err != nil {
-			return phaseEnd{}, err
-		}
-
-		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, proven)
-
-		var delivery *DeliveryResult
-
-		if ev == EventDelivered {
-			if j.Delivery == nil {
-				return phaseEnd{}, fmt.Errorf("%w: job %s ended its deliver phase before it recorded the delivery",
-					ErrInvalid, j.ID)
-			}
-
-			d := *j.Delivery
-			delivery = &d
-		}
-
-		if proven.Succeeded {
-			return phaseEnd{
-				event: j.succeededPhase(ev), reason: proven.Message, delivery: delivery, entries: nil, wait: WaitNone,
-				operation: OperationEnd{
-					Claim:   pc.Claim,
-					Kind:    EndComplete,
-					Refusal: "", Reported: true, LeaseLost: o.LeaseLost,
-					Delay:   0,
-					Avoid:   nil,
-					Failure: noFailure(), UnstoredState: o.UnstoredState,
-				},
-			}, nil
-		}
-
-		reason := proven.Message
-		if reason == "" {
-			reason = "the executor reported that the phase failed"
-		}
-
-		ev, why := j.failedPhase(reason)
-
-		return phaseEnd{
-			event: ev, reason: why, delivery: nil, entries: nil, wait: WaitNone,
-			operation: OperationEnd{
-				Claim:   pc.Claim,
-				Kind:    EndFail,
-				Refusal: "", Reported: true, LeaseLost: o.LeaseLost,
-				Delay:         0,
-				Avoid:         nil,
-				Failure:       durable.Failure{Message: reason, Final: true, RetryAfter: 0},
-				UnstoredState: o.UnstoredState,
-			},
-		}, nil
+		return c.finishEnd(ctx, j, pc, o)
 	})
 }
 
@@ -734,6 +683,61 @@ func (c *DurableClaimer) BlockForCase(
 	}
 
 	return c.storeBlock(ctx, id, BlockCaseReason(blockerClaimID, strictCase), fence)
+}
+
+func (c *DurableClaimer) finishEnd(ctx context.Context, j *Job, pc PhaseClaim, o Outcome) (phaseEnd, error) {
+	proven, err := c.provenOutcome(ctx, j, &pc, o)
+	if err != nil {
+		return phaseEnd{}, err
+	}
+
+	ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, proven)
+
+	var delivery *DeliveryResult
+
+	if ev == EventDelivered {
+		if j.Delivery == nil {
+			return phaseEnd{}, fmt.Errorf("%w: job %s ended its deliver phase before it recorded the delivery",
+				ErrInvalid, j.ID)
+		}
+
+		d := *j.Delivery
+		delivery = &d
+	}
+
+	if proven.Succeeded {
+		return phaseEnd{
+			event: j.succeededPhase(ev), reason: proven.Message, delivery: delivery, entries: nil, wait: WaitNone,
+			operation: OperationEnd{
+				Claim:   pc.Claim,
+				Kind:    EndComplete,
+				Refusal: "", Reported: true, LeaseLost: o.LeaseLost,
+				Delay:   0,
+				Avoid:   nil,
+				Failure: noFailure(), UnstoredState: o.UnstoredState,
+			},
+		}, nil
+	}
+
+	reason := proven.Message
+	if reason == "" {
+		reason = "the executor reported that the phase failed"
+	}
+
+	ev, why := j.failedPhase(reason)
+
+	return phaseEnd{
+		event: ev, reason: why, delivery: nil, entries: nil, wait: WaitNone,
+		operation: OperationEnd{
+			Claim:   pc.Claim,
+			Kind:    EndFail,
+			Refusal: "", Reported: true, LeaseLost: o.LeaseLost,
+			Delay:         0,
+			Avoid:         nil,
+			Failure:       durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+			UnstoredState: o.UnstoredState,
+		},
+	}, nil
 }
 
 // storeBlock moves the job id to the state blocked with the safe form of the reason.
@@ -1131,9 +1135,10 @@ func (c *DurableClaimer) claimOnce(
 				Claim:    op.Claim,
 				Kind:     EndFail,
 				Reported: false, LeaseLost: false, Refusal: "",
-				Delay:   0,
-				Avoid:   nil,
-				Failure: durable.Failure{Message: why, Final: true, RetryAfter: 0},
+				Delay:         0,
+				Avoid:         nil,
+				Failure:       durable.Failure{Message: why, Final: true, RetryAfter: 0},
+				UnstoredState: nil,
 			},
 		}
 
@@ -1209,14 +1214,15 @@ func noPhaseEnd(op *durable.Operation) phaseEnd {
 		wait:     WaitNone,
 		entries:  nil,
 		operation: OperationEnd{
-			Claim:     op.Claim,
-			Kind:      "",
-			Reported:  false,
-			LeaseLost: false,
-			Refusal:   "",
-			Delay:     0,
-			Avoid:     nil,
-			Failure:   noFailure(),
+			Claim:         op.Claim,
+			Kind:          "",
+			Reported:      false,
+			LeaseLost:     false,
+			Refusal:       "",
+			Delay:         0,
+			Avoid:         nil,
+			Failure:       noFailure(),
+			UnstoredState: nil,
 		},
 	}
 }
@@ -1229,7 +1235,8 @@ func refusedPhase(op *durable.Operation, reason string, e audit.Entry) phaseEnd 
 			Claim:    op.Claim,
 			Kind:     EndFail,
 			Reported: false, LeaseLost: false, Refusal: "", Delay: 0, Avoid: nil,
-			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+			Failure:       durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+			UnstoredState: nil,
 		},
 		entries: []audit.Entry{e},
 	}
@@ -1555,9 +1562,10 @@ func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal err
 			Claim:    op.Claim,
 			Kind:     EndComplete,
 			Reported: false, LeaseLost: false, Refusal: "",
-			Delay:   0,
-			Avoid:   nil,
-			Failure: noFailure(),
+			Delay:         0,
+			Avoid:         nil,
+			Failure:       noFailure(),
+			UnstoredState: nil,
 		},
 	}
 	reason := reasonHeldFrozen
@@ -1601,7 +1609,8 @@ func (c *DurableClaimer) blockedClaim(op *durable.Operation, j *Job, refusal err
 		event: EventBlocked, reason: reason, wait: WaitNone, delivery: nil,
 		operation: OperationEnd{
 			Claim: op.Claim, Kind: EndFail, Reported: false, LeaseLost: false, Refusal: "", Delay: 0, Avoid: nil,
-			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+			Failure:       durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+			UnstoredState: nil,
 		},
 		entries: []audit.Entry{c.blockEntry(j, reason)},
 	}

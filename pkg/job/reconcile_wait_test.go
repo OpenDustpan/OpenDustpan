@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package job_test
 
 import (
@@ -105,6 +104,7 @@ func TestReconcileShowsTheWait(t *testing.T) {
 	held := job.WaitHold{Reason: job.WaitChangeHold, For: "job-3"}
 	change := fmt.Errorf("%w: %w", job.ErrChangeHold, &changehold.HeldError{
 		Noun: "Workspace", Name: "network", Namespace: "acme", UnitID: "unt-abc", Job: held.For, Running: false,
+		OpenCode: "",
 	})
 
 	driver := fmt.Errorf("%w: %w", job.ErrUnitBusy, errFreezeReadBroken)

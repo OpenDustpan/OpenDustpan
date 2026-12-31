@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -271,7 +270,7 @@ func testProxyAppend(t *testing.T, h RecorderHarness) {
 	err := h.Claimer.Finish(
 		t.Context(),
 		a.Claim,
-		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil},
+		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
 	)
 	if err != nil {
 		t.Fatalf("Finish = %v", err)
@@ -457,33 +456,31 @@ func testProxyNotAStep(t *testing.T, h RecorderHarness) {
 	}
 }
 
+func finishProxyEntry(t *testing.T, h RecorderHarness, outcome job.Outcome) func(a *job.Assignment) error {
+	t.Helper()
+
+	return func(a *job.Assignment) error {
+		if outcome.Succeeded {
+			endSteps(t, h.Harness, a)
+		}
+
+		return h.Claimer.Finish(t.Context(), a.Claim, outcome)
+	}
+}
+
 func testProxyEntry(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
 	f := setUp(t, h.Harness)
-
-	finish := func(ok bool) func(a *job.Assignment) error {
-		return func(a *job.Assignment) error {
-			if ok {
-				endSteps(t, h.Harness, a)
-			}
-
-			return h.Claimer.Finish(
-				t.Context(),
-				a.Claim,
-				job.Outcome{LeaseLost: false, Succeeded: ok, Message: stopMessage, ResourcesLeft: nil},
-			)
-		}
-	}
 
 	for i, tc := range []struct {
 		name string
 		op   job.Operation
 		end  func(a *job.Assignment) error
 	}{
-		{"the last phase done", job.OperationPlan, finish(true)},
-		{"a phase before another one", job.OperationApply, finish(true)},
-		{"a phase that failed", job.OperationPlan, finish(false)},
+		{"the last phase done", job.OperationPlan, finishProxyEntry(t, h, job.Outcome{LeaseLost: false, Succeeded: true, Message: stopMessage, ResourcesLeft: nil, UnstoredState: nil})},
+		{"a phase before another one", job.OperationApply, finishProxyEntry(t, h, job.Outcome{LeaseLost: false, Succeeded: true, Message: stopMessage, ResourcesLeft: nil, UnstoredState: nil})},
+		{"a phase that failed", job.OperationPlan, finishProxyEntry(t, h, job.Outcome{LeaseLost: false, Succeeded: false, Message: stopMessage, ResourcesLeft: nil, UnstoredState: nil})},
 		{"a phase that a cancel stopped", job.OperationPlan, func(a *job.Assignment) error {
 			cancelJob(t, h.Harness, f, a.Claim.Job)
 
@@ -579,7 +576,7 @@ func testProxyNoEntry(t *testing.T, h RecorderHarness) {
 	err := h.Claimer.Finish(
 		t.Context(),
 		a.Claim,
-		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil},
+		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
 	)
 	if err != nil {
 		t.Fatalf("Finish = %v", err)
@@ -623,7 +620,7 @@ func testProxyTakeover(t *testing.T, h RecorderHarness) {
 	err = h.Claimer.Finish(
 		t.Context(),
 		second.Claim,
-		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil},
+		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
 	)
 	if err != nil {
 		t.Fatalf("Finish = %v", err)
@@ -739,7 +736,7 @@ func testProxyRedactionRule(t *testing.T, h RecorderHarness) {
 	err = h.Claimer.Finish(
 		t.Context(),
 		a.Claim,
-		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil},
+		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
 	)
 	if err != nil {
 		t.Fatalf("Finish = %v", err)

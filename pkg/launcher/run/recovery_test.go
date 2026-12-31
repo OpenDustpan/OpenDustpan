@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package run_test
 
 import (
@@ -85,53 +84,61 @@ func TestRecoveryFileUploadsAfterChangingStep(t *testing.T) {
 
 // TestRecoveryFileAbsent checks that a missing file and a file with the same
 // size and hash as before the step leave no report and do not fail the phase.
-//
-//nolint:gocognit // The table checks each baseline and output case.
+type recoveryAbsentCase struct {
+	name    string
+	before  string
+	script  string
+	wantUp  bool
+	wantNew string
+}
+
 func TestRecoveryFileAbsent(t *testing.T) {
 	t.Parallel()
-
-	for _, tc := range []struct {
-		name    string
-		before  string
-		script  string
-		wantUp  bool
-		wantNew string
-	}{
-		{"no file", "", "true", false, ""},
-		{"same bytes", "source-state", "printf %s source-state > errored.tfstate", false, ""},
-		{"other bytes", "source-state", "printf %s another-state > errored.tfstate", true, "another-state"},
+	for _, tc := range []recoveryAbsentCase{
+		{name: "no file", before: "", script: "true", wantUp: false, wantNew: ""},
+		{
+			name: "same bytes", before: "source-state", script: "printf %s source-state > errored.tfstate",
+			wantUp: false, wantNew: "",
+		},
+		{
+			name: "other bytes", before: "source-state", script: "printf %s another-state > errored.tfstate",
+			wantUp: true, wantNew: "another-state",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			step := changing(step("apply", "sh", "-c", tc.script))
-			f := newFake(step)
-			cfg := config(t, f)
-
-			if tc.before != "" {
-				writeCheckoutFile(t, cfg, "errored.tfstate", tc.before)
-			}
-
-			wantExit(t, cfg, launcher.ExitOK)
-
-			if !tc.wantUp {
-				if f.finish == nil || !f.finish.Succeeded || f.finish.UnstoredState != nil {
-					t.Fatalf("finish = %+v, want success with no recovery file", f.finish)
-				}
-
-				if _, ok := f.unstored["apply"]; ok {
-					t.Fatalf("uploaded = %q, want no upload", f.unstored["apply"])
-				}
-
-				return
-			}
-
-			if f.finish == nil || f.finish.Succeeded {
-				t.Fatalf("finish = %+v, want a failed phase after a recovery file", f.finish)
-			}
-
-			wantKept(t, f, tc.wantNew)
+			recoveryFileAbsentCase(t, tc)
 		})
+	}
+}
+
+func recoveryFileAbsentCase(t *testing.T, tc recoveryAbsentCase) {
+	t.Helper()
+	step := changing(step("apply", "sh", "-c", tc.script))
+	f := newFake(step)
+	cfg := config(t, f)
+	if tc.before != "" {
+		writeCheckoutFile(t, cfg, "errored.tfstate", tc.before)
+	}
+	wantExit(t, cfg, launcher.ExitOK)
+	if !tc.wantUp {
+		checkRecoveryFileAbsent(t, f)
+
+		return
+	}
+	if f.finish == nil || f.finish.Succeeded {
+		t.Fatalf("finish = %+v, want a failed phase after a recovery file", f.finish)
+	}
+	wantKept(t, f, tc.wantNew)
+}
+
+func checkRecoveryFileAbsent(t *testing.T, f *fakeServer) {
+	t.Helper()
+	if f.finish == nil || !f.finish.Succeeded || f.finish.UnstoredState != nil {
+		t.Fatalf("finish = %+v, want success with no recovery file", f.finish)
+	}
+	if _, ok := f.unstored["apply"]; ok {
+		t.Fatalf("uploaded = %q, want no upload", f.unstored["apply"])
 	}
 }
 
@@ -160,7 +167,7 @@ func TestRecoveryFileUploadsAfterEveryEnd(t *testing.T) {
 				}
 
 				return answer(200, &protocol.RenewResponse{
-					ExpiresAt: time.Now(), Lease: protocol.FromStd(time.Minute), Canceled: true, SessionOpen: false,
+					ExpiresAt: time.Time{}, Lease: protocol.FromStd(time.Minute), Canceled: true, SessionOpen: false,
 				})
 			}
 		},
@@ -214,34 +221,42 @@ func TestRecoveryFileUploadsAfterEveryEnd(t *testing.T) {
 // TestRecoveryFileLostReasons is the table of a recovery file that the launcher
 // finds but does not store: a file over the limit, a link, a pipe, a directory,
 // a server refusal, no answer and a file that changes between hash and upload.
-//
-//nolint:cyclop,gocognit // The table covers each lost reason and upload end.
 func TestRecoveryFileLostReasons(t *testing.T) {
 	t.Parallel()
+	for _, tc := range recoveryLostCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			recoveryFileLostCase(t, tc)
+		})
+	}
+}
 
-	cases := []struct {
-		name     string
-		script   string
-		answer   func(f *fakeServer, file string) func(int, *session.StreamRequest) (*session.Response, error)
-		reason   string
-		wantSize bool
-		wantHash bool
-	}{
+type recoveryLostCase struct {
+	name     string
+	script   string
+	answer   func(f *fakeServer, file string) func(int, *session.StreamRequest) (*session.Response, error)
+	reason   string
+	wantSize bool
+	wantHash bool
+}
+
+func recoveryLostCases() []recoveryLostCase {
+	return []recoveryLostCase{
 		{
 			name: "too large", script: "truncate -s 33554433 errored.tfstate",
-			reason: job.UnstoredTooLarge, wantSize: true,
+			reason: job.UnstoredTooLarge, wantSize: true, answer: nil, wantHash: false,
 		},
 		{
 			name: "a link", script: "ln -s /etc/passwd errored.tfstate",
-			reason: job.UnstoredNotReadable,
+			reason: job.UnstoredNotReadable, answer: nil, wantSize: false, wantHash: false,
 		},
 		{
 			name: "a pipe", script: "mkfifo errored.tfstate",
-			reason: job.UnstoredNotReadable,
+			reason: job.UnstoredNotReadable, answer: nil, wantSize: false, wantHash: false,
 		},
 		{
 			name: "a directory", script: "mkdir errored.tfstate",
-			reason: job.UnstoredNotReadable,
+			reason: job.UnstoredNotReadable, answer: nil, wantSize: false, wantHash: false,
 		},
 		{
 			name: "server refusal", script: "printf %s 'state-refused' > errored.tfstate",
@@ -275,48 +290,44 @@ func TestRecoveryFileLostReasons(t *testing.T) {
 			reason: job.UnstoredNotAccepted, wantSize: true, wantHash: true,
 		},
 	}
+}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+func recoveryFileLostCase(t *testing.T, tc recoveryLostCase) {
+	t.Helper()
+	step := changing(step("apply", "sh", "-c", tc.script))
+	f := newFake(step)
+	cfg := config(t, f)
+	file := filepath.Join(cfg.workDir, "checkout", "errored.tfstate")
+	if tc.answer != nil {
+		f.streamAnswer = tc.answer(f, file)
+	}
+	wantExit(t, cfg, launcher.ExitOK)
+	if f.finish == nil || f.finish.Succeeded {
+		t.Fatalf("finish = %+v, want a failed phase after a lost file", f.finish)
+	}
+	report := f.finish.UnstoredState
+	if report == nil || report.Step != "apply" || report.Result != job.UnstoredLost ||
+		report.Reason != tc.reason {
+		t.Fatalf("report = %+v, want lost file with reason %q", report, tc.reason)
+	}
+	checkLostReportShape(t, tc, report)
+}
 
-			step := changing(step("apply", "sh", "-c", tc.script))
-			f := newFake(step)
-			cfg := config(t, f)
-			file := filepath.Join(cfg.workDir, "checkout", "errored.tfstate")
-
-			if tc.answer != nil {
-				f.streamAnswer = tc.answer(f, file)
-			}
-
-			wantExit(t, cfg, launcher.ExitOK)
-
-			if f.finish == nil || f.finish.Succeeded {
-				t.Fatalf("finish = %+v, want a failed phase after a lost file", f.finish)
-			}
-
-			report := f.finish.UnstoredState
-			if report == nil || report.Step != "apply" || report.Result != job.UnstoredLost ||
-				report.Reason != tc.reason {
-				t.Fatalf("report = %+v, want lost file with reason %q", report, tc.reason)
-			}
-
-			if tc.wantSize != (report.Size != nil) {
-				t.Fatalf("report size = %v, want present = %t", report.Size, tc.wantSize)
-			}
-
-			if tc.wantHash != (report.SHA256 != "") {
-				t.Fatalf("report sha = %q, want present = %t", report.SHA256, tc.wantHash)
-			}
-
-			if tc.wantHash {
-				body := strings.TrimPrefix(tc.script, "printf %s '")
-				body, _, _ = strings.Cut(body, "'")
-				if report.SHA256 != sum(body) {
-					t.Fatalf("report sha = %q, want %s", report.SHA256, sum(body))
-				}
-			}
-		})
+func checkLostReportShape(t *testing.T, tc recoveryLostCase, report *protocol.UnstoredState) {
+	t.Helper()
+	if tc.wantSize != (report.Size != nil) {
+		t.Fatalf("report size = %v, want present = %t", report.Size, tc.wantSize)
+	}
+	if tc.wantHash != (report.SHA256 != "") {
+		t.Fatalf("report sha = %q, want present = %t", report.SHA256, tc.wantHash)
+	}
+	if !tc.wantHash {
+		return
+	}
+	body := strings.TrimPrefix(tc.script, "printf %s '")
+	body, _, _ = strings.Cut(body, "'")
+	if report.SHA256 != sum(body) {
+		t.Fatalf("report sha = %q, want %s", report.SHA256, sum(body))
 	}
 }
 

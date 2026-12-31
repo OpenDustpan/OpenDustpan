@@ -88,8 +88,6 @@ func (r *phaseRun) changeBegan() bool {
 // that is not complete does not change the result of its step: the server was
 // not there to take the log. A success has the count of the resources when the
 // launcher has one. No count starts after the loss.
-//
-//nolint:cyclop // It collects each stored step and one recovery file fact.
 func (r *phaseRun) lateFinish() protocol.Finish {
 	f := protocol.Finish{
 		Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: true, UnstoredState: r.storedUnstoredState(),
@@ -111,26 +109,15 @@ func (r *phaseRun) lateFinish() protocol.Finish {
 
 	for i := range r.sess.Assignment.Steps {
 		s := &r.sess.Assignment.Steps[i]
-
 		st, err := r.store.Load(s.Name)
 		if err == nil && st.UnstoredState != nil {
 			f.UnstoredState = st.UnstoredState
 		}
+		if msg, failed := lateStepMessage(s.Name, s.AllowFailure, st, err); failed {
+			f.Message = msg
 
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			f.Message = fmt.Sprintf("step %s did not run: %s", s.Name, claimLostReason)
-		case err != nil || st.State != stepDone:
-			f.Message = fmt.Sprintf("step %s has no known end: %s", s.Name, claimLostReason)
-		case st.Reason != "" && !logReason(&st):
-			f.Message = fmt.Sprintf("step %s: %s", s.Name, st.Reason)
-		case st.ExitCode != 0 && !s.AllowFailure:
-			f.Message = fmt.Sprintf("step %s ended with the exit code %d", s.Name, st.ExitCode)
-		default:
-			continue
+			return f
 		}
-
-		return f
 	}
 
 	if f.UnstoredState != nil {
@@ -143,6 +130,21 @@ func (r *phaseRun) lateFinish() protocol.Finish {
 	f.ResourcesLeft = r.resourcesLeft
 
 	return f
+}
+
+func lateStepMessage(name string, allowFailure bool, st StepState, err error) (string, bool) {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Sprintf("step %s did not run: %s", name, claimLostReason), true
+	case err != nil || st.State != stepDone:
+		return fmt.Sprintf("step %s has no known end: %s", name, claimLostReason), true
+	case st.Reason != "" && !logReason(&st):
+		return fmt.Sprintf("step %s: %s", name, st.Reason), true
+	case st.ExitCode != 0 && !allowFailure:
+		return fmt.Sprintf("step %s ended with the exit code %d", name, st.ExitCode), true
+	default:
+		return "", false
+	}
 }
 
 // storedUnstoredState returns the recovery file report of the first step of

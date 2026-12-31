@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi
 
 import (
@@ -1999,8 +1998,6 @@ func (h *Handler) recordLogRefusal(r *http.Request, c *call, sp *sessionPhase, s
 
 // finish ends the phase with the outcome of the launcher. A second finish
 // finds the claim ended and answers claim-lost.
-//
-//nolint:funlen // The finish checks the body, claim, apply gate, recovery file and phase in order.
 func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
@@ -2042,21 +2039,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	// The finish of an apply phase needs the accepted claim of its job. A
-	// handler with no job reader cannot read the phase kind, so it denies every
-	// finish: phaseOf refuses only a job that a restore ended, and not this case.
-	//
-	// Defense in depth: the apply gate of the claimer denies the finish of an
-	// apply phase too; this check stays so that the session layer denies alone.
-	if h.jobs == nil {
-		h.writeError(ctx, w, fmt.Errorf("%w: this server cannot read the job of a phase", runner.ErrNotFound))
-
-		return
-	}
-
-	if applyErr := h.checkApplyPhase(r, &sp, c.session.Runner); applyErr != nil {
-		h.writeError(ctx, w, applyErr)
-
+	if !h.checkFinishApply(w, r, &sp, c.session.Runner) {
 		return
 	}
 
@@ -2082,6 +2065,29 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	h.logger.InfoContext(ctx, "launcher finished a phase", slog.String("session", c.session.ID),
 		slog.String("operation", c.session.Operation), slog.Bool("succeeded", req.Succeeded))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// checkFinishApply proves that the finish names an apply phase of a job whose
+// claim is accepted. A handler with no job reader denies every finish:
+// phaseOf refuses only a job that a restore ended, and not this case.
+//
+// Defense in depth: the apply gate of the claimer denies the finish of an
+// apply phase too; this check stays so that the session layer denies alone.
+func (h *Handler) checkFinishApply(
+	w http.ResponseWriter, r *http.Request, sp *sessionPhase, runnerID string,
+) bool {
+	if h.jobs == nil {
+		h.writeError(r.Context(), w, fmt.Errorf("%w: this server cannot read the job of a phase", runner.ErrNotFound))
+
+		return false
+	}
+	if err := h.checkApplyPhase(r, sp, runnerID); err != nil {
+		h.writeError(r.Context(), w, err)
+
+		return false
+	}
+
+	return true
 }
 
 // leaseLossReporter accepts a verified loss without accepting a finish.
@@ -2155,7 +2161,7 @@ var stateNamePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // number of the members that the server ignored. A report with no number,
 // with a number below 0 or with no valid name of the state is not valid. A finish with no count is valid.
 func decodeFinish(body []byte) (protocol.Finish, int, error) {
-	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false}
+	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil}
 
 	ignored, err := decodeBody(body, &req)
 	if err != nil {

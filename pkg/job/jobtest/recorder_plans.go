@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -109,7 +108,7 @@ func testFinishNoPlan(t *testing.T, h RecorderHarness) {
 		err := h.Claimer.Finish(
 			t.Context(),
 			a.Claim,
-			job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil},
+			job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
 		)
 		if !errors.Is(err, tc.want) {
 			t.Fatalf("Finish, %s = %v, want %v", tc.name, err, tc.want)
@@ -536,7 +535,7 @@ func testPlanFinishCancel(t *testing.T, h RecorderHarness) {
 	err := h.Claimer.Finish(
 		t.Context(),
 		a.Claim,
-		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil},
+		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
 	)
 	if err != nil {
 		t.Fatalf("Finish during a cancel = %v", err)

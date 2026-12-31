@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package pulumi_test
 
 import (
@@ -2258,6 +2257,7 @@ func TestCancelUpdateUnderHold(t *testing.T) {
 	id, _ := f.mintStartedMutating(t)
 	f.mem.cancelHold = &changehold.HeldError{
 		Noun: "Stack", Namespace: "acme", Name: "web/prod", UnitID: "stk-1", Job: "job-private", Running: false,
+		OpenCode: "",
 	}
 
 	status, body := f.doUpdate(t, accessRequest(http.MethodPost, mintedPaths(id).Cancel, ""))

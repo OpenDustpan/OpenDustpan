@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package writebacksvc
 
 import (
@@ -632,7 +631,10 @@ func (r *run) end(ctx context.Context, err error) error {
 
 	switch {
 	case err == nil:
-		return r.finish(ctx, job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil})
+		return r.finish(
+			ctx,
+			job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
+		)
 	case lost(err):
 		// Another holder has the phase, or nobody can write to it.
 		return fmt.Errorf("write-back of the job %s: %w", r.job.ID, err)
@@ -655,7 +657,10 @@ func (r *run) end(ctx context.Context, err error) error {
 	r.s.cfg.Logger.InfoContext(ctx, "write-back failed",
 		slog.String("job", string(r.job.ID)), slog.String("reason", reason))
 
-	return r.finish(ctx, job.Outcome{LeaseLost: false, Succeeded: false, Message: reason, ResourcesLeft: nil})
+	return r.finish(
+		ctx,
+		job.Outcome{LeaseLost: false, Succeeded: false, Message: reason, ResourcesLeft: nil, UnstoredState: nil},
+	)
 }
 
 // exhausted reports whether the phase had too many claims to try again after

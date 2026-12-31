@@ -3754,6 +3754,7 @@ func (*pkg/secret.ItemKeySealer).OpenContents(ctx context.Context, ref pkg/secre
 func (*pkg/secret.ItemKeySealer).PrepareItemKey(ctx context.Context, ref pkg/secret.ItemRef, ns pkg/namespace.Namespace) (pkg/secret.PreparedItemKey, error)
 func (*pkg/secret.ItemKeySealer).SealContent(ctx context.Context, ref pkg/secret.ItemRef, binding []byte, r io.Reader) (io.Reader, error)
 func (*pkg/secret.ItemKeySealer).SealContents(ctx context.Context, ref pkg/secret.ItemRef, parts []pkg/secret.ContentPart) ([][]byte, error)
+func (*pkg/secret.ItemKeySealer).SealPreparedContent(ctx context.Context, p pkg/secret.PreparedItemKey, binding []byte, r io.Reader) (io.Reader, error)
 func (*pkg/secret.Service).Decrypt(ctx context.Context, scope pkg/secret.Scope, ciphertexts [][]byte) ([][]byte, error)
 func (*pkg/secret.Service).Encrypt(ctx context.Context, scope pkg/secret.Scope, plaintexts [][]byte) ([][]byte, error)
 func (*pkg/secret.Service).LoadStateKeys(ctx context.Context, scopes []pkg/secret.Scope) (func(ctx context.Context, ns pkg/namespace.Name, workspaceID string, versionID string, r io.Reader) (io.ReadCloser, error), error)
@@ -3773,6 +3774,7 @@ func (*pkg/secret/secrettest.MemorySealer).OpenContents(ctx context.Context, ref
 func (*pkg/secret/secrettest.MemorySealer).PrepareItemKey(ctx context.Context, ref pkg/secret.ItemRef, ns pkg/namespace.Namespace) (pkg/secret.PreparedItemKey, error)
 func (*pkg/secret/secrettest.MemorySealer).SealContent(_ context.Context, ref pkg/secret.ItemRef, binding []byte, r io.Reader) (io.Reader, error)
 func (*pkg/secret/secrettest.MemorySealer).SealContents(ctx context.Context, ref pkg/secret.ItemRef, parts []pkg/secret.ContentPart) ([][]byte, error)
+func (*pkg/secret/secrettest.MemorySealer).SealPreparedContent(ctx context.Context, p pkg/secret.PreparedItemKey, binding []byte, r io.Reader) (io.Reader, error)
 func (*pkg/secret/secrettest.MemorySealer).Shred(ref pkg/secret.ItemRef)
 func (*pkg/secret/secrettest.MismatchCounts).InvalidOf(ns pkg/namespace.ID) int
 func (*pkg/secret/secrettest.MismatchCounts).Of(ns pkg/namespace.ID) int
@@ -4020,7 +4022,7 @@ func (*pkg/workspace.Service).ForceUnlockLock(ctx context.Context, id pkg/worksp
 func (*pkg/workspace.Service).Get(ctx context.Context, ref pkg/workspace.Ref) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.Service).GetByID(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.Service).History(ctx context.Context, id pkg/workspace.ID, page pkg/workspace.Page) ([]pkg/workspace.StateVersion, int, error)
-func (*pkg/workspace.Service).InstallUnstoredState(ctx context.Context, in pkg/workspace.UnstoredInstall) (pkg/workspace.StateVersion, error)
+func (*pkg/workspace.Service).InstallUnstoredState(ctx context.Context, in *pkg/workspace.UnstoredInstall) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).List(ctx context.Context, ns pkg/namespace.Name) ([]pkg/workspace.Workspace, error)
 func (*pkg/workspace.Service).Lock(ctx context.Context, id pkg/workspace.ID, holder string, reason string) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.Service).LockForJob(ctx context.Context, id pkg/workspace.ID, holder string, reason string, jobID string) (pkg/workspace.Workspace, error)
@@ -9291,7 +9293,7 @@ type pkg/workspace.StrictCase string
 type pkg/workspace.SweepAccess struct{Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Audit pkg/audit.ServerStore}
 type pkg/workspace.TouchedBaseError struct{Version pkg/workspace.StateVersionID}
 type pkg/workspace.UnstoredInstall struct{Fence pkg/namespace.Fence; Workspace pkg/workspace.ID; Expected pkg/workspace.StateVersionID; SHA256 string; Body []byte; Job string; Phase int; Attempt string; Invocation string; Actor string; Audit pkg/audit.Entry}
-type pkg/workspace.UnstoredStateStore interface{StoreUnstoredState(ctx context.Context, f pkg/namespace.Fence, s pkg/workspace.StoreUnstored) (pkg/workspace.Workspace, error)}
+type pkg/workspace.UnstoredStateStore interface{StoreUnstoredState(ctx context.Context, f pkg/namespace.Fence, s *pkg/workspace.StoreUnstored) (pkg/workspace.Workspace, error)}
 type pkg/workspace.UploadActor struct{Workspace pkg/workspace.ID; Holder string; Job string}
 type pkg/workspace.UploadOwner struct{Namespace pkg/namespace.Name; Holder string}
 type pkg/workspace.UploadReceipt struct{MD5 [16]byte; Size int64}

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package cli
 
 import (
@@ -115,71 +114,91 @@ func JobUnstoredStoreCommand(run RunFunc) Command {
 	return c
 }
 
-//nolint:cyclop,gocognit // The parser checks each flag combination for the three actions.
-func parseUnstored(ctx context.Context, args []string, stderr io.Writer, action string) (unstoredTarget, error) {
-	var (
-		none   unstoredTarget
-		server serverFlags
-		ns     string
-	)
-	command := jobUnstoredCommand + " " + action
-	fs := flag.NewFlagSet(command, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
+type unstoredFlags struct {
+	fs          *flag.FlagSet
+	none        unstoredTarget
+	server      serverFlags
+	ns          string
+	command     string
+	registerErr error
+}
+
+func newUnstoredFlags(action string, stderr io.Writer) *unstoredFlags {
+	f := new(unstoredFlags)
+	f.command = jobUnstoredCommand + " " + action
+	f.fs = flag.NewFlagSet(f.command, flag.ContinueOnError)
+	f.fs.SetOutput(stderr)
+	f.fs.Usage = func() {
 		_, err := fmt.Fprintf(stderr, "Usage: opendustpan %s %s\n"+
 			"Set DUSTPAN_ADMIN_TOKEN to an access token with job:read and the unit rights.\n",
-			command, jobUnstoredUsage)
+			f.command, jobUnstoredUsage)
 		if err != nil {
 			return
 		}
-		fs.PrintDefaults()
+		f.fs.PrintDefaults()
 	}
-
-	tlsErr := server.register(fs)
-	ByFlag(unstoredFlagNamespace).String(fs, &ns)
-	fs.StringVar(&none.attempt, unstoredFlagAttempt, "", "the server-derived attempt ID")
-	fs.StringVar(&none.invocation, unstoredFlagInvocation, "", "the server-derived invocation ID")
+	f.registerErr = f.server.register(f.fs)
+	ByFlag(unstoredFlagNamespace).String(f.fs, &f.ns)
+	f.fs.StringVar(&f.none.attempt, unstoredFlagAttempt, "", "the server-derived attempt ID")
+	f.fs.StringVar(&f.none.invocation, unstoredFlagInvocation, "", "the server-derived invocation ID")
 	if action == unstoredActionRead {
-		fs.StringVar(&none.out, "out", "", "new file to create with mode 0600")
+		f.fs.StringVar(&f.none.out, "out", "", "new file to create with mode 0600")
 	}
 	if action == unstoredActionStore {
-		fs.StringVar(&none.sha256, "sha256", "", "the reviewed lower-case SHA-256 of the file")
-		fs.StringVar(&none.version, "version", "", "the expected current state version, or empty for no state")
+		f.fs.StringVar(&f.none.sha256, "sha256", "", "the reviewed lower-case SHA-256 of the file")
+		f.fs.StringVar(&f.none.version, "version", "", "the expected current state version, or empty for no state")
 	}
-	if tlsErr != nil {
-		return none, fmt.Errorf("read settings: %w", tlsErr)
+
+	return f
+}
+
+func parseUnstored(ctx context.Context, args []string, stderr io.Writer, action string) (unstoredTarget, error) {
+	var none unstoredTarget
+	f := newUnstoredFlags(action, stderr)
+	if f.registerErr != nil {
+		return none, fmt.Errorf("read settings: %w", f.registerErr)
 	}
-	if err := fs.Parse(args); err != nil {
+	if err := f.fs.Parse(args); err != nil {
 		return none, fmt.Errorf("parse flags: %w", err)
 	}
-	if fs.NArg() != 1 || !ident.Valid(fs.Arg(0), maxJobIDLength) {
-		return none, argumentError(command, "one job ID after the flags", jobUnstoredUsage)
-	}
-	name, err := namespacedomain.ParseName(strings.TrimSpace(ns))
-	if err != nil {
-		return none, argumentError(command, "a valid --namespace", jobUnstoredUsage)
-	}
-	if !validUnstoredCLIID(none.attempt, "att-") || !validUnstoredCLIID(none.invocation, "inv-") {
-		return none, argumentError(command, "server-derived --attempt and --invocation IDs", jobUnstoredUsage)
-	}
-	if action == unstoredActionRead && strings.TrimSpace(none.out) == "" {
-		return none, argumentError(command, "--out FILE", jobUnstoredUsage)
-	}
-	if action == unstoredActionStore && (!validSHA256CLI(none.sha256) || !validVersionCLI(none.version)) {
-		return none, argumentError(command, "--sha256 and --version", jobUnstoredUsage)
-	}
-	base, err := server.checkServer(command)
+	name, err := checkUnstoredArgs(f, action)
 	if err != nil {
 		return none, err
 	}
-	token, err := inventoryToken(ctx, command)
+	base, err := f.server.checkServer(f.command)
 	if err != nil {
 		return none, err
 	}
-	none.conn = inventoryConn{server: base, caFile: server.caFile, allowTLS12: server.allowTLS12, token: token}
-	none.namespace, none.job, none.action = name.String(), fs.Arg(0), action
+	token, err := inventoryToken(ctx, f.command)
+	if err != nil {
+		return none, err
+	}
+	none = f.none
+	none.conn = inventoryConn{server: base, caFile: f.server.caFile, allowTLS12: f.server.allowTLS12, token: token}
+	none.namespace, none.job, none.action = name, f.fs.Arg(0), action
 
 	return none, nil
+}
+
+func checkUnstoredArgs(f *unstoredFlags, action string) (string, error) {
+	if f.fs.NArg() != 1 || !ident.Valid(f.fs.Arg(0), maxJobIDLength) {
+		return "", argumentError(f.command, "one job ID after the flags", jobUnstoredUsage)
+	}
+	name, err := namespacedomain.ParseName(strings.TrimSpace(f.ns))
+	if err != nil {
+		return "", argumentError(f.command, "a valid --namespace", jobUnstoredUsage)
+	}
+	if !validUnstoredCLIID(f.none.attempt, "att-") || !validUnstoredCLIID(f.none.invocation, "inv-") {
+		return "", argumentError(f.command, "server-derived --attempt and --invocation IDs", jobUnstoredUsage)
+	}
+	if action == unstoredActionRead && strings.TrimSpace(f.none.out) == "" {
+		return "", argumentError(f.command, "--out FILE", jobUnstoredUsage)
+	}
+	if action == unstoredActionStore && (!validSHA256CLI(f.none.sha256) || !validVersionCLI(f.none.version)) {
+		return "", argumentError(f.command, "--sha256 and --version", jobUnstoredUsage)
+	}
+
+	return name.String(), nil
 }
 
 func validUnstoredCLIID(id, prefix string) bool {
@@ -288,6 +307,7 @@ func runUnstoredShow(ctx context.Context, target unstoredTarget, stdout io.Write
 		command: command, method: http.MethodGet,
 		path: inventoryPath("namespaces", target.namespace, "jobs", target.job),
 		want: http.StatusOK, out: &raw, maxAnswer: unstoredAnswerMax,
+		body: nil,
 	})
 	if err != nil {
 		return err

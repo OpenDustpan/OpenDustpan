@@ -3,8 +3,6 @@
 // process group, sends the masked log of each step, renews the claim, and
 // finishes the phase. It returns the exit code of the launcher. It never
 // imports a transport: the caller gives the session client.
-//
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package run
 
 import (
@@ -701,7 +699,13 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 
 		return r.finish(
 			ctx,
-			protocol.Finish{Succeeded: false, Message: reason, ResourcesLeft: nil, LeaseLost: false},
+			protocol.Finish{
+				Succeeded:     false,
+				Message:       reason,
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+				UnstoredState: nil,
+			},
 			code,
 		)
 	}
@@ -1088,8 +1092,6 @@ func (r *phaseRun) isLogStateStopped() bool {
 }
 
 // runSteps runs each step in order and returns the outcome of the phase.
-//
-//nolint:cyclop // The loop handles each step result before the next step.
 func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 	// The limit counts from here, for this claim of the phase. A launcher that starts again
 	// cannot give the claim a new limit: the server takes the handoff token one time, so it
@@ -1133,43 +1135,44 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 			return r.removeFailed(ctx, i, err)
 		}
 
-		switch {
-		case r.isLost():
-			return protocol.Finish{
-				Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil, LeaseLost: false,
-				UnstoredState: unstored,
-			}
-		case res.reason != "":
-			return protocol.Finish{
-				Succeeded:     false,
-				Message:       fmt.Sprintf("step %s: %s", step.Name, res.reason),
-				ResourcesLeft: nil,
-				LeaseLost:     false,
-				UnstoredState: unstored,
-			}
-		case res.exitCode != 0 && !step.AllowFailure:
-			return protocol.Finish{
-				Succeeded:     false,
-				Message:       fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
-				ResourcesLeft: nil,
-				LeaseLost:     false,
-				UnstoredState: unstored,
-			}
-		case res.unstored != nil:
-			return protocol.Finish{
-				Succeeded:     false,
-				Message:       fmt.Sprintf("step %s: %s", step.Name, recoveryFinishReason(res.unstored)),
-				ResourcesLeft: nil,
-				LeaseLost:     false,
-				UnstoredState: unstored,
-			}
-		default:
-			// The step succeeded, or its failure is allowed: the next step runs.
+		if finish, done := r.stepFinish(step.Name, step.AllowFailure, res, unstored); done {
+			return finish
 		}
 	}
 
 	return protocol.Finish{
 		Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft, LeaseLost: false, UnstoredState: nil,
+	}
+}
+
+func (r *phaseRun) stepFinish(
+	stepName string, allowFailure bool, res stepResult, unstored *protocol.UnstoredState,
+) (protocol.Finish, bool) {
+	switch {
+	case r.isLost():
+		return protocol.Finish{
+			Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil, LeaseLost: false,
+			UnstoredState: unstored,
+		}, true
+	case res.reason != "":
+		return protocol.Finish{
+			Succeeded: false, Message: fmt.Sprintf("step %s: %s", stepName, res.reason),
+			ResourcesLeft: nil, LeaseLost: false, UnstoredState: unstored,
+		}, true
+	case res.exitCode != 0 && !allowFailure:
+		return protocol.Finish{
+			Succeeded: false, Message: fmt.Sprintf("step %s ended with the exit code %d", stepName, res.exitCode),
+			ResourcesLeft: nil, LeaseLost: false, UnstoredState: unstored,
+		}, true
+	case res.unstored != nil:
+		return protocol.Finish{
+			Succeeded: false, Message: fmt.Sprintf("step %s: %s", stepName, recoveryFinishReason(res.unstored)),
+			ResourcesLeft: nil, LeaseLost: false, UnstoredState: unstored,
+		}, true
+	default:
+		var none protocol.Finish
+
+		return none, false
 	}
 }
 
@@ -1197,6 +1200,7 @@ func (r *phaseRun) sandboxFinish(ctx context.Context, step string, err error) pr
 		Message:       fmt.Sprintf("step %s: %s", step, sandboxReason(err)),
 		ResourcesLeft: nil,
 		LeaseLost:     false,
+		UnstoredState: nil,
 	}
 }
 
@@ -1222,6 +1226,7 @@ func (r *phaseRun) removeFailed(ctx context.Context, i int, err error) protocol.
 		Message:       fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err)),
 		ResourcesLeft: nil,
 		LeaseLost:     false,
+		UnstoredState: nil,
 	}
 }
 

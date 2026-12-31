@@ -121,28 +121,27 @@ type OperationEnd struct {
 // no token, or a kind that is unknown, for a delay that its kind cannot have, for a
 // Refusal that does not count as a refusal, and for an Avoid on another end than a
 // refused release.
-//
-//nolint:cyclop // The validation lists each invalid end combination.
 func (e *OperationEnd) Validate() error {
 	if err := e.UnstoredState.Validate(); err != nil {
 		return err
 	}
-
-	switch {
-	case e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0:
-		return fmt.Errorf("%w: the end of an operation needs a claim with an operation, an owner and a token",
-			ErrInvalid)
-	case e.Kind != EndComplete && e.Kind != EndFail && e.Kind != EndRelease:
-		return fmt.Errorf("%w: unknown end %q of operation %s", ErrInvalid, e.Kind, e.Claim.Operation)
-	case e.Refusal != "" && !e.Refusal.Counts():
-		return fmt.Errorf("%w: the reason %q is no refusal", ErrInvalid, string(e.Refusal))
-	case e.Delay != 0:
-		return e.validateDelay()
-	case e.Avoid != nil:
-		return e.validateAvoid()
-	default:
-		return nil
+	if err := e.validateClaim(); err != nil {
+		return err
 	}
+	if err := e.validateKind(); err != nil {
+		return err
+	}
+	if e.Refusal != "" && !e.Refusal.Counts() {
+		return fmt.Errorf("%w: the reason %q is no refusal", ErrInvalid, string(e.Refusal))
+	}
+	if e.Delay != 0 {
+		return e.validateDelay()
+	}
+	if e.Avoid != nil {
+		return e.validateAvoid()
+	}
+
+	return nil
 }
 
 // Refuse returns refusals with the refusal of e at the end, at the time now of the
@@ -164,6 +163,23 @@ func (e *OperationEnd) Refuse(refusals []Refusal, now time.Time) []Refusal {
 	}
 
 	return append(out, last)
+}
+
+func (e *OperationEnd) validateClaim() error {
+	if e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0 {
+		return fmt.Errorf("%w: the end of an operation needs a claim with an operation, an owner and a token",
+			ErrInvalid)
+	}
+
+	return nil
+}
+
+func (e *OperationEnd) validateKind() error {
+	if e.Kind != EndComplete && e.Kind != EndFail && e.Kind != EndRelease {
+		return fmt.Errorf("%w: unknown end %q of operation %s", ErrInvalid, e.Kind, e.Claim.Operation)
+	}
+
+	return nil
 }
 
 // validateDelay returns ErrInvalid for a delay that is out of its bounds, or that the end

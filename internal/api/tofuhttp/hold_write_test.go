@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package tofuhttp_test
 
 import (
@@ -27,6 +26,7 @@ func TestChangeHoldLockInfo(t *testing.T) {
 		units := newFakeUnits(true)
 		units.lockErr = fmt.Errorf("private: %w: %w", workspace.ErrLocked, &changehold.HeldError{
 			Noun: "Workspace", Name: "net", Namespace: "acme", UnitID: "ws-1", Job: "job-hidden", Running: tc.running,
+			OpenCode: "",
 		})
 		units.writeErr = units.lockErr
 		h := newTestHandler(t, units)

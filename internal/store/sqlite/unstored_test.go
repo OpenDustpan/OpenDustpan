@@ -39,7 +39,7 @@ func TestUnstoredStateConformance(t *testing.T) {
 		}
 		insertSession := func(t *testing.T, session, operation string, token int64, runner string) {
 			t.Helper()
-			nowMs := time.Now().UnixMilli()
+			const nowMs int64 = 1000
 			const q = "INSERT INTO runner_sessions (id, operation_id, token, runner_id, kind, key_public, " +
 				"key_created_at_ms, created_at_ms) VALUES (?, ?, ?, ?, 'launcher', x'0102', ?, ?)"
 			_, execErr := raw.ExecContext(
@@ -71,7 +71,7 @@ func TestJobsRetentionPort(t *testing.T) {
 	if !ok {
 		t.Fatalf("the job store %T keeps no recovery file retention", r.store.Jobs())
 	}
-	items, err := retention.ListExpiredUnstoredStates(t.Context(), time.Now(), 10)
+	items, err := retention.ListExpiredUnstoredStates(t.Context(), time.Unix(0, 0).UTC(), 10)
 	if err != nil || len(items) != 0 {
 		t.Fatalf("ListExpiredUnstoredStates = %v, %v; want none", items, err)
 	}

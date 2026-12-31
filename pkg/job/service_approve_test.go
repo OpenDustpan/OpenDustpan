@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package job_test
 
 import (
@@ -90,6 +89,7 @@ func approvePhase(kind job.PhaseKind, plan *job.PlanRef, gates []job.Gate) job.P
 		HeldToken:    0,
 		Decision:     nil,
 		Earlier:      nil,
+		ReportedAt:   time.Time{},
 	}
 }
 

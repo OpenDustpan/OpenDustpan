@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -313,14 +312,15 @@ func testClaimHoldHostile(t *testing.T, h Harness) {
 
 		if tc.kind != "" {
 			c.End = &job.OperationEnd{
-				Claim:     a.Claim.Claim,
-				Kind:      tc.kind,
-				Reported:  false,
-				LeaseLost: false,
-				Refusal:   "",
-				Delay:     0,
-				Avoid:     nil,
-				Failure:   durable.Failure{Message: "", Final: false, RetryAfter: 0},
+				Claim:         a.Claim.Claim,
+				Kind:          tc.kind,
+				Reported:      false,
+				LeaseLost:     false,
+				Refusal:       "",
+				Delay:         0,
+				Avoid:         nil,
+				Failure:       durable.Failure{Message: "", Final: false, RetryAfter: 0},
+				UnstoredState: nil,
 			}
 		}
 

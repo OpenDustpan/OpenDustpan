@@ -1628,5 +1628,12 @@ func markSuperseded(
 
 // clampInt32 bounds n to the range of a PostgreSQL integer parameter.
 func clampInt32(n int) int32 {
-	return int32(max(min(n, math.MaxInt32), 0))
+	if n < 0 {
+		return 0
+	}
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+
+	return int32(n)
 }

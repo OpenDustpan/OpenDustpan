@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -128,10 +127,11 @@ func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.J
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			ProxyLogs: nil, Refusals: nil,
-			Waits:     0,
-			HeldToken: 0,
-			Decision:  nil,
-			Earlier:   nil,
+			Waits:      0,
+			HeldToken:  0,
+			Decision:   nil,
+			Earlier:    nil,
+			ReportedAt: time.Time{},
 		}},
 		Current:          0,
 		StartedBy:        "ada",

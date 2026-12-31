@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -61,101 +62,153 @@ func TestUnstoredStateRecovery(t *testing.T) {
 	}
 }
 
-//nolint:cyclop,gocognit // The scenario checks each step of the operator path in order.
 func unstoredStateRecovery(t *testing.T, env *e2e.Env) {
 	t.Helper()
-
-	ctx := t.Context()
+	sc := newUnstoredRecovery(t, env)
 	run, issued := jobTokenOfAJob(t, env)
-	ws := env.WorkspaceIDByName(ctx, t, jobsUnit)
+	sc.run = run
+	sc.start(issued)
+	sc.upload()
+	sc.checks()
+	sc.downloadStore()
+	sc.release()
+}
 
-	mergeLock(t, env, ws, "lock", env.TokenA())
-	base := declareMerge(t, env, ws, env.TokenA(), mergeState{serial: 1, resources: ""})
-	base.put(t, env)
-	mergeLock(t, env, ws, "unlock", env.TokenA())
+type unstoredRecoveryScenario struct {
+	t     *testing.T
+	env   *e2e.Env
+	run   *launched
+	ws    string
+	base  mergeUpload
+	step  string
+	token string
+	body  []byte
+	sha   string
+	item  unstoredStateDoc
+}
 
-	env.PassApplyOfJob(ctx, t, run.job)
-	mergeRun{env: env, ws: ws, base: base.id}.register(t, run.job, issued.Token, "aws_instance.a")
-	mergeLock(t, env, ws, "lock", issued.Token)
+func newUnstoredRecovery(t *testing.T, env *e2e.Env) *unstoredRecoveryScenario {
+	t.Helper()
+	sc := new(unstoredRecoveryScenario)
+	sc.t, sc.env = t, env
 
-	step := run.launcher.Assignment.Steps[0].Name
-	wantNoContent(t, "begin the changing step", func() (int, []byte) {
-		return run.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepBegin, step, 0), nil)
+	return sc
+}
+
+func (s *unstoredRecoveryScenario) start(issued protocol.CredentialsResponse) {
+	s.t.Helper()
+	s.token = issued.Token
+	s.ws = s.env.WorkspaceIDByName(s.t.Context(), s.t, jobsUnit)
+	mergeLock(s.t, s.env, s.ws, "lock", s.env.TokenA())
+	s.base = declareMerge(s.t, s.env, s.ws, s.env.TokenA(), mergeState{serial: 1, resources: ""})
+	s.base.put(s.t, s.env)
+	mergeLock(s.t, s.env, s.ws, "unlock", s.env.TokenA())
+	s.env.PassApplyOfJob(s.t.Context(), s.t, s.run.job)
+	mergeRun{env: s.env, ws: s.ws, base: s.base.id}.register(s.t, s.run.job, issued.Token, "aws_instance.a")
+	s.env.MakeApplyClaimWhole(s.t.Context(), s.t, s.run.job)
+	mergeLock(s.t, s.env, s.ws, "lock", issued.Token)
+	s.step = s.run.launcher.Assignment.Steps[0].Name
+}
+
+func (s *unstoredRecoveryScenario) upload() {
+	s.t.Helper()
+	wantNoContent(s.t, "begin the changing step", func() (int, []byte) {
+		return s.run.launcher.Post(s.t.Context(), s.t, pathOf(protocol.PathSessionStepBegin, s.step, 0), nil)
 	})
-
-	body := []byte(`{"version":4,"serial":2,"lineage":"merge-test","outputs":{},` +
+	s.body = []byte(`{"version":4,"serial":2,"lineage":"merge-test","outputs":{},` +
 		`"resources":[{"mode":"managed","type":"aws_instance","name":"a","provider":"aws",` +
 		`"instances":[{"attributes":{"id":"a"}}]}]}`)
-	sum := sha256.Sum256(body)
-	sha := hex.EncodeToString(sum[:])
-	size := int64(len(body))
-	wantNoContent(t, "upload the recovery file", func() (int, []byte) {
-		return run.launcher.PutLog(ctx, t, pathOf(protocol.PathSessionUnstoredState, step, 0), body)
+	sum := sha256.Sum256(s.body)
+	s.sha = hex.EncodeToString(sum[:])
+	size := int64(len(s.body))
+	wantNoContent(s.t, "upload the recovery file", func() (int, []byte) {
+		return s.run.launcher.PutLog(s.t.Context(), s.t, pathOf(protocol.PathSessionUnstoredState, s.step, 0), s.body)
 	})
-	wantNoContent(t, "finish with the kept recovery file", func() (int, []byte) {
-		return run.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{
+	now := time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
+	wantNoContent(s.t, "end the changing step", func() (int, []byte) {
+		return s.run.launcher.Post(s.t.Context(), s.t, pathOf(protocol.PathSessionStepEnd, s.step, 0), protocol.StepEnd{
+			ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+			HelperDenials: nil, GitRefusals: nil,
+		})
+	})
+	mergeLock(s.t, s.env, s.ws, "unlock", s.token)
+	wantNoContent(s.t, "finish with the kept recovery file", func() (int, []byte) {
+		return s.run.launcher.Post(s.t.Context(), s.t, protocol.PathSessionFinish, protocol.Finish{
 			Succeeded: false, Message: "final state was not stored", ResourcesLeft: nil, LeaseLost: false,
 			UnstoredState: &protocol.UnstoredState{
-				Step: step, Result: job.UnstoredKept, Size: &size, SHA256: sha, Reason: "",
+				Step: s.step, Result: job.UnstoredKept, Size: &size, SHA256: s.sha, Reason: "",
 			},
 		})
 	})
-
 	var jobDoc unstoredJobDoc
-	status, answer, err := env.APIStatus(ctx, http.MethodGet, jobPath(e2e.Namespace, run.job), "")
+	status, answer, err := s.env.APIStatus(s.t.Context(), http.MethodGet, jobPath(e2e.Namespace, s.run.job), "")
 	if err != nil || status != http.StatusOK || json.Unmarshal([]byte(answer), &jobDoc) != nil {
-		t.Fatalf("read the job = %d, %v: %s", status, err, answer)
+		s.t.Fatalf("read the job = %d, %v: %s", status, err, answer)
 	}
+	s.item = s.jobItem(jobDoc, size)
+}
+
+func (s *unstoredRecoveryScenario) jobItem(jobDoc unstoredJobDoc, size int64) unstoredStateDoc {
+	s.t.Helper()
 	if jobDoc.State != "failed" || len(jobDoc.UnstoredState) != 1 {
-		t.Fatalf("job = %s with %d recovery files, want failed with one", jobDoc.State, len(jobDoc.UnstoredState))
+		s.t.Fatalf("job = %s with %d recovery files, want failed with one", jobDoc.State, len(jobDoc.UnstoredState))
 	}
 	item := jobDoc.UnstoredState[0]
-	if item.Step != step || item.Result != job.UnstoredKept || item.SHA256 != sha || item.Size == nil ||
-		*item.Size != size || item.Scope != "whole-workspace" || item.LastDurableVersion != base.id ||
+	if item.Step != s.step || item.Result != job.UnstoredKept || item.SHA256 != s.sha || item.Size == nil ||
+		*item.Size != size || item.Scope != "whole-workspace" || item.LastDurableVersion != s.base.id ||
 		item.Attempt == "" || item.Invocation == "" {
-		t.Fatalf("unstoredState = %+v", item)
+		s.t.Fatalf("unstoredState = %+v", item)
 	}
 
-	status, answer, err = env.APIStatus(ctx, http.MethodGet,
-		"/api/dustpan/v1/namespaces/"+e2e.Namespace+"/units/"+ws, "")
+	return item
+}
+
+func (s *unstoredRecoveryScenario) checks() {
+	s.t.Helper()
+	status, answer, err := s.env.APIStatus(s.t.Context(), http.MethodGet,
+		"/api/dustpan/v1/namespaces/-/units/"+s.ws, "")
 	if err != nil || status != http.StatusOK || !strings.Contains(answer, `"state":"state-not-stored"`) {
-		t.Fatalf("unit = %d, %v: %s, want state-not-stored", status, err, answer)
+		s.t.Fatalf("unit = %d, %v: %s, want state-not-stored", status, err, answer)
 	}
-
-	// A second lock, as a second apply would take, is refused while the hold stands.
-	status, answer, err = env.TFEStatus(ctx, env.TokenA(), http.MethodPost, "/api/v2/workspaces/"+ws+"/actions/lock",
-		`{"data":{}}`)
+	status, answer, err = s.env.TFEStatus(s.t.Context(), s.env.TokenA(), http.MethodPost,
+		"/api/v2/workspaces/"+s.ws+"/actions/lock", `{"data":{}}`)
 	if err != nil || status != http.StatusConflict || !strings.Contains(strings.ToLower(answer), "change hold") {
-		t.Fatalf("second lock = %d, %v: %s, want 409 for the change hold", status, err, answer)
+		s.t.Fatalf("second lock = %d, %v: %s, want 409 for the change hold", status, err, answer)
 	}
+}
 
-	basePath := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/jobs/" + run.job + "/attempts/" + item.Attempt +
-		"/invocations/" + item.Invocation + "/unstored-state"
-	status, downloaded, err := env.APIStatus(ctx, http.MethodGet, basePath, "")
-	if err != nil || status != http.StatusOK || downloaded != string(body) {
-		t.Fatalf("download = %d, %v, %d bytes; want the exact recovery file", status, err, len(downloaded))
+func (s *unstoredRecoveryScenario) downloadStore() {
+	s.t.Helper()
+	basePath := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/jobs/" + s.run.job + "/attempts/" +
+		s.item.Attempt + "/invocations/" + s.item.Invocation + "/unstored-state"
+	status, downloaded, err := s.env.APIStatus(s.t.Context(), http.MethodGet, basePath, "")
+	if err != nil || status != http.StatusOK || downloaded != string(s.body) {
+		s.t.Fatalf("download = %d, %v, %d bytes; want the exact recovery file", status, err, len(downloaded))
 	}
-
-	status, answer, err = env.APIStatus(ctx, http.MethodPost, basePath+"/store",
-		fmt.Sprintf(`{"sha256":%q,"version":%q}`, sha, base.id))
+	var jobDoc unstoredJobDoc
+	status, answer, err := s.env.APIStatus(s.t.Context(), http.MethodPost, basePath+"/store",
+		fmt.Sprintf(`{"sha256":%q,"version":%q}`, s.sha, s.base.id))
 	if err != nil || status != http.StatusOK || json.Unmarshal([]byte(answer), &jobDoc) != nil ||
 		len(jobDoc.UnstoredState) != 1 || jobDoc.UnstoredState[0].Stored == nil ||
 		jobDoc.UnstoredState[0].Stored.Version == "" {
-		t.Fatalf("store recovery file = %d, %v: %s, want a stored version", status, err, answer)
+		s.t.Fatalf("store recovery file = %d, %v: %s, want a stored version", status, err, answer)
 	}
+}
 
-	releaseBody := fmt.Sprintf(`{"jobs":[%q],"reason":"I checked the real resources before release"}`,
-		run.job)
-	status, answer, err = env.APIStatus(ctx, http.MethodPost,
-		"/api/dustpan/v1/namespaces/"+e2e.Namespace+"/units/"+ws+"/change-hold/release", releaseBody)
+func (s *unstoredRecoveryScenario) release() {
+	s.t.Helper()
+	releaser := changeOrderPerson(s.t.Context(), s.t, s.env, personGrants{name: "release", role: "admin", unitRole: ""})
+	releaseBody := fmt.Sprintf(`{"jobs":[%q],"reason":"I checked the real resources before release"}`, s.run.job)
+	status, answer, err := s.env.APIStatusAs(s.t.Context(), releaser, http.MethodPost,
+		"/api/dustpan/v1/namespaces/"+e2e.Namespace+"/units/"+s.ws+"/change-hold/release", releaseBody)
 	if err != nil || status != http.StatusNoContent {
-		t.Fatalf("release = %d, %v: %s, want 204", status, err, answer)
+		s.t.Fatalf("release = %d, %v: %s, want 204", status, err, answer)
 	}
-
-	status, answer, err = env.TFEStatus(ctx, env.TokenA(), http.MethodPost, "/api/v2/workspaces/"+ws+"/actions/lock",
-		`{"data":{}}`)
+	status, answer, err = s.env.TFEStatus(s.t.Context(), s.env.TokenA(), http.MethodPost,
+		"/api/v2/workspaces/"+s.ws+"/actions/lock", `{"data":{}}`)
 	if err != nil || status != http.StatusOK {
-		t.Fatalf("lock after release = %d, %v: %s, want 200", status, err, answer)
+		s.t.Fatalf("lock after release = %d, %v: %s, want 200", status, err, answer)
 	}
-	mergeLock(t, env, ws, "unlock", env.TokenA())
+	mergeLock(s.t, s.env, s.ws, "unlock", s.env.TokenA())
 }

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobs
 
 import (
@@ -40,7 +39,7 @@ type UnstoredService interface {
 
 // UnstoredInstaller installs a kept recovery file as the next state version.
 type UnstoredInstaller interface {
-	InstallUnstoredState(ctx context.Context, in workspace.UnstoredInstall) (workspace.StateVersion, error)
+	InstallUnstoredState(ctx context.Context, in *workspace.UnstoredInstall) (workspace.StateVersion, error)
 }
 
 // LastDurableReader names the current state version of a workspace.
@@ -130,33 +129,22 @@ func validUnstoredID(id, prefix string) bool {
 	return true
 }
 
-//nolint:cyclop // The route checks the guard, the receipt and the file before the bytes leave.
 func (h *Handler) getUnstoredState(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", noStore)
-
-	if h.refuseDamaged(ctx, w, t) {
+	if h.refuseDamaged(ctx, w, t) || !h.checkUnstoredPerson(w, r, p, t, identity.ActionUnitReadSecrets) {
 		return
 	}
-	if !unstoredPerson(p) {
-		h.recordUnstoredDenial(r, p, t, identity.ActionUnitReadSecrets, "unstored-state-person")
-		h.writeError(ctx, w, errUnstoredPerson)
-
+	ids, ok := h.unstoredIDs(w, r, errNotFound)
+	if !ok {
 		return
 	}
-
-	attempt, invocation := r.PathValue("attempt"), r.PathValue("invocation")
-	if !validUnstoredID(attempt, "att-") || !validUnstoredID(invocation, "inv-") {
-		h.writeError(ctx, w, fmt.Errorf("%w: recovery file identity", errNotFound))
-
-		return
-	}
+	attempt, invocation := ids.attempt, ids.invocation
 	if h.unstored == nil {
 		h.writeError(ctx, w, fmt.Errorf("%w: this server keeps no recovery file", errNotFound))
 
 		return
 	}
-
 	rec, err := h.unstored.Receipt(ctx, t.ns.Name, t.job.ID, attempt, invocation)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -173,7 +161,38 @@ func (h *Handler) getUnstoredState(w http.ResponseWriter, r *http.Request, p ide
 
 		return
 	}
+	h.streamUnstoredFile(ctx, w, t, rec)
+}
 
+func (h *Handler) checkUnstoredPerson(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, t *target, action identity.Action,
+) bool {
+	if unstoredPerson(p) {
+		return true
+	}
+	h.recordUnstoredDenial(r, p, t, action, "unstored-state-person")
+	h.writeError(r.Context(), w, errUnstoredPerson)
+
+	return false
+}
+
+type unstoredIdentity struct {
+	attempt    string
+	invocation string
+}
+
+func (h *Handler) unstoredIDs(w http.ResponseWriter, r *http.Request, base error) (unstoredIdentity, bool) {
+	ids := unstoredIdentity{attempt: r.PathValue("attempt"), invocation: r.PathValue("invocation")}
+	if !validUnstoredID(ids.attempt, "att-") || !validUnstoredID(ids.invocation, "inv-") {
+		h.writeError(r.Context(), w, fmt.Errorf("%w: recovery file identity", base))
+
+		return unstoredIdentity{attempt: "", invocation: ""}, false
+	}
+
+	return ids, true
+}
+
+func (h *Handler) streamUnstoredFile(ctx context.Context, w http.ResponseWriter, t *target, rec job.UnstoredReceipt) {
 	reader, err := h.unstored.Open(ctx, t.ns.Name, rec)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -253,13 +272,7 @@ func (h *Handler) storeUnstoredState(w http.ResponseWriter, r *http.Request, p i
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", noStore)
 
-	if h.refuseDamaged(ctx, w, t) {
-		return
-	}
-	if !unstoredPerson(p) {
-		h.recordUnstoredDenial(r, p, t, identity.ActionUnitWrite, "unstored-state-person")
-		h.writeError(ctx, w, errUnstoredPerson)
-
+	if h.refuseDamaged(ctx, w, t) || !h.checkUnstoredPerson(w, r, p, t, identity.ActionUnitWrite) {
 		return
 	}
 	if t.obj.Tool() != workspace.InventoryTool || t.obj.UnitID() == "" {
@@ -268,9 +281,9 @@ func (h *Handler) storeUnstoredState(w http.ResponseWriter, r *http.Request, p i
 		return
 	}
 
-	state := &unstoredAnswerState{
-		out: jobResponse{}, rec: job.UnstoredReceipt{}, actor: p.Subject, lastDurable: h.lastDurable != nil,
-	}
+	state := new(unstoredAnswerState)
+	state.actor = p.Subject
+	state.lastDurable = h.lastDurable != nil
 	call := idempotent.Call{
 		Principal: p.Subject, Build: state.build, SecretAnswer: nil, Required: false,
 		Serve: func(w http.ResponseWriter, r *http.Request) {
@@ -293,42 +306,93 @@ func (h *Handler) storeUnstoredState(w http.ResponseWriter, r *http.Request, p i
 	}
 }
 
-//nolint:cyclop,funlen,gocognit // The route checks body, gate, receipt and file before one install.
+type unstoredStoreRequest struct {
+	attempt    string
+	invocation string
+	body       unstoredStoreBody
+}
+
 func (h *Handler) serveStoreUnstoredState(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, t *target, state *unstoredAnswerState,
 ) {
 	ctx := r.Context()
-
-	attempt, invocation := r.PathValue("attempt"), r.PathValue("invocation")
-	if !validUnstoredID(attempt, "att-") || !validUnstoredID(invocation, "inv-") {
-		h.writeError(ctx, w, fmt.Errorf("%w: recovery file identity", errBody))
-
+	req, ok := h.decodeUnstoredStore(w, r)
+	if !ok {
 		return
 	}
-
-	var body unstoredStoreBody
-	if err := textbody.Decode(w, r, maxUnstoredStoreBody, &body); err != nil {
+	if !h.admitUnstoredStore(w, r, p, t) {
+		return
+	}
+	rec, phase, ok := h.unstoredStoreReceipt(ctx, w, t, req)
+	if !ok {
+		return
+	}
+	data, ok := h.readUnstoredStore(ctx, w, t, rec)
+	if !ok {
+		return
+	}
+	entry := unstoredStoreAudit(r, p, t)
+	answerOut, err := h.unstoredAnswerDocument(ctx, p, t)
+	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
-	if !job.ValidUnstoredSHA256(body.SHA256) {
-		h.writeError(ctx, w, fmt.Errorf("%w: sha256 is not a lowercase SHA-256", errUnstoredBody))
+	state.out, state.rec = answerOut, rec
+	version, err := h.installer.InstallUnstoredState(ctx, &workspace.UnstoredInstall{
+		Fence: t.ns.Fence(), Workspace: workspace.ID(t.obj.UnitID()),
+		Expected: workspace.StateVersionID(req.body.Version), SHA256: req.body.SHA256, Body: data,
+		Job: string(t.job.ID), Phase: phase, Attempt: req.attempt, Invocation: req.invocation, Actor: p.Subject,
+		Audit: entry,
+	})
+	if err != nil {
+		h.writeError(ctx, w, err)
 
 		return
 	}
-	if body.Version != "" && !validStateVersionID(body.Version) {
-		h.writeError(ctx, w, fmt.Errorf("%w: version is not a state version ID or empty", errUnstoredBody))
+	answer, err := state.build(version)
+	if err != nil {
+		h.writeError(ctx, w, err)
 
 		return
 	}
+	idempotent.Write(w, answer)
+}
 
+func (h *Handler) decodeUnstoredStore(w http.ResponseWriter, r *http.Request) (unstoredStoreRequest, bool) {
+	var req unstoredStoreRequest
+	req.attempt, req.invocation = r.PathValue("attempt"), r.PathValue("invocation")
+	if !validUnstoredID(req.attempt, "att-") || !validUnstoredID(req.invocation, "inv-") {
+		h.writeError(r.Context(), w, fmt.Errorf("%w: recovery file identity", errBody))
+
+		return req, false
+	}
+	if err := textbody.Decode(w, r, maxUnstoredStoreBody, &req.body); err != nil {
+		h.writeError(r.Context(), w, err)
+
+		return req, false
+	}
+	if !job.ValidUnstoredSHA256(req.body.SHA256) {
+		h.writeError(r.Context(), w, fmt.Errorf("%w: sha256 is not a lowercase SHA-256", errUnstoredBody))
+
+		return req, false
+	}
+	if req.body.Version != "" && !validStateVersionID(req.body.Version) {
+		h.writeError(r.Context(), w, fmt.Errorf("%w: version is not a state version ID or empty", errUnstoredBody))
+
+		return req, false
+	}
+
+	return req, true
+}
+
+func (h *Handler) admitUnstoredStore(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) bool {
+	ctx := r.Context()
 	if h.stateAdmit == nil {
 		h.writeError(ctx, w, fmt.Errorf("%w: the server has no state.write guard", errUnstoredGuard))
 
-		return
+		return false
 	}
-
 	out := h.stateAdmit.Admit(ctx, stategate.Write{
 		Principal: p, Unit: t.obj, Operation: gate.OperationUnlockedWrite, Action: identity.ActionUnitWrite,
 		Source: gate.SourceAPI, State: nil, StateErr: nil,
@@ -338,65 +402,81 @@ func (h *Handler) serveStoreUnstoredState(
 			Action: identity.ActionUnitWrite, Object: t.obj, Reason: reason, ReasonWithin: nil, Window: 0,
 		}, refusal.KeyHint{Code: cause, ByClient: false})
 	})
-	if !out.Allowed {
-		if out.Unavailable != nil {
-			h.writeError(ctx, w, out.Unavailable)
-
-			return
-		}
-		text := out.Detail
-		if text == "" {
-			text = "a state.write gate refused the recovery write"
-		}
-		h.writeError(ctx, w, fmt.Errorf("%w: %s", identity.ErrDenied, text))
-
-		return
+	if out.Allowed {
+		return true
 	}
+	if out.Unavailable != nil {
+		h.writeError(ctx, w, out.Unavailable)
 
-	rec, err := h.unstored.Receipt(ctx, t.ns.Name, t.job.ID, attempt, invocation)
+		return false
+	}
+	text := out.Detail
+	if text == "" {
+		text = "a state.write gate refused the recovery write"
+	}
+	h.writeError(ctx, w, fmt.Errorf("%w: %s", identity.ErrDenied, text))
+
+	return false
+}
+
+func (h *Handler) unstoredStoreReceipt(
+	ctx context.Context, w http.ResponseWriter, t *target, req unstoredStoreRequest,
+) (job.UnstoredReceipt, int, bool) {
+	rec, err := h.unstored.Receipt(ctx, t.ns.Name, t.job.ID, req.attempt, req.invocation)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
-		return
+		return rec, 0, false
 	}
 	if rec.Job != t.job.ID || rec.WorkspaceID != t.obj.UnitID() || rec.Result != job.UnstoredKept {
 		h.writeError(ctx, w, workspace.ErrUnstoredNotHeld)
 
-		return
+		return rec, 0, false
 	}
-	if rec.SHA256 != body.SHA256 {
+	if rec.SHA256 != req.body.SHA256 {
 		h.writeError(ctx, w, workspace.ErrUnstoredNotNext)
 
-		return
+		return rec, 0, false
 	}
 	phase, ok := unstoredPhase(&t.job, rec)
 	if !ok {
 		h.writeError(ctx, w, workspace.ErrUnstoredNotHeld)
 
-		return
+		return rec, 0, false
 	}
 
+	return rec, phase, true
+}
+
+func (h *Handler) readUnstoredStore(
+	ctx context.Context, w http.ResponseWriter, t *target, rec job.UnstoredReceipt,
+) ([]byte, bool) {
 	reader, err := h.unstored.Open(ctx, t.ns.Name, rec)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
-		return
+		return nil, false
 	}
 	data, readErr := io.ReadAll(io.LimitReader(reader, job.MaxUnstoredStateBytes+1))
 	closeErr := reader.Close()
 	if readErr != nil || closeErr != nil {
 		h.writeError(ctx, w, fmt.Errorf("read recovery file: %w", errors.Join(readErr, closeErr)))
 
-		return
+		return nil, false
 	}
 	if len(data) > job.MaxUnstoredStateBytes {
 		h.writeError(ctx, w, job.ErrUnstoredTooLarge)
 
-		return
+		return nil, false
 	}
 
+	return data, true
+}
+
+func unstoredStoreAudit(r *http.Request, p identity.Principal, t *target) audit.Entry {
 	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
-	entry := audit.Entry{
+
+	return audit.Entry{
 		At: time.Now().UTC(), Namespace: t.ns.Name, Subject: p.Subject, IDPSubject: "", TokenID: p.TokenID,
 		Action: string(identity.ActionUnitWrite), Object: t.obj.String(), Version: "", ValuePath: "", ValueCount: nil,
 		Changes: nil, SourceIP: facts.SourceIP(), UserAgent: facts.UserAgent(), Channel: facts.Channel(),
@@ -404,35 +484,18 @@ func (h *Handler) serveStoreUnstoredState(
 		ObjectID: t.obj.UnitID(), PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0,
 		Reason: "unstored-state store", PrincipalKind: string(p.Kind), JobID: string(t.job.ID), Origin: nil,
 	}
+}
 
+func (h *Handler) unstoredAnswerDocument(
+	ctx context.Context, p identity.Principal, t *target,
+) (jobResponse, error) {
 	answerOut, err := h.document(ctx, &t.job)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return jobResponse{}, err
 	}
 	h.fillDecisions(ctx, p, &t.job, &answerOut)
-	state.out, state.rec = answerOut, rec
 
-	version, err := h.installer.InstallUnstoredState(ctx, workspace.UnstoredInstall{
-		Fence: t.ns.Fence(), Workspace: workspace.ID(t.obj.UnitID()),
-		Expected: workspace.StateVersionID(body.Version), SHA256: body.SHA256, Body: data,
-		Job: string(t.job.ID), Phase: phase, Attempt: attempt, Invocation: invocation, Actor: p.Subject,
-		Audit: entry,
-	})
-	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	answer, err := state.build(version)
-	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-	idempotent.Write(w, answer)
+	return answerOut, nil
 }
 
 // unstoredPhase returns the phase of j that recorded the step of rec.
@@ -467,7 +530,6 @@ func validStateVersionID(id string) bool {
 	return true
 }
 
-//nolint:cyclop,gocognit // The document maps every stored receipt field.
 func (h *Handler) fillUnstoredState(ctx context.Context, j *job.Job, out *jobResponse) error {
 	if h.unstored == nil {
 		return nil
@@ -479,48 +541,60 @@ func (h *Handler) fillUnstoredState(ctx context.Context, j *job.Job, out *jobRes
 	if len(recs) == 0 {
 		return nil
 	}
-
-	last := ""
-	if h.lastDurable != nil && j.Spec.Unit.Tool() == workspace.InventoryTool {
-		cur, curErr := h.lastDurable.Current(ctx, workspace.ID(j.Spec.Unit.UnitID()))
-		if curErr == nil {
-			last = cur.ID.String()
-		} else if !errors.Is(curErr, workspace.ErrNoState) && !errors.Is(curErr, workspace.ErrNotFound) {
-			return curErr
-		}
+	last, err := h.unstoredLastDurable(ctx, j)
+	if err != nil {
+		return err
 	}
-
 	now := h.clock().UTC()
 	out.UnstoredState = make([]unstoredStateResponse, 0, len(recs))
 	for i := range recs {
-		rec := recs[i]
-		item := unstoredStateResponse{
-			Attempt: rec.Attempt, Invocation: rec.Invocation, Step: rec.Step, Result: rec.Result,
-			Reason: rec.Reason, Scope: "whole-workspace", LastDurableVersion: last, Size: rec.Size,
-			SHA256: rec.SHA256, Limit: job.MaxUnstoredStateBytes, Late: rec.Timing == job.UnstoredLate,
-			ReceivedAt: rec.ReceivedAt, ExpiringSoon: false, ReconciledAt: nil, Stored: nil,
-		}
-		if !rec.ExpiresAt.IsZero() {
-			t := rec.ExpiresAt
-			item.ExpiresAt = &t
-			if !rec.Reconciled.IsZero() && t.Sub(now) <= job.UnstoredExpiryWarning {
-				item.ExpiringSoon = true
-			}
-		}
-		if !rec.Reconciled.IsZero() {
-			t := rec.Reconciled
-			item.ReconciledAt = &t
-		}
-		if rec.StoredVersionID != "" {
-			item.Stored = &unstoredStoredResponse{Version: rec.StoredVersionID, By: rec.StoredBy, At: rec.StoredAt}
-		}
-		if item.LastDurableVersion == "" && rec.StoredVersionID != "" {
-			item.LastDurableVersion = rec.StoredVersionID
-		}
-		out.UnstoredState = append(out.UnstoredState, item)
+		out.UnstoredState = append(out.UnstoredState, unstoredStateItem(recs[i], last, now))
 	}
 
 	return nil
+}
+
+func (h *Handler) unstoredLastDurable(ctx context.Context, j *job.Job) (string, error) {
+	if h.lastDurable == nil || j.Spec.Unit.Tool() != workspace.InventoryTool {
+		return "", nil
+	}
+	cur, err := h.lastDurable.Current(ctx, workspace.ID(j.Spec.Unit.UnitID()))
+	if err == nil {
+		return cur.ID.String(), nil
+	}
+	if errors.Is(err, workspace.ErrNoState) || errors.Is(err, workspace.ErrNotFound) {
+		return "", nil
+	}
+
+	return "", err
+}
+
+func unstoredStateItem(rec job.UnstoredReceipt, last string, now time.Time) unstoredStateResponse {
+	item := unstoredStateResponse{
+		Attempt: rec.Attempt, Invocation: rec.Invocation, Step: rec.Step, Result: rec.Result,
+		Reason: rec.Reason, Scope: "whole-workspace", LastDurableVersion: last, Size: rec.Size,
+		SHA256: rec.SHA256, Limit: job.MaxUnstoredStateBytes, Late: rec.Timing == job.UnstoredLate,
+		ReceivedAt: rec.ReceivedAt, ExpiresAt: nil, ExpiringSoon: false, ReconciledAt: nil, Stored: nil,
+	}
+	if !rec.ExpiresAt.IsZero() {
+		t := rec.ExpiresAt
+		item.ExpiresAt = &t
+		if !rec.Reconciled.IsZero() && t.Sub(now) <= job.UnstoredExpiryWarning {
+			item.ExpiringSoon = true
+		}
+	}
+	if !rec.Reconciled.IsZero() {
+		t := rec.Reconciled
+		item.ReconciledAt = &t
+	}
+	if rec.StoredVersionID != "" {
+		item.Stored = &unstoredStoredResponse{Version: rec.StoredVersionID, By: rec.StoredBy, At: rec.StoredAt}
+	}
+	if item.LastDurableVersion == "" && rec.StoredVersionID != "" {
+		item.LastDurableVersion = rec.StoredVersionID
+	}
+
+	return item
 }
 
 // recordUnstoredReveal writes the reveal entry before the bytes leave.

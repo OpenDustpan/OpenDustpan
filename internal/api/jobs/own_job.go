@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobs
 
 import "opendustpan.org/opendustpan/internal/api/holdername"
@@ -23,6 +22,7 @@ func withoutPersons(in *jobResponse) jobResponse {
 		Outcome:        in.Outcome,
 		OutcomeCode:    in.OutcomeCode,
 		ChangeHold:     in.ChangeHold,
+		UnstoredState:  nil,
 		Wait:           in.Wait,
 		WaitsFor:       in.WaitsFor,
 		Location:       in.Location,

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest_test
 
 import (
@@ -818,7 +817,8 @@ func (m *memDB) failStalePhase(ctx context.Context, pc job.PhaseClaim, why error
 		Approval: nil,
 		End: &job.OperationEnd{
 			Claim: pc.Claim, Kind: job.EndFail, Reported: false, LeaseLost: false, Refusal: "", Delay: 0, Avoid: nil,
-			Failure: durable.Failure{Message: msg, Final: true, RetryAfter: 0},
+			Failure:       durable.Failure{Message: msg, Final: true, RetryAfter: 0},
+			UnstoredState: nil,
 		},
 	}
 

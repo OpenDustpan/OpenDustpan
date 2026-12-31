@@ -1,6 +1,5 @@
 //go:build e2e
 
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package e2e_test
 
 import (
@@ -152,6 +151,7 @@ func finishJobTokenPhase(ctx context.Context, t *testing.T, run *launched) {
 				Message:       "the claim step ends the job",
 				ResourcesLeft: nil,
 				LeaseLost:     false,
+				UnstoredState: nil,
 			},
 		)
 	})

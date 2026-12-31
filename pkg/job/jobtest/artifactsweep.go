@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -136,6 +135,7 @@ func newSweeper(
 		Clock: aheadClock{inner: h.Clock, ahead: ahead}, Operations: h.Durable, Audit: h.Audit,
 		Principal: HousekeepingPrincipal(t, "artifact-sweep"), Authorizer: AllowAll{}, Logger: nil,
 		Now: func() time.Time { return clk.Now().Add(ahead) }, OnDeleteWait: nil,
+		Unstored: nil,
 	})
 	if err != nil {
 		t.Fatalf("artifact sweeper: %v", err)
@@ -650,6 +650,7 @@ func tappedSweeper(
 		Logger:       nil,
 		Now:          func() time.Time { return clk.Now().Add(ahead + instance) },
 		OnDeleteWait: nil,
+		Unstored:     nil,
 	})
 	if err != nil {
 		t.Fatalf("artifact sweeper: %v", err)

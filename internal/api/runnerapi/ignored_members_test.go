@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -73,7 +72,7 @@ func sendNewFields(t *testing.T, s *sessionEnv) {
 		protocol.PathSessionFinish,
 		newMembers(
 			t,
-			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil},
 		),
 	), http.StatusNoContent, "")
 

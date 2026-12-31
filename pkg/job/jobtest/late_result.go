@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -28,6 +27,7 @@ func lateResults() []lateResult {
 		Succeeded:     false,
 		Message:       "step apply: the claim is lost",
 		ResourcesLeft: nil,
+		UnstoredState: nil,
 	}
 	began := func(step string) func(*testing.T, Harness, *job.Assignment) {
 		return func(t *testing.T, h Harness, a *job.Assignment) {

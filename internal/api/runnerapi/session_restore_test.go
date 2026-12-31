@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -234,7 +233,7 @@ func sendLateReportsOverTheRate(t *testing.T, b backend, tc lateCase) {
 	status, body := l.do(
 		l.post(
 			protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
+			protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil},
 		),
 	)
 	checkLateAnswer(t, s, tc, status, body)
@@ -243,7 +242,13 @@ func sendLateReportsOverTheRate(t *testing.T, b backend, tc lateCase) {
 		status, body = l.do(
 			l.post(
 				protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
+				protocol.Finish{
+					Succeeded:     false,
+					Message:       "",
+					ResourcesLeft: nil,
+					LeaseLost:     false,
+					UnstoredState: nil,
+				},
 			),
 		)
 	}
@@ -294,8 +299,16 @@ func TestLateReportAfterARestore(t *testing.T) {
 
 				s, l, log := restoredSession(t, b, tc)
 
-				status, body := l.do(l.post(protocol.PathSessionFinish,
-					protocol.Finish{Succeeded: true, Message: secretMessage, ResourcesLeft: nil, LeaseLost: false}))
+				status, body := l.do(l.post(
+					protocol.PathSessionFinish,
+					protocol.Finish{
+						Succeeded:     true,
+						Message:       secretMessage,
+						ResourcesLeft: nil,
+						LeaseLost:     false,
+						UnstoredState: nil,
+					},
+				))
 				checkLateAnswer(t, s, tc, status, body)
 
 				entries := log.entriesOf("runner.finish.refused")
@@ -345,7 +358,13 @@ func sendLateReportsTwice(t *testing.T, b backend, tc lateCase) {
 		status, body := l.do(
 			l.post(
 				protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
+				protocol.Finish{
+					Succeeded:     false,
+					Message:       "",
+					ResourcesLeft: nil,
+					LeaseLost:     false,
+					UnstoredState: nil,
+				},
 			),
 		)
 		checkLateAnswer(t, s, tc, status, body)
@@ -438,7 +457,7 @@ func TestForgedLateReportKeepsNoResult(t *testing.T) {
 
 			c := l.post(
 				protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+				protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil},
 			)
 			c.key = other
 

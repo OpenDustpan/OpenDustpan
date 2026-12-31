@@ -83,7 +83,9 @@ func prepareDeletedStackHolds(
 	if err != nil {
 		return nil, err
 	}
-	p, err := in.PrepareStackWithRecovery(&locked, nil, rows, in.Fence, now, files)
+	p, err := in.PrepareStackWithRecovery(&locked, changehold.StackReleaseInput{
+		Active: nil, Rows: rows, Current: in.Fence, Now: now, Files: files,
+	})
 	if err != nil {
 		return nil, err
 	}

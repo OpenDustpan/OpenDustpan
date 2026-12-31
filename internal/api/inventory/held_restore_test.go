@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package inventory_test
 
 import (
@@ -36,6 +35,7 @@ func TestRestoreUnitUnderChangeHold(t *testing.T) {
 				UnitID:    tc.id,
 				Job:       "job-private",
 				Running:   false,
+				OpenCode:  "",
 			}
 			cause := fmt.Errorf("private backend: %w: %w", tc.cause, held)
 			f := newDeletedFixture(t, entries, authz, cause)
@@ -88,6 +88,7 @@ func TestRestoreUnitHoldTarget(t *testing.T) {
 				UnitID:    tc.id,
 				Job:       "job-private",
 				Running:   true,
+				OpenCode:  "",
 			}
 			f := newDeletedFixture(
 				t,

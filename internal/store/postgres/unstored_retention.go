@@ -37,7 +37,7 @@ func (s *Store) ListExpiredUnstoredStates(
 	err := s.inTx(ctx, func(q *db.Queries) error {
 		rows, err := q.ListExpiredJobUnstoredStates(ctx, db.ListExpiredJobUnstoredStatesParams{
 			NowMs:    pgtype.Int8{Int64: codec.Millis(now), Valid: true},
-			RowLimit: int32(limit), //nolint:gosec // limit is at most maxExpiredUnstored.
+			RowLimit: clampInt32(limit),
 		})
 		if err != nil {
 			return fmt.Errorf("select expired recovery files: %w", err)
@@ -77,9 +77,13 @@ func (s *Store) ListExpiredUnstoredStates(
 	return out, nil
 }
 
+type unstoredPurgeTx struct {
+	q     *db.Queries
+	fence namespace.Fence
+	item  job.UnstoredExpired
+}
+
 // PurgeExpiredUnstoredState implements job.UnstoredRetention.
-//
-//nolint:cyclop,gocognit // The transactional purge checks each receipt field, clock and key before deletion.
 func (s *Store) PurgeExpiredUnstoredState(
 	ctx context.Context, fence namespace.Fence, item job.UnstoredExpired,
 ) (job.UnstoredReceipt, error) {
@@ -87,61 +91,11 @@ func (s *Store) PurgeExpiredUnstoredState(
 		item.Receipt.Invocation == "" {
 		return job.UnstoredReceipt{}, fmt.Errorf("%w: expired recovery file", job.ErrInvalid)
 	}
-
 	var out job.UnstoredReceipt
-
 	err := s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		row, err := q.GetJobUnstoredState(ctx, db.GetJobUnstoredStateParams{
-			Namespace: fence.Namespace.String(), JobID: string(item.Receipt.Job), AttemptID: item.Receipt.Attempt,
-			InvocationID: item.Receipt.Invocation,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return job.ErrUnstoredNotReady
-		}
-		if err != nil {
-			return fmt.Errorf("read expired recovery file: %w", err)
-		}
-		rec, convErr := unstoredReceiptOf(row)
-		if convErr != nil {
-			return convErr
-		}
-		if rec.Result != item.Receipt.Result || rec.SHA256 != item.Receipt.SHA256 ||
-			rec.BlobKey != item.Receipt.BlobKey || rec.ItemKey != item.Receipt.ItemKey {
-			return job.ErrUnstoredNotReady
-		}
-		now, err := databaseNow(ctx, q)
-		if err != nil {
-			return err
-		}
-		if rec.Reconciled.IsZero() || rec.ExpiresAt.IsZero() || rec.ExpiresAt.After(now) {
-			return job.ErrUnstoredNotReady
-		}
-		n, err := q.DeleteExpiredJobUnstoredState(ctx, db.DeleteExpiredJobUnstoredStateParams{
-			Namespace: fence.Namespace.String(), JobID: string(rec.Job), AttemptID: rec.Attempt,
-			InvocationID: rec.Invocation, Result: rec.Result,
-			NowMs: pgtype.Int8{Int64: codec.Millis(now), Valid: true},
-		})
-		if err != nil {
-			return fmt.Errorf("delete expired recovery file: %w", err)
-		}
-		if n != 1 {
-			return job.ErrUnstoredNotReady
-		}
-		if rec.Result == job.UnstoredKept {
-			n, err = q.ShredUnstoredStateItemKey(ctx, db.ShredUnstoredStateItemKeyParams{
-				ShreddedAtMs: codec.Millis(now), ID: string(rec.ItemKey), Namespace: fence.Namespace.String(),
-				ScopeID: rec.WorkspaceID,
-			})
-			if err != nil {
-				return fmt.Errorf("shred the item key of the recovery file: %w", err)
-			}
-			if n != 1 {
-				return fmt.Errorf("%w: the item key of the recovery file", job.ErrUnstoredNotReady)
-			}
-		}
-		out = rec
+		t := unstoredPurgeTx{q: q, fence: fence, item: item}
 
-		return nil
+		return t.run(ctx, &out)
 	})
 	if err != nil {
 		return job.UnstoredReceipt{}, err
@@ -150,13 +104,110 @@ func (s *Store) PurgeExpiredUnstoredState(
 	return out, nil
 }
 
+func (t *unstoredPurgeTx) run(ctx context.Context, out *job.UnstoredReceipt) error {
+	rec, err := t.load(ctx)
+	if err != nil {
+		return err
+	}
+	now, err := t.deleteRow(ctx, rec)
+	if err != nil {
+		return err
+	}
+	if err := t.shredKey(ctx, rec, now); err != nil {
+		return err
+	}
+	*out = rec
+
+	return nil
+}
+
+func (t *unstoredPurgeTx) load(ctx context.Context) (job.UnstoredReceipt, error) {
+	row, err := t.q.GetJobUnstoredState(ctx, db.GetJobUnstoredStateParams{
+		Namespace: t.fence.Namespace.String(), JobID: string(t.item.Receipt.Job),
+		AttemptID: t.item.Receipt.Attempt, InvocationID: t.item.Receipt.Invocation,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return job.UnstoredReceipt{}, job.ErrUnstoredNotReady
+	}
+	if err != nil {
+		return job.UnstoredReceipt{}, fmt.Errorf("read expired recovery file: %w", err)
+	}
+	rec, err := unstoredReceiptOf(row)
+	if err != nil {
+		return job.UnstoredReceipt{}, err
+	}
+	if !sameExpiredReceipt(rec, t.item.Receipt) {
+		return job.UnstoredReceipt{}, job.ErrUnstoredNotReady
+	}
+
+	return rec, nil
+}
+
+func sameExpiredReceipt(rec, item job.UnstoredReceipt) bool {
+	return rec.Result == item.Result && rec.SHA256 == item.SHA256 &&
+		rec.BlobKey == item.BlobKey && rec.ItemKey == item.ItemKey
+}
+
+func (t *unstoredPurgeTx) deleteRow(ctx context.Context, rec job.UnstoredReceipt) (time.Time, error) {
+	now, err := databaseNow(ctx, t.q)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if rec.Reconciled.IsZero() || rec.ExpiresAt.IsZero() || rec.ExpiresAt.After(now) {
+		return time.Time{}, job.ErrUnstoredNotReady
+	}
+	n, err := t.q.DeleteExpiredJobUnstoredState(ctx, db.DeleteExpiredJobUnstoredStateParams{
+		Namespace: t.fence.Namespace.String(), JobID: string(rec.Job), AttemptID: rec.Attempt,
+		InvocationID: rec.Invocation, Result: rec.Result,
+		NowMs: pgtype.Int8{Int64: codec.Millis(now), Valid: true},
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("delete expired recovery file: %w", err)
+	}
+	if n != 1 {
+		return time.Time{}, job.ErrUnstoredNotReady
+	}
+
+	return now, nil
+}
+
+func (t *unstoredPurgeTx) shredKey(ctx context.Context, rec job.UnstoredReceipt, now time.Time) error {
+	if rec.Result != job.UnstoredKept {
+		return nil
+	}
+	n, err := t.q.ShredUnstoredStateItemKey(ctx, db.ShredUnstoredStateItemKeyParams{
+		ShreddedAtMs: codec.Millis(now), ID: string(rec.ItemKey), Namespace: t.fence.Namespace.String(),
+		ScopeID: rec.WorkspaceID,
+	})
+	if err != nil {
+		return fmt.Errorf("shred the item key of the recovery file: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("%w: the item key of the recovery file", job.ErrUnstoredNotReady)
+	}
+
+	return nil
+}
+
 // recoveryFilesForHolds reads the recovery file dispositions of the held jobs
 // in rows, in the release transaction.
-//
-//nolint:gocognit // The reader collects each disposition of the held jobs.
 func recoveryFilesForHolds(
 	ctx context.Context, q *db.Queries, ns string, rows []changehold.Row,
 ) ([]changehold.RecoveryFile, error) {
+	names := recoveryJobNames(rows)
+	out := make([]changehold.RecoveryFile, 0, len(names))
+	for _, jobID := range names {
+		files, err := recoveryFilesOfJob(ctx, q, ns, jobID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, files...)
+	}
+
+	return out, nil
+}
+
+func recoveryJobNames(rows []changehold.Row) []string {
 	names := make([]string, 0, len(rows))
 	seen := make(map[string]struct{}, len(rows))
 	for i := range rows {
@@ -169,43 +220,47 @@ func recoveryFilesForHolds(
 	}
 	slices.Sort(names)
 
-	out := make([]changehold.RecoveryFile, 0, len(names))
-	for _, jobID := range names {
-		stored, err := q.ListJobUnstoredStates(ctx, db.ListJobUnstoredStatesParams{
-			Namespace: ns, JobID: jobID,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("read recovery files of job %s: %w", jobID, err)
-		}
-		if len(stored) == 0 {
-			out = append(out, changehold.RecoveryFile{
-				Job: jobID, Attempt: "", Invocation: "", Step: "", Result: recoveryResultNone, Reason: "",
-				Disposition: "no-file", StoredVersion: "", Size: nil, SHA256: "",
-			})
+	return names
+}
 
-			continue
+func recoveryFilesOfJob(
+	ctx context.Context, q *db.Queries, ns, jobID string,
+) ([]changehold.RecoveryFile, error) {
+	stored, err := q.ListJobUnstoredStates(ctx, db.ListJobUnstoredStatesParams{Namespace: ns, JobID: jobID})
+	if err != nil {
+		return nil, fmt.Errorf("read recovery files of job %s: %w", jobID, err)
+	}
+	if len(stored) == 0 {
+		return []changehold.RecoveryFile{{
+			Job: jobID, Attempt: "", Invocation: "", Step: "", Result: recoveryResultNone, Reason: "",
+			Disposition: "no-file", StoredVersion: "", Size: nil, SHA256: "",
+		}}, nil
+	}
+	out := make([]changehold.RecoveryFile, 0, len(stored))
+	for i := range stored {
+		rec, err := unstoredReceiptOf(stored[i])
+		if err != nil {
+			return nil, err
 		}
-		for i := range stored {
-			rec, convErr := unstoredReceiptOf(stored[i])
-			if convErr != nil {
-				return nil, convErr
-			}
-			disposition := "lost"
-			if rec.Result == job.UnstoredKept {
-				disposition = "kept"
-				if rec.StoredVersionID != "" {
-					disposition = "stored"
-				}
-			}
-			out = append(out, changehold.RecoveryFile{
-				Job: jobID, Attempt: rec.Attempt, Invocation: rec.Invocation, Step: rec.Step,
-				Result: rec.Result, Reason: rec.Reason, Disposition: disposition,
-				StoredVersion: rec.StoredVersionID, Size: rec.Size, SHA256: rec.SHA256,
-			})
-		}
+		out = append(out, changehold.RecoveryFile{
+			Job: jobID, Attempt: rec.Attempt, Invocation: rec.Invocation, Step: rec.Step,
+			Result: rec.Result, Reason: rec.Reason, Disposition: recoveryDisposition(rec),
+			StoredVersion: rec.StoredVersionID, Size: rec.Size, SHA256: rec.SHA256,
+		})
 	}
 
 	return out, nil
+}
+
+func recoveryDisposition(rec job.UnstoredReceipt) string {
+	if rec.Result != job.UnstoredKept {
+		return "lost"
+	}
+	if rec.StoredVersionID != "" {
+		return "stored"
+	}
+
+	return "kept"
 }
 
 // markRecoveryFilesReconciled marks the recovery files of the released jobs

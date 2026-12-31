@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package job_test
 
 import (
@@ -245,7 +244,7 @@ func (g *gateRig) write(t *testing.T, op string) error {
 		return g.claimer.Finish(
 			ctx,
 			g.claim,
-			job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil},
+			job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
 		)
 	}
 
@@ -353,7 +352,7 @@ func TestClaimerWithoutApplyGateDeniesApplyFinish(t *testing.T) {
 	err := claimer.Finish(
 		t.Context(),
 		rig.claim,
-		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil},
+		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
 	)
 	if !errors.Is(err, job.ErrApplyClaimRequired) {
 		t.Fatalf("Finish = %v, want %v", err, job.ErrApplyClaimRequired)

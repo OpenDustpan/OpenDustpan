@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package dustpan_test
 
 import (
@@ -381,10 +380,11 @@ func (s *jobTokenServer) dispatchJob(t *testing.T, pool string, unit identity.Ob
 		Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 		ProxyLogs: nil, Refusals: nil,
-		Waits:     0,
-		HeldToken: 0,
-		Decision:  nil,
-		Earlier:   nil,
+		Waits:      0,
+		HeldToken:  0,
+		Decision:   nil,
+		Earlier:    nil,
+		ReportedAt: time.Time{},
 	}}
 	j.StartedBy, j.StartedByID = "ada", "prn-ada"
 	j.Source = job.SourceAPI
@@ -568,7 +568,7 @@ func TestJobTokenRefusedOnRESTRoute(t *testing.T) {
 	resp, err := sess.Post(
 		t.Context(),
 		protocol.PathSessionFinish,
-		protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
+		protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil},
 	)
 	if err != nil || resp.Status != http.StatusNoContent {
 		t.Fatalf("finish = %+v, %v; want 204", resp, err)

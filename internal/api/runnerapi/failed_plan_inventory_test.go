@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -47,7 +46,13 @@ func TestFailedPlanInventory(t *testing.T) {
 			checkPlanInventory(t, reader, e.fence.Namespace, unit.UnitID(),
 				inventory.StateSince{State: inventory.StateRunning, Since: a.Job.StateChangedAt})
 
-			failed := job.Outcome{LeaseLost: false, Succeeded: false, Message: "plan failed", ResourcesLeft: nil}
+			failed := job.Outcome{
+				LeaseLost:     false,
+				Succeeded:     false,
+				Message:       "plan failed",
+				ResourcesLeft: nil,
+				UnstoredState: nil,
+			}
 			if err = c.Finish(t.Context(), a.Claim, failed); err != nil {
 				t.Fatalf("Finish: %v", err)
 			}

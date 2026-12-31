@@ -1,6 +1,5 @@
 //go:build e2e
 
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package e2e_test
 
 import (
@@ -107,7 +106,7 @@ func stalePlanRunsAgain(t *testing.T, env *e2e.Env) {
 			ctx,
 			t,
 			protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil},
 		)
 	})
 

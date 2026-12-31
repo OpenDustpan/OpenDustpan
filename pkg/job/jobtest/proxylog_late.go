@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -55,7 +54,7 @@ func endPhase(t *testing.T, h RecorderHarness, a *job.Assignment) {
 
 	endSteps(t, h.Harness, a)
 
-	done := job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil}
+	done := job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil}
 	if err := h.Claimer.Finish(t.Context(), a.Claim, done); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}

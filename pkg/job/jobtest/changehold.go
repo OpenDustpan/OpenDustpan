@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -250,7 +249,7 @@ func testLockDuringHoldOpening(t *testing.T, h RecorderHarness, holds func(*test
 	}()
 
 	start <- struct{}{}
-	result := job.Outcome{Succeeded: true, LeaseLost: true, Message: "", ResourcesLeft: nil}
+	result := job.Outcome{Succeeded: true, LeaseLost: true, Message: "", ResourcesLeft: nil, UnstoredState: nil}
 	finishErr := h.Claimer.Finish(ctx, a.Claim, result)
 	lockErr := <-locked
 	if finishErr != nil {
@@ -734,7 +733,13 @@ func runSteps(t *testing.T, h RecorderHarness, a *job.Assignment, exit int) {
 func finishPhase(t *testing.T, h RecorderHarness, a *job.Assignment, succeeded, leaseLost bool) {
 	t.Helper()
 
-	result := job.Outcome{Succeeded: succeeded, LeaseLost: leaseLost, Message: "", ResourcesLeft: nil}
+	result := job.Outcome{
+		Succeeded:     succeeded,
+		LeaseLost:     leaseLost,
+		Message:       "",
+		ResourcesLeft: nil,
+		UnstoredState: nil,
+	}
 	if err := h.Claimer.Finish(t.Context(), a.Claim, result); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
@@ -806,8 +811,6 @@ type holdWrite struct {
 }
 
 // testHoldReason runs one changing phase and checks the stored result.
-//
-//nolint:cyclop // The table covers each opening code.
 func testHoldReason(t *testing.T, h RecorderHarness, f fixture, holds func(*testing.T, string) []string, w holdWrite) {
 	t.Helper()
 
@@ -818,42 +821,63 @@ func testHoldReason(t *testing.T, h RecorderHarness, f fixture, holds func(*test
 	}
 
 	runSteps(t, h, a, noEnd)
-	exit := 0
-	message := ""
-	switch w.when {
-	case "no write", holdBefore:
-		// This phase makes no write after the changing step begins.
-	case "failed":
-		exit = 1
-		message = "apply failed"
-	default:
-		w.write(t, h, a.Claim, f.unit, w.when)
-	}
+	exit, message := holdWriteResult(t, h, a.Claim, f.unit, w)
 
 	mustEnd(t, h, a, "apply", exit)
 	mustBegin(t, h, a, stepSettle)
 	mustEnd(t, h, a, stepSettle, 0)
-	result := job.Outcome{Succeeded: exit == 0, LeaseLost: false, Message: message, ResourcesLeft: nil}
+	result := job.Outcome{
+		Succeeded:     exit == 0,
+		LeaseLost:     false,
+		Message:       message,
+		ResourcesLeft: nil,
+		UnstoredState: nil,
+	}
 	if err := h.Claimer.Finish(t.Context(), a.Claim, result); err != nil {
 		t.Fatal(err)
 	}
 
-	stored := w.when == holdDuring || w.when == holdJournal
-	wantHold := "0//confirmed"
-	if !stored {
-		wantHold = "0/final-state-missing/"
-	}
-	if w.when == "refused" {
-		wantHold = "0/final-state-refused/"
-	}
-
+	wantHold := holdWant(w.when)
 	j = jobOf(t, h.Harness, j.ID)
 	if got := holds(t, j.Spec.Unit.UnitID()); !slices.Equal(got, []string{wantHold}) {
 		t.Errorf("holds = %v, want %s", got, wantHold)
 	}
+	checkHoldReason(t, &j, message, w.when)
+}
 
+func holdWriteResult(
+	t *testing.T, h RecorderHarness, claim job.PhaseClaim, unit identity.Object, w holdWrite,
+) (int, string) {
+	t.Helper()
+	switch w.when {
+	case "no write", holdBefore:
+		// This phase makes no write after the changing step begins.
+		return 0, ""
+	case "failed":
+		return 1, "apply failed"
+	default:
+		w.write(t, h, claim, unit, w.when)
+
+		return 0, ""
+	}
+}
+
+func holdWant(when string) string {
+	switch when {
+	case holdDuring, holdJournal:
+		return "0//confirmed"
+	case "refused":
+		return "0/final-state-refused/"
+	default:
+		return "0/final-state-missing/"
+	}
+}
+
+func checkHoldReason(t *testing.T, j *job.Job, message, when string) {
+	t.Helper()
+	stored := when == holdDuring || when == holdJournal
 	missing := strings.Contains(j.Reason, missingStateReason)
 	if !j.State.Terminal() || missing == stored || !strings.Contains(j.Reason, message) {
-		t.Errorf("job = %s, reason = %q, write = %s", j.State, j.Reason, w.when)
+		t.Errorf("job = %s, reason = %q, write = %s", j.State, j.Reason, when)
 	}
 }

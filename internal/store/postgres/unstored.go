@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package postgres
 
 import (
@@ -27,7 +26,7 @@ func (t *jobTx) DurableClaimWindow(
 ) (jobstore.DurableClaimWindow, bool, error) {
 	row, err := t.q.GetDurableOperationClaim(ctx, operation)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return jobstore.DurableClaimWindow{}, false, nil
+		return jobstore.DurableClaimWindow{Token: 0, ExpiresAt: time.Time{}, Running: false}, false, nil
 	}
 	if err != nil {
 		return jobstore.DurableClaimWindow{}, false, fmt.Errorf("read durable claim window: %w", err)
@@ -67,7 +66,9 @@ func (t *jobTx) GetJobUnstoredState(
 		Namespace: ns.String(), JobID: string(jobID), AttemptID: attempt, InvocationID: invocation,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return job.UnstoredReceipt{}, false, nil
+		var none job.UnstoredReceipt
+
+		return none, false, nil
 	}
 	if err != nil {
 		return job.UnstoredReceipt{}, false, fmt.Errorf("read recovery file: %w", err)
@@ -110,6 +111,10 @@ func (t *jobTx) InsertJobUnstoredState(ctx context.Context, r job.UnstoredReceip
 		ItemKey: string(r.ItemKey), BlobKey: r.BlobKey, StoredMd5: r.StoredMD5,
 		Sha256: r.SHA256, StoredVersionID: r.StoredVersionID, StoredBy: r.StoredBy,
 		ReceivedAtMs: codec.Millis(r.ReceivedAt),
+		StoredSize:   pgtype.Int8{Int64: 0, Valid: false},
+		Size:         pgtype.Int8{Int64: 0, Valid: false},
+		StoredAtMs:   pgtype.Int8{Int64: 0, Valid: false},
+		ExpiresAtMs:  pgtype.Int8{Int64: 0, Valid: false},
 	}
 	if r.Size != nil {
 		params.Size = pgtype.Int8{Int64: *r.Size, Valid: true}
@@ -131,28 +136,48 @@ func (t *jobTx) InsertJobUnstoredState(ctx context.Context, r job.UnstoredReceip
 }
 
 // unstoredReceiptOf converts the stored row of a recovery file.
-//
-//nolint:cyclop,gocognit // The conversion validates every stored field of a receipt.
 func unstoredReceiptOf(row db.JobUnstoredState) (job.UnstoredReceipt, error) {
+	nsID, blobKey, err := unstoredReceiptRefs(row)
+	if err != nil {
+		return job.UnstoredReceipt{}, err
+	}
+	out := unstoredReceiptBase(row, nsID, blobKey)
+	fillUnstoredOptional(&out, row)
+	if err := validateUnstoredReceiptRow(out); err != nil {
+		return job.UnstoredReceipt{}, err
+	}
+
+	return out, nil
+}
+
+func unstoredReceiptRefs(row db.JobUnstoredState) (namespace.ID, string, error) {
 	nsID, err := namespace.ParseID(row.NamespaceID)
 	if err != nil {
-		return job.UnstoredReceipt{}, fmt.Errorf("%w: recovery file namespace ID", job.ErrInvalid)
+		return namespace.ID(""), "", fmt.Errorf("%w: recovery file namespace ID", job.ErrInvalid)
 	}
 	blobKey := row.BlobKey
 	if blobKey != "" {
 		if _, err := blob.ParseKey(blobKey); err != nil {
-			return job.UnstoredReceipt{}, fmt.Errorf("%w: recovery file blob key", job.ErrInvalid)
+			return namespace.ID(""), "", fmt.Errorf("%w: recovery file blob key", job.ErrInvalid)
 		}
 	}
 
-	out := job.UnstoredReceipt{
+	return nsID, blobKey, nil
+}
+
+func unstoredReceiptBase(row db.JobUnstoredState, nsID namespace.ID, blobKey string) job.UnstoredReceipt {
+	return job.UnstoredReceipt{
 		NamespaceID: nsID, Job: job.ID(row.JobID), Attempt: row.AttemptID, Invocation: row.InvocationID,
 		WorkspaceID: row.WorkspaceID, SessionID: row.SessionID, Step: row.Step, ClaimID: row.ClaimID,
 		Timing: row.Timing, Result: row.Result, Reason: row.Reason,
 		ItemKey: secret.ItemKeyID(row.ItemKey), BlobKey: blobKey, StoredMD5: row.StoredMd5,
 		SHA256: row.Sha256, ReceivedAt: time.UnixMilli(row.ReceivedAtMs).UTC(),
 		StoredVersionID: row.StoredVersionID, StoredBy: row.StoredBy,
+		StoredSize: 0, Size: nil, StoredAt: time.Time{}, ExpiresAt: time.Time{}, Reconciled: time.Time{},
 	}
+}
+
+func fillUnstoredOptional(out *job.UnstoredReceipt, row db.JobUnstoredState) {
 	if row.StoredSize.Valid {
 		out.StoredSize = row.StoredSize.Int64
 	}
@@ -169,22 +194,38 @@ func unstoredReceiptOf(row db.JobUnstoredState) (job.UnstoredReceipt, error) {
 	if row.ReconciledAtMs.Valid {
 		out.Reconciled = time.UnixMilli(row.ReconciledAtMs.Int64).UTC()
 	}
+}
+
+func validateUnstoredReceiptRow(out job.UnstoredReceipt) error {
 	switch out.Result {
 	case job.UnstoredKept:
-		if out.ItemKey == "" || out.BlobKey == "" || out.StoredSize <= 0 || !job.ValidMD5(out.StoredMD5) ||
-			out.StoredAt.IsZero() {
-			return job.UnstoredReceipt{}, fmt.Errorf("%w: incomplete kept recovery file", job.ErrInvalid)
-		}
+		return validateKeptUnstoredReceipt(out)
 	case job.UnstoredLost:
-		if out.Reason == "" || out.ItemKey != "" || out.BlobKey != "" || out.StoredSize != 0 || !out.StoredAt.IsZero() {
-			return job.UnstoredReceipt{}, fmt.Errorf("%w: invalid lost recovery file", job.ErrInvalid)
-		}
+		return validateLostUnstoredReceipt(out)
 	default:
-		return job.UnstoredReceipt{}, fmt.Errorf("%w: recovery file result %q", job.ErrInvalid, out.Result)
+		return fmt.Errorf("%w: recovery file result %q", job.ErrInvalid, out.Result)
+	}
+}
+
+func validateKeptUnstoredReceipt(out job.UnstoredReceipt) error {
+	if out.ItemKey == "" || out.BlobKey == "" || out.StoredSize <= 0 || !job.ValidMD5(out.StoredMD5) ||
+		out.StoredAt.IsZero() {
+		return fmt.Errorf("%w: incomplete kept recovery file", job.ErrInvalid)
 	}
 	if out.Timing != job.UnstoredTimely && out.Timing != job.UnstoredLate {
-		return job.UnstoredReceipt{}, fmt.Errorf("%w: recovery file timing %q", job.ErrInvalid, out.Timing)
+		return fmt.Errorf("%w: recovery file timing %q", job.ErrInvalid, out.Timing)
 	}
 
-	return out, nil
+	return nil
+}
+
+func validateLostUnstoredReceipt(out job.UnstoredReceipt) error {
+	if out.Reason == "" || out.ItemKey != "" || out.BlobKey != "" || out.StoredSize != 0 || !out.StoredAt.IsZero() {
+		return fmt.Errorf("%w: invalid lost recovery file", job.ErrInvalid)
+	}
+	if out.Timing != job.UnstoredTimely && out.Timing != job.UnstoredLate {
+		return fmt.Errorf("%w: recovery file timing %q", job.ErrInvalid, out.Timing)
+	}
+
+	return nil
 }

@@ -1,6 +1,5 @@
 //go:build e2e
 
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package e2e_test
 
 import (
@@ -66,7 +65,7 @@ func lateResultKeepsTheStateLock(t *testing.T, env *e2e.Env) {
 	})
 	wantNoContent(t, "send the late result", func() (int, []byte) {
 		return run.launcher.Post(ctx, t, protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: false, Message: reason, ResourcesLeft: nil, LeaseLost: true})
+			protocol.Finish{Succeeded: false, Message: reason, ResourcesLeft: nil, LeaseLost: true, UnstoredState: nil})
 	})
 
 	env.APIStepA(ctx, t, e2e.APIStepSpec{

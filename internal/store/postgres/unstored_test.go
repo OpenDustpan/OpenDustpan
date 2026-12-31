@@ -3,7 +3,6 @@ package postgres_test
 import (
 	"os"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
@@ -44,7 +43,7 @@ func TestUnstoredStateConformance(t *testing.T) {
 		}
 		insertSession := func(t *testing.T, session, operation string, token int64, runner string) {
 			t.Helper()
-			nowMs := time.Now().UnixMilli()
+			const nowMs int64 = 1000
 			const q = "INSERT INTO runner_sessions (id, operation_id, token, runner_id, kind, key_public, " +
 				"key_created_at_ms, created_at_ms) VALUES ($1, $2, $3, $4, 'launcher', '\\x0102'::bytea, $5, $6)"
 			if _, err := pool.Exec(t.Context(), q, session, operation, token, runner, nowMs, nowMs); err != nil {

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -96,7 +95,7 @@ func sendLateReportToALostStore(t *testing.T, tc lateCase, read string) {
 	jobs.restore(tc.mode)
 	s.lapse(s.work.Operation)
 
-	finish := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false}
+	finish := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil}
 
 	sessionsDown.Store(read == "ended session")
 	jobsDown.Store(read == "job")

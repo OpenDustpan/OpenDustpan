@@ -34,21 +34,30 @@ type StackRelease struct {
 	Entry  audit.Entry
 }
 
+// StackReleaseInput is the transaction state that PrepareStackWithRecovery
+// checks for one stack release.
+type StackReleaseInput struct {
+	Active  *stack.Update
+	Rows    []Row
+	Current namespace.Fence
+	Now     time.Time
+	Files   []RecoveryFile
+}
+
 // PrepareStack checks the locked stack even when no update runs. The caller
 // must read active by that stack's ID in the transaction that holds the lock.
 func (r *Release) PrepareStack(
 	locked *stack.Stack, active *stack.Update, rows []Row, current namespace.Fence, now time.Time,
 ) (*StackRelease, error) {
-	return r.PrepareStackWithRecovery(locked, active, rows, current, now, nil)
+	return r.PrepareStackWithRecovery(locked, StackReleaseInput{
+		Active: active, Rows: rows, Current: current, Now: now, Files: nil,
+	})
 }
 
 // PrepareStackWithRecovery is PrepareStack with the recovery file
 // dispositions read in the same transaction.
-//
-//nolint:revive // The release inputs match PrepareWithRecovery and include the recovery files.
 func (r *Release) PrepareStackWithRecovery(
-	locked *stack.Stack, active *stack.Update, rows []Row, current namespace.Fence, now time.Time,
-	files []RecoveryFile,
+	locked *stack.Stack, in StackReleaseInput,
 ) (*StackRelease, error) {
 	ref, err := r.StackTarget()
 	if err != nil {
@@ -58,17 +67,17 @@ func (r *Release) PrepareStackWithRecovery(
 		return nil, stack.ErrNotFound
 	}
 
-	ends, entry, err := r.PrepareWithRecovery(rows, current, now, files)
+	ends, entry, err := r.PrepareWithRecovery(in.Rows, in.Current, in.Now, in.Files)
 	if err != nil {
 		return nil, err
 	}
-	if active != nil {
-		if err := r.CheckStackUpdate(locked, active, rows, current, now); err != nil {
+	if in.Active != nil {
+		if err := r.CheckStackUpdate(locked, in.Active, in.Rows, in.Current, in.Now); err != nil {
 			return nil, err
 		}
 	}
 
-	return &StackRelease{Active: active, Ends: ends, Entry: entry}, nil
+	return &StackRelease{Active: in.Active, Ends: ends, Entry: entry}, nil
 }
 
 // CanceledUpdate prepares the running writer checked by PrepareStack for

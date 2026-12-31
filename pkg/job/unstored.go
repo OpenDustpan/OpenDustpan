@@ -67,38 +67,42 @@ type UnstoredState struct {
 
 // Validate returns an error that wraps ErrInvalid for a report that no
 // launcher makes.
-//
-//nolint:cyclop // The report has one validation branch for each result and reason. It checks the shape only, not the bytes behind a kept file.
 func (u *UnstoredState) Validate() error {
 	if u == nil {
 		return nil
 	}
-
 	if !ValidStepName(u.Step) {
 		return fmt.Errorf("%w: recovery file step %q", ErrInvalid, u.Step)
 	}
-
 	switch u.Result {
 	case UnstoredKept:
-		if u.Reason != "" || u.Size == nil || *u.Size < 0 || !isSHA256(u.SHA256) {
-			return fmt.Errorf("%w: a kept recovery file needs a size, a SHA-256 and no reason", ErrInvalid)
-		}
+		return u.validateKept()
 	case UnstoredLost:
-		switch u.Reason {
-		case UnstoredTooLarge, UnstoredNotReadable, UnstoredNotAccepted:
-		default:
-			return fmt.Errorf("%w: unknown recovery file reason %q", ErrInvalid, u.Reason)
-		}
-
-		if u.Size != nil && *u.Size < 0 {
-			return fmt.Errorf("%w: recovery file size %d", ErrInvalid, *u.Size)
-		}
-
-		if u.SHA256 != "" && !isSHA256(u.SHA256) {
-			return fmt.Errorf("%w: recovery file SHA-256 is not a lowercase SHA-256", ErrInvalid)
-		}
+		return u.validateLost()
 	default:
 		return fmt.Errorf("%w: unknown recovery file result %q", ErrInvalid, u.Result)
+	}
+}
+
+func (u *UnstoredState) validateKept() error {
+	if u.Reason != "" || u.Size == nil || *u.Size < 0 || !isSHA256(u.SHA256) {
+		return fmt.Errorf("%w: a kept recovery file needs a size, a SHA-256 and no reason", ErrInvalid)
+	}
+
+	return nil
+}
+
+func (u *UnstoredState) validateLost() error {
+	switch u.Reason {
+	case UnstoredTooLarge, UnstoredNotReadable, UnstoredNotAccepted:
+	default:
+		return fmt.Errorf("%w: unknown recovery file reason %q", ErrInvalid, u.Reason)
+	}
+	if u.Size != nil && *u.Size < 0 {
+		return fmt.Errorf("%w: recovery file size %d", ErrInvalid, *u.Size)
+	}
+	if u.SHA256 != "" && !isSHA256(u.SHA256) {
+		return fmt.Errorf("%w: recovery file SHA-256 is not a lowercase SHA-256", ErrInvalid)
 	}
 
 	return nil

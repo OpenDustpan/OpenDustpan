@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -101,7 +100,7 @@ func encrypted() *fixedCount {
 
 // succeeded returns the outcome of a phase that succeeded, with no message and no count.
 func succeeded() job.Outcome {
-	return job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil}
+	return job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil}
 }
 
 // counted returns the count n of a runner in the current state.
@@ -200,7 +199,13 @@ func testDestroyResult(t *testing.T, h Harness) {
 		a := applyAtEnd(t, h, f, unitName(i), job.OperationDestroy)
 		c := countingClaimer(t, h, tc.count)
 
-		o := job.Outcome{LeaseLost: false, Succeeded: true, Message: "the words of the runner", ResourcesLeft: tc.left}
+		o := job.Outcome{
+			LeaseLost:     false,
+			Succeeded:     true,
+			Message:       "the words of the runner",
+			ResourcesLeft: tc.left,
+			UnstoredState: nil,
+		}
 		if err := c.Finish(t.Context(), a.Claim, o); err != nil {
 			t.Fatalf("Finish, %s = %v", tc.name, err)
 		}
@@ -279,7 +284,7 @@ func testDestroyResultOtherOperation(t *testing.T, h Harness) {
 		t,
 		h,
 		count,
-	).Finish(t.Context(), a.Claim, job.Outcome{LeaseLost: false, Succeeded: false, Message: "the program stopped", ResourcesLeft: nil})
+	).Finish(t.Context(), a.Claim, job.Outcome{LeaseLost: false, Succeeded: false, Message: "the program stopped", ResourcesLeft: nil, UnstoredState: nil})
 	if err != nil {
 		t.Fatalf("Finish of a failed destroy = %v", err)
 	}

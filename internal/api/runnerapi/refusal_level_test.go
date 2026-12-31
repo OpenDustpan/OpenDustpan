@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -270,7 +269,13 @@ func TestARefusalOfALateReportIsWarn(t *testing.T) {
 				return l.do(
 					l.post(
 						protocol.PathSessionFinish,
-						protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
+						protocol.Finish{
+							Succeeded:     false,
+							Message:       "",
+							ResourcesLeft: nil,
+							LeaseLost:     false,
+							UnstoredState: nil,
+						},
 					),
 				)
 			})

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package job
 
 import (
@@ -27,6 +26,7 @@ func TestHoldRefusalReason(t *testing.T) {
 	held := &changehold.HeldError{
 		Noun: "Stack", Name: name + "/" + name, Namespace: name, Running: false,
 		UnitID: "stk-" + strings.Repeat("b", 20), Job: "job-" + strings.Repeat("c", 20),
+		OpenCode: "",
 	}
 	if audit.ValidateReason(held.Error()) == nil {
 		t.Fatal("the test needs a reason over the audit limit")

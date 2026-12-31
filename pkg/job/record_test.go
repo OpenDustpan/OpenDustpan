@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package job_test
 
 import (
@@ -44,6 +43,7 @@ func emptyPhase(k job.PhaseKind) job.Phase {
 		HeldToken:    0,
 		Decision:     nil,
 		Earlier:      nil,
+		ReportedAt:   time.Time{},
 	}
 }
 

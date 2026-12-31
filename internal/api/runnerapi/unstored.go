@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi
 
 import (
@@ -12,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -65,7 +65,11 @@ func (h *Handler) putUnstoredState(w http.ResponseWriter, r *http.Request, c *ca
 		return
 	}
 
-	if _, err = h.unstored.PutKept(ctx, sp.claim, j.Spec.Unit, c.session.ID, step, body, c.contentSHA256); err != nil {
+	in := UnstoredKept{
+		Claim: sp.claim, Unit: j.Spec.Unit, SessionID: c.session.ID, Step: step,
+		Body: body, SignedSHA: c.contentSHA256,
+	}
+	if _, err = h.unstored.PutKept(ctx, in); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -78,83 +82,112 @@ func (h *Handler) putUnstoredState(w http.ResponseWriter, r *http.Request, c *ca
 // live session gives its running claim. An ended launcher session gives the
 // job and phase of its claim when no other runner took the phase and no
 // restore ended the job; the store checks the window under its transaction.
-//
-//nolint:cyclop,funlen,gocognit // The phase lookup handles the live and ended launcher sessions.
-//nolint:cyclop,gocognit // The phase lookup handles the live and ended launcher sessions.
 func (h *Handler) unstoredPhase(r *http.Request, c *call) (sessionPhase, job.Job, error) {
-	var none sessionPhase
-
 	if h.jobs == nil {
-		return none, job.Job{}, fmt.Errorf("%w: this server reads no jobs", runner.ErrNotFound)
+		return sessionPhase{}, job.Job{}, fmt.Errorf("%w: this server reads no jobs", runner.ErrNotFound)
 	}
-
 	if c.late == nil {
-		sp, err := h.phaseOf(r, &c.session)
-		if err != nil {
-			return none, job.Job{}, err
-		}
-		if sp.sweep {
-			return none, job.Job{}, fmt.Errorf("%w: a sweep has no recovery file", runner.ErrInvalid)
-		}
-		j, err := h.jobs.Get(r.Context(), sp.claim.Job)
-		if err != nil {
-			return none, job.Job{}, err
-		}
-
-		return sp, j, nil
+		return h.liveUnstoredPhase(r, c)
 	}
 
-	if c.late.Job == "" {
-		return none, job.Job{}, fmt.Errorf("%w: the claim of the session has no job", runner.ErrClaimLost)
+	return h.lateUnstoredPhase(r, c)
+}
+
+func (h *Handler) liveUnstoredPhase(r *http.Request, c *call) (sessionPhase, job.Job, error) {
+	sp, err := h.phaseOf(r, &c.session)
+	if err != nil {
+		return sessionPhase{}, job.Job{}, err
 	}
+	if sp.sweep {
+		return sessionPhase{}, job.Job{}, fmt.Errorf("%w: a sweep has no recovery file", runner.ErrInvalid)
+	}
+	j, err := h.jobs.Get(r.Context(), sp.claim.Job)
+	if err != nil {
+		return sessionPhase{}, job.Job{}, err
+	}
+
+	return sp, j, nil
+}
+
+func (h *Handler) lateUnstoredPhase(r *http.Request, c *call) (sessionPhase, job.Job, error) {
 	ctx := r.Context()
-	if restored := h.afterRestore(ctx, c.late.Job); restored != nil {
-		return none, job.Job{}, restored
+	if c.late.Job == "" {
+		return sessionPhase{}, job.Job{}, fmt.Errorf("%w: the claim of the session has no job", runner.ErrClaimLost)
 	}
-
+	if restored := h.afterRestore(ctx, c.late.Job); restored != nil {
+		return sessionPhase{}, job.Job{}, restored
+	}
 	j, err := h.jobs.Get(ctx, job.ID(c.late.Job))
 	if err != nil {
-		return none, job.Job{}, err
+		return sessionPhase{}, job.Job{}, err
 	}
-	phase := -1
-	for i := range j.Phases {
-		if j.Phases[i].Operation == c.session.Operation {
-			phase = i
-
-			break
-		}
-	}
-	if phase < 0 {
-		return none, job.Job{}, fmt.Errorf("%w: the job is not at the phase of the session", runner.ErrClaimLost)
+	phase, ok := latePhaseIndex(&j, c.session.Operation)
+	if !ok {
+		return sessionPhase{}, job.Job{}, fmt.Errorf(
+			"%w: the job is not at the phase of the session",
+			runner.ErrClaimLost,
+		)
 	}
 	rn, err := h.members.Runner(ctx, c.session.Runner)
 	if err != nil {
-		return none, job.Job{}, err
+		return sessionPhase{}, job.Job{}, err
 	}
 	pool, err := h.pools.Pool(ctx, rn.Pool)
 	if err != nil {
-		return none, job.Job{}, err
+		return sessionPhase{}, job.Job{}, err
 	}
 	fence, err := h.fenceOf(r, rn.Namespace)
 	if err != nil {
-		return none, job.Job{}, err
+		return sessionPhase{}, job.Job{}, err
 	}
 
+	return lateUnstoredSessionPhase(j.ID, phase, fence, c, pool), j, nil
+}
+
+func latePhaseIndex(j *job.Job, operation string) (int, bool) {
+	for i := range j.Phases {
+		if j.Phases[i].Operation == operation {
+			return i, true
+		}
+	}
+
+	return 0, false
+}
+
+func lateUnstoredSessionPhase(
+	jobID job.ID, phase int, fence namespace.Fence, c *call, pool runner.Pool,
+) sessionPhase {
 	return sessionPhase{
 		claim: job.PhaseClaim{
-			Job: j.ID, Phase: phase, Fence: fence,
+			Job: jobID, Phase: phase, Fence: fence,
 			Claim: durable.Claim{
 				Operation: durable.ID(c.session.Operation), Owner: c.session.Runner, Token: c.session.Token,
 				ExpiresAt: time.Time{},
 			},
 		},
 		op: durable.Operation{
-			ID:    durable.ID(c.session.Operation),
-			State: durable.StateRunning,
+			ID:               durable.ID(c.session.Operation),
+			State:            durable.StateRunning,
+			Key:              "",
+			Kind:             "",
+			Version:          0,
+			Input:            nil,
+			Steps:            nil,
+			Attempt:          0,
+			Failures:         0,
+			Expiries:         0,
+			LivingExpiries:   0,
+			DeadlineReleases: 0,
+			LastError:        "",
+			Claim:            durable.Claim{Operation: "", Owner: "", Token: 0, ExpiresAt: time.Time{}},
+			CancelRequested:  false,
+			NotBefore:        time.Time{},
+			CreatedAt:        time.Time{},
+			UpdatedAt:        time.Time{},
 		},
 		pool:  pool,
 		sweep: false,
-	}, j, nil
+	}
 }
 
 // finishUnstoredState verifies or records the recovery file fact of a finish.

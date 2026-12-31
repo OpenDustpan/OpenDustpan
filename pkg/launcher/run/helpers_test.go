@@ -412,8 +412,6 @@ func (f *fakeServer) runBegin(req *session.Request) *session.Response {
 }
 
 // step answers the calls of a step.
-//
-//nolint:cyclop,gocognit // The fake answers each step route in one switch.
 func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 	rest, ok := strings.CutPrefix(req.Path, "/runner/v1/session/steps/")
 	if !ok {
@@ -426,36 +424,43 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 	case action == "begin":
 		f.begun = append(f.begun, name)
 	case action == "end":
-		if f.endAnswer != nil {
-			return f.endAnswer, nil
-		}
-
-		if _, ok := f.unstored[name]; ok {
-			f.unstoredAtEnd[name] = true
-		}
-
-		var end protocol.StepEnd
-		if !decode(req.Body, &end) {
-			return refusal(400, protocol.ErrorInvalid), nil
-		}
-
-		f.ends[name] = end
+		return f.endStep(name, req), nil
 	case strings.HasPrefix(action, "logs/"):
-		seq, ok := chunkNumber(action)
-		if !ok || seq != len(f.logs[name]) {
-			return refusal(400, protocol.ErrorInvalid), nil
-		}
-
-		if f.logAnswer != nil {
-			if answer := f.logAnswer(name, seq); answer != nil {
-				return answer, nil
-			}
-		}
-
-		f.logs[name] = append(f.logs[name], bytes.Clone(req.Body))
+		return f.logStep(name, action, req)
 	default:
 		return refusal(404, protocol.ErrorNotFound), nil
 	}
+
+	return noBody(), nil
+}
+
+func (f *fakeServer) endStep(name string, req *session.Request) *session.Response {
+	if f.endAnswer != nil {
+		return f.endAnswer
+	}
+	if _, ok := f.unstored[name]; ok {
+		f.unstoredAtEnd[name] = true
+	}
+	var end protocol.StepEnd
+	if !decode(req.Body, &end) {
+		return refusal(400, protocol.ErrorInvalid)
+	}
+	f.ends[name] = end
+
+	return noBody()
+}
+
+func (f *fakeServer) logStep(name, action string, req *session.Request) (*session.Response, error) {
+	seq, ok := chunkNumber(action)
+	if !ok || seq != len(f.logs[name]) {
+		return refusal(400, protocol.ErrorInvalid), nil
+	}
+	if f.logAnswer != nil {
+		if answer := f.logAnswer(name, seq); answer != nil {
+			return answer, nil
+		}
+	}
+	f.logs[name] = append(f.logs[name], bytes.Clone(req.Body))
 
 	return noBody(), nil
 }

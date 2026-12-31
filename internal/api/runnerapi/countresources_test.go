@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -74,6 +73,7 @@ func TestFinishCarriesTheCount(t *testing.T) {
 					Message:       "",
 					ResourcesLeft: left,
 					LeaseLost:     false,
+					UnstoredState: nil,
 				},
 			), http.StatusNoContent, "")
 
@@ -100,6 +100,7 @@ func TestFinishReportsLostLease(t *testing.T) {
 			s.jobs.endPlan()
 			l.expect(t, "finish", l.post(protocol.PathSessionFinish, protocol.Finish{
 				Succeeded: success, Message: "", ResourcesLeft: nil, LeaseLost: true,
+				UnstoredState: nil,
 			}), http.StatusNoContent, "")
 
 			got := s.claimer.outcome.Load()
@@ -133,8 +134,16 @@ func TestFinishRefusesABadCount(t *testing.T) {
 			s, log := newAuditedSessionEnvWith(t, backends()[0], func(*runnerapi.Config) {})
 			l := s.launch()
 			s.jobs.endPlan()
-			l.expect(t, "finish", l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: &left, LeaseLost: false}),
+			l.expect(t, "finish", l.post(
+				protocol.PathSessionFinish,
+				protocol.Finish{
+					Succeeded:     true,
+					Message:       "",
+					ResourcesLeft: &left,
+					LeaseLost:     false,
+					UnstoredState: nil,
+				},
+			),
 				http.StatusBadRequest, protocol.ErrorInvalid)
 
 			if n := s.claimer.finished.Load(); n != 0 {

@@ -1,6 +1,5 @@
 //go:build e2e
 
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package e2e_test
 
 import (
@@ -242,7 +241,7 @@ func (r *launched) refusedBeforeTheStepBegan(t *testing.T, step string, chunk []
 			ctx,
 			t,
 			protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil},
 		)
 	})
 	wantInvalid(t, "store a chunk for a step that never began", func() (int, []byte) {
@@ -358,7 +357,7 @@ func (r *launched) needsThePlan(ctx context.Context, t *testing.T) {
 			ctx,
 			t,
 			protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil},
 		)
 	})
 
@@ -370,7 +369,13 @@ func (r *launched) needsThePlan(ctx context.Context, t *testing.T) {
 func (r *launched) finishesTwice(ctx context.Context, t *testing.T, reason string) {
 	t.Helper()
 
-	finish := protocol.Finish{Succeeded: true, Message: reason, ResourcesLeft: nil, LeaseLost: false}
+	finish := protocol.Finish{
+		Succeeded:     true,
+		Message:       reason,
+		ResourcesLeft: nil,
+		LeaseLost:     false,
+		UnstoredState: nil,
+	}
 
 	wantNoContent(t, "finish the phase", func() (int, []byte) {
 		return r.launcher.Post(ctx, t, protocol.PathSessionFinish, finish)

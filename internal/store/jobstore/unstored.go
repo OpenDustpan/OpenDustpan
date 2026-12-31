@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobstore
 
 import (
@@ -48,150 +47,222 @@ type UnstoredTx interface {
 // takeover, and after a manual release.
 const lateResultWindow = 15 * time.Minute
 
+type unstoredPut struct {
+	in         job.UnstoredStateInput
+	pc         job.PhaseClaim
+	raw        Tx
+	tx         UnstoredTx
+	row        Row
+	j          job.Job
+	now        time.Time
+	timing     string
+	attempt    string
+	invocation string
+}
+
 // PutUnstoredState implements job.UnstoredStates.
-//
-//nolint:cyclop,funlen,gocognit // The upload checks the claim, window, receipt and key in one transaction.
 func (s *Store) PutUnstoredState(
 	ctx context.Context, in job.UnstoredStateInput,
 ) (job.UnstoredReceipt, bool, error) {
-	var out job.UnstoredReceipt
-	var created bool
+	var (
+		out     job.UnstoredReceipt
+		created bool
+	)
 	pc := in.PC
-
 	err := s.run.Write(ctx, pc.Fence, func(raw Tx) error {
 		tx, ok := raw.(UnstoredTx)
 		if !ok {
 			return fmt.Errorf("%w: the job store keeps no recovery file records", job.ErrInvalid)
 		}
-
-		row, found, err := raw.Job(ctx, pc.Job)
-		if err != nil {
+		p := new(unstoredPut)
+		p.in, p.pc, p.raw, p.tx = in, pc, raw, tx
+		if err := p.loadJob(ctx); err != nil {
 			return err
 		}
-		if !found || row.Namespace != pc.Fence.Namespace {
-			return job.ErrNotFound
-		}
-		j, err := jobOf(&row)
-		if err != nil {
+		if err := p.resolveTiming(ctx); err != nil {
 			return err
 		}
-		if j.Restored != nil {
-			return job.ErrUnstoredClosed
-		}
-		if pc.Phase < 0 || pc.Phase >= len(j.Phases) {
-			return fmt.Errorf("%w: phase %d", job.ErrInvalid, pc.Phase)
-		}
-		p := &j.Phases[pc.Phase]
-		if p.Operation != string(pc.Claim.Operation) {
-			return job.ErrUnstoredClosed
-		}
-		if !p.ReportedAt.IsZero() {
-			return job.ErrUnstoredClosed
-		}
-		if !unstoredStepBegan(&j, pc.Phase, pc.Claim.Token, in.Step) {
-			return fmt.Errorf("%w: step %q did not begin under the claim", job.ErrInvalid, in.Step)
-		}
-
-		sessionOK, err := tx.LauncherSessionForClaim(ctx, in.SessionID, string(pc.Claim.Operation), pc.Claim.Token)
-		if err != nil {
-			return fmt.Errorf("check launcher session: %w", err)
-		}
-		if !sessionOK {
-			return fmt.Errorf("%w: the session is not the launcher session of the claim", job.ErrClaimLost)
-		}
-
-		claim, found, err := tx.DurableClaimWindow(ctx, string(pc.Claim.Operation))
-		if err != nil {
-			return fmt.Errorf("read the durable claim: %w", err)
-		}
-		if !found || claim.Token != pc.Claim.Token || claim.ExpiresAt.IsZero() {
-			return job.ErrUnstoredClosed
-		}
-		now, err := raw.Now(ctx)
+		existing, found, err := p.readExisting(ctx)
 		if err != nil {
 			return err
-		}
-		if now.After(claim.ExpiresAt.Add(lateResultWindow)) {
-			return job.ErrUnstoredClosed
-		}
-		timing := job.UnstoredLate
-		if claim.Running && claim.ExpiresAt.After(now) {
-			timing = job.UnstoredTimely
-		}
-
-		attempt := job.UnstoredAttemptID(j.ID, pc.Phase, string(pc.Claim.Operation), pc.Claim.Token)
-		invocation := job.UnstoredInvocationID(attempt, in.Step)
-
-		existing, found, err := tx.GetJobUnstoredState(ctx, pc.Fence.Namespace, j.ID, attempt, invocation)
-		if err != nil {
-			return fmt.Errorf("read existing recovery file: %w", err)
 		}
 		if found {
-			if !sameUnstored(existing, in) {
-				return job.ErrUnstoredConflict
-			}
 			out = existing
+
 			return nil
 		}
+		out, created, err = p.insertNew(ctx)
 
-		rec := job.UnstoredReceipt{
-			NamespaceID: row.NamespaceID, Job: j.ID, Attempt: attempt, Invocation: invocation,
-			WorkspaceID: j.Spec.Unit.UnitID(), SessionID: in.SessionID, Step: in.Step,
-			ClaimID: string(pc.Claim.Operation) + "/" + strconv.FormatInt(pc.Claim.Token, 10),
-			Timing:  timing, Result: in.Result, Reason: in.Reason, SHA256: in.SHA256, Size: cloneSize(in.Size),
-			ReceivedAt: now, ExpiresAt: now.Add(job.UnstoredStateRetention),
-		}
-		if in.Result == job.UnstoredKept {
-			if in.ItemKey.Ref().Item == "" || in.BlobKey == "" || in.StoredSize <= 0 || !job.ValidMD5(in.StoredMD5) {
-				return fmt.Errorf("%w: an incomplete kept recovery file", job.ErrInvalid)
-			}
-			rec.ItemKey = in.ItemKey.Record().ID
-			rec.BlobKey = in.BlobKey
-			rec.StoredMD5 = in.StoredMD5
-			rec.StoredSize = in.StoredSize
-			rec.StoredAt = now
-		}
-
-		inserted, err := tx.InsertJobUnstoredState(ctx, rec)
-		if err != nil {
-			return fmt.Errorf("insert recovery file: %w", err)
-		}
-		if !inserted {
-			existing, found, readErr := tx.GetJobUnstoredState(ctx, pc.Fence.Namespace, j.ID, attempt, invocation)
-			if readErr != nil {
-				return fmt.Errorf("read recovery file after insert conflict: %w", readErr)
-			}
-			if !found || !sameUnstored(existing, in) {
-				return job.ErrUnstoredConflict
-			}
-			out = existing
-			return nil
-		}
-
-		if in.Result == job.UnstoredKept {
-			item := history.ItemRef{
-				Unit: jobHistoryUnit(&j),
-				Kind: secret.ItemKindUnstoredState,
-				Item: in.ItemKey.Ref().Item,
-			}
-			key, keyErr := newItemKey(ctx, raw, pc.Fence, item, in.ItemKey)
-			if keyErr != nil {
-				return keyErr
-			}
-			if key != rec.ItemKey {
-				return fmt.Errorf("%w: the stored item key is not the prepared one", job.ErrInvalid)
-			}
-		}
-
-		out, created = rec, true
-
-		return nil
+		return err
 	})
 	if err != nil {
 		return job.UnstoredReceipt{}, false, err
 	}
 
 	return out, created, nil
+}
+
+func (p *unstoredPut) loadJob(ctx context.Context) error {
+	row, found, err := p.raw.Job(ctx, p.pc.Job)
+	if err != nil {
+		return err
+	}
+	if !found || row.Namespace != p.pc.Fence.Namespace {
+		return job.ErrNotFound
+	}
+	j, err := jobOf(&row)
+	if err != nil {
+		return err
+	}
+	if err := checkUnstoredPhase(&j, p.pc, p.in.Step); err != nil {
+		return err
+	}
+	p.row, p.j = row, j
+
+	return nil
+}
+
+func checkUnstoredPhase(j *job.Job, pc job.PhaseClaim, step string) error {
+	if j.Restored != nil {
+		return job.ErrUnstoredClosed
+	}
+	if pc.Phase < 0 || pc.Phase >= len(j.Phases) {
+		return fmt.Errorf("%w: phase %d", job.ErrInvalid, pc.Phase)
+	}
+	p := &j.Phases[pc.Phase]
+	if p.Operation != string(pc.Claim.Operation) {
+		return job.ErrUnstoredClosed
+	}
+	if !p.ReportedAt.IsZero() {
+		return job.ErrUnstoredClosed
+	}
+	if !unstoredStepBegan(j, pc.Phase, pc.Claim.Token, step) {
+		return fmt.Errorf("%w: step %q did not begin under the claim", job.ErrInvalid, step)
+	}
+
+	return nil
+}
+
+func (p *unstoredPut) resolveTiming(ctx context.Context) error {
+	sessionOK, err := p.tx.LauncherSessionForClaim(ctx, p.in.SessionID, string(p.pc.Claim.Operation), p.pc.Claim.Token)
+	if err != nil {
+		return fmt.Errorf("check launcher session: %w", err)
+	}
+	if !sessionOK {
+		return fmt.Errorf("%w: the session is not the launcher session of the claim", job.ErrClaimLost)
+	}
+	claim, found, err := p.tx.DurableClaimWindow(ctx, string(p.pc.Claim.Operation))
+	if err != nil {
+		return fmt.Errorf("read the durable claim: %w", err)
+	}
+	if !found || claim.Token != p.pc.Claim.Token || claim.ExpiresAt.IsZero() {
+		return job.ErrUnstoredClosed
+	}
+	now, err := p.raw.Now(ctx)
+	if err != nil {
+		return err
+	}
+	if now.After(claim.ExpiresAt.Add(lateResultWindow)) {
+		return job.ErrUnstoredClosed
+	}
+	p.timing = job.UnstoredLate
+	if claim.Running && claim.ExpiresAt.After(now) {
+		p.timing = job.UnstoredTimely
+	}
+	p.now = now
+	p.attempt = job.UnstoredAttemptID(p.j.ID, p.pc.Phase, string(p.pc.Claim.Operation), p.pc.Claim.Token)
+	p.invocation = job.UnstoredInvocationID(p.attempt, p.in.Step)
+
+	return nil
+}
+
+func (p *unstoredPut) readExisting(ctx context.Context) (job.UnstoredReceipt, bool, error) {
+	existing, found, err := p.tx.GetJobUnstoredState(ctx, p.pc.Fence.Namespace, p.j.ID, p.attempt, p.invocation)
+	if err != nil {
+		return job.UnstoredReceipt{}, false, fmt.Errorf("read existing recovery file: %w", err)
+	}
+	if !found {
+		var none job.UnstoredReceipt
+
+		return none, false, nil
+	}
+	if !sameUnstored(existing, p.in) {
+		return existing, true, job.ErrUnstoredConflict
+	}
+
+	return existing, true, nil
+}
+
+func (p *unstoredPut) insertNew(ctx context.Context) (job.UnstoredReceipt, bool, error) {
+	rec, err := p.newReceipt()
+	if err != nil {
+		return job.UnstoredReceipt{}, false, err
+	}
+	inserted, err := p.tx.InsertJobUnstoredState(ctx, rec)
+	if err != nil {
+		return job.UnstoredReceipt{}, false, fmt.Errorf("insert recovery file: %w", err)
+	}
+	if !inserted {
+		existing, found, readErr := p.readExisting(ctx)
+		if readErr != nil {
+			return job.UnstoredReceipt{}, false, readErr
+		}
+		if !found {
+			return job.UnstoredReceipt{}, false, job.ErrUnstoredConflict
+		}
+
+		return existing, false, nil
+	}
+	if err := p.registerKept(ctx, rec); err != nil {
+		return job.UnstoredReceipt{}, false, err
+	}
+
+	return rec, true, nil
+}
+
+func (p *unstoredPut) newReceipt() (job.UnstoredReceipt, error) {
+	rec := job.UnstoredReceipt{
+		NamespaceID: p.row.NamespaceID, Job: p.j.ID, Attempt: p.attempt, Invocation: p.invocation,
+		WorkspaceID: p.j.Spec.Unit.UnitID(), SessionID: p.in.SessionID, Step: p.in.Step,
+		ClaimID: string(p.pc.Claim.Operation) + "/" + strconv.FormatInt(p.pc.Claim.Token, 10),
+		Timing:  p.timing, Result: p.in.Result, Reason: p.in.Reason, SHA256: p.in.SHA256,
+		Size: cloneSize(p.in.Size), ReceivedAt: p.now, ExpiresAt: p.now.Add(job.UnstoredStateRetention),
+		ItemKey: "", BlobKey: "", StoredMD5: "", StoredSize: 0, StoredAt: time.Time{},
+		Reconciled: time.Time{}, StoredVersionID: "", StoredBy: "",
+	}
+	if p.in.Result != job.UnstoredKept {
+		return rec, nil
+	}
+	if p.in.ItemKey.Ref().Item == "" || p.in.BlobKey == "" || p.in.StoredSize <= 0 || !job.ValidMD5(p.in.StoredMD5) {
+		return job.UnstoredReceipt{}, fmt.Errorf("%w: an incomplete kept recovery file", job.ErrInvalid)
+	}
+	rec.ItemKey = p.in.ItemKey.Record().ID
+	rec.BlobKey = p.in.BlobKey
+	rec.StoredMD5 = p.in.StoredMD5
+	rec.StoredSize = p.in.StoredSize
+	rec.StoredAt = p.now
+
+	return rec, nil
+}
+
+func (p *unstoredPut) registerKept(ctx context.Context, rec job.UnstoredReceipt) error {
+	if p.in.Result != job.UnstoredKept {
+		return nil
+	}
+	item := history.ItemRef{
+		Unit: jobHistoryUnit(&p.j),
+		Kind: secret.ItemKindUnstoredState,
+		Item: p.in.ItemKey.Ref().Item,
+	}
+	key, err := newItemKey(ctx, p.raw, p.pc.Fence, item, p.in.ItemKey)
+	if err != nil {
+		return err
+	}
+	if key != rec.ItemKey {
+		return fmt.Errorf("%w: the stored item key is not the prepared one", job.ErrInvalid)
+	}
+
+	return nil
 }
 
 // sameUnstored reports whether the stored receipt accepts the input as an

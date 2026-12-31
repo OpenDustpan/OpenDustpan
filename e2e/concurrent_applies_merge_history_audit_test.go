@@ -1,6 +1,5 @@
 //go:build e2e
 
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package e2e_test
 
 import (
@@ -171,6 +170,7 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 				Message:       "the merge of job A committed",
 				ResourcesLeft: nil,
 				LeaseLost:     false,
+				UnstoredState: nil,
 			},
 		)
 	})

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package run
 
 import (
@@ -452,23 +451,24 @@ func TestResumeStepEndsOrphan(t *testing.T) {
 	}
 
 	st := StepState{
-		Name:         "step",
-		State:        stepRunning,
-		ExitCode:     -1,
-		Reason:       "",
-		StartedAt:    "2026-12-05T12:00:00Z",
-		FinishedAt:   "",
-		NextLogSeq:   0,
-		LogChunks:    0,
-		LogSHA256:    "",
-		LogNotStore:  false,
-		Pid:          12345,
-		PidStart:     "0123abcd-0000:42",
-		BootID:       "0123abcd-0000",
-		Sid:          12345,
-		Reported:     false,
-		CleanupMode:  "",
-		SweepFailure: "",
+		Name:          "step",
+		State:         stepRunning,
+		ExitCode:      -1,
+		Reason:        "",
+		StartedAt:     "2026-12-05T12:00:00Z",
+		FinishedAt:    "",
+		NextLogSeq:    0,
+		LogChunks:     0,
+		LogSHA256:     "",
+		LogNotStore:   false,
+		Pid:           12345,
+		PidStart:      "0123abcd-0000:42",
+		BootID:        "0123abcd-0000",
+		Sid:           12345,
+		Reported:      false,
+		CleanupMode:   "",
+		SweepFailure:  "",
+		UnstoredState: nil,
 	}
 
 	step := stepOf()
@@ -503,6 +503,7 @@ func TestResumeStepRefusesAStartingState(t *testing.T) {
 		Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
 		PidStart: "", BootID: "", Sid: 0, Reported: false, CleanupMode: "", SweepFailure: "",
+		UnstoredState: nil,
 	}
 
 	step := stepOf()
@@ -579,6 +580,7 @@ func TestWaitStartedKillsALateProcess(t *testing.T) {
 		Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
 		PidStart: "", BootID: "", Sid: 0, Reported: false, CleanupMode: "", SweepFailure: "",
+		UnstoredState: nil,
 	}
 	if err := r.store.Store("step", st); err != nil {
 		t.Fatalf("store the starting state: %v", err)
@@ -1058,6 +1060,7 @@ func TestReportStoredRefusesALostClaimAtUse(t *testing.T) {
 		Name: "step", State: stepDone, ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
 		Reported: false, CleanupMode: "", SweepFailure: "",
+		UnstoredState: nil,
 	}
 
 	res := r.reportStored(t.Context(), &protocol.Step{
@@ -1094,6 +1097,7 @@ func TestResumeStepRefusesABogusState(t *testing.T) {
 		Name: "step", State: "bogus", ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
 		Reported: false, CleanupMode: "", SweepFailure: "",
+		UnstoredState: nil,
 	}
 
 	res := r.resumeStep(t.Context(), &step, st)
@@ -1130,23 +1134,24 @@ func TestResumeStepRefusesAFailedSave(t *testing.T) {
 
 	step := stepOf()
 	st := StepState{
-		Name:         "step",
-		State:        stepRunning,
-		ExitCode:     -1,
-		Reason:       "",
-		StartedAt:    "2026-12-05T12:00:00Z",
-		FinishedAt:   "",
-		NextLogSeq:   0,
-		LogChunks:    0,
-		LogSHA256:    "",
-		LogNotStore:  false,
-		Pid:          12345,
-		PidStart:     "0123abcd-0000:42",
-		BootID:       "0123abcd-0000",
-		Sid:          12345,
-		Reported:     false,
-		CleanupMode:  "",
-		SweepFailure: "",
+		Name:          "step",
+		State:         stepRunning,
+		ExitCode:      -1,
+		Reason:        "",
+		StartedAt:     "2026-12-05T12:00:00Z",
+		FinishedAt:    "",
+		NextLogSeq:    0,
+		LogChunks:     0,
+		LogSHA256:     "",
+		LogNotStore:   false,
+		Pid:           12345,
+		PidStart:      "0123abcd-0000:42",
+		BootID:        "0123abcd-0000",
+		Sid:           12345,
+		Reported:      false,
+		CleanupMode:   "",
+		SweepFailure:  "",
+		UnstoredState: nil,
 	}
 
 	r.store.fault = func(op string) error {
@@ -1199,8 +1204,9 @@ func TestFinishStepRefusesAFailedSave(t *testing.T) {
 			Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
 			NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "",
 			BootID: "", Sid: 0, Reported: false, CleanupMode: "", SweepFailure: "",
+			UnstoredState: nil,
 		},
-		res:    stepResult{exitCode: 3, reason: ""},
+		res:    stepResult{exitCode: 3, reason: "", unstored: nil},
 		logs:   newLogSink(t.Context(), r, "step"),
 		logErr: nil,
 	}

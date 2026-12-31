@@ -480,18 +480,14 @@ const artifactSweepUnstoredBatch = 200
 // under a blob delete lease, so a backup or a restore keeps the row and the
 // file for the next run. A failed row or blob is logged and counted, and the
 // run goes on.
-//
-//nolint:cyclop,gocognit // Each recovery file checks the lease, purge result and deletion before counting.
 func (s *ArtifactSweeper) purgeExpiredUnstored(ctx context.Context, now time.Time, res *ArtifactSweepResult) error {
 	if s.unstored == nil {
 		return nil
 	}
-
 	items, err := s.unstored.ListExpiredUnstoredStates(ctx, now, artifactSweepUnstoredBatch)
 	if err != nil {
 		return fmt.Errorf("list expired recovery files: %w", err)
 	}
-
 	for i := range items {
 		item := items[i]
 		if item.Receipt.Job == "" || item.Receipt.Attempt == "" || item.Receipt.Invocation == "" {
@@ -499,43 +495,65 @@ func (s *ArtifactSweeper) purgeExpiredUnstored(ctx context.Context, now time.Tim
 
 			continue
 		}
-		leaseCtx, release, holdErr := blobguard.HoldLease(ctx, s.guard, ident.NewID("dlt-"), s.now)
-		if holdErr != nil {
-			s.onDeleteWait.Count(holdErr)
-
-			return fmt.Errorf("%w: %w", errHeld, holdErr)
+		rec, purgeErr := s.purgeOneUnstored(ctx, item)
+		if errors.Is(purgeErr, errHeld) {
+			return purgeErr
 		}
-
-		rec, purgeErr := s.unstored.PurgeExpiredUnstoredState(leaseCtx, item.Fence, item)
-		if purgeErr == nil && rec.Result == UnstoredKept {
-			purgeErr = s.deleteUnstoredBlob(leaseCtx, rec)
-		}
-		if releaseErr := release(ctx); releaseErr != nil {
-			s.logger.WarnContext(ctx, "blob delete lease not released",
-				slog.String("job_id", string(item.Receipt.Job)), slog.String("error", releaseErr.Error()))
-		}
-
-		switch {
-		case purgeErr == nil:
-			if rec.Result == UnstoredKept && rec.BlobKey != "" {
-				if rel, ok := strings.CutPrefix(rec.BlobKey, "job/"+string(rec.Job)+"/"); ok && rel != "" {
-					res.add("namespaces/" + rec.NamespaceID.String() + "/" + rec.BlobKey)
-				} else {
-					res.Deleted++
-				}
-			}
-			res.Jobs++
-		case errors.Is(purgeErr, ErrUnstoredNotReady), errors.Is(purgeErr, ErrNotFound):
-			// An open hold, a changed receipt or another run was first.
-		default:
-			res.Failed++
-
-			s.logger.WarnContext(ctx, "purge an expired recovery file",
-				slog.String("job", string(item.Receipt.Job)), slog.String("error", purgeErr.Error()))
-		}
+		s.recordUnstoredPurge(ctx, item, rec, purgeErr, res)
 	}
 
 	return nil
+}
+
+func (s *ArtifactSweeper) purgeOneUnstored(
+	ctx context.Context, item UnstoredExpired,
+) (UnstoredReceipt, error) {
+	leaseCtx, release, holdErr := blobguard.HoldLease(ctx, s.guard, ident.NewID("dlt-"), s.now)
+	if holdErr != nil {
+		s.onDeleteWait.Count(holdErr)
+
+		return UnstoredReceipt{}, fmt.Errorf("%w: %w", errHeld, holdErr)
+	}
+	rec, purgeErr := s.unstored.PurgeExpiredUnstoredState(leaseCtx, item.Fence, item)
+	if purgeErr == nil && rec.Result == UnstoredKept {
+		purgeErr = s.deleteUnstoredBlob(leaseCtx, rec)
+	}
+	if releaseErr := release(ctx); releaseErr != nil {
+		s.logger.WarnContext(ctx, "blob delete lease not released",
+			slog.String("job_id", string(item.Receipt.Job)), slog.String("error", releaseErr.Error()))
+	}
+
+	return rec, purgeErr
+}
+
+func (s *ArtifactSweeper) recordUnstoredPurge(
+	ctx context.Context, item UnstoredExpired, rec UnstoredReceipt, purgeErr error, res *ArtifactSweepResult,
+) {
+	switch {
+	case purgeErr == nil:
+		countUnstoredPurged(rec, res)
+	case errors.Is(purgeErr, ErrUnstoredNotReady), errors.Is(purgeErr, ErrNotFound):
+		// An open hold, a changed receipt or another run was first.
+	default:
+		res.Failed++
+
+		s.logger.WarnContext(ctx, "purge an expired recovery file",
+			slog.String("job", string(item.Receipt.Job)), slog.String("error", purgeErr.Error()))
+	}
+}
+
+func countUnstoredPurged(rec UnstoredReceipt, res *ArtifactSweepResult) {
+	res.Jobs++
+	if rec.Result != UnstoredKept || rec.BlobKey == "" {
+		return
+	}
+	rel, ok := strings.CutPrefix(rec.BlobKey, "job/"+string(rec.Job)+"/")
+	if ok && rel != "" {
+		res.add("namespaces/" + rec.NamespaceID.String() + "/" + rec.BlobKey)
+
+		return
+	}
+	res.Deleted++
 }
 
 // deleteUnstoredBlob deletes the sealed recovery file of rec under the delete

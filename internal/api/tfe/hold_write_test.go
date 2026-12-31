@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package tfe_test
 
 import (
@@ -18,6 +17,7 @@ import (
 func heldWriteError() error {
 	return fmt.Errorf("private: %w: %w", workspace.ErrLocked, &changehold.HeldError{
 		Noun: "Workspace", Name: "web", Namespace: "acme", UnitID: "ws-test123", Job: "job-hidden", Running: false,
+		OpenCode: "",
 	})
 }
 
@@ -66,6 +66,7 @@ func TestChangeHoldDeleteDetail(t *testing.T) {
 	t.Parallel()
 	replaced := &changehold.HeldError{
 		Noun: "Workspace", Name: "web", Namespace: "acme", UnitID: "ws-old", Job: "job-hidden", Running: false,
+		OpenCode: "",
 	}
 	for _, tc := range []struct {
 		count        workspace.ResourceCount

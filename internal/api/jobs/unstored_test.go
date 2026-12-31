@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Test fixtures set only the fields that the case needs.
 package jobs_test
 
 import (
@@ -69,11 +68,12 @@ type fakeInstaller struct {
 	version workspace.StateVersion
 }
 
-//nolint:gocritic // The port takes a value snapshot of the request.
+func newFakeInstaller() *fakeInstaller { return new(fakeInstaller) }
+
 func (f *fakeInstaller) InstallUnstoredState(
-	ctx context.Context, in workspace.UnstoredInstall,
+	ctx context.Context, in *workspace.UnstoredInstall,
 ) (workspace.StateVersion, error) {
-	f.called, f.in = true, in
+	f.called, f.in = true, *in
 	if f.err != nil {
 		return workspace.StateVersion{}, f.err
 	}
@@ -117,13 +117,41 @@ func unstoredJob(t *testing.T) job.Job {
 			Claims:    1,
 			Executor:  "runner-1",
 			Steps: []job.StepRecord{
-				{Name: "apply", Token: 1, ExitCode: 0, StartedAt: time.Unix(1, 0), FinishedAt: time.Unix(2, 0)},
+				{
+					Name:        "apply",
+					Token:       1,
+					ExitCode:    0,
+					StartedAt:   time.Unix(1, 0),
+					FinishedAt:  time.Unix(2, 0),
+					Log:         nil,
+					Earlier:     nil,
+					CleanupMode: "",
+					RunAs:       nil,
+				},
 			},
+			Waits:        0,
+			Refusals:     nil,
+			HeldToken:    0,
+			ProxyLogs:    nil,
+			StateVersion: "",
+			Plan:         nil,
+			Gates:        nil,
+			Approvals:    nil,
+			Decision:     nil,
+			StartedAt:    time.Time{},
+			FinishedAt:   time.Time{},
+			ReportedAt:   time.Time{},
+			Earlier:      nil,
 		},
 	}
 	j.Spec.Steps = []job.Step{{
 		Name: "apply", Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{"tofu", "apply"},
 		ChangesResources: true,
+		Env:              nil,
+		Dir:              "",
+		Timeout:          0,
+		AllowFailure:     false,
+		Outputs:          nil,
 	}}
 
 	return j
@@ -137,7 +165,17 @@ func unstoredReceipt(t *testing.T) job.UnstoredReceipt {
 		Job: testJob, Attempt: unstoredAttempt, Invocation: unstoredInvocation, WorkspaceID: testUnit,
 		SessionID: "ses-1", Step: "apply", ClaimID: "op-lost/1", Timing: job.UnstoredTimely,
 		Result: job.UnstoredKept, SHA256: unstoredSHA, Size: &size, ReceivedAt: time.Unix(3, 0).UTC(),
-		StoredAt: time.Unix(3, 0).UTC(),
+		StoredAt:        time.Unix(3, 0).UTC(),
+		NamespaceID:     "",
+		Reason:          "",
+		ItemKey:         "",
+		BlobKey:         "",
+		StoredMD5:       "",
+		StoredSize:      0,
+		ExpiresAt:       time.Time{},
+		Reconciled:      time.Time{},
+		StoredVersionID: "",
+		StoredBy:        "",
 	}
 }
 
@@ -171,19 +209,34 @@ func serveWith(
 	return rec
 }
 
-//nolint:revive // The helper names each dependency of the handler.
-func unstoredHandler(
-	t *testing.T,
-	authz identity.Authorizer,
-	jobsStore job.Store,
-	svc *fakeUnstored,
-	inst *fakeInstaller,
-	auditStore *testAudit,
-) http.Handler {
+type unstoredHandlerArgs struct {
+	t     *testing.T
+	authz identity.Authorizer
+	store job.Store
+	svc   *fakeUnstored
+	inst  *fakeInstaller
+	audit *testAudit
+}
+
+func unstoredHandler(args unstoredHandlerArgs) http.Handler {
+	t := args.t
 	t.Helper()
-	cfg := handlerConfig(t, authz, handlerDeps{jobs: jobsStore, entries: auditStore})
-	cfg.Unstored = svc
-	cfg.UnstoredInstaller = inst
+	cfg := handlerConfig(
+		t,
+		args.authz,
+		handlerDeps{
+			jobs:        args.store,
+			entries:     args.audit,
+			units:       nil,
+			starter:     nil,
+			artifacts:   nil,
+			planReaders: nil,
+			logs:        nil,
+			cursors:     nil,
+		},
+	)
+	cfg.Unstored = args.svc
+	cfg.UnstoredInstaller = args.inst
 	cfg.StateGuard = stategate.Off("test")
 
 	return serveConfig(t, cfg)
@@ -193,14 +246,16 @@ func TestUnstoredStateDownload(t *testing.T) {
 	t.Parallel()
 
 	body := []byte("hello")
-	svc := &fakeUnstored{rec: unstoredReceipt(t), body: body}
+	svc := &fakeUnstored{rec: unstoredReceipt(t), body: body, err: nil}
 	store := newFakeJobs(unstoredJob(t))
 	auditStore := newTestAudit()
 	authz := newAuthorizer(append(holdsBoth(),
 		string(identity.ActionUnitRead)+" opentofu:acme/net",
 		string(identity.ActionUnitReadSecrets)+" opentofu:acme/net",
 	)...)
-	h := unstoredHandler(t, authz, store, svc, &fakeInstaller{}, auditStore)
+	h := unstoredHandler(unstoredHandlerArgs{
+		t: t, authz: authz, store: store, svc: svc, inst: newFakeInstaller(), audit: auditStore,
+	})
 
 	rec := serveWith(t, h, http.MethodGet, unstoredPath(""), nil)
 	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), body) {
@@ -215,7 +270,9 @@ func TestUnstoredStateDownload(t *testing.T) {
 	noSecrets := newAuthorizer(append(holdsBoth(),
 		string(identity.ActionUnitRead)+" opentofu:acme/net",
 	)...)
-	h = unstoredHandler(t, noSecrets, store, svc, &fakeInstaller{}, auditStore)
+	h = unstoredHandler(unstoredHandlerArgs{
+		t: t, authz: noSecrets, store: store, svc: svc, inst: newFakeInstaller(), audit: auditStore,
+	})
 	rec = serveWith(t, h, http.MethodGet, unstoredPath(""), nil)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("GET without read-secrets = %d, want 403", rec.Code)
@@ -227,27 +284,31 @@ func TestUnstoredStateDownload(t *testing.T) {
 
 	// A missing receipt is 404 unstored-state.none.
 	svc.err = job.ErrUnstoredNone
-	h = unstoredHandler(t, authz, store, svc, &fakeInstaller{}, newTestAudit())
+	h = unstoredHandler(unstoredHandlerArgs{
+		t: t, authz: authz, store: store, svc: svc, inst: newFakeInstaller(), audit: newTestAudit(),
+	})
 	rec = serveWith(t, h, http.MethodGet, unstoredPath(""), nil)
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "unstored-state.none") {
 		t.Fatalf("GET without receipt = %d %s", rec.Code, rec.Body.String())
 	}
 }
 
-//nolint:cyclop // The case checks each refusal.
 func TestUnstoredStateStore(t *testing.T) {
 	t.Parallel()
+	unstoredStoreSuccess(t)
+	unstoredStorePermissionAndDigest(t)
+}
 
+func unstoredStoreSuccess(t *testing.T) {
+	t.Helper()
 	body := []byte("hello")
-	svc := &fakeUnstored{rec: unstoredReceipt(t), body: body}
-	inst := &fakeInstaller{}
+	svc := &fakeUnstored{rec: unstoredReceipt(t), body: body, err: nil}
+	inst := newFakeInstaller()
 	store := newFakeJobs(unstoredJob(t))
-	authz := newAuthorizer(append(holdsBoth(),
-		string(identity.ActionUnitWrite)+" opentofu:acme/net",
-		string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
-	)...)
-	h := unstoredHandler(t, authz, store, svc, inst, newTestAudit())
-
+	authz := unstoredFullWriteAuthorizer()
+	h := unstoredHandler(unstoredHandlerArgs{
+		t: t, authz: authz, store: store, svc: svc, inst: inst, audit: newTestAudit(),
+	})
 	payload := mustUnstoredJSON(t, map[string]string{"sha256": unstoredSHA, "version": ""})
 	rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), payload)
 	if rec.Code != http.StatusOK || !inst.called {
@@ -258,21 +319,39 @@ func TestUnstoredStateStore(t *testing.T) {
 		inst.in.Attempt != unstoredAttempt || inst.in.Invocation != unstoredInvocation || inst.in.Actor != "ada" {
 		t.Fatalf("install input = %+v", inst.in)
 	}
+}
 
-	// Missing forced-write right is 403 and installs nothing.
-	inst2 := &fakeInstaller{}
-	onlyWrite := newAuthorizer(append(holdsBoth(),
+func unstoredFullWriteAuthorizer() *recordingAuthorizer {
+	return newAuthorizer(append(holdsBoth(),
+		string(identity.ActionUnitWrite)+" opentofu:acme/net",
+		string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
+	)...)
+}
+
+func unstoredWriteOnlyAuthorizer() *recordingAuthorizer {
+	return newAuthorizer(append(holdsBoth(),
 		string(identity.ActionUnitWrite)+" opentofu:acme/net",
 	)...)
-	h = unstoredHandler(t, onlyWrite, store, svc, inst2, newTestAudit())
-	rec = serveWith(t, h, http.MethodPost, unstoredPath("/store"), payload)
+}
+
+func unstoredStorePermissionAndDigest(t *testing.T) {
+	t.Helper()
+	body := []byte("hello")
+	svc := &fakeUnstored{rec: unstoredReceipt(t), body: body, err: nil}
+	store := newFakeJobs(unstoredJob(t))
+	payload := mustUnstoredJSON(t, map[string]string{"sha256": unstoredSHA, "version": ""})
+	inst2 := newFakeInstaller()
+	h := unstoredHandler(unstoredHandlerArgs{
+		t: t, authz: unstoredWriteOnlyAuthorizer(), store: store, svc: svc, inst: inst2, audit: newTestAudit(),
+	})
+	rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), payload)
 	if rec.Code != http.StatusForbidden || inst2.called {
 		t.Fatalf("POST without write-forced = %d called=%t", rec.Code, inst2.called)
 	}
-
-	// Wrong reviewed digest changes nothing.
-	inst3 := &fakeInstaller{}
-	h = unstoredHandler(t, authz, store, svc, inst3, newTestAudit())
+	inst3 := newFakeInstaller()
+	h = unstoredHandler(unstoredHandlerArgs{
+		t: t, authz: unstoredFullWriteAuthorizer(), store: store, svc: svc, inst: inst3, audit: newTestAudit(),
+	})
 	bad := mustUnstoredJSON(t, map[string]string{"sha256": "00", "version": ""})
 	rec = serveWith(t, h, http.MethodPost, unstoredPath("/store"), bad)
 	if rec.Code != http.StatusBadRequest || inst3.called {
@@ -307,6 +386,8 @@ func (denyGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Decisio
 	return gate.Decision{
 		Record: "gdr-test", Result: gate.ResultError,
 		Requirements: nil, Warnings: nil, AutoApply: false,
+		Basis:    "",
+		Revision: "",
 	}, &gate.RefusalError{
 		Err: gate.ErrDenied, Record: "gdr-test", Messages: []string{"the gate refuses state writes"}, Job: nil,
 	}
@@ -348,10 +429,10 @@ func TestUnstoredStateJobTokenRefused(t *testing.T) {
 				string(identity.ActionUnitReadSecrets)+" opentofu:acme/net",
 				string(identity.ActionUnitWrite)+" opentofu:acme/net",
 				string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
-			)...), handlerDeps{jobs: newFakeJobs(unstoredJob(t)), entries: auditStore})
+			)...), handlerDeps{jobs: newFakeJobs(unstoredJob(t)), entries: auditStore, units: nil, starter: nil, artifacts: nil, planReaders: nil, logs: nil, cursors: nil})
 			cfg.Authenticator = jobTokenAuthenticator{}
-			cfg.Unstored = &fakeUnstored{rec: unstoredReceipt(t), body: []byte("hello")}
-			cfg.UnstoredInstaller = &fakeInstaller{}
+			cfg.Unstored = &fakeUnstored{rec: unstoredReceipt(t), body: []byte("hello"), err: nil}
+			cfg.UnstoredInstaller = newFakeInstaller()
 			cfg.StateGuard = stategate.Off("test")
 			h := serveConfig(t, cfg)
 
@@ -393,9 +474,23 @@ func TestUnstoredStateStoreRefusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			svc := &fakeUnstored{rec: unstoredReceipt(t), body: body}
-			inst := &fakeInstaller{err: tc.install}
-			cfg := handlerConfig(t, authz, handlerDeps{jobs: newFakeJobs(unstoredJob(t)), entries: newTestAudit()})
+			svc := &fakeUnstored{rec: unstoredReceipt(t), body: body, err: nil}
+			inst := newFakeInstaller()
+			inst.err = tc.install
+			cfg := handlerConfig(
+				t,
+				authz,
+				handlerDeps{
+					jobs:        newFakeJobs(unstoredJob(t)),
+					entries:     newTestAudit(),
+					units:       nil,
+					starter:     nil,
+					artifacts:   nil,
+					planReaders: nil,
+					logs:        nil,
+					cursors:     nil,
+				},
+			)
 			cfg.Unstored = svc
 			cfg.UnstoredInstaller = inst
 			cfg.StateGuard = tc.guard
@@ -415,9 +510,22 @@ func TestUnstoredStateStoreRefusals(t *testing.T) {
 	}
 
 	// A missing state.write guard refuses the store closed.
-	cfg := handlerConfig(t, authz, handlerDeps{jobs: newFakeJobs(unstoredJob(t)), entries: newTestAudit()})
-	cfg.Unstored = &fakeUnstored{rec: unstoredReceipt(t), body: body}
-	cfg.UnstoredInstaller = &fakeInstaller{}
+	cfg := handlerConfig(
+		t,
+		authz,
+		handlerDeps{
+			jobs:        newFakeJobs(unstoredJob(t)),
+			entries:     newTestAudit(),
+			units:       nil,
+			starter:     nil,
+			artifacts:   nil,
+			planReaders: nil,
+			logs:        nil,
+			cursors:     nil,
+		},
+	)
+	cfg.Unstored = &fakeUnstored{rec: unstoredReceipt(t), body: body, err: nil}
+	cfg.UnstoredInstaller = newFakeInstaller()
 	h := serveConfig(t, cfg)
 	rec := serveWith(t, h, http.MethodPost, unstoredPath("/store"), payload)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "gate.unavailable") {
@@ -425,33 +533,65 @@ func TestUnstoredStateStoreRefusals(t *testing.T) {
 	}
 }
 
-//nolint:cyclop // The test covers the replay, key reuse and absent records in one flow.
 func TestUnstoredStateStoreReplaysAKey(t *testing.T) {
 	t.Parallel()
-
 	body := []byte("hello")
-	svc := &fakeUnstored{rec: unstoredReceipt(t), body: body}
+	svc := &fakeUnstored{rec: unstoredReceipt(t), body: body, err: nil}
 	records := idempotencytest.NewMemory()
-	inst := &fakeInstaller{records: records, version: workspace.StateVersion{ID: "sv-replayed"}}
+	var replayed workspace.StateVersion
+	replayed.ID = "sv-replayed"
+	inst := newFakeInstaller()
+	inst.records = records
+	inst.version = replayed
 	store := newFakeJobs(unstoredJob(t))
-	authz := newAuthorizer(append(holdsBoth(),
-		string(identity.ActionUnitWrite)+" opentofu:acme/net",
-		string(identity.ActionUnitWriteForced)+" opentofu:acme/net",
-	)...)
+	authz := unstoredFullWriteAuthorizer()
 	idem, err := idempotent.New(idempotent.Config{
 		Store: records, Logger: slog.New(slog.DiscardHandler), Now: nil, MaxBodyBytes: 1 << 20,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := handlerConfig(t, authz, handlerDeps{jobs: store, entries: newTestAudit()})
-	cfg.Unstored = svc
-	cfg.UnstoredInstaller = inst
+	h := unstoredReplayHandler(unstoredHandlerArgs{
+		t: t, authz: authz, store: store, svc: svc, inst: inst, audit: newTestAudit(),
+	}, idem)
+	send := unstoredStoreSender(t, h)
+	payload := `{"sha256":"` + unstoredSHA + `","version":""}`
+	first := send(payload, "Idempotency-Key", "one")
+	checkFirstReplay(t, first)
+	again := send(payload, "Idempotency-Key", "one")
+	if again.Code != http.StatusOK || again.Body.String() != first.Body.String() ||
+		again.Header().Get("Idempotent-Replayed") != "true" ||
+		again.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("repeat = %d %s, want the stored answer", again.Code, again.Body.String())
+	}
+	if !inst.called {
+		t.Fatal("the installer ran no request")
+	}
+	other := send(`{"sha256":"`+unstoredSHA+`","version":"sv-other"}`, "Idempotency-Key", "one")
+	if other.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("same key with another body = %d %s, want 422", other.Code, other.Body.String())
+	}
+	unstoredReplayWithoutRecords(t, authz, store, svc, payload)
+}
+
+func unstoredReplayHandler(args unstoredHandlerArgs, idem *idempotent.Middleware) http.Handler {
+	t := args.t
+	t.Helper()
+	cfg := handlerConfig(t, args.authz, handlerDeps{
+		jobs: args.store, entries: args.audit, units: nil, starter: nil, artifacts: nil,
+		planReaders: nil, logs: nil, cursors: nil,
+	})
+	cfg.Unstored = args.svc
+	cfg.UnstoredInstaller = args.inst
 	cfg.StateGuard = stategate.Off("test")
 	cfg.Idempotency = idem
-	h := serveConfig(t, cfg)
 
-	send := func(payload string, headers ...string) *httptest.ResponseRecorder {
+	return serveConfig(t, cfg)
+}
+
+func unstoredStoreSender(t *testing.T, h http.Handler) func(string, ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	return func(payload string, headers ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, unstoredPath("/store"),
 			strings.NewReader(payload))
@@ -465,9 +605,10 @@ func TestUnstoredStateStoreReplaysAKey(t *testing.T) {
 
 		return rec
 	}
+}
 
-	payload := `{"sha256":"` + unstoredSHA + `","version":""}`
-	first := send(payload, "Idempotency-Key", "one")
+func checkFirstReplay(t *testing.T, first *httptest.ResponseRecorder) {
+	t.Helper()
 	if first.Code != http.StatusOK {
 		t.Fatalf("first = %d %s, want 200", first.Code, first.Body.String())
 	}
@@ -477,28 +618,21 @@ func TestUnstoredStateStoreReplaysAKey(t *testing.T) {
 	if first.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("Cache-Control = %q, want no-store", first.Header().Get("Cache-Control"))
 	}
+}
 
-	again := send(payload, "Idempotency-Key", "one")
-	if again.Code != http.StatusOK || again.Body.String() != first.Body.String() ||
-		again.Header().Get("Idempotent-Replayed") != "true" ||
-		again.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("repeat = %d %s, want the stored answer", again.Code, again.Body.String())
-	}
-	if !inst.called {
-		t.Fatal("the installer ran no request")
-	}
-
-	other := send(`{"sha256":"`+unstoredSHA+`","version":"sv-other"}`, "Idempotency-Key", "one")
-	if other.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("same key with another body = %d %s, want 422", other.Code, other.Body.String())
-	}
-
-	noID := handlerConfig(t, authz, handlerDeps{jobs: store, entries: newTestAudit()})
+func unstoredReplayWithoutRecords(
+	t *testing.T, authz identity.Authorizer, store job.Store, svc *fakeUnstored, payload string,
+) {
+	t.Helper()
+	noID := handlerConfig(t, authz, handlerDeps{
+		jobs: store, entries: newTestAudit(), units: nil, starter: nil, artifacts: nil,
+		planReaders: nil, logs: nil, cursors: nil,
+	})
 	noID.Unstored = svc
-	noID.UnstoredInstaller = &fakeInstaller{}
+	noID.UnstoredInstaller = newFakeInstaller()
 	noID.StateGuard = stategate.Off("test")
-	h = serveConfig(t, noID)
-	rec := send(payload, "Idempotency-Key", "one")
+	h := serveConfig(t, noID)
+	rec := unstoredStoreSender(t, h)(payload, "Idempotency-Key", "one")
 	if rec.Code != http.StatusBadRequest ||
 		!strings.Contains(rec.Body.String(), "request.idempotency-key-unavailable") {
 		t.Fatalf("key without records = %d %s, want 400", rec.Code, rec.Body.String())
@@ -533,10 +667,8 @@ type unstoredStoredInDoc struct {
 	At      string `json:"at"`
 }
 
-//nolint:cyclop // The test checks each field of the recovery record.
 func TestUnstoredStateJobDocument(t *testing.T) {
 	t.Parallel()
-
 	rec := unstoredReceipt(t)
 	rec.Timing = job.UnstoredLate
 	rec.ExpiresAt = time.Unix(5, 0).UTC()
@@ -546,16 +678,19 @@ func TestUnstoredStateJobDocument(t *testing.T) {
 	rec.Reconciled = time.Unix(4, 0).UTC()
 	rec.ExpiresAt = time.Unix(4, 0).UTC().Add(job.UnstoredExpiryWarning - time.Hour)
 	j := unstoredJob(t)
-	auditStore := newTestAudit()
 	authz := newAuthorizer(append(holdsBoth(),
 		string(identity.ActionUnitRead)+" opentofu:acme/net",
 		string(identity.ActionUnitReadSecrets)+" opentofu:acme/net",
 	)...)
-	cfg := handlerConfig(t, authz, handlerDeps{jobs: newFakeJobs(j), entries: auditStore})
-	cfg.Unstored = &fakeUnstored{rec: rec}
-	cfg.LastDurable = fakeLastDurable{version: workspace.StateVersion{ID: "sv-current"}}
+	cfg := handlerConfig(t, authz, handlerDeps{
+		jobs: newFakeJobs(j), entries: newTestAudit(), units: nil, starter: nil, artifacts: nil,
+		planReaders: nil, logs: nil, cursors: nil,
+	})
+	cfg.Unstored = &fakeUnstored{rec: rec, body: nil, err: nil}
+	var current workspace.StateVersion
+	current.ID = "sv-current"
+	cfg.LastDurable = fakeLastDurable{version: current, err: nil}
 	h := serveConfig(t, cfg)
-
 	resp := serveWith(t, h, http.MethodGet, jobPath("acme", testJob), nil)
 	if resp.Code != http.StatusOK {
 		t.Fatalf("GET job = %d %s", resp.Code, resp.Body.String())
@@ -567,13 +702,42 @@ func TestUnstoredStateJobDocument(t *testing.T) {
 	if len(doc.UnstoredState) != 1 {
 		t.Fatalf("unstoredState = %+v, want one item", doc.UnstoredState)
 	}
-	got := doc.UnstoredState[0]
+	checkUnstoredDocumentItem(t, doc.UnstoredState[0])
+}
+
+func checkUnstoredDocumentItem(t *testing.T, got unstoredDocumentItem) {
+	t.Helper()
+	checkUnstoredDocumentIdentity(t, got)
+	checkUnstoredDocumentState(t, got)
+	checkUnstoredDocumentStored(t, got)
+}
+
+func checkUnstoredDocumentIdentity(t *testing.T, got unstoredDocumentItem) {
+	t.Helper()
 	if got.Attempt != unstoredAttempt || got.Invocation != unstoredInvocation || got.Step != "apply" ||
-		got.Result != job.UnstoredKept || got.LastDurableVersion != "sv-current" || got.SHA256 != unstoredSHA ||
-		got.Size == nil || *got.Size != 5 || got.Limit != job.MaxUnstoredStateBytes || !got.Late ||
-		got.Scope != "whole-workspace" || got.ReceivedAt == "" || got.ExpiresAt == "" || !got.ExpiringSoon ||
-		got.ReconciledAt == "" || got.Stored == nil ||
-		got.Stored.Version != "sv-recovered" || got.Stored.By != "alice" || got.Stored.At == "" {
+		got.Result != job.UnstoredKept {
+		t.Fatalf("unstoredState item = %+v", got)
+	}
+	if got.LastDurableVersion != "sv-current" || got.SHA256 != unstoredSHA {
+		t.Fatalf("unstoredState item = %+v", got)
+	}
+}
+
+func checkUnstoredDocumentState(t *testing.T, got unstoredDocumentItem) {
+	t.Helper()
+	if got.Size == nil || *got.Size != 5 || got.Limit != job.MaxUnstoredStateBytes || !got.Late {
+		t.Fatalf("unstoredState item = %+v", got)
+	}
+	if got.Scope != "whole-workspace" || got.ReceivedAt == "" || got.ExpiresAt == "" || !got.ExpiringSoon ||
+		got.ReconciledAt == "" {
+		t.Fatalf("unstoredState item = %+v", got)
+	}
+}
+
+func checkUnstoredDocumentStored(t *testing.T, got unstoredDocumentItem) {
+	t.Helper()
+	if got.Stored == nil || got.Stored.Version != "sv-recovered" || got.Stored.By != "alice" ||
+		got.Stored.At == "" {
 		t.Fatalf("unstoredState item = %+v", got)
 	}
 }
@@ -607,9 +771,22 @@ func TestUnstoredStateDownloadRefusesBadShapes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			svc := &fakeUnstored{rec: tc.rec, body: []byte("hello"), err: tc.err}
-			cfg := handlerConfig(t, authz, handlerDeps{jobs: newFakeJobs(unstoredJob(t)), entries: newTestAudit()})
+			cfg := handlerConfig(
+				t,
+				authz,
+				handlerDeps{
+					jobs:        newFakeJobs(unstoredJob(t)),
+					entries:     newTestAudit(),
+					units:       nil,
+					starter:     nil,
+					artifacts:   nil,
+					planReaders: nil,
+					logs:        nil,
+					cursors:     nil,
+				},
+			)
 			cfg.Unstored = svc
-			cfg.UnstoredInstaller = &fakeInstaller{}
+			cfg.UnstoredInstaller = newFakeInstaller()
 			cfg.StateGuard = stategate.Off("test")
 			h := serveConfig(t, cfg)
 			path := tc.path

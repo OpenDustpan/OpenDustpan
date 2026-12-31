@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package run_test
 
 import (
@@ -48,6 +47,7 @@ func TestStepStoreRefusesABadState(t *testing.T) {
 		Name: "step", State: "done", ExitCode: 256, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "",
 		BootID: "", Sid: 0, Reported: false, CleanupMode: "", SweepFailure: "",
+		UnstoredState: nil,
 	})
 	if !errors.Is(err, run.ErrStepState) {
 		t.Fatalf("Store = %v, want ErrStepState", err)
@@ -85,6 +85,7 @@ func checkHostileStepID(t *testing.T, name string) {
 		Name: name, State: "done", ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "",
 		BootID: "", Sid: 0, Reported: false, CleanupMode: "", SweepFailure: "",
+		UnstoredState: nil,
 	})
 	if !errors.Is(err, run.ErrStepID) {
 		t.Fatalf("Store(%q) = %v, want ErrStepID", name, err)

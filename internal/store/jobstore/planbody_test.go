@@ -60,7 +60,7 @@ func TestCheckPlanRowPartRules(t *testing.T) {
 		{name: "an unknown kind", parts: "[" + part("other", 1) + "]", ok: false},
 	}
 
-	end := time.Date(2027, time.October, 21, 9, 0, 0, 0, time.UTC).UnixMilli() //nolint:revive // Ms.
+	end := time.Date(2027, time.October, 21, 9, 0, 0, 0, time.UTC).UnixMilli()
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

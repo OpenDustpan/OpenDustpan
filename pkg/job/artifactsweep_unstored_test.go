@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package job_test
 
 import (
@@ -63,14 +62,15 @@ func (u *sweepUnstored) PurgeExpiredUnstoredState(
 	return item.Receipt, nil
 }
 
-// TestSweepPurgesExpiredRecoveryFiles checks that the sweep lists expired
-// recovery files at the database clock, purges each under a blob delete lease,
-// deletes the kept blob, and lists its full path in the result.
-//
-//nolint:cyclop,gocognit // The test checks each field and blob of both recovery rows.
-func TestSweepPurgesExpiredRecoveryFiles(t *testing.T) {
-	t.Parallel()
+type sweepExpiredFixture struct {
+	kept    job.UnstoredExpired
+	lost    job.UnstoredExpired
+	keptKey blob.Key
+	lostKey blob.Key
+}
 
+func newSweepExpiredFixture(t *testing.T) sweepExpiredFixture {
+	t.Helper()
 	key, err := job.UnstoredStateBlobKey(sweepJob, "att-aaaa", "inv-aaaa", "ustw-aaaa")
 	if err != nil {
 		t.Fatalf("UnstoredStateBlobKey = %v", err)
@@ -86,7 +86,9 @@ func TestSweepPurgesExpiredRecoveryFiles(t *testing.T) {
 		Receipt: job.UnstoredReceipt{
 			NamespaceID: sweepNS, Job: sweepJob, Attempt: "att-aaaa", Invocation: "inv-aaaa",
 			Step: "apply", Result: job.UnstoredKept, BlobKey: key.String(), SHA256: strings.Repeat("a", 64),
-			Size: &size, ItemKey: "ik-kept",
+			Size: &size, ItemKey: "ik-kept", WorkspaceID: "", SessionID: "", ClaimID: "", Timing: "",
+			Reason: "", StoredMD5: "", StoredSize: 0, ReceivedAt: time.Time{}, StoredAt: time.Time{},
+			ExpiresAt: time.Time{}, Reconciled: time.Time{}, StoredVersionID: "", StoredBy: "",
 		},
 	}
 	lost := job.UnstoredExpired{
@@ -95,28 +97,19 @@ func TestSweepPurgesExpiredRecoveryFiles(t *testing.T) {
 		Receipt: job.UnstoredReceipt{
 			NamespaceID: sweepNS, Job: sweepJob, Attempt: "att-bbbb", Invocation: "inv-bbbb",
 			Step: "apply", Result: job.UnstoredLost, BlobKey: lostKey.String(), Reason: job.UnstoredTooLarge,
+			WorkspaceID: "", SessionID: "", ClaimID: "", Timing: "", ItemKey: "", StoredMD5: "",
+			StoredSize: 0, SHA256: "", Size: nil, ReceivedAt: time.Time{}, StoredAt: time.Time{},
+			ExpiresAt: time.Time{}, Reconciled: time.Time{}, StoredVersionID: "", StoredBy: "",
 		},
-	}
-	keptResult := kept.Receipt
-	lostResult := lost.Receipt
-	fake := &sweepUnstored{
-		items: []job.UnstoredExpired{kept, lost}, listErr: nil,
-		purgeErr: map[string]error{}, results: map[string]job.UnstoredReceipt{
-			kept.Receipt.Invocation: keptResult, lost.Receipt.Invocation: lostResult,
-		},
-		listCalls: 0, listNow: time.Time{}, listLimit: 0, purged: nil, fences: nil, onPurge: nil, purgeCalls: 0,
 	}
 
-	var r *sweepRig
-	var leaseCounts []int
-	fake.onPurge = func(ctx context.Context, _ job.UnstoredExpired) {
-		live, liveErr := r.leases.LiveLeases(ctx)
-		if liveErr != nil {
-			t.Errorf("LiveLeases = %v", liveErr)
-		}
-		leaseCounts = append(leaseCounts, live)
-	}
-	r = newSweepRig(t, sweepSetup{
+	return sweepExpiredFixture{kept: kept, lost: lost, keptKey: key, lostKey: lostKey}
+}
+
+func newUnstoredSweepRig(t *testing.T, fake *sweepUnstored) *sweepRig {
+	t.Helper()
+
+	return newSweepRig(t, sweepSetup{
 		names:    sweepNames{names: job.ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, err: nil},
 		ahead:    0,
 		instance: 0,
@@ -129,46 +122,84 @@ func TestSweepPurgesExpiredRecoveryFiles(t *testing.T) {
 		wait:     nil,
 		unstored: fake,
 	})
-	putErr := r.store.Put(t.Context(), blob.Key(sweepPrefix()+key.String()), strings.NewReader("sealed"))
-	if putErr != nil {
-		t.Fatalf("Put kept = %v", putErr)
-	}
-	putErr = r.store.Put(
-		t.Context(), blob.Key(sweepPrefix()+lostKey.String()), strings.NewReader("sealed lost"),
-	)
-	if putErr != nil {
-		t.Fatalf("Put lost = %v", putErr)
-	}
+}
 
+func putSweepBlob(t *testing.T, r *sweepRig, key blob.Key, text string) {
+	t.Helper()
+	if err := r.store.Put(t.Context(), blob.Key(sweepPrefix()+key.String()), strings.NewReader(text)); err != nil {
+		t.Fatalf("Put %s = %v", key, err)
+	}
+}
+
+// TestSweepPurgesExpiredRecoveryFiles checks that the sweep lists expired
+// recovery files at the database clock, purges each under a blob delete lease,
+// deletes the kept blob, and lists its full path in the result.
+func TestSweepPurgesExpiredRecoveryFiles(t *testing.T) {
+	t.Parallel()
+	fx := newSweepExpiredFixture(t)
+	fake := &sweepUnstored{
+		items: []job.UnstoredExpired{fx.kept, fx.lost}, listErr: nil,
+		purgeErr: map[string]error{}, results: map[string]job.UnstoredReceipt{
+			fx.kept.Receipt.Invocation: fx.kept.Receipt, fx.lost.Receipt.Invocation: fx.lost.Receipt,
+		},
+		listCalls: 0, listNow: time.Time{}, listLimit: 0, purged: nil, fences: nil, onPurge: nil, purgeCalls: 0,
+	}
+	var r *sweepRig
+	var leaseCounts []int
+	fake.onPurge = func(ctx context.Context, _ job.UnstoredExpired) {
+		live, liveErr := r.leases.LiveLeases(ctx)
+		if liveErr != nil {
+			t.Errorf("LiveLeases = %v", liveErr)
+		}
+		leaseCounts = append(leaseCounts, live)
+	}
+	r = newUnstoredSweepRig(t, fake)
+	putSweepBlob(t, r, fx.keptKey, "sealed")
+	putSweepBlob(t, r, fx.lostKey, "sealed lost")
 	res, err := r.s.Sweep(t.Context())
 	if err != nil {
 		t.Fatalf("Sweep = %v", err)
 	}
+	checkSweepExpiredCalls(t, fake, &fx)
+	checkSweepExpiredLeases(t, r, leaseCounts)
+	checkSweepExpiredBlobs(t, r, &fx, res)
+}
+
+func checkSweepExpiredCalls(t *testing.T, fake *sweepUnstored, fx *sweepExpiredFixture) {
+	t.Helper()
 	if fake.listCalls != 1 || fake.listLimit != 200 || fake.listNow.IsZero() {
 		t.Fatalf("list calls = %d now = %v limit = %d, want one list at the database clock",
 			fake.listCalls, fake.listNow, fake.listLimit)
 	}
-	if fake.purgeCalls != 2 || !slices.Equal(fake.purged, []job.UnstoredExpired{kept, lost}) {
+	if fake.purgeCalls != 2 || !slices.Equal(fake.purged, []job.UnstoredExpired{fx.kept, fx.lost}) {
 		t.Fatalf("purged = %+v, want both items", fake.purged)
 	}
-	if !slices.Equal(fake.fences, []namespace.Fence{kept.Fence, lost.Fence}) {
+	if !slices.Equal(fake.fences, []namespace.Fence{fx.kept.Fence, fx.lost.Fence}) {
 		t.Fatalf("fences = %+v, want each item fence", fake.fences)
 	}
+}
+
+func checkSweepExpiredLeases(t *testing.T, r *sweepRig, leaseCounts []int) {
+	t.Helper()
 	if len(leaseCounts) != 2 || leaseCounts[0] != 1 || leaseCounts[1] != 1 {
 		t.Fatalf("live delete leases during purges = %v, want one for each", leaseCounts)
 	}
-	wantKey := sweepPrefix() + key.String()
+	if live, liveErr := r.leases.LiveLeases(t.Context()); liveErr != nil || live != 0 {
+		t.Fatalf("live leases after sweep = %d, %v; want none", live, liveErr)
+	}
+}
+
+func checkSweepExpiredBlobs(t *testing.T, r *sweepRig, fx *sweepExpiredFixture, res job.ArtifactSweepResult) {
+	t.Helper()
+	wantKey := sweepPrefix() + fx.keptKey.String()
 	if res.Deleted != 1 || !slices.Equal(res.DeletedKeys, []string{wantKey}) || res.Failed != 0 || res.Skipped != "" {
 		t.Fatalf("Sweep = %+v, want the kept blob deleted and listed", res)
 	}
 	if _, getErr := r.store.Get(t.Context(), blob.Key(wantKey)); !errors.Is(getErr, blob.ErrNotFound) {
 		t.Fatalf("Get of the deleted recovery blob = %v, want ErrNotFound", getErr)
 	}
-	if _, getErr := r.store.Get(t.Context(), blob.Key(sweepPrefix()+lostKey.String())); getErr != nil {
+	if _, getErr := r.store.Get(t.Context(), blob.Key(sweepPrefix()+fx.lostKey.String())); getErr != nil {
 		t.Fatalf("lost blob was deleted: %v", getErr)
-	}
-	if live, liveErr := r.leases.LiveLeases(t.Context()); liveErr != nil || live != 0 {
-		t.Fatalf("live leases after sweep = %d, %v; want none", live, liveErr)
 	}
 }
 
@@ -177,20 +208,9 @@ func TestSweepPurgesExpiredRecoveryFiles(t *testing.T) {
 // not stop the next item, and the lease of every item is released.
 func TestSweepSkipsHeldAndCountsFailedPurges(t *testing.T) {
 	t.Parallel()
-
-	item := func(attempt, invocation string) job.UnstoredExpired {
-		return job.UnstoredExpired{
-			Namespace: "acme",
-			Fence:     namespace.Fence{Namespace: "acme", FailoverVersion: 1},
-			Receipt: job.UnstoredReceipt{
-				NamespaceID: sweepNS, Job: sweepJob, Attempt: attempt, Invocation: invocation,
-				Step: "apply", Result: job.UnstoredLost, Reason: job.UnstoredTooLarge,
-			},
-		}
-	}
-	heldItem := item("att-cccc", "inv-cccc")
-	failedItem := item("att-dddd", "inv-dddd")
-	okItem := item("att-eeee", "inv-eeee")
+	heldItem := sweepLostExpired("att-cccc", "inv-cccc")
+	failedItem := sweepLostExpired("att-dddd", "inv-dddd")
+	okItem := sweepLostExpired("att-eeee", "inv-eeee")
 	fake := &sweepUnstored{
 		items: []job.UnstoredExpired{heldItem, failedItem, okItem}, listErr: nil,
 		purgeErr: map[string]error{
@@ -200,12 +220,7 @@ func TestSweepSkipsHeldAndCountsFailedPurges(t *testing.T) {
 		results:   map[string]job.UnstoredReceipt{},
 		listCalls: 0, listNow: time.Time{}, listLimit: 0, purged: nil, fences: nil, onPurge: nil, purgeCalls: 0,
 	}
-	r := newSweepRig(t, sweepSetup{
-		names: sweepNames{names: job.ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, err: nil},
-		ahead: 0, instance: 0, step: 0, wrap: nil, jobs: nil, ops: nil, at: time.Time{}, guard: nil, wait: nil,
-		unstored: fake,
-	})
-
+	r := newUnstoredSweepRig(t, fake)
 	res, err := r.s.Sweep(t.Context())
 	if err != nil {
 		t.Fatalf("Sweep = %v", err)
@@ -221,30 +236,32 @@ func TestSweepSkipsHeldAndCountsFailedPurges(t *testing.T) {
 	}
 }
 
+func sweepLostExpired(attempt, invocation string) job.UnstoredExpired {
+	return job.UnstoredExpired{
+		Namespace: "acme",
+		Fence:     namespace.Fence{Namespace: "acme", FailoverVersion: 1},
+		Receipt: job.UnstoredReceipt{
+			NamespaceID: sweepNS, Job: sweepJob, Attempt: attempt, Invocation: invocation,
+			Step: "apply", Result: job.UnstoredLost, Reason: job.UnstoredTooLarge,
+			WorkspaceID: "", SessionID: "", ClaimID: "", Timing: "", ItemKey: "", BlobKey: "",
+			StoredMD5: "", StoredSize: 0, SHA256: "", Size: nil, ReceivedAt: time.Time{},
+			StoredAt: time.Time{}, ExpiresAt: time.Time{}, Reconciled: time.Time{},
+			StoredVersionID: "", StoredBy: "",
+		},
+	}
+}
+
 // TestSweepHoldsRecoveryPurgeDuringBackup checks that a running backup stops
 // the purge before the store or the blob changes.
 func TestSweepHoldsRecoveryPurgeDuringBackup(t *testing.T) {
 	t.Parallel()
-
 	fake := &sweepUnstored{
-		items: []job.UnstoredExpired{{
-			Namespace: "acme",
-			Fence:     namespace.Fence{Namespace: "acme", FailoverVersion: 1},
-			Receipt: job.UnstoredReceipt{
-				NamespaceID: sweepNS, Job: sweepJob, Attempt: "att-ffff", Invocation: "inv-ffff",
-				Step: "apply", Result: job.UnstoredLost, Reason: job.UnstoredTooLarge,
-			},
-		}},
+		items:   []job.UnstoredExpired{sweepLostExpired("att-ffff", "inv-ffff")},
 		listErr: nil, purgeErr: map[string]error{}, results: map[string]job.UnstoredReceipt{},
 		listCalls: 0, listNow: time.Time{}, listLimit: 0, purged: nil, fences: nil, onPurge: nil, purgeCalls: 0,
 	}
-	r := newSweepRig(t, sweepSetup{
-		names: sweepNames{names: job.ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, err: nil},
-		ahead: 0, instance: 0, step: 0, wrap: nil, jobs: nil, ops: nil, at: time.Time{}, guard: nil, wait: nil,
-		unstored: fake,
-	})
+	r := newUnstoredSweepRig(t, fake)
 	r.leases.Start(blobguard.Work{Kind: blobguard.Backup, ID: "bkp-recovery"})
-
 	res, err := r.s.Sweep(t.Context())
 	if err != nil {
 		t.Fatalf("Sweep = %v", err)

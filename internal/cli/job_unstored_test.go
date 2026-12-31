@@ -40,7 +40,6 @@ func unstoredArgs(server string, more ...string) []string {
 
 func runUnstoredCommand(t *testing.T, action string, args ...string) commandResult {
 	t.Helper()
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
 	var stdout, stderr bytes.Buffer
 	var err error
 	switch action {
@@ -60,43 +59,56 @@ func runUnstoredCommand(t *testing.T, action string, args ...string) commandResu
 	return result
 }
 
-//nolint:cyclop,gocognit // The test covers the show, store and argument checks.
-func TestJobUnstoredShowAndStore(t *testing.T) {
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", "")
+type unstoredCLIRecorder struct {
+	t        *testing.T
+	mu       sync.Mutex
+	requests []string
+	storeReq map[string]string
+	jobDoc   string
+}
 
-	var (
-		mu       sync.Mutex
-		requests []string
-		storeReq map[string]string
-	)
-	jobDoc := `{"id":"` + unstoredJobID + `","unstoredState":[` +
-		`{"attempt":"` + unstoredAttempt + `","invocation":"` + unstoredInvocation + `","step":"apply",` +
-		`"result":"kept","lastDurableVersion":"sv-old","size":25,"sha256":"` + strings.Repeat("ab", 32) + `",` +
-		`"limit":33554432,"late":false,"receivedAt":"2026-12-31T10:00:00Z"}]}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		requests = append(requests, r.Method+" "+r.URL.Path)
-		if r.Header.Get("Authorization") != "Bearer test-token" {
-			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+func (r *unstoredCLIRecorder) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.requests = append(r.requests, req.Method+" "+req.URL.Path)
+		if req.Header.Get("Authorization") != "Bearer test-token" {
+			r.t.Errorf("authorization = %q", req.Header.Get("Authorization"))
 		}
 		switch {
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs/"+unstoredJobID):
+		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/jobs/"+unstoredJobID):
 			w.Header().Set("Content-Type", "application/json")
-			writeTestAnswer(t, w, jobDoc)
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/unstored-state/store"):
-			if derr := json.NewDecoder(r.Body).Decode(&storeReq); derr != nil {
-				t.Errorf("decode store body: %v", derr)
+			writeTestAnswer(r.t, w, r.jobDoc)
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/unstored-state/store"):
+			if derr := json.NewDecoder(req.Body).Decode(&r.storeReq); derr != nil {
+				r.t.Errorf("decode store body: %v", derr)
 			}
-			writeTestAnswer(t, w, `{"id":"`+unstoredJobID+`"}`)
+			writeTestAnswer(r.t, w, `{"id":"`+unstoredJobID+`"}`)
 		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			r.t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
-	t.Cleanup(srv.Close)
+	})
+}
 
-	got := runUnstoredCommand(t, "show", unstoredArgs(srv.URL, unstoredJobID)...)
+func TestJobUnstoredShowAndStore(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+	rec := &unstoredCLIRecorder{
+		t: t, mu: sync.Mutex{}, requests: nil, storeReq: map[string]string{},
+		jobDoc: `{"id":"` + unstoredJobID + `","unstoredState":[` +
+			`{"attempt":"` + unstoredAttempt + `","invocation":"` + unstoredInvocation + `","step":"apply",` +
+			`"result":"kept","lastDurableVersion":"sv-old","size":25,"sha256":"` + strings.Repeat("ab", 32) + `",` +
+			`"limit":33554432,"late":false,"receivedAt":"2026-12-31T10:00:00Z"}]}`,
+	}
+	srv := httptest.NewServer(rec.handler())
+	t.Cleanup(srv.Close)
+	unstoredShowAndStoreCommands(t, srv.URL, rec)
+	unstoredShowRejectsFlagsAfterJob(t)
+}
+
+func unstoredShowAndStoreCommands(t *testing.T, serverURL string, rec *unstoredCLIRecorder) {
+	t.Helper()
+	got := runUnstoredCommand(t, "show", unstoredArgs(serverURL, unstoredJobID)...)
 	if got.Error != "" {
 		t.Fatalf("show error = %q", got.Error)
 	}
@@ -104,34 +116,45 @@ func TestJobUnstoredShowAndStore(t *testing.T) {
 		!strings.Contains(got.Output, `"lastDurableVersion": "sv-old"`) {
 		t.Fatalf("show output = %q", got.Output)
 	}
-
 	sha := strings.Repeat("ab", 32)
-	got = runUnstoredCommand(t, "store", unstoredArgs(srv.URL,
+	got = runUnstoredCommand(t, "store", unstoredArgs(serverURL,
 		"--sha256", sha, "--version", "sv-old", unstoredJobID)...)
 	if got.Error != "" {
 		t.Fatalf("store error = %q", got.Error)
 	}
-	if storeReq["sha256"] != sha || storeReq["version"] != "sv-old" {
-		t.Fatalf("store body = %+v", storeReq)
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.storeReq["sha256"] != sha || rec.storeReq["version"] != "sv-old" {
+		t.Fatalf("store body = %+v", rec.storeReq)
 	}
 	if !strings.Contains(got.Output, unstoredJobID) {
 		t.Fatalf("store output = %q", got.Output)
 	}
+}
 
-	// Flags after the job operand are refused as a usage error, as for the
-	// other commands.
-	got = runUnstoredCommand(t, "show", "--server", srv.URL, "--namespace", "acme",
+func unstoredShowRejectsFlagsAfterJob(t *testing.T) {
+	t.Helper()
+	got := runUnstoredCommand(t, "show", "--server", "http://127.0.0.1:1", "--namespace", "acme",
 		unstoredJobID, "--attempt", unstoredAttempt, "--invocation", unstoredInvocation)
 	if got.Error == "" {
 		t.Fatal("flags after the job operand were accepted")
 	}
 }
 
-func TestJobUnstoredReadCreatesFile(t *testing.T) {
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", "")
+type unstoredReadAnswer struct {
+	mu     sync.Mutex
+	status int
+	body   string
+}
 
-	var status int
-	var body string
+func (a *unstoredReadAnswer) set(status int, body string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.status, a.body = status, body
+}
+
+func unstoredReadServer(t *testing.T, answer *unstoredReadAnswer) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet ||
 			!strings.HasSuffix(
@@ -142,15 +165,32 @@ func TestJobUnstoredReadCreatesFile(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		answer.mu.Lock()
+		status, body := answer.status, answer.body
+		answer.mu.Unlock()
 		w.WriteHeader(status)
 		writeTestAnswer(t, w, body)
 	}))
 	t.Cleanup(srv.Close)
 
+	return srv
+}
+
+func TestJobUnstoredReadCreatesFile(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+	answer := &unstoredReadAnswer{mu: sync.Mutex{}, status: 0, body: ""}
+	srv := unstoredReadServer(t, answer)
 	dir := t.TempDir()
 	out := filepath.Join(dir, "errored.tfstate")
-	status, body = http.StatusOK, unstoredFileBody
-	got := runUnstoredCommand(t, "read", unstoredArgs(srv.URL, "--out", out, unstoredJobID)...)
+	answer.set(http.StatusOK, unstoredFileBody)
+	unstoredReadCheckOutput(t, srv.URL, dir, out)
+	unstoredReadRejectsOverwrite(t, srv.URL, out)
+	unstoredReadRefusalCreatesNoFile(t, srv.URL, dir, answer)
+}
+
+func unstoredReadCheckOutput(t *testing.T, serverURL, dir, out string) {
+	t.Helper()
+	got := runUnstoredCommand(t, "read", unstoredArgs(serverURL, "--out", out, unstoredJobID)...)
 	if got.Error != "" {
 		t.Fatalf("read error = %q", got.Error)
 	}
@@ -161,21 +201,32 @@ func TestJobUnstoredReadCreatesFile(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %o, want 600", info.Mode().Perm())
 	}
-	raw, err := os.ReadFile(out) //nolint:gosec // Test temp file.
-	if err != nil || string(raw) != unstoredFileBody {
-		t.Fatalf("output = %q, %v", raw, err)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open output dir: %v", err)
 	}
+	raw, readErr := root.ReadFile(filepath.Base(out))
+	if closeErr := root.Close(); closeErr != nil {
+		t.Errorf("close output dir: %v", closeErr)
+	}
+	if readErr != nil || string(raw) != unstoredFileBody {
+		t.Fatalf("output = %q, %v", raw, readErr)
+	}
+}
 
-	// The command refuses to overwrite an existing file.
-	got = runUnstoredCommand(t, "read", unstoredArgs(srv.URL, "--out", out, unstoredJobID)...)
+func unstoredReadRejectsOverwrite(t *testing.T, serverURL, out string) {
+	t.Helper()
+	got := runUnstoredCommand(t, "read", unstoredArgs(serverURL, "--out", out, unstoredJobID)...)
 	if got.Error == "" {
 		t.Fatal("read overwrote an existing file")
 	}
+}
 
-	// A server refusal creates no file.
+func unstoredReadRefusalCreatesNoFile(t *testing.T, serverURL, dir string, answer *unstoredReadAnswer) {
+	t.Helper()
 	second := filepath.Join(dir, "second.tfstate")
-	status, body = http.StatusNotFound, `{"code":"unstored-state.none"}`
-	got = runUnstoredCommand(t, "read", unstoredArgs(srv.URL, "--out", second, unstoredJobID)...)
+	answer.set(http.StatusNotFound, `{"code":"unstored-state.none"}`)
+	got := runUnstoredCommand(t, "read", unstoredArgs(serverURL, "--out", second, unstoredJobID)...)
 	if got.Error == "" {
 		t.Fatal("read succeeded on 404")
 	}
@@ -184,10 +235,8 @@ func TestJobUnstoredReadCreatesFile(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // The test sets the process token environment for each case.
 func TestJobUnstoredUsageErrors(t *testing.T) {
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", "")
-
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		action string
@@ -200,6 +249,7 @@ func TestJobUnstoredUsageErrors(t *testing.T) {
 		{"store bad digest", "store", unstoredArgs("http://127.0.0.1:1", "--sha256", "00", "--version", "", unstoredJobID)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got := runUnstoredCommand(t, tc.action, tc.args...)
 			if got.Error == "" {
 				t.Fatal("command accepted invalid arguments")

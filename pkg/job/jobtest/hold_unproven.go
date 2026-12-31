@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -19,7 +18,7 @@ func testUnprovenLoss(t *testing.T, h heldHarness) {
 	runSteps(t, h.RecorderHarness, &a, noEnd)
 	before := jobOf(t, h.Harness, j.ID)
 	r := openingRecords{unit: j.Spec.Unit, id: string(j.ID), code: ""}
-	result := job.Outcome{Succeeded: true, LeaseLost: false, Message: "", ResourcesLeft: nil}
+	result := job.Outcome{Succeeded: true, LeaseLost: false, Message: "", ResourcesLeft: nil, UnstoredState: nil}
 	if err := h.Claimer.Finish(t.Context(), a.Claim, result); !errors.Is(err, job.ErrUnprovenSuccess) {
 		t.Fatalf("unproven success: %v", err)
 	}
@@ -99,7 +98,7 @@ func testWrongLossAttempt(t *testing.T, h heldHarness) {
 	a := claim(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
 	runSteps(t, h.RecorderHarness, &a, noEnd)
 	r := openingRecords{unit: j.Spec.Unit, id: string(j.ID), code: ""}
-	result := job.Outcome{Succeeded: true, LeaseLost: true, Message: "", ResourcesLeft: nil}
+	result := job.Outcome{Succeeded: true, LeaseLost: true, Message: "", ResourcesLeft: nil, UnstoredState: nil}
 	refuse := func() {
 		t.Helper()
 		if err := h.Claimer.Finish(t.Context(), a.Claim, result); !errors.Is(err, job.ErrClaimLost) {

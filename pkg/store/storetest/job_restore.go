@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package storetest
 
 import (
@@ -192,10 +191,11 @@ func restoreJob(unit identity.Object) job.Job {
 			Kind: k, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil, Gates: nil,
 			Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			ProxyLogs: nil, Refusals: nil,
-			Waits:     0,
-			HeldToken: 0,
-			Decision:  nil,
-			Earlier:   nil,
+			Waits:      0,
+			HeldToken:  0,
+			Decision:   nil,
+			Earlier:    nil,
+			ReportedAt: time.Time{},
 		}
 	}
 

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -38,7 +37,7 @@ func TestFinishRefusesUnprovenSuccessButReportsLoss(t *testing.T) {
 		},
 	)
 	l := s.launch()
-	req := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: true}
+	req := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: true, UnstoredState: nil}
 	invalid := l.post(protocol.PathSessionFinish, req)
 	invalid.noProof = true
 	if status, _ := l.do(invalid); status == http.StatusNoContent || jobs.seen.Load() != nil {

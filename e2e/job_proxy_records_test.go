@@ -1,6 +1,5 @@
 //go:build e2e
 
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package e2e_test
 
 import (
@@ -147,7 +146,13 @@ func recordsAProxiedPhase(t *testing.T, env *e2e.Env) string {
 			ctx,
 			t,
 			protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: false, Message: "stop", ResourcesLeft: nil, LeaseLost: false},
+			protocol.Finish{
+				Succeeded:     false,
+				Message:       "stop",
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+				UnstoredState: nil,
+			},
 		)
 	})
 

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobstore
 
 import (
@@ -738,7 +737,8 @@ func failPhase(ctx context.Context, tx Tx, j *job.Job, pc *job.PhaseClaim, why e
 			Claim:    pc.Claim,
 			Kind:     job.EndFail,
 			Reported: false, LeaseLost: false, Refusal: "", Avoid: nil,
-			Failure: durable.Failure{Message: msg, Final: true, RetryAfter: 0},
+			Failure:       durable.Failure{Message: msg, Final: true, RetryAfter: 0},
+			UnstoredState: nil,
 		},
 	}
 

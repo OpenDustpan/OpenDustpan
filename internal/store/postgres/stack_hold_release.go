@@ -17,17 +17,11 @@ import (
 // prepareStackRelease runs inside the release write transaction. Take the
 // audit lock before the namespace and stack locks. The transaction must keep
 // the locks through the update, hold ends and success entry.
-//
-//nolint:cyclop // The transaction checks the target, fence, stack, active update and recovery files before release.
 func prepareStackRelease(ctx context.Context, q *db.Queries, in *changehold.Release) (*changehold.StackRelease, error) {
-	ref, err := in.StackTarget()
+	ref, err := stackReleaseTarget(ctx, q, in)
 	if err != nil {
 		return nil, err
 	}
-	if fenceErr := checkFenceForShare(ctx, q, in.Fence); fenceErr != nil {
-		return nil, fenceErr
-	}
-
 	row, err := lockStack(ctx, q, ref)
 	if errors.Is(err, stack.ErrUpdateNotFound) {
 		return nil, stack.ErrNotFound
@@ -62,7 +56,9 @@ func prepareStackRelease(ctx context.Context, q *db.Queries, in *changehold.Rele
 	if err != nil {
 		return nil, err
 	}
-	return in.PrepareStackWithRecovery(&locked, active, rows, in.Fence, now, files)
+	return in.PrepareStackWithRecovery(&locked, changehold.StackReleaseInput{
+		Active: active, Rows: rows, Current: in.Fence, Now: now, Files: files,
+	})
 }
 
 // The unique index updates_one_running covers the predicate of ActiveUpdate.
@@ -92,4 +88,18 @@ func activeForStackRelease(
 	}
 
 	return &u, nil
+}
+
+func stackReleaseTarget(
+	ctx context.Context, q *db.Queries, in *changehold.Release,
+) (stack.Ref, error) {
+	ref, err := in.StackTarget()
+	if err != nil {
+		return stack.Ref{}, err
+	}
+	if fenceErr := checkFenceForShare(ctx, q, in.Fence); fenceErr != nil {
+		return stack.Ref{}, fenceErr
+	}
+
+	return ref, nil
 }

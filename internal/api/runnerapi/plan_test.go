@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -226,10 +225,11 @@ func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 		ProxyLogs: nil, Refusals: nil,
-		Waits:     0,
-		HeldToken: 0,
-		Decision:  nil,
-		Earlier:   nil,
+		Waits:      0,
+		HeldToken:  0,
+		Decision:   nil,
+		Earlier:    nil,
+		ReportedAt: time.Time{},
 	})
 
 	if op := f.operation.Load(); op != nil {

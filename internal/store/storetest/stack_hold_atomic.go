@@ -142,7 +142,10 @@ func checkStackReleaseCounts(t *testing.T, s StackHoldStore, holds, entries int)
 func checkStackReleaseAudit(t *testing.T, e *audit.Entry) {
 	t.Helper()
 	if e.ObjectID != idleStackID || e.FenceVersion != 1 || e.Subject != releaseActor || e.Reason != releaseReason ||
-		e.Outcome != audit.OutcomeSuccess || len(e.Changes) != 2 || e.Changes[1].Key != releasedJobsKey || e.Changes[1].New != `["job-a"]` {
+		e.Outcome != audit.OutcomeSuccess || len(e.Changes) != 3 ||
+		e.Changes[1].Key != releasedJobsKey || e.Changes[1].New != `["job-a"]` ||
+		e.Changes[2].Key != "recoveryFiles" ||
+		e.Changes[2].New != `[{"job":"job-a","result":"none","disposition":"no-file"}]` {
 		t.Fatalf("wrong release audit entry: %+v", e)
 	}
 }

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package run
 
 import (
@@ -80,7 +79,7 @@ func (r *phaseRun) countAfter(
 func (r *phaseRun) countResources(
 	ctx context.Context, step *protocol.Step, args []string, ran *exec.Cmd, log launcher.Masker,
 ) (*protocol.ResourcesLeft, stepResult, error) {
-	none := stepResult{exitCode: 0, reason: ""}
+	none := stepResult{exitCode: 0, reason: "", unstored: nil}
 
 	program := *step
 	program.Args, program.Outputs, program.ChangesResources, program.CountResources = args, nil, false, false

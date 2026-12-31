@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package run
 
 import (
@@ -64,7 +63,7 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 	if !job.ValidStepName(step.Name) {
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, "the step name is not valid"))
 
-		return stepResult{exitCode: -1, reason: "the step name is not valid"}
+		return stepResult{exitCode: -1, reason: "the step name is not valid", unstored: nil}
 	}
 
 	st, err := r.store.Load(step.Name)
@@ -79,7 +78,7 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 		// running step, so the refusal has an audit record.
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, errStepState.Error()))
 
-		return stepResult{exitCode: -1, reason: errStepState.Error()}
+		return stepResult{exitCode: -1, reason: errStepState.Error(), unstored: nil}
 	}
 }
 
@@ -100,7 +99,7 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 		// instead of a second start or a silent keep-alive of the group.
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, startUnknownReason))
 
-		return stepResult{exitCode: -1, reason: startUnknownReason}
+		return stepResult{exitCode: -1, reason: startUnknownReason, unstored: nil}
 	case stepRunning:
 		if err := r.endStored(ctx, step.Name, &st); err != nil {
 			// Fail closed: the launcher could not end the process group, or could
@@ -115,14 +114,14 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 
 			r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 
-			return stepResult{exitCode: -1, reason: reason}
+			return stepResult{exitCode: -1, reason: reason, unstored: nil}
 		}
 
 		return r.reportStored(ctx, step, st)
 	default:
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, errStepState.Error()))
 
-		return stepResult{exitCode: -1, reason: errStepState.Error()}
+		return stepResult{exitCode: -1, reason: errStepState.Error(), unstored: nil}
 	}
 }
 
@@ -169,7 +168,7 @@ func (r *phaseRun) refuseUnstarted(ctx context.Context, step *protocol.Step, rea
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 		r.note(log, reason)
 
-		return stepResult{exitCode: -1, reason: reason}
+		return stepResult{exitCode: -1, reason: reason, unstored: nil}
 	})
 }
 
@@ -182,7 +181,7 @@ func (r *phaseRun) freshStepWith(
 		r.markLost()
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, claimLostReason))
 
-		return stepResult{exitCode: -1, reason: claimLostReason}
+		return stepResult{exitCode: -1, reason: claimLostReason, unstored: nil}
 	}
 
 	logs := newLogSink(ctx, r, step.Name)
@@ -192,11 +191,11 @@ func (r *phaseRun) freshStepWith(
 	// bytes, so the masker holds it; this check stays so that a step whose
 	// secrets the masker cannot hold never starts.
 	if err := masker.Add([]byte(r.cfg.Handoff)); err != nil {
-		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
+		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step", unstored: nil}
 	}
 
 	if err := r.maskVariables(masker); err != nil {
-		return stepResult{exitCode: -1, reason: "the launcher cannot mask the run variables"}
+		return stepResult{exitCode: -1, reason: "the launcher cannot mask the run variables", unstored: nil}
 	}
 
 	// The mark comes before the call: the server can record the begin, and its
@@ -213,7 +212,7 @@ func (r *phaseRun) freshStepWith(
 	if err := r.store.Store(step.Name, st); err != nil {
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, err.Error()))
 
-		return stepResult{exitCode: -1, reason: errStepState.Error()}
+		return stepResult{exitCode: -1, reason: errStepState.Error(), unstored: nil}
 	}
 
 	// The persist callback records only the log values: onStart moves the
@@ -330,7 +329,7 @@ func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st Ste
 		r.markLost()
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, claimLostReason))
 
-		return stepResult{exitCode: -1, reason: claimLostReason}
+		return stepResult{exitCode: -1, reason: claimLostReason, unstored: nil}
 	}
 
 	end := protocol.StepEnd{
@@ -856,7 +855,7 @@ func (r *phaseRun) logRefusal(ctx context.Context, err error) {
 // the call, that is the reason.
 func (r *phaseRun) beginFailed(err error) stepResult {
 	if why := r.endReason(); why != "" && errors.Is(err, session.ErrUnavailable) {
-		return stepResult{exitCode: -1, reason: why}
+		return stepResult{exitCode: -1, reason: why, unstored: nil}
 	}
 
 	return r.callFailed("record the begin of the step", err)
@@ -867,12 +866,12 @@ func (r *phaseRun) callFailed(what string, err error) stepResult {
 	if errors.Is(err, session.ErrClaimLost) {
 		r.markLost()
 
-		return stepResult{exitCode: -1, reason: claimLostReason}
+		return stepResult{exitCode: -1, reason: claimLostReason, unstored: nil}
 	}
 
 	r.log.Warn("a call of the step failed", slog.String("call", what), slog.Any("error", err))
 
-	return stepResult{exitCode: -1, reason: "the server did not " + what}
+	return stepResult{exitCode: -1, reason: "the server did not " + what, unstored: nil}
 }
 
 // flushEvery returns the longest wait of output before it is sent.
@@ -944,20 +943,20 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 		reason := fmt.Sprintf("this launcher release cannot deliver the credentials of profile %q", name)
 		r.note(log, reason)
 
-		return stepResult{exitCode: -1, reason: reason}, true
+		return stepResult{exitCode: -1, reason: reason, unstored: nil}, true
 	}
 
 	if err := r.checkOutputs(step); err != nil {
 		r.note(log, err.Error())
 
-		return stepResult{exitCode: -1, reason: err.Error()}, true
+		return stepResult{exitCode: -1, reason: err.Error(), unstored: nil}, true
 	}
 
 	if reason := r.endReason(); reason != "" {
-		return stepResult{exitCode: -1, reason: reason}, true
+		return stepResult{exitCode: -1, reason: reason, unstored: nil}, true
 	}
 
-	return stepResult{exitCode: 0, reason: ""}, false
+	return stepResult{exitCode: 0, reason: "", unstored: nil}, false
 }
 
 // endReason returns why no step may start now: a lost claim, a cancel or a stop
@@ -1050,7 +1049,7 @@ func (r *phaseRun) execStepProcess(ctx context.Context, step *protocol.Step, log
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, err.Error()))
 		r.note(log, err.Error())
 
-		return stepResult{exitCode: -1, reason: err.Error()}
+		return stepResult{exitCode: -1, reason: err.Error(), unstored: nil}
 	}
 
 	if res, refused := r.refuseCredential(ctx, step.Name, cmd, log); refused {
@@ -1090,7 +1089,7 @@ func (r *phaseRun) execStarted(
 	// gets the credentials of the step after them, and the claim can end there.
 	// It comes before the limit: with both, the cancel is the reason.
 	if reason := r.endReason(); reason != "" {
-		return stepResult{exitCode: -1, reason: reason}
+		return stepResult{exitCode: -1, reason: reason, unstored: nil}
 	}
 
 	// Defense in depth: runSteps checks the limit before it begins the step. This check
@@ -1101,12 +1100,12 @@ func (r *phaseRun) execStarted(
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 		r.note(log, reason)
 
-		return stepResult{exitCode: -1, reason: reason}
+		return stepResult{exitCode: -1, reason: reason, unstored: nil}
 	}
 
 	pr, pw, err := os.Pipe()
 	if err != nil {
-		return stepResult{exitCode: -1, reason: "the launcher could not make the pipe of the output"}
+		return stepResult{exitCode: -1, reason: "the launcher could not make the pipe of the output", unstored: nil}
 	}
 
 	cmd.Stdout, cmd.Stderr = pw, pw
@@ -1162,7 +1161,7 @@ func (r *phaseRun) refuseCredential(
 	// kernel sets it at the start; this check stays so that a changed command
 	// never starts a step as another user than the identity.
 	if r.identity.credentialMatches(cred) {
-		return stepResult{exitCode: 0, reason: ""}, false
+		return stepResult{exitCode: 0, reason: "", unstored: nil}, false
 	}
 
 	reason := "the step command does not run as the user of the launcher."
@@ -1174,7 +1173,7 @@ func (r *phaseRun) refuseCredential(
 	r.logRefusal(ctx, r.refuse(ctx, step, reason))
 	r.note(log, reason)
 
-	return stepResult{exitCode: -1, reason: reason}, true
+	return stepResult{exitCode: -1, reason: reason, unstored: nil}, true
 }
 
 // startedStep is a step whose process started: the step, the process, its log
@@ -1213,7 +1212,7 @@ func (r *phaseRun) failStarted(ctx context.Context, st *startedStep, cause error
 		slog.Any("error", cause))
 	r.note(log, reason)
 
-	return stepResult{exitCode: -1, reason: reason}
+	return stepResult{exitCode: -1, reason: reason, unstored: nil}
 }
 
 // endStep waits for the end of a running step, ends its group, reaps it,
@@ -1304,7 +1303,7 @@ func (r *phaseRun) startProcess(
 ) (stepResult, bool) {
 	err := r.waitStarted(name, cmd)
 	if err == nil {
-		return stepResult{exitCode: 0, reason: ""}, false
+		return stepResult{exitCode: 0, reason: "", unstored: nil}, false
 	}
 
 	r.closeFile(pr)
@@ -1319,12 +1318,12 @@ func (r *phaseRun) startProcess(
 	if errors.Is(err, errStepState) {
 		r.note(log, errStepState.Error())
 
-		return stepResult{exitCode: -1, reason: errStepState.Error()}, true
+		return stepResult{exitCode: -1, reason: errStepState.Error(), unstored: nil}, true
 	}
 
 	r.note(log, "the program of the step did not start")
 
-	return stepResult{exitCode: -1, reason: "the program of the step did not start"}, true
+	return stepResult{exitCode: -1, reason: "the program of the step did not start", unstored: nil}, true
 }
 
 // closeFile closes f, and writes a message when the close fails.
@@ -1465,7 +1464,7 @@ func (r *phaseRun) signalFailed(ctx context.Context, step string, err error) ste
 		r.noteHelperFailure(ctx, step)
 	}
 
-	return stepResult{exitCode: -1, reason: reason}
+	return stepResult{exitCode: -1, reason: reason, unstored: nil}
 }
 
 // noteHelperFailure keeps the reason helper for the step end and writes the
@@ -1683,26 +1682,26 @@ func exitCodeOf(err error) (int, bool) {
 func result(err error, why stopKind, timeout time.Duration) stepResult {
 	code, known := exitCodeOf(err)
 	if !known {
-		return stepResult{exitCode: -1, reason: "the launcher lost the process of the step"}
+		return stepResult{exitCode: -1, reason: "the launcher lost the process of the step", unstored: nil}
 	}
 
 	switch why {
 	case stopTimeout:
-		return stepResult{exitCode: code, reason: fmt.Sprintf("%s %v", timeoutReason, timeout)}
+		return stepResult{exitCode: code, reason: fmt.Sprintf("%s %v", timeoutReason, timeout), unstored: nil}
 	case stopPhaseLimit:
-		return stepResult{exitCode: code, reason: phaseLimitReason(timeout)}
+		return stepResult{exitCode: code, reason: phaseLimitReason(timeout), unstored: nil}
 	case stopCanceled:
-		return stepResult{exitCode: code, reason: canceledReason}
+		return stepResult{exitCode: code, reason: canceledReason, unstored: nil}
 	case stopSignal:
-		return stepResult{exitCode: code, reason: stopReason}
+		return stepResult{exitCode: code, reason: stopReason, unstored: nil}
 	case stopLogState:
-		return stepResult{exitCode: code, reason: errStepState.Error()}
+		return stepResult{exitCode: code, reason: errStepState.Error(), unstored: nil}
 	case stopLostProcess:
-		return stepResult{exitCode: -1, reason: "the launcher lost the process of the step"}
+		return stepResult{exitCode: -1, reason: "the launcher lost the process of the step", unstored: nil}
 	case stopNone:
-		return stepResult{exitCode: code, reason: ""}
+		return stepResult{exitCode: code, reason: "", unstored: nil}
 	default:
-		return stepResult{exitCode: code, reason: "the launcher stopped the step"}
+		return stepResult{exitCode: code, reason: "the launcher stopped the step", unstored: nil}
 	}
 }
 
@@ -1842,5 +1841,5 @@ func (r *phaseRun) refuseSweepStart(ctx context.Context, step *protocol.Step, lo
 		r.log.WarnContext(ctx, "record the refused start", slog.Any("error", err))
 	}
 
-	return stepResult{exitCode: -1, reason: reason}
+	return stepResult{exitCode: -1, reason: reason, unstored: nil}
 }

@@ -148,12 +148,19 @@ type Config struct {
 	Unstored UnstoredRecorder
 }
 
+// UnstoredKept is one recovery file upload from a launcher session.
+type UnstoredKept struct {
+	Claim     job.PhaseClaim
+	Unit      identity.Object
+	SessionID string
+	Step      string
+	Body      []byte
+	SignedSHA []byte
+}
+
 // UnstoredRecorder stores and verifies the recovery files of changing steps.
 type UnstoredRecorder interface {
-	PutKept(
-		ctx context.Context, pc job.PhaseClaim, unit identity.Object, sessionID, step string,
-		body, signedSHA []byte,
-	) (job.UnstoredReceipt, error)
+	PutKept(ctx context.Context, in UnstoredKept) (job.UnstoredReceipt, error)
 	PutLost(
 		ctx context.Context, pc job.PhaseClaim, sessionID, step string, report job.UnstoredState,
 	) (job.UnstoredReceipt, error)

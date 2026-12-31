@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package runnerapi_test
 
 import (
@@ -373,7 +372,7 @@ func wantDenialEntryOnFinish(t *testing.T, w *claimWorld, gate job.ApplyClaimGat
 	finishErr := claimer.Finish(
 		t.Context(),
 		pc,
-		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil},
+		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
 	)
 	if !errors.Is(finishErr, job.ErrApplyClaimRequired) {
 		t.Fatalf("Finish = %v, want ErrApplyClaimRequired", finishErr)

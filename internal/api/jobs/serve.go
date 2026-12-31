@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobs
 
 import (
@@ -690,6 +689,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Outcome:            "",
 		OutcomeCode:        "",
 		ChangeHold:         nil,
+		UnstoredState:      nil,
 		Wait:               string(j.Wait),
 		WaitsFor:           j.WaitsFor,
 		Reason:             j.Reason,

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package jobtest
 
 import (
@@ -116,7 +115,13 @@ func endCalls() []endCall {
 				return c.Finish(
 					ctx,
 					pc,
-					job.Outcome{LeaseLost: false, Succeeded: false, Message: "exit code 1", ResourcesLeft: nil},
+					job.Outcome{
+						LeaseLost:     false,
+						Succeeded:     false,
+						Message:       "exit code 1",
+						ResourcesLeft: nil,
+						UnstoredState: nil,
+					},
 				)
 			},
 			job.StateFailed, durable.StateFailed,
@@ -325,9 +330,10 @@ func endOf(c job.PhaseClaim, kind job.EndKind) *job.OperationEnd {
 		Claim:    c.Claim,
 		Kind:     kind,
 		Reported: false, LeaseLost: false, Refusal: "",
-		Delay:   0,
-		Avoid:   nil,
-		Failure: durable.Failure{Message: "late", Final: true, RetryAfter: 0},
+		Delay:         0,
+		Avoid:         nil,
+		Failure:       durable.Failure{Message: "late", Final: true, RetryAfter: 0},
+		UnstoredState: nil,
 	}
 }
 
@@ -569,7 +575,10 @@ func testClaimAudit(t *testing.T, h Harness) {
 	// ends its claim on the workspace, which has an entry of its own.
 	jobEntries := func() int {
 		return len(slices.DeleteFunc(allEntries(t, h, f), func(e audit.Entry) bool {
-			return e.Action == string(identity.ActionUnitClaimRegister)
+			// The claim register of the unit and the server hold opening are not
+			// entries of the claim audit of the job.
+			return e.Action == string(identity.ActionUnitClaimRegister) ||
+				e.Action == string(identity.ActionJobReconcile)
 		}))
 	}
 	before := jobEntries()

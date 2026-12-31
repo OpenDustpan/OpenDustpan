@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package tofuunit_test
 
 import (
@@ -19,6 +18,7 @@ func TestHoldRefusalReadScopes(t *testing.T) {
 	unit := obj.WithUnitID("ws-web")
 	held := &changehold.HeldError{
 		Noun: "Workspace", Namespace: "acme", Name: "web", UnitID: unit.UnitID(), Job: "job-private", Running: false,
+		OpenCode: "",
 	}
 	const sibling = "opentofu:acme/db"
 	for name, tc := range map[string]struct {

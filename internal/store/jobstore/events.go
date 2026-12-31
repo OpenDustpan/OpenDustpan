@@ -63,8 +63,6 @@ func checkApproval(j *job.Job, ap *job.Approval, rules writeRules) error {
 
 // changeEvent counts a refusal and makes the fields that the event of c writes
 // on next.
-//
-//nolint:cyclop // The event switch handles each transition and its hold fields.
 func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Time) error {
 	countWait(next, c)
 
@@ -72,10 +70,7 @@ func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now t
 		return err
 	}
 
-	if c.End != nil && c.End.Reported && next.Current < len(next.Phases) &&
-		next.Phases[next.Current].ReportedAt.IsZero() {
-		next.Phases[next.Current].ReportedAt = now
-	}
+	markReported(next, c.End, now)
 
 	//nolint:exhaustive // Every event that is not listed changes the state only.
 	switch c.Event {
@@ -94,6 +89,13 @@ func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now t
 	default:
 		// Every other event changes the state only.
 		return nil
+	}
+}
+
+func markReported(next *job.Job, end *job.OperationEnd, now time.Time) {
+	if end != nil && end.Reported && next.Current < len(next.Phases) &&
+		next.Phases[next.Current].ReportedAt.IsZero() {
+		next.Phases[next.Current].ReportedAt = now
 	}
 }
 

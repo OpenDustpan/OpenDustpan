@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package storetest
 
 import (
@@ -93,6 +92,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 					HeldToken:    0,
 					Decision:     nil,
 					Earlier:      nil,
+					ReportedAt:   time.Time{},
 				},
 			},
 			Current:          0,

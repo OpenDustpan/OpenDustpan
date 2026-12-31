@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package run_test
 
 import (
@@ -918,7 +917,7 @@ func TestALostClaimDuringTheDownloadReportsAnEarlierChange(t *testing.T) {
 		t.Errorf("steps = %q, finishes = %d, want no new step and one result", c.begun, c.finishes-finishes)
 	}
 
-	want := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: true}
+	want := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: true, UnstoredState: nil}
 	if c.finish == nil || *c.finish != want {
 		t.Errorf("finish = %+v, want %+v", c.finish, want)
 	}

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package pulumi_test
 
 import (
@@ -25,13 +24,14 @@ func TestHeldStackWrites(t *testing.T) {
 		UnitID:    "stk-1",
 		Job:       "job-private",
 		Running:   false,
+		OpenCode:  "",
 	}
 	refusal := fmt.Errorf("private store detail: %w: %w", stack.ErrUpdateConflict, held)
 	f := newUpdateFixture(t, authz)
 	u, err := f.updates.Create(
 		t.Context(),
 		f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +79,7 @@ func TestHeldStackWithoutReleaseCommand(t *testing.T) {
 			UnitID:    tc.unit,
 			Job:       "job-private",
 			Running:   tc.running,
+			OpenCode:  "",
 		}
 		handler, _, _ := newDeleteHandler(t, fmt.Errorf("%w: %w", stack.ErrUpdateConflict, held))
 		rec := httptest.NewRecorder()
