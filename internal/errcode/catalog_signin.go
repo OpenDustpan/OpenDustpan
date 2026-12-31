@@ -13,6 +13,9 @@ const (
 	// SignInUnavailable means that the directory of the sign-in provider does not
 	// answer.
 	SignInUnavailable = "sign-in.unavailable"
+	// SignInProviderBusy means that too many sign-ins wait for the identity
+	// provider on this server.
+	SignInProviderBusy = "sign-in.provider-busy"
 	// SignInProvidersUnavailable means that the server has not read the sign-in
 	// providers yet, so it does not know which headers it must remove.
 	SignInProvidersUnavailable = "sign-in.providers-unavailable"
@@ -49,6 +52,11 @@ func signInSpecs() []Spec {
 		{
 			Code:    SignInUnavailable,
 			Meaning: "the directory of the sign-in provider does not answer",
+			Args:    nil,
+		},
+		{
+			Code:    SignInProviderBusy,
+			Meaning: "too many sign-ins wait for the identity provider on this server",
 			Args:    nil,
 		},
 		{

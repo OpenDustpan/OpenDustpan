@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // TestCheckOwnWriteNeedsAStableID calls checkOwnWrite with a record and a
@@ -43,7 +44,14 @@ func TestCheckFreshNeedsASession(t *testing.T) {
 	var svc Service
 
 	svc.now = func() time.Time { return now }
-	in := sessionauth.SignIn{At: now.Add(-time.Second), Provider: "corp"}
+	in := sessionauth.SignIn{
+		At: now.Add(-time.Second), Provider: "corp",
+		Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+		Owner: session.Owner{
+			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+			Kind: "", BreakGlass: false,
+		},
+	}
 
 	if err := svc.checkFresh(sessionauth.WithSignIn(t.Context(), in)); !errors.Is(err, ErrSignInRequired) {
 		t.Errorf("checkFresh(no session) = %v, want ErrSignInRequired", err)

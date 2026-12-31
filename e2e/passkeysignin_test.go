@@ -135,6 +135,8 @@ func runPasskeySignInOnStore(t *testing.T, env *e2e.Env, tofu, pulumi e2e.Instal
 	p.finish(t, body).want(t, "sign in with the passkey", http.StatusNoContent, "")
 	p.finish(t, body).want(t, "replay of the response", http.StatusUnauthorized, "mfa.sign-in-failed")
 
+	checkReplayOnAnotherServer(t, env, newPasskeySignInClient(t, env, auth, cred))
+
 	csrf := p.readSession(t, user.Subject)
 
 	// The access cookie of the sign-in carries the passkey fact, and the
@@ -166,6 +168,7 @@ func runPasskeySignInOnStore(t *testing.T, env *e2e.Env, tofu, pulumi e2e.Instal
 type passwordlessUser struct {
 	PrincipalID string `json:"principal"`
 	Subject     string `json:"subject"`
+	SetUpCode   string `json:"setUpCode"`
 }
 
 // makePasswordlessUser makes the namespace and the local user pat, who has no
@@ -300,6 +303,9 @@ func runBreakGlassPasskeyOnStore(t *testing.T, env *e2e.Env) {
 	}
 
 	checkBreakGlassLimitSetting(t, env)
+
+	// Built-in MFA asks a break-glass account for nothing more than its passkey.
+	turnMFAOn(t, env)
 
 	const reason = "the identity provider is down"
 

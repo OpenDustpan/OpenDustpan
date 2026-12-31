@@ -88,6 +88,26 @@ func newStateWriteGates(
 		return stateWriteGates{svc: nil, guard: stategate.Off(reasonNoGateStore)}, nil
 	}
 
+	parts, err := gateServiceParts(cfg, namespaces, store, authz)
+	if err != nil {
+		return none, err
+	}
+
+	svc, err := gate.NewService(parts)
+	if err != nil {
+		return none, fmt.Errorf("gate service: %w", err)
+	}
+
+	return stateWriteGates{svc: svc, guard: svc}, nil
+}
+
+// gateServiceParts returns the parts of the gate service of a server whose gates are
+// in store.
+func gateServiceParts(
+	cfg *settings, namespaces *namespace.Service, store gate.Store, authz identity.Authorizer,
+) (gate.ServiceConfig, error) {
+	var none gate.ServiceConfig
+
 	principals := principalStoreOf(cfg)
 
 	// Defense in depth: the option check refuses a server with no inventory
@@ -119,8 +139,13 @@ func newStateWriteGates(
 		log = slog.Default()
 	}
 
-	svc, err := gate.NewService(gate.ServiceConfig{
-		Store: store, Engine: newGateEngine(), Producers: nil,
+	producers, err := gateProducers(cfg, namespaces)
+	if err != nil {
+		return none, err
+	}
+
+	return gate.ServiceConfig{
+		Store: store, Engine: newGateEngine(), Producers: producers,
 		Units: facts, Subjects: newJobClaimSubjects(
 			cfg.jobStore, principalSubjects{principals: principals},
 		).withClock(cfg.now),
@@ -128,12 +153,7 @@ func newStateWriteGates(
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: log,
 		BreakGlass: passes,
 		Authorizer: authz,
-	})
-	if err != nil {
-		return none, fmt.Errorf("gate service: %w", err)
-	}
-
-	return stateWriteGates{svc: svc, guard: svc}, nil
+	}, nil
 }
 
 // limitedAuthority is the last authorizer chain of the server and the gate

@@ -56,7 +56,8 @@ func (s *Store) HoldPlan(
 type queuedEdit func(tx Tx, cur *job.Job, now time.Time) (bool, error)
 
 // changeQueued makes edit on the queued job expected and appends e, in one
-// transaction. An edit with nothing to write appends nothing.
+// transaction. An edit with nothing to write appends nothing. The last step
+// finishes the idempotency.Completion of ctx with the stored job.
 func (s *Store) changeQueued(
 	ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry, edit queuedEdit,
 ) error {
@@ -93,14 +94,25 @@ func (s *Store) changeQueued(
 		}
 
 		cur.UpdatedAt = nextUpdateAt(now, cur.UpdatedAt)
-		cur.Version++
 
-		if updateErr := update(ctx, tx, &cur, expected.Version); updateErr != nil {
-			return updateErr
-		}
-
-		return tx.AppendAudit(ctx, entries)
+		return storeQueued(ctx, tx, &cur, expected.Version, entries)
 	})
+}
+
+// storeQueued writes the next version of the changed job cur, whose stored version is
+// prev, with entries. Its last step finishes the idempotency.Completion of ctx.
+func storeQueued(ctx context.Context, tx Tx, cur *job.Job, prev int64, entries []audit.Entry) error {
+	cur.Version++
+
+	if err := update(ctx, tx, cur, prev); err != nil {
+		return err
+	}
+
+	if err := tx.AppendAudit(ctx, entries); err != nil {
+		return err
+	}
+
+	return tx.FinishCompletion(ctx, *cur)
 }
 
 // invalidHoldEntry reports whether e is not the denied entry of a refused

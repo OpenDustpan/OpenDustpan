@@ -4,6 +4,8 @@ Each part is one pull request with its own security review. They land in this or
 
 Another pull request builds the first refusals of a configuration version (`speculative` `false` and the like). Read it before part 5, and do not build them again.
 
+Part 5 must keep the upload route disabled until the security guards and tests of `upload-digest-confirms-no-guess` pass. Task 2.6a compares the tar hashes inside the sealed manifests. The storage and orphan sweep tasks of #6298 supply the records and the cleanup contract.
+
 ## 0. Confirm against the code first
 
 - [x] 0.1 Read each fact of "What main already does" on main. The section "What main does not have" of the proposal lists what the first version of this change missed.

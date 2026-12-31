@@ -132,8 +132,10 @@ type RestoreConfig struct {
 	// allow a dev backup, for example the flag in code quotes. Empty leaves
 	// the sentence out.
 	AllowDevHint string
-	// Owner names this instance in the claims on restore operations, for
-	// status only. An empty Owner means "restore".
+	// Owner names this instance in the claims on restore operations. It is
+	// the owner of the heartbeats of this instance, so that a database gap
+	// counts no expiry. An empty Owner means "restore", a name with no heartbeat:
+	// each expiry then counts.
 	Owner string
 	// Lease is the time from a claim or a renewal to its expiry. Zero means
 	// the default of the durable runner.
@@ -465,6 +467,7 @@ func (s *RestoreService) newRunner(cfg RestoreConfig) (*durable.Runner, error) {
 			Version:    RestoreOperationVersion,
 			MinVersion: RestoreOperationVersion,
 			Steps:      s.steps(),
+			EndStuck:   s.endStuck,
 		}},
 		Lease:                cfg.Lease,
 		RenewEvery:           0,
@@ -815,7 +818,7 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 			end = restoreEndCanceled
 		}
 
-		s.appendEvents(ctx, in, endBeforeSwapAuditObject(in, end), "")
+		s.appendEvents(ctx, in, end)
 
 		return
 	}
@@ -948,6 +951,10 @@ func typedRestoreText(err error) (string, bool) {
 // which object to look for. A blob whose bytes differ adds its key too. The server log keeps the full error.
 func stableRestoreText(err error) string {
 	if text, ok := secretRestoreMessage(err); ok {
+		return text
+	}
+
+	if text, ok := stuckRestoreText(err); ok {
 		return text
 	}
 

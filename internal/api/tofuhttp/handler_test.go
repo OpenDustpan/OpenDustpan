@@ -266,8 +266,8 @@ func (f *fakeUnits) ForceUnlockLock(
 	return f.ws, false, nil
 }
 
-// Current answers that the unit has no state.
-func (f *fakeUnits) Current(context.Context, workspace.ID) (workspace.StateVersion, error) {
+// ReadStateForClaim answers that the unit has no state.
+func (f *fakeUnits) ReadStateForClaim(context.Context, workspace.ID, string) (workspace.StateVersion, error) {
 	var none workspace.StateVersion
 
 	return none, workspace.ErrNoState

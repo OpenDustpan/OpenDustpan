@@ -647,9 +647,9 @@ func sqliteControlTables() []sqliteBackupTable {
 			table: backup.TableDurableOperations,
 			columns: []string{
 				"id", "start_key", backupColKind, "input", backupColVersion, "state", colAttempt, "expiries",
-				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token", "claim_expires_at_ms",
-				"cancel_requested", "cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms",
-				"required_labels", "avoid_owners", "avoid_until_ms",
+				"living_expiries", "deadline_releases", "failures", "last_error", "claim_owner", backupColClaimToken,
+				"claim_expires_at_ms", "cancel_requested", "cancel_requested_at_ms", "not_before_ms", "created_at_ms",
+				"updated_at_ms", "required_labels", "avoid_owners", "avoid_until_ms",
 			},
 		},
 		{
@@ -911,6 +911,25 @@ func sqliteUploadAttemptTables() []sqliteBackupTable {
 	}
 }
 
+// backupColClaimToken is the column that holds the token of a claim.
+const backupColClaimToken = "claim_token"
+
+// sqliteDurableExpiries is the emptied table of the counted expiries.
+func sqliteDurableExpiries() sqliteBackupTable {
+	return sqliteBackupTable{
+		table:   backup.TableDurableExpiries,
+		columns: []string{"operation_id", backupColClaimToken, backupColOwner, "expired_at_ms"},
+	}
+}
+
+// sqliteDurableHeartbeats is the emptied table of the heartbeats.
+func sqliteDurableHeartbeats() sqliteBackupTable {
+	return sqliteBackupTable{
+		table:   backup.TableDurableHeartbeats,
+		columns: []string{backupColOwner, backupColAtMs, "lease_ms"},
+	}
+}
+
 // sqliteEmptiedBaseTables lists the emptied tables that are not claim tables.
 func sqliteEmptiedBaseTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
@@ -922,10 +941,8 @@ func sqliteEmptiedBaseTables() []sqliteBackupTable {
 			table:   backup.TableIdempotencyServerKey,
 			columns: []string{"id", "wrapped_key", backupColWrapperID},
 		},
-		{
-			table:   backup.TableDurableHeartbeats,
-			columns: []string{"owner", backupColAtMs, "lease_ms"},
-		},
+		sqliteDurableExpiries(),
+		sqliteDurableHeartbeats(),
 		{
 			table:   backup.TableGitHostEventReceiptCount,
 			columns: []string{"id", "receipts", "max_receipts"},
@@ -953,7 +970,7 @@ func sqliteEmptiedBaseTables() []sqliteBackupTable {
 			table: backup.TableJobTokens,
 			columns: []string{
 				backupColDigest, backupColNamespaceID, "starter_id", backupColJobID, backupColUnitTool,
-				backupColUnitID, "claim_operation", "claim_token", backupColExpiresAtMs,
+				backupColUnitID, "claim_operation", backupColClaimToken, backupColExpiresAtMs,
 				backupColCreatedAtMs,
 			},
 		},
@@ -1047,8 +1064,7 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 	}
 }
 
-// sqliteSessionBackupTables lists the column lists of the session and
-// sign-in request tables.
+// sqliteSessionBackupTables lists the column lists of the session tables.
 func sqliteSessionBackupTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
@@ -1067,19 +1083,6 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"source_ip",
 				"user_agent",
 				"generation",
-			},
-		},
-		{
-			table: "sign_in_requests",
-			columns: []string{
-				backupColDigest,
-				"provider",
-				"nonce",
-				"verifier",
-				"return_path",
-				backupColCreatedAtMs,
-				backupColExpiresAtMs,
-				"max_age_ms",
 			},
 		},
 		{

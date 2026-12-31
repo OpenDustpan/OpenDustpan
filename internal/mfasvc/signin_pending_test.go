@@ -3,6 +3,7 @@ package mfasvc_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/webauthntest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -166,6 +168,7 @@ func (g *gateFixture) first(t *testing.T, id string) *mfasvc.FirstFactor {
 	return &mfasvc.FirstFactor{
 		AuthTime: g.clock.now(), PersonID: id, Provider: session.LocalProviderID,
 		Generation: st.Generation, SSOProviderExists: false, LocalPasswordSet: false,
+		Counts: nil,
 	}
 }
 
@@ -471,7 +474,7 @@ func TestLockHoldsForEachFactor(t *testing.T) {
 		g.wantRefused(t, "recovery code", cookie, mfasvc.SecondFactorRecoveryCode, "recovery-0")
 		g.wantRefused(t, "passkey", cookie, mfasvc.SecondFactorPasskey, "")
 
-		_, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie)
+		_, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie, freeStart)
 		if !errors.Is(err, mfasvc.ErrSecondFactorFailed) {
 			t.Errorf("passkey options under the lock: err = %v, want ErrSecondFactorFailed", err)
 		}
@@ -561,7 +564,7 @@ func TestSealedClaimsAloneGiveNoFullSession(t *testing.T) {
 		g.cfg.Sealer = fixedClaims{StateSealer: g.cfg.Sealer, claims: session.PendingClaims{
 			CreatedAt: at, ExpiresAt: at.Add(mfa.PendingLifetime), AuthTime: at, PrincipalID: alice,
 			Provider: session.LocalProviderID, Restriction: tc.restriction, Generation: tc.generation,
-			RefreshKey: session.Thumbprint{},
+			RefreshKey: session.Thumbprint{}, Counts: nil,
 		}}
 		g.rebuild(t)
 		g.wantRefused(t, name, "any", mfasvc.SecondFactorTOTP, g.code())
@@ -711,7 +714,7 @@ func TestPasskeyOptionsFailClosed(t *testing.T) {
 		tc.broken(&g.cfg)
 		g.rebuild(t)
 
-		options, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie)
+		options, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie, freeStart)
 		if !errors.Is(err, tc.want) || options != nil || g.refusals(t) != 1 {
 			t.Errorf("%s: options %s, err = %v, %d entries; want %v and 1 entry",
 				name, options, err, g.refusals(t), tc.want)
@@ -930,7 +933,7 @@ func TestPasskeySecondFactorIsBoundToThePendingSignIn(t *testing.T) {
 	cred, _ := g.register(t, alice, "laptop")
 	first, second := g.pending(t), g.pending(t)
 
-	options, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), first)
+	options, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), first, freeStart)
 	if err != nil {
 		t.Fatalf("options: %v", err)
 	}
@@ -947,7 +950,7 @@ func TestPasskeySecondFactorIsBoundToThePendingSignIn(t *testing.T) {
 		t.Fatalf("a response of another pending sign-in = %v, want ErrSecondFactorFailed", err)
 	}
 
-	if options, err = g.gate.PasskeyOptions(t.Context(), g.entryBase(), first); err != nil {
+	if options, err = g.gate.PasskeyOptions(t.Context(), g.entryBase(), first, freeStart); err != nil {
 		t.Fatalf("options again: %v", err)
 	}
 
@@ -956,5 +959,204 @@ func TestPasskeySecondFactorIsBoundToThePendingSignIn(t *testing.T) {
 	got, err := finish(first)
 	if err != nil || got.Session.PrincipalID != alice {
 		t.Fatalf("passkey = %+v, %v", got.Session, err)
+	}
+}
+
+// goneClient closes the connection of the client before each append, and
+// appends with the context of the call.
+type goneClient struct {
+	mfasvc.Auditor
+
+	leave context.CancelFunc
+}
+
+func (c goneClient) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	c.leave()
+
+	return c.Auditor.AppendServer(ctx, e)
+}
+
+// TestClosedConnectionKeepsThePasskeyRefusal checks that a client that goes
+// away after the check of a passkey cannot stop the entry of the refusal.
+func TestClosedConnectionKeepsThePasskeyRefusal(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	rp, err := gowebauthn.New(externalURL)
+	if err != nil {
+		t.Fatalf("relying party: %v", err)
+	}
+
+	cred, _ := f.register(t, alice, "laptop")
+	st := second("psi-1")
+	response := f.assertion(t, st, cred, webauthntest.Ceremony.WithBadSignature)
+	before := len(f.entries(t, mfasvc.ActionCeremonyRefused))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	svc, err := mfasvc.New(mfasvc.Config{
+		Store:       f.store,
+		Used:        f.store,
+		RP:          rp,
+		Audit:       goneClient{Auditor: f.store, leave: cancel},
+		Now:         f.clock.now,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
+		FreshWindow: nil,
+		Principals:  f.store,
+		Lanes:       nil,
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+
+	_, err = svc.FinishAssertion(ctx, st.a, st.kind, st.b, response)
+
+	got := len(f.entries(t, mfasvc.ActionCeremonyRefused)) - before
+	if !errors.Is(err, mfa.ErrVerification) || got != 1 {
+		t.Fatalf("err = %v with %d new entries; want ErrVerification and 1", err, got)
+	}
+}
+
+// freeStart is a budget of the starts that has units.
+func freeStart(context.Context) error { return nil }
+
+// errKeysDown is an error of the keys that seal the pending cookie.
+var errKeysDown = errors.New("keys down")
+
+// brokenKeys cannot read the keys of a pending cookie.
+type brokenKeys struct {
+	session.StateSealer
+
+	err error
+}
+
+func (b brokenKeys) OpenPending(ctx context.Context, _ string, _ time.Time) (session.PendingClaims, error) {
+	var none session.PendingClaims
+
+	// A read of the keys stops with its context.
+	if err := ctx.Err(); err != nil {
+		return none, fmt.Errorf("read the keys: %w", err)
+	}
+
+	return none, b.err
+}
+
+// TestPendingCookieOutage opens a pending cookie while the keys cannot be read.
+// That is an outage, which the caller records, and no wrong factor. A cookie that
+// is not valid stays a refusal with an entry, also when the client went away.
+func TestPendingCookieOutage(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		err    error
+		outage bool
+	}{
+		"keys down":   {errKeysDown, true},
+		"timeout":     {context.DeadlineExceeded, true},
+		"expired":     {session.ErrCookieExpired, false},
+		"malformed":   {session.ErrCookieMalformed, false},
+		"unknown key": {session.ErrCookieKeyUnknown, false},
+		"changed":     {session.ErrCookieOpen, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			g := newGateFixture(t)
+			cookie := g.pending(t)
+			g.cfg.Sealer = brokenKeys{StateSealer: g.cfg.Sealer, err: tc.err}
+			g.rebuild(t)
+
+			gone, leave := context.WithCancel(t.Context())
+			leave()
+
+			before := g.refusals(t)
+
+			_, startErr := g.gate.PasskeyOptions(gone, g.entryBase(), cookie, freeStart)
+			_, endErr := g.gate.Finish(gone, g.entryBase(), cookie, &mfasvc.FactorAnswer{
+				Method: mfasvc.SecondFactorTOTP, Code: g.code(), Response: nil,
+			})
+
+			for _, err := range []error{startErr, endErr} {
+				if errors.Is(err, mfa.ErrUnavailable) != tc.outage ||
+					errors.Is(err, mfasvc.ErrNotRecorded) != tc.outage ||
+					errors.Is(err, mfasvc.ErrSecondFactorFailed) == tc.outage {
+					t.Errorf("err = %v, want an outage: %t", err, tc.outage)
+				}
+			}
+
+			want := 2
+			if tc.outage {
+				want = 0
+			}
+
+			if got := g.refusals(t) - before; got != want {
+				t.Errorf("%d entries, want %d", got, want)
+			}
+		})
+	}
+}
+
+// TestPasskeyStartSpendsAfterTheCheck starts a passkey as a second factor. Only a
+// valid pending sign-in uses a unit, and a spent budget stops the start.
+func TestPasskeyStartSpendsAfterTheCheck(t *testing.T) {
+	t.Parallel()
+
+	g := newGateFixture(t)
+	g.register(t, alice, "laptop")
+
+	cookie, spent := g.pending(t), 0
+	budget := func(context.Context) error {
+		spent++
+		if spent > 1 {
+			return errKeysDown
+		}
+
+		return nil
+	}
+
+	if _, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), "bad", budget); err == nil || spent != 0 {
+		t.Errorf("bad cookie: err = %v, %d units; want a refusal and none", err, spent)
+	}
+
+	if _, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie, budget); err != nil || spent != 1 {
+		t.Errorf("good cookie: err = %v, %d units; want none and 1", err, spent)
+	}
+
+	options, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie, budget)
+	if !errors.Is(err, mfasvc.ErrNotRecorded) || !errors.Is(err, errKeysDown) || options != nil {
+		t.Errorf("spent budget: options %s, err = %v; want ErrNotRecorded", options, err)
+	}
+
+	if options, err = g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie, nil); err == nil || options != nil {
+		t.Errorf("no budget: options %s, err = %v; want a refusal", options, err)
+	}
+}
+
+// TestPasskeyBinding checks the authority and stable identity used on keyed retries.
+func TestPasskeyBinding(t *testing.T) {
+	t.Parallel()
+	g := newGateFixture(t)
+	g.register(t, alice, "laptop")
+	cookie := g.pending(t)
+	bind := func(cookie string) (mfasvc.Binding, error) {
+		return g.gate.PasskeyBinding(t.Context(), g.entryBase(), cookie)
+	}
+	first, err := bind(cookie)
+	if err != nil || first.PersonID != alice || first.PendingID == "" || first.PendingID == cookie {
+		t.Fatalf("first binding did not identify this sign-in: %v", err)
+	}
+	if again, err := bind(cookie); err != nil || again != first {
+		t.Fatalf("binding changed: %v", err)
+	}
+	if other, err := bind(g.pending(t)); err != nil || other.PendingID == first.PendingID {
+		t.Fatalf("two pending sign-ins shared a binding: %v", err)
+	}
+	g.lock(t)
+	if _, err := bind(cookie); !errors.Is(err, mfasvc.ErrSecondFactorFailed) {
+		t.Fatalf("locked replay: %v", err)
 	}
 }

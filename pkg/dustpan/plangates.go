@@ -61,7 +61,7 @@ func (g planGates) decide(ctx context.Context, j *job.Job, fence namespace.Fence
 	}
 
 	out := job.PlanDecision{
-		Record: "", Result: "", Plan: j.Phases[j.Current-1].Plan.Binding(), At: time.Time{},
+		Record: "", Result: "", Plan: j.Phases[j.Current-1].Plan.Binding(), At: time.Time{}, Start: nil,
 	}
 
 	d, err := g.gates.Evaluate(ctx, change)
@@ -165,6 +165,7 @@ func planSource(j *job.Job) (gate.SourceFacts, error) {
 	kinds := map[job.SourceKind]gate.SourceKind{
 		job.SourceAPI: gate.SourceAPI, job.SourceAgent: gate.SourceAgent, job.SourceForge: gate.SourceForge,
 		job.SourceSelfService: gate.SourceSelfService, job.SourceSchedule: gate.SourceSchedule,
+		job.SourceTrigger: gate.SourceTrigger,
 	}
 
 	kind, ok := kinds[j.Source]

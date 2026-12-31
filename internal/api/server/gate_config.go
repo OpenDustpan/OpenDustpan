@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/approvalinfo"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -69,6 +70,9 @@ type GateObjects interface {
 	// PutGate checks and stores g, and returns it with its new version.
 	// reason is the reason of a change that makes a final gate weaker.
 	PutGate(ctx context.Context, g gate.Gate, prev int64, reason string, e audit.Entry) (gate.Gate, error)
+	// GateWarnings returns what the author of g must know: the facts without which a
+	// deny or an approval gate cannot match.
+	GateWarnings(ctx context.Context, g gate.Gate) ([]string, error)
 	// DeleteGate removes the gate ref at its version.
 	DeleteGate(ctx context.Context, ref gate.ObjectRef, reason string, e audit.Entry) error
 }
@@ -128,6 +132,13 @@ type approversBody struct {
 	Groups     []string `json:"groups"`
 	Users      []string `json:"users"`
 	UnitOwners bool     `json:"unitOwners"`
+	// MachineIDs holds the stable principal IDs of the service principals and
+	// the persons that may approve a job with an access token.
+	MachineIDs []string `json:"machineIds,omitempty"`
+	// HumansOnly keeps access tokens out of this requirement, even for a principal in MachineIDs.
+	HumansOnly bool `json:"humansOnly,omitempty"`
+	// MachineEligibility describes the named IDs in order. The server sets it.
+	MachineEligibility *approvalinfo.MachineEligibility `json:"machineEligibility,omitempty"`
 }
 
 // approvalDefaultBody is an approval default on the wire. Version is set on
@@ -171,6 +182,7 @@ func (b approversBody) domain() gate.Approvers {
 		Users:      nonNil(b.Users),
 		UnitOwners: b.UnitOwners,
 		UserIDs:    nil,
+		MachineIDs: nonNil(b.MachineIDs), HumansOnly: b.HumansOnly,
 	}
 }
 
@@ -192,8 +204,17 @@ func (b approversBody) refuseHiddenUsers() error {
 	return nil
 }
 
-func approversOf(a gate.Approvers) approversBody {
-	return approversBody{Groups: nonNil(a.Groups), Users: nonNil(a.Users), UnitOwners: a.UnitOwners}
+func approversOf(a gate.Approvers, count int, window bool) approversBody {
+	conditions := approvalinfo.Conditions{HumansOnly: a.HumansOnly, Window: window, StarterID: "", DestroyStep: false}
+
+	return approversBody{
+		Groups:             nonNil(a.Groups),
+		Users:              nonNil(a.Users),
+		UnitOwners:         a.UnitOwners,
+		MachineIDs:         a.MachineIDs,
+		HumansOnly:         a.HumansOnly,
+		MachineEligibility: conditions.Describe(a.MachineIDs, count),
+	}
 }
 
 // nonNil returns s, or an empty list for nil, so the JSON form is [] and never null.
@@ -232,7 +253,7 @@ func approvalDefaultOf(d gate.ApprovalDefault, enforced bool) approvalDefaultBod
 	window := freshBody(d.FreshAuth)
 
 	return approvalDefaultBody{
-		Count: d.Count, Approvers: approversOf(d.Approvers), FreshAuthSeconds: window,
+		Count: d.Count, Approvers: approversOf(d.Approvers, d.Count, window != nil), FreshAuthSeconds: window,
 		FreshAuthEnforced: enforced && window != nil, Version: d.Version,
 	}
 }
@@ -251,7 +272,7 @@ func approvalRuleOf(r gate.ApprovalRule, enforced bool) approvalRuleBody {
 	window := freshBody(r.FreshAuth)
 
 	return approvalRuleBody{
-		ID: string(r.ID), Count: r.Count, Approvers: approversOf(r.Approvers),
+		ID: string(r.ID), Count: r.Count, Approvers: approversOf(r.Approvers, r.Count, window != nil),
 		AuthorMayApprove: r.AuthorMayApprove, FreshAuthSeconds: window,
 		FreshAuthEnforced: enforced && window != nil, TimeoutSeconds: timeout, Version: r.Version,
 	}
@@ -816,7 +837,8 @@ var errApproversUnmet = errors.New(
 func (h *Handler) approversAnswer(ctx context.Context, p identity.Principal, a gate.Approvers, err error) error {
 	reason := approvers(err).Reason
 	hide := reason == gate.ApproversGroupMissing || reason == gate.ApproversUserMissing ||
-		(reason == gate.ApproversCountAbove && (len(a.Groups) > 0 || len(a.Users) > 0))
+		reason == gate.ApproversMachineMissing ||
+		(reason == gate.ApproversCountAbove && (len(a.Groups) > 0 || len(a.Users) > 0 || len(a.MachineIDs) > 0))
 	if !hide {
 		return err
 	}
@@ -848,6 +870,8 @@ func classifyApprovers(err error) (failure, bool) {
 		return failCoded(http.StatusUnprocessableEntity, err.Error(), errcode.GateApproversGroupMissing), true
 	case gate.ApproversUserMissing:
 		return failCoded(http.StatusUnprocessableEntity, err.Error(), errcode.GateApproversUserMissing), true
+	case gate.ApproversMachineMissing:
+		return failCoded(http.StatusUnprocessableEntity, err.Error(), errcode.GateApproversMachineMissing), true
 	case gate.ApproversUserInvalid:
 		return failCoded(http.StatusUnprocessableEntity, err.Error(), errcode.GateApproversUserInvalid), true
 	case gate.ApproversCountAbove:

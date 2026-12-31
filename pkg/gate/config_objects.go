@@ -311,7 +311,7 @@ func (s *ConfigService) deleteObject(ctx context.Context, ref ObjectRef, e audit
 // checkGate type-checks g against the fact schema of its decision point, and
 // returns g with the engine and the schema that it passed.
 func (s *ConfigService) checkGate(ctx context.Context, g Gate) (Gate, error) {
-	version := SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}
+	version := saveSchema(&g)
 
 	reads, err := s.checkGateReads(ctx, version, gatePolicy(&g))
 	if err != nil {
@@ -325,6 +325,11 @@ func (s *ConfigService) checkGate(ctx context.Context, g Gate) (Gate, error) {
 	g.Reads = reads
 
 	return g, nil
+}
+
+// saveSchema returns the version of the fact schema against which a save checks g.
+func saveSchema(g *Gate) SchemaVersion {
+	return SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}
 }
 
 // checkPolicy asks the engine to check p, and returns a *CheckError for a

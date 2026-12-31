@@ -143,6 +143,7 @@ func (s *Server) itemKeyCleanupKind() []durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}}
 }
 

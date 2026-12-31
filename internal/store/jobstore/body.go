@@ -198,6 +198,8 @@ type gateBody struct {
 	GroupIDs     []string `json:"groupIds"`
 	Users        []string `json:"users"`
 	UserIDs      []string `json:"userIds"`
+	MachineIDs   []string `json:"machineIds"`
+	HumansOnly   bool     `json:"humansOnly,omitempty"`
 	UnitOwners   bool     `json:"unitOwners"`
 	Scope        string   `json:"scope"`
 	AllowSelf    bool     `json:"allowSelf"`
@@ -250,6 +252,15 @@ type decisionBody struct {
 	Result string      `json:"result"`
 	Plan   bindingBody `json:"plan"`
 	At     time.Time   `json:"at"`
+	Start  *startBody  `json:"start,omitempty"`
+}
+
+// startBody is the stored form of job.PlanStart.
+type startBody struct {
+	Decision    string    `json:"decision"`
+	Subject     string    `json:"subject"`
+	PrincipalID string    `json:"principalID"`
+	At          time.Time `json:"at"`
 }
 
 type approvalBody struct {
@@ -263,6 +274,10 @@ type approvalBody struct {
 	At      time.Time    `json:"at"`
 	Auth    string       `json:"auth"`
 	AuthAt  time.Time    `json:"authAt"`
+	// Credential and MachineID say who approved: a person in a session, or
+	// the machine with this stable ID.
+	Credential string `json:"credential"`
+	MachineID  string `json:"machineID"`
 }
 
 type refusalBody struct {
@@ -698,7 +713,16 @@ func encodeDecision(d *job.PlanDecision) *decisionBody {
 		return nil
 	}
 
-	return &decisionBody{Record: string(d.Record), Result: string(d.Result), Plan: bindingBody(d.Plan), At: d.At}
+	out := &decisionBody{
+		Record: string(d.Record), Result: string(d.Result), Plan: bindingBody(d.Plan), At: d.At, Start: nil,
+	}
+	if s := d.Start; s != nil {
+		out.Start = &startBody{
+			Decision: string(s.Decision), Subject: s.Subject, PrincipalID: s.PrincipalID, At: s.At,
+		}
+	}
+
+	return out
 }
 
 func decodeDecision(b *decisionBody) *job.PlanDecision {
@@ -706,9 +730,17 @@ func decodeDecision(b *decisionBody) *job.PlanDecision {
 		return nil
 	}
 
-	return &job.PlanDecision{
+	out := &job.PlanDecision{
 		Record: gate.RecordID(b.Record), Result: gate.Result(b.Result), Plan: job.PlanBinding(b.Plan), At: b.At,
+		Start: nil,
 	}
+	if s := b.Start; s != nil {
+		out.Start = &job.PlanStart{
+			Decision: gate.RecordID(s.Decision), Subject: s.Subject, PrincipalID: s.PrincipalID, At: s.At,
+		}
+	}
+
+	return out
 }
 
 func encodePhase(p *job.Phase) phaseBody {
@@ -762,7 +794,7 @@ func encodePhase(p *job.Phase) phaseBody {
 			Type: string(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
 			Users: g.Users, UserIDs: g.UserIDs, UnitOwners: g.UnitOwners, Scope: g.Scope.Key(),
 			AllowSelf: g.AllowSelf, TimeoutNanos: int64(g.Timeout), BindPlan: g.BindPlan,
-			FreshAuth: encodeWindow(g.FreshAuth),
+			FreshAuth: encodeWindow(g.FreshAuth), MachineIDs: g.MachineIDs, HumansOnly: g.HumansOnly,
 		})
 	}
 
@@ -771,6 +803,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		out.Approvals = append(out.Approvals, approvalBody{
 			Gate: string(a.Gate), For: a.For, Subject: a.Subject, Agent: a.Agent, Verdict: string(a.Verdict),
 			Comment: a.Comment, Plan: encodeBinding(a.Plan), At: a.At, Auth: string(a.Auth), AuthAt: a.AuthAt,
+			Credential: string(a.Credential), MachineID: a.MachineID,
 		})
 	}
 
@@ -890,7 +923,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		out.Approvals = append(out.Approvals, job.Approval{
 			Gate: job.GateType(a.Gate), For: a.For, Subject: a.Subject, Agent: a.Agent, Verdict: job.Verdict(a.Verdict),
 			Comment: a.Comment, Plan: decodeBinding(a.Plan), At: a.At, Auth: job.ConfirmAuth(a.Auth),
-			AuthAt: a.AuthAt,
+			AuthAt: a.AuthAt, Credential: identity.Credential(a.Credential), MachineID: a.MachineID,
 		})
 	}
 
@@ -914,6 +947,7 @@ func decodeStoredGate(g *gateBody, unit identity.Object) (job.Gate, error) {
 		AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
 		Users:      g.Users,
 		UserIDs:    g.UserIDs,
+		MachineIDs: g.MachineIDs, HumansOnly: g.HumansOnly,
 		UnitOwners: g.UnitOwners,
 		Scope:      scope,
 		FreshAuth:  window,
@@ -1139,13 +1173,21 @@ func checkEnums(b *jobBody, sentinel error) error {
 	return nil
 }
 
-// checkStarters returns an error that wraps sentinel for an ID or a credential of a
-// starter in b that this server never writes.
+// checkStarters returns an error that wraps sentinel for an ID or a credential of
+// a start in b that no start writes. The error never has the value.
 func checkStarters(b *jobBody, sentinel error) error {
 	// The credentials path reads the starter of the job by this ID. An ID of
 	// another form names no principal that this server makes.
 	if b.StartedByID != "" && !principal.ValidID(b.StartedByID) {
 		return fmt.Errorf("starter ID: %w", sentinel)
+	}
+
+	// The job document shows this ID, so a restored row cannot put other text there.
+	for i := range b.Phases {
+		d := b.Phases[i].Decision
+		if d != nil && d.Start != nil && !principal.ValidID(d.Start.PrincipalID) {
+			return fmt.Errorf("ID of the person who started the apply: %w", sentinel)
+		}
 	}
 
 	// The gates read this kind as a fact. A restore cannot give them a kind that

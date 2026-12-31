@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -58,10 +59,48 @@ func TestLastApprovalNeedsThePlanDecision(t *testing.T) {
 	}
 }
 
+// TestLastApprovalNeedsTheStartAfterAWarn proves that an approval is not the start that
+// a warn needs: the job dispatches at its last approval only when a person started the
+// apply for this decision.
+func TestLastApprovalNeedsTheStartAfterAWarn(t *testing.T) {
+	t.Parallel()
+
+	startOf := func(record gate.RecordID) func(*job.PlanDecision) {
+		return func(d *job.PlanDecision) {
+			if record == "" {
+				record = d.Record
+			}
+
+			d.Start = &job.PlanStart{Decision: record, Subject: "bo", PrincipalID: "prn-bo", At: d.At}
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		edit  func(*job.PlanDecision)
+		state job.State
+		wait  job.WaitReason
+	}{
+		"no start":                   {func(*job.PlanDecision) {}, job.StateQueued, job.WaitPlanGates},
+		"a start for another record": {startOf(gate.NewRecordID()), job.StateQueued, job.WaitPlanGates},
+		"a start for this decision":  {startOf(""), job.StateDispatched, job.WaitNone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got := approvedByService(t, gate.ResultWarn, tc.edit)
+			if got.State != tc.state || got.Wait != tc.wait {
+				t.Fatalf("job after the approval = %s, wait %q, want %s, wait %q",
+					got.State, got.Wait, tc.state, tc.wait)
+			}
+		})
+	}
+}
+
 // approvedByService stores an apply job that waits for one approval, approves it
 // through the job service of the server, and returns the stored job. The gates gave its
-// plan the result, or no decision when result is empty. No reconcile runs.
-func approvedByService(t *testing.T, result gate.Result) job.Job {
+// plan the result, or no decision when result is empty, and edit changes the decision
+// before the store gets it. No reconcile runs.
+func approvedByService(t *testing.T, result gate.Result, edit ...func(*job.PlanDecision)) job.Job {
 	t.Helper()
 
 	env := artifactWiring(t)
@@ -97,6 +136,11 @@ func approvedByService(t *testing.T, result gate.Result) job.Job {
 
 			decided.Record, decided.Result = gate.NewRecordID(), result
 			decided.Plan, decided.At = plan.Plan.Binding(), planned
+
+			for _, change := range edit {
+				change(&decided)
+			}
+
 			j.Phases[1].Decision = &decided
 		}
 	})
@@ -106,8 +150,11 @@ func approvedByService(t *testing.T, result gate.Result) job.Job {
 		t.Fatalf("newJobService = %v, %v, want a service", svc, err)
 	}
 
+	createPrincipals(t, env.store, planned, "carol")
 	approver := driftActor()
 	approver.Principal.Subject = "carol"
+	approver.Principal.Kind = identity.KindPerson
+	approver.Principal.Credential = identity.CredentialSession
 
 	_, err = svc.Approve(t.Context(), approver, j.ID, job.VerdictApprove, j.Phases[0].Plan.Binding(), "")
 	if err != nil {
