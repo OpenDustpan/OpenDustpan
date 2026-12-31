@@ -88,10 +88,17 @@ The port is `runner.Sandbox` in `pkg/runner`.
    tools need, through the egress proxy of RFC 16 when the team runs it.
    The default is the network of the host, through a NAT of the
    coordinator.
-7. **Limits of a sandbox.** The coordinator gives each sandbox a CPU and a
-   memory limit (`runner.SandboxSpec`), from the settings of the
-   coordinator. It ends a sandbox at its deadline: `SIGINT` to the
-   launcher, then `SIGKILL` after the grace period (`runner.LimitsFor`).
+7. **Limits of a sandbox.** The coordinator gives each sandbox a CPU limit
+   (`runner.SandboxSpec`), from the settings of the coordinator. It ends a
+   sandbox at its deadline: `SIGINT` to the launcher, then `SIGKILL` after the
+   grace period (`runner.LimitsFor`). For `gvisor` and `firecracker`, it also
+   gives each sandbox a memory limit. For `process`, it enforces the CPU limit
+   with the CPU affinity of the processes of the sandbox. A step cannot change
+   it. There is no memory limit and no limit of the number of its processes.
+   The operator limits the runner service with systemd `MemoryMax=` and
+   `TasksMax=`. The service budget is shared by the runner and its steps. A
+   pool that requires enforced per-workload memory limits selects a capable
+   sandbox, not `process` (ADR 455).
 8. **No VM for each job (owner).** The coordinator never creates a cloud VM
    for a phase. A team that wants one VM for each phase runs Firecracker
    on a host. A cloud VM for each phase is shelved.

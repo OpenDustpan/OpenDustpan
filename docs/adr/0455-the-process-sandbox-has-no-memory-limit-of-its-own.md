@@ -1,10 +1,14 @@
 # 455. The sandbox `process` has no memory limit of its own
 
-Status: proposed · 2026-12-22. A decision of the lead of 22 December 2026 on the limits of the isolation `process`. It waits for the project owner.
+Status: accepted · 2026-12-31. Records the decision of the project owner (owner, 2026-12-31) on the limits of the isolation `process`.
 
 Changes:
 
-- Changes ADR 137 decision 7: a sandbox of the isolation `process` has a CPU limit and no memory limit. The operator limits the runner and its sandbox together. The decision does not change for `gvisor` and `firecracker`.
+- Changes ADR 137 decision 7: for the isolation `process`, a sandbox has a CPU
+  limit and no memory limit or process-count limit of its own. The service
+  budget is shared. The operator limits the runner service with systemd
+  `MemoryMax=` and `TasksMax=`. The decision does not change for `gvisor` and
+  `firecracker`.
 
 ## Context
 
@@ -19,34 +23,51 @@ processes, and the tools reserve much more address space than they use.
 The sandbox `process` has no kernel boundary. It is for tests and for a
 developer machine (ADR 137 decision 2).
 
+A request in a scheduler is not an enforced limit.
+[Kubernetes resource limits](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/)
+show the difference between a scheduling request and enforcement. A limit on
+the service of the runner does not enforce a memory budget for each workload.
+
 ## Decision
 
-1. **The CPU limit.** The runner limits the processors of a sandbox of the
-   isolation `process` with the CPU affinity of its processes. A step cannot
-   change it.
-2. **No memory limit of its own.** A sandbox of the isolation `process` has no
-   memory limit and no limit of the number of its processes. The guide gives a
-   systemd unit that limits the runner and its sandbox together, with
-   `MemoryMax=` and `TasksMax=`.
-3. **Nothing in silence.** When the operator sets a memory limit and the
-   isolation is `process`, the runner refuses to start. The error names the two
-   settings of the systemd unit. The runner also logs a warning at each start
-   that the sandbox has no memory limit.
-4. **The API shows it.** The entry of a runner in the API says that its sandbox
-   has no memory limit, next to its network (ADR 440).
-5. **The other isolations.** The isolations `gvisor` and `firecracker` keep both
-   limits.
+1. **The CPU limit (owner, 2026-12-31).** The runner limits the processors of
+   a sandbox of the isolation `process` with the CPU affinity of its processes.
+   A step cannot change it. CPU enforcement stays.
+2. **No memory limit of its own (owner, 2026-12-31).** A sandbox of the
+   isolation `process` has no memory limit and no limit of the number of its
+   processes. The guide shows runner operators how to apply systemd
+   [MemoryMax and TasksMax](https://www.freedesktop.org/software/systemd/man/261/systemd.resource-control.html)
+   to the runner service. The service budget is shared: it covers the runner
+   and its steps together, and a step can use all of it.
+3. **Refuse startup on a memory cap (owner, 2026-12-31).** When the operator
+   requests a memory cap for a sandbox and the isolation is `process`, the
+   runner refuses to start. The error names `MemoryMax=` and `TasksMax=`. The
+   runner also logs a warning at each start that the sandbox has no memory
+   limit.
+4. **The API advertises it (owner, 2026-12-31).** The runner API advertises
+   `memoryLimit` as `unsupported` for the isolation `process` and for each
+   unknown isolation. This field belongs to the runner capability description,
+   next to `network` (ADR 440). A runner with the isolation `kubernetes`,
+   `gvisor` or `firecracker` advertises `memoryLimit` as `sandbox`.
+5. **A capable sandbox for per-workload limits (owner, 2026-12-31).** A pool
+   that requires enforced per-workload memory limits must select a capable
+   sandbox: `kubernetes`, `gvisor` or `firecracker`. It must not select
+   `process`.
+6. **The other isolations (owner, 2026-12-31).** The isolations `gvisor` and
+   `firecracker` keep both limits.
 
 ## Consequences
 
 - A person with one Linux machine needs no root and no setup of control groups
   for the first run.
-- With no systemd unit, a step that uses too much memory can slow down the
+- Without the systemd unit, a step that uses too much memory can slow down the
   machine or make its kernel end other programs.
-- With the systemd unit, the limit holds for the runner and its step together.
-  The kernel can also end the runner. The claim then expires, as for each runner
-  that stops.
-- A person who administers a pool sees which runners have no memory limit.
+- With the systemd unit, the limit holds for the runner and its steps
+  together. The service budget is shared. The kernel can also end the runner.
+  The claim then expires, as for each runner that stops.
+- A pool administrator sees which runners have no enforced memory limit.
+- A pool that requires enforced per-workload limits selects `kubernetes`,
+  `gvisor` or `firecracker`.
 
 ## Alternatives
 
