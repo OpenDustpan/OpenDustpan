@@ -7,6 +7,11 @@ Changes:
 - Changes ADR 203 decision 4: an open through a job session is a job open, as an open with a job token is.
 - Changes ADR 273 decision 5: for an open through a job session, the job comes from the live claim of that session.
 
+Changed by:
+
+- ADR 484 changes decision 1: the live claim of a proxy session is also a source of the job.
+- ADR 484 extends decisions 2, 3 and 4: the same job and claim checks apply to a proxy session.
+
 ## Context
 
 The launcher asks the server for the credentials of each step with its job
