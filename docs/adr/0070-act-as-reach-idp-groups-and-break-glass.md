@@ -22,6 +22,7 @@ Changed by:
 - ADR 332 extends decisions 12, 14, 16 and 22: a claim rule records its rule. The rules are a sensitive setting.
 - ADR 354 changes decision 13: a delegation is a new edge kind.
 - ADR 470 extends decision 13: a data role on the installation protects its group.
+- ADR 479 extends decision 13: a policy names a provider-managed group only with site-admin trust.
 - ADR 369 changes decision 9: a trust rule in person mode needs
   `server:manage-principals`.
 - ADR 372 changes: a wording refinement, the names of the recovery modes in

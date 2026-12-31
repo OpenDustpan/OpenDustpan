@@ -1,27 +1,53 @@
-## 0. Before the code
+## 0. Decision and facts
 
-- [ ] 0.1 The project owner answers open question 1, and an ADR records the answer with a change link to ADR 70. Check: the proposal says "Open questions: none".
-- [ ] 0.2 Read each fact of the design again on the current main. Check: the pull request body lists each difference.
+- [x] 0.1 The project owner answers the policy-save question on 31 December 2026, and ADR 479 records the answer with a change link to ADR 70 decision 13. Check: the proposal says "Open questions: none", `make adr-index` lists ADR 479 under ADR 70, and `make docs-lint` passes.
+- [x] 0.2 Read each fact of the design again on main after the merge. Check: the pull request body lists each difference from the draft before the decision and from the draft of this change.
 
-## 1. The check of the add
+## 1. The one reader and the transactions
 
-- [ ] 1.1 Write failing conformance cases for an approval rule, an approval default, a gate and an access limit, each with and without the trust, on SQLite and PostgreSQL. Check: the cases fail on main.
-- [ ] 1.2 Add the reader to the constructor of `internal/store/groupclaims/groupclaims.go` and the check to the add. Check: the cases of 1.1 pass. The removal test fails with no check, and the denial entry test reads the entry `group-claim:refuse-member` with the outcome denied and the rule.
-- [ ] 1.3 Refuse the add when the reader fails. Check: the removal test fails when the error is ignored, and the denial entry test reads the reason.
-- [ ] 1.4 Test a save of a rule and an add at the same time on PostgreSQL. Check: the add is refused, or the count of the save includes the member.
+- [ ] 1.1 Extend `access.LimitGroups` with `NamedBy(ctx, groupID string) ([]LimitRef, int, error)` and add its conformance cases in `pkg/access/accesstest` before any adapter implements it. Check: the cases pass on SQLite and PostgreSQL for approval rules, approval defaults, gates and access limits, and for the 100-entry cap and full count.
+- [ ] 1.2 Add the unexported `providerPolicy` type and `NewProviderPolicy` in `pkg/access`, with `ErrProviderGroupUntrusted` and the four checks (`AllowPolicySave`, `AllowProviderAdd`, `NeedReview`, `FailsClosed`). Check: unit tests reject an empty group ID, a negative count and an unknown state; the zero value and a failed read fail closed; the removal test fails when the provider-managed condition is removed from `AllowPolicySave`.
+- [ ] 1.3 Add the group-row lock and the transaction reads of trust, mapping, membership source, policy names and full sync for the four gate store writes and the group claim transaction. Check: conformance tests on SQLite and PostgreSQL show the ascending lock order and one state for the check and the write; a nil port or nil check refuses the save with `gate.ErrUnavailable`; the removal test fails when the transaction check is removed.
 
-## 2. The removal
+## 2. The policy save refusal
 
-- [ ] 2.1 Name the limit in the entry of a removal by a claim. Check: one test for a limit, one for a failed read. The removal runs in both.
+- [ ] 2.1 Add `gate.ErrGroupUntrusted`, the error code `gate.group-untrusted` in `internal/errcode/catalog_gate.go` and its golden file, and the mapping to `409` in `classifyGateConfig`. Check: the error-code catalog test and the server test return `409` with `gate.group-untrusted`, the `group` and `action` arguments, and the message names `PUT /api/server/groups/{id}/trust` and `server:manage-sign-in`.
+- [ ] 2.2 Run the provider-policy check in `PutApprovalDefault`, `PutApprovalRule`, `PutGate` and `PutAccessLimit` before the store write and inside its transaction. Check: tests for all four objects refuse a mapped group, a group with a provider member and a directory source group; tests accept a trusted group, a local group and full sync; the removal test fails when the check is removed; the denial entry test reads one audit entry with outcome `denied` and the reason `gate.group-untrusted`, and no object row exists. Run on SQLite and PostgreSQL.
+- [ ] 2.3 Show the synchronized member count in the refusal only when the caller holds `server:read-principals`; hide it from another caller. Check: the authorized test sees the count of active `claim`, `ldap` and `scim` members only; the other test sees the group and action and no count; the removal test fails when the probe is removed; the denial entry test reads the entry for both callers.
+- [ ] 2.4 Refuse the save with `503` `gate.unavailable` when the transaction cannot read trust, membership or policy state. Check: a failing read stores nothing; the removal test fails when the error is ignored; the audit entry has outcome `failure` with the reason.
+- [ ] 2.5 Allow an update that removes an untrusted provider-managed group from an object, and check only the groups that the new object names. Check: the update test stores the new object and the old group is no longer named.
 
-## 3. The answers
+## 3. Provider additions, removals and the answers
 
-- [ ] 3.1 Add `namedBy` to the answer of the trust and to the read of a group in `internal/api/server/grouptrust.go` and `internal/api/server/principals.go`. Check: a test with a rule that the caller cannot read finds no ID in the answer.
-- [ ] 3.2 Add `identityProviderGroups` to the four saves in `internal/api/server/gate_config.go` and `internal/api/server/gate_objects.go`. Check: a test for each save with a group that is trusted, not trusted and not from the provider.
-- [ ] 3.3 Regenerate the API description and the clients. Check: `make clients-check`.
+- [ ] 3.1 Give `groupclaims.NewApplier` the policy reader and refuse a nil reader. In `ApplyGroupClaims`, refuse a new add to a group that a policy names while the group is not trusted and full sync is off. Check: cases for a local group that a rule names, a group that a gate or limit names, a trusted group, full sync, a nil reader and a failed policy read; the removal test fails when the add check is removed; the denial entry test reads `group-claim:refuse-member` with outcome `denied`, reason `the group is named by a policy without trust`, the policy ref fields and `namedByCount`. Run on SQLite and PostgreSQL.
+- [ ] 3.2 Keep the local members, keep the other groups of the same sign-in, and write no second membership for a person who is already a member. Check: one sign-in with one policy-named untrusted group and one ordinary group adds only the ordinary group and signs in; the existing member has one row and no new refusal; the removal test fails when the check refuses the whole sync.
+- [ ] 3.3 Continue each removal from the identity provider and name the first policy and the count in the audit entry. Check: a removal from a policy-named untrusted group ends or suspends per ADR 70 decision 20; a failed policy read still removes and the entry says the policy read failed; full sync on ends the membership with `fullSync`; the removal test fails when the removal is blocked; the audit entry test reads the policy ref and outcome `success`.
+- [ ] 3.4 Add `providerManaged`, `providerMembers`, `reviewRequired`, `namedBy` and `namedByCount` to `GET /api/server/groups/{id}` and `source` and `reviewRequired` to `GET /api/server/groups/{id}/members`. Change `PUT /api/server/groups/{id}/trust` to answer `200` with `namedBy`; keep `DELETE` at `204`. Hide the fields from a caller without `server:read-principals`, hide the ID and scope of an unreadable policy with `readable: false`, and cap `namedBy` at 100 with the full count. Check: tests for each field, the hide case, the unreadable policy case and the 101-policy case; the removal test fails when the unreadable policy is shown; the denial entry test reads the existing group route refusal entry for a caller without the read action.
+- [ ] 3.5 Flag each existing provider membership for review when a group is provider-managed, is not trusted, has full sync off and a policy names it; clear the flag when the group is trusted again or no policy names it. Check: trust clear on a group with two provider members leaves both and shows `reviewRequired` on the group and both member rows; trust set clears it; the removal test fails when the derived flag is removed.
+- [ ] 3.6 Add `policyReviewRequired` and `namedByCount` to the trust change audit entry when the change can affect a policy; keep the existing action, fresh step and reach check. Check: the trust clear test reads the entry with those changes; a caller without `server:manage-sign-in` gets `403`; a failed policy read does not block the trust change and writes `unavailable`.
+- [ ] 3.7 Make a policy decision fail closed for a stored object that names an untrusted provider-managed group: an approval rule or default accepts no approval from the group, a gate denies the change, and an access limit forbids the action. Keep the stored object unchanged; keep a deny gate and an access limit as deny rules; write the group, policy and missing trust in the decision record. Check: tests for each of the four objects, for a stored legacy row, for a failed read and for a deny rule that stays; the removal test fails when the evaluation check is removed; the denial entry test reads the decision record with the refuse or deny outcome and the group.
 
-## 4. Definition of done
+## 4. Trust loss, legacy references and full sync
 
-- [ ] 4.1 Add the user path of the proposal to `e2e/ldap_group_claims_test.go`. Check: `make e2e E2E_FOCUS=TestLDAPGroupClaims`.
-- [ ] 4.2 Update `docs/guides/group-trust-identity-provider.md`, `docs/guides/approval-rules.md`, `docs/guides/ldap-sign-in.md` and `docs/reference/code-rules.md`. Check: `make docs-lint`, and a person completes the user path from the guide alone.
-- [ ] 4.3 Run all checks. Check: `make check` with zero findings.
+- [ ] 4.1 On trust clear or full sync off, prevent new synchronized authority, flag existing provider memberships and fail closed affected policy decisions without a migration. Check: tests for clear trust with and without a policy, full sync off, and the restart after a restore; no stored policy changes.
+- [ ] 4.2 Make a legacy stored policy that names an untrusted provider-managed group follow the same rules without a migration. Check: a row seeded directly in SQLite and PostgreSQL fails closed, flags the provider members, refuses new provider adds and stays byte-for-byte unchanged; the removal test fails when the server skips the stored row.
+- [ ] 4.3 Keep full sync as trust for each group for the save, the add and the decision, and keep the safeguards of ADR 70 decision 17. Check: existing fresh-authentication, audit, final-removal and break-glass tests pass; a new test turns full sync on and off and observes the trust-loss state.
+
+## 5. Concurrent save, trust removal and membership sync
+
+- [ ] 5.1 Test a policy save and a trust removal on a trusted provider-managed group at the same time on SQLite and PostgreSQL, in both commit orders. Check: either the save is refused or the save commits first and the stored policy fails closed; no order leaves the policy clear while the group is untrusted.
+- [ ] 5.2 Test a policy save and a provider membership sync on a local group at the same time on SQLite and PostgreSQL, in both commit orders. Check: either the sync is refused or the save sees a provider-managed untrusted group and is refused; no order stores the policy and adds a provider member.
+- [ ] 5.3 Test a trust removal and a provider membership sync on a policy-named group at the same time on SQLite and PostgreSQL, in both commit orders. Check: either the add commits first and the membership is flagged, or the add is refused after the clear; no add commits after the clear.
+- [ ] 5.4 Test a policy save, a trust removal and a membership sync together on one group on SQLite and PostgreSQL. Check: every run ends in a serial order that satisfies 5.1 to 5.3, and the checks do not deadlock.
+
+## 6. The API description and the error catalogue
+
+- [ ] 6.1 Regenerate the API description and clients for the changed trust answer, the new group and member fields and the new error code. Check: `make clients-check` and `make generate` leave no diff.
+- [ ] 6.2 Add the code `gate.group-untrusted` to the error table of `docs/reference/gate-config-api.md` and to the audit rules of `docs/reference/code-rules.md`. Check: `make docs-lint` passes and the error names the one command.
+
+## 7. Definition of done
+
+- [ ] 7.1 Add the user path of the proposal to `e2e/ldap_group_claims_test.go`. Check: `make e2e E2E_FOCUS=TestLDAPGroupClaims` runs the save refusal, trust set, rule save, provider add, trust clear, review flag, fail-closed decision, deny rule kept, removal with audit, ordinary sync unaffected and trust restored on both stores.
+- [ ] 7.2 Update `docs/guides/group-trust-identity-provider.md`, `docs/guides/approval-rules.md`, `docs/guides/ldap-sign-in.md`, `docs/guides/principals-and-groups.md` and `docs/guides/state-write-gates.md`. Check: `make docs-lint`, and a person completes the user path from the guide alone.
+- [ ] 7.3 Add the term "provider-managed group" to `GLOSSARY.md` with its Avoid line. Check: `make docs-lint` passes and the term is in `GLOSSARY.md`.
+- [ ] 7.4 Run all checks. Check: `make check` with zero findings, `make e2e`, and `go test -race -timeout 60m ./internal/store/sqlite ./internal/store/postgres` pass. Tick the tasks that the change completes and archive it with the OpenSpec command when the last task is done.
